@@ -296,6 +296,8 @@
         "running": "Running · {action}",
         "thinking": "Thinking",
         "completed": "Completed {count} actions",
+        "totalActions": "{count, plural, one {# action} other {# actions}}",
+        "succeededCount": "{count} succeeded",
         "completedCount": "{count} done",
         "read": "Read {count}",
         "edit": "Edited {count}",

@@ -64,20 +64,23 @@ function toolCategory(name: string) {
 }
 
 export function processStatus(blocks: readonly Block[], streaming: boolean, tail: boolean) {
-  const completed = { read: 0, edit: 0, command: 0, other: 0 };
+  const categoryCounts = { read: 0, edit: 0, command: 0, other: 0 };
   const pending: Tool[] = [];
   let receiving = false;
-  let tools = 0;
+  let succeeded = 0;
   let failed = 0;
   let reports = 0;
   let planUpdates = 0;
   let plan: PlanProgress | null = null;
   for (const block of blocks) {
     if (block.kind === "tool") {
-      tools++;
-      if (block.pending) pending.push(block);
-      else if (toolFailed(block.content, block.failed)) failed++;
-      else completed[toolCategory(block.name)]++;
+      if (block.pending) {
+        pending.push(block);
+        continue;
+      }
+      categoryCounts[toolCategory(block.name)]++;
+      if (toolFailed(block.content, block.failed)) failed++;
+      else succeeded++;
     } else if (block.kind === "reasoning_summary" && block.receiving) receiving = true;
     else if (block.kind === "subagent_result") reports++;
     else if (block.kind === "plan_update") {
@@ -85,13 +88,12 @@ export function processStatus(blocks: readonly Block[], streaming: boolean, tail
       plan = block.progress ?? plan;
     }
   }
-  const count = tools - pending.length - failed;
   const thinking = streaming && (receiving || (tail && blocks.at(-1)?.kind === "thinking"));
   // A single report folds too: the pile-up this group exists for is one card
   // per finished item, so "only one so far" must not render as a full card.
   return {
-    completed, pending, count, failed, thinking,
-    compact: failed > 0 || blocks.length >= 3 || tools >= 2 || reports + planUpdates > 0,
+    categoryCounts, pending, succeeded, failed, thinking,
+    compact: failed > 0 || blocks.length >= 3 || succeeded + pending.length >= 2 || reports + planUpdates > 0,
     reports, planUpdates, plan,
   };
 }
