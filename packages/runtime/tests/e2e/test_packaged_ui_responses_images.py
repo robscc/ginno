@@ -213,3 +213,164 @@ def test_configure_magpie_image_model_and_render_result(tmp_path, monkeypatch, m
             browser.close()
     finally:
         smoke._stop(proc, log)
+
+
+# Chromium stands in for the WebView renderer. Rust tests exercise the real
+# no-clobber filesystem and native preference writes independently.
+IMAGE_SAVE_BRIDGE = r"""
+(() => {
+  let last = '/fixture/Pictures';
+  let candidate = last;
+  let next = 0;
+  const saved = new Set();
+  window.imageSaveCalls = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args, options) => {
+      if (!cmd.startsWith('image_save_')) return null;
+      if (cmd === 'image_save_folder') {
+        window.imageSaveCalls.push({cmd, ...args});
+        candidate = args.choose ? '/fixture/Project assets' : last;
+        return {id: ++next, path: candidate};
+      }
+      if (cmd === 'image_save_write') {
+        const headers = new Headers(options.headers);
+        const mode = headers.get('x-ginno-save-mode');
+        const stem = decodeURIComponent(headers.get('x-ginno-image-name'));
+        const extension = headers.get('x-ginno-image-ext');
+        const name = stem + '.' + extension;
+        window.imageSaveCalls.push({cmd, mode, name, id: Number(headers.get('x-ginno-save-id')), bytes: Array.from(args)});
+        if (saved.has(candidate + '/' + name) && mode === 'new') throw {code: 'fileExists'};
+        if (window.imageSaveFailure) throw {code: 'writeFailed', detail: 'fixture permission denied'};
+        last = candidate;
+        saved.add(candidate + '/' + name);
+        return {folder: candidate, name: mode === 'copy' ? stem + ' (2).' + extension : name};
+      }
+      window.imageSaveCalls.push({cmd, ...args});
+      return null;
+    },
+    transformCallback: () => 0,
+    metadata: {currentWindow: {label: 'main'}, currentWebview: {label: 'main'}},
+  };
+})();
+"""
+
+
+def test_desktop_chat_image_save_selected_directory_and_conflicts(tmp_path, monkeypatch, magpie_gateway):
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    base, _ = magpie_gateway
+    settings = smoke._settings()
+    settings["providers"]["custom"].update(
+        protocol="openai-responses", base_url=base, api_key="magpie-ginno", model=CHAT_MODEL,
+        enable_image_generation=True, image_generation_model=IMAGE_MODEL,
+    )
+    monkeypatch.setattr(smoke, "_settings", lambda: settings)
+    port = smoke._free_port()
+    proc, log = smoke._spawn(tmp_path, port, fake_llm=False)
+    try:
+        smoke._wait_health(port)
+        title = "Native image save fixture"
+        smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path),
+            "title": title, "provider": "custom", "model": CHAT_MODEL,
+        })
+        with sync_playwright() as pw:
+            browser, page = smoke._new_page(pw)
+            page.add_init_script(IMAGE_SAVE_BRIDGE)
+            legacy = []
+            page.on("request", lambda req: legacy.append(req.url) if "save-to-downloads" in req.url else None)
+            url = f"http://127.0.0.1:{port}/"
+            page.goto(url)
+            page.locator(".nav-item.group", has_text=title).click()
+            composer = page.locator("textarea").first
+            composer.fill(PROMPT)
+            composer.press("Enter")
+            expect(page.get_by_text("Image is ready.", exact=True)).to_be_visible(timeout=20_000)
+
+            image = page.locator('img[src*="/api/files/"][src*="/download"]')
+            expect(image).to_have_count(1)
+            thumb = image.locator("..")
+            menu = page.get_by_role("menu", name="Image actions")
+            save_image = menu.get_by_role("menuitem", name="Save Image To…")
+            save_dialog = page.get_by_role("dialog", name="Save image", exact=True)
+            save = save_dialog.get_by_role("button", name="Save", exact=True)
+            folder = save_dialog.get_by_role("button", name="Choose a save folder")
+            name = save_dialog.get_by_role("textbox", name="File name")
+            thumb.click(button="right")
+            expect(save_image).to_be_focused()
+            save_image.click()
+            expect(folder).to_contain_text("/fixture/Pictures")
+            folder.click()
+            expect(folder).to_contain_text("/fixture/Project assets")
+            page.keyboard.press("Escape")
+            expect(save_dialog).to_have_count(0)
+            expect(thumb).to_be_focused()
+            assert not page.evaluate("window.imageSaveCalls.some(x => x.cmd === 'image_save_write')")
+
+            thumb.press("Shift+F10")
+            save_image.click()
+            expect(folder).to_contain_text("/fixture/Pictures")
+            folder.click()
+            expect(folder).to_contain_text("/fixture/Project assets")
+            name.fill("蓝色杯子")
+            save.click()
+            expect(page.get_by_text("Saved 蓝色杯子.png to /fixture/Project assets")).to_be_visible()
+            page.get_by_role("button", name="Show in Finder").click()
+            calls = page.evaluate("window.imageSaveCalls")
+            write, = [call for call in calls if call["cmd"] == "image_save_write"]
+            assert bytes(write["bytes"]) == PNG and write["name"] == "蓝色杯子.png"
+            assert calls[-1] == {"cmd": "image_save_reveal", "id": write["id"]}
+
+            thumb.click()
+            lightbox = page.get_by_role("dialog", name="Image preview")
+            lightbox.get_by_role("button", name="Save Image To…").click()
+            expect(folder).to_contain_text("/fixture/Project assets")
+            name.fill("蓝色杯子")
+            save.click()
+            conflict = page.get_by_role("dialog", name="An image with this name already exists")
+            keep = conflict.get_by_role("button", name="Keep both")
+            expect(keep).to_be_focused()
+            keep.click()
+            expect(page.get_by_text("Saved 蓝色杯子 (2).png to /fixture/Project assets")).to_be_visible()
+            expect(lightbox).to_be_visible()
+            assert [x["mode"] for x in page.evaluate("window.imageSaveCalls") if x["cmd"] == "image_save_write"] == ["new", "new", "copy"]
+            page.keyboard.press("Escape")
+            expect(lightbox).to_have_count(0)
+
+            page.reload()
+            page.locator(".nav-item.group", has_text=title).click()
+            image.click(button="right")
+            save_image.click()
+            page.evaluate("window.imageSaveFailure = true")
+            name.fill("Retry fixture")
+            save.click()
+            expect(save_dialog.get_by_role("alert")).to_contain_text("fixture permission denied")
+            expect(name).to_have_value("Retry fixture")
+            page.evaluate("window.imageSaveFailure = false")
+            save.click()
+            expect(page.get_by_text("Saved Retry fixture.png to /fixture/Pictures")).to_be_visible()
+
+            filename = "上传原名.png"
+            page.locator('input[type="file"]').first.set_input_files({
+                "name": filename, "mimeType": "image/png", "buffer": PNG,
+            })
+            expect(page.get_by_alt_text(filename)).to_be_visible()
+            composer.fill("An uploaded image fixture")
+            composer.press("Enter")
+            expect(page.get_by_text("Image is ready.", exact=True)).to_have_count(2, timeout=15_000)
+            uploaded = page.get_by_role("button", name=f"Open preview {filename}")
+            expect(uploaded).to_be_visible()
+            page.reload()
+            page.locator(".nav-item.group", has_text=title).click()
+            uploaded.click(button="right")
+            save_image.click()
+            expect(name).to_have_value("上传原名")
+            save.click()
+            expect(page.get_by_text("Saved 上传原名.png to /fixture/Pictures")).to_be_visible()
+            uploaded_write = [x for x in page.evaluate("window.imageSaveCalls") if x["cmd"] == "image_save_write"]
+            assert len(uploaded_write) == 1 and bytes(uploaded_write[0]["bytes"]) == PNG
+            assert legacy == []
+            browser.close()
+    finally:
+        smoke._stop(proc, log)

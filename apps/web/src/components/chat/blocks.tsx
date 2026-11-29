@@ -48,7 +48,8 @@ import { cleanAgentText, splitInlineWidgets } from "./blocks/inlineWidgets";
 import { processGroups } from "./blocks/processGroups";
 import { LlmCallLine } from "./blocks/llmCallLine";
 import { TaskEventBand } from "./TaskCard";
-import { imageUrl, ImageGallery } from "./blocks/media";
+import { chatImageSource, ImageGallery, Lightbox } from "./blocks/media";
+import type { ChatImageSource } from "@/lib/desktopImageSave";
 import { ContextBlocks } from "./blocks/sources";
 import { fmtClock } from "@/lib/devswap/stats";
 
@@ -107,7 +108,6 @@ export { FileChips, SkillChips } from "./blocks/chips";
 export { WidgetBlock, WorkflowBlock } from "./blocks/widgets";
 export { ToolBlock, ThinkingBlock } from "./blocks/toolBlocks";
 export { imageUrl, ImageGallery } from "./blocks/media";
-import { Lightbox } from "./blocks/media";
 
 /** 附件型 ref（file/doc）：点击时把 ref_id 登记进文件注册表（老会话的历史
  *  ref 从未注册过；live 转向在 ref.emit 时已注册，这里幂等命中）再走和
@@ -472,12 +472,12 @@ export function InnerBlocks({
     const last = i === contentEnd;
     if (b.kind === "image") {
       // Group consecutive images into one gallery.
-      const urls: string[] = [];
+      const images: ChatImageSource[] = [];
       while (i < blocks.length && blocks[i].kind === "image") {
-        urls.push(imageUrl(blocks[i] as Extract<Block, { kind: "image" }>));
+        images.push(chatImageSource(blocks[i] as Extract<Block, { kind: "image" }>));
         i++;
       }
-      out.push(<ImageGallery key={key++} urls={urls} />);
+      out.push(<ImageGallery key={key++} images={images} />);
       continue;
     }
     if (b.kind === "text") {
@@ -640,7 +640,7 @@ export function UserBlocks({ blocks }: { blocks: Block[] }) {
   const skills = blocks.flatMap((block, index) => block.kind === "skill" ? [{ block, index }] : []);
   const imgs = blocks
     .filter((b): b is Extract<Block, { kind: "image" }> => b.kind === "image")
-    .map(imageUrl);
+    .map(chatImageSource);
   const texts = blocks.flatMap((block, index) => block.kind === "text" ? [{ text: block.text, index }] : []);
   // The user's own request rides the skill block on slash-skill turns.
   const skillTexts = skills.flatMap(({ block, index }) => block.text ? [{ text: block.text, index }] : []);
@@ -648,7 +648,7 @@ export function UserBlocks({ blocks }: { blocks: Block[] }) {
     <>
       <FileChips files={files.map(({ block }) => block)} blockIndexes={files.map(({ index }) => index)} />
       <SkillChips skills={skills.map(({ block }) => block)} blockIndexes={skills.map(({ index }) => index)} />
-      {imgs.length > 0 && <ImageGallery urls={imgs} />}
+      {imgs.length > 0 && <ImageGallery images={imgs} />}
       {[...texts, ...skillTexts].map(({ text: t, index }) => {
         // worker 代答信封（2026-11-21 中断透传）：整段折卡片，信封外的
         // 普通文本照旧 MentionText。解析失败（未知变体）时 items 为空，
@@ -746,7 +746,7 @@ export function SteerBand({ block }: { block: Extract<Block, { kind: "steer" }> 
   // 忙时 worker 代答信封经 steer 边界注入（relay._inject_result）：信封抽出
   // 折卡片（与 UserBlocks 同一组件），剩余文本走 IIFE 内原有 fold 逻辑。
   const parsed = parseWorkerQuestions(block.text ?? "");
-  const allImgUrls = (block.images ?? []).map(steerImgUrl).filter(Boolean);
+  const steerImages = (block.images ?? []).map(img => ({ url: steerImgUrl(img), name: img.name })).filter(img => img.url);
   // Deliberately NOT the thinking block's shape or colour: that block is violet
   // with a header ROW of its own (blocks.tsx ThinkingBlock), and an early
   // version of this band copied both — it read as a second thinking panel and
@@ -826,7 +826,7 @@ export function SteerBand({ block }: { block: Extract<Block, { kind: "steer" }> 
                 title={img.name}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setLb(allImgUrls.indexOf(url));
+                  setLb(steerImages.findIndex(img => img.url === url));
                 }}
                 className="h-4 w-4 shrink-0 cursor-zoom-in rounded border border-orange/40 object-cover transition-transform hover:scale-125"
               />
@@ -867,9 +867,9 @@ export function SteerBand({ block }: { block: Extract<Block, { kind: "steer" }> 
           )}
         </span>
       )}
-      {lb !== null && allImgUrls.length > 0 && (
+      {lb !== null && steerImages.length > 0 && (
         <Lightbox
-          urls={allImgUrls}
+          images={steerImages}
           index={lb}
           onClose={() => setLb(null)}
           onNav={(i: number) => setLb(i)}

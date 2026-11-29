@@ -48,7 +48,7 @@ function NoticeCard({ n }: { n: Notice }) {
       aria-live={n.level === "error" ? "assertive" : "polite"}
       onMouseEnter={() => pauseNotice(n.id)}
       onMouseLeave={() => resumeNotice(n.id)}
-      className={`pointer-events-auto flex w-[340px] gap-2.5 overflow-hidden rounded-xl border border-line bg-card2 py-2.5 pl-0 pr-2.5 text-xs leading-relaxed text-txt shadow-lg transition-all duration-[180ms] ease-out ${
+      className={`pointer-events-auto flex w-[340px] max-w-[calc(100vw_-_24px)] gap-2.5 overflow-hidden rounded-xl border border-line bg-card2 py-2.5 pl-0 pr-2.5 text-xs leading-relaxed text-txt shadow-lg transition-all duration-[180ms] ease-out ${
         n.entered ? "translate-y-0 opacity-100" : "translate-y-1 opacity-0"
       }`}
     >
@@ -102,10 +102,10 @@ function NoticeCard({ n }: { n: Notice }) {
   );
 }
 
-export function NoticeHost() {
+export function NoticeHost({ kind }: { kind?: string }) {
   const [items, setItems] = useState<Notice[]>([]);
 
-  useEffect(() => subscribeNotices(setItems), []);
+  useEffect(() => subscribeNotices(list => setItems(kind ? list.filter(item => item.kind === kind) : list)), [kind]);
 
   // Esc 关闭最上一条；输入框内不拦截（不抢用户的 Esc）。
   useEffect(() => {
