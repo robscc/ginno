@@ -499,20 +499,22 @@ return (
             <span>{tc("stream.interrupted")}</span>
           </div>
         )}
+        {(hasInner || streaming) && (
+          <InnerBlocks
+            blocks={hasInner ? blocks : []}
+            foldProcess
+            onInspectProcess={onInspectProcess}
+            streaming={streaming}
+            onFileLink={onFileLink}
+            offline={connLost}
+            parked={parkedTurn}
+            isLatestTurn={isLatestTurn}
+            onAnswerQuestion={onAnswerQuestion}
+            questionLive={questionLive}
+          />
+        )}
         {hasInner ? (
           <>
-            <InnerBlocks
-              blocks={blocks}
-              foldProcess
-              onInspectProcess={onInspectProcess}
-              streaming={streaming}
-              onFileLink={onFileLink}
-              offline={connLost}
-              parked={parkedTurn}
-              isLatestTurn={isLatestTurn}
-              onAnswerQuestion={onAnswerQuestion}
-              questionLive={questionLive}
-            />
             {/* 尾部等待行：右下角小字+wave dots（2026-11-04 二次反馈：去掉
                 外框胶囊，只留与 turn_meta 同语言的轻量文字）。dev-swap 运行
                 期间升级为进度态（§4），超 P90 琥珀；发起 turn 已结束也由

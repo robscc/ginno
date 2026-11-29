@@ -994,6 +994,28 @@ body.ginno-card-dragging * {
   will-change: left, top;
 }
 
+/* The typewriter paints the newest Markdown text in place. Highlight colors
+   inherit the underlying prose/link color in either theme. */
+@media (prefers-reduced-motion: no-preference) {
+  ::highlight(ginno-typing-pending) { color: transparent; }
+  ::highlight(ginno-typing-soft) { color: color-mix(in srgb, currentColor 72%, transparent); }
+  ::highlight(ginno-typing-warm) { color: color-mix(in srgb, currentColor 90%, transparent); }
+  .stream-typing-caret:not([hidden]) {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 1.5px;
+    border-radius: 2px;
+    background: rgb(var(--accent) / 0.75);
+    pointer-events: none;
+    user-select: none;
+    animation: stream-caret-breathe 1.4s ease-in-out infinite alternate;
+  }
+}
+@keyframes stream-caret-breathe {
+  from { opacity: 0.9; }
+  to { opacity: 0.45; }
+}
+
 /* Cmd+F 会话内搜索（session-find-bar-design §5.2）——CSS Custom Highlight API */
 ::highlight(find-hit) {
   background-color: rgb(234 179 8 / 0.25);
