@@ -302,6 +302,7 @@
         "read": "Read {count}",
         "edit": "Edited {count}",
         "command": "Commands {count}",
+        "skill": "Skill uses {count}",
         "other": "Other {count}",
         "reviewed": "Thinking summaries",
         "reports": "{count} subagent reports",

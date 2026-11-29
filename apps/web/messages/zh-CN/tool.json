@@ -8,6 +8,7 @@
       "glob_files": "搜索文件中",
       "grep_files": "搜索内容中",
       "bash": "执行命令中",
+      "use_skill": "使用技能",
       "delegate_agent": "转交外部代理中",
       "parse_document": "解析文档中"
     },

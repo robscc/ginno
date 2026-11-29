@@ -80,7 +80,7 @@ export function ProcessFold({
   const failureTitle = failed ? tc("process.failedCount", { count: failed }) : "";
   const stats = active
     ? (failed ? "" : tc("process.completedCount", { count: succeeded }))
-    : (["read", "edit", "command", "other"] as const).flatMap((key) =>
+    : (["read", "edit", "command", "skill", "other"] as const).flatMap((key) =>
       categoryCounts[key] ? [tc(`process.${key}`, { count: categoryCounts[key] })] : [],
     ).join(" · ");
 

@@ -1,11 +1,13 @@
 """Operation accents follow the transcript and its motion preferences."""
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from playwright.sync_api import expect
 from test_packaged_ui_transcript_event_rows import (
     app as app,
     capture_socket,
     open_session,
+    save_messages,
     send_frame,
     wait_for_session_socket,
 )
@@ -134,3 +136,33 @@ def test_operation_flow_can_be_paused_and_waiting_is_static(app):
     prompt = page.locator('[data-operation-state="waiting"]').filter(has_text="Permission required")
     _expect_edge(prompt, "waiting", "rgb(255, 225, 164)")
     expect(prompt.get_by_role("button", name="Allow", exact=True)).to_be_enabled()
+
+
+@pytest.mark.parametrize(("app", "summary", "label"), [
+    ("zh-CN", "命令 4 · 使用技能 1", "使用技能"),
+    ("en", "Commands 4 · Skill uses 1", "Using skill"),
+], indirect=["app"])
+def test_skill_invocation_category_and_detail(app, summary, label):
+    page, port, sid = _open_transcript(app)
+    calls = [{"id": f"cmd-{i}", "name": "bash", "args": {"command": "pwd"}} for i in range(4)]
+    calls.append({"id": "skill", "name": "use_skill", "args": {"name": "ui-ux-pro-max"}})
+
+    def check_fold():
+        fold = page.locator("[data-process-fold]")
+        header = fold.locator(":scope > button")
+        expect(header.get_by_text(summary, exact=True)).to_be_visible()
+        header.press("Enter")
+        expect(fold.locator("[data-reveal-record]").get_by_text(label, exact=True)).to_have_count(1)
+        expect(fold.get_by_text("ui-ux-pro-max", exact=False)).to_be_visible()
+
+    send_frame(page, sid, "turn.start", turn_id="skill-turn", agent_id="dev")
+    for call in calls:
+        send_frame(page, sid, "tool.start", id=call["id"], name=call["name"])
+        send_frame(page, sid, "tool.args", id=call["id"], preview=next(iter(call["args"].values())))
+        send_frame(page, sid, "tool.end", id=call["id"], name=call["name"], content="OK")
+    check_fold()
+    save_messages(sid, [HumanMessage(content="Use a skill"), AIMessage(content="", tool_calls=calls),
+                         *(ToolMessage(tool_call_id=call["id"], content="OK") for call in calls),
+                         AIMessage(content="Done")])
+    open_session(page, port, sid)
+    check_fold()

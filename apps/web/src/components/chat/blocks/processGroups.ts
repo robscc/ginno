@@ -60,11 +60,12 @@ function toolCategory(name: string) {
   if (/^(read_file|glob_files|grep_files|list_files|parse_document)$/.test(name)) return "read";
   if (/^(edit_file|write_file)$/.test(name)) return "edit";
   if (name === "bash") return "command";
+  if (name === "use_skill") return "skill";
   return "other";
 }
 
 export function processStatus(blocks: readonly Block[], streaming: boolean, tail: boolean) {
-  const categoryCounts = { read: 0, edit: 0, command: 0, other: 0 };
+  const categoryCounts = { read: 0, edit: 0, command: 0, skill: 0, other: 0 };
   const pending: Tool[] = [];
   let receiving = false;
   let succeeded = 0;

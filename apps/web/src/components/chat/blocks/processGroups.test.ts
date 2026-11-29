@@ -33,10 +33,18 @@ describe("process groups", () => {
     const pending = tool("bash", { pending: true });
     const blocks = [summary, tool("read_file"), tool("read_file"), tool("edit_file"), pending, pending];
     expect(processStatus(blocks, true, true)).toEqual({
-      categoryCounts: { read: 2, edit: 1, command: 0, other: 0 }, pending: [pending, pending],
+      categoryCounts: { read: 2, edit: 1, command: 0, skill: 0, other: 0 }, pending: [pending, pending],
       succeeded: 3, failed: 0, thinking: false, compact: true, reports: 0, planUpdates: 0, plan: null,
     });
     expect(processStatus([summary, tool("read_file")], false, true).compact).toBe(false);
+  });
+
+  it("counts skill invocations separately from commands and other tools", () => {
+    const pending = tool("use_skill", { pending: true });
+    const calls = [tool("bash"), tool("use_skill"), tool("use_skill", { failed: true }), tool("unknown"), pending];
+    expect(processStatus(calls, true, true)).toMatchObject({
+      categoryCounts: { command: 1, skill: 2, other: 1 }, succeeded: 3, failed: 1, pending: [pending],
+    });
   });
 
   it("counts both results of a mixed command group and excludes pending calls", () => {

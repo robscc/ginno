@@ -302,6 +302,7 @@
         "read": "读取 {count}",
         "edit": "修改 {count}",
         "command": "命令 {count}",
+        "skill": "使用技能 {count}",
         "other": "其他 {count}",
         "reviewed": "思考摘要",
         "reports": "{count} 份子代理回报",
