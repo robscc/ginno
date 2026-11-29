@@ -366,6 +366,10 @@ def _is_transient_model_error(exc: BaseException) -> bool:
         seen.add(id(e))
         if isinstance(e, RuntimeError) and "model/stream stall" in str(e):
             return True  # CHUNK_TIMEOUT_S watchdog (see chunked_stream)
+        # LangChain's Responses streaming adapter raises ValueError(repr(error))
+        # for in-band server failures, where no HTTP status or transport cause remains.
+        if isinstance(e, ValueError) and re.match(r"^ResponseError\(code=['\"]server_error['\"],", str(e)):
+            return True
         if any(cls.__name__ in _TRANSIENT_EXC_NAMES for cls in type(e).__mro__):
             return True
         sc = getattr(e, "status_code", None)

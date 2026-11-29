@@ -68,6 +68,7 @@ def test_stream_frames_and_display_boundaries(app, tmp_path):
     send_frame(page, sid, "permission.request", tool="display-permission-sentinel", args={})
     expect(page.get_by_text("display-permission-sentinel", exact=True)).to_be_visible()
     expect(page.get_by_text(f"{body} before permission", exact=True)).to_be_visible()
+    assert not page.evaluate("CSS.highlights.has('ginno-typing-pending')")
     send_frame(page, sid, "token.delta", turn_id="display-turn", content="before finish")
     send_frame(page, sid, "message.end", turn_id="display-turn", origin="schedule")
     finished = f"{body} before permission before finish"
@@ -83,6 +84,7 @@ def test_stream_frames_and_display_boundaries(app, tmp_path):
     expect(page.get_by_text("visible-to-hidden", exact=True)).to_be_visible()
     send_frame(page, sid, "token.delta", turn_id="hidden-turn", content="still streaming")
     expect(page.get_by_text("visible-to-hidden still streaming", exact=True)).to_be_visible()
+    assert page.evaluate("[...(CSS.highlights.get('ginno-typing-pending') ?? [])].every(r => r.collapsed)")
     page.evaluate("delete document.hidden")
 
     # Capture a late frame even after cancel, then return to the old session
@@ -117,3 +119,80 @@ def test_stream_frames_and_display_boundaries(app, tmp_path):
     expect(page.get_by_text(
         "visible-to-hidden still streaming old-session-only before disconnect", exact=True,
     )).to_be_visible()
+
+
+def test_chinese_typing_catches_up_without_rebuilding_markdown(app):
+    page, port, sid = app
+    page.emulate_media(reduced_motion="reduce")
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "turn.start", turn_id="typing-turn", agent_id="dev")
+    send_frame(page, sid, "token.delta", content="开头。")
+    text = page.locator("[data-chat-scroll] .selectable").filter(has_text="开头。")
+    expect(text).to_be_visible()
+    # Hold only rAF deliveries. Let React and the browser perform a real paint
+    # between steps; the presentation clock advances by exactly 16 ms per step.
+    page.evaluate('''() => {
+        const nextPaint = window.requestAnimationFrame.bind(window);
+        const cancel = window.cancelAnimationFrame.bind(window);
+        let time = performance.now();
+        let serial = 0;
+        const held = new Map();
+        Object.defineProperty(performance, 'now', {configurable: true, value: () => time});
+        window.requestAnimationFrame = fn => { held.set(--serial, fn); return serial; };
+        window.cancelAnimationFrame = id => id < 0 ? held.delete(id) : cancel(id);
+        window.stepTyping = async () => {
+            time += 16;
+            const tasks = [...held.values()];
+            held.clear();
+            tasks.forEach(fn => fn(time));
+            await new Promise(resolve => nextPaint(resolve));
+        };
+    }''')
+    page.emulate_media(reduced_motion="no-preference")
+    caret = text.locator(".stream-typing-caret")
+    expect(caret).to_be_visible()
+    burst = "同一段回复会随着新文字到来逐渐加速。" * 5
+    emoji = "👩‍💻"
+    send_frame(page, sid, "token.delta", content=f"{emoji}**{burst}**")
+    page.evaluate("window.stepTyping()")
+    expect(text.locator("strong")).to_have_text(burst)
+    result = text.evaluate('''async (root) => {
+        const bold = root.querySelector('strong');
+        const all = root.textContent;
+        const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+        const count = value => [...graphemes.segment(value)].length;
+        const visible = () => {
+            const ink = CSS.highlights.get('ginno-typing-pending');
+            const pending = ink ? [...ink].map(range => range.toString()).join('') : '';
+            return count(all.slice(0, all.length - pending.length));
+        };
+        const samples = [visible()];
+        for (let i = 1; i <= 50; i++) {
+            await window.stepTyping();
+            if (i % 3 === 0) samples.push(visible());
+        }
+        return {samples, total: count(all), end: visible(), sameNode: root.querySelector('strong') === bold};
+    }''')
+    print("typing glyphs every 48 ms:", result)
+    first, second, third = result['samples'][:3]
+    assert first == len("开头。") + 1  # the new emoji, following the already visible prefix
+    assert third - second > second - first > 0
+    assert result['samples'] == sorted(result['samples'])
+    assert result['end'] == result['total'] and result['sameNode']
+    expect(caret).to_be_visible()
+    assert caret.evaluate('el => el.getAttribute("aria-hidden") === "true" && getComputedStyle(el).position === "absolute"')
+
+    send_frame(page, sid, "token.delta", content="新的段落。" * 12)
+    page.evaluate("window.stepTyping()")
+    page.emulate_media(reduced_motion="reduce")
+    expect(caret).to_be_hidden()
+    assert page.evaluate("[...CSS.highlights.get('ginno-typing-pending')].every(range => range.collapsed)")
+    page.emulate_media(reduced_motion="no-preference")
+    send_frame(page, sid, "token.delta", content="正在写入的末尾。" * 12)
+    page.evaluate("window.stepTyping()")
+    send_frame(page, sid, "turn.stopped", turn_id="typing-turn")
+    expect(page.locator(".stream-typing-caret")).to_have_count(0)
+    expect(text).to_contain_text("正在写入的末尾。" * 12)
+    assert not page.evaluate("CSS.highlights.has('ginno-typing-pending')")

@@ -601,6 +601,12 @@ export interface FilePreviewColumn {
 }
 
 // Tables → paginated grid; documents → markdown. Discriminated by `kind`.
+export interface ZipPreviewEntry {
+  path: string;
+  directory: boolean;
+  size: number;
+}
+
 export interface FilePreview {
   ok: boolean;
   error?: string;
@@ -614,6 +620,8 @@ export interface FilePreview {
   total_rows?: number;
   offset?: number;
   limit?: number;
+  zip_entries?: ZipPreviewEntry[];
+  zip_omitted?: number;
   // document kinds:
   markdown?: string;
   metadata?: Record<string, unknown>;

@@ -193,6 +193,7 @@ class StallOnceModel(BaseChatModel):
     """
 
     calls: int = 0
+    fail_in_band: bool = False
 
     @property
     def _llm_type(self) -> str:
@@ -205,6 +206,8 @@ class StallOnceModel(BaseChatModel):
         self.calls += 1
         if self.calls == 1:
             yield ChatGenerationChunk(message=AIMessageChunk(content="partial "))
+            if self.fail_in_band:
+                raise ValueError("ResponseError(code='server_error', message='ChatGPT: connection lost mid-reply (unexpected EOF)')")
             await asyncio.sleep(30)  # abandoned by the watchdog; yields the loop
             yield ChatGenerationChunk(message=AIMessageChunk(content="never"))
         yield ChatGenerationChunk(message=AIMessageChunk(content="recovered"))
@@ -216,11 +219,12 @@ class StallOnceModel(BaseChatModel):
         return ChatGeneration(message=AIMessage(content="recovered"))
 
 
-def test_stall_auto_retry_recovers(client, patch_build_model, monkeypatch):
+@pytest.mark.parametrize("fail_in_band", [False, True], ids=["watchdog", "responses-server-error"])
+def test_stall_auto_retry_recovers(client, patch_build_model, monkeypatch, fail_in_band):
     """Transient stall -> automatic checkpoint retry with backoff -> turn
     COMPLETES without ever surfacing an error card (2026-09-29 incident:
     SSL bad-record-mac + 180s prefill stall killed a healthy turn twice)."""
-    model = StallOnceModel()
+    model = StallOnceModel(fail_in_band=fail_in_band)
     patch_build_model(model)
     monkeypatch.setattr("ginno_runtime.api.stream.CHUNK_TIMEOUT_S", 2.0)
     monkeypatch.setattr("ginno_runtime.api.stream.AUTO_RETRY_BACKOFF_S", (0.3, 0.6))

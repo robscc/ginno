@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, Download, FileDown, FileX2, Loader2, RefreshCw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileDown, FileX2, FolderOpen, Loader2, RefreshCw, X } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import { isDesktop } from "@/lib/desktop";
 import type { FilePreview } from "@/lib/types";
 import type { PreviewFile } from "@/lib/store";
 import { Markdown } from "./Markdown";
+import { useDesktopImageActions } from "./blocks/useDesktopImageActions";
+import { ZipPreview } from "./ZipPreview";
 import { useEscClose } from "@/lib/useEscClose";
 
 const PAGE = 100;
@@ -200,6 +202,7 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
 }) {
   const t = useTranslations("composer");
   const tf = useTranslations("composer.fileFailure");
+  const imageT = useTranslations("chat.imageSave");
   const { id, kind, mtime } = file;
   const requestId = useRef(0);
   const invalidate = useCallback(() => { requestId.current++; }, []);
@@ -215,6 +218,7 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
   const [image, setImage] = useState<{ url: string; request: number } | null>(null);
   const noteTimer = useRef<number | null>(null);
+  const imageActions = useDesktopImageActions(kind === "image" ? { url: "", fileId: id, name: file.name } : null);
 
   // 预览打开时按 Esc 关闭（统一 hook；与页签 ←/→ 翻页不冲突）。
   const close = useCallback(() => {
@@ -403,15 +407,16 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
               </span>
             )}
             <button
-              onClick={() => void save("raw")}
+              onClick={e => imageActions.enabled ? imageActions.openSave(e.currentTarget) : void save("raw")}
               disabled={busy !== null}
-              title={t("sheet.downloadOriginal")}
+              title={imageActions.enabled ? imageT("action") : t("sheet.downloadOriginal")}
+              aria-label={imageActions.enabled ? imageT("action") : undefined}
               className="rounded-lg p-1.5 text-muted hover:bg-card hover:text-txt disabled:opacity-40"
             >
               {busy === "raw" ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <Download className="h-4 w-4" />
+                imageActions.enabled ? <FolderOpen className="h-4 w-4" /> : <Download className="h-4 w-4" />
               )}
             </button>
             {isTable && (
@@ -505,13 +510,16 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
                 key={rawVersion}
                 src={image.url}
                 alt={file.name}
-                className="max-h-[75vh] max-w-full rounded-lg object-contain"
+                tabIndex={imageActions.enabled ? 0 : undefined}
+                {...imageActions.menuProps}
+                className="max-h-[75vh] max-w-full rounded-lg object-contain focus-visible:outline-violet"
                 onError={() => {
                   if (image.request === requestId.current) setErr(t("sheet.imageDecodeFailed"));
                 }}
               />
             </div>
           )}
+          {imageActions.overlays}
           {pv && isTable && showPayload && (
             <table className="selectable w-full border-collapse text-xs">
               <thead className="sticky top-0 z-10 bg-card2">
@@ -538,6 +546,9 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
                 ))}
               </tbody>
             </table>
+          )}
+          {pv?.kind === "zip" && showPayload && (
+            <ZipPreview key={rawVersion} entries={pv.zip_entries ?? []} omitted={pv.zip_omitted ?? 0} />
           )}
           {pv && !isTable && showPayload && pv.markdown !== undefined && (
             <div className="px-5 py-4">

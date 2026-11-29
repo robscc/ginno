@@ -43,6 +43,7 @@ mod badge;
 mod code_cmds;
 mod common;
 mod dev_swap;
+mod image_save;
 mod keep_awake;
 mod menu;
 mod notify;
@@ -152,6 +153,10 @@ pub fn run() {
             code_cmds::code_reveal,
             code_cmds::code_open_external,
             code_cmds::code_trash,
+            image_save::image_save_folder,
+            image_save::image_save_cancel,
+            image_save::image_save_write,
+            image_save::image_save_reveal,
             keep_awake::set_keep_awake,
             keep_awake::get_keep_awake,
             dev_swap::finish_dev_swap
@@ -321,6 +326,7 @@ pub fn run() {
                 );
             }
             app.manage(RuntimeProcess(Mutex::new(None)));
+            app.manage(image_save::ImageSaveState::default());
             app.manage(RestartLock(Mutex::new(())));
             app.manage(KeepAwake(Mutex::new(None)));
 

@@ -23,6 +23,7 @@
  *     a session, so both windows see (and may answer) the same stream.
  */
 
+import { NoticeHost } from "@/components/notice/NoticeHost";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { invoke } from "@tauri-apps/api/core";
@@ -477,6 +478,9 @@ export function PinApp() {
           )}
         </div>
       )}
+      <div className="pointer-events-none fixed bottom-3 right-3 z-[60]">
+        <NoticeHost kind="image-save" />
+      </div>
     </div>
   );
 }

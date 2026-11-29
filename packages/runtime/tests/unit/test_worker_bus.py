@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -427,8 +428,6 @@ async def test_digest_failure_matches_turn_and_dedupes_each_attempt(monkeypatch,
     secret = "sk-" + "a" * 25
     error = {"turn_id": "t1", "at": 100, "message": f"Rejected key {secret}"}
     _session_meta_patch(SLUG, "worker", {"last_error": error})
-    from unittest.mock import AsyncMock
-
     excerpt = AsyncMock(return_value="New progress")
     monkeypatch.setattr(ww, "_last_assistant_excerpt", excerpt)
     await worker_bus.on_turn_settled_hook("worker", "t1")
@@ -766,3 +765,106 @@ def test_worker_result_text_via_file_attrs():
     t2 = ww._worker_result_text("W1", meta, "running", digest="body")
     assert "via_file" not in t2
     assert 'file="' not in t2
+
+
+async def test_cancel_subscription_removes_only_this_pair(client, monkeypatch, inject_calls):
+    from ginno_runtime.session_links import linked_report, stamp_link
+
+    for sid in ("caller", "other", "target", "unrelated"):
+        _put_meta(SLUG, _main_meta(sid))
+    await ww.watch_worker("caller", "target", "digest")
+    await ww.watch_worker("other", "target", "digest")
+    await ww.watch_worker("caller", "unrelated", "digest")
+    stamp_link("caller", "target", "assigned")
+    for origin, kind in [("target", "digest"), ("target", "assign"), ("unrelated", "digest")]:
+        tag = {"ginno_worker_msg": {"from": origin, "kind": kind}}
+        sched._PENDING_INJECTIONS.setdefault("caller", []).append({"extra": tag})
+        server_shared.steer_enqueue("caller", {"steer_id": f"{origin}-{kind}", "extra_kwargs": tag})
+
+    url = "/api/sessions/caller/subscriptions/target"
+    response = client.delete(url)
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "watched": False, "target": "target", "removed": 1}
+    assert client.delete(url).json()["removed"] == 0
+    assert {entry["id"] for entry in linked_report("target")["incoming"]} == {"other"}
+    assert {entry["id"]: entry["rel"] for entry in linked_report("caller")["members"]} == {
+        "target": "assigned", "unrelated": "watching",
+    }
+    assert [e["steer_id"] for e in server_shared._STEER_STASH["caller"]] == ["target-assign", "unrelated-digest"]
+    assert [e["extra"]["ginno_worker_msg"]["kind"] for e in sched._PENDING_INJECTIONS["caller"]] == ["assign", "digest"]
+    ww._WATCHED.clear()
+    ww.reconcile_subscriptions()
+    monkeypatch.setattr(ww, "_last_assistant_excerpt", AsyncMock(return_value="new update"))
+    await ww.on_turn_settled_hook("target")
+    assert [item["sub"] for item in inject_calls] == ["other"]
+    assert client.delete("/api/sessions/caller/subscriptions/does-not-exist").status_code == 404
+
+
+async def test_cancel_during_excerpt_cannot_resurrect_watch(monkeypatch, inject_calls):
+    for sid in ("caller", "target"):
+        _put_meta(SLUG, _main_meta(sid))
+    await ww.watch_worker("caller", "target", "digest")
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def excerpt(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return "outdated update"
+
+    monkeypatch.setattr(ww, "_last_assistant_excerpt", excerpt)
+    digest = asyncio.create_task(ww.on_turn_settled_hook("target"))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        tool = next(t for t in build_worker_tools("caller", SLUG) if t.name == "watch_worker")
+        result = json.loads(await tool.ainvoke({"target": "main-target", "want": "cancel"}))
+        assert result["removed"] == 1 and not result["watched"]
+        assert "target" not in ww._WATCHED
+        assert not (_find_meta("caller")[0].get("linked_auto") or [])
+        # Re-subscribing in the same second must not revive a previously prepared digest.
+        await ww.watch_worker("caller", "target", "digest")
+    finally:
+        release.set()
+        await asyncio.wait_for(digest, 2)
+    assert not inject_calls
+    await ww.on_turn_settled_hook("target")
+    assert [item["sub"] for item in inject_calls] == ["caller"]
+
+
+async def test_failed_digest_respects_cancel_and_resubscribe(inject_calls, pushed_events):
+    for sid in ("caller", "other", "target"):
+        _put_meta(SLUG, _main_meta(sid))
+    for subscriber in ("caller", "other"):
+        await ww.watch_worker(subscriber, "target", "digest")
+    error = {"turn_id": "failed-turn", "at": 100, "message": "First failure"}
+    _session_meta_patch(SLUG, "target", {"last_error": error})
+    async def settle(prepared):
+        prepared.set()
+        await ww.on_turn_settled_hook("target", "failed-turn")
+
+    # Let the failure snapshot see the old subscriptions. The queued cancel
+    # and re-register run before the snapshot can claim the delivery lock.
+    prepared = asyncio.Event()
+    async with ww._delivery_lock("target"):
+        cancel = asyncio.create_task(ww.cancel_subscription("caller", "target"))
+        rewatch = asyncio.create_task(ww.watch_worker("caller", "target", "digest"))
+        digest = asyncio.create_task(settle(prepared))
+        await asyncio.wait_for(prepared.wait(), 2)
+        assert not digest.done()
+    removed, registered, _ = await asyncio.wait_for(asyncio.gather(cancel, rewatch, digest), 2)
+    assert removed["removed"] == 1 and registered["watched"]
+    receipt, = inject_calls
+    assert receipt["sub"] == "other" and "First failure" in receipt["text"]
+
+    # The new watch receives future failures, and concurrent calls for one
+    # attempt can each claim a given subscriber only once.
+    _session_meta_patch(SLUG, "target", {"last_error": {**error, "at": 101, "message": "Retry failure"}})
+    pending = [asyncio.Event(), asyncio.Event()]
+    async with ww._delivery_lock("target"):
+        retry = [asyncio.create_task(settle(event)) for event in pending]
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in pending)), 2)
+        assert all(not task.done() for task in retry)
+    await asyncio.wait_for(asyncio.gather(*retry), 2)
+    assert sorted(item["sub"] for item in inject_calls[1:]) == ["caller", "other"]
+    assert all("Retry failure" in item["text"] for item in inject_calls[1:])
+    progress = [event for event in pushed_events if event["event"] == "worker.progress"]
+    assert [event["payload"]["error"] for event in progress] == ["First failure", "Retry failure", "Retry failure"]

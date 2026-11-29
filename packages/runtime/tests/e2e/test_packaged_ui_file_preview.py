@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from zipfile import ZipFile
 
 import pytest
 import test_packaged_ui_tasks_overview as smoke
@@ -272,3 +273,26 @@ def test_rapid_pages_sheet_and_file_switch(preview_page, tmp_path, record_proper
     paths = page.evaluate("window.previewGate.requests.map(request => request.path)")
     assert paths[:6] == [paths[0]] * 6
     assert paths[-1] != paths[0]
+
+
+def test_zip_preview_expands_archive_folders(preview_page, tmp_path):
+    from playwright.sync_api import expect
+
+    path = tmp_path / "source.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("src/main.py", b"abc")
+        archive.writestr("empty/", b"")
+        archive.writestr("readme.txt", b"readme")
+    page = preview_page
+    (chip,) = _attach(page, [path])
+    chip.click()
+    tree = _viewer(page).get_by_role("region", name="ZIP contents")
+    expect(tree.get_by_text("readme.txt", exact=True)).to_be_visible()
+    expect(tree.get_by_text("empty", exact=True)).to_be_visible()
+    expect(tree.get_by_text("main.py", exact=True)).to_have_count(0)
+    folder = tree.locator("summary").filter(has_text="src")
+    folder.press("Enter")
+    expect(tree.get_by_text("main.py", exact=True)).to_be_visible()
+    expect(tree.get_by_text("3 byte", exact=True)).to_be_visible()
+    folder.click()
+    expect(tree.get_by_text("main.py", exact=True)).to_have_count(0)

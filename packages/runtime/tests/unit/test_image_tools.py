@@ -2,12 +2,14 @@
 
 import base64
 import json
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 
 import httpx
 import pytest
 
-from ginno_runtime import providers, server_shared, usage_store
+from ginno_runtime import paths, providers, server_shared, usage_store
 from ginno_runtime.files import get_registry
 from ginno_runtime.files.images import parse_images_marker
 from ginno_runtime.files.registry import reset_registries
@@ -161,3 +163,84 @@ async def test_server_failure_sends_only_one_generation_request(responses_model)
             await generate.ainvoke({"prompt": "An orange circle"})
     assert requests == [{"model": "codex/gpt-image-2", "prompt": "An orange circle", "n": 1}]
     assert usage_store.query_requests(session_id="image-session")["total"] == 0
+
+
+@pytest.mark.parametrize("selection", ["first", "latest", "id", "name"])
+async def test_reference_edit_uploads_selected_original_and_records_usage(responses_model, selection):
+    model = responses_model(enable_image_generation=True, image_generation_model="codex/gpt-image-2")
+    registry = get_registry("default")
+    folder = paths.session_files_dir("default", "image-session") / "generated"
+    folder.mkdir(parents=True)
+    originals = [folder / f"generated-{i:032x}.png" for i in (1, 2)]
+    for i, path in enumerate(originals):
+        path.write_bytes(PNG + bytes([i]))
+    entries = [registry.register(path.name, path, kind="image", session_id="image-session") for path in originals]
+    reset_registries()  # A previous process generated and persisted these files.
+    selector = {"first": "1", "latest": "latest", "id": entries[0]["id"], "name": originals[0].name}[selection]
+    chosen = originals[1 if selection == "latest" else 0]
+    source = chosen.read_bytes()
+    requests = []
+
+    def endpoint(request):
+        requests.append(request)
+        return httpx.Response(200, json={
+            "created": 1, "model": "codex/gpt-image-2",
+            "usage": {"input_tokens": 53, "output_tokens": 237, "total_tokens": 290},
+            "data": [{"b64_json": base64.b64encode(PNG).decode()}],
+        })
+
+    generate, = build_image_tools("default", "image-session")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(endpoint)) as client:
+        model.root_async_client._client = client
+        result = await generate.ainvoke({"prompt": "Keep the design, make the background white", "reference_image": selector})
+    request, = requests
+    assert request.url.path == "/v1/images/edits"
+    assert request.headers["x-session-id"] == "image-session"
+    assert request.headers["authorization"] == "Bearer magpie-test"
+    message = BytesParser(policy=policy.default).parsebytes(
+        f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode() + request.content,
+    )
+    parts = {part.get_param("name", header="content-disposition"): part for part in message.iter_parts()}
+    assert parts["model"].get_content() == "codex/gpt-image-2"
+    assert parts["prompt"].get_content() == "Keep the design, make the background white"
+    assert parts["n"].get_content() == "1"
+    assert parts["image"].get_filename() == chosen.name
+    assert parts["image"].get_content_type() == "image/png"
+    assert parts["image"].get_payload(decode=True) == source
+    edited = Path(parse_images_marker(result)[0])
+    assert edited not in originals and edited.read_bytes() == PNG
+    assert chosen.read_bytes() == source
+    row, = usage_store.query_requests(session_id="image-session", source="image_generation")["rows"]
+    assert (row["input_tokens"], row["output_tokens"]) == (53, 237)
+
+
+@pytest.mark.parametrize("condition", ["missing", "foreign", "symlink", "bad-format", "oversized", "raw-path"])
+async def test_invalid_reference_does_not_fall_back_to_generation(responses_model, monkeypatch, condition):
+    model = responses_model(enable_image_generation=True)
+    owner = "foreign-session" if condition == "foreign" else "image-session"
+    folder = paths.session_files_dir("default", owner) / "generated"
+    folder.mkdir(parents=True)
+    name = f"generated-{1:032x}.png"
+    path = folder / name
+    path.write_bytes(b"not an image" if condition == "bad-format" else PNG)
+    ledger = get_registry("default").register(name, path, kind="image", session_id=owner)
+    if condition in {"missing", "symlink"}:
+        path.unlink()
+    if condition == "symlink":
+        other = folder.parent / "other.png"
+        other.write_bytes(PNG)
+        path.symlink_to(other)
+    if condition == "oversized":
+        monkeypatch.setattr("ginno_runtime.tools.image_tools._MAX_REFERENCE_BYTES", 8)
+
+    def unexpected_request(_request):
+        pytest.fail("An invalid reference must not send an image request")
+
+    generate, = build_image_tools("default", "image-session")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_request)) as client:
+        model.root_async_client._client = client
+        with pytest.raises(ValueError, match="[Rr]eference|original image|参考"):
+            await generate.ainvoke({
+                "prompt": "White background", "reference_image": str(path) if condition == "raw-path" else ledger["id"],
+            })
+    assert usage_store.query_requests(session_id="image-session", source="image_generation")["total"] == 0

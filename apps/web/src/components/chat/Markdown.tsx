@@ -6,6 +6,8 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
@@ -18,6 +20,7 @@ import { openLinkExternal } from "@/lib/runtime";
 import { splitFrontmatter, type FrontmatterEntry } from "@/lib/markdownFrontmatter";
 import { parseMarkdownFileTarget, type MarkdownFileTarget } from "@/lib/codePaths";
 import { MermaidBlock } from "./MermaidBlock";
+import { attachLiveTyping } from "./liveTyping";
 
 // Obsidian-style [[target]] / [[target|alias]] / [[target#heading]]. Turned into
 // in-page fragment links (#wl:<encoded>) so any URL transform keeps them; the
@@ -174,6 +177,7 @@ export const Markdown = memo(function Markdown({
   text,
   onWikilink,
   streaming,
+  typing,
   onFileLink,
 }: {
   text: string;
@@ -181,7 +185,17 @@ export const Markdown = memo(function Markdown({
   onFileLink?: (target: MarkdownFileTarget) => void;
   /** 本轮回答仍在生成。高亮就绪后立即用于流式文本，Mermaid 等文本落定再出图。 */
   streaming?: boolean;
+  /** Only live assistant prose opts in. A mounted snapshot is already readable. */
+  typing?: "fresh" | "snapshot";
 }) {
+  const root = useRef<HTMLDivElement>(null);
+  const caret = useRef<HTMLSpanElement>(null);
+  const animateFirst = useRef(typing === "fresh");
+  const active = !!typing;
+  useLayoutEffect(() => {
+    if (!active) { animateFirst.current = false; return; }
+    if (root.current && caret.current) return attachLiveTyping(root.current, caret.current, animateFirst.current);
+  }, [active]);
   const t = useTranslations("composer");
   const [highlight, setHighlight] = useState<Highlight>();
   const onHighlightReady = useCallback((ready: Highlight) => {
@@ -228,7 +242,7 @@ export const Markdown = memo(function Markdown({
        against a 735px column -> transcript scrollWidth 1066 vs 783).
        The CodeBlock <pre> re-asserts overflow-wrap:normal so fenced code
        keeps scrolling horizontally instead of wrapping mid-token. */
-    <div className="selectable break-words">
+    <div ref={root} className={`selectable break-words${active ? " relative" : ""}`}>
       {fmEntries.length > 0 && <FrontmatterBar entries={fmEntries} />}
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
@@ -401,6 +415,7 @@ export const Markdown = memo(function Markdown({
       >
         {src}
       </ReactMarkdown>
+      {active && <span ref={caret} className="stream-typing-caret" hidden aria-hidden="true" />}
     </div>
   );
 });
