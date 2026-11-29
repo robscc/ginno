@@ -296,6 +296,8 @@
         "running": "正在执行 · {action}",
         "thinking": "正在思考",
         "completed": "已完成 {count} 项操作",
+        "totalActions": "共 {count} 项操作",
+        "succeededCount": "{count} 项成功",
         "completedCount": "已完成 {count} 项",
         "read": "读取 {count}",
         "edit": "修改 {count}",

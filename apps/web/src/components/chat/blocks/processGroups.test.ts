@@ -23,8 +23,8 @@ describe("process groups", () => {
     const blocks = [tool("read_file"), tool("bash", { content: "[exit 2]\nfailed" }),
       tool("read_file", { failed: true }), tool("bash", { content: "(interrupted)" }), tool("edit_file")];
     expect(processGroups(blocks, new Set())).toEqual([[0, 1, 2], [4]]);
-    expect(processStatus(blocks.slice(0, 3), false, false)).toMatchObject({ failed: 2, count: 1 });
-    expect(processStatus([blocks[1]], false, false)).toMatchObject({ failed: 1, count: 0, compact: true });
+    expect(processStatus(blocks.slice(0, 3), false, false)).toMatchObject({ failed: 2, succeeded: 1 });
+    expect(processStatus([blocks[1]], false, false)).toMatchObject({ failed: 1, succeeded: 0, compact: true });
     expect(toolFailed("[error] missing file")).toBe(true);
     expect(toolFailed("[DEBUG]\nError keyword in ordinary text")).toBe(false);
   });
@@ -33,10 +33,18 @@ describe("process groups", () => {
     const pending = tool("bash", { pending: true });
     const blocks = [summary, tool("read_file"), tool("read_file"), tool("edit_file"), pending, pending];
     expect(processStatus(blocks, true, true)).toEqual({
-      completed: { read: 2, edit: 1, command: 0, other: 0 }, pending: [pending, pending],
-      count: 3, failed: 0, thinking: false, compact: true, reports: 0, planUpdates: 0, plan: null,
+      categoryCounts: { read: 2, edit: 1, command: 0, other: 0 }, pending: [pending, pending],
+      succeeded: 3, failed: 0, thinking: false, compact: true, reports: 0, planUpdates: 0, plan: null,
     });
     expect(processStatus([summary, tool("read_file")], false, true).compact).toBe(false);
+  });
+
+  it("counts both results of a mixed command group and excludes pending calls", () => {
+    const pending = tool("bash", { pending: true });
+    const blocks = [tool("bash", { content: "[exit 0]\nsuccess" }), tool("bash", { content: "[exit 7]\nfailure" }), pending];
+    expect(processStatus(blocks, true, true)).toMatchObject({
+      succeeded: 1, failed: 1, pending: [pending], categoryCounts: { command: 2 },
+    });
   });
 
   it("紧邻的回报与工具步骤合成一组，单个回报也成组", () => {
@@ -47,7 +55,7 @@ describe("process groups", () => {
     expect(processGroups([{ kind: "text", text: "等待结果" }, report], new Set(), none)).toEqual([[1]]);
     expect(processGroups([report], new Set(), none)).toEqual([[0]]);
     const status = processStatus([report, plan], false, false);
-    expect(status).toMatchObject({ reports: 1, planUpdates: 1, compact: true, count: 0 });
+    expect(status).toMatchObject({ reports: 1, planUpdates: 1, compact: true, succeeded: 0 });
     expect(processStatus([{ kind: "text", text: "x" }, tool("bash")], false, false).compact).toBe(false);
   });
 

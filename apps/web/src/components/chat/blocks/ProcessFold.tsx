@@ -31,7 +31,7 @@ export function ProcessFold({
   const button = useRef<HTMLButtonElement>(null);
   const anchor = useRef<number | null>(null);
   const [choice, setChoice] = useState<boolean | null>(null);
-  const { completed, pending, count, failed, thinking, compact, reports, planUpdates, plan } =
+  const { categoryCounts, pending, succeeded, failed, thinking, compact, reports, planUpdates, plan } =
     processStatus(blocks, streaming, tail);
   const running = streaming && pending.length > 0;
   const active = running || thinking;
@@ -66,7 +66,8 @@ export function ProcessFold({
     : pending.length > 1 && running ? tc("process.parallel", { count: pending.length })
     : running ? tc("process.running", { action })
     : thinking ? tc("process.thinking")
-    : count ? tc("process.completed", { count }) : "";
+    : failed ? tc("process.totalActions", { count: succeeded + failed })
+    : succeeded ? tc("process.completed", { count: succeeded }) : "";
   // 回报与清单进度接在步数后面：一行读出这一步做了什么、收到几份回报、清单
   // 走到哪（方案 A）。
   const reportTitle = reports ? tc("process.reports", { count: reports })
@@ -74,12 +75,14 @@ export function ProcessFold({
   const planTitle = plan ? (plan.total != null
     ? tc("process.planProgress", { done: plan.done, total: plan.total })
     : tc("process.planProgressOpen", { done: plan.done })) : "";
-  const titleParts = [stepTitle, reportTitle, planTitle].filter(Boolean);
+  const title = [stepTitle, reportTitle, planTitle].filter(Boolean).join(" · ") || tc("process.reviewed");
+  const successTitle = failed && succeeded ? tc("process.succeededCount", { count: succeeded }) : "";
   const failureTitle = failed ? tc("process.failedCount", { count: failed }) : "";
-  const title = titleParts.join(" · ") || failureTitle || tc("process.reviewed");
-  const stats = (["read", "edit", "command", "other"] as const).flatMap((key) =>
-    completed[key] ? [tc(`process.${key}`, { count: completed[key] })] : [],
-  ).join(" · ");
+  const stats = active
+    ? (failed ? "" : tc("process.completedCount", { count: succeeded }))
+    : (["read", "edit", "command", "other"] as const).flatMap((key) =>
+      categoryCounts[key] ? [tc(`process.${key}`, { count: categoryCounts[key] })] : [],
+    ).join(" · ");
 
   return (
     <section ref={root} data-process-blocks={indexes.join(" ")}
@@ -89,7 +92,7 @@ export function ProcessFold({
       className={folded ? "my-2 min-w-0 rounded-lg border border-line bg-base/40" : "min-w-0"}>
       {folded && (
         <button ref={button} type="button" aria-expanded={open} aria-controls={id}
-          title={title}
+          title={[title, successTitle, failureTitle].filter(Boolean).join(" · ")}
           onClick={() => {
             onInspect?.();
             anchor.current = button.current?.getBoundingClientRect().top ?? null;
@@ -100,27 +103,29 @@ export function ProcessFold({
           {state === "running" && (running
             ? <Loader2 aria-hidden className="h-3 w-3 shrink-0 animate-spin text-amber-500" />
             : <Sparkles aria-hidden className="h-3 w-3 shrink-0 text-violet" />)}
-          {!!failureTitle && titleParts.length === 0 && <AlertCircle aria-hidden className="h-3 w-3 shrink-0 text-red" />}
-          <span className="min-w-0 flex-1 truncate font-medium text-txt/80">{title}</span>
-          {!!failureTitle && titleParts.length > 0 && (
-            <span className="flex shrink-0 items-center gap-1 text-txt">
-              <AlertCircle aria-hidden className="h-3 w-3 text-red" />
-              {failureTitle}
-            </span>
-          )}
-          {attention && attention.failed > 0 && (
-            <span className="flex shrink-0 items-center gap-1 text-txt" title={tc("process.failedTitle")}>
-              <AlertCircle aria-hidden className="h-3 w-3 text-red" />
-              {tc("process.failedCount", { count: attention.failed })}
-            </span>
-          )}
-          {attention && attention.waiting > 0 && (
-            <span className="flex shrink-0 items-center gap-1 text-txt" title={tc("process.waitingTitle")}>
-              <HelpCircle aria-hidden className="h-3 w-3 text-amber" />
-              {tc("process.waitingCount", { count: attention.waiting })}
-            </span>
-          )}
-          <span className="max-w-[60%] shrink-0 truncate text-[10px] text-faint" title={stats || undefined}>{active ? tc("process.completedCount", { count }) : stats}</span>
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="min-w-0 max-w-full flex-auto truncate font-medium text-txt/80">{title}</span>
+            {successTitle && <span className="whitespace-nowrap text-txt">{successTitle}</span>}
+            {failureTitle && (
+              <span className="flex items-center gap-1 whitespace-nowrap text-txt">
+                <AlertCircle aria-hidden className="h-3 w-3 text-red" />
+                {failureTitle}
+              </span>
+            )}
+            {attention && attention.failed > 0 && (
+              <span className="flex items-center gap-1 whitespace-nowrap text-txt" title={tc("process.failedTitle")}>
+                <AlertCircle aria-hidden className="h-3 w-3 text-red" />
+                {tc("process.failedCount", { count: attention.failed })}
+              </span>
+            )}
+            {attention && attention.waiting > 0 && (
+              <span className="flex items-center gap-1 whitespace-nowrap text-txt" title={tc("process.waitingTitle")}>
+                <HelpCircle aria-hidden className="h-3 w-3 text-amber" />
+                {tc("process.waitingCount", { count: attention.waiting })}
+              </span>
+            )}
+            {stats && <span className="max-w-full truncate text-[10px] text-faint" title={stats}>{stats}</span>}
+          </span>
         </button>
       )}
       <div id={id} hidden={folded && !open}

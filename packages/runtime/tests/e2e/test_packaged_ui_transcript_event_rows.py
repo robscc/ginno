@@ -220,6 +220,62 @@ def send_frame(page, sid, event, **payload):
     }''', [sid, {"event": event, **payload}])
 
 
+@pytest.mark.parametrize(("app", "theme", "labels"), [
+    ("en", "light", ("2 actions", "1 succeeded", "1 failed", "Commands 2")),
+    ("zh-CN", "dark", ("共 2 项操作", "1 项成功", "1 项失败", "命令 2")),
+], indirect=["app"])
+def test_process_fold_shows_mixed_tool_outcomes_live_and_in_history(app, theme, labels):
+    page, port, sid = app
+    page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+
+    turn = "mixed-command-outcomes"
+    outputs = {"successful-command": "[exit 0]\nFixture succeeded", "failed-command": "[exit 7]\nFixture failed"}
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    for call in outputs:
+        send_frame(page, sid, "tool.start", turn_id=turn, id=call, name="bash")
+    fold = page.locator("[data-process-fold]")
+    title = fold.locator(":scope > button")
+    expect(fold).to_have_attribute("data-operation-state", "running")
+    send_frame(page, sid, "tool.end", turn_id=turn, id="failed-command", name="bash", content=outputs["failed-command"])
+    expect(title.get_by_text(labels[2], exact=True)).to_be_visible()
+    expect(title.get_by_text(labels[1], exact=True)).to_have_count(0)
+    expect(fold).to_have_attribute("data-operation-state", "running")
+    send_frame(page, sid, "tool.end", turn_id=turn, id="successful-command", name="bash", content=outputs["successful-command"])
+
+    def expect_summary():
+        expect(fold).to_have_attribute("data-operation-state", "failed")
+        expect(title).to_have_attribute("aria-expanded", "false")
+        for label in labels:
+            expect(title.get_by_text(label, exact=True)).to_be_visible()
+
+    expect_summary()
+    fold.evaluate("el => { el.style.maxWidth = '240px'; }")
+    for label in labels[:3]:
+        assert title.get_by_text(label, exact=True).evaluate("""el => {
+            const text = el.getBoundingClientRect();
+            const button = el.closest('button').getBoundingClientRect();
+            return el.scrollWidth <= el.clientWidth && text.left >= button.left && text.right <= button.right;
+        }""")
+    title.press("Enter")
+    expect(title).to_have_attribute("aria-expanded", "true")
+    expect(fold.locator("button[data-reveal-record]")).to_have_count(2)
+    expect(fold.locator('[data-operation-state="failed"] button[data-reveal-record]')).to_have_count(1)
+
+    save_messages(sid, [
+        HumanMessage(id="mixed-tool-question", content="Run two commands"),
+        AIMessage(id="mixed-tool-reply", content="", tool_calls=[
+            {"id": call, "name": "bash", "args": {"command": "fixture " + call}} for call in outputs
+        ]),
+        *(ToolMessage(tool_call_id=call, content=content) for call, content in outputs.items()),
+        AIMessage(id="mixed-tool-summary", content="Both commands have returned."),
+    ])
+    open_session(page, port, sid)
+    expect_summary()
+
+
 def test_compaction_blocks_sending_but_keeps_draft(app):
     page, port, sid = app
     sent = []
