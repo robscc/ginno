@@ -6,6 +6,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from zipfile import ZipFile
 
 import pytest
 
@@ -304,3 +305,41 @@ def test_drawio_classified_and_previewable(tmp_path):
         f.write_text(xml, encoding="utf-8")
         assert ex.classify(f) == "drawio"
         assert build_preview(f) == {"kind": "drawio"}
+
+
+def test_zip_preview_reads_directory_without_opening_members(tmp_path, monkeypatch):
+    path = tmp_path / "source.ZIP"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("空目录/", b"")
+        archive.writestr("src/main.py", b"abc")
+        archive.writestr("../unsafe.txt", b"unsafe")
+        archive.writestr("ignored.txt", b"limit")
+    monkeypatch.setattr(preview, "_ZIP_ENTRY_LIMIT", 3)
+
+    def unexpected_member_read(*args, **kwargs):
+        pytest.fail("ZIP preview opened a member")
+
+    monkeypatch.setattr(ZipFile, "open", unexpected_member_read)
+    assert build_preview(path) == {
+        "kind": "zip", "zip_omitted": 2,
+        "zip_entries": [
+            {"path": "空目录", "directory": True, "size": 0},
+            {"path": "src/main.py", "directory": False, "size": 3},
+        ],
+    }
+
+
+def test_invalid_zip_has_a_preview_error(tmp_path):
+    path = tmp_path / "broken.zip"
+    path.write_bytes(b"not a ZIP")
+    with pytest.raises(ex.UnsupportedFormat, match="ZIP"):
+        build_preview(path)
+
+
+def test_zip_preview_rejects_oversized_directory(tmp_path, monkeypatch):
+    path = tmp_path / "many.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("folder/" + "a" * 100, b"")
+    monkeypatch.setattr(preview, "_ZIP_INDEX_BYTE_LIMIT", 100)
+    with pytest.raises(ex.UnsupportedFormat, match="ZIP"):
+        build_preview(path)

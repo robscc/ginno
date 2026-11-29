@@ -10,6 +10,7 @@ import type { FilePreview } from "@/lib/types";
 import type { PreviewFile } from "@/lib/store";
 import { Markdown } from "./Markdown";
 import { useDesktopImageActions } from "./blocks/useDesktopImageActions";
+import { ZipPreview } from "./ZipPreview";
 import { useEscClose } from "@/lib/useEscClose";
 
 const PAGE = 100;
@@ -545,6 +546,9 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
                 ))}
               </tbody>
             </table>
+          )}
+          {pv?.kind === "zip" && showPayload && (
+            <ZipPreview key={rawVersion} entries={pv.zip_entries ?? []} omitted={pv.zip_omitted ?? 0} />
           )}
           {pv && !isTable && showPayload && pv.markdown !== undefined && (
             <div className="px-5 py-4">

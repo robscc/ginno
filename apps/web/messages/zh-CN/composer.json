@@ -80,6 +80,11 @@
       "businessRejected": "文件操作被拒绝。{detail}",
       "remoteFile": "该文件位于远端节点（{path}）。"
     },
+    "zipPreview": {
+      "title": "ZIP 文件树",
+      "empty": "没有可预览的条目。",
+      "omitted": "预览省略了 {count} 个条目。"
+    },
     "sheet": {
       "savedTo": "已保存到 {path}",
       "saveFailed": "保存失败",

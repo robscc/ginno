@@ -80,6 +80,11 @@
       "businessRejected": "The file operation was rejected. {detail}",
       "remoteFile": "This file is on the remote node ({path})."
     },
+    "zipPreview": {
+      "title": "ZIP contents",
+      "empty": "No entries to preview.",
+      "omitted": "{count, plural, one {# entry} other {# entries}} omitted from the preview."
+    },
     "sheet": {
       "savedTo": "Saved to {path}",
       "saveFailed": "Save failed",
