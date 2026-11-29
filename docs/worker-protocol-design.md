@@ -160,6 +160,8 @@ watch(target):
 - **重启对账**:订阅关系在 meta 里持久;settle 钩子在重启后对账
   (reconcile)路径里同样执行——错过的终态在下次启动时补发。
 
+取消当前会话对一个 worker 的订阅可调用 `watch_worker(target, want="cancel")`。桌面 API 为 `DELETE /api/sessions/{subscriber_id}/subscriptions/{target_id}`，两个路径参数均为确切会话 ID。响应的 `removed` 是实际移除的订阅条数，重复退订返回 0。退订保留手动挂载、派活关系及已接收的历史消息。
+
 ### 6.3 隔离边界(与 AgentTeam 不参合的落实方式)
 
 - 新模块 `worker_bus/`(协议实现),**不 import `teams/*`**;

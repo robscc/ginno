@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -732,3 +733,66 @@ def test_worker_result_text_via_file_attrs():
     t2 = ww._worker_result_text("W1", meta, "running", digest="body")
     assert "via_file" not in t2
     assert 'file="' not in t2
+
+
+async def test_cancel_subscription_removes_only_this_pair(client, monkeypatch, inject_calls):
+    from ginno_runtime.session_links import linked_report, stamp_link
+
+    for sid in ("caller", "other", "target", "unrelated"):
+        _put_meta(SLUG, _main_meta(sid))
+    await ww.watch_worker("caller", "target", "digest")
+    await ww.watch_worker("other", "target", "digest")
+    await ww.watch_worker("caller", "unrelated", "digest")
+    stamp_link("caller", "target", "assigned")
+    for origin, kind in [("target", "digest"), ("target", "assign"), ("unrelated", "digest")]:
+        tag = {"ginno_worker_msg": {"from": origin, "kind": kind}}
+        sched._PENDING_INJECTIONS.setdefault("caller", []).append({"extra": tag})
+        server_shared.steer_enqueue("caller", {"steer_id": f"{origin}-{kind}", "extra_kwargs": tag})
+
+    url = "/api/sessions/caller/subscriptions/target"
+    response = client.delete(url)
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "watched": False, "target": "target", "removed": 1}
+    assert client.delete(url).json()["removed"] == 0
+    assert {entry["id"] for entry in linked_report("target")["incoming"]} == {"other"}
+    assert {entry["id"]: entry["rel"] for entry in linked_report("caller")["members"]} == {
+        "target": "assigned", "unrelated": "watching",
+    }
+    assert [e["steer_id"] for e in server_shared._STEER_STASH["caller"]] == ["target-assign", "unrelated-digest"]
+    assert [e["extra"]["ginno_worker_msg"]["kind"] for e in sched._PENDING_INJECTIONS["caller"]] == ["assign", "digest"]
+    ww._WATCHED.clear()
+    ww.reconcile_subscriptions()
+    monkeypatch.setattr(ww, "_last_assistant_excerpt", AsyncMock(return_value="new update"))
+    await ww.on_turn_settled_hook("target")
+    assert [item["sub"] for item in inject_calls] == ["other"]
+    assert client.delete("/api/sessions/caller/subscriptions/does-not-exist").status_code == 404
+
+
+async def test_cancel_during_excerpt_cannot_resurrect_watch(monkeypatch, inject_calls):
+    for sid in ("caller", "target"):
+        _put_meta(SLUG, _main_meta(sid))
+    await ww.watch_worker("caller", "target", "digest")
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def excerpt(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return "outdated update"
+
+    monkeypatch.setattr(ww, "_last_assistant_excerpt", excerpt)
+    digest = asyncio.create_task(ww.on_turn_settled_hook("target"))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        tool = next(t for t in build_worker_tools("caller", SLUG) if t.name == "watch_worker")
+        result = json.loads(await tool.ainvoke({"target": "main-target", "want": "cancel"}))
+        assert result["removed"] == 1 and not result["watched"]
+        assert "target" not in ww._WATCHED
+        assert not (_find_meta("caller")[0].get("linked_auto") or [])
+        # Re-subscribing in the same second must not revive a previously prepared digest.
+        await ww.watch_worker("caller", "target", "digest")
+    finally:
+        release.set()
+        await asyncio.wait_for(digest, 2)
+    assert not inject_calls
+    await ww.on_turn_settled_hook("target")
+    assert [item["sub"] for item in inject_calls] == ["caller"]

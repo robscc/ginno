@@ -120,7 +120,8 @@ the ONLY mode for main conversations — they are ongoing and never settle.
 Args:
     target: worker session id (from list_workers) or unique title.
     want: "terminal" (default — fire once when settled; task-type workers
-        only) or "digest" (progress excerpts + final).
+        only), "digest" (progress excerpts + final), or "cancel" to unsubscribe
+        this conversation from this worker.
 """
 
 _WATCH_DOC = """订阅一个 worker 会话的最终产出：它终态（done / failed /
@@ -134,7 +135,7 @@ digest 模式（want="digest"）适合长任务 worker：节流推送状态节�
 Args:
     target: worker 的 session id（来自 list_workers）或唯一命中的标题。
     want: "terminal"（默认——终态一次性触发，仅限 task 型 worker）或
-        "digest"（进度节选+终态）。
+        "digest"（进度节选+终态），传 "cancel" 可取消本会话对该员工的订阅。
 """
 
 _STATUS_DOC_EN = """Check one worker session's live status — or block until
@@ -235,6 +236,8 @@ def build_worker_tools(session_id: str | None, project_slug: str | None = None):
         r = await _watch_impl(session_id, target, want)
         if not r.get("ok"):
             return t(f"[error] {r.get('error')}", f"[错误] {r.get('error')}")
+        if want == "cancel":
+            return _json.dumps(r, ensure_ascii=False)
         if r.get("already_settled"):
             return _json.dumps(
                 {"already_settled": True, "status": r.get("status"),

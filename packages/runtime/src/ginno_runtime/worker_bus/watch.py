@@ -9,14 +9,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from typing import Any
+from weakref import WeakValueDictionary
 
 from .. import paths
 from ..lang import t
 from ..server_shared import _log, _push_session_event, spawn_bg
 from ..session_meta import (
+    _IDX_LOCK,
     _find_meta,
     _session_meta_list,
     _session_meta_patch,
@@ -58,6 +61,65 @@ def _digest_file_path(session_id: str, now: int):
 # hook，不能为无订阅的会话付磁盘扫描。watch_worker 是唯一写者，
 # reconcile_subscriptions 启动时重建。
 _WATCHED: set[str] = set()
+# A receipt is sent before releasing the target's delivery lock. Once a cancel
+# returns, no earlier fan-out can republish a stale subscription or enqueue it.
+_delivery_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _delivery_lock(target_id: str) -> asyncio.Lock:
+    lock = _delivery_locks.get(target_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _delivery_locks[target_id] = lock
+    return lock
+
+
+def _same_watch(entry: dict) -> tuple:
+    # Old installations have since but no subscription ID.
+    return entry.get("session_id"), entry.get("watch_id", entry.get("since"))
+
+
+async def cancel_subscription(subscriber_id: str, target_id: str) -> dict:
+    """Remove precisely this directed subscription, including its digest and terminal modes."""
+    from .. import server_shared, subagent_scheduler
+
+    async with _delivery_lock(target_id):
+        with _IDX_LOCK:
+            found = _find_meta(target_id)
+            owner = _find_meta(subscriber_id)
+            if not found or not owner:
+                return {"ok": False, "error": "session_not_found"}
+            meta, slug = found
+            subs = meta.get("subscribers") or []
+            remaining = [e for e in subs if not (isinstance(e, dict) and e.get("session_id") == subscriber_id)]
+            removed = len(subs) - len(remaining)
+            if removed:
+                _session_meta_patch(slug, target_id, {"subscribers": remaining}, touch=False)
+                if target_id in server_shared._SESSIONS:
+                    server_shared._SESSIONS[target_id]["subscribers"] = remaining
+            if not remaining:
+                _WATCHED.discard(target_id)
+            links = owner[0].get("linked_auto") or []
+            kept = [e for e in links if not (isinstance(e, dict) and e.get("id") == target_id and e.get("rel") == "watching")]
+            if kept != links:
+                _session_meta_patch(owner[1], subscriber_id, {"linked_auto": kept}, touch=False)
+                if subscriber_id in server_shared._SESSIONS:
+                    server_shared._SESSIONS[subscriber_id]["linked_auto"] = kept
+
+        # Recall deliveries still buffered for this subscriber, preserving direct
+        # assignments, structural child results, and already committed history.
+        def from_watch(extra: dict) -> bool:
+            msg = extra.get("ginno_worker_msg") or {}
+            return msg.get("from") == target_id and msg.get("kind") in ("digest", "result", "error")
+
+        stash = server_shared._STEER_STASH.get(subscriber_id, [])
+        server_shared.steer_recall(subscriber_id, [e["steer_id"] for e in stash
+                                   if e.get("steer_id") and from_watch(e.get("extra_kwargs") or {})])
+        queued = subagent_scheduler._PENDING_INJECTIONS.get(subscriber_id)
+        if queued:
+            queued[:] = [e for e in queued if not from_watch(e.get("extra") or {})]
+        return {"ok": True, "watched": False, "target": target_id, "removed": removed}
+
 
 
 def _ancestors_of(meta: dict) -> set[str]:
@@ -79,11 +141,21 @@ async def watch_worker(
 ) -> dict[str, Any]:
     """订阅注册。目标已终态且 want=terminal 时不注册，直接把结果带回
     （工具返回值即回执，省一回合注入）。"""
-    if want not in ("terminal", "digest"):
-        return {"ok": False, "error": "want must be 'terminal' or 'digest'"}
+    if want not in ("terminal", "digest", "cancel"):
+        return {"ok": False, "error": "want must be 'terminal', 'digest', or 'cancel'"}
+    # Exact-ID cancellation also works if the target no longer accepts assignments.
+    if want == "cancel" and _find_meta(target):
+        return await cancel_subscription(subscriber_id, target)
     tid, meta, err = resolve_target(target)
     if err or not meta:
         return {"ok": False, "error": err or "unknown target"}
+    if want == "cancel":
+        return await cancel_subscription(subscriber_id, tid)
+    async with _delivery_lock(tid):
+        return await _register_watch(subscriber_id, tid, meta, want)
+
+
+async def _register_watch(subscriber_id: str, tid: str, meta: dict, want: str) -> dict:
     # main 会话无终态（不会 done/failed/stopped），terminal 订阅永远不触发
     # ——只收 digest（每回合 settle 都过 on_turn_settled_hook，节流推送）。
     if want == "terminal" and _mtype(meta) not in TASK_TYPES:
@@ -106,12 +178,13 @@ async def watch_worker(
                 "result_summary": summary}
     subs = [s for s in (_meta.get("subscribers") or []) if isinstance(s, dict)]
     now = int(time.time())
-    entry = {"session_id": subscriber_id, "want": want, "since": now}
+    entry = {"session_id": subscriber_id, "want": want, "since": now, "watch_id": uuid.uuid4().hex}
     # 幂等：重复 watch 刷新（digest 的 last_digest 保留——不因重新订阅
     # 绕过节流）
     kept = []
     for s in subs:
         if s.get("session_id") == subscriber_id and s.get("want") == want:
+            entry["watch_id"] = s.get("watch_id", s.get("since", entry["watch_id"]))
             entry["last_digest"] = s.get("last_digest") or 0
         else:
             kept.append(s)
@@ -180,6 +253,11 @@ async def notify_settled(target_id: str) -> None:
     调用点：subagent gate 的 finalize（done/failed/stopped）、delegation
     的 finalize、启动对账。血缘祖先与目标自身不投（结构性回传已覆盖）。
     """
+    async with _delivery_lock(target_id):
+        await _notify_terminal(target_id)
+
+
+async def _notify_terminal(target_id: str) -> None:
     found = _find_meta(target_id)
     if not found:
         return
@@ -259,13 +337,11 @@ async def on_turn_settled_hook(session_id: str) -> None:
     digests = [s for s in subs if s.get("want") == "digest"]
     if not digests:
         return
-    now = int(time.time())
     # 推送门 = 内容而非时间（2026-11-06 用户定规：「只要有 summarize 的
     # 内容都要推」）。旧版 300s 时间窗会把短窗口内的新 turn 摘要整个丢弃
     # （用户实录"最新版本不是这样的"）——现改为：excerpt 非空必推全部
     # digest 订阅者；空内容 settle 仍静默（防无意义重复）。DIGEST_MIN_
     # INTERVAL_S 仅保留作兼容引用，不再挡内容。
-    st = project_status(session_id, meta)
     # 取全文（不截断）；超 DIGEST_CAP 时落盘改文件传递，完整内容仍随信封
     # 正文展示，前端另显「通过文件传递」tip + 文件位置（2026-11-16 用户需求）。
     excerpt = await _last_assistant_excerpt(slug, session_id, limit=None)
@@ -274,7 +350,23 @@ async def on_turn_settled_hook(session_id: str) -> None:
             "digest suppressed (no new summarize content) session=%s", session_id
         )
         return
-    due = list(digests)
+    # Reading the checkpoint can yield. A watcher may have cancelled and even
+    # subscribed again in that interval. Re-read before claiming any delivery.
+    original = {_same_watch(s) for s in digests}
+    async with _delivery_lock(session_id):
+        found = _find_meta(session_id)
+        if not found:
+            return
+        meta, slug = found
+        subs = [s for s in (meta.get("subscribers") or []) if isinstance(s, dict)]
+        due = [s for s in subs if s.get("want") == "digest" and _same_watch(s) in original]
+        if due:
+            await _deliver_digest(session_id, meta, slug, subs, due, excerpt)
+
+
+async def _deliver_digest(session_id: str, meta: dict, slug: str, subs: list, due: list, excerpt: str) -> None:
+    now = int(time.time())
+    st = project_status(session_id, meta)
     _digest_msg_id = f"digest-{uuid.uuid4().hex}"
     via_file = False
     file_path = ""

@@ -87,6 +87,17 @@ async def detach_linked_session(session_id: str, target: str) -> dict:
     return out
 
 
+@router.delete("/api/sessions/{session_id}/subscriptions/{target}")
+async def cancel_worker_subscription(session_id: str, target: str) -> dict:
+    """Cancel only session_id's worker subscription to target, by exact session IDs."""
+    from ...worker_bus.watch import cancel_subscription
+
+    result = await cancel_subscription(session_id, target)
+    if not result["ok"]:
+        raise HTTPException(status_code=404, detail=result)
+    return result
+
+
 # ---- session context folders (context-folders-design.md §4.3) ---------------
 
 
