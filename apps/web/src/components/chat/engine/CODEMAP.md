@@ -142,8 +142,8 @@
 
 | 事件 | 处理语义 | 状态副作用 |
 |---|---|---|
-| context.updated | WorldState 公告：非 environment 变化落居中 context 行（可带 i18n） | store context 块；syncDisplay |
-| context.microcompacted | 旧工具输出清占位公告（恒可见） | store context 块 |
+| context.updated | 挂载规则与全局记忆进入上下文动态。其余可见变化保留 context 行 | 活动记录。正文变更时 syncDisplay |
+| context.microcompacted | 旧工具输出清理进入上下文动态 | 活动记录 |
 | context.compacting | 按运行时阶段显示压缩状态，收到 done / context.compacted 后清除，turn.state 恢复当前阶段 | compactStageRef |
 | context.compacted | 压缩完成公告（恒可见） | store context 块 |
 | history.cleared | /clear：本地 transcript 整体丢弃 + 流状态复位 | store=[]；live/streamAgent/busy/orphan/retryNotice refs |

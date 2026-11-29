@@ -4,32 +4,16 @@
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import type { Block } from "@/components/chat/blocks";
-import type { ContextChange } from "@/lib/types";
+import { clearContextActivity, recordContextFrame } from "@/lib/contextActivity";
 import { mid } from "../../streamCore";
 import { flushSteerQueue } from "../steer";
 
 export function onContextUpdated(ctx: EngineCtx, sid: string, ev: ServerEvent) {
-  // WorldState change announcement (world-state-plan §7). Chip display
-  // level table: environment-only changes (date rollover) stay SILENT in
-  // the UI; everything else gets a centered context row.
-  const changes = ((ev.changes as ContextChange[]) || []).filter(Boolean);
-  const visible = changes.filter((c) => c.section !== "environment");
-  if (!visible.length) return; // environment-only (date rollover) = silent
-  // 事件契约（i18n-design.md §3）：单条 change 可带 i18n_key+params，
-  // 透传给 ContextBlocks 渲染时翻译；旧 runtime 只有成品 summary，直显。
-  const rows = visible.map((c): Block => {
-    const extra = c as { i18n_key?: unknown; params?: unknown };
-    return {
-      kind: "context",
-      text: c.summary,
-      ...(typeof extra.i18n_key === "string"
-        ? {
-            i18n_key: extra.i18n_key,
-            ...(extra.params != null ? { params: extra.params as Record<string, string | number> } : {}),
-          }
-        : {}),
-    };
-  });
+  const visible = recordContextFrame(sid, ev);
+  if (!visible.length) return;
+  const rows = visible.map((change): Block => ({
+    kind: "context", text: change.summary, i18n_key: change.i18n_key, params: change.params,
+  }));
   ctx.storeRef.current[sid] = [
     ...(ctx.storeRef.current[sid] ?? []),
     { id: mid(), role: "system" as const, blocks: rows },
@@ -37,30 +21,8 @@ export function onContextUpdated(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   ctx.syncDisplay(sid);
 }
 
-export function onContextMicrocompacted(ctx: EngineCtx, sid: string, ev: ServerEvent) {
-  const n = Number(ev.cleared_tool_outputs ?? 0);
-  const rows = ctx.storeRef.current[sid] ?? [];
-  const noticeId = typeof ev.notice_id === "string" ? ev.notice_id : undefined;
-  // History can already contain this notice when its live event arrives.
-  if (noticeId && rows.some((row) => row.id === noticeId)) return;
-  ctx.storeRef.current[sid] = [
-    ...rows,
-    {
-      id: noticeId || mid(),
-      role: "system" as const,
-      blocks: [
-        {
-          kind: "context",
-          // 契约：key 命中渲染时翻译（chat.context.microcompacted）；
-          // text 是旧 runtime / key 未命中时的英文兜底（与历史版本一致）。
-          text: `Cleared ${n} older tool outputs to save context; call the tools again to re-fetch when needed.`,
-          i18n_key: "chat.context.microcompacted",
-          params: { n },
-        },
-      ],
-    },
-  ];
-  ctx.syncDisplay(sid);
+export function onContextMicrocompacted(_ctx: EngineCtx, sid: string, ev: ServerEvent) {
+  recordContextFrame(sid, ev);
 }
 
 export type CompactionStage = "summarizing" | "writing";
@@ -112,6 +74,7 @@ export function onContextCompacted(ctx: EngineCtx, sid: string, ev: ServerEvent)
 }
 
 export function onHistoryCleared(ctx: EngineCtx, sid: string) {
+  clearContextActivity(sid);
   // /clear 已把 checkpoint 的 messages 清空：本地 transcript 整体丢弃，
   // 流式状态一并复位（ensureLive 会在空 store 上为紧随其后的 /clear
   // 收据 notice 新开一个气泡，作为新对话的第一条）。

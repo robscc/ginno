@@ -34,6 +34,8 @@ import { LAST_SESSION_KEY, useGinno } from "@/lib/store";
 import { isDesktop } from "@/lib/desktop";
 import { loadPinPrefs, pinPrefs } from "@/lib/pinPrefs";
 import * as api from "@/lib/runtime";
+import { ContextActivityButton } from "@/components/shell/ContextActivityButton";
+import type { ContextState } from "@/lib/types";
 import {
   PinStream,
   requestComposerFocus,
@@ -72,6 +74,8 @@ export function PinApp() {
   const [quickId, setQuickId] = useState<string | null>(null);
   const [followedId, setFollowedId] = useState<string | null>(null);
   const [status, setStatus] = useState<PinStreamStatus>("idle");
+  const [sample, setSample] = useState<{ sessionId: string; context: ContextState } | null>(null);
+  const onContext = (sessionId: string, context: ContextState) => setSample({ sessionId, context });
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [dimmed, setDimmed] = useState(false);
@@ -369,7 +373,7 @@ export function PinApp() {
         </div>
         {/* Stream stays mounted while pill'd — status dot + running turns */}
         <div className="hidden">
-          {activeId && <PinStream key={activeId} sessionId={activeId} onStatus={setStatus} />}
+          {activeId && <PinStream key={activeId} sessionId={activeId} onStatus={setStatus} onContext={onContext} />}
         </div>
       </div>
     );
@@ -399,6 +403,8 @@ export function PinApp() {
           </option>
         </select>
         <div className="ml-auto flex shrink-0 items-center">
+          {activeId && <ContextActivityButton key={activeId} sessionId={activeId}
+            context={sample?.sessionId === activeId ? sample.context : null} />}
           <button
             type="button"
             onClick={newQuickSession}
@@ -436,7 +442,7 @@ export function PinApp() {
 
       {/* body */}
       {activeId ? (
-        <PinStream key={activeId} sessionId={activeId} onStatus={setStatus} />
+        <PinStream key={activeId} sessionId={activeId} onStatus={setStatus} onContext={onContext} />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
           {!g.ready ? (

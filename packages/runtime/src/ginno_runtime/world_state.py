@@ -34,6 +34,7 @@ from ginno_runtime import jsonx as json
 
 from . import paths
 from .agents.memory import read_agent_memory
+from .context_activity import FOLDER_RULES, GLOBAL_MEMORY
 from .lang import current_locale, t
 from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .skills.loader import SkillLoader, session_access_roots
@@ -541,17 +542,7 @@ class FolderRulesSection:
         return "\n".join(parts)
 
     def update_text(self, old: dict, new: dict) -> str | None:
-        if set(old or {}) != set(new or {}):
-            return t(
-                "The set of rule files (AGENTS.md/CLAUDE.md/GINNO.md) injected from "
-                "mounted directories changed.",
-                "挂载目录的规则文件（AGENTS.md/CLAUDE.md/GINNO.md）注入集合已变化。",
-            )
-        return t(
-            "The content of the rule files (AGENTS.md/CLAUDE.md/GINNO.md) injected from "
-            "mounted directories was updated.",
-            "挂载目录的规则文件（AGENTS.md/CLAUDE.md/GINNO.md）内容已更新。",
-        )
+        return t(*FOLDER_RULES[0 if set(old or {}) != set(new or {}) else 1])
 
 
 class PermissionsSection:
@@ -902,12 +893,7 @@ class MemorySection:
     def update_text(self, old: dict, new: dict) -> str | None:
         lines = []
         if old.get("global_hash") != new.get("global_hash"):
-            lines.append(
-                t(
-                    "Global long-term memory (MEMORY.md) was updated.",
-                    "全局长期记忆（MEMORY.md）已更新。",
-                )
-            )
+            lines.append(t(*GLOBAL_MEMORY))
         if old.get("agent_hash") != new.get("agent_hash"):
             lines.append(
                 t(
@@ -1207,7 +1193,18 @@ def render_update(changes: list[tuple[str, dict, dict]]) -> tuple[str, list[dict
         text = section.update_text(old_snap, new_snap)
         if text:
             lines.append(f"- {text}")
-            chip.append({"section": sid, "summary": text})
+            change = {"section": sid, "summary": text}
+            if sid == "folder_rules":
+                names = {
+                    state[path]["file"]
+                    for path in old_snap.keys() | new_snap.keys()
+                    if old_snap.get(path) != new_snap.get(path)
+                    for state in (old_snap, new_snap)
+                    if path in state and state[path].get("file")
+                }
+                if len(names) == 1:
+                    change["file"] = names.pop()
+            chip.append(change)
     if not lines:
         return "", []
     # The prefix is a machine marker: _messages_to_ui uses it to map this

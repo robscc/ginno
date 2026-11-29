@@ -379,6 +379,10 @@
       "truncatedNote": "Truncated — diff capped at 200 lines; see CodePanel / git diff for the full content"
     },
     "taskCard": {
+      "commandPreview": "Preview command",
+      "closeCommand": "Close command preview",
+      "copyCommand": "Copy full command",
+      "commandDirectory": "Working directory · {cwd}",
       "stop": "Stop",
       "copied": "copied",
       "badge": {

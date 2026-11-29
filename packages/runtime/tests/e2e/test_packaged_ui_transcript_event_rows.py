@@ -512,20 +512,11 @@ def test_dismissed_context_notice_stays_closed_during_live_updates(app):
     expect(page.get_by_text("Context dismissal test", exact=True)).to_be_visible()
     wait_for_session_socket(page, sid, require_turn_state=True)
 
-    send_frame(page, sid, "context.microcompacted", turn_id="cleanup-1", cleared_tool_outputs=82)
-    cleanup = page.get_by_text("Cleared 82 older tool outputs", exact=False)
-    dismiss_notice(cleanup)
-
-    send_frame(page, sid, "context.compacted", turn_id="cleanup-1", compacted_messages=320)
+    send_frame(page, sid, "context.compacted", turn_id="compact-1", compacted_messages=320)
     summary = page.get_by_text("Conversation compacted: 320 older messages", exact=False)
-    expect(summary).to_be_visible()
-    expect(cleanup).to_have_count(0)
-
-    # The same wording can belong to a new event in this session.
-    send_frame(page, sid, "context.microcompacted", turn_id="cleanup-2", cleared_tool_outputs=82)
-    expect(cleanup).to_be_visible()
-    expect(cleanup).to_have_count(1)
-    expect(summary).to_be_visible()
+    dismiss_notice(summary)
+    send_frame(page, sid, "context.compacted", turn_id="compact-2", compacted_messages=320)
+    expect(summary).to_have_count(1)
 
     # Closing a chip must preserve its siblings, including their original indexes.
     send_frame(page, sid, "context.updated", changes=[
@@ -541,7 +532,7 @@ def test_dismissed_context_notice_stays_closed_during_live_updates(app):
 
 
 @pytest.mark.parametrize("from_live", [False, True], ids=["history", "live-to-history"])
-def test_dismissed_context_notice_stays_closed_after_history_reconciliation(app, from_live):
+def test_activity_is_read_once_after_history_reconciliation(app, from_live):
     page, port, sid = app
     saved = [
         HumanMessage(id="initial", content="Reconcile the transcript"),
@@ -558,24 +549,33 @@ def test_dismissed_context_notice_stays_closed_after_history_reconciliation(app,
     if from_live:
         save_messages(sid, saved)
         history = harness._api(port, "GET", f"/api/sessions/{sid}/history")
-        notice_id = history["messages"][0]["id"]
+        notice_id = history["context_activity"][0]["id"]
         send_frame(page, sid, "context.microcompacted", cleared_tool_outputs=1, notice_id=notice_id)
-    cleanup = page.get_by_text("Cleared 1 older tool outputs", exact=False)
-    dismiss_notice(cleanup)
+    ring = page.get_by_test_id("context-activity-button")
+    expect(page.get_by_test_id("context-activity-unread")).to_be_visible()
+    ring.click()
+    entries = page.get_by_test_id("context-activity-entry")
+    expect(entries).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(ring).to_be_focused()
 
-    # A probe after a missed final frame replaces the whole view from /history.
     send_frame(page, sid, "turn.start", turn_id="probe-turn", agent_id="dev")
     save_messages(sid, [*saved, HumanMessage(id="new-history", content="Restored by history reconciliation")])
     with page.expect_response(lambda response: f"/api/sessions/{sid}/history?turns=" in response.url) as restored:
         send_frame(page, sid, "turn.state", running=False)
     assert restored.value.ok
     expect(page.get_by_text("Restored by history reconciliation", exact=True)).to_be_visible()
-    expect(cleanup).to_have_count(0)
-    notice = restored.value.json()["messages"][0]
+    notice = restored.value.json()["context_activity"][0]
     send_frame(page, sid, "context.microcompacted", cleared_tool_outputs=1, notice_id=notice["id"])
-    send_frame(page, sid, "context.compacted", compacted_messages=5)
-    expect(page.get_by_text("Conversation compacted: 5 older messages", exact=False)).to_be_visible()
-    expect(cleanup).to_have_count(0)
+    expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
+    ring.click()
+    expect(entries).to_have_count(1)
+    page.keyboard.press("Escape")
+    page.reload()
+    expect(page.get_by_text("Restored by history reconciliation", exact=True)).to_be_visible()
+    expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
+    ring.click()
+    expect(entries).to_have_count(1)
 
 
 def find_in_session(page, query):
@@ -612,28 +612,132 @@ def expect_active_find(page, text, *, row=None, offset=None, within=None):
     assert failure is None, f"Expected one active range {text!r} in row {row!r}, got {failure}"
 
 
-@pytest.mark.parametrize("app,notice_text,dismiss_label,no_hits", [
-    ("en", "Cleared 82 older tool outputs", "Dismiss", "No hits"),
-    ("zh-CN", "已清理 82 条较早的工具输出", "关闭", "无命中"),
-], indirect=["app"])
-def test_find_visible_context_notice(app, notice_text, dismiss_label, no_hits):
+def test_context_activity_is_separate_from_search_and_transcript(app):
     page, port, sid = app
     save_messages(sid, [HumanMessage(id="initial", content="Find context notice fixture")])
     capture_socket(page)
     open_session(page, port, sid)
     wait_for_session_socket(page, sid, require_turn_state=True)
     expect(page.get_by_text("Find context notice fixture", exact=True)).to_be_visible()
-    send_frame(page, sid, "context.microcompacted", turn_id="find-cleanup", cleared_tool_outputs=82)
-    notice = page.get_by_text(notice_text, exact=False)
-    expect(notice).to_be_visible()
-    find_in_session(page, notice_text)
-    expect(page.get_by_text("1/1", exact=True)).to_be_visible(timeout=5_000)
-    expect_active_find(page, notice_text)
-    notice.hover()
-    notice.get_by_role("button", name=dismiss_label, exact=True).click()
-    expect(notice).to_have_count(0)
-    expect(page.get_by_text(no_hits, exact=True)).to_be_visible()
-    assert page.evaluate("CSS.highlights.get('find-hit-active').size") == 0
+    composer = page.locator("textarea").last
+    composer.fill("Draft must stay put")
+    before = transcript_geometry(page)
+    for _ in range(2):
+        send_frame(page, sid, "context.microcompacted", turn_id="find-cleanup", cleared_tool_outputs=82)
+        send_frame(page, sid, "context.updated", turn_id="context-fixture", changes=[], activity=[
+            {"id": "fixture:rules", "kind": "folder_rules", "at": 100},
+            {"id": "fixture:memory", "kind": "memory", "at": 100},
+        ])
+    ring = page.get_by_test_id("context-activity-button")
+    expect(ring).to_have_attribute("aria-label", "Context activity, 3 unread updates · Context usage unavailable")
+    expect(composer).to_be_focused()
+    expect(composer).to_have_value("Draft must stay put")
+    assert transcript_geometry(page) == before
+    ring.click()
+    panel = page.get_by_test_id("context-activity-panel")
+    expect(panel.get_by_test_id("context-activity-entry")).to_have_count(3)
+    expect(panel.get_by_text("Workspace rules updated", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Global memory updated", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Cleared 82 older tool outputs", exact=False)).to_be_visible()
+    send_frame(page, sid, "context.updated", activity=[{"id": "next:memory", "kind": "memory", "at": 200}])
+    expect(panel.get_by_test_id("context-activity-entry")).to_have_count(3)
+    panel.get_by_role("button", name="Show 1 new update").click()
+    expect(panel.get_by_test_id("context-activity-entry")).to_have_count(4)
+    page.keyboard.press("Escape")
+    expect(ring).to_be_focused()
+    assert transcript_geometry(page) == before
+    find_in_session(page, "Cleared 82 older tool outputs")
+    expect(page.get_by_text("No hits", exact=True)).to_be_visible()
+
+
+def test_pin_keeps_context_activity_out_of_its_transcript(app):
+    from ginno_runtime.context_activity import record
+
+    page, port, sid = app
+    page.set_viewport_size({"width": 420, "height": 540})
+    page.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")
+    save_messages(sid, [HumanMessage(id="pin-fixture", content="Pin transcript fixture")])
+    record("default", sid, [{"id": "fixture:pin:memory", "kind": "memory"}])
+    page.goto(f"http://127.0.0.1:{port}/pin", wait_until="load")
+    expect(page.get_by_text("Pin transcript fixture", exact=True)).to_be_visible()
+    expect(page.get_by_text("Global memory updated", exact=True)).to_have_count(0)
+    ring = page.get_by_test_id("context-activity-button")
+    ring.click()
+    panel = page.get_by_test_id("context-activity-panel")
+    expect(panel).to_have_attribute("data-placement", "bottom")
+    expect(panel.get_by_text("Global memory updated", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(ring).to_be_focused()
+    expect(panel).to_have_count(0)
+
+
+def transcript_geometry(page):
+    return page.evaluate("""() => {
+        const t = document.querySelector('[data-chat-scroll]');
+        const input = [...document.querySelectorAll('textarea')].at(-1);
+        return [t.clientHeight, t.scrollHeight, t.scrollTop, input.getBoundingClientRect().top,
+          t.querySelectorAll('[data-msg-id]').length, document.documentElement.scrollHeight];
+    }""")
+
+
+@pytest.mark.parametrize("width", [1320, 600])
+def test_command_preview_floats_up_without_resizing_transcript(app, width):
+    page, port, sid = app
+    page.set_viewport_size({"width": width, "height": 800})
+    page.emulate_media(reduced_motion="reduce")
+    page.add_init_script("localStorage.setItem('ginno-right-panel', JSON.stringify({open: false}))")
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    tid = "t_a1b2c3d4"
+    command = "printf '%s\\n' fixture\n" * 65
+    requests = []
+
+    def task_details(route):
+        requests.append(route.request.url)
+        route.fulfill(json={"task_id": tid, "status": "finished", "exit_code": 0,
+                            "command": command, "cwd": "/fixture/project"})
+
+    page.route(f"**/api/tasks/{tid}", task_details)
+    events = [HumanMessage(id=f"row-{i}", content="Scroll fixture paragraph " + "detail " * 24)
+              for i in range(16)]
+    events.extend([
+        HumanMessage(id="task-turn", content=f'[task finished] "Preview fixture" ({tid}) exit 0 · ran 1s',
+                     additional_kwargs={"ginno_task_event": {"task": tid, "kind": "finished",
+                                                              "title": "Preview fixture", "exit": 0}}),
+        AIMessage(id="reply", content="Check the command preview."),
+    ])
+    save_messages(sid, events)
+    open_session(page, port, sid)
+    trigger = page.get_by_test_id(f"task-event-trigger-{tid}")
+    expect(trigger).to_be_visible()
+    trigger.scroll_into_view_if_needed()
+    page.wait_for_function("document.querySelector('[data-chat-scroll]').scrollTop > 0")
+    before = transcript_geometry(page)
+    trigger.hover(position={"x": 12, "y": 6})
+    tip = page.get_by_test_id(f"task-event-cmd-{tid}")
+    expect(tip).to_have_attribute("data-placement", "above")
+    bounds = tip.bounding_box()
+    assert bounds["y"] + bounds["height"] <= trigger.bounding_box()["y"]
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
+    assert tip.evaluate("node => node.parentElement === document.body")
+    expect(tip).to_contain_text("/fixture/project")
+    assert transcript_geometry(page) == before
+    scroll = tip.get_by_test_id("command-preview-scroll")
+    scroll.hover()
+    page.mouse.wheel(0, 180)
+    page.wait_for_function("document.querySelector('[data-testid=command-preview-scroll]').scrollTop > 0")
+    assert transcript_geometry(page) == before
+    trigger.click(position={"x": 12, "y": 6})
+    expect(tip).to_have_attribute("role", "dialog")
+    expect(scroll).to_be_focused()
+    assert transcript_geometry(page) == before
+    tip.get_by_test_id("bg-task-copy-cmd").click()
+    expect(tip.get_by_test_id("bg-task-copy-cmd")).to_have_text("copied")
+    assert page.evaluate("navigator.clipboard.readText()") == command
+    page.keyboard.press("Escape")
+    expect(trigger).to_be_focused()
+    expect(tip).to_have_count(0)
+    assert transcript_geometry(page) == before
+    assert len(requests) == 1
 
 
 def test_find_relocated_plan_and_report(app):

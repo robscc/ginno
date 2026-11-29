@@ -136,6 +136,9 @@ def remove_checkpoint_files(project_slug: str, session_id: str) -> bool:
 
     2026-11-08 切分感知：归档段（<sid>.seg.N.jsonl）与首次切分备份
     （<sid>.jsonl.bak-first）一并清理。"""
+    from .context_activity import clear as clear_context_activity
+
+    clear_context_activity(project_slug, session_id)
     removed = False
     main = checkpoint_path(project_slug, session_id)
     for p in (

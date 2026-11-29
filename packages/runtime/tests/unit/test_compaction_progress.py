@@ -107,38 +107,41 @@ async def test_compacting_registry_cleared_on_abort(isolated_home, monkeypatch):
     assert session["session_id"] not in running_work_report()["compacting"]
 
 
-def test_history_replay_surfaces_microcompact_marker():
-    """P4：重放视图从 placeholder 特征重建清理提示行。"""
+def test_history_replay_moves_microcompact_marker_out_of_transcript():
+    from ginno_runtime import context_activity
     from ginno_runtime.api.messages_ui import _messages_to_ui
     from ginno_runtime.microcompact import CLEARED_TOOL_OUTPUT
 
     msgs = [
         HumanMessage(content="q1", id="m1"),
-        AIMessage(
-            content="",
-            tool_calls=[{"name": "bash", "args": {}, "id": "c1", "type": "tool_call"}],
-            id="m2",
-        ),
+        AIMessage(content="", tool_calls=[{"name": "bash", "args": {}, "id": "c1", "type": "tool_call"}], id="m2"),
         ToolMessage(content=CLEARED_TOOL_OUTPUT, tool_call_id="c1", name="bash", id="m3"),
         AIMessage(content="done", id="m4"),
     ]
-    ui = _messages_to_ui(msgs, "dev")
-    assert ui, "replay produced nothing"
-    first = ui[0]
-    assert first["role"] == "system"
-    blk = first["blocks"][0]
-    assert blk["kind"] == "context"
-    assert blk["i18n_key"] == "chat.context.microcompacted"
-    assert blk["params"]["n"] == 1
-    assert "Cleared 1" in blk["text"]
-    # Checkpoint rewrites reassign message IDs, but preserve tool-call IDs.
+    assert [row["role"] for row in _messages_to_ui(msgs, "dev")] == ["user", "assistant"]
+    first, = context_activity.history("default", "fixture", msgs)
+    assert first == {"id": first["id"], "kind": "tool_cleanup", "count": 1, "historical": True}
     rewritten = [*msgs[:2], msgs[2].model_copy(update={"id": "rewritten"}), msgs[3]]
-    assert _messages_to_ui(rewritten, "dev")[0]["id"] == first["id"]
+    assert context_activity.history("default", "fixture", rewritten) == [first]
     other_clear = [*msgs[:2], msgs[2].model_copy(update={"tool_call_id": "c2"}), msgs[3]]
-    assert _messages_to_ui(other_clear, "dev")[0]["id"] != first["id"]
+    assert context_activity.history("default", "fixture", other_clear)[0]["id"] != first["id"]
+    assert context_activity.history("default", "fixture", [msgs[0], msgs[3]]) == []
 
-    # 没有被清理的输出 → 不插行
-    clean = _messages_to_ui(
-        [HumanMessage(content="q1", id="m1"), AIMessage(content="a", id="m2")], "dev"
-    )
-    assert all(m["role"] != "system" or m["blocks"][0].get("i18n_key") != "chat.context.microcompacted" for m in clean)
+
+def test_activity_keeps_legacy_mixed_summary_and_bounds_the_ledger():
+    from ginno_runtime import context_activity as activity
+    from ginno_runtime.api.messages_ui import _messages_to_ui
+    from ginno_runtime.world_state import UPDATE_MSG_PREFIX
+
+    saved = HumanMessage(id="older", content=(f"{UPDATE_MSG_PREFIX}\n- {activity.FOLDER_RULES[1][1]}\n"
+        f"- {activity.GLOBAL_MEMORY[0]} Persona memory also changed.\n- Skills updated."))
+    rows = _messages_to_ui([saved], "dev")
+    assert rows[0]["blocks"] == [{"kind": "context", "text": "- Persona memory also changed.\n- Skills updated."}]
+    assert {row["kind"] for row in activity.history("default", "activity-test", [saved])} == {"folder_rules", "memory"}
+    batch = [{"id": f"world:{i}:memory", "kind": "memory"} for i in range(54)]
+    stamped = activity.record("default", "activity-test", batch)
+    assert activity.record("default", "activity-test", batch[-1:]) == stamped[-1:]
+    assert activity.history("default", "activity-test", [saved]) == stamped[-50:]
+    assert activity.history("default", "other-session", []) == []
+    activity.clear("default", "activity-test")
+    assert activity.history("default", "activity-test", []) == []

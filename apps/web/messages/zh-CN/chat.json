@@ -379,6 +379,10 @@
       "truncatedNote": "已截断 — diff 限 200 行，完整内容见 CodePanel / git diff"
     },
     "taskCard": {
+      "commandPreview": "预览命令",
+      "closeCommand": "关闭命令预览",
+      "copyCommand": "复制完整命令",
+      "commandDirectory": "工作目录 · {cwd}",
       "stop": "停止",
       "copied": "已复制",
       "badge": {

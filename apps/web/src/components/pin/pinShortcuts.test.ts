@@ -51,3 +51,8 @@ describe("pinShortcutAction · IME 合成守卫（Q8）", () => {
     expect(pinShortcutAction(key({ key: "Escape", metaKey: true }))).toBe("collapse");
   });
 });
+
+
+it("leaves Escape to an open overlay when it has already handled the key", () => {
+  expect(pinShortcutAction({ key: "Escape", defaultPrevented: true })).toBeNull();
+});

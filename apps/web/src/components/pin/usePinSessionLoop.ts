@@ -28,6 +28,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { mergeContextActivity } from "@/lib/contextActivity";
 import { getSessionHistory } from "@/lib/runtime";
 import { hasPendingTool, type Block } from "@/components/chat/blocks";
 import {
@@ -180,6 +181,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
   function reconcileFromHistory() {
     getSessionHistory(sessionId)
       .then((res) => {
+        mergeContextActivity(sessionId, res.context_activity);
         const hist = optsRef.current.mapHistory(res, mid);
         const merge = optsRef.current.mergeWithLive;
         setMessages((prev) => (merge ? merge(hist, prev) : hist));
@@ -308,6 +310,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
     getSessionHistory(sessionId)
       .then((res) => {
         if (!alive) return;
+        mergeContextActivity(sessionId, res.context_activity);
         const hist = optsRef.current.mapHistory(res, mid);
         const merge = optsRef.current.mergeWithLive;
         setMessages((prev) => (merge ? merge(hist, prev) : hist));

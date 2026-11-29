@@ -674,9 +674,9 @@ const DISPATCH_TABLE: CaseSpec[] = [
     probe: (b) => expect(blockOf(b, "context")).toMatchObject({ text: "挂载变更" }),
   },
   {
-    event: "context.microcompacted", desc: "旧工具输出清理行（带 i18n 参数）",
+    event: "context.microcompacted", desc: "旧工具输出清理不会向正文追加消息",
     ev: { cleared_tool_outputs: 3 },
-    probe: (b) => expect(blockOf(b, "context")).toMatchObject({ i18n_key: "chat.context.microcompacted", params: { n: 3 } }),
+    probe: (b) => expect(rows(b)).toHaveLength(0),
   },
   {
     event: "context.compacting", desc: "置压缩镜像 + 阶段",

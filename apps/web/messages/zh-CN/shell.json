@@ -208,6 +208,24 @@
         "tool": "tool"
       }
     },
+    "contextActivity": {
+      "title": "上下文动态",
+      "button": "上下文动态，{count, plural, =0 {无未读} other {# 条未读}}",
+      "unknown": "暂无上下文占用数据",
+      "percent": "上下文占用 {percent}%",
+      "close": "关闭上下文动态",
+      "entries": "最近的上下文动态",
+      "empty": "这个会话还没有上下文动态。",
+      "viewNew": "查看 {count} 条新动态",
+      "cleanup": "工具输出已清理",
+      "cleanupDetail": "已清理 {count} 条较早的工具输出，需要时可重新调用对应工具。",
+      "cleanupHistory": "历史中有 {count} 条较早的工具输出已被清理。",
+      "rules": "工作区规则已更新",
+      "rulesDetail": "挂载目录的规则内容有变化（AGENTS.md、CLAUDE.md 或 GINNO.md）。",
+      "memory": "全局记忆已更新",
+      "ruleFileDetail": "规则文件 {file} 有变化。",
+      "memoryDetail": "长期记忆文件 MEMORY.md 有更新。"
+    },
     "topbar": {
       "newSession": "新会话",
       "running": "运行中",
