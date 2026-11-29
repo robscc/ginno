@@ -397,6 +397,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const openSessionFromSidebar = (id: string) => {
     g.setActiveSession(id);
     if (!onWorkspace) router.push("/");
+    else if (id === g.activeSessionId) window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: id }));
   };
 
   // workflow 运行行（侧栏运行伪条目）：事件语义在 SidebarRunRow 内保持与原先

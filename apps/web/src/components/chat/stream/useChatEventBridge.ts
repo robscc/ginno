@@ -13,7 +13,6 @@ import type { SendPayload } from "../streamCore";
 import type { ComposerInsertRequest } from "@/lib/store";
 
 export function useChatEventBridge({
-  focusLatestRef,
   stickRef,
   curSessionIdRef,
   draftCacheRef,
@@ -31,7 +30,6 @@ export function useChatEventBridge({
   clearComposerInsert,
   recomputeMenu,
 }: {
-  focusLatestRef: { current: string | null };
   stickRef: { current: boolean };
   curSessionIdRef: { current: string | null };
   draftCacheRef: ReturnType<typeof useChatStreamEngine>["draftCacheRef"];
@@ -64,14 +62,13 @@ export function useChatEventBridge({
 
   // Notification-click jump target (dispatched by AppShell's __ginnoOpenSession
   // and by the HTML5-notification browser fallback in the message.end handler).
-  // Arm stick-to-bottom; if the session is already displayed scroll now,
-  // otherwise the session-switch effect handles it once it lands.
+  // A newly opened transcript starts at the tail. Handle the already open
+  // session here so the notification can also return an active reader to it.
   useEffect(() => {
     const onFocusLatest = (e: Event) => {
       const sid = (e as CustomEvent<string>).detail;
       if (!sid) return;
       if (curSessionIdRef.current === sid) jumpToLatest();
-      else focusLatestRef.current = sid;
     };
     window.addEventListener("ginno:focus-latest", onFocusLatest);
     return () => window.removeEventListener("ginno:focus-latest", onFocusLatest);

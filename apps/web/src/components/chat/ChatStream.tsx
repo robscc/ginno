@@ -61,7 +61,6 @@ import { ModelChipMenu } from "./stream/ModelChipMenu";
 import { PermissionPromptCard } from "./stream/PermissionPromptCard";
 import { SummarizeMenu } from "./stream/SummarizeMenu";
 import { TranscriptList, useTranscriptProjection } from "./stream/TranscriptList";
-import type { ReadingAnchor, TranscriptViewport } from "./stream/useTranscriptWindow";
 import { Composer } from "./stream/Composer";
 import { AgentChips } from "./stream/AgentChips";
 import { parsePeerTarget } from "./stream/peerTarget";
@@ -207,13 +206,7 @@ export function ChatStream({
   // 高亮=Highlight API painter，跳转复用转录的行键定位。
   const projection = useTranscriptProjection(messages, session?.id);
 
-  const viewportRef = useRef<TranscriptViewport | null>(null);
-  const [readingCache] = useState(() => new Map<string, ReadingAnchor>());
-  useEffect(() => {
-    if (!readingCache.size) return;
-    const sessions = new Set(g.sessions.map(({ id }) => id));
-    for (const id of readingCache.keys()) if (!sessions.has(id)) readingCache.delete(id);
-  }, [g.sessions, readingCache]);
+  const resetTranscriptWindowRef = useRef<(() => void) | null>(null);
   const hasLaterRef = useRef(false);
   const [hasLater, setHasLater] = useState(false);
   const onWindowEndChange = useCallback((later: boolean) => {
@@ -227,9 +220,6 @@ export function ChatStream({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // connectRef: the reconnect button always calls this; updated on each session switch
   const connectRef = useRef<() => void>(() => {});
-  // Set when a notification click asked to land on a session's latest message;
-  // consumed by the session-switch effect / focus-latest listener below.
-  const focusLatestRef = useRef<string | null>(null);
   const [runs, setRuns]   = useState<WorkflowRun[]>([]);
   // Run id pending delete confirmation (ConfirmModal guards the destructive op).
   const [confirmDelRun, setConfirmDelRun] = useState<string | null>(null);
@@ -287,19 +277,14 @@ export function ChatStream({
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompactStage, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
-    stickRef, connectRef, focusLatestRef, textareaRef, sumPendingRef,
+    connectRef, textareaRef, sumPendingRef,
     pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu,
     finishSynthesisWait,
   });
-  const loadFindHistory = useCallback((...args: Parameters<typeof loadHistory>) => {
-    // Find can need its own target page before it emits a row reveal.
-    viewportRef.current?.cancelRestore();
-    return loadHistory(...args);
-  }, [loadHistory]);
   const sessionFind = useSessionFind({
     historyLoading: historyStatus.kind === "loading",
     messages, projection, sessionId, scrollRef, sourceMessages, liveId,
-    visibleMessages, mapHistory, loadHistory: loadFindHistory, historyRevision,
+    visibleMessages, mapHistory, loadHistory, historyRevision,
   });
   composerRefsHolder.current = { curSessionIdRef, draftCacheRef, pendingDocsRef, pendingPathsRef };
   const sumFlow = useSummarizeFlow({
@@ -387,6 +372,10 @@ export function ChatStream({
     g, session, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
+    onSubmit: () => {
+      if (sessionFind.open) sessionFind.close();
+      jumpToLatest();
+    },
     storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
@@ -421,7 +410,7 @@ export function ChatStream({
   function jumpToLatest() {
     stickRef.current = true;
     setShowJumpLatest(false);
-    viewportRef.current?.latest();
+    resetTranscriptWindowRef.current?.();
     pinToBottom();
   }
 
@@ -444,7 +433,7 @@ export function ChatStream({
   // window 监听、通知跳转、草稿预填、mods 填充、子代理升级、首页聚焦与
   // composerInsert 消费都在 useChatEventBridge 内（效果/依赖逐字保留）。
   useChatEventBridge({
-    focusLatestRef, stickRef, curSessionIdRef, draftCacheRef, mentionsRef,
+    stickRef, curSessionIdRef, draftCacheRef, mentionsRef,
     busyBySessionRef, textareaRef, session, input, setInput, pinToBottom, jumpToLatest,
     enqueueSteer, attemptSend,
     composerInsert: g.composerInsert, clearComposerInsert: g.clearComposerInsert,
@@ -462,27 +451,21 @@ export function ChatStream({
     requestAnimationFrame(attempt);
   }
 
-  // 内容高度缩水时把 scrollTop 拉回新的最大值。
-  // 流式回合里内容既会长也会缩（思考块在回合末收起、microcompact 清掉较早的工具
-  // 输出）；缩的瞬间 scrollTop 停在旧的最大值上——Blink 会立刻回收可滚动区域，
-  // WKWebView（桌面壳）不会，视觉上就是最后一条消息下面拖着一大片空白，要再滚
-  // 一下才消失（2026-10-26 用户反馈）。这里在缩水时主动夹紧。
+  // Keep following layout changes from images, collapsed blocks and the composer
+  // after the message render. WKWebView also needs an explicit clamp on shrink.
   useEffect(() => {
     const el = scrollRef.current;
     const inner = innerRef.current;
     if (!el || !inner || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      // 距底距离顺带刷新「跳到最新」的显隐:流式内容缩水(microcompact/
-      // 思考块收起)时 dist 无声变小,只有滚动事件才会更新它。
-      const away = el.scrollHeight - el.scrollTop - el.clientHeight;
-      setShowJumpLatest(away >= JUMP_AWAY_PX);
-      if (!stickRef.current) return; // 用户主动上翻时不打扰
-      const max = el.scrollHeight - el.clientHeight;
-      if (max >= 0 && el.scrollTop > max) el.scrollTop = max;
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (stickRef.current && !hasLaterRef.current && el.scrollTop !== max) el.scrollTop = max;
+      setShowJumpLatest(max - el.scrollTop >= JUMP_AWAY_PX);
     });
     ro.observe(inner);
+    ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [sessionId]);
 
   /**
    * Post one user turn. The user bubble is created up-front and carries the
@@ -1050,19 +1033,8 @@ export function ChatStream({
         onScroll={(e) => {
           const el = e.currentTarget;
           const away = el.scrollHeight - el.scrollTop - el.clientHeight;
-          viewportRef.current?.scroll(!hasLaterRef.current && away < 80);
+          stickRef.current = !hasLaterRef.current && away < 80;
           setShowJumpLatest(away >= JUMP_AWAY_PX);
-        }}
-        onWheel={(event) => { if (event.deltaY) viewportRef.current?.cancelRestore(); }}
-        onTouchMove={() => viewportRef.current?.cancelRestore()}
-        onPointerDown={(event) => {
-          if (event.target === event.currentTarget) viewportRef.current?.cancelRestore();
-        }}
-        onKeyDown={(event) => {
-          if (event.target === event.currentTarget &&
-            ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
-            viewportRef.current?.cancelRestore();
-          }
         }}
         className="flex-1 overflow-y-auto overscroll-contain px-6 py-6"
       >
@@ -1117,10 +1089,7 @@ export function ChatStream({
             dismissContext={dismissContextChip}
             scrollRef={scrollRef}
             stickRef={stickRef}
-            viewportRef={viewportRef}
-            readingCache={readingCache}
-            historyStatus={historyStatus}
-            focusLatestRef={focusLatestRef}
+            resetTranscriptWindowRef={resetTranscriptWindowRef}
             onWindowEndChange={onWindowEndChange}
             hasOlderHistory={hasOlderHistory}
             loadHistory={loadHistory}

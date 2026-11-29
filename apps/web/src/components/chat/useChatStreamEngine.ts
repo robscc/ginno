@@ -153,9 +153,7 @@ export interface EngineDeps {
       | ((p: Record<string, ModAskState | null>) => Record<string, ModAskState | null>),
   ) => void;
   // Refs owned by the component (shared with composer / scroll code there).
-  stickRef: { current: boolean };
   connectRef: { current: () => void };
-  focusLatestRef: { current: string | null };
   textareaRef: { current: HTMLTextAreaElement | null };
   sumPendingRef: { current: string | null };
   // Hoisted function declarations from the component body (safe to pass:
@@ -182,7 +180,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompactStage, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
-    stickRef, connectRef, focusLatestRef, textareaRef, sumPendingRef,
+    connectRef, textareaRef, sumPendingRef,
     pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu, finishSynthesisWait,
   } = deps;
 
@@ -339,7 +337,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompactStage, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
-    stickRef, connectRef, focusLatestRef, textareaRef, sumPendingRef,
+    connectRef, textareaRef, sumPendingRef,
     pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu, finishSynthesisWait,
     i18nRef,
     liveIdRef, activeSidRef, socketReadyRef, prevSlotRef, curSessionIdRef,
@@ -847,16 +845,6 @@ export function useChatStreamEngine(deps: EngineDeps) {
     }
 
     syncDisplay(sid);
-
-    // Notification-click jump: land on the latest message regardless of the
-    // parked scroll position. For uncached sessions the async history load
-    // re-syncs display later; stickRef=true lets the [messages] auto-scroll
-    // effect finish the job then.
-    if (focusLatestRef.current === sid) {
-      focusLatestRef.current = null;
-      stickRef.current = true;
-      pinToBottom();
-    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.id]);
 

@@ -868,211 +868,152 @@ def test_bounded_window_keeps_find_navigation_and_live_reading(app):
     expect(latest).to_have_count(0)
 
 
-def save_sidebar_reading_sessions(port, sid, workspace):
-    messages = [message for i in range(640) for message in (
+def save_long_transcript(sid):
+    save_messages(sid, [message for i in range(640) for message in (
         HumanMessage(id=f"reading-user-{i}", content=f"Reading request {i:04d}"),
         AIMessage(id=f"reading-answer-{i}", content=f"Reading answer {i:04d}"),
-    )]
-    save_messages(sid, messages)
-    for title in ("Reading sidebar B", "Reading sidebar C"):
-        other = harness._api(port, "POST", "/api/sessions", {
-            "project_slug": "default", "workspace": str(workspace), "title": title,
-        })["id"]
-        save_messages(other, [HumanMessage(id=f"reader-{other}", content=f"{title} message")])
+    )])
 
 
-def park_reading_position(page, scroll):
+def jump_to_old_message(page, scroll):
     anchor_id = "reading-user-70"
     page.evaluate('id => window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", {detail: id}))', anchor_id)
     anchor = scroll.locator(f'[data-msg-id="{anchor_id}"]')
     expect(anchor).to_be_in_viewport()
     expect(scroll.locator("[data-find-row]")).to_have_count(80)
-    before = anchor.evaluate('''row => {
-        const scroll = row.closest('[data-chat-scroll]');
-        const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-        scroll.scrollTop += offset() + 13;
-        return offset();
-    }''')
-    assert abs(before + 13) <= 1
-    return anchor, before
+    return anchor
 
 
-def wait_for_reading_offset(page, anchor, before):
-    page.wait_for_function('''([id, before]) => {
-        const scroll = document.querySelector('[data-chat-scroll]');
-        const row = scroll?.querySelector(`[data-msg-id="${id}"]`);
-        return row && Math.abs(row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - before) <= 2;
-    }''', arg=[anchor.get_attribute("data-msg-id"), before])
-    return anchor.evaluate('row => row.getBoundingClientRect().top - row.closest("[data-chat-scroll]").getBoundingClientRect().top')
-
-
-def test_sidebar_return_restores_bounded_reading_position(app, tmp_path):
-    page, port, sid = app
-    save_sidebar_reading_sessions(port, sid, tmp_path)
-    capture_socket(page)
-    open_session(page, port, sid)
-    wait_for_session_socket(page, sid, require_turn_state=True)
-    scroll = page.locator("[data-chat-scroll]")
-    rows = scroll.locator("[data-find-row]")
-    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+def expect_transcript_bottom(page, latest):
     expect(latest).to_be_in_viewport()
-    anchor, before = park_reading_position(page, scroll)
-    expect(latest).to_have_count(0)
+    page.wait_for_function('''() => {
+        const el = document.querySelector("[data-chat-scroll]");
+        return el && el.scrollHeight > el.clientHeight && Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2;
+    }''', timeout=5_000)
+
+
+def test_sidebar_opens_at_latest_after_cold_load_and_return(app, tmp_path):
+    page, port, sid = app
+    save_long_transcript(sid)
+    other = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Other sidebar session",
+    })["id"]
+    save_messages(other, [HumanMessage(id="other-sidebar-message", content="Other sidebar message")])
     path = f"/api/sessions/{sid}/history"
     requests = []
-    page.on("request", lambda req: requests.append(req.url) if urlsplit(req.url).path == path else None)
-    scroll.evaluate('''el => {
-        window.readingPeakRows = 0;
-        new MutationObserver(() => {
-            window.readingPeakRows = Math.max(window.readingPeakRows, el.querySelectorAll('[data-find-row]').length);
-        }).observe(el, {childList: true, subtree: true});
-    }''')
-    page.get_by_text("Reading sidebar B", exact=True).first.click()
-    expect(scroll.get_by_text("Reading sidebar B message", exact=True)).to_be_in_viewport()
-    page.get_by_text("Transcript event rows", exact=True).first.click()
-    expect(rows).to_have_count(80)
-    print(json.dumps({"phase": "sidebar-return", "id": "reading-user-70", "before_px": before,
-                      "mounted": anchor.count(), "latest_in_view": latest.count() > 0 and latest.evaluate(
-                          'row => row.getBoundingClientRect().top < row.closest("[data-chat-scroll]").getBoundingClientRect().bottom'),
-                      "rows": rows.count(), "history_requests": len(requests)}))
-    expect(anchor).to_be_in_viewport()
-    after = wait_for_reading_offset(page, anchor, before)
-    expect(latest).to_have_count(0)
-    assert not requests
-    assert page.evaluate("window.readingPeakRows") == 80
-    print(json.dumps({"phase": "restored", "after_px": after, "delta_px": abs(after - before),
-                      "peak_rows": page.evaluate("window.readingPeakRows"), "history_requests": len(requests)}))
-
-    # A notification explicitly asks to display the tail even with a saved reading position.
-    page.get_by_text("Reading sidebar B", exact=True).first.click()
-    expect(scroll.get_by_text("Reading sidebar B message", exact=True)).to_be_in_viewport()
-    page.evaluate("sid => window.__ginnoOpenSession(sid)", sid)
-    expect(latest).to_be_in_viewport()
-    expect(anchor).to_have_count(0)
-
-    # Tail visits and subsequent live output follow the newest message.
-    page.get_by_text("Reading sidebar C", exact=True).first.click()
-    expect(scroll.get_by_text("Reading sidebar C message", exact=True)).to_be_in_viewport()
-    page.get_by_text("Transcript event rows", exact=True).first.click()
-    expect(latest).to_be_in_viewport()
-    send_frame(page, sid, "turn.start", turn_id="reading-tail", agent_id="dev")
-    send_frame(page, sid, "token.delta", content="New response while following latest")
-    expect(scroll.get_by_text("New response while following latest", exact=True)).to_be_in_viewport()
-    expect(rows).to_have_count(80)
-    assert not requests
-
-
-@pytest.mark.parametrize("outcome", ["restore", "message", "find", "rapid", "wheel", "missing", "error"])
-def test_sidebar_reading_target_request_is_scoped_to_the_visit(app, tmp_path, outcome):
-    page, port, sid = app
-    save_sidebar_reading_sessions(port, sid, tmp_path)
-    capture_socket(page)
-    open_session(page, port, sid)
-    wait_for_session_socket(page, sid, require_turn_state=True)
-    scroll = page.locator("[data-chat-scroll]")
-    rows = scroll.locator("[data-find-row]")
-    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
-    expect(latest).to_be_in_viewport()
-    anchor, before = park_reading_position(page, scroll)
-    other = page.get_by_text("Reading sidebar B", exact=True).first
-    own = page.get_by_text("Transcript event rows", exact=True).first
-    other.click()
-    expect(scroll.get_by_text("Reading sidebar B message", exact=True)).to_be_in_viewport()
-
-    path = f"/api/sessions/{sid}/history"
-    def target(url):
-        parts = urlsplit(url)
-        return parts.path == path and parse_qs(parts.query).get("target") == ["reading-user-70"]
-
     held = []
-    requests = []
-    find_targets = []
+    page.on("request", lambda req: requests.append(req.url) if urlsplit(req.url).path == path else None)
+    page.route(f"**{path}?turns=40", lambda route: held.append(route), times=1)
+    capture_socket(page)
+    with page.expect_request(lambda req: req.url.endswith(f"{path}?turns=40")):
+        open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    expect(page.get_by_role("status").filter(has_text="Loading conversation history")).to_be_visible()
+    held[0].continue_()
 
-    def count_target_requests(request):
-        uri = urlsplit(request.url)
-        if uri.path != path:
-            return
-        wanted = parse_qs(uri.query).get("target")
-        if wanted == ["reading-user-70"]:
-            requests.append(request.url)
-        if wanted == ["reading-user-50"]:
-            find_targets.append(request.url)
-
-    page.on("request", count_target_requests)
-
-    def hold_target(route):
-        held.append(route)
-        page.evaluate("console.debug('Reading target intercepted')")
-
-    page.route(target, hold_target)
-
-    # Simulate a checkpoint refresh replacing the browser's coverage with a
-    # tail page while the original reading target remains in server history.
-    tail = harness._api(port, "GET", f"{path}?turns=40")
-    page.route(f"**{path}?*refresh=*", lambda route: route.fulfill(json=tail))
-    send_frame(page, sid, "turn.start", turn_id="reading-background-refresh", agent_id="dev")
-    with page.expect_response(lambda res: "refresh=" in res.url and urlsplit(res.url).path == path) as refreshed:
-        send_frame(page, sid, "turn.state", running=False)
-    assert refreshed.value.finished() is None
-
-    def intercepted(message):
-        return message.text == "Reading target intercepted"
-
-    with page.expect_console_message(predicate=intercepted):
-        own.click()
-    assert len(held) == len(requests) == 1
+    scroll = page.locator("[data-chat-scroll]")
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect_transcript_bottom(page, latest)
+    anchor = jump_to_old_message(page, scroll)
+    expect(latest).to_have_count(0)
+    request_count = len(requests)
+    page.get_by_text("Other sidebar session", exact=True).first.click()
+    expect(scroll.get_by_text("Other sidebar message", exact=True)).to_be_in_viewport()
+    page.get_by_text("Transcript event rows", exact=True).first.click()
+    expect_transcript_bottom(page, latest)
     expect(anchor).to_have_count(0)
+    expect(scroll.locator("[data-find-row]")).to_have_count(80)
+    assert len(requests) == request_count
 
-    if outcome == "restore":
-        held[0].continue_()
-        expect(anchor).to_be_in_viewport()
-        after = wait_for_reading_offset(page, anchor, before)
-        expect(rows).to_have_count(80)
-        print(json.dumps({"phase": "target-page", "delta_px": abs(after - before),
-                          "rows": rows.count(), "target_requests": len(requests)}))
-    elif outcome in ("missing", "error"):
-        if outcome == "missing":
-            held[0].fulfill(json={**tail, "messages": [], "page": {**tail["page"], "mode": "locate", "target": None}})
-        else:
-            held[0].fulfill(status=503, json={"detail": "fixture history error"})
-        expect(latest).to_be_in_viewport()
-        expect(anchor).to_have_count(0)
+    jump_to_old_message(page, scroll)
+    page.get_by_text("Transcript event rows", exact=True).first.click()
+    expect_transcript_bottom(page, latest)
+
+
+@pytest.mark.parametrize("frame_type", ["invoke", "steer"])
+def test_sending_query_returns_to_latest_from_older_history(app, frame_type):
+    page, port, sid = app
+    save_long_transcript(sid)
+    capture_socket(page)
+    page.add_init_script('''
+        const send = WebSocket.prototype.send;
+        window.__sentQueries = [];
+        WebSocket.prototype.send = function (raw) {
+            const frame = JSON.parse(raw);
+            if (frame.type === "invoke" || frame.type === "steer") {
+                window.__sentQueries.push(frame);
+                window.__releaseQuery = () => send.call(this, raw);
+                return;
+            }
+            send.call(this, raw);
+        };
+    ''')
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    scroll = page.locator("[data-chat-scroll]")
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect_transcript_bottom(page, latest)
+    if frame_type == "steer":
+        send_frame(page, sid, "turn.start", turn_id="reading-live", agent_id="dev")
+        anchor = jump_to_old_message(page, scroll)
     else:
-        with page.expect_event("requestfailed", predicate=lambda req: target(req.url)) as cancelled:
-            if outcome == "message":
-                page.evaluate('window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", {detail: "reading-user-615"}))')
-            elif outcome == "find":
-                find_in_session(page, "Reading request 0050")
-            elif outcome == "wheel":
-                scroll.hover()
-                page.mouse.wheel(0, 200)
-            else:
-                other.click()
-        assert cancelled.value.failure == "net::ERR_ABORTED"
-        held[0].abort()
-        if outcome == "message":
-            expect(scroll.locator('[data-msg-id="reading-user-615"]')).to_be_in_viewport()
-            expect(anchor).to_have_count(0)
-        elif outcome == "find":
-            expect_active_find(page, "Reading request 0050", row="reading-user-50")
-            expect(anchor).not_to_be_in_viewport()
-            assert len(find_targets) == 1
-        elif outcome == "rapid":
-            page.get_by_text("Reading sidebar C", exact=True).first.click()
-            expect(scroll.get_by_text("Reading sidebar C message", exact=True)).to_be_in_viewport()
-            with page.expect_console_message(predicate=intercepted):
-                own.click()
-            assert len(held) == 2
-            held[1].continue_()
-            expect(anchor).to_be_in_viewport()
-            assert abs(wait_for_reading_offset(page, anchor, before) - before) <= 2
-            assert len(requests) == 2
-            return
-        else:
-            expect(anchor).to_have_count(0)
-            page.wait_for_function('document.querySelector("[data-chat-scroll]").scrollTop > 0')
-    assert len(requests) == 1
-    assert rows.count() <= 80
+        search = find_in_session(page, "Reading request 0070")
+        expect_active_find(page, "Reading request 0070", row="reading-user-70")
+        anchor = scroll.locator('[data-msg-id="reading-user-70"]')
+    expect(latest).to_have_count(0)
+
+    query = "Query sent while looking at old history"
+    composer = page.locator("textarea").first
+    composer.fill(query)
+    expect(anchor).to_be_in_viewport()
+    composer.press("Enter")
+    expect(composer).to_have_value("")
+    frame, = page.evaluate("window.__sentQueries")
+    assert frame["type"] == frame_type
+    assert query in frame.values()
+    tail = scroll.get_by_text(query, exact=True) if frame_type == "invoke" else latest
+    expect_transcript_bottom(page, tail)
+    expect(anchor).to_have_count(0)
+    expect(scroll.locator("[data-find-row]")).to_have_count(80)
+
+    if frame_type == "invoke":
+        expect(search).to_have_count(0)
+        page.evaluate("window.__releaseQuery()")
+        response = scroll.get_by_text(f"你的问题：{query}", exact=True)
+        expect_transcript_bottom(page, response)
+
+
+def test_following_latest_handles_image_arriving_after_the_stream_frame(app, tmp_path):
+    from PIL import Image
+
+    page, port, sid = app
+    save_long_transcript(sid)
+    image_path = tmp_path / "late-image.png"
+    Image.new("RGB", (120, 360), "blue").save(image_path)
+    image_url = "**/api/files/late-image-fixture/download"
+    held = []
+    page.route(image_url, lambda route: held.append(route), times=1)
+    capture_socket(page)
+    page.clock.install()
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 960, "height": 570})
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    scroll = page.locator("[data-chat-scroll]")
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect_transcript_bottom(page, latest)
+
+    send_frame(page, sid, "turn.start", turn_id="late-image-turn", agent_id="dev")
+    with page.expect_request(image_url):
+        send_frame(page, sid, "image.emit", file_id="late-image-fixture", name="Late image")
+    # Finish the initial pin frames before allowing the image to affect layout.
+    page.clock.run_for(300)
+    before = scroll.evaluate("el => el.scrollHeight")
+    held[0].fulfill(status=200, content_type="image/png", path=str(image_path))
+    image = scroll.locator('img[src*="/late-image-fixture/download"]')
+    expect_transcript_bottom(page, image)
+    assert image.evaluate("el => el.naturalHeight") == 360
+    assert scroll.evaluate("el => el.scrollHeight") >= before + 100
 
 
 def test_paged_history_defers_tool_details_and_search_index(app):

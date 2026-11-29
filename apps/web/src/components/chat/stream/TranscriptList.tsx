@@ -39,8 +39,8 @@ import { transcriptRowKeys } from "@/lib/sessionFind";
 import { CopyBubbleButton } from "./CopyBubbleButton";
 import { useMarkdownFileLinks } from "./useMarkdownFileLinks";
 import type { SessionMeta } from "@/lib/types";
-import { useTranscriptWindow, type ReadingAnchor, type TranscriptViewport } from "./useTranscriptWindow";
-import type { HistoryLoadStatus, HistoryReadOptions } from "../engine/history";
+import { useTranscriptWindow } from "./useTranscriptWindow";
+import type { HistoryReadOptions } from "../engine/history";
 
 function isIndependentEvent(block: Block): block is Extract<Block, { kind: "task_event" | "plan_update" }> {
   return block.kind === "task_event" || block.kind === "plan_update";
@@ -104,10 +104,7 @@ export function TranscriptList({
   dismissContext,
   scrollRef,
   stickRef,
-  viewportRef,
-  readingCache,
-  historyStatus,
-  focusLatestRef,
+  resetTranscriptWindowRef,
   onWindowEndChange,
   hasOlderHistory,
   loadHistory,
@@ -140,10 +137,7 @@ export function TranscriptList({
   dismissContext?: (msgId: string, block: Extract<Block, { kind: "context" }>) => void;
   scrollRef: RefObject<HTMLDivElement | null>;
   stickRef: MutableRefObject<boolean>;
-  viewportRef: MutableRefObject<TranscriptViewport | null>;
-  readingCache: Map<string, ReadingAnchor>;
-  historyStatus: HistoryLoadStatus;
-  focusLatestRef: MutableRefObject<string | null>;
+  resetTranscriptWindowRef: MutableRefObject<(() => void) | null>;
   onWindowEndChange: (hasLater: boolean) => void;
   hasOlderHistory: boolean;
   loadHistory: (sid: string, target?: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
@@ -201,7 +195,7 @@ export function TranscriptList({
   const [olderError, setOlderError] = useState(false);
   const { rendered, earlier, later, move, moveAfterLoad } = useTranscriptWindow({
     sessionId: session?.id, messages, folded, rowKeys, scrollRef, stickRef,
-    viewportRef, readingCache, historyStatus, focusLatestRef, onWindowEndChange, loadHistory,
+    resetTranscriptWindowRef, onWindowEndChange, loadHistory,
   });
   const historyButton = "rounded-full border border-line bg-card px-3 py-1 text-[11px] text-muted transition-colors hover:bg-elev focus-visible:outline focus-visible:outline-violet";
 
@@ -235,7 +229,6 @@ export function TranscriptList({
         const findAnchor = {
           "data-find-row": rowKey,
           "data-msg-id": m.id || undefined,
-          "data-reading-anchor": m.history && m.id ? "" : undefined,
           tabIndex: -1,
         };
         return isReportRow(m) ? (
