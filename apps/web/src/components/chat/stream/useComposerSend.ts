@@ -48,6 +48,7 @@ export function useComposerSend({
   imagesReading,
   showComposerHint,
   attemptSend,
+  onSubmit,
   storeRef,
   busyBySessionRef,
   mentionsRef,
@@ -85,6 +86,7 @@ export function useComposerSend({
   imagesReading: number;
   showComposerHint: (msg: string) => void;
   attemptSend: (sid: string, payload: SendPayload, userMsgId?: string) => void;
+  onSubmit: () => void;
   storeRef: { current: Record<string, ChatMsg[]> };
   busyBySessionRef: { current: Record<string, boolean> };
   mentionsRef: { current: Record<string, ResolvedMention[]> };
@@ -206,6 +208,7 @@ export function useComposerSend({
     // deliberately not gated on attachments — it carries text only.)
     if (parked) {
       if (!text) return;
+      onSubmit();
       inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
       handleParkedSend(sid, text, localTarget ?? session.agent_id ?? g.agents[0]?.id ?? null);
       setInput("");
@@ -219,12 +222,12 @@ export function useComposerSend({
       showComposerHint(tc("composer.hintFileUploading"));
       return;
     }
+    if (!text && attachments.length === 0 && readyFiles.length === 0) return;
+    onSubmit();
     if (busyBySessionRef.current[sid]) {
       // A turn is running → this is steering, not a
       // new turn: queue it for the next superstep of the turn that is
-      // already going (design §3.1). Text AND attachments ride the steer
-      // (steer-attachments v2) — with nothing to send, do nothing.
-      if (!text && attachments.length === 0 && readyFiles.length === 0) return;
+      // already going (design §3.1). Text AND attachments ride the steer.
       inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
       enqueueSteer(
         sid,
@@ -240,7 +243,6 @@ export function useComposerSend({
       setMenu(null);
       return;
     }
-    if (!text && attachments.length === 0 && readyFiles.length === 0) return;
     const agentId = localTarget ?? session.agent_id ?? g.agents[0]?.id ?? null;
     // 远端会话不换绑本地 agent（定案 #11）：执行方在远端，agent_id 只是
     // 本地展示残留，PATCH 它没有意义还会误导会话头。
