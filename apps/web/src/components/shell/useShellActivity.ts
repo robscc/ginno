@@ -11,13 +11,14 @@ import { setKeepAwake } from "@/lib/desktop";
 import type { ScheduleRun } from "@/lib/types";
 
 type ShellActivityStore = Pick<ReturnType<typeof useGinno>,
-  "setActiveSession" | "setRightTab" | "setRightPanelOpen" | "openScheduleRun" | "closeScheduleRun" | "ready"
+  "setRightTab" | "setRightPanelOpen" | "openScheduleRun" | "closeScheduleRun" | "ready"
 >;
 
 export function useShellActivity(
   g: ShellActivityStore,
   router: ReturnType<typeof useRouter>,
   pathname: string,
+  openSession: (sid: string, messageId?: string) => void,
 ) {
   const t = useTranslations("shell");
 
@@ -27,7 +28,6 @@ export function useShellActivity(
   // while the window is hidden, so the globals are always registered.
   // Stable setters destructured out of `g` so the effect doesn't re-arm on
   // every provider render; the route is read live inside the handlers.
-  const setActiveSession = g.setActiveSession;
   const setRightTab = g.setRightTab;
   const setRightPanelOpenForBridge = g.setRightPanelOpen;
   // 定时任务完成通知的点击回跳数据：run_finished 事件携带的行与用户点击通知
@@ -48,15 +48,6 @@ export function useShellActivity(
     if (window.location.pathname !== "/scheduled") router.push("/scheduled");
   };
   useEffect(() => {
-    const openSession = (sid: string) => {
-      if (!sid) return;
-      setActiveSession(sid);
-      if (window.location.pathname !== "/") router.push("/");
-      // ChatStream arms stick-to-bottom and scrolls on this event (the
-      // session's history may still be loading — its switch effect and the
-      // [messages] auto-scroll finish the job).
-      window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: sid }));
-    };
     const openWorkflowRun = () => {
       // The right panel only renders on the workspace route.
       if (window.location.pathname !== "/") router.push("/");
@@ -92,7 +83,7 @@ export function useShellActivity(
       delete (window as unknown as { __ginnoOpenScheduleRun?: unknown }).__ginnoOpenScheduleRun;
       delete (window as unknown as { __ginnoOpenTasks?: unknown }).__ginnoOpenTasks;
     };
-  }, [setActiveSession, setRightTab, setRightPanelOpenForBridge, router]);
+  }, [openSession, setRightTab, setRightPanelOpenForBridge, router]);
 
   // Connector 聚合状态点(connector-module §2.1):有断连→黄,有错误→红,
   // 全部正常/未启用→不显示。10s 轮询即可——dot 只是个入口提示。

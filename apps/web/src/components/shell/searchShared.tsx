@@ -13,30 +13,6 @@ import { AgentIcon } from "@/components/icons";
 import type { SearchMessageHit } from "@/lib/runtime";
 import type { SessionMeta } from "@/lib/types";
 
-/** sessionStorage key shared by the search picks and TranscriptList. */
-export const SCROLL_TO_MESSAGE_KEY = "ginno-scroll-to-message";
-
-/** Remember the message to land on before switching sessions (the target
- *  transcript may still be loading when the click lands). */
-export function rememberMessageTarget(messageId: string): void {
-  try {
-    sessionStorage.setItem(SCROLL_TO_MESSAGE_KEY, messageId);
-  } catch {
-    /* storage unavailable — the session still opens, just without anchoring */
-  }
-}
-
-/** Read AND clear the pending target. Safe in private windows / no storage. */
-export function consumeMessageTarget(): string | null {
-  try {
-    const id = sessionStorage.getItem(SCROLL_TO_MESSAGE_KEY);
-    if (id) sessionStorage.removeItem(SCROLL_TO_MESSAGE_KEY);
-    return id || null;
-  } catch {
-    return null;
-  }
-}
-
 function selectorEscape(id: string): string {
   try {
     if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(id);

@@ -855,14 +855,11 @@ def test_bounded_window_keeps_find_navigation_and_live_reading(app):
     expect(live).to_be_in_viewport()
     expect(first).to_have_count(0)
 
-    # Session search stores an ID when switching conversations. The target
-    # must survive the switch's initial tail pin and asynchronous transcript.
+    # A global search pick in a different session must survive the switch's
+    # initial tail pin and asynchronous history.
     page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
     expect(page.get_by_text("Second window fixture message", exact=True)).to_be_in_viewport()
-    page.evaluate('''sid => {
-        sessionStorage.setItem("ginno-scroll-to-message", "window-user-0");
-        window.__ginnoOpenSession(sid);
-    }''', sid)
+    pick_global_message(page, sid, "window-user-0", "Window request 0000")
     expect(first).to_be_in_viewport()
     expect(rows).to_have_count(80)
     expect(latest).to_have_count(0)
@@ -928,6 +925,94 @@ def test_sidebar_opens_at_latest_after_cold_load_and_return(app, tmp_path):
     jump_to_old_message(page, scroll)
     page.get_by_text("Transcript event rows", exact=True).first.click()
     expect_transcript_bottom(page, latest)
+
+
+def pick_global_message(page, sid, mid, text):
+    hit = {"session_id": sid, "session_title": "Search destination", "message_id": mid,
+           "role": "human", "snippet": text, "archived": False}
+    page.route("**/api/search?*", lambda r: r.fulfill(json={"sessions": [], "messages": [hit]}), times=1)
+    page.keyboard.press("Control+k")
+    dialog = page.get_by_role("dialog")
+    dialog.locator("input").fill(text)
+    dialog.get_by_role("button").filter(has_text=text).press("Enter")
+
+
+@pytest.mark.parametrize("destination", ["latest", "current-message", "other-message"])
+def test_open_session_from_settings_scrolls_when_visible(app, tmp_path, destination):
+    page, port, sid = app
+    save_long_transcript(sid)
+    target_sid = sid
+    if destination == "other-message":
+        target_sid = harness._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path), "title": "Search destination",
+        })["id"]
+        save_long_transcript(target_sid)
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect_transcript_bottom(page, latest)
+    if destination == "latest":
+        jump_to_old_message(page, scroll)
+    page.locator('aside a[href="/settings/connections/model-api"]').click()
+    expect(scroll).to_be_hidden()
+    if destination == "latest":
+        page.locator("aside").get_by_text("Transcript event rows", exact=True).first.click()
+        expect_transcript_bottom(page, latest)
+        return
+
+    # A hit already in the hidden DOM and a hit outside a cold session's
+    # first history page must both be positioned in the visible workspace.
+    index = 620 if destination == "current-message" else 70
+    mid = f"reading-user-{index}"
+    text = f"Reading request {index:04d}"
+    if destination == "current-message":
+        expect(scroll.locator(f'[data-msg-id="{mid}"]')).to_have_count(1)
+    pick_global_message(page, target_sid, mid, text)
+    expect(scroll).to_be_visible()
+    expect(scroll.locator(f'[data-msg-id="{mid}"].ring-2')).to_be_in_viewport()
+
+
+@pytest.mark.parametrize("phase", ["index", "target"])
+def test_jump_to_latest_supersedes_delayed_find(app, phase):
+    page, port, sid = app
+    save_long_transcript(sid)
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect_transcript_bottom(page, latest)
+    scroll.evaluate("el => { el.scrollTop -= 500; }")
+    jump = page.get_by_role("button", name="Jump to latest message", exact=True)
+    expect(jump).to_be_visible()
+    # Return the real response after the user's click, even if the browser
+    # had finished receiving its bytes before cancellation.
+    page.evaluate('''({sid, phase}) => {
+        const fetch = window.fetch.bind(window);
+        const gate = new Promise(release => { window.releaseFindRead = release; });
+        window.findTargets = [];
+        window.fetch = async (...args) => {
+            const url = new URL(args[0] instanceof Request ? args[0].url : args[0], location.href);
+            const response = await fetch(...args);
+            if (url.pathname !== `/api/sessions/${sid}/history`) return response;
+            const target = url.searchParams.get('target');
+            if (target) window.findTargets.push(target);
+            if (!url.searchParams.has(phase)) return response;
+            const body = await response.text();
+            window.findResponseReady = true;
+            await gate;
+            window.findResponseReturned = true;
+            return new Response(body, {headers: response.headers, status: response.status});
+        };
+    }''', {"sid": sid, "phase": phase})
+    field = find_in_session(page, "Reading request 0070")
+    page.wait_for_function("window.findResponseReady")
+    jump.press("Enter")
+    expect_transcript_bottom(page, latest)
+    page.evaluate("window.releaseFindRead()")
+    page.wait_for_function("window.findResponseReturned")
+    expect(field).to_have_count(0)
+    expect_transcript_bottom(page, latest)
+    expect(scroll.locator('[data-msg-id="reading-user-70"]')).to_have_count(0)
+    assert page.evaluate("window.findTargets") == ([] if phase == "index" else ["reading-user-70"])
 
 
 @pytest.mark.parametrize("frame_type", ["invoke", "steer"])

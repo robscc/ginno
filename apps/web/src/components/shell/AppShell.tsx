@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { GoalEditor } from "@/components/shell/GoalChip";
 import { pushNotice } from "@/lib/notice";
@@ -15,7 +15,6 @@ import { applyOperationMotion, OPERATION_MOTION_KEY, readOperationMotion } from 
 import { initialTheme } from "@/lib/themeInit";
 import { TopBar } from "@/components/shell/TopBar";
 import { SessionSearchModal } from "@/components/shell/SessionSearchModal";
-import { rememberMessageTarget } from "@/components/shell/searchShared";
 import { ChatStream } from "@/components/chat/ChatStream";
 import { RunSubSessionView } from "@/components/chat/RunSubSessionView";
 import { ScheduleRunView } from "@/components/chat/ScheduleRunView";
@@ -247,6 +246,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setSelected(new Set());
   };
   const setActiveSessionForNav = g.setActiveSession;
+  const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string } | null>(null);
+  const openSession = useCallback((sid: string, messageId?: string) => {
+    if (!sid) return;
+    setPendingOpen({ sid, messageId });
+    setActiveSessionForNav(sid);
+    if (window.location.pathname !== "/") router.push("/");
+  }, [setActiveSessionForNav, router]);
   const goHome = () => {
     setActiveSessionForNav(null);
     if (pathname !== "/") router.push("/");
@@ -273,7 +279,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const {
     connectorDot, runningIds, compactingIds, waitingMap, scheduleDot, scheduleRunning, scheduleUnseen,
-  } = useShellActivity(g, router, pathname);
+  } = useShellActivity(g, router, pathname, openSession);
 
   const onWorkspace = pathname === "/";
   const onSettings = pathname.startsWith("/settings");
@@ -393,12 +399,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // 打开会话（侧栏行/归档命中共用）：必要时路由回工作区。
-  const openSessionFromSidebar = (id: string) => {
-    g.setActiveSession(id);
-    if (!onWorkspace) router.push("/");
-    else if (id === g.activeSessionId) window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: id }));
-  };
+  // The chat stays mounted off-route. Deliver a pick once its own transcript
+  // is visible and its listeners have committed, including same-session picks.
+  const visibleSessionId = onWorkspace && !g.activeRunId && !g.activeScheduleRunId ? session?.id : undefined;
+  useEffect(() => {
+    if (!pendingOpen) return;
+    if (pendingOpen.sid === g.activeSessionId) {
+      if (visibleSessionId !== pendingOpen.sid) return;
+      if (pendingOpen.messageId) {
+        window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", { detail: pendingOpen.messageId }));
+      } else {
+        window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: pendingOpen.sid }));
+      }
+    }
+    setPendingOpen(null);
+  }, [pendingOpen, visibleSessionId, g.activeSessionId]);
 
   // workflow 运行行（侧栏运行伪条目）：事件语义在 SidebarRunRow 内保持与原先
   // 一致——取消/删除运行记录（正在查看时一并退出 run 视图）。
@@ -466,7 +481,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       runsOf={runsOf}
       descendantCount={descendantCount}
       onToggleSelect={toggleSelect}
-      onSelectSession={openSessionFromSidebar}
+      onSelectSession={openSession}
       onStartRename={(row) => {
         setEditTitle(row.title || "");
         setEditingId(row.id);
@@ -500,7 +515,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       const r = await api.forkSession(id);
       if (r?.ok && r.new_id) {
         await g.reloadSessions();
-        openSessionFromSidebar(r.new_id);
+        openSession(r.new_id);
       } else if (r?.error === "busy") {
         pushNotice("error", t("session.forkBusy"));
       } else {
@@ -510,20 +525,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       pushNotice("error", t("session.forkFailed"));
     }
   }
-
-  // 归档检索结果的打开语义：标题命中 = 普通打开；消息命中 = 记下锚点再打开
-  // （目标就是当前会话时直接广播滚动事件，TranscriptList 自己定位）。
-  const openFromSearch = (sid: string, messageId?: string) => {
-    if (messageId) {
-      if (sid === g.activeSessionId) {
-        window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", { detail: messageId }));
-      } else {
-        rememberMessageTarget(messageId);
-      }
-    }
-    g.setActiveSession(sid);
-    if (!onWorkspace) router.push("/");
-  };
 
   // Toggle the right panel with ⌘\ / Ctrl+\ (right-panel-redesign.md §3.3).
   // Workspace-only: on settings/kb/workflows routes there is no panel.
@@ -652,7 +653,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onToggle={() => setArchivedOpen((v) => !v)}
               query={archivedQuery}
               onQueryChange={setArchivedQuery}
-              onOpenFromSearch={openFromSearch}
+              onOpenFromSearch={openSession}
               onClearArchived={() => setClearArchivedConfirm(true)}
               bulkBusy={bulkBusy}
               renderSessionRow={renderSessionRow}
@@ -801,10 +802,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {searchOpen && (
         <SessionSearchModal
           onClose={() => setSearchOpen(false)}
-          onOpen={(sid, messageId) => {
-            openFromSearch(sid, messageId);
-            if (!messageId) window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: sid }));
-          }}
+          onOpen={openSession}
         />
       )}
 

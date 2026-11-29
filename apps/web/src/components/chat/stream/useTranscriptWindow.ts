@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HistoryReadOptions } from "../engine/history";
 import type { HistoryTarget } from "@/lib/api/sessions";
 import type { MutableRefObject, RefObject } from "react";
-import { consumeMessageTarget, flashMessageAnchor } from "@/components/shell/searchShared";
+import { flashMessageAnchor } from "@/components/shell/searchShared";
 import { focusActiveHit } from "./findHighlight";
 import { FIND_REVEAL_ROW } from "@/lib/sessionFind";
 import {
@@ -303,8 +303,6 @@ export function useTranscriptWindow({
     };
     window.addEventListener("ginno:scroll-to-message", onMessage);
     window.addEventListener(FIND_REVEAL_ROW, onFind);
-    const stored = sessionId ? consumeMessageTarget() : null;
-    if (stored) jump(stored);
     return () => {
       cancelMessageJump();
       cancelToolReveal.current?.();

@@ -372,10 +372,7 @@ export function ChatStream({
     g, session, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
-    onSubmit: () => {
-      if (sessionFind.open) sessionFind.close();
-      jumpToLatest();
-    },
+    onSubmit: jumpToLatest,
     storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
@@ -408,6 +405,7 @@ export function ChatStream({
   const JUMP_AWAY_PX = 240;
 
   function jumpToLatest() {
+    sessionFind.close();
     stickRef.current = true;
     setShowJumpLatest(false);
     resetTranscriptWindowRef.current?.();

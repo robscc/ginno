@@ -173,7 +173,7 @@ describe("RightPanel / 入口接线", () => {
   });
 
   it("AppShell 注册 __ginnoOpenTasksOverview 桥（menubar ▶N 下拉「查看全部」的落点）", () => {
-    expect(APP_SHELL).toContain("} = useShellActivity(g, router, pathname);");
+    expect(APP_SHELL).toContain("} = useShellActivity(g, router, pathname, openSession);");
     expect(SHELL_ACTIVITY).toContain("openTasksOverview = () => {");
     expect(SHELL_ACTIVITY).toContain(".__ginnoOpenTasksOverview =");
     expect(SHELL_ACTIVITY).toContain('setRightTab("running")');

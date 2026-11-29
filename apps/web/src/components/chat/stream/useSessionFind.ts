@@ -197,13 +197,22 @@ export function useSessionFind({
   const requestId = active && !address
     ? searchMessages[searchProjection.rowKeys.indexOf(active.rowKey)]?.id : undefined;
   const [targetError, setTargetError] = useState<{ scope: ReadScope; id: string }>();
+  const close = useCallback(() => {
+    setOpenSession(undefined);
+    setIndexRead(undefined);
+    setTargetError(undefined);
+    updateQuery("");
+    setDebounced("");
+    setSelected(undefined);
+  }, []);
+
   useEffect(() => {
     if (!readScope || !requestId) return;
-    let alive = true;
-    loadHistory(readScope.sid, requestId, { indexRevision }).catch(() => {
-      if (alive) setTargetError({ scope: readScope, id: requestId });
+    const controller = new AbortController();
+    loadHistory(readScope.sid, requestId, { indexRevision, signal: controller.signal }).catch(() => {
+      if (!controller.signal.aborted) setTargetError({ scope: readScope, id: requestId });
     });
-    return () => { alive = false; };
+    return () => controller.abort();
   }, [readScope, requestId, loadHistory, indexRevision]);
   let indexStatus: SessionFindState["indexStatus"] = searching && historyLoading ? "loading" : "ready";
   if (readScope) {
@@ -217,14 +226,7 @@ export function useSessionFind({
     return painter.focusActiveHit(scroll, { rowKey, blockIdx, occurrence }, debounced, paint);
   }, [open, rowKey, blockIdx, occurrence, debounced, jumpRequest, scrollRef, paint]);
 
-  useEffect(() => {
-    updateQuery("");
-    setDebounced("");
-    setSelected(undefined);
-    setOpenSession(undefined);
-    setIndexRead(undefined);
-    setTargetError(undefined);
-  }, [sessionId]);
+  useEffect(close, [sessionId, close]);
 
   useEffect(() => {
     const onOpen = () => {
@@ -233,8 +235,12 @@ export function useSessionFind({
       setFocusRequest((n) => n + 1);
     };
     window.addEventListener("ginno:find-open", onOpen);
-    return () => window.removeEventListener("ginno:find-open", onOpen);
-  }, [sessionId]);
+    window.addEventListener("ginno:scroll-to-message", close);
+    return () => {
+      window.removeEventListener("ginno:find-open", onOpen);
+      window.removeEventListener("ginno:scroll-to-message", close);
+    };
+  }, [sessionId, close]);
 
   const jump = (idx: number) => {
     if (hits.length === 0) return;
@@ -242,15 +248,6 @@ export function useSessionFind({
     setSelected({ query: debounced, hit: hits[bounded] });
     setJumpRequest((n) => n + 1);
   };
-  const close = () => {
-    setOpenSession(undefined);
-    setIndexRead(undefined);
-    setTargetError(undefined);
-    updateQuery("");
-    setDebounced("");
-    setSelected(undefined);
-  };
-
   const setQuery = (value: string) => {
     updateQuery(value);
     if (value.trim() !== query.trim()) setSelected(undefined);
