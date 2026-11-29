@@ -8,6 +8,7 @@
       "glob_files": "Searching files",
       "grep_files": "Searching content",
       "bash": "Running command",
+      "use_skill": "Using skill",
       "delegate_agent": "Delegating to external agent",
       "parse_document": "Parsing document"
     },
