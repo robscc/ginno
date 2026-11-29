@@ -310,6 +310,7 @@ type HistoryMessage<Role extends string> = {
 export interface HistoryResult<Role extends string = "user" | "assistant" | "system"> {
   ok: boolean;
   messages: HistoryMessage<Role>[];
+  context_activity?: import("../contextActivity").ContextActivity[];
   last_error?: {
     turn_id?: string; message?: string;
     i18n_key?: string; params?: Record<string, string | number>;

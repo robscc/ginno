@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from fastapi import WebSocket
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
 from ... import artifacts as art_store
+from ... import context_activity
 from ... import files as files_mod
 from ... import projects as projects_mod
 from ... import server_shared as shared
@@ -28,6 +30,7 @@ from ...lang import t
 from ...server_shared import _log, _push_session_event, spawn_bg
 from ...world_state import (
     TURN_CONTEXT_PREFIX,
+    UPDATE_MSG_PREFIX,
     SessionCtx,
     context_settings,
     sync_world_state,
@@ -614,13 +617,18 @@ async def _run_stream(
     except Exception:
         _log.exception("microcompact_failed session=%s", session_id)
     if microcompact_stats:
+        notice_id = microcompact_stats.get("notice_id") or f"microcompact:{turn_id or uuid4().hex}"
+        activity = await asyncio.to_thread(context_activity.record, slug, session_id, [
+            {"id": notice_id, "kind": "tool_cleanup", "count": microcompact_stats["cleared_tool_outputs"]},
+        ])
         await _push_session_event(
             session_id,
             "context.microcompacted",
             {
                 "cleared_tool_outputs": microcompact_stats["cleared_tool_outputs"],
                 "chars_freed": microcompact_stats["chars_freed"],
-                "notice_id": microcompact_stats.get("notice_id"),
+                "notice_id": notice_id,
+                "activity": activity,
             },
             turn_id,
         )
@@ -664,9 +672,25 @@ async def _run_stream(
             _log.exception("world_state_sync_failed session=%s", session_id)
             update_text, chip_changes = None, []
         if chip_changes:
+            visible_changes = []
+            activity_entries = []
+            activity_turn = turn_id or uuid4().hex
+            for change in chip_changes:
+                summary, kinds = context_activity.partition_update(change["summary"])
+                if summary:
+                    visible_changes.append({**change, "summary": summary})
+                source = {"file": change["file"]} if change.get("file") else {}
+                activity_entries.extend({"id": f"world:{activity_turn}:{kind}", "kind": kind, **source} for kind in kinds)
+            activity = await asyncio.to_thread(context_activity.record, slug, session_id, activity_entries)
             await _push_session_event(
-                session_id, "context.updated", {"changes": chip_changes}, turn_id
+                session_id, "context.updated", {"changes": visible_changes, "activity": activity}, turn_id
             )
+            # Actual rules and memory are rebuilt in the stable system layer.
+            # Keep only the other, model-facing world-state change messages.
+            if activity_entries and update_text:
+                body, _ = context_activity.partition_update(update_text.removeprefix(UPDATE_MSG_PREFIX))
+                update_text = f"{UPDATE_MSG_PREFIX}\n{body}" if body else None
+
 
     # plan-orchestration：父回合开头保活清单 watcher。server 启动的恢复扫描
     # 只覆盖重启场景；运行期 watcher 崩溃（plan_watcher_crashed）后清单会

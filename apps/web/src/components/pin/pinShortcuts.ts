@@ -12,6 +12,7 @@ export type PinShortcutAction = "collapse" | "open-main";
 /** keydown 的最小形状（原生 KeyboardEvent 的结构子集，便于单测构造）。 */
 export interface PinKeyLike {
   key: string;
+  defaultPrevented?: boolean;
   isComposing?: boolean;
   keyCode?: number;
   metaKey?: boolean;
@@ -26,7 +27,7 @@ export function isImeComposing(e: PinKeyLike): boolean {
 /** 判定 pin 窗快捷键：Esc → collapse；⌘/Ctrl+Enter → open-main；
  * 合成中或其它键 → null（调用方不响应）。 */
 export function pinShortcutAction(e: PinKeyLike): PinShortcutAction | null {
-  if (isImeComposing(e)) return null;
+  if (e.defaultPrevented || isImeComposing(e)) return null;
   if (e.key === "Escape") return "collapse";
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return "open-main";
   return null;

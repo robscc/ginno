@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ClipboardCopy, Loader2, Square, TerminalSquare, Trash2 } from "lucide-react";
+import { Loader2, Square, TerminalSquare, Trash2 } from "lucide-react";
 import {
   getTask,
   removeTask,
@@ -22,6 +22,7 @@ import {
 } from "@/lib/runtime";
 import type { Block } from "./blocks/types";
 import { useChatT } from "./blocks/i18n";
+import { CommandPreview } from "./CommandPreview";
 
 /** bg_run 结果文本的机器头：``task=t_xxxxxxxx status=running pid=123``。 */
 export function parseBgTaskId(content: string): string | null {
@@ -68,18 +69,6 @@ export function TaskCard({ taskId }: { taskId: string }) {
   const [task, setTask] = useState<TaskRecord | null>(null);
   const [tail, setTail] = useState<string[]>([]);
   const [open, setOpen] = useState<boolean | null>(null);
-  // 命令行展开/复制（2026-11-21 C 方案：截断态点击展开 + hover 零延迟
-  // tooltip 兜底 + 展开态复制按钮——后台任务卡此前只有单行截断+慢 title）。
-  const [cmdOpen, setCmdOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyCmd = useCallback(() => {
-    const cmd = task?.command;
-    if (!cmd) return;
-    navigator.clipboard?.writeText(cmd).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }).catch(() => {});
-  }, [task?.command]);
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState(false);
   const [tick, setTick] = useState(0);
@@ -168,37 +157,11 @@ export function TaskCard({ taskId }: { taskId: string }) {
               {b.text}
             </span>
           </div>
-          {cmdOpen ? (
-            <div className="relative mt-0.5 rounded border border-line bg-base/40">
-              <button
-                onClick={copyCmd}
-                title={copied ? "已复制" : "复制完整命令"}
-                className="absolute right-1 top-1 z-10 rounded p-1 text-faint hover:text-txt"
-                data-testid="bg-task-copy-cmd"
-              >
-                {copied
-                  ? <span className="px-0.5 text-[10px] text-emerald-500">{tc("taskCard.copied")}</span>
-                  : <ClipboardCopy className="h-3 w-3" />}
-              </button>
-              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all px-2.5 py-1.5 pr-14 font-mono text-[11px] leading-relaxed text-faint select-text">
-                $ {task?.command || "…"}
-              </pre>
-            </div>
-          ) : (
-            <button
-              onClick={() => setCmdOpen(true)}
-              className="group/cmd relative mt-0.5 block w-full truncate text-left font-mono text-[11px] text-faint hover:text-muted"
-              title={task?.command || undefined}
-              data-testid="bg-task-cmd-collapsed"
-            >
-              <span className="truncate">$ {task?.command || "…"}</span>
-              {(task?.command?.length ?? 0) > 48 && <span className="text-faint/70"> ⋯</span>}
-              {task?.command && task.command.length > 24 && (
-                <span className="pointer-events-none absolute left-0 top-full z-30 mt-1 max-w-[min(48rem,80vw)] whitespace-pre-wrap break-all rounded bg-black/85 px-2 py-1 font-mono text-[10.5px] text-white opacity-0 transition-opacity duration-75 group-hover/cmd:opacity-100">
-                  $ {task.command}
-                </span>
-              )}
-            </button>
+          {task?.command && (
+            <CommandPreview command={task.command} cwd={task.cwd} testId="bg-task-cmd-collapsed"
+              className="mt-0.5 block w-full truncate rounded-sm text-left font-mono text-[11px] text-muted hover:text-txt">
+              $ {task.command}
+            </CommandPreview>
           )}
         </div>
         <span className="shrink-0 font-mono text-[11px] tabular-nums text-faint" key={tick}>
@@ -267,9 +230,8 @@ function fetchTaskOnce(tid: string): Promise<TaskRecord | null> {
 
 export function TaskEventBand({ block }: { block: Extract<Block, { kind: "task_event" }> }) {
   const { tc } = useChatT();
-  const [task, setTask] = useState<TaskRecord | null>(null);
-  const [hover, setHover] = useState(false);
-  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; task: TaskRecord } | null>(null);
+  const task = loaded?.id === block.taskId ? loaded.task : null;
   const color =
     block.ev === "finished"
       ? block.exit === 0 ? "var(--st-ok)" : "var(--st-error)"
@@ -289,44 +251,33 @@ export function TaskEventBand({ block }: { block: Extract<Block, { kind: "task_e
     : block.ev === "watch_muted" ? tc("taskCard.badge.muted")
     : block.ev === "lastwords" ? tc("taskCard.evLastwords")
     : block.ev;
-  const showCard = hover && !!task?.command;
+  const style = { borderColor: color, color: "rgb(var(--muted))", background: "color-mix(in srgb, currentColor 4%, transparent)" };
+  const labelContent = (
+    <>
+      <span style={{ color }} aria-hidden>▸</span>
+      <span className="truncate">
+        {label} · <span className="font-mono">{block.title || block.taskId}</span>
+        {block.dur ? ` · ${block.dur}` : ""}
+      </span>
+    </>
+  );
   return (
     <div>
-      <div
-        ref={cardRef}
-        className="relative my-1 flex items-center gap-1.5 border-l-2 py-0.5 pl-2 text-[11px]"
-        style={{ borderColor: color, color: "rgb(var(--muted))", background: "color-mix(in srgb, currentColor 4%, transparent)" }}
-        onMouseEnter={() => {
-          setHover(true);
-          if (REAL_TID_RE.test(block.taskId)) {
-            void fetchTaskOnce(block.taskId).then((t) => {
-              // 缓存可能来自更早的轮询（任务那时还 running）——终态字段以
-              // 事件行为准展示，这里只取 command/cwd，不覆盖行内状态。
-              if (t) setTask(t);
-            });
-          }
-        }}
-        onMouseLeave={() => setHover(false)}
-      >
-        <span style={{ color }}>▸</span>
-        <span className="truncate">
-          {label} · <span className="font-mono">{block.title || block.taskId}</span>
-          {block.dur ? ` · ${block.dur}` : ""}
-        </span>
-        {showCard && (
-          <div
-            className="absolute left-2 top-full z-30 mt-1 w-max max-w-xl overflow-hidden rounded-lg border border-line bg-card shadow-lg"
-            data-testid={`task-event-cmd-${block.taskId}`}
-          >
-            <div className="select-text whitespace-pre-wrap break-all px-3 py-2 font-mono text-[11px] leading-relaxed text-txt">
-              $ {task!.command}
-            </div>
-            {task!.cwd ? (
-              <div className="border-t border-line px-3 py-1.5 font-mono text-[10px] text-faint">
-                cwd: {task!.cwd}
-              </div>
-            ) : null}
-          </div>
+      <div className="my-1 border-l-2 text-[11px]" style={style}>
+        {REAL_TID_RE.test(block.taskId) ? (
+          <CommandPreview key={block.taskId} command={task?.command} cwd={task?.cwd}
+            className="flex w-full min-w-0 items-center gap-1.5 rounded-sm py-0.5 pl-2 text-left hover:text-txt"
+            testId={`task-event-trigger-${block.taskId}`} panelTestId={`task-event-cmd-${block.taskId}`}
+            load={() => {
+              if (task) return;
+              void fetchTaskOnce(block.taskId).then((value) => {
+                if (value?.command) setLoaded({ id: block.taskId, task: value });
+              });
+            }}>
+            {labelContent}
+          </CommandPreview>
+        ) : (
+          <div className="flex items-center gap-1.5 py-0.5 pl-2">{labelContent}</div>
         )}
       </div>
       {block.log && (

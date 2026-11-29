@@ -101,7 +101,9 @@ def test_pages_follow_projected_turns_and_checkpoint_changes(client, patch_build
     _save(sid, messages)
     latest = client.get(url, params={"turns": 2}).json()
     assert _ids(latest["messages"]) == ["u-2", "a-2", "u-3", "a-3"]
-    assert latest["page"]["notice"]["id"].startswith("microcompact:")
+    assert latest["page"]["notice"] is None
+    cleanup, = latest["context_activity"]
+    assert cleanup["kind"] == "tool_cleanup" and cleanup["count"] == 1 and cleanup["historical"]
     previous = client.get(url, params={
         "turns": 2, "before": latest["page"]["before"], "revision": latest["page"]["revision"],
     }).json()
@@ -109,7 +111,8 @@ def test_pages_follow_projected_turns_and_checkpoint_changes(client, patch_build
     assert "Report sentinel" in str(previous["messages"][-1])
     assert all(row_id.startswith("history-") for row_id in _ids(previous["messages"][:2]))
     index = client.get(url, params={"index": True}).json()
-    assert _ids(index["messages"][3:6]) == _ids(previous["messages"])
+    assert _ids(index["messages"][2:5]) == _ids(previous["messages"])
+    assert "context_activity" not in index
     revision = latest["page"]["revision"]
     assert index["revision"] == revision
     assert client.get(url, params={"index": True, "revision": revision}).json() == {

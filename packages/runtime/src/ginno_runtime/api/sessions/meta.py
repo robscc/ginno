@@ -13,6 +13,7 @@ from fastapi import HTTPException, Query
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from ... import context_activity
 from ... import providers as prov_mod
 from ... import server_shared as shared
 from ...checkpointer import FileCheckpointer
@@ -399,7 +400,8 @@ async def get_session_history(
     """
     slug, checkpoint = await _history_snapshot(session_id)
     if not checkpoint and turns is None and not index:
-        return {"ok": True, "messages": []}
+        activity = await run_in_threadpool(context_activity.history, slug, session_id, [])
+        return {"ok": True, "messages": [], **({"context_activity": activity} if activity else {})}
     channel = (checkpoint or {}).get("channel_values") or {}
     meta, _ = (_find_meta(session_id) or ({}, None))
     agent_id = meta.get("agent_id") if isinstance(meta, dict) else None
@@ -407,10 +409,12 @@ async def get_session_history(
 
     def project() -> dict:
         args = (channel.get("messages") or [], agent_id, channel.get("attached_files") or [])
+        records = [] if index else context_activity.history(slug, session_id, args[0])
+        activity = {"context_activity": records} if records else {}
         scope = {"project_slug": slug, "session_id": session_id}
         if turns is None:
             rows = _messages_to_ui(*args, **scope)
-            result = {"ok": True, "messages": rows, "last_error": last_error or None}
+            result = {"ok": True, "messages": rows, "last_error": last_error or None, **activity}
             if index:
                 address_rows(rows)
                 current, _ = history_revision(rows, set(), last_error)
@@ -426,7 +430,7 @@ async def get_session_history(
             before=before, refresh=refresh, coverage=coverage, revision=revision, target=target,
             last_error=last_error,
         )
-        return {"ok": True, "messages": rows, "last_error": last_error or None, "page": page}
+        return {"ok": True, "messages": rows, "last_error": last_error or None, "page": page, **activity}
 
     return await run_in_threadpool(project)
 

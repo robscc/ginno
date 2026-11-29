@@ -8,6 +8,8 @@ a live turn.
 
 from __future__ import annotations
 
+import asyncio
+
 from langchain_core.messages import RemoveMessage
 
 from ..lang import t
@@ -246,6 +248,9 @@ async def _clear_async_handler(
     )
     from ..server_shared import _push_global_event, _push_session_event
 
+    from ..context_activity import clear as clear_context_activity
+
+    await asyncio.to_thread(clear_context_activity, slug, sid)
     await _push_session_event(sid, "history.cleared", {})
     return (
         t(

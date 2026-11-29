@@ -25,6 +25,7 @@ from ..models import responses_reasoning_parts, responses_request_id
 from ..tools.artifact_tools import ARTIFACT_TOOL_NAMES
 from ..tools.render_tools import RENDER_TOOL_NAMES, split_attach_tags, widget_event
 from ..tools.workflow_tools import RUN_CACHE, WORKFLOW_TOOL_NAMES
+from ..context_activity import partition_update
 from ..world_state import (
     ALL_CONTEXT_PREFIXES,
     GOAL_CONTEXT_PREFIX,
@@ -1084,6 +1085,11 @@ def _messages_to_ui(
             ):
                 if content_raw.startswith(TURN_CONTEXT_PREFIX):
                     continue
+                update_display = None
+                if content_raw.startswith(UPDATE_MSG_PREFIX):
+                    update_display, _ = partition_update(content_raw.removeprefix(UPDATE_MSG_PREFIX))
+                    if not update_display:
+                        continue
                 flush_assistant()
                 # Goal steering messages (continuation / objective-updated) fold
                 # into a SHORT centered row — the full prompt is model
@@ -1100,9 +1106,7 @@ def _messages_to_ui(
                     display, row_key, row_params = reinject_row_parts(content_raw)
                 else:
                     # The update prefix is a machine marker — never show it.
-                    display = content_raw
-                    if display.startswith(UPDATE_MSG_PREFIX):
-                        display = display[len(UPDATE_MSG_PREFIX):].lstrip("\n")
+                    display = update_display if update_display is not None else content_raw
                     row_key = None
                     row_params = {}
                 row_block: dict = {"kind": "context", "text": display}
@@ -1279,40 +1283,4 @@ def _messages_to_ui(
         ui.append({"id": None, "role": "user", "blocks": group})
     pending_bands.clear()
     flush_assistant()
-    # P4（2026-11-16）microcompact 的持久痕迹：被清理的 ToolMessage 以
-    # ``[old tool output ...]`` placeholder 留在 checkpoint 里，但 live 的
-    # context.microcompacted 系统行只在 WS 在场时落到前端内存 store——
-    # 后台会话/断线时发生的清理，重载后完全无感知。这里从消息特征重建
-    # 一行系统行（与 live 行同一个 i18n key），插到 transcript 开头。
-    try:
-        from ..microcompact import cleared_outputs_notice
-
-        _cleared, notice_id = cleared_outputs_notice(messages)
-        if _cleared:
-            if turn_starts is not None:
-                starts = {index + 1 for index in turn_starts}
-                turn_starts.clear()
-                turn_starts.update(starts)
-            if message_aliases is not None:
-                message_aliases.update({key: (row + 1, block) for key, (row, block) in message_aliases.items()})
-            ui.insert(
-                0,
-                {
-                    "id": notice_id,
-                    "role": "system",
-                    "blocks": [
-                        {
-                            "kind": "context",
-                            "text": (
-                                f"Cleared {_cleared} older tool outputs to save "
-                                "context; call the tools again to re-fetch when needed."
-                            ),
-                            "i18n_key": "chat.context.microcompacted",
-                            "params": {"n": _cleared},
-                        }
-                    ],
-                },
-            )
-    except Exception:  # noqa: BLE001 — 痕迹行是辅助视图，绝不拖垮历史渲染
-        pass
     return ui

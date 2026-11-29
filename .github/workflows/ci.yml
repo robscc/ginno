@@ -85,7 +85,7 @@ jobs:
           CHANGED="$(git diff --name-only "$BASE_SHA...HEAD")"
           echo "$CHANGED"
           TRANSCRIPT=false
-          if grep -Eq '(^packages/runtime/tests/e2e/test_packaged_ui_(transcript_event_rows|stream_display)\.py$)|(^apps/web/src/components/chat/(ChatStream\.tsx$|Markdown\.tsx$|liveTyping\.ts$|typingPace\.ts$|blocks\.tsx$|blocks/(chips|sources|subagentCards|reportFold|ProcessFold)\.(ts|tsx)$|stream/(FindBar|TranscriptList|findHighlight|useSessionFind)\.(ts|tsx)$))|(^apps/web/src/lib/sessionFind(\.test)?\.ts$)' <<< "$CHANGED"; then
+          if grep -Eq '(^packages/runtime/tests/e2e/test_packaged_ui_(transcript_event_rows|stream_display)\.py$)|(^apps/web/src/components/chat/(ChatStream\.tsx$|Markdown\.tsx$|liveTyping\.ts$|typingPace\.ts$|blocks\.tsx$|blocks/(chips|sources|subagentCards|reportFold|ProcessFold)\.(ts|tsx)$|stream/(FindBar|TranscriptList|findHighlight|useSessionFind)\.(ts|tsx)$))|(^apps/web/src/lib/(sessionFind(\.test)?|contextActivity)\.ts$)|(^apps/web/src/components/(FloatingPane|chat/(TaskCard|CommandPreview)|shell/ContextActivityButton)\.tsx$)' <<< "$CHANGED"; then
             TRANSCRIPT=true
           fi
           echo "transcript=$TRANSCRIPT" >> "$GITHUB_OUTPUT"

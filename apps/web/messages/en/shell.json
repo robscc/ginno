@@ -208,6 +208,24 @@
         "tool": "tool"
       }
     },
+    "contextActivity": {
+      "title": "Context activity",
+      "button": "Context activity, {count, plural, =0 {no unread updates} one {# unread update} other {# unread updates}}",
+      "unknown": "Context usage unavailable",
+      "percent": "Context usage {percent}%",
+      "close": "Close context activity",
+      "entries": "Recent context updates",
+      "empty": "No context activity for this session yet.",
+      "viewNew": "Show {count, plural, one {# new update} other {# new updates}}",
+      "cleanup": "Tool outputs cleared",
+      "cleanupDetail": "Cleared {count, plural, one {# older tool output} other {# older tool outputs}}. Run the tools again if needed.",
+      "cleanupHistory": "History contains {count, plural, one {# previously cleared output} other {# previously cleared outputs}}.",
+      "rules": "Workspace rules updated",
+      "rulesDetail": "Rules from mounted folders changed (AGENTS.md, CLAUDE.md or GINNO.md).",
+      "memory": "Global memory updated",
+      "ruleFileDetail": "Rules in {file} changed.",
+      "memoryDetail": "Long-term memory in MEMORY.md changed."
+    },
     "topbar": {
       "newSession": "New Session",
       "running": "Running",

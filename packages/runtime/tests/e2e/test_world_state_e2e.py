@@ -145,6 +145,55 @@ def test_date_rollover_announced_once(create_session, ws_conv, client):
     assert events_of(events, "context.updated") == []
 
 
+def test_background_changes_replay_and_update_real_model_context(client, patch_build_model, ws_conv, tmp_path):
+    from ginno_runtime import context_folders
+    from ginno_runtime.context_activity import FOLDER_RULES, GLOBAL_MEMORY
+    from ginno_runtime.testing.fake_model import ScriptedChatModel, script
+
+    class RecordingModel(ScriptedChatModel):
+        def _next(self, messages=None):
+            requests.append(messages)
+            return super()._next(messages)
+
+    requests = []
+    patch_build_model(RecordingModel(scripts=[script(text="before"), script(text="after")]))
+    folder = tmp_path / "mounted"
+    folder.mkdir()
+    rules = folder / "AGENTS.md"
+    rules.write_text("original rule fixture")
+    paths.memory_index_path().write_text("original global memory fixture")
+    mount = context_folders.add_folder(str(folder))
+    created = client.post("/api/sessions", json={
+        "agent_id": "dev", "project_slug": "default", "workspace": str(folder), "context_folders": [mount["id"]],
+    })
+    assert created.status_code == 200, created.json()
+    sid = created.json()["id"]
+    with ws_conv(sid) as conv:
+        conv.invoke("before rules change")
+        conv.recv_until("message.end", "error")
+
+    rules.write_text("updated mounted rule fixture")
+    paths.memory_index_path().write_text("updated long-term memory fixture")
+    with ws_conv(sid) as conv:
+        conv.invoke("after rules change")
+        events = conv.recv_until("message.end", "error")
+    update, = events_of(events, "context.updated")
+    assert update["changes"] == []
+    assert {row["kind"] for row in update["activity"]} == {"memory", "folder_rules"}
+    assert next(row for row in update["activity"] if row["kind"] == "folder_rules")["file"] == "AGENTS.md"
+    assert len(requests) == 2
+    system = "\n".join(str(m.content) for m in requests[-1] if m.type == "system")
+    assert "updated mounted rule fixture" in system and "updated long-term memory fixture" in system
+    for message in requests[-1]:
+        if message.type == "human":
+            assert not any(summary in str(message.content) for summary in (*FOLDER_RULES[1], *GLOBAL_MEMORY))
+    endpoint = f"/api/sessions/{sid}/history"
+    assert client.get(endpoint).json()["context_activity"] == update["activity"]
+    assert client.get(endpoint, params={"turns": 10}).json()["context_activity"] == update["activity"]
+    assert _history_context_blocks(client, sid) == []
+    assert "context_activity" not in client.get(endpoint, params={"index": "true"}).json()
+
+
 def test_mcp_drift_from_baseline_announced(create_session, ws_conv, client):
     """Baseline says the session had MCP tools that are gone now (e.g. after a
     failed reload) → the model/user are told, not left guessing."""

@@ -14,6 +14,7 @@ import { RemotePeerBadge } from "./RemotePeerBadge";
 import { ContextFoldersChip } from "./ContextFoldersChip";
 import { LinkedSessionsChip } from "./LinkedSessionsChip";
 import { TopBarFuncButton } from "./TopBarFuncButton";
+import { ContextActivityButton } from "./ContextActivityButton";
 import { SessionActivityIndicator } from "./SessionActivityIndicator";
 
 
@@ -42,118 +43,6 @@ function SessionIdChip({ sessionId }: { sessionId?: string }) {
     >
       {copied ? tr("topbar.copied") : `#${short}`}
     </button>
-  );
-}
-
-/** Context-window occupancy ring (上下文占用圆环)。SVG 圆环 + 中心百分比：
- * 占用 = 最近一次 LLM 调用的全量 prompt / 会话模型的上下文窗口。
- * 变色分档（2026-11-16 预警口径统一）：优先按 compact_pct（占用 ÷ 自动
- * 压缩阈值）—— ≥85% 琥珀、≥95% 红（阈值点即 100%）；无 threshold 数据
- * 的旧 runtime 回退窗口百分比（70%/90%）。环上以刻度线标出压缩触发点，
- * tooltip 给出精确 token 数与距阈值余量。 */
-function ContextRing({ ctx }: { ctx: ContextState | null }) {
-  const tr = useTranslations("shell");
-  if (!ctx || !ctx.window) return null;
-  const pct = Math.min(100, Math.max(0, ctx.percent));
-  // stroke 几何：r=8, 周长 2πr≈50.27；dashOffset 按 pct 挖空。
-  const R = 8;
-  const C = 2 * Math.PI * R;
-  const hasThreshold =
-    typeof ctx.compact_pct === "number" && typeof ctx.threshold === "number" && ctx.threshold > 0;
-  const cpct = hasThreshold ? Math.min(999, Math.max(0, ctx.compact_pct!)) : null;
-  // 分档：阈值口径优先（85/95），旧数据回退窗口口径（70/90）。
-  const warnLevel = hasThreshold
-    ? cpct! >= 95
-      ? "red"
-      : cpct! >= 85
-        ? "amber"
-        : "ok"
-    : pct >= 90
-      ? "red"
-      : pct >= 70
-        ? "amber"
-        : "ok";
-  const color =
-    warnLevel === "red"
-      ? "var(--st-error, #ef4444)"
-      : warnLevel === "amber"
-        ? "#d9a93e"
-        : "#8b5cf6";
-  // 淡底（2026-11-16 用户反馈）：同色系 RGB 的低透明字面量——CSS 变量
-  // 没法直接做 alpha 分解，三档各写两份（实心底 8% / track 22%）。底色
-  // 跟随语义档变色，占用越高底色越「暖」，不引入第四种颜色语言。
-  const rgb =
-    warnLevel === "red" ? "239,68,68" : warnLevel === "amber" ? "217,169,62" : "139,92,246";
-  const trackColor = `rgba(${rgb},0.22)`;
-  // 压缩触发刻度：threshold 在环上对应的圆弧位置（12 点起顺时针）。阈值
-  // ≥ 窗口时刻度退化为整圈，不画（异常配置，无参考意义）。
-  const thresholdPctOnRing = hasThreshold ? Math.min(100, (ctx.threshold! / ctx.window) * 100) : 0;
-  const showTick = hasThreshold && thresholdPctOnRing > 4 && thresholdPctOnRing < 96;
-  const tickAngle = (thresholdPctOnRing / 100) * 2 * Math.PI - Math.PI / 2;
-  const tickX1 = 10 + (R - 2.6) * Math.cos(tickAngle);
-  const tickY1 = 10 + (R - 2.6) * Math.sin(tickAngle);
-  const tickX2 = 10 + (R + 2.6) * Math.cos(tickAngle);
-  const tickY2 = 10 + (R + 2.6) * Math.sin(tickAngle);
-  const suggest = warnLevel !== "ok";
-  const title = hasThreshold
-    ? tr("topbar.contextTitleThreshold", {
-        used: fmtTokens(ctx.tokens),
-        window: fmtTokens(ctx.window),
-        percent: ctx.percent.toFixed(0),
-        threshold: fmtTokens(ctx.threshold!),
-        compactPct: ctx.compact_pct!.toFixed(0),
-      })
-    : tr("topbar.contextTitle", {
-        used: fmtTokens(ctx.tokens),
-        window: fmtTokens(ctx.window),
-        percent: ctx.percent.toFixed(0),
-      });
-  return (
-    <span
-      className="flex h-8 w-8 shrink-0 items-center justify-center"
-      title={title + (suggest ? " — " + tr("topbar.contextSuggestCompact") : "")}
-    >
-      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
-        {/* 淡底：实心圆 8% 同色系——弧线浮在柔光底上（用户反馈 2026-11-16
-            「最好能有个淡淡的底色」），track 同步从硬灰线换成 22% 同色。 */}
-        <circle cx="10" cy="10" r={R} fill={`rgba(${rgb},0.08)`} />
-        <circle cx="10" cy="10" r={R} fill="none" stroke={trackColor} strokeWidth="2.5" />
-        <circle
-          cx="10"
-          cy="10"
-          r={R}
-          fill="none"
-          stroke={color}
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeDasharray={C}
-          strokeDashoffset={C * (1 - pct / 100)}
-          transform="rotate(-90 10 10)"
-        />
-        {showTick && (
-          <line
-            x1={tickX1}
-            y1={tickY1}
-            x2={tickX2}
-            y2={tickY2}
-            stroke="currentColor"
-            strokeWidth="1"
-            opacity="0.55"
-          />
-        )}
-        <text
-          x="10"
-          y="10"
-          textAnchor="middle"
-          dominantBaseline="central"
-          fontSize="7"
-          fill="currentColor"
-          className="text-muted"
-        >
-          {ctx.percent >= 100 ? "!" : Math.round(pct)}
-        </text>
-      </svg>
-    </span>
   );
 }
 
@@ -227,7 +116,7 @@ export function TopBar({
           <LinkedSessionsChip session={session} />
 
           {/* ⭕ 上下文占用圆环：最近一次调用的 prompt / 模型窗口。 */}
-          <ContextRing ctx={context ?? null} />
+          <ContextActivityButton key={session.id} sessionId={session.id} context={context} />
 
           {/* 📊 Stats:纯 hover 数据(决策点 D,会话累计口径)。数字走紧凑
               k/M/B（lib/format）——原始值动辄数十万 token，全数字在

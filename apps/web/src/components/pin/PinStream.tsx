@@ -36,6 +36,8 @@ import { AlertCircle, ArrowUp, ExternalLink, Loader2, Paperclip, RotateCcw, Squa
 import { invoke } from "@tauri-apps/api/core";
 import { isDesktop } from "@/lib/desktop";
 import type { TeamReplyMeta } from "@/lib/types";
+import { clearContextActivity, recordContextFrame } from "@/lib/contextActivity";
+import type { ContextState } from "@/lib/types";
 import { mergeHistoryWithLive } from "@/lib/historyMerge";
 import { loadToolLabels, toolLabel } from "@/lib/toolLabels";
 import { useSteerQueue, type SteerItem } from "@/lib/steerQueue";
@@ -82,10 +84,12 @@ interface PinMsg extends SessionMsg {
 export function PinStream({
   sessionId,
   onStatus,
+  onContext,
 }: {
   sessionId: string;
   /** Aggregated activity for the pill's status dot (green/orange/grey). */
   onStatus?: (s: PinStreamStatus) => void;
+  onContext?: (sessionId: string, context: ContextState) => void;
 }) {
   // 悬浮窗会话视图的 UI 文案 catalog（i18n Wave2）
   const t = useTranslations("pin.stream");
@@ -155,6 +159,7 @@ export function PinStream({
       }),
     mergeWithLive: mergeHistoryWithLive,
     onFrame: (ev) => {
+      if (ev.event === "usage" && ev.context) onContext?.(sessionId, ev.context as ContextState);
       if (ev.event === "context.compacting" || ev.event === "context.compacted" || ev.event === "turn.state") {
         setCompactStage((previous) => compactionStageAfterFrame(previous, ev));
       }
@@ -309,18 +314,12 @@ export function PinStream({
     if (absorbedEntry) appendSteerBand(absorbedEntry, ev, api);
 
     switch (ev.event) {
-      case "context.updated": {
-        const changes = ((ev.changes as Array<{ section?: string; summary?: string }>) || []).filter(
-          Boolean,
-        );
-        const visible = changes.filter((c) => c.section !== "environment");
-        for (const c of visible) api.addSystemRow(c.summary || "");
-        break;
-      }
+      case "context.updated":
       case "context.microcompacted":
-        api.addSystemRow(t("clearedToolOutputs", { count: Number(ev.cleared_tool_outputs ?? 0) }));
+        for (const change of recordContextFrame(sessionId, ev)) api.addSystemRow(change.summary || "");
         break;
       case "history.cleared":
+        clearContextActivity(sessionId);
         // /clear 清空了 checkpoint —— 本地 transcript 整体丢弃，live 气泡
         // 状态复位（紧随其后的收据 notice 会经 ensureLive 新开气泡）。
         turnIdRef.current = "";
