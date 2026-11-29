@@ -39,6 +39,8 @@ ureq = { version = "2", default-features = false }
 trash = "5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
+percent-encoding = "2"
 # shell.log 行首时间戳（common.rs）。**不是新增编译成本**：chrono 0.4.45 本来
 # 就在依赖图里（trash 5.2.9 → chrono），这里只是把它提为直接依赖以便 use。
 # 2026-11-14 排查通知风暴时 shell.log 完全没有时间轴，只能用「文件行号位置」

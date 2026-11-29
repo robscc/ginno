@@ -518,7 +518,7 @@ export function ChatStream({
         path: f.path,
         fileKind: f.kind,
       })),
-      ...payload.images.map((a) => ({ kind: "image" as const, url: a.preview })),
+      ...payload.images.map((a) => ({ kind: "image" as const, url: a.preview, name: a.name })),
       ...(payload.text ? [{ kind: "text" as const, text: payload.text }] : []),
     ];
     const uid = userMsgId ?? mid();
@@ -675,7 +675,7 @@ export function ChatStream({
           message: payload.text,
           agent_id: payload.agentId,
           turn_id: turnId,
-          images: payload.images.map((a) => ({ data: a.data, media_type: a.mediaType })),
+          images: payload.images.map((a) => ({ data: a.data, media_type: a.mediaType, name: a.name })),
           files: payload.files.map((f) => ({ id: f.id, name: f.name, path: f.path })),
           ...(payload.mentions.length
             ? { mentions: payload.mentions.map(({ kind, id }) => ({ kind, id })) }

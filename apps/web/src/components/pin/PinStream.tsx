@@ -524,7 +524,7 @@ export function PinStream({
         path: f.path,
         fileKind: f.kind,
       })),
-      ...imgs.map((a) => ({ kind: "image" as const, url: a.preview })),
+      ...imgs.map((a) => ({ kind: "image" as const, url: a.preview, name: a.name })),
       ...(text ? [{ kind: "text" as const, text }] : []),
     ];
   }
@@ -547,7 +547,7 @@ export function PinStream({
     return postTurn({
       text,
       userBlocks: buildUserBlocks(text, imgs, readyFiles),
-      images: imgs.map((a) => ({ data: a.data, media_type: a.mediaType })),
+      images: imgs.map((a) => ({ data: a.data, media_type: a.mediaType, name: a.name })),
       files: readyFiles.map((f) => ({ id: f.id, name: f.name, path: f.path })),
       notReadyLabel: () => t("connNotReady"),
       failedLabel: () => t("sendFailed"),

@@ -1122,6 +1122,12 @@ def _messages_to_ui(
                 continue
             start_turn()
             blocks = _human_ui_blocks(content_raw)
+            image_names = m.additional_kwargs.get("ginno_image_names")
+            if isinstance(image_names, list):
+                images = (block for block in blocks if block["kind"] == "image")
+                for block, name in zip(images, image_names):
+                    if isinstance(name, str) and name:
+                        block["name"] = name
             if attached_files and not ui:
                 # first user bubble carries the turn's file chips
                 file_blocks = [

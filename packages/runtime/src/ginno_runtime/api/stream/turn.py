@@ -718,9 +718,10 @@ async def _run_stream(
         messages.append(HumanMessage(content=f"{TURN_CONTEXT_PREFIX}\n{turn_ctx_text}"))
     # The actual user message carries the turn id (origin/main retry chain
     # keys on it); the scaffolding messages above stay id-less.
-    user_kwargs: dict = {}
-    if user_extra_kwargs:
-        user_kwargs["additional_kwargs"] = dict(user_extra_kwargs)
+    extra = dict(user_extra_kwargs or {})
+    if imgs:
+        extra["ginno_image_names"] = [str(img.get("name") or "") for img in imgs]
+    user_kwargs = {"additional_kwargs": extra} if extra else {}
     messages.append(
         HumanMessage(content=content, **({"id": turn_id} if turn_id else {}), **user_kwargs)
     )
