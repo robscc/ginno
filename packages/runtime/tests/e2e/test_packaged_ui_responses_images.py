@@ -3,6 +3,8 @@
 import base64
 import json
 import threading
+from email import policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,6 +15,11 @@ pytestmark = pytest.mark.e2e
 CHAT_MODEL = "codex/fixture-chat"
 IMAGE_MODEL = "codex/gpt-image-2"
 PROMPT = "Draw a blue circle"
+EDIT_PROMPT = "Change the background of the first image to white"
+EDITED_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de"
+    "0000000c49444154789c63f8ffff3f0005fe02fe0def46b80000000049454e44ae426082"
+)
 IMAGE_TOKENS = {"input_tokens": 32, "output_tokens": 648}
 CHAT_TOKENS = {"input_tokens": 280, "output_tokens": 11}
 PNG = bytes.fromhex(
@@ -35,7 +42,23 @@ def magpie_gateway():
             self.wfile.write(body)
 
         def do_POST(self):
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/v1/images/edits":
+                form = BytesParser(policy=policy.default).parsebytes(
+                    f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode() + body,
+                )
+                parts = {part.get_param("name", header="content-disposition"): part for part in form.iter_parts()}
+                traffic.append((self.path, {
+                    "model": parts["model"].get_content(), "prompt": parts["prompt"].get_content(),
+                    "n": parts["n"].get_content(), "file": parts["image"].get_payload(decode=True),
+                }))
+                self.write_body(json.dumps({
+                    "created": 1, "model": IMAGE_MODEL,
+                    "usage": {**IMAGE_TOKENS, "total_tokens": sum(IMAGE_TOKENS.values())},
+                    "data": [{"b64_json": base64.b64encode(EDITED_PNG).decode()}],
+                }).encode())
+                return
+            request = json.loads(body)
             traffic.append((self.path, request))
             if self.path == "/v1/images/generations":
                 self.write_body(json.dumps({
@@ -47,13 +70,18 @@ def magpie_gateway():
             assert self.path == "/v1/responses", self.path
             request_id = str(len(traffic))
             inputs = request["input"]
-            followup = isinstance(inputs, list) and any(
-                item.get("type") == "function_call_output" for item in inputs
-            )
+            if isinstance(inputs, str):
+                inputs = [{"role": "user", "content": inputs}]
+            last_user = max((i for i, item in enumerate(inputs) if item.get("role") == "user"), default=-1)
+            outputs = [i for i, item in enumerate(inputs) if item.get("type") == "function_call_output"]
+            followup = any(i > last_user for i in outputs)
+            latest_prompt = json.dumps(inputs[last_user]) if last_user >= 0 else ""
             image_tool = any(tool.get("name") == "generate_image" for tool in request.get("tools", []))
-            if image_tool and request.get("stream") and PROMPT in json.dumps(inputs) and not followup:
-                args = json.dumps({"prompt": "A blue circle"})
-                item = {"type": "function_call", "call_id": "call_image", "id": "fc_image", "name": "generate_image"}
+            editing = EDIT_PROMPT in latest_prompt
+            if image_tool and request.get("stream") and (editing or PROMPT in latest_prompt) and not followup:
+                args = json.dumps({"prompt": "White background", "reference_image": "1"} if editing else {"prompt": "A blue circle"})
+                suffix = "edit" if editing else "image"
+                item = {"type": "function_call", "call_id": f"call_{suffix}", "id": f"fc_{suffix}", "name": "generate_image"}
                 events = [
                     {"type": "response.output_item.added", "output_index": 0,
                      "item": {**item, "arguments": "", "status": "in_progress"}},
@@ -62,7 +90,10 @@ def magpie_gateway():
                 ]
                 item.update(status="completed", arguments=args)
             else:
-                answer = "Image is ready." if followup else "Chat is ready."
+                if editing and followup:
+                    answer = "Edited image is ready."
+                else:
+                    answer = "Image is ready." if outputs else "Chat is ready."
                 item = {"type": "message", "role": "assistant", "id": "msg_" + request_id,
                         "status": "completed", "content": [{"type": "output_text", "text": answer, "annotations": []}]}
                 events = [{"type": "response.output_text.delta", "output_index": 0,
@@ -177,7 +208,7 @@ def test_configure_magpie_image_model_and_render_result(tmp_path, monkeypatch, m
             row, = rows
             assert row["model"] == IMAGE_MODEL and row["turn_id"] == done["turn_id"]
             assert {key: row[key] for key in IMAGE_TOKENS} == IMAGE_TOKENS
-            image = page.locator('img[src*="/api/files/"][src*="/download"]')
+            image = page.locator('[data-find-row] img[src*="/api/files/"][src*="/download"]')
             expect(image).to_have_count(1)
             expect(image).to_be_visible()
             src = image.get_attribute("src")
@@ -210,6 +241,26 @@ def test_configure_magpie_image_model_and_render_result(tmp_path, monkeypatch, m
             expect(log_row).to_have_count(1)
             for tokens in IMAGE_TOKENS.values():
                 expect(log_row.get_by_role("cell", name=str(tokens), exact=True)).to_have_count(1)
+
+            page.goto(url + "/")
+            select_chat()
+            send(EDIT_PROMPT, "Edited image is ready.")
+            expect(image).to_have_count(2)
+            edited = image.nth(1).get_attribute("src")
+            assert edited != src
+            assert page.request.get(src).body() == PNG
+            assert page.request.get(edited).body() == EDITED_PNG
+            assert [body for path, body in traffic if path == "/v1/images/edits"] == [{
+                "model": IMAGE_MODEL, "prompt": "White background", "n": "1", "file": PNG,
+            }]
+            assert sum(path == "/v1/images/generations" for path, _ in traffic) == 1
+            page.reload()
+            select_chat()
+            expect(image).to_have_count(2)
+            expect(image.nth(0)).to_have_attribute("src", src)
+            expect(image.nth(1)).to_have_attribute("src", edited)
+            rows = smoke._api(port, "GET", f"/api/usage/requests?session_id={sid}&source=image_generation")["rows"]
+            assert len(rows) == len({row["turn_id"] for row in rows}) == 2
             browser.close()
     finally:
         smoke._stop(proc, log)

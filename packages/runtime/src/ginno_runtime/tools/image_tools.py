@@ -1,9 +1,12 @@
-"""Generate images through the active Responses connection's Images API."""
+"""Generate and edit images through the active Responses connection's Images API."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import os
+import re
+import stat
 import tempfile
 import time
 from contextlib import suppress
@@ -24,6 +27,64 @@ IMAGE_TOOL_NAME = "generate_image"
 # Magpie's image requests can take several minutes before returning a body.
 _IMAGE_TIMEOUT_S = 300.0
 _MAX_ENCODED_BYTES = 44 * 1024 * 1024
+_MAX_REFERENCE_BYTES = 32 * 1024 * 1024
+_GENERATED_NAME = re.compile(r"generated-[0-9a-f]{32}\.(?:png|jpg|webp)\Z")
+_MIME_BY_SUFFIX = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}
+
+
+def _image_suffix(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return ".webp"
+    return ""
+
+
+def _read_reference_image(project_slug: str, session_id: str, selector: str) -> tuple[str, bytes, str]:
+    """Resolve only original generated images recorded for this session."""
+    session_dir = paths.session_files_dir(project_slug, session_id).resolve()
+    directory = session_dir / "generated"
+    entries = [
+        entry for entry in get_registry(project_slug).list_session(session_id)
+        if entry.get("kind") == "image"
+        and _GENERATED_NAME.fullmatch(str(entry.get("name") or ""))
+        and Path(entry["path"]) == directory / entry["name"]
+    ]
+    entries.sort(key=lambda entry: entry.get("created", 0))
+    selector = selector.strip()
+    if selector.lower() == "latest":
+        entry = entries[-1] if entries else None
+    elif re.fullmatch(r"[0-9]{1,9}", selector):
+        number = int(selector)
+        entry = entries[number - 1] if 1 <= number <= len(entries) else None
+    else:
+        entry = next((item for item in entries if selector in (item["id"], item["name"])), None)
+    if entry is None:
+        raise ValueError(t(
+            "Reference image not found. Choose an image generated in this conversation.",
+            "找不到参考图。请指定本会话生成的图片。",
+        ))
+    path = directory / entry["name"]
+    try:
+        if path.resolve(strict=True) != path:
+            raise FileNotFoundError
+        # O_NOFOLLOW guards the selected file against symlink substitution.
+        # O_NONBLOCK keeps a substituted FIFO from holding the worker thread.
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise FileNotFoundError
+            image = source.read(_MAX_REFERENCE_BYTES + 1)
+    except (OSError, RuntimeError):
+        raise ValueError(t("The original image is unavailable.", "参考原图已丢失或无法读取。")) from None
+    if len(image) > _MAX_REFERENCE_BYTES:
+        raise ValueError(t("The reference image exceeds 32 MiB.", "参考原图超过 32 MiB。"))
+    suffix = _image_suffix(image)
+    if not suffix or suffix != path.suffix:
+        raise ValueError(t("The reference image format is invalid.", "参考原图格式无效。"))
+    return path.name, image, _MIME_BY_SUFFIX[suffix]
 
 
 def _save_image(encoded: str | None, directory: Path) -> Path:
@@ -37,13 +98,8 @@ def _save_image(encoded: str | None, directory: Path) -> Path:
         data = base64.b64decode(encoded, validate=True)
     except ValueError:
         raise ValueError(invalid_image) from None
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        suffix = ".png"
-    elif data.startswith(b"\xff\xd8\xff"):
-        suffix = ".jpg"
-    elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        suffix = ".webp"
-    else:
+    suffix = _image_suffix(data)
+    if not suffix:
         raise ValueError(invalid_image)
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -64,10 +120,15 @@ def build_image_tools(project_slug: str | None, session_id: str | None) -> list[
         return []
 
     @tool(IMAGE_TOOL_NAME)
-    async def generate_image(prompt: str, config: RunnableConfig) -> str:
-        """Generate a new image from a text prompt when the user asks for one.
+    async def generate_image(prompt: str, config: RunnableConfig, reference_image: str | None = None) -> str:
+        """Generate a new image or edit a previously generated image in this conversation.
 
-        The image appears in the conversation after the call succeeds.
+        For a new image, omit reference_image. For edits, revisions, or variants
+        based on an existing image, set reference_image to a 1-based generated
+        image number ("1" for the first), "latest" for the last generated image,
+        or that image's registered file ID or exact filename. Specify the changes
+        in prompt. Ask the user to clarify if several images could be the source.
+        The result is attached separately and leaves the reference intact.
         """
         from ..server_shared import _SESSIONS
         from ..session_meta import resolve_session_model
@@ -90,8 +151,14 @@ def build_image_tools(project_slug: str | None, session_id: str | None) -> list[
             max_retries=0,
         )
         provider, _ = resolve_session_model(session_id, session)
+        reference = None
+        if reference_image is not None:
+            reference = await asyncio.to_thread(_read_reference_image, project_slug, session_id, reference_image)
         started = time.monotonic()
-        reply = await client.images.generate(model=model_id, prompt=prompt, n=1)
+        if reference is None:
+            reply = await client.images.generate(model=model_id, prompt=prompt, n=1)
+        else:
+            reply = await client.images.edit(model=model_id, prompt=prompt, image=reference, n=1)
         usage = getattr(reply, "usage", None)
         input_tokens = getattr(usage, "input_tokens", None)
         output_tokens = getattr(usage, "output_tokens", None)
@@ -121,7 +188,10 @@ def build_image_tools(project_slug: str | None, session_id: str | None) -> list[
         directory = paths.session_files_dir(project_slug, session_id) / "generated"
         path = await asyncio.to_thread(_save_image, encoded, directory)
         get_registry(project_slug).register(path.name, str(path), kind="image", session_id=session_id)
-        result = t("Image generated and attached.", "图片已生成并附在对话中。")
+        result = (
+            t("Edited image attached.", "图片已编辑并附在对话中。") if reference is not None
+            else t("Image generated and attached.", "图片已生成并附在对话中。")
+        )
         return f"{result}\n{encode_images_marker([str(path)])}"
 
     return [generate_image]
