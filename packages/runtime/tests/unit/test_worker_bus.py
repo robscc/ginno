@@ -26,7 +26,7 @@ import pytest
 from ginno_runtime import jsonx as json
 from ginno_runtime import paths, server_shared
 from ginno_runtime import subagent_scheduler as sched
-from ginno_runtime.session_meta import _find_meta, _session_meta_list, _session_meta_upsert
+from ginno_runtime.session_meta import _find_meta, _session_meta_list, _session_meta_patch, _session_meta_upsert
 from ginno_runtime import worker_bus
 from ginno_runtime.worker_bus import deliver as wd
 from ginno_runtime.worker_bus import watch as ww
@@ -343,8 +343,6 @@ async def test_notify_settled_fires_once_and_skips_ancestors(inject_calls):
         {"session_id": "SUB", "want": "terminal", "since": 1},  # 树外订阅者 → 触发
         {"session_id": "DG", "want": "digest", "since": 1},     # digest 不消耗
     ]
-    from ginno_runtime.session_meta import _session_meta_patch
-
     _session_meta_patch(SLUG, "W1", {"subscribers": subs})
     ww._WATCHED.add("W1")
     await worker_bus.notify_settled("W1")
@@ -369,17 +367,21 @@ def _subagent_parent(sid: str, parent: str | None = None) -> dict:
     return m
 
 
-async def test_notify_settled_failed_and_stopped(inject_calls):
-    _put_meta(SLUG, _worker_meta("WF", status="failed", subscribers=[
-        {"session_id": "SUB", "want": "terminal", "since": 1}]))
+async def test_notify_settled_failed_and_stopped(inject_calls, pushed_events):
+    failed = _worker_meta("WF", status="failed", subscribers=[
+        {"session_id": "SUB", "want": "terminal", "since": 1}])
+    failed["last_error"] = {"turn_id": "t1", "message": "ValueError: invalid worker output"}
+    _put_meta(SLUG, failed)
     _put_meta(SLUG, _worker_meta("WS", status="stopped", subscribers=[
         {"session_id": "SUB", "want": "terminal", "since": 1}]))
     await worker_bus.notify_settled("WF")
     await worker_bus.notify_settled("WS")
     assert {c["sub"] for c in inject_calls} == {"SUB"}
-    statuses = [c["text"] for c in inject_calls]
-    assert any('status="failed"' in t for t in statuses)
-    assert any('status="stopped"' in t for t in statuses)
+    failure, stopped = [c["text"] for c in inject_calls]
+    assert 'status="failed"' in failure and "ValueError: invalid worker output" in failure
+    assert 'status="stopped"' in stopped
+    assert pushed_events[0]["payload"]["error"] == "ValueError: invalid worker output"
+    assert f'msg_id="{pushed_events[0]["payload"]["msg_id"]}"' in failure
 
 
 # ----------------------------- digest 节流 ---------------------------------- #
@@ -417,6 +419,36 @@ async def test_digest_hook_pushes_every_summarized_content(monkeypatch, inject_c
     # 未订阅的会话：零成本直接返回（不抛、不投）
     await worker_bus.on_turn_settled_hook("NOT-WATCHED")
     assert len(inject_calls) == 2
+
+
+async def test_digest_failure_matches_turn_and_dedupes_each_attempt(monkeypatch, inject_calls, pushed_events):
+    _put_meta(SLUG, _main_meta("worker"))
+    _put_meta(SLUG, _main_meta("subscriber"))
+    await worker_bus.watch_worker("subscriber", "worker", "digest")
+    secret = "sk-" + "a" * 25
+    error = {"turn_id": "t1", "at": 100, "message": f"Rejected key {secret}"}
+    _session_meta_patch(SLUG, "worker", {"last_error": error})
+    excerpt = AsyncMock(return_value="New progress")
+    monkeypatch.setattr(ww, "_last_assistant_excerpt", excerpt)
+    await worker_bus.on_turn_settled_hook("worker", "t1")
+    # Refreshing the watch must preserve which failure attempt was sent.
+    await worker_bus.watch_worker("subscriber", "worker", "digest")
+    await worker_bus.on_turn_settled_hook("worker", "t1")
+    excerpt.assert_not_awaited()
+    sent, = inject_calls
+    assert "Rejected key [REDACTED]" in sent["text"] and secret not in sent["text"]
+
+    # Manual retry can fail again with the same UI turn id.
+    _session_meta_patch(SLUG, "worker", {"last_error": {**error, "at": 101, "message": "Retry rejected"}})
+    await worker_bus.on_turn_settled_hook("worker", "t1")
+    assert "Retry rejected" in inject_calls[-1]["text"]
+    await worker_bus.on_turn_settled_hook("worker", "t2")
+    assert "New progress" in inject_calls[-1]["text"]
+    assert len(inject_calls) == 3
+    updates = [event["payload"] for event in pushed_events if event["event"] == "worker.progress"]
+    assert [update.get("status") for update in updates] == ["failed", "failed", None]
+    subs = _find_meta("worker")[0]["subscribers"]
+    assert [s["want"] for s in subs] == ["digest"]
 
 
 # ----------------------------- 启动对账 ------------------------------------- #
@@ -796,3 +828,43 @@ async def test_cancel_during_excerpt_cannot_resurrect_watch(monkeypatch, inject_
     assert not inject_calls
     await ww.on_turn_settled_hook("target")
     assert [item["sub"] for item in inject_calls] == ["caller"]
+
+
+async def test_failed_digest_respects_cancel_and_resubscribe(inject_calls, pushed_events):
+    for sid in ("caller", "other", "target"):
+        _put_meta(SLUG, _main_meta(sid))
+    for subscriber in ("caller", "other"):
+        await ww.watch_worker(subscriber, "target", "digest")
+    error = {"turn_id": "failed-turn", "at": 100, "message": "First failure"}
+    _session_meta_patch(SLUG, "target", {"last_error": error})
+    async def settle(prepared):
+        prepared.set()
+        await ww.on_turn_settled_hook("target", "failed-turn")
+
+    # Let the failure snapshot see the old subscriptions. The queued cancel
+    # and re-register run before the snapshot can claim the delivery lock.
+    prepared = asyncio.Event()
+    async with ww._delivery_lock("target"):
+        cancel = asyncio.create_task(ww.cancel_subscription("caller", "target"))
+        rewatch = asyncio.create_task(ww.watch_worker("caller", "target", "digest"))
+        digest = asyncio.create_task(settle(prepared))
+        await asyncio.wait_for(prepared.wait(), 2)
+        assert not digest.done()
+    removed, registered, _ = await asyncio.wait_for(asyncio.gather(cancel, rewatch, digest), 2)
+    assert removed["removed"] == 1 and registered["watched"]
+    receipt, = inject_calls
+    assert receipt["sub"] == "other" and "First failure" in receipt["text"]
+
+    # The new watch receives future failures, and concurrent calls for one
+    # attempt can each claim a given subscriber only once.
+    _session_meta_patch(SLUG, "target", {"last_error": {**error, "at": 101, "message": "Retry failure"}})
+    pending = [asyncio.Event(), asyncio.Event()]
+    async with ww._delivery_lock("target"):
+        retry = [asyncio.create_task(settle(event)) for event in pending]
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in pending)), 2)
+        assert all(not task.done() for task in retry)
+    await asyncio.wait_for(asyncio.gather(*retry), 2)
+    assert sorted(item["sub"] for item in inject_calls[1:]) == ["caller", "other"]
+    assert all("Retry failure" in item["text"] for item in inject_calls[1:])
+    progress = [event for event in pushed_events if event["event"] == "worker.progress"]
+    assert [event["payload"]["error"] for event in progress] == ["First failure", "Retry failure", "Retry failure"]

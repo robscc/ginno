@@ -19,7 +19,14 @@ export function onWorkerNotice(ctx: EngineCtx, sid: string, ev: ServerEvent) {
       (typeof ev.target_title === "string" && ev.target_title.trim()) ||
       ctx.g.sessions.find((x) => x.id === ev.target)?.title?.trim() ||
       "…";
-    if (ev.event === "worker.waiting") {
+    if (ev.status === "failed" && typeof ev.target === "string" && ev.target) {
+      const heading = ctx.i18nRef.current.tr("worker.failureTitle", { from: title });
+      const error = typeof ev.error === "string" ? ev.error.trim() : "";
+      pushNotice("error", error ? `${heading}\n${error}` : heading, {
+        dedupeKey: `worker.failed-${ev.target}-${typeof ev.msg_id === "string" ? ev.msg_id : ""}`,
+        actionMeta: { kind: "session", id: ev.target },
+      });
+    } else if (ev.event === "worker.waiting") {
       pushNotice(
         "info",
         ctx.i18nRef.current.tr("worker.waitingNotice", { title }),

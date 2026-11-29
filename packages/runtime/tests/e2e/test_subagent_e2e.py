@@ -352,3 +352,36 @@ async def test_watch_digest_e2e_every_content_pushed(isolated_home, ws_conv, cre
     got_a = any("第一轮结论：A" in t for t in texts)
     got_b = any("第二轮结论：B" in t for t in texts)
     assert got_a and got_b, f"digest 短窗口丢弃：A={got_a} B={got_b}，texts={len(texts)}"
+
+
+def test_digest_subscriber_receives_the_failed_turn_instead_of_old_progress(client, ws_conv, create_session):
+    from ginno_runtime.worker_bus import watch_worker
+
+    old_reply = "Progress from the preceding turn"
+    failure = "ValueError: worker provider rejected this turn <fixture>"
+    subscriber = create_session([script("Received progress."), script("Received failure.")], title="Subscriber")
+    target = create_session([
+        script(old_reply), script_raise(ValueError("worker provider rejected this turn <fixture>")),
+    ], title="Watched worker")
+
+    with ws_conv(subscriber) as sub, ws_conv(target) as worker:
+        assert client.portal.call(watch_worker, subscriber, target, "digest")["watched"]
+        sub.recv_until("worker.waiting")
+        worker.invoke("Produce a progress update")
+        assert worker.recv_until("message.end", "error")[-1]["event"] == "message.end"
+        previous = sub.recv_until("message.end", "error")
+        assert any(event["event"] == "worker.progress" for event in previous)
+
+        worker.invoke("Fail the next turn")
+        error = worker.recv_until("message.end", "error")[-1]
+        assert error["event"] == "error" and error["message"] == failure
+        received = sub.recv_until("message.end", "error")
+        updates = events_of_local(received, "worker.progress")
+        update, = updates
+        assert update["status"] == "failed"
+        assert update["target"] == target and update["error"] == failure
+
+    history = client.get(f"/api/sessions/{subscriber}/history").json()["messages"]
+    cards = [b for row in history for b in row["blocks"] if b["kind"] == "worker_result"]
+    assert [card["summary"] for card in cards] == [f"[idle] {old_reply}", failure]
+    assert cards[-1]["status"] == "failed" and cards[-1]["msgId"] == update["msg_id"]

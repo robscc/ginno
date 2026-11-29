@@ -791,6 +791,7 @@
     "worker": {
       "resultTitle": "Worker return: {from}",
       "digestTitle": "Worker progress: {from}",
+      "failureTitle": "Worker turn failed: {from}",
       "assignTitle": "Task from {from}",
       "assignGoal": "Goal",
       "assignConstraints": "Constraints",
