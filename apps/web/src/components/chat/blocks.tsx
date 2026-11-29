@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import { RotateCw, Link2, FileText, Workflow, Server } from "lucide-react";
 import { FileTypeIcon } from "./blocks/FileTypeIcon";
@@ -412,6 +412,8 @@ export function InnerBlocks({
   foldProcess?: boolean;
   onInspectProcess?: () => void;
 }) {
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; }, []);
   const result: React.ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -504,11 +506,11 @@ export function InnerBlocks({
               )}
             </React.Fragment>
           ) : (!hasWidgets || part.text.trim()) && (
-            <Markdown key={index} text={part.text} streaming={live && index === parts.length - 1} onFileLink={onFileLink} />
+            <Markdown key={index} text={part.text} streaming={live && index === parts.length - 1}
+              typing={live && index === parts.length - 1 && !parked && !offline && !cited.length
+                ? (mounted.current ? "fresh" : "snapshot") : undefined}
+              onFileLink={onFileLink} />
           ))}
-          {streaming && last && (
-            <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse bg-violet" />
-          )}
           {cited.length > 0 && <SourcesBlock items={resolveSourceRefs(cited, refMap)} />}
         </div>,
       );

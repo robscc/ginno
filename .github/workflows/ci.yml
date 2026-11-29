@@ -85,7 +85,7 @@ jobs:
           CHANGED="$(git diff --name-only "$BASE_SHA...HEAD")"
           echo "$CHANGED"
           TRANSCRIPT=false
-          if grep -Eq '(^packages/runtime/tests/e2e/test_packaged_ui_transcript_event_rows\.py$)|(^apps/web/src/components/chat/(ChatStream\.tsx$|blocks\.tsx$|blocks/(chips|sources|subagentCards|reportFold|ProcessFold)\.(ts|tsx)$|stream/(FindBar|TranscriptList|findHighlight|useSessionFind)\.(ts|tsx)$))|(^apps/web/src/lib/sessionFind(\.test)?\.ts$)' <<< "$CHANGED"; then
+          if grep -Eq '(^packages/runtime/tests/e2e/test_packaged_ui_(transcript_event_rows|stream_display)\.py$)|(^apps/web/src/components/chat/(ChatStream\.tsx$|Markdown\.tsx$|liveTyping\.ts$|typingPace\.ts$|blocks\.tsx$|blocks/(chips|sources|subagentCards|reportFold|ProcessFold)\.(ts|tsx)$|stream/(FindBar|TranscriptList|findHighlight|useSessionFind)\.(ts|tsx)$))|(^apps/web/src/lib/sessionFind(\.test)?\.ts$)' <<< "$CHANGED"; then
             TRANSCRIPT=true
           fi
           echo "transcript=$TRANSCRIPT" >> "$GITHUB_OUTPUT"
@@ -405,7 +405,9 @@ jobs:
         env:
           GINNO_E2E_RUNTIME: source
           GINNO_E2E_STRICT: "1"
-        run: uv run --group test --extra docs pytest tests/e2e/test_packaged_ui_transcript_event_rows.py -q
+        run: >-
+          uv run --group test --extra docs pytest tests/e2e/test_packaged_ui_transcript_event_rows.py
+          tests/e2e/test_packaged_ui_stream_display.py -q
 
       - name: Assert smoke actually ran (skip = fail, anti fake-green)
         if: needs.web.outputs.smoke == 'true'
