@@ -83,3 +83,12 @@ def test_business_error_not_transient():
         ValueError("provider custom is disabled (enable it in Settings)")
     )
     assert not _is_transient_model_error(KeyError("agent"))
+
+
+def test_responses_stream_errors():
+    assert _is_transient_model_error(ValueError(
+        "ResponseError(code='server_error', message='ChatGPT: connection lost mid-reply (unexpected EOF)')"
+    ))
+    assert not _is_transient_model_error(ValueError(
+        "ResponseError(code='invalid_prompt', message='invalid input')"
+    ))
