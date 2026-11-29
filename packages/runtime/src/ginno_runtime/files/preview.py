@@ -9,8 +9,10 @@ through :mod:`extractors` so lazy deps + graceful degrade apply.
 from __future__ import annotations
 
 from collections import OrderedDict
+from io import BufferedReader
 from pathlib import Path
 from threading import Lock
+from zipfile import BadZipFile, ZipFile
 
 from ..lang import t
 from . import extractors as ex
@@ -100,6 +102,44 @@ def _table_payload(path: Path, kind: str, sheet: str | None, offset: int, limit:
     }
 
 
+# Keep the preview response and rendered tree bounded. ZIP member data is never read.
+_ZIP_ENTRY_LIMIT = 2000
+_ZIP_INDEX_BYTE_LIMIT = 16 * 1024 * 1024
+
+
+class _ZipIndexReader(BufferedReader):
+    def read(self, size: int = -1) -> bytes:
+        # ZipFile reads the central directory in one call before listing it.
+        if size > _ZIP_INDEX_BYTE_LIMIT:
+            raise ex.UnsupportedFormat(t("The ZIP directory is too large to preview", "ZIP 目录过大，无法预览"))
+        data = super().read(size if size >= 0 else _ZIP_INDEX_BYTE_LIMIT + 1)
+        if len(data) > _ZIP_INDEX_BYTE_LIMIT:
+            raise ex.UnsupportedFormat(t("The ZIP directory is too large to preview", "ZIP 目录过大，无法预览"))
+        return data
+
+
+def _zip_payload(path: Path) -> dict:
+    entries = []
+    omitted = 0
+    try:
+        with _ZipIndexReader(path.open("rb", buffering=0)) as source, ZipFile(source) as archive:
+            index_entries = archive.infolist()
+            for index, info in enumerate(index_entries):
+                if index >= _ZIP_ENTRY_LIMIT:
+                    omitted += len(index_entries) - index
+                    break
+                name = info.filename.removesuffix("/")
+                parts = name.split("/")
+                if (len(name) > 1024 or len(parts) > 32 or "\\" in name
+                        or any(part in ("", ".", "..") for part in parts)):
+                    omitted += 1
+                    continue
+                entries.append({"path": name, "directory": info.is_dir(), "size": info.file_size})
+    except (BadZipFile, UnicodeError) as exc:
+        raise ex.UnsupportedFormat(t("The ZIP directory could not be read", "无法读取 ZIP 目录")) from exc
+    return {"kind": "zip", "zip_entries": entries, "zip_omitted": omitted}
+
+
 def build_preview(
     path: str | Path,
     sheet: str | None = None,
@@ -112,6 +152,8 @@ def build_preview(
     Raises ``extractors.UnsupportedFormat`` / ``ExtractorUnavailable``.
     """
     p = Path(path).expanduser()
+    if p.suffix.lower() == ".zip":
+        return _zip_payload(p)
     kind = ex.classify(p)
     if kind == "html":
         # No extraction: the frontend streams the bytes into a sandboxed
