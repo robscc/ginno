@@ -980,7 +980,11 @@ def test_jump_to_latest_supersedes_delayed_find(app, phase):
     scroll = page.locator("[data-chat-scroll]")
     latest = scroll.locator('[data-msg-id="reading-answer-639"]')
     expect_transcript_bottom(page, latest)
-    scroll.evaluate("el => { el.scrollTop -= 500; }")
+    scroll.evaluate('''el => {
+        el.scrollTop -= 500;
+        // Set the reader's position before the initial 12-frame pin can tick.
+        el.dispatchEvent(new Event('scroll'));
+    }''')
     jump = page.get_by_role("button", name="Jump to latest message", exact=True)
     expect(jump).to_be_visible()
     # Return the real response after the user's click, even if the browser
@@ -997,6 +1001,7 @@ def test_jump_to_latest_supersedes_delayed_find(app, phase):
             if (target) window.findTargets.push(target);
             if (!url.searchParams.has(phase)) return response;
             const body = await response.text();
+            window.findReadSignal = args[1]?.signal;
             window.findResponseReady = true;
             await gate;
             window.findResponseReturned = true;
@@ -1007,6 +1012,8 @@ def test_jump_to_latest_supersedes_delayed_find(app, phase):
     page.wait_for_function("window.findResponseReady")
     jump.press("Enter")
     expect_transcript_bottom(page, latest)
+    if phase == "target":
+        page.wait_for_function("window.findReadSignal?.aborted === true")
     page.evaluate("window.releaseFindRead()")
     page.wait_for_function("window.findResponseReturned")
     expect(field).to_have_count(0)
