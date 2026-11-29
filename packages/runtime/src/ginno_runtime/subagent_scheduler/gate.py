@@ -44,7 +44,8 @@ async def on_turn_settled(
     try:
         from ..worker_bus import on_turn_settled_hook
 
-        await on_turn_settled_hook(session_id)
+        if stop_evt is None or not stop_evt.is_set():
+            await on_turn_settled_hook(session_id, turn_id)
     except Exception:
         _NS._log.exception("worker_settle_hook_failed session=%s", session_id)
     s = _NS._SESSIONS.get(session_id)

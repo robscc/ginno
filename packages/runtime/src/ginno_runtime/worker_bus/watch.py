@@ -36,6 +36,7 @@ DIGEST_MIN_INTERVAL_S = 300  # 同一订阅者两次 digest 的最小间隔
 # digest 节选上限：超过则改文件传递（全文写入会话 digests/ 目录，信封带
 # via_file/file 属性，前端展示完整内容 + 「通过文件传递」tip 标明文件位置）。
 DIGEST_CAP = 300
+_ERROR_PREVIEW_CHARS = 600
 
 
 def _digest_file_path(session_id: str, now: int):
@@ -113,6 +114,8 @@ async def watch_worker(
     for s in subs:
         if s.get("session_id") == subscriber_id and s.get("want") == want:
             entry["last_digest"] = s.get("last_digest") or 0
+            if s.get("last_failed_digest"):
+                entry["last_failed_digest"] = s["last_failed_digest"]
         else:
             kept.append(s)
     if len(kept) + 1 > SUBSCRIBER_CAP:
@@ -142,9 +145,22 @@ async def watch_worker(
     return {"ok": True, "watched": True, "status": st, "want": want}
 
 
+def _failure_reason(meta: dict) -> str:
+    from ..workflows.secret_redact import redact_text
+
+    error = meta.get("last_error")
+    message = error.get("message") if isinstance(error, dict) else ""
+    if not message and _mtype(meta) == "delegation":
+        message = meta.get("stop_reason")
+    reason = redact_text(str(message or "").strip())
+    if len(reason) > _ERROR_PREVIEW_CHARS:
+        reason = reason[:_ERROR_PREVIEW_CHARS] + "…"
+    return reason or t("Open the worker conversation for details.", "请打开员工对话查看详情。")
+
+
 def _worker_result_text(
     target_id: str, meta: dict, status: str, digest: str = "", msg_id: str = "",
-    via_file: bool = False, file_path: str = "",
+    via_file: bool = False, file_path: str = "", error: str = "",
 ) -> str:
     """``<ginno_worker_result>`` 信封（前端折员工回传卡）。digest 带标识
     属性；终态回传正文 = result_summary（done）/错误信息。超 cap 的 digest
@@ -154,6 +170,9 @@ def _worker_result_text(
     if digest:
         body = _xml_text(digest)
         kind = f' kind="digest"'
+    elif error:
+        body = _xml_text(error)
+        kind = ""
     elif status == "done":
         body = _xml_text(str((meta.get("subagent") or {}).get("result_summary") or ""))
         kind = ""
@@ -210,17 +229,19 @@ async def notify_settled(target_id: str) -> None:
             _session_meta_patch(slug, target_id, {"subscribers": keep})
         return
     _session_meta_patch(slug, target_id, {"subscribers": keep})
-    text = _worker_result_text(target_id, meta, st, msg_id=f"result-{uuid.uuid4().hex}")
+    msg_id = f"result-{uuid.uuid4().hex}"
+    error = _failure_reason(meta) if st == "failed" else ""
+    text = _worker_result_text(target_id, meta, st, msg_id=msg_id, error=error)
     _log.info("worker_notify_settled target=%s status=%s subs=%s",
               target_id, st, ",".join(fire))
     for sid in fire:
-        # 等待可见化·收场：终态注入即「已完成」——与 digest 的
-        # worker.progress 区分，前端弹语义化完成提示。
+        # The result card and toast share the same failure reason and id.
         try:
             await _push_session_event(
                 sid, "worker.resumed",
                 {"target": target_id, "want": "terminal", "status": st,
-                 "target_title": str(meta.get("title") or target_id[:8])}, "",
+                 "target_title": str(meta.get("title") or target_id[:8]),
+                 **({"error": error, "msg_id": msg_id} if error else {})}, "",
             )
         except Exception:
             pass
@@ -237,14 +258,8 @@ async def notify_settled(target_id: str) -> None:
             _log.exception("worker_notify_failed target=%s sub=%s", target_id, sid)
 
 
-async def on_turn_settled_hook(session_id: str) -> None:
-    """on_turn_settled 的前置钩子：digest 订阅者的节流推送。
-
-    只碰 _WATCHED 里的会话（无订阅的 settle 零成本直接返回）。digest
-    文本 = 状态 + 最近 assistant 文本节选（读 checkpoint 太重，这里用
-    result_summary 之外的轻量途径：直接读最后一条 AIMessage 的前 300
-    字——仅对被订阅的会话付这一次 IO）。
-    """
+async def on_turn_settled_hook(session_id: str, turn_id: str = "") -> None:
+    """Send progress or the recorded failure for the turn that just settled."""
     if session_id not in _WATCHED:
         # 诊断（2026-11-06 digest 丢失排查）：_WATCHED 是进程内存表，sidecar
         # 重启后靠 reconcile_subscriptions 重建——若此处持续缺席且日志无
@@ -256,29 +271,35 @@ async def on_turn_settled_hook(session_id: str) -> None:
         return
     meta, slug = found
     subs = [s for s in (meta.get("subscribers") or []) if isinstance(s, dict)]
-    digests = [s for s in subs if s.get("want") == "digest"]
-    if not digests:
+    error = meta.get("last_error")
+    # A manual retry can reuse the UI turn id. Its failure timestamp marks a new attempt.
+    failure_key = (
+        f"{turn_id}:{error.get('at', '')}"
+        if turn_id and isinstance(error, dict) and error.get("turn_id") == turn_id
+        else ""
+    )
+    due = [
+        s for s in subs
+        if s.get("want") == "digest"
+        and s.get("session_id") and s["session_id"] != session_id
+        and (not failure_key or s.get("last_failed_digest") != failure_key)
+    ]
+    if not due:
         return
+    if failure_key:
+        st = "failed"
+        excerpt = _failure_reason(meta)
+    else:
+        st = project_status(session_id, meta)
+        excerpt = await _last_assistant_excerpt(slug, session_id, limit=None)
+        if not excerpt:
+            _log.info("digest suppressed (no new summarize content) session=%s", session_id)
+            return
     now = int(time.time())
-    # 推送门 = 内容而非时间（2026-11-06 用户定规：「只要有 summarize 的
-    # 内容都要推」）。旧版 300s 时间窗会把短窗口内的新 turn 摘要整个丢弃
-    # （用户实录"最新版本不是这样的"）——现改为：excerpt 非空必推全部
-    # digest 订阅者；空内容 settle 仍静默（防无意义重复）。DIGEST_MIN_
-    # INTERVAL_S 仅保留作兼容引用，不再挡内容。
-    st = project_status(session_id, meta)
-    # 取全文（不截断）；超 DIGEST_CAP 时落盘改文件传递，完整内容仍随信封
-    # 正文展示，前端另显「通过文件传递」tip + 文件位置（2026-11-16 用户需求）。
-    excerpt = await _last_assistant_excerpt(slug, session_id, limit=None)
-    if not excerpt:
-        _log.info(
-            "digest suppressed (no new summarize content) session=%s", session_id
-        )
-        return
-    due = list(digests)
     _digest_msg_id = f"digest-{uuid.uuid4().hex}"
     via_file = False
     file_path = ""
-    if len(excerpt) > DIGEST_CAP:
+    if not failure_key and len(excerpt) > DIGEST_CAP:
         try:
             fp = _digest_file_path(session_id, now)
             fp.write_text(excerpt, encoding="utf-8")
@@ -287,7 +308,7 @@ async def on_turn_settled_hook(session_id: str) -> None:
         except Exception:
             # 落盘失败不阻断 digest：降级为 inline 全文（仍不截断）。
             _log.exception("worker_digest_file_write_failed session=%s", session_id)
-    body = f"[{st}] {excerpt}"
+    body = excerpt if failure_key else f"[{st}] {excerpt}"
     # relay-question ②：该 worker 若停在待代答问题上（pending_relay 有
     # 登记条目），digest 附 pending_questions 摘要行——订阅方在看进度的
     # 同时知道「它在等你转达问题」（worker 侧直扫登记表，digest 推给
@@ -296,7 +317,7 @@ async def on_turn_settled_hook(session_id: str) -> None:
         from .relay import _PENDING_RELAY as _PR
 
         pend = [e for e in _PR.values() if e.get("worker_sid") == session_id]
-        if pend:
+        if pend and not failure_key:
             qids = ", ".join(str(e.get("qid") or "") for e in pend)
             body += (
                 f"\n[relay] {len(pend)} question(s) awaiting relay "
@@ -308,24 +329,22 @@ async def on_turn_settled_hook(session_id: str) -> None:
         session_id, meta, st, digest=body, msg_id=_digest_msg_id,
         via_file=via_file, file_path=file_path,
     )
-    keep = []
-    for s in subs:
-        if s in due:
-            s = {**s, "last_digest": now}
-        keep.append(s)
-    _session_meta_patch(slug, session_id, {"subscribers": keep})
-    _log.info("worker_digest target=%s subs=%d", session_id, len(due))
+    updated = {
+        "last_digest": now,
+        **({"last_failed_digest": failure_key} if failure_key else {}),
+    }
+    _session_meta_patch(slug, session_id, {
+        "subscribers": [{**s, **updated} if s in due else s for s in subs],
+    })
+    _log.info("worker_digest target=%s status=%s subs=%d", session_id, st, len(due))
     for s in due:
-        sid = str(s.get("session_id") or "")
-        if not sid or sid == session_id:
-            continue
-        # 等待可见化·进度：digest 到达 = 有新进展（不是完成！终态另有
-        # worker.resumed）。payload 带 target_title 供前端语义化提示。
+        sid = str(s["session_id"])
         try:
             await _push_session_event(
                 sid, "worker.progress",
                 {"target": session_id, "want": "digest",
-                 "target_title": str(meta.get("title") or session_id[:8])}, "",
+                 "target_title": str(meta.get("title") or session_id[:8]),
+                 **({"status": st, "error": excerpt, "msg_id": _digest_msg_id} if failure_key else {})}, "",
             )
         except Exception:
             pass

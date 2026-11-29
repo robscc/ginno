@@ -587,6 +587,7 @@ export function WorkerResultCard({
   const { tc } = useChatT();
   const status = block.status || "done";
   const meta = subagentStatusMeta(status);
+  const failed = status === "failed";
   const live = g.sessions.find((s) => s.id === block.sessionId);
   const from = block.from || live?.title || block.sessionId.slice(0, 8);
   const openWorker = () => {
@@ -602,12 +603,10 @@ export function WorkerResultCard({
           className="min-w-0 flex-1 truncate font-medium text-txt"
           title={block.goal || from}
         >
-          {block.digest
-            ? tc("worker.digestTitle", { from })
-            : tc("worker.resultTitle", { from })}
+          {tc(failed ? "worker.failureTitle" : block.digest ? "worker.digestTitle" : "worker.resultTitle", { from })}
         </span>
         <span className="shrink-0" title={status}>
-          {meta.glyph} {status}
+          {meta.glyph} {failed ? tc("status.failed") : status}
         </span>
       </div>
       {block.goal && (

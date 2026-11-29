@@ -880,6 +880,18 @@ describe("② 全事件 dispatch 触达表（注册表化重构的验收网）",
   });
 });
 
+it.each(["worker.progress", "worker.resumed"])("%s 的失败通知显示原因并关联原会话", (event) => {
+  const bag = makeBag();
+  handle(bag.ctx, SID, {
+    event, target: "s2", target_title: "T", status: "failed", error: "provider error", msg_id: "failure-1",
+  });
+  expect(pushNotice).toHaveBeenCalledTimes(1);
+  expect(pushNotice).toHaveBeenCalledWith(
+    "error", 'worker.failureTitle {"from":"T"}\nprovider error',
+    { dedupeKey: "worker.failed-s2-failure-1", actionMeta: { kind: "session", id: "s2" } },
+  );
+});
+
 describe("session.model_changed effort reset", () => {
   it("uses the authoritative Auto and replaces the ordinary model toast", () => {
     const bag = makeBag();
