@@ -24,7 +24,7 @@ from ....server_shared import (
 )
 from ... import sessions as sessions_mod
 from ..resume import resume_question as _resume_question
-from ..resume import _parked_user_question
+from ..resume import _parked_user_question, has_approval_target, resume_code_mode_approval
 from ..turn import _attach_only_text, _prepare_steer_payload
 from .handshake import WsConn
 
@@ -305,6 +305,20 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
 async def handle_permission_response(conn: WsConn, msg: dict) -> None:
     session_id = conn.session_id
     session = conn.session
+    if has_approval_target(msg):
+        if session.get("remote_peer"):
+            return
+        try:
+            accepted = await resume_code_mode_approval(session, conn.config, msg)
+        except Exception:
+            _log.exception("code_mode_approval_failed session=%s", session_id)
+            accepted = False
+        async with conn.send_lock:
+            await conn.ws.send_text(_ev("permission.ack", {
+                "approvalId": msg.get("approvalId") if isinstance(msg.get("approvalId"), str) else None,
+                "accepted": accepted,
+            }))
+        return
     # The prompt broadcasts to every socket of the session (tabs),
     # so a second response can arrive after the first already
     # resumed the graph — ignore it instead of double-resuming.

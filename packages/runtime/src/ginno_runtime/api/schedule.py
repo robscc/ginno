@@ -268,13 +268,14 @@ async def fork_run(run_id: str) -> dict:
     if not src:
         return {"ok": False, "error": "run has no session to fork"}
 
+    from ..session_meta import _find_meta
+    from .sessions.crud import CreateSessionRequest, _create_session
+
     # 一 run 一副本（2026-10-14 产品定稿，覆盖早先「允许多次 fork」）：
     # 已 fork 且副本仍存活 → 幂等返回既有会话（防其他窗口/旧 UI 重复点击
     # 造出双胞胎）；副本被用户删了 → 清掉死引用走重新 fork。
     existing = run.get("forked_session_id")
     if existing:
-        from ..session_meta import _find_meta
-
         if _find_meta(existing):
             return {"ok": True, "session_id": existing, "existing": True}
         run = {**run, "forked_session_id": None}
@@ -285,15 +286,15 @@ async def fork_run(run_id: str) -> dict:
     agent_id = target.get("agent_id")
     base_name = (run.get("task_name") or "").lstrip("⏰").strip() or "Scheduled run"
 
-    from .sessions import CreateSessionRequest, create_session
-
-    meta = await create_session(
+    source, _ = _find_meta(src) or ({}, None)
+    meta = await _create_session(
         CreateSessionRequest(
             project_slug=slug,
             workspace="",
             agent_id=agent_id,
             title=base_name,
-        )
+        ),
+        fork_source=source,
     )
     if meta.get("ok") is False or not meta.get("id"):
         return {"ok": False, "error": str(meta.get("error") or "session creation failed")}

@@ -15,7 +15,8 @@ from .. import engine as eng
 from ..engine import _session_workspace  # noqa: TC001 — re-exported helper
 from .ctx import StreamTurnCtx
 from .permission import handle_interrupt
-from .streamio import emit_usage
+from .streamio import code_mode_fields, emit_usage, publish_code_mode_parent
+from ...messages_ui import _code_mode_header, _code_mode_result_for_ui
 from ....editdiff import make_edit_diff
 
 
@@ -184,7 +185,7 @@ async def handle_updates(ctx: StreamTurnCtx, payload) -> None:
     for node_name, delta in (payload or {}).items():
         if node_name == "agent":
             await _updates_agent(ctx, delta)
-        elif node_name == "tools":
+        elif node_name in ("tools", "code_mode_batch"):
             await _updates_tools(ctx, delta)
         elif node_name == "permission":
             await _updates_permission(ctx, delta)
@@ -338,10 +339,14 @@ async def _updates_agent(ctx: StreamTurnCtx, delta) -> None:
                 turn_id=ctx.turn_id,
             )
             await emit_usage(ctx, u, context=eng.context_state(ctx._turn_ctx_tokens, _prov, _model))
+        code_mode = getattr(m, "additional_kwargs", {}).get("ginno_code_mode")
         for tc in getattr(m, "tool_calls", []) or []:
             nm = tc.get("name")
             args = tc.get("args") or {}
             tc_id = tc.get("id")
+            header = _code_mode_header(code_mode.get(tc_id)) if isinstance(code_mode, dict) else None
+            if tc_id and header:
+                await publish_code_mode_parent(ctx, tc_id, header)
             ctx.tool_args_by_id[tc_id] = (nm, args)
             if (
                 nm in eng.RENDER_TOOL_NAMES
@@ -370,7 +375,10 @@ async def _updates_agent(ctx: StreamTurnCtx, delta) -> None:
                     if preview:
                         await ctx.safe_send(
                             ctx.emit(
-                                "tool.args", {"id": tc_id, "preview": preview}
+                                "tool.args", {
+                                    "id": tc_id, "preview": preview,
+                                    **(code_mode_fields(tc_id, header) if header else {}),
+                                },
                             )
                         )
             if nm == "render_widget":
@@ -415,6 +423,15 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
         tc_id = getattr(m, "tool_call_id", None)
         raw = getattr(m, "content", "") or ""
         nm = ctx.special_ids.get(tc_id)
+        metadata = getattr(m, "additional_kwargs", {})
+        if tc_id and (header := _code_mode_header(metadata.get("ginno_code_mode"))):
+            await publish_code_mode_parent(ctx, tc_id, header)
+            await ctx.safe_send(ctx.emit("tool.end", {
+                **code_mode_fields(tc_id, header),
+                "content": eng._truncate_for_ws(_code_mode_result_for_ui(eng._tool_content_str(raw))),
+                **({"failed": True} if getattr(m, "status", None) == "error" else {}),
+            }))
+            continue
         if nm in eng.WORKFLOW_TOOL_NAMES:
             mm = re.search(r"run_id=([0-9a-f]{6,})", raw)
             rid = mm.group(1) if mm else None

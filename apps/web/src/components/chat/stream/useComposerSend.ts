@@ -133,7 +133,7 @@ export function useComposerSend({
       // absorbs it — the deny routes straight back to `agent` (graph.py), which
       // is why the parked case needs no second injection mechanism.
       enqueueSteer(sid, text, agentId);
-      respond("deny");
+      respond("deny", permission.target);
       return;
     }
     if (propose) {

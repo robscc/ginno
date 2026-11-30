@@ -104,6 +104,9 @@ class StreamTurnCtx:
         self.saw_interrupt = False
         self.outcome: TurnOutcome | None = None
         self.parked_questions: list[dict] = []
+        self.parked_code_mode_permission: dict | None = None
+        self.code_mode_parents: dict[str, bool] = {}
+        self.code_mode_effects: set[tuple[str, str]] = set()
         self.ws_closed = False
         self.seg_text = []
         self.stop_waiter = None

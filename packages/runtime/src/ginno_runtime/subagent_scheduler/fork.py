@@ -29,7 +29,9 @@ def _fork_copy(m):
     history must re-mint every id — a reused id that later diverges would
     silently store nothing. tool_calls / tool_call_id / additional_kwargs are
     preserved (attribution tags, steer markers, image/code trailers all ride
-    there), so the child's UI history replays faithfully.
+    there), so the child's UI history replays faithfully. Code Mode graph
+    authorization and private runs belong to the source session. A copied
+    terminal receipt retains its public label with details unavailable.
 
     Strip-chain verdict (P3 contract 2 核查项): the seed keeps FULL fidelity —
     strip_old_images / strip_tool_*_markers are MODEL-VIEW transforms applied
@@ -42,18 +44,25 @@ def _fork_copy(m):
 
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+    from ..code_mode.contract import META_KEY
+
     kw = dict(getattr(m, "additional_kwargs", None) or {})
     if isinstance(m, HumanMessage):
         return HumanMessage(content=m.content, additional_kwargs=kw, id=_fork_id(m))
     if isinstance(m, ToolMessage):
+        header = kw.get(META_KEY)
+        if isinstance(header, dict):
+            kw[META_KEY] = {**header, "detailAvailable": False}
         return ToolMessage(
             content=m.content,
             tool_call_id=getattr(m, "tool_call_id", None),
             name=getattr(m, "name", None),
+            status=m.status if isinstance(header, dict) else "success",
             additional_kwargs=kw,
             id=_fork_id(m),
         )
     if isinstance(m, AIMessage):
+        kw.pop(META_KEY, None)
         return AIMessage(
             content=m.content,
             tool_calls=list(getattr(m, "tool_calls", None) or []),

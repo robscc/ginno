@@ -16,6 +16,7 @@ import fnmatch
 import logging
 import time
 import uuid
+from pathlib import Path
 from typing import Literal
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -25,7 +26,10 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
 
 from . import agents as agents_reg
+from . import jsonx, settings_store
+from .permission.evaluate import evaluate_tool_call
 from .checkpointer import FileCheckpointer
+from .code_mode import contract as cm
 from .graph_messages import (
     IMAGE_KEEP_TURNS,
     STEER_HEAD,
@@ -67,23 +71,20 @@ from .graph_prompts import (
 from .lang import response_lang_directive, t
 from .model_history import stamp_model_origin
 from .permission.policy import PermissionPolicy, is_bypass_permissions
-from .server_shared import _TURN_IMAGE_BASELINE, STEER_CONTEXT_KEY, steer_drain, steer_messages
+from .server_shared import _SESSIONS, _TURN_IMAGE_BASELINE, steer_drain, steer_messages
 from .state import AgentState
-from .tools.artifact_tools import ALL_ARTIFACT_TOOLS, ARTIFACT_TOOL_NAMES
-from .tools.ask_tools import ASK_TOOL_NAMES, build_ask_tools
+from .tools.artifact_tools import ALL_ARTIFACT_TOOLS
+from .tools.ask_tools import build_ask_tools
 from .tools.builtin import build_builtin_tools
 from .tools.image_tools import IMAGE_TOOL_NAME, build_image_tools
 from .tools.tasks import build_task_tools
 from .tools.document_tools import ALL_DOCUMENT_TOOLS
-from .tools.goal_tools import GOAL_TOOL_NAMES
-from .tools.render_tools import RENDER_TOOL_NAMES, attach_ref, render_widget
-from .tools.skill_tools import SKILL_TOOL_NAMES, build_skill_tools
-from .tools.todo_tools import ALL_TODO_TOOLS, TODO_TOOL_NAMES
+from .tools.render_tools import attach_ref, render_widget
+from .tools.skill_tools import build_skill_tools
+from .tools.todo_tools import ALL_TODO_TOOLS
 from .tools.workflow_tools import (
     ALL_WORKFLOW_DEV_TOOLS,
     ALL_WORKFLOW_TOOLS,
-    WORKFLOW_DEV_TOOL_NAMES,
-    WORKFLOW_TOOL_NAMES,
 )
 from .truncation import truncate_tool_content
 from .world_state import SessionCtx, WorldState, context_settings
@@ -358,7 +359,7 @@ def _relay_tool_for_session(session_id: str):
         return None
 
 
-def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None):
+def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None, code_mode=None):
     """``model_getter``：无参可调用，返回当前模型对象。本节点在每个
     superstep 入口（即每次 LLM 调用前）解析一次真实实例——模型热切
     （model-assignment-design.md §3.2）靠它生效：PATCH 原地换掉会话条目
@@ -393,16 +394,35 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None)
         _relay_tool = _relay_tool_for_session(_relay_sid)
         if _relay_tool is not None:
             allowed.append(_relay_tool)
+        inner = {}
+        scope_hash = None
+        if code_mode is not None:
+            inner, scope_hash = code_mode.current(state, config)
+            if inner and callable(getattr(model, "bind_tools", None)):
+                allowed = [tool for tool in allowed if tool.name != cm.REPL_NAME]
+                allowed.append(code_mode.repl)
         tools_filtered = False
         if tool_selector is not None:
             selected = await tool_selector.select(state, allowed)
             tools_filtered = len(selected) != len(allowed)
             allowed = selected
-        bound = (
-            model.bind_tools(allowed)
-            if allowed and hasattr(model, "bind_tools")
-            else model
-        )
+        native_bound = code_mode is not None and any(tool is code_mode.repl for tool in allowed)
+        prompt_tools = available_tools
+        if native_bound:
+            allowed = [cm.bind_contract(tool, inner) if tool is code_mode.repl else tool for tool in allowed]
+        bind_tools = getattr(model, "bind_tools", None)
+        try:
+            bound = bind_tools(allowed) if allowed and callable(bind_tools) else model
+        except NotImplementedError:
+            if code_mode is None:
+                raise
+            allowed = []
+            bound = model
+            native_bound = False
+        if code_mode is not None:
+            # Keep the ordinary stable catalog. Its REPL entry must reflect this specific binding.
+            prompt_tools = [tool for tool in available_tools if tool.name != cm.REPL_NAME]
+            prompt_tools += [tool for tool in allowed if tool.name == cm.REPL_NAME]
         # Stable system layer rebuilt from live WorldState sections (plan C1):
         # byte-identical across turns unless a section actually changed.
         # extra_allow (active skill tools) is the one per-turn exception —
@@ -412,7 +432,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None)
             build_stable_system(
                 agent,
                 state.get("project_slug", ""),
-                available_tools,
+                prompt_tools,
                 agent_id=_turn_agent_id(state, config),
                 mcp_tool_names=state.get("mcp_tool_names") or [],
                 session_id=((config or {}).get("configurable") or {}).get("thread_id", ""),
@@ -422,6 +442,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None)
                 extra_allow=extra,
                 tool_policy=state.get("tool_policy") or {},
                 skill_dirs=state.get("skill_dirs") or [],
+                code_mode_bound=native_bound,
                 relay_tool_names=(
                     [_relay_tool.name] if _relay_tool is not None else None
                 ),
@@ -465,6 +486,12 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None)
                 await _ack(_drained)
         base = [*state.get("messages", []), *steered]
         history = [m for m in base if not isinstance(m, SystemMessage)]
+        history = [
+            m.model_copy(update={"additional_kwargs": {
+                key: value for key, value in m.additional_kwargs.items() if key not in (cm.META_KEY, cm.AUTH_KEY)
+            }}) if m.additional_kwargs.keys() & {cm.META_KEY, cm.AUTH_KEY} else m
+            for m in history
+        ]
         # Trim old turns' images on a COPY so the LLM context stays bounded while
         # the persisted state keeps every image (UI history / time-travel intact).
         history = strip_old_images(history)
@@ -541,352 +568,149 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None)
         if turn_imgs:
             response.additional_kwargs["ginno_images"] = turn_imgs
         tool_calls = getattr(response, "tool_calls", None) or []
+        # Provider-supplied metadata never grants a host capability.
+        response.additional_kwargs.pop(cm.META_KEY, None)
+        response.additional_kwargs.pop(cm.AUTH_KEY, None)
+        if native_bound and isinstance(response, AIMessage):
+            call_ids = [tc["id"] for tc in tool_calls if tc.get("name") == cm.REPL_NAME and tc.get("id")]
+            if call_ids:
+                response.id = response.id or f"code-mode-ai-{uuid.uuid4().hex}"
+                cfg = (config or {}).get("configurable") or {}
+                response.additional_kwargs[cm.AUTH_KEY] = {
+                    "version": cm.CONTRACT_VERSION,
+                    "callIds": call_ids,
+                    "allowedNames": sorted(inner),
+                    "scopeHash": scope_hash,
+                    "originTurnId": str(cfg.get("turn_id") or ""),
+                }
+                response.additional_kwargs[cm.META_KEY] = {call_id: {
+                    "runId": cm.run_id_for(code_mode.project_slug, str(cfg["thread_id"]), response.id, call_id),
+                    "revision": 0, "innerCount": 0, "detailAvailable": False,
+                } for call_id in call_ids}
         # Steered messages ride out WITH the response so they commit to state in
         # one update, ordered before it: [..., tool results, steer, response].
         # empty_tail(空回复+提醒)同样按序落在 response 之前。
-        return {
+        update = {
             "messages": [*steered, *empty_tail, response],
             "pending_tool_calls": tool_calls,
         }
+        if code_mode is not None:
+            update["code_mode_batch"] = None
+        return update
 
     return agent_node
 
 
+def _permission_context(state, config, policy, hook_dispatcher):
+    thread_id = str(((config or {}).get("configurable") or {}).get("thread_id") or "")
+    plugin_hooks = True
+    if thread_id:
+        try:
+            from .session_meta import session_is_scheduled
+
+            plugin_hooks = not session_is_scheduled(thread_id)
+        except Exception:  # noqa: BLE001 — keep ordinary hooks on a failed lookup
+            pass
+    return dict(
+        agent=_resolve_agent(_turn_agent_id(state, config)),
+        extra=_skill_extra_allow(state),
+        policy=policy,
+        hook_dispatcher=hook_dispatcher,
+        thread_id=thread_id,
+        plugin_hooks=plugin_hooks,
+        bypass=is_bypass_permissions(),
+    )
+
+
+def _observe_permission_denial(config, name, args):
+    try:
+        from .instincts import observe
+
+        cfg = (config or {}).get("configurable") or {}
+        observe({
+            "type": "tool_denied",
+            "tool": name,
+            "args_repr": repr(args),
+            "static": False,
+            "session": str(cfg.get("session_id") or cfg.get("thread_id") or ""),
+            "project": str(cfg.get("project_slug") or ""),
+            "turn": str(cfg.get("turn_id") or ""),
+        })
+    except Exception:
+        pass
+
+
+def _takeover_content(value):
+    return value if isinstance(value, str) else jsonx.dumps(value, ensure_ascii=False, default=str)
+
+
 def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools):
     async def permission_node(state: AgentState, config=None) -> Command:
-        from .hooks.dispatcher import HookEvent
-
-        # Privileged mode skips per-agent tools_allow + the permission policy, but
-        # PreToolUse hooks still run (they are user-authored rules, authoritative).
-        # With no hooks configured (the default) this means every tool runs freely.
-        bypass = is_bypass_permissions()
-        extra = _skill_extra_allow(state)
-        agent = _resolve_agent(_turn_agent_id(state, config))
-        # Attribution tag for deny/blocked bubbles below (see agent_node).
+        context = _permission_context(state, config, policy, hook_dispatcher)
         aid = _turn_agent_id(state, config)
         pending = list(state.get("pending_tool_calls") or [])
-        # The AIMessage that issued these calls (the latest one carrying
-        # tool_calls): mods {args} rewrites and {result} takeovers must amend
-        # IT — the tools node executes the latest AIMessage's tool_calls, not
-        # the pending list. model_copy keeps the message id, so add_messages
-        # replaces it in place instead of duplicating it.
-        ai_msg = next(
-            (
-                m
-                for m in reversed(state.get("messages") or [])
-                if isinstance(m, AIMessage) and getattr(m, "tool_calls", None)
-            ),
-            None,
-        )
-        _ai_changed = False
-        _extra_msgs: list = []  # takeover ToolMessages + mod-injected context
-        # 本 turn 的 session id（thread_id == 会话 id）；定时任务会话不加载
-        # Claude Mods 的 plugin hooks（mods/events.py 同口径，2026-10-28）。
-        _thread_id = str(((config or {}).get("configurable") or {}).get("thread_id") or "")
-        _plugin_hooks_ok = True
-        if _thread_id:
-            try:
-                from .session_meta import session_is_scheduled
-
-                _plugin_hooks_ok = not session_is_scheduled(_thread_id)
-            except Exception:  # noqa: BLE001 — 判定失败按普通会话处理
-                _plugin_hooks_ok = True
+        ai_msg = _calling_message(state)
+        changed = False
+        extra_msgs = []
         for tc in list(pending):
             name = tc.get("name", "")
             args = tc.get("args", {})
-
-            # structured-output tools never need permission / hooks
-            if name in RENDER_TOOL_NAMES:
-                continue
-
-            # 0) per-agent tools_allow enforcement (skipped under bypass)
-            if not bypass and not tool_allowed(agent, name, extra):
-                return Command(
-                    goto="agent",
-                    update={
-                        "messages": [
-                            _blocked_tool_msg(
-                                tc, name,
-                                f"{BLOCK_PREFIX}{name}] "
-                                + t(
-                                    f"{name} is not available to "
-                                    f"{agent.name if agent else 'this agent'}. "
-                                    "Use one of your available tools, or answer directly.",
-                                    f"{name} 不可用于 "
-                                    f"{agent.name if agent else 'this agent'}。"
-                                    "请改用你可用的工具，或直接回答。",
-                                ),
-                                aid,
-                            )
-                        ]
-                    },
-                )
-
-            # TODO tools: an agent that has them (per tools_allow) never needs a prompt
-            if name in TODO_TOOL_NAMES:
-                continue
-            # Goal tools are the same class: they only manage Ginno's own goal
-            # store and must never interrupt autonomous continuation with an
-            # approval prompt (goal-design.md §4.2).
-            if name in GOAL_TOOL_NAMES:
-                continue
-            # workflow / artifact tools never need a prompt either. workflow-dev
-            # editing tools carry their OWN diff confirmation (interrupt), so they
-            # must bypass the permission policy too — otherwise the policy's "ask"
-            # would fire a permission.request before the tool's version_propose.
-            # Skill tools are the same class while they manage Ginno's own
-            # storage (~/.ginno/skills) — but install_skills(target="repo")
-            # writes into the USER'S repo, which is a file-write capability and
-            # must go through the policy like any other write.
-            # ask_user is the same class again: it carries its OWN interrupt,
-            # so a policy "ask" would fire a permission.request AHEAD of it and
-            # the user would answer two prompts for one question.
-            skill_owned = name in SKILL_TOOL_NAMES and not (
-                name == "install_skills"
-                and str(args.get("target") or "") == "repo"
-            )
-            if (
-                name in WORKFLOW_TOOL_NAMES
-                or name in ARTIFACT_TOOL_NAMES
-                or name in WORKFLOW_DEV_TOOL_NAMES
-                or skill_owned
-                or name in ASK_TOOL_NAMES
-            ):
-                continue
-
-            # 1) PreToolUse hooks（定时任务会话跳过 plugin hooks，settings hooks 照跑）
-            if hook_dispatcher:
-                results = await hook_dispatcher.dispatch(
-                    HookEvent(name="PreToolUse", context={"tool": name, "args": args}),
-                    matcher=name,
-                    plugin_hooks=_plugin_hooks_ok,
-                )
-                for r in results:
-                    if r.block:
-                        return Command(
-                            goto="agent",
-                            update={
-                                "messages": [
-                                    _blocked_tool_msg(
-                                        tc, name,
-                                        f"{BLOCK_PREFIX}{name}] hook blocked: {r.reason}",
-                                        aid,
-                                    )
-                                ]
-                            },
-                        )
-
-            # 1.5) Mods tool.call (claude-code-mods-design.md §5.3/§15.5):
-            # same position as the classic PreToolUse hooks — still BEFORE the
-            # permission policy. Consumption contract (P1):
-            #   {"deny": reason} → blocked bubble, same shape as the hooks block;
-            #   {"args": {...}}  → substitute the rewritten args AND re-run the
-            #                      policy on them; the tools node must execute
-            #                      the rewritten call too, so the issuing
-            #                      AIMessage gets a same-id replacement;
-            #   {"result": {"value", "isError"?}} → takeover: the tool never
-            #                      runs, value becomes its ToolMessage (error
-            #                      status when isError);
-            #   {"inject": text} → extra context, appended to this turn's
-            #                      message stream on the steer channel.
-            # Priority deny > result > args; inject may coexist. Zero-cost
-            # (short-circuit inside) when no mod is connected.
-            _mod_action: dict | None = None
-            try:
-                from .mods.events import dispatch_tool_call
-
-                _mod_action = await dispatch_tool_call(_thread_id, name, args)
-            except Exception:
-                _mod_action = None
-            if isinstance(_mod_action, dict):
-                if _mod_action.get("deny"):
-                    return Command(
-                        goto="agent",
-                        update={
-                            "messages": [
-                                _blocked_tool_msg(
-                                    tc, name,
-                                    f"{BLOCK_PREFIX}{name}] mod denied: {_mod_action['deny']}",
-                                    aid,
-                                )
-                            ]
-                        },
-                    )
-                _took = _mod_action.get("result")
-                if isinstance(_took, dict) and "value" in _took:
-                    _tc_id = tc.get("id")
-                    if ai_msg is not None and _tc_id:
-                        from ginno_runtime import jsonx as _json
-
-                        _val = _took.get("value")
-                        _content = (
-                            _val
-                            if isinstance(_val, str)
-                            else _json.dumps(_val, ensure_ascii=False, default=str)
-                        )
-                        _extra_msgs.append(
-                            ToolMessage(
-                                content=_content,
-                                tool_call_id=_tc_id,
-                                name=name,
-                                status="error" if _took.get("isError") else "success",
-                            )
-                        )
-                        ai_msg = ai_msg.model_copy(
-                            update={"tool_calls": [c for c in ai_msg.tool_calls if c.get("id") != _tc_id]}
-                        )
-                        pending = [p for p in pending if p.get("id") != _tc_id]
-                        _ai_changed = True
-                        # Taken over: no policy, no execution for this call.
-                        continue
-                    # No id / no AIMessage to amend: a takeover we cannot
-                    # represent must not silently swallow the call — run it.
-                _rewritten = _mod_action.get("args")
-                if isinstance(_rewritten, dict) and _rewritten and _rewritten != args:
-                    _tc_id = tc.get("id")
-                    if ai_msg is not None and _tc_id:
-                        tc = {**tc, "args": _rewritten}
-                        pending = [p if p.get("id") != _tc_id else tc for p in pending]
-                        ai_msg = ai_msg.model_copy(
-                            update={
-                                "tool_calls": [
-                                    {**c, "args": _rewritten} if c.get("id") == _tc_id else c
-                                    for c in ai_msg.tool_calls
-                                ]
-                            }
-                        )
-                        args = _rewritten  # the policy below re-decides on these
-                        _ai_changed = True
-                _inject = _mod_action.get("inject")
-                if isinstance(_inject, str) and _inject.strip():
-                    _extra_msgs.append(
-                        HumanMessage(
-                            content=(
-                                f'Message from the "{_mod_action["mod"]}" mod:\n{_inject}'
-                                if _mod_action.get("mod")
-                                else _inject
-                            ),
-                            additional_kwargs={
-                                STEER_CONTEXT_KEY: {
-                                    "origin": "mod",
-                                    "mod": _mod_action.get("mod") or "",
-                                }
-                            },
-                        )
-                    )
-
-            # 1.6) Mods tool.check (§5.3, P1): dispatched after the tool.call
-            # chain, BEFORE policy.decide. allow → fall through to the policy;
-            # deny → blocked bubble; ask → deny for now with the reason logged
-            # (its confirmation UI lands later on the $.ui.ask base).
-            _mod_check: dict | None = None
-            try:
-                from .mods.events import dispatch_tool_check
-
-                _mod_check = await dispatch_tool_check(_thread_id, name, args)
-            except Exception:
-                _mod_check = None
-            if isinstance(_mod_check, dict):
-                _decision = str(_mod_check.get("decision") or "")
-                _reason = str(_mod_check.get("reason") or "denied by mod (tool.check)")
-                if _decision in ("deny", "ask"):
-                    if _decision == "ask":
-                        import logging as _logging
-
-                        _logging.getLogger("ginno.mods").warning(
-                            "mods tool.check ask treated as deny session=%s tool=%s reason=%s",
-                            _thread_id,
-                            name,
-                            _reason,
-                        )
-                    return Command(
-                        goto="agent",
-                        update={
-                            "messages": [
-                                _blocked_tool_msg(
-                                    tc, name,
-                                    f"{BLOCK_PREFIX}{name}] mod denied: {_reason}",
-                                    aid,
-                                )
-                            ]
-                        },
-                    )
-
-            # 2) permission policy (skipped under bypass)
-            if not bypass:
-                decision = policy.decide(name, repr(args))
-                if decision == "ask":
-                    answer = interrupt({"kind": "permission_request", "tool": name, "args": args})
-                    if answer.get("decision") == "deny":
-                        # instincts L1 捕获（P0）：用户拒绝 → 观察事件（异步无感，
-                        # 失败全吞）。project/session 从 LangGraph configurable 取。
-                        try:
-                            from .instincts import observe as _instinct_observe
-
-                            _rcfg = (config or {}).get("configurable") or {}
-                            _instinct_observe(
-                                {
-                                    "type": "tool_denied",
-                                    "tool": name,
-                                    "args_repr": repr(args),
-                                    "static": False,
-                                    "session": str(_rcfg.get("session_id") or _rcfg.get("thread_id") or ""),
-                                    "project": str(_rcfg.get("project_slug") or ""),
-                                    "turn": str(_rcfg.get("turn_id") or ""),
-                                }
-                            )
-                        except Exception:
-                            pass
-                        return Command(
-                            goto="agent",
-                            update={
-                                "messages": [
-                                    # 2026-11-15：必须走 _blocked_tool_msg，不能裸
-                                    # AIMessage。裸 AIMessage 没有 tool_call_id，
-                                    # engine.py 的 BLOCK_PREFIX 分支就无从配对，前端
-                                    # 退化到「按工具名匹配」→ denial 覆盖到前面已完成
-                                    # 的同名气泡、真正被拦的永远停在「执行命令中…」。
-                                    # 另外三条拦截路径（tools_allow / hooks / mod）
-                                    # 早就用了这个 helper，这两处是遗漏。
-                                    _blocked_tool_msg(
-                                        tc, name,
-                                        f"{BLOCK_PREFIX}{name}] user denied",
-                                        aid,
-                                    )
-                                ]
-                            },
-                        )
-                elif decision == "deny":
-                    return Command(
-                        goto="agent",
-                        update={
-                            "messages": [
-                                # 同上：policy denied 也必须带 tool_call_id
-                                _blocked_tool_msg(
-                                    tc, name,
-                                    f"{BLOCK_PREFIX}{name}] policy denied",
-                                    aid,
-                                )
-                            ]
-                        },
-                    )
-        # Mods rewrote something (args / takeover / inject): flush the amended
-        # AIMessage (same id → replaced in place), the takeover ToolMessages
-        # and the injected context alongside the reduced pending list. All
-        # calls taken over → back to the agent directly (nothing to execute).
-        if _ai_changed or _extra_msgs:
-            msgs = ([ai_msg] if _ai_changed and ai_msg is not None else []) + _extra_msgs
+            call_id = tc.get("id")
+            editable = bool(ai_msg is not None and call_id)
+            result = await evaluate_tool_call(name, args, **context, can_takeover=editable)
+            reason = result.reason if result.decision == "deny" else None
+            if result.decision == "ask":
+                answer = interrupt({"kind": "permission_request", "tool": name, "args": result.args})
+                if answer.get("decision") == "deny":
+                    _observe_permission_denial(config, name, result.args)
+                    reason = "user denied"
+            if reason is not None:
+                return Command(goto="agent", update={"messages": [
+                    _blocked_tool_msg(tc, name, f"{BLOCK_PREFIX}{name}] {reason}", aid)
+                ]})
+            if result.decision == "takeover":
+                extra_msgs.append(ToolMessage(
+                    content=_takeover_content(result.value), tool_call_id=call_id,
+                    name=name, status="error" if result.is_error else "success",
+                ))
+                pending = [p for p in pending if p.get("id") != call_id]
+                ai_msg = ai_msg.model_copy(update={"tool_calls": [
+                    c for c in ai_msg.tool_calls if c.get("id") != call_id
+                ]})
+                changed = True
+            elif editable and result.args != args:
+                pending = [{**p, "args": result.args} if p.get("id") == call_id else p for p in pending]
+                ai_msg = ai_msg.model_copy(update={"tool_calls": [
+                    {**c, "args": result.args} if c.get("id") == call_id else c for c in ai_msg.tool_calls
+                ]})
+                changed = True
+            if result.injection is not None:
+                extra_msgs.append(result.injection)
+        if changed or extra_msgs:
             return Command(
                 goto="tools" if pending else "agent",
-                update={"messages": msgs, "pending_tool_calls": pending},
+                update={"messages": ([ai_msg] if changed else []) + extra_msgs, "pending_tool_calls": pending},
             )
         return Command(goto="tools")
 
     return permission_node
 
 
+def _calling_message(state, message_id=None):
+    return next((
+        m for m in reversed(state.get("messages") or [])
+        if isinstance(m, AIMessage) and (m.id == message_id if message_id else m.tool_calls)
+    ), None)
+
+
 def route_after_agent(state: AgentState) -> Literal["permission", "__end__"]:
     return "permission" if state.get("pending_tool_calls") else END
+
+
+def _route_after_code_mode_agent(state: AgentState) -> str:
+    if state.get("pending_tool_calls") and cm.native_call_ids(_calling_message(state)):
+        return "code_mode_batch"
+    return route_after_agent(state)
 
 
 def _project_observer(project_slug: str | None, session_id: str | None):
@@ -945,6 +769,15 @@ def _server_web_search_active() -> bool:
         return bool(cfg) and models_mod.server_web_search_on(cfg)
     except Exception:
         return False
+
+
+class _SessionTools(list):
+    def __init__(self, tools, patterns, context_dirs, primary_path, session_env):
+        super().__init__(tools)
+        self.patterns = tuple(patterns)
+        self.context_dirs = [dict(row) for row in (context_dirs or [])]
+        self.primary_path = primary_path or ""
+        self.shell_env_fingerprint = cm.fingerprint(session_env) if session_env else None
 
 
 def build_all_tools(
@@ -1087,12 +920,8 @@ def build_all_tools(
     )
     patterns = [p for p in (restrict_tools or []) if isinstance(p, str) and p.strip()]
     if patterns:
-        tools = [
-            t
-            for t in tools
-            if any(fnmatch.fnmatch(t.name, p) for p in patterns)
-        ]
-    return tools
+        tools = [tool for tool in tools if any(fnmatch.fnmatch(tool.name, pattern) for pattern in patterns)]
+    return _SessionTools(tools, patterns, context_dirs, primary_path, session_env)
 
 
 # 工具心跳间隔（tools_node 内的 custom 心跳，见 _tools_node_factory 的
@@ -1467,6 +1296,270 @@ def _tools_node_factory(all_tools):
     return tools_node
 
 
+
+class _CodeModeAuthority:
+    def __init__(self, tools, project_slug, workspace, context_dirs, primary_path, hook_dispatcher):
+        self.tools = tools
+        self.project_slug = project_slug
+        self.workspace = workspace
+        self.mounts = getattr(tools, "context_dirs", context_dirs or [])
+        self.primary = getattr(tools, "primary_path", primary_path or "")
+        self.hooks = hook_dispatcher
+        self.restrictions = getattr(tools, "patterns", ())
+        self.repl = cm.build_native_repl()
+        self.registered_location = self.location(self.workspace, self.mounts, self.primary)
+
+    @staticmethod
+    def location(workspace, mounts, primary):
+        # Track the real directory and its inode. A symlink retarget or replacement
+        # invalidates authority even when the settings still contain the same path.
+        return (
+            cm.path_identity(workspace), cm.path_identity(primary),
+            [(
+                row.get("access"), bool(row.get("missing")), cm.path_identity(row.get("path")),
+            ) for row in mounts],
+        )
+
+    def current(self, state, config):
+        cfg = (config or {}).get("configurable") or {}
+        sid = str(cfg.get("thread_id") or "")
+        if not sid or not cm.executor_available():
+            return {}, None
+        if self.restrictions and not any(fnmatch.fnmatch(cm.REPL_NAME, p) for p in self.restrictions):
+            return {}, None
+        agent = _resolve_agent(_turn_agent_id(state, config))
+        extra = _skill_extra_allow(state)
+        if not tool_allowed(agent, cm.REPL_NAME, extra):
+            return {}, None
+        inner = cm.inner_catalog(self.tools, lambda name: tool_allowed(agent, name, extra))
+        if not inner:
+            return {}, None
+        live = _SESSIONS.get(sid) or {}
+        if live.get("code_mode_enabled") is False:
+            return {}, None
+        location = self.location(
+            live.get("workspace") or self.workspace,
+            live.get("context_dirs", self.mounts) or [],
+            live.get("primary_path", self.primary),
+        )
+        if location != self.registered_location:
+            return {}, None
+        doc = settings_store.load_doc()
+        settings = doc.data
+        from .tools.sandbox import sandbox_root
+
+        return inner, cm.fingerprint({
+            "version": cm.CONTRACT_VERSION,
+            "role": getattr(agent, "id", None),
+            "role_allow": getattr(agent, "tools_allow", None),
+            "connector_denies": getattr(agent, "connectors_deny", None),
+            "tools": {name: tool.tool_call_schema.model_json_schema() for name, tool in inner.items()},
+            "restrictions": self.restrictions,
+            "location": location,
+            "policy": settings.get("permissions"),
+            "bypass": is_bypass_permissions(settings) if not doc.corrupt else False,
+            "shell": settings.get("shell"),
+            "shell_env": settings.get("env"),
+            "session_env": getattr(self.tools, "shell_env_fingerprint", None),
+            "sandbox": sandbox_root(),
+            "settings_hooks": settings.get("hooks"),
+            "mods": settings.get("mods"),
+            "active_hooks": (getattr(self.hooks, "settings", None) or {}).get("hooks"),
+            "plugin_hooks": getattr(self.hooks, "_plugin_hooks", {}),
+            "corrupt_settings": doc.corrupt,
+        })
+
+    def target_scope(self, name, args):
+        cwd = Path(self.primary or self.workspace)
+        if not cwd.is_dir():
+            cwd = Path(self.workspace)
+        return cm.operation_scope(cwd, name, args)
+
+
+def _code_mode_result(ai, tc, *, content, status="error", header=None):
+    call_id = tc["id"]
+    public = {**(header or ai.additional_kwargs[cm.META_KEY][call_id]), "status": status}
+    return ToolMessage(
+        name=cm.REPL_NAME, tool_call_id=call_id, id=f"code-mode-result-{public['runId']}",
+        content=content, status=status, additional_kwargs={cm.META_KEY: public},
+    )
+
+
+async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, tc, batch, project_slug):
+    from langgraph.config import get_stream_writer
+
+    from .code_mode.runner import drive
+    from .code_mode.store import error_content
+    from .tools.native_result import invoke_native, native_failure
+
+    metadata = ai.additional_kwargs[cm.AUTH_KEY]
+    original = tc["args"]
+    try:
+        cm.ReplArgs.validate_call(original)
+        parsed = cm.ReplArgs.model_validate(original)
+    except (TypeError, ValueError):
+        return {"phase": "terminal", "status": "error", "content": error_content(
+            "invalid_arguments", "REPL requires Python source up to 32 KiB and a timeout between 1 and 120 seconds.",
+        )}
+
+    cfg = config["configurable"]
+    sid = str(cfg["thread_id"])
+    granted = metadata["allowedNames"]
+    scope_hash = metadata["scopeHash"]
+    tools, _ = authority.current(state, config)
+    trusted_target = None
+
+    def scope_current():
+        _, current = authority.current(state, config)
+        return current == scope_hash
+
+    def operation_scope(name, args):
+        # The driver persists this identity alongside the effective argument hash.
+        # Keep a copy in this drive to catch a move between claim and native effect.
+        nonlocal trusted_target
+        trusted_target = authority.target_scope(name, args)
+        return trusted_target
+
+    async def decide(name, args, validate):
+        result = await evaluate_tool_call(
+            name, args, **_permission_context(state, config, PermissionPolicy.from_settings(), hook_dispatcher),
+            validate=validate,
+        )
+        if result.injection is not None:
+            batch["injections"].append(result.injection)
+        return {"decision": result.decision, "args": result.args, "reason": result.reason,
+                "value": result.value, "is_error": result.is_error}
+
+    async def authorize(name, args):
+        if name not in granted or name not in tools or not scope_current():
+            return {"decision": "deny", "args": args, "reason": "Tool is outside this cell's allowed scope"}
+        return await decide(name, args, lambda effective: cm.validate_inner_args(tools[name], effective))
+
+    async def authorize_outer(args):
+        return await decide(cm.REPL_NAME, args, cm.ReplArgs.validate_call)
+
+    async def invoke(name, args, timeout_s):
+        def guard():
+            if not scope_current() or trusted_target != authority.target_scope(name, args):
+                raise PermissionError("Code Mode authority or its tool target changed before execution")
+
+        if name not in granted or name not in tools or not scope_current():
+            return native_failure("Code Mode authority changed before the tool executed")
+        cm.validate_inner_args(tools[name], args)
+        try:
+            return await invoke_native(tools[name], args, timeout_s, guard=guard)
+        except PermissionError as exc:
+            return native_failure(str(exc))
+
+    writer = get_stream_writer()
+
+    async def emit(event, payload):
+        if scope_current():
+            writer({"ginno_code_mode": {"event": event, "payload": payload}})
+
+    result = await drive(
+        project_slug=project_slug, session_id=sid, assistant_message_id=ai.id,
+        outer_call_id=tc["id"], origin_turn_id=metadata["originTurnId"],
+        code=parsed.code, timeout_s=parsed.timeout_s, allowed_names=granted, scope_hash=scope_hash,
+        authorize=authorize, invoke=invoke, emit=emit, scope_check=scope_current,
+        outer_authorize=authorize_outer, operation_scope=operation_scope,
+    )
+    if result["phase"] == "waiting_approval":
+        return result
+    if result["status"] == "success":
+        output_limit = int(context_settings().get("tool_output_max_chars", 20000))
+        if not scope_current():
+            result.update(status="error", content=error_content("scope_changed"))
+        elif len(result["content"]) > output_limit:
+            result.update(status="error", content=error_content("result_too_large", "Return a smaller JSON result."))
+    return result
+
+
+def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, project_slug):
+    def wait(batch, approval, *, targeted):
+        return Command(goto="code_mode_wait", update={"code_mode_batch": {
+            **batch, "approval": approval, "targeted": targeted,
+        }})
+
+    def commit(batch, ai, update):
+        index = batch["index"] + 1
+        done = index >= len(ai.tool_calls)
+        if done and batch.get("injections"):
+            update["messages"] = [*update.get("messages", []), *batch["injections"]]
+        update["code_mode_batch"] = None if done else {
+            "assistant_id": ai.id, "index": index, "injections": batch.get("injections", []),
+        }
+        return Command(goto="compact_check" if done else "code_mode_batch", update=update)
+
+    async def wait_node(state: AgentState, config=None):
+        batch = state["code_mode_batch"]
+        approval = batch["approval"]
+        answer = interrupt(approval)
+        updated = {key: value for key, value in batch.items() if key not in ("approval", "targeted")}
+        keys = ("runId", "parentToolCallId", "innerCallId", "approvalId")
+        if batch["targeted"]:
+            if isinstance(answer, dict) and all(answer.get(key) == approval[key] for key in keys):
+                from .code_mode.store import accept_approval
+
+                sid = str(config["configurable"]["thread_id"])
+                accept_approval(project_slug, sid, answer)
+        else:
+            if not isinstance(answer, dict) or set(keys) & answer.keys() or answer.get("decision") not in ("allow", "deny"):
+                return Command(goto="code_mode_wait")
+            updated["ordinary_denied"] = answer["decision"] == "deny"
+        return Command(goto="code_mode_batch", update={"code_mode_batch": updated})
+
+    async def batch_node(state: AgentState, config=None):
+        batch = state.get("code_mode_batch") or {"index": 0, "injections": []}
+        ai = _calling_message(state, batch.get("assistant_id"))
+        tc = ai.tool_calls[batch["index"]]
+        batch = {**batch, "assistant_id": ai.id, "injections": list(batch.get("injections", []))}
+        name, args = tc["name"], tc["args"]
+        if tc.get("id") not in cm.native_call_ids(ai):
+            if "ordinary_args" not in batch:
+                result = await evaluate_tool_call(name, args, **_permission_context(state, config, policy, hook_dispatcher))
+                if result.injection is not None:
+                    batch["injections"].append(result.injection)
+                if result.decision == "deny":
+                    msg = _blocked_tool_msg(tc, name, f"{BLOCK_PREFIX}{name}] {result.reason}", _turn_agent_id(state, config))
+                    return commit(batch, ai, {"messages": [msg]})
+                if result.decision == "takeover":
+                    msg = ToolMessage(
+                        content=_takeover_content(result.value), tool_call_id=tc["id"], name=name,
+                        status="error" if result.is_error else "success",
+                    )
+                    return commit(batch, ai, {"messages": [msg]})
+                batch["ordinary_args"] = result.args
+                if result.decision == "ask":
+                    return wait(batch, {"kind": "permission_request", "tool": name, "args": result.args}, targeted=False)
+                # Checkpoint admission before an ordinary tool's own interrupt.
+                return Command(goto="code_mode_batch", update={"code_mode_batch": batch})
+            if batch.get("ordinary_denied"):
+                _observe_permission_denial(config, name, batch["ordinary_args"])
+                msg = _blocked_tool_msg(tc, name, f"{BLOCK_PREFIX}{name}] user denied", _turn_agent_id(state, config))
+                return commit(batch, ai, {"messages": [msg]})
+            effective_call = {**tc, "args": batch["ordinary_args"]}
+            messages = [
+                m.model_copy(update={"tool_calls": [effective_call]}) if m.id == ai.id else m
+                for m in state.get("messages", [])
+            ]
+            update = await run_tools({**state, "messages": messages, "pending_tool_calls": [effective_call]}, config)
+            if effective_call != tc:
+                revised = ai.model_copy(update={"tool_calls": [
+                    effective_call if i == batch["index"] else call for i, call in enumerate(ai.tool_calls)
+                ]})
+                update["messages"] = [revised, *update["messages"]]
+            return commit(batch, ai, update)
+
+        result = await _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, tc, batch, project_slug)
+        if result["phase"] == "waiting_approval":
+            return wait(batch, result["approval"], targeted=True)
+        msg = _code_mode_result(ai, tc, content=result["content"], status=result["status"], header=result.get("header"))
+        return commit(batch, ai, {"messages": [msg]})
+
+    return batch_node, wait_node
+
+
 def build_graph(
     model,
     project_slug: str,
@@ -1479,6 +1572,7 @@ def build_graph(
     model_getter=None,
     router=None,
     tool_selector=None,
+    code_mode_enabled: bool = False,
 ):
     """Compose the main agent graph (single graph, union toolset).
 
@@ -1503,16 +1597,26 @@ def build_graph(
     policy = PermissionPolicy.from_settings()
 
     resolve_model = model_getter or (lambda: model)
+    authority = _CodeModeAuthority(all_tools, project_slug, workspace, context_dirs, primary_path, hook_dispatcher) if code_mode_enabled else None
+    run_tools = _tools_node_factory(all_tools)
     g = StateGraph(AgentState)
     g.add_node(
         "agent",
-        agent_node_factory(resolve_model, all_tools, router, tool_selector),
+        agent_node_factory(resolve_model, all_tools, router, tool_selector, authority),
     )
     g.add_node("permission", permission_node_factory(policy, hook_dispatcher, all_tools))
-    g.add_node("tools", _tools_node_factory(all_tools))
+    g.add_node("tools", run_tools)
 
     g.add_edge(START, "agent")
-    g.add_conditional_edges("agent", route_after_agent, {"permission": "permission", END: END})
+    routes = {"permission": "permission", END: END}
+    if authority is not None:
+        batch_node, wait_node = _code_mode_batch_nodes(
+            authority, policy, hook_dispatcher, run_tools, project_slug,
+        )
+        g.add_node("code_mode_batch", batch_node)
+        g.add_node("code_mode_wait", wait_node)
+        routes["code_mode_batch"] = "code_mode_batch"
+    g.add_conditional_edges("agent", _route_after_code_mode_agent if authority else route_after_agent, routes)
     # NO static permission→tools edge: permission routes exclusively via its
     # Command(goto=...) returns. langgraph 1.2.x fires a node's static edges
     # IN ADDITION to a returned Command's goto — with the edge present, a

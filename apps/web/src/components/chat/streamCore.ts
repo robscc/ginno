@@ -1,3 +1,5 @@
+import type { CodeModeApprovalTarget } from "./codeModeApproval";
+import { applyCodeModeFrame, codeModeParent } from "./codeModeStream";
 // streamCore — ChatStream 的纯函数层（自 ChatStream.tsx 机械拆出，行为零变化）。
 // 消息气泡/发送载荷类型、turn id 生成、block reducer（applyBlock）与
 // 历史/重试载荷重建。无 React 依赖，可单测。
@@ -117,8 +119,9 @@ export function failedTurnBannerVisible(
 }
 
 export interface PermissionPrompt {
-tool: string;
-args: unknown;
+  tool: string;
+  args: unknown;
+  target?: CodeModeApprovalTarget;
 }
 
 export interface VersionPropose {
@@ -239,7 +242,7 @@ return { ...q, status: "skipped" };
 export function closePendingBlocks(blocks: Block[]): Block[] {
 return blocks.map((b) =>
   b.kind === "tool" && b.pending
-    ? { ...b, pending: false, content: b.content === "…" ? "(interrupted)" : b.content }
+    ? { ...b, pending: false, content: b.content === "…" || codeModeParent(b) ? "(interrupted)" : b.content }
     : b.kind === "question" && b.status === "pending"
       ? { ...b, status: "skipped" as const }
       : b.kind === "llm_call" && b.pending
@@ -350,6 +353,8 @@ function applyReasoningSummary(blocks: Block[], raw: unknown): Block[] {
 }
 
 export function applyBlock(blocks: Block[], ev: { event: string; [k: string]: unknown }): Block[] {
+const codeMode = applyCodeModeFrame(blocks, ev);
+if (codeMode) return codeMode;
 const requestId = typeof ev.requestId === "string" ? ev.requestId : undefined;
 switch (ev.event) {
   case "token.delta":
@@ -431,11 +436,11 @@ switch (ev.event) {
     // 落到正在跑的那个块上，不会污染历史气泡。
     let ti = -1;
     if (id) {
-      ti = blocks.findIndex((b) => b.kind === "tool" && b.id === id);
+      ti = blocks.findIndex((b) => b.kind === "tool" && !codeModeParent(b) && b.id === id);
     } else {
       for (let i = blocks.length - 1; i >= 0; i--) {
         const b = blocks[i];
-        if (b.kind !== "tool" || !b.pending) continue;
+        if (b.kind !== "tool" || codeModeParent(b) || !b.pending) continue;
         if (!name || b.name === name) {
           ti = i;
           break;

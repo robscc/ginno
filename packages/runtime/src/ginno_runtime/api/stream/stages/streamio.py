@@ -14,6 +14,8 @@ from typing import Any
 
 from ....models import responses_reasoning_parts, responses_request_id
 from .. import engine as eng
+from ...messages_ui import _code_mode_child_details, _code_mode_header
+from ..effects import _tool_code_mode_effects
 from .ctx import StreamTurnCtx
 
 
@@ -343,11 +345,60 @@ async def emit_usage(ctx: StreamTurnCtx, usage: dict, *, context: dict | None = 
     }))
 
 
+def code_mode_fields(call_id: str, header: dict) -> dict:
+    return {
+        "id": call_id, "executionMode": "code_mode", "runId": header["runId"],
+        "runRevision": header["revision"], "innerCount": header["innerCount"], "codeMode": header,
+    }
+
+
+async def publish_code_mode_parent(ctx: StreamTurnCtx, call_id: str, header: dict) -> None:
+    run_id = header["runId"]
+    detail_available = header["detailAvailable"]
+    if run_id in ctx.code_mode_parents and (ctx.code_mode_parents[run_id] or not detail_available):
+        return
+    ctx.code_mode_parents[run_id] = detail_available
+    fields = code_mode_fields(call_id, header)
+    if call_id not in ctx.started_tool_ids:
+        ctx.started_tool_ids.add(call_id)
+        await ctx.safe_send(ctx.emit("tool.start", {**fields, "name": "repl"}))
+    else:
+        await ctx.safe_send(ctx.emit("tool.args", fields))
+
+
+async def _handle_code_mode_frame(ctx: StreamTurnCtx, frame: dict) -> None:
+    event, data = frame.get("event"), frame.get("payload")
+    if not isinstance(data, dict):
+        return
+    parent_id = data.get("parentToolCallId") or data.get("id")
+    header = _code_mode_header(data.get("codeMode") or data)
+    if not isinstance(parent_id, str) or not header:
+        return
+    await ctx._coal.flush()
+    if event in ("tool.start", "tool.args"):
+        await publish_code_mode_parent(ctx, parent_id, header)
+        return
+    if event not in ("repl.inner.start", "repl.inner.update", "repl.inner.end"):
+        return
+    child = _code_mode_child_details(data)
+    if not all(key in child for key in ("innerCallId", "sequence", "name")):
+        return
+    await publish_code_mode_parent(ctx, parent_id, header)
+    await ctx.safe_send(ctx.emit(event, {
+        **child, "runId": header["runId"], "runRevision": header["revision"],
+        "parentToolCallId": parent_id,
+    }))
+    if event == "repl.inner.end":
+        await _tool_code_mode_effects(ctx, data)
+
+
 async def handle_custom(ctx: StreamTurnCtx, payload) -> None:
     """Forward model backoff notices and token usage from image requests."""
     if not isinstance(payload, dict):
         return
-    if usage := payload.get("ginno_image_usage"):
+    if isinstance(frame := payload.get("ginno_code_mode"), dict):
+        await _handle_code_mode_frame(ctx, frame)
+    elif usage := payload.get("ginno_image_usage"):
         await emit_usage(ctx, usage)
     elif payload.get("ginno_model_error"):
         me = payload["ginno_model_error"]

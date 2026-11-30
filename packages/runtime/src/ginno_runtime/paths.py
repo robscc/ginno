@@ -7,6 +7,7 @@ Mirrors the Claude Code ~/.claude layout: user project files live in
 from __future__ import annotations
 
 import os
+import unicodedata
 from pathlib import Path
 
 _GINNO_HOME_ENV = "GINNO_HOME"
@@ -379,6 +380,23 @@ def ensure_layout() -> None:
 def project_dir(slug: str) -> Path:
     """Agent metadata dir for a project slug."""
     return home() / "projects" / slug
+
+
+CODE_MODE_STATE_DIR = "code-mode"
+
+
+def is_code_mode_private_path(resolved_path: Path | str, *, resolved_home: Path | str | None = None) -> bool:
+    """Recognize host-only interpreter state before workspace/mount exemptions."""
+    path = str(resolved_path).casefold()
+    if CODE_MODE_STATE_DIR not in path:
+        return False
+    root = Path(resolved_home) if resolved_home is not None else home().resolve()
+    projects = unicodedata.normalize("NFC", str(root / "projects").casefold()) + os.sep
+    path = unicodedata.normalize("NFC", path)
+    if not path.startswith(projects):
+        return False
+    parts = path[len(projects):].split(os.sep, 2)
+    return len(parts) >= 2 and parts[1] == CODE_MODE_STATE_DIR
 
 
 def project_sessions_dir(slug: str) -> Path:

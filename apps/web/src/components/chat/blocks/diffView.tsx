@@ -83,7 +83,7 @@ export function foldContextSpans(lines: DiffLine[]): FoldSpan[] {
   return spans;
 }
 
-export function DiffView({ diff }: { diff: EditDiffPayload }) {
+export function DiffView({ diff }: { diff: Pick<EditDiffPayload, "text"> & Partial<Pick<EditDiffPayload, "path" | "truncated">> }) {
   const { tc } = useChatT();
   const [unfolded, setUnfolded] = useState<Set<number>>(new Set());
   const [view, setView] = useState<"u" | "s">("u");

@@ -145,6 +145,7 @@ def _apply_context_to_live_session(
         model_getter=shared.make_session_model_getter(s.get("session_id", ""), s["model"]),
         router=router,
         tool_selector=tool_selector,
+        code_mode_enabled=s.get("code_mode_enabled") is True,
     )
     s["all_tool_names"] = [t.name for t in all_tools]
     s["mcp_tool_names"] = [t.name for t in mcp_tools]

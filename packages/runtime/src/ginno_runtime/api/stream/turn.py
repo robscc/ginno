@@ -291,6 +291,7 @@ def _maybe_refresh_session_graph(session: dict) -> None:
         ),
         router=router,
         tool_selector=tool_selector,
+        code_mode_enabled=session.get("code_mode_enabled") is True,
     )
     session["all_tool_names"] = [t.name for t in all_tools]
     session["mcp_tool_names"] = [t.name for t in mcp_tools]

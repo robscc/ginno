@@ -87,6 +87,8 @@ import { ReplyMergeWindow } from "@/lib/notifyHub";
 import { createDisplayScheduler, handle } from "@/components/chat/engine/handle";
 import type { EngineCtx } from "@/components/chat/engine/ctx";
 
+import { respond } from "./actions";
+
 const SID = "s1";
 type AnyRec = Record<string, unknown>;
 
@@ -237,6 +239,7 @@ const EXTRACTED_CASES = [...SRC.matchAll(/^\s*\["([^"]+)",/gm)].map((m) => m[1])
  *  就是验收清单：迁移后必须每个键都还能路由到等价处理。 */
 const EXPECTED_CASES = [
   "token.delta", "thinking.delta", "reasoning.summary", "tool.start", "tool.args", "tool.args_delta", "tool.end",
+  "repl.inner.start", "repl.inner.update", "repl.inner.end",
   "user.question",
   "widget.emit", "ref.emit", "image.emit",
   "llm.request", "llm.response",
@@ -284,11 +287,11 @@ describe("① handle() 事件类型全集枚举快照（防拆分丢 case）", (
     expect(new Set(EXTRACTED_CASES).size).toBe(EXTRACTED_CASES.length);
   });
 
-  it("流帧共享体结构：7 事件相邻共享，user.question 独立 handler（P0-1 结构防线）", () => {
+  it("流帧共享体结构：工具与内置步骤共享，user.question 独立 handler（P0-1 结构防线）", () => {
     // 2026-11-14 通知风暴的结构载体：delta/tool 共享体顺序 + ask 通知必须在
     // user.question 自己的 handler 里。拆注册 / 换共享函数都会红。
     expect(SRC).toMatch(
-      /\["token\.delta", stream\.onDelta\],\s*\n\s*\["thinking\.delta", stream\.onDelta\],\s*\n\s*\["reasoning\.summary", stream\.onDelta\],\s*\n\s*\["tool\.start", stream\.onStreamFrame\],\s*\n\s*\["tool\.args", stream\.onStreamFrame\],\s*\n\s*\["tool\.args_delta", stream\.onStreamFrame\],\s*\n\s*\["tool\.end", stream\.onStreamFrame\],\s*\n\s*\["user\.question", stream\.onQuestion\],/,
+      /\["token\.delta", stream\.onDelta\],\s*\n\s*\["thinking\.delta", stream\.onDelta\],\s*\n\s*\["reasoning\.summary", stream\.onDelta\],\s*\n\s*\["tool\.start", stream\.onStreamFrame\],\s*\n\s*\["tool\.args", stream\.onStreamFrame\],\s*\n\s*\["tool\.args_delta", stream\.onStreamFrame\],\s*\n\s*\["tool\.end", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.start", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.update", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.end", stream\.onStreamFrame\],\s*\n\s*\["user\.question", stream\.onQuestion\],/,
     );
     // ask 通知仍是 user.question handler 的专属首副作用（不进共享函数）。
     expect(STREAM_SRC).toMatch(
@@ -349,6 +352,16 @@ const DISPATCH_TABLE: CaseSpec[] = [
     ev: { id: "c1", name: "bash", content: "ok" },
     probe: (b) => expect(blockOf(b, "tool")).toMatchObject({ pending: false, content: "ok" }),
   },
+  ...(["start", "update", "end"] as const).map((phase): CaseSpec => ({
+    event: `repl.inner.${phase}`, desc: "内置步骤归入同一个父卡",
+    ev: {
+      runId: "native-run", parentToolCallId: "repl-call", innerCallId: "native-run/1",
+      sequence: 1, runRevision: 2, name: "read_file", turn_id: "t1",
+    },
+    probe: (b) => expect(blockOf(b, "tool")).toMatchObject({
+      id: "repl-call", executionMode: "code_mode", codeModeSteps: [{ innerCallId: "native-run/1" }],
+    }),
+  })),
   {
     event: "user.question", desc: "渲染 question 卡 + 弹一条 ask 通知，不碰权限弹层",
     ev: { id: "q-dispatch-1", question: "选哪个？" },
@@ -890,6 +903,37 @@ it.each(["worker.progress", "worker.resumed"])("%s 的失败通知显示原因�
     "error", 'worker.failureTitle {"from":"T"}\nprovider error',
     { dedupeKey: "worker.failed-s2-failure-1", actionMeta: { kind: "session", id: "s2" } },
   );
+});
+
+it("sends one targeted approval, ignores stale clicks, and restores the same pending target on a new socket", () => {
+  vi.stubGlobal("WebSocket", { OPEN: 1 });
+  const send = vi.fn();
+  const socket = { send, readyState: 1 } as unknown as WebSocket;
+  const bag = makeBag({ curSessionIdRef: { current: SID }, socketsRef: { current: { [SID]: socket } } });
+  bag.ctx.steerQ.onResume = vi.fn();
+  const target = { runId: "run", parentToolCallId: "call", innerCallId: "run/1", approvalId: "approval" };
+  const frame = { event: "permission.request", tool: "write_file", args: { path: "out.txt" }, ...target };
+  handle(bag.ctx, SID, { ...frame, approvalId: undefined });
+  expect(bag.ctx.permsRef.current[SID]).toBeUndefined();
+  handle(bag.ctx, SID, frame);
+  const original = bag.ctx.permsRef.current[SID];
+  handle(bag.ctx, SID, frame);
+  expect(bag.ctx.permsRef.current[SID]).toBe(original);
+  respond(bag.ctx, "allow", { ...target, approvalId: "stale" });
+  expect(send).not.toHaveBeenCalled();
+  respond(bag.ctx, "allow", target);
+  respond(bag.ctx, "allow", target);
+  handle(bag.ctx, SID, frame);
+  expect(bag.ctx.permsRef.current[SID]).toBeNull();
+  expect(send.mock.calls.map(([body]) => JSON.parse(body))).toEqual([
+    { type: "permission_response", decision: "allow", ...target },
+  ]);
+  bag.ctx.socketsRef.current[SID] = { send, readyState: 1 } as unknown as WebSocket;
+  handle(bag.ctx, SID, frame);
+  expect(bag.ctx.permsRef.current[SID]?.target).toEqual(target);
+  handle(bag.ctx, SID, { event: "permission.request", tool: "bash" });
+  respond(bag.ctx, "deny");
+  expect(JSON.parse(send.mock.calls.at(-1)![0])).toEqual({ type: "permission_response", decision: "deny" });
 });
 
 describe("session.model_changed effort reset", () => {

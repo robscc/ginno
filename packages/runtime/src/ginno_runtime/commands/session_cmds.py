@@ -292,7 +292,7 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
         if _find_meta(str(existing)):
             return {"ok": True, "new_id": str(existing), "existing": True}
 
-    from ..api.sessions import CreateSessionRequest, create_session
+    from ..api.sessions.crud import CreateSessionRequest, _create_session
 
     channel = str(meta.get("channel") or "")
     is_channel = meta.get("type") == "channel"
@@ -303,7 +303,7 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
     # 副本标题带溯源后缀（2026-10-31 用户要求）：fork 出来的会话一眼可辨
     # 来源；侧栏超长自动截断，不担心占宽。
     fork_title = f"{src_title} (fork from {sid[:8]})"
-    new_meta = await create_session(
+    new_meta = await _create_session(
         CreateSessionRequest(
             project_slug=slug,
             workspace="",
@@ -313,7 +313,8 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
             # 就带过去;auto 走 agent 默认链(provider/model 的 fork 语义不变,
             # 仍由 agent 绑定解析)。
             thinking_effort=str(meta.get("thinking_effort") or "") or None,
-        )
+        ),
+        fork_source=meta,
     )
     if new_meta.get("ok") is False or not new_meta.get("id"):
         return {"ok": False, "error": "create_failed"}

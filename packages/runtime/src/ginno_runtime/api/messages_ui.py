@@ -813,6 +813,81 @@ def _replay_edit_diff(
         return {}
 
 
+def _code_mode_header(data: object) -> dict | None:
+    """Project the public header from native graph or run-store metadata."""
+    if not isinstance(data, dict) or not isinstance(data.get("runId"), str) or not data["runId"]:
+        return None
+    revision = data.get("revision", data.get("runRevision", 0))
+    count = data.get("innerCount", 0)
+    return {
+        "runId": data["runId"],
+        "revision": revision if type(revision) is int else 0,
+        "innerCount": count if type(count) is int else 0,
+        "detailAvailable": data.get("detailAvailable", True) is True,
+    }
+
+
+def _code_mode_child_details(data: dict) -> dict:
+    from ..workflows.secret_redact import redact_text
+
+    strings = ("innerCallId", "name", "status", "argsPreview", "outputPreview", "stdoutPreview", "stderrPreview")
+    integers = ("sequence", "exitCode")
+    booleans = ("previewTruncated", "dataPartial", "timedOut")
+    child = {key: redact_text(data[key]) for key in strings if isinstance(data.get(key), str)}
+    child.update({key: data[key] for key in integers if type(data.get(key)) is int})
+    child.update({key: data[key] for key in booleans if isinstance(data.get(key), bool)})
+    if isinstance(diff := data.get("diff"), str):
+        child["diff"] = redact_text(diff)
+    elif isinstance(diff, dict):
+        strings = ("op", "path", "text")
+        child["diff"] = {
+            **{key: redact_text(diff[key]) for key in strings if isinstance(diff.get(key), str)},
+            **{key: diff[key] for key in ("added", "removed") if type(diff.get(key)) is int},
+            **({"truncated": diff["truncated"]} if isinstance(diff.get("truncated"), bool) else {}),
+        }
+    return child
+
+
+def _code_mode_result_for_ui(text: str) -> str:
+    from ..workflows.secret_redact import redact, redact_text
+
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return redact_text(text)
+    public = redact(value)
+    return json.dumps(public, ensure_ascii=False) if public != value else text
+
+
+def _history_code_mode(messages: list[Any], project_slug: str | None, session_id: str | None) -> dict:
+    """Associate a native result with its own AI batch, even if call IDs repeat."""
+    records: dict[tuple[int, str], tuple[dict, ToolMessage | None]] = {}
+    current: dict[str, tuple[int, str]] = {}
+    for index, message in enumerate(messages):
+        if isinstance(message, AIMessage):
+            current = {call["id"]: (index, call["id"]) for call in message.tool_calls if call.get("id")}
+            stamp = message.additional_kwargs.get("ginno_code_mode")
+            if isinstance(stamp, dict):
+                for call_id, key in current.items():
+                    if header := _code_mode_header(stamp.get(call_id)):
+                        records[key] = (header, None)
+        elif isinstance(message, ToolMessage) and (key := current.get(message.tool_call_id)):
+            header = _code_mode_header(message.additional_kwargs.get("ginno_code_mode"))
+            if header is not None:
+                records[key] = (header, message)
+            elif key in records:
+                records[key] = (records[key][0], message)
+    if records and project_slug and session_id:
+        from ..code_mode.store import run_headers
+
+        latest = run_headers(project_slug, session_id, list(dict.fromkeys(key[1] for key in records)))
+        for key, (header, message) in records.items():
+            candidate = _code_mode_header(latest.get(key[1]))
+            if candidate and candidate["runId"] == header["runId"] and candidate["revision"] >= header["revision"]:
+                records[key] = (candidate, message)
+    return records
+
+
 def _messages_to_ui(
     messages: list[Any],
     agent_id: str | None,
@@ -855,8 +930,11 @@ def _messages_to_ui(
         except OSError:
             pass
 
+    code_mode_records = _history_code_mode(messages, project_slug, session_id)
     for m in messages:
         if isinstance(m, ToolMessage):
+            if _code_mode_header(m.additional_kwargs.get("ginno_code_mode")):
+                continue
             raw = getattr(m, "content", "")
             tool_id = m.tool_call_id
             if message_aliases is not None and m.id:
@@ -944,7 +1022,9 @@ def _messages_to_ui(
             if message_aliases is not None:
                 message_aliases.update(dict.fromkeys(acc_source_ids, (len(ui), None)))
                 for index, block in enumerate(acc):
-                    source_id = tool_message_ids.get(block.get("id")) if block.get("kind") == "tool" else None
+                    source_id = block.pop("_code_mode_message_id", None)
+                    if not source_id and block.get("kind") == "tool" and "codeMode" not in block:
+                        source_id = tool_message_ids.get(block.get("id"))
                     if source_id:
                         message_aliases[source_id] = (len(ui), index)
             ui.append(bubble)
@@ -1158,7 +1238,20 @@ def _messages_to_ui(
                 args = tc.get("args") or {}
                 tid = tc.get("id")
                 res = results.get(tid, "")
-                if nm == "render_widget":
+                if record := code_mode_records.get((message_index, tid)):
+                    header, result = record
+                    block = {
+                        "kind": "tool", "id": tid, "name": nm,
+                        "executionMode": "code_mode", "codeMode": header,
+                        "content": _code_mode_result_for_ui(_tool_content_str(result.content)) if result else "",
+                        "pending": result is None,
+                    }
+                    if result is not None and result.status == "error":
+                        block["failed"] = True
+                    if message_aliases is not None and result is not None and result.id:
+                        block["_code_mode_message_id"] = result.id
+                    step.append(block)
+                elif nm == "render_widget":
                     ev = widget_event(args, tid)
                     step.append({
                         "kind": "widget",

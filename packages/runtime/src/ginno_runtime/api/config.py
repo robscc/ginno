@@ -8,10 +8,11 @@ import logging
 import time
 import uuid
 from threading import Lock
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from ginno_runtime import jsonx as json
@@ -273,40 +274,115 @@ def get_settings() -> dict:
     return prov_mod.mask_settings(doc.data)
 
 
-@router.put("/api/settings")
-async def put_settings(data: dict) -> dict:
-    prev_use_proxy = prov_mod.use_system_proxy()  # reads the still-on-disk value
-    # 损坏拒写（settings-integrity）：previous 必须来自有效的在盘文档，
-    # 否则掩码无法还原 + 原字节被覆盖。corrupt → 409，保留原字节。
+class CodeModePreference(BaseModel):
+    enabled: bool
+    revision: int
+    available: bool
+    reason: str | None
+    appliesTo: Literal["new_sessions"]
+
+
+class PatchCodeModePreference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool
+    ifRevision: int = Field(strict=True, ge=0)
+
+
+def _code_mode_executor_available() -> bool:
+    from ..code_mode.runner import executor_available
+
+    return executor_available()
+
+
+def _code_mode_state(settings: dict, available: bool) -> CodeModePreference:
+    enabled, revision = settings_store.code_mode_preference(settings)
+    return CodeModePreference(
+        enabled=enabled,
+        revision=revision,
+        available=available,
+        reason=None if available else "executor_unavailable",
+        appliesTo="new_sessions",
+    )
+
+
+@router.get("/api/settings/experiments/code-mode", response_model=CodeModePreference)
+def get_code_mode_preference() -> CodeModePreference | JSONResponse:
     doc = settings_store.load_doc()
     if doc.corrupt:
         return env_settings_api.corrupt_response(
-            settings_store.SettingsCorruptError(
-                "settings.json is corrupt; PUT refused",
-                error=doc.error,
-                path=str(doc.path),
-            )
+            settings_store.SettingsCorruptError(doc.error, error=doc.error, path=str(doc.path))
         )
-    previous = doc.data if doc.status == settings_store.STATUS_OK else {}
-    # GET 的损坏标记键不落盘（前端若原样回传）
-    if isinstance(data, dict):
-        data.pop("parseError", None)
-    # Undo the GET masking before writing: callers round-trip the whole
-    # document (e.g. the proxy toggle), so a masked key must resolve back to
-    # the stored secret instead of being persisted as "••••1234".
-    data = prov_mod.unmask_settings(data, previous)
-    # 2026-10-29 review 定稿：残留掩码（草稿引用了存储里不存在的条目）=
-    # 「未修改」占位，置空忽略而非报错；绝不把 •••• 写进 settings.json
-    # ——掩码落盘后，聊天/分类器等真实流量会带着它出网，在 httpx ASCII
-    # 编码处炸 UnicodeEncodeError（2026-10-24 智谱 key 事故同型）。
-    cleared = prov_mod.clear_masked_leaves(data)
-    if cleared:
-        log.warning("settings_put_mask_placeholder_ignored fields=%s",
-                     ",".join(cleared[:10]))
+    return _code_mode_state(doc.data, _code_mode_executor_available())
+
+
+@router.patch("/api/settings/experiments/code-mode", response_model=CodeModePreference)
+def patch_code_mode_preference(body: PatchCodeModePreference) -> CodeModePreference | JSONResponse:
+    available = _code_mode_executor_available()
+    rejection: tuple[int, str] | None = None
+
+    def mutate(settings: dict) -> dict | None:
+        nonlocal rejection
+        enabled, revision = settings_store.code_mode_preference(settings)
+        if enabled == body.enabled:
+            return None
+        if revision != body.ifRevision:
+            rejection = (409, "revision_conflict")
+            return None
+        if body.enabled and not available:
+            rejection = (503, "executor_unavailable")
+            return None
+        section = settings.get(settings_store.CODE_MODE_KEY)
+        experiment = dict(section) if isinstance(section, dict) else {}
+        experiment.update(enabled=body.enabled, revision=revision + 1)
+        settings[settings_store.CODE_MODE_KEY] = experiment
+        return settings
+
     try:
-        settings_store.atomic_write(data)
+        settings = settings_store.update(mutate)
     except settings_store.SettingsCorruptError as e:
-        # 竞态窗口内损坏（读取后、落盘前被外部改坏）
+        return env_settings_api.corrupt_response(e)
+    except settings_store.SettingsWriteError as e:
+        return JSONResponse(
+            status_code=500,
+            content={"ok": False, "error": "write_failed", "detail": str(e)},
+        )
+    state = _code_mode_state(settings, available)
+    if rejection is not None:
+        status, error = rejection
+        return JSONResponse(
+            status_code=status,
+            content={"ok": False, "error": error, "current": state.model_dump()},
+        )
+    return state
+
+
+@router.put("/api/settings")
+async def put_settings(data: dict) -> dict:
+    prev_use_proxy = True
+
+    def replace_general_settings(previous: dict) -> dict:
+        nonlocal prev_use_proxy
+        prev_use_proxy = prov_mod.use_system_proxy(previous)
+        # Resolve round-tripped secrets against the same snapshot used for the write.
+        updated = prov_mod.unmask_settings(data, previous)
+        updated.pop("parseError", None)
+        # Ignore stale masked placeholders without a stored secret (SEC-01).
+        cleared = prov_mod.clear_masked_leaves(updated)
+        if cleared:
+            log.warning("settings_put_mask_placeholder_ignored fields=%s", ",".join(cleared[:10]))
+        # The experiment belongs to its CAS endpoint. Preserve the latest disk
+        # value even when a whole-document client omits it or echoes a stale copy.
+        key = settings_store.CODE_MODE_KEY
+        if key in previous:
+            updated[key] = previous[key]
+        else:
+            updated.pop(key, None)
+        return updated
+
+    try:
+        data = settings_store.update(replace_general_settings)
+    except settings_store.SettingsCorruptError as e:
         return env_settings_api.corrupt_response(e)
     except settings_store.SettingsWriteError as e:
         return JSONResponse(

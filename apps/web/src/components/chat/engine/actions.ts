@@ -1,6 +1,7 @@
 // engine/actions — 权限/提案/问答/重试等 socket 动作与 mods UI 回发
 // （自 useChatStreamEngine.ts 机械拆出，函数体逐字一致；原闭包引用改为经 ctx 取用）。
 
+import { rememberApproval, type CodeModeApprovalTarget } from "../codeModeApproval";
 import {
   subagentPlanCancelFrame,
   subagentPlanConfirmFrame,
@@ -137,17 +138,24 @@ export function retryFromCheckpoint(ctx: EngineCtx, msgId: string) {
   });
 }
 
-export function respond(ctx: EngineCtx, decision: "allow" | "deny") {
+export function respond(ctx: EngineCtx, decision: "allow" | "deny", expected?: CodeModeApprovalTarget) {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
+  const prompt = ctx.permsRef.current[sid];
+  if (!prompt) return;
+  const { target } = prompt;
+  if (expected && target?.approvalId !== expected.approvalId) return;
+  const socket = ctx.socketsRef.current[sid];
+  if (target && socket?.readyState !== WebSocket.OPEN) return;
   // Anything still in the steer queue belongs to this turn: re-send it as
   // `steer` BEFORE the resume, so the resumed segment absorbs it (design
   // §3.4). Idempotent by steer_id, so a duplicate can't inject it twice.
   requeueSteersOnResume(ctx, sid);
   try {
-    ctx.socketsRef.current[sid]?.send(JSON.stringify({ type: "permission_response", decision }));
+    socket?.send(JSON.stringify({ type: "permission_response", decision, ...target }));
+    if (socket && target) rememberApproval(socket, target);
   } catch {
-    /* socket gone — reconnect re-emits the prompt if still pending */
+    if (target) return; // Reconnect will re-emit the pending prompt.
   }
   ctx.permsRef.current[sid] = null;
   ctx.setPermission(null);

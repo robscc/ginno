@@ -40,6 +40,7 @@ import {
 } from "./blocks/sources";
 import { FileChips, SkillChips } from "./blocks/chips";
 import { WidgetBlock, WorkflowBlock } from "./blocks/widgets";
+import { CodeModeBlock } from "./blocks/CodeModeBlock";
 import { ToolBlock, ThinkingBlock } from "./blocks/toolBlocks";
 import { ReasoningSummary } from "./blocks/ReasoningSummary";
 import { ProcessFold } from "./blocks/ProcessFold";
@@ -480,7 +481,7 @@ export function InnerBlocks({
     if (group) result.push(group);
     const out = grouped.get(i) ?? result;
     const blockIndex = i;
-    const rowKey = "id" in b && b.id ? b.id : blockIndex;
+    const rowKey = b.kind === "tool" && b.codeMode ? b.codeMode.runId : "id" in b && b.id ? b.id : blockIndex;
     const appendRecord = (node: React.ReactNode) => {
       out.push(<div key={`record-${rowKey}`} data-block-idx={blockIndex}>{node}</div>);
     };
@@ -540,6 +541,8 @@ export function InnerBlocks({
       );
     } else if (b.kind === "workflow") {
       out.push(<WorkflowBlock key={key++} run={b.run} />);
+    } else if (b.kind === "tool" && b.executionMode === "code_mode") {
+      appendRecord(<CodeModeBlock key={`${imageSessionId ?? ""}/${b.codeMode?.runId ?? b.id}`} block={b} sessionId={imageSessionId} />);
     } else if (b.kind === "tool") {
       // MCP Apps：工具命中 ui 清单时，普通气泡上方附加交互 app 卡（保守
       // 附加而非替换——无 UI/清单未达/拉取失败都回退现有渲染，见

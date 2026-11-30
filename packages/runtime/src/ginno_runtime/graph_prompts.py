@@ -86,6 +86,7 @@ def build_stable_system(
     tool_policy: dict | None = None,
     skill_dirs: list[str] | None = None,
     relay_tool_names: list[str] | None = None,
+    code_mode_bound: bool = False,
 ) -> str:
     """The STABLE system layer (plan B2): persona + WorldState sections +
     tool guidance. Contains nothing that changes per turn (no clock time, no
@@ -145,6 +146,10 @@ def build_stable_system(
         + (", ".join(allowed) or "(none — answer from knowledge only)")
         + ". Never call a tool outside this list."
     )
+    if code_mode_bound:
+        from .code_mode.contract import system_route_text
+
+        parts.append(system_route_text())
     parts.append(
         "Structured output: when a breakdown/status list is clearer than prose, call "
         "render_widget(kind='stat_list', data={'title': <str>, 'items': [{'label': <str>, "

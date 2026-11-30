@@ -1,13 +1,17 @@
 // 03-store-reload — 弹层请求与 store 侧 reload 类事件。等价迁移自 handle()
 // switch（批次 6-2），case 体逐字一致。
 
+import { approvalAnswered, readCodeModeApproval } from "../../codeModeApproval";
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { pushNotice } from "@/lib/notice";
 import type { SessionMeta } from "@/lib/types";
 
 export function onPermissionRequest(ctx: EngineCtx, sid: string, ev: ServerEvent) {
-  ctx.permsRef.current[sid] = { tool: ev.tool as string, args: ev.args };
+  const target = readCodeModeApproval(ev);
+  if (target === null || (target && (ctx.permsRef.current[sid]?.target?.approvalId === target.approvalId ||
+    approvalAnswered(ctx.socketsRef.current[sid], target)))) return;
+  ctx.permsRef.current[sid] = { tool: ev.tool as string, args: ev.args, ...(target && { target }) };
 }
 
 export function onVersionPropose(ctx: EngineCtx, sid: string, ev: ServerEvent) {

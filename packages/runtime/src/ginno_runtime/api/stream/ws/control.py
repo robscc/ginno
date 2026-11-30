@@ -29,7 +29,8 @@ from ....server_shared import (
 )
 from ....session_meta import _session_meta_patch
 from ...sessions import _emit_goal_event, _first_agent_id, _start_goal_driver
-from ..engine import _stop_parked_turn, _stream_graph, turn_error_fields
+from ..engine import _stream_graph, turn_error_fields
+from ..resume import spawn_stop_parked_turn
 from .handshake import WsConn
 from .invoke import reject_compacting_invoke
 
@@ -256,7 +257,7 @@ async def handle_stop(conn: WsConn, msg: dict) -> None:
         _PENDING_RESUME.discard(session_id)
         _PENDING_KIND.pop(session_id, None)
         tid = _RUNNING_TURNS.pop(session_id, "")
-        spawn_bg(_stop_parked_turn(session, session_id, tid))
+        spawn_stop_parked_turn(session, session_id, tid)
         return
     _t = _TURN_TASKS.get(session_id)
     _live = (_t is not None and not _t.done()) or session_id in _RUNNING_TURNS

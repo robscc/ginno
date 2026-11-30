@@ -11,6 +11,22 @@
 #   - 帧信封键 turn_id / frame_session 剥离;keepalive 不入快照。
 # 任何 diff = turn 事件契约漂移 —— 结构性拆分必须保持本文件逐字节不变。
 
+=== scenario: code_mode ===
+turn.start {"agent_id":"dev","name":"Dev Agent"}
+tool.input {"id":"repl-parent","input":{"code":"1 + 1"}}
+tool.args {"id":"repl-parent","preview":"1 + 1"}
+tool.start {"codeMode":{"detailAvailable":true,"innerCount":0,"revision":2,"runId":"repl-golden"},"executionMode":"code_mode","id":"repl-parent","innerCount":0,"name":"repl","runId":"repl-golden","runRevision":2}
+repl.inner.start {"argsPreview":"golden.txt","innerCallId":"repl-golden/1","name":"write_file","parentToolCallId":"repl-parent","runId":"repl-golden","runRevision":2,"sequence":1,"status":"requested"}
+repl.inner.update {"argsPreview":"golden.txt","innerCallId":"repl-golden/1","name":"write_file","parentToolCallId":"repl-parent","runId":"repl-golden","runRevision":3,"sequence":1,"status":"executing"}
+repl.inner.end {"argsPreview":"golden.txt","innerCallId":"repl-golden/1","name":"write_file","outputPreview":"wrote it","parentToolCallId":"repl-parent","runId":"repl-golden","runRevision":4,"sequence":1,"status":"ok"}
+code.changed {"base_version":null,"op":"write","path":"<session>/golden.txt","root_id":"session","session_id":"<session>","version":"abc"}
+tool.end {"codeMode":{"detailAvailable":true,"innerCount":1,"revision":5,"runId":"repl-golden"},"content":"2","executionMode":"code_mode","id":"repl-parent","innerCount":1,"runId":"repl-golden","runRevision":5}
+todos.changed {}
+workflows.changed {}
+artifacts.changed {}
+skills.changed {}
+message.end {"meta":{"elapsed_s":"<n>","input_tokens":"<n>","message_id":"repl-ai","output_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":""}
+
 === scenario: multi_chunk ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
 token.delta {"content":"Golden "}

@@ -30,7 +30,13 @@ from ....server_shared import (
     _log,
 )
 from ...sessions import _ensure_session, _start_goal_driver
-from ..resume import resume_pending_interrupt
+from ..resume import (
+    _CODE_MODE_PENDING,
+    has_approval_target,
+    permission_request_payload,
+    recover_code_mode_approval,
+    resume_pending_interrupt,
+)
 
 
 @dataclass
@@ -172,7 +178,11 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
             kind = value.get("kind")
             payload: dict | None = None
             if kind == "permission_request":
-                payload = {"tool": value.get("tool"), "args": value.get("args")}
+                payload = permission_request_payload(value)
+                if payload is not None and has_approval_target(value):
+                    if await recover_code_mode_approval(session, config, value):
+                        continue
+                    kind = _CODE_MODE_PENDING
                 event = "permission.request"
             elif kind == "version_propose":
                 # A workflow-dev diff proposal pending at disconnect: re-show it

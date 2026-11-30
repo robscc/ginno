@@ -20,6 +20,7 @@ from ... import paths
 from ... import providers as prov_mod
 from ... import server_shared as shared
 from ... import session_env
+from ... import settings_store
 from ...agents.memory import ensure_agent_memory
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
@@ -202,6 +203,10 @@ def _validate_env_keys(values: dict[str, str]) -> None:
     },
 )
 async def create_session(req: CreateSessionRequest) -> dict:
+    return await _create_session(req)
+
+
+async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None = None) -> dict:
     _validate_env_keys(req.env_passthrough)
     refs = session_mcp.validate_servers(req.mcp_servers)
     trust_dir = (
@@ -232,10 +237,22 @@ async def create_session(req: CreateSessionRequest) -> dict:
     # 继承父会话（子不宽于父）；普通会话缺省 all（现状零变化）。
     from ...tool_policy import filter_mcp_tools, inherit
 
+    parent_meta = None
+    if req.parent_session_id:
+        parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
-    if req.parent_session_id and not _tp_src:
-        _parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
-        _tp_src = inherit(_parent_meta or {})
+    if parent_meta is not None and not _tp_src:
+        _tp_src = inherit(parent_meta)
+    source = fork_source if fork_source is not None else parent_meta
+    code_mode_enabled = False
+    external_session = (req.remote_peer or "").strip() or req.channel or req.type in {
+        "channel", "delegation", "a2a",
+    }
+    if not external_session:
+        if source is not None:
+            code_mode_enabled = source.get("code_mode_enabled") is True
+        else:
+            code_mode_enabled, _ = settings_store.code_mode_preference(settings_store.read_settings())
     # Subagent depth (subagent-design.md §4.2): one above the parent's; the
     # depth caps the toolset STRUCTURALLY (a depth-2 child never gets
     # spawn_subagent) and is rejected outright beyond it.
@@ -247,8 +264,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
     is_team_member = req.type == "team-member"
     sub_depth: int | None = None
     if req.parent_session_id and not is_team_member:
-        parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
-        sub_depth = subagent_depth_of(parent_meta) + 1
+        sub_depth = subagent_depth_of(parent_meta or {}) + 1
         if sub_depth > SUBAGENT_MAX_DEPTH:
             return {
                 "ok": False,
@@ -309,6 +325,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
             model_getter=shared.make_session_model_getter(session_id, model),
             router=router,
             tool_selector=tool_selector,
+            code_mode_enabled=code_mode_enabled,
         )
         ag = _agent_lookup(agent_id)
         if ag:
@@ -325,6 +342,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
             "provider": provider,
             "model": model_name,
             "thinking_effort": effort_stored,
+            "code_mode_enabled": code_mode_enabled,
             "workspace": workspace,
             "context_folders": folder_ids,
             "primary_folder": primary_id,
@@ -397,6 +415,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
             # 思考档位(设计 §2):条目里存落盘值("auto"|档位),PATCH 换档时
             # 重建 model 对象并同步此键。
             "thinking_effort": effort_stored,
+            "code_mode_enabled": code_mode_enabled,
             "graph": graph,
             # WorldState inputs (plan C1): the model for compaction summaries and
             # tool-name rosters for the agent/mcp sections' snapshots.
