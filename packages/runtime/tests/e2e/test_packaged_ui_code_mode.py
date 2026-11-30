@@ -158,6 +158,8 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 fold = page.locator("[data-process-fold] > button")
                 expect(fold).to_have_count(1)
                 expect(fold).to_contain_text("共 4 项操作" if locale == "zh-CN" else "4 actions")
+                summary_text = "Code Mode × 3 · 3 次内置调用" if locale == "zh-CN" else "Code Mode × 3 · 3 built-in calls"
+                expect(fold).to_contain_text(summary_text)
                 if fold.get_attribute("aria-expanded") == "false":
                     fold.click()
                 cards = page.locator("[data-code-mode-run]")

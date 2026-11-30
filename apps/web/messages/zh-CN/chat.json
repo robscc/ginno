@@ -297,6 +297,8 @@
         "thinking": "正在思考",
         "completed": "已完成 {count} 项操作",
         "totalActions": "共 {count} 项操作",
+        "codeModeRuns": "Code Mode × {count}",
+        "codeModeCounts": "Code Mode × {runs} · {count} 次内置调用",
         "succeededCount": "{count} 项成功",
         "completedCount": "已完成 {count} 项",
         "read": "读取 {count}",
