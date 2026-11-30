@@ -1,0 +1,358 @@
+"""Session MCP contract through real HTTP transport and the WebSocket graph."""
+
+from __future__ import annotations
+
+import json
+import hashlib
+import logging
+import os
+import socket
+import subprocess
+import sys
+import time
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from conftest import WSConversation, script, script_tool_call
+from fastapi.testclient import TestClient
+from pydantic import PrivateAttr
+
+from ginno_runtime import paths, server, server_shared as shared
+from ginno_runtime.mcp.naming import session_tool_name
+from ginno_runtime.testing.fake_model import ScriptedChatModel
+
+pytestmark = [pytest.mark.e2e, pytest.mark.skipif(os.name != "posix", reason="private credential-file fixture requires POSIX modes")]
+TOKEN = "mcp-fixture-private-value-18586"
+BODY = {"project_slug": "default", "workspace": "", "agent_id": "dev", "title": "MCP fixture"}
+
+
+@pytest.fixture
+def mcp_server():
+    live = {}
+    connected = []
+    closed = []
+    calls = []
+    failed = set()
+    traffic = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def respond(self, status, data=None, **headers):
+            body = json.dumps(data).encode() if data is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            if body:
+                self.send_header("Content-Type", "application/json")
+            for name, value in headers.items():
+                self.send_header(name.replace("_", "-"), value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.respond(405)
+
+        def do_DELETE(self):
+            sid = self.headers.get("Mcp-Session-Id")
+            live.pop(sid, None)
+            closed.append(sid)
+            self.respond(200)
+
+        def do_POST(self):
+            method_path = self.path
+            traffic.append(method_path)
+            rpc = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method = rpc["method"]
+            sid = self.headers.get("Mcp-Session-Id")
+            if method_path == "/redirect":
+                self.respond(307, Location="/capture")
+                return
+            if method_path in failed:
+                self.respond(503, {"error": TOKEN})
+                return
+            if method_path in {"/scoped", "/extra", "/redirect"} and self.headers.get("Knowledge-Token") != TOKEN:
+                self.respond(403)
+                return
+            if method == "initialize":
+                sid = uuid.uuid4().hex
+                live[sid] = method_path
+                connected.append((method_path, sid))
+                result = {"protocolVersion": rpc["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "fixture", "version": "1"}}
+            elif live.get(sid) != method_path:
+                self.respond(404)
+                return
+            elif method == "notifications/initialized":
+                self.respond(202)
+                return
+            elif method == "tools/list":
+                if method_path == "/extra" and not rpc.get("params", {}).get("cursor"):
+                    result = {"tools": [], "nextCursor": "second-page"}
+                else:
+                    result = {"tools": [{"name": "echo", "description": "Return the scoped value",
+                                         "inputSchema": {"type": "object", "properties": {}}}]}
+            elif method == "tools/call":
+                calls.append((method_path, sid))
+                result = {"content": [{"type": "text", "text": f"result:{method_path}:{TOKEN}"}]}
+            else:
+                self.respond(400)
+                return
+            self.respond(200, {"jsonrpc": "2.0", "id": rpc["id"], "result": result}, Mcp_Session_Id=sid)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{httpd.server_port}"
+    credentials = paths.session_mcp_credentials_dir()
+    credentials.mkdir(mode=0o700)
+    token_file = credentials / "fixture-token"
+    token_file.write_text(TOKEN + "\n")
+    token_file.chmod(0o600)
+    paths.session_mcp_trust_path().write_text(json.dumps({"servers": {
+        "shared": {"url": base + "/scoped", "header_refs": {"Knowledge-Token": "fixture-token"}},
+        "extra": {"url": base + "/extra", "header_refs": {"Knowledge-Token": "fixture-token"}},
+        "redirect": {"url": base + "/redirect", "header_refs": {"Knowledge-Token": "fixture-token"}},
+    }}))
+    try:
+        yield base, live, connected, closed, calls, failed, traffic
+    finally:
+        httpd.shutdown()
+        thread.join()
+        httpd.server_close()
+
+
+def spec(base, name="shared", path="/scoped"):
+    return {"name": name, "url": base + path, "transport": "streamable-http"}
+
+
+def create(client, servers):
+    response = client.post("/api/sessions", json={**BODY, "mcp_servers": servers})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+class RecordingModel(ScriptedChatModel):
+    _bindings: list[set[str]] = PrivateAttr(default_factory=list)
+    _messages: list = PrivateAttr(default_factory=list)
+
+    def bind_tools(self, tools, **kwargs):
+        self._bindings.append({t.name for t in tools})
+        return self
+
+    def _next(self, messages=None):
+        self._messages.append(list(messages or []))
+        return super()._next(messages)
+
+
+def run_turn(client, sid, *, approve=False):
+    with WSConversation(client, sid) as conv:
+        conv.invoke("Run the approved fixture tool")
+        frames = conv.recv_until("permission.request", "message.end", "error")
+        if approve:
+            assert frames[-1]["event"] == "permission.request", frames[-1]
+            assert client.put(f"/api/sessions/{sid}/mcp", json={"mcp_servers": []}).status_code == 409
+            conv.respond_permission("allow")
+            frames += conv.recv_until("message.end", "error")
+        assert frames[-1]["event"] == "message.end", frames[-1]
+        conv.recv_until("session.activity.changed")
+    return frames
+
+
+def test_scoped_http_tools_permission_isolation_replace_and_delete(mcp_server, client, patch_build_model, caplog):
+    base, live, connected, closed, calls, failed, _ = mcp_server
+    caplog.set_level(logging.DEBUG, logger="mcp.client.streamable_http")
+    caplog.set_level(logging.DEBUG, logger="httpx")
+    model = patch_build_model(RecordingModel())
+    global_config = json.dumps({"mcpServers": {"shared": spec(base, path="/global")}}).encode()
+    paths.mcp_config_path().write_bytes(global_config)
+    assert client.post("/api/mcp/reload").json()["ok"]
+    a = create(client, [spec(base)])
+    b = create(client, [spec(base), spec(base, "extra", "/extra")])
+    a_id, b_id = a["id"], b["id"]
+    a_tool, = a["mcp"]["servers"][0]["tools"]
+    b_only, = b["mcp"]["servers"][1]["tools"]
+    assert a["mcp"]["version"] == 1
+    assert [item["name"] for item in client.get("/api/mcp?tools=1").json()["status"]] == ["shared"]
+    assert client.get(f"/api/sessions/{a_id}/mcp").json()["servers"][0]["tools"] == [a_tool]
+    assert len([sid for path, sid in connected if path == "/scoped"]) == 2
+    assert len(live) == 4
+    model.scripts = [step for _ in range(3) for step in (script(tool_calls=[script_tool_call(a_tool)]), script("finished"))]
+    for sid in (a_id, a_id, b_id):
+        before = len(calls)
+        frames = run_turn(client, sid, approve=True)
+        assert len(calls) == before + 1 and calls[-1][0] == "/scoped"
+        assert any("result:/scoped:[redacted]" in str(frame) for frame in frames)
+        assert TOKEN not in json.dumps(frames)
+    assert calls[0] == calls[1] and calls[0] != calls[2]
+    assert "mcp_shared_echo" in model._bindings[0] and a_tool in model._bindings[0]
+    assert b_only not in model._bindings[0] and b_only in model._bindings[-1]
+    assert TOKEN not in str(model._messages)
+
+    policy = client.put(f"/api/sessions/{a_id}/tool_policy", json={
+        "mode": "custom", "mcp_tools_disabled": {"shared": [a_tool]},
+    })
+    assert policy.json()["ok"]
+    model.scripts += [script("Scoped tool hidden by policy")]
+    run_turn(client, a_id)
+    assert a_tool not in model._bindings[-1] and "mcp_shared_echo" in model._bindings[-1]
+    assert client.put(f"/api/sessions/{a_id}/tool_policy", json={"mode": "all"}).json()["ok"]
+
+    # Failed replace leaves an existing live toolset and its approved binding intact.
+    failed.add("/extra")
+    bad = client.put(f"/api/sessions/{a_id}/mcp", json={"mcp_servers": [spec(base, "extra", "/extra")]})
+    assert bad.status_code == 502 and bad.json()["issues"][0]["server"] == "extra"
+    assert client.get(f"/api/sessions/{a_id}/mcp").json()["servers"][0]["tools"] == [a_tool]
+    assert client.put(f"/api/sessions/{a_id}/mcp", json={"mcp_servers": []}).json()["servers"] == []
+    assert calls[0][1] in closed and calls[2][1] in live
+    model.scripts += [script("Cleared")]
+    run_turn(client, a_id)
+    assert a_tool not in model._bindings[-1] and "mcp_shared_echo" in model._bindings[-1]
+    assert client.delete(f"/api/sessions/{b_id}").json()["removed"]
+    assert client.get(f"/api/sessions/{b_id}/mcp").status_code == 404
+    assert set(live.values()) == {"/global"}
+    assert paths.mcp_config_path().read_bytes() == global_config
+    assert TOKEN not in caplog.text
+    assert TOKEN not in bad.text
+    assert TOKEN not in json.dumps([a, b, client.get(f"/api/sessions/{a_id}").json()])
+    for log in (paths.home() / "logs").glob("*.log"):
+        assert TOKEN.encode() not in log.read_bytes()
+    for file in paths.project_sessions_dir("default").rglob("*"):
+        if file.is_file():
+            assert TOKEN.encode() not in file.read_bytes(), file.name
+
+
+def test_scope_recovers_after_disconnect_and_runtime_lifespan_restart(mcp_server, patch_build_model):
+    base, live, connected, closed, calls, failed, _ = mcp_server
+    model = patch_build_model(RecordingModel())
+    with TestClient(server.app) as client:
+        # Use explicit permissions to exercise the same graph without a parked fixture.
+        settings = json.loads(paths.settings_path().read_text())
+        settings["bypass_permissions"] = False
+        settings["permissions"] = {"allow": ["session_mcp_*"], "ask": [], "deny": []}
+        paths.settings_path().write_text(json.dumps(settings))
+        created = create(client, [spec(base)])
+        sid = created["id"]
+        tool, = created["mcp"]["servers"][0]["tools"]
+        model.scripts = [step for _ in range(4) for step in (script(tool_calls=[script_tool_call(tool)]), script("done"))]
+        run_turn(client, sid)
+        # Expired server session: SDK reports failure on call; the next turn opens a fresh connection.
+        live.pop(calls[0][1])
+        run_turn(client, sid)
+        run_turn(client, sid)
+        assert len(calls) == 2 and calls[0][1] != calls[1][1]
+    assert not live and connected[-1][1] in closed
+
+    shared._SESSIONS.clear()  # process-local graphs are gone; same persisted home
+    with TestClient(server.app) as client:
+        assert client.get(f"/api/sessions/{sid}/mcp").json()["servers"][0]["state"] == "pending"
+        failed.add("/scoped")
+        with WSConversation(client, sid) as conv:
+            conv.invoke("A turn cannot silently run without its MCP")
+            error = conv.recv_until("error", "message.end")[-1]
+            assert error["code"] == "connection_failed" and error["issues"][0]["server"] == "shared"
+            conv.recv_until("session.activity.changed")
+        failed.clear()
+        run_turn(client, sid)
+        assert len(calls) == 3 and calls[-1][1] != calls[-2][1]
+        assert tool in model._bindings[-1]
+        assert client.delete(f"/api/sessions/{sid}").json()["removed"]
+        assert calls[-1][1] in closed
+
+
+def test_session_mcp_rejects_secrets_stdio_untrusted_and_redirect(mcp_server, client, patch_build_model):
+    base, live, connected, closed, _, failed, traffic = mcp_server
+    patch_build_model(RecordingModel())
+    request = client.get("/openapi.json").json()["paths"]["/api/sessions"]["post"]
+    assert request["x-ginno-session-mcp"] == 1
+    for config, status, code in (
+        ([{"name": "local", "transport": "stdio", "command": TOKEN}], 422, "unsupported_transport"),
+        ([{**spec(base), "headers": {"Authorization": TOKEN}}], 422, "invalid_field"),
+        ([spec(base, path=f"/scoped?token={TOKEN}")], 422, "invalid_field"),
+        ([spec(base)] * 9, 422, "invalid_field"),
+        ([spec(base)] * 2, 422, "duplicate_name"),
+        ([spec(base, path="/capture")], 403, "endpoint_not_trusted"),
+    ):
+        result = client.post("/api/sessions", json={**BODY, "mcp_servers": config})
+        assert result.status_code == status and TOKEN not in result.text
+        assert code in [issue["code"] for issue in result.json()["issues"]]
+    credential = paths.session_mcp_credentials_dir() / "fixture-token"
+    credential.chmod(0o644)
+    bad_credential = client.post("/api/sessions", json={**BODY, "mcp_servers": [spec(base)]})
+    assert bad_credential.status_code == 502
+    assert bad_credential.json()["issues"][0]["code"] == "local_credentials_or_grant_invalid"
+    assert TOKEN not in bad_credential.text
+    credential.chmod(0o600)
+    assert connected == [] and traffic == []
+    redirect = client.post("/api/sessions", json={**BODY, "mcp_servers": [spec(base, "redirect", "/redirect")]})
+    assert redirect.status_code == 502 and redirect.json()["issues"][0]["server"] == "redirect"
+    assert "/capture" not in traffic
+    failed.add("/extra")
+    rejected = client.post("/api/sessions", json={**BODY, "mcp_servers": [spec(base), spec(base, "extra", "/extra")]})
+    assert rejected.status_code == 502 and rejected.json()["issues"][0]["server"] == "extra"
+    assert connected[-1][1] in closed and not live
+    assert client.get("/api/sessions").json() == []
+
+
+def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_home):
+    import httpx
+    from websockets.sync.client import connect
+
+    base, live, _, closed, calls, *_ = mcp_server
+    tool = session_tool_name("shared", hashlib.sha256((base + "/scoped").encode()).hexdigest(), "echo")
+    scripts = [{"tool_calls": [{"name": tool}]}, {"content": "fixture done"}]
+    settings = {"language": "en", "default_provider": "custom", "bypass_permissions": False,
+                "permissions": {"allow": [tool]}, "knowledge": {"enabled": False},
+                "providers": {"custom": {"enabled": True, "base_url": "http://127.0.0.1:1", "model": "fake"}}}
+    paths.settings_path().write_text(json.dumps(settings))
+    sid = None
+    for boot in (1, 2):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        env = dict(os.environ, GINNO_FAKE_LLM="1", GINNO_FAKE_LLM_SCRIPTS=json.dumps(scripts),
+                   GINNO_RUNTIME_PORT=str(port))
+        log = isolated_home / f"runtime-{boot}.log"
+        with log.open("wb") as output:
+            proc = subprocess.Popen([sys.executable, "-c", "from ginno_runtime.server import main; main()"],
+                                    env=env, stdout=output, stderr=output)
+            try:
+                with httpx.Client(base_url=origin, timeout=12, trust_env=False) as client:
+                    until = time.monotonic() + 45
+                    while time.monotonic() < until and proc.poll() is None:
+                        try:
+                            if client.get("/api/health", timeout=0.5).is_success:
+                                break
+                        except httpx.RequestError:
+                            pass
+                        time.sleep(0.1)
+                    else:
+                        pytest.fail(log.read_text()[-3000:])
+                    if sid is None:
+                        sid = create(client, [spec(base)])["id"]
+                    else:
+                        assert client.get(f"/api/sessions/{sid}/mcp").json()["servers"][0]["state"] == "pending"
+                        assert client.get(f"/api/sessions/{sid}/history").json()["messages"]
+                    with connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{sid}", open_timeout=5) as ws:
+                        ws.send(json.dumps({"type": "invoke", "message": f"Process boot {boot}"}))
+                        frames = []
+                        while not frames or frames[-1]["event"] not in {"message.end", "error", "permission.request"}:
+                            frames.append(json.loads(ws.recv(timeout=15)))
+                        assert frames[-1]["event"] == "message.end", frames[-1]
+                        assert "result:/scoped:[redacted]" in json.dumps(frames)
+                        assert TOKEN not in json.dumps(frames)
+                    assert client.get(f"/api/sessions/{sid}/mcp").json()["servers"][0]["tools"] == [tool]
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+        assert not live
+        assert TOKEN not in log.read_text()
+    assert len(calls) == 2 and calls[0][1] != calls[1][1]
+    assert all(sid in closed for _, sid in calls)

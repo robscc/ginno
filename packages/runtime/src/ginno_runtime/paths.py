@@ -417,6 +417,14 @@ def mcp_config_path() -> Path:
     return home() / "mcp" / "mcp.json"
 
 
+def session_mcp_trust_path() -> Path:
+    return home() / "mcp" / "session-trust.json"
+
+
+def session_mcp_credentials_dir() -> Path:
+    return home() / "mcp" / "session-credentials"
+
+
 def settings_path() -> Path:
     return home() / "settings.json"
 

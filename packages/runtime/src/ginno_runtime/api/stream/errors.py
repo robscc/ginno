@@ -174,6 +174,10 @@ def turn_error_fields(e: BaseException) -> dict:
     NodeCancelledError) keep the generic key with no hint — they are not
     failures, and a "what to do next" tip would mislead.
     """
+    from ...mcp.session import SessionMCPError
+
+    if isinstance(e, SessionMCPError):
+        return {"message": str(e), "code": e.code, "issues": e.body()["issues"]}
     text = f"{type(e).__name__}: {e}"
     hit = _langgraph_error_hint(e)
     if hit is None:

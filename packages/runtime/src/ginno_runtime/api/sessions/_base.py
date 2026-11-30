@@ -30,6 +30,7 @@ from ... import server_shared as shared
 from ... import agents as agents_reg
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
+from ...mcp import session as session_mcp
 from ...model_tags import inherit_model_effort, resolve_model_effort
 from ...models import build_model, normalize_effort
 from ...server_shared import _SESSIONS
@@ -165,7 +166,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
     primary_id = meta.get("primary_folder") or None
     context_dirs, primary_path = cf.resolve_session_dirs(folder_ids, primary_id)
     from ...tool_policy import filter_mcp_tools as _ftp
-    mcp_tools = _ftp(shared._mcp.all_langchain_tools() if shared._mcp else [], meta)
+    mcp_tools = _ftp(session_mcp.session_tools(session_id), meta)
     # Restore the subagent depth so the structural spawn cap survives a runtime
     # restart (subagent-design.md §4.2) — the meta is the source of truth.
     sub_depth = meta.get("depth") if meta.get("type") == "subagent" else None
@@ -238,5 +239,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         s["parent_session_id"] = meta.get("parent_session_id")
         s["depth"] = sub_depth
         shared.subagent_link_child(meta.get("parent_session_id") or "", session_id)
+    if meta.get(session_mcp.META_KEY):
+        s[session_mcp.META_KEY] = meta[session_mcp.META_KEY]
     shared.session_registry_put(session_id, s)
     return s

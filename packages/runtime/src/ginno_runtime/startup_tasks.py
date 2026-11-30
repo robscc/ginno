@@ -1050,6 +1050,9 @@ async def _task_browser_profile_shutdown(handles: LifespanHandles) -> None:
 
 async def _task_mcp_close_all(handles: LifespanHandles) -> None:
     # 原块 S-9（无 try → abort，与原 finally 行为一致）。
+    from .mcp.session import close_all_scopes
+
+    await close_all_scopes()
     if shared._mcp:
         await shared._mcp.close_all()
 

@@ -154,7 +154,7 @@ class MCPServerConfig:
     # HTTP 类 transport 的自定义请求头（鉴权 token 等）。2026-10-27 前只
     # 解析不发送——zhishui 的 Knowledge-Token 配了但从未上线，服务端报
     # missing JWT（session 450c6d15）。值为非字符串时 str() 归一。
-    headers: dict[str, str] | None = None
+    headers: dict[str, str] | None = field(default=None, repr=False)
     connect_timeout: float = 15.0
     # 服务器级开关：False 时不建立连接、不注册任何工具（status 里仍可见）。
     enabled: bool = True
@@ -317,6 +317,22 @@ class _LiveServer:
             self._ready.set()
             raise
 
+    async def _open_transport(self, stack: AsyncExitStack) -> tuple[Any, Any]:
+        return await _connect_session(stack, self.config)
+
+    async def _discover_tools(self, session: Any) -> list[Any]:
+        return list((await session.list_tools()).tools)
+
+    def _tool_name(self, name: str) -> str:
+        return _full_tool_name(self.config.name, name)
+
+    def _current_connection(self) -> _LiveServer:
+        return _resolve_live(self.config.name) or self
+
+    async def _call_tool(self, session: Any, name: str, payload: dict) -> str:
+        result = await session.call_tool(name, payload)
+        return "\n".join(_content_texts(getattr(result, "content", None) or [])) or "(empty tool result)"
+
     async def _run_inner(self) -> None:
         from mcp import ClientSession
 
@@ -325,12 +341,11 @@ class _LiveServer:
             # 这里曾把流对当 session 直接 .initialize()，全量 MCP 连接炸
             # 'tuple' object has no attribute 'initialize'（测试用 FakeLiveServer
             # 顶替真连接，没拦住）。包装 ClientSession 的一步绝不能省。
-            read, write = await _connect_session(stack, self.config)
+            read, write = await self._open_transport(stack)
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
-            tools_result = await session.list_tools()
+            self.tools = await self._discover_tools(session)
             self.session = session
-            self.tools = list(tools_result.tools)
             self.connected_at = time.time()
             log.info("mcp[%s] connected, %d tools", self.config.name, len(self.tools))
             self._ready.set()
@@ -365,7 +380,7 @@ class _LiveServer:
     def _wrap_tool(self, mcp_tool: Any) -> StructuredTool:
         server_name = self.config.name
         tool_name = mcp_tool.name
-        full_name = _full_tool_name(server_name, tool_name)
+        full_name = self._tool_name(tool_name)
         description = mcp_tool.description or f"MCP tool {full_name}"
         schema = mcp_tool.inputSchema or {"type": "object", "properties": {}}
 
@@ -389,7 +404,7 @@ class _LiveServer:
                     payload[k] = json.dumps(v, ensure_ascii=False)
             # 调用时解析当前连接：重连/重载后旧包装器自动路由到新 _LiveServer；
             # 解析不到（shared 未就绪）回退到构建时的 self。
-            live = _resolve_live(server_name) or self
+            live = self._current_connection()
             session = live.session
             if session is None:
                 # 连接断开/重连中：给模型一个可恢复的双语错误信息而不是裸异常
@@ -402,10 +417,7 @@ class _LiveServer:
                     f"MCP 服务「{server_name}」未连接（已断开或被重新配置）。"
                     "请重试；若持续失败，请让用户在 设置 → MCP 中检查。",
                 )
-            result = await session.call_tool(tool_name, payload)
-            # MCP returns CallToolResult with .content list
-            texts = _content_texts(getattr(result, "content", None) or [])
-            return "\n".join(texts) or "(empty tool result)"
+            return await live._call_tool(session, tool_name, payload)
 
         def _run(**kwargs: Any) -> str:
             return asyncio.run(_arun(**kwargs))

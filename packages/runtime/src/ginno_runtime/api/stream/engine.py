@@ -135,6 +135,19 @@ async def _stream_graph(
     # 延迟 import：stages 包自身回引 engine 侧名字，避免环。
     from .stages import stream_graph_staged
 
+    # A checkpoint retry/approval resume can be the first operation after a
+    # runtime restart, before the normal new-turn preparation runs.
+    if input_state is None:
+        from ...mcp.session import META_KEY, prepare_scope, scope_of
+        from .turn import _maybe_refresh_session_graph
+
+        sid = (config.get("configurable") or {}).get("thread_id", "")
+        session = _SESSIONS.get(sid)
+        if session and (session.get(META_KEY) or scope_of(sid)):
+            await prepare_scope(session)
+            _maybe_refresh_session_graph(session)
+            graph = session["graph"]
+
     await stream_graph_staged(
         graph, config, input_state=input_state, command=command
     )

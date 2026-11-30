@@ -229,6 +229,11 @@ async def delete_subagent_tree(slug: str, session_id: str) -> list[str]:
 
         subagent_unlink_any(cid)
         _NS._session_meta_remove(slug, cid)
+        from ..mcp.session import detach_scope
+
+        scope = detach_scope(cid)
+        if scope:
+            await scope.close()
         from ..checkpointer import remove_checkpoint_files
 
         remove_checkpoint_files(slug, cid)

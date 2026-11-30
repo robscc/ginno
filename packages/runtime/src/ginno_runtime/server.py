@@ -19,7 +19,8 @@ from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import http_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -85,6 +86,33 @@ async def _unwrap_structured_http_error(request, exc: StarletteHTTPException):
             headers=getattr(exc, "headers", None),
         )
     return await http_exception_handler(request, exc)
+
+
+from .mcp.session import MCPIssue, SessionMCPError  # noqa: E402
+
+
+@app.exception_handler(SessionMCPError)
+async def _session_mcp_error(_request: Request, error: SessionMCPError):
+    return JSONResponse(status_code=error.status, content=error.body())
+
+
+@app.exception_handler(RequestValidationError)
+async def _redact_session_mcp_validation(request: Request, exc: RequestValidationError):
+    path = request.url.path
+    errors = exc.errors()
+    body = exc.body
+    create = request.method == "POST" and path == "/api/sessions"
+    replace = request.method == "PUT" and path.startswith("/api/sessions/") and path.endswith("/mcp")
+    if not (replace or (create and (not isinstance(body, dict) or "mcp_servers" in body))):
+        return await request_validation_exception_handler(request, exc)
+    issues = []
+    for item in errors:
+        loc = item["loc"]
+        index = loc[2] if len(loc) > 2 and loc[1] == "mcp_servers" and isinstance(loc[2], int) else None
+        field = loc[-1] if loc and loc[-1] in ("mcp_servers", "name", "url", "transport") else None
+        unsupported = item["type"] == "literal_error" and field == "transport"
+        issues.append(MCPIssue(index=index, field=field, code="unsupported_transport" if unsupported else "invalid_field"))
+    return await _session_mcp_error(request, SessionMCPError(422, "invalid_configuration", issues))
 
 
 # P0-1 (security-audit 2026-11-12): loopback origin allowlist — the previous

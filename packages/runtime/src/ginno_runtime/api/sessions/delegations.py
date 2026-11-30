@@ -169,6 +169,11 @@ async def delete_session(
         if _session_meta_remove(cand, session_id):
             removed = True
             slug = slug or cand
+    from ...mcp.session import detach_scope
+
+    scope = detach_scope(session_id)
+    if scope:
+        await scope.close()
     # Subagent cascade delete (subagent-design.md §5.8): cooperative-stop the
     # session + all descendants, WAIT for the turn tasks to unwind, then remove
     # each descendant's meta + checkpoint — never the reverse, or a live turn
