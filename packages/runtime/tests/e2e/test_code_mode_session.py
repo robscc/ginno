@@ -1,5 +1,6 @@
 """Native Code Mode through the real settings, session, and websocket entrypoints."""
 
+import asyncio
 import json
 from threading import Event
 
@@ -8,7 +9,8 @@ from langchain_core.messages import ToolMessage
 
 from ginno_runtime import paths, server_shared, settings_store
 from ginno_runtime.api.sessions import _base
-from ginno_runtime.code_mode import runner
+from ginno_runtime.checkpointer import FileCheckpointer
+from ginno_runtime.code_mode import runner, store
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script, script_tool_call
 from ginno_runtime.tools import builtin
 
@@ -209,3 +211,83 @@ def test_stop_reaps_the_active_native_shell_and_skips_later_steps(client, create
     trace = client.get(f"/api/sessions/{session_id}/code-mode/runs/{run}")
     assert trace.is_success and trace.json()["innerCalls"][0]["name"] == "bash"
     assert trace.json()["innerCount"] == 1
+
+
+def _parked_write_session(client, create_session, *, partially_done=False):
+    settings_store.update(lambda s: {
+        **s, "bypass_permissions": False,
+        "permissions": {"allow": ["repl(*)"], "ask": ["write_file(*)"]},
+    })
+    assert client.patch("/api/settings/experiments/code-mode", json={"enabled": True, "ifRevision": 0}).is_success
+    calls = [script_tool_call("repl", {"code": "40 + 2"}, "first")] if partially_done else []
+    calls.append(script_tool_call("repl", {"code": 'tool("write_file", {"path":"pending.txt","content":"fixture"})'}, "parked"))
+    return create_session([script(tool_calls=calls), script(text="Finished.")])
+
+
+def _pending(sid):
+    return FileCheckpointer("default").get_pending_interrupt({"configurable": {"thread_id": sid}})
+
+
+def _tool_history(client, sid):
+    history = client.get(f"/api/sessions/{sid}/history").json()
+    return [b for m in history["messages"] for b in m["blocks"] if b["kind"] == "tool"]
+
+
+@pytest.mark.timeout(20)
+def test_stop_partially_completed_batch_drops_only_unanswered_calls(client, create_session, ws_conv):
+    sid = _parked_write_session(client, create_session, partially_done=True)
+    with ws_conv(sid) as conv:
+        conv.invoke("Run two cells.")
+        gate = wait_for(conv, [], "permission.request")["permission.request"]
+        conv.send({"type": "stop"})
+        wait_for(conv, [], "turn.stopped")
+    assert not _pending(sid)
+    assert [(b["id"], b["pending"], b["content"]) for b in _tool_history(client, sid)] == [
+        ("first", False, "42"), ("parked", False, "(interrupted)"),
+    ]
+    assert json.loads(store.run_details("default", sid, gate["runId"])["error"])["error"] == "cancelled"
+    assert not (paths.session_files_dir("default", sid) / "pending.txt").exists()
+
+
+@pytest.mark.timeout(20)
+@pytest.mark.parametrize("action", ["deadline", "reconnect", "allow", "deny"])
+def test_expired_approval_settles_checkpoint_without_running_tool(client, create_session, ws_conv, monkeypatch, action):
+    # Fire the production event-loop callback explicitly after advancing its durable deadline.
+    callbacks = []
+    schedule = asyncio.BaseEventLoop.call_later
+
+    def record_timer(loop, delay, callback, *args, **kwargs):
+        if delay > 3600 and getattr(callback, "__module__", None) == "ginno_runtime.api.stream.resume":
+            callbacks.append(callback)
+        return schedule(loop, delay, callback, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "call_later", record_timer)
+    sid = _parked_write_session(client, create_session)
+    with ws_conv(sid) as conv:
+        conv.invoke("Wait for approval.")
+        gate = wait_for(conv, [], "permission.request")["permission.request"]
+        with store.connection("default", write=True) as db:
+            db.execute("UPDATE cm_approval SET expires_at = 0 WHERE approval_id = ?", (gate["approvalId"],))
+        if action == "deadline":
+            [expire] = callbacks
+            client.portal.call(expire)
+            frames = conv.recv_until("message.end", "permission.request", "error")
+            assert frames[-1]["event"] == "message.end"
+        elif action != "reconnect":
+            send_decision(conv, gate, action)
+            frames = conv.recv_until("permission.ack", "message.end")
+            if not any(f["event"] == "message.end" for f in frames):
+                assert store.run_details("default", sid, gate["runId"])["status"] == "error"
+                frames.extend(conv.recv_until("message.end"))
+            if not any(f["event"] == "permission.ack" for f in frames):
+                frames.extend(conv.recv_until("permission.ack"))
+            assert not next(f for f in frames if f["event"] == "permission.ack")["accepted"]
+    if action == "reconnect":
+        with ws_conv(sid) as conv:
+            frames = conv.recv_until("message.end", "permission.request", "error")
+            assert frames[-1]["event"] == "message.end"
+    assert [f["id"] for f in frames if f["event"] == "tool.end"] == ["parked"]
+    assert not _pending(sid)
+    [block] = _tool_history(client, sid)
+    assert block["failed"] and json.loads(block["content"])["error"] == "approval_expired"
+    assert not (paths.session_files_dir("default", sid) / "pending.txt").exists()

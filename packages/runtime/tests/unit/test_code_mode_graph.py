@@ -452,3 +452,64 @@ async def test_outer_mod_rewrite_retains_original_and_takeover_is_data(
     detail = run_details("test", "cell", header["runId"])
     assert detail["code"] == source
     assert detail.get("effectiveCode") == (None if takeover else replacement)
+
+
+@pytest.mark.parametrize("limit,expected_status", [(0, "success"), (42, "success"), (41, "error")])
+async def test_result_limit_agrees_in_model_history_and_ledger(tmp_path, limit, expected_status):
+    require_monty()
+    settings_store.update(lambda s: {**s, "context": {"tool_output_max_chars": limit}})
+    provider = Provider(
+        AIMessage(content="", tool_calls=[call("repl", "value", code='"x" * 40')]),
+        AIMessage(content="Done."),
+    )
+    graph, cfg, initial, _ = make_graph(tmp_path, provider)
+    state = await graph.ainvoke(initial, cfg)
+    [receipt] = results(state["messages"])
+    [visible] = results(provider.requests[-1])
+    detail = run_details("test", "cell", receipt.additional_kwargs[contract.META_KEY]["runId"])
+    assert receipt.status == detail["status"] == expected_status
+    assert visible.content == receipt.content == detail["result" if expected_status == "success" else "error"]
+    if expected_status == "success":
+        assert json.loads(receipt.content) == "x" * 40
+    else:
+        assert json.loads(receipt.content)["error"] == "result_too_large"
+
+
+async def test_native_json_schemas_built_once_for_repeated_reads(tmp_path, monkeypatch):
+    require_monty()
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    (workspace / "input.txt").write_text("yes")
+    tools = build_builtin_tools(str(workspace))
+    reads = []
+    full_scope_hashes = []
+    fingerprint = contract.fingerprint
+
+    def count_hash(value):
+        if isinstance(value, dict) and isinstance(value.get("tools"), dict):
+            full_scope_hashes.append(fingerprint(value))
+            return full_scope_hashes[-1]
+        return fingerprint(value)
+
+    monkeypatch.setattr(contract, "fingerprint", count_hash)
+
+    def count_schema(schema, name):
+        original = schema.model_json_schema
+
+        def record(*args, **kwargs):
+            reads.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(schema, "model_json_schema", record)
+
+    for name, tool in contract.inner_catalog(tools, lambda _: True).items():
+        count_schema(tool.tool_call_schema, name)
+    source = 'for i in range(8):\n    text = tool("read_file", {"path":"input.txt"})\ntext'
+    model = Provider(AIMessage(content="", tool_calls=[call("repl", "batch", code=source)]), AIMessage(content="Done."))
+    graph, cfg, initial, _ = make_graph(tmp_path, model, tools=tools)
+    state = await graph.ainvoke(initial, cfg)
+    [result] = results(state["messages"])
+    assert result.content == '"yes"' and result.additional_kwargs[contract.META_KEY]["innerCount"] == 8
+    assert sorted(reads) == sorted(contract.INNER_RETURNS)
+    [full_hash] = full_scope_hashes
+    assert state["messages"][1].additional_kwargs[contract.AUTH_KEY]["scopeHash"] == full_hash

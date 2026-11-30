@@ -19,7 +19,7 @@ pytestmark = pytest.mark.api
 _TARGET = ("runId", "parentToolCallId", "innerCallId", "approvalId")
 
 
-def _seed_gate(session_id, run_id, outer_id, gate_id, *, expired=False):
+def _seed_gate(session_id, run_id, outer_id, gate_id):
     args = {"path": "report.txt"}
     ledger = store.Ledger("default", session_id, run_id)
     ledger.open_run(f"ai-{run_id}", outer_id, "fixture-turn", "1 + 1", "1 + 1", "scope", timeout_s=120)
@@ -33,7 +33,7 @@ def _seed_gate(session_id, run_id, outer_id, gate_id, *, expired=False):
                                   "diff": {"text": "+ report", "heap": "private"}})))
         db.execute("""INSERT INTO cm_approval(approval_id,run_id,sequence,generation,args_hash,expires_at)
             VALUES (?,?,1,?,?,?)""",
-                   (gate_id, run_id, run["generation"], digest, time.time() + (-60 if expired else 60)))
+                   (gate_id, run_id, run["generation"], digest, time.time() + 60))
         ledger.update(db, phase="waiting_approval", inner_count=1, suspended=b"private heap")
         return store.approval_payload(run, ledger.step(db, 1), {"approval_id": gate_id})
 
@@ -70,7 +70,7 @@ def test_ws_targets_real_interrupt_on_reconnect_and_duplicate(create_session, ws
         return {"messages": []}
 
     def prepare_next(state):
-        _seed_gate(sid, "run2", "parent2", "approval2", expired=True)
+        _seed_gate(sid, "run2", "parent2", "approval2")
         return {"messages": []}
 
     second = {**first, "runId": "run2", "parentToolCallId": "parent2",
@@ -120,11 +120,7 @@ def test_ws_targets_real_interrupt_on_reconnect_and_duplicate(create_session, ws
         conv.respond_permission("allow")
         assert _event(conv, "permission.request")["approvalId"] == second["approvalId"]
         assert _respond(conv, first)
-        assert not _respond(conv, second)  # Genuine current checkpoint, expired durable credential.
         assert [name for name, _ in executed] == ["first", "ordinary"]
-        with store.connection("default", write=True) as db:
-            db.execute("UPDATE cm_approval SET expires_at=? WHERE approval_id=?",
-                       (time.time() + 60, second["approvalId"]))
         conv.send({"type": "permission_response", "decision": "deny", **{k: second[k] for k in _TARGET}})
         events = {}
         while {"permission.ack", "message.end"} - events.keys():
@@ -277,3 +273,15 @@ def test_reconnect_reconciles_committed_approval(client, create_session, ws_conv
         assert _respond(second_connection, gate)
     assert writes == ["recovered"]
     assert output.read_text(encoding="utf-8") == "recovered"
+
+
+async def test_reconnect_after_scheduling_does_not_wait_for_the_running_turn(monkeypatch):
+    from ginno_runtime.api.stream import resume
+
+    target = dict(zip(_TARGET, ("running", "parent", "running/1", "accepted"), strict=True))
+    key = ("default", "active-session", *target.values())
+    monkeypatch.setitem(resume._approval_receipts, key, "allow")
+    monkeypatch.setattr(resume, "_turn_lock", lambda _: pytest.fail("resume already owns the turn"))
+    assert await resume.recover_code_mode_approval(
+        {"project_slug": "default"}, {"configurable": {"thread_id": "active-session"}}, target,
+    )

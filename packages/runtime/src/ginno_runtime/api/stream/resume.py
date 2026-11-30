@@ -16,8 +16,10 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections import OrderedDict
+from contextvars import Context
 
 from ... import server_shared as shared
 from ...server_shared import (
@@ -38,6 +40,7 @@ _CODE_MODE_PENDING = "code_mode_permission"
 _APPROVAL_FIELDS = ("runId", "parentToolCallId", "innerCallId", "approvalId")
 _approval_receipts: OrderedDict[tuple, str] = OrderedDict()
 _stopping_code_mode: set[str] = set()
+_approval_expiry: dict[str, asyncio.TimerHandle] = {}
 
 
 def has_approval_target(value: dict) -> bool:
@@ -77,76 +80,97 @@ def _current_approval(graph, config: dict) -> dict | None:
     return None
 
 
-async def resume_code_mode_approval(session: dict, config: dict, response: dict) -> bool:
-    """Verify the actual checkpoint and persist the decision before scheduling."""
-    target = _approval_target(response)
-    decision = response.get("decision")
-    if target is None or decision not in ("allow", "deny"):
-        return False
-    session_id = config["configurable"]["thread_id"]
+def _disarm_approval_expiry(sid: str) -> None:
+    if handle := _approval_expiry.pop(sid, None):
+        handle.cancel()
+
+
+def _arm_approval_expiry(slug: str, sid: str, target: dict, deadline: float) -> None:
+    # Keep only identifiers while parked. Resolve the current session/graph on wake.
+    def on_deadline():
+        _approval_expiry.pop(sid, None)
+        if session := shared._SESSIONS.get(sid):
+            config = {"configurable": {"thread_id": sid, "project_slug": session.get("project_slug") or "default"}}
+            spawn_bg(recover_code_mode_approval(session, config, target))
+        else:
+            from ...code_mode.store import resolve_approval
+
+            spawn_bg(asyncio.to_thread(resolve_approval, slug, sid, target))
+
+    _disarm_approval_expiry(sid)
+    _approval_expiry[sid] = asyncio.get_running_loop().call_later(
+        max(0, deadline - time.time()), on_deadline, context=Context(),
+    )
+
+
+async def _settle_approval_locked(session: dict, config: dict, response: dict) -> str:
+    """Under the turn lock, schedule one continuation for the committed checkpoint."""
+    from ...code_mode.store import resolve_approval
+
+    sid = config["configurable"]["thread_id"]
     slug = session.get("project_slug") or "default"
-    receipt_key = (slug, session_id, *target)
-    if receipt_key in _approval_receipts:
-        return _approval_receipts[receipt_key] == decision
+    target = _approval_target(response)
+    if target is None:
+        return "stale"
+    key = (slug, sid, *target)
+    if key in _approval_receipts:
+        return _approval_receipts[key]
     graph = session.get("graph")
     current = _current_approval(graph, config)
-    if current is None or _approval_target(current) != target:
+
+    def stopping():
+        stop = _TURN_STOP.get(sid)
+        return (sid in _stopping_code_mode or (stop is not None and stop.is_set())
+                or shared._SESSIONS.get(sid) is not session or session.get("graph") is not graph)
+
+    if current is None or _approval_target(current) != target or stopping():
+        return "stale"
+    identifiers = {field: current[field] for field in _APPROVAL_FIELDS}
+    state, deadline = await asyncio.to_thread(resolve_approval, slug, sid, {
+        **identifiers, "decision": response.get("decision"),
+    })
+    if stopping() or state == "stale":
+        return "stale"
+    if state == "waiting":
+        assert deadline is not None
+        _arm_approval_expiry(slug, sid, identifiers, deadline)
+        return state
+    _disarm_approval_expiry(sid)
+    _approval_receipts[key] = state
+    if len(_approval_receipts) > 512:
+        _approval_receipts.popitem(last=False)
+    _PENDING_RESUME.discard(sid)
+    _PENDING_KIND.pop(sid, None)
+    # Terminal rows only need to deliver the saved outcome into the graph.
+    value = {**identifiers, "decision": state} if state in ("allow", "deny") else identifiers
+    _spawn_resume_task(sid, value, config)
+    return state
+
+
+async def resume_code_mode_approval(session: dict, config: dict, response: dict) -> bool:
+    decision = response.get("decision")
+    target = _approval_target(response)
+    if decision not in ("allow", "deny") or target is None:
         return False
-    async with _turn_lock(session_id):
-        if receipt_key in _approval_receipts:
-            return _approval_receipts[receipt_key] == decision
-        current = _current_approval(graph, config)
-        if (current is None or _approval_target(current) != target
-                or session_id in _stopping_code_mode or shared._SESSIONS.get(session_id) is not session
-                or session.get("graph") is not graph):
-            return False
-        stop = _TURN_STOP.get(session_id)
-        if stop is not None and stop.is_set():
-            return False
-        from ...code_mode.store import accept_approval
-
-        value = {key: current[key] for key in _APPROVAL_FIELDS}
-        value["decision"] = decision
-        if not await asyncio.to_thread(accept_approval, slug, session_id, value):
-            return False
-        stop = _TURN_STOP.get(session_id)
-        if (session_id in _stopping_code_mode or (stop is not None and stop.is_set())
-                or shared._SESSIONS.get(session_id) is not session or session.get("graph") is not graph):
-            return False
-        _approval_receipts[receipt_key] = decision
-        if len(_approval_receipts) > 512:
-            _approval_receipts.popitem(last=False)
-        _PENDING_RESUME.discard(session_id)
-        _PENDING_KIND.pop(session_id, None)
-        _spawn_resume_task(session_id, value, config)
-        return True
-
-
-def _read_accepted_approval(slug: str, session_id: str, pending: dict) -> str | None:
-    from ...code_mode.store import connection
-
-    with connection(slug) as db:
-        if db is None:
-            return None
-        receipt = db.execute("""
-            SELECT a.decision FROM cm_approval a JOIN cm_run r USING (run_id)
-            WHERE r.session_id = ? AND r.run_id = ? AND a.approval_id = ?
-        """, (session_id, pending["runId"], pending["approvalId"])).fetchone()
-        return receipt["decision"] if receipt else None
+    sid = config["configurable"]["thread_id"]
+    key = (session.get("project_slug") or "default", sid, *target)
+    if key in _approval_receipts:
+        return _approval_receipts[key] == decision
+    if _approval_target(_current_approval(session.get("graph"), config) or {}) != target:
+        return False
+    async with _turn_lock(sid):
+        return await _settle_approval_locked(session, config, response) == decision
 
 
 async def recover_code_mode_approval(session: dict, config: dict, pending: dict) -> bool:
-    """Reconcile a persisted decision when the process stopped before the graph resumed."""
-    session_id = config["configurable"]["thread_id"]
-    if session_id in _stopping_code_mode:
+    """Suppress resolved cards on reconnect and re-arm the deadline of a live gate."""
+    sid = config["configurable"]["thread_id"]
+    target = _approval_target(pending)
+    if target is None or (session.get("project_slug") or "default", sid, *target) in _approval_receipts:
+        # A previously scheduled resume may hold the lock throughout a long host call.
         return True
-    if _current_approval(session.get("graph"), config) != pending:
-        return True  # The saved view is stale; do not re-emit it.
-    slug = session.get("project_slug") or "default"
-    decision = await asyncio.to_thread(_read_accepted_approval, slug, session_id, pending)
-    if decision in ("allow", "deny"):
-        return await resume_code_mode_approval(session, config, {**pending, "decision": decision})
-    return False
+    async with _turn_lock(sid):
+        return await _settle_approval_locked(session, config, pending) != "waiting"
 
 
 def spawn_stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None:
@@ -167,18 +191,9 @@ def spawn_stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None
 
     async def stop_targeted() -> None:
         try:
-            from ...code_mode.store import cancel_pending_run
-
-            slug = session.get("project_slug") or "default"
-            async with _turn_lock(session_id):
-                cancel_pending_run(slug, session_id, current["runId"])
-        except Exception:
-            _log.exception("code_mode_stop_failed session=%s", session_id)
+            await _stop_parked_turn(session, session_id, turn_id)
         finally:
-            try:
-                await _stop_parked_turn(session, session_id, turn_id)
-            finally:
-                _stopping_code_mode.discard(session_id)
+            _stopping_code_mode.discard(session_id)
 
     spawn_bg(stop_targeted())
 

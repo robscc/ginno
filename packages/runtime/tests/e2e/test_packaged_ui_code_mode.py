@@ -205,3 +205,51 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 browser.close()
     finally:
         harness._stop(proc, log)
+
+
+@pytest.mark.timeout(60)
+def test_reconnect_after_expiry_closes_original_tab_approval(tmp_path, monkeypatch):
+    from ginno_runtime.code_mode import store
+    from playwright.sync_api import expect, sync_playwright
+
+    harness._require_runtime()
+    destination = tmp_path / "expired-write.txt"
+    code = f'tool("write_file", {{"path":{json.dumps(str(destination))},"content":"fixture"}})'
+    monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([
+        {"tool_calls": [_call("repl", code=code)]}, {"content": DONE},
+    ]))
+    defaults = harness._settings()
+    monkeypatch.setattr(harness, "_settings", lambda: {
+        **defaults, "code_mode": {"enabled": True, "revision": 1}, "bypass_permissions": False,
+        "permissions": {"allow": ["repl"], "ask": ["write_file"]},
+    })
+    port = harness._free_port()
+    proc, log = harness._spawn(tmp_path, port)
+    try:
+        harness._wait_health(port)
+        sid = harness._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path), "title": "Expiry",
+        })["id"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                active, observer = browser.new_page(), browser.new_page()
+                capture_socket(active)
+                open_session(active, port, sid)
+                wait_for_session_socket(active, sid, require_turn_state=True)
+                active.locator("textarea").fill("Run the expiry fixture.")
+                active.locator("textarea").press("Enter")
+                card = active.locator("[data-code-mode-approval]")
+                expect(card).to_be_visible()
+                approval = card.get_attribute("data-code-mode-approval")
+                with store.connection("default", write=True) as db:
+                    assert db.execute("UPDATE cm_approval SET expires_at=0 WHERE approval_id=?", (approval,)).rowcount == 1
+                open_session(observer, port, sid)
+                expect(active.get_by_text(DONE, exact=True)).to_be_visible(timeout=20_000)
+                expect(card).to_have_count(0)
+                expect(observer.locator("[data-code-mode-approval]")).to_have_count(0)
+                assert not destination.exists()
+            finally:
+                browser.close()
+    finally:
+        harness._stop(proc, log)
