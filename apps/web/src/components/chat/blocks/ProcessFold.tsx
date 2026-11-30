@@ -31,8 +31,8 @@ export function ProcessFold({
   const button = useRef<HTMLButtonElement>(null);
   const anchor = useRef<number | null>(null);
   const [choice, setChoice] = useState<boolean | null>(null);
-  const { categoryCounts, pending, succeeded, failed, thinking, compact, reports, planUpdates, plan } =
-    processStatus(blocks, streaming, tail);
+  const { categoryCounts, pending, succeeded, failed, thinking, compact, reports, planUpdates, plan,
+    codeModeRuns, codeModeInnerCalls } = processStatus(blocks, streaming, tail);
   const running = streaming && pending.length > 0;
   const active = running || thinking;
   const state = active ? (offline ? "interrupted" : parked ? "waiting" : "running")
@@ -76,6 +76,11 @@ export function ProcessFold({
     ? tc("process.planProgress", { done: plan.done, total: plan.total })
     : tc("process.planProgressOpen", { done: plan.done })) : "";
   const title = [stepTitle, reportTitle, planTitle].filter(Boolean).join(" · ") || tc("process.reviewed");
+  const codeModeTitle = codeModeRuns
+    ? codeModeInnerCalls === null
+      ? tc("process.codeModeRuns", { count: codeModeRuns })
+      : tc("process.codeModeCounts", { runs: codeModeRuns, count: codeModeInnerCalls })
+    : "";
   const successTitle = failed && succeeded ? tc("process.succeededCount", { count: succeeded }) : "";
   const failureTitle = failed ? tc("process.failedCount", { count: failed }) : "";
   const stats = active
@@ -92,7 +97,7 @@ export function ProcessFold({
       className={folded ? "my-2 min-w-0 rounded-lg border border-line bg-base/40" : "min-w-0"}>
       {folded && (
         <button ref={button} type="button" aria-expanded={open} aria-controls={id}
-          title={[title, successTitle, failureTitle].filter(Boolean).join(" · ")}
+          title={[title, codeModeTitle, successTitle, failureTitle].filter(Boolean).join(" · ")}
           onClick={() => {
             onInspect?.();
             anchor.current = button.current?.getBoundingClientRect().top ?? null;
@@ -105,6 +110,7 @@ export function ProcessFold({
             : <Sparkles aria-hidden className="h-3 w-3 shrink-0 text-violet" />)}
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="min-w-0 max-w-full flex-auto truncate font-medium text-txt/80">{title}</span>
+            {codeModeTitle && <span className="max-w-full font-medium text-violet">{codeModeTitle}</span>}
             {successTitle && <span className="whitespace-nowrap text-txt">{successTitle}</span>}
             {failureTitle && (
               <span className="flex items-center gap-1 whitespace-nowrap text-txt">

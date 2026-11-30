@@ -297,6 +297,8 @@
         "thinking": "Thinking",
         "completed": "Completed {count} actions",
         "totalActions": "{count, plural, one {# action} other {# actions}}",
+        "codeModeRuns": "Code Mode × {count}",
+        "codeModeCounts": "Code Mode × {runs} · {count, plural, one {# built-in call} other {# built-in calls}}",
         "succeededCount": "{count} succeeded",
         "completedCount": "{count} done",
         "read": "Read {count}",
