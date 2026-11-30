@@ -12,15 +12,17 @@ import re
 import uuid
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import unquote, urlsplit
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from ginno_runtime import jsonx as json
 
 from .. import artifacts as art_store
 from .. import files as files_mod
 from .. import paths
+from ..files.extractors import IMAGE_MIME_TYPES
 from ..server_shared import _log
 from ..session_meta import _resolve_session_meta, _session_meta_list
 
@@ -453,6 +455,52 @@ async def ensure_registered_endpoint(req: dict) -> dict:
     return {"ok": True, "file": entry}
 
 
+@router.post("/api/files/resolve-image")
+async def resolve_session_image_endpoint(
+    session_id: Annotated[str, Body()], src: Annotated[str, Body()]
+) -> dict:
+    """Resolve a Markdown image against its session's files and registry."""
+    missing = {"ok": False}
+    meta = _resolve_session_meta(session_id)
+    if not meta or meta.get("remote_peer"):
+        return missing
+    slug = meta.get("project_slug") or "default"
+    try:
+        if src.startswith("file://"):
+            uri = urlsplit(src)
+            if uri.netloc not in ("", "localhost") or not uri.path.startswith("/"):
+                return missing
+            src = uri.path
+        src = unquote(src)
+        if not src or "\x00" in src or "://" in src or src.startswith("//"):
+            return missing
+        raw = Path(src).expanduser()
+        directory = paths.session_files_dir(slug, session_id)
+        base = directory.parent.resolve() / directory.name
+        target = (base / raw).resolve()
+        if target.suffix.lower() not in IMAGE_MIME_TYPES:
+            return missing
+        registry = files_mod.get_registry(slug)
+        entry = registry.find_by_path(target)
+        if entry:
+            if entry.get("session_id") != session_id or entry.get("project_slug") != slug:
+                return missing
+        elif not target.is_relative_to(base):
+            return missing
+        if not target.is_file():
+            return missing
+        if entry is None:
+            artifact = art_store.add_artifact(slug, "image", target.name, str(target), session_id)
+            entry = registry.register(
+                target.name, target, session_id=session_id, artifact_id=artifact["id"], require_file=True,
+            )
+        return {"ok": True, "fileId": entry["id"], "name": entry["name"], "mtime": target.stat().st_mtime}
+    except (OSError, RuntimeError, ValueError):
+        # Files can disappear, or a reference can contain a bad symlink.
+        pass
+    return missing
+
+
 @router.post("/api/debug-log")
 async def debug_log_endpoint(data: dict) -> dict:
     """Temporary: frontend drop/upload telemetry for diagnosing WKWebView DnD."""
@@ -524,14 +572,12 @@ _CSP_SANDBOX = (
 )
 
 
-@router.get("/api/files/{file_id}/inline")
-async def file_inline_endpoint(file_id: str) -> Any:
-    """Serve an html file for in-app iframe preview — the SheetViewer twin of
-    the code panel's HtmlPreview. Sandboxed twice on purpose: the CSP header
-    here (opaque origin, no network) AND the iframe attribute in the client.
-    No Content-Disposition so the browser renders instead of downloading."""
-    from starlette.responses import Response as _Resp
+_CSP_INLINE_IMAGE = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
 
+
+@router.get("/api/files/{file_id}/inline")
+async def file_inline_endpoint(file_id: str) -> Response:
+    """Serve registered images for display and HTML for sandboxed iframes."""
     entry = files_mod.get_by_id(file_id)
     if entry is None:
         raise HTTPException(
@@ -541,6 +587,20 @@ async def file_inline_endpoint(file_id: str) -> Any:
     if not p.is_file():
         raise HTTPException(
             status_code=404, detail={"ok": False, "error": "File has been moved or deleted"}
+        )
+    if image_mime := IMAGE_MIME_TYPES.get(p.suffix.lower()):
+        # An SVG can also be opened as a document. Keep scripts and external
+        # resources blocked there, while allowing embedded images and styles.
+        return FileResponse(
+            p,
+            media_type=image_mime,
+            filename=entry.get("name") or p.name,
+            content_disposition_type="inline",
+            headers={
+                "Content-Security-Policy": _CSP_INLINE_IMAGE,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-cache",
+            },
         )
     if entry.get("kind") != "html":
         raise HTTPException(
@@ -553,7 +613,7 @@ async def file_inline_endpoint(file_id: str) -> Any:
         raise HTTPException(
             status_code=404, detail={"ok": False, "error": "File has been moved or deleted"}
         ) from e
-    return _Resp(
+    return Response(
         content=body,
         media_type="text/html; charset=utf-8",
         headers={"Content-Security-Policy": _CSP_SANDBOX, "Cache-Control": "no-store"},
@@ -580,8 +640,6 @@ async def file_download_endpoint(
 ) -> Any:
     """Download the original file (fmt=raw) or export one sheet as CSV
     (fmt=csv — spreadsheet/table kinds only; ``sheet`` selects which)."""
-    from starlette.responses import Response
-
     from ..files import extractors as files_ex
     from ..files import preview as files_preview
 
@@ -598,8 +656,6 @@ async def file_download_endpoint(
             detail={"ok": False, "error": "File has been moved or deleted"},
         )
     if fmt == "raw":
-        from starlette.responses import FileResponse
-
         return FileResponse(
             p,
             filename=entry.get("name") or p.name,

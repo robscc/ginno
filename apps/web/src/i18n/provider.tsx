@@ -318,9 +318,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <LocaleCtx.Provider value={ctx}>
-      {/* timeZone 固定 UTC：仅用于消除 SSG 构建期 use-intl 的
-          ENVIRONMENT_FALLBACK 告警并保证预渲染确定性；当前无日期格式化调用，
-          P3 打磨日期/数字时再按用户时区（settings 或本地时区）接管。 */}
+      {/* UTC 保证静态预渲染确定性。活动时间等本地时间由客户端按系统时区格式化。 */}
       <NextIntlClientProvider
         locale={locale}
         timeZone="UTC"

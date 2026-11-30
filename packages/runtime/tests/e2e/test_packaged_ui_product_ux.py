@@ -700,7 +700,7 @@ def test_file_viewer_distinguishes_image_decode_http_and_missing(app, tmp_path, 
         window.missingImageEvents = [];
         window.addEventListener('ginno:file-missing', event => window.missingImageEvents.push(event.detail.fileId));
     }''')
-    damaged_url, valid_url = [f'/api/files/{entry["id"]}/download' for entry in entries]
+    damaged_url, valid_url = [f'/api/files/{entry["id"]}/inline' for entry in entries]
     requests = []
     page.on('request', lambda req: requests.append(urlsplit(req.url).path)
             if urlsplit(req.url).path in (damaged_url, valid_url) else None)
@@ -749,6 +749,12 @@ def test_file_viewer_distinguishes_image_decode_http_and_missing(app, tmp_path, 
     expect(image).to_be_visible()
     expect(image).to_have_js_property('naturalWidth', 1)
     assert requests == [damaged_url] * 4 + [valid_url] and missing() == [entries[0]['id']]
+    download_url = f'/api/files/{entries[1]["id"]}/download'
+    with page.expect_response(lambda res: urlsplit(res.url).path == download_url) as original:
+        with page.expect_download() as download:
+            viewer.get_by_title('Download original file', exact=True).click()
+    assert original.value.headers['content-disposition'].startswith('attachment;')
+    assert download.value.path().read_bytes() == pixel
     record_property('image_outcomes', json.dumps({
         'corrupt': {'status': 200, 'bytes': len(damaged), 'missing_events': 0},
         'http404': {'missing_events': 0}, 'disconnect': {'missing_events': 0},

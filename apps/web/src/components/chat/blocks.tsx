@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { RotateCw, Link2, FileText, Workflow, Server } from "lucide-react";
 import { FileTypeIcon } from "./blocks/FileTypeIcon";
 import { useTranslations } from "next-intl";
 import { Markdown } from "./Markdown";
+import { MarkdownImageScope } from "./MarkdownImage";
 import { cn } from "@/lib/utils";
 import type { MarkdownFileTarget } from "@/lib/codePaths";
 import { fmtTokens } from "@/lib/format";
@@ -391,6 +392,7 @@ function useMcpToolsWithUi(): Record<string, McpToolUiInfo> {
 export function InnerBlocks({
   blocks,
   streaming,
+  imageSessionId,
   onFileLink,
   offline = false,
   parked = false,
@@ -402,6 +404,7 @@ export function InnerBlocks({
 }: {
   blocks: Block[];
   streaming?: boolean;
+  imageSessionId?: string | null;
   onFileLink?: (target: MarkdownFileTarget) => void;
   offline?: boolean;
   parked?: boolean;
@@ -414,6 +417,20 @@ export function InnerBlocks({
 }) {
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; }, []);
+  const [inlineImages, setInlineImages] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const trackLoaded = useCallback((fileId: string) => {
+    setInlineImages(previous => new Map(previous).set(fileId, (previous.get(fileId) ?? 0) + 1));
+    return () => setInlineImages(previous => {
+      const next = new Map(previous);
+      const count = (previous.get(fileId) ?? 0) - 1;
+      if (count > 0) next.set(fileId, count);
+      else next.delete(fileId);
+      return next;
+    });
+  }, []);
+  const imageScope = useMemo(() => imageSessionId ? {
+    sessionId: imageSessionId, streaming: !!streaming, trackLoaded,
+  } : null, [imageSessionId, streaming, trackLoaded]);
   const result: React.ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -473,10 +490,11 @@ export function InnerBlocks({
     }
     const last = i === contentEnd;
     if (b.kind === "image") {
-      // Group consecutive images into one gallery.
+      // Keep the automatic gallery until any matching inline image decodes.
       const images: ChatImageSource[] = [];
       while (i < blocks.length && blocks[i].kind === "image") {
-        images.push(chatImageSource(blocks[i] as Extract<Block, { kind: "image" }>));
+        const image = blocks[i] as Extract<Block, { kind: "image" }>;
+        if (!image.fileId || !inlineImages.has(image.fileId)) images.push(chatImageSource(image));
         i++;
       }
       out.push(<ImageGallery key={key++} images={images} />);
@@ -583,11 +601,11 @@ export function InnerBlocks({
     i++;
   }
   return (
-    <>
+    <MarkdownImageScope.Provider value={imageScope}>
       {result}
       {tmBlock && <TurnMetaLine key="tm" block={tmBlock} />}
       {dsResult && <DevSwapResultLine key="dsr" block={dsResult} />}
-    </>
+    </MarkdownImageScope.Provider>
   );
 }
 

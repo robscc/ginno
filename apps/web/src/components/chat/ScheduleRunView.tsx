@@ -360,6 +360,7 @@ export function ScheduleRunView({ run: snapshot }: { run: ScheduleRun }) {
                     agentName={m.agentId ?? undefined}
                     blocks={m.blocks}
                     turnId={m.turnId}
+                    sessionKey={viewSessionId}
                     // 只读回放：问题卡固定渲染为禁用态，不提供作答通道。
                     questionLive={false}
                   />

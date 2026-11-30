@@ -189,7 +189,7 @@ function ImageGroupRow({
             return fileId ? (
               <img
                 key={a.id}
-                src={`${api.fileDownloadUrl(fileId)}?t=${a.created ?? 0}`}
+                src={api.fileInlineUrl(fileId, a.created)}
                 alt={a.name}
                 title={a.name}
                 className="h-7 w-9 rounded border border-line/60 object-cover"

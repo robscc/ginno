@@ -208,11 +208,21 @@ def test_configure_magpie_image_model_and_render_result(tmp_path, monkeypatch, m
             row, = rows
             assert row["model"] == IMAGE_MODEL and row["turn_id"] == done["turn_id"]
             assert {key: row[key] for key in IMAGE_TOKENS} == IMAGE_TOKENS
-            image = page.locator('[data-find-row] img[src*="/api/files/"][src*="/download"]')
+            image = page.locator('[data-find-row] img[src*="/api/files/"][src*="/inline"]')
             expect(image).to_have_count(1)
             expect(image).to_be_visible()
+            expect(image).to_have_js_property("naturalWidth", 1)
             src = image.get_attribute("src")
-            assert page.request.get(src).body() == PNG
+            preview_url = image.evaluate("img => img.currentSrc")
+            preview_tab = browser.new_page()
+            try:
+                response = preview_tab.goto(preview_url)
+                assert response.status == 200 and response.body() == PNG
+                assert response.headers["content-type"] == "image/png"
+                assert response.headers["content-disposition"].startswith("inline;")
+                expect(preview_tab.locator("img")).to_have_js_property("naturalWidth", 1)
+            finally:
+                preview_tab.close()
             assert [body for path, body in traffic if path == "/v1/images/generations"] == [
                 {"model": IMAGE_MODEL, "prompt": "A blue circle", "n": 1},
             ]
@@ -280,6 +290,7 @@ IMAGE_SAVE_BRIDGE = r"""
       if (!cmd.startsWith('image_save_')) return null;
       if (cmd === 'image_save_folder') {
         window.imageSaveCalls.push({cmd, ...args});
+        if (window.imageSaveOldShell) throw 'Command image_save_folder not found';
         candidate = args.choose ? '/fixture/Project assets' : last;
         return {id: ++next, path: candidate};
       }
@@ -339,7 +350,7 @@ def test_desktop_chat_image_save_selected_directory_and_conflicts(tmp_path, monk
             composer.press("Enter")
             expect(page.get_by_text("Image is ready.", exact=True)).to_be_visible(timeout=20_000)
 
-            image = page.locator('img[src*="/api/files/"][src*="/download"]')
+            image = page.locator('img[src*="/api/files/"][src*="/inline"]')
             expect(image).to_have_count(1)
             thumb = image.locator("..")
             menu = page.get_by_role("menu", name="Image actions")
@@ -350,6 +361,16 @@ def test_desktop_chat_image_save_selected_directory_and_conflicts(tmp_path, monk
             name = save_dialog.get_by_role("textbox", name="File name")
             thumb.click(button="right")
             expect(save_image).to_be_focused()
+            page.evaluate("window.imageSaveOldShell = true")
+            save_image.click()
+            expect(save_dialog.get_by_role("alert")).to_contain_text("Quit Ginno completely and reopen the updated app.")
+            expect(folder).to_be_disabled()
+            expect(save).to_be_disabled()
+            page.keyboard.press("Escape")
+            expect(save_dialog).to_have_count(0)
+            page.evaluate("window.imageSaveOldShell = false")
+
+            thumb.press("Shift+F10")
             save_image.click()
             expect(folder).to_contain_text("/fixture/Pictures")
             folder.click()

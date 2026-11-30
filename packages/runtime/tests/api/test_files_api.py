@@ -237,6 +237,103 @@ def test_list_files_scoped_by_session(client, sid, patch_build_model, tmp_path):
 # download / export
 # --------------------------------------------------------------------------
 
+@pytest.mark.parametrize(("filename", "body", "mime"), [
+    ("流程图.PNG", bytes.fromhex(
+        "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+        "1f15c4890000000d49444154789c626001000000ffff030000060005"
+        "57bfabd40000000049454e44ae426082"
+    ), "image/png"),
+    ("流程图.svg", b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+     "image/svg+xml"),
+], ids=["png", "svg"])
+def test_registered_image_serves_inline_and_download(client, sid, filename, body, mime):
+    upload = client.post(
+        "/api/files",
+        data={"session_id": sid},
+        files={"file": (filename, body, "application/octet-stream")},
+    )
+    assert upload.status_code == 200
+    entry = upload.json()["file"]
+    route = f"/api/files/{entry['id']}"
+    preview = client.get(f"{route}/inline")
+    assert preview.status_code == 200
+    assert preview.content == body
+    assert preview.headers["content-type"] == mime
+    assert preview.headers["content-disposition"].startswith("inline; filename*=")
+    assert preview.headers["x-content-type-options"] == "nosniff"
+    assert preview.headers["content-security-policy"].split("; ")[0] == "sandbox"
+
+    download = client.get(f"{route}/download")
+    assert download.status_code == 200
+    assert download.content == body
+    assert download.headers["content-disposition"].startswith("attachment;")
+
+    Path(entry["path"]).unlink()
+    missing = client.get(f"{route}/inline")
+    assert missing.status_code == 404
+    assert missing.json() == {"ok": False, "error": "File has been moved or deleted"}
+
+
+def test_resolve_markdown_image_matches_registered_and_relative_paths(client, sid):
+    from ginno_runtime import paths
+    from ginno_runtime.files import get_registry
+
+    image = paths.session_files_dir("default", sid) / "流程图 #1.png"
+    image.write_bytes(b"fixture image")
+    endpoint = "/api/files/resolve-image"
+    registry = get_registry("default")
+    expected_id = None
+    for src in ("流程图%20%231.png", str(image).replace("#", "%23"), image.as_uri()):
+        response = client.post(endpoint, json={"session_id": sid, "src": src})
+        assert response.status_code == 200
+        entry = response.json()
+        assert entry["ok"] and entry["name"] == image.name
+        expected_id = expected_id or entry["fileId"]
+        assert entry["fileId"] == expected_id
+        assert entry["mtime"] == image.stat().st_mtime
+    assert registry.get(expected_id)["session_id"] == sid
+    assert len(registry.list_session(sid)) == 1
+
+    image.unlink()
+    assert client.post(endpoint, json={"session_id": sid, "src": str(image)}).json() == {"ok": False}
+
+
+def test_resolve_markdown_image_limits_automatic_file_access(client, sid, tmp_path):
+    from ginno_runtime import paths
+    from ginno_runtime.files import get_registry
+
+    base = paths.session_files_dir("default", sid)
+    outside = tmp_path / "external.png"
+    outside.write_bytes(b"fixture image")
+    (base / "escape.png").symlink_to(outside)
+    registry = get_registry("default")
+    workspace_image = tmp_path / "ws" / "registered.png"
+    workspace_image.write_bytes(b"fixture image")
+    own = registry.register(workspace_image.name, workspace_image, session_id=sid)
+    other = tmp_path / "other-session.png"
+    other.write_bytes(b"fixture image")
+    registry.register(other.name, other, session_id="another-session")
+    fake_image = base / "report.txt"
+    fake_image.write_bytes(b"not an image")
+    endpoint = "/api/files/resolve-image"
+
+    for blocked in (str(outside), "escape.png", str(other), str(fake_image),
+                    "https://example.com/image.png", "file://some-host/image.png"):
+        assert client.post(endpoint, json={"session_id": sid, "src": blocked}).json() == {"ok": False}
+    allowed = client.post(endpoint, json={"session_id": sid, "src": str(workspace_image)}).json()
+    assert allowed["ok"] and allowed["fileId"] == own["id"]
+    assert len(registry.list_all()) == 2
+
+
+def test_inline_rejects_non_previewable_file(client, sid):
+    upload = client.post(
+        "/api/files", data={"session_id": sid}, files={"file": ("table.csv", b"a,b\n", "text/csv")},
+    )
+    assert upload.status_code == 200
+    response = client.get(f"/api/files/{upload.json()['file']['id']}/inline")
+    assert response.status_code == 415
+
+
 def test_download_raw_returns_original_bytes(client, sid):
     body = "名称,金额\n甲,1\n".encode()
     up = client.post(

@@ -32,6 +32,7 @@
       "copied": "Copied ✓",
       "openLink": "Open {target}",
       "openFileLink": "Open {target} in the code panel",
+      "imageUnavailable": "Image unavailable",
       "mermaid": {
         "generating": "rendering diagram…",
         "renderFailed": "Diagram render failed",

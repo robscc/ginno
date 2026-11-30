@@ -238,10 +238,25 @@ export function fileDownloadUrl(
   return `${BASE}/files/${fileId}/download${q ? `?${q}` : ""}`;
 }
 
-// Sandbox-rendered html preview for the FileViewer iframe (mirrors the code
-// panel's HtmlPreview): CSP header server-side + sandbox attr client-side.
-export function fileInlineUrl(fileId: string) {
-  return `${BASE}/files/${fileId}/inline`;
+type ResolvedSessionImage = { fileId: string; name: string; mtime: number };
+const resolvingImages = new Map<string, Promise<ResolvedSessionImage | null>>();
+
+export function resolveSessionImage(sessionId: string, src: string) {
+  const body = JSON.stringify({ session_id: sessionId, src });
+  const pending = resolvingImages.get(body);
+  if (pending) return pending;
+  const request = json<({ ok: true } & ResolvedSessionImage) | { ok: false }>(
+    `${BASE}/files/resolve-image`, { method: "POST", headers: H, body },
+  ).then(result => result.ok ? result : null, () => null)
+    .finally(() => resolvingImages.delete(body));
+  resolvingImages.set(body, request);
+  return request;
+}
+
+// Registered image or sandboxed HTML preview, with an optional file version.
+export function fileInlineUrl(fileId: string, version?: number) {
+  const query = version === undefined ? "" : `?t=${version}`;
+  return `${BASE}/files/${fileId}/inline${query}`;
 }
 
 type FileActionReason = "fileUnregistered" | "fileMoved" | "launcherFailed" |
@@ -300,11 +315,11 @@ const fileRequestHeaders = () => ({ "X-Ginno-Language": currentLocale() });
 
 type FileDownloadOptions = { fmt?: "raw" | "csv"; sheet?: string };
 
-async function fetchFileDownload(
-  fileId: string, opts?: FileDownloadOptions, signal?: AbortSignal,
+async function fetchFileResource(
+  fileId: string, url: string, signal?: AbortSignal,
 ): Promise<{ ok: true; response: Response } | FileActionFailure> {
   try {
-    const res = await fetch(fileDownloadUrl(fileId, opts), {
+    const res = await fetch(url, {
       headers: fileRequestHeaders(), signal, cache: "no-store",
     });
     if (!res.ok) return fileActionFailure(fileId, res.status, await readFileResponse(res));
@@ -323,9 +338,10 @@ async function fetchFileDownload(
 }
 
 export async function readImageFile(
-  fileId: string, signal: AbortSignal,
+  fileId: string, signal: AbortSignal, purpose: "preview" | "download",
 ): Promise<{ ok: true; blob: Blob } | FileActionFailure> {
-  const result = await fetchFileDownload(fileId, undefined, signal);
+  const url = purpose === "preview" ? fileInlineUrl(fileId) : fileDownloadUrl(fileId);
+  const result = await fetchFileResource(fileId, url, signal);
   if (!result.ok) return result;
   try {
     return { ok: true, blob: await result.response.blob() };
@@ -341,7 +357,7 @@ export async function downloadFile(
   fallbackName: string,
   opts: FileDownloadOptions = {},
 ): Promise<{ ok: true } | FileActionFailure> {
-  const result = await fetchFileDownload(fileId, opts);
+  const result = await fetchFileResource(fileId, fileDownloadUrl(fileId, opts));
   if (!result.ok) return result;
   try {
     const res = result.response;

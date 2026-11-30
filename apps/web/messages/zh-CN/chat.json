@@ -513,7 +513,8 @@
         "imageTooLarge": "图片超过 64 MiB 的保存上限。",
         "cannotReplace": "已有同名项目不是普通文件，请改名或保留两份。",
         "tooManyCopies": "找不到可用的副本名称，请换一个文件名。",
-        "revealFailed": "无法在 Finder 中显示已保存的图片。"
+        "revealFailed": "无法在 Finder 中显示已保存的图片。",
+        "shellUpdateRequired": "图片另存为需要新版 Ginno 桌面应用。请完全退出后，重新打开更新后的 Ginno。"
       }
     },
     "lightbox": {

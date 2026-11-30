@@ -32,6 +32,7 @@
       "copied": "已复制 ✓",
       "openLink": "打开 {target}",
       "openFileLink": "在代码面板打开 {target}",
+      "imageUnavailable": "图片无法显示",
       "mermaid": {
         "generating": "图形生成中…",
         "renderFailed": "图形渲染失败",

@@ -569,6 +569,10 @@ describe("fileInlineUrl（纯函数）", () => {
   it("返回 /files/{id}/inline", () => {
     expect(fileInlineUrl("file1")).toBe(`${API}/files/file1/inline`);
   });
+
+  it("支持按文件版本刷新图片", () => {
+    expect(fileInlineUrl("file1", 123.45)).toBe(`${API}/files/file1/inline?t=123.45`);
+  });
 });
 
 describe("downloadFile（浏览器侧保存，DOM 桩 + 假定时器）", () => {

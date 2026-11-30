@@ -7,12 +7,13 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslations } from "next-intl";
 import { FileText } from "lucide-react";
@@ -20,6 +21,7 @@ import { openLinkExternal } from "@/lib/runtime";
 import { splitFrontmatter, type FrontmatterEntry } from "@/lib/markdownFrontmatter";
 import { parseMarkdownFileTarget, type MarkdownFileTarget } from "@/lib/codePaths";
 import { MermaidBlock } from "./MermaidBlock";
+import { MarkdownImage } from "./MarkdownImage";
 import { attachLiveTyping } from "./liveTyping";
 
 // Obsidian-style [[target]] / [[target|alias]] / [[target#heading]]. Turned into
@@ -223,6 +225,159 @@ export const Markdown = memo(function Markdown({
       </CodeBlock>
     );
   }, [highlight, onHighlightReady, streaming]);
+  // Keep parsed Markdown nodes mounted as new text arrives. Stateful images
+  // should keep their lookup and decoded bytes when the next token renders.
+  const components = useMemo<Components>(() => ({
+    code({ children }) {
+      // Inline code only — block code is handled by the pre override above.
+      return (
+        <code className="break-all rounded border border-line bg-card2/70 px-1 py-0.5 font-mono text-[0.85em] text-[rgb(var(--inline-code))]">
+          {children}
+        </code>
+      );
+    },
+    p({ children }) {
+      return <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{children}</p>;
+    },
+    a({ href, children }) {
+      if (onWikilink && href && href.startsWith("#wl:")) {
+        const target = decodeURIComponent(href.slice(4));
+        return (
+          <button
+            type="button"
+            onClick={() => onWikilink(target)}
+            title={t("markdown.openLink", { target })}
+            className="rounded bg-violet/15 px-1 py-0.5 text-violet underline decoration-violet/40 underline-offset-2 transition-colors hover:bg-violet/25 hover:decoration-violet"
+          >
+            {children}
+          </button>
+        );
+      }
+      const file = onFileLink ? parseMarkdownFileTarget(href) : null;
+      if (file && onFileLink) {
+        const location = file.line ? `${file.path}:${file.line}` : file.path;
+        return (
+          <button
+            type="button"
+            onClick={() => onFileLink(file)}
+            title={t("markdown.openFileLink", { target: location })}
+            className="inline rounded bg-card2/80 px-1 py-px text-left text-txt underline decoration-line2 underline-offset-2 transition-colors hover:text-violet hover:decoration-violet"
+          >
+            <FileText aria-hidden className="mr-1 inline h-3 w-3 align-[-2px] text-muted" />
+            {children}
+          </button>
+        );
+      }
+      return (
+        <a
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => {
+            // WKWebView ignores target=_blank — hand http(s) links to the
+            // sidecar, which opens the OS default browser (same route the
+            // SourcesBlock citations use). Non-http schemes (mailto: …)
+            // keep the default anchor behavior.
+            if (href && /^https?:\/\//i.test(href)) {
+              e.preventDefault();
+              const localPreview = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?:[/?#]|$)/i.test(href);
+              openLinkExternal(href, localPreview);
+            }
+          }}
+          className="text-violet underline decoration-violet/40 underline-offset-2 transition-colors hover:decoration-violet"
+        >
+          {children}
+        </a>
+      );
+    },
+    ul({ className, children }) {
+      if (className?.includes("contains-task-list")) {
+        return <ul className="my-2 space-y-1.5">{children}</ul>;
+      }
+      return <ul className="my-2 list-disc space-y-1 pl-5 marker:text-faint">{children}</ul>;
+    },
+    ol({ children }) {
+      return <ol className="my-2 list-decimal space-y-1 pl-5 marker:text-faint">{children}</ol>;
+    },
+    li({ className, children }) {
+      if (className?.includes("task-list-item")) {
+        // GFM task item: first child is a disabled checkbox input.
+        const kids = Children.toArray(children);
+        const box = kids.find(
+          (k) => isValidElement(k) && (k.props as { type?: string }).type === "checkbox",
+        ) as ReactElement<{ checked?: boolean }> | undefined;
+        const checked = !!box?.props?.checked;
+        const rest = kids.filter((k) => k !== box);
+        return (
+          <li className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              checked={checked}
+              readOnly
+              className="mt-[3px] h-3.5 w-3.5 shrink-0 cursor-default rounded accent-violet"
+            />
+            <span className={checked ? "leading-relaxed text-muted line-through" : "leading-relaxed"}>
+              {rest}
+            </span>
+          </li>
+        );
+      }
+      return <li className="leading-relaxed">{children}</li>;
+    },
+    table({ children }) {
+      return (
+        <div className="my-3 overflow-x-auto rounded-lg border border-line">
+          <table className="w-full border-collapse text-[13px]">{children}</table>
+        </div>
+      );
+    },
+    thead({ children }) {
+      return <thead className="bg-card2/60">{children}</thead>;
+    },
+    th({ children }) {
+      return (
+        <th className="border-b border-line px-3 py-1.5 text-left font-semibold text-txt">
+          {children}
+        </th>
+      );
+    },
+    td({ children }) {
+      return <td className="border-b border-line/60 px-3 py-1.5 text-muted">{children}</td>;
+    },
+    blockquote({ children }) {
+      return (
+        <blockquote className="my-2 border-l-2 border-violet/50 pl-3 text-muted">
+          {children}
+        </blockquote>
+      );
+    },
+    h1({ children }) {
+      return <h1 className="mb-2 mt-4 text-lg font-bold first:mt-0">{children}</h1>;
+    },
+    h2({ children }) {
+      // NOTE: text-[1rem], NOT text-base — the custom `base` color shadows
+      // Tailwind's `base` font-size keyword, so `text-base` also emits
+      // color:var(--base), painting the heading the background color
+      // (invisible in dark & light). Arbitrary size dodges the collision.
+      return <h2 className="mb-2 mt-4 text-[1rem] font-bold first:mt-0">{children}</h2>;
+    },
+    h3({ children }) {
+      return <h3 className="mb-1.5 mt-3 text-sm font-semibold first:mt-0">{children}</h3>;
+    },
+    h4({ children }) {
+      return <h4 className="mb-1 mt-2 text-sm font-semibold first:mt-0">{children}</h4>;
+    },
+    hr() {
+      return <hr className="my-3 border-line" />;
+    },
+    img: MarkdownImage,
+    strong({ children }) {
+      return <strong className="font-semibold text-txt">{children}</strong>;
+    },
+    del({ children }) {
+      return <del className="text-muted">{children}</del>;
+    },
+  }), [onFileLink, onWikilink, t]);
   // Frontmatter（Obsidian 属性块）：剥离正文交给属性条渲染——预览窗/知识库
   // 页阅读视图里的 .md 原文以 `---\ntitle: …` 开头时，YAML 不再被当正文裸奔。
   const { body: fmBody, entries: fmEntries } = splitFrontmatter(text);
@@ -247,171 +402,9 @@ export const Markdown = memo(function Markdown({
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={highlight ? [() => highlight] : []}
-        components={{
-          pre: renderPre,
-          code({ children }) {
-            // Inline code only — block code is handled by the pre override above.
-            return (
-              <code className="break-all rounded border border-line bg-card2/70 px-1 py-0.5 font-mono text-[0.85em] text-[rgb(var(--inline-code))]">
-                {children}
-              </code>
-            );
-          },
-          p({ children }) {
-            return <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{children}</p>;
-          },
-          a({ href, children }) {
-            if (onWikilink && href && href.startsWith("#wl:")) {
-              const target = decodeURIComponent(href.slice(4));
-              return (
-                <button
-                  type="button"
-                  onClick={() => onWikilink(target)}
-                  title={t("markdown.openLink", { target })}
-                  className="rounded bg-violet/15 px-1 py-0.5 text-violet underline decoration-violet/40 underline-offset-2 transition-colors hover:bg-violet/25 hover:decoration-violet"
-                >
-                  {children}
-                </button>
-              );
-            }
-            const file = onFileLink ? parseMarkdownFileTarget(href) : null;
-            if (file && onFileLink) {
-              const location = file.line ? `${file.path}:${file.line}` : file.path;
-              return (
-                <button
-                  type="button"
-                  onClick={() => onFileLink(file)}
-                  title={t("markdown.openFileLink", { target: location })}
-                  className="inline rounded bg-card2/80 px-1 py-px text-left text-txt underline decoration-line2 underline-offset-2 transition-colors hover:text-violet hover:decoration-violet"
-                >
-                  <FileText aria-hidden className="mr-1 inline h-3 w-3 align-[-2px] text-muted" />
-                  {children}
-                </button>
-              );
-            }
-            return (
-              <a
-                href={href}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => {
-                  // WKWebView ignores target=_blank — hand http(s) links to the
-                  // sidecar, which opens the OS default browser (same route the
-                  // SourcesBlock citations use). Non-http schemes (mailto: …)
-                  // keep the default anchor behavior.
-                  if (href && /^https?:\/\//i.test(href)) {
-                    e.preventDefault();
-                    const localPreview = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?:[/?#]|$)/i.test(href);
-                    openLinkExternal(href, localPreview);
-                  }
-                }}
-                className="text-violet underline decoration-violet/40 underline-offset-2 transition-colors hover:decoration-violet"
-              >
-                {children}
-              </a>
-            );
-          },
-          ul({ className, children }) {
-            if (className?.includes("contains-task-list")) {
-              return <ul className="my-2 space-y-1.5">{children}</ul>;
-            }
-            return <ul className="my-2 list-disc space-y-1 pl-5 marker:text-faint">{children}</ul>;
-          },
-          ol({ children }) {
-            return <ol className="my-2 list-decimal space-y-1 pl-5 marker:text-faint">{children}</ol>;
-          },
-          li({ className, children }) {
-            if (className?.includes("task-list-item")) {
-              // GFM task item: first child is a disabled checkbox input.
-              const kids = Children.toArray(children);
-              const box = kids.find(
-                (k) => isValidElement(k) && (k.props as { type?: string }).type === "checkbox",
-              ) as ReactElement<{ checked?: boolean }> | undefined;
-              const checked = !!box?.props?.checked;
-              const rest = kids.filter((k) => k !== box);
-              return (
-                <li className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    readOnly
-                    className="mt-[3px] h-3.5 w-3.5 shrink-0 cursor-default rounded accent-violet"
-                  />
-                  <span className={checked ? "leading-relaxed text-muted line-through" : "leading-relaxed"}>
-                    {rest}
-                  </span>
-                </li>
-              );
-            }
-            return <li className="leading-relaxed">{children}</li>;
-          },
-          table({ children }) {
-            return (
-              <div className="my-3 overflow-x-auto rounded-lg border border-line">
-                <table className="w-full border-collapse text-[13px]">{children}</table>
-              </div>
-            );
-          },
-          thead({ children }) {
-            return <thead className="bg-card2/60">{children}</thead>;
-          },
-          th({ children }) {
-            return (
-              <th className="border-b border-line px-3 py-1.5 text-left font-semibold text-txt">
-                {children}
-              </th>
-            );
-          },
-          td({ children }) {
-            return <td className="border-b border-line/60 px-3 py-1.5 text-muted">{children}</td>;
-          },
-          blockquote({ children }) {
-            return (
-              <blockquote className="my-2 border-l-2 border-violet/50 pl-3 text-muted">
-                {children}
-              </blockquote>
-            );
-          },
-          h1({ children }) {
-            return <h1 className="mb-2 mt-4 text-lg font-bold first:mt-0">{children}</h1>;
-          },
-          h2({ children }) {
-            // NOTE: text-[1rem], NOT text-base — the custom `base` color shadows
-            // Tailwind's `base` font-size keyword, so `text-base` also emits
-            // color:var(--base), painting the heading the background color
-            // (invisible in dark & light). Arbitrary size dodges the collision.
-            return <h2 className="mb-2 mt-4 text-[1rem] font-bold first:mt-0">{children}</h2>;
-          },
-          h3({ children }) {
-            return <h3 className="mb-1.5 mt-3 text-sm font-semibold first:mt-0">{children}</h3>;
-          },
-          h4({ children }) {
-            return <h4 className="mb-1 mt-2 text-sm font-semibold first:mt-0">{children}</h4>;
-          },
-          hr() {
-            return <hr className="my-3 border-line" />;
-          },
-          img({ src, alt }) {
-            // 裸相对文件名（AI 手写产物引用，如 ![帧②](v3-l-f2.png)）：history
-            // 侧由后端 messages_ui 改写成 fileId 图块；live 流式半截帧里没有
-            // 可加载 URL——按页面 URL 解析必 404（811b… 会话四占位块报障，
-            // 2026-11-21）。渲染成 alt 占位文本，不渲染 broken <img>。
-            if (src && !/^(https?:|data:|blob:|\/)/.test(src)) {
-              return (
-                <span className="my-1 inline-flex items-center gap-1 rounded-md border border-line2 bg-card px-2 py-1 text-xs text-muted">
-                  🖼 {alt || src}
-                </span>
-              );
-            }
-            return <img src={src} alt={alt || ""} className="my-2 max-h-72 rounded-lg border border-line" />;
-          },
-          strong({ children }) {
-            return <strong className="font-semibold text-txt">{children}</strong>;
-          },
-          del({ children }) {
-            return <del className="text-muted">{children}</del>;
-          },
-        }}
+        urlTransform={(url, key, node) => key === "src" && node.tagName === "img" && url.startsWith("file://")
+          ? url : defaultUrlTransform(url)}
+        components={{ ...components, pre: renderPre }}
       >
         {src}
       </ReactMarkdown>

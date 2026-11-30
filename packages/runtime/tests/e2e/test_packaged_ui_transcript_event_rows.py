@@ -650,6 +650,29 @@ def test_context_activity_is_separate_from_search_and_transcript(app):
     expect(page.get_by_text("No hits", exact=True)).to_be_visible()
 
 
+@pytest.mark.parametrize(("zone", "label"), [
+    ("Asia/Shanghai", "Nov 30, 1:59 PM"),
+    ("America/Los_Angeles", "Nov 29, 9:59 PM"),
+])
+def test_context_activity_shows_local_time(app, zone, label):
+    page, port, sid = app
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Emulation.setTimezoneOverride", {"timezoneId": zone})
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    at = datetime(2026, 11, 30, 5, 59, tzinfo=timezone.utc).timestamp()
+    send_frame(page, sid, "context.microcompacted", activity=[{
+        "id": "local-time-cleanup", "kind": "tool_cleanup", "count": 10, "at": at,
+    }])
+    ring = page.get_by_test_id("context-activity-button")
+    expect(ring.get_by_test_id("context-activity-unread")).to_be_visible()
+    ring.click()
+    stamp = page.get_by_test_id("context-activity-panel").locator("time")
+    expect(stamp).to_have_attribute("datetime", "2026-11-30T05:59:00.000Z")
+    expect(stamp).to_have_text(label)
+
+
 def test_pin_keeps_context_activity_out_of_its_transcript(app):
     from ginno_runtime.context_activity import record
 
@@ -1304,7 +1327,7 @@ def test_following_latest_handles_image_arriving_after_the_stream_frame(app, tmp
     save_long_transcript(sid)
     image_path = tmp_path / "late-image.png"
     Image.new("RGB", (120, 360), "blue").save(image_path)
-    image_url = "**/api/files/late-image-fixture/download"
+    image_url = "**/api/files/late-image-fixture/inline"
     held = []
     page.route(image_url, lambda route: held.append(route), times=1)
     capture_socket(page)
@@ -1324,7 +1347,7 @@ def test_following_latest_handles_image_arriving_after_the_stream_frame(app, tmp
     page.clock.run_for(300)
     before = scroll.evaluate("el => el.scrollHeight")
     held[0].fulfill(status=200, content_type="image/png", path=str(image_path))
-    image = scroll.locator('img[src*="/late-image-fixture/download"]')
+    image = scroll.locator('img[src*="/late-image-fixture/inline"]')
     expect_transcript_bottom(page, image)
     assert image.evaluate("el => el.naturalHeight") == 360
     assert scroll.evaluate("el => el.scrollHeight") >= before + 100

@@ -324,7 +324,7 @@ parkedTurn?: boolean;
 isTail?: boolean;
   /** 本气泡是否为最新 turn（透传 InnerBlocks → ToolBlock，历史 diff 默认收起） */
   isLatestTurn?: boolean;
-/** 当前会话 id：dev-swap 进度行/结果落块的会话门控（§4.5 B 会话不打扰）。 */
+/** 消息归属的会话，用于正文图片解析和 dev-swap 进度展示。 */
 sessionKey?: string | null;
 onFileLink?: (target: import("@/lib/codePaths").MarkdownFileTarget) => void;
 onInspectProcess?: () => void;
@@ -502,6 +502,7 @@ return (
         {(hasInner || streaming) && (
           <InnerBlocks
             blocks={hasInner ? blocks : []}
+            imageSessionId={sessionKey}
             foldProcess
             onInspectProcess={onInspectProcess}
             streaming={streaming}
