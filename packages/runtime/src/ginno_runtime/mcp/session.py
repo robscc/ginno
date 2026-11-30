@@ -19,7 +19,7 @@ from typing import Annotated, Any, BinaryIO, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 
 from .. import jsonx, paths, server_shared as shared
 from .naming import session_tool_name
@@ -35,6 +35,24 @@ _CREDENTIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _NAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 _RESERVED_HEADERS = {"host", "origin", "cookie", "connection", "transfer-encoding", "accept",
                      "proxy-authorization", "upgrade", "te", "trailer", "expect"}
+_RESERVED_HEADER_PREFIXES = ("content-", "mcp-", "sec-", "proxy-")
+
+
+def _normalize_request_headers(headers: dict[str, str]) -> dict[str, str]:
+    normalized = {name.lower(): value for name, value in headers.items()}
+    if len(normalized) != len(headers):
+        raise ValueError("duplicate header names")
+    return normalized
+
+
+RequestHeaders = Annotated[
+    dict[
+        Annotated[str, StringConstraints(pattern=_HEADER.pattern)],
+        Annotated[str, StringConstraints(max_length=512, pattern=r"^[\x20-\x7E]*$")],
+    ],
+    Field(max_length=16, json_schema_extra={"additionalProperties": False}),
+    AfterValidator(_normalize_request_headers),
+]
 
 
 class SessionMCPServer(BaseModel):
@@ -43,6 +61,10 @@ class SessionMCPServer(BaseModel):
     name: str = Field(pattern=_NAME, description="Name in the local trust policy.")
     transport: Literal["streamable-http", "http"]
     url: str = Field(min_length=1, max_length=2048, description="Exact approved URL, without credentials, query or fragment.")
+    request_headers: RequestHeaders = Field(
+        default_factory=dict, repr=False,
+        description="Non-credential HTTP headers explicitly allowed by the endpoint's local trust grant.",
+    )
 
     @field_validator("url")
     @classmethod
@@ -103,6 +125,7 @@ class SessionMCPError(RuntimeError):
 class ServerRef(BaseModel):
     name: Annotated[str, StringConstraints(pattern=_NAME)]
     endpoint_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+    request_headers: RequestHeaders = Field(default_factory=dict, repr=False)
 
 
 class ServerStatus(BaseModel):
@@ -110,6 +133,9 @@ class ServerStatus(BaseModel):
     state: Literal["connected", "disconnected", "pending"]
     tools: list[str] = Field(default_factory=list, description="Graph-facing tool names before session/agent policy filtering.")
     error: str | None = None
+    request_header_names: list[str] | None = Field(
+        default=None, description="Lowercase names of requested passthrough headers, without their values.",
+    )
 
 
 class SessionMCPStatus(BaseModel):
@@ -220,7 +246,7 @@ def validate_servers(servers: ServerList) -> list[ServerRef]:
         if name in seen:
             raise SessionMCPError(422, "invalid_configuration", [MCPIssue(index=index, field="name", code="duplicate_name")])
         seen.add(name)
-        refs.append(ServerRef(name=name, endpoint_id=_endpoint_id(server.url)))
+        refs.append(ServerRef(name=name, endpoint_id=_endpoint_id(server.url), request_headers=server.request_headers))
     return refs
 
 
@@ -282,19 +308,46 @@ def _read_credential(reference: str, trust_fd: int | None) -> str:
     return value
 
 
-def _http_config(ref: ServerRef, grant: dict, trust_fd: int | None) -> MCPServerConfig:
+def _reserved_header(name: str) -> bool:
+    return name in _RESERVED_HEADERS or name.startswith(_RESERVED_HEADER_PREFIXES)
+
+
+def _check_request_headers(ref: ServerRef, grant: dict, sources: dict, index: int | None) -> None:
+    if not ref.request_headers:
+        return
+    allowlist = grant.get("passthrough_headers", [])
+    allowed = set()
+    if isinstance(allowlist, list) and all(isinstance(name, str) and _HEADER.fullmatch(name) for name in allowlist):
+        allowed = {name.lower() for name in allowlist}
+    credential_names = {name.lower() for name in sources}
+    denied = [
+        MCPIssue(index=index, server=ref.name, field=f"request_headers.{name}", code="header_not_allowed")
+        for name in ref.request_headers
+        if name not in allowed or _reserved_header(name) or name == "authorization" or name in credential_names
+    ]
+    if denied:
+        raise SessionMCPError(422, "header_not_allowed", denied)
+
+
+def _http_config(
+    ref: ServerRef, grant: dict, trust_fd: int | None, *, index: int | None = None,
+) -> MCPServerConfig:
     url = SessionMCPServer(name=ref.name, transport="streamable-http", url=grant.get("url")).url
     sources = grant.get("header_refs", {})
     if not isinstance(sources, dict) or len(sources) > 16:
         raise ValueError
+    _check_request_headers(ref, grant, sources, index)
     headers = {}
     for name, reference in sources.items():
         lower = name.lower()
-        if (not _HEADER.fullmatch(name) or lower in _RESERVED_HEADERS or lower in headers
-                or lower.startswith(("content-", "mcp-", "sec-", "proxy-"))
+        if (not _HEADER.fullmatch(name) or _reserved_header(lower) or lower in headers
                 or not isinstance(reference, str)):
             raise ValueError
         headers[lower] = _read_credential(reference, trust_fd)
+    for name, value in ref.request_headers.items():
+        # Surrounding HTTP whitespace is not part of the field value. Strip
+        # it before passing the value to the HTTP/1.1 serializer.
+        headers.setdefault(name, value.strip(" "))
     return MCPServerConfig(ref.name, "streamable-http", url=url, headers=headers, connect_timeout=CONNECT_TIMEOUT)
 
 
@@ -313,7 +366,7 @@ def _configs_for_grants(
             denied.append(MCPIssue(index=index, field="url", code="endpoint_not_trusted"))
             continue
         try:
-            configs.append(_http_config(ref, grant, trust_fd))
+            configs.append(_http_config(ref, grant, trust_fd, index=index))
         except (OSError, ValueError):
             invalid.append(_invalid_local_grant(index, ref))
     if invalid and (trust_fd is not None or not denied):
@@ -377,10 +430,19 @@ class _SessionServer(_LiveServer):
         super().__init__(cfg)
         self.ref = ref
         self.wrapped: list[Any] = []
-        values = set((cfg.headers or {}).values())
-        values.update(v.split(" ", 1)[1] for v in tuple(values) if v.lower().startswith(("bearer ", "basic ")))
-        values.update(jsonx.dumps(v)[1:-1] for v in tuple(values))
-        self._secrets = sorted(values, key=len, reverse=True)
+        credentials = {value for name, value in (cfg.headers or {}).items() if name not in ref.request_headers}
+        credentials.update(v.split(" ", 1)[1] for v in tuple(credentials) if v.lower().startswith(("bearer ", "basic ")))
+        credentials.update(jsonx.dumps(v)[1:-1] for v in tuple(credentials))
+        self._secrets = sorted(credentials, key=len, reverse=True)
+        traces = {value for name, value in (cfg.headers or {}).items() if name in ref.request_headers and value}
+        traces.update(jsonx.dumps(v)[1:-1] for v in tuple(traces))
+        self._trace_values = sorted(traces, key=len, reverse=True)
+        # Check the upstream tool name before exposing it in MCP status.
+        # A trace such as "name" can match a structural key in every schema.
+        alternatives = "|".join(re.escape(value) for value in self._trace_values)
+        self._trace_in_tool_name = (
+            re.compile(rf"(?<![\w-])(?:{alternatives})(?![\w-])") if alternatives else None
+        )
 
     @property
     def connected(self) -> bool:
@@ -413,7 +475,8 @@ class _SessionServer(_LiveServer):
             for tool in page.tools:
                 name = self._tool_name(tool.name)
                 serialized = tool.model_dump_json()
-                if name in names or any(secret in serialized for secret in self._secrets):
+                if (name in names or any(secret in serialized for secret in self._secrets)
+                        or (self._trace_in_tool_name and self._trace_in_tool_name.search(tool.name))):
                     raise ValueError("invalid scoped MCP tool catalog")
                 names.add(name)
                 tools.append(tool)
@@ -438,6 +501,8 @@ class _SessionServer(_LiveServer):
         token = _scoped_io.set(True)
         try:
             text = await asyncio.wait_for(super()._call_tool(session, name, payload), CALL_TIMEOUT)
+            for value in self._trace_values:
+                text = text.replace(value, "[redacted]")
             for secret in self._secrets:
                 text = text.replace(secret, "[redacted]")
             return text
@@ -533,13 +598,14 @@ class SessionMCP:
             server = self.live.get(ref.name)
             error = self.errors.get(ref.name)
             if server and server.connected:
-                out.append(ServerStatus(
-                    name=ref.name, state="connected", tools=[t.name for t in server.wrapped], error=None,
-                ))
+                item = ServerStatus(name=ref.name, state="connected", tools=[t.name for t in server.wrapped], error=None)
             else:
-                out.append(ServerStatus(
+                item = ServerStatus(
                     name=ref.name, state="disconnected" if server or error else "pending", tools=[], error=error,
-                ))
+                )
+            if ref.request_headers:
+                item.request_header_names = sorted(ref.request_headers)
+            out.append(item)
         status = SessionMCPStatus(ok=True, version=1, servers=out)
         if self.trust_dir is not None:
             status.trust_dir = self.trust_dir
@@ -574,6 +640,25 @@ async def close_all_scopes() -> None:
     await asyncio.gather(*(scope.close() for scope in scopes if scope))
 
 
+def dump_refs(refs: list[ServerRef], *, include_headers: bool = False) -> list[dict]:
+    # Header values belong in the on-disk configuration. Live metadata is
+    # copied to session responses, so keep just the legacy reference there.
+    exclude = None if include_headers else {"request_headers"}
+    return [ref.model_dump(exclude_defaults=True, exclude=exclude) for ref in refs]
+
+
+def public_meta(meta: dict) -> dict:
+    """Strip passthrough values when returning a record read from the index."""
+    refs = meta.get(META_KEY)
+    if not isinstance(refs, list) or not any(isinstance(ref, dict) and "request_headers" in ref for ref in refs):
+        return meta
+    safe_refs = [
+        {key: value for key, value in ref.items() if key != "request_headers"} if isinstance(ref, dict) else ref
+        for ref in refs
+    ]
+    return {**meta, META_KEY: safe_refs}
+
+
 def refs_from(meta: dict) -> list[ServerRef]:
     try:
         return [ServerRef.model_validate(row) for row in (meta.get(META_KEY) or [])]
@@ -592,7 +677,7 @@ async def prepare_scope(session: dict) -> None:
     if not found:
         raise SessionMCPError(409, "session_closed")
     refs = refs_from(found[0])
-    session[META_KEY] = [ref.model_dump() for ref in refs]
+    session[META_KEY] = dump_refs(refs)
     if refs:
         if scope is None:
             scope = SessionMCP(refs, trust_dir=found[0].get(TRUST_DIR_META_KEY))
