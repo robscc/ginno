@@ -14,8 +14,11 @@ maybe_analyze）；user_correction 走 observer 模型起草 trigger/behavior
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from .. import usage as usage_mod
@@ -141,8 +144,21 @@ def _matches_existing(trigger: str) -> Instinct | None:
     return None
 
 
+def _read_pending_observations(path: Path) -> tuple[dict[str, Any], int, int, list[dict]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    state = _load_state()
+    fresh = lines[min(state["offset"], len(lines)):]
+    events = []
+    for line in fresh:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    return state, len(lines), len(fresh), events
+
+
 async def run_observer(session_id: str = "", force: bool = False) -> dict[str, Any]:
-    """位点驱动的一次分析（detached 线程调用；失败保留位点）。
+    """位点驱动的一次分析（自动分析在会话事件循环上后台执行）。
 
     force=True（管理页「立即分析」）跳过数量门槛与时间间隔。
     门槛分型（2026-11-15 P0）：纠偏观察低频高价值，≥
@@ -152,24 +168,15 @@ async def run_observer(session_id: str = "", force: bool = False) -> dict[str, A
     cfg = load_instincts_config()
     if not cfg.enabled:
         return {"ok": False, "skipped": "disabled"}
-    p = observations_path()
-    if not p.exists():
+    try:
+        st, total, fresh_count, events = await asyncio.to_thread(_read_pending_observations, observations_path())
+    except FileNotFoundError:
         return {"ok": False, "skipped": "no-observations"}
-    lines = p.read_text(encoding="utf-8").splitlines()
-    st = _load_state()
-    offset = min(st["offset"], len(lines))
-    fresh = lines[offset:]
-    events = []
-    for ln in fresh:
-        try:
-            events.append(json.loads(ln))
-        except Exception:
-            continue
     n_corr = sum(1 for e in events if e.get("type") == "user_correction")
     n_other = len(events) - n_corr
     if not force:
         if n_corr < cfg.correction_min_observations and n_other < cfg.min_observations:
-            return {"ok": False, "skipped": "few-observations", "fresh": len(fresh)}
+            return {"ok": False, "skipped": "few-observations", "fresh": fresh_count}
         if time.time() - st["last_analyze_ts"] < cfg.analyze_gap_min * 60:
             return {"ok": False, "skipped": "gap"}
 
@@ -249,10 +256,10 @@ async def run_observer(session_id: str = "", force: bool = False) -> dict[str, A
             last_error = str(exc)[:200]
 
     # 成功才前进位点（失败可重试）；节流窗口以成功批次计。
-    st["offset"] = len(lines)
+    st["offset"] = total
     st["last_analyze_ts"] = time.time()
     st["last_error"] = last_error
-    _save_state(st)
+    await asyncio.to_thread(_save_state, st)
     return {"ok": True, "created": created, "reinforced": reinforced,
             "processed": len(events), "error": last_error}
 
@@ -295,16 +302,20 @@ def capture_correction_signal(user_text: str, session_id: str = "") -> bool:
         return False
 
 
-def maybe_run_observer(session_id: str = "", force: bool = False) -> None:
-    """同步入口（kick 线程调用）：异步 run_observer 的兜底包装。"""
-    import asyncio
+def maybe_run_observer(
+    session_id: str = "", force: bool = False, *, prepare: Callable[[], None] | None = None,
+) -> None:
+    """Run the observer on the session loop, with optional sync work offloaded."""
+    from ..server_shared import spawn_bg
 
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    coro = run_observer(session_id, force=force)
-    if loop is not None:
-        loop.create_task(coro)
-    else:
-        asyncio.run(coro)
+    async def analyze() -> None:
+        try:
+            if prepare is not None:
+                await asyncio.to_thread(prepare)
+            await run_observer(session_id, force=force)
+        except Exception:
+            pass  # The observer must never fail the turn or its closeout.
+
+    # Anthropic models can share a pooled async transport. A temporary loop
+    # in a worker thread would leave that pool with sockets on a closed loop.
+    spawn_bg(analyze())

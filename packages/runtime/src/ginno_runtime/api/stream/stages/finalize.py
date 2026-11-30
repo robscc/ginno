@@ -107,51 +107,26 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
                 ctx.session_id, ctx.agent_id, _clean_text, cited=_verified > 0
             )
             eng._maybe_auto_distill(_mem_cfg)
-    # instincts P0：turn 收尾触发模板规则分析（确定性、零 LLM、
-    # 异常全吞；docs/instincts-design.md §6——设计口径是 detached
-    # 不阻塞 turn：分析要读全量 observations + 扫条目目录，CI 慢盘
-    # 上同步执行会拖长收尾、放大 e2e 落盘竞态（PR #74 CI 红根因），
-    # 故 daemon 线程化）。
-    def _instincts_kick() -> None:
+    # Capture and template analysis may scan the observations on disk.
+    # Offload those operations, then run the LLM observer on the turn loop.
+    from ....instincts import capture_correction_signal, maybe_analyze, maybe_run_observer
+
+    _turn_fields = (ctx.config or {}).get("configurable") or {}
+    _utext = str(_turn_fields.get("user_text") or "")
+    _project_slug = str(_turn_fields.get("project_slug") or "")
+    _session_id = ctx.session_id
+
+    def _capture_instincts() -> None:
+        _corr = capture_correction_signal(_utext, _session_id)
         try:
-            from ....instincts import maybe_analyze as _instinct_analyze
-            from ....instincts.observer import (
-                capture_correction_signal as _ics,
-                maybe_run_observer as _mro,
-            )
+            from ....instincts.capture import note_injection_feedback
 
-            # L2 预筛：用户输入含纠偏信号 → 观察 user_correction。
-            _utext = str(
-                ((ctx.config or {}).get("configurable") or {}).get("user_text") or ""
-            )
-            _corr = _ics(_utext, ctx.session_id)
-            # P1 归因：本 turn 注入条目 applied/uncorrected/corrected
-            # 闭环（select 同口径重放，零额外状态）。
-            try:
-                from ....instincts.capture import note_injection_feedback
-
-                note_injection_feedback(
-                    _utext,
-                    project_slug=str(
-                        ((ctx.config or {}).get("configurable") or {}).get(
-                            "project_slug"
-                        )
-                        or ""
-                    ),
-                    had_correction=bool(_corr),
-                )
-            except Exception:
-                pass
-            _instinct_analyze(session_id=ctx.session_id)
-            # observer 位点分析（含节流；LLM 判定仅在配置了
-            # observer_model 且有 user_correction 观察时发生）。
-            _mro(ctx.session_id)
+            note_injection_feedback(_utext, project_slug=_project_slug, had_correction=bool(_corr))
         except Exception:
             pass
+        maybe_analyze(session_id=_session_id)
 
-    import threading as _threading
-
-    _threading.Thread(target=_instincts_kick, daemon=True).start()
+    maybe_run_observer(_session_id, prepare=_capture_instincts)
     # LLM subject title (title_gen): armed by _touch_session_title on
     # the first invoke, fired by the first turn that completes without
     # an interrupt. Background + best-effort — failure keeps the
