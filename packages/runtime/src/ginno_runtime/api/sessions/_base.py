@@ -27,6 +27,7 @@ from ... import context_folders as cf
 from ... import paths
 from ... import providers as prov_mod
 from ... import server_shared as shared
+from ... import session_env
 from ... import agents as agents_reg
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
@@ -178,6 +179,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         from ...subagent_types import restrict_for_meta
 
         restrict_tools = restrict_for_meta(meta)
+    shell_env = session_env.allowed_env(meta.get(session_env.META_KEY))
     all_tools = build_all_tools(
         mcp_tools,
         workspace=workspace,
@@ -189,6 +191,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         restrict_tools=restrict_tools,
         # skill-paths design: restart rebuild restores session skill dirs.
         skill_dirs=meta.get("skill_dirs") or [],
+        session_env=shell_env,
     )
     router, tool_selector = build_middlewares(session_id)
     graph = build_graph(
@@ -243,5 +246,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         s[session_mcp.META_KEY] = session_mcp.public_meta(meta)[session_mcp.META_KEY]
     if session_mcp.TRUST_DIR_META_KEY in meta:
         s[session_mcp.TRUST_DIR_META_KEY] = meta[session_mcp.TRUST_DIR_META_KEY]
+    if shell_env:
+        s[session_env.NAMES_KEY] = sorted(shell_env)
     shared.session_registry_put(session_id, s)
     return s

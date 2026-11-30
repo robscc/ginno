@@ -957,6 +957,7 @@ def build_all_tools(
     subagent_depth: int | None = None,
     restrict_tools: list[str] | None = None,
     skill_dirs: list[str] | None = None,
+    session_env: dict[str, str] | None = None,
 ) -> list:
     """The union toolset shared by the main chat graph and the workflow engine.
 
@@ -1012,6 +1013,7 @@ def build_all_tools(
             primary_path=primary_path,
             observe_path=_project_observer(project_slug, session_id),
             session_id=session_id,
+            session_env=session_env,
         )
         # bg_* 后台任务工具（background-tasks-design.md §4）：与文件/shell
         # 工具同 workspace/挂载绑定；session_id 是完成注入的 origin。
@@ -1026,7 +1028,9 @@ def build_all_tools(
                             skill_access_roots=tuple([d["path"] for d in (context_dirs or []) if d.get("path") and not d.get("missing")] + ([workspace] if workspace else [])))
         # Code Mode repl（code-mode-design.md，原型 opt-in env GINNO_CODE_MODE=1）：
         # 默认 [] 不影响生产；启用后 agent 可一步编排多工具、return-only。
-        + build_code_mode_tools(workspace, context_dirs=context_dirs, primary_path=primary_path)
+        + build_code_mode_tools(
+            workspace, context_dirs=context_dirs, primary_path=primary_path, session_env=session_env,
+        )
         # [] without a session_id (workflow engine / listing endpoints): no
         # socket to answer over, and a workflow has its own `human` node.
         + build_ask_tools(project_slug, session_id)

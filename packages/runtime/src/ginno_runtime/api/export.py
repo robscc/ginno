@@ -24,8 +24,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from ginno_runtime import jsonx as json
 
 from .. import paths
-from ..mcp.session import public_meta
-from ..session_meta import _find_meta
+from ..session_meta import _find_meta, public_session_meta
 
 router = APIRouter()
 
@@ -159,7 +158,7 @@ def _export_session_index(path: Path) -> bytes | str | None:
         return None
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return None
-    visible = [public_meta(row) for row in rows]
+    visible = [public_session_meta(row) for row in rows]
     return json.dumps(visible, indent=2) if visible != rows else original
 
 

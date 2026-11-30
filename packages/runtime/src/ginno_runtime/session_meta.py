@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 from ginno_runtime import jsonx as json
 
-from . import paths
+from . import paths, session_env
 from .server_shared import _SESSIONS
 
 # 2026-10-05 事故:20 路并发委托各自「读-改-写」同一 _index.json,最后写的
@@ -213,6 +213,31 @@ def _find_meta(session_id: str) -> tuple[dict, str] | None:
         for m in _session_meta_list(slug):
             if m.get("id") == session_id:
                 return m, slug
+    return None
+
+
+def public_session_meta(meta: dict) -> dict:
+    """Project a session to a client or hook payload without private values."""
+    from .mcp.session import public_meta as public_mcp_meta
+
+    visible = public_mcp_meta(meta)
+    if session_env.META_KEY not in visible:
+        return visible
+    visible = visible.copy()
+    values = session_env.allowed_env(visible.pop(session_env.META_KEY))
+    if values:
+        visible[session_env.NAMES_KEY] = sorted(values)
+    return visible
+
+
+def _session_env_for_rebuild(session: dict) -> dict[str, str] | None:
+    # The live entry only carries names. The index is the source of truth for
+    # values when an existing graph must rebind its bash tool.
+    if not session.get(session_env.NAMES_KEY):
+        return None
+    for meta in _session_meta_list(session["project_slug"]):
+        if meta.get("id") == session["session_id"]:
+            return session_env.allowed_env(meta.get(session_env.META_KEY))
     return None
 
 

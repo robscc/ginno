@@ -69,3 +69,28 @@ def test_build_child_env_path_appends_not_replaces(monkeypatch, tmp_path):
 def test_empty_env_dict_means_inherit(tmp_path):
     _write(tmp_path, {"env": {}})
     assert env_inject.build_child_env() is None
+
+
+def test_session_env_is_the_last_layer_without_mutating_parent(monkeypatch, tmp_path):
+    parent = {
+        "PATH": "/usr/bin:/bin", "MULTICA_TASK_ID": "process-task", "MULTICA_WORKSPACE_ID": "process-workspace",
+    }
+    monkeypatch.setattr(env_inject.os, "environ", parent)
+    _write(tmp_path, {"env": {"MULTICA_TASK_ID": "settings-task", "MULTICA_WORKSPACE_ID": "settings-workspace",
+                              "PATH": "/opt/tools"}})
+    session_env = {"MULTICA_TASK_ID": "session-task", "MULTICA_TASK_SLOT": ""}
+    assert env_inject.build_child_env(session_env) == {
+        "PATH": "/usr/bin:/bin:/opt/tools", "MULTICA_TASK_ID": "session-task",
+        "MULTICA_WORKSPACE_ID": "settings-workspace", "MULTICA_TASK_SLOT": "",
+    }
+    assert parent["MULTICA_TASK_ID"] == "process-task"
+    assert "MULTICA_TASK_SLOT" not in parent
+    assert env_inject.build_child_env()["MULTICA_TASK_ID"] == "settings-task"
+
+
+def test_session_env_without_global_extras(monkeypatch):
+    monkeypatch.setattr(env_inject.os, "environ", {"PATH": "/usr/bin:/bin"})
+    assert env_inject.build_child_env({"MULTICA_TASK_ID": "session-task"}) == {
+        "PATH": "/usr/bin:/bin", "MULTICA_TASK_ID": "session-task",
+    }
+    assert env_inject.build_child_env({}) is None

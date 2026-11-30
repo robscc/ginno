@@ -17,7 +17,6 @@ from ... import context_activity
 from ... import providers as prov_mod
 from ... import server_shared as shared
 from ...checkpointer import FileCheckpointer
-from ...mcp.session import public_meta
 from ..messages_ui import _messages_to_ui
 from ...model_tags import inherit_model_effort, resolve_model_effort
 from ...models import build_model
@@ -29,6 +28,7 @@ from ...session_meta import (
     _session_meta_set_tags,
     _session_slug,
     _tags_fields,
+    public_session_meta,
 )
 from ...session_unread import mark_session_seen as _mark_session_seen
 from ...session_unread import mark_session_unread as _session_unread_mark
@@ -102,7 +102,7 @@ async def set_session_tags(session_id: str, req: dict) -> dict:
         else:
             s["tag_icon"] = icon
         s["labels"] = list(labels)
-    return {"ok": True, "session": {**public_meta(updated), **_tags_fields(updated)}}
+    return {"ok": True, "session": {**public_session_meta(updated), **_tags_fields(updated)}}
 
 
 @router.post("/api/sessions/{session_id}/seen")
@@ -269,7 +269,7 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
         )
     return {
         "ok": True,
-        "session": public_meta(updated) if updated else (s and {k: v for k, v in s.items() if k != "graph"}),
+        "session": public_session_meta(updated) if updated else (s and {k: v for k, v in s.items() if k != "graph"}),
     }
 
 

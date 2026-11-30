@@ -27,6 +27,8 @@ def build_code_mode_tools(
     workspace: str | None = None,
     context_dirs: list[dict] | None = None,
     primary_path: str | None = None,
+    *,
+    session_env: dict[str, str] | None = None,
 ) -> list:
     if not code_mode_enabled():
         return []
@@ -58,7 +60,7 @@ def build_code_mode_tools(
         # 内层工具集：与外层同 workspace/挂载绑定的真实内置工具。session_id
         # 传 None——原型不重复快照 code-panel baseline。
         inner = build_builtin_tools(
-            workspace, context_dirs=context_dirs, primary_path=primary_path
+            workspace, context_dirs=context_dirs, primary_path=primary_path, session_env=session_env,
         )
         dispatch = {t.name: (lambda args, _t=t: _t.invoke(args)) for t in inner}
         res = run_repl(code, dispatch, timeout_s=float(timeout_s))

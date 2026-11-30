@@ -16,7 +16,7 @@ from ... import server_shared as shared
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
 from ...server_shared import _SESSIONS, _log, _push_session_event
-from ...session_meta import _find_meta, _session_meta_patch
+from ...session_meta import _find_meta, _session_env_for_rebuild, _session_meta_patch
 from ._base import router
 
 
@@ -131,6 +131,7 @@ def _apply_context_to_live_session(
         # And the type-registry tightening (P3 contract 1).
         restrict_tools=s.get("restrict_tools") or [],
         skill_dirs=s.get("skill_dirs") or [],
+        session_env=_session_env_for_rebuild(s),
     )
     router, tool_selector = build_middlewares(s.get("session_id", ""))
     s["graph"] = build_graph(
