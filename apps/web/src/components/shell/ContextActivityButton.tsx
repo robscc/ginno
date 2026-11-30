@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { useFormatter, useTranslations } from "next-intl";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
 import { X } from "lucide-react";
 import { FloatingPane } from "@/components/FloatingPane";
 import { markContextActivityRead, useContextActivity, type ContextActivity } from "@/lib/contextActivity";
@@ -120,7 +120,10 @@ function OccupancyRing({ ctx, tr }: { ctx: ContextState; tr: ReturnType<typeof u
 
 export function ContextActivityButton({ sessionId, context }: { sessionId: string; context?: ContextState | null }) {
   const tr = useTranslations("shell");
-  const format = useFormatter();
+  const locale = useLocale();
+  const localTime = useMemo(() => new Intl.DateTimeFormat(locale, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  }), [locale]);
   const activity = useContextActivity(sessionId);
   const unread = activity.records.filter((item) => !activity.seen.includes(item.id)).length;
   const [snapshot, setSnapshot] = useState<ContextActivity[] | null>(null);
@@ -206,13 +209,14 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                       ? entry.file ? tr("contextActivity.ruleFileDetail", { file: entry.file }) : tr("contextActivity.rulesDetail")
                       : tr("contextActivity.memoryDetail");
                   const title = tr(entry.kind === "tool_cleanup" ? "contextActivity.cleanup" : entry.kind === "folder_rules" ? "contextActivity.rules" : "contextActivity.memory");
+                  const at = entry.at === undefined ? null : new Date(entry.at * 1000);
                   return (
                     <li key={entry.id} data-testid="context-activity-entry" className="py-2.5">
                       <div className="flex flex-wrap items-baseline justify-between gap-x-2">
                         <h3 className="text-xs font-semibold">{title}</h3>
-                        {entry.at ? <time className="text-[11px] text-muted" dateTime={new Date(entry.at * 1000).toISOString()}>
-                          {format.dateTime(new Date(entry.at * 1000), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
-                        </time> : null}
+                        {at && <time className="text-[11px] text-muted" dateTime={at.toISOString()}>
+                          {localTime.format(at)}
+                        </time>}
                       </div>
                       <p className="mt-0.5 text-xs leading-relaxed text-muted">{detail}</p>
                     </li>

@@ -283,7 +283,7 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
       let url: string | undefined;
       setImage(null);
       setLoading(true);
-      void api.readImageFile(id, controller.signal).then((result) => {
+      void api.readImageFile(id, controller.signal, "preview").then((result) => {
         if (request !== requestId.current) return;
         setLoading(false);
         if (result.ok) {

@@ -14,6 +14,17 @@ from pathlib import Path
 
 from ..lang import t
 
+# Use explicit MIME types for browser previews on every platform.
+IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+}
+
 # ext -> kind
 _KIND_BY_EXT = {
     ".xlsx": "spreadsheet",
@@ -29,15 +40,7 @@ _KIND_BY_EXT = {
     ".txt": "text",
     ".md": "text",
     ".markdown": "text",
-    # Images — not parseable to text; classified so code-generated pictures
-    # can be registered in the file ledger and surfaced in the chat UI.
-    ".png": "image",
-    ".jpg": "image",
-    ".jpeg": "image",
-    ".gif": "image",
-    ".webp": "image",
-    ".bmp": "image",
-    ".svg": "image",
+    **dict.fromkeys(IMAGE_MIME_TYPES, "image"),
     # Rendered-page previews in the file modal (SheetViewer iframe) — the
     # same double-sandbox treatment as the code panel's HtmlPreview.
     ".html": "html",
@@ -51,7 +54,7 @@ _KIND_BY_EXT = {
 PREVIEWABLE_KINDS = {"spreadsheet", "table", "document", "presentation", "pdf"}
 
 #: Extensions classified as ``image`` (used by bash new-image detection).
-IMAGE_EXTS = frozenset(e for e, k in _KIND_BY_EXT.items() if k == "image")
+IMAGE_EXTS = frozenset(IMAGE_MIME_TYPES)
 
 
 class ExtractorUnavailable(RuntimeError):

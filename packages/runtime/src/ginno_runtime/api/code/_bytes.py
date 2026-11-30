@@ -12,6 +12,7 @@ import re
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
+from ...files.extractors import IMAGE_MIME_TYPES
 from ._common import (
     CodeAccessError,
     _session_ctx,
@@ -27,23 +28,8 @@ from ._common import (
 #: payload it would choke on.
 RAW_MAX_BYTES = 32 * 1024 * 1024
 
-#: ext -> Content-Type for the raw stream. A whitelist on purpose: stdlib
-#: ``mimetypes`` consults an OS database and varies by machine, and the one
-#: thing an inline stream is for here is images. Keys mirror
-#: ``files.extractors.IMAGE_EXTS``; anything else is served as
-#: ``application/octet-stream`` with nosniff + an attachment disposition.
-_RAW_MIME = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".bmp": "image/bmp",
-    # image/svg+xml so an <img> renders it inertly — SVG loaded through <img>
-    # cannot run script against this origin. We deliberately do NOT offer an
-    # inline/iframe surface (design §1.3 rules out HTML sandboxing).
-    ".svg": "image/svg+xml",
-}
+#: Only known image types render inline. Other formats download as octet-stream.
+_RAW_MIME = IMAGE_MIME_TYPES
 
 
 @router.get("/api/code/raw")

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Ellipsis, FolderOpen, X } from "lucide-react";
 import type { ChatImageSource } from "@/lib/desktopImageSave";
 import { useDesktopImageActions } from "./useDesktopImageActions";
-import { fileDownloadUrl } from "@/lib/runtime";
+import { fileInlineUrl } from "@/lib/runtime";
 import { useChatT } from "./i18n";
 import type { Block } from "./types";
 
@@ -12,15 +12,11 @@ import type { Block } from "./types";
 
 User uploads carry a self-contained data URL in `url`. Code-generated images
 (bash → file ledger) carry a `fileId` served by the sidecar; the URL is built
-through the BASE-aware download helper, with `?t=mtime` busting the browser
-cache when a same-named image is regenerated. */
+through the inline preview helper, with `?t=mtime` busting the browser cache
+when a same-named image is regenerated. */
 export function imageUrl(b: Extract<Block, { kind: "image" }>): string {
   if (b.url) return b.url;
-  if (b.fileId) {
-    const t = b.mtime ? `?t=${b.mtime}` : "";
-    return `${fileDownloadUrl(b.fileId)}${t}`;
-  }
-  return "";
+  return b.fileId ? fileInlineUrl(b.fileId, b.mtime) : "";
 }
 
 /** Fullscreen image viewer: ESC / backdrop click closes, ←/→ paginate. */

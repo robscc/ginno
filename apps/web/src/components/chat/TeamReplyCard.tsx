@@ -137,7 +137,7 @@ export function TeamReplyCard({
         {/* 正文：默认全文展示（不截断）；用户主动收起时才 clamp。 */}
         <div className={`border-t border-line px-4 py-3 ${open ? "" : "line-clamp-2"}`}>
           {hasInner ? (
-            <InnerBlocks blocks={blocks} streaming={false} />
+            <InnerBlocks blocks={blocks} imageSessionId={meta.member_session_id} streaming={false} />
           ) : (
             <span className="text-xs text-faint">{tc("stream.emptyReply")}</span>
           )}

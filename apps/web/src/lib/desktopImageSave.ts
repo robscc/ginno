@@ -22,6 +22,12 @@ const extensions: Record<string, Extension> = {
 };
 
 export function imageSaveError(error: unknown) {
+  const message = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  // Updating the sidecar also updates the page, while the running shell may
+  // still be from before the native image save commands were added.
+  if (/^Command image_save_(folder|write) not found$/i.test(message.trim())) {
+    return { code: "shellUpdateRequired", detail: "" };
+  }
   if (!error || typeof error !== "object" || !("code" in error)) return { code: "writeFailed", detail: "" };
   return {
     code: typeof error.code === "string" ? error.code : "writeFailed",
@@ -32,7 +38,7 @@ export function imageSaveError(error: unknown) {
 export async function loadChatImage(source: ChatImageSource, signal: AbortSignal) {
   let blob: Blob;
   if (source.fileId) {
-    const result = await readImageFile(source.fileId, signal);
+    const result = await readImageFile(source.fileId, signal, "download");
     if (!result.ok) throw { code: result.reason === "fileUnregistered" || result.reason === "fileMoved" ? "imageMissing" : "readFailed" };
     blob = result.blob;
   } else {

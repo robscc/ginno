@@ -12,7 +12,7 @@ import { pushNotice } from "@/lib/notice";
 
 type LoadedImage = Awaited<ReturnType<typeof loadChatImage>>;
 const errorCodes = ["imageMissing", "readFailed", "directoryUnavailable", "invalidName", "writeFailed",
-  "unsupportedImage", "imageTooLarge", "cannotReplace", "tooManyCopies", "revealFailed"] as const;
+  "unsupportedImage", "imageTooLarge", "cannotReplace", "tooManyCopies", "revealFailed", "shellUpdateRequired"] as const;
 const buttonClass = "min-h-9 rounded-md border border-line2 px-3 py-1.5 text-sm transition-colors hover:bg-card2 disabled:opacity-50";
 const primaryClass = "min-h-9 rounded-md bg-violet px-3 py-1.5 text-sm font-medium text-white transition-colors hover:brightness-110 disabled:opacity-50";
 
@@ -169,7 +169,7 @@ export function ImageSaveDialog({ source, trigger, onClose }: {
             </div>
             <div>
               <div className="mb-1 font-medium">{t("location")}</div>
-              <button type="button" className={`${buttonClass} flex w-full items-center gap-2 text-left`} disabled={folderLoading || choosing || saving} onClick={() => void chooseFolder()} aria-label={t("pickTitle")}>
+              <button type="button" className={`${buttonClass} flex w-full items-center gap-2 text-left`} disabled={folderLoading || choosing || saving || error?.code === "shellUpdateRequired"} onClick={() => void chooseFolder()} aria-label={t("pickTitle")}>
                 <FolderOpen size={16} className="shrink-0" aria-hidden />
                 <span className="min-w-0 flex-1 break-all">{folder?.path || t("pickTitle")}</span>
                 {folder && <span className="shrink-0 text-muted">{t("change")}</span>}

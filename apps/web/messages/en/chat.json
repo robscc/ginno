@@ -513,7 +513,8 @@
         "imageTooLarge": "The image exceeds the 64 MiB save limit.",
         "cannotReplace": "The existing item is not a regular file. Rename the image or keep both.",
         "tooManyCopies": "Could not find an unused name. Choose a different file name.",
-        "revealFailed": "Could not show the saved image in Finder."
+        "revealFailed": "Could not show the saved image in Finder.",
+        "shellUpdateRequired": "Saving images to a folder requires the latest Ginno desktop app. Quit Ginno completely and reopen the updated app."
       }
     },
     "lightbox": {
