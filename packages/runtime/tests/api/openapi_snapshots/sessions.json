@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 30,
+  "endpoints": 32,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 23,
+  "paths": 24,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.sessions.router",
   "source_module": "src/ginno_runtime/api/sessions.py",
@@ -74,6 +74,15 @@
        }
       ],
       "title": "Icon"
+     },
+     "mcp_servers": {
+      "description": "Session-owned MCP servers, subject to local trust policy.",
+      "items": {
+       "$ref": "#/components/schemas/SessionMCPServer"
+      },
+      "maxItems": 8,
+      "title": "Mcp Servers",
+      "type": "array"
      },
      "model": {
       "anyOf": [
@@ -240,6 +249,41 @@
     "title": "CreateSessionRequest",
     "type": "object"
    },
+   "CreateSessionResult": {
+    "additionalProperties": true,
+    "properties": {
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "mcp": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/SessionMCPStatus"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "ok": {
+      "title": "Ok",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "ok"
+    ],
+    "title": "CreateSessionResult",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -251,6 +295,83 @@
      }
     },
     "title": "HTTPValidationError",
+    "type": "object"
+   },
+   "MCPErrorBody": {
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "error": {
+      "title": "Error",
+      "type": "string"
+     },
+     "issues": {
+      "items": {
+       "$ref": "#/components/schemas/MCPIssue"
+      },
+      "title": "Issues",
+      "type": "array"
+     },
+     "ok": {
+      "const": false,
+      "default": false,
+      "title": "Ok",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "code",
+     "error"
+    ],
+    "title": "MCPErrorBody",
+    "type": "object"
+   },
+   "MCPIssue": {
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "field": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Field"
+     },
+     "index": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Index"
+     },
+     "server": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Server"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "title": "MCPIssue",
     "type": "object"
    },
    "MountLinkedRequest": {
@@ -394,6 +515,127 @@
      }
     },
     "title": "PutSessionContextRequest",
+    "type": "object"
+   },
+   "ServerStatus": {
+    "properties": {
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "state": {
+      "enum": [
+       "connected",
+       "disconnected",
+       "pending"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "tools": {
+      "description": "Graph-facing tool names before session/agent policy filtering.",
+      "items": {
+       "type": "string"
+      },
+      "title": "Tools",
+      "type": "array"
+     }
+    },
+    "required": [
+     "name",
+     "state"
+    ],
+    "title": "ServerStatus",
+    "type": "object"
+   },
+   "SessionMCPServer": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Name in the local trust policy.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+      "title": "Name",
+      "type": "string"
+     },
+     "transport": {
+      "enum": [
+       "streamable-http",
+       "http"
+      ],
+      "title": "Transport",
+      "type": "string"
+     },
+     "url": {
+      "description": "Exact approved URL, without credentials, query or fragment.",
+      "maxLength": 2048,
+      "minLength": 1,
+      "title": "Url",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "transport",
+     "url"
+    ],
+    "title": "SessionMCPServer",
+    "type": "object"
+   },
+   "SessionMCPStatus": {
+    "properties": {
+     "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+     },
+     "servers": {
+      "items": {
+       "$ref": "#/components/schemas/ServerStatus"
+      },
+      "title": "Servers",
+      "type": "array"
+     },
+     "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "servers"
+    ],
+    "title": "SessionMCPStatus",
+    "type": "object"
+   },
+   "SessionMCPUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "mcp_servers": {
+      "items": {
+       "$ref": "#/components/schemas/SessionMCPServer"
+      },
+      "maxItems": 8,
+      "title": "Mcp Servers",
+      "type": "array"
+     }
+    },
+    "required": [
+     "mcp_servers"
+    ],
+    "title": "SessionMCPUpdate",
     "type": "object"
    },
    "ToolPolicyBody": {
@@ -596,9 +838,16 @@
       "content": {
        "application/json": {
         "schema": {
-         "additionalProperties": true,
-         "title": "Response Create Session Api Sessions Post",
-         "type": "object"
+         "$ref": "#/components/schemas/CreateSessionResult"
+        }
+       }
+      }
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
         }
        }
       }
@@ -607,7 +856,16 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
+         "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     },
+     "502": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
         }
        }
       }
@@ -1523,6 +1781,129 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/mcp": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SessionMCPStatus"
+        }
+       }
+      }
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SessionMCPUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SessionMCPStatus"
+        }
+       }
+      }
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     },
+     "502": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
         }
        }
       }

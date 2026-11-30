@@ -324,6 +324,7 @@ async def set_tool_policy(session_id: str, body: ToolPolicyBody) -> dict:
     写 meta（真源）+ 运行时 dict；清空 mcp_tool_names 让下一轮的漂移
     检查触发 graph 重建（重建时按 policy 过滤）。运行中 turn 不热插拔。
     """
+    from ...mcp.naming import is_mcp_tool_name
     from ...tool_policy import VALID_MODES
 
     if body.mode not in VALID_MODES:
@@ -331,7 +332,7 @@ async def set_tool_policy(session_id: str, body: ToolPolicyBody) -> dict:
     _m, _slug_dir = _find_meta(session_id) or (None, None)
     if _m is None:
         return {"ok": False, "error": "session not found"}
-    # 工具级黑名单只接受 graph 面向的 mcp_* 全名——builtin 工具永远不可
+    # 工具级黑名单只接受 MCP 工具的 graph 全名——builtin 工具永远不可
     # 通过会话策略隐藏（2026-11-12 拍板 ②）。
     tools_disabled: dict[str, list[str]] = {}
     for server, names in (body.mcp_tools_disabled or {}).items():
@@ -339,7 +340,7 @@ async def set_tool_policy(session_id: str, body: ToolPolicyBody) -> dict:
             {
                 str(n)
                 for n in (names or [])
-                if isinstance(n, str) and n.startswith("mcp_")
+                if isinstance(n, str) and is_mcp_tool_name(n)
             }
         )
         if clean:
@@ -357,6 +358,7 @@ async def set_tool_policy(session_id: str, body: ToolPolicyBody) -> dict:
     if s is not None:
         s["tool_policy"] = patch["tool_policy"]
         s["mcp_tool_names"] = []  # 触发漂移重建（refresh 应用过滤）
+        s.pop("session_mcp_revision", None)
     return {"ok": True, **patch["tool_policy"]}
 
 

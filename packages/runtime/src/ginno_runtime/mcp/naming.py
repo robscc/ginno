@@ -54,3 +54,22 @@ def full_tool_name(server_name: str, tool_name: str) -> str:
         return name
     digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:6]
     return f"{name[: _MAX_TOOL_NAME - len(digest) - 1]}_{digest}"
+
+SESSION_TOOL_PREFIX = "session_mcp_"
+
+
+def session_server_prefix(name: str) -> str:
+    digest = hashlib.sha256(name.encode()).hexdigest()[:12]
+    return f"{SESSION_TOOL_PREFIX}{server_slug(name)[:12]}_{digest}_"
+
+
+def session_tool_name(server: str, endpoint_id: str, tool: str) -> str:
+    name = f"{session_server_prefix(server)}{endpoint_id[:12]}_{tool_slug(tool)}"
+    if len(name) <= _MAX_TOOL_NAME:
+        return name
+    digest = hashlib.sha256(name.encode()).hexdigest()[:12]
+    return f"{name[:_MAX_TOOL_NAME - len(digest) - 1]}_{digest}"
+
+
+def is_mcp_tool_name(name: str) -> bool:
+    return name.startswith(("mcp_", SESSION_TOOL_PREFIX))

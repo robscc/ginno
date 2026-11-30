@@ -244,19 +244,21 @@ def _maybe_refresh_session_graph(session: dict) -> None:
     runs on real drift. Agent tools_allow needs no rebuild — agent_node
     re-resolves the agent and re-filters per step.
     """
-    reg = shared._mcp
-    if not reg:
-        return
-    live = set(reg.list_wrapped_tools())
-    frozen = set(session.get("mcp_tool_names") or [])
-    gained = live - frozen
-    orphaned = reg.unconfigured_wrapped_names(frozen)
-    if not gained and not orphaned:
-        return
-    # Session Tool Policy（2026-11-12 P0）：按会话黑名单过滤 server 工具组。
+    from ...mcp.naming import SESSION_TOOL_PREFIX
+    from ...mcp.session import scope_of, session_tools
     from ...tool_policy import filter_mcp_tools
 
-    mcp_tools = filter_mcp_tools(reg.all_langchain_tools(), session)
+    sid = session.get("session_id", "")
+    reg = shared._mcp
+    scope = scope_of(sid)
+    revision = scope.revision if scope else ""
+    live = set(reg.list_wrapped_tools()) if reg else set()
+    frozen = {name for name in session.get("mcp_tool_names") or [] if not name.startswith(SESSION_TOOL_PREFIX)}
+    gained = live - frozen
+    orphaned = reg.unconfigured_wrapped_names(frozen) if reg else set()
+    if not gained and not orphaned and revision == session.get("session_mcp_revision", ""):
+        return
+    mcp_tools = filter_mcp_tools(session_tools(sid), session)
     slug = session.get("project_slug") or "default"
     workspace = str(session.get("workspace") or "")
     all_tools = build_all_tools(
@@ -290,6 +292,7 @@ def _maybe_refresh_session_graph(session: dict) -> None:
     )
     session["all_tool_names"] = [t.name for t in all_tools]
     session["mcp_tool_names"] = [t.name for t in mcp_tools]
+    session["session_mcp_revision"] = revision
     _log.info(
         "graph_refreshed session=%s mcp_tools=%d all_tools=%d",
         session.get("session_id", ""),
@@ -557,6 +560,10 @@ async def _run_stream(
     # still reach THIS turn's tool bindings. Retry is fire-and-forget with a
     # cooldown inside; a recovered server triggers the graph rebuild on the
     # NEXT turn (its tools only become live once connect_all finishes).
+    from ...mcp.session import prepare_scope, session_tools
+    from ...tool_policy import filter_mcp_tools
+
+    await prepare_scope(session)
     try:
         if shared._mcp and shared._mcp.has_pending_failures():
             spawn_bg(shared._mcp.retry_failed())
@@ -574,7 +581,7 @@ async def _run_stream(
         # turn. Recompute from the live registries instead (cheap: object
         # construction only, memoized per invoke).
         if not _live_names:
-            mcp_tools = shared._mcp.all_langchain_tools() if shared._mcp else []
+            mcp_tools = filter_mcp_tools(session_tools(session_id), session)
             _live_names["mcp"] = [t.name for t in mcp_tools]
             _live_names["all"] = [
                 t.name

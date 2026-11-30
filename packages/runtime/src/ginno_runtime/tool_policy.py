@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from .mcp.naming import _slug, server_prefix
+from .mcp.naming import is_mcp_tool_name, server_prefix
 
 # 内置 skill（不参与裁剪——用户拍板 ②）。browser 是唯一随 Ginno 发行、
 # 且与 browser_* 工具集联动的内置 skill；后续新增内置 skill 在此登记。
@@ -46,7 +46,7 @@ def parse(session: dict | None) -> dict:
     if isinstance(tools_raw, dict):
         for server, names in tools_raw.items():
             if isinstance(names, (list, tuple, set)):
-                clean = {str(x) for x in names if str(x).startswith("mcp_")}
+                clean = {str(x) for x in names if is_mcp_tool_name(str(x))}
                 if clean:
                     tools_disabled[str(server)] = clean
     return {
@@ -64,13 +64,13 @@ def parse(session: dict | None) -> dict:
 def _disabled_tool_names(policy: dict) -> set[str]:
     """Flatten tool-level blacklist (graph-facing full names only).
 
-    Only ``mcp_*`` names are honoured: builtin tools must never be hideable
+    Only global/scoped MCP names are honoured: builtin tools must never be hideable
     through a session policy (2026-11-12 拍板 ②).
     """
     out: set[str] = set()
     for names in policy.get("mcp_tools_disabled", {}).values():
         out |= set(names)
-    return {n for n in out if n.startswith("mcp_")}
+    return {n for n in out if is_mcp_tool_name(n)}
 
 
 def _mcp_disabled_prefixes(policy: dict) -> set[str]:
@@ -96,10 +96,10 @@ def filter_mcp_tools(tools: list, session: dict | None) -> list:
         return tools
     wildcard = "*" in prefixes
     # 通配（minimal）只砍 MCP 前缀工具；builtin 工具（read_file/bash/…）
-    # 无 mcp_ 前缀，一律保留（用户拍板②：builtin 不参与裁剪）。
+    # 不属于 MCP 命名空间，一律保留。
     if wildcard:
         return [
-            t for t in tools if not t.name.startswith("mcp_") and t.name not in disabled_tools
+            t for t in tools if not is_mcp_tool_name(t.name) and t.name not in disabled_tools
         ]
     return [
         t

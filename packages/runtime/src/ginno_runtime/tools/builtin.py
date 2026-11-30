@@ -158,7 +158,7 @@ def _always_deny_roots() -> list[str]:
     """Directories NO file/shell tool may ever touch, regardless of workspace
     (credentials — never a legitimate work location).
 
-    The three config files carry plaintext provider keys. They stay denied
+    Credential-bearing configuration stays denied
     even under a privileged session (a read-only mount of the runtime data
     home): always-deny is checked BEFORE mount exemptions in ``_DenyPolicy``,
     so masked reads stay the job of the config API / settings UI
@@ -170,6 +170,8 @@ def _always_deny_roots() -> list[str]:
             str(paths.settings_path()),
             str(paths.home() / "config.json"),
             str(paths.mcp_config_path()),
+            str(paths.session_mcp_trust_path()),
+            str(paths.session_mcp_credentials_dir()),
         ]
     except Exception:  # pragma: no cover - paths only fails on broken env
         pass

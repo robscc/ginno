@@ -230,9 +230,16 @@ def session_registry_put(session_id: str, entry: dict[str, Any]) -> None:
                 old_sid in _RUNNING_TURNS
                 or old_sid in _PENDING_RESUME
                 or old_sid in _SESSION_WS
+                or ((task := _TURN_TASKS.get(old_sid)) is not None and not task.done())
             ):
                 continue
-            _SESSIONS.pop(old_sid, None)
+            evicted = _SESSIONS.pop(old_sid)
+            if evicted.get("session_mcp"):
+                from .mcp.session import detach_scope
+
+                scope = detach_scope(old_sid)
+                if scope:
+                    spawn_bg(scope.close())
             break
         else:
             break  # 全活跃，不逐出

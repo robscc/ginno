@@ -116,7 +116,9 @@ def _apply_context_to_live_session(
     s["primary_folder"] = primary_id
     s["primary_path"] = primary_path or ""
     from ...tool_policy import filter_mcp_tools as _ftp
-    mcp_tools = _ftp(shared._mcp.all_langchain_tools() if shared._mcp else [], s)
+    from ...mcp.session import session_tools
+
+    mcp_tools = _ftp(session_tools(s.get("session_id", "")), s)
     all_tools = build_all_tools(
         mcp_tools,
         workspace=workspace,
