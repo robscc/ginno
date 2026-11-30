@@ -4,10 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
+import { cn } from "@/lib/utils";
 import { SETTINGS_GROUPS } from "./settingsGroups";
 
 // 左侧分组导航（不再分 Security/System 小节），高亮按 group id。
-export function SettingsNav({ active }: { active: string }) {
+export function SettingsNav({ active, onReselect }: { active: string; onReselect?: () => void }) {
   const router = useRouter();
   const t = useTranslations("settings.nav");
   // P4-2 启动自检角标：/api/health 带 startup_check 的提醒数，进设置页取一次。
@@ -31,7 +32,8 @@ export function SettingsNav({ active }: { active: string }) {
   // 已在目标分组时再次点击 → 滚到该分组内容（诊断页锚点 #diagnostics）。
   const go = (id: string) => {
     if (active === id) {
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (onReselect) onReselect();
+      else document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     router.push(`/settings/${id}`);
@@ -63,11 +65,12 @@ export function SettingsNav({ active }: { active: string }) {
               // 挤坏导航（2026-10-14 用户定稿；英文长标签如 Models &
               // Connections 此前折成两行）。
               title={t(`groups.${g.labelKey}`)}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[12.5px] leading-tight transition-colors"
-              style={{
-                background: sel ? g.color + "1f" : "transparent",
-                color: sel ? "#fff" : "#9a9aa6",
-              }}
+              aria-current={sel ? "page" : undefined}
+              className={cn(
+                "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[12.5px] leading-tight",
+                sel ? "font-medium text-txt" : "text-muted hover:bg-card2 hover:text-txt",
+              )}
+              style={sel ? { backgroundColor: g.color + "1f" } : undefined}
             >
               <Ic className="h-4 w-4 shrink-0" style={{ color: g.color }} />
               <span className="min-w-0 flex-1 truncate text-left">{t(`groups.${g.labelKey}`)}</span>

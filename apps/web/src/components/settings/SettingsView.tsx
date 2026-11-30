@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef } from "react";
 import { useTranslations } from "next-intl";
 import { SettingsNav } from "./SettingsNav";
 import { SettingsTabs } from "./SettingsTabs";
@@ -77,10 +78,16 @@ function TabPanel({ tab }: { tab: string }) {
 export function SettingsView({ group, sub }: { group: string; sub?: string }) {
   const t = useTranslations("settings.view");
   const g = getGroup(group);
+  const scrollPanel = useRef<HTMLDivElement>(null);
+  function returnToTop() {
+    if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
+    const { pathname, search, hash } = window.location;
+    if (hash) window.history.replaceState(null, "", `${pathname}${search}`);
+  }
   return (
     <div className="flex min-w-0 flex-1">
-      <SettingsNav active={group} />
-      <div className="min-w-0 flex-1 overflow-y-auto">
+      <SettingsNav active={group} onReselect={group === "general" ? returnToTop : undefined} />
+      <div ref={scrollPanel} className="min-w-0 flex-1 overflow-y-auto">
         {/* settings.json 损坏（health 三态探测）：所有分组顶部统一挂恢复横幅——
             锁写期间用户在这里拿到备份/手动修复/UI 修复的可操作步骤（契约 §5）。 */}
         <SettingsCorruptBanner variant="panel" />

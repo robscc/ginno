@@ -1,6 +1,6 @@
 // 悬浮窗 pin 偏好（lib/pinPrefs.ts）单测。
 //
-// 模块级缓存 + read-modify-write 范式：桩掉 ./runtime 的 getSettings/putSettings
+// 模块级缓存 + read-modify-write 范式：桩掉 ./runtime 的 getSettings/patchSettings
 // 与 ./desktop 的 isDesktop、@tauri-apps/api/core 的 invoke，即可在 node 环境
 // 精确控制「settings.json 文档 / 是否桌面壳 / 壳命令返回值」三个外部变量。
 // 缓存复位：每个用例前用空文档 loadPinPrefs() 把模块缓存拉回 DEFAULT_FLOATING。
@@ -15,11 +15,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const { isDesktop } = vi.hoisted(() => ({ isDesktop: vi.fn(() => false) }));
 vi.mock("./desktop", () => ({ isDesktop }));
 
-const { getSettings, putSettings } = vi.hoisted(() => ({
+const { getSettings, patchSettings } = vi.hoisted(() => ({
   getSettings: vi.fn(async () => ({}) as Record<string, unknown>),
-  putSettings: vi.fn(async () => undefined),
+  patchSettings: vi.fn(async () => undefined),
 }));
-vi.mock("./runtime", () => ({ getSettings, putSettings }));
+vi.mock("./runtime", () => ({ getSettings, patchSettings }));
 
 import {
   DEFAULT_FLOATING,
@@ -72,7 +72,7 @@ beforeEach(async () => {
   invoke.mockReset();
   isDesktop.mockReset().mockReturnValue(false);
   getSettings.mockReset().mockResolvedValue({});
-  putSettings.mockReset().mockResolvedValue(undefined);
+  patchSettings.mockReset().mockResolvedValue(undefined);
   await loadPinPrefs(); // 空文档 → fromWire(undefined) → 缓存复位为默认值
 });
 
@@ -137,21 +137,21 @@ describe("loadPinPrefs / fromWire", () => {
 });
 
 describe("savePinPrefs", () => {
-  it("部分更新合并进当前缓存，整文档写回且保留无关键", async () => {
-    getSettings.mockResolvedValue({ notifications: { enabled: true } });
+  it("sends only floating preferences without reading the settings document", async () => {
+    getSettings.mockClear();
     const res = await savePinPrefs({ inactiveOpacity: 0.4, defaultMode: "follow" });
     expect(res.hotkeyOk).toBe(true); // 非桌面环境恒 true
     expect(res.prefs).toEqual({ ...DEFAULT_FLOATING, inactiveOpacity: 0.4, defaultMode: "follow" });
     expect(pinPrefs()).toEqual(res.prefs);
-    expect(putSettings).toHaveBeenCalledTimes(1);
-    expect(putSettings).toHaveBeenCalledWith({
-      notifications: { enabled: true }, // 无关设置不被覆盖
+    expect(getSettings).not.toHaveBeenCalled();
+    expect(patchSettings).toHaveBeenCalledTimes(1);
+    expect(patchSettings).toHaveBeenCalledWith({
       floating: { ...DEFAULT_WIRE, default_mode: "follow", inactive_opacity: 0.4 },
     });
   });
 
   it("写失败 → 异常上抛且缓存不更新（失败保存不撒谎）", async () => {
-    putSettings.mockRejectedValue(new Error("disk full"));
+    patchSettings.mockRejectedValue(new Error("disk full"));
     await expect(savePinPrefs({ enabled: false })).rejects.toThrow("disk full");
     expect(pinPrefs()).toEqual(DEFAULT_FLOATING);
   });
@@ -162,7 +162,7 @@ describe("savePinPrefs", () => {
     const res = await savePinPrefs({ hotkey: "Alt+F9" });
     expect(res.hotkeyOk).toBe(false);
     expect(res.prefs.hotkey).toBe("Alt+F9");
-    expect(putSettings).toHaveBeenCalledTimes(1);
+    expect(patchSettings).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith("pin_apply_prefs", {
       prefs: { ...DEFAULT_WIRE, hotkey: "Alt+F9" },
     });

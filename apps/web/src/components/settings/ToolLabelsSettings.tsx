@@ -35,9 +35,7 @@ export function ToolLabelsSettings() {
     // 串行化：序号过期的旧保存不再刷 UI / 拉取，避免交错覆盖
     const seq = ++saveSeq.current;
     try {
-      const s = await api.getSettings();
-      s.tool_labels = next;
-      await api.putSettings(s);
+      await api.patchSettings({ tool_labels: next });
       if (seq !== saveSeq.current) return;
       await refreshToolLabels();
       setMsg(t("saved"));

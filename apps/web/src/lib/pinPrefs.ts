@@ -143,9 +143,7 @@ export async function savePinPrefs(
   next: Partial<FloatingPrefs>,
 ): Promise<SavePinPrefsResult> {
   const merged = { ...prefs, ...next };
-  const s = (await api.getSettings()) as Record<string, unknown>;
-  s.floating = toWire(merged);
-  await api.putSettings(s);
+  await api.patchSettings({ floating: toWire(merged) });
   prefs = merged;
   const hotkeyOk = await pushPinPrefsToShell();
   return { prefs, hotkeyOk };

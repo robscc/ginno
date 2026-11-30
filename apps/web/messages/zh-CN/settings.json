@@ -54,42 +54,22 @@
       "saveFailed": "保存失败"
     },
     "general": {
-      "title": "常规",
+      "title": "通用",
       "themeLabel": "主题",
       "operationMotion": "播放操作卡流光",
       "mermaidLabel": "在对话里渲染 Mermaid 图形",
       "mermaidHelp": "开启后，回答里的 mermaid 代码块（流程图 / 时序图 / 状态机 / ER 图等）直接渲染为图形，可复制为图片、下载 SVG、放大查看；关闭则始终显示源码。图形只影响显示，会话数据里保存的始终是原始源码。",
       "privileged": "特权模式（跳过全部权限确认，允许任意命令）",
       "privilegedHelp": "开启后 Agent 调用任何工具都无需询问，权限策略也无法拦截（包括 Bash/Write 等危险操作）。默认开启；关闭后按权限策略询问/拦截。注意：你的 PreToolUse 钩子仍会执行（钩子是自定义规则，始终生效）。",
-      "privilegedOn": "特权模式已开启：所有工具直接执行、不再询问",
-      "privilegedOff": "特权模式已关闭：按权限策略询问/拦截",
-      "rtkLabel": "rtk 输出压缩（已安装 rtk CLI 时生效）",
-      "rtkHelp": "开启且本机装有 rtk 时，白名单命令（git status/diff/log、pytest、cargo build/test、go test、kubectl get/pods、gh pr、grep、ls、tree、npm/pnpm test、docker ps）会被改写为 \"rtk <cmd>\" 执行，压缩终端输出、节省 token；复合命令（管道 / && / 重定向）一律不改写。关闭后所有命令原样执行。",
-      "rtkOn": "rtk 压缩已开启：白名单命令经 rtk 执行",
-      "rtkOff": "rtk 压缩已关闭：所有命令原样执行",
+      "rtkLabel": "压缩终端输出（rtk）",
+      "rtkHelp": "安装 rtk CLI 后，可压缩 git status、pytest 等受支持命令的输出。",
       "subLabel": "子代理并发上限",
-      "subAria": "子代理并发上限（1-16）",
-      "subHint": "允许 1-16，默认 5；保存后立即生效",
-      "subHelp": "同一父会话下并行运行的子代理数量硬上限；超出上限的请求会被拒绝，并列出当前正在运行的任务。",
-      "subClamped": "超出范围，已收敛到 {n}（允许 1-16）",
-      "subSaved": "子代理并发上限已保存：{n}",
-      "saveFailed": "保存失败",
-      "workingDirLabel": "工作目录",
-      "workingDirValue": "~/workspace/‹project›（agent 元数据在 ~/.ginno/projects/）",
+      "subHelp": "每个父会话允许 1–16 个子代理并行运行，默认 5 个。达到上限后会拒绝新的请求。",
       "logLabel": "日志保留天数",
-      "logAria": "日志保留天数（0-90）",
-      "logHint": "允许 0-90，0 = 不清理，默认 7",
-      "logHelp": "运行日志（~/.ginno/logs/）超过该天数后自动删除；启动时与每天各清理一次，修改后立即保存。",
-      "logClamped": "超出范围，已收敛到 {n}（允许 0-90）",
-      "logSaved": "日志保留天数已保存：{n} 天",
-      "lastwordsLabel": "重启恢复（遗言模式）",
+      "logHelp": "可保留 1–90 天。重新开启清理时默认保留 7 天。",
+      "lastwordsLabel": "重启恢复",
       "lastwordsHelp": "热切换、正常重启或崩溃后恢复符合条件的会话。自动续跑适用于本地会话，远端会话仍需确认。",
-      "lastwordsNotify": "通知（默认）",
-      "lastwordsAuto": "自动续跑",
-      "lastwordsOff": "关闭",
-      "lastwordsSaved": "遗言模式已保存",
       "fontLabel": "字体",
-      "fontHelp": "纯界面偏好，即时生效，不影响对话内容。",
       "fontSizeLabel": "字号",
       "fontPreview": "预览：敏捷的棕色狐狸跳过懒狗。The quick brown fox jumps over the lazy dog. 0123456789",
       "fontFamily": {
@@ -102,7 +82,28 @@
         "small": "小",
         "medium": "中",
         "large": "大"
-      }
+      },
+      "appearance": "外观与语言",
+      "startup": "启动与恢复",
+      "sectionNav": "通用设置分区",
+      "sections": {
+        "conversation": "对话与布局",
+        "notifications": "通知",
+        "floating": "悬浮窗",
+        "advanced": "高级"
+      },
+      "theme": {
+        "system": "跟随系统",
+        "light": "浅色",
+        "dark": "深色"
+      },
+      "recovery": {
+        "notify": "通知（默认）",
+        "auto": "自动续跑",
+        "off": "关闭"
+      },
+      "workingDirLink": "管理工作目录",
+      "logCleanup": "按天清理运行日志"
     },
     "diagnostics": {
       "title": "诊断",
@@ -225,7 +226,7 @@
       "on": "已开启",
       "off": "已关闭",
       "refresh": "重新检测系统注册态",
-      "hint": "状态以 macOS 登录项注册真源为准：正式版走系统登录项（SMAppService），可在 系统设置 → 通用 → 登录项 管理；旧版 LaunchAgent 注册会自动迁移。dev/未打包模式仍用 LaunchAgent。",
+      "hint": "也可在 macOS 的「系统设置 → 通用 → 登录项」管理。",
       "errFailed": "注册失败：可能被系统策略禁用，或需在 系统设置 → 通用 → 登录项 中允许。"
     },
     "experimental": {
@@ -240,6 +241,15 @@
       "conflict": "保存失败。重新读取可查看当前设置。",
       "unavailable": "本机 Code Mode 执行器不可用。",
       "reload": "重新读取设置"
+    },
+    "preferenceSave": {
+      "saving": "正在保存…",
+      "saved": "已保存",
+      "failed": "无法确认保存，已显示上次确认的值。",
+      "retry": "重试",
+      "loading": "正在读取设置…",
+      "loadFailed": "无法读取设置。",
+      "integerRange": "请输入 {min}–{max} 之间的整数。"
     }
   }
 }

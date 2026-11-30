@@ -11,7 +11,7 @@
       "code": "Code",
       "notice": "Notices",
       "settingsTitle": "Right-panel tabs",
-      "settingsHint": "Drag the handle on the left to reorder; click the eye icon to show / hide. Hidden tabs keep their position and can be shown again anytime.",
+      "settingsHint": "Drag the handle or focus a row and press ↑ or ↓ to reorder. Use the eye button to show or hide a tab.",
       "settingsListLabel": "Right-panel tab order",
       "rowLabel": "{tab} tab ({index} / {total}, {state})",
       "stateVisible": "visible",
@@ -20,9 +20,10 @@
       "showTab": "Show {tab} tab",
       "hideTab": "Hide {tab} tab",
       "lastVisible": "At least one tab must stay visible",
-      "reset": "Reset to default",
-      "resetToast": "Default tab order restored",
-      "visibleCount": "{visible} / {total} tabs visible"
+      "reset": "Restore default layout",
+      "resetToast": "Default order and visibility restored",
+      "visibleCount": "{visible} / {total} tabs visible",
+      "customize": "Customize right panel"
     },
     "common": {
       "close": "Close",

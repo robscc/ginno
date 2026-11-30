@@ -1,0 +1,220 @@
+"""Chromium regression for settings writes, theme changes and section navigation."""
+
+import re
+from urllib.parse import urlsplit
+
+import pytest
+import test_packaged_ui_tasks_overview as harness
+
+pytestmark = pytest.mark.e2e
+_SETTINGS = "/api/settings"
+_GENERAL = "/settings/general"
+
+
+@pytest.fixture
+def settings_port(tmp_path, monkeypatch):
+    harness._require_runtime()
+    seed = {
+        **harness._settings(),
+        "context": {"log_retention_days": 7, "memory_max_chars": 1234},
+        "subagent": {"max_concurrent": 5},
+        "devswap": {"lastwords": {"mode": "notify"}},
+    }
+    monkeypatch.setattr(harness, "_settings", lambda: seed)
+    port = harness._free_port()
+    process, log = harness._spawn(tmp_path, port)
+    try:
+        harness._wait_health(port)
+        yield port
+    finally:
+        harness._stop(process, log)
+
+
+def test_general_settings_save_only_changes_and_retry_in_place(settings_port):
+    from playwright.sync_api import expect, sync_playwright
+
+    writes = []
+    held = []
+    concurrent = False
+    fail_next_recovery = True
+
+    def handle_settings(route):
+        nonlocal fail_next_recovery
+        if route.request.method == "GET":
+            route.continue_()
+            return
+        data = route.request.post_data_json
+        writes.append((route.request.method, data))
+        if data == {"restart_recovery": "auto"} and fail_next_recovery:
+            fail_next_recovery = False
+            route.fulfill(status=500, json={"ok": False, "error": "write_failed"})
+        elif concurrent:
+            held.append(route)
+            if len(held) == 2:
+                for pending in held:
+                    pending.continue_()
+        else:
+            route.continue_()
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1200, "height": 800}, locale="en-US")
+        page.route(f"**{_SETTINGS}", handle_settings)
+        page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}")
+        page.get_by_role("link", name="Advanced", exact=True).click()
+        logs = page.get_by_role("spinbutton", name="Log retention (days)")
+        agents = page.get_by_role("spinbutton", name="Subagent concurrency cap")
+        expect(logs).to_have_value("7")
+        logs.fill("")
+        logs.blur()
+        expect(logs).to_have_value("7")
+        agents.focus()
+        agents.blur()
+        assert writes == []
+
+        logs.fill("0")
+        logs.press("Enter")
+        expect(logs).to_have_attribute("aria-invalid", "true")
+        expect(page.locator("#log-retention-days-validation")).to_have_text("Enter an integer from 1 to 90.")
+        logs.fill("10")
+        logs.press("Enter")
+        expect(page.locator("#log-retention-days-status")).to_have_text("Saved")
+        logs.focus()
+        logs.blur()
+        assert writes == [("PATCH", {"log_retention_days": 10})]
+
+        concurrent = True
+        agents.fill("8")
+        agents.press("Enter")
+        logs.fill("14")
+        logs.press("Enter")
+        expect(page.locator("#subagent-max-concurrent-status")).to_have_text("Saved")
+        expect(page.locator("#log-retention-days-status")).to_have_text("Saved")
+        concurrent = False
+        assert len(held) == 2
+        saved = harness._api(settings_port, "GET", _SETTINGS)
+        assert saved["context"] == {"log_retention_days": 14, "memory_max_chars": 1234}
+        assert saved["subagent"]["max_concurrent"] == 8
+
+        logs.fill("0")
+        logs.press("Enter")
+        expect(logs).to_have_attribute("aria-invalid", "true")
+        cleanup = page.get_by_role("checkbox", name="Clean up runtime logs by age")
+        cleanup.uncheck()
+        expect(logs).to_be_disabled()
+        expect(page.locator("#log-retention-days-status")).to_have_text("Saved")
+        assert harness._api(settings_port, "GET", _SETTINGS)["context"]["log_retention_days"] == 0
+        cleanup.check()
+        expect(page.locator("#log-retention-days-status")).to_have_text("Saved")
+        expect(logs).to_have_value("7")
+        expect(page.locator("#log-retention-days-validation")).to_be_empty()
+        assert harness._api(settings_port, "GET", _SETTINGS)["context"]["log_retention_days"] == 7
+
+        page.get_by_role("button", name="General", exact=True).click()
+        recovery = page.get_by_role("combobox", name="Restart recovery")
+        expect(recovery).to_be_in_viewport()
+        recovery.select_option("auto")
+        feedback = page.locator("#restart-recovery-status")
+        expect(feedback).to_contain_text("Showing the last confirmed value")
+        expect(feedback).to_be_in_viewport()
+        expect(recovery).to_have_value("notify")
+        assert harness._api(settings_port, "GET", _SETTINGS)["devswap"]["lastwords"]["mode"] == "notify"
+        page.get_by_role("button", name="Retry", exact=True).click()
+        expect(feedback).to_have_text("Saved")
+        expect(recovery).to_have_value("auto")
+        assert harness._api(settings_port, "GET", _SETTINGS)["devswap"]["lastwords"]["mode"] == "auto"
+        assert sorted(writes[1:3], key=lambda request: sorted(request[1])) == [
+            ("PATCH", {"log_retention_days": 14}), ("PATCH", {"subagent_max_concurrent": 8}),
+        ]
+        assert writes[3:] == [
+            ("PATCH", {"log_retention_days": 0}),
+            ("PATCH", {"log_retention_days": 7}),
+            ("PATCH", {"restart_recovery": "auto"}),
+            ("PATCH", {"restart_recovery": "auto"}),
+        ]
+        page.get_by_role("combobox", name="Language").select_option("zh-CN")
+        expect(page.get_by_role("heading", name="通用", exact=True)).to_be_in_viewport()
+        expect(page.get_by_role("radio", name="跟随系统")).to_be_checked()
+        for label in ("浅色", "深色"):
+            expect(page.get_by_role("radio", name=label, exact=True)).to_have_count(1)
+        assert writes[-1] == ("PATCH", {"language": "zh-CN"})
+        assert harness._api(settings_port, "GET", _SETTINGS)["language"] == "zh-CN"
+        browser.close()
+
+
+@pytest.mark.parametrize("width,height", [(1200, 800), (900, 600)])
+def test_theme_section_navigation_and_permissions(settings_port, width, height):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height}, color_scheme="dark", locale="en-US")
+        page.add_init_script("""window.__TAURI_INTERNALS__ = {
+            invoke: async (command) => command === 'ginno_autostart_is_enabled',
+            transformCallback: () => 1,
+        };""")
+        page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}")
+        main_nav = page.get_by_role("button", name="General", exact=True)
+        expect(main_nav).to_have_attribute("aria-current", "page")
+        expect(page.get_by_role("heading", name="General", exact=True)).to_be_in_viewport()
+        expect(page.get_by_role("combobox", name="Language")).to_be_in_viewport()
+        expect(page.get_by_role("switch", name="Launch at login")).to_be_in_viewport()
+        expect(page.get_by_role("combobox", name="Restart recovery")).to_be_in_viewport()
+
+        system = page.get_by_role("radio", name="Follow system")
+        manual = page.get_by_role("radio", name="Dark", exact=True)
+        expect(system).to_be_checked()
+        expect(page.get_by_role("radio", name="Light", exact=True)).not_to_be_checked()
+        html = page.locator("html")
+        page.emulate_media(color_scheme="light")
+        expect(html).to_have_class(re.compile(r"\blight\b"))
+        assert main_nav.evaluate("""(button) => {
+            const rgba = (el, key) => getComputedStyle(el)[key].match(/[\\d.]+/g).map(Number);
+            const background = (el) => {
+                const [r, g, b, a = 1] = rgba(el, 'backgroundColor');
+                if (a === 1) return [r, g, b];
+                return background(el.parentElement).map((c, i) => (1 - a) * c + a * [r, g, b][i]);
+            };
+            const luminance = (rgb) => rgb.map(x => x / 255)
+                .map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)
+                .reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
+            const a = luminance(rgba(button, 'color'));
+            const b = luminance(background(button));
+            return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        }""") >= 4.5
+        manual.press("Space")
+        expect(manual).to_be_checked()
+        expect(html).not_to_have_class(re.compile(r"\blight\b"))
+        system.press("Space")
+        expect(system).to_be_checked()
+        expect(html).to_have_class(re.compile(r"\blight\b"))
+        page.emulate_media(color_scheme="dark")
+        expect(html).not_to_have_class(re.compile(r"\blight\b"))
+
+        for link, anchor in [("Notifications", "notifications"), ("Floating window", "floating"), ("Advanced", "advanced")]:
+            page.get_by_role("link", name=link, exact=True).click()
+            assert urlsplit(page.url).fragment == anchor
+            expect(page.locator(f"#{anchor}").get_by_role("heading").first).to_be_in_viewport()
+            main_nav.click()
+            assert urlsplit(page.url).fragment == ""
+            assert page.get_by_role("heading", name="General", exact=True).evaluate(
+                "el => el.closest('.overflow-y-auto').scrollTop"
+            ) == 0
+
+        customize = page.get_by_text("Customize right panel", exact=True)
+        reset = page.get_by_role("button", name="Restore default layout")
+        expect(reset).to_be_hidden()
+        customize.click()
+        expect(reset).to_be_visible()
+        expect(page.get_by_role("link", name="Manage working directories")).to_have_attribute(
+            "href", re.compile(r"/settings/knowledge/folders/?$")
+        )
+        expect(page.get_by_role("checkbox", name=re.compile("Privileged mode", re.IGNORECASE))).to_have_count(0)
+        page.get_by_role("button", name="Permissions & Hooks").click()
+        privileged = page.get_by_role("checkbox", name=re.compile("Privileged mode", re.IGNORECASE))
+        expect(privileged).to_be_in_viewport()
+        expect(privileged).to_be_checked()
+        privileged.uncheck()
+        expect(page.locator("#privileged-mode-status")).to_have_text("Saved")
+        assert harness._api(settings_port, "GET", _SETTINGS)["bypass_permissions"] is False
+        browser.close()
