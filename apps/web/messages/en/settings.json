@@ -233,6 +233,7 @@
       "codeModeLabel": "Code Mode",
       "title": "Experimental features",
       "scope": "Applies to new sessions only.",
+      "nextTurnScope": "Applies to the next new message in a local chat. Current turns and approvals keep their original mode.",
       "loading": "Loading preference…",
       "loadFailed": "Could not load the Code Mode preference.",
       "saving": "Saving…",

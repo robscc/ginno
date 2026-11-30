@@ -27,7 +27,7 @@ from ... import paths, usage_store
 from ... import server_shared as shared
 from ... import vibe_island as _vibe_island
 from ... import workflows as wf_store
-from ...checkpointer import ABANDONED_TURNS, STOP_HEAL_KEY
+from ...checkpointer import ABANDONED_TURNS, CODE_MODE_TURN_KEY, STOP_HEAL_KEY
 from ...graph import BLOCK_PREFIX
 from ...knowledge import citations as cit
 from ...lang import t
@@ -68,8 +68,8 @@ from ..messages_ui import _tool_args_preview, _tool_content_str, _truncate_for_w
 
 
 async def _heal_interrupted_turn(
-    graph, config: dict, seg_text: str = "", *, parked: bool = False,
-) -> None:
+    graph, config: dict, seg_text: str = "", *, parked: bool = False, abandon_code_mode: bool = False,
+) -> bool:
     """Repair checkpoint state after a turn was stopped mid-superstep.
 
     Checkpoints commit per superstep, so an interrupted turn can leave:
@@ -107,16 +107,22 @@ async def _heal_interrupted_turn(
         # Walk only the trailing batch, preserving earlier receipts (IDs can
         # repeat in a different assistant message).
         answered = set()
+        abandoned_runs = []
         for message in reversed(msgs):
             if isinstance(message, ToolMessage):
                 answered.add(message.tool_call_id)
                 continue
             if isinstance(message, AIMessage):
+                from ...code_mode.contract import META_KEY
+
+                headers = (message.additional_kwargs.get(META_KEY) or {}) if abandon_code_mode else {}
                 for call in message.tool_calls:
                     if call.get("id") and call["id"] not in answered:
                         heal.append(ToolMessage(
                             content="(interrupted)", tool_call_id=call["id"], name=call.get("name") or "",
                         ))
+                        if run_id := (headers.get(call["id"]) or {}).get("runId"):
+                            abandoned_runs.append(run_id)
             break
         if (seg_text or "").strip() and not (msgs and isinstance(msgs[-1], AIMessage)):
             # Superstep never committed — persist the streamed partial answer
@@ -129,7 +135,11 @@ async def _heal_interrupted_turn(
                 )
             )
         if not heal and not parked:
-            return
+            return True
+        if abandoned_runs:
+            from ...code_mode.runner import abandon_runs
+
+            await abandon_runs(graph.checkpointer.project_slug, session_id, abandoned_runs)
         turn_id = (config.get("configurable") or {}).get("turn_id") or ""
         heal_config = {
             **config,
@@ -142,13 +152,18 @@ async def _heal_interrupted_turn(
         update = {"messages": heal, "pending_tool_calls": []}
         if snap.values.get("code_mode_batch"):
             update["code_mode_batch"] = None
+        mode = heal_config["configurable"].get(CODE_MODE_TURN_KEY)
+        if type(mode) is bool:
+            update[CODE_MODE_TURN_KEY] = mode
         await graph.aupdate_state(heal_config, update, as_node="agent")
         _log.info(
             "turn_stop_healed session=%s turn=%s msgs=%d", session_id, turn_id, len(heal)
         )
+        return True
     except Exception:
-        # Healing is best-effort; a failure must not break the stop path.
+        # Stop still completes if its best-effort repair fails.
         _log.exception("turn_stop_heal_failed session=%s", session_id)
+        return False
 
 
 async def _stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None:

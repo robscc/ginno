@@ -94,6 +94,7 @@ _APP_PENDING_CHANNELS = {"parallel_progress"}
 # langgraph records a raised interrupt() as a pending write on this channel.
 _INTERRUPT_CHANNEL = "__interrupt__"
 STOP_HEAL_KEY = "ginno_stop_heal"
+CODE_MODE_TURN_KEY = "code_mode_turn_enabled"
 
 
 def _dump_typed(typed: tuple[str, bytes]) -> dict:
@@ -517,6 +518,18 @@ def _path_lock(path: Path) -> threading.RLock:
         return lk
 
 
+def checkpoint_code_mode(saved: CheckpointTuple | None, initial_mode: bool) -> bool:
+    """Read the graph mode even before the start node has applied the input."""
+    if saved is None:
+        return initial_mode
+    if saved.metadata.get("source") == "input":
+        mode = saved.metadata.get(CODE_MODE_TURN_KEY)
+        if type(mode) is bool:
+            return mode
+    mode = saved.checkpoint.get("channel_values", {}).get(CODE_MODE_TURN_KEY)
+    return mode if type(mode) is bool else initial_mode
+
+
 class FileCheckpointer(BaseCheckpointSaver):
     """One append-only JSONL log per session (see module docstring)."""
 
@@ -808,7 +821,11 @@ class FileCheckpointer(BaseCheckpointSaver):
         # config["configurable"]["checkpoint_id"] == put N 写入的 checkpoint id）。
         # 旧版（<1.x）的 parent_config 兼容读取已随锁版移除——从 parent_config
         # 读父 id 曾静默关掉 delta 模式，每个 superstep 存全量、会话文件平方级膨胀。
-        parent_id = (config.get("configurable") or {}).get("checkpoint_id")
+        parent_id = config["configurable"].get("checkpoint_id")
+        mode = config["configurable"].get(CODE_MODE_TURN_KEY)
+        # The first input checkpoint can still carry the previous turn's state.
+        if metadata.get("source") == "input" and type(mode) is bool:
+            metadata = {**metadata, CODE_MODE_TURN_KEY: mode}
         with self._write_lock:
             # 尾窗读：put 只需要链尾做 delta 指纹/parent 推断（2026-11-08
             # 写路径放大治理——全量读曾让每 turn 提交都 O(日志)）。

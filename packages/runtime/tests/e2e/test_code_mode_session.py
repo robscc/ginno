@@ -5,11 +5,11 @@ import json
 from threading import Event
 
 import pytest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 
 from ginno_runtime import paths, server_shared, settings_store
 from ginno_runtime.api.sessions import _base
-from ginno_runtime.checkpointer import FileCheckpointer
+from ginno_runtime.checkpointer import CODE_MODE_TURN_KEY, FileCheckpointer, checkpoint_code_mode
 from ginno_runtime.code_mode import runner, store
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script, script_tool_call
 from ginno_runtime.tools import builtin
@@ -290,4 +290,223 @@ def test_expired_approval_settles_checkpoint_without_running_tool(client, create
     assert not _pending(sid)
     [block] = _tool_history(client, sid)
     assert block["failed"] and json.loads(block["content"])["error"] == "approval_expired"
+    assert not (paths.session_files_dir("default", sid) / "pending.txt").exists()
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["live", "restored"])
+def test_existing_session_adopts_code_mode_only_on_fresh_messages(client, create_session, ws_conv, monkeypatch, restore):
+    from ginno_runtime.api.stream import turn
+    from ginno_runtime.session_meta import _find_meta, _session_meta_upsert
+
+    assert runner.executor_available()
+    settings_store.update(lambda s: {
+        **s, "bypass_permissions": False,
+        "permissions": {"allow": ["repl(*)", "read_file(*)"], "ask": ["write_file(*)"]},
+    })
+    code = 'tool("write_file", {"path":"next-turn.txt","content":"42"})\n42'
+    sid = create_session([
+        script(text="Before toggle."),
+        script(tool_calls=[script_tool_call("repl", {"code": code}, "new-repl")]),
+        script(text="Approved."),
+        script(tool_calls=[script_tool_call("read_file", {"path": "next-turn.txt"}, "plain-read")]),
+        script(text="Still the same conversation."),
+    ], title="Code Mode transition")
+    meta, slug = _find_meta(sid)
+    meta.pop("code_mode_enabled")
+    _session_meta_upsert(slug, meta)
+    server_shared._SESSIONS.pop(sid)
+    out = paths.session_files_dir(slug, sid) / "next-turn.txt"
+    builds = []
+    build = turn.build_graph
+
+    def capture(**kwargs):
+        builds.append(kwargs["code_mode_enabled"])
+        return build(**kwargs)
+
+    monkeypatch.setattr(turn, "build_graph", capture)
+    async def drain():
+        if task := server_shared._TURN_TASKS.get(sid):
+            await task
+
+    endpoint = "/api/settings/experiments/code-mode"
+    events = []
+    with ws_conv(sid) as conv:
+        conv.invoke("Before enabling.")
+        wait_for(conv, events, "message.end")
+        client.portal.call(drain)
+        assert client.patch(endpoint, json={"enabled": True, "ifRevision": 0}).is_success
+        conv.invoke("Enable the local fixture.")
+        gate_frame = conv.recv_until("permission.request", "message.end", "error")[-1]
+        assert gate_frame["event"] == "permission.request", gate_frame
+        gate = gate_frame
+        client.portal.call(drain)
+        assert gate["tool"] == "write_file" and not out.exists()
+        assert builds == [True]
+        assert client.patch(endpoint, json={"enabled": False, "ifRevision": 1}).is_success
+        conv.invoke("Keep this new message out while approval is pending.")
+        busy = wait_for(conv, events, "notice")["notice"]
+        assert busy["i18n_key"] == "stream.busy_wait"
+        assert builds == [True]
+
+    if restore:
+        server_shared._SESSIONS.pop(sid)
+        server_shared._PENDING_RESUME.discard(sid)
+        server_shared._PENDING_KIND.pop(sid, None)
+    with ws_conv(sid) as conv:
+        recovered = wait_for(conv, events, "permission.request")["permission.request"]
+        assert [recovered[k] for k in _TARGET_FIELDS] == [gate[k] for k in _TARGET_FIELDS]
+        send_decision(conv, recovered)
+        final = wait_for(conv, events, "permission.ack", "message.end")
+        assert final["permission.ack"]["accepted"] is True
+        client.portal.call(drain)
+        assert out.read_text() == "42" and builds == [True]
+        assert client.patch(endpoint, json={"enabled": False, "ifRevision": 2}).is_success
+        conv.invoke("Read it after disabling.")
+        wait_for(conv, events, "message.end")
+        client.portal.call(drain)
+    assert builds == [True, False]
+    assert not _pending(sid)
+    [native, plain] = _tool_history(client, sid)
+    assert (native["id"], native["content"], native["executionMode"]) == ("new-repl", "42", "code_mode")
+    assert (plain["id"], plain["content"]) == ("plain-read", "42") and "executionMode" not in plain
+    history = FileCheckpointer(slug).get_tuple({"configurable": {"thread_id": sid}})
+    original = ["Before enabling.", "Enable the local fixture.", "Read it after disabling."]
+    messages = history.checkpoint["channel_values"]["messages"]
+    assert [m.content for m in messages if isinstance(m, HumanMessage) and m.content in original] == original
+    assert all(m.content != "Keep this new message out while approval is pending." for m in messages)
+
+
+@pytest.mark.parametrize("file_format", ["delta", "full"])
+@pytest.mark.parametrize("enabled", [True, False], ids=["enable", "disable"])
+def test_retry_after_the_first_input_checkpoint_keeps_selected_code_mode(
+    client, create_session, ws_conv, monkeypatch, file_format, enabled,
+):
+    assert runner.executor_available()
+    settings_store.update(lambda s: {
+        **s, "context": {**s.get("context", {}), "checkpoint_mode": file_format},
+        "permissions": {"allow": ["repl(*)", "read_file(*)"]},
+        "code_mode": {"enabled": not enabled, "revision": 0},
+    })
+    call_name, args = ("repl", {"code": "40 + 2"}) if enabled else ("read_file", {"path": "fixture.txt"})
+    sid = create_session([
+        script(text="First turn"),
+        script(tool_calls=[script_tool_call(call_name, args, "retry-call")]),
+        script(text="Retry finished"),
+    ], title="Retry fixture")
+    (paths.session_files_dir("default", sid) / "fixture.txt").write_text("42", encoding="utf-8")
+    cfg = {"configurable": {"thread_id": sid}}
+    saver = FileCheckpointer("default")
+    put = FileCheckpointer.put
+    fault = False
+    attempts = []
+
+    def fail_after_input(self, config, checkpoint, metadata, new_versions):
+        if fault and config["configurable"]["thread_id"] == sid and metadata["source"] == "loop":
+            attempts.append(metadata["step"])
+            raise RuntimeError("fixture fault after first input checkpoint")
+        return put(self, config, checkpoint, metadata, new_versions)
+
+    monkeypatch.setattr(FileCheckpointer, "put", fail_after_input)
+
+    async def drain():
+        if task := server_shared._TURN_TASKS.get(sid):
+            await task
+
+    endpoint = "/api/settings/experiments/code-mode"
+    with ws_conv(sid) as conv:
+        conv.invoke("Before starting.")
+        wait_for(conv, [], "message.end")
+        client.portal.call(drain)
+        assert client.patch(endpoint, json={"enabled": enabled, "ifRevision": 0}).is_success
+        fault = True
+        conv.send({"type": "invoke", "message": "Calculate after the fault.", "turn_id": "retry-fixture"})
+        frame = conv.recv_until("error", "tool.start", "message.end")[-1]
+        assert frame["event"] == "error" and attempts
+        client.portal.call(drain)
+        fault = False
+    saved = saver.get_tuple(cfg)
+    assert saved.metadata["source"] == "input"
+    assert saved.checkpoint["channel_values"][CODE_MODE_TURN_KEY] is (not enabled)
+    assert checkpoint_code_mode(saver.get_tuple(saved.config), not enabled) is enabled
+    assert client.patch(endpoint, json={"enabled": not enabled, "ifRevision": 1}).is_success
+    server_shared._SESSIONS.pop(sid)
+    with ws_conv(sid) as conv:
+        conv.send({"type": "retry_from_checkpoint", "turn_id": "retry-fixture"})
+        finished = wait_for(conv, [], "tool.end", "message.end")["tool.end"]
+        assert finished["id"] == "retry-call" and not finished.get("failed")
+        client.portal.call(drain)
+    [receipt] = _tool_history(client, sid)
+    assert (receipt.get("executionMode") == "code_mode") is enabled
+    assert receipt["content"] == "42"
+    messages = saver.get_tuple(cfg).checkpoint["channel_values"]["messages"]
+    assert sum(isinstance(m, HumanMessage) and m.content == "Calculate after the fault." for m in messages) == 1
+
+
+def test_lastwords_before_the_first_checkpoint_uses_its_saved_graph_mode(client, create_session):
+    from ginno_runtime import lastwords
+
+    assert runner.executor_available()
+    settings_store.update(lambda s: {
+        **s, "devswap": {"lastwords": {"mode": "auto", "min_effort": {"turn_seconds": 0}}},
+        "permissions": {"allow": ["repl(*)"]},
+    })
+    sid = create_session([
+        script(tool_calls=[script_tool_call("repl", {"code": "40 + 2"}, "recovered-repl")]),
+        script(text="Recovered."),
+    ], title="Lastwords mode fixture")
+    prior = HumanMessage(content="Calculate 42.", id="original")
+    lastwords.note_turn_start(sid, "original", "default", input_messages=[prior], code_mode=True)
+    assert lastwords.write_lastwords("signal", sessions={sid: "original"}, messages_for=lambda *_: []) == 1
+    [snap] = [item for item in lastwords.consume_lastwords() if item["session_id"] == sid]
+    assert snap[CODE_MODE_TURN_KEY] is True and snap["user_request_head"] == prior.content
+    # The original seed and live preference are both false and there is no checkpoint.
+    saver = FileCheckpointer("default")
+    cfg = {"configurable": {"thread_id": sid}}
+    assert saver.get_tuple(cfg) is None
+    assert client.portal.call(lastwords.recover_lastwords) == 1
+    assert checkpoint_code_mode(saver.get_tuple(cfg), False) is True
+    [receipt] = _tool_history(client, sid)
+    assert receipt["id"] == "recovered-repl" and receipt["content"] == "42"
+
+
+def test_fresh_message_retires_batch_whose_approval_was_never_checkpointed(
+    client, create_session, ws_conv, monkeypatch,
+):
+    from langgraph.checkpoint.base import INTERRUPT
+
+    sid = _parked_write_session(client, create_session, partially_done=True)
+    write_pending = FileCheckpointer.put_writes
+    dropped = []
+
+    def lose_first_interrupt(self, config, writes, task_id):
+        if config["configurable"]["thread_id"] == sid and any(key == INTERRUPT for key, _ in writes):
+            dropped.append(task_id)
+            return
+        return write_pending(self, config, writes, task_id)
+
+    monkeypatch.setattr(FileCheckpointer, "put_writes", lose_first_interrupt)
+    with ws_conv(sid) as conv:
+        conv.invoke("Park the second cell.")
+        first = wait_for(conv, [], "tool.end")["tool.end"]
+        assert first["id"] == "first"
+
+    async def drain():
+        if task := server_shared._TURN_TASKS.get(sid):
+            await task
+
+    client.portal.call(drain)
+    assert dropped and not _pending(sid)
+    with store.connection("default") as db:
+        [pending] = db.execute("SELECT run_id FROM cm_run WHERE phase = 'waiting_approval'").fetchall()
+    assert client.patch("/api/settings/experiments/code-mode", json={"enabled": False, "ifRevision": 1}).is_success
+    with ws_conv(sid) as conv:
+        conv.invoke("Start a fresh ordinary turn.")
+        wait_for(conv, [], "message.end")
+        client.portal.call(drain)
+    assert not _pending(sid)
+    assert [(b["id"], b["pending"], b["content"]) for b in _tool_history(client, sid)] == [
+        ("first", False, "42"), ("parked", False, "(interrupted)"),
+    ]
+    detail = store.run_details("default", sid, pending["run_id"])
+    assert json.loads(detail["error"])["error"] == "cancelled"
     assert not (paths.session_files_dir("default", sid) / "pending.txt").exists()

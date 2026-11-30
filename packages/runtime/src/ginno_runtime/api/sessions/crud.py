@@ -22,6 +22,7 @@ from ... import server_shared as shared
 from ... import session_env
 from ... import settings_store
 from ...agents.memory import ensure_agent_memory
+from ...checkpointer import FileCheckpointer, checkpoint_code_mode, existing_checkpoint_path
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
 from ...lang import t
@@ -237,9 +238,9 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
     # 继承父会话（子不宽于父）；普通会话缺省 all（现状零变化）。
     from ...tool_policy import filter_mcp_tools, inherit
 
-    parent_meta = None
+    parent_meta, parent_slug = None, None
     if req.parent_session_id:
-        parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
+        parent_meta, parent_slug = _find_meta(req.parent_session_id) or ({}, None)
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
     if parent_meta is not None and not _tp_src:
         _tp_src = inherit(parent_meta)
@@ -251,6 +252,11 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
     if not external_session:
         if source is not None:
             code_mode_enabled = source.get("code_mode_enabled") is True
+            if source_id := source.get("id"):
+                source_slug = source.get("project_slug") or parent_slug or req.project_slug
+                if existing_checkpoint_path(source_slug, source_id) is not None:
+                    saved = await FileCheckpointer(source_slug).aget_tuple({"configurable": {"thread_id": source_id}})
+                    code_mode_enabled = checkpoint_code_mode(saved, code_mode_enabled)
         else:
             code_mode_enabled, _ = settings_store.code_mode_preference(settings_store.read_settings())
     # Subagent depth (subagent-design.md §4.2): one above the parent's; the
@@ -416,6 +422,7 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
             # 重建 model 对象并同步此键。
             "thinking_effort": effort_stored,
             "code_mode_enabled": code_mode_enabled,
+            "code_mode_initial": code_mode_enabled,
             "graph": graph,
             # WorldState inputs (plan C1): the model for compaction summaries and
             # tool-name rosters for the agent/mcp sections' snapshots.
@@ -532,8 +539,6 @@ async def get_session_mcp(session_id: str, mcp_trust_dir: str | None = None) -> 
 })
 async def replace_session_mcp(session_id: str, req: session_mcp.SessionMCPUpdate) -> session_mcp.SessionMCPStatus:
     """Replace a local idle session's MCP set atomically; an empty set clears it."""
-    from ...checkpointer import FileCheckpointer
-
     refs = session_mcp.validate_servers(req.mcp_servers)
     found = _find_meta(session_id)
     if not found:

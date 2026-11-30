@@ -29,6 +29,7 @@ from ... import providers as prov_mod
 from ... import server_shared as shared
 from ... import session_env
 from ... import agents as agents_reg
+from ...checkpointer import FileCheckpointer, checkpoint_code_mode
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
 from ...mcp import session as session_mcp
@@ -194,7 +195,9 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         session_env=shell_env,
     )
     router, tool_selector = build_middlewares(session_id)
-    code_mode_enabled = meta.get("code_mode_enabled") is True
+    code_mode_initial = meta.get("code_mode_enabled") is True
+    saved = FileCheckpointer(slug).get_tuple({"configurable": {"thread_id": session_id}})
+    code_mode_enabled = checkpoint_code_mode(saved, code_mode_initial)
     graph = build_graph(
         model=model,
         project_slug=slug,
@@ -219,6 +222,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         "model_name": model_name,
         "thinking_effort": stored_eff,
         "code_mode_enabled": code_mode_enabled,
+        "code_mode_initial": code_mode_initial,
         "graph": graph,
         "model": model,
         "all_tool_names": [t.name for t in all_tools],

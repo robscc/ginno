@@ -146,3 +146,22 @@ def test_no_registry_is_noop(monkeypatch, record_build):
     stream_mod._maybe_refresh_session_graph(session)
     assert calls == []
     assert session["graph"] is original_graph
+
+
+def test_mode_switch_combines_mcp_refresh_and_keeps_graph_on_build_failure(monkeypatch, record_build):
+    calls, rebuilt = record_build
+    monkeypatch.setattr(server_shared, "_mcp", _StubRegistry(["mcp_a_search"]))
+    session = _session(code_mode_enabled=False)
+    stream_mod._maybe_refresh_session_graph(session, code_mode_enabled=True)
+    assert len(calls) == 1 and calls[0]["code_mode_enabled"] is True
+    assert session["graph"] is rebuilt and session["mcp_tool_names"] == ["mcp_a_search"]
+    stream_mod._maybe_refresh_session_graph(session, code_mode_enabled=True)
+    assert len(calls) == 1
+
+    def fail(**kwargs):
+        raise RuntimeError("fixture graph build failed")
+
+    monkeypatch.setattr(stream_mod, "build_graph", fail)
+    with pytest.raises(RuntimeError, match="graph build failed"):
+        stream_mod._maybe_refresh_session_graph(session, code_mode_enabled=False)
+    assert session["graph"] is rebuilt and session["code_mode_enabled"] is True

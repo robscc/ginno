@@ -33,6 +33,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .checkpointer import CODE_MODE_TURN_KEY
 from . import paths
 
 _log = logging.getLogger("ginno.turn.lastwords")
@@ -294,6 +295,8 @@ def _publish_snapshot(sid: str, snap: dict, effort: dict | None) -> None:
         snap["effort"] = {key: effort[key] for key in ("turn_id", "started_at", "tool_calls")}
         if "request_head" in effort:
             snap["user_request_head"] = effort["request_head"]
+        if CODE_MODE_TURN_KEY in effort:
+            snap[CODE_MODE_TURN_KEY] = effort[CODE_MODE_TURN_KEY]
     _write_atomic(_path(sid), snap)
     _LAST_WRITE_AT[sid] = time.monotonic()
 
@@ -514,6 +517,7 @@ def note_turn_start(
     *,
     input_messages: list[Any] | None = None,
     registered_turn_id: str | None = None,
+    code_mode: bool | None = None,
 ) -> None:
     """Capture the submitted input before the first checkpoint is committed."""
     if not session_id:
@@ -543,6 +547,8 @@ def note_turn_start(
             prior = _EFFORT.get(session_id)
             effort = _reset_effort(session_id, turn_id, logical_id)
             effort["request_head"] = snap["user_request_head"]
+            if type(code_mode) is bool:
+                effort[CODE_MODE_TURN_KEY] = code_mode
             if prior and prior["registered_turn_id"] == logical_id:
                 effort["started_at"] = prior["started_at"]
                 effort["tool_calls"] = prior["tool_calls"]
@@ -1341,6 +1347,8 @@ async def _run_lastwords_turn(session: dict, snap: dict) -> str:
             "echo_user": True,
         }
     }
+    if type(snap.get(CODE_MODE_TURN_KEY)) is bool:
+        config["configurable"][CODE_MODE_TURN_KEY] = snap[CODE_MODE_TURN_KEY]
     task = asyncio.current_task()
     stop = shared._TURN_STOP.setdefault(sid, asyncio.Event())
     shared._TURN_TASKS[sid] = task

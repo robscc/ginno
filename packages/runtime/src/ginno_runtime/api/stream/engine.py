@@ -32,7 +32,7 @@ from ... import paths, usage_store
 from ... import server_shared as shared
 from ... import vibe_island as _vibe_island
 from ... import workflows as wf_store
-from ...checkpointer import ABANDONED_TURNS
+from ...checkpointer import ABANDONED_TURNS, CODE_MODE_TURN_KEY, FileCheckpointer, checkpoint_code_mode
 from ...graph import BLOCK_PREFIX
 from ...knowledge import citations as cit
 from ...lang import t
@@ -99,6 +99,7 @@ from .errors import (
 )
 from .event_sink import get_sink
 from .heal import _heal_interrupted_turn, _stop_parked_turn
+from .outcome import TurnOutcome
 from .narration import (
     _SERVER_SEARCH_BLOCK_TYPES,
     STEER_CONT_MAX,
@@ -121,7 +122,7 @@ async def _stream_graph(
     config: dict,
     input_state: dict | None = None,
     command: Command | None = None,
-) -> None:
+) -> TurnOutcome:
     """Turn 流引擎入口（原批次 5 特征开关分叉点，legacy 路已删除）。
 
     唯一引擎路径：``api/stream/stages/`` 四阶段管道（permission →
@@ -141,13 +142,22 @@ async def _stream_graph(
         from ...mcp.session import META_KEY, prepare_scope, scope_of
         from .turn import _maybe_refresh_session_graph
 
-        sid = (config.get("configurable") or {}).get("thread_id", "")
+        configurable = config.get("configurable") or {}
+        sid = configurable.get("thread_id", "")
         session = _SESSIONS.get(sid)
-        if session and (session.get(META_KEY) or scope_of(sid)):
-            await prepare_scope(session)
-            _maybe_refresh_session_graph(session)
-            graph = session["graph"]
+        if session:
+            saver = getattr(graph, "checkpointer", None)
+            current_mode = session.get("code_mode_enabled") is True
+            saved = await saver.aget_tuple(config) if isinstance(saver, FileCheckpointer) else None
+            mode = checkpoint_code_mode(saved, session.get("code_mode_initial", current_mode) is True)
+            refresh_mcp = bool(session.get(META_KEY) or scope_of(sid))
+            if refresh_mcp:
+                await prepare_scope(session)
+            if refresh_mcp or mode != current_mode:
+                _maybe_refresh_session_graph(session, code_mode_enabled=mode)
+                graph = session["graph"]
+            config = {**config, "configurable": {**configurable, CODE_MODE_TURN_KEY: mode}}
 
-    await stream_graph_staged(
+    return await stream_graph_staged(
         graph, config, input_state=input_state, command=command
     )

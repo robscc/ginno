@@ -12,6 +12,8 @@ pytestmark = pytest.mark.e2e
 SETTINGS = "/api/settings/experiments/code-mode"
 TARGET = ("runId", "parentToolCallId", "innerCallId", "approvalId")
 DONE = "Code Mode fixture finished."
+BEFORE = "This is an existing conversation."
+AFTER = "The same conversation is using ordinary tools."
 
 
 def _call(name, **args):
@@ -38,6 +40,7 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
         '{"written": written["bytes_written"], "exit": check["exit_code"]}',
     ])
     scripts = [
+        {"content": BEFORE},
         {"tool_calls": [_call("repl", code=code), _call("repl", code="6 * 7"),
                         _call("repl", code="1 // 0"), _call("read_file", path=str(source))]},
         {"content": DONE},
@@ -54,16 +57,17 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
         harness._wait_health(port)
         settings = harness._api(port, "GET", SETTINGS)
         assert settings == {
-            "enabled": False, "available": True, "reason": None, "revision": 0, "appliesTo": "new_sessions",
+            "enabled": False, "available": True, "reason": None, "revision": 0, "appliesTo": "next_turn",
         }
-        before = harness._api(port, "POST", "/api/sessions", {
+        sid = harness._api(port, "POST", "/api/sessions", {
             "project_slug": "default", "workspace": str(workspace), "title": "Before Code Mode",
         })["id"]
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             try:
-                page = browser.new_page()
-                page.add_init_script(f"localStorage.setItem('ginno.language', {json.dumps(locale)})")
+                context = browser.new_context()
+                context.add_init_script(f"localStorage.setItem('ginno.language', {json.dumps(locale)})")
+                page = context.new_page()
                 capture_socket(page)
                 detail_requests = []
                 wire = {"incoming": [], "outgoing": []}
@@ -74,6 +78,12 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
 
                 page.on("websocket", monitor)
                 page.on("request", lambda req: detail_requests.append(req.url) if "/code-mode/runs/" in req.url else None)
+                open_session(page, port, sid)
+                wait_for_session_socket(page, sid, require_turn_state=True)
+                composer = page.locator("textarea")
+                composer.fill("Start before Code Mode is enabled.")
+                composer.press("Enter")
+                expect(page.get_by_text(BEFORE, exact=True)).to_be_visible()
                 page.goto(f"http://127.0.0.1:{port}/settings/general", wait_until="load")
                 section = page.locator("#experimental")
                 title = "实验特性" if locale == "zh-CN" else "Experimental features"
@@ -81,7 +91,11 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 toggle = section.get_by_role("switch", name="Code Mode")
                 expect(toggle).to_be_enabled()
                 expect(toggle).not_to_be_checked()
-                scope = "仅对新建会话生效。" if locale == "zh-CN" else "Applies to new sessions only."
+                scope = (
+                    "从本地聊天会话的下一条新消息开始生效。当前回合和审批沿用原模式。"
+                    if locale == "zh-CN"
+                    else "Applies to the next new message in a local chat. Current turns and approvals keep their original mode."
+                )
                 expect(section.get_by_text(scope, exact=True)).to_be_visible()
 
                 attempted = []
@@ -106,11 +120,7 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 assert patch.value.request.post_data_json == {"enabled": True, "ifRevision": 0}
                 expect(toggle).to_be_checked()
 
-                sid = harness._api(port, "POST", "/api/sessions", {
-                    "project_slug": "default", "workspace": str(workspace), "title": "Native Code Mode",
-                })["id"]
-                assert harness._api(port, "GET", f"/api/sessions/{before}")["code_mode_enabled"] is False
-                assert harness._api(port, "GET", f"/api/sessions/{sid}")["code_mode_enabled"] is True
+                assert harness._api(port, "GET", f"/api/sessions/{sid}")["code_mode_enabled"] is False
                 open_session(page, port, sid)
                 wait_for_session_socket(page, sid, require_turn_state=True)
                 composer = page.locator("textarea")
@@ -125,7 +135,29 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 assert not report.exists()
                 assert detail_requests == []
 
-                # Reload while the real graph is parked. The same step must be actionable.
+                # Another tab changes the preference while the real graph is parked.
+                settings_page = page.context.new_page()
+                settings_page.goto(f"http://127.0.0.1:{port}/settings/general", wait_until="load")
+                switch = settings_page.locator("#experimental").get_by_role("switch", name="Code Mode")
+                expect(switch).to_be_checked()
+                with settings_page.expect_response(lambda r: r.url.endswith(SETTINGS) and r.request.method == "PATCH") as patch:
+                    switch.click()
+                assert patch.value.ok and patch.value.request.post_data_json == {"enabled": False, "ifRevision": 1}
+                expect(switch).not_to_be_checked()
+                settings_page.close()
+
+                # Restart the sidecar with the current settings and reload the same conversation.
+                stored = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+                monkeypatch.setattr(harness, "_settings", lambda: stored)
+                monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([
+                    {"content": DONE},
+                    {"tool_calls": [_call("read_file", path=str(report))]},
+                    {"content": AFTER},
+                ]))
+                harness._stop(proc, log)
+                assert proc.poll() is not None
+                proc, log = harness._spawn(tmp_path, port)
+                harness._wait_health(port)
                 open_session(page, port, sid)
                 wait_for_session_socket(page, sid, require_turn_state=True)
                 expect(permission).to_have_attribute("data-code-mode-approval", approval_id)
@@ -201,6 +233,19 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 expect(steps.nth(1).locator("summary")).to_contain_text("查看差异" if locale == "zh-CN" else "Show diff")
                 steps.nth(1).locator("summary").click()
                 expect(steps.nth(1)).to_contain_text("first")
+                expect(page.get_by_text(BEFORE, exact=True)).to_be_visible()
+
+                # A genuinely new turn uses the disabled graph in the very same session.
+                composer = page.locator("textarea")
+                composer.fill("Continue after disabling Code Mode.")
+                composer.press("Enter")
+                expect(page.get_by_text(AFTER, exact=True)).to_be_visible()
+                page.wait_for_function("""async ({ url, done }) => {
+                    const history = await fetch(url).then(r => r.json());
+                    return history.messages?.some(m => m.blocks.some(b => b.kind === 'text' && b.text === done));
+                }""", arg={"url": url, "done": AFTER})
+                last = _parents(harness._api(port, "GET", url))[-1]
+                assert last["name"] == "read_file" and "executionMode" not in last
             finally:
                 browser.close()
     finally:

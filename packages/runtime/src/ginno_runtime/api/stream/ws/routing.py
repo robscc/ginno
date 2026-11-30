@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .... import server_shared as shared
-from ....server_shared import _RUNNING_TURNS, _log, _push_session_event, spawn_bg
+from ....server_shared import _PENDING_RESUME, _RUNNING_TURNS, _log, _push_session_event, spawn_bg
 from ... import sessions as sessions_mod
 from .handshake import WsConn
 
@@ -40,20 +40,21 @@ async def _deliver_turn(
             "usage_source": "deliver",
         }
     }
-    tok = _set_interactive_turn(False)
-    try:
-        await _run_stream(
-            None, tsession["graph"], cfg, text, tsession,
-            tsession.get("agent_id"), origin="deliver",
-        )
-    except Exception:
-        _log.exception("deliver_turn_failed session=%s src_turn=%s", target_id, src_turn)
-    finally:
-        _reset_interactive_turn(tok)
-        if _RUNNING_TURNS.get(target_id) == src_turn or target_id in _RUNNING_TURNS:
-            _RUNNING_TURNS.pop(target_id, None)
-
-
+    async with shared._turn_lock(target_id):
+        tok = _set_interactive_turn(False)
+        try:
+            await _run_stream(
+                None, tsession["graph"], cfg, text, tsession,
+                tsession.get("agent_id"), origin="deliver",
+            )
+        except Exception:
+            _log.exception("deliver_turn_failed session=%s src_turn=%s", target_id, src_turn)
+        finally:
+            _reset_interactive_turn(tok)
+            if target_id not in _PENDING_RESUME and _RUNNING_TURNS.get(target_id) in (
+                src_turn, cfg["configurable"]["turn_id"],
+            ):
+                _RUNNING_TURNS.pop(target_id, None)
 
 
 async def handle_plan_deliveries(

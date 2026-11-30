@@ -59,6 +59,7 @@ from contextlib import AsyncExitStack
 
 from ....tools.ask_tools import reset_ask_budget
 from .. import engine as eng
+from ....checkpointer import CODE_MODE_TURN_KEY
 from ..outcome import TurnOutcome
 from . import closeout
 from . import finalize as finalize_mod
@@ -132,6 +133,7 @@ def _setup_identity(ctx: StreamTurnCtx, stack: AsyncExitStack) -> None:
             ctx.session_id, ctx.turn_id, ctx.slug,
             input_messages=(ctx.input_state or {}).get("messages"),
             registered_turn_id=ctx.ui_turn_id,
+            code_mode=ctx._cfg_conf.get(CODE_MODE_TURN_KEY),
         )
     except Exception:  # noqa: BLE001
         pass
@@ -241,9 +243,11 @@ def _setup_stream(ctx: StreamTurnCtx) -> None:
             stream_mode=["messages", "updates", "custom"],
         )
     else:
+        durability = {"durability": "sync"} if ctx._cfg_conf.get("_code_mode_switch") else {}
         ctx.stream = ctx.graph.astream(
             ctx.input_state, config=ctx.config,
             stream_mode=["messages", "updates", "custom"],
+            **durability,
         )
     ctx.saw_interrupt = False
     # Recursion-budget pre-warn (every session): once the consumed

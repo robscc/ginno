@@ -334,7 +334,7 @@ class CodeModePreference(BaseModel):
     revision: int
     available: bool
     reason: str | None
-    appliesTo: Literal["new_sessions"]
+    appliesTo: Literal["next_turn"]
 
 
 class PatchCodeModePreference(BaseModel):
@@ -357,7 +357,7 @@ def _code_mode_state(settings: dict, available: bool) -> CodeModePreference:
         revision=revision,
         available=available,
         reason=None if available else "executor_unavailable",
-        appliesTo="new_sessions",
+        appliesTo="next_turn",
     )
 
 
