@@ -135,6 +135,10 @@ def _open_env_tab(page, base: str):
 
 
 def _row_index(page, key: str) -> int:
+    from playwright.sync_api import expect
+
+    # The panel becomes visible before its GET completes and renders the rows.
+    expect(page.get_by_test_id("env-add")).to_be_enabled(timeout=10_000)
     n = page.locator('[data-testid^="env-key-"]').count()
     for i in range(n):
         if page.locator(f'[data-testid="env-key-{i}"]').input_value() == key:
