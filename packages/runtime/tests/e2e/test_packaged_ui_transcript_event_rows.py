@@ -865,6 +865,44 @@ def test_bounded_window_keeps_find_navigation_and_live_reading(app):
     expect(latest).to_have_count(0)
 
 
+def test_scrolling_down_loads_later_messages_until_latest(app):
+    page, port, sid = app
+    save_messages(sid, [message for i in range(100) for message in (
+        HumanMessage(id=f"scroll-user-{i}", content=f"Scroll request {i}"),
+        AIMessage(id=f"scroll-answer-{i}", content=f"Scroll answer {i}"),
+    )])
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    rows = scroll.locator("[data-find-row]")
+    latest = scroll.get_by_text("Scroll answer 99", exact=True)
+    expect(latest).to_be_in_viewport()
+    page.evaluate('window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", {detail: "scroll-user-0"}))')
+    expect(scroll.get_by_text("Scroll request 0", exact=True)).to_be_in_viewport()
+    expect(rows).to_have_count(80)
+    expect(latest).to_have_count(0)
+    scroll.hover(position={"x": 15, "y": 20})
+    later = page.get_by_test_id("load-later")
+    for step in range(3):
+        expect(later).to_be_visible()
+        first = rows.first.get_attribute("data-msg-id")
+        overlap = rows.last.get_attribute("data-msg-id")
+        scroll.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+        expect(later).to_be_in_viewport()
+        expect(rows.first).to_have_attribute("data-msg-id", first)
+        if step == 0:
+            page.mouse.wheel(0, 100)
+        else:
+            scroll.press("PageDown")
+        expect(rows.first).not_to_have_attribute("data-msg-id", first)
+        expect(scroll.locator(f'[data-msg-id="{overlap}"]')).to_be_in_viewport()
+        expect(rows).to_have_count(80)
+        if not later.count():
+            break
+    expect(later).to_have_count(0)
+    page.mouse.wheel(0, 20_000)
+    expect(latest).to_be_in_viewport()
+
+
 def save_long_transcript(sid):
     save_messages(sid, [message for i in range(640) for message in (
         HumanMessage(id=f"reading-user-{i}", content=f"Reading request {i:04d}"),

@@ -105,6 +105,7 @@ export function TranscriptList({
   scrollRef,
   stickRef,
   resetTranscriptWindowRef,
+  transcriptScrollInputRef,
   onWindowEndChange,
   hasOlderHistory,
   loadHistory,
@@ -138,6 +139,7 @@ export function TranscriptList({
   scrollRef: RefObject<HTMLDivElement | null>;
   stickRef: MutableRefObject<boolean>;
   resetTranscriptWindowRef: MutableRefObject<(() => void) | null>;
+  transcriptScrollInputRef: MutableRefObject<((forward?: boolean) => void) | null>;
   onWindowEndChange: (hasLater: boolean) => void;
   hasOlderHistory: boolean;
   loadHistory: (sid: string, target?: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
@@ -195,7 +197,7 @@ export function TranscriptList({
   const [olderError, setOlderError] = useState(false);
   const { rendered, earlier, later, move, moveAfterLoad } = useTranscriptWindow({
     sessionId: session?.id, messages, folded, rowKeys, scrollRef, stickRef,
-    resetTranscriptWindowRef, onWindowEndChange, loadHistory,
+    resetTranscriptWindowRef, transcriptScrollInputRef, onWindowEndChange, loadHistory,
   });
   const historyButton = "rounded-full border border-line bg-card px-3 py-1 text-[11px] text-muted transition-colors hover:bg-elev focus-visible:outline focus-visible:outline-violet";
 

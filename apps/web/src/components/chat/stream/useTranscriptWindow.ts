@@ -46,7 +46,7 @@ function firstVisibleRow(scroll: HTMLElement) {
 
 export function useTranscriptWindow({
   sessionId, messages, folded, rowKeys, scrollRef, stickRef, resetTranscriptWindowRef,
-  onWindowEndChange, loadHistory,
+  transcriptScrollInputRef, onWindowEndChange, loadHistory,
 }: {
   sessionId: string | undefined;
   messages: ChatMsg[];
@@ -55,6 +55,7 @@ export function useTranscriptWindow({
   scrollRef: RefObject<HTMLDivElement | null>;
   stickRef: MutableRefObject<boolean>;
   resetTranscriptWindowRef: MutableRefObject<(() => void) | null>;
+  transcriptScrollInputRef: MutableRefObject<((forward?: boolean) => void) | null>;
   onWindowEndChange: (hasLater: boolean) => void;
   loadHistory: (sid: string, target: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
 }) {
@@ -112,7 +113,8 @@ export function useTranscriptWindow({
   const from = clampSkip(slice.from, to);
   const rendered = indices.slice(start + from, start + to);
   const prependAnchor = useRef<{ key: string; top: number } | null>(null);
-  const position = useRef<{ key: string; edge: ScrollLogicalPosition; focus: boolean } | null>(null);
+  const forwardIntentUntil = useRef(0);
+  const position = useRef<{ key: string; edge: ScrollLogicalPosition; focus: boolean; top?: number } | null>(null);
   const pendingMessage = useRef<MessageJump | null>(null);
   const fillTailBeforePaint = useRef(false);
 
@@ -127,10 +129,11 @@ export function useTranscriptWindow({
     const scroll = scrollRef.current;
     if (!scroll) return;
     if (position.current) {
-      const { key, edge, focus } = position.current;
+      const { key, edge, focus, top } = position.current;
       position.current = null;
       const row = rowElement(scroll, key);
-      row?.scrollIntoView({ block: edge });
+      if (row && top !== undefined) scroll.scrollTop += row.getBoundingClientRect().top - top;
+      else row?.scrollIntoView({ block: edge });
       if (focus) row?.focus({ preventScroll: true });
     } else if (prependAnchor.current) {
       // Use the retained row's measured position. Chromium may already have
@@ -179,20 +182,25 @@ export function useTranscriptWindow({
   }, [from, to, size, view, sessionId]);
 
   const open = (nextStart: number, target: number) => {
+    forwardIntentUntil.current = 0;
     prependAnchor.current = null;
     stickRef.current = false;
     setReading({ sessionId, firstKey: keyAt(nextStart), start: nextStart, target: target - nextStart });
   };
 
-  const move = (direction: -1 | 1, focus: boolean) => {
+  const move = (direction: -1 | 1, focus: boolean, preserveOffset = false) => {
     const nextStart = Math.max(0, Math.min(tailStart, start + direction * WINDOW_STEP));
     const overlap = direction < 0 ? start : Math.max(start, end - 1);
-    position.current = { key: keyAt(overlap), edge: direction < 0 ? "end" : "start", focus };
+    const key = keyAt(overlap);
+    const scroll = scrollRef.current;
+    const top = preserveOffset && scroll ? rowElement(scroll, key)?.getBoundingClientRect().top : undefined;
+    position.current = { key, edge: direction < 0 ? "end" : "start", focus, top };
     cancelMessageJump();
     open(nextStart, overlap);
   };
 
   const reveal = (key: string) => {
+    forwardIntentUntil.current = 0;
     const target = indices.findIndex((index) => rowKeys[index] === key);
     if (target < 0) return false;
     stickRef.current = false;
@@ -261,6 +269,7 @@ export function useTranscriptWindow({
   }
 
   const latest = () => {
+    forwardIntentUntil.current = 0;
     cancelMessageJump();
     pendingPage.current = undefined;
     position.current = null;
@@ -270,8 +279,16 @@ export function useTranscriptWindow({
     setReading(null);
   };
 
-  const actions = useRef({ reveal, handlePendingMessage, latest });
-  actions.current = { reveal, handlePendingMessage, latest };
+  const advanceAtBottom = () => {
+    const scroll = scrollRef.current;
+    if (!later || !scroll || pendingMessage.current || position.current || to !== size ||
+        forwardIntentUntil.current <= performance.now() ||
+        scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 48) return;
+    move(1, false, true);
+  };
+
+  const actions = useRef({ reveal, handlePendingMessage, latest, advanceAtBottom });
+  actions.current = { reveal, handlePendingMessage, latest, advanceAtBottom };
 
   useLayoutEffect(() => {
     handlePendingMessage();
@@ -281,6 +298,15 @@ export function useTranscriptWindow({
     resetTranscriptWindowRef.current = () => actions.current.latest();
     return () => { resetTranscriptWindowRef.current = null; };
   }, [resetTranscriptWindowRef]);
+
+  useLayoutEffect(() => {
+    transcriptScrollInputRef.current = (forward) => {
+      // Require user input before advancing. Programmatic reveal and pinning also scroll.
+      if (forward !== undefined) forwardIntentUntil.current = forward ? performance.now() + 350 : 0;
+      actions.current.advanceAtBottom();
+    };
+    return () => { transcriptScrollInputRef.current = null; };
+  }, [transcriptScrollInputRef]);
 
   useLayoutEffect(() => {
     const jump = (id: string) => {

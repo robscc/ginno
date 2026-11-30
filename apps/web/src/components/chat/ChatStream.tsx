@@ -206,6 +206,8 @@ export function ChatStream({
   // 高亮=Highlight API painter，跳转复用转录的行键定位。
   const projection = useTranscriptProjection(messages, session?.id);
 
+  const transcriptTouchY = useRef<number | null>(null);
+  const transcriptScrollInputRef = useRef<((forward?: boolean) => void) | null>(null);
   const resetTranscriptWindowRef = useRef<(() => void) | null>(null);
   const hasLaterRef = useRef(false);
   const [hasLater, setHasLater] = useState(false);
@@ -1033,6 +1035,27 @@ export function ChatStream({
           const away = el.scrollHeight - el.scrollTop - el.clientHeight;
           stickRef.current = !hasLaterRef.current && away < 80;
           setShowJumpLatest(away >= JUMP_AWAY_PX);
+          transcriptScrollInputRef.current?.();
+        }}
+        onWheel={(event) => {
+          if (event.deltaY && !event.ctrlKey) transcriptScrollInputRef.current?.(event.deltaY > 0);
+        }}
+        onTouchStart={(event) => { transcriptTouchY.current = event.touches[0]?.clientY ?? null; }}
+        onTouchMove={(event) => {
+          const previous = transcriptTouchY.current;
+          const current = event.touches[0]?.clientY ?? null;
+          transcriptTouchY.current = current;
+          if (previous !== null && current !== null && previous !== current) {
+            transcriptScrollInputRef.current?.(current < previous);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget &&
+              !(event.target instanceof HTMLElement && event.target.hasAttribute("data-find-row"))) return;
+          if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+            transcriptScrollInputRef.current?.(["ArrowDown", "PageDown", "End"].includes(event.key) ||
+              (event.key === " " && !event.shiftKey));
+          }
         }}
         className="flex-1 overflow-y-auto overscroll-contain px-6 py-6"
       >
@@ -1088,6 +1111,7 @@ export function ChatStream({
             scrollRef={scrollRef}
             stickRef={stickRef}
             resetTranscriptWindowRef={resetTranscriptWindowRef}
+            transcriptScrollInputRef={transcriptScrollInputRef}
             onWindowEndChange={onWindowEndChange}
             hasOlderHistory={hasOlderHistory}
             loadHistory={loadHistory}
