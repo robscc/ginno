@@ -1,8 +1,11 @@
-"""Instincts L2（prefilter / observer 位点与判定）单测——LLM 全 mock。"""
+"""Instincts L2（prefilter、observer 位点、判定与后台调度）单测。"""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -253,3 +256,120 @@ async def test_observer_vague_correction_not_rule(isolated_l2, monkeypatch):
                  "before": "b", "after": "a"})
     r = await obs_mod.run_observer("s")
     assert r["ok"] and r["created"] == 0
+
+
+async def test_background_observer_uses_the_active_anthropic_event_loop(isolated_l2, monkeypatch):
+    """Finish the observer while another stream still holds the shared HTTP pool."""
+    import httpx2
+    from anthropic import _base_client
+
+    from ginno_runtime import server_shared as shared
+    from ginno_runtime.models import _healing_chat_anthropic
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(shared, "_MAIN_LOOP", loop)
+    monkeypatch.setattr(
+        _base_client, "DEFAULT_CONNECTION_LIMITS", httpx2.Limits(keepalive_expiry=0.05),
+    )
+    foreground_started = threading.Event()
+    finish_foreground = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            foreground = body["model"] == "foreground-fixture"
+            message = {
+                "id": "msg_fixture", "type": "message", "role": "assistant", "content": [],
+                "model": body["model"], "stop_reason": None, "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 0},
+            }
+            answer = "fixture complete" if foreground else '{"is_rule":false}'
+            events = [
+                {"type": "message_start", "message": message},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                 "usage": {"output_tokens": 1}},
+                {"type": "message_stop"},
+            ]
+            first, *remaining = [f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events]
+            tail = b"".join(remaining)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(first) + len(tail)))
+            self.end_headers()
+            self.wfile.write(first)
+            self.wfile.flush()
+            if foreground:
+                foreground_started.set()
+                if not finish_foreground.wait(timeout=6):
+                    return
+            self.wfile.write(tail)
+
+    _enable_observer(monkeypatch)
+    observe({"type": "user_correction", "before": "example", "after": "example correction"})
+    observer_done = loop.create_future()
+    run_observer = obs_mod.run_observer
+
+    async def track_observer(*args, **kwargs):
+        result = await run_observer(*args, **kwargs)
+        loop.call_soon_threadsafe(observer_done.set_result, (asyncio.get_running_loop(), result))
+
+    monkeypatch.setattr(obs_mod, "run_observer", track_observer)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server_thread = threading.Thread(
+            target=lambda: server.serve_forever(poll_interval=0.05), daemon=True,
+        )
+        server_thread.start()
+        options = {
+            "base_url": f"http://127.0.0.1:{server.server_port}", "api_key": "fixture-only",
+            "timeout": 5.0, "streaming": True, "max_retries": 0,
+        }
+        foreground = _healing_chat_anthropic()(model="foreground-fixture", **options)
+        observer = _healing_chat_anthropic()(model="observer-fixture", **options)
+        monkeypatch.setattr(obs_mod, "build_model", lambda *_: observer)
+        stream = asyncio.create_task(foreground.ainvoke("fixture"))
+        try:
+            assert await asyncio.to_thread(foreground_started.wait, 4)
+            await asyncio.to_thread(obs_mod.maybe_run_observer, "observer-fixture", True)
+            observer_loop, result = await asyncio.wait_for(observer_done, timeout=5)
+            assert result["ok"] and not result["error"]
+            # The foreground stream now reaps the idle observer connection.
+            await asyncio.sleep(0.1)
+            finish_foreground.set()
+            assert (await asyncio.wait_for(stream, timeout=5)).content == "fixture complete"
+            assert observer_loop is loop
+            assert foreground._async_client._client is observer._async_client._client
+        finally:
+            finish_foreground.set()
+            if not stream.done():
+                stream.cancel()
+                await asyncio.gather(stream, return_exceptions=True)
+            await foreground._async_client.close()
+            await asyncio.to_thread(server.shutdown)
+            server_thread.join(timeout=2)
+
+
+async def test_auto_observer_offloads_turn_preparation(monkeypatch):
+    owner = threading.get_ident()
+    captured = []
+    done = asyncio.Event()
+
+    def prepare():
+        captured.append(threading.get_ident())
+
+    async def analyze(session_id, force):
+        captured.extend((threading.get_ident(), session_id, force))
+        done.set()
+
+    monkeypatch.setattr(obs_mod, "run_observer", analyze)
+    obs_mod.maybe_run_observer("session-fixture", prepare=prepare)
+    await asyncio.wait_for(done.wait(), timeout=3)
+    assert captured[0] != owner
+    assert captured[1:] == [owner, "session-fixture", False]
