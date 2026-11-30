@@ -164,7 +164,12 @@ async def resume_code_mode_approval(session: dict, config: dict, response: dict)
 
 async def recover_code_mode_approval(session: dict, config: dict, pending: dict) -> bool:
     """Suppress resolved cards on reconnect and re-arm the deadline of a live gate."""
-    async with _turn_lock(config["configurable"]["thread_id"]):
+    sid = config["configurable"]["thread_id"]
+    target = _approval_target(pending)
+    if target is None or (session.get("project_slug") or "default", sid, *target) in _approval_receipts:
+        # A previously scheduled resume may hold the lock throughout a long host call.
+        return True
+    async with _turn_lock(sid):
         return await _settle_approval_locked(session, config, pending) != "waiting"
 
 

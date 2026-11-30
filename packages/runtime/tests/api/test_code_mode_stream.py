@@ -273,3 +273,15 @@ def test_reconnect_reconciles_committed_approval(client, create_session, ws_conv
         assert _respond(second_connection, gate)
     assert writes == ["recovered"]
     assert output.read_text(encoding="utf-8") == "recovered"
+
+
+async def test_reconnect_after_scheduling_does_not_wait_for_the_running_turn(monkeypatch):
+    from ginno_runtime.api.stream import resume
+
+    target = dict(zip(_TARGET, ("running", "parent", "running/1", "accepted"), strict=True))
+    key = ("default", "active-session", *target.values())
+    monkeypatch.setitem(resume._approval_receipts, key, "allow")
+    monkeypatch.setattr(resume, "_turn_lock", lambda _: pytest.fail("resume already owns the turn"))
+    assert await resume.recover_code_mode_approval(
+        {"project_slug": "default"}, {"configurable": {"thread_id": "active-session"}}, target,
+    )
