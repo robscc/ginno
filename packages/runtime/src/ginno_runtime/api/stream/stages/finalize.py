@@ -306,22 +306,25 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
                         _wst = project_status(ctx.session_id, _fm[0])
                 except Exception:
                     _wst = None
-                for _w in _inc:
-                    if isinstance(_w, dict) and _w.get("id"):
-                        await eng._push_session_event(
-                            str(_w["id"]),
-                            "linked.done",
-                            {
-                                "session_id": ctx.session_id,
-                                "text": _t,
-                                "origin": _origin,
-                                "worker_status": _wst,
-                            },
-                            ctx.turn_id,
-                        )
+                payload = {
+                    "session_id": ctx.session_id,
+                    "text": _t,
+                    "origin": _origin,
+                    "worker_status": _wst,
+                }
+                eng.spawn_bg(_push_linked_done(_inc, payload, ctx.turn_id))
         except Exception:
             pass  # 推送失败不影响本会话收口
 
+
+async def _push_linked_done(incoming: list[dict], payload: dict, turn_id: str) -> None:
+    # Keep subscriber WebSocket timeouts off the turn's exit path.
+    for watcher in incoming:
+        if isinstance(watcher, dict) and watcher.get("id"):
+            try:
+                await eng._push_session_event(str(watcher["id"]), "linked.done", payload, turn_id)
+            except Exception:
+                eng._log.debug("linked_done_send_failed session=%s", watcher["id"], exc_info=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -467,6 +470,7 @@ async def _release_turn_registration(ctx: StreamTurnCtx) -> None:
         # The uncommitted-drain record is either retired by the commit or
         # committed by the heal (both ran above) — never left behind.
         shared.steer_clear_inflight(ctx.session_id)
+        shared.notify_turn_settled(ctx.session_id)
     else:
         # Parked: the interrupt fires after the agent commit, so a pending
         # drain should not exist — but if one ever did, the resumed segment

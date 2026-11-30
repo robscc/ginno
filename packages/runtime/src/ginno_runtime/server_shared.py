@@ -940,6 +940,28 @@ def _turn_lock(session_id: str) -> asyncio.Lock:
     return lk
 
 
+def notify_turn_settled(session_id: str) -> None:
+    """Invalidate the shell's activity snapshot after the turn releases its lock."""
+    if not _SESSION_WS.get(session_id):
+        return
+
+    async def publish() -> None:
+        # Headless turns may still hold the lock after engine cleanup.
+        # If a successor wins it first, clients still read the current state.
+        lock = _TURN_LOCKS.get(session_id)
+        if lock is not None and lock.locked():
+            async with lock:
+                pass
+        await _push_session_event(session_id, "session.activity.changed", {})
+
+    task = _TURN_TASKS.get(session_id)
+    if task is not None and task is asyncio.current_task():
+        # Let the job finish its outer cleanup and release its invoke slot.
+        task.add_done_callback(lambda _: spawn_bg(publish()))
+    else:
+        spawn_bg(publish())
+
+
 # ---- 投递 ack 通道（teams/deliver 方案②，2026-11-18 待决策项 b）-----------
 # deliver 投递后注册 future 等待「turn 已登记」的推式通知，替代 50ms 盲轮询
 # （前置慢的 turn 会被 5s 轮询窗口误报 stalled）。runner 登记

@@ -611,6 +611,12 @@ export function useChatStreamEngine(deps: EngineDeps) {
           } catch { /* socket may be closing */ }
           return;
         }
+        if (ev.event === "session.activity.changed") {
+          // Refresh the shell's snapshot without touching the transcript or
+          // a successor turn that might have started before this frame.
+          window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
+          return;
+        }
         if (!acceptSummaryFrame(ev)) return;
         const changesHistory = ["message.end", "turn.stopped", "error", "history.cleared",
           "context.microcompacted", "context.compacted"].includes(ev.event);

@@ -35,7 +35,7 @@ from typing import Any
 
 from ...a2a.errors import A2AError
 from ...a2a.models import Task
-from ...server_shared import _log, _push_session_event, _TURN_STOP
+from ...server_shared import _TURN_STOP, _log, _push_session_event, notify_turn_settled
 
 # 远端任务轮询间隔（降级模式：对端不支持 SSE 时）
 _POLL_S = 3.0
@@ -658,6 +658,7 @@ async def run_remote_turn(
             if _RUNNING_TURNS.get(sid) == tid:
                 _RUNNING_TURNS.pop(sid, None)
                 _RUNNING_TURNS_AT.pop(sid, None)
+                notify_turn_settled(sid)
             terminal = "stopped" if stopped or _stop_requested(sid) else state
             _TURN_STOP.pop(sid, None)
             from ...lastwords import note_remote_turn_end
