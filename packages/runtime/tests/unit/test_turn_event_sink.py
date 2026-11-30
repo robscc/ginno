@@ -390,8 +390,9 @@ async def test_no_sink_zero_impact_frame_equivalence(tmp_path, monkeypatch):
     finally:
         shared._SESSION_WS.pop(sid, None)
 
-    names1 = [f.get("event") for f in frames1]
-    names2 = [f.get("event") for f in frames2]
+    # Shell refreshes can arrive after _drive_turn returns, independently of the sink.
+    names1 = [f["event"] for f in frames1 if f["event"] != "session.activity.changed"]
+    names2 = [f["event"] for f in frames2 if f["event"] != "session.activity.changed"]
     assert names1 == names2, f"sink 改变了主链帧序列:\n{names1}\n{names2}"
     assert "message.end" in names1
     text1 = "".join(f.get("content", "") for f in frames1 if f.get("event") == "token.delta")
@@ -400,6 +401,7 @@ async def test_no_sink_zero_impact_frame_equivalence(tmp_path, monkeypatch):
     # sink 确实收到了同一 turn 的事件（不是空转）。
     assert "turn.start" in rec.events()
     assert "message.end" in rec.events()
+    assert "session.activity.changed" not in rec.events()
 
 
 async def test_concurrent_sessions_no_crosstalk(tmp_path, monkeypatch):

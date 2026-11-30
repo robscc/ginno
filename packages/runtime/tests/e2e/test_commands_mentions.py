@@ -185,7 +185,9 @@ def test_compact_forces_summary_regardless_of_threshold(
     with ws_conv(sid) as conv:
         for question in ("第一个问题", "第二个问题"):
             conv.invoke(question)
-            conv.recv_until("message.end", "error")
+            completed = conv.recv_until("session.activity.changed", "error")
+            assert events_of(completed, "message.end")
+            assert completed[-1]["event"] == "session.activity.changed"
         monkeypatch.setattr(microcompact, "maybe_microcompact_history", paused_preparation)
         try:
             conv.invoke("/compact")
