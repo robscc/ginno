@@ -271,14 +271,7 @@ export async function loadNotifyPrefs(): Promise<NotifyPrefs> {
  *  updated only after the write succeeds, so a failed save never lies. */
 export async function saveNotifyPrefs(next: Partial<NotifyPrefs>): Promise<NotifyPrefs> {
   const merged = { ...prefs, ...next };
-  const s = (await api.getSettings()) as Record<string, unknown>;
-  if (s.parseError !== undefined) {
-    // 损坏态：不做写尝试，抛带 ginnoStatus 的错误让面板走损坏专属文案
-    // （后端对普通 PUT 也是 409 拒写——这里是前端侧的同一纪律）。
-    throw Object.assign(new Error("settings.json is corrupt"), { ginnoStatus: 409 });
-  }
-  s.notifications = toWire(merged);
-  await api.putSettings(s);
+  await api.patchSettings({ notifications: toWire(merged) });
   prefs = merged;
   // legacy 迁移此刻才算真正完成（选择已持久化），才允许移除旧键。
   if (typeof localStorage !== "undefined") localStorage.removeItem(LEGACY_KEY);

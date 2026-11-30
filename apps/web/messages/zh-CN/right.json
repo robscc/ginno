@@ -11,7 +11,7 @@
       "code": "代码",
       "notice": "通知",
       "settingsTitle": "右栏标签页",
-      "settingsHint": "拖动左侧手柄调整顺序；点击眼睛图标显示/隐藏。隐藏的标签页保留原位置，随时可再次显示。",
+      "settingsHint": "拖动手柄，或聚焦一行后按 ↑ 或 ↓ 调整顺序。点击眼睛图标显示或隐藏标签。",
       "settingsListLabel": "右栏标签页顺序",
       "rowLabel": "{tab} 标签页（{index} / {total}，{state}）",
       "stateVisible": "可见",
@@ -20,9 +20,10 @@
       "showTab": "显示 {tab} 标签页",
       "hideTab": "隐藏 {tab} 标签页",
       "lastVisible": "至少保留一个可见标签页",
-      "reset": "恢复默认排序",
-      "resetToast": "已恢复默认标签顺序",
-      "visibleCount": "可见 {visible} / {total} 个标签"
+      "reset": "恢复默认布局",
+      "resetToast": "已恢复默认顺序和显示状态",
+      "visibleCount": "可见 {visible} / {total} 个标签",
+      "customize": "自定义右栏"
     },
     "common": {
       "close": "关闭",

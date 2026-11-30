@@ -7,12 +7,11 @@ import { GoalEditor } from "@/components/shell/GoalChip";
 import { pushNotice } from "@/lib/notice";
 import { useGinno, LAST_SESSION_KEY } from "@/lib/store";
 import * as api from "@/lib/runtime";
-import { applyTheme } from "@/components/settings/GeneralSettings";
 import { SettingsCorruptBanner } from "@/components/settings/SettingsCorruptBanner";
 import { filterByText } from "@/lib/sessionTextFilter";
 import { applyFontPrefs, readFontPrefs } from "@/lib/fontPrefs";
 import { applyOperationMotion, OPERATION_MOTION_KEY, readOperationMotion } from "@/lib/operationMotion";
-import { initialTheme } from "@/lib/themeInit";
+import { watchTheme } from "@/lib/themeInit";
 import { TopBar } from "@/components/shell/TopBar";
 import { SessionSearchModal } from "@/components/shell/SessionSearchModal";
 import { ChatStream } from "@/components/chat/ChatStream";
@@ -259,13 +258,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
   const onNewSession = goHome;
 
-  // apply persisted theme as early as the shell mounts
+  useEffect(watchTheme, []);
+
   useEffect(() => {
-    // Quick-fix D6: 无本地手动选择时初始默认跟随 prefers-color-scheme；
-    // 解析出的系统默认不落盘（applyTheme persist=false），系统日后切换
-    // 深浅色下次启动仍跟随；手动切换仍走 applyTheme 默认路径持久化。
-    applyTheme(initialTheme(), false);
-    // 字体族 + 字号偏好（纯前端 localStorage，与 theme 同范式）：首帧即应用。
     applyFontPrefs(readFontPrefs());
     const syncOperationMotion = (event?: StorageEvent) => {
       if (!event || event.key === OPERATION_MOTION_KEY || event.key === null) {

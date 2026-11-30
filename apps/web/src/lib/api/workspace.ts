@@ -9,6 +9,7 @@ import { BASE, H, json, jsonStrict } from "./core";
 // API 请求/WS 连接下发给 runtime（i18n-design.md §1/§5）。
 import { currentLocale } from "../../i18n/provider";
 import type { Todo } from "../types";
+import type { LanguageSetting } from "../../i18n/config";
 
 // ---- context folders (docs/context-folders-design.md) ----
 export async function listFolders() {
@@ -517,6 +518,29 @@ export async function putSettings(data: Record<string, unknown>) {
     body: JSON.stringify(data),
   });
 }
+export type RestartRecovery = "notify" | "auto" | "off";
+
+export interface GeneralSettingsPatch {
+  language?: LanguageSetting;
+  bypass_permissions?: boolean;
+  subagent_max_concurrent?: number;
+  log_retention_days?: number;
+  rtk_enabled?: boolean;
+  restart_recovery?: RestartRecovery;
+  notifications?: Record<string, unknown>;
+  floating?: Record<string, unknown>;
+  tool_labels?: Record<string, string>;
+  permissions?: Record<string, string[]>;
+}
+
+export async function patchSettings(changes: GeneralSettingsPatch): Promise<void> {
+  await jsonStrict<{ ok: true }>(`${BASE}/settings`, {
+    method: "PATCH",
+    headers: H,
+    body: JSON.stringify(changes),
+  });
+}
+
 // MCP 状态（结构化设置页契约）。enabled / disabledTools / toolDetails 由并行
 // 的后端改造逐步补齐——前端一律可选读取，字段缺失时优雅降级到旧行为
 // （缺 enabled 视为启用、缺 disabledTools 视为全启用、缺 toolDetails 只展示

@@ -1,17 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { getAutostartEnabled, setAutostart } from "@/lib/desktop";
-import { Eye, EyeOff, GripVertical } from "lucide-react";
+import { ChevronDown, Eye, EyeOff, GripVertical } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useGinno, type RightTab } from "@/lib/store";
 import { RIGHT_TAB_BY_ID } from "@/lib/rightTabs";
 import { cn } from "@/lib/utils";
 import * as api from "@/lib/runtime";
-import { useLocaleCtx, setLocale } from "@/i18n/provider";
+import { useLocaleCtx } from "@/i18n/provider";
 import type { LanguageSetting } from "@/i18n/config";
 import { readMermaidPref, writeMermaidPref } from "@/lib/mermaidPrefs";
-import { initialTheme } from "@/lib/themeInit";
+import { readThemePreference, setThemePreference, subscribeThemePreference } from "@/lib/themeInit";
+import { NumberPreference, PreferenceFeedback, usePreferenceSave, useStoredPreference } from "./PreferenceField";
 import { applyOperationMotion, readOperationMotion } from "@/lib/operationMotion";
 import {
   FONT_DEFAULT,
@@ -24,29 +26,6 @@ import {
   type FontPrefs,
 } from "@/lib/fontPrefs";
 
-/** 应用主题到 DOM。``persist=false`` 只切 class 不写 localStorage——
- *  启动时按系统偏好解析出的值不应落盘（落盘就成了“手动选择”，
- *  系统以后切深浅色就不跟了）；只有用户手动切换走默认 persist=true。 */
-export function applyTheme(t: string, persist = true) {
-  if (typeof document === "undefined") return;
-  document.documentElement.classList.toggle("light", t === "light");
-  if (!persist) return;
-  try {
-    localStorage.setItem("ginno-theme", t);
-  } catch {
-    /* ignore */
-  }
-}
-
-/**
- * Right-panel tab rows: pointer-event drag to reorder (HTML5 drag-and-drop is a
- * dead end here — `dragDropEnabled: true` in tauri.conf.json makes the native
- * webview swallow dragstart/dragover, and turning it off would break the app's
- * file-drop feature) plus an eye to toggle visibility.
- *
- * One row per tab in the FULL order (`rightTabOrder`), so a hidden tab keeps its
- * slot and can be re-shown in place rather than jumping to the end.
- */
 /**
  * 开机自启动（reboot-resume 地基）：开关态以 SMAppService 注册态为唯一
  * 真源——每次 mount 实时查询、切换后回读校验，不缓存任何本地布尔。
@@ -83,9 +62,14 @@ function AutostartSection() {
 
   return (
     <div>
-      <label className="field-label">{tSettings("autostart.label")}</label>
+      <div className="field-label">{tSettings("autostart.label")}</div>
       <div className="flex items-center gap-2">
         <button
+          type="button"
+          role="switch"
+          aria-label={tSettings("autostart.label")}
+          aria-checked={sysOn}
+          aria-describedby="autostart-hint"
           onClick={() => void flip(!sysOn)}
           disabled={busy}
           title={tSettings("autostart.title")}
@@ -101,27 +85,39 @@ function AutostartSection() {
           {sysOn ? tSettings("autostart.on") : tSettings("autostart.off")}
         </button>
         <button
+          type="button"
           onClick={refresh}
           disabled={busy}
+          aria-label={tSettings("autostart.refresh")}
           title={tSettings("autostart.refresh")}
           className="rounded-md px-1.5 py-0.5 text-xs text-faint hover:text-muted disabled:opacity-50"
         >
           ↻
         </button>
       </div>
-      {err && <div className="mt-1 text-xs text-red">{err}</div>}
-      <div className="mt-1 text-[11px] leading-relaxed text-faint">
+      {err && <div role="alert" className="mt-1 text-xs text-red">{err}</div>}
+      <div id="autostart-hint" className="mt-1 text-xs leading-relaxed text-muted">
         {tSettings("autostart.hint")}
       </div>
     </div>
   );
 }
 
-function RightTabsSection({ onMsg }: { onMsg: (m: string) => void }) {
+/**
+ * Right-panel tab rows: pointer-event drag to reorder (HTML5 drag-and-drop is a
+ * dead end here — `dragDropEnabled: true` in tauri.conf.json makes the native
+ * webview swallow dragstart/dragover, and turning it off would break the app's
+ * file-drop feature) plus an eye to toggle visibility.
+ *
+ * One row per tab in the FULL order (`rightTabOrder`), so a hidden tab keeps its
+ * slot and can be re-shown in place rather than jumping to the end.
+ */
+function RightTabsSection() {
   const g = useGinno();
   // right 域文案：tab 标签（right.tabs.* 注册表 key 引用）+ 排序列表自身的
   // 标题/提示/aria（同域追加，Settings 页与右栏 dock 共用一套 tab 名）。
   const tr = useTranslations("right");
+  const [message, setMessage] = useState("");
   const [dragId, setDragId] = useState<RightTab | null>(null);
   // Insertion slot 0..N in the *current* order while dragging; null = not dragging.
   const [dropSlot, setDropSlot] = useState<number | null>(null);
@@ -173,7 +169,7 @@ function RightTabsSection({ onMsg }: { onMsg: (m: string) => void }) {
   function toggle(id: RightTab) {
     const isHidden = hidden.has(id);
     if (!isHidden && !canHide) {
-      onMsg(tr("tabs.lastVisible"));
+      setMessage(tr("tabs.lastVisible"));
       return;
     }
     g.setRightTabHidden(id, !isHidden);
@@ -242,8 +238,7 @@ function RightTabsSection({ onMsg }: { onMsg: (m: string) => void }) {
 
   return (
     <div>
-      <label className="field-label">{tr("tabs.settingsTitle")}</label>
-      <p className="text-xs text-faint">{tr("tabs.settingsHint")}</p>
+      <p className="text-xs text-muted">{tr("tabs.settingsHint")}</p>
       <div
         role="list"
         aria-label={tr("tabs.settingsListLabel")}
@@ -331,369 +326,313 @@ function RightTabsSection({ onMsg }: { onMsg: (m: string) => void }) {
           type="button"
           onClick={() => {
             g.resetRightTabs();
-            onMsg(tr("tabs.resetToast"));
+            setMessage(tr("tabs.resetToast"));
           }}
           className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted transition-colors hover:text-txt"
         >
           {tr("tabs.reset")}
         </button>
-        <span className="text-xs text-faint">
+        <span className="text-xs text-muted">
           {tr("tabs.visibleCount", { visible: g.visibleRightTabs.length, total: order.length })}
         </span>
+      </div>
+      <div role="status" className="text-xs text-muted">{message}</div>
+    </div>
+  );
+}
+
+const THEME_OPTIONS = ["system", "light", "dark"] as const;
+const GENERAL_SECTIONS = ["conversation", "notifications", "floating", "advanced"] as const;
+const RESTART_OPTIONS: api.RestartRecovery[] = ["notify", "auto", "off"];
+
+function AppearanceSettings() {
+  const t = useTranslations("settings");
+  const { languageSetting, setLocale } = useLocaleCtx();
+  const language = usePreferenceSave(languageSetting, setLocale);
+  const theme = useSyncExternalStore(subscribeThemePreference, readThemePreference, () => "system");
+  const [font, setFont] = useState<FontPrefs>(FONT_DEFAULT);
+  useEffect(() => setFont(readFontPrefs()), []);
+
+  return (
+    <section className="min-w-0 space-y-3" aria-labelledby="appearance-title">
+      <h3 id="appearance-title" className="text-sm font-semibold text-txt">{t("general.appearance")}</h3>
+      <fieldset>
+        <legend className="field-label">{t("general.themeLabel")}</legend>
+        <div className="flex flex-wrap gap-1.5">
+          {THEME_OPTIONS.map((option) => (
+            <label key={option} className="cursor-pointer">
+              <input
+                className="peer sr-only"
+                type="radio"
+                name="appearance-theme"
+                value={option}
+                checked={theme === option}
+                onChange={() => setThemePreference(option)}
+              />
+              <span className="block rounded-lg border border-line px-2.5 py-1.5 text-xs text-muted hover:bg-card2 peer-checked:border-txt peer-checked:bg-card2 peer-checked:text-txt peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-violet">
+                {t(`general.theme.${option}`)}
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div>
+        <label htmlFor="general-language" className="field-label">{t("language.label")}</label>
+        <select
+          id="general-language"
+          className="field"
+          value={language.value}
+          disabled={language.status === "saving"}
+          aria-describedby="general-language-help general-language-status"
+          onChange={(e) => void language.save(e.currentTarget.value as typeof languageSetting)}
+        >
+          <option value="auto">{t("language.auto")}</option>
+          <option value="en">{t("language.en")}</option>
+          <option value="zh-CN">{t("language.zh-CN")}</option>
+        </select>
+        <p id="general-language-help" className="mt-1 text-xs text-muted">{t("language.help")}</p>
+        <PreferenceFeedback id="general-language-status" status={language.status} retry={language.retry} />
+      </div>
+      <div>
+        <label htmlFor="general-font" className="field-label">{t("general.fontLabel")}</label>
+        <select
+          id="general-font"
+          className="field"
+          value={font.family}
+          onChange={(e) => setFont(writeFontPrefs({ family: e.currentTarget.value as FontFamily }))}
+          data-testid="font-family-select"
+        >
+          {FONT_FAMILY_ORDER.map((family) => (
+            <option key={family} value={family}>{t(`general.fontFamily.${family}`)}</option>
+          ))}
+        </select>
+        <div id="general-font-size" className="field-label mt-2">{t("general.fontSizeLabel")}</div>
+        <div className="flex gap-2" role="group" aria-labelledby="general-font-size">
+          {FONT_SIZE_ORDER.map((size) => (
+            <button
+              key={size}
+              type="button"
+              onClick={() => setFont(writeFontPrefs({ size }))}
+              aria-pressed={font.size === size}
+              data-testid={`font-size-${size}`}
+              className={cn(
+                "rounded-lg border px-3 py-1.5 text-xs",
+                font.size === size ? "border-txt bg-card2 text-txt" : "border-line text-muted",
+              )}
+            >
+              {t(`general.fontSize.${size}`)}
+            </button>
+          ))}
+        </div>
+        <p
+          className="mt-2 rounded-lg border border-line bg-card2/40 px-3 py-2 text-sm text-muted"
+          style={{ fontFamily: FONT_FAMILY_STACKS[font.family] }}
+          data-testid="font-preview"
+        >
+          {t("general.fontPreview")}
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function RestartRecoverySetting({ initial }: { initial: api.RestartRecovery }) {
+  const t = useTranslations("settings.general");
+  const recovery = useStoredPreference(initial, (mode) => api.patchSettings({ restart_recovery: mode }));
+  return (
+    <div>
+      <label htmlFor="restart-recovery" className="field-label">{t("lastwordsLabel")}</label>
+      <select
+        id="restart-recovery"
+        className="field"
+        value={recovery.value}
+        disabled={recovery.status === "saving"}
+        aria-describedby="restart-recovery-help restart-recovery-status"
+        onChange={(event) => void recovery.save(event.currentTarget.value as api.RestartRecovery)}
+      >
+        {RESTART_OPTIONS.map((mode) => (
+          <option key={mode} value={mode}>{t(`recovery.${mode}`)}</option>
+        ))}
+      </select>
+      <p id="restart-recovery-help" className="mt-1 text-xs text-muted">{t("lastwordsHelp")}</p>
+      <PreferenceFeedback id="restart-recovery-status" status={recovery.status} retry={recovery.retry} />
+    </div>
+  );
+}
+
+function ConversationSettings() {
+  const t = useTranslations("settings.general");
+  const tr = useTranslations("right");
+  const [motion, setMotion] = useState(true);
+  const [mermaid, setMermaid] = useState(true);
+  useEffect(() => {
+    setMotion(readOperationMotion());
+    setMermaid(readMermaidPref());
+  }, []);
+
+  return (
+    <section id="conversation" aria-labelledby="conversation-title" className="space-y-3 border-t border-line pt-5">
+      <h3 id="conversation-title" className="text-base font-semibold text-txt">{t("sections.conversation")}</h3>
+      <label className="flex items-center gap-2 text-sm text-txt">
+        <input type="checkbox" checked={motion} onChange={(event) => {
+          setMotion(event.currentTarget.checked);
+          applyOperationMotion(event.currentTarget.checked);
+        }} />
+        {t("operationMotion")}
+      </label>
+      <div>
+        <label className="flex items-center gap-2 text-sm text-txt">
+          <input type="checkbox" checked={mermaid} aria-describedby="general-mermaid-help" onChange={(event) => {
+            setMermaid(event.currentTarget.checked);
+            writeMermaidPref(event.currentTarget.checked);
+          }} />
+          {t("mermaidLabel")}
+        </label>
+        <p id="general-mermaid-help" className="mt-1 max-w-prose text-xs text-muted">{t("mermaidHelp")}</p>
+      </div>
+      <details className="group rounded-lg border border-line">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-sm text-txt [&::-webkit-details-marker]:hidden">
+          {tr("tabs.customize")}
+          <ChevronDown aria-hidden size={16} className="text-muted group-open:rotate-180" />
+        </summary>
+        <div className="px-3 pb-3">
+          <RightTabsSection />
+        </div>
+      </details>
+    </section>
+  );
+}
+
+interface RuntimePreferences {
+  concurrency: number;
+  logDays: number;
+  rtk: boolean;
+  recovery: api.RestartRecovery;
+}
+
+function readRuntimePreferences(settings: Record<string, unknown>): RuntimePreferences {
+  const concurrency = (settings.subagent as { max_concurrent?: unknown })?.max_concurrent;
+  const logDays = (settings.context as { log_retention_days?: unknown })?.log_retention_days;
+  const rtk = (settings.rtk as { enabled?: unknown })?.enabled;
+  const recovery = (settings.devswap as { lastwords?: { mode?: unknown } })?.lastwords?.mode;
+  return {
+    concurrency: typeof concurrency === "number" ? concurrency : 5,
+    logDays: typeof logDays === "number" ? logDays : 7,
+    rtk: rtk !== false,
+    recovery: recovery === "off" || recovery === "auto" ? recovery : "notify",
+  };
+}
+
+function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
+  const t = useTranslations("settings.general");
+  const concurrency = useStoredPreference(initial.concurrency, (next) => api.patchSettings({ subagent_max_concurrent: next }));
+  const logs = useStoredPreference(initial.logDays, (next) => api.patchSettings({ log_retention_days: next }));
+  const rtk = useStoredPreference(initial.rtk, (next) => api.patchSettings({ rtk_enabled: next }));
+  const cleanupEnabled = logs.value > 0;
+  return (
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-4">
+      <NumberPreference
+        id="subagent-max-concurrent"
+        label={t("subLabel")}
+        help={t("subHelp")}
+        min={1}
+        max={16}
+        preference={concurrency}
+      />
+      <NumberPreference
+        id="log-retention-days"
+        label={t("logLabel")}
+        help={t("logHelp")}
+        min={1}
+        max={90}
+        preference={logs}
+        disabled={!cleanupEnabled}
+      >
+        <label className="flex items-center gap-2 text-sm text-txt">
+          <input
+            type="checkbox"
+            checked={cleanupEnabled}
+            disabled={logs.status === "saving"}
+            aria-describedby="log-retention-days-help log-retention-days-status"
+            onChange={(event) => void logs.save(event.currentTarget.checked ? 7 : 0)}
+          />
+          {t("logCleanup")}
+        </label>
+      </NumberPreference>
+      <div className="sm:col-span-full">
+        <label className="flex items-center gap-2 text-sm text-txt">
+          <input type="checkbox" checked={rtk.value} disabled={rtk.status === "saving"}
+            aria-describedby="general-rtk-help general-rtk-status"
+            onChange={(event) => void rtk.save(event.currentTarget.checked)} />
+          {t("rtkLabel")}
+        </label>
+        <p id="general-rtk-help" className="mt-1 text-xs text-muted">{t("rtkHelp")}</p>
+        <PreferenceFeedback id="general-rtk-status" status={rtk.status} retry={rtk.retry} />
       </div>
     </div>
   );
 }
 
 export function GeneralSettings() {
-  const g = useGinno();
-  const [theme, setTheme] = useState<string>("dark");
-  const [operationMotion, setOperationMotion] = useState(true);
-  const [msg, setMsg] = useState("");
-  const [bypass, setBypass] = useState(true);
-  // Mermaid 图形渲染（纯前端偏好，localStorage；见 lib/mermaidPrefs.ts）。
-  // 渲染与否跟 runtime 无关，所以不进 settings.json。
-  const [mermaid, setMermaid] = useState(true);
-  // 字体族 + 字号（纯前端偏好，localStorage；见 lib/fontPrefs.ts）。
-  const [font, setFont] = useState<FontPrefs>(FONT_DEFAULT);
-  // subagent 并发上限（P3 共享契约 3）：settings 键 subagent.max_concurrent，
-  // 默认 5、范围 1-16；runtime 调度器动态读取，保存后即生效。
-  const [subMax, setSubMax] = useState("5");
-  // 日志保留天数：settings.context.log_retention_days（默认 7，0 = 不清理）。
-  // runtime 启动 + 每日清一次 logs/ 下过期文件（maintenance.cleanup_old_logs）。
-  const [logDays, setLogDays] = useState("7");
-  // rtk 输出压缩开关：settings.rtk.enabled（默认 true）。runtime 的 bash 工具
-  // 在执行白名单命令前读此键（tools/rtk_bridge.py），保存后下一次调用即生效。
-  const [rtk, setRtk] = useState(true);
-  // 遗言模式（docs/lastwords-design.md §4）：settings.devswap.lastwords.mode，
-  // 新 Sidecar 启动扫描时读取，覆盖热切换、普通重启和崩溃后的恢复。
-  const [lwMode, setLwMode] = useState("notify");
-  // 界面语言：settings.language（auto/en/zh-CN，i18n-design.md §2）。
-  // 值由根部的 I18nProvider 加载/校正，这里只读 context + setLocale 写回。
-  const { languageSetting } = useLocaleCtx();
-  // settings 域 catalog（messages/{en,zh-CN}/settings.json）。注意本组件内
-  // 既有局部变量/形参 `t`（applyTheme/map 回调），翻译函数避开命名用 tSettings。
-  const tSettings = useTranslations("settings");
-
+  const t = useTranslations("settings.general");
+  const saveText = useTranslations("settings.preferenceSave");
+  const [preferences, setPreferences] = useState<RuntimePreferences>();
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
-    // Quick-fix D6：与 AppShell 同一裁决（本地手动选择 > 系统偏好 > dark），
-    // 且初始化不落盘——面板里显示的是解析结果，手动点选才持久化。
-    const t = initialTheme();
-    setTheme(t);
-    applyTheme(t, false);
-    setOperationMotion(readOperationMotion());
-    setMermaid(readMermaidPref());
-    setFont(readFontPrefs());
-    api
-      .getSettings()
-      .then((s) => {
-        setBypass((s as Record<string, unknown>).bypass_permissions !== false);
-        const sub = (s as Record<string, unknown>).subagent as
-          | { max_concurrent?: unknown }
-          | undefined;
-        if (typeof sub?.max_concurrent === "number") setSubMax(String(sub.max_concurrent));
-        const ctx = (s as Record<string, unknown>).context as
-          | { log_retention_days?: unknown }
-          | undefined;
-        if (typeof ctx?.log_retention_days === "number")
-          setLogDays(String(ctx.log_retention_days));
-        const rtkCfg = (s as Record<string, unknown>).rtk as
-          | { enabled?: unknown }
-          | undefined;
-        if (typeof rtkCfg?.enabled === "boolean") setRtk(rtkCfg.enabled);
-        const lwCfg = (
-          (s as Record<string, unknown>).devswap as
-            | { lastwords?: { mode?: unknown } }
-            | undefined
-        )?.lastwords;
-        if (typeof lwCfg?.mode === "string") setLwMode(lwCfg.mode);
-      })
-      .catch(() => {});
-  }, []);
+    let active = true;
+    api.getSettings().then((settings) => {
+      if (!active) return;
+      if (settings.parseError !== undefined) setLoadFailed(true);
+      else setPreferences(readRuntimePreferences(settings));
+    }, () => {
+      if (active) setLoadFailed(true);
+    });
+    return () => { active = false; };
+  }, [loadAttempt]);
 
-  function setThemeAndApply(t: string) {
-    setTheme(t);
-    applyTheme(t);
-  }
-  async function toggleBypass(v: boolean) {
-    try {
-      const s = (await api.getSettings()) as Record<string, unknown>;
-      s.bypass_permissions = v;
-      await api.putSettings(s);
-      setBypass(v);
-      setMsg(v ? tSettings("general.privilegedOn") : tSettings("general.privilegedOff"));
-    } catch {
-      setMsg(tSettings("general.saveFailed"));
-    }
-  }
-  // 界面语言：经 i18n setLocale 写 settings.language（get→改→put，同一 API
-  // 通道）+ localStorage 镜像 + context 更新，UI 即时切换、不刷新页面。
-  async function saveLanguage(v: LanguageSetting) {
-    try {
-      await setLocale(v);
-      setMsg(tSettings("language.saved"));
-    } catch {
-      setMsg(tSettings("language.saveFailed"));
-    }
-  }
-  // 保存 subagent 并发上限：走既有 get→改→put 链路（同 toggleBypass），键为
-  // 嵌套的 settings.subagent.max_concurrent，其余 subagent 字段原样保留。
-  async function saveSubagentMax(raw: string) {
-    const n = Math.round(Number(raw));
-    const clamped = Number.isFinite(n) ? Math.min(16, Math.max(1, n)) : 5;
-    setSubMax(String(clamped));
-    if (Number.isFinite(n) && n !== clamped) setMsg(tSettings("general.subClamped", { n: clamped }));
-    try {
-      const s = (await api.getSettings()) as Record<string, unknown>;
-      const sub = (s.subagent as Record<string, unknown> | undefined) ?? {};
-      sub.max_concurrent = clamped;
-      s.subagent = sub;
-      await api.putSettings(s);
-      setMsg(tSettings("general.subSaved", { n: clamped }));
-    } catch {
-      setMsg(tSettings("general.saveFailed"));
-    }
+  function retryLoad() {
+    setLoadFailed(false);
+    setLoadAttempt((value) => value + 1);
   }
 
-  // 保存日志保留天数：同 get→改→put 链路，键为 settings.context.
-  // log_retention_days（与 memory_max_chars 同一块）；0 = 不清理。
-  async function saveLogDays(raw: string) {
-    const n = Math.round(Number(raw));
-    const clamped = Number.isFinite(n) ? Math.min(90, Math.max(0, n)) : 7;
-    setLogDays(String(clamped));
-    if (Number.isFinite(n) && n !== clamped)
-      setMsg(tSettings("general.logClamped", { n: clamped }));
-    try {
-      const s = (await api.getSettings()) as Record<string, unknown>;
-      const ctx = (s.context as Record<string, unknown> | undefined) ?? {};
-      ctx.log_retention_days = clamped;
-      s.context = ctx;
-      await api.putSettings(s);
-      setMsg(tSettings("general.logSaved", { n: clamped }));
-    } catch {
-      setMsg(tSettings("general.saveFailed"));
-    }
-  }
-
-  // rtk 开关：同 get→改→put 链路，键 settings.rtk.enabled，其余 rtk 字段保留。
-  async function toggleRtk(v: boolean) {
-    try {
-      const s = (await api.getSettings()) as Record<string, unknown>;
-      const cfg = (s.rtk as Record<string, unknown> | undefined) ?? {};
-      cfg.enabled = v;
-      s.rtk = cfg;
-      await api.putSettings(s);
-      setRtk(v);
-      setMsg(v ? tSettings("general.rtkOn") : tSettings("general.rtkOff"));
-    } catch {
-      setMsg(tSettings("general.saveFailed"));
-    }
-  }
-
-  // 按设置文档现有接口保存遗言模式。
-  async function saveLastwordsMode(v: string) {
-    if (!["notify", "auto", "off"].includes(v)) return;
-    setLwMode(v);
-    try {
-      const s = (await api.getSettings()) as Record<string, unknown>;
-      const dev = (s.devswap as Record<string, unknown> | undefined) ?? {};
-      const lw = (dev.lastwords as Record<string, unknown> | undefined) ?? {};
-      lw.mode = v;
-      dev.lastwords = lw;
-      s.devswap = dev;
-      await api.putSettings(s);
-      setMsg(tSettings("general.lastwordsSaved"));
-    } catch {
-      setMsg(tSettings("general.saveFailed"));
-    }
+  function loadFeedback() {
+    return (
+      <div className="text-xs text-muted">
+        <span role="status">{saveText(loadFailed ? "loadFailed" : "loading")}</span>
+        {loadFailed && <button type="button" className="ml-2 text-txt underline" onClick={retryLoad}>{saveText("retry")}</button>}
+      </div>
+    );
   }
 
   return (
-    <div className="px-8 py-7">
-      <h2 className="text-lg font-semibold text-txt">{tSettings("general.title")}</h2>
-      <div className="mt-4 max-w-md space-y-4">
-        <div>
-          <label className="field-label">{tSettings("general.themeLabel")}</label>
-          <div className="flex gap-2">
-            {["dark", "light"].map((t) => (
-              <button
-                key={t}
-                onClick={() => setThemeAndApply(t)}
-                className={
-                  "rounded-lg border px-3 py-1.5 text-xs " +
-                  (theme === t ? "border-violet text-txt" : "border-line text-muted")
-                }
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <label className="flex items-center gap-2 text-sm text-txt">
-            <input
-              type="checkbox"
-              checked={operationMotion}
-              onChange={(e) => {
-                setOperationMotion(e.target.checked);
-                applyOperationMotion(e.target.checked);
-              }}
-            />
-            {tSettings("general.operationMotion")}
-          </label>
-        </div>
-        <div>
-          <label className="field-label">{tSettings("general.fontLabel")}</label>
-          <select
-            className="field"
-            value={font.family}
-            onChange={(e) => setFont(writeFontPrefs({ family: e.target.value as FontFamily }))}
-            aria-label={tSettings("general.fontLabel")}
-            data-testid="font-family-select"
-          >
-            {FONT_FAMILY_ORDER.map((f) => (
-              <option key={f} value={f}>
-                {tSettings(`general.fontFamily.${f}`)}
-              </option>
-            ))}
-          </select>
-          <label className="field-label mt-2">{tSettings("general.fontSizeLabel")}</label>
-          <div className="flex gap-2" role="group" aria-label={tSettings("general.fontSizeLabel")}>
-            {FONT_SIZE_ORDER.map((s) => (
-              <button
-                key={s}
-                onClick={() => setFont(writeFontPrefs({ size: s }))}
-                aria-pressed={font.size === s}
-                data-testid={`font-size-${s}`}
-                className={
-                  "rounded-lg border px-3 py-1.5 text-xs " +
-                  (font.size === s ? "border-violet text-txt" : "border-line text-muted")
-                }
-              >
-                {tSettings(`general.fontSize.${s}`)}
-              </button>
-            ))}
-          </div>
-          <p
-            className="mt-2 rounded-lg border border-line bg-card2/40 px-3 py-2 text-sm text-muted"
-            style={{ fontFamily: FONT_FAMILY_STACKS[font.family] }}
-            data-testid="font-preview"
-          >
-            {tSettings("general.fontPreview")}
-          </p>
-          <p className="mt-1 text-xs text-faint">{tSettings("general.fontHelp")}</p>
-        </div>
-        <div>
-          <label className="flex items-center gap-2 text-sm text-txt">
-            <input
-              type="checkbox"
-              checked={mermaid}
-              onChange={(e) => {
-                const v = e.target.checked;
-                setMermaid(v);
-                writeMermaidPref(v);
-              }}
-            />
-            {tSettings("general.mermaidLabel")}
-          </label>
-          <p className="mt-1 text-xs text-faint">{tSettings("general.mermaidHelp")}</p>
-        </div>
-        <div>
-          <label className="field-label">{tSettings("language.label")}</label>
-          <select
-            className="field"
-            value={languageSetting}
-            onChange={(e) => void saveLanguage(e.target.value as LanguageSetting)}
-            aria-label={tSettings("language.label")}
-          >
-            <option value="auto">{tSettings("language.auto")}</option>
-            <option value="en">{tSettings("language.en")}</option>
-            <option value="zh-CN">{tSettings("language.zh-CN")}</option>
-          </select>
-          <p className="mt-1 text-xs text-faint">{tSettings("language.help")}</p>
-        </div>
-        <div>
-          <label className="flex items-center gap-2 text-sm text-txt">
-            <input type="checkbox" checked={bypass} onChange={(e) => toggleBypass(e.target.checked)} />
-            {tSettings("general.privileged")}
-          </label>
-          <p className="mt-1 text-xs text-faint">{tSettings("general.privilegedHelp")}</p>
-        </div>
-        <div>
-          <label className="field-label">{tSettings("general.subLabel")}</label>
-          <div className="flex items-center gap-2">
-            <input
-              type="number"
-              min={1}
-              max={16}
-              value={subMax}
-              onChange={(e) => setSubMax(e.target.value)}
-              onBlur={(e) => void saveSubagentMax(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void saveSubagentMax((e.target as HTMLInputElement).value);
-                }
-              }}
-              className="field w-24"
-              aria-label={tSettings("general.subAria")}
-            />
-            <span className="text-xs text-faint">{tSettings("general.subHint")}</span>
-          </div>
-          <p className="mt-1 text-xs text-faint">{tSettings("general.subHelp")}</p>
-        </div>
-        <div>
-          <label className="field-label">{tSettings("general.logLabel")}</label>
-          <div className="flex items-center gap-2">
-            <input
-              type="number"
-              min={0}
-              max={90}
-              value={logDays}
-              onChange={(e) => setLogDays(e.target.value)}
-              onBlur={(e) => void saveLogDays(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void saveLogDays((e.target as HTMLInputElement).value);
-                }
-              }}
-              className="field w-24"
-              aria-label={tSettings("general.logAria")}
-            />
-            <span className="text-xs text-faint">{tSettings("general.logHint")}</span>
-          </div>
-          <p className="mt-1 text-xs text-faint">{tSettings("general.logHelp")}</p>
-        </div>
-        <div>
-          <label className="flex items-center gap-2 text-sm text-txt">
-            <input type="checkbox" checked={rtk} onChange={(e) => void toggleRtk(e.target.checked)} />
-            {tSettings("general.rtkLabel")}
-          </label>
-          <p className="mt-1 text-xs text-faint">{tSettings("general.rtkHelp")}</p>
-        </div>
-        <div>
-          <label className="field-label">{tSettings("general.lastwordsLabel")}</label>
-          <select
-            className="field"
-            value={lwMode}
-            onChange={(e) => void saveLastwordsMode(e.target.value)}
-            aria-label={tSettings("general.lastwordsLabel")}
-          >
-            <option value="notify">{tSettings("general.lastwordsNotify")}</option>
-            <option value="auto">{tSettings("general.lastwordsAuto")}</option>
-            <option value="off">{tSettings("general.lastwordsOff")}</option>
-          </select>
-          <p className="mt-1 text-xs text-faint">{tSettings("general.lastwordsHelp")}</p>
-        </div>
-        <div>
-          <label className="field-label">{tSettings("general.workingDirLabel")}</label>
-          <div className="field bg-base/40 text-muted">{tSettings("general.workingDirValue")}</div>
-        </div>
-        <AutostartSection />
-        <RightTabsSection onMsg={setMsg} />
-        {msg && <div className="text-xs text-muted">{msg}</div>}
+    <div className="space-y-5 px-5 py-6 lg:px-8">
+      <header className="space-y-3">
+        <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
+        <nav aria-label={t("sectionNav")} className="flex flex-wrap gap-2">
+          {GENERAL_SECTIONS.map((section) => (
+            <a key={section} href={`#${section}`} className="rounded-md border border-line px-2.5 py-1.5 text-xs text-muted hover:bg-card2 hover:text-txt">
+              {t(`sections.${section}`)}
+            </a>
+          ))}
+        </nav>
+      </header>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-x-6 gap-y-5">
+        <AppearanceSettings />
+        <section className="min-w-0 space-y-3" aria-labelledby="startup-title">
+          <h3 id="startup-title" className="text-sm font-semibold text-txt">{t("startup")}</h3>
+          <AutostartSection />
+          {preferences ? <RestartRecoverySetting initial={preferences.recovery} /> : loadFeedback()}
+        </section>
       </div>
+      <ConversationSettings />
+      <section id="advanced" aria-labelledby="advanced-title" className="space-y-3 border-t border-line pt-5">
+        <h3 id="advanced-title" className="text-base font-semibold text-txt">{t("sections.advanced")}</h3>
+        {preferences ? <AdvancedRuntimeSettings initial={preferences} /> : loadFeedback()}
+        <Link href="/settings/knowledge/folders" className="inline-block text-sm text-txt underline underline-offset-2">
+          {t("workingDirLink")}
+        </Link>
+      </section>
     </div>
   );
 }

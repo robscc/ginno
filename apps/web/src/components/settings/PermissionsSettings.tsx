@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
+import { PreferenceFeedback, useStoredPreference } from "./PreferenceField";
 
 type Perms = { allow: string[]; deny: string[]; ask: string[] };
 const EMPTY: Perms = { allow: [], deny: [], ask: [] };
@@ -71,9 +72,27 @@ function RuleList({
   );
 }
 
+function PrivilegedMode({ initial }: { initial: boolean }) {
+  const t = useTranslations("settings.general");
+  const bypass = useStoredPreference(initial, (next) => api.patchSettings({ bypass_permissions: next }));
+  return (
+    <div className="mt-4 max-w-2xl space-y-1 rounded-lg border border-line bg-base/40 p-3">
+      <label className="flex items-center gap-2 text-sm font-medium text-txt">
+        <input type="checkbox" checked={bypass.value} disabled={bypass.status === "saving"}
+          aria-describedby="privileged-mode-help privileged-mode-status"
+          onChange={(event) => void bypass.save(event.currentTarget.checked)} />
+        {t("privileged")}
+      </label>
+      <p id="privileged-mode-help" className="text-xs text-muted">{t("privilegedHelp")}</p>
+      <PreferenceFeedback id="privileged-mode-status" status={bypass.status} retry={bypass.retry} />
+    </div>
+  );
+}
+
 export function PermissionsSettings() {
   const t = useTranslations("settings.permissions");
   const [perms, setPerms] = useState<Perms>(EMPTY);
+  const [bypass, setBypass] = useState<boolean>();
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -82,7 +101,12 @@ export function PermissionsSettings() {
     api
       .getSettings()
       .then((s) => {
-        const p = ((s as Record<string, unknown>).permissions || {}) as Record<string, unknown>;
+        if (s.parseError !== undefined) {
+          setMsg(t("loadFailed"));
+          return;
+        }
+        setBypass((initial) => initial ?? (s.bypass_permissions !== false));
+        const p = (s.permissions || {}) as Record<string, unknown>;
         setPerms({
           allow: Array.isArray(p.allow) ? (p.allow as string[]) : [],
           deny: Array.isArray(p.deny) ? (p.deny as string[]) : [],
@@ -99,12 +123,8 @@ export function PermissionsSettings() {
     setBusy(true);
     setMsg("");
     try {
-      // PUT /settings replaces the whole file → read full settings, merge, write back
-      // so providers / hooks / knowledge are not clobbered.
-      const s = (await api.getSettings()) as Record<string, unknown>;
-      s.permissions = { allow: perms.allow, deny: perms.deny, ask: perms.ask };
-      const r = await api.putSettings(s);
-      setMsg(r.ok ? t("saved") : t("saveFailed"));
+      await api.patchSettings({ permissions: perms });
+      setMsg(t("saved"));
     } catch {
       setMsg(t("saveFailedConn"));
     } finally {
@@ -115,6 +135,7 @@ export function PermissionsSettings() {
   return (
     <div className="px-8 py-7">
       <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
+      {bypass !== undefined && <PrivilegedMode initial={bypass} />}
       <p className="mt-1 max-w-2xl text-sm text-muted">
         {t.rich("description", {
           code: (chunks) => <code className="font-mono text-txt">{chunks}</code>,
@@ -128,7 +149,7 @@ export function PermissionsSettings() {
         <div className="flex items-center gap-3">
           <button
             onClick={save}
-            disabled={busy}
+            disabled={busy || bypass === undefined}
             className="rounded-lg bg-violet px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
           >
             {t("save")}

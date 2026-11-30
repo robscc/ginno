@@ -13,9 +13,7 @@
  *     同步读 localStorage["ginno.language"] 镜像恢复（无则 auto→按系统语言
  *     解析），不闪帧也不等 settings 网络往返；
  *   - 挂载后拉取 settings 校正；
- *   - setLocale() 沿用 GeneralSettings 保存设置的同一 API 通道
- *     （GET /settings → 改 language → PUT /settings），同时写 localStorage
- *     镜像与 context，全树重渲染，不刷新页面。
+ *   - setLocale() persists the language with PATCH /settings before applying it.
  *
  * messages：直接静态 import messages/{locale}/ 下各域 json 并 deep-merge
  * 成单对象传给 NextIntlClientProvider——必然进静态导出产物，无漏打包风险。
@@ -28,6 +26,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -35,7 +34,7 @@ import {
   type AbstractIntlMessages,
   type Messages,
 } from "next-intl";
-import { getSettings, putSettings } from "@/lib/runtime";
+import { getSettings, patchSettings } from "@/lib/runtime";
 import { setToolLabelsLocale } from "@/lib/toolLabels";
 import { setErrorTextLocale } from "./errorText";
 import { setUiTextLocale } from "./uiText";
@@ -215,11 +214,7 @@ export function t(en: string, zh: string): string {
 type ApplyLocale = (v: LanguageSetting) => Promise<void>;
 let _applyLocale: ApplyLocale | null = null;
 
-/**
- * 切换语言（auto/en/zh-CN）：写 settings API（get→改→put，同 GeneralSettings
- * 既有通道）+ localStorage 镜像 + context 更新，不刷新页面。非 hook 场景可直调；
- * settings 写失败时 reject（UI locale 已先行生效），调用方决定如何提示。
- */
+/** Save and apply the locale without reloading the page. */
 export function setLocale(v: LanguageSetting): Promise<void> {
   return _applyLocale ? _applyLocale(v) : Promise.resolve();
 }
@@ -248,6 +243,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   // 水合后、绘制前由布局阶段恢复，无闪帧也不等 settings 网络往返。
   const [languageSetting, setLanguageSetting] = useState<LanguageSetting>(defaultLocale);
   const locale = effectiveOf(languageSetting);
+  const savedRevision = useRef(0);
 
   // 首帧布局阶段：恢复 localStorage 镜像（"auto" 时按 navigator.language 解析）
   useIsomorphicLayoutEffect(() => {
@@ -263,17 +259,14 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   setTasksTextLocale(locale);
 
   const applyLocale = useCallback(async (v: LanguageSetting) => {
-    // 先落本地（UI 即时切换），再走 settings API；API 失败不回滚 UI，
-    // 与既有 toggleBypass 等 get→改→put 保存路径的"先 set 再保存"行为一致。
+    await patchSettings({ language: v });
+    savedRevision.current += 1;
     try {
       window.localStorage.setItem(LANGUAGE_LS_KEY, v);
     } catch {
       /* ignore */
     }
     setLanguageSetting(v);
-    const s = await getSettings();
-    s.language = v;
-    await putSettings(s);
   }, []);
 
   useEffect(() => {
@@ -292,9 +285,10 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   // 挂载后拉取 settings 校正 locale（镜像可能缺失或过期；写回镜像减少下次首帧偏差）
   useEffect(() => {
     let cancelled = false;
+    const revision = savedRevision.current;
     getSettings()
       .then((s) => {
-        if (cancelled) return;
+        if (cancelled || savedRevision.current !== revision || s.parseError !== undefined) return;
         const v = normalizeLanguageSetting(s.language);
         try {
           window.localStorage.setItem(LANGUAGE_LS_KEY, v);

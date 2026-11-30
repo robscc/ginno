@@ -8,12 +8,13 @@ import logging
 import time
 import uuid
 from threading import Lock
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, with_config
 from starlette.concurrency import run_in_threadpool
+from typing_extensions import TypedDict
 
 from ginno_runtime import jsonx as json
 
@@ -272,6 +273,60 @@ def get_settings() -> dict:
         return {}
     # SEC-01: never hand provider keys back in plaintext. PUT restores them.
     return prov_mod.mask_settings(doc.data)
+
+
+@with_config(ConfigDict(extra="forbid", strict=True))
+class GeneralSettingsPatch(TypedDict, total=False):
+    language: Literal["auto", "en", "zh-CN"]
+    bypass_permissions: bool
+    subagent_max_concurrent: Annotated[int, Field(ge=1, le=16)]
+    log_retention_days: Annotated[int, Field(ge=0, le=90)]
+    rtk_enabled: bool
+    restart_recovery: Literal["notify", "auto", "off"]
+    notifications: dict
+    floating: dict
+    tool_labels: dict[str, str]
+    permissions: dict[str, list[str]]
+
+
+_GENERAL_PREFERENCE_PATHS = {
+    "subagent_max_concurrent": ("subagent", "max_concurrent"),
+    "log_retention_days": ("context", "log_retention_days"),
+    "rtk_enabled": ("rtk", "enabled"),
+    "restart_recovery": ("devswap", "lastwords", "mode"),
+}
+
+
+@router.patch("/api/settings", response_model=None)
+def patch_general_settings(body: GeneralSettingsPatch) -> dict | JSONResponse:
+    """Apply only the submitted preferences to the latest settings document."""
+
+    def mutate(settings: dict) -> dict | None:
+        changed = False
+        for key, value in body.items():
+            *parents, leaf = _GENERAL_PREFERENCE_PATHS.get(key, (key,))
+            section = settings
+            for parent in parents:
+                existing = section.get(parent)
+                if not isinstance(existing, dict):
+                    existing = {}
+                    section[parent] = existing
+                section = existing
+            if leaf not in section or section[leaf] != value:
+                section[leaf] = value
+                changed = True
+        return settings if changed else None
+
+    try:
+        settings_store.update(mutate)
+    except settings_store.SettingsCorruptError as e:
+        return env_settings_api.corrupt_response(e)
+    except settings_store.SettingsWriteError as e:
+        return JSONResponse(
+            status_code=500,
+            content={"ok": False, "error": "write_failed", "detail": str(e)},
+        )
+    return {"ok": True}
 
 
 class CodeModePreference(BaseModel):

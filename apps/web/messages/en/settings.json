@@ -61,35 +61,15 @@
       "mermaidHelp": "When on, mermaid code fences (flowchart / sequence / state / ER …) in answers render as diagrams you can copy as an image, download as SVG or open full size. When off, the source is always shown. Rendering is display-only — the session always stores the original source.",
       "privileged": "Privileged Mode (skip all permission confirmations, allow any command)",
       "privilegedHelp": "When on, the Agent can call any tool without asking and the permission policy cannot block it (including Bash/Write and other dangerous operations). On by default; when off, asks / blocks per the permission policy. Note: your PreToolUse hooks still run (hooks are custom rules and always apply).",
-      "privilegedOn": "Privileged Mode on: all tools run directly without asking",
-      "privilegedOff": "Privileged Mode off: ask / block per the permission policy",
-      "rtkLabel": "rtk output compression (when rtk CLI is installed)",
-      "rtkHelp": "When on and rtk is installed, whitelisted commands (git status/diff/log, pytest, cargo build/test, go test, kubectl get/pods, gh pr, grep, ls, tree, npm/pnpm test, docker ps) are rewritten as \"rtk <cmd>\" to compress terminal output and save tokens. Compound commands (pipes / && / redirects) are never rewritten. Turning it off makes every command run as-is.",
-      "rtkOn": "rtk compression on: whitelisted commands run via rtk",
-      "rtkOff": "rtk compression off: all commands run as-is",
+      "rtkLabel": "Compress terminal output (rtk)",
+      "rtkHelp": "Compresses supported commands such as git status and pytest when the rtk CLI is installed.",
       "subLabel": "Subagent concurrency cap",
-      "subAria": "Subagent concurrency cap (1-16)",
-      "subHint": "Allowed 1-16, default 5; takes effect right after saving",
-      "subHelp": "Hard cap on subagents running concurrently under the same parent session; requests over the cap are rejected with a list of the currently running ones.",
-      "subClamped": "Out of range, clamped to {n} (allowed 1-16)",
-      "subSaved": "Subagent concurrency cap saved: {n}",
-      "saveFailed": "Failed to save",
-      "workingDirLabel": "Working directory",
-      "workingDirValue": "~/workspace/‹project› (agent metadata in ~/.ginno/projects/)",
+      "subHelp": "1–16 agents per parent session (default 5). Additional requests are refused when the limit is reached.",
       "logLabel": "Log retention (days)",
-      "logAria": "Log retention in days (0-90)",
-      "logHint": "0-90 allowed, 0 = never clean, default 7",
-      "logHelp": "Runtime logs (~/.ginno/logs/) older than this are deleted automatically; swept at startup and once a day.",
-      "logClamped": "Out of range, clamped to {n} (0-90 allowed)",
-      "logSaved": "Log retention saved: {n} days",
-      "lastwordsLabel": "Restart recovery (last words)",
+      "logHelp": "Keep 1–90 days of logs. Turning cleanup back on starts at 7 days.",
+      "lastwordsLabel": "Restart recovery",
       "lastwordsHelp": "Recover eligible sessions after a hot-swap, restart, or crash. Auto-resume applies to local sessions. Remote sessions still need confirmation.",
-      "lastwordsNotify": "Notify (default)",
-      "lastwordsAuto": "Auto-resume",
-      "lastwordsOff": "Off",
-      "lastwordsSaved": "Last-words mode saved",
       "fontLabel": "Font",
-      "fontHelp": "Display-only preference, applies instantly; does not affect conversation content.",
       "fontSizeLabel": "Font size",
       "fontPreview": "Preview: The quick brown fox jumps over the lazy dog. 敏捷的棕色狐狸跳过懒狗。0123456789",
       "fontFamily": {
@@ -102,7 +82,28 @@
         "small": "Small",
         "medium": "Medium",
         "large": "Large"
-      }
+      },
+      "appearance": "Appearance & language",
+      "startup": "Launch & recovery",
+      "sectionNav": "General settings sections",
+      "sections": {
+        "conversation": "Chat & layout",
+        "notifications": "Notifications",
+        "floating": "Floating window",
+        "advanced": "Advanced"
+      },
+      "theme": {
+        "system": "Follow system",
+        "light": "Light",
+        "dark": "Dark"
+      },
+      "recovery": {
+        "notify": "Notify (default)",
+        "auto": "Resume automatically",
+        "off": "Off"
+      },
+      "workingDirLink": "Manage working directories",
+      "logCleanup": "Clean up runtime logs by age"
     },
     "diagnostics": {
       "title": "Diagnostics",
@@ -225,7 +226,7 @@
       "on": "On",
       "off": "Off",
       "refresh": "Re-check system registration state",
-      "hint": "State mirrors the real macOS login-item registration: packaged builds use SMAppService (manageable under System Settings → General → Login Items); legacy LaunchAgent registrations are migrated automatically. Dev/unpackaged builds still use LaunchAgent.",
+      "hint": "Manage this setting in macOS System Settings → General → Login Items.",
       "errFailed": "Registration failed: blocked by policy, or needs approval under System Settings → General → Login Items."
     },
     "experimental": {
@@ -240,6 +241,15 @@
       "conflict": "Could not save. Reload to check the current preference.",
       "unavailable": "The local Code Mode executor is unavailable.",
       "reload": "Reload preference"
+    },
+    "preferenceSave": {
+      "saving": "Saving…",
+      "saved": "Saved",
+      "failed": "Couldn’t confirm the save. Showing the last confirmed value.",
+      "retry": "Retry",
+      "loading": "Loading settings…",
+      "loadFailed": "Couldn’t load settings.",
+      "integerRange": "Enter an integer from {min} to {max}."
     }
   }
 }
