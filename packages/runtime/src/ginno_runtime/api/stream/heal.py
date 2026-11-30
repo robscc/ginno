@@ -103,24 +103,22 @@ async def _heal_interrupted_turn(
         # content, and a document steer's companion [turn context] message is
         # reconstructed with it under its own derived id).
         heal: list = shared.steer_messages(_inflight)
-        if msgs and isinstance(msgs[-1], AIMessage):
-            # Trailing AIMessage ⇒ nothing after it can answer its tool_calls:
-            # every one is dangling and needs an "(interrupted)" placeholder.
-            last_ai = msgs[-1]
-            for tc in getattr(last_ai, "tool_calls", None) or []:
-                tc_id = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
-                if tc_id:
-                    tc_name = (
-                        tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", "")
-                    ) or ""
-                    heal.append(
-                        ToolMessage(
-                            content="(interrupted)",
-                            tool_call_id=tc_id,
-                            name=tc_name,
-                        )
-                    )
-        elif (seg_text or "").strip():
+        # A Code Mode batch commits each tool receipt in its own superstep.
+        # Walk only the trailing batch, preserving earlier receipts (IDs can
+        # repeat in a different assistant message).
+        answered = set()
+        for message in reversed(msgs):
+            if isinstance(message, ToolMessage):
+                answered.add(message.tool_call_id)
+                continue
+            if isinstance(message, AIMessage):
+                for call in message.tool_calls:
+                    if call.get("id") and call["id"] not in answered:
+                        heal.append(ToolMessage(
+                            content="(interrupted)", tool_call_id=call["id"], name=call.get("name") or "",
+                        ))
+            break
+        if (seg_text or "").strip() and not (msgs and isinstance(msgs[-1], AIMessage)):
             # Superstep never committed — persist the streamed partial answer
             # so the next turn's model (and a history reload) can see it.
             agent_id = (config.get("configurable") or {}).get("agent_id") or ""
@@ -141,9 +139,10 @@ async def _heal_interrupted_turn(
                 STOP_HEAL_KEY: True,
             },
         }
-        await graph.aupdate_state(
-            heal_config, {"messages": heal, "pending_tool_calls": []}, as_node="agent"
-        )
+        update = {"messages": heal, "pending_tool_calls": []}
+        if snap.values.get("code_mode_batch"):
+            update["code_mode_batch"] = None
+        await graph.aupdate_state(heal_config, update, as_node="agent")
         _log.info(
             "turn_stop_healed session=%s turn=%s msgs=%d", session_id, turn_id, len(heal)
         )
@@ -176,7 +175,17 @@ async def _stop_parked_turn(session: dict, session_id: str, turn_id: str) -> Non
         # tool_calls survive). The lock is held until _run_stream returns,
         # i.e. after the drain. Same serialization as _resume_job.
         async with _turn_lock(session_id):
-            await _heal_interrupted_turn(graph, config)
+            from .resume import _current_approval, _disarm_approval_expiry
+
+            try:
+                if current := _current_approval(graph, config):
+                    from ...code_mode.store import cancel_pending_run
+
+                    _disarm_approval_expiry(session_id)
+                    cancel_pending_run(session["project_slug"], session_id, current["runId"])
+            except Exception:
+                _log.exception("code_mode_stop_failed session=%s", session_id)
+            await _heal_interrupted_turn(graph, config, parked=True)
             from ...lastwords import note_parked_stop
 
             await note_parked_stop(session_id, turn_id)

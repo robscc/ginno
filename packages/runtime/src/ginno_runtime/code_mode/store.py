@@ -188,44 +188,45 @@ def approval_payload(run, step, gate) -> dict:
     }
 
 
-def accept_approval(project_slug: str, session_id: str, payload: dict) -> bool:
-    """Consume exactly the current gate. Identical responses are idempotent while current."""
+def resolve_approval(project_slug: str, session_id: str, payload: dict) -> tuple[str, float | None]:
+    """Atomically inspect or answer the exact gate, including a terminal run awaiting graph resume."""
     decision = payload.get("decision")
-    run_id = payload.get("runId")
-    approval_id = payload.get("approvalId")
-    if (
-        decision not in ("allow", "deny")
-        or not isinstance(run_id, str)
-        or not isinstance(approval_id, str)
-    ):
-        return False
+    run_id, approval_id = payload.get("runId"), payload.get("approvalId")
+    if decision not in (None, "allow", "deny") or not isinstance(run_id, str) or not isinstance(approval_id, str):
+        return "stale", None
     with connection(project_slug, write=True) as db:
         if db is None:
-            return False
+            return "stale", None
         gate = db.execute(
             """
-            SELECT a.*, r.outer_call_id, s.effective_hash FROM cm_approval a
+            SELECT a.*, r.outer_call_id, r.phase FROM cm_approval a
             JOIN cm_run r USING (run_id) JOIN cm_session c USING (session_id)
             JOIN cm_step s ON s.run_id = a.run_id AND s.sequence = a.sequence
             WHERE a.approval_id = ? AND r.run_id = ? AND r.session_id = ?
-              AND a.generation = r.generation AND r.generation = c.generation
-              AND r.phase = 'waiting_approval' AND s.status = 'waiting_approval'
-              AND a.args_hash = s.effective_hash AND a.expires_at > ?
-        """,
-            (approval_id, run_id, session_id, time.time()),
+              AND (r.phase = 'terminal' OR (r.phase = 'waiting_approval' AND s.status = 'waiting_approval'
+                   AND a.generation = r.generation AND r.generation = c.generation
+                   AND a.args_hash = s.effective_hash))
+            """, (approval_id, run_id, session_id),
         ).fetchone()
-        if (
-            gate is None
-            or payload.get("parentToolCallId") != gate["outer_call_id"]
-            or payload.get("innerCallId") != f"{run_id}/{gate['sequence']}"
-        ):
-            return False
+        if (gate is None or payload.get("parentToolCallId") != gate["outer_call_id"]
+                or payload.get("innerCallId") != f"{run_id}/{gate['sequence']}"):
+            return "stale", None
+        if gate["phase"] == "terminal":
+            return "terminal", None
         if gate["decision"] is not None:
-            return gate["decision"] == decision
-        db.execute(
-            "UPDATE cm_approval SET decision = ? WHERE approval_id = ?", (decision, approval_id)
-        )
-        return True
+            return gate["decision"], None  # A timely decision survives a late reconnect.
+        if gate["expires_at"] <= time.time():
+            Ledger(project_slug, session_id, run_id).finish(db, error_content("approval_expired"), "error")
+            return "terminal", None
+        if decision is None:
+            return "waiting", gate["expires_at"]
+        db.execute("UPDATE cm_approval SET decision = ? WHERE approval_id = ?", (decision, approval_id))
+        return decision, None
+
+
+def accept_approval(project_slug: str, session_id: str, payload: dict) -> bool:
+    decision = payload.get("decision")
+    return decision in ("allow", "deny") and resolve_approval(project_slug, session_id, payload)[0] == decision
 
 
 def run_details(project_slug: str, session_id: str, run_id: str) -> dict | None:
@@ -373,6 +374,16 @@ class Ledger:
             ).fetchone()
             run = self.current(db)
             if run is None:
+                # The driver holds the interprocess session lock throughout execution.
+                # Only parked approvals legitimately outlive it. A new call supersedes
+                # an abandoned running cell; a retry of the original ID resumes above.
+                for orphan in db.execute(
+                    "SELECT run_id FROM cm_run WHERE session_id = ? AND phase = 'running'",
+                    (self.session_id,),
+                ).fetchall():
+                    Ledger(self.project_slug, self.session_id, orphan["run_id"]).finish(
+                        db, error_content("cancelled"), "error"
+                    )
                 expired = db.execute(
                     """
                     SELECT r.run_id FROM cm_run r JOIN cm_approval a USING (run_id)
@@ -459,6 +470,11 @@ class Ledger:
         return self.step(db, sequence)
 
     def finish(self, db, content, status, *, idle=None):
+        if db.execute(
+            "SELECT 1 FROM cm_step WHERE run_id = ? AND status IN ('consulting','executing')",
+            (self.run_id,),
+        ).fetchone():
+            content, status = error_content("execution_uncertain"), "error"
         if idle is not None:
             db.execute(
                 "UPDATE cm_session SET idle = ?, idle_digest = ? WHERE session_id = ?",

@@ -287,11 +287,11 @@ describe("① handle() 事件类型全集枚举快照（防拆分丢 case）", (
     expect(new Set(EXTRACTED_CASES).size).toBe(EXTRACTED_CASES.length);
   });
 
-  it("流帧共享体结构：工具与内置步骤共享，user.question 独立 handler（P0-1 结构防线）", () => {
+  it("流帧共享体结构：tool.end 收审批卡，user.question 独立通知", () => {
     // 2026-11-14 通知风暴的结构载体：delta/tool 共享体顺序 + ask 通知必须在
     // user.question 自己的 handler 里。拆注册 / 换共享函数都会红。
     expect(SRC).toMatch(
-      /\["token\.delta", stream\.onDelta\],\s*\n\s*\["thinking\.delta", stream\.onDelta\],\s*\n\s*\["reasoning\.summary", stream\.onDelta\],\s*\n\s*\["tool\.start", stream\.onStreamFrame\],\s*\n\s*\["tool\.args", stream\.onStreamFrame\],\s*\n\s*\["tool\.args_delta", stream\.onStreamFrame\],\s*\n\s*\["tool\.end", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.start", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.update", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.end", stream\.onStreamFrame\],\s*\n\s*\["user\.question", stream\.onQuestion\],/,
+      /\["token\.delta", stream\.onDelta\],\s*\n\s*\["thinking\.delta", stream\.onDelta\],\s*\n\s*\["reasoning\.summary", stream\.onDelta\],\s*\n\s*\["tool\.start", stream\.onStreamFrame\],\s*\n\s*\["tool\.args", stream\.onStreamFrame\],\s*\n\s*\["tool\.args_delta", stream\.onStreamFrame\],\s*\n\s*\["tool\.end", stream\.onToolEnd\],\s*\n\s*\["repl\.inner\.start", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.update", stream\.onStreamFrame\],\s*\n\s*\["repl\.inner\.end", stream\.onStreamFrame\],\s*\n\s*\["user\.question", stream\.onQuestion\],/,
     );
     // ask 通知仍是 user.question handler 的专属首副作用（不进共享函数）。
     expect(STREAM_SRC).toMatch(
@@ -934,6 +934,19 @@ it("sends one targeted approval, ignores stale clicks, and restores the same pen
   handle(bag.ctx, SID, { event: "permission.request", tool: "bash" });
   respond(bag.ctx, "deny");
   expect(JSON.parse(send.mock.calls.at(-1)![0])).toEqual({ type: "permission_response", decision: "deny" });
+});
+
+it("retires an unanswered approval only when its own native parent finishes", () => {
+  const bag = makeBag();
+  const target = { runId: "expired-run", parentToolCallId: "call", innerCallId: "expired-run/1", approvalId: "expiry" };
+  handle(bag.ctx, SID, { event: "permission.request", tool: "write_file", args: {}, ...target });
+  const end = { event: "tool.end", executionMode: "code_mode", id: "call", runId: "other-run", failed: true };
+  handle(bag.ctx, SID, end);
+  expect(bag.ctx.permsRef.current[SID]?.target).toEqual(target);
+  handle(bag.ctx, SID, { ...end, runId: target.runId, id: "other" });
+  expect(bag.ctx.permsRef.current[SID]?.target).toEqual(target);
+  handle(bag.ctx, SID, { ...end, runId: target.runId });
+  expect(bag.ctx.permsRef.current[SID]).toBeNull();
 });
 
 describe("session.model_changed effort reset", () => {

@@ -1128,7 +1128,7 @@ def _build_file_tools(
         body = "\n".join(lines)
         original_text = body + ("\n" if lines and ends_nl else "")
         # Preserve the legacy fast path, including a final newline and empty files.
-        if offset <= 1 and not limit and total <= READ_MAX_LINES and chars <= READ_MAX_CHARS:
+        if offset <= 1 and not limit and len(lines) == total and chars <= READ_MAX_CHARS:
             return NativeToolResult(original_text, original_text + _observe(p))
         if start >= total:
             return native_failure(f"[error] offset {offset} is beyond the end of the file ({total} lines)")

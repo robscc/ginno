@@ -338,5 +338,26 @@ def test_claimed_bash_with_missing_receipt_is_not_restarted(tmp_path):
     assert (workspace / "invocations.log").read_text().splitlines() == ["write_file", "bash"]
 
 
+@pytest.mark.parametrize("crash,expected", [("claimed", "execution_uncertain"), ("receipt", "cancelled")])
+async def test_new_cell_after_host_exit_retires_only_abandoned_run(tmp_path, crash, expected):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _host(workspace, crash)
+    result = await cell("40 + 2", outer_call_id="fresh")
+    assert result["content"] == "42"
+    old = _host(workspace)
+    assert json.loads(old["content"])["error"] == expected
+    assert (workspace / "invocations.log").read_text().splitlines() == ["write_file"]
+    assert details(old)["innerCalls"][0]["status"] == ("unknown" if crash == "claimed" else "ok")
+
+
+async def test_new_cell_leaves_current_approval_answerable():
+    parked = await cell('tool("read_file", {"path":"fixture"})', authorize=ask)
+    fresh = await cell("42", outer_call_id="fresh")
+    assert json.loads(fresh["content"])["error"] == "session_busy"
+    assert approve(parked, "deny")
+    assert details(parked)["status"] == "waiting_approval"
+
+
 if __name__ == "__main__":
     asyncio.run(_child(Path(sys.argv[1]), sys.argv[2]))

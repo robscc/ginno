@@ -291,3 +291,15 @@ async def test_native_shell_launch_failure(tools, workspace, monkeypatch):
     result = await invoke_native(tools["bash"], {"command": "printf unreachable"}, 5)
     assert result.error and "cannot execute" in result.error
     assert result.value is None and not result.uncertain
+
+
+async def test_read_character_cap_marks_the_unread_line_in_both_entry_points(tools, workspace):
+    first, second = "a" * 110_000, "b" * 110_000
+    (workspace / "long.txt").write_text(f"{first}\n{second}\n", encoding="utf-8")
+    read = tools["read_file"]
+    args = {"path": "long.txt"}
+    page = await invoke_native(read, args, 5)
+    assert page.data_partial and page.next_offset == 2
+    assert "offset=2" in page.value and "offset=2" in read.invoke(args)
+    rest = await invoke_native(read, {**args, "offset": page.next_offset}, 5)
+    assert rest.value == second + "\n" and not rest.data_partial

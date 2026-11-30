@@ -155,6 +155,7 @@ class Cell:
     emit: object
     scope_check: object
     operation_scope: object
+    max_result_chars: int
 
     def elapsed(self):
         return self.persisted_time + time.monotonic() - self.started
@@ -423,11 +424,9 @@ class Cell:
 
     def finish(self, content, status, *, idle=None, reset=False, revoke=False):
         with self.ledger.mutate() as (db, run):
-            if db.execute(
-                "SELECT 1 FROM cm_step WHERE run_id = ? AND status IN ('consulting','executing')",
-                (run["run_id"],),
-            ).fetchone():
-                content = error_content("execution_uncertain")
+            if status == "success" and 0 < self.max_result_chars < len(content):
+                status = "error"
+                content = error_content("result_too_large", "Return a smaller JSON result.")
             if reset:
                 db.execute(
                     "UPDATE cm_session SET idle = NULL, idle_digest = NULL WHERE session_id = ?",
@@ -633,6 +632,7 @@ async def drive(
     scope_check=None,
     outer_authorize=None,
     operation_scope=None,
+    max_result_chars=0,
 ):
     """Run or resume one stable parent invocation; release worker and lock on approval.
 
@@ -688,6 +688,7 @@ async def drive(
                 emit,
                 scope_check,
                 operation_scope,
+                max_result_chars,
             )
             return await _drive_cell(cell, run, session, outer_authorize)
     finally:
