@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
+import { SettingsRow } from "./GeneralSettingsLayout";
 
 type SaveStatus = "idle" | "saving" | "saved" | "failed";
 
@@ -104,8 +105,7 @@ export function NumberPreference({
   }
 
   return (
-    <div className="min-w-0 space-y-1.5">
-      <label htmlFor={id} className="field-label">{label}</label>
+    <SettingsRow label={<label htmlFor={id}>{label}</label>} description={help} descriptionId={`${id}-help`}>
       {children}
       <input
         id={id}
@@ -129,11 +129,10 @@ export function NumberPreference({
           event.currentTarget.blur();
         }}
       />
-      <p id={`${id}-help`} className="text-xs leading-relaxed text-muted">{help}</p>
       <div id={`${id}-validation`} role="status" className="text-xs text-txt">
         {invalid && t("integerRange", { min, max })}
       </div>
       <PreferenceFeedback id={`${id}-status`} status={status} retry={retry} />
-    </div>
+    </SettingsRow>
   );
 }

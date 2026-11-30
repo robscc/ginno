@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { notifyNative } from "@/lib/desktop";
+import { SettingsCard, SettingsGroup, SettingsRow, SettingsSwitchRow } from "./GeneralSettingsLayout";
+import styles from "./GeneralSettingsLayout.module.css";
 import {
   KINDS,
   loadNotifyPrefs,
@@ -13,8 +15,7 @@ import {
 
 /**
  * Settings → Notifications. Persists to ~/.ginno/settings.json
- * (`notifications` key) via lib/notifyPrefs.ts — same getSettings/putSettings
- * plumbing as the other panels. The test button bypasses the master switch
+ * (`notifications` key) via lib/notifyPrefs.ts. The test button bypasses the master switch
  * on purpose: it exists to verify permissions/sound while the switch is off.
  */
 export function NotificationsSettings() {
@@ -72,130 +73,82 @@ export function NotificationsSettings() {
     });
   }
 
-  if (!prefs) {
-    return (
-      <div className="px-8 py-7">
-        <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
-        <p className="mt-4 text-sm text-faint">{t("loading")}</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="px-8 py-7">
-      <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
-      <p className="mt-1 text-sm text-muted">{t("description")}</p>
-      <div className="mt-4 max-w-md space-y-4">
-        <div>
-          <label className="flex items-center gap-2 text-sm text-txt">
-            <input
-              type="checkbox"
-              checked={prefs.enabled}
-              onChange={(e) => void save({ enabled: e.target.checked })}
-            />
-            {t("enableLabel")}
-          </label>
-          <p className="mt-1 text-xs text-faint">{t("enableHelp")}</p>
-        </div>
-        <div>
-          <label className="flex items-center gap-2 text-sm text-txt">
-            <input
-              type="checkbox"
-              checked={prefs.sound}
-              onChange={(e) => void save({ sound: e.target.checked })}
-            />
-            {t("soundLabel")}
-          </label>
-        </div>
-        <div>
-          <label className="field-label">{t("soundNameLabel")}</label>
-          <select
-            className="field"
-            value={prefs.soundName}
-            disabled={!prefs.sound}
-            onChange={(e) => void save({ soundName: e.target.value })}
-          >
-            {SOUND_NAMES.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <p className="mt-1 text-xs text-faint">{t("soundFailNote")}</p>
-        </div>
-        <div>
-          <label className="field-label">{t("kindsLabel")}</label>
-          <p className="mt-1 text-xs text-faint">{t("kindsHelp")}</p>
-          <div className="mt-2 space-y-1.5">
-            {KINDS.map((k) => (
-              <label key={k} className="flex items-center gap-2 text-sm text-txt">
-                <input
-                  type="checkbox"
-                  checked={prefs.kinds[k]}
-                  onChange={(e) => void save({ kinds: { ...prefs.kinds, [k]: e.target.checked } })}
-                />
-                {t(`kinds.${k}`)}
-              </label>
-            ))}
+    <SettingsGroup id="notifications" title={t("title")} description={t("description")}>
+      {!prefs ? <p className={styles.description}>{t("loading")}</p> : (
+        <SettingsCard>
+          <SettingsSwitchRow id="notify-enabled" label={t("enableLabel")} description={t("enableHelp")}
+            checked={prefs.enabled} onChange={(enabled) => void save({ enabled })} />
+          <SettingsSwitchRow id="notify-sound" label={t("soundLabel")}
+            checked={prefs.sound} onChange={(sound) => void save({ sound })} />
+          <SettingsRow label={<label htmlFor="notify-sound-name">{t("soundNameLabel")}</label>}
+            description={t("soundFailNote")} descriptionId="notify-sound-name-help">
+            <select
+              id="notify-sound-name"
+              className="field"
+              aria-describedby="notify-sound-name-help"
+              value={prefs.soundName}
+              disabled={!prefs.sound}
+              onChange={(event) => void save({ soundName: event.currentTarget.value })}
+            >
+              {SOUND_NAMES.map((sound) => <option key={sound} value={sound}>{sound}</option>)}
+            </select>
+          </SettingsRow>
+          <div role="group" aria-labelledby="notify-kinds-label" className={styles.block}>
+            <p id="notify-kinds-label" className={styles.label}>{t("kindsLabel")}</p>
+            <p className={styles.description}>{t("kindsHelp")}</p>
+            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1.5">
+              {KINDS.map((kind) => (
+                <label key={kind} className="flex items-center gap-2 text-xs text-txt">
+                  <input
+                    type="checkbox"
+                    checked={prefs.kinds[kind]}
+                    onChange={(event) => void save({ kinds: { ...prefs.kinds, [kind]: event.currentTarget.checked } })}
+                  />
+                  {t(`kinds.${kind}`)}
+                </label>
+              ))}
+            </div>
           </div>
-        </div>
-        <div>
-          <label className="field-label">{t("privacyLabel")}</label>
-          <div className="mt-2 flex gap-4 text-sm text-txt">
-            {(["full", "titleOnly"] as const).map((mode) => (
-              <label key={mode} className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="notify-privacy"
-                  checked={prefs.privacy === mode}
-                  onChange={() => void save({ privacy: mode })}
-                />
-                {t(`privacy.${mode}`)}
-              </label>
-            ))}
+          <div role="radiogroup" aria-labelledby="notify-privacy-label" className={styles.block}>
+            <p id="notify-privacy-label" className={styles.label}>{t("privacyLabel")}</p>
+            <div className="mt-2 flex flex-wrap gap-4 text-xs text-txt">
+              {(["full", "titleOnly"] as const).map((mode) => (
+                <label key={mode} className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="notify-privacy"
+                    checked={prefs.privacy === mode}
+                    onChange={() => void save({ privacy: mode })}
+                  />
+                  {t(`privacy.${mode}`)}
+                </label>
+              ))}
+            </div>
+            <p className={styles.description}>{t("privacyHelp")}</p>
           </div>
-          <p className="mt-1 text-xs text-faint">{t("privacyHelp")}</p>
-        </div>
-        <div>
-          <label className="flex items-center gap-2 text-sm text-txt">
-            <input
-              type="checkbox"
-              checked={prefs.dnd.enabled}
-              onChange={(e) => void save({ dnd: { ...prefs.dnd, enabled: e.target.checked } })}
-            />
-            {t("dndLabel")}
-          </label>
+          <SettingsSwitchRow id="notify-dnd" label={t("dndLabel")} description={t("dndHelp")}
+            checked={prefs.dnd.enabled} onChange={(enabled) => void save({ dnd: { ...prefs.dnd, enabled } })} />
           {prefs.dnd.enabled && (
-            <div className="mt-2 flex items-center gap-2 text-sm text-txt">
-              <input
-                type="time"
-                className="field w-28"
-                value={prefs.dnd.from}
-                onChange={(e) => void save({ dnd: { ...prefs.dnd, from: e.target.value } })}
-              />
-              <span className="text-faint">→</span>
-              <input
-                type="time"
-                className="field w-28"
-                value={prefs.dnd.to}
-                onChange={(e) => void save({ dnd: { ...prefs.dnd, to: e.target.value } })}
-              />
-              <span className="text-xs text-faint">{t("dndWrapNote")}</span>
+            <div className={`${styles.block} flex flex-wrap items-center gap-2 text-sm text-txt`}>
+              <input type="time" className="field !w-28" aria-label={t("dndFromLabel")} value={prefs.dnd.from}
+                onChange={(event) => void save({ dnd: { ...prefs.dnd, from: event.currentTarget.value } })} />
+              <span aria-hidden className="text-muted">→</span>
+              <input type="time" className="field !w-28" aria-label={t("dndToLabel")} value={prefs.dnd.to}
+                onChange={(event) => void save({ dnd: { ...prefs.dnd, to: event.currentTarget.value } })} />
+              <span className="text-xs text-muted">{t("dndWrapNote")}</span>
             </div>
           )}
-          <p className="mt-1 text-xs text-faint">{t("dndHelp")}</p>
-        </div>
-        <div>
-          <button
-            onClick={testNotify}
-            className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-violet hover:text-txt"
-          >
-            {t("testButton")}
-          </button>
-          <p className="mt-1 text-xs text-faint">{t("testHelp")}</p>
-        </div>
-        {msg && <div className="text-xs text-muted">{msg}</div>}
-      </div>
-    </div>
+          <div className={styles.block}>
+            <button type="button" onClick={testNotify}
+              className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:border-violet hover:text-txt">
+              {t("testButton")}
+            </button>
+            <p className={styles.description}>{t("testHelp")}</p>
+            <p role="status" className="text-xs text-muted">{msg}</p>
+          </div>
+        </SettingsCard>
+      )}
+    </SettingsGroup>
   );
 }

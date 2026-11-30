@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import Link from "next/link";
 import { getAutostartEnabled, setAutostart } from "@/lib/desktop";
-import { ChevronDown, Eye, EyeOff, GripVertical } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, GripVertical } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useGinno, type RightTab } from "@/lib/store";
 import { RIGHT_TAB_BY_ID } from "@/lib/rightTabs";
@@ -14,6 +14,12 @@ import type { LanguageSetting } from "@/i18n/config";
 import { readMermaidPref, writeMermaidPref } from "@/lib/mermaidPrefs";
 import { readThemePreference, setThemePreference, subscribeThemePreference } from "@/lib/themeInit";
 import { NumberPreference, PreferenceFeedback, usePreferenceSave, useStoredPreference } from "./PreferenceField";
+import { SettingsCard, SettingsGroup, SettingsRow, SettingsSwitchRow } from "./GeneralSettingsLayout";
+import styles from "./GeneralSettingsLayout.module.css";
+import { ExperimentalSettings } from "./ExperimentalSettings";
+import { FloatingSettings } from "./FloatingSettings";
+import { NotificationsSettings } from "./NotificationsSettings";
+import { ToolLabelsSettings } from "./ToolLabelsSettings";
 import { applyOperationMotion, readOperationMotion } from "@/lib/operationMotion";
 import {
   FONT_DEFAULT,
@@ -61,8 +67,11 @@ function AutostartSection() {
   };
 
   return (
-    <div>
-      <div className="field-label">{tSettings("autostart.label")}</div>
+    <SettingsRow
+      label={tSettings("autostart.label")}
+      description={tSettings("autostart.hint")}
+      descriptionId="autostart-hint"
+    >
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -96,10 +105,7 @@ function AutostartSection() {
         </button>
       </div>
       {err && <div role="alert" className="mt-1 text-xs text-red">{err}</div>}
-      <div id="autostart-hint" className="mt-1 text-xs leading-relaxed text-muted">
-        {tSettings("autostart.hint")}
-      </div>
-    </div>
+    </SettingsRow>
   );
 }
 
@@ -342,7 +348,8 @@ function RightTabsSection() {
 }
 
 const THEME_OPTIONS = ["system", "light", "dark"] as const;
-const GENERAL_SECTIONS = ["conversation", "notifications", "floating", "advanced"] as const;
+const GENERAL_SECTIONS = ["appearance", "startup", "conversation", "notifications", "floating", "advanced"] as const;
+type GeneralSection = (typeof GENERAL_SECTIONS)[number];
 const RESTART_OPTIONS: api.RestartRecovery[] = ["notify", "auto", "off"];
 
 function AppearanceSettings() {
@@ -354,85 +361,77 @@ function AppearanceSettings() {
   useEffect(() => setFont(readFontPrefs()), []);
 
   return (
-    <section className="min-w-0 space-y-3" aria-labelledby="appearance-title">
-      <h3 id="appearance-title" className="text-sm font-semibold text-txt">{t("general.appearance")}</h3>
-      <fieldset>
-        <legend className="field-label">{t("general.themeLabel")}</legend>
-        <div className="flex flex-wrap gap-1.5">
-          {THEME_OPTIONS.map((option) => (
-            <label key={option} className="cursor-pointer">
-              <input
-                className="peer sr-only"
-                type="radio"
-                name="appearance-theme"
-                value={option}
-                checked={theme === option}
-                onChange={() => setThemePreference(option)}
-              />
-              <span className="block rounded-lg border border-line px-2.5 py-1.5 text-xs text-muted hover:bg-card2 peer-checked:border-txt peer-checked:bg-card2 peer-checked:text-txt peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-violet">
-                {t(`general.theme.${option}`)}
-              </span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <div>
-        <label htmlFor="general-language" className="field-label">{t("language.label")}</label>
-        <select
-          id="general-language"
-          className="field"
-          value={language.value}
-          disabled={language.status === "saving"}
-          aria-describedby="general-language-help general-language-status"
-          onChange={(e) => void language.save(e.currentTarget.value as typeof languageSetting)}
+    <SettingsGroup id="appearance" title={t("general.appearance")}>
+      <SettingsCard>
+        <SettingsRow label={<span id="general-theme-label">{t("general.themeLabel")}</span>}>
+          <div className={styles.segments} role="radiogroup" aria-labelledby="general-theme-label">
+            {THEME_OPTIONS.map((option) => (
+              <label key={option} className="cursor-pointer">
+                <input
+                  className="sr-only"
+                  type="radio"
+                  name="appearance-theme"
+                  value={option}
+                  checked={theme === option}
+                  onChange={() => setThemePreference(option)}
+                />
+                <span>{t(`general.theme.${option}`)}</span>
+              </label>
+            ))}
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          label={<label htmlFor="general-language">{t("language.label")}</label>}
+          description={t("language.help")}
+          descriptionId="general-language-help"
         >
-          <option value="auto">{t("language.auto")}</option>
-          <option value="en">{t("language.en")}</option>
-          <option value="zh-CN">{t("language.zh-CN")}</option>
-        </select>
-        <p id="general-language-help" className="mt-1 text-xs text-muted">{t("language.help")}</p>
-        <PreferenceFeedback id="general-language-status" status={language.status} retry={language.retry} />
-      </div>
-      <div>
-        <label htmlFor="general-font" className="field-label">{t("general.fontLabel")}</label>
-        <select
-          id="general-font"
-          className="field"
-          value={font.family}
-          onChange={(e) => setFont(writeFontPrefs({ family: e.currentTarget.value as FontFamily }))}
-          data-testid="font-family-select"
-        >
-          {FONT_FAMILY_ORDER.map((family) => (
-            <option key={family} value={family}>{t(`general.fontFamily.${family}`)}</option>
-          ))}
-        </select>
-        <div id="general-font-size" className="field-label mt-2">{t("general.fontSizeLabel")}</div>
-        <div className="flex gap-2" role="group" aria-labelledby="general-font-size">
-          {FONT_SIZE_ORDER.map((size) => (
-            <button
-              key={size}
-              type="button"
-              onClick={() => setFont(writeFontPrefs({ size }))}
-              aria-pressed={font.size === size}
-              data-testid={`font-size-${size}`}
-              className={cn(
-                "rounded-lg border px-3 py-1.5 text-xs",
-                font.size === size ? "border-txt bg-card2 text-txt" : "border-line text-muted",
-              )}
-            >
-              {t(`general.fontSize.${size}`)}
-            </button>
-          ))}
-        </div>
-        <p
-          className="mt-2 rounded-lg border border-line bg-card2/40 px-3 py-2 text-sm text-muted"
-          style={{ fontFamily: FONT_FAMILY_STACKS[font.family] }}
-          data-testid="font-preview"
-        >
+          <select
+            id="general-language"
+            className="field"
+            value={language.value}
+            disabled={language.status === "saving"}
+            aria-describedby="general-language-help general-language-status"
+            onChange={(e) => void language.save(e.currentTarget.value as LanguageSetting)}
+          >
+            <option value="auto">{t("language.auto")}</option>
+            <option value="en">{t("language.en")}</option>
+            <option value="zh-CN">{t("language.zh-CN")}</option>
+          </select>
+          <PreferenceFeedback id="general-language-status" status={language.status} retry={language.retry} />
+        </SettingsRow>
+        <SettingsRow label={<label htmlFor="general-font">{t("general.fontLabel")}</label>}>
+          <select
+            id="general-font"
+            className="field"
+            value={font.family}
+            onChange={(e) => setFont(writeFontPrefs({ family: e.currentTarget.value as FontFamily }))}
+            data-testid="font-family-select"
+          >
+            {FONT_FAMILY_ORDER.map((family) => (
+              <option key={family} value={family}>{t(`general.fontFamily.${family}`)}</option>
+            ))}
+          </select>
+        </SettingsRow>
+        <SettingsRow label={<span id="general-font-size">{t("general.fontSizeLabel")}</span>}>
+          <div className={styles.segments} role="group" aria-labelledby="general-font-size">
+            {FONT_SIZE_ORDER.map((size) => (
+              <button
+                key={size}
+                type="button"
+                onClick={() => setFont(writeFontPrefs({ size }))}
+                aria-pressed={font.size === size}
+                data-testid={`font-size-${size}`}
+              >
+                {t(`general.fontSize.${size}`)}
+              </button>
+            ))}
+          </div>
+        </SettingsRow>
+        <p className={styles.fontPreview} style={{ fontFamily: FONT_FAMILY_STACKS[font.family] }} data-testid="font-preview">
           {t("general.fontPreview")}
         </p>
-      </div>
-    </section>
+      </SettingsCard>
+    </SettingsGroup>
   );
 }
 
@@ -440,8 +439,11 @@ function RestartRecoverySetting({ initial }: { initial: api.RestartRecovery }) {
   const t = useTranslations("settings.general");
   const recovery = useStoredPreference(initial, (mode) => api.patchSettings({ restart_recovery: mode }));
   return (
-    <div>
-      <label htmlFor="restart-recovery" className="field-label">{t("lastwordsLabel")}</label>
+    <SettingsRow
+      label={<label htmlFor="restart-recovery">{t("lastwordsLabel")}</label>}
+      description={t("lastwordsHelp")}
+      descriptionId="restart-recovery-help"
+    >
       <select
         id="restart-recovery"
         className="field"
@@ -454,9 +456,8 @@ function RestartRecoverySetting({ initial }: { initial: api.RestartRecovery }) {
           <option key={mode} value={mode}>{t(`recovery.${mode}`)}</option>
         ))}
       </select>
-      <p id="restart-recovery-help" className="mt-1 text-xs text-muted">{t("lastwordsHelp")}</p>
       <PreferenceFeedback id="restart-recovery-status" status={recovery.status} retry={recovery.retry} />
-    </div>
+    </SettingsRow>
   );
 }
 
@@ -471,35 +472,27 @@ function ConversationSettings() {
   }, []);
 
   return (
-    <section id="conversation" aria-labelledby="conversation-title" className="space-y-3 border-t border-line pt-5">
-      <h3 id="conversation-title" className="text-base font-semibold text-txt">{t("sections.conversation")}</h3>
-      <label className="flex items-center gap-2 text-sm text-txt">
-        <input type="checkbox" checked={motion} onChange={(event) => {
-          setMotion(event.currentTarget.checked);
-          applyOperationMotion(event.currentTarget.checked);
+    <SettingsGroup id="conversation" title={t("sections.conversation")}>
+      <SettingsCard>
+        <SettingsSwitchRow id="general-operation-motion" label={t("operationMotion")} checked={motion} onChange={(checked) => {
+          setMotion(checked);
+          applyOperationMotion(checked);
         }} />
-        {t("operationMotion")}
-      </label>
-      <div>
-        <label className="flex items-center gap-2 text-sm text-txt">
-          <input type="checkbox" checked={mermaid} aria-describedby="general-mermaid-help" onChange={(event) => {
-            setMermaid(event.currentTarget.checked);
-            writeMermaidPref(event.currentTarget.checked);
-          }} />
-          {t("mermaidLabel")}
-        </label>
-        <p id="general-mermaid-help" className="mt-1 max-w-prose text-xs text-muted">{t("mermaidHelp")}</p>
-      </div>
-      <details className="group rounded-lg border border-line">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-sm text-txt [&::-webkit-details-marker]:hidden">
-          {tr("tabs.customize")}
-          <ChevronDown aria-hidden size={16} className="text-muted group-open:rotate-180" />
-        </summary>
-        <div className="px-3 pb-3">
-          <RightTabsSection />
-        </div>
-      </details>
-    </section>
+        <SettingsSwitchRow id="general-mermaid" label={t("mermaidLabel")} description={t("mermaidHelp")} checked={mermaid} onChange={(checked) => {
+          setMermaid(checked);
+          writeMermaidPref(checked);
+        }} />
+        <details className={styles.disclosure}>
+          <summary>
+            {tr("tabs.customize")}
+            <ChevronDown aria-hidden size={16} className="text-muted" />
+          </summary>
+          <div className="px-3 pb-3">
+            <RightTabsSection />
+          </div>
+        </details>
+      </SettingsCard>
+    </SettingsGroup>
   );
 }
 
@@ -530,7 +523,7 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
   const rtk = useStoredPreference(initial.rtk, (next) => api.patchSettings({ rtk_enabled: next }));
   const cleanupEnabled = logs.value > 0;
   return (
-    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-4">
+    <>
       <NumberPreference
         id="subagent-max-concurrent"
         label={t("subLabel")}
@@ -559,21 +552,95 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
           {t("logCleanup")}
         </label>
       </NumberPreference>
-      <div className="sm:col-span-full">
-        <label className="flex items-center gap-2 text-sm text-txt">
-          <input type="checkbox" checked={rtk.value} disabled={rtk.status === "saving"}
-            aria-describedby="general-rtk-help general-rtk-status"
-            onChange={(event) => void rtk.save(event.currentTarget.checked)} />
-          {t("rtkLabel")}
-        </label>
-        <p id="general-rtk-help" className="mt-1 text-xs text-muted">{t("rtkHelp")}</p>
+      <SettingsSwitchRow
+        id="general-rtk"
+        label={t("rtkLabel")}
+        description={t("rtkHelp")}
+        checked={rtk.value}
+        disabled={rtk.status === "saving"}
+        statusId="general-rtk-status"
+        onChange={(checked) => void rtk.save(checked)}
+      >
         <PreferenceFeedback id="general-rtk-status" status={rtk.status} retry={rtk.retry} />
-      </div>
-    </div>
+      </SettingsSwitchRow>
+    </>
   );
 }
 
-export function GeneralSettings() {
+function GeneralSettingsHeader({ scrollPanel }: { scrollPanel: RefObject<HTMLDivElement> }) {
+  const t = useTranslations("settings.general");
+  const headerRef = useRef<HTMLElement>(null);
+  const [activeSection, setActiveSection] = useState<GeneralSection>("appearance");
+
+  useEffect(() => {
+    const header = headerRef.current;
+    const panel = scrollPanel.current;
+    if (!header || !panel) return;
+    const sections = GENERAL_SECTIONS.map((id) => ({ id, element: document.getElementById(id) }));
+    let pendingAnchor = "";
+
+    const updateActiveSection = () => {
+      const boundary = header.getBoundingClientRect().bottom + 18;
+      let current: GeneralSection = "appearance";
+      for (const { id, element } of sections) {
+        if (element && element.getBoundingClientRect().top <= boundary) current = id;
+      }
+      setActiveSection(current);
+    };
+
+    // A bookmark can land before the panels fetch their settings. Keep its
+    // heading aligned as the loading panels grow, until the user takes over.
+    const alignAnchor = () => {
+      const offset = header.offsetHeight + 6;
+      panel.style.scrollPaddingBlockStart = `${offset}px`;
+      if (pendingAnchor && pendingAnchor === window.location.hash) {
+        const target = document.getElementById(pendingAnchor.slice(1));
+        if (target && panel.contains(target)) {
+          panel.scrollTop += target.getBoundingClientRect().top - panel.getBoundingClientRect().top - offset;
+        }
+      }
+      updateActiveSection();
+    };
+    const readAnchor = () => {
+      pendingAnchor = window.location.hash;
+      alignAnchor();
+    };
+    const releaseAnchor = () => { pendingAnchor = ""; };
+    const observer = new ResizeObserver(alignAnchor);
+    observer.observe(header);
+    for (const { element } of sections) if (element) observer.observe(element);
+    readAnchor();
+    window.addEventListener("hashchange", readAnchor);
+    panel.addEventListener("scroll", updateActiveSection, { passive: true });
+    panel.addEventListener("wheel", releaseAnchor, { passive: true });
+    panel.addEventListener("pointerdown", releaseAnchor);
+    panel.addEventListener("keydown", releaseAnchor);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("hashchange", readAnchor);
+      panel.removeEventListener("scroll", updateActiveSection);
+      panel.removeEventListener("wheel", releaseAnchor);
+      panel.removeEventListener("pointerdown", releaseAnchor);
+      panel.removeEventListener("keydown", releaseAnchor);
+      panel.style.removeProperty("scroll-padding-block-start");
+    };
+  }, [scrollPanel]);
+
+  return (
+    <header ref={headerRef} className={styles.header}>
+      <h2 className={styles.title}>{t("title")}</h2>
+      <nav aria-label={t("sectionNav")} className={styles.quickNav}>
+        {GENERAL_SECTIONS.map((section) => (
+          <a key={section} href={`#${section}`} aria-current={section === activeSection ? "location" : undefined}>
+            {section === "appearance" || section === "startup" ? t(section) : t(`sections.${section}`)}
+          </a>
+        ))}
+      </nav>
+    </header>
+  );
+}
+
+export function GeneralSettings({ scrollPanel }: { scrollPanel: RefObject<HTMLDivElement> }) {
   const t = useTranslations("settings.general");
   const saveText = useTranslations("settings.preferenceSave");
   const [preferences, setPreferences] = useState<RuntimePreferences>();
@@ -598,7 +665,7 @@ export function GeneralSettings() {
 
   function loadFeedback() {
     return (
-      <div className="text-xs text-muted">
+      <div className={`${styles.block} text-xs text-muted`}>
         <span role="status">{saveText(loadFailed ? "loadFailed" : "loading")}</span>
         {loadFailed && <button type="button" className="ml-2 text-txt underline" onClick={retryLoad}>{saveText("retry")}</button>}
       </div>
@@ -606,33 +673,29 @@ export function GeneralSettings() {
   }
 
   return (
-    <div className="space-y-5 px-5 py-6 lg:px-8">
-      <header className="space-y-3">
-        <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
-        <nav aria-label={t("sectionNav")} className="flex flex-wrap gap-2">
-          {GENERAL_SECTIONS.map((section) => (
-            <a key={section} href={`#${section}`} className="rounded-md border border-line px-2.5 py-1.5 text-xs text-muted hover:bg-card2 hover:text-txt">
-              {t(`sections.${section}`)}
-            </a>
-          ))}
-        </nav>
-      </header>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-x-6 gap-y-5">
-        <AppearanceSettings />
-        <section className="min-w-0 space-y-3" aria-labelledby="startup-title">
-          <h3 id="startup-title" className="text-sm font-semibold text-txt">{t("startup")}</h3>
+    <div className={styles.page}>
+      <GeneralSettingsHeader scrollPanel={scrollPanel} />
+      <AppearanceSettings />
+      <SettingsGroup id="startup" title={t("startup")}>
+        <SettingsCard>
           <AutostartSection />
           {preferences ? <RestartRecoverySetting initial={preferences.recovery} /> : loadFeedback()}
-        </section>
-      </div>
+        </SettingsCard>
+      </SettingsGroup>
       <ConversationSettings />
-      <section id="advanced" aria-labelledby="advanced-title" className="space-y-3 border-t border-line pt-5">
-        <h3 id="advanced-title" className="text-base font-semibold text-txt">{t("sections.advanced")}</h3>
-        {preferences ? <AdvancedRuntimeSettings initial={preferences} /> : loadFeedback()}
-        <Link href="/settings/knowledge/folders" className="inline-block text-sm text-txt underline underline-offset-2">
-          {t("workingDirLink")}
-        </Link>
-      </section>
+      <NotificationsSettings />
+      <FloatingSettings />
+      <SettingsGroup id="advanced" title={t("sections.advanced")}>
+        <SettingsCard>
+          {preferences ? <AdvancedRuntimeSettings initial={preferences} /> : loadFeedback()}
+          <Link href="/settings/knowledge/folders" className={`${styles.action} text-txt underline underline-offset-2`}>
+            {t("workingDirLink")}
+            <ChevronRight aria-hidden size={16} className="text-muted" />
+          </Link>
+        </SettingsCard>
+        <ExperimentalSettings />
+        <ToolLabelsSettings />
+      </SettingsGroup>
     </div>
   );
 }

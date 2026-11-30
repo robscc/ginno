@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
+import { SettingsCard, SettingsGroup } from "./GeneralSettingsLayout";
+import styles from "./GeneralSettingsLayout.module.css";
 import { DEFAULT_TOOL_LABELS, refreshToolLabels } from "@/lib/toolLabels";
 
 export function ToolLabelsSettings() {
@@ -89,77 +91,76 @@ export function ToolLabelsSettings() {
 
   const entries = Object.entries(labels).sort(([a], [b]) => a.localeCompare(b));
 
+  const description = t.rich("description", {
+    code: (chunks) => <code className="text-muted">{chunks}</code>,
+    // ICU 模板里不便直写花括号，作为参数注入字面量 "{server}"
+    mcpDefault: "{server}",
+  });
+
   return (
-    <div className="px-8 py-7">
-      <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
-      <p className="mt-1 text-xs text-faint">
-        {t.rich("description", {
-          code: (chunks) => <code className="text-muted">{chunks}</code>,
-          // ICU 模板里不便直写花括号，作为参数注入字面量 "{server}"
-          mcpDefault: "{server}",
-        })}
-      </p>
+    <SettingsGroup id="tool-labels" title={t("title")} description={description} subsection>
+      <SettingsCard>
+        <div className={styles.block}>
+          {/* Existing labels */}
+          <div className="space-y-2">
+            {entries.map(([key, val]) => (
+              <div key={key} className="flex items-center gap-2">
+                <code className="w-24 sm:w-36 shrink-0 truncate text-xs text-muted" title={key}>
+                  {key}
+                </code>
+                <span className="text-faint">→</span>
+                <input
+                  className="field min-w-0 flex-1 !py-1 text-xs"
+                  value={val}
+                  onChange={(e) => updateLabel(key, e.target.value)}
+                  onCompositionStart={() => (composing.current = true)}
+                  onCompositionEnd={() => (composing.current = false)}
+                  onBlur={blurFlush}
+                />
+                <button
+                  onClick={() => removeLabel(key)}
+                  className="shrink-0 rounded px-1.5 py-0.5 text-xs text-faint hover:bg-card2 hover:text-txt"
+                  title={t("delete")}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
 
-      <div className="mt-5 max-w-lg">
-        {/* Existing labels */}
-        <div className="space-y-2">
-          {entries.map(([key, val]) => (
-            <div key={key} className="flex items-center gap-2">
-              <code className="w-36 shrink-0 truncate text-xs text-muted" title={key}>
-                {key}
-              </code>
-              <span className="text-faint">→</span>
-              <input
-                className="field flex-1 !py-1 text-xs"
-                value={val}
-                onChange={(e) => updateLabel(key, e.target.value)}
-                onCompositionStart={() => (composing.current = true)}
-                onCompositionEnd={() => (composing.current = false)}
-                onBlur={blurFlush}
-              />
-              <button
-                onClick={() => removeLabel(key)}
-                className="shrink-0 rounded px-1.5 py-0.5 text-xs text-faint hover:bg-card2 hover:text-txt"
-                title={t("delete")}
-              >
-                ✕
-              </button>
-            </div>
-          ))}
+          {/* Add new */}
+          <div className="mt-4 flex items-center gap-2">
+            <input
+              className="field !w-24 sm:!w-36 shrink-0 !py-1 text-xs"
+              placeholder={t("newKeyPlaceholder")}
+              value={newKey}
+              onChange={(e) => setNewKey(e.target.value)}
+            />
+            <span className="text-faint">→</span>
+            <input
+              className="field min-w-0 flex-1 !py-1 text-xs"
+              placeholder={t("newValPlaceholder")}
+              value={newVal}
+              onChange={(e) => setNewVal(e.target.value)}
+              // IME guard (same as the composer): Enter commits a CJK
+              // candidate first and must not add mid-composition.
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  addLabel();
+                }
+              }}
+            />
+            <button
+              onClick={addLabel}
+              className="shrink-0 rounded-lg border border-violet/40 px-2.5 py-1 text-xs text-violet hover:bg-violet/10"
+            >
+              {t("add")}
+            </button>
+          </div>
+
+          {msg && <div className="mt-3 text-xs text-muted">{msg}</div>}
         </div>
-
-        {/* Add new */}
-        <div className="mt-4 flex items-center gap-2">
-          <input
-            className="field w-36 shrink-0 !py-1 text-xs"
-            placeholder={t("newKeyPlaceholder")}
-            value={newKey}
-            onChange={(e) => setNewKey(e.target.value)}
-          />
-          <span className="text-faint">→</span>
-          <input
-            className="field flex-1 !py-1 text-xs"
-            placeholder={t("newValPlaceholder")}
-            value={newVal}
-            onChange={(e) => setNewVal(e.target.value)}
-            // IME guard (same as the composer): Enter commits a CJK
-            // candidate first and must not add mid-composition.
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                addLabel();
-              }
-            }}
-          />
-          <button
-            onClick={addLabel}
-            className="shrink-0 rounded-lg border border-violet/40 px-2.5 py-1 text-xs text-violet hover:bg-violet/10"
-          >
-            {t("add")}
-          </button>
-        </div>
-
-        {msg && <div className="mt-3 text-xs text-muted">{msg}</div>}
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsGroup>
   );
 }
