@@ -26,6 +26,7 @@ from ....server_shared import (
     _log,
     _push_session_event,
     _turn_lock,
+    notify_turn_settled,
     spawn_bg,
 )
 from ....session_meta import _find_meta, _session_meta_patch
@@ -438,9 +439,8 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
             finally:
                 # Drop the busy markers BEFORE post-turn housekeeping:
                 # a new invoke arriving right after turn.stopped /
-                # message.end must not hit a stale "busy". No awaits
-                # between here and _stream_graph's own cleanup, so
-                # this unwinds atomically from the loop's POV.
+                # message.end must not hit a stale "busy". Keep this
+                # cleanup synchronous after releasing the turn lock.
                 if _TURN_TASKS.get(session_id) is asyncio.current_task():
                     _TURN_TASKS.pop(session_id, None)
                 _TURN_STOP.pop(session_id, None)
@@ -458,6 +458,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                     and session_id not in _PENDING_RESUME
                 ):
                     _RUNNING_TURNS.pop(session_id, None)
+                    notify_turn_settled(session_id)
                 # Subagent completion gate (subagent-design.md §5.6):
                 # a subagent whose turn just settled re-evaluates
                 # done / waiting / failed / stopped here. No-op for

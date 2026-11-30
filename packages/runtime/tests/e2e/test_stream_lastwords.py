@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -13,6 +14,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from ginno_runtime import lastwords, paths, server_shared
 from ginno_runtime.api.stream import engine
 from ginno_runtime.api.stream.stages import dispatch_stream_graph
+from ginno_runtime.api.stream.stages import run as stream_run
 from ginno_runtime.api.stream.turn import _run_stream
 from ginno_runtime.session_meta import _session_meta_patch
 from ginno_runtime.testing.fake_model import script, script_tool_call
@@ -77,20 +79,62 @@ def test_staged_turn_snapshot_lifecycle(client, create_session, isolated_home, m
         assert lastwords.consume_lastwords() == []
 
 
-def test_completed_turn_notifies_linked_subscriber(client, create_session, monkeypatch):
+def test_completed_turn_notifies_linked_subscriber_without_holding_turn(
+    client, create_session, ws_conv, monkeypatch,
+):
     subscriber = create_session([], title="Subscriber")
     sid = create_session([script(text="Finished the linked turn.")], title="Linked turn")
     _session_meta_patch("default", sid, {"subscribers": [{"session_id": subscriber}]})
+
     observed = []
+    release_subscriber = asyncio.Event()
+    subscriber_entered = Event()
+    subscriber_sent = Event()
     push = engine._push_session_event
 
     async def record(target, event, payload, turn_id=None):
         if event == "linked.done":
+            subscriber_entered.set()
+            await release_subscriber.wait()
             observed.append((target, payload, turn_id))
+            subscriber_sent.set()
         await push(target, event, payload, turn_id)
 
+    cleanup_entered = Event()
+    release_cleanup = asyncio.Event()
+    release = stream_run._release_turn_registration
+
+    async def delay_cleanup(ctx):
+        await release(ctx)
+        cleanup_entered.set()
+        await release_cleanup.wait()
+
     monkeypatch.setattr(engine, "_push_session_event", record)
-    tid = _complete_turn(client, sid, "Finish the linked turn")
+    monkeypatch.setattr(stream_run, "_release_turn_registration", delay_cleanup)
+    tid = uuid4().hex
+    with ws_conv(sid) as conv:
+        try:
+            conv.send({"type": "invoke", "message": "Finish the linked turn", "turn_id": tid})
+            assert conv.recv_until("message.end", "error")[-1]["event"] == "message.end"
+            assert subscriber_entered.wait(5)
+            assert cleanup_entered.wait(5), "subscriber fanout blocked turn cleanup"
+            assert sid not in server_shared._RUNNING_TURNS
+            assert [row["id"] for row in client.get("/api/running").json()["sessions"]] == [sid]
+            # A probe round-trip gives an incorrectly early activity frame a
+            # chance to arrive while the cleanup and subscriber gates are held.
+            conv.send({"type": "ping"})
+            during_cleanup = conv.recv_until("pong", "session.activity.changed")
+            assert during_cleanup[-1]["event"] == "pong"
+
+            client.portal.call(release_cleanup.set)
+            finished = conv.recv_until("session.activity.changed", "error")[-1]
+            assert finished == {"event": "session.activity.changed", "frame_session": sid}
+            assert client.get("/api/running").json()["sessions"] == []
+            assert not subscriber_sent.is_set()
+        finally:
+            client.portal.call(release_cleanup.set)
+            client.portal.call(release_subscriber.set)
+    assert subscriber_sent.wait(5)
     assert observed == [(subscriber, {
         "session_id": sid, "text": "Finished the linked turn.",
         "origin": "interactive", "worker_status": "working",

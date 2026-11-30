@@ -1,8 +1,7 @@
 """「现在有什么在跑」聚合(桌面壳退出前确认 /api/running 的事实源)。
 
-信号全部现成:运行中 turn 看 ``live_running_turns()``(经三信号活性验证的
-``_RUNNING_TURNS`` 快照,含调度器 managed turn,泄漏条目就地 heal,
-见 server_shared),后台命令看任务中心 registry 的 running 记录。
+运行中 turn 看 ``live_running_turns()`` 和仍占着桌面发送闸门的任务，
+后台命令看任务中心 registry 的 running 记录。
 刻意**不算**的两类:
 
 - 停等恢复的会话(``_PENDING_RESUME``,ask_user/权限卡)——那是泊着的
@@ -17,6 +16,7 @@ from .server_shared import (
     _COMPACTING,
     _PENDING_KIND,
     _PENDING_RESUME,
+    _TURN_TASKS,
     live_running_turns,
 )
 from .session_meta import _resolve_session_meta
@@ -33,8 +33,13 @@ def running_work_report() -> dict:
     sessions: list[dict] = []
     # 经活性验证读（2026-11-22 僵死 turn 事故）：泄漏的 _RUNNING_TURNS 条目
     # （超 STALE 窗口、无活 task、非 parked）就地 heal，不再把僵死 turn 报成
-    # 「在跑」拦退出。O(n) 纯内存；snapshot 语义同旧 list() 快照。
-    for sid in live_running_turns(via="report"):
+    # 「在跑」拦退出。引擎摘除运行登记后，调用方可能还占着发送闸门，
+    # 例如 resume 正在落恢复回执。占位释放后才允许 UI 显示空闲。
+    running = live_running_turns(via="report")
+    for sid, task in _TURN_TASKS.copy().items():
+        if not task.done():
+            running.setdefault(sid, "")
+    for sid in running:
         title = ""
         try:
             meta = _resolve_session_meta(sid) or {}
