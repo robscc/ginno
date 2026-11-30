@@ -168,7 +168,11 @@ class CreateSessionResult(BaseModel):
 @router.post(
     "/api/sessions", response_model=CreateSessionResult, response_model_exclude_unset=True,
     responses=session_mcp.ERROR_RESPONSES,
-    openapi_extra={"x-ginno-session-mcp": 1, "x-ginno-session-mcp-trust-dir": 1},
+    openapi_extra={
+        "x-ginno-session-mcp": 1,
+        "x-ginno-session-mcp-trust-dir": 1,
+        "x-ginno-session-mcp-request-headers": 1,
+    },
 )
 async def create_session(req: CreateSessionRequest) -> dict:
     refs = session_mcp.validate_servers(req.mcp_servers)
@@ -336,7 +340,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
                 "result_summary": "",
             }
         if refs:
-            meta[session_mcp.META_KEY] = [ref.model_dump() for ref in refs]
+            meta[session_mcp.META_KEY] = session_mcp.dump_refs(refs, include_headers=True)
         if trust_dir is not None:
             meta[session_mcp.TRUST_DIR_META_KEY] = trust_dir
         _session_meta_upsert(req.project_slug, meta)
@@ -399,13 +403,14 @@ async def create_session(req: CreateSessionRequest) -> dict:
             # reverse index for the scheduler's tree walks (server_shared)
             shared.subagent_link_child(req.parent_session_id or "", session_id)
         if refs:
-            s_entry[session_mcp.META_KEY] = meta[session_mcp.META_KEY]
+            s_entry[session_mcp.META_KEY] = session_mcp.dump_refs(refs)
             s_entry["session_mcp_revision"] = scope.revision
             session_mcp.install_scope(session_id, scope)
         if trust_dir is not None:
             s_entry[session_mcp.TRUST_DIR_META_KEY] = trust_dir
         shared.session_registry_put(session_id, s_entry)
         stack.pop_all()
+    meta = session_mcp.public_meta(meta)
     # Mods/classic SessionStart (claude-code-mods-design.md §5.3): classic
     # hooks first, the mods broker after; both observe-only, never fatal.
     try:
@@ -477,12 +482,12 @@ async def replace_session_mcp(session_id: str, req: session_mcp.SessionMCPUpdate
         scope = session_mcp.SessionMCP(refs, trust_dir=trust_dir)
         stack.push_async_callback(scope.close)
         await scope.ensure()
-        saved = [ref.model_dump() for ref in refs]
+        saved = session_mcp.dump_refs(refs, include_headers=True)
         if _session_meta_patch(slug, session_id, {session_mcp.META_KEY: saved}, touch=False) is None:
             raise session_mcp.SessionMCPError(404, "session_not_found")
         live = _SESSIONS.get(session_id)
         if live is not None:
-            live[session_mcp.META_KEY] = saved
+            live[session_mcp.META_KEY] = session_mcp.dump_refs(refs)
             live["session_mcp_revision"] = None  # force rebind on next turn, including removal
         previous = session_mcp.install_scope(session_id, scope)
         stack.pop_all()
@@ -499,7 +504,7 @@ async def list_sessions(project_slug: str | None = None) -> list[dict]:
         # unread 装饰：服务端收件箱语义（session_unread），侧栏紫点的单一事实源
         return [
             _with_remote_peer_name(
-                {**m, "unread": _session_is_unread(m), **_tags_fields(m)}
+                {**session_mcp.public_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
             )
             for m in on_disk
         ]
@@ -529,7 +534,7 @@ async def page_sessions(
     """
     slug = project_slug or "default"
     rows = [
-        {**m, "unread": _session_is_unread(m), **_tags_fields(m)}
+        {**session_mcp.public_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
         for m in _session_meta_list(slug)
     ]
     if not include_archived:
@@ -563,7 +568,7 @@ async def search_sessions(
     """
     slug = project_slug or "default"
     rows = [
-        {**m, "unread": _session_is_unread(m), **_tags_fields(m)}
+        {**session_mcp.public_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
         for m in _session_meta_list(slug)
     ]
     needle = (q or "").strip().lower()
@@ -628,5 +633,5 @@ async def get_session(session_id: str) -> dict:
             status_code=404, detail={"ok": False, "error": "unknown session"}
         )
     return _with_remote_peer_name(
-        {k: v for k, v in m.items() if k != "graph"}
+        {k: v for k, v in session_mcp.public_meta(m).items() if k != "graph"}
     ) | {"unread": _session_is_unread(m)} | _tags_fields(m)

@@ -110,7 +110,12 @@ async def _redact_session_mcp_validation(request: Request, exc: RequestValidatio
     for item in errors:
         loc = item["loc"]
         index = loc[2] if len(loc) > 2 and loc[1] == "mcp_servers" and isinstance(loc[2], int) else None
-        field = loc[-1] if loc and loc[-1] in ("mcp_servers", "mcp_trust_dir", "name", "url", "transport") else None
+        if index is not None and len(loc) > 3 and loc[3] == "request_headers":
+            # Pydantic puts the untrusted map key in the nested location.
+            # Report the enclosing field without echoing any key or value.
+            field = "request_headers"
+        else:
+            field = loc[-1] if loc and loc[-1] in ("mcp_servers", "mcp_trust_dir", "name", "url", "transport") else None
         unsupported = item["type"] == "literal_error" and field == "transport"
         issues.append(MCPIssue(index=index, field=field, code="unsupported_transport" if unsupported else "invalid_field"))
     return await _session_mcp_error(request, SessionMCPError(422, "invalid_configuration", issues))

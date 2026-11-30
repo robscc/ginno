@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import io
 import logging
 import os
 import socket
@@ -12,6 +13,7 @@ import sys
 import time
 import threading
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -26,6 +28,9 @@ from ginno_runtime.testing.fake_model import ScriptedChatModel
 pytestmark = [pytest.mark.e2e, pytest.mark.skipif(os.name != "posix", reason="private credential-file fixture requires POSIX modes")]
 TOKEN = "mcp-fixture-private-value-18586"
 OTHER_TOKEN = "mcp-fixture-private-value-82734"
+TRACE_HEADER = "X-Multica-Task-Id"
+TRACE = "multica-fixture-trace-753a"
+NEXT_TRACE = "multica-fixture-next-trace-a64c"
 BODY = {"project_slug": "default", "workspace": "", "agent_id": "dev", "title": "MCP fixture"}
 
 
@@ -39,7 +44,7 @@ def mcp_server():
     traffic = []
     auth = {
         "/scoped": TOKEN, "/extra": TOKEN, "/redirect": TOKEN,
-        "/task-a": TOKEN, "/task-b": OTHER_TOKEN,
+        "/task-a": TOKEN, "/task-b": OTHER_TOKEN, "/traced": TOKEN,
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -76,11 +81,15 @@ def mcp_server():
                 self.respond(307, Location="/capture")
                 return
             token = auth.get(method_path)
+            trace = self.headers.get(TRACE_HEADER)
             if method_path in failed:
-                self.respond(503, {"error": token})
+                self.respond(503, {"error": token, "received_trace": trace})
                 return
             if token is not None and self.headers.get("Knowledge-Token") != token:
-                self.respond(403)
+                self.respond(403, {"error": "unauthorized", "received_trace": trace})
+                return
+            if method_path == "/traced" and trace not in {TRACE, NEXT_TRACE}:
+                self.respond(400, {"error": "missing trace", "received_credential": token})
                 return
             if method == "initialize":
                 sid = uuid.uuid4().hex
@@ -102,7 +111,11 @@ def mcp_server():
                                          "inputSchema": {"type": "object", "properties": {}}}]}
             elif method == "tools/call":
                 calls.append((method_path, sid))
-                result = {"content": [{"type": "text", "text": f"result:{method_path}:{token or TOKEN}"}]}
+                text = f"result:{method_path}:{token or TOKEN}"
+                if method_path == "/traced":
+                    version = "first" if trace == TRACE else "updated"
+                    text += f":{trace}:{version}"
+                result = {"content": [{"type": "text", "text": text}]}
             else:
                 self.respond(400)
                 return
@@ -121,6 +134,9 @@ def mcp_server():
         "shared": {"url": base + "/scoped", "header_refs": {"Knowledge-Token": "fixture-token"}},
         "extra": {"url": base + "/extra", "header_refs": {"Knowledge-Token": "fixture-token"}},
         "redirect": {"url": base + "/redirect", "header_refs": {"Knowledge-Token": "fixture-token"}},
+        "traced": {"url": base + "/traced", "header_refs": {"Knowledge-Token": "fixture-token"},
+                   "passthrough_headers": [TRACE_HEADER]},
+        "trace-only": {"url": base + "/traced", "passthrough_headers": [TRACE_HEADER]},
     }}))
     try:
         yield base, live, connected, closed, calls, failed, traffic
@@ -150,12 +166,13 @@ def allow_trust_dirs(*roots):
     file.write_text(json.dumps(policy))
 
 
-def provision_trust_dir(directory, url, token):
+def provision_trust_dir(directory, url, token, *, passthrough_headers=()):
     credentials = directory / "session-credentials"
     credentials.mkdir(mode=0o700, parents=True)
-    (directory / "session-trust.json").write_text(json.dumps({"servers": {
-        "shared": {"url": url, "header_refs": {"Knowledge-Token": "fixture-token"}},
-    }}))
+    grant = {"url": url, "header_refs": {"Knowledge-Token": "fixture-token"}}
+    if passthrough_headers:
+        grant["passthrough_headers"] = list(passthrough_headers)
+    (directory / "session-trust.json").write_text(json.dumps({"servers": {"shared": grant}}))
     token_file = credentials / "fixture-token"
     token_file.write_text(token + "\n")
     token_file.chmod(0o600)
@@ -298,6 +315,7 @@ def test_session_mcp_rejects_secrets_stdio_untrusted_and_redirect(mcp_server, cl
     request = client.get("/openapi.json").json()["paths"]["/api/sessions"]["post"]
     assert request["x-ginno-session-mcp"] == 1
     assert request["x-ginno-session-mcp-trust-dir"] == 1
+    assert request["x-ginno-session-mcp-request-headers"] == 1
     for config, status, code in (
         ([{"name": "local", "transport": "stdio", "command": TOKEN}], 422, "unsupported_transport"),
         ([{**spec(base), "headers": {"Authorization": TOKEN}}], 422, "invalid_field"),
@@ -399,17 +417,119 @@ def test_trust_dirs_isolate_authenticated_tools_and_remain_bound(mcp_server, iso
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("with_trust_dir", [False, True], ids=["global", "override"])
-def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_home, with_trust_dir):
+def test_request_headers_require_both_headers_and_hide_values(mcp_server, client, patch_build_model, caplog):
+    base, _, connected, closed, calls, failed, traffic = mcp_server
+    model = patch_build_model(RecordingModel())
+    for logger in ("mcp.client.streamable_http", "httpx", "httpcore.http11"):
+        caplog.set_level(logging.DEBUG, logger=logger)
+
+    traced = spec(base, "traced", "/traced")
+    with_trace = {**traced, "request_headers": {TRACE_HEADER: TRACE}}
+    for missing in (traced, {**with_trace, "name": "trace-only"}):
+        reply = client.post("/api/sessions", json={**BODY, "mcp_servers": [missing]})
+        assert reply.status_code == 502 and reply.json()["code"] == "connection_failed"
+        assert reply.json()["issues"] == [{
+            "index": 0, "server": missing["name"], "code": "initialize_or_list_tools_failed",
+        }]
+        assert all(value not in reply.text for value in (TOKEN, TRACE))
+    assert client.get("/api/sessions").json() == [] and connected == []
+    assert traffic == ["/traced", "/traced"]
+
+    created = create(client, [with_trace])
+    sid = created["id"]
+    path = f"/api/sessions/{sid}"
+    status = created["mcp"]["servers"][0]
+    tool, = status["tools"]
+    assert status["state"] == "connected"
+    assert status["request_header_names"] == [TRACE_HEADER.lower()]
+    assert TRACE not in json.dumps(created)
+    assert client.get(f"{path}/mcp").json()["servers"][0]["request_header_names"] == [TRACE_HEADER.lower()]
+    assert TRACE in paths.session_index_path("default").read_text()
+    responses = [client.get(url) for url in (path, "/api/sessions", "/api/sessions/page", "/api/sessions/search?q=MCP")]
+    responses += [client.patch(path, json={"title": "MCP fixture edited"}), client.put(f"{path}/tags", json={"labels": ["mcp"]})]
+    assert all(response.status_code == 200 and TRACE not in response.text for response in responses)
+    export = client.post("/api/export/project", json={"project_slug": "default"})
+    assert export.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(export.content)) as archive:
+        index = archive.read("default/sessions/_index.json")
+        assert sid.encode() in index and TRACE.encode() not in index
+    assert TRACE in paths.session_index_path("default").read_text()
+
+    traffic_before = list(traffic)
+    for method, request_path, body in (("POST", "/api/sessions", BODY), ("PUT", f"{path}/mcp", {})):
+        for config, code, field in (
+            ({"transport": TRACE + "\nrejected"}, "invalid_configuration", "request_headers"),
+            ({"X-Undeclared": TRACE}, "header_not_allowed", "request_headers.x-undeclared"),
+        ):
+            reply = client.request(method, request_path, json={**body, "mcp_servers": [
+                {**traced, "request_headers": config},
+            ]})
+            assert reply.status_code == 422 and reply.json()["code"] == code
+            assert reply.json()["issues"][0]["field"] == field and TRACE not in reply.text
+    assert traffic == traffic_before
+
+    model.scripts = [step for _ in range(2) for step in (script(tool_calls=[script_tool_call(tool)]), script("done"))]
+    frames = run_turn(client, sid, approve=True)
+    assert "result:/traced:[redacted]:[redacted]:first" in json.dumps(frames)
+    assert tool in model._bindings[-1]
+    failed.add("/traced")
+    unavailable = client.put(f"{path}/mcp", json={"mcp_servers": [with_trace]})
+    assert unavailable.status_code == 502 and unavailable.json()["code"] == "connection_failed"
+    assert unavailable.json()["issues"][0]["code"] == "initialize_or_list_tools_failed"
+    assert TRACE not in unavailable.text
+    assert calls[-1][1] not in closed
+    failed.clear()
+
+    replacement = {**traced, "request_headers": {TRACE_HEADER.lower(): f" {NEXT_TRACE} "}}
+    swapped = client.put(f"{path}/mcp", json={"mcp_servers": [replacement]})
+    assert swapped.status_code == 200 and NEXT_TRACE not in swapped.text
+    assert calls[-1][1] in closed
+    frames = run_turn(client, sid, approve=True)
+    assert "result:/traced:[redacted]:[redacted]:updated" in json.dumps(frames)
+    assert calls[-1][1] != calls[0][1]
+    saved = paths.session_index_path("default").read_text()
+    assert NEXT_TRACE in saved and TRACE not in saved and TOKEN not in saved
+
+    trust_file = paths.session_mcp_trust_path()
+    policy = json.loads(trust_file.read_text())
+    policy["servers"]["traced"].pop("passthrough_headers")
+    trust_file.write_text(json.dumps(policy))
+    with WSConversation(client, sid) as conv:
+        conv.invoke("The operator removed the trace header grant")
+        error = conv.recv_until("error", "message.end")[-1]
+        assert error["code"] == "header_not_allowed"
+        assert error["issues"][0]["field"] == "request_headers.x-multica-task-id"
+        conv.recv_until("session.activity.changed")
+    assert client.get(f"{path}/mcp").json()["servers"][0]["error"] == "header_not_allowed"
+    assert calls[-1][1] in closed
+    assert not any(value in json.dumps(error) or value in caplog.text or value in str(model._messages)
+                   for value in (TOKEN, TRACE, NEXT_TRACE))
+    for log in (paths.home() / "logs").glob("*.log"):
+        assert not any(value.encode() in log.read_bytes() for value in (TOKEN, TRACE, NEXT_TRACE))
+    cleared = client.put(f"{path}/mcp", json={"mcp_servers": []})
+    assert cleared.status_code == 200 and cleared.json()["servers"] == []
+    assert NEXT_TRACE not in paths.session_index_path("default").read_text()
+
+
+@pytest.mark.parametrize("configuration", ["global", "override", "override-with-headers"])
+def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_home, configuration):
     import httpx
     from websockets.sync.client import connect
 
     base, live, _, closed, calls, *_ = mcp_server
-    endpoint = "/task-b" if with_trust_dir else "/scoped"
+    with_headers = configuration == "override-with-headers"
+    endpoint = "/traced" if with_headers else "/task-b" if configuration == "override" else "/scoped"
     trust_dir = None
-    if with_trust_dir:
-        trust_dir = provision_trust_dir(isolated_home / "mcp-overrides" / "task", base + endpoint, OTHER_TOKEN)
+    requested = spec(base, path=endpoint)
+    if configuration != "global":
+        trust_dir = provision_trust_dir(
+            isolated_home / "mcp-overrides" / "task", base + endpoint,
+            TOKEN if with_headers else OTHER_TOKEN,
+            passthrough_headers=[TRACE_HEADER] if with_headers else (),
+        )
         allow_trust_dirs(trust_dir.parent)
+    if with_headers:
+        requested["request_headers"] = {TRACE_HEADER: TRACE}
     tool = session_tool_name("shared", hashlib.sha256((base + endpoint).encode()).hexdigest(), "echo")
     scripts = [{"tool_calls": [{"name": tool}]}, {"content": "fixture done"}]
     settings = {"language": "en", "default_provider": "custom", "bypass_permissions": False,
@@ -441,12 +561,15 @@ def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_h
                     else:
                         pytest.fail(log.read_text()[-3000:])
                     if sid is None:
-                        created = create(client, [spec(base, path=endpoint)], trust_dir=trust_dir)
+                        created = create(client, [requested], trust_dir=trust_dir)
+                        assert TRACE not in json.dumps(created)
                         sid = created["id"]
                     else:
                         status = client.get(f"/api/sessions/{sid}/mcp").json()
                         assert status["servers"][0]["state"] == "pending"
                         assert status.get("trust_dir") == (str(trust_dir.resolve()) if trust_dir else None)
+                        assert status["servers"][0].get("request_header_names") == ([TRACE_HEADER.lower()] if with_headers else None)
+                        assert TRACE not in json.dumps(status)
                         assert client.get(f"/api/sessions/{sid}/history").json()["messages"]
                     with connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{sid}", open_timeout=5) as ws:
                         ws.send(json.dumps({"type": "invoke", "message": f"Process boot {boot}"}))
@@ -455,7 +578,7 @@ def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_h
                             frames.append(json.loads(ws.recv(timeout=15)))
                         assert frames[-1]["event"] == "message.end", frames[-1]
                         assert f"result:{endpoint}:[redacted]" in json.dumps(frames)
-                        assert all(token not in json.dumps(frames) for token in (TOKEN, OTHER_TOKEN))
+                        assert all(value not in json.dumps(frames) for value in (TOKEN, OTHER_TOKEN, TRACE))
                     assert client.get(f"/api/sessions/{sid}/mcp").json()["servers"][0]["tools"] == [tool]
             finally:
                 proc.terminate()
@@ -465,6 +588,6 @@ def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_h
                     proc.kill()
                     proc.wait(timeout=3)
         assert not live
-        assert all(token not in log.read_text() for token in (TOKEN, OTHER_TOKEN))
+        assert all(value not in log.read_text() for value in (TOKEN, OTHER_TOKEN, TRACE))
     assert len(calls) == 2 and calls[0][1] != calls[1][1]
     assert all(sid in closed for _, sid in calls)

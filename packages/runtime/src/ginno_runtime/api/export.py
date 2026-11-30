@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from ginno_runtime import jsonx as json
 
 from .. import paths
+from ..mcp.session import public_meta
 from ..session_meta import _find_meta
 
 router = APIRouter()
@@ -150,6 +151,18 @@ def export_session(
     )
 
 
+def _export_session_index(path: Path) -> bytes | str | None:
+    original = path.read_bytes()
+    try:
+        rows = json.loads(original)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    visible = [public_meta(row) for row in rows]
+    return json.dumps(visible, indent=2) if visible != rows else original
+
+
 @router.post("/api/export/project")
 def export_project(body: dict | None = None) -> FileResponse:
     """Zip the project: sessions (+world side-cars), artifacts, files registry.
@@ -180,11 +193,18 @@ def export_project(body: dict | None = None) -> FileResponse:
             for p in src.rglob("*"):
                 if not p.is_file():
                     continue
-                # Skip per-session checkpoint side-cars of the type only used for
-                # live UI state? They are small; keep everything for fidelity.
-                arc = Path(slug) / p.relative_to(src)
+                relative = p.relative_to(src)
+                is_session_index = p.parent.name == "sessions" and p.name == "_index.json"
+                if p.parent.name == "sessions" and p.name == "_index.json.tmp":
+                    continue
+                arc = str(Path(slug) / relative)
                 try:
-                    zf.write(p, str(arc))
+                    if is_session_index:
+                        data = _export_session_index(p)
+                        if data is not None:
+                            zf.writestr(arc, data)
+                    else:
+                        zf.write(p, arc)
                 except OSError:
                     continue
             manifest = {
