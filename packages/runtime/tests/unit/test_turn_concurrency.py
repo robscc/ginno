@@ -91,3 +91,18 @@ async def test_ws_invoke_and_channel_turn_serialize(isolated_home, monkeypatch):
         ch_base.run_channel_turn(_session("sess3"), "from channel", _FakeTap("sess3")),
     )
     assert state["peak"] == 1
+
+
+async def test_session_delivery_shares_the_graph_switch_lock(monkeypatch):
+    from ginno_runtime.api.stream import turn
+    from ginno_runtime.api.stream.ws.routing import _deliver_turn
+
+    lock = shared._turn_lock("delivery")
+    seen = []
+
+    async def run(*args, **kwargs):
+        seen.append(lock.locked())
+
+    monkeypatch.setattr(turn, "_run_stream", run)
+    await _deliver_turn("delivery", _session("delivery"), "Report", "source-turn", "Fixture")
+    assert seen == [True] and not lock.locked()

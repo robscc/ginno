@@ -327,7 +327,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # A goal turn running inline holds the lock but has no entry
         # here: our task simply queues on _turn_lock, as before.
         _busy = _TURN_TASKS.get(session_id)
-        if _busy is not None and not _busy.done():
+        if session_id in _PENDING_RESUME or (_busy is not None and not _busy.done()):
             await _push_session_event(
                 session_id,
                 "notice",
@@ -417,6 +417,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                         files=(_msg.get("files") or []) + _plan.files_extra,
                         mention_context=_plan.mention_ctx,
                         skill_name=_plan.skill_name,
+                        use_code_mode_preference=True,
                     )
                 # The turn may have created/resumed a goal (goal
                 # tools) — (re)arm the continuation driver now that

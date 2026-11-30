@@ -233,6 +233,7 @@
       "codeModeLabel": "Code Mode",
       "title": "实验特性",
       "scope": "仅对新建会话生效。",
+      "nextTurnScope": "从本地聊天会话的下一条新消息开始生效。当前回合和审批沿用原模式。",
       "loading": "正在读取设置…",
       "loadFailed": "无法读取 Code Mode 设置。",
       "saving": "正在保存…",

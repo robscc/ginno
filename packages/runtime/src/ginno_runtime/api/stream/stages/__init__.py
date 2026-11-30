@@ -12,7 +12,7 @@
 **唯一引擎路径**：批次 5 特征开关（GINNO_STREAM_ENGINE）与 legacy
 ``engine._stream_graph`` 原函数已于 dev-swap 真机观察期后删除；
 ``dispatch_stream_graph`` 是 turn.py 的唯一入口（保留函数名以维持
-patch 面），直接进入 staged 管道。回滚走 git revert，不再走 env。
+patch 面），经公共入口进入 staged 管道。回滚走 git revert，不再走 env。
 """
 
 from __future__ import annotations
@@ -30,6 +30,6 @@ def dispatch_stream_graph(
 
     保留函数名与签名以维持 turn.py 的 import 面与测试 patch 面。
     """
-    return stream_graph_staged(
-        graph, config, input_state=input_state, command=command
-    )
+    from ..engine import _stream_graph
+
+    return _stream_graph(graph, config, input_state=input_state, command=command)

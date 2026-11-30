@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from ginno_runtime import context_folders, paths, schedule_store, server_shared, settings_store
 from ginno_runtime.api.sessions import _base, crud, relations
 from ginno_runtime.api.stream import turn
+from ginno_runtime.checkpointer import CODE_MODE_TURN_KEY
 from ginno_runtime.code_mode import runner
 from ginno_runtime.session_meta import _find_meta, _session_meta_upsert
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script
@@ -26,7 +27,7 @@ def _state(enabled, revision, *, available=True):
         "revision": revision,
         "available": available,
         "reason": None if available else "executor_unavailable",
-        "appliesTo": "new_sessions",
+        "appliesTo": "next_turn",
     }
 
 
@@ -280,3 +281,18 @@ def test_external_sessions_use_the_execution_surfaces_own_capability(client, gra
     for sid in (remote, channel):
         assert _find_meta(sid)[0]["code_mode_enabled"] is False
     assert [enabled for _, enabled, _ in graph_builds] == [False, False]
+
+
+def test_fork_and_child_inherit_committed_mode_instead_of_creation_seed(client, graph_builds):
+    source = _create(client)
+    original = server_shared._SESSIONS[source]["graph"]
+    asyncio.run(original.aupdate_state(
+        {"configurable": {"thread_id": source}}, {CODE_MODE_TURN_KEY: True}, as_node="agent",
+    ))
+    child = _create(client, parent_session_id=source)
+    fork = client.post(f"/api/sessions/{source}/fork").json()
+    assert fork["ok"] is True
+    for sid in (child, fork["new_id"]):
+        assert _find_meta(sid)[0]["code_mode_enabled"] is True
+        assert "code_mode_wait" in server_shared._SESSIONS[sid]["graph"].nodes
+    assert client.get(f"/api/sessions/{source}").json()["code_mode_enabled"] is False

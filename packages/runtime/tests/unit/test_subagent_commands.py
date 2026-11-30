@@ -293,8 +293,17 @@ async def test_confirm_spawns_each_subtask_as_user(
     server_shared._SESSIONS["C1"] = _main_session("C1")
     plan = await _issue(monkeypatch, "C1")
 
+    briefs_started = asyncio.Event()
+    fake_run = sched._run_managed_turn
+
+    async def record_brief(*args, **kwargs):
+        await fake_run(*args, **kwargs)
+        if len(fake_turn["turns"]) == 2:
+            briefs_started.set()
+
+    monkeypatch.setattr(sched, "_run_managed_turn", record_brief)
     reply = await plan_mod.confirm_plan("C1", plan["plan_id"])
-    await asyncio.sleep(0.1)  # watcher tick + spawn_bg brief-turn tasks
+    await asyncio.wait_for(briefs_started.wait(), 5)
 
     assert "task list" in reply  # 持久化清单已建（不再直接报启动数）
     plans = plan_store.list_plans(SLUG, "C1")

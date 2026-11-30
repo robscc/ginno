@@ -49,7 +49,7 @@ export function ExperimentalSettings() {
       <SettingsCard>
         <SettingsRow
           label={<label htmlFor="experimental-code-mode">{t("codeModeLabel")}</label>}
-          description={t("scope")}
+          description={preference && t(preference.appliesTo === "next_turn" ? "nextTurnScope" : "scope")}
           descriptionId="experimental-code-mode-description"
         >
           <input id="experimental-code-mode" type="checkbox" role="switch" className={styles.switch}

@@ -216,7 +216,7 @@ export type CodeModePreference = {
   revision: number;
   available: boolean;
   reason: string | null;
-  appliesTo: "new_sessions";
+  appliesTo: "new_sessions" | "next_turn";
 };
 
 const CODE_MODE_SETTINGS = `${BASE}/settings/experiments/code-mode`;

@@ -254,7 +254,9 @@ def _resolve_session_meta(session_id: str) -> dict | None:
         # （含 running subagent）点开/换绑 agent 后模型名渲染异常。
         # 这里统一投影成磁盘 meta 的键形状；调用方均为「读 meta 字段」
         # 型（无人依赖条目里的 model/graph 对象——对象一律走 _SESSIONS）。
-        out = {k: v for k, v in s.items() if k not in ("model", "graph")}
+        out = {k: v for k, v in s.items() if k not in ("model", "graph", "code_mode_initial")}
+        if "code_mode_initial" in s:
+            out["code_mode_enabled"] = s["code_mode_initial"]
         out.setdefault("id", session_id)
         out.setdefault("provider", s.get("model_provider"))
         out.setdefault("model", s.get("model_name"))

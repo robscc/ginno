@@ -14,7 +14,7 @@
    "CodeModePreference": {
     "properties": {
      "appliesTo": {
-      "const": "new_sessions",
+      "const": "next_turn",
       "title": "Appliesto",
       "type": "string"
      },

@@ -22,6 +22,8 @@ from ... import context_activity
 from ... import files as files_mod
 from ... import projects as projects_mod
 from ... import server_shared as shared
+from ... import settings_store
+from ...checkpointer import CODE_MODE_TURN_KEY, FileCheckpointer, checkpoint_code_mode
 from ... import vibe_island as _vibe_island
 from ... import workflows as wf_store
 from ...classifier.middlewares import build_middlewares
@@ -37,6 +39,7 @@ from ...world_state import (
     sync_world_state,
 )
 from ..files import _compact_schema, _heal_workspace_ref
+from .heal import _heal_interrupted_turn
 from .outcome import TurnOutcome
 # 批次 5-2 起的分流入口（legacy 路已删，staged 为唯一引擎路径）。
 from .stages import dispatch_stream_graph as _stream_graph
@@ -220,9 +223,8 @@ def _resolve_attached_files(
 
 
 
-def _maybe_refresh_session_graph(session: dict) -> None:
-    """Rebuild the session graph when the live MCP toolset drifts from the
-    one frozen into the graph at session-create time.
+def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | None = None) -> None:
+    """Rebuild once for a Code Mode selection or MCP drift.
 
     The compiled graph binds its ToolNode + model toolset at construction;
     MCP servers that connect LATER (late startup connect, a DNS window that
@@ -257,7 +259,11 @@ def _maybe_refresh_session_graph(session: dict) -> None:
     frozen = {name for name in session.get("mcp_tool_names") or [] if not name.startswith(SESSION_TOOL_PREFIX)}
     gained = live - frozen
     orphaned = reg.unconfigured_wrapped_names(frozen) if reg else set()
-    if not gained and not orphaned and revision == session.get("session_mcp_revision", ""):
+    previous_mode = session.get("code_mode_enabled") is True
+    if code_mode_enabled is None:
+        code_mode_enabled = previous_mode
+    if (code_mode_enabled == previous_mode and not gained and not orphaned
+            and revision == session.get("session_mcp_revision", "")):
         return
     mcp_tools = filter_mcp_tools(session_tools(sid), session)
     slug = session.get("project_slug") or "default"
@@ -278,7 +284,7 @@ def _maybe_refresh_session_graph(session: dict) -> None:
         session_env=_session_env_for_rebuild(session),
     )
     router, tool_selector = build_middlewares(session.get("session_id", ""))
-    session["graph"] = build_graph(
+    graph = build_graph(
         model=session["model"],
         project_slug=slug,
         workspace=workspace,
@@ -291,16 +297,19 @@ def _maybe_refresh_session_graph(session: dict) -> None:
         ),
         router=router,
         tool_selector=tool_selector,
-        code_mode_enabled=session.get("code_mode_enabled") is True,
+        code_mode_enabled=code_mode_enabled,
     )
+    session.update(graph=graph, code_mode_enabled=code_mode_enabled)
     session["all_tool_names"] = [t.name for t in all_tools]
     session["mcp_tool_names"] = [t.name for t in mcp_tools]
     session["session_mcp_revision"] = revision
     _log.info(
-        "graph_refreshed session=%s mcp_tools=%d all_tools=%d",
+        "graph_refreshed session=%s mcp_tools=%d all_tools=%d code_mode_before=%s code_mode_after=%s",
         session.get("session_id", ""),
         len(mcp_tools),
         len(all_tools),
+        previous_mode,
+        code_mode_enabled,
     )
 
 
@@ -392,6 +401,8 @@ async def _run_stream(
     skill_name: str | None = None,
     user_extra_kwargs: dict | None = None,
     origin: str = "interactive",
+    *,
+    use_code_mode_preference: bool = False,
 ) -> TurnOutcome:
     """Append a HumanMessage and stream the agent loop until end or interrupt.
 
@@ -499,6 +510,22 @@ async def _run_stream(
     slug = session["project_slug"]
     turn_id = ((config or {}).get("configurable") or {}).get("turn_id")
     effective_agent = agent_id or session.get("agent_id") or ""
+    use_code_mode_preference = (
+        use_code_mode_preference and session.get("type") in (None, "main", "quick")
+        and not session.get("channel")
+    )
+    graph = session["graph"]
+    saver = getattr(graph, "checkpointer", None)
+    saved = await saver.aget_tuple(config) if isinstance(saver, FileCheckpointer) else None
+    initial_mode = session.get("code_mode_initial", session.get("code_mode_enabled")) is True
+    previous_mode = checkpoint_code_mode(saved, initial_mode)
+    if (use_code_mode_preference and saved is not None
+            and await asyncio.to_thread(saver.get_pending_interrupt, config)):
+        await _push_session_event(session_id, "notice", {
+            "message": "A turn is already running; please wait for it to finish",
+            "i18n_key": "stream.busy_wait",
+        }, turn_id)
+        return TurnOutcome.AWAITING_INPUT
 
     # Mods/classic prompt.submit tap (claude-code-mods-design.md §5.3/§15.6):
     # the classic UserPromptSubmit hooks run first (rewrite applies, block
@@ -558,6 +585,16 @@ async def _run_stream(
     # 用 mods 重写后的文本——与实际进 graph 的一致。开关关闭时 no-op,绝不抛。
     _vibe_island.user_prompt(session_id, user_text)
 
+    recovery_mode = _conf.get(CODE_MODE_TURN_KEY) if origin == "lastwords" else None
+    if (use_code_mode_preference or origin == "lastwords") and saved is not None:
+        values = saved.checkpoint.get("channel_values", {})
+        if values.get("pending_tool_calls") or values.get("code_mode_batch"):
+            if previous_mode != (session.get("code_mode_enabled") is True):
+                _maybe_refresh_session_graph(session, code_mode_enabled=previous_mode)
+            heal_config = {**config, "configurable": {**_conf, CODE_MODE_TURN_KEY: previous_mode}}
+            if not await _heal_interrupted_turn(session["graph"], heal_config, parked=True, abandon_code_mode=True):
+                raise RuntimeError("Could not close the previous tool batch")
+
     # Lazy MCP healing + graph refresh: a server that connects AFTER session
     # creation (late startup connect, recovered DNS, mid-session reload) must
     # still reach THIS turn's tool bindings. Retry is fire-and-forget with a
@@ -567,13 +604,27 @@ async def _run_stream(
     from ...tool_policy import filter_mcp_tools
 
     await prepare_scope(session)
+    selected_mode = previous_mode
+    if use_code_mode_preference:
+        settings = settings_store.load_doc()
+        if not settings.corrupt:
+            selected_mode, _ = settings_store.code_mode_preference(settings.data)
+    elif type(recovery_mode) is bool:
+        selected_mode = recovery_mode
     try:
         if shared._mcp and shared._mcp.has_pending_failures():
             spawn_bg(shared._mcp.retry_failed())
-        _maybe_refresh_session_graph(session)
+        _maybe_refresh_session_graph(session, code_mode_enabled=selected_mode)
     except Exception:
+        if (session.get("code_mode_enabled") is True) != selected_mode:
+            raise
         _log.exception("graph_refresh_failed session=%s", session_id)
     graph = session["graph"]
+    if selected_mode != previous_mode:
+        _log.info("code_mode_switch session=%s turn=%s before=%s after=%s",
+                  session_id, turn_id, previous_mode, selected_mode)
+        _conf["_code_mode_switch"] = True
+    _conf[CODE_MODE_TURN_KEY] = selected_mode
 
     _live_names: dict[str, list[str]] = {}
 
@@ -791,6 +842,7 @@ async def _run_stream(
         "sticky_skills": _slash_sticky(skill_name, session["project_slug"],
                                        session.get("skill_dirs"), session),
         "pending_tool_calls": [],
+        CODE_MODE_TURN_KEY: selected_mode,
         "attached_files": attached,
         # Always present (even []) so the channel resets per turn — mentions
         # must not leak into the next turn (same last-value-wins semantics as

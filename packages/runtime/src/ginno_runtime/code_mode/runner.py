@@ -81,6 +81,23 @@ async def _session_lock(project_slug, session_id):
         os.close(fd)
 
 
+async def abandon_runs(project_slug, session_id, run_ids):
+    """Close runs whose graph batch is being discarded by an explicit new turn."""
+    from .store import connection
+
+    if os.name != "posix":
+        return
+    async with _session_lock(project_slug, session_id):
+        with connection(project_slug, write=True) as db:
+            if db is None:
+                return
+            for run_id in run_ids:
+                ledger = Ledger(project_slug, session_id, run_id)
+                run = ledger.current(db)
+                if run is not None and run["phase"] != "terminal":
+                    ledger.finish(db, error_content("cancelled"), "error")
+
+
 class StopCell(Exception):
     def __init__(self, code, message=None):
         self.code = code

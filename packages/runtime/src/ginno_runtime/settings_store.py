@@ -150,7 +150,7 @@ def read_settings() -> dict:
 
 
 def code_mode_preference(settings: dict) -> tuple[bool, int]:
-    """Read the saved new-session preference and CAS revision from a snapshot."""
+    """Read the saved Code Mode preference and CAS revision from a snapshot."""
     experiment = settings.get(CODE_MODE_KEY)
     if not isinstance(experiment, dict):
         return False, 0
