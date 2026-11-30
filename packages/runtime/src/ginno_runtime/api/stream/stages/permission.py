@@ -15,7 +15,7 @@ permission/version 在流内登记。user_question 在流内设置 saw_interrupt
 from __future__ import annotations
 
 from .. import engine as eng
-from ..resume import _CODE_MODE_PENDING, _current_approval, has_approval_target, permission_request_payload
+from ..resume import _CODE_MODE_PENDING, _settle_approval_locked, has_approval_target, permission_request_payload
 from .ctx import StreamTurnCtx
 
 
@@ -72,8 +72,14 @@ async def handle_interrupt(ctx: StreamTurnCtx, delta) -> None:
 
 
 async def publish_parked_code_mode_permission(ctx: StreamTurnCtx) -> None:
-    current = _current_approval(ctx.graph, ctx.config)
-    if current is None or current != ctx.parked_code_mode_permission:
+    from ....server_shared import _SESSIONS
+
+    session = _SESSIONS.get(ctx.session_id)
+    current = ctx.parked_code_mode_permission
+    if session is None or session.get("graph") is not ctx.graph or current is None:
+        return
+    # The stream already owns the turn lock through checkpoint drain.
+    if await _settle_approval_locked(session, ctx.config, current) != "waiting":
         return
     payload = permission_request_payload(current)
     eng._PENDING_RESUME.add(ctx.session_id)

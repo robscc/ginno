@@ -93,8 +93,7 @@ def system_route_text() -> str:
     )
 
 
-def _declaration(name: str, tool) -> str:
-    schema = tool.tool_call_schema.model_json_schema()
+def _declaration(name: str, schema: dict) -> str:
     properties = schema.get("properties", {})
     required = schema.get("required", ())
     types = {"string": "str", "integer": "int", "boolean": "bool", "number": "float"}
@@ -112,7 +111,7 @@ def _declaration(name: str, tool) -> str:
     return f"{name}({', '.join(fields)}) -> {INNER_RETURNS[name]}"
 
 
-def bind_contract(repl: NativeRepl, inner: Mapping[str, object]) -> NativeRepl:
+def bind_contract(repl: NativeRepl, inner: Mapping[str, dict]) -> NativeRepl:
     parts = [
         t(
             "Run one Python cell. Invoke the built-ins listed below with tool(name, args). "

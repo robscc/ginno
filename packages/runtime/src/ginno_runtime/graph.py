@@ -409,7 +409,8 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         native_bound = code_mode is not None and any(tool is code_mode.repl for tool in allowed)
         prompt_tools = available_tools
         if native_bound:
-            allowed = [cm.bind_contract(tool, inner) if tool is code_mode.repl else tool for tool in allowed]
+            schemas = {name: code_mode.native_schemas[name] for name in inner}
+            allowed = [cm.bind_contract(tool, schemas) if tool is code_mode.repl else tool for tool in allowed]
         bind_tools = getattr(model, "bind_tools", None)
         try:
             bound = bind_tools(allowed) if allowed and callable(bind_tools) else model
@@ -1307,6 +1308,13 @@ class _CodeModeAuthority:
         self.hooks = hook_dispatcher
         self.restrictions = getattr(tools, "patterns", ())
         self.repl = cm.build_native_repl()
+        # The graph owns a fixed set of registered native tool instances. Role and
+        # mount checks below remain live, while their provider schemas are immutable.
+        self.native_tools = cm.inner_catalog(tools, lambda _: True)
+        self.native_schemas = {
+            name: tool.tool_call_schema.model_json_schema() for name, tool in self.native_tools.items()
+        }
+        self._last_scope: tuple[str, str] | None = None
         self.registered_location = self.location(self.workspace, self.mounts, self.primary)
 
     @staticmethod
@@ -1331,7 +1339,7 @@ class _CodeModeAuthority:
         extra = _skill_extra_allow(state)
         if not tool_allowed(agent, cm.REPL_NAME, extra):
             return {}, None
-        inner = cm.inner_catalog(self.tools, lambda name: tool_allowed(agent, name, extra))
+        inner = {name: tool for name, tool in self.native_tools.items() if tool_allowed(agent, name, extra)}
         if not inner:
             return {}, None
         live = _SESSIONS.get(sid) or {}
@@ -1348,12 +1356,12 @@ class _CodeModeAuthority:
         settings = doc.data
         from .tools.sandbox import sandbox_root
 
-        return inner, cm.fingerprint({
+        scope = {
             "version": cm.CONTRACT_VERSION,
             "role": getattr(agent, "id", None),
             "role_allow": getattr(agent, "tools_allow", None),
             "connector_denies": getattr(agent, "connectors_deny", None),
-            "tools": {name: tool.tool_call_schema.model_json_schema() for name, tool in inner.items()},
+            "tools": sorted(inner),
             "restrictions": self.restrictions,
             "location": location,
             "policy": settings.get("permissions"),
@@ -1367,7 +1375,16 @@ class _CodeModeAuthority:
             "active_hooks": (getattr(self.hooks, "settings", None) or {}).get("hooks"),
             "plugin_hooks": getattr(self.hooks, "_plugin_hooks", {}),
             "corrupt_settings": doc.corrupt,
-        })
+        }
+        live_key = cm.fingerprint(scope)
+        cached = self._last_scope
+        if cached is not None and cached[0] == live_key:
+            return inner, cached[1]
+        # Keep the on-disk fingerprint compatible with existing heaps and approvals.
+        scope["tools"] = {name: self.native_schemas[name] for name in inner}
+        digest = cm.fingerprint(scope)
+        self._last_scope = (live_key, digest)
+        return inner, digest
 
     def target_scope(self, name, args):
         cwd = Path(self.primary or self.workspace)
@@ -1463,15 +1480,10 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
         code=parsed.code, timeout_s=parsed.timeout_s, allowed_names=granted, scope_hash=scope_hash,
         authorize=authorize, invoke=invoke, emit=emit, scope_check=scope_current,
         outer_authorize=authorize_outer, operation_scope=operation_scope,
+        max_result_chars=int(context_settings().get("tool_output_max_chars", 20000)),
     )
-    if result["phase"] == "waiting_approval":
-        return result
-    if result["status"] == "success":
-        output_limit = int(context_settings().get("tool_output_max_chars", 20000))
-        if not scope_current():
-            result.update(status="error", content=error_content("scope_changed"))
-        elif len(result["content"]) > output_limit:
-            result.update(status="error", content=error_content("result_too_large", "Return a smaller JSON result."))
+    if result.get("status") == "success" and not scope_current():
+        result.update(status="error", content=error_content("scope_changed"))
     return result
 
 

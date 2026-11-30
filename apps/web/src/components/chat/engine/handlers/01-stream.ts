@@ -22,6 +22,16 @@ export function onStreamFrame(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   mutateLive(ctx, sid, ev);
 }
 
+export function onToolEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
+  if (ev.executionMode === "code_mode") {
+    const target = ctx.permsRef.current[sid]?.target;
+    if (target && target.runId === ev.runId && target.parentToolCallId === ev.id) {
+      ctx.permsRef.current[sid] = null;
+    }
+  }
+  onStreamFrame(ctx, sid, ev);
+}
+
 /** token/thinking delta：先做「重试恢复出流」的瞬态提示撤行（仅 delta 有，
  *  tool 帧没有——delta 专属副作用保留在专属 handler），再走共享体。 */
 export function onDelta(ctx: EngineCtx, sid: string, ev: ServerEvent) {
