@@ -1114,7 +1114,7 @@ export function ChatStream({
             if (event.currentTarget === document.activeElement) scrollRef.current?.focus({ preventScroll: true });
             jumpToLatest();
           }}
-          className="anim-slide-in absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line2 bg-card px-3 py-1.5 text-xs text-muted shadow-lg hover:text-txt"
+          className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line2 bg-card px-3 py-1.5 text-xs text-muted shadow-lg hover:text-txt"
         >
           <ArrowDown className="h-3.5 w-3.5" />
           {tc("jumpLatest")}

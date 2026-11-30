@@ -8,7 +8,7 @@ import { flashMessageAnchor } from "@/components/shell/searchShared";
 import { focusActiveHit } from "./findHighlight";
 import { FIND_REVEAL_ROW } from "@/lib/sessionFind";
 import {
-  SLICE_INITIAL_BLOCKS, SLICE_STEP_BLOCKS, clampSkip, sliceResetNeeded, sliceStart,
+  SLICE_INITIAL_BLOCKS, SLICE_MAX_MSGS, SLICE_STEP_BLOCKS, clampSkip, sliceResetNeeded, sliceStart,
 } from "@/lib/transcriptSlices";
 import type { foldReportRows } from "../blocks/reportFold";
 import { failedTurnBannerVisible, type ChatMsg } from "../streamCore";
@@ -114,6 +114,7 @@ export function useTranscriptWindow({
   const prependAnchor = useRef<{ key: string; top: number } | null>(null);
   const position = useRef<{ key: string; edge: ScrollLogicalPosition; focus: boolean } | null>(null);
   const pendingMessage = useRef<MessageJump | null>(null);
+  const fillTailBeforePaint = useRef(false);
 
   // The list is keyed by session. The new visit starts with the tail window.
   useLayoutEffect(() => {
@@ -143,8 +144,16 @@ export function useTranscriptWindow({
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
+    if (scroll && !view && fillTailBeforePaint.current && from > 0 &&
+        scroll.clientHeight > 0 && scroll.scrollHeight <= scroll.clientHeight) {
+      // If the first slice cannot scroll, later prepends would visibly move
+      // the last message down. Fill this viewport before the browser paints.
+      setSlice((current) => ({ ...current, from: Math.max(0, from - SLICE_MAX_MSGS) }));
+      return;
+    }
+    fillTailBeforePaint.current = false;
     if (scroll && !later && stickRef.current) scroll.scrollTop = scroll.scrollHeight;
-  }, [start, from, to, later, sessionId, scrollRef, stickRef]);
+  }, [start, from, to, later, view, sessionId, scrollRef, stickRef]);
 
   useEffect(() => {
     if (from === 0 && to === size) return;
@@ -257,6 +266,7 @@ export function useTranscriptWindow({
     position.current = null;
     prependAnchor.current = null;
     cancelToolReveal.current?.();
+    fillTailBeforePaint.current = view !== null;
     setReading(null);
   };
 

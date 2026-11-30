@@ -889,6 +889,86 @@ def expect_transcript_bottom(page, latest):
     }''', timeout=5_000)
 
 
+def test_jump_latest_button_stays_centered_as_it_appears(app):
+    page, port, sid = app
+    save_long_transcript(sid)
+    page.emulate_media(reduced_motion="no-preference")
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    expect_transcript_bottom(page, scroll.locator('[data-msg-id="reading-answer-639"]'))
+    page.add_style_tag(content="button { animation-play-state: paused !important; }")
+    jump_to_old_message(page, scroll)
+    button = page.get_by_role("button", name="Jump to latest message", exact=True)
+    positions = button.evaluate("""async el => {
+        const animation = el.getAnimations()[0];
+        const centerOffset = () => {
+            const button = el.getBoundingClientRect();
+            const pane = el.parentElement.getBoundingClientRect();
+            return button.left + button.width / 2 - (pane.left + pane.width / 2);
+        };
+        if (!animation) return [centerOffset()];
+        animation.pause();
+        await animation.ready;
+        animation.currentTime = animation.effect.getTiming().duration / 2;
+        const during = centerOffset();
+        animation.cancel();
+        return [during, centerOffset()];
+    }""")
+    assert all(abs(offset) <= 1 for offset in positions), positions
+
+
+def test_jump_latest_fills_viewport_before_showing_the_tail(app):
+    page, port, sid = app
+    # Light rows hit the initial 16-row cap and are too short for this pane.
+    page.set_viewport_size({"width": 1200, "height": 2260})
+    save_long_transcript(sid)
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    expect_transcript_bottom(page, scroll.locator('[data-msg-id="reading-answer-639"]'))
+    jump_to_old_message(page, scroll)
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect(latest).to_have_count(0)
+    button = page.get_by_role("button", name="Jump to latest message", exact=True)
+    # Hold the normal background slices, then release them and check that the
+    # same last row stays at the same height while earlier rows are added.
+    first = button.evaluate("""async button => {
+        const sc = document.querySelector('[data-chat-scroll]');
+        const selector = '[data-msg-id="reading-answer-639"]';
+        const setTimer = window.setTimeout;
+        const clearTimer = window.clearTimeout;
+        const timers = new Map();
+        let id = 0;
+        window.setTimeout = (callback, delay, ...args) => {
+            if (delay !== 16) return setTimer(callback, delay, ...args);
+            timers.set(--id, () => callback(...args));
+            return id;
+        };
+        window.clearTimeout = (handle) => {
+            if (handle < 0) timers.delete(handle);
+            else clearTimer(handle);
+        };
+        window.releaseTranscriptSlices = () => {
+            window.setTimeout = setTimer;
+            window.clearTimeout = clearTimer;
+            for (const resume of timers.values()) resume();
+        };
+        button.click();
+        for (let frame = 0; frame < 12; frame++) {
+            await new Promise(requestAnimationFrame);
+            const row = sc.querySelector(selector);
+            if (row) return {offset: sc.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom,
+                             count: sc.querySelectorAll('[data-find-row]').length};
+        }
+        throw new Error('Latest row did not mount');
+    }""")
+    page.evaluate("window.releaseTranscriptSlices()")
+    expect(scroll.locator("[data-find-row]")).to_have_count(80)
+    expect_transcript_bottom(page, latest)
+    final_offset = latest.evaluate("el => el.closest('[data-chat-scroll]').getBoundingClientRect().bottom - el.getBoundingClientRect().bottom")
+    assert first["count"] < 80, first
+    assert abs(first["offset"] - final_offset) <= 2, (first, final_offset)
+
+
 def test_sidebar_opens_at_latest_after_cold_load_and_return(app, tmp_path):
     page, port, sid = app
     save_long_transcript(sid)
