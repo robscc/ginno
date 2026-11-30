@@ -7,6 +7,21 @@ versions.
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-11-30
+
+### 聊天与恢复
+
+- 长会话向下滚动时自动显示后续消息。改善打开会话、发送消息、搜索定位和跳到最新消息时的滚动体验。
+- 聊天正文渐进显示。思考摘要折叠标题单行展示，执行过程显示成功和失败的步骤数。
+- 压缩期间保留草稿并暂停发送，防止重复压缩。Responses 流内服务错误从原回合断点重试。
+- 修复重启后中断回合恢复和停止待答回合的状态。支持按会话取消员工订阅，将会话失败原因同步给订阅方。
+
+### 语音、图片与文件
+
+- 接入 `qwen3-asr-flash-realtime`，支持从设置选择语音模型、实时回显和回填草稿。补齐 macOS 麦克风签名权限与快捷键同步。
+- Responses 连接可接入 Magpie 生图，支持继续编辑会话中的生成图片、统计生图用量和将图片另存到指定目录。
+- ZIP 附件支持可折叠的文件树预览。修复带端口的本地预览链接卡。
+
 ## [0.5.3] - 2026-11-27
 
 ### 长会话
@@ -584,7 +599,8 @@ First public release 🎉 (~2.5 months, 220+ commits, daily dogfooding).
 - **Channels**: DingTalk connector (Stream mode), WeCom.
 - Platforms: macOS (Apple Silicon).
 
-[Unreleased]: https://github.com/robscc/ginno/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/robscc/ginno/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/robscc/ginno/compare/v0.5.3...v0.5.5
 [0.5.3]: https://github.com/robscc/ginno/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/robscc/ginno/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/robscc/ginno/compare/v0.5.0...v0.5.1
