@@ -48,6 +48,7 @@ from .. import paths
 from ..files.code_changes import encode_code_marker
 from ..files.images import diff_images, encode_images_marker, snapshot_images
 from ..lang import t
+from ..mcp.session import is_scoped_trust_path
 
 # A runaway glob (e.g. ``**`` under a huge tree) used to stream the entire
 # filesystem listing into the context; cap it like grep_files does.
@@ -288,6 +289,8 @@ class _DenyPolicy:
         for root in self.always_deny:
             if _inside(real, root):
                 return True
+        if is_scoped_trust_path(real):
+            return True
         for root in self.extra_real:
             if _inside(real, root):
                 return False  # explicitly mounted → reachable
@@ -798,6 +801,8 @@ def _grep_via_rg(
             ptext = (data.get("path") or {}).get("text")
             if ptext is None:
                 continue  # non-UTF-8 path ({"bytes": …}) — skip like a binary
+            if is_scoped_trust_path(_realpath_str(search_root / ptext)):
+                continue
             lnum = data.get("line_number")
             ltext = ((data.get("lines") or {}).get("text") or "").rstrip("\r\n")
             try:
@@ -1090,6 +1095,8 @@ def _build_search_tools(
             guarded = _fs_root_guard(search_root)
             if guarded:
                 return guarded
+            if is_scoped_trust_path(_realpath_str(search_root)):
+                return _deny_msg(str(search_root))
             policy = _deny_policy(base_dir, mount_roots, ws_root)
             hits: list[str] = []
             truncated = False
@@ -1117,11 +1124,8 @@ def _build_search_tools(
                     ]
                     for name in files:
                         fp = Path(r) / name
-                        # The directory verdict already covers regular files
-                        # (a non-symlink's realpath cannot leave its parent);
-                        # only a symlink can point into a denied region, so
-                        # only symlinks pay the full check.
-                        if fp.is_symlink() and policy.denied(fp):
+                        # Check links and individually protected trust files.
+                        if (name.casefold() == paths.SESSION_MCP_TRUST_FILE or fp.is_symlink()) and policy.denied(fp):
                             continue
                         rel = str(fp.relative_to(search_root))
                         try:
@@ -1192,6 +1196,8 @@ def _build_search_tools(
             guarded = _fs_root_guard(search_root)
             if guarded:
                 return guarded
+            if is_scoped_trust_path(_realpath_str(search_root)):
+                return _deny_msg(str(search_root))
             header = f"(root: {search_root})" if str(search_root) != str(base_dir) else ""
             ctx_n = max(0, min(10, int(context or 0)))
             rg_hits = _grep_via_rg(pattern, search_root, max_hits, include_ignored, ctx_n)
@@ -1225,7 +1231,9 @@ def _build_search_tools(
                     # Symlinks can point outside the root (rg never follows
                     # them either); regular files inherit the directory's
                     # deny verdict — their realpath cannot leave its parent.
-                    if f.is_symlink():
+                    if f.is_symlink() or (
+                        name.casefold() == paths.SESSION_MCP_TRUST_FILE and policy.denied(f)
+                    ):
                         continue
                     try:
                         if f.stat().st_size > GREP_MAX_FILE_BYTES:

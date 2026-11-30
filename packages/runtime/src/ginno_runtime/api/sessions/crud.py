@@ -73,6 +73,10 @@ class CreateSessionRequest(BaseModel):
     # Invalid entries fail with HTTP 422; no implicit filesystem grants.
     skill_paths: list[str] = []
     mcp_servers: session_mcp.ServerList = Field(default_factory=list, description="Session-owned MCP servers, subject to local trust policy.")
+    mcp_trust_dir: str | None = Field(
+        default=None,
+        description="Allowlisted absolute trust directory for this session. Requires non-empty mcp_servers.",
+    )
     # Bound workflow for workflow-dev refine sessions (docs/workflow-dsl-design.md
     # §8.3). Injected into every turn's [turn context] as the current DSL.
     workflow_id: str | None = None
@@ -163,10 +167,15 @@ class CreateSessionResult(BaseModel):
 
 @router.post(
     "/api/sessions", response_model=CreateSessionResult, response_model_exclude_unset=True,
-    responses=session_mcp.ERROR_RESPONSES, openapi_extra={"x-ginno-session-mcp": 1},
+    responses=session_mcp.ERROR_RESPONSES,
+    openapi_extra={"x-ginno-session-mcp": 1, "x-ginno-session-mcp-trust-dir": 1},
 )
 async def create_session(req: CreateSessionRequest) -> dict:
     refs = session_mcp.validate_servers(req.mcp_servers)
+    trust_dir = (
+        session_mcp.validate_trust_dir(req.mcp_trust_dir, refs)
+        if req.mcp_trust_dir is not None else None
+    )
     if refs and (req.remote_peer or req.channel or req.type in {"channel", "delegation"}):
         raise session_mcp.SessionMCPError(422, "local_executable_session_required")
     provider, model_name, agent_id = _resolve_provider_model(req)
@@ -234,7 +243,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
         req.skill_paths, {"workspace": workspace, "context_dirs": context_dirs}
     )
     async with AsyncExitStack() as stack:
-        scope = session_mcp.SessionMCP(refs)
+        scope = session_mcp.SessionMCP(refs, trust_dir=trust_dir)
         if refs:
             stack.push_async_callback(scope.close)
             await scope.ensure()
@@ -328,6 +337,8 @@ async def create_session(req: CreateSessionRequest) -> dict:
             }
         if refs:
             meta[session_mcp.META_KEY] = [ref.model_dump() for ref in refs]
+        if trust_dir is not None:
+            meta[session_mcp.TRUST_DIR_META_KEY] = trust_dir
         _session_meta_upsert(req.project_slug, meta)
         _log.info(
             "session_create session=%s agent=%s provider=%s model=%s title=%r folders=%d",
@@ -391,6 +402,8 @@ async def create_session(req: CreateSessionRequest) -> dict:
             s_entry[session_mcp.META_KEY] = meta[session_mcp.META_KEY]
             s_entry["session_mcp_revision"] = scope.revision
             session_mcp.install_scope(session_id, scope)
+        if trust_dir is not None:
+            s_entry[session_mcp.TRUST_DIR_META_KEY] = trust_dir
         shared.session_registry_put(session_id, s_entry)
         stack.pop_all()
     # Mods/classic SessionStart (claude-code-mods-design.md §5.3): classic
@@ -416,17 +429,24 @@ async def create_session(req: CreateSessionRequest) -> dict:
     return result
 
 
-@router.get("/api/sessions/{session_id}/mcp", responses={404: {"model": session_mcp.MCPErrorBody}})
-async def get_session_mcp(session_id: str) -> session_mcp.SessionMCPStatus:
+@router.get("/api/sessions/{session_id}/mcp", response_model_exclude_unset=True, responses={
+    404: {"model": session_mcp.MCPErrorBody},
+    422: session_mcp.ERROR_RESPONSES[422],
+})
+async def get_session_mcp(session_id: str, mcp_trust_dir: str | None = None) -> session_mcp.SessionMCPStatus:
     """Read scoped discovery results without starting a connection."""
     found = _find_meta(session_id)
     if not found:
         raise session_mcp.SessionMCPError(404, "session_not_found")
+    meta, _ = found
+    trust_dir = meta.get(session_mcp.TRUST_DIR_META_KEY)
+    if mcp_trust_dir is not None:
+        session_mcp.check_trust_dir(mcp_trust_dir, trust_dir)
     scope = session_mcp.scope_of(session_id)
-    return (scope or session_mcp.SessionMCP(session_mcp.refs_from(found[0]))).status()
+    return (scope or session_mcp.SessionMCP(session_mcp.refs_from(meta), trust_dir=trust_dir)).status()
 
 
-@router.put("/api/sessions/{session_id}/mcp", responses={
+@router.put("/api/sessions/{session_id}/mcp", response_model_exclude_unset=True, responses={
     **session_mcp.ERROR_RESPONSES,
     404: {"model": session_mcp.MCPErrorBody},
     409: {"model": session_mcp.MCPErrorBody, "description": "The session has an active or parked turn."},
@@ -440,6 +460,9 @@ async def replace_session_mcp(session_id: str, req: session_mcp.SessionMCPUpdate
     if not found:
         raise session_mcp.SessionMCPError(404, "session_not_found")
     meta, slug = found
+    trust_dir = meta.get(session_mcp.TRUST_DIR_META_KEY)
+    if "mcp_trust_dir" in req.model_fields_set:
+        session_mcp.check_trust_dir(req.mcp_trust_dir, trust_dir)
     if refs and (meta.get("remote_peer") or meta.get("channel") or meta.get("type") in {"channel", "delegation"}):
         raise session_mcp.SessionMCPError(422, "local_executable_session_required")
     lock = shared._turn_lock(session_id)
@@ -451,7 +474,7 @@ async def replace_session_mcp(session_id: str, req: session_mcp.SessionMCPUpdate
         config = {"configurable": {"thread_id": session_id}}
         if FileCheckpointer(slug).get_pending_interrupt(config):
             raise session_mcp.SessionMCPError(409, "session_busy")
-        scope = session_mcp.SessionMCP(refs)
+        scope = session_mcp.SessionMCP(refs, trust_dir=trust_dir)
         stack.push_async_callback(scope.close)
         await scope.ensure()
         saved = [ref.model_dump() for ref in refs]

@@ -241,5 +241,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         shared.subagent_link_child(meta.get("parent_session_id") or "", session_id)
     if meta.get(session_mcp.META_KEY):
         s[session_mcp.META_KEY] = meta[session_mcp.META_KEY]
+    if session_mcp.TRUST_DIR_META_KEY in meta:
+        s[session_mcp.TRUST_DIR_META_KEY] = meta[session_mcp.TRUST_DIR_META_KEY]
     shared.session_registry_put(session_id, s)
     return s
