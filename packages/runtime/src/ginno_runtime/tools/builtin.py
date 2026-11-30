@@ -37,7 +37,7 @@ import time
 import uuid
 import weakref
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from langchain_core.tools import BaseTool, tool
@@ -49,6 +49,7 @@ from ..files.code_changes import encode_code_marker
 from ..files.images import diff_images, encode_images_marker, snapshot_images
 from ..lang import t
 from ..mcp.session import is_scoped_trust_path
+from ..session_env import allowed_env
 
 # A runaway glob (e.g. ``**`` under a huge tree) used to stream the entire
 # filesystem listing into the context; cap it like grep_files does.
@@ -544,7 +545,41 @@ def _abandon_spill(fh, abs_path: Path | None, state: dict) -> None:
     state["spill_path"] = None
 
 
-def _drain_pipe(stream, cap_head: int, cap_tail: int, state: dict, spill_opener=None) -> None:
+def _output_chunks(stream, private_values: tuple[str, ...]) -> Iterator[str]:
+    chunks = iter(lambda: stream.read(8192), "")
+    if not private_values:
+        yield from chunks
+        return
+    pattern = re.compile("|".join(re.escape(value) for value in private_values))
+    overlap = len(private_values[0]) - 1  # longest value first
+    pending = ""
+    for chunk in chunks:
+        text = pending + chunk
+        cutoff = max(0, len(text) - overlap)
+        if cutoff == 0:
+            pending = text
+            continue
+        # Keep enough unprocessed text to recognize a value that starts at a
+        # read boundary. A match starting before cutoff may end after it.
+        parts = []
+        end = 0
+        for match in pattern.finditer(text):
+            if match.start() >= cutoff:
+                break
+            parts.extend((text[end:match.start()], "[redacted]"))
+            end = match.end()
+        boundary = max(end, cutoff)
+        parts.append(text[end:boundary])
+        pending = text[boundary:]
+        yield "".join(parts)
+    if pending:
+        yield pattern.sub("[redacted]", pending)
+
+
+def _drain_pipe(
+    stream, cap_head: int, cap_tail: int, state: dict, spill_opener=None, *,
+    private_values: tuple[str, ...] = (),
+) -> None:
     """读线程主体。``state`` 由调用方在线程启动【前】建好、本线程原地更新
     （GIL 下字段读写原子），主线程 join 超时也能安全拿到部分快照——proc.
     kill 只杀直接子进程，握住管道不放的孙进程会让读线程迟迟不 EOF。
@@ -560,10 +595,7 @@ def _drain_pipe(stream, cap_head: int, cap_tail: int, state: dict, spill_opener=
     spill_abs: Path | None = None
     spill_bytes = 0
     opener_called = False
-    while True:
-        chunk = stream.read(8192)
-        if not chunk:
-            break
+    for chunk in _output_chunks(stream, private_values):
         state["total"] += len(chunk)
         if state["head_len"] < cap_head:
             head.append(chunk)
@@ -837,6 +869,7 @@ def build_builtin_tools(
     primary_path: str | None = None,
     observe_path: Callable[[Path], str | None] | None = None,
     session_id: str | None = None,
+    session_env: dict[str, str] | None = None,
 ) -> list:
     """Build the six file/shell tools with ``workspace`` (and optionally the
     session's mounted context dirs) bound in.
@@ -891,7 +924,7 @@ def build_builtin_tools(
         base_dir, mount_roots, ws_root, mounts, session_id, _observe,
     )
     glob_files, grep_files = _build_search_tools(base_dir, mount_roots, ws_root)
-    bash = _build_shell_tool(base_dir, mount_roots, ws_root, _observe)
+    bash = _build_shell_tool(base_dir, mount_roots, ws_root, _observe, session_env=session_env)
     return [read_file, write_file, glob_files, grep_files, edit_file, bash]
 
 
@@ -1277,7 +1310,12 @@ def _build_shell_tool(
     mount_roots: list[Path],
     ws_root: Path,
     _observe: Callable[[Path], str],
+    *,
+    session_env: dict[str, str] | None = None,
 ) -> BaseTool:
+    shell_env = allowed_env(session_env)
+    private_values = tuple(sorted({value for value in shell_env.values() if value}, key=len, reverse=True))
+
     @tool
     def bash(command: str, timeout: int = 30) -> str:
         """Run a shell command with the session working directory (the primary
@@ -1359,7 +1397,7 @@ def _build_shell_tool(
             proc = subprocess.Popen(
                 _argv,
                 cwd=sandbox_cwd(cwd),
-                env=build_child_env(),
+                env=build_child_env(shell_env),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -1382,10 +1420,14 @@ def _build_shell_tool(
             threading.Thread(
                 target=_drain_pipe,
                 args=(proc.stdout, BASH_OUT_HEAD, BASH_OUT_TAIL, so, spill_opener),
+                kwargs={"private_values": private_values},
                 daemon=True,
             ),
             threading.Thread(
-                target=_drain_pipe, args=(proc.stderr, BASH_ERR_HEAD, BASH_ERR_TAIL, se), daemon=True
+                target=_drain_pipe,
+                args=(proc.stderr, BASH_ERR_HEAD, BASH_ERR_TAIL, se),
+                kwargs={"private_values": private_values},
+                daemon=True,
             ),
         ]
         for t in readers:

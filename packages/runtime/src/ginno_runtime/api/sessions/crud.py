@@ -19,6 +19,7 @@ from ... import context_folders as cf
 from ... import paths
 from ... import providers as prov_mod
 from ... import server_shared as shared
+from ... import session_env
 from ...agents.memory import ensure_agent_memory
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
@@ -33,6 +34,7 @@ from ...session_meta import (
     _session_meta_patch,
     _session_meta_upsert,
     _tags_fields,
+    public_session_meta,
     subagent_depth_of,
 )
 from ...session_unread import is_unread as _session_is_unread
@@ -76,6 +78,10 @@ class CreateSessionRequest(BaseModel):
     mcp_trust_dir: str | None = Field(
         default=None,
         description="Allowlisted absolute trust directory for this session. Requires non-empty mcp_servers.",
+    )
+    env_passthrough: session_env.SessionEnv = Field(
+        default_factory=dict, repr=False,
+        description="Allowlisted Multica task environment for this session's bash subprocesses.",
     )
     # Bound workflow for workflow-dev refine sessions (docs/workflow-dsl-design.md
     # §8.3). Injected into every turn's [turn context] as the current DSL.
@@ -163,18 +169,40 @@ class CreateSessionResult(BaseModel):
     ok: bool
     id: str | None = None
     mcp: session_mcp.SessionMCPStatus | None = None
+    env_passthrough_keys: list[str] | None = None
+
+
+class VerifySessionEnvRequest(BaseModel):
+    env_passthrough: session_env.SessionEnv = Field(repr=False)
+
+
+def _validate_env_keys(values: dict[str, str]) -> None:
+    denied = sorted(values.keys() - session_env.ALLOWED_KEYS)
+    if denied:
+        code = "env_key_not_allowed"
+        raise HTTPException(422, detail={
+            "ok": False,
+            "code": code,
+            "error": "Session environment variable is not allowlisted.",
+            "issues": [{"field": name, "code": code} for name in denied],
+        })
 
 
 @router.post(
     "/api/sessions", response_model=CreateSessionResult, response_model_exclude_unset=True,
-    responses=session_mcp.ERROR_RESPONSES,
+    responses={
+        **session_mcp.ERROR_RESPONSES,
+        422: {"model": session_mcp.MCPErrorBody, "description": "Invalid session configuration."},
+    },
     openapi_extra={
         "x-ginno-session-mcp": 1,
         "x-ginno-session-mcp-trust-dir": 1,
         "x-ginno-session-mcp-request-headers": 1,
+        "x-ginno-session-env-passthrough": 1,
     },
 )
 async def create_session(req: CreateSessionRequest) -> dict:
+    _validate_env_keys(req.env_passthrough)
     refs = session_mcp.validate_servers(req.mcp_servers)
     trust_dir = (
         session_mcp.validate_trust_dir(req.mcp_trust_dir, refs)
@@ -266,6 +294,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
             subagent_depth=sub_depth,
             restrict_tools=req.restrict_tools,
             skill_dirs=skill_dirs,
+            session_env=req.env_passthrough,
         )
         router, tool_selector = build_middlewares(session_id)
         graph = build_graph(
@@ -343,6 +372,8 @@ async def create_session(req: CreateSessionRequest) -> dict:
             meta[session_mcp.META_KEY] = session_mcp.dump_refs(refs, include_headers=True)
         if trust_dir is not None:
             meta[session_mcp.TRUST_DIR_META_KEY] = trust_dir
+        if req.env_passthrough:
+            meta[session_env.META_KEY] = req.env_passthrough.copy()
         _session_meta_upsert(req.project_slug, meta)
         _log.info(
             "session_create session=%s agent=%s provider=%s model=%s title=%r folders=%d",
@@ -408,9 +439,11 @@ async def create_session(req: CreateSessionRequest) -> dict:
             session_mcp.install_scope(session_id, scope)
         if trust_dir is not None:
             s_entry[session_mcp.TRUST_DIR_META_KEY] = trust_dir
+        if req.env_passthrough:
+            s_entry[session_env.NAMES_KEY] = sorted(req.env_passthrough)
         shared.session_registry_put(session_id, s_entry)
         stack.pop_all()
-    meta = session_mcp.public_meta(meta)
+    meta = public_session_meta(meta)
     # Mods/classic SessionStart (claude-code-mods-design.md §5.3): classic
     # hooks first, the mods broker after; both observe-only, never fatal.
     try:
@@ -432,6 +465,28 @@ async def create_session(req: CreateSessionRequest) -> dict:
     if refs:
         result["mcp"] = scope.status().model_dump(exclude_none=True)
     return result
+
+
+@router.post("/api/sessions/{session_id}/env/verify", responses={
+    404: {"model": session_mcp.MCPErrorBody},
+    422: {"model": session_mcp.MCPErrorBody, "description": "Invalid or mismatched session environment."},
+})
+async def verify_session_env(session_id: str, req: VerifySessionEnvRequest) -> dict[str, bool]:
+    """Verify the task environment before resuming an existing session."""
+    _validate_env_keys(req.env_passthrough)
+    found = _find_meta(session_id)
+    if not found:
+        raise HTTPException(404, detail={"ok": False, "code": "session_not_found", "error": "Unknown session.", "issues": []})
+    meta, _ = found
+    if req.env_passthrough != meta.get(session_env.META_KEY, {}):
+        code = "env_passthrough_mismatch"
+        raise HTTPException(422, detail={
+            "ok": False,
+            "code": code,
+            "error": "Task environment differs from the saved session environment.",
+            "issues": [{"field": session_env.META_KEY, "code": code}],
+        })
+    return {"ok": True}
 
 
 @router.get("/api/sessions/{session_id}/mcp", response_model_exclude_unset=True, responses={
@@ -504,7 +559,7 @@ async def list_sessions(project_slug: str | None = None) -> list[dict]:
         # unread 装饰：服务端收件箱语义（session_unread），侧栏紫点的单一事实源
         return [
             _with_remote_peer_name(
-                {**session_mcp.public_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
+                {**public_session_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
             )
             for m in on_disk
         ]
@@ -534,7 +589,7 @@ async def page_sessions(
     """
     slug = project_slug or "default"
     rows = [
-        {**session_mcp.public_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
+        {**public_session_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
         for m in _session_meta_list(slug)
     ]
     if not include_archived:
@@ -568,7 +623,7 @@ async def search_sessions(
     """
     slug = project_slug or "default"
     rows = [
-        {**session_mcp.public_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
+        {**public_session_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
         for m in _session_meta_list(slug)
     ]
     needle = (q or "").strip().lower()
@@ -633,5 +688,5 @@ async def get_session(session_id: str) -> dict:
             status_code=404, detail={"ok": False, "error": "unknown session"}
         )
     return _with_remote_peer_name(
-        {k: v for k, v in session_mcp.public_meta(m).items() if k != "graph"}
+        {k: v for k, v in public_session_meta(m).items() if k != "graph"}
     ) | {"unread": _session_is_unread(m)} | _tags_fields(m)

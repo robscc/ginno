@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 32,
+  "endpoints": 33,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 24,
+  "paths": 25,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.sessions.router",
   "source_module": "src/ginno_runtime/api/sessions.py",
@@ -63,6 +63,28 @@
       },
       "title": "Context Folders",
       "type": "array"
+     },
+     "env_passthrough": {
+      "additionalProperties": {
+       "maxLength": 1024,
+       "pattern": "^[\\x20-\\x7E]*$",
+       "type": "string"
+      },
+      "description": "Allowlisted Multica task environment for this session's bash subprocesses.",
+      "maxProperties": 16,
+      "propertyNames": {
+       "enum": [
+        "MULTICA_AGENT_ID",
+        "MULTICA_AGENT_NAME",
+        "MULTICA_DAEMON_PORT",
+        "MULTICA_SERVER_URL",
+        "MULTICA_TASK_ID",
+        "MULTICA_TASK_SLOT",
+        "MULTICA_WORKSPACE_ID"
+       ]
+      },
+      "title": "Env Passthrough",
+      "type": "object"
      },
      "icon": {
       "anyOf": [
@@ -264,6 +286,20 @@
    "CreateSessionResult": {
     "additionalProperties": true,
     "properties": {
+     "env_passthrough_keys": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Env Passthrough Keys"
+     },
      "id": {
       "anyOf": [
        {
@@ -779,6 +815,36 @@
      "type"
     ],
     "title": "ValidationError",
+    "type": "object"
+   },
+   "VerifySessionEnvRequest": {
+    "properties": {
+     "env_passthrough": {
+      "additionalProperties": {
+       "maxLength": 1024,
+       "pattern": "^[\\x20-\\x7E]*$",
+       "type": "string"
+      },
+      "maxProperties": 16,
+      "propertyNames": {
+       "enum": [
+        "MULTICA_AGENT_ID",
+        "MULTICA_AGENT_NAME",
+        "MULTICA_DAEMON_PORT",
+        "MULTICA_SERVER_URL",
+        "MULTICA_TASK_ID",
+        "MULTICA_TASK_SLOT",
+        "MULTICA_WORKSPACE_ID"
+       ]
+      },
+      "title": "Env Passthrough",
+      "type": "object"
+     }
+    },
+    "required": [
+     "env_passthrough"
+    ],
+    "title": "VerifySessionEnvRequest",
     "type": "object"
    }
   }
@@ -1371,6 +1437,64 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/env/verify": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/VerifySessionEnvRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": {
+          "type": "boolean"
+         },
+         "title": "Response Verify Session Env Api Sessions  Session Id  Env Verify Post",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MCPErrorBody"
         }
        }
       }

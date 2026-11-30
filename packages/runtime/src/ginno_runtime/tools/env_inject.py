@@ -56,10 +56,10 @@ def load_extra_env() -> dict[str, str]:
         return {}
 
 
-def build_child_env() -> dict[str, str] | None:
-    """构造 bash 子进程 env；无需注入时返回 None（= 继承父进程 env）。"""
+def build_child_env(session_env: dict[str, str] | None = None) -> dict[str, str] | None:
+    """合并父进程、全局设置和会话变量；无需注入时直接继承父进程。"""
     extra = load_extra_env()
-    if not extra:
+    if not (extra or session_env):
         return None
     env = dict(os.environ)
     for k, v in extra.items():
@@ -67,4 +67,6 @@ def build_child_env() -> dict[str, str] | None:
             env[k] = f"{env.get(k, os.defpath)}:{v}"
         else:
             env[k] = v
+    if session_env:
+        env.update(session_env)
     return env

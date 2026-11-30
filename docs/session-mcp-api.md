@@ -1,5 +1,7 @@
 # Ginno 会话级 MCP 接口
 
+Multica 命令需要任务身份环境变量时，见 [会话级环境变量接口](session-env-api.md)。
+
 本接口供本机 `ginno-pi` 把 Multica（智水 2.0）任务附带的 MCP 服务器交给指定的 Ginno 会话。创建成功表示资料已通过本机信任检查，且所有指定服务器已经完成 MCP `initialize` 和 `tools/list`。
 
 ## 能力探测与 shim 契约

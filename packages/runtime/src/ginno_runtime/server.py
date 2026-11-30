@@ -88,7 +88,7 @@ async def _unwrap_structured_http_error(request, exc: StarletteHTTPException):
     return await http_exception_handler(request, exc)
 
 
-from .mcp.session import MCPIssue, SessionMCPError  # noqa: E402
+from .mcp.session import MCPErrorBody, MCPIssue, SessionMCPError  # noqa: E402
 
 
 @app.exception_handler(SessionMCPError)
@@ -97,20 +97,24 @@ async def _session_mcp_error(_request: Request, error: SessionMCPError):
 
 
 @app.exception_handler(RequestValidationError)
-async def _redact_session_mcp_validation(request: Request, exc: RequestValidationError):
+async def _redact_session_config_validation(request: Request, exc: RequestValidationError):
     path = request.url.path
     errors = exc.errors()
     body = exc.body
     create = request.method == "POST" and path == "/api/sessions"
     replace = request.method == "PUT" and path.startswith("/api/sessions/") and path.endswith("/mcp")
+    verify_env = request.method == "POST" and path.startswith("/api/sessions/") and path.endswith("/env/verify")
+    has_env = create and isinstance(body, dict) and "env_passthrough" in body
     is_mcp_body = not isinstance(body, dict) or bool(body.keys() & {"mcp_servers", "mcp_trust_dir"})
-    if not (replace or (create and is_mcp_body)):
+    if not (replace or verify_env or has_env or (create and is_mcp_body)):
         return await request_validation_exception_handler(request, exc)
     issues = []
     for item in errors:
         loc = item["loc"]
         index = loc[2] if len(loc) > 2 and loc[1] == "mcp_servers" and isinstance(loc[2], int) else None
-        if index is not None and len(loc) > 3 and loc[3] == "request_headers":
+        if len(loc) > 1 and loc[0] == "body" and loc[1] == "env_passthrough":
+            field = "env_passthrough"
+        elif index is not None and len(loc) > 3 and loc[3] == "request_headers":
             # Pydantic puts the untrusted map key in the nested location.
             # Report the enclosing field without echoing any key or value.
             field = "request_headers"
@@ -118,6 +122,9 @@ async def _redact_session_mcp_validation(request: Request, exc: RequestValidatio
             field = loc[-1] if loc and loc[-1] in ("mcp_servers", "mcp_trust_dir", "name", "url", "transport") else None
         unsupported = item["type"] == "literal_error" and field == "transport"
         issues.append(MCPIssue(index=index, field=field, code="unsupported_transport" if unsupported else "invalid_field"))
+    if has_env or verify_env:
+        error = MCPErrorBody(code="invalid_configuration", error="Invalid session configuration.", issues=issues)
+        return JSONResponse(status_code=422, content=error.model_dump(exclude_none=True))
     return await _session_mcp_error(request, SessionMCPError(422, "invalid_configuration", issues))
 
 
