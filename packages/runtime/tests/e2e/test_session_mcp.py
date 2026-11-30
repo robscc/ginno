@@ -25,6 +25,7 @@ from ginno_runtime.testing.fake_model import ScriptedChatModel
 
 pytestmark = [pytest.mark.e2e, pytest.mark.skipif(os.name != "posix", reason="private credential-file fixture requires POSIX modes")]
 TOKEN = "mcp-fixture-private-value-18586"
+OTHER_TOKEN = "mcp-fixture-private-value-82734"
 BODY = {"project_slug": "default", "workspace": "", "agent_id": "dev", "title": "MCP fixture"}
 
 
@@ -36,6 +37,10 @@ def mcp_server():
     calls = []
     failed = set()
     traffic = []
+    auth = {
+        "/scoped": TOKEN, "/extra": TOKEN, "/redirect": TOKEN,
+        "/task-a": TOKEN, "/task-b": OTHER_TOKEN,
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -70,10 +75,11 @@ def mcp_server():
             if method_path == "/redirect":
                 self.respond(307, Location="/capture")
                 return
+            token = auth.get(method_path)
             if method_path in failed:
-                self.respond(503, {"error": TOKEN})
+                self.respond(503, {"error": token})
                 return
-            if method_path in {"/scoped", "/extra", "/redirect"} and self.headers.get("Knowledge-Token") != TOKEN:
+            if token is not None and self.headers.get("Knowledge-Token") != token:
                 self.respond(403)
                 return
             if method == "initialize":
@@ -96,7 +102,7 @@ def mcp_server():
                                          "inputSchema": {"type": "object", "properties": {}}}]}
             elif method == "tools/call":
                 calls.append((method_path, sid))
-                result = {"content": [{"type": "text", "text": f"result:{method_path}:{TOKEN}"}]}
+                result = {"content": [{"type": "text", "text": f"result:{method_path}:{token or TOKEN}"}]}
             else:
                 self.respond(400)
                 return
@@ -128,10 +134,32 @@ def spec(base, name="shared", path="/scoped"):
     return {"name": name, "url": base + path, "transport": "streamable-http"}
 
 
-def create(client, servers):
-    response = client.post("/api/sessions", json={**BODY, "mcp_servers": servers})
+def create(client, servers, *, trust_dir=None):
+    body = {**BODY, "mcp_servers": servers}
+    if trust_dir is not None:
+        body["mcp_trust_dir"] = str(trust_dir)
+    response = client.post("/api/sessions", json=body)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def allow_trust_dirs(*roots):
+    file = paths.session_mcp_trust_path()
+    policy = json.loads(file.read_text())
+    policy["directories"] = [str(root) for root in roots]
+    file.write_text(json.dumps(policy))
+
+
+def provision_trust_dir(directory, url, token):
+    credentials = directory / "session-credentials"
+    credentials.mkdir(mode=0o700, parents=True)
+    (directory / "session-trust.json").write_text(json.dumps({"servers": {
+        "shared": {"url": url, "header_refs": {"Knowledge-Token": "fixture-token"}},
+    }}))
+    token_file = credentials / "fixture-token"
+    token_file.write_text(token + "\n")
+    token_file.chmod(0o600)
+    return directory
 
 
 class RecordingModel(ScriptedChatModel):
@@ -175,6 +203,8 @@ def test_scoped_http_tools_permission_isolation_replace_and_delete(mcp_server, c
     a_tool, = a["mcp"]["servers"][0]["tools"]
     b_only, = b["mcp"]["servers"][1]["tools"]
     assert a["mcp"]["version"] == 1
+    assert "trust_dir" not in a["mcp"]
+    assert "trust_dir" not in client.get(f"/api/sessions/{a_id}/mcp").json()
     assert [item["name"] for item in client.get("/api/mcp?tools=1").json()["status"]] == ["shared"]
     assert client.get(f"/api/sessions/{a_id}/mcp").json()["servers"][0]["tools"] == [a_tool]
     assert len([sid for path, sid in connected if path == "/scoped"]) == 2
@@ -267,6 +297,7 @@ def test_session_mcp_rejects_secrets_stdio_untrusted_and_redirect(mcp_server, cl
     patch_build_model(RecordingModel())
     request = client.get("/openapi.json").json()["paths"]["/api/sessions"]["post"]
     assert request["x-ginno-session-mcp"] == 1
+    assert request["x-ginno-session-mcp-trust-dir"] == 1
     for config, status, code in (
         ([{"name": "local", "transport": "stdio", "command": TOKEN}], 422, "unsupported_transport"),
         ([{**spec(base), "headers": {"Authorization": TOKEN}}], 422, "invalid_field"),
@@ -296,12 +327,90 @@ def test_session_mcp_rejects_secrets_stdio_untrusted_and_redirect(mcp_server, cl
     assert client.get("/api/sessions").json() == []
 
 
-def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_home):
+def test_trust_dirs_isolate_authenticated_tools_and_remain_bound(mcp_server, isolated_home, client, patch_build_model):
+    base, _, _, _, calls, _, traffic = mcp_server
+    model = patch_build_model(RecordingModel())
+    root = isolated_home / "mcp-overrides"
+    a_dir = provision_trust_dir(root / "a", base + "/task-a", TOKEN)
+    b_dir = provision_trust_dir(root / "b", base + "/task-b", OTHER_TOKEN)
+    a_spec, b_spec = spec(base, path="/task-a"), spec(base, path="/task-b")
+    global_config = paths.mcp_config_path().read_bytes()
+
+    operation = client.post("/api/sessions", json={**BODY, "mcp_servers": [a_spec], "mcp_trust_dir": str(a_dir)})
+    assert operation.status_code == 422 and operation.json()["code"] == "trust_dir_not_allowed"
+    assert client.get("/api/sessions").json() == [] and traffic == []
+    allow_trust_dirs(root)
+    global_policy = paths.session_mcp_trust_path().read_bytes()
+
+    operation = client.post("/api/sessions", json={**BODY, "mcp_trust_dir": str(a_dir)})
+    assert operation.status_code == 422
+    assert operation.json()["issues"] == [{"field": "mcp_trust_dir", "code": "requires_mcp_servers"}]
+    assert client.get("/api/sessions").json() == [] and traffic == []
+
+    operation = client.post("/api/sessions", json={**BODY, "mcp_servers": [b_spec], "mcp_trust_dir": str(a_dir)})
+    assert operation.status_code == 403 and operation.json()["code"] == "endpoint_not_trusted"
+    assert client.get("/api/sessions").json() == [] and traffic == []
+
+    a, b = create(client, [a_spec], trust_dir=a_dir), create(client, [b_spec], trust_dir=b_dir)
+    a_tool, = a["mcp"]["servers"][0]["tools"]
+    b_tool, = b["mcp"]["servers"][0]["tools"]
+    assert a_tool != b_tool
+    for session, directory in [(a, a_dir), (b, b_dir)]:
+        assert session["mcp"]["servers"][0]["state"] == "connected"
+        assert session["mcp"]["trust_dir"] == str(directory.resolve())
+        assert client.get(f"/api/sessions/{session['id']}").json()["mcp_trust_dir"] == str(directory.resolve())
+    assert client.get("/api/mcp?tools=1").json()["status"] == []
+    assert paths.mcp_config_path().read_bytes() == global_config
+    assert paths.session_mcp_trust_path().read_bytes() == global_policy
+
+    a_path = f"/api/sessions/{a['id']}/mcp"
+    matched = client.get(a_path, params={"mcp_trust_dir": str(a_dir.parent / "b" / ".." / "a")})
+    assert matched.status_code == 200 and matched.json()["trust_dir"] == str(a_dir.resolve())
+    mismatch = client.get(a_path, params={"mcp_trust_dir": str(b_dir)})
+    assert mismatch.status_code == 422 and mismatch.json()["code"] == "trust_dir_mismatch"
+    for supplied in (str(b_dir), None):
+        mismatch = client.put(a_path, json={"mcp_servers": [b_spec], "mcp_trust_dir": supplied})
+        assert mismatch.status_code == 422 and mismatch.json()["code"] == "trust_dir_mismatch"
+
+    model.scripts = [script(tool_calls=[script_tool_call(a_tool)]), script("a done"),
+                     script(tool_calls=[script_tool_call(b_tool)]), script("b done")]
+    for session, tool, other_tool, endpoint in [(a, a_tool, b_tool, "/task-a"), (b, b_tool, a_tool, "/task-b")]:
+        frames = run_turn(client, session["id"], approve=True)
+        assert calls[-1][0] == endpoint
+        assert f"result:{endpoint}:[redacted]" in json.dumps(frames)
+        assert tool in model._bindings[-1] and other_tool not in model._bindings[-1]
+        assert all(token not in json.dumps([session, frames]) for token in (TOKEN, OTHER_TOKEN))
+    assert len(calls) == 2
+
+    cleared = client.put(a_path, json={"mcp_servers": []})
+    assert cleared.status_code == 200 and cleared.json()["servers"] == []
+    assert cleared.json()["trust_dir"] == str(a_dir.resolve())
+    assert client.get(a_path).json() == cleared.json()
+    restored = client.put(a_path, json={"mcp_servers": [a_spec], "mcp_trust_dir": str(a_dir)})
+    assert restored.status_code == 200 and restored.json()["servers"][0]["tools"] == [a_tool]
+
+    allow_trust_dirs(b_dir)
+    with WSConversation(client, a["id"]) as conv:
+        conv.invoke("The trust root for this session was removed")
+        error = conv.recv_until("error", "message.end")[-1]
+        assert error["code"] == "trust_dir_not_allowed"
+        conv.recv_until("session.activity.changed")
+    assert client.get(a_path).json()["servers"][0]["state"] == "disconnected"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("with_trust_dir", [False, True], ids=["global", "override"])
+def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_home, with_trust_dir):
     import httpx
     from websockets.sync.client import connect
 
     base, live, _, closed, calls, *_ = mcp_server
-    tool = session_tool_name("shared", hashlib.sha256((base + "/scoped").encode()).hexdigest(), "echo")
+    endpoint = "/task-b" if with_trust_dir else "/scoped"
+    trust_dir = None
+    if with_trust_dir:
+        trust_dir = provision_trust_dir(isolated_home / "mcp-overrides" / "task", base + endpoint, OTHER_TOKEN)
+        allow_trust_dirs(trust_dir.parent)
+    tool = session_tool_name("shared", hashlib.sha256((base + endpoint).encode()).hexdigest(), "echo")
     scripts = [{"tool_calls": [{"name": tool}]}, {"content": "fixture done"}]
     settings = {"language": "en", "default_provider": "custom", "bypass_permissions": False,
                 "permissions": {"allow": [tool]}, "knowledge": {"enabled": False},
@@ -332,9 +441,12 @@ def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_h
                     else:
                         pytest.fail(log.read_text()[-3000:])
                     if sid is None:
-                        sid = create(client, [spec(base)])["id"]
+                        created = create(client, [spec(base, path=endpoint)], trust_dir=trust_dir)
+                        sid = created["id"]
                     else:
-                        assert client.get(f"/api/sessions/{sid}/mcp").json()["servers"][0]["state"] == "pending"
+                        status = client.get(f"/api/sessions/{sid}/mcp").json()
+                        assert status["servers"][0]["state"] == "pending"
+                        assert status.get("trust_dir") == (str(trust_dir.resolve()) if trust_dir else None)
                         assert client.get(f"/api/sessions/{sid}/history").json()["messages"]
                     with connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{sid}", open_timeout=5) as ws:
                         ws.send(json.dumps({"type": "invoke", "message": f"Process boot {boot}"}))
@@ -342,8 +454,8 @@ def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_h
                         while not frames or frames[-1]["event"] not in {"message.end", "error", "permission.request"}:
                             frames.append(json.loads(ws.recv(timeout=15)))
                         assert frames[-1]["event"] == "message.end", frames[-1]
-                        assert "result:/scoped:[redacted]" in json.dumps(frames)
-                        assert TOKEN not in json.dumps(frames)
+                        assert f"result:{endpoint}:[redacted]" in json.dumps(frames)
+                        assert all(token not in json.dumps(frames) for token in (TOKEN, OTHER_TOKEN))
                     assert client.get(f"/api/sessions/{sid}/mcp").json()["servers"][0]["tools"] == [tool]
             finally:
                 proc.terminate()
@@ -353,6 +465,6 @@ def test_scoped_mcp_survives_real_runtime_process_restart(mcp_server, isolated_h
                     proc.kill()
                     proc.wait(timeout=3)
         assert not live
-        assert TOKEN not in log.read_text()
+        assert all(token not in log.read_text() for token in (TOKEN, OTHER_TOKEN))
     assert len(calls) == 2 and calls[0][1] != calls[1][1]
     assert all(sid in closed for _, sid in calls)

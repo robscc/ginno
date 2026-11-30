@@ -84,6 +84,18 @@
       "title": "Mcp Servers",
       "type": "array"
      },
+     "mcp_trust_dir": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Allowlisted absolute trust directory for this session. Requires non-empty mcp_servers.",
+      "title": "Mcp Trust Dir"
+     },
      "model": {
       "anyOf": [
        {
@@ -607,6 +619,18 @@
       "title": "Servers",
       "type": "array"
      },
+     "trust_dir": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Canonical trust directory selected for this session, when overridden.",
+      "title": "Trust Dir"
+     },
      "version": {
       "const": 1,
       "default": 1,
@@ -630,6 +654,18 @@
       "maxItems": 8,
       "title": "Mcp Servers",
       "type": "array"
+     },
+     "mcp_trust_dir": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "If supplied, must match the session's saved trust directory.",
+      "title": "Mcp Trust Dir"
      }
     },
     "required": [
@@ -1799,6 +1835,22 @@
        "title": "Session Id",
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "mcp_trust_dir",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Mcp Trust Dir"
+      }
      }
     ],
     "responses": {
@@ -1824,7 +1876,7 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
+         "$ref": "#/components/schemas/MCPErrorBody"
         }
        }
       }

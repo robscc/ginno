@@ -8,11 +8,14 @@ import logging
 import os
 import re
 import stat
+import unicodedata
 import uuid
-from contextlib import AsyncExitStack
+from collections.abc import Iterator
+from contextlib import AsyncExitStack, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from pathlib import Path
+from typing import Annotated, Any, BinaryIO, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -26,6 +29,7 @@ MAX_SERVERS = 8
 CONNECT_TIMEOUT = 10
 CALL_TIMEOUT = 30
 META_KEY = "session_mcp"
+TRUST_DIR_META_KEY = "mcp_trust_dir"
 _HEADER = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,63}$")
 _CREDENTIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _NAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
@@ -65,6 +69,9 @@ class SessionMCPUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mcp_servers: ServerList
+    mcp_trust_dir: str | None = Field(
+        default=None, description="If supplied, must match the session's saved trust directory."
+    )
 
 
 class MCPIssue(BaseModel):
@@ -109,11 +116,14 @@ class SessionMCPStatus(BaseModel):
     ok: Literal[True] = True
     version: Literal[1] = 1
     servers: list[ServerStatus]
+    trust_dir: str | None = Field(
+        default=None, description="Canonical trust directory selected for this session, when overridden."
+    )
 
 
 ERROR_RESPONSES = {
     403: {"model": MCPErrorBody, "description": "Session MCP endpoint has no matching local trust grant."},
-    422: {"model": MCPErrorBody, "description": "Invalid configuration or unsupported MCP transport."},
+    422: {"model": MCPErrorBody, "description": "Invalid session MCP configuration or trust directory."},
     502: {"model": MCPErrorBody, "description": "One or more MCP servers failed to connect or enumerate tools."},
 }
 
@@ -122,15 +132,84 @@ def _endpoint_id(url: str) -> str:
     return hashlib.sha256(url.encode()).hexdigest()
 
 
-def _trusted_servers() -> dict:
+def _global_trust() -> dict:
     try:
         raw = jsonx.loads(paths.session_mcp_trust_path().read_text(encoding="utf-8"))
-        grants = raw.get("servers") if isinstance(raw, dict) else None
-        if isinstance(grants, dict):
-            return grants
+        return raw if isinstance(raw, dict) else {}
     except (OSError, ValueError):
-        pass
-    return {}
+        return {}
+
+
+def _real_directory(value: str) -> Path:
+    if not isinstance(value, str):
+        raise ValueError
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError
+    real = path.resolve(strict=True)
+    if not real.is_dir():
+        raise ValueError
+    return real
+
+
+def _trust_roots(policy: dict) -> Iterator[Path]:
+    directories = policy.get("directories")
+    if not isinstance(directories, list) or not all(isinstance(root, str) for root in directories):
+        return
+    for root in directories:
+        try:
+            yield _real_directory(root)
+        except (OSError, ValueError, RuntimeError):
+            continue
+
+
+def is_scoped_trust_path(real: str) -> bool:
+    """Reserve policy files and credential trees under operator-approved roots."""
+    trust_name = paths.SESSION_MCP_TRUST_FILE
+    credentials_name = paths.SESSION_MCP_CREDENTIALS_DIR
+    folded = real.casefold()
+    if not (folded.endswith(os.sep + trust_name) or credentials_name in folded):
+        return False
+    # A case or Unicode spelling alias can address the same file on macOS.
+    path = Path(unicodedata.normalize("NFC", folded))
+    for root in _trust_roots(_global_trust()):
+        normalized_root = Path(unicodedata.normalize("NFC", str(root).casefold()))
+        if path != normalized_root and path.is_relative_to(normalized_root):
+            relative = path.relative_to(normalized_root)
+            if path.name == trust_name or credentials_name in relative.parts:
+                return True
+    return False
+
+
+def _approved_trust_dir(value: str, policy: dict) -> Path:
+    if os.name == "posix":
+        try:
+            real = _real_directory(value)
+            if any(real.is_relative_to(root) for root in _trust_roots(policy)):
+                return real
+        except (OSError, ValueError, RuntimeError):
+            pass
+    raise SessionMCPError(422, "trust_dir_not_allowed")
+
+
+def validate_trust_dir(value: str, refs: list[ServerRef]) -> str:
+    if not refs:
+        raise SessionMCPError(422, "invalid_configuration", [
+            MCPIssue(field=TRUST_DIR_META_KEY, code="requires_mcp_servers"),
+        ])
+    return str(_approved_trust_dir(value, _global_trust()))
+
+
+def check_trust_dir(requested: str | None, saved: str | None) -> None:
+    if requested == saved:
+        return
+    if requested is not None and saved is not None:
+        try:
+            if str(_real_directory(requested)) == saved:
+                return
+        except (OSError, ValueError, RuntimeError):
+            pass
+    raise SessionMCPError(422, "trust_dir_mismatch")
 
 
 def validate_servers(servers: ServerList) -> list[ServerRef]:
@@ -145,16 +224,57 @@ def validate_servers(servers: ServerList) -> list[ServerRef]:
     return refs
 
 
-def _read_credential(reference: str) -> str:
+@contextmanager
+def _open_directory(path: Path) -> Iterator[int]:
+    # Walk the canonical path from its anchor so no component can be
+    # swapped for a link between realpath validation and the file reads.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = None
+    try:
+        try:
+            fd = os.open(path.anchor, flags)
+            for part in path.parts[1:]:
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+        except OSError:
+            raise SessionMCPError(422, "trust_dir_not_allowed") from None
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+@contextmanager
+def _open_regular_file(path: str | Path, dir_fd: int | None) -> Iterator[BinaryIO]:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
+def _read_credential(reference: str, trust_fd: int | None) -> str:
     # References resolve only inside this local directory. Check the opened
     # descriptor itself and reject links, non-files, and group/world access.
     if os.name != "posix" or not _CREDENTIAL.fullmatch(reference):
         raise ValueError
-    path = paths.session_mcp_credentials_dir() / reference
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as credential:
+    with ExitStack() as stack:
+        credentials_dir = paths.session_mcp_credentials_dir()
+        if trust_fd is None:
+            credential = stack.enter_context(_open_regular_file(credentials_dir / reference, None))
+        else:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            dir_fd = os.open(paths.SESSION_MCP_CREDENTIALS_DIR, flags, dir_fd=trust_fd)
+            stack.callback(os.close, dir_fd)
+            credential = stack.enter_context(_open_regular_file(reference, dir_fd))
         mode = os.fstat(credential.fileno())
-        if not stat.S_ISREG(mode.st_mode) or mode.st_uid != os.geteuid() or mode.st_mode & 0o077:
+        if mode.st_uid != os.geteuid() or mode.st_mode & 0o077:
+            raise ValueError
+        if trust_fd is not None and stat.S_IMODE(mode.st_mode) != 0o600:
             raise ValueError
         value = credential.read(4099).decode("ascii").removesuffix("\n").removesuffix("\r")
     if not 1 <= len(value) <= 4096 or value != value.strip() or any(not 32 <= ord(c) < 127 for c in value):
@@ -162,7 +282,7 @@ def _read_credential(reference: str) -> str:
     return value
 
 
-def _http_config(ref: ServerRef, grant: dict) -> MCPServerConfig:
+def _http_config(ref: ServerRef, grant: dict, trust_fd: int | None) -> MCPServerConfig:
     url = SessionMCPServer(name=ref.name, transport="streamable-http", url=grant.get("url")).url
     sources = grant.get("header_refs", {})
     if not isinstance(sources, dict) or len(sources) > 16:
@@ -174,12 +294,17 @@ def _http_config(ref: ServerRef, grant: dict) -> MCPServerConfig:
                 or lower.startswith(("content-", "mcp-", "sec-", "proxy-"))
                 or not isinstance(reference, str)):
             raise ValueError
-        headers[lower] = _read_credential(reference)
+        headers[lower] = _read_credential(reference, trust_fd)
     return MCPServerConfig(ref.name, "streamable-http", url=url, headers=headers, connect_timeout=CONNECT_TIMEOUT)
 
 
-def _configs(refs: list[ServerRef]) -> list[MCPServerConfig]:
-    grants = _trusted_servers()
+def _invalid_local_grant(index: int, ref: ServerRef) -> MCPIssue:
+    return MCPIssue(index=index, server=ref.name, code="local_credentials_or_grant_invalid")
+
+
+def _configs_for_grants(
+    refs: list[ServerRef], grants: dict, trust_fd: int | None = None,
+) -> list[MCPServerConfig]:
     denied, invalid, configs = [], [], []
     for index, ref in enumerate(refs):
         grant = grants.get(ref.name)
@@ -188,14 +313,49 @@ def _configs(refs: list[ServerRef]) -> list[MCPServerConfig]:
             denied.append(MCPIssue(index=index, field="url", code="endpoint_not_trusted"))
             continue
         try:
-            configs.append(_http_config(ref, grant))
+            configs.append(_http_config(ref, grant, trust_fd))
         except (OSError, ValueError):
-            invalid.append(MCPIssue(index=index, server=ref.name, code="local_credentials_or_grant_invalid"))
+            invalid.append(_invalid_local_grant(index, ref))
+    if invalid and (trust_fd is not None or not denied):
+        raise SessionMCPError(502, "connection_failed", invalid)
     if denied:
         raise SessionMCPError(403, "endpoint_not_trusted", denied)
-    if invalid:
-        raise SessionMCPError(502, "connection_failed", invalid)
     return configs
+
+
+def _override_grants(dir_fd: int) -> dict | None:
+    try:
+        with _open_regular_file(paths.SESSION_MCP_TRUST_FILE, dir_fd) as file:
+            mode = os.fstat(file.fileno())
+            if mode.st_uid != os.geteuid() or mode.st_mode & 0o022:
+                raise ValueError
+            raw = jsonx.load(file)
+    except FileNotFoundError:
+        return None
+    grants = raw.get("servers") if isinstance(raw, dict) else None
+    if not isinstance(grants, dict):
+        raise ValueError
+    return grants
+
+
+def _configs(refs: list[ServerRef], trust_dir: str | None) -> list[MCPServerConfig]:
+    policy = _global_trust()
+    if trust_dir is not None:
+        real = _approved_trust_dir(trust_dir, policy)
+        if str(real) != trust_dir:
+            # The saved canonical target may never move, even to another approved tree.
+            raise SessionMCPError(422, "trust_dir_not_allowed")
+        with _open_directory(real) as dir_fd:
+            try:
+                grants = _override_grants(dir_fd)
+            except (OSError, ValueError):
+                issues = [_invalid_local_grant(i, ref) for i, ref in enumerate(refs)]
+                raise SessionMCPError(502, "connection_failed", issues) from None
+            if grants is not None:
+                return _configs_for_grants(refs, grants, dir_fd)
+            # A missing file switches both grants and credentials to global.
+    global_grants = policy.get("servers")
+    return _configs_for_grants(refs, global_grants if isinstance(global_grants, dict) else {})
 
 
 # Avoid SDK/httpx diagnostics that can include upstream bodies, reflected
@@ -302,6 +462,7 @@ class _SessionServer(_LiveServer):
 @dataclass
 class SessionMCP:
     refs: list[ServerRef]
+    trust_dir: str | None = None
     live: dict[str, _SessionServer] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closed: bool = False
@@ -313,9 +474,11 @@ class SessionMCP:
             if self.closed:
                 raise SessionMCPError(409, "session_closed")
             try:
-                configs = _configs(self.refs) if self.refs else []
+                configs = _configs(self.refs, self.trust_dir) if self.refs else []
             except SessionMCPError as error:
                 self.errors = {self.refs[i.index].name: i.code for i in error.issues if i.index is not None}
+                if not self.errors:
+                    self.errors = {ref.name: error.code for ref in self.refs}
                 await self._close_live()
                 raise
             if all((server := self.live.get(cfg.name)) and server.connected and server.config == cfg for cfg in configs):
@@ -370,10 +533,17 @@ class SessionMCP:
             server = self.live.get(ref.name)
             error = self.errors.get(ref.name)
             if server and server.connected:
-                out.append(ServerStatus(name=ref.name, state="connected", tools=[t.name for t in server.wrapped]))
+                out.append(ServerStatus(
+                    name=ref.name, state="connected", tools=[t.name for t in server.wrapped], error=None,
+                ))
             else:
-                out.append(ServerStatus(name=ref.name, state="disconnected" if server or error else "pending", error=error))
-        return SessionMCPStatus(servers=out)
+                out.append(ServerStatus(
+                    name=ref.name, state="disconnected" if server or error else "pending", tools=[], error=error,
+                ))
+        status = SessionMCPStatus(ok=True, version=1, servers=out)
+        if self.trust_dir is not None:
+            status.trust_dir = self.trust_dir
+        return status
 
 
 _scopes: dict[str, SessionMCP] = {}
@@ -425,7 +595,7 @@ async def prepare_scope(session: dict) -> None:
     session[META_KEY] = [ref.model_dump() for ref in refs]
     if refs:
         if scope is None:
-            scope = SessionMCP(refs)
+            scope = SessionMCP(refs, trust_dir=found[0].get(TRUST_DIR_META_KEY))
             _scopes[sid] = scope
         await scope.ensure()
 

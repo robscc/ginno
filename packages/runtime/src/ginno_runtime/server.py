@@ -103,13 +103,14 @@ async def _redact_session_mcp_validation(request: Request, exc: RequestValidatio
     body = exc.body
     create = request.method == "POST" and path == "/api/sessions"
     replace = request.method == "PUT" and path.startswith("/api/sessions/") and path.endswith("/mcp")
-    if not (replace or (create and (not isinstance(body, dict) or "mcp_servers" in body))):
+    is_mcp_body = not isinstance(body, dict) or bool(body.keys() & {"mcp_servers", "mcp_trust_dir"})
+    if not (replace or (create and is_mcp_body)):
         return await request_validation_exception_handler(request, exc)
     issues = []
     for item in errors:
         loc = item["loc"]
         index = loc[2] if len(loc) > 2 and loc[1] == "mcp_servers" and isinstance(loc[2], int) else None
-        field = loc[-1] if loc and loc[-1] in ("mcp_servers", "name", "url", "transport") else None
+        field = loc[-1] if loc and loc[-1] in ("mcp_servers", "mcp_trust_dir", "name", "url", "transport") else None
         unsupported = item["type"] == "literal_error" and field == "transport"
         issues.append(MCPIssue(index=index, field=field, code="unsupported_transport" if unsupported else "invalid_field"))
     return await _session_mcp_error(request, SessionMCPError(422, "invalid_configuration", issues))
