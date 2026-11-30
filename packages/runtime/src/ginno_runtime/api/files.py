@@ -118,7 +118,8 @@ def _normalize_file_ref(slug: str, session_id: str, ref: str) -> str:
     if not p.is_absolute():
         p = Path(str(_session_workspace(slug, session_id) / ref)).expanduser()
     if p.is_file():
-        return files_mod.norm_path(str(p))
+        resolved = files_mod.norm_path(p)
+        return "" if paths.is_code_mode_private_path(resolved) else resolved
     return ref
 
 
@@ -126,7 +127,7 @@ def _register_artifact_file(slug: str, session_id: str, art: dict, ref: str) -> 
     """Give an artifact's on-disk file a registry entry (idempotent) so
     preview / download / injection can find it by path. Without this the
     panel row exists but clicking it resolves nothing (files.json miss)."""
-    if not art or not ref or not Path(ref).is_file():
+    if not art or not ref or not Path(ref).is_file() or paths.is_code_mode_private_path(files_mod.norm_path(ref)):
         return
     files_mod.get_registry(slug).register(
         art.get("name") or Path(ref).name,
@@ -395,7 +396,7 @@ async def attach_file_by_path_endpoint(req: dict) -> dict:
         return {"ok": False, "error": f"session not found: {session_id}"}
     slug = meta.get("project_slug") or "default"
     p = Path(src).expanduser()
-    if not p.is_file():
+    if not p.is_file() or paths.is_code_mode_private_path(files_mod.norm_path(p)):
         return {"ok": False, "error": f"File not found: {src}"}
     # Q2（R3 巡检）：与 upload 端点同一上限——原生拖拽（Tauri shell 转发
     # 路径）此前无大小检查直接 copyfile，绕过了 100MB 限额。同一常量、

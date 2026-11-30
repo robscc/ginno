@@ -52,6 +52,7 @@ _LOCK = threading.RLock()
 STATUS_OK = "ok"
 STATUS_MISSING = "missing"
 STATUS_CORRUPT = "corrupt"
+CODE_MODE_KEY = "code_mode"
 
 _FILE_MODE = 0o600
 
@@ -116,9 +117,9 @@ def load_doc() -> SettingsDoc:
             raw = p.read_text(encoding="utf-8")
         except FileNotFoundError:
             return doc
-        except OSError as e:
+        except (OSError, UnicodeError) as e:
             doc.status = STATUS_CORRUPT
-            doc.error = f"OSError: {e}"
+            doc.error = f"{type(e).__name__}: {e}"
             return doc
         if not raw.strip():
             # 零字节/纯空白：无信息可保留，与「不存在」同语义（可写默认；
@@ -148,6 +149,17 @@ def read_settings() -> dict:
     return dict(load_doc().data)
 
 
+def code_mode_preference(settings: dict) -> tuple[bool, int]:
+    """Read the saved new-session preference and CAS revision from a snapshot."""
+    experiment = settings.get(CODE_MODE_KEY)
+    if not isinstance(experiment, dict):
+        return False, 0
+    revision = experiment.get("revision")
+    if type(revision) is not int or revision < 0:
+        revision = 0
+    return experiment.get("enabled") is True, revision
+
+
 def is_corrupt() -> bool:
     return load_doc().corrupt
 
@@ -159,11 +171,11 @@ def atomic_write(data: dict) -> None:
     tmp 并抛 :class:`SettingsWriteError`，原文件不动。
     """
     with _LOCK:
-        _assert_not_corrupt()
+        _load_usable_doc()
         _atomic_write_locked(data)
 
 
-def _assert_not_corrupt() -> None:
+def _load_usable_doc() -> SettingsDoc:
     doc = load_doc()
     if doc.corrupt:
         raise SettingsCorruptError(
@@ -171,6 +183,7 @@ def _assert_not_corrupt() -> None:
             error=doc.error,
             path=str(doc.path),
         )
+    return doc
 
 
 def _atomic_write_locked(data: dict) -> None:
@@ -215,8 +228,7 @@ def update(mutator: Callable[[dict], dict | None]) -> dict:
     损坏检查，丢更新/洗数据双风险）。
     """
     with _LOCK:
-        _assert_not_corrupt()
-        doc = load_doc()
+        doc = _load_usable_doc()
         new = mutator(dict(doc.data))
         if new is None:
             return doc.data

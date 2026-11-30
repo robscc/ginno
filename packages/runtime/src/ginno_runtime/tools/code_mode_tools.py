@@ -1,26 +1,25 @@
-"""Code Mode repl 工具——最小接入（原型验证，见 docs/design/code-mode-design.md）。
+"""Legacy REPL tool for the explicit isolated headless benchmark.
 
-把独立原型 code_mode/host.run_repl 接进 Ginno 工具集：agent 写一段 Python
-编排代码，repl 在子进程执行，内层 ``tool(name, args)`` 经 stdio RPC 回这里
-分发到真实内置文件/shell 工具；只有最终 return 值回 agent 上下文（return-only）。
-
-门控：env ``GINNO_CODE_MODE=1``（原型 opt-in；P0 迁 settings.code_mode.enabled）。
-默认关闭——不影响生产工具集。
-
-权限口径（原型，务必知悉）：内层调用经 host.run_repl 直接 invoke 真实工具，
-**尚未逐个过 permission_node**（设计 §4 的 evaluate_tool_call 抽取属 P0）。
-本接入仅用于 bypass_permissions 的隔离基准测试；生产启用前必须补权限复用。
+``GINNO_CODE_MODE=1`` opts in within ``ginno exec --no-attach``. This tool
+retains the prototype function body, explicit return and direct dispatch.
+Interactive graphs bind the separate native contract from ``code_mode.contract``.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 
 from langchain_core.tools import tool
 
 
 def code_mode_enabled() -> bool:
-    return os.environ.get("GINNO_CODE_MODE", "") == "1"
+    argv = sys.argv[1:]
+    return bool(
+        os.environ.get("GINNO_CODE_MODE") == "1"
+        and argv[:1] == ["exec"]
+        and (os.environ.get("GINNO_EXEC_NO_ATTACH") == "1" or "--no-attach" in argv)
+    )
 
 
 def build_code_mode_tools(

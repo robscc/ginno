@@ -274,6 +274,25 @@ async def _emit_code_changes(safe_send, emit, slug: str, session_id: str, conten
         )
 
 
+async def _tool_code_mode_effects(ctx, payload: dict) -> None:
+    """Dispatch native file markers for a completed child at most once per segment."""
+    effect = payload.get("effect")
+    if not isinstance(effect, dict):
+        return
+    args, content = effect.get("args"), effect.get("content")
+    if not isinstance(args, dict) or not isinstance(content, str):
+        return
+    key = (payload["runId"], payload["innerCallId"])
+    if key in ctx.code_mode_effects:
+        return
+    ctx.code_mode_effects.add(key)
+    await _tool_file_effects(
+        ctx.safe_send, ctx.emit, ctx.slug, ctx.session_id,
+        (payload["name"], args), content, ctx=ctx,
+    )
+    await _emit_code_changes(ctx.safe_send, ctx.emit, ctx.slug, ctx.session_id, content, ctx.ui_turn_id)
+
+
 # Auto-distill (world-state-plan A5b, revived dead config): when the pool
 # reaches pool_flush_threshold, distill a DRAFT in the background. Draft mode
 # guarantees even the automatic path never silently overwrites MEMORY.md — the

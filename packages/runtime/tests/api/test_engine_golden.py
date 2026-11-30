@@ -302,3 +302,59 @@ def test_golden_multi_chunk_stream_turn(client, create_session, monkeypatch):
     sid = create_session(model)
     frames = _drive_turn(sid, "流式回复一段话")
     _assert_scenario("multi_chunk", _golden_lines(frames))
+
+
+def test_golden_code_mode_turn(client, create_session, monkeypatch):
+    """The native parent owns the result; child events drive the usual file effects."""
+    from langchain_core.messages import ToolMessage
+    from langgraph.config import get_stream_writer
+    from langgraph.graph import END, START, StateGraph
+
+    from ginno_runtime import paths
+    from ginno_runtime.checkpointer import FileCheckpointer
+    from ginno_runtime.files.code_changes import encode_code_marker
+    from ginno_runtime.state import AgentState
+
+    _allow_all_and_no_coalesce(monkeypatch)
+    sid = create_session([script(text="unused")])
+    path = paths.session_files_dir("default", sid) / "golden.txt"
+    header = {"runId": "repl-golden", "revision": 5, "innerCount": 1, "detailAvailable": True}
+    target = {"runId": "repl-golden", "parentToolCallId": "repl-parent", "innerCallId": "repl-golden/1",
+              "sequence": 1, "name": "write_file", "argsPreview": "golden.txt"}
+
+    def agent(state):
+        return {"messages": [AIMessage(id="repl-ai", content="", tool_calls=[{
+            "id": "repl-parent", "name": "repl", "args": {"code": "1 + 1"},
+        }])]}
+
+    async def batch(state):
+        writer = get_stream_writer()
+        for event, extra in (
+            ("start", {"runRevision": 2, "status": "requested"}),
+            ("update", {"runRevision": 3, "status": "executing"}),
+            ("end", {"runRevision": 4, "status": "ok", "outputPreview": "wrote it",
+                     "effect": {"args": {"path": "golden.txt", "content": "PRIVATE WRITE BODY"},
+                                 "content": encode_code_marker([
+                                     {"path": str(path), "op": "write", "version": "abc"},
+                                 ])}, "private_vm": "HEAP MARKER"}),
+        ):
+            writer({"ginno_code_mode": {"event": f"repl.inner.{event}", "payload": {**target, **extra}}})
+        return {"messages": [ToolMessage(id="repl-result", name="repl", tool_call_id="repl-parent",
+                                         content="2", additional_kwargs={"ginno_code_mode": header})]}
+
+    graph = StateGraph(AgentState)
+    graph.add_node("agent", agent)
+    graph.add_node("code_mode_batch", batch)
+    graph.add_edge(START, "agent")
+    graph.add_edge("agent", "code_mode_batch")
+    graph.add_edge("code_mode_batch", END)
+    server_shared._SESSIONS[sid]["graph"] = graph.compile(checkpointer=FileCheckpointer("default"))
+    frames = _drive_turn(sid, "run my script")
+    assert [f[1]["id"] for f in frames if f[0] in ("tool.start", "tool.end")] == ["repl-parent"] * 2
+    assert sum(event == "code.changed" for event, _ in frames) == 1
+    assert "PRIVATE WRITE BODY" not in str(frames)
+    assert "HEAP MARKER" not in str(frames)
+    # Normalize the isolated session path and per-test session ID in file effects.
+    stable = [(event, {**data, "path": "<session>/golden.txt", "session_id": "<session>"}
+                      if event == "code.changed" else data) for event, data in frames]
+    _assert_scenario("code_mode", _golden_lines(stable))

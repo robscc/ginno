@@ -16,6 +16,7 @@
 // engine/steer（steer 队列管线）、engine/actions（权限/重试等 socket 动作）。
 // 本文件保留 ref 表、syncDisplay、WS 连接生命周期与 session 切换编排。
 
+import type { CodeModeApprovalTarget } from "./codeModeApproval";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { CompactionStage } from "./engine/handlers/11-context";
@@ -949,8 +950,8 @@ export function useChatStreamEngine(deps: EngineDeps) {
   function retryFromCheckpoint(msgId: string) {
     retryFromCheckpointImpl(ctx, msgId);
   }
-  function respond(decision: "allow" | "deny") {
-    respondImpl(ctx, decision);
+  function respond(decision: "allow" | "deny", expected?: CodeModeApprovalTarget) {
+    respondImpl(ctx, decision, expected);
   }
   function stopTurn() {
     stopTurnImpl(ctx);

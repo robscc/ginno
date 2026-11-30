@@ -13,6 +13,7 @@ import { MemorySettings } from "./MemorySettings";
 import { InstinctsSettings } from "./InstinctsSettings";
 import { WorkflowsSettings } from "./WorkflowsSettings";
 import { GeneralSettings } from "./GeneralSettings";
+import { ExperimentalSettings } from "./ExperimentalSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { FloatingSettings } from "./FloatingSettings";
 import { KnowledgeSettings } from "./KnowledgeSettings";
@@ -89,6 +90,9 @@ export function SettingsView({ group, sub }: { group: string; sub?: string }) {
           // 单页分组：旧 notifications / floating / tool-labels 锚点在此落地
           <div>
             <GeneralSettings />
+            <div id="experimental" className="border-t border-line">
+              <ExperimentalSettings />
+            </div>
             <div id="notifications" className="border-t border-line">
               <NotificationsSettings />
             </div>

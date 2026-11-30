@@ -17,7 +17,7 @@ from ... import context_activity
 from ... import providers as prov_mod
 from ... import server_shared as shared
 from ...checkpointer import FileCheckpointer
-from ..messages_ui import _messages_to_ui
+from ..messages_ui import _code_mode_child_details, _code_mode_header, _code_mode_result_for_ui, _messages_to_ui
 from ...model_tags import inherit_model_effort, resolve_model_effort
 from ...models import build_model
 from ...server_shared import _SESSIONS, _log
@@ -454,3 +454,28 @@ async def get_history_tool(session_id: str, key: str) -> dict:
         raise HTTPException(status_code=404, detail={"ok": False, "error": "unknown tool output"})
 
     return await run_in_threadpool(find_tool)
+
+
+@router.get("/api/sessions/{session_id}/code-mode/runs/{run_id}")
+async def get_code_mode_run(session_id: str, run_id: str) -> dict:
+    """Read the display projection of a run owned by this local session."""
+    from ...code_mode.store import run_details
+    from ...workflows.secret_redact import redact_text
+
+    slug = _session_slug(session_id)
+    detail = await run_in_threadpool(run_details, slug, session_id, run_id) if slug else None
+    if (
+        not detail or detail.get("runId") != run_id
+        or not (header := _code_mode_header(detail))
+        or _session_slug(session_id) != slug
+    ):
+        raise HTTPException(status_code=404, detail={"ok": False, "error": "unknown code mode run"})
+    return {
+        **header,
+        **{key: redact_text(detail[key]) for key in ("parentToolCallId", "code", "effectiveCode", "status")
+           if isinstance(detail.get(key), str)},
+        **{key: _code_mode_result_for_ui(detail[key]) for key in ("result", "error")
+           if isinstance(detail.get(key), str)},
+        "innerCalls": [_code_mode_child_details(child) for child in detail.get("innerCalls", [])
+                       if isinstance(child, dict)],
+    }

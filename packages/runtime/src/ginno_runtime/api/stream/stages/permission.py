@@ -15,6 +15,7 @@ permission/version 在流内登记。user_question 在流内设置 saw_interrupt
 from __future__ import annotations
 
 from .. import engine as eng
+from ..resume import _CODE_MODE_PENDING, _current_approval, has_approval_target, permission_request_payload
 from .ctx import StreamTurnCtx
 
 
@@ -28,6 +29,9 @@ async def handle_interrupt(ctx: StreamTurnCtx, delta) -> None:
             and value.get("kind") == "permission_request"
         ):
             ctx.saw_interrupt = True
+            if has_approval_target(value):
+                ctx.parked_code_mode_permission = value
+                continue
             eng._PENDING_RESUME.add(ctx.session_id)
             eng._PENDING_KIND[ctx.session_id] = "permission_request"
             eng._log.info(
@@ -37,10 +41,7 @@ async def handle_interrupt(ctx: StreamTurnCtx, delta) -> None:
             await ctx.safe_send(
                 ctx.emit(
                     "permission.request",
-                    {
-                        "tool": value.get("tool"),
-                        "args": value.get("args"),
-                    },
+                    permission_request_payload(value),
                 )
             )
         elif isinstance(value, dict) and value.get("kind") == "version_propose":
@@ -68,6 +69,16 @@ async def handle_interrupt(ctx: StreamTurnCtx, delta) -> None:
         elif isinstance(value, dict) and value.get("kind") == "user_question":
             ctx.saw_interrupt = True
             ctx.parked_questions.append(value)
+
+
+async def publish_parked_code_mode_permission(ctx: StreamTurnCtx) -> None:
+    current = _current_approval(ctx.graph, ctx.config)
+    if current is None or current != ctx.parked_code_mode_permission:
+        return
+    payload = permission_request_payload(current)
+    eng._PENDING_RESUME.add(ctx.session_id)
+    eng._PENDING_KIND[ctx.session_id] = _CODE_MODE_PENDING
+    await ctx.safe_send(ctx.emit("permission.request", payload))
 
 
 async def publish_parked_question(ctx: StreamTurnCtx, value: dict) -> None:

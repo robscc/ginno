@@ -1,6 +1,7 @@
 """Check the runtime Makefile cache without invoking the PyInstaller build."""
 
 import gzip
+import json
 import os
 import shutil
 import subprocess
@@ -22,16 +23,27 @@ def test_runtime_strip_change_invalidates_stamp_after_failed_build(tmp_path):
     (runtime / "scripts").mkdir()
     (runtime / "scripts/fetch_tiktoken_vocab.py").touch()
     (runtime / "pyproject.toml").touch()
+    (runtime / "uv.lock").touch()
     web = tmp_path / "web"
     viewer = web / "vendor/viewer-static.min.js"
     viewer.parent.mkdir(parents=True)
     viewer.write_bytes(b"window.drawio = true;\n")
     tools = tmp_path / "tools"
     tools.mkdir()
+    worker = tools / "monty"
+    worker.write_text('#!/bin/bash\necho "monty-runtime 1.7.0"\n')
+    worker.chmod(0o755)
     uv = tools / "uv"
     uv.write_text(
         '#!/bin/bash\n'
         'set -eu\n'
+        'if [[ "$*" == *ginno_runtime.code_mode.monty_worker* ]]; then\n'
+        '  printf "%s\\n" "$BUILD_WORKER"\n'
+        '  exit 0\n'
+        'fi\n'
+        'worker_dir=dist/ginno-runtime/_internal/code_mode_worker\n'
+        'mkdir -p "$worker_dir"\n'
+        'cp "$BUILD_WORKER" "$worker_dir/monty"\n'
         'vendor=dist/ginno-runtime/_internal/web_out/vendor\n'
         'mkdir -p "$vendor"\n'
         'rm -f "$vendor/viewer-static.min.js.gz"\n'
@@ -52,7 +64,7 @@ def test_runtime_strip_change_invalidates_stamp_after_failed_build(tmp_path):
              f"CACHE={stamp.parent}", f"RUNTIME_STRIP_FLAG={flag}", "FORCE_RUNTIME=0"],
             cwd=root,
             env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
-                 "BUILD_EXIT": str(exit_code), "BUILD_WEB": str(web)},
+                 "BUILD_EXIT": str(exit_code), "BUILD_WEB": str(web), "BUILD_WORKER": str(worker)},
             capture_output=True,
             text=True,
             timeout=15,
@@ -84,3 +96,12 @@ def test_runtime_strip_change_invalidates_stamp_after_failed_build(tmp_path):
     assert "--strip" not in binary.read_text()
     assert stamp.read_text() != original_stamp
     assert "跳过 PyInstaller" in build("").stdout
+
+    before_worker_change = stamp.read_text()
+    with worker.open("a") as executable:
+        executable.write("# worker content changed\n")
+    replaced_worker = build("")
+    assert replaced_worker.returncode == 0, replaced_worker.stdout + replaced_worker.stderr
+    assert "stub PyInstaller" in replaced_worker.stdout
+    assert stamp.read_text() != before_worker_change
+    assert json.loads((runtime / "build-info.json").read_text())["input_fingerprint"] == stamp.read_text().strip()

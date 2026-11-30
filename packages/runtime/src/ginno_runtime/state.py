@@ -24,6 +24,8 @@ class AgentState(TypedDict):
     # every turn.
     sticky_skills: Annotated[list[str], operator.add]
     pending_tool_calls: list[dict]
+    # Only graph-owned batch cursor and approval references persist here.
+    code_mode_batch: dict | None
     # Files attached to the current turn (uploaded or path-referenced). Each
     # item: {id, name, path, kind, schema?}. Injected into the system prompt
     # and surfaced as file blocks in the UI history.

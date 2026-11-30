@@ -194,6 +194,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         session_env=shell_env,
     )
     router, tool_selector = build_middlewares(session_id)
+    code_mode_enabled = meta.get("code_mode_enabled") is True
     graph = build_graph(
         model=model,
         project_slug=slug,
@@ -205,6 +206,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         model_getter=shared.make_session_model_getter(session_id, model),
         router=router,
         tool_selector=tool_selector,
+        code_mode_enabled=code_mode_enabled,
     )
     s = {
         "session_id": session_id,
@@ -216,6 +218,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         "model_provider": provider,
         "model_name": model_name,
         "thinking_effort": stored_eff,
+        "code_mode_enabled": code_mode_enabled,
         "graph": graph,
         "model": model,
         "all_tool_names": [t.name for t in all_tools],

@@ -862,6 +862,32 @@
       "progress": "Progress",
       "originalPrefix": "原始请求",
       "progressPrefix": "最后进展"
+    },
+    "codeMode": {
+      "title": "Code Mode",
+      "count": "{count, plural, one {# built-in call} other {# built-in calls}}",
+      "running": "Running",
+      "waiting": "Waiting for approval",
+      "success": "Completed",
+      "failed": "Failed",
+      "denied": "Denied",
+      "interrupted": "Interrupted",
+      "uncertain": "Execution unconfirmed",
+      "exitCode": "Exit code {code}",
+      "timedOut": "Timed out",
+      "dataPartial": "The script received partial data.",
+      "previewTruncated": "Preview truncated.",
+      "diff": "Show diff",
+      "loading": "Loading execution details…",
+      "loadFailed": "Could not load execution details.",
+      "retry": "Retry",
+      "unrecorded": "Execution details were not recorded.",
+      "python": "Python orchestration code",
+      "effectivePython": "Executed Python code",
+      "submittedPython": "Original submitted Python code",
+      "steps": "Built-in calls",
+      "result": "Returned to the model",
+      "approvalTool": "Code Mode step"
     }
   }
 }

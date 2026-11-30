@@ -226,6 +226,8 @@ def probe(raw_path: str) -> dict:
     if not raw:
         return {"ok": False, "error": t("Path is empty", "路径为空")}
     real = norm_path(raw)
+    if paths.is_code_mode_private_path(real):
+        return {"ok": False, "error": t("Private Code Mode state directory", "Code Mode 私有状态目录")}
     p = Path(real)
     if not p.exists():
         return {"ok": False, "error": t(f"Path does not exist: {real}", f"路径不存在：{real}"), "path": real}
@@ -235,7 +237,7 @@ def probe(raw_path: str) -> dict:
     truncated = False
     try:
         for root, dirs, files in os.walk(real):
-            dirs[:] = [d for d in dirs if d not in _PROBE_DIR_SKIP]
+            dirs[:] = [d for d in dirs if d not in _PROBE_DIR_SKIP and not paths.is_code_mode_private_path(Path(root) / d)]
             file_count += len(files)
             if file_count >= _PROBE_FILE_CAP:
                 truncated = True
@@ -274,6 +276,8 @@ def probe(raw_path: str) -> dict:
 def rule_file_for(dir_path: str) -> Path | None:
     """The directory's rule file (AGENTS.md preferred), if present."""
     base = Path(dir_path)
+    if paths.is_code_mode_private_path(norm_path(dir_path)):
+        return None
     for n in RULE_FILES:
         cand = base / n
         try:
@@ -323,7 +327,7 @@ def resolve_session_dirs(folder_ids: list[str], primary_id: str | None) -> tuple
             dirs.append({"id": fid, "missing": True})
             continue
         real = f.get("path") or ""
-        exists = Path(real).is_dir() if real else False
+        exists = bool(real) and not paths.is_code_mode_private_path(norm_path(real)) and Path(real).is_dir()
         # Execution gate: even a hand-edited folders.json entry (rw, inside
         # the runtime home) resolves read-only — the mount is the chokepoint
         # where the forced-ro rule actually bites (design §4.1).

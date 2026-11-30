@@ -227,6 +227,19 @@
       "refresh": "重新检测系统注册态",
       "hint": "状态以 macOS 登录项注册真源为准：正式版走系统登录项（SMAppService），可在 系统设置 → 通用 → 登录项 管理；旧版 LaunchAgent 注册会自动迁移。dev/未打包模式仍用 LaunchAgent。",
       "errFailed": "注册失败：可能被系统策略禁用，或需在 系统设置 → 通用 → 登录项 中允许。"
+    },
+    "experimental": {
+      "codeModeLabel": "Code Mode",
+      "title": "实验特性",
+      "scope": "仅对新建会话生效。",
+      "loading": "正在读取设置…",
+      "loadFailed": "无法读取 Code Mode 设置。",
+      "saving": "正在保存…",
+      "saveFailed": "无法保存 Code Mode 设置。",
+      "saved": "已保存",
+      "conflict": "保存失败。重新读取可查看当前设置。",
+      "unavailable": "本机 Code Mode 执行器不可用。",
+      "reload": "重新读取设置"
     }
   }
 }

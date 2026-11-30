@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections import OrderedDict
 
 from ... import server_shared as shared
 from ...server_shared import (
@@ -33,6 +34,153 @@ from ...server_shared import (
 # Interrupt kinds whose resume payload is routed through this module.
 _QUESTION_KINDS = {"user_question": "user_answer"}
 _DECISION_KINDS = ("permission_request", "version_propose")
+_CODE_MODE_PENDING = "code_mode_permission"
+_APPROVAL_FIELDS = ("runId", "parentToolCallId", "innerCallId", "approvalId")
+_approval_receipts: OrderedDict[tuple, str] = OrderedDict()
+_stopping_code_mode: set[str] = set()
+
+
+def has_approval_target(value: dict) -> bool:
+    return any(key in value for key in _APPROVAL_FIELDS)
+
+
+def _approval_target(value: dict) -> tuple | None:
+    target = tuple(value.get(key) for key in _APPROVAL_FIELDS)
+    return target if all(isinstance(part, str) and part for part in target) else None
+
+
+def permission_request_payload(value: dict) -> dict | None:
+    payload = {"tool": value.get("tool"), "args": value.get("args")}
+    if has_approval_target(value):
+        if _approval_target(value) is None:
+            return None
+        from ...workflows.secret_redact import redact
+
+        payload["args"] = redact(payload["args"])
+        payload.update({key: value[key] for key in _APPROVAL_FIELDS})
+    return payload
+
+
+def _pending_interrupt_values(graph, config: dict) -> list:
+    checkpointer = getattr(graph, "checkpointer", None)
+    read = getattr(checkpointer, "get_pending_interrupt", None)
+    if read is None:
+        return []
+    return [getattr(item, "value", item) for item in read(config) or []]
+
+
+def _current_approval(graph, config: dict) -> dict | None:
+    values = _pending_interrupt_values(graph, config)
+    if len(values) == 1 and isinstance(value := values[0], dict):
+        if value.get("kind") == "permission_request" and _approval_target(value):
+            return value
+    return None
+
+
+async def resume_code_mode_approval(session: dict, config: dict, response: dict) -> bool:
+    """Verify the actual checkpoint and persist the decision before scheduling."""
+    target = _approval_target(response)
+    decision = response.get("decision")
+    if target is None or decision not in ("allow", "deny"):
+        return False
+    session_id = config["configurable"]["thread_id"]
+    slug = session.get("project_slug") or "default"
+    receipt_key = (slug, session_id, *target)
+    if receipt_key in _approval_receipts:
+        return _approval_receipts[receipt_key] == decision
+    graph = session.get("graph")
+    current = _current_approval(graph, config)
+    if current is None or _approval_target(current) != target:
+        return False
+    async with _turn_lock(session_id):
+        if receipt_key in _approval_receipts:
+            return _approval_receipts[receipt_key] == decision
+        current = _current_approval(graph, config)
+        if (current is None or _approval_target(current) != target
+                or session_id in _stopping_code_mode or shared._SESSIONS.get(session_id) is not session
+                or session.get("graph") is not graph):
+            return False
+        stop = _TURN_STOP.get(session_id)
+        if stop is not None and stop.is_set():
+            return False
+        from ...code_mode.store import accept_approval
+
+        value = {key: current[key] for key in _APPROVAL_FIELDS}
+        value["decision"] = decision
+        if not await asyncio.to_thread(accept_approval, slug, session_id, value):
+            return False
+        stop = _TURN_STOP.get(session_id)
+        if (session_id in _stopping_code_mode or (stop is not None and stop.is_set())
+                or shared._SESSIONS.get(session_id) is not session or session.get("graph") is not graph):
+            return False
+        _approval_receipts[receipt_key] = decision
+        if len(_approval_receipts) > 512:
+            _approval_receipts.popitem(last=False)
+        _PENDING_RESUME.discard(session_id)
+        _PENDING_KIND.pop(session_id, None)
+        _spawn_resume_task(session_id, value, config)
+        return True
+
+
+def _read_accepted_approval(slug: str, session_id: str, pending: dict) -> str | None:
+    from ...code_mode.store import connection
+
+    with connection(slug) as db:
+        if db is None:
+            return None
+        receipt = db.execute("""
+            SELECT a.decision FROM cm_approval a JOIN cm_run r USING (run_id)
+            WHERE r.session_id = ? AND r.run_id = ? AND a.approval_id = ?
+        """, (session_id, pending["runId"], pending["approvalId"])).fetchone()
+        return receipt["decision"] if receipt else None
+
+
+async def recover_code_mode_approval(session: dict, config: dict, pending: dict) -> bool:
+    """Reconcile a persisted decision when the process stopped before the graph resumed."""
+    session_id = config["configurable"]["thread_id"]
+    if session_id in _stopping_code_mode:
+        return True
+    if _current_approval(session.get("graph"), config) != pending:
+        return True  # The saved view is stale; do not re-emit it.
+    slug = session.get("project_slug") or "default"
+    decision = await asyncio.to_thread(_read_accepted_approval, slug, session_id, pending)
+    if decision in ("allow", "deny"):
+        return await resume_code_mode_approval(session, config, {**pending, "decision": decision})
+    return False
+
+
+def spawn_stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None:
+    """Revoke a targeted gate while the existing stop-heal retires its checkpoint."""
+    from . import _stop_parked_turn
+
+    config = {"configurable": {"thread_id": session_id}}
+    try:
+        current = _current_approval(session.get("graph"), config)
+    except Exception:
+        _log.exception("stop_interrupt_read_failed session=%s", session_id)
+        current = None
+    if current is None:
+        spawn_bg(_stop_parked_turn(session, session_id, turn_id))
+        return
+
+    _stopping_code_mode.add(session_id)
+
+    async def stop_targeted() -> None:
+        try:
+            from ...code_mode.store import cancel_pending_run
+
+            slug = session.get("project_slug") or "default"
+            async with _turn_lock(session_id):
+                cancel_pending_run(slug, session_id, current["runId"])
+        except Exception:
+            _log.exception("code_mode_stop_failed session=%s", session_id)
+        finally:
+            try:
+                await _stop_parked_turn(session, session_id, turn_id)
+            finally:
+                _stopping_code_mode.discard(session_id)
+
+    spawn_bg(stop_targeted())
 
 
 def _parked_user_question(session: dict, session_id: str) -> dict | None:
@@ -135,6 +283,8 @@ async def resume_question(
 
 def _payload_matches(pending_kind: str | None, resume_value: dict) -> bool:
     """peek-only validation: never pop on a mismatch (stale msg stays answerable)."""
+    if has_approval_target(resume_value):
+        return False
     if pending_kind == "user_question":
         return resume_value.get("kind") == "user_answer"
     if pending_kind in _DECISION_KINDS:
@@ -217,11 +367,30 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
     _resume_stop_evt = _TURN_STOP.get(session_id)
 
     async def _resume_job(_cfg=resume_config, _val=resume_value) -> None:
+        stopping = False
         try:
             # Serialize behind _turn_lock: the paused turn's task may still be
             # draining its stream generator; resuming before the suspension
             # checkpoint lands would re-run the interrupted tool from scratch.
             async with _turn_lock(session_id):
+                if has_approval_target(_val):
+                    current = _current_approval(session.get("graph"), _cfg)
+                    if current is None or _approval_target(current) != _approval_target(_val):
+                        return
+                    if session_id in _stopping_code_mode:
+                        stopping = True
+                        return
+                    if _resume_stop_evt and _resume_stop_evt.is_set():
+                        stopping = True
+                        turn_id = shared._RUNNING_TURNS.pop(session_id, "")
+                        spawn_stop_parked_turn(session, session_id, turn_id)
+                        return
+                elif "decision" in _val and _current_approval(session.get("graph"), _cfg) is not None:
+                    # Ordinary prompts can be published while the previous
+                    # checkpoint is still visible. Inspect only after drain.
+                    _PENDING_RESUME.add(session_id)
+                    _PENDING_KIND[session_id] = _CODE_MODE_PENDING
+                    return
                 await _run_resume(None, session["graph"], _cfg, _val)
             _start_goal_driver(session_id)  # success path only
         except Exception as e:
@@ -232,9 +401,10 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
         finally:
             if _TURN_TASKS.get(session_id) is asyncio.current_task():
                 _TURN_TASKS.pop(session_id, None)
-            _TURN_STOP.pop(session_id, None)
-            # Subagent completion gate for the resumed segment.
-            if session_id not in _PENDING_RESUME:
+                if _TURN_STOP.get(session_id) is _resume_stop_evt:
+                    _TURN_STOP.pop(session_id, None)
+            # The parked stop-heal owns settlement when Stop won the lock.
+            if not stopping and session_id not in _PENDING_RESUME:
                 try:
                     from ...subagent_scheduler import on_turn_settled
 

@@ -50,6 +50,17 @@ from ..files.images import diff_images, encode_images_marker, snapshot_images
 from ..lang import t
 from ..mcp.session import is_scoped_trust_path
 from ..session_env import allowed_env
+from .foreground_shell import collect_foreground
+from .native_result import (
+    BashReceipt,
+    NativeBudgetExpired,
+    NativeToolResult,
+    check_native_budget,
+    check_native_guard,
+    native_execution,
+    native_failure,
+    native_tool,
+)
 
 # A runaway glob (e.g. ``**`` under a huge tree) used to stream the entire
 # filesystem listing into the context; cap it like grep_files does.
@@ -290,7 +301,7 @@ class _DenyPolicy:
         for root in self.always_deny:
             if _inside(real, root):
                 return True
-        if is_scoped_trust_path(real):
+        if paths.is_code_mode_private_path(real, resolved_home=self.home_real) or is_scoped_trust_path(real):
             return True
         for root in self.extra_real:
             if _inside(real, root):
@@ -524,7 +535,9 @@ def _open_spill(base_dir: Path) -> tuple | None:
         d = base_dir / BASH_SPILL_DIR
         d.mkdir(parents=True, exist_ok=True)
         p = d / f"bash-{uuid.uuid4().hex[:8]}.log"
-        fh = p.open("w", encoding="utf-8", errors="replace")
+        if d.is_symlink():
+            return None
+        fh = p.open("x", encoding="utf-8", errors="replace")
     except OSError:
         return None
     _sweep_spill_dir(d, p)
@@ -545,99 +558,144 @@ def _abandon_spill(fh, abs_path: Path | None, state: dict) -> None:
     state["spill_path"] = None
 
 
-def _output_chunks(stream, private_values: tuple[str, ...]) -> Iterator[str]:
-    chunks = iter(lambda: stream.read(8192), "")
-    if not private_values:
-        yield from chunks
-        return
-    pattern = re.compile("|".join(re.escape(value) for value in private_values))
-    overlap = len(private_values[0]) - 1  # longest value first
-    pending = ""
-    for chunk in chunks:
-        text = pending + chunk
-        cutoff = max(0, len(text) - overlap)
-        if cutoff == 0:
-            pending = text
-            continue
-        # Keep enough unprocessed text to recognize a value that starts at a
-        # read boundary. A match starting before cutoff may end after it.
+class _OutputMasker:
+    """Mask injected session values before capture, including split chunks."""
+
+    def __init__(self, values: tuple[str, ...]) -> None:
+        self.pattern = re.compile("|".join(re.escape(value) for value in values)) if values else None
+        self.overlap = len(values[0]) - 1 if values else 0
+        self.pending = ""
+
+    def feed(self, chunk: str) -> str:
+        if self.pattern is None:
+            return chunk
+        text = self.pending + chunk
+        cutoff = max(0, len(text) - self.overlap)
         parts = []
         end = 0
-        for match in pattern.finditer(text):
+        for match in self.pattern.finditer(text):
             if match.start() >= cutoff:
                 break
             parts.extend((text[end:match.start()], "[redacted]"))
             end = match.end()
         boundary = max(end, cutoff)
         parts.append(text[end:boundary])
-        pending = text[boundary:]
-        yield "".join(parts)
-    if pending:
-        yield pattern.sub("[redacted]", pending)
+        self.pending = text[boundary:]
+        return "".join(parts)
+
+    def finish(self) -> str:
+        pending = self.pending
+        self.pending = ""
+        return self.pattern.sub("[redacted]", pending) if self.pattern is not None else pending
+
+
+def _output_chunks(stream, private_values: tuple[str, ...]) -> Iterator[str]:
+    masker = _OutputMasker(private_values)
+    while chunk := stream.read(8192):
+        yield masker.feed(chunk)
+    if remaining := masker.finish():
+        yield remaining
+
+
+class _CappedOutput:
+    """Keep the output windows and optionally persist the omitted middle."""
+
+    def __init__(
+        self, cap_head: int, cap_tail: int, state: dict, spill_opener=None, *, private_values: tuple[str, ...] = (),
+    ) -> None:
+        self.cap_head = cap_head
+        self.cap_tail = cap_tail
+        self.state = state
+        self.spill_opener = spill_opener
+        self.masker = _OutputMasker(private_values)
+        self.spill = None
+        self.spill_abs: Path | None = None
+        self.spill_bytes = 0
+        self.pending = ""
+
+    def feed(self, text: str) -> None:
+        # Retain the legacy 8192-character capture window regardless of how
+        # many bytes the pipe made available on this particular wake-up.
+        self._buffer(self.masker.feed(text))
+
+    def _buffer(self, text: str) -> None:
+        text = self.pending + text
+        while len(text) >= 8192:
+            self._add_chunk(text[:8192])
+            text = text[8192:]
+        self.pending = text
+
+    def _add_chunk(self, chunk: str) -> None:
+        state = self.state
+        state["total"] += len(chunk)
+        if state["head_len"] < self.cap_head:
+            state["head"].append(chunk)
+            state["head_len"] += len(chunk)
+            return
+        tail = state["tail"]
+        tail.append(chunk)
+        state["tail_len"] += len(chunk)
+        while tail and state["tail_len"] > self.cap_tail:
+            dropped = tail.popleft()
+            state["tail_len"] -= len(dropped)
+            self._spill(dropped)
+
+    def _spill(self, dropped: str) -> None:
+        if self.spill_opener is not None:
+            opened = self.spill_opener()
+            self.spill_opener = None
+            if opened is not None:
+                self.spill, self.state["spill_path"], self.spill_abs = opened
+        if self.spill is None:
+            return
+        try:
+            self.spill_bytes += len(dropped.encode("utf-8"))
+            if self.spill_bytes <= BASH_SPILL_MAX_FILE_BYTES:
+                self.spill.write(dropped)
+                return
+        except OSError:
+            pass
+        _abandon_spill(self.spill, self.spill_abs, self.state)
+        self.spill = None
+
+    def finish(self) -> None:
+        self._buffer(self.masker.finish())
+        if self.pending:
+            self._add_chunk(self.pending)
+            self.pending = ""
+        if self.spill is not None:
+            try:
+                self.spill.close()
+            except OSError:
+                _abandon_spill(self.spill, self.spill_abs, self.state)
+            self.spill = None
 
 
 def _drain_pipe(
     stream, cap_head: int, cap_tail: int, state: dict, spill_opener=None, *,
     private_values: tuple[str, ...] = (),
 ) -> None:
-    """读线程主体。``state`` 由调用方在线程启动【前】建好、本线程原地更新
-    （GIL 下字段读写原子），主线程 join 超时也能安全拿到部分快照——proc.
-    kill 只杀直接子进程，握住管道不放的孙进程会让读线程迟迟不 EOF。
+    """Collect a blocking text stream with the same windows as the shell pipes."""
+    capture = _CappedOutput(cap_head, cap_tail, state, spill_opener)
+    try:
+        for chunk in _output_chunks(stream, private_values):
+            capture.feed(chunk)
+    finally:
+        capture.finish()
 
-    ``spill_opener``（2026-11-07）：首个被丢弃的中间 chunk 出现时调用一次，
-    返回 ``(fh, rel, abs)`` 或 None；此后每个被挤出 tail 窗口的 chunk 流式
-    write+flush 到盘（join 超时也已可读）。写 OSError（磁盘满/权限）或累计
-    超 BASH_SPILL_MAX_FILE_BYTES → 删除半成品、state["spill_path"] 置
-    None，省略行退化为无恢复路径的旧格式——落盘永远只是增强，不是依赖。"""
-    head: list = state["head"]
-    tail: deque = state["tail"]
-    spill = None
-    spill_abs: Path | None = None
-    spill_bytes = 0
-    opener_called = False
-    for chunk in _output_chunks(stream, private_values):
-        state["total"] += len(chunk)
-        if state["head_len"] < cap_head:
-            head.append(chunk)
-            state["head_len"] += len(chunk)
-        else:
-            tail.append(chunk)
-            state["tail_len"] += len(chunk)
-            while tail and state["tail_len"] > cap_tail:
-                state["tail_len"] -= len(tail[0])
-                dropped = tail.popleft()
-                if spill is None and not opener_called:
-                    opener_called = True
-                    if spill_opener is not None:
-                        opened = spill_opener()
-                        if opened is not None:
-                            spill, state["spill_path"], spill_abs = opened
-                if spill is None:
-                    continue
-                try:
-                    spill.write(dropped)
-                    spill.flush()  # join 超时也能从盘上读到已产出部分
-                except OSError:
-                    _abandon_spill(spill, spill_abs, state)
-                    spill = None
-                    spill_abs = None
-                    continue
-                spill_bytes += len(dropped)
-                if spill_bytes > BASH_SPILL_MAX_FILE_BYTES:
-                    _abandon_spill(spill, spill_abs, state)
-                    spill = None
-                    spill_abs = None
-    if spill is not None:
-        try:
-            spill.close()
-        except OSError:
-            pass
+
+def _output_truncated(state: dict) -> bool:
+    return state["total"] > state["head_len"] + state["tail_len"]
+
+
+def _retained_output(state: dict) -> str:
+    return "".join(state["head"]) + "".join(state["tail"])
 
 
 def _compose_capped(state: dict, label: str) -> str:
     head_len = state["head_len"]
-    if state["total"] <= head_len:
-        return "".join(state["head"])
+    if not _output_truncated(state):
+        return _retained_output(state)
     dropped = state["total"] - head_len - state["tail_len"]
     omit = f"[{label}: 中间省略 {dropped} chars"
     spill_rel = state.get("spill_path")
@@ -743,13 +801,26 @@ def mount_access(p: Path, mounts: list[tuple[Path, str]]) -> str | None:
     return best
 
 
+def _protected_search_root(path: Path) -> bool:
+    real = _realpath_str(path)
+    return paths.is_code_mode_private_path(real) or is_scoped_trust_path(real)
+
+
+def _grep_result(header: str, hits: list[str], partial_note: str = "") -> NativeToolResult:
+    body = "\n".join([*hits, partial_note] if partial_note else hits)
+    display = (header + "\n" if header else "") + (body or "(no matches)")
+    if partial_note == "... (truncated)":
+        body = "\n".join([*hits, "... (truncated — narrow the pattern or pass a smaller root=)"])
+    return NativeToolResult(body, display, data_partial=bool(partial_note))
+
+
 def _grep_via_rg(
     pattern: str, search_root: Path, max_hits: int, include_ignored: bool, context: int = 0
-) -> list[str] | None:
+) -> tuple[list[str], str] | None:
     """Delegate grep_files' search to ripgrep when it is on PATH.
 
-    Returns ``rel:line:text`` hit lines (with a trailing ``... (truncated)``
-    marker when capped), or ``None`` when rg is unavailable or failed — the
+    Returns ``rel:line:text`` hit lines and a separate truncation notice,
+    or ``None`` when rg is unavailable or failed — the
     caller then runs its Python walk, which re-reports a genuinely invalid
     pattern as ``[error] invalid regex`` itself.
 
@@ -764,6 +835,12 @@ def _grep_via_rg(
     slow/huge tree still hits the GLOB_TIME_BUDGET_S wall instead of
     blocking the tool call forever.
     """
+    # Search roots above a private ledger must use the directory walk, which
+    # prunes each protected tree before opening its files.
+    projects = Path(str(paths.home().resolve() / "projects").casefold())
+    root = Path(_realpath_str(search_root).casefold())
+    if projects.is_relative_to(root) or root.parent == projects:
+        return None
     rg = shutil.which("rg")
     if not rg:
         return None
@@ -796,31 +873,52 @@ def _grep_via_rg(
     except OSError:
         return None
     assert proc.stdout is not None
-    lines: queue.Queue[str | None] = queue.Queue()
+    lines: queue.Queue[str | None] = queue.Queue(maxsize=16)
+    stop = threading.Event()
+    pipe = proc.stdout
+
+    def _enqueue(line: str | None) -> None:
+        while not stop.is_set():
+            try:
+                lines.put(line, timeout=0.05)
+                return
+            except queue.Full:
+                continue
 
     def _pump() -> None:
-        try:
-            for raw in proc.stdout:  # type: ignore[union-attr]
-                lines.put(raw)
-        finally:
-            lines.put(None)
+        with pipe:
+            try:
+                for raw in pipe:
+                    _enqueue(raw)
+                    if stop.is_set():
+                        break
+            finally:
+                _enqueue(None)
 
     threading.Thread(target=_pump, daemon=True).start()
     hits: list[str] = []
     match_count = 0
     truncated = False
     t0 = time.monotonic()
+    execution = native_execution.get()
+    reached_eof = False
     try:
         while True:
-            try:
-                raw = lines.get(timeout=max(0.05, GLOB_TIME_BUDGET_S - (time.monotonic() - t0)))
-            except queue.Empty:
-                hits.append(
-                    f"... (search budget exhausted after {time.monotonic() - t0:.1f}s — "
+            elapsed = time.monotonic() - t0
+            remaining = GLOB_TIME_BUDGET_S - elapsed
+            if remaining <= 0:
+                return hits, (
+                    f"... (search budget exhausted after {elapsed:.1f}s — "
                     "narrow the pattern or pass a smaller root=)"
                 )
-                return hits
+            if execution is not None:
+                remaining = min(remaining, execution.remaining(), 0.05)
+            try:
+                raw = lines.get(timeout=remaining)
+            except queue.Empty:
+                continue
             if raw is None:
+                reached_eof = True
                 break
             try:
                 obj = json.loads(raw)
@@ -851,16 +949,23 @@ def _grep_via_rg(
                     truncated = True
                     break
     finally:
-        proc.kill()
-        proc.wait()
+        stop.set()
+        if not reached_eof:
+            proc.kill()
+        try:
+            proc.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
     if proc.returncode not in (0, 1) and not hits:
         # rc 2: rg-level error (unreadable root, or a Python-only regex
         # construct like lookahead that Rust's regex cannot compile) — let
         # the Python walk decide what the right error/result is.
         return None
-    if truncated:
-        hits.append("... (truncated)")
-    return hits
+    partial_note = "... (truncated)" if truncated else ""
+    if not truncated and proc.returncode not in (0, 1):
+        partial_note = "... (search interrupted — narrow the pattern or pass a smaller root=)"
+    return hits, partial_note
 
 
 def build_builtin_tools(
@@ -911,7 +1016,7 @@ def build_builtin_tools(
     base_dir = ws_root
     if primary_path:
         cand = Path(primary_path).expanduser()
-        if cand.is_dir():
+        if cand.is_dir() and not paths.is_code_mode_private_path(_realpath_str(cand)):
             base_dir = cand
 
     # Mounts only for _path_denied extra_roots — the session workspace is
@@ -924,8 +1029,31 @@ def build_builtin_tools(
         base_dir, mount_roots, ws_root, mounts, session_id, _observe,
     )
     glob_files, grep_files = _build_search_tools(base_dir, mount_roots, ws_root)
-    bash = _build_shell_tool(base_dir, mount_roots, ws_root, _observe, session_env=session_env)
+    bash = _build_shell_tool(base_dir, mount_roots, ws_root, mounts, _observe, session_env=session_env)
     return [read_file, write_file, glob_files, grep_files, edit_file, bash]
+
+
+def _native_write_diff(p: Path, path: str, content: str) -> dict | None:
+    from ..editdiff import MAX_BYTES, make_edit_diff
+
+    before = None
+    before_partial = False
+    try:
+        if p.is_file():
+            with p.open("rb") as source:
+                previous = source.read(MAX_BYTES + 1)
+            if b"\0" in previous:
+                return None
+            before_partial = len(previous) > MAX_BYTES
+            before = previous[:MAX_BYTES].decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    after = content.encode("utf-8")
+    diff = make_edit_diff("add" if before is None else "overwrite", path, before,
+                          after[:MAX_BYTES].decode("utf-8", errors="replace"))
+    if diff and (before_partial or len(after) > MAX_BYTES):
+        diff["truncated"] = True
+    return diff
 
 
 def _build_file_tools(
@@ -946,8 +1074,8 @@ def _build_file_tools(
             "只读目录仅供 read_file / grep_files / glob_files 参考；"
             "如需修改请让用户将其改为读写挂载。")
 
-    @tool
-    def read_file(path: str, offset: int = 1, limit: int = 0) -> str:
+    @native_tool
+    def read_file(path: str, offset: int = 1, limit: int = 0) -> NativeToolResult:
         """Read a UTF-8 text file. Relative paths resolve against the session
         working directory. ``offset`` (1-based line number) and ``limit`` (max
         line count) paginate long files; without them a file longer than 2000
@@ -962,55 +1090,66 @@ def _build_file_tools(
         try:
             p = _ws(base_dir, path)
             if _path_denied(p, base_dir, mount_roots, ws_root):
-                return _deny_msg(path)
-            start = max(int(offset), 1) - 1
-            cap = READ_HARD_MAX_LINES if limit else READ_MAX_LINES
-            take = min(max(int(limit), 1), cap) if limit else READ_MAX_LINES
-            # 窗口行（已去行尾 \n）；chars 按原始行（含 \n）计，等于旧行为的
-            # len(text)。window_done 之后只计数不保留——total 需要 EOF。
-            lines: list[str] = []
-            chars = 0
-            ends_nl = False
-            window_done = False
-            last_i = -1
-            with _path_rw_lock(p).read_guard(), p.open(
-                "r", encoding="utf-8", errors="replace"
-            ) as fh:
-                for last_i, raw in enumerate(fh):
-                    if last_i < start:
-                        continue
-                    if window_done:
-                        continue  # 只计数
-                    if lines and chars + len(raw) > READ_MAX_CHARS:
-                        # Char guard（一条巨行会顶穿行数帽）：整行切，至少保一行
-                        window_done = True
-                        continue
-                    ends_nl = raw.endswith("\n")
-                    lines.append(raw[:-1] if ends_nl else raw)
-                    chars += len(raw)
-                    if len(lines) >= take:
-                        window_done = True
-            total = last_i + 1
-        except FileNotFoundError:
-            return f"[error] file not found: {path}"
-        except OSError as e:
-            return f"[error] cannot read {path}: {type(e).__name__}: {e}"
-        # Fast path — small file, no pagination: byte-identical to the
-        # pre-pagination behaviour (raw text, trailing newline included).
-        if offset <= 1 and not limit and total <= READ_MAX_LINES and chars <= READ_MAX_CHARS:
-            return "\n".join(lines) + ("\n" if lines and ends_nl else "") + _observe(p)
-        if start >= total:
-            return f"[error] offset {offset} is beyond the end of the file ({total} lines)"
+                return native_failure(_deny_msg(path))
+        except (OSError, RuntimeError, ValueError) as exc:
+            return native_failure(f"[error] cannot resolve {path}: {type(exc).__name__}: {exc}")
+        start = max(int(offset), 1) - 1
+        cap = READ_HARD_MAX_LINES if limit else READ_MAX_LINES
+        requested = max(int(limit), 1) if limit else READ_MAX_LINES
+        take = min(requested, cap)
+        # Keep only the requested window but count the rest for the pagination note.
+        lines: list[str] = []
+        chars = 0
+        ends_nl = False
+        window_done = False
+        last_i = -1
+        with _path_rw_lock(p).read_guard():
+            check_native_guard()
+            try:
+                with p.open("r", encoding="utf-8", errors="replace") as fh:
+                    for last_i, raw in enumerate(fh):
+                        if last_i % 128 == 0:
+                            check_native_budget()
+                        if last_i < start or window_done:
+                            continue
+                        if lines and chars + len(raw) > READ_MAX_CHARS:
+                            window_done = True
+                            continue
+                        ends_nl = raw.endswith("\n")
+                        lines.append(raw[:-1] if ends_nl else raw)
+                        chars += len(raw)
+                        if len(lines) >= take:
+                            window_done = True
+            except FileNotFoundError:
+                return native_failure(f"[error] file not found: {path}")
+            except (OSError, ValueError) as exc:
+                return native_failure(f"[error] cannot read {path}: {type(exc).__name__}: {exc}")
+        total = last_i + 1
         body = "\n".join(lines)
-        if start + len(lines) < total:
-            body += (
-                f"\n... (lines {start + 1}-{start + len(lines)} of {total} — "
-                f"pass offset={start + len(lines) + 1} to continue)"
-            )
-        return body + _observe(p)
+        original_text = body + ("\n" if lines and ends_nl else "")
+        # Preserve the legacy fast path, including a final newline and empty files.
+        if offset <= 1 and not limit and total <= READ_MAX_LINES and chars <= READ_MAX_CHARS:
+            return NativeToolResult(original_text, original_text + _observe(p))
+        if start >= total:
+            return native_failure(f"[error] offset {offset} is beyond the end of the file ({total} lines)")
+        next_offset = start + len(lines) + 1 if start + len(lines) < total else None
+        note = (
+            f"\n... (lines {start + 1}-{start + len(lines)} of {total} — "
+            f"pass offset={next_offset} to continue)"
+            if next_offset is not None else ""
+        )
+        partial = next_offset is not None and (not limit or len(lines) < requested)
+        value = original_text
+        if len(value) > READ_MAX_CHARS:
+            # The ordinary tool has always shown one full line, even if oversized.
+            value = value[:READ_MAX_CHARS] + "\n... (line exceeds character limit)"
+            partial = True
+        if partial and note:
+            value = value.rstrip("\n") + note
+        return NativeToolResult(value, body + note + _observe(p), data_partial=partial, next_offset=next_offset)
 
-    @tool
-    def write_file(path: str, content: str) -> str:
+    @native_tool
+    def write_file(path: str, content: str) -> NativeToolResult:
         """Write text content to a file (overwrite). Relative paths resolve
         against the session working directory.
 
@@ -1019,21 +1158,29 @@ def _build_file_tools(
         parent) returns an ``[error]`` tool result so the agent can react,
         instead of crashing the whole turn.
         """
-        p = _ws(base_dir, path)
-        if _path_denied(p, base_dir, mount_roots, ws_root):
-            return _deny_msg(path)
-        if mount_access(p, mounts) == "ro":
-            return _ro_write_msg(path)
         try:
-            with _path_rw_lock(p).write_guard():
+            p = _ws(base_dir, path)
+            if _path_denied(p, base_dir, mount_roots, ws_root):
+                return native_failure(_deny_msg(path))
+            if mount_access(p, mounts) == "ro":
+                return native_failure(_ro_write_msg(path))
+            bytes_written = len(content.encode("utf-8"))
+        except (OSError, RuntimeError, ValueError) as e:
+            return native_failure(f"[error] cannot write {path}: {type(e).__name__}: {e}")
+        with _path_rw_lock(p).write_guard():
+            check_native_guard()
+            diff = _native_write_diff(p, path, content) if native_execution.get() is not None else None
+            try:
                 _baseline_snapshot(p, session_id)
+                check_native_guard()
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _atomic_write_text(p, content)
-        except OSError as e:
-            return f"[error] cannot write {p}: {type(e).__name__}: {e}"
-        # ``_code_marker`` before the discovery notes, like bash's image marker:
-        # it describes THIS call's effect, the notes are a side-channel.
-        return f"wrote {len(content)} bytes to {p}" + _code_marker(p, "write") + _observe(p)
+            except OSError as e:
+                return native_failure(f"[error] cannot write {p}: {type(e).__name__}: {e}")
+            marker = _code_marker(p, "write")
+        # Effects consume the marker, while Python receives only the write receipt.
+        display = f"wrote {len(content)} bytes to {p}" + marker + _observe(p)
+        return NativeToolResult({"path": path, "bytes_written": bytes_written}, display, diff=diff)
 
     @tool
     def edit_file(path: str, old: str, new: str) -> str:
@@ -1101,8 +1248,8 @@ def _build_search_tools(
             f"directories (working dir/mounted dirs: {avail})",
             f"[error] root {root!r} 不在本会话的可达目录内（工作目录/挂载目录：{avail}）")
 
-    @tool
-    def glob_files(pattern: str, root: str = "", include_ignored: bool = False) -> str:
+    @native_tool
+    def glob_files(pattern: str, root: str = "", include_ignored: bool = False) -> NativeToolResult:
         """Glob files under the session working directory (recursive), or
         under an explicit ``root`` (must be the workspace or a mounted
         context dir — use ``root`` to search a mounted folder). Returns a
@@ -1116,20 +1263,21 @@ def _build_search_tools(
         match caps, dependency dirs already pruned."""
         import fnmatch
 
+        check_native_guard()
         try:
             search_root = base_dir
             if (root or "").strip():
                 resolved = _resolve_search_root(root)
                 if isinstance(resolved, str):
-                    return resolved
+                    return native_failure(resolved)
                 search_root = resolved
             if not search_root.is_dir():
-                return f"[error] workspace is not a directory: {search_root}"
+                return native_failure(f"[error] workspace is not a directory: {search_root}")
             guarded = _fs_root_guard(search_root)
             if guarded:
-                return guarded
-            if is_scoped_trust_path(_realpath_str(search_root)):
-                return _deny_msg(str(search_root))
+                return native_failure(guarded)
+            if _protected_search_root(search_root):
+                return native_failure(_deny_msg(str(search_root)))
             policy = _deny_policy(base_dir, mount_roots, ws_root)
             hits: list[str] = []
             truncated = False
@@ -1138,6 +1286,7 @@ def _build_search_tools(
             _dirs_seen = 0
             try:
                 for r, dirs, files in os.walk(search_root):
+                    check_native_budget()
                     _dirs_seen += 1
                     if _dirs_seen > GLOB_MAX_DIRS or time.monotonic() - _t0 > GLOB_TIME_BUDGET_S:
                         truncated = True
@@ -1177,7 +1326,8 @@ def _build_search_tools(
                         break
             except (OSError, ValueError) as e:
                 if not hits:
-                    return f"[error] glob failed: {type(e).__name__}: {e}"
+                    return native_failure(f"[error] glob failed: {type(e).__name__}: {e}")
+                budget_note = f"... (search interrupted: {type(e).__name__})"
             hits.sort()
             header = f"(root: {search_root})\n" if str(search_root) != str(base_dir) else ""
             out = header + "\n".join(hits)
@@ -1185,18 +1335,24 @@ def _build_search_tools(
                 out += f"\n... (truncated at {GLOB_MAX_HITS} matches)"
             if budget_note:
                 out += f"\n{budget_note}"
-            return out or "(no matches)"
+            value = "\n".join(hits)
+            if truncated or budget_note:
+                notice = budget_note or f"... (truncated at {GLOB_MAX_HITS} matches — narrow the pattern or root=)"
+                value = "\n".join(filter(None, (value, notice)))
+            return NativeToolResult(value, out or "(no matches)", data_partial=truncated or bool(budget_note))
+        except NativeBudgetExpired:
+            raise
         except Exception as e:  # noqa: BLE001 — last-resort guard: never raise
-            return f"[error] glob failed: {type(e).__name__}: {e}"
+            return native_failure(f"[error] glob failed: {type(e).__name__}: {e}")
 
-    @tool
+    @native_tool
     def grep_files(
         pattern: str,
         max_hits: int = 50,
         root: str = "",
         include_ignored: bool = False,
         context: int = 0,
-    ) -> str:
+    ) -> NativeToolResult:
         """Grep (regex) files under the session working directory (recursive),
         or under an explicit ``root`` (must be the workspace or a mounted
         context dir — use ``root`` to search a mounted folder). Returns
@@ -1211,46 +1367,46 @@ def _build_search_tools(
         ``context=N`` (0–10) includes N surrounding lines per hit (like
         ``rg -C`` / ``grep -C``), marked ``file:line-:text`` — read code
         around a hit directly here instead of a follow-up bash call."""
-        import re
-
+        check_native_guard()
         try:
             rx = re.compile(pattern)
         except re.error as e:
-            return f"[error] invalid regex {pattern!r}: {e}"
+            return native_failure(f"[error] invalid regex {pattern!r}: {e}")
         try:
             search_root = base_dir
             if (root or "").strip():
                 resolved = _resolve_search_root(root)
                 if isinstance(resolved, str):
-                    return resolved
+                    return native_failure(resolved)
                 search_root = resolved
             if not search_root.is_dir():
-                return f"[error] workspace is not a directory: {search_root}"
+                return native_failure(f"[error] workspace is not a directory: {search_root}")
             guarded = _fs_root_guard(search_root)
             if guarded:
-                return guarded
-            if is_scoped_trust_path(_realpath_str(search_root)):
-                return _deny_msg(str(search_root))
+                return native_failure(guarded)
+            if _protected_search_root(search_root):
+                return native_failure(_deny_msg(str(search_root)))
             header = f"(root: {search_root})" if str(search_root) != str(base_dir) else ""
             ctx_n = max(0, min(10, int(context or 0)))
             rg_hits = _grep_via_rg(pattern, search_root, max_hits, include_ignored, ctx_n)
             if rg_hits is not None:
-                body = "\n".join(rg_hits) or "(no matches)"
-                return (header + "\n" + body) if header else body
+                hits, partial_note = rg_hits
+                return _grep_result(header, hits, partial_note)
             # --- Python fallback (no rg on PATH, or rg failed) ---
             policy = _deny_policy(base_dir, mount_roots, ws_root)
             out: list[str] = []
             _t0 = time.monotonic()
             _dirs_seen = 0
+            match_count = 0
             for r, dirs, files in os.walk(search_root):
+                check_native_budget()
                 _dirs_seen += 1
                 if _dirs_seen > GLOB_MAX_DIRS or time.monotonic() - _t0 > GLOB_TIME_BUDGET_S:
-                    out.append(
+                    return _grep_result(
+                        header, out,
                         f"... (search budget exhausted after {_dirs_seen} dirs / "
-                        f"{time.monotonic() - _t0:.1f}s — narrow the pattern or pass a "
-                        "smaller root=)"
+                        f"{time.monotonic() - _t0:.1f}s — narrow the pattern or pass a smaller root=)",
                     )
-                    return (header + "\n" if header else "") + "\n".join(out)
                 # Prune hard-denied directories (master-plan §2.3) and —
                 # unless the caller opted in — dependency/build dirs.
                 dirs[:] = [
@@ -1260,6 +1416,7 @@ def _build_search_tools(
                     and not policy.denied(Path(r) / d)
                 ]
                 for name in files:
+                    check_native_budget()
                     f = Path(r) / name
                     # Symlinks can point outside the root (rg never follows
                     # them either); regular files inherit the directory's
@@ -1279,11 +1436,10 @@ def _build_search_tools(
                     text = data.decode("utf-8", errors="ignore")
                     all_lines = text.splitlines()
                     emitted: set[int] = set()
-                    hits_in_file = 0
                     for i, line in enumerate(all_lines, 1):
                         if not rx.search(line):
                             continue
-                        hits_in_file += 1
+                        match_count += 1
                         # context 窗口（rg -C 语义）：前后各 ctx_n 行，
                         # 行号带 "-" 与 match 区分；连续命中的窗口自然合并
                         lo = max(1, i - ctx_n)
@@ -1294,13 +1450,13 @@ def _build_search_tools(
                             emitted.add(j)
                             mark = "" if j == i else "-"
                             out.append(f"{f.relative_to(search_root)}:{j}{mark}:{all_lines[j - 1]}")
-                        if hits_in_file >= max_hits:
-                            out.append("... (truncated)")
-                            return (header + "\n" if header else "") + "\n".join(out)
-            body = "\n".join(out) or "(no matches)"
-            return (header + "\n" + body) if header else body
+                        if match_count >= max_hits:
+                            return _grep_result(header, out, "... (truncated)")
+            return _grep_result(header, out)
+        except NativeBudgetExpired:
+            raise
         except Exception as e:  # noqa: BLE001 — last-resort guard: never raise
-            return f"[error] grep failed: {type(e).__name__}: {e}"
+            return native_failure(f"[error] grep failed: {type(e).__name__}: {e}")
 
     return glob_files, grep_files
 
@@ -1309,6 +1465,7 @@ def _build_shell_tool(
     base_dir: Path,
     mount_roots: list[Path],
     ws_root: Path,
+    mounts: list[tuple[Path, str]],
     _observe: Callable[[Path], str],
     *,
     session_env: dict[str, str] | None = None,
@@ -1316,8 +1473,8 @@ def _build_shell_tool(
     shell_env = allowed_env(session_env)
     private_values = tuple(sorted({value for value in shell_env.values() if value}, key=len, reverse=True))
 
-    @tool
-    def bash(command: str, timeout: int = 30) -> str:
+    @native_tool
+    def bash(command: str, timeout: int = 30) -> NativeToolResult:
         """Run a shell command with the session working directory (the primary
         context folder when one is set) as cwd. Returns stdout+stderr, capped
         head+tail（超预算中间段省略计数；stdout 的被省略中间段会存入工作目录
@@ -1342,7 +1499,7 @@ def _build_shell_tool(
         # dynamically built paths bypass this; full bash policy is TBD.
         from pathlib import Path as _P
 
-        notes: list[str] = []
+        observe_candidates: list[Path] = []
         for tok in command.split():
             tok = tok.strip("'\"`;|&")
             if not tok or not (tok.startswith("/") or tok.startswith("~")):
@@ -1354,13 +1511,11 @@ def _build_shell_tool(
             if _is_user_rc(candidate):
                 continue
             if _path_denied(candidate, base_dir, mount_roots, ws_root):
-                return _deny_msg(tok)
+                return native_failure(_deny_msg(tok))
             # Project discovery: a repo reached only by absolute path in a bash
             # command is exactly the 2026-09-17 case (git clone into a repo the
             # agent had scaffolded) — it must become visible in this same turn.
-            n = _observe(candidate)
-            if n and n not in notes:
-                notes.append(n)
+            observe_candidates.append(candidate)
         cwd = str(base_dir) if base_dir.is_dir() else None
         # Snapshot workspace images so we can detect pictures the command
         # generates (e.g. matplotlib savefig) and surface them inline in the
@@ -1390,57 +1545,61 @@ def _build_shell_tool(
             # bash 原样执行。要求沙箱但不可用 → fail-closed 拒绝，绝不静默降级。
             from .sandbox import SandboxUnavailable, sandbox_cwd, wrap_argv
 
-            try:
-                _argv = wrap_argv([user_shell, "-lc", effective_command], cwd)
-            except SandboxUnavailable as _sbx:
-                return f"[error] sandbox required but unavailable: {_sbx}"
+            argv = wrap_argv([user_shell, "-lc", effective_command], cwd)
+            child_cwd = sandbox_cwd(cwd)
+            child_env = build_child_env(shell_env) if shell_env else build_child_env()
+        except SandboxUnavailable as exc:
+            return native_failure(f"[error] sandbox required but unavailable: {exc}")
+        except (OSError, ValueError) as exc:
+            return native_failure(f"[error] cannot prepare command: {type(exc).__name__}: {exc}")
+        check_native_guard()
+        execution = native_execution.get()
+        started_at = time.monotonic()
+        deadline = started_at + max(0, timeout)
+        if execution is not None:
+            deadline = min(deadline, execution.deadline)
+        try:
             proc = subprocess.Popen(
-                _argv,
-                cwd=sandbox_cwd(cwd),
-                env=build_child_env(shell_env),
+                argv,
+                cwd=child_cwd,
+                env=child_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                start_new_session=True,
             )
-        except OSError as e:
-            return f"[error] cannot execute: {type(e).__name__}: {e}"
-        # 流式 head+tail 采集（预算见 _drain_pipe 上方注释）：state 先建好
-        # 再起读线程，原地更新；join 超时（孙进程握管道）也拿得到部分快照。
-        # stdout 的被丢弃中间段懒落盘到 base_dir/.ginno-bash-out/（短命令
-        # 零残留），stderr 不落盘（预算小、价值低）。
-        so = {
-            "head": [], "tail": deque(), "head_len": 0,
-            "tail_len": 0, "total": 0, "spill_path": None,
-        }
+        except (OSError, ValueError) as exc:
+            return native_failure(f"[error] cannot execute: {type(exc).__name__}: {exc}")
+
+        def open_stdout_spill():
+            spill_dir = base_dir / BASH_SPILL_DIR
+            if (
+                cwd is None
+                or mount_access(spill_dir, mounts) == "ro"
+                or _path_denied(spill_dir, base_dir, mount_roots, ws_root)
+            ):
+                return None
+            return _open_spill(base_dir)
+
+        so = {"head": [], "tail": deque(), "head_len": 0, "tail_len": 0, "total": 0}
         se = {"head": [], "tail": deque(), "head_len": 0, "tail_len": 0, "total": 0}
-        spill_opener = (lambda: _open_spill(base_dir)) if cwd else None
-        readers = [
-            threading.Thread(
-                target=_drain_pipe,
-                args=(proc.stdout, BASH_OUT_HEAD, BASH_OUT_TAIL, so, spill_opener),
-                kwargs={"private_values": private_values},
-                daemon=True,
-            ),
-            threading.Thread(
-                target=_drain_pipe,
-                args=(proc.stderr, BASH_ERR_HEAD, BASH_ERR_TAIL, se),
-                kwargs={"private_values": private_values},
-                daemon=True,
-            ),
-        ]
-        for t in readers:
-            t.start()
-        timed_out = False
+        stdout = _CappedOutput(BASH_OUT_HEAD, BASH_OUT_TAIL, so, open_stdout_spill, private_values=private_values)
+        stderr = _CappedOutput(BASH_ERR_HEAD, BASH_ERR_TAIL, se, private_values=private_values)
         try:
-            rc = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            proc.kill()
-            rc = proc.wait()
-        for t in readers:
-            t.join(10)
+            completion = collect_foreground(
+                proc, stdout.feed, stderr.feed, deadline,
+                execution.cancelled if execution is not None else None,
+            )
+        except OSError as exc:
+            return native_failure(
+                f"[error] cannot collect shell result: {type(exc).__name__}: {exc}", uncertain=True,
+            )
+        finally:
+            stdout.finish()
+            stderr.finish()
+        if execution is not None and execution.cancelled.is_set():
+            return native_failure("[error] foreground command cancelled", uncertain=completion.uncertain)
+        timed_out = completion.timed_out
+        rc = completion.exit_code
         out = (
             f"[exit {rc}]\n{_compose_capped(so, 'stdout')}"
             f"\n--- stderr ---\n{_compose_capped(se, 'stderr')}"
@@ -1451,11 +1610,30 @@ def _build_shell_tool(
         if hint:
             out += f"\n{hint}"
         if timed_out:
-            out = f"[timeout after {timeout}s — partial output kept]\n{out}"
+            applied_timeout = timeout if execution is None else min(timeout, deadline - started_at)
+            out = f"[timeout after {applied_timeout:g}s — partial output kept]\n{out}"
         if cwd:
             new_imgs = diff_images(img_before, snapshot_images(base_dir))
             if new_imgs:
                 out += "\n" + encode_images_marker(new_imgs)
-        return out + "".join(notes)
+        result: BashReceipt = {
+            "exit_code": rc,
+            "stdout": _retained_output(so),
+            "stderr": _retained_output(se),
+            "timed_out": timed_out,
+            "stdout_truncated": _output_truncated(so) or completion.uncertain,
+            "stderr_truncated": _output_truncated(se) or completion.uncertain,
+        }
+        if spill_ref := so.get("spill_path"):
+            result["stdout_ref"] = spill_ref
+        error = None
+        if completion.uncertain:
+            error = "[error] foreground command completion could not be confirmed"
+            out = f"{error}\n{out}"
+        notes = dict.fromkeys(_observe(candidate) for candidate in observe_candidates)
+        return NativeToolResult(
+            result, out + "".join(notes), error=error, uncertain=completion.uncertain,
+            data_partial=timed_out or result["stdout_truncated"] or result["stderr_truncated"],
+        )
 
     return bash

@@ -802,3 +802,23 @@ export async function dismissLastwords(sessionId: string, recoveryId?: string) {
     body: JSON.stringify({ session_id: sessionId, recovery_id: recoveryId, dismiss: true }),
   });
 }
+
+export type CodeModeRunDetail = import("@/components/chat/blocks/types").CodeModeHeader & {
+  parentToolCallId: string;
+  code: string;
+  effectiveCode?: string;
+  innerCalls: import("@/components/chat/blocks/types").CodeModeStep[];
+  result?: string;
+  error?: string;
+};
+
+const codeModeReads = new Map<string, Promise<CodeModeRunDetail>>();
+
+export function getCodeModeRun(sessionId: string, runId: string) {
+  const url = `${BASE}/sessions/${encodeURIComponent(sessionId)}/code-mode/runs/${encodeURIComponent(runId)}`;
+  const inFlight = codeModeReads.get(url);
+  if (inFlight) return inFlight;
+  const request = jsonStrict<CodeModeRunDetail>(url, { cache: "no-store" }).finally(() => codeModeReads.delete(url));
+  codeModeReads.set(url, request);
+  return request;
+}

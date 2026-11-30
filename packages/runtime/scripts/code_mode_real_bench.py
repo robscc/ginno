@@ -1,18 +1,10 @@
 #!/usr/bin/env python3
-"""Code Mode 真实 Ginno 对比基准（magpie qwen3.8-flash，真实 LLM）。
+"""Compare Ginno's direct tools and native Code Mode on the same local task.
 
-用真实 Ginno agent（ginno exec 隔离模式，源码含 repl 接入）跑同一任务两 case：
-  A traditional：逐步独立工具调用（搜索→读→改→跑检查）
-  B code-mode  ：用 repl 工具一段 Python 编排一次完成，return-only
-
-从 ginno exec 的 stream-json 解析真实数据：
-  - 往返次数 = assistant 事件数（每个 message.end 一条）
-  - 工具调用数 = tool_use 块总数
-  - 累计输入 tokens = 各 turn input_tokens 之和（真实成本驱动：每 turn 重读上下文）
-  - 累计输出 tokens = 各 turn output_tokens 之和
-
-env：GINNO_EXEC_BASE_URL/API_KEY/MODEL（magpie），GINNO_CODE_MODE=1（启 repl）。
-复跑：uv run --directory packages/runtime python scripts/code_mode_real_bench.py
+Use GINNO_EXEC_BASE_URL, GINNO_EXEC_API_KEY and GINNO_EXEC_MODEL to choose the
+provider. Each case uses a fresh workspace and settings directory. Token totals
+and accounted model requests come from that session's per-request usage ledger.
+Unreported provider usage and transport retries are outside this count.
 """
 
 from __future__ import annotations
@@ -25,16 +17,13 @@ import tempfile
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parents[1]
-BENCH_ENV = Path("/Users/chenchuansong/workspace/workbuddy-bench/.env")
-MODEL = "qwen-token-plan/qwen3.8-flash"
-BASE_URL = "http://127.0.0.1:3425/v1"
-
-
-def magpie_key() -> str:
-    for ln in BENCH_ENV.read_text().splitlines():
-        if ln.startswith("GLM_ZHIPU_API_KEY="):
-            return ln.split("=", 1)[1].strip()
-    raise SystemExit("magpie key not found in workbuddy-bench/.env")
+PROMPT = (
+    "把 src/retry.py 里 retryPolicy 的 maxAttempts 从 3 改成 5，"
+    "然后运行 `python3 check.py` 确认通过。最后简短汇总。"
+)
+USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
+)
 
 
 def make_fixture(root: Path) -> None:
@@ -42,127 +31,126 @@ def make_fixture(root: Path) -> None:
     src.mkdir(parents=True, exist_ok=True)
     (src / "retry.py").write_text(
         "def retryPolicy():\n    config = {\n        'maxAttempts': 3,\n"
-        "        'backoff': 2,\n    }\n    return config\n"
+        "        'backoff': 2,\n    }\n    return config\n",
+        encoding="utf-8",
     )
-    for i in range(int(os.environ.get('CM_NOISE', '12'))):
+    for i in range(int(os.environ.get("CM_NOISE", "12"))):
         (src / f"mod_{i}.py").write_text(
             f"# module {i}\nfrom retry import retryPolicy\n"
-            f"def handler_{i}():\n    return retryPolicy()['maxAttempts'] * {i}\n"
+            f"def handler_{i}():\n    return retryPolicy()['maxAttempts'] * {i}\n",
+            encoding="utf-8",
         )
     (root / "check.py").write_text(
-        "import sys\nsys.path.insert(0, 'src')\nfrom retry import retryPolicy\n"
+        "import os\nimport sys\nfrom pathlib import Path\n"
+        "sys.path.insert(0, 'src')\nfrom retry import retryPolicy\n"
         "n = retryPolicy()['maxAttempts']\n"
         "assert n == 5, f'maxAttempts={n}, expected 5'\n"
-        "for i in range(int(__import__('os').environ.get('CM_CHECKLINES','30'))):\n    print(f'check_case_{i} PASSED ' + 'x'*40)\n"
-        "print('==== ALL CHECKS PASSED ====')\n"
+        "for i in range(int(os.environ.get('CM_CHECKLINES', '30'))):\n"
+        "    print(f'check_case_{i} PASSED ' + 'x' * 40)\n"
+        "Path('check.ok').write_text(str(n), encoding='utf-8')\n"
+        "print('==== ALL CHECKS PASSED ====')\n",
+        encoding="utf-8",
     )
 
 
-PROMPT_A = (
-    "把 src/retry.py 里 retryPolicy 的 maxAttempts 从 3 改成 5，然后运行 "
-    "`python check.py` 确认通过。请逐步用独立的工具调用完成：先 grep_files 搜索定位、"
-    "再 read_file 读文件、再 edit_file 编辑、再 bash 跑 check.py。每一步用单独的工具调用，"
-    "不要用 repl。最后简短汇总。"
-)
-PROMPT_B = (
-    "把 src/retry.py 里 retryPolicy 的 maxAttempts 从 3 改成 5，然后运行 "
-    "`python check.py` 确认通过。请使用 repl 工具：写一段 Python 编排代码，一次性完成 "
-    "grep_files 搜索→read_file→edit_file→bash 跑 check.py→复核，中间结果留在代码里，"
-    "只 return 一个小摘要（改了哪个文件、是否通过）。不要用多次独立工具调用。"
-)
-
-
-def run_case(name: str, prompt: str, key: str) -> dict:
-    with tempfile.TemporaryDirectory(prefix=f"cm-real-{name}-") as td:
-        root = Path(td)
-        make_fixture(root)
-        env = dict(
-            os.environ,
-            GINNO_EXEC_BASE_URL=BASE_URL,
-            GINNO_EXEC_API_KEY=key,
-            GINNO_EXEC_MODEL=MODEL,
-            GINNO_CODE_MODE="1",
-            GINNO_EXEC_NO_ATTACH="1",
-        )
-        env.pop("GINNO_FAKE_LLM", None)
-        cmd = [
-            sys.executable, "-m", "ginno_runtime", "exec",
-            "--no-attach", "--no-world-state", "--cwd", str(root),
-            "--settle-timeout", "120", "--", prompt,
-        ]
-        proc = subprocess.run(
-            cmd, cwd=str(RUNTIME), env=env, capture_output=True, text=True, timeout=420
-        )
-        return parse_stream(proc.stdout, name, proc.returncode, proc.stderr)
-
-
-def parse_stream(out: str, name: str, rc: int, stderr: str) -> dict:
-    rounds = 0
-    tool_calls = 0
-    tool_names: list[str] = []
-    in_sum = out_sum = 0
-    final_text = ""
-    repl_used = False
-    for ln in out.splitlines():
-        ln = ln.strip()
-        if not ln:
-            continue
+def _json_rows(lines):
+    for line in lines:
         try:
-            ev = json.loads(ln)
+            row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if ev.get("type") == "assistant":
-            rounds += 1
-            msg = ev.get("message", {})
-            u = msg.get("usage", {}) or {}
-            in_sum += int(u.get("input_tokens") or 0)
-            out_sum += int(u.get("output_tokens") or 0)
-            for b in msg.get("content", []):
-                if b.get("type") == "tool_use":
-                    tool_calls += 1
-                    tool_names.append(b.get("name", ""))
-                    if b.get("name") == "repl":
-                        repl_used = True
-                elif b.get("type") == "text" and b.get("text", "").strip():
-                    final_text = b["text"].strip()
+        if isinstance(row, dict):
+            yield row
+
+
+def read_usage(usage_dir: Path, session_id: str | None) -> dict:
+    requests = 0
+    totals = dict.fromkeys(USAGE_FIELDS, 0)
+    if session_id:
+        for log in sorted(usage_dir.glob("requests-*.jsonl")):
+            with log.open(encoding="utf-8") as rows:
+                for row in _json_rows(rows):
+                    if row.get("session_id") != session_id or row.get("source") != "exec":
+                        continue
+                    requests += 1
+                    for field in totals:
+                        totals[field] += int(row.get(field) or 0)
+    return {"accounted_requests": requests, **totals}
+
+
+def parse_stream(out: str, name: str, rc: int, usage_dir: Path) -> dict:
+    tool_names = []
+    session_id = None
+    duration = None
+    succeeded = False
+    for event in _json_rows(out.splitlines()):
+        if event.get("type") == "assistant":
+            tool_names.extend(
+                block.get("name", "") for block in event["message"]["content"]
+                if block.get("type") == "tool_use"
+            )
+        elif event.get("type") == "result":
+            session_id = event.get("session_id")
+            duration = event.get("duration_ms")
+            succeeded = rc == 0 and not event.get("is_error")
     return {
-        "case": name, "rc": rc, "rounds": rounds, "tool_calls": tool_calls,
-        "tool_names": tool_names, "input_tokens_sum": in_sum,
-        "output_tokens_sum": out_sum, "repl_used": repl_used,
-        "final_text": final_text[:200], "stderr_tail": stderr[-300:] if rc else "",
+        "case": name,
+        "rc": rc,
+        "succeeded": succeeded,
+        "duration_ms": duration,
+        "tool_calls": len(tool_names),
+        "tool_names": tool_names,
+        "repl_used": "repl" in tool_names,
+        **read_usage(usage_dir, session_id),
     }
 
 
+def run_case(name: str, enabled: bool) -> dict:
+    with tempfile.TemporaryDirectory(prefix=f"cm-real-{name}-") as temporary:
+        base = Path(temporary)
+        workspace = base / "workspace"
+        home = base / "runtime"
+        home.mkdir(mode=0o700)
+        make_fixture(workspace)
+        (home / "settings.json").write_text(
+            json.dumps({"code_mode": {"enabled": enabled, "revision": 1}}),
+            encoding="utf-8",
+        )
+        env = {**os.environ}
+        for key in ("GINNO_FAKE_LLM", "GINNO_CODE_MODE"):
+            env.pop(key, None)
+        cmd = [
+            sys.executable, "-m", "ginno_runtime", "exec", "--no-attach",
+            "--no-world-state", "--home", str(home), "--cwd", str(workspace),
+            "--settle-timeout", "120", "--", PROMPT,
+        ]
+        proc = subprocess.run(
+            cmd, cwd=RUNTIME, env=env, capture_output=True, text=True, timeout=420,
+        )
+        result = parse_stream(proc.stdout, name, proc.returncode, home / "usage")
+        marker = workspace / "check.ok"
+        result["verified"] = result["succeeded"] and marker.is_file() and marker.read_text() == "5"
+        return result
+
+
 def main() -> None:
-    key = magpie_key()
-    print(f"model={MODEL} via magpie {BASE_URL}（真实 LLM，源码含 repl 接入）")
-    a = run_case("A-traditional", PROMPT_A, key)
-    b = run_case("B-codemode", PROMPT_B, key)
-    print("=" * 70)
-    print(f"{'指标':<26}{'A traditional':>18}{'B code-mode':>18}")
-    print(f"{'LLM 往返次数':<26}{a['rounds']:>18}{b['rounds']:>18}")
-    print(f"{'工具调用数':<26}{a['tool_calls']:>18}{b['tool_calls']:>18}")
-    print(f"{'累计输入 tokens':<26}{a['input_tokens_sum']:>18}{b['input_tokens_sum']:>18}")
-    print(f"{'累计输出 tokens':<26}{a['output_tokens_sum']:>18}{b['output_tokens_sum']:>18}")
-    print(f"{'repl 被使用':<26}{str(a['repl_used']):>18}{str(b['repl_used']):>18}")
-    print(f"{'exit code':<26}{a['rc']:>18}{b['rc']:>18}")
-    print("-" * 70)
-    print("A 工具序列:", " → ".join(a["tool_names"]))
-    print("B 工具序列:", " → ".join(b["tool_names"]))
-    print("A 汇总:", a["final_text"])
-    print("B 汇总:", b["final_text"])
-    if a["input_tokens_sum"] and b["input_tokens_sum"]:
-        save = 1 - b["input_tokens_sum"] / a["input_tokens_sum"]
-        print(f"累计输入 tokens 节省: {save:.1%}")
-    if a["stderr_tail"]:
-        print("A stderr:", a["stderr_tail"])
-    if b["stderr_tail"]:
-        print("B stderr:", b["stderr_tail"])
-    print("=" * 70)
-    Path(os.environ.get("CM_OUT", "/tmp/code_mode_real_result.json")).write_text(
-        json.dumps({"A": a, "B": b}, ensure_ascii=False, indent=2)
-    )
-    print("明细已存 /tmp/code_mode_real_result.json")
+    required = ("GINNO_EXEC_BASE_URL", "GINNO_EXEC_API_KEY", "GINNO_EXEC_MODEL")
+    missing = [name for name in required if not os.environ.get(name)]
+    if missing:
+        raise SystemExit(f"Missing settings: {', '.join(missing)}")
+    from ginno_runtime.code_mode.runner import executor_available
+
+    if not executor_available():
+        raise SystemExit("Code Mode executor unavailable")
+    report = {
+        "model": os.environ["GINNO_EXEC_MODEL"],
+        "A": run_case("traditional", False),
+        "B": run_case("code-mode", True),
+    }
+    output = Path(os.environ.get("CM_OUT", "/tmp/code_mode_real_result.json"))
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    print(f"明细已存 {output}")
 
 
 if __name__ == "__main__":

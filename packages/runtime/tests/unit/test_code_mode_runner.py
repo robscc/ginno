@@ -1,0 +1,342 @@
+"""Deterministic ledger and worker integration using an isolated Ginno home."""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+import pytest
+
+from ginno_runtime import paths
+from ginno_runtime.code_mode import runner, store
+from ginno_runtime.tools.builtin import build_builtin_tools
+from ginno_runtime.tools.native_result import NativeToolResult, invoke_native
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.skipif(os.name != "posix", reason="POSIX worker fencing"),
+]
+
+
+async def allow(name, args):
+    return {"decision": "allow", "args": args}
+
+
+async def ask(name, args):
+    return {"decision": "ask", "args": args}
+
+
+async def unexpected(*args):
+    pytest.fail("unexpected host callback")
+
+
+def cell(code, **kwargs):
+    return runner.drive(
+        **{
+            "project_slug": "project",
+            "session_id": "session",
+            "assistant_message_id": "ai",
+            "outer_call_id": "outer",
+            "origin_turn_id": "turn",
+            "timeout_s": 30,
+            "allowed_names": ["read_file", "write_file", "bash"],
+            "scope_hash": "scope",
+            "authorize": allow,
+            "invoke": unexpected,
+            "code": code,
+            **kwargs,
+        }
+    )
+
+
+def approve(result, decision="allow", **kwargs):
+    return store.accept_approval(
+        "project", "session", {**result["approval"], "decision": decision, **kwargs}
+    )
+
+
+def details(result):
+    return store.run_details("project", "session", result["run_id"])
+
+
+async def test_pure_cells_retain_heap_and_history_without_host_calls():
+    first = await cell("x = [11, 13]\nsum(x)", authorize=unexpected)
+    assert json.loads(first["content"]) == 24
+    second = await cell("x[1] - x[0]", outer_call_id="next", authorize=unexpected)
+    assert json.loads(second["content"]) == 2
+    assert details(second)["innerCalls"] == []
+    assert not store.run_details("project", "other-session", first["run_id"])
+    assert store.run_headers("project", "session", ["outer", "next", "outer"]) == {
+        "outer": first["header"],
+        "next": second["header"],
+    }
+    data = store.private_dir("project")
+    assert paths.is_code_mode_private_path(data.resolve() / "state.sqlite3")
+    assert not paths.is_code_mode_private_path(data.parent.resolve() / "sessions")
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in data.iterdir())
+    store.delete_session_runs("project", "session")
+    assert details(first) is None
+    assert store.run_headers("project", "session", ["outer"]) == {}
+
+
+async def test_assignment_before_python_error_survives():
+    failed = await cell("value = 42\n1 / 0")
+    assert json.loads(failed["content"])["error"] == "python_error"
+    next_cell = await cell("value", outer_call_id="next")
+    assert json.loads(next_cell["content"]) == 42
+
+
+async def test_duplicate_competing_stale_and_expired_approvals():
+    code = 'tool("read_file", {"path":"first"})\ntool("read_file", {"path":"second"})'
+    calls = []
+
+    async def invoke(name, args, _budget):
+        calls.append((name, args["path"]))
+        return NativeToolResult("receipt", "receipt")
+
+    first = await cell(code, authorize=ask, invoke=invoke)
+    assert calls == []
+    for wrong in (
+        {"runId": "old"},
+        {"approvalId": "old"},
+        {"innerCallId": "old"},
+        {"parentToolCallId": "old"},
+    ):
+        assert not approve(first, **wrong)
+    assert not approve(first, "other")
+    assert first == await cell(code, authorize=ask, invoke=invoke)
+    with ThreadPoolExecutor(2) as workers:
+        assert list(workers.map(lambda _: approve(first), [1, 2])) == [True, True]
+    assert not approve(first, "deny")
+    second = await cell(code, authorize=ask, invoke=invoke)
+    assert calls == [("read_file", "first")]
+    assert first["approval"]["innerCallId"] != second["approval"]["innerCallId"]
+    assert not approve(first)
+    with store.connection("project", write=True) as db:
+        db.execute(
+            "UPDATE cm_approval SET expires_at = 1 WHERE approval_id = ?",
+            (second["approval"]["approvalId"],),
+        )
+    assert not approve(second)
+    result = await cell(code, authorize=ask, invoke=invoke)
+    assert json.loads(result["content"])["error"] == "approval_expired"
+    assert calls == [("read_file", "first")]
+
+
+async def test_scope_changes_revoke_heap_and_parked_approval():
+    await cell("secret = 91\nsecret")
+    code = 'tool("read_file", {"path":"protected"})'
+    parked = await cell(code, outer_call_id="parked", authorize=ask)
+    changed = await cell("secret", outer_call_id="reset", scope_hash="revoked")
+    assert json.loads(changed["content"])["error"] == "scope_changed"
+    assert not approve(parked)
+    result = await cell("secret", outer_call_id="check", scope_hash="revoked")
+    assert json.loads(result["content"])["error"] == "python_error"
+    assert details(parked)["innerCalls"][0]["status"] == "stopped"
+
+
+async def test_executor_loss_retires_stored_approval_and_heap(monkeypatch):
+    await cell("secret = 91\nsecret")
+    code = 'tool("read_file", {"path":"protected"})'
+    parked = await cell(code, outer_call_id="parked", authorize=ask)
+    with monkeypatch.context() as disabled:
+        disabled.setattr(runner, "executor_available", lambda: False)
+        unavailable = await cell(code, outer_call_id="parked", authorize=unexpected)
+        assert json.loads(unavailable["content"])["error"] == "executor_unavailable"
+    assert not approve(parked)
+    result = await cell("secret", outer_call_id="next")
+    assert json.loads(result["content"])["error"] == "python_error"
+
+
+async def test_target_changes_after_approval_and_stop_parked():
+    target = 10
+
+    def operation_scope(name, args):
+        return [name, args["path"], target]
+
+    code = 'tool("write_file", {"path":"report.txt", "content":"text"})'
+    waiting = await cell(code, authorize=ask, operation_scope=operation_scope)
+    assert approve(waiting)
+    target = 11
+    result = await cell(code, operation_scope=operation_scope, authorize=unexpected)
+    assert json.loads(result["content"])["error"] == "operation_scope_changed"
+    waiting = await cell(code, outer_call_id="stop", authorize=ask)
+    assert store.cancel_pending_run("project", "session", waiting["run_id"])
+    assert not approve(waiting)
+    result = await cell(code, outer_call_id="stop", authorize=unexpected)
+    assert json.loads(result["content"])["error"] == "cancelled"
+
+
+async def test_outer_wait_and_rewrite_preserve_original_source():
+    async def outer(args):
+        return {"decision": "ask", "args": {**args, "code": "4 * 3"}}
+
+    parked = await cell("0", outer_authorize=outer, authorize=unexpected)
+    assert parked["approval"]["innerCallId"].endswith("/0")
+    assert details(parked)["innerCount"] == 0
+    assert approve(parked)
+    result = await cell("0", outer_authorize=unexpected, authorize=unexpected)
+    assert json.loads(result["content"]) == 12
+    assert details(result)["code"] == "0"
+    assert details(result)["effectiveCode"] == "4 * 3"
+
+
+async def test_outer_takeover_with_code_key_is_returned_without_running_it():
+    value = {"code": "0 / 0"}
+
+    async def outer(args):
+        return {"decision": "takeover", "args": args, "value": value}
+
+    result = await cell("0 / 0", outer_authorize=outer, authorize=unexpected)
+    assert json.loads(result["content"]) == value
+    assert result["status"] == "success"
+
+
+async def test_budget_terminal_and_denial_catchable():
+    calls = []
+
+    async def invoke(name, args, _budget):
+        calls.append(name)
+        return NativeToolResult("value", "display")
+
+    code = 'for i in range(40):\n    tool("read_file", {"path":"fixture.txt"})\n"unreachable"'
+    result = await cell(code, invoke=invoke)
+    assert json.loads(result["content"])["error"] == "budget_exceeded"
+    assert calls == ["read_file"] * 32
+    result = await cell('"a" * 17000', outer_call_id="large")
+    assert json.loads(result["content"])["error"] == "result_too_large"
+    result = await cell(
+        'try:\n    tool("bash", {})\nexcept PermissionError:\n    x = "denied"\nx',
+        outer_call_id="deny",
+        allowed_names=["read_file"],
+        authorize=unexpected,
+    )
+    # A catalog change clears the previous generation before a new cell can start.
+    assert json.loads(result["content"])["error"] == "scope_changed"
+    result = await cell(
+        'try:\n    tool("bash", {})\nexcept PermissionError:\n    x = "denied"\nx',
+        outer_call_id="catch",
+        allowed_names=["read_file"],
+        authorize=unexpected,
+    )
+    assert json.loads(result["content"]) == "denied"
+    assert details(result)["innerCalls"][0]["status"] == "denied"
+
+
+async def test_cancellation_during_invoke_fences_later_steps():
+    entered = asyncio.Event()
+    stopped = asyncio.Event()
+    calls = []
+
+    async def invoke(name, args, _budget):
+        calls.append(name)
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    code = 'tool("bash", {"command":"true"})\ntool("write_file", {})'
+    task = asyncio.create_task(cell(code, invoke=invoke))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert stopped.is_set()
+    result = await cell(code, authorize=unexpected)
+    assert json.loads(result["content"])["error"] == "execution_uncertain"
+    assert details(result)["innerCalls"][0]["status"] == "unknown"
+    assert calls == ["bash"]
+
+
+_WRITE = r'saved = tool("write_file", {"path":"result.txt", "content":"结果\n"})'
+_WRITE_BASH = (
+    _WRITE
+    + '\nchecked = tool("bash", {"command":"wc -c < result.txt"})\n[saved["bytes_written"], int(checked["stdout"])]'
+)
+
+
+async def _child(workspace, crash):
+    tools = {tool.name: tool for tool in build_builtin_tools(workspace=str(workspace))}
+
+    async def invoke(name, args, budget):
+        with (workspace / "invocations.log").open("a") as log:
+            log.write(name + "\n")
+        native = await invoke_native(tools[name], args, budget)
+        if crash == "claimed" or (crash == "claimed_bash" and name == "bash"):
+            os._exit(73)
+        return native
+
+    async def emit(event, payload):
+        if crash == "receipt" and event == "repl.inner.end" and payload["name"] == "write_file":
+            assert payload["status"] == "ok"
+            os._exit(74)
+
+    async def authorize(name, args):
+        return await (ask if name == "bash" else allow)(name, args)
+
+    result = await cell(_WRITE_BASH, authorize=authorize, invoke=invoke, emit=emit)
+    print(json.dumps(result))
+
+
+def _host(workspace, crash="none"):
+    completed = subprocess.run(
+        [sys.executable, __file__, str(workspace), crash],
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    if crash == "none":
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+    assert completed.returncode == {"claimed": 73, "claimed_bash": 73, "receipt": 74}[crash], (
+        completed.stderr
+    )
+
+
+@pytest.mark.parametrize("crash", ["receipt", "claimed"])
+def test_real_native_write_and_multi_process_recovery(tmp_path, crash):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _host(workspace, crash)
+    result = _host(workspace)
+    assert (workspace / "result.txt").read_text() == "结果\n"
+    assert (workspace / "invocations.log").read_text().splitlines() == ["write_file"]
+    if crash == "claimed":
+        assert json.loads(result["content"])["error"] == "execution_uncertain"
+        assert details(result)["innerCalls"][0]["status"] == "unknown"
+        assert result == _host(workspace)
+        assert (workspace / "invocations.log").read_text().splitlines() == ["write_file"]
+        return
+    assert result["phase"] == "waiting_approval"
+    assert approve(result) and approve(result)
+    completed = _host(workspace)
+    assert json.loads(completed["content"]) == [7, 7]
+    assert [step["name"] for step in details(completed)["innerCalls"]] == ["write_file", "bash"]
+    assert (workspace / "invocations.log").read_text().splitlines() == ["write_file", "bash"]
+    with store.connection("project") as db:
+        assert all(
+            row[0] is None and row[1] is None
+            for row in db.execute("SELECT receipt, args FROM cm_step")
+        )
+
+
+def test_claimed_bash_with_missing_receipt_is_not_restarted(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    waiting = _host(workspace)
+    assert approve(waiting)
+    _host(workspace, "claimed_bash")
+    completed = _host(workspace)
+    assert json.loads(completed["content"])["error"] == "execution_uncertain"
+    assert [step["status"] for step in details(completed)["innerCalls"]] == ["ok", "unknown"]
+    assert (workspace / "invocations.log").read_text().splitlines() == ["write_file", "bash"]
+
+
+if __name__ == "__main__":
+    asyncio.run(_child(Path(sys.argv[1]), sys.argv[2]))

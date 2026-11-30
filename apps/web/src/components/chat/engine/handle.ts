@@ -20,7 +20,8 @@ export { cancelPendingReplyNotice } from "./notifyOut";
 import type { EngineCtx } from "./ctx";
 import { EVENT_HANDLERS } from "./handlers";
 
-const FRAME_EVENTS = new Set(["token.delta", "thinking.delta", "reasoning.summary", "tool.args_delta"]);
+const FRAME_EVENTS = new Set(["token.delta", "thinking.delta", "reasoning.summary", "tool.args_delta",
+  "repl.inner.start", "repl.inner.update", "repl.inner.end"]);
 
 export function handle(
   ctx: EngineCtx,

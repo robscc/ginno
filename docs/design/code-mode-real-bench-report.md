@@ -1,5 +1,7 @@
 # Code Mode 真实 Ginno 对比报告（magpie qwen3.8-flash）
 
+> **历史数据，2026-12-01 已复核计数口径。** 旧脚本把一条 CLI `assistant` 转录当作一次模型请求，并取该条最后一笔上报用量。因而本文的往返次数和累计 token 数不能用于评估任务成本。现在的基准脚本使用逐请求用量账本，以同一条任务对比 Code Mode 偏好关闭和开启两种情况。账本不含没有上报用量的请求或传输重试。
+>
 > 日期：2026-11-14 · **真实 Ginno agent + 真实 LLM**（magpie 网关 qwen-token-plan/qwen3.8-flash）。
 > 前置：fake-LLM 原型报告 `code-mode-bench-report.md`（本报告**修正其乐观结论**）。
 > 复跑：`uv run --directory packages/runtime python scripts/code_mode_real_bench.py`

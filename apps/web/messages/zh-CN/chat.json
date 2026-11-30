@@ -862,6 +862,32 @@
       "progress": "最后进展",
       "originalPrefix": "原始请求",
       "progressPrefix": "最后进展"
+    },
+    "codeMode": {
+      "title": "Code Mode",
+      "count": "{count} 次内置调用",
+      "running": "运行中",
+      "waiting": "等待批准",
+      "success": "已完成",
+      "failed": "失败",
+      "denied": "已拒绝",
+      "interrupted": "已中断",
+      "uncertain": "执行结果待核实",
+      "exitCode": "退出码 {code}",
+      "timedOut": "已超时",
+      "dataPartial": "脚本仅收到部分数据。",
+      "previewTruncated": "预览已截断。",
+      "diff": "查看差异",
+      "loading": "正在加载执行详情…",
+      "loadFailed": "无法加载执行详情。",
+      "retry": "重试",
+      "unrecorded": "未记录执行详情。",
+      "python": "Python 编排代码",
+      "effectivePython": "实际执行的 Python 代码",
+      "submittedPython": "原始提交的 Python 代码",
+      "steps": "内置调用",
+      "result": "返回给模型",
+      "approvalTool": "Code Mode 内置步骤"
     }
   }
 }

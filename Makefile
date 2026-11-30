@@ -242,23 +242,29 @@ RUNTIME_STRIP_FLAG := $(if $(filter Darwin-arm64,$(shell uname -s)-$(shell uname
 # PyInstaller 失败时管道不把非零退出码吞掉（macOS /bin/sh = bash 3.2 支持）。
 # Compress only the copied draw.io asset before recording the runtime stamp.
 # The Next export and dev server keep their ordinary JavaScript asset.
+# Monty imports _binary from its native module, outside PyInstaller analysis.
 runtime: web
-	@mkdir -p $(CACHE); \
+	@monty_worker=$$(cd $(RUNTIME) && PYTHONPATH=src uv run --locked --extra docs python -m ginno_runtime.code_mode.monty_worker) || exit $$?; \
+	monty_digest=$$(shasum -a 256 "$$monty_worker") || exit $$?; \
+	monty_digest=$${monty_digest%% *}; \
+	mkdir -p $(CACHE); \
 	h=$$( (find $(RUNTIME)/src $(RUNTIME)/bin $(ROOT)/packages/extension/src $(ROOT)/packages/extension/native-host -type f 2>/dev/null | sort | xargs cat 2>/dev/null; \
 	       find $(WEB_OUT) -type f 2>/dev/null | sort | xargs shasum 2>/dev/null; \
-	       cat $(RUNTIME)/pyproject.toml $(ROOT)/Makefile; \
-	       printf '%s\n' '$(RUNTIME_STRIP_FLAG)') | shasum | cut -d' ' -f1); \
-	if [ "$(FORCE_RUNTIME)" != "1" ] && [ -f $(CACHE)/runtime.stamp ] && [ "$$(cat $(CACHE)/runtime.stamp)" = "$$h" ] && [ -x $(RUNTIME)/dist/ginno-runtime/ginno-runtime ]; then \
+	       cat $(RUNTIME)/pyproject.toml $(RUNTIME)/uv.lock $(ROOT)/Makefile; \
+	       printf '%s\n' "$$monty_digest" '$(RUNTIME_STRIP_FLAG)') | shasum | cut -d' ' -f1); \
+	if [ "$(FORCE_RUNTIME)" != "1" ] && [ -f $(CACHE)/runtime.stamp ] && [ "$$(cat $(CACHE)/runtime.stamp)" = "$$h" ] && [ -x $(RUNTIME)/dist/ginno-runtime/ginno-runtime ] && [ -x $(RUNTIME)/dist/ginno-runtime/_internal/code_mode_worker/monty ]; then \
 	  echo "⏭️  runtime 输入未变，跳过 PyInstaller"; \
 	else \
 	  rm -f $(CACHE)/runtime.stamp || exit $$?; \
-	  printf '{"fingerprint": "%s", "channel": "app", "built_at": "%s", "repo": "%s"}\n' \
+	  printf '{"fingerprint": "%s", "channel": "app", "built_at": "%s", "repo": "%s", "input_fingerprint": "%s"}\n' \
 	    "$$(git rev-parse --short HEAD 2>/dev/null || echo nogit)$$(git diff --quiet 2>/dev/null || printf -- -dirty)" \
-	    "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(cd $(ROOT) && pwd)" > $(RUNTIME)/build-info.json; \
+	    "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(cd $(ROOT) && pwd)" "$$h" > $(RUNTIME)/build-info.json; \
 	  python3 $(RUNTIME)/scripts/fetch_tiktoken_vocab.py || true; \
 	  cd $(RUNTIME) && set -o pipefail && uv run --locked --extra docs pyinstaller $(RUNTIME_STRIP_FLAG) --noconfirm --onedir --paths src --name ginno-runtime \
 	  --collect-all tiktoken \
 	  --collect-all tiktoken_ext \
+	  --hidden-import pydantic_monty._binary \
+	  --add-binary="$${monty_worker}:code_mode_worker" \
 	  --collect-all langchain_openai --collect-all langchain_anthropic \
 	  --collect-all langgraph --collect-all mcp --collect-all pydantic \
 	  --collect-all pandas --collect-all python_calamine --collect-all openpyxl \
@@ -285,6 +291,7 @@ runtime: web
 	  $(if $(wildcard $(TK_VOCAB)),--add-data "$(TK_VOCAB):tiktoken_cache",) \
 	  bin/ginno-runtime.py 2>&1 \
 	    | grep -vE "WARNING: (Failed to collect submodules for .(langchain_openai|langchain_anthropic)\.middleware.|Failed to collect submodules for .pandas\.plotting\._matplotlib.|Library (user32|msvcrt) required via ctypes not found)" \
+	  && test "$$($(RUNTIME)/dist/ginno-runtime/_internal/code_mode_worker/monty --version)" = "monty-runtime 1.7.0" \
 	  && gzip -n -9 $(RUNTIME)/dist/ginno-runtime/_internal/web_out/vendor/viewer-static.min.js \
 	  && echo "$$h" > $(CACHE)/runtime.stamp; \
 	fi

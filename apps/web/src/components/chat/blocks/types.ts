@@ -16,6 +16,32 @@ export type EditDiffPayload = {
   truncated: boolean;
 };
 
+export type CodeModeHeader = {
+  runId: string;
+  revision: number;
+  innerCount: number;
+  detailAvailable: boolean;
+  status?: string;
+};
+
+export type CodeModeStep = {
+  innerCallId: string;
+  sequence: number;
+  name: string;
+  status?: string;
+  argsPreview?: string;
+  outputPreview?: string;
+  previewTruncated?: boolean;
+  dataPartial?: boolean;
+  diff?: (Pick<EditDiffPayload, "text"> & Partial<EditDiffPayload>) | string;
+  exitCode?: number;
+  timedOut?: boolean;
+  stdoutPreview?: string;
+  stderrPreview?: string;
+  revision?: number;
+  phase?: number;
+};
+
 export type HistoryToolRef = { sessionId: string; key: string; lines: number; chars: number };
 
 export type Block =
@@ -33,7 +59,7 @@ export type Block =
   // 历史投影（messages_ui 标签路径）不带该标记，靠 session.remote_peer 兜底。
   | { kind: "ref"; refKind: string; name: string; refId?: string;
       remote?: boolean; peer?: string }
-  | { kind: "tool"; id?: string; requestId?: string; name: string; content: string; pending: boolean; failed?: boolean; argsPreview?: string; argsStream?: string; diff?: EditDiffPayload; detail?: HistoryToolRef }
+  | { kind: "tool"; id?: string; requestId?: string; name: string; content: string; pending: boolean; failed?: boolean; argsPreview?: string; argsStream?: string; diff?: EditDiffPayload; detail?: HistoryToolRef; executionMode?: "code_mode"; codeMode?: CodeModeHeader; codeModeSteps?: CodeModeStep[]; codeModeGapRevision?: number }
   // ask_user parked the turn on an ambiguity: the card REPLACES the pending
   // ask_user tool bubble (same tool-call id), and the tool's JSON result folds
   // back into status/answer on tool.end (a stop while parked → "skipped").

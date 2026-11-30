@@ -263,7 +263,10 @@ def get_registry(slug: str) -> FileRegistry:
 def get_by_id(file_id: str) -> FileEntry | None:
     """Cross-project lookup by id (REST endpoints don't know the slug)."""
     _ensure_loaded()
-    return _BY_ID.get(file_id)
+    entry = _BY_ID.get(file_id)
+    if entry and paths.is_code_mode_private_path(_norm(entry["path"])):
+        return None
+    return entry
 
 
 # --------------------------------------------------------------------------

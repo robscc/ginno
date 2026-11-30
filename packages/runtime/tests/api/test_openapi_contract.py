@@ -38,6 +38,7 @@ import pytest
 
 from ginno_runtime import server
 from ginno_runtime.api import code as code_api
+from ginno_runtime.api import config as config_api
 from ginno_runtime.api import sessions as sessions_api
 from ginno_runtime.api import tasks_counts as tasks_counts_api
 from ginno_runtime.api import tasks_overview as tasks_overview_api
@@ -274,7 +275,7 @@ def test_sessions_openapi_contract_snapshot() -> None:
         "ginno_runtime.api.sessions.router",
         contract,
     )
-    assert meta["endpoints"] == 33, f"sessions 端点数漂移: {meta['endpoints']}"
+    assert meta["endpoints"] == 34, f"sessions 端点数漂移: {meta['endpoints']}"
     _assert_snapshot("sessions", contract, meta)
 
 
@@ -293,6 +294,18 @@ class _MergedRoutes:
     """_owned_ops 只读 ``.routes``——把两个 tasks router 拼成一只鸭子。"""
 
     routes: list[Any] = []
+
+
+def test_code_mode_preference_openapi_contract_snapshot() -> None:
+    routes = _MergedRoutes()
+    routes.routes = [
+        route for route in config_api.router.routes
+        if getattr(route, "path", None) == "/api/settings/experiments/code-mode"
+    ]
+    contract = _scoped_contract(routes)
+    meta = _meta("src/ginno_runtime/api/config.py", "ginno_runtime.api.config.router", contract)
+    assert meta["endpoints"] == 2
+    _assert_snapshot("code_mode_preference", contract, meta)
 
 
 def test_tasks_openapi_contract_snapshot() -> None:

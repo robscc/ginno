@@ -70,7 +70,7 @@ from .finalize import (
     _release_stop_entry,
     _release_turn_registration,
 )
-from .permission import publish_parked_question
+from .permission import publish_parked_code_mode_permission, publish_parked_question
 from .streamio import (
     chunked_stream,
     handle_custom,
@@ -465,6 +465,8 @@ async def stream_graph_staged(
                 elif mode == "updates":
                     await handle_updates(ctx, payload)
 
+            if ctx.parked_code_mode_permission is not None:
+                await publish_parked_code_mode_permission(ctx)
             for question in ctx.parked_questions:
                 await publish_parked_question(ctx, question)
             await finalize_mod.post_stream_flush(ctx)

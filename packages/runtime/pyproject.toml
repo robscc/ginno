@@ -22,6 +22,7 @@ dependencies = [
     # 真正精确值仍用最近一次 prompt_tokens 校准（2026-11-13 拍板）。
     "tiktoken>=0.8",
     "pydantic>=2.7",
+    "pydantic-monty==1.7.0",
     # 14+：wecom WS 握手用 additional_headers 带统一 UA（12/13 是 extra_headers）
     "websockets>=14",
     "anyio>=4",

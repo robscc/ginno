@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import subprocess
 from pathlib import Path
@@ -321,57 +320,35 @@ def ws(tmp_path):
     return str(d)
 
 
-def test_bash_tool_executes_rewritten_command(monkeypatch, ws, tmp_path):
-    """白名单命令在 bash 工具里被改写为 rtk 执行（端到端，mock 子进程）。"""
+@pytest.fixture
+def bash_launches(monkeypatch, ws):
+    launches = []
+    popen = subprocess.Popen
+
+    def capture_launch(argv, **kwargs):
+        launches.append((argv[2], kwargs["cwd"], kwargs["start_new_session"]))
+        # Only check the prepared argv. Use a harmless shell with real pipes so
+        # foreground supervision exercises its usual subprocess interface.
+        return popen(["/bin/sh", "-c", ":"], **kwargs)
+
+    monkeypatch.setattr("ginno_runtime.tools.builtin.subprocess.Popen", capture_launch)
+    bash = build_builtin_tools(Path(ws))[-1]
+    return bash, launches
+
+
+def test_bash_tool_executes_rewritten_command(monkeypatch, ws, bash_launches):
+    """白名单命令在 bash 工具里被改写为 rtk 执行。"""
     _install_rtk(monkeypatch)
-    sp = tmp_path / "settings.json"
-    monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
-
-    captured = {}
-
-    class FakeProc:
-        def __init__(self, argv, **kw):
-            captured["argv"] = argv
-            captured["cwd"] = kw.get("cwd")
-            self.stdout = io.StringIO()
-            self.stderr = io.StringIO()
-
-        def wait(self, timeout=None):
-            return 0
-
-        def kill(self):
-            pass
-
-    monkeypatch.setattr("ginno_runtime.tools.builtin.subprocess.Popen", FakeProc)
-    monkeypatch.setattr("ginno_runtime.tools.builtin.snapshot_images", lambda p: {})
-    read_file, write_file, glob_files, grep_files, edit_file, bash = build_builtin_tools(Path(ws))
-    bash.invoke({"command": "git status", "timeout": 5})
-    shell_cmd = captured["argv"][2]
-    assert shell_cmd == f"{_RTK} git status"
+    bash, launches = bash_launches
+    assert bash.invoke({"command": "git status", "timeout": 5}).startswith("[exit 0]")
+    assert launches == [(f"{_RTK} git status", ws, True)]
 
 
-def test_bash_tool_unaffected_without_rtk(monkeypatch, ws, tmp_path):
-    """无 rtk：bash 工具行为与现状完全一致。"""
+def test_bash_tool_unaffected_without_rtk(monkeypatch, ws, bash_launches):
+    """无 rtk：bash 原样传递命令。"""
     monkeypatch.setattr(rtk_bridge.shutil, "which", lambda name: None)
-    # 本机 /opt/homebrew/bin/rtk 真实存在：连 Homebrew 兜底一起挡掉，
-    # 该用例才与「机器上没装 rtk」等价。
+    # 也挡住本机 Homebrew 路径，使测试独立于开发机是否安装了 rtk。
     monkeypatch.setattr(rtk_bridge.os, "access", lambda p, m: False)
-    captured = {}
-
-    class FakeProc:
-        def __init__(self, argv, **kw):
-            captured["argv"] = argv
-            self.stdout = io.StringIO()
-            self.stderr = io.StringIO()
-
-        def wait(self, timeout=None):
-            return 0
-
-        def kill(self):
-            pass
-
-    monkeypatch.setattr("ginno_runtime.tools.builtin.subprocess.Popen", FakeProc)
-    monkeypatch.setattr("ginno_runtime.tools.builtin.snapshot_images", lambda p: {})
-    read_file, write_file, glob_files, grep_files, edit_file, bash = build_builtin_tools(Path(ws))
-    bash.invoke({"command": "git status", "timeout": 5})
-    assert captured["argv"][2] == "git status"
+    bash, launches = bash_launches
+    assert bash.invoke({"command": "git status", "timeout": 5}).startswith("[exit 0]")
+    assert launches == [("git status", ws, True)]

@@ -178,6 +178,7 @@ async def delete_session(
     # session + all descendants, WAIT for the turn tasks to unwind, then remove
     # each descendant's meta + checkpoint — never the reverse, or a live turn
     # would write its checkpoint back after the unlink.
+    cascade = []
     if slug:
         try:
             from ...subagent_scheduler import delete_subagent_tree
@@ -192,7 +193,10 @@ async def delete_session(
     files_dir = None
     if slug:
         from ...checkpointer import remove_checkpoint_files
+        from ...code_mode.store import delete_session_runs
 
+        for removed_session_id in [session_id, *cascade]:
+            delete_session_runs(slug, removed_session_id)
         if remove_checkpoint_files(slug, session_id):
             removed = True
         # preserved files dir (may not exist for legacy sessions)
@@ -313,7 +317,7 @@ async def stop_session(session_id: str) -> dict:
       finalize it stopped and cascade over every descendant;
     * idle → a no-op that still answers 202 (idempotent UX).
     """
-    from ..stream import _stop_parked_turn  # lazy: api.stream imports this module
+    from ..stream.resume import spawn_stop_parked_turn
 
     s = _SESSIONS.get(session_id)
     slug = s["project_slug"] if s else _session_slug(session_id)
@@ -328,7 +332,7 @@ async def stop_session(session_id: str) -> dict:
         tid = _RUNNING_TURNS.pop(session_id, "")
         sess = s or _ensure_session(session_id)
         if sess is not None:
-            spawn_bg(_stop_parked_turn(sess, session_id, tid))
+            spawn_stop_parked_turn(sess, session_id, tid)
         # Subagent cascade (§5.6 配套规则): the WS stop branch runs it for a
         # parked subagent too — the heal above settles the session itself
         # "stopped" (via _stop_parked_turn → on_turn_stopped), and a stopped
