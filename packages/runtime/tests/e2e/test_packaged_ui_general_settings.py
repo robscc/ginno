@@ -157,9 +157,14 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height):
         main_nav = page.get_by_role("button", name="General", exact=True)
         expect(main_nav).to_have_attribute("aria-current", "page")
         expect(page.get_by_role("heading", name="General", exact=True)).to_be_in_viewport()
-        expect(page.get_by_role("combobox", name="Language")).to_be_in_viewport()
-        expect(page.get_by_role("switch", name="Launch at login")).to_be_in_viewport()
-        expect(page.get_by_role("combobox", name="Restart recovery")).to_be_in_viewport()
+        language = page.get_by_role("combobox", name="Language")
+        recovery = page.get_by_role("combobox", name="Restart recovery")
+        expect(language).to_be_in_viewport(ratio=1)
+        expect(page.get_by_role("switch", name="Launch at login")).to_be_in_viewport(ratio=1)
+        expect(recovery).to_be_in_viewport(ratio=1)
+        controls = [language, page.get_by_role("combobox", name="Font", exact=True), recovery]
+        columns = [(round(control.bounding_box()["x"]), round(control.bounding_box()["width"])) for control in controls]
+        assert len(set(columns)) == 1, columns
 
         system = page.get_by_role("radio", name="Follow system")
         manual = page.get_by_role("radio", name="Dark", exact=True)
@@ -191,15 +196,34 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height):
         page.emulate_media(color_scheme="dark")
         expect(html).not_to_have_class(re.compile(r"\blight\b"))
 
-        for link, anchor in [("Notifications", "notifications"), ("Floating window", "floating"), ("Advanced", "advanced")]:
-            page.get_by_role("link", name=link, exact=True).click()
+        quick_nav = page.get_by_role("navigation", name="Quick navigation")
+        sections = [
+            ("Appearance & language", "appearance"), ("Launch & recovery", "startup"),
+            ("Chat & layout", "conversation"), ("Notifications", "notifications"),
+            ("Floating window", "floating"), ("Advanced", "advanced"),
+        ]
+        assert [link.casefold() for link in quick_nav.get_by_role("link").all_text_contents()] == [
+            name.casefold() for name, _ in sections
+        ]
+        assert page.locator('[id="advanced"] [id="experimental"]').count() == 1
+        assert page.locator('[id="advanced"] [id="tool-labels"]').count() == 1
+        fixed_top = quick_nav.bounding_box()["y"]
+        for name, anchor in sections[1:]:
+            link = quick_nav.get_by_role("link", name=name, exact=True)
+            link.press("Enter")
             assert urlsplit(page.url).fragment == anchor
-            expect(page.locator(f"#{anchor}").get_by_role("heading").first).to_be_in_viewport()
-            main_nav.click()
-            assert urlsplit(page.url).fragment == ""
-            assert page.get_by_role("heading", name="General", exact=True).evaluate(
-                "el => el.closest('.overflow-y-auto').scrollTop"
-            ) == 0
+            heading = page.locator(f"#{anchor}").get_by_role("heading").first
+            expect(heading).to_be_in_viewport(ratio=1)
+            expect(link).to_have_attribute("aria-current", "location")
+            nav_box = quick_nav.bounding_box()
+            assert abs(nav_box["y"] - fixed_top) < 1
+            assert heading.bounding_box()["y"] >= nav_box["y"] + nav_box["height"]
+        main_nav.click()
+        assert urlsplit(page.url).fragment == ""
+        assert page.get_by_role("heading", name="General", exact=True).evaluate(
+            "el => el.closest('.overflow-y-auto').scrollTop"
+        ) == 0
+        expect(quick_nav.get_by_role("link", name="Appearance & language")).to_have_attribute("aria-current", "location")
 
         customize = page.get_by_text("Customize right panel", exact=True)
         reset = page.get_by_role("button", name="Restore default layout")
@@ -217,4 +241,48 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height):
         privileged.uncheck()
         expect(page.locator("#privileged-mode-status")).to_have_text("Saved")
         assert harness._api(settings_port, "GET", _SETTINGS)["bypass_permissions"] is False
+        browser.close()
+
+
+@pytest.mark.parametrize("path,anchor", [
+    ("/settings/notifications", "notifications"),
+    ("/settings/floating", "floating"),
+    ("/settings/tool-labels", "tool-labels"),
+    ("/settings/general#experimental", "experimental"),
+])
+def test_settings_bookmark_stays_aligned_after_preferences_load(settings_port, path, anchor):
+    from playwright.sync_api import expect, sync_playwright
+
+    held = []
+    delay_settings = True
+
+    def hold_settings(route):
+        if delay_settings and route.request.method == "GET":
+            held.append(route)
+        else:
+            route.continue_()
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1200, "height": 800})
+        page.route(f"**{_SETTINGS}", hold_settings)
+        page.goto(f"http://127.0.0.1:{settings_port}{path}")
+        page.wait_for_url(f"**{_GENERAL}#{anchor}")
+        nav = page.get_by_role("navigation", name="Quick navigation")
+        nav.wait_for()
+        page.wait_for_function("""() => {
+            const panel = document.getElementById('floating').closest('.overflow-y-auto');
+            return !!panel.style.scrollPaddingBlockStart;
+        }""")
+        assert held
+        delay_settings = False
+        for route in held:
+            route.continue_()
+        expect(page.get_by_role("combobox", name="Restart recovery")).to_have_value("notify")
+        expect(page.locator("#pin-default-mode")).to_have_value("quick")
+        title = page.locator(f"#{anchor}-title")
+        expect(title).to_be_in_viewport(ratio=1)
+        assert title.bounding_box()["y"] >= nav.bounding_box()["y"] + nav.bounding_box()["height"]
+        section = "advanced" if anchor in {"experimental", "tool-labels"} else anchor
+        expect(nav.locator(f'a[href="#{section}"]')).to_have_attribute("aria-current", "location")
         browser.close()

@@ -93,6 +93,8 @@
       },
       "privacyHelp": "Title-only hides content from banners — screen-share / lock-screen caution.",
       "dndLabel": "Do-not-disturb window",
+      "dndFromLabel": "Do not disturb start time",
+      "dndToLabel": "Do not disturb end time",
       "dndWrapNote": "may wrap midnight",
       "dndHelp": "Inside the window nothing is fired (banners and sounds). Default 22:00 → 08:00.",
       "saveBlockedCorrupt": "Saving was refused: settings.json is corrupt. See the recovery banner at the top of the settings page."

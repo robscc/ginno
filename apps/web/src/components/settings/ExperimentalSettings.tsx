@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
+import { SettingsCard, SettingsGroup, SettingsRow } from "./GeneralSettingsLayout";
+import styles from "./GeneralSettingsLayout.module.css";
 import { getCodeModePreference, patchCodeModePreference, type CodeModePreference } from "@/lib/api/settings";
 
 type Status = "loading" | "loadFailed" | "saving" | "saveFailed" | "saved" | "conflict" | "unavailable";
@@ -43,20 +45,24 @@ export function ExperimentalSettings() {
   const statusText = !preference || status !== "loading" ? t(status) : null;
   const reloadable = status === "loadFailed" || status === "conflict" || status === "unavailable" || unavailable;
   return (
-    <section className="px-8 py-7" aria-labelledby="experimental-title">
-      <h2 id="experimental-title" className="text-lg font-semibold text-txt">{t("title")}</h2>
-      <label className="mt-4 flex items-center gap-2 text-sm text-txt">
-        <input type="checkbox" role="switch" aria-describedby="experimental-code-mode-description"
-          checked={preference?.enabled ?? false}
-          disabled={!preference || status === "saving" || (!!unavailable && !preference.enabled)}
-          onChange={event => void save(event.currentTarget.checked)} />
-        {t("codeModeLabel")}
-      </label>
-      <p id="experimental-code-mode-description" className="mt-1 text-xs text-faint">{t("scope")}</p>
-      <p role="status" className="mt-1 text-xs text-muted">
-        {statusText ?? (unavailable ? t("unavailable") : null)}
-      </p>
-      {reloadable && <button type="button" onClick={reload} className="mt-1 text-xs text-violet hover:underline">{t("reload")}</button>}
-    </section>
+    <SettingsGroup id="experimental" title={t("title")} subsection>
+      <SettingsCard>
+        <SettingsRow
+          label={<label htmlFor="experimental-code-mode">{t("codeModeLabel")}</label>}
+          description={t("scope")}
+          descriptionId="experimental-code-mode-description"
+        >
+          <input id="experimental-code-mode" type="checkbox" role="switch" className={styles.switch}
+            aria-describedby="experimental-code-mode-description"
+            checked={preference?.enabled ?? false}
+            disabled={!preference || status === "saving" || (!!unavailable && !preference.enabled)}
+            onChange={event => void save(event.currentTarget.checked)} />
+          <p role="status" className="text-xs text-muted">
+            {statusText ?? (unavailable ? t("unavailable") : null)}
+          </p>
+          {reloadable && <button type="button" onClick={reload} className="mt-1 text-xs text-violet hover:underline">{t("reload")}</button>}
+        </SettingsRow>
+      </SettingsCard>
+    </SettingsGroup>
   );
 }
