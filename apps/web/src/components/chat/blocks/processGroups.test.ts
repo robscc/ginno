@@ -35,12 +35,12 @@ describe("process groups", () => {
     expect(processStatus(blocks, true, true)).toEqual({
       categoryCounts: { read: 2, edit: 1, command: 0, skill: 0, other: 0 }, pending: [pending, pending],
       succeeded: 3, failed: 0, thinking: false, compact: true, reports: 0, planUpdates: 0, plan: null,
-      codeModeRuns: 0, codeModeInnerCalls: 0,
+      codeModeRuns: 0,
     });
     expect(processStatus([summary, tool("read_file")], false, true).compact).toBe(false);
   });
 
-  it("reports nested Code Mode counts without inflating top-level calls", () => {
+  it("counts each Code Mode run once and keeps native scripts out of ordinary tool categories", () => {
     const script = tool("repl", { executionMode: "code_mode",
       codeMode: { runId: "run", revision: 3, innerCount: 3, detailAvailable: true } });
     const ordinary = tool("repl");
@@ -48,10 +48,10 @@ describe("process groups", () => {
     const pure = tool("repl", { executionMode: "code_mode",
       codeMode: { runId: "pure", revision: 1, innerCount: 0, detailAvailable: true } });
     expect(processStatus([script, ordinary, pure], false, true)).toMatchObject({
-      succeeded: 3, codeModeRuns: 2, codeModeInnerCalls: 3,
+      succeeded: 3, codeModeRuns: 2, categoryCounts: { other: 1 },
     });
     expect(processStatus([script, legacy], true, true)).toMatchObject({
-      succeeded: 1, pending: [legacy], codeModeRuns: 2, codeModeInnerCalls: null,
+      succeeded: 1, pending: [legacy], codeModeRuns: 2, categoryCounts: { other: 0 },
     });
   });
 

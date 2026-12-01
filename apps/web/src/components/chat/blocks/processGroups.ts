@@ -74,21 +74,15 @@ export function processStatus(blocks: readonly Block[], streaming: boolean, tail
   let planUpdates = 0;
   let plan: PlanProgress | null = null;
   let codeModeRuns = 0;
-  let codeModeInnerCalls: number | null = 0;
   for (const block of blocks) {
     if (block.kind === "tool") {
-      if (block.executionMode === "code_mode") {
-        codeModeRuns++;
-        const innerCount = block.codeMode?.innerCount;
-        codeModeInnerCalls = codeModeInnerCalls !== null && innerCount !== undefined
-          ? codeModeInnerCalls + innerCount
-          : null;
-      }
+      const codeMode = block.executionMode === "code_mode";
+      if (codeMode) codeModeRuns++;
       if (block.pending) {
         pending.push(block);
         continue;
       }
-      categoryCounts[toolCategory(block.name)]++;
+      if (!codeMode) categoryCounts[toolCategory(block.name)]++;
       if (toolFailed(block.content, block.failed)) failed++;
       else succeeded++;
     } else if (block.kind === "reasoning_summary" && block.receiving) receiving = true;
@@ -104,7 +98,7 @@ export function processStatus(blocks: readonly Block[], streaming: boolean, tail
   return {
     categoryCounts, pending, succeeded, failed, thinking,
     compact: failed > 0 || blocks.length >= 3 || succeeded + pending.length >= 2 || reports + planUpdates > 0,
-    reports, planUpdates, plan, codeModeRuns, codeModeInnerCalls,
+    reports, planUpdates, plan, codeModeRuns,
   };
 }
 

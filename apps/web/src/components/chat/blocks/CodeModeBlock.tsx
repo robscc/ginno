@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Braces, ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { getCodeModeRun, type CodeModeRunDetail } from "@/lib/api/sessions";
 import { activeCodeModeStep, mergeCodeModeSteps } from "../codeModeStream";
 import { DiffView } from "./diffView";
+import { ToolRow, ToolRowHeader, ToolRowStatus, toolRowMetaClass } from "./ToolRow";
 import type { Block, CodeModeStep } from "./types";
 
 const EMPTY_STEPS: CodeModeStep[] = [];
@@ -102,19 +102,14 @@ export function CodeModeBlock({ block, sessionId }: {
   const result = detailResult !== undefined && (detail?.revision ?? 0) >= revision ? detailResult
     : pending ? detailResult : block.content;
   return (
-    <div data-code-mode-run={runId ?? ""} className="my-1.5 min-w-0 rounded-lg border border-line bg-surface/40"
-      data-operation-state={status === "waiting" ? "waiting" : undefined}>
-      <button type="button" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(value => !value)}
-        className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 text-left text-xs hover:bg-hover focus-visible:outline focus-visible:outline-violet">
-        <Braces size={15} aria-hidden="true" className="text-violet" />
-        <span className="font-medium text-txt">{t("title")}</span>
-        <span className="text-muted">{t(status)}</span>
-        <span className="text-muted">{zeroCallLabel ? t(zeroCallLabel) : t("count", { count })}</span>
-        {open ? <ChevronDown size={14} aria-hidden="true" className="ml-auto text-muted" />
-          : <ChevronRight size={14} aria-hidden="true" className="ml-auto text-muted" />}
-      </button>
-      <div id={detailsId} hidden={!open} className="space-y-3 border-t border-line/70 px-3 py-2.5">
+    <ToolRow data-code-mode-run={runId ?? ""} state={status}>
+      <ToolRowHeader label={t("title")} expanded={open} aria-controls={detailsId} onClick={() => setOpen(value => !value)}>
+        <ToolRowStatus state={status} decorative />
+        <span className={toolRowMetaClass}>{t(status)}</span>
+      </ToolRowHeader>
+      <div id={detailsId} hidden={!open} className="space-y-3 border-t border-line/60 py-2.5 pl-3.5 pr-2.5">
         {open && <>
+          {zeroCallLabel && <p className="text-xs text-muted">{t(zeroCallLabel)}</p>}
           {loading && <p role="status" className="text-xs text-muted">{t("loading")}</p>}
           {failedRead && <div className="flex gap-2 text-xs text-muted">
             <span role="status">{t("loadFailed")}</span>
@@ -142,6 +137,6 @@ export function CodeModeBlock({ block, sessionId }: {
           </div>}
         </>}
       </div>
-    </div>
+    </ToolRow>
   );
 }
