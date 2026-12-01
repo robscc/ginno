@@ -846,6 +846,29 @@
     ],
     "title": "VerifySessionEnvRequest",
     "type": "object"
+   },
+   "VerifySessionEnvResult": {
+    "properties": {
+     "ok": {
+      "const": true,
+      "title": "Ok",
+      "type": "boolean"
+     },
+     "updated": {
+      "description": "Names of added, modified, or removed variables, sorted by name.",
+      "items": {
+       "type": "string"
+      },
+      "title": "Updated",
+      "type": "array"
+     }
+    },
+    "required": [
+     "ok",
+     "updated"
+    ],
+    "title": "VerifySessionEnvResult",
+    "type": "object"
    }
   }
  },
@@ -1001,7 +1024,8 @@
        }
       }
      }
-    }
+    },
+    "x-ginno-session-env-passthrough": 2
    }
   },
   "/api/sessions/bulk": {
@@ -1518,11 +1542,7 @@
       "content": {
        "application/json": {
         "schema": {
-         "additionalProperties": {
-          "type": "boolean"
-         },
-         "title": "Response Verify Session Env Api Sessions  Session Id  Env Verify Post",
-         "type": "object"
+         "$ref": "#/components/schemas/VerifySessionEnvResult"
         }
        }
       }

@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 import uuid
 from contextlib import AsyncExitStack
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,6 +38,7 @@ from ...session_meta import (
     _session_meta_upsert,
     _tags_fields,
     public_session_meta,
+    replace_session_env,
     subagent_depth_of,
 )
 from ...session_unread import is_unread as _session_is_unread
@@ -178,15 +180,19 @@ class VerifySessionEnvRequest(BaseModel):
     env_passthrough: session_env.SessionEnv = Field(repr=False)
 
 
-def _validate_env_keys(values: dict[str, str]) -> None:
+class VerifySessionEnvResult(BaseModel):
+    ok: Literal[True]
+    updated: list[str] = Field(description="Names of added, modified, or removed variables, sorted by name.")
+
+
+def _validate_env_keys(values: dict[str, str], *, error_code: str = "env_key_not_allowed") -> None:
     denied = sorted(values.keys() - session_env.ALLOWED_KEYS)
     if denied:
-        code = "env_key_not_allowed"
         raise HTTPException(422, detail={
             "ok": False,
-            "code": code,
+            "code": error_code,
             "error": "Session environment variable is not allowlisted.",
-            "issues": [{"field": name, "code": code} for name in denied],
+            "issues": [{"field": name, "code": "env_key_not_allowed"} for name in denied],
         })
 
 
@@ -200,7 +206,7 @@ def _validate_env_keys(values: dict[str, str]) -> None:
         "x-ginno-session-mcp": 1,
         "x-ginno-session-mcp-trust-dir": 1,
         "x-ginno-session-mcp-request-headers": 1,
-        "x-ginno-session-env-passthrough": 1,
+        "x-ginno-session-env-passthrough": 2,
     },
 )
 async def create_session(req: CreateSessionRequest) -> dict:
@@ -316,7 +322,6 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
             subagent_depth=sub_depth,
             restrict_tools=req.restrict_tools,
             skill_dirs=skill_dirs,
-            session_env=req.env_passthrough,
         )
         router, tool_selector = build_middlewares(session_id)
         graph = build_graph(
@@ -495,24 +500,15 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
 
 @router.post("/api/sessions/{session_id}/env/verify", responses={
     404: {"model": session_mcp.MCPErrorBody},
-    422: {"model": session_mcp.MCPErrorBody, "description": "Invalid or mismatched session environment."},
+    422: {"model": session_mcp.MCPErrorBody, "description": "Invalid session environment."},
 })
-async def verify_session_env(session_id: str, req: VerifySessionEnvRequest) -> dict[str, bool]:
-    """Verify the task environment before resuming an existing session."""
-    _validate_env_keys(req.env_passthrough)
-    found = _find_meta(session_id)
-    if not found:
+async def verify_session_env(session_id: str, req: VerifySessionEnvRequest) -> VerifySessionEnvResult:
+    """Validate and replace the current environment before resuming a session."""
+    _validate_env_keys(req.env_passthrough, error_code="invalid_configuration")
+    updated = replace_session_env(session_id, req.env_passthrough)
+    if updated is None:
         raise HTTPException(404, detail={"ok": False, "code": "session_not_found", "error": "Unknown session.", "issues": []})
-    meta, _ = found
-    if req.env_passthrough != meta.get(session_env.META_KEY, {}):
-        code = "env_passthrough_mismatch"
-        raise HTTPException(422, detail={
-            "ok": False,
-            "code": code,
-            "error": "Task environment differs from the saved session environment.",
-            "issues": [{"field": session_env.META_KEY, "code": code}],
-        })
-    return {"ok": True}
+    return VerifySessionEnvResult(ok=True, updated=updated)
 
 
 @router.get("/api/sessions/{session_id}/mcp", response_model_exclude_unset=True, responses={

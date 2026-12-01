@@ -6,8 +6,14 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from ginno_runtime.api.sessions.crud import CreateSessionRequest, create_session
-from ginno_runtime.session_env import allowed_env
+from ginno_runtime import paths, session_meta
+from ginno_runtime.api.sessions.crud import (
+    CreateSessionRequest,
+    VerifySessionEnvRequest,
+    create_session,
+    verify_session_env,
+)
+from ginno_runtime.session_env import ALLOWED_KEYS, META_KEY, allowed_env
 from ginno_runtime.tools.builtin import _output_chunks
 
 pytestmark = pytest.mark.unit
@@ -51,3 +57,39 @@ def test_shell_redaction_masks_complete_values_across_pipe_reads():
     assert "".join(_output_chunks(StringIO(text), (value, "a"))) == (
         prefix + "[redacted]\n[redacted]\n[redacted]"
     )
+
+
+async def test_env_resume_can_change_every_allowlisted_variable():
+    previous = {key: f"original-{key.lower()}" for key in ALLOWED_KEYS}
+    incoming = {key: f"current-{key.lower()}" for key in ALLOWED_KEYS}
+    session_meta._session_meta_upsert("default", {"id": "existing", "updated": 15, META_KEY: previous})
+
+    result = await verify_session_env("existing", VerifySessionEnvRequest(env_passthrough=incoming))
+
+    assert result.model_dump() == {"ok": True, "updated": sorted(incoming)}
+    saved, _ = session_meta._find_meta("existing")
+    assert saved[META_KEY] == incoming
+    assert saved["updated"] == 15
+
+
+async def test_env_resume_first_binding_and_noop_do_not_rewrite_unnecessarily():
+    session_meta._session_meta_upsert("default", {"id": "legacy"})
+    index = paths.session_index_path("default")
+    before = index.stat()
+    result = await verify_session_env("legacy", VerifySessionEnvRequest(env_passthrough={}))
+    assert result.updated == []
+    assert index.stat().st_ino == before.st_ino
+    assert META_KEY not in session_meta._find_meta("legacy")[0]
+
+    env = {"MULTICA_TASK_ID": "first-task", "MULTICA_TASK_SLOT": ""}
+    result = await verify_session_env("legacy", VerifySessionEnvRequest(env_passthrough=env))
+    assert result.updated == sorted(env)
+    assert session_meta.load_session_env("default", "legacy") == env
+    bound = index.stat()
+    result = await verify_session_env("legacy", VerifySessionEnvRequest(env_passthrough=env))
+    assert result.updated == []
+    assert index.stat().st_ino == bound.st_ino
+
+    result = await verify_session_env("legacy", VerifySessionEnvRequest(env_passthrough={"MULTICA_TASK_ID": "first-task"}))
+    assert result.updated == ["MULTICA_TASK_SLOT"]
+    assert session_meta.load_session_env("default", "legacy") == {"MULTICA_TASK_ID": "first-task"}

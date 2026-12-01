@@ -16,6 +16,7 @@ import fnmatch
 import logging
 import time
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from xml.sax.saxutils import escape as _xml_escape
@@ -773,12 +774,12 @@ def _server_web_search_active() -> bool:
 
 
 class _SessionTools(list):
-    def __init__(self, tools, patterns, context_dirs, primary_path, session_env):
+    def __init__(self, tools, patterns, context_dirs, primary_path, load_shell_env):
         super().__init__(tools)
         self.patterns = tuple(patterns)
         self.context_dirs = [dict(row) for row in (context_dirs or [])]
         self.primary_path = primary_path or ""
-        self.shell_env_fingerprint = cm.fingerprint(session_env) if session_env else None
+        self.load_shell_env = load_shell_env
 
 
 def build_all_tools(
@@ -791,7 +792,6 @@ def build_all_tools(
     subagent_depth: int | None = None,
     restrict_tools: list[str] | None = None,
     skill_dirs: list[str] | None = None,
-    session_env: dict[str, str] | None = None,
 ) -> list:
     """The union toolset shared by the main chat graph and the workflow engine.
 
@@ -817,6 +817,7 @@ def build_all_tools(
     request time in agent_node/permission_node), so a restricted child never
     binds, advertises, or can reach the excluded tools at all.
     """
+    from .session_meta import load_session_env
     from .tools.a2a_tools import build_a2a_tools
     from .tools.browser_tools import build_browser_tools
     from .tools.code_mode_tools import build_code_mode_tools
@@ -840,6 +841,7 @@ def build_all_tools(
         if (project_slug and session_id)
         else []
     )
+    load_shell_env = partial(load_session_env, project_slug, session_id) if project_slug and session_id else None
     tools = (
         build_builtin_tools(
             workspace,
@@ -847,7 +849,7 @@ def build_all_tools(
             primary_path=primary_path,
             observe_path=_project_observer(project_slug, session_id),
             session_id=session_id,
-            session_env=session_env,
+            load_shell_env=load_shell_env,
         )
         # bg_* 后台任务工具（background-tasks-design.md §4）：与文件/shell
         # 工具同 workspace/挂载绑定；session_id 是完成注入的 origin。
@@ -863,7 +865,7 @@ def build_all_tools(
         # Code Mode repl（code-mode-design.md，原型 opt-in env GINNO_CODE_MODE=1）：
         # 默认 [] 不影响生产；启用后 agent 可一步编排多工具、return-only。
         + build_code_mode_tools(
-            workspace, context_dirs=context_dirs, primary_path=primary_path, session_env=session_env,
+            workspace, context_dirs=context_dirs, primary_path=primary_path, load_shell_env=load_shell_env,
         )
         # [] without a session_id (workflow engine / listing endpoints): no
         # socket to answer over, and a workflow has its own `human` node.
@@ -922,7 +924,7 @@ def build_all_tools(
     patterns = [p for p in (restrict_tools or []) if isinstance(p, str) and p.strip()]
     if patterns:
         tools = [tool for tool in tools if any(fnmatch.fnmatch(tool.name, pattern) for pattern in patterns)]
-    return _SessionTools(tools, patterns, context_dirs, primary_path, session_env)
+    return _SessionTools(tools, patterns, context_dirs, primary_path, load_shell_env)
 
 
 # 工具心跳间隔（tools_node 内的 custom 心跳，见 _tools_node_factory 的
@@ -1300,7 +1302,7 @@ def _tools_node_factory(all_tools):
 
 class _CodeModeAuthority:
     def __init__(self, tools, project_slug, workspace, context_dirs, primary_path, hook_dispatcher):
-        self.tools = tools
+        self.load_shell_env = getattr(tools, "load_shell_env", None)
         self.project_slug = project_slug
         self.workspace = workspace
         self.mounts = getattr(tools, "context_dirs", context_dirs or [])
@@ -1356,6 +1358,9 @@ class _CodeModeAuthority:
         settings = doc.data
         from .tools.sandbox import sandbox_root
 
+        # A pending approval must still belong to the environment in which
+        # it was requested. Use the same live source as the registered bash.
+        shell_env = self.load_shell_env() if self.load_shell_env else {}
         scope = {
             "version": cm.CONTRACT_VERSION,
             "role": getattr(agent, "id", None),
@@ -1368,7 +1373,7 @@ class _CodeModeAuthority:
             "bypass": is_bypass_permissions(settings) if not doc.corrupt else False,
             "shell": settings.get("shell"),
             "shell_env": settings.get("env"),
-            "session_env": getattr(self.tools, "shell_env_fingerprint", None),
+            "session_env": cm.fingerprint(shell_env) if shell_env else None,
             "sandbox": sandbox_root(),
             "settings_hooks": settings.get("hooks"),
             "mods": settings.get("mods"),

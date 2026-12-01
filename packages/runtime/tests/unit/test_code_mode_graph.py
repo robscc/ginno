@@ -352,6 +352,39 @@ async def test_retargeted_symlink_cannot_reuse_approval_after_graph_rebuild(tmp_
 
 
 @pytest.mark.asyncio
+async def test_session_env_change_invalidates_parked_code_mode_approval(tmp_path):
+    from ginno_runtime.graph import build_all_tools
+    from ginno_runtime.session_meta import _session_meta_upsert, replace_session_env
+
+    require_monty()
+    settings_store.update(lambda settings: {
+        **settings,
+        "bypass_permissions": False,
+        "permissions": {"allow": ["repl"], "ask": ["bash"]},
+    })
+    _session_meta_upsert("test", {"id": "cell", "env_passthrough": {"MULTICA_TASK_ID": "first-task"}})
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    tools = build_all_tools(workspace=str(workspace), project_slug="test", session_id="cell")
+    source = 'tool("bash", {"command": "touch receipt.txt"})'
+    provider = Provider(
+        AIMessage(content="", tool_calls=[call("repl", "env-change", code=source)]),
+        AIMessage(content="Finished."),
+    )
+    graph, cfg, initial, _ = make_graph(tmp_path, provider, tools=tools)
+    out = await graph.ainvoke(initial, cfg)
+    [approval] = [item.value for item in out["__interrupt__"]]
+    assert approval["tool"] == "bash"
+
+    assert replace_session_env("cell", {"MULTICA_TASK_ID": "next-task"}) == ["MULTICA_TASK_ID"]
+    out = await graph.ainvoke(Command(resume={**approval, "decision": "allow"}), cfg)
+    [parent] = results(out["messages"])
+    assert parent.status == "error"
+    assert json.loads(parent.content)["error"] == "scope_changed"
+    assert not (workspace / "receipt.txt").exists()
+
+
+@pytest.mark.asyncio
 async def test_inner_pre_tool_use_sees_real_arguments_under_bypass(tmp_path):
     require_monty()
     from ginno_runtime.hooks.dispatcher import HookResult
