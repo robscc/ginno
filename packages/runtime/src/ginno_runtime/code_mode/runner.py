@@ -11,6 +11,7 @@ import time
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
+from .contract import MAX_RESULT
 from .monty_worker import resolve_worker
 from .store import (
     APPROVAL_TTL,
@@ -31,8 +32,11 @@ from .store import (
 MAX_CODE = 32 * 1024
 MAX_STEPS = 32
 MAX_VALUE = 256 * 1024
-MAX_RESULT = 16 * 1024
 MAX_PREVIEW = 2048
+_RESULT_LIMIT_MESSAGE = (
+    f"The final JSON result exceeds {MAX_RESULT // 1024} KiB in UTF-8. "
+    "Return counts, line numbers or a few short samples."
+)
 _TOOLS = frozenset({"read_file", "glob_files", "grep_files", "write_file", "bash"})
 _LOG = logging.getLogger(__name__)
 _WORKERS = WeakKeyDictionary()
@@ -114,9 +118,9 @@ def _bounded(value, limit, error):
         raise StopCell(
             "invalid_value", "Code Mode requires JSON-compatible host data and results."
         ) from None
-    raise StopCell(
-        error, "Code Mode data exceeded its size limit. Request a smaller window or result."
-    )
+    if error == "result_too_large":
+        raise StopCell(error, _RESULT_LIMIT_MESSAGE)
+    raise StopCell(error, "Code Mode data exceeded its size limit. Request a smaller window or result.")
 
 
 def _display_args(name, args):
@@ -477,6 +481,25 @@ def _request_args(progress):
     return name, args
 
 
+def _unsupported_request(progress):
+    if progress.is_os_function and progress.function_name == "import":
+        return {
+            "exc_type": "ImportError",
+            "message": (
+                "Code Mode cannot use this import. Thread pools (concurrent.futures.ThreadPoolExecutor) "
+                "are unavailable. Use a loop for built-in calls."
+            ),
+        }
+    if progress.function_name == "globals" and not progress.is_os_function and progress.object_id is None:
+        return {"exc_type": "NameError", "message": "Code Mode does not support globals(). Use a regular dictionary."}
+    if progress.function_name == "tool":
+        return {"exc_type": "TypeError", "message": "Use tool(name, args) only"}
+    return {
+        "exc_type": "TypeError",
+        "message": "Unsupported Python operation in Code Mode. Use tool(name, args) for host operations.",
+    }
+
+
 async def _outer(cell, run, outer_authorize):
     if outer_authorize is None or run["inner_count"]:
         return run
@@ -605,9 +628,7 @@ async def _advance(cell, run, step, progress, vm, monty):
             raise StopCell("unsupported_host_request")
         request = _request_args(progress)
         if request is None:
-            progress = await progress.resume(
-                {"exc_type": "TypeError", "message": "Use tool(name, args) only"}
-            )
+            progress = await progress.resume(_unsupported_request(progress))
             continue
         if step is None:
             sequence += 1
@@ -618,11 +639,24 @@ async def _advance(cell, run, step, progress, vm, monty):
         progress = await progress.resume(receipt)
         step = None
     cell.verify_scope()
-    content = _bounded(progress.output, MAX_RESULT, "result_too_large")
+    oversized = None
+    try:
+        content = _bounded(progress.output, MAX_RESULT, "result_too_large")
+    except StopCell as exc:
+        if exc.code != "result_too_large":
+            raise
+        oversized = exc
     idle = await vm.dump()
-    if len(idle) > MAX_SNAPSHOT:
-        raise StopCell("budget_exceeded", "Code Mode interpreter snapshot exceeded 16 MiB.")
     cell.verify_scope()
+    if len(idle) > MAX_SNAPSHOT:
+        if oversized is not None:
+            raise oversized
+        raise StopCell("budget_exceeded", "Code Mode interpreter snapshot exceeded 16 MiB.")
+    if oversized is not None:
+        return cell.finish(
+            error_content("result_too_large", f"{_RESULT_LIMIT_MESSAGE} Variables were saved. Reuse them in the next cell."),
+            "error", idle=idle,
+        )
     return cell.finish(content, "success", idle=idle)
 
 
@@ -669,6 +703,7 @@ async def drive(
                 result = terminal(previous)
                 if previous["content"] != error_content("execution_uncertain"):
                     result.update(status="error", content=error_content("executor_unavailable"))
+                result["header"].pop("purePython", None)
                 return result
         return {
             "phase": "terminal",
@@ -733,6 +768,7 @@ async def _drive_cell(cell, run, session, outer_authorize):
         }
         if stale and (result["status"] == "success" or result["content"] not in safe_errors):
             result.update(status="error", content=error_content("scope_changed"))
+            result["header"].pop("purePython", None)
         return result
     try:
         cell.verify_scope()

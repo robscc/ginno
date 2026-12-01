@@ -21,6 +21,7 @@ export type CodeModeHeader = {
   revision: number;
   innerCount: number;
   detailAvailable: boolean;
+  purePython?: boolean;
   status?: string;
 };
 

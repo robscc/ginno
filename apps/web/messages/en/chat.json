@@ -868,6 +868,8 @@
     "codeMode": {
       "title": "Code Mode",
       "count": "{count, plural, one {# built-in call} other {# built-in calls}}",
+      "purePython": "Pure Python · 0 built-in calls",
+      "noCallsStarted": "No built-in calls started",
       "running": "Running",
       "waiting": "Waiting for approval",
       "success": "Completed",

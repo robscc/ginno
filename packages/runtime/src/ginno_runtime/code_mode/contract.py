@@ -15,6 +15,7 @@ META_KEY = "ginno_code_mode"
 AUTH_KEY = "ginno_code_mode_authorization"
 CONTRACT_VERSION = 1
 REPL_NAME = "repl"
+MAX_RESULT = 16 * 1024
 INNER_RETURNS = {
     "bash": "dict",
     "glob_files": "str",
@@ -112,17 +113,25 @@ def _declaration(name: str, schema: dict) -> str:
 
 
 def bind_contract(repl: NativeRepl, inner: Mapping[str, dict]) -> NativeRepl:
+    result_limit = f"{MAX_RESULT // 1024} KiB"
     parts = [
         t(
             "Run one Python cell. Invoke the built-ins listed below with tool(name, args). "
             "Results go directly to Python. Variables can be reused in later cells while the "
             "interpreter remains valid. Reload needed data when the host reports an interpreter reset. "
-            "Use the last expression for a small JSON-serializable result. Include counts, paths, "
-            "line numbers or record IDs as appropriate. Report what remains unverified after errors, "
+            "Thread pools (concurrent.futures) and globals() are unavailable in the interpreter. "
+            "Use a loop for built-in calls and regular dictionaries to keep data. "
+            f"The last expression returns JSON with a {result_limit} UTF-8 limit. "
+            "Keep raw data in variables and return only counts, paths, line numbers, record IDs or a few short samples. "
+            "If the result is too large and variables were saved, summarize them in the next cell. "
+            "Report what remains unverified after errors, "
             "denials or truncation. The host pauses for approval and resumes the same call.",
             "执行一个 Python 单元。用 tool(name, args) 调用下列内置工具。结果直接交给 Python。"
             "在同一有效解释器中可以复用前一单元的变量；宿主报告解释器重置后，重新载入数据。"
-            "用末行表达式给出一个简短、可 JSON 序列化的结果，保留数量、路径、行号或记录 ID。"
+            "解释器不支持线程池（concurrent.futures）和 globals()。用循环调用内置工具，用普通字典保存数据。"
+            f"末行表达式返回的 JSON 按 UTF-8 计，上限为 {result_limit}。"
+            "将原始数据留在变量里，末行只返回计数、路径、行号、记录 ID 或少量短样例。"
+            "结果超限且变量已保存时，下一单元可直接生成摘要。"
             "遇到错误、拒绝或截断时交代尚未核实的范围。审批由宿主挂起并恢复原调用。",
         ),
         t("Available built-ins", "可用内置工具"),
@@ -153,8 +162,8 @@ def bind_contract(repl: NativeRepl, inner: Mapping[str, dict]) -> NativeRepl:
             "for path in paths:\n"
             '    for number, line in enumerate(tool("read_file", {"path": path}).splitlines(), 1):\n'
             '        if line.startswith("FAIL "):\n'
-            "            failures.append([path, number, line[5:]])\n"
-            '{"checked": len(paths), "failures": failures}'
+            "            failures.append([path[:200], number, line[5:125]])\n"
+            '{"checked": len(paths), "failure_count": len(failures), "samples": failures[:5]}'
         )
     return repl.model_copy(update={"description": "\n".join(parts)})
 

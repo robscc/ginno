@@ -73,3 +73,23 @@ describe("Code Mode tool frames", () => {
     ]);
   });
 });
+
+
+it("retains the zero-call calculation label only for the matching terminal run", () => {
+  const initial = applyBlock([], {
+    event: "tool.end", id: "cell", executionMode: "code_mode", content: "42",
+    codeMode: { runId: "run-a", revision: 4, innerCount: 0, detailAvailable: true, purePython: true },
+  });
+  expect(initial[0]).toMatchObject({ pending: false, codeMode: { purePython: true } });
+  const older = applyBlock(initial, {
+    event: "tool.args", id: "cell", executionMode: "code_mode",
+    codeMode: { runId: "run-a", revision: 3, innerCount: 0, detailAvailable: true },
+  });
+  expect(older[0]).toMatchObject({ pending: false, codeMode: { purePython: true } });
+  const delegated = applyBlock(older, {
+    event: "tool.end", id: "other-cell", executionMode: "code_mode", content: "42",
+    codeMode: { runId: "run-b", revision: 4, innerCount: 0, detailAvailable: true },
+  });
+  expect(delegated[1]).toMatchObject({ pending: false, codeMode: { innerCount: 0 } });
+  expect(delegated[1]).not.toMatchObject({ codeMode: { purePython: true } });
+});

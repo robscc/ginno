@@ -42,7 +42,7 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
     scripts = [
         {"content": BEFORE},
         {"tool_calls": [_call("repl", code=code), _call("repl", code="6 * 7"),
-                        _call("repl", code="1 // 0"), _call("read_file", path=str(source))]},
+                        _call("repl", code="from concurrent.futures import ThreadPoolExecutor"), _call("read_file", path=str(source))]},
         {"content": DONE},
     ]
     monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps(scripts))
@@ -220,14 +220,22 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 assert [urlparse(path).path for path in detail_requests] == [detail_url]
 
                 pure = cards.nth(1)
+                expect(pure.get_by_role("button")).to_contain_text(
+                    "纯 Python 计算 · 0 次内置调用" if locale == "zh-CN" else "Pure Python · 0 built-in calls"
+                )
                 pure.get_by_role("button").click()
                 expect(pure.locator("[data-code-mode-python]")).to_have_text("6 * 7")
                 expect(pure.locator("[data-code-mode-result]")).to_have_text("42")
                 expect(pure.locator("[data-code-mode-step]")).to_have_count(0)
                 error = cards.nth(2)
+                expect(error.get_by_role("button")).to_contain_text(
+                    "未发起内置调用" if locale == "zh-CN" else "No built-in calls started"
+                )
+                expect(error.get_by_role("button")).to_contain_text("失败" if locale == "zh-CN" else "Failed")
                 error.get_by_role("button").click()
-                expect(error.locator("[data-code-mode-python]")).to_have_text("1 // 0")
-                expect(error.locator("[data-code-mode-result]")).to_contain_text("ZeroDivisionError")
+                expect(error.locator("[data-code-mode-python]")).to_have_text("from concurrent.futures import ThreadPoolExecutor")
+                expect(error.locator("[data-code-mode-result]")).to_contain_text("ImportError:")
+                expect(error.locator("[data-code-mode-result]")).to_contain_text("concurrent.futures")
                 # Historical write diff comes from the canonical runtime detail.
                 assert detail["innerCalls"][1].get("diff"), "write_file detail is missing its diff"
                 expect(steps.nth(1).locator("summary")).to_contain_text("查看差异" if locale == "zh-CN" else "Show diff")

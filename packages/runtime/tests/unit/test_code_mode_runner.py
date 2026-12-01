@@ -69,6 +69,7 @@ async def test_pure_cells_retain_heap_and_history_without_host_calls():
     second = await cell("x[1] - x[0]", outer_call_id="next", authorize=unexpected)
     assert json.loads(second["content"]) == 2
     assert details(second)["innerCalls"] == []
+    assert second["header"]["purePython"] is True and details(second)["purePython"] is True
     assert not store.run_details("project", "other-session", first["run_id"])
     assert store.run_headers("project", "session", ["outer", "next", "outer"]) == {
         "outer": first["header"],
@@ -89,6 +90,97 @@ async def test_assignment_before_python_error_survives():
     assert json.loads(failed["content"])["error"] == "python_error"
     next_cell = await cell("value", outer_call_id="next")
     assert json.loads(next_cell["content"]) == 42
+
+
+async def test_thread_pool_import_reports_the_restriction_before_calling_any_tool():
+    result = await cell(
+        'from concurrent.futures import ThreadPoolExecutor\n'
+        'tool("read_file", {"path": "unused.txt"})',
+        authorize=unexpected,
+    )
+    receipt = json.loads(result["content"])
+    assert receipt["error"] == "python_error"
+    assert receipt["message"].startswith("ImportError:")
+    assert "concurrent.futures" in receipt["message"] and "ThreadPoolExecutor" in receipt["message"]
+    assert details(result)["innerCount"] == 0
+
+
+async def test_globals_reports_the_restriction_after_one_read():
+    calls = []
+
+    async def invoke(name, args, _budget):
+        calls.append((name, args["path"]))
+        return NativeToolResult("data", "data")
+
+    result = await cell(
+        'text = tool("read_file", {"path": "first.txt"})\n'
+        'globals()["saved"] = text\n'
+        'tool("read_file", {"path": "second.txt"})',
+        invoke=invoke,
+    )
+    receipt = json.loads(result["content"])
+    assert receipt["error"] == "python_error"
+    assert receipt["message"].startswith("NameError:")
+    assert "globals()" in receipt["message"] and "dictionary" in receipt["message"]
+    assert details(result)["innerCount"] == 1
+    assert calls == [("read_file", "first.txt")]
+
+
+async def test_oversized_result_after_four_reads_keeps_the_data_for_a_zero_read_summary():
+    calls = []
+    text = "结" * 1_500
+    filenames = ["a.txt", "b.txt", "c.txt", "d.txt"]
+
+    async def invoke(name, args, _budget):
+        calls.append((name, args["path"]))
+        return NativeToolResult(text, text)
+
+    source = 'data = {path: tool("read_file", {"path": path}) for path in ' + repr(filenames) + '}\ndata'
+    failed = await cell(source, invoke=invoke)
+    assert failed["status"] == "error"
+    assert failed["header"]["innerCount"] == 4
+    assert await cell(source, authorize=unexpected) == failed
+    assert [step["status"] for step in details(failed)["innerCalls"]] == ["ok"] * 4
+    summary = await cell('{name: len(text) for name, text in data.items()}', outer_call_id="summary", authorize=unexpected)
+    assert summary["status"] == "success"
+    assert json.loads(summary["content"]) == dict.fromkeys(filenames, len(text))
+    assert details(summary)["innerCalls"] == []
+    assert calls == [("read_file", path) for path in filenames]
+    receipt = json.loads(failed["content"])
+    assert receipt["error"] == "result_too_large" and "16 KiB" in receipt["message"]
+    assert "saved" in receipt["message"] and failed["content"] == details(failed)["error"]
+
+
+async def test_oversized_snapshot_keeps_previous_variables_and_reports_the_result_limit(monkeypatch):
+    first = await cell("kept = 7\nkept")
+    assert first["status"] == "success"
+    with monkeypatch.context() as limits:
+        limits.setattr(runner, "MAX_SNAPSHOT", 1)
+        failed = await cell('kept = 8\n"x" * 17000', outer_call_id="oversized")
+    receipt = json.loads(failed["content"])
+    assert receipt["error"] == "result_too_large" and "saved" not in receipt["message"]
+    final = await cell("kept", outer_call_id="original", authorize=unexpected)
+    assert json.loads(final["content"]) == 7
+
+
+async def test_scope_change_while_dumping_oversized_result_discards_new_snapshot(monkeypatch):
+    from pydantic_monty import AsyncMontySession
+
+    valid = True
+    dump = AsyncMontySession.dump
+
+    async def revoke_during_dump(vm):
+        nonlocal valid
+        snapshot = await dump(vm)
+        valid = False
+        return snapshot
+
+    with monkeypatch.context() as worker:
+        worker.setattr(AsyncMontySession, "dump", revoke_during_dump)
+        failed = await cell('data = "x" * 17000\ndata', scope_check=lambda: valid)
+    assert json.loads(failed["content"])["error"] == "scope_changed"
+    with store.connection("project") as db:
+        assert db.execute("SELECT idle FROM cm_session WHERE session_id = 'session'").fetchone()["idle"] is None
 
 
 async def test_duplicate_competing_stale_and_expired_approvals():
@@ -126,6 +218,16 @@ async def test_duplicate_competing_stale_and_expired_approvals():
     result = await cell(code, authorize=ask, invoke=invoke)
     assert json.loads(result["content"])["error"] == "approval_expired"
     assert calls == [("read_file", "first")]
+
+
+async def test_pure_result_replayed_without_executor_does_not_advertise_execution(monkeypatch):
+    result = await cell("40 + 2")
+    assert result["header"]["purePython"] is True
+    monkeypatch.setattr(runner, "executor_available", lambda: False)
+    replayed = await cell("40 + 2", authorize=unexpected)
+    assert replayed["status"] == "error"
+    assert json.loads(replayed["content"])["error"] == "executor_unavailable"
+    assert "purePython" not in replayed["header"]
 
 
 async def test_scope_changes_revoke_heap_and_parked_approval():
@@ -195,6 +297,10 @@ async def test_outer_takeover_with_code_key_is_returned_without_running_it():
     result = await cell("0 / 0", outer_authorize=outer, authorize=unexpected)
     assert json.loads(result["content"]) == value
     assert result["status"] == "success"
+    assert "purePython" not in result["header"]
+    assert "purePython" not in details(result)
+    assert "purePython" not in store.run_headers("project", "session", ["outer"])["outer"]
+    assert await cell("0 / 0", outer_authorize=unexpected, authorize=unexpected) == result
 
 
 async def test_budget_terminal_and_denial_catchable():

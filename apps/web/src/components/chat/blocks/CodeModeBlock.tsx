@@ -93,6 +93,11 @@ export function CodeModeBlock({ block, sessionId }: {
     (!activeStep && (header?.status === "waiting_approval" || detail?.status === "waiting_approval"));
   const status = !pending ? block.content.trim() === "(interrupted)" ? "interrupted" : block.failed ? "failed" : "success"
     : waiting ? "waiting" : "running";
+  const latestHeader = detail && detail.revision >= revision ? detail : header;
+  const zeroCallLabel = count === 0 && latestHeader
+    ? status === "failed" ? "noCallsStarted"
+      : status === "success" && latestHeader.purePython ? "purePython" : undefined
+    : undefined;
   const detailResult = detail?.result ?? detail?.error;
   const result = detailResult !== undefined && (detail?.revision ?? 0) >= revision ? detailResult
     : pending ? detailResult : block.content;
@@ -104,7 +109,7 @@ export function CodeModeBlock({ block, sessionId }: {
         <Braces size={15} aria-hidden="true" className="text-violet" />
         <span className="font-medium text-txt">{t("title")}</span>
         <span className="text-muted">{t(status)}</span>
-        <span className="text-muted">{t("count", { count })}</span>
+        <span className="text-muted">{zeroCallLabel ? t(zeroCallLabel) : t("count", { count })}</span>
         {open ? <ChevronDown size={14} aria-hidden="true" className="ml-auto text-muted" />
           : <ChevronRight size={14} aria-hidden="true" className="ml-auto text-muted" />}
       </button>

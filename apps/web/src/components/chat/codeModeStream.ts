@@ -68,6 +68,7 @@ export function applyCodeModeFrame(blocks: Block[], ev: Frame): Block[] | undefi
       innerCount: Math.max(count, oldHeader?.innerCount ?? 0, inner ? ev.sequence as number : 0),
       detailAvailable: (stale ? oldHeader?.detailAvailable : header?.detailAvailable) ?? oldHeader?.detailAvailable ?? true,
       status: (stale ? oldHeader?.status : header?.status) ?? oldHeader?.status,
+      ...((stale ? oldHeader?.purePython : header?.purePython) ? { purePython: true } : {}),
     };
   }
   if (inner) {
