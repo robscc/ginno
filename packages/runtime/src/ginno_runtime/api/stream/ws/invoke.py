@@ -403,6 +403,9 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                         "agent_id": turn_agent,
                         "turn_id": _tid,
                         "user_text": _text or "",
+                        # Other session sockets have no local composer bubble.
+                        # The transcript deduplicates this echo by turn ID.
+                        "echo_user": True,
                     },
                 }
                 async with _turn_lock(session_id):

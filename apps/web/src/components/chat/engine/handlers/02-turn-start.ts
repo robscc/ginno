@@ -87,13 +87,9 @@ export function onTurnStart(ctx: EngineCtx, sid: string, ev: ServerEvent) {
       );
     }
   }
-  // 渠道轮次回显（engine 端 echo_user 标记，turn.start 带 text/images）：
-  // 桌面端没有 composer 的乐观气泡，IM 侧输入只能靠服务端回传才显示。
-  // id 与 turnId 同用服务端 turnId——与 history 的 user 消息 id==turnId
-  // 不变式（messages_ui.py）一致，后续 history 回灌天然去重；图片块与
-  // history 的 multimodal 序列化同构（{kind:"image", url:dataURL}）。
-  // 本地 composer 轮不带 text，且上面的同步已给乐观气泡打上 turnId，
-  // 不会双插。
+  // turn.start 回显供收到转录流但未发送该消息的客户端使用，例如
+  // Multica 派发、IM 输入和调度器唤醒。本地输入框已有同 turnId 气泡。
+  // 回显使用与历史中的用户消息相同的 id，历史回灌时可去重。
   const echoText = typeof ev.text === "string" ? ev.text : "";
   const echoImgs = Array.isArray(ev.images)
     ? ev.images.filter(
