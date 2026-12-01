@@ -221,8 +221,8 @@ def send_frame(page, sid, event, **payload):
 
 
 @pytest.mark.parametrize(("app", "theme", "labels"), [
-    ("en", "light", ("2 actions", "1 succeeded", "1 failed", "Commands 2")),
-    ("zh-CN", "dark", ("共 2 项操作", "1 项成功", "1 项失败", "命令 2")),
+    ("en", "light", ("2 actions", "1 succeeded", "1 failed", "Command × 2")),
+    ("zh-CN", "dark", ("共 2 项操作", "1 项成功", "1 项失败", "命令 × 2")),
 ], indirect=["app"])
 def test_process_fold_shows_mixed_tool_outcomes_live_and_in_history(app, theme, labels):
     page, port, sid = app
@@ -274,6 +274,39 @@ def test_process_fold_shows_mixed_tool_outcomes_live_and_in_history(app, theme, 
     ])
     open_session(page, port, sid)
     expect_summary()
+
+
+
+@pytest.mark.parametrize("app", ["zh-CN"], indirect=True)
+def test_process_fold_combines_code_mode_and_tool_counts(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    turn = "mixed-code-mode-and-tools"
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    for index, name in enumerate(("use_skill", "bash", "repl", "repl", "repl")):
+        metadata = {"executionMode": "code_mode", "codeMode": {
+            "runId": f"code-mode-{index}", "revision": 1, "innerCount": index, "detailAvailable": False,
+        }} if name == "repl" else {}
+        send_frame(page, sid, "tool.end", turn_id=turn, id=f"tool-{index}", name=name, content="Fixture", **metadata)
+    summary = page.locator("[data-process-fold] > button")
+    expect(summary).to_contain_text("已完成 5 项操作")
+    stats = summary.locator("[data-process-stats]")
+    expect(stats).to_have_text("使用技能 × 1 · 命令 × 1 · Code Mode × 3")
+    page.locator("[data-process-fold]").evaluate("el => { el.style.maxWidth = '240px'; }")
+    assert stats.evaluate("""el => {
+        const bounds = el.getBoundingClientRect();
+        const button = el.closest('button').getBoundingClientRect();
+        return el.scrollWidth <= el.clientWidth && bounds.right < button.right
+            && button.right - bounds.right <= 12;
+    }""")
+    summary.press("Enter")
+    rows = page.locator("[data-code-mode-run] > button")
+    expect(rows).to_have_count(3)
+    for row in rows.all():
+        expect(row).not_to_contain_text("内置调用")
+        expect(row).to_have_attribute("aria-expanded", "false")
 
 
 def test_compaction_blocks_sending_but_keeps_draft(app):

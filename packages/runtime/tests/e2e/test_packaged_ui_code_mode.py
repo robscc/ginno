@@ -1,6 +1,7 @@
 """Browser coverage for native Code Mode with the real sidecar and a scripted model."""
 
 import json
+import re
 from urllib.parse import urlparse
 
 import pytest
@@ -190,8 +191,8 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 fold = page.locator("[data-process-fold] > button")
                 expect(fold).to_have_count(1)
                 expect(fold).to_contain_text("共 4 项操作" if locale == "zh-CN" else "4 actions")
-                summary_text = "Code Mode × 3 · 3 次内置调用" if locale == "zh-CN" else "Code Mode × 3 · 3 built-in calls"
-                expect(fold).to_contain_text(summary_text)
+                stats = fold.locator("[data-process-stats]")
+                expect(stats).to_have_text("读取 × 1 · Code Mode × 3" if locale == "zh-CN" else "Read × 1 · Code Mode × 3")
                 if fold.get_attribute("aria-expanded") == "false":
                     fold.click()
                 cards = page.locator("[data-code-mode-run]")
@@ -200,7 +201,36 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 run_id = native[0]["codeMode"]["runId"]
                 card = page.locator(f'[data-code-mode-run="{run_id}"]')
                 summary = card.get_by_role("button", name="Code Mode", exact=False)
-                expect(summary).to_contain_text("3 次内置调用" if locale == "zh-CN" else "3 built-in calls")
+                expect(summary).to_contain_text("工具 · Code Mode" if locale == "zh-CN" else "tool · Code Mode")
+                expect(summary).not_to_contain_text(re.compile(r"\d+\s*(?:次内置调用|built-in calls?)"))
+                expect(summary).to_have_attribute("aria-expanded", "false")
+                summary_link = summary.get_attribute("aria-controls")
+                assert summary_link
+                expect(card.locator(f'[id="{summary_link}"]')).to_be_hidden()
+                ordinary = page.locator("[data-process-fold] button[data-reveal-record]").last
+                expect(ordinary).not_to_contain_text("Code Mode")
+                original_viewport = page.viewport_size
+                for width, color in ((1120, "light"), (900, "dark")):
+                    page.set_viewport_size({"width": width, "height": 760})
+                    page.emulate_media(color_scheme=color)
+                    if color == "light":
+                        expect(page.locator("html")).to_have_class(re.compile(r"\blight\b"))
+                    else:
+                        expect(page.locator("html")).not_to_have_class(re.compile(r"\blight\b"))
+                    assert summary.bounding_box()["height"] == ordinary.bounding_box()["height"]
+                    assert abs(summary.locator("[data-tool-row-label]").bounding_box()["x"]
+                               - ordinary.locator("[data-tool-row-label]").bounding_box()["x"]) < 1
+                    metrics = stats.evaluate("""el => {
+                        const button = el.closest('button').getBoundingClientRect();
+                        const stats = el.getBoundingClientRect();
+                        return {align: getComputedStyle(el).textAlign, inset: button.right - stats.right,
+                            scroll: el.scrollWidth, width: el.clientWidth, button: button.width};
+                    }""")
+                    assert metrics["align"] == "right", metrics
+                    assert 0 <= metrics["inset"] <= 12, metrics
+                    assert metrics["scroll"] <= metrics["width"], metrics
+                assert original_viewport
+                page.set_viewport_size(original_viewport)
                 detail_url = f"/api/sessions/{sid}/code-mode/runs/{run_id}"
                 with page.expect_response(lambda r: urlparse(r.url).path == detail_url) as detail_response:
                     summary.press("Enter")
@@ -220,19 +250,18 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 assert [urlparse(path).path for path in detail_requests] == [detail_url]
 
                 pure = cards.nth(1)
-                expect(pure.get_by_role("button")).to_contain_text(
-                    "纯 Python 计算 · 0 次内置调用" if locale == "zh-CN" else "Pure Python · 0 built-in calls"
-                )
-                pure.get_by_role("button").click()
+                expect(pure.get_by_role("button")).to_contain_text("已完成" if locale == "zh-CN" else "Completed")
+                pure.get_by_role("button").press("Space")
+                expect(pure.get_by_text("纯 Python 计算" if locale == "zh-CN" else "Pure Python", exact=True)).to_be_visible()
                 expect(pure.locator("[data-code-mode-python]")).to_have_text("6 * 7")
                 expect(pure.locator("[data-code-mode-result]")).to_have_text("42")
                 expect(pure.locator("[data-code-mode-step]")).to_have_count(0)
                 error = cards.nth(2)
-                expect(error.get_by_role("button")).to_contain_text(
-                    "未发起内置调用" if locale == "zh-CN" else "No built-in calls started"
-                )
                 expect(error.get_by_role("button")).to_contain_text("失败" if locale == "zh-CN" else "Failed")
                 error.get_by_role("button").click()
+                expect(error.get_by_text(
+                    "未发起内置调用" if locale == "zh-CN" else "No built-in calls started", exact=True,
+                )).to_be_visible()
                 expect(error.locator("[data-code-mode-python]")).to_have_text("from concurrent.futures import ThreadPoolExecutor")
                 expect(error.locator("[data-code-mode-result]")).to_contain_text("ImportError:")
                 expect(error.locator("[data-code-mode-result]")).to_contain_text("concurrent.futures")

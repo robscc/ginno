@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Copy, Loader2, Sparkles } from "lucide-react";
+import { ChevronDown, Copy, Loader2, Sparkles } from "lucide-react";
 import { connectorAction } from "@/lib/runtime";
 import { copyText } from "../copyText";
 import { loadHistoryTool } from "./historyTool";
@@ -13,6 +13,7 @@ import { TaskCard, parseBgTaskId } from "../TaskCard";
 import { parseShellOutput } from "@/lib/toolOutput";
 import { toolFailed, toolInterrupted } from "./processGroups";
 import { DiffView } from "./diffView";
+import { ToolRow, ToolRowHeader, ToolRowStatus, toolRowMetaClass } from "./ToolRow";
 import type { EditDiffPayload as ImportDiffPayload, HistoryToolRef } from "./types";
 
 // Every tool output is collapsible. Long outputs (over these thresholds)
@@ -131,31 +132,16 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
   const fail = toolFailed(content, failed);
   const interrupted = !fail && toolInterrupted(content);
   const reason = fail ? shell?.stderr?.trim().split("\n")[0] || content.trim().split("\n")[0] : "";
+  const state = fail ? "failed" : interrupted ? "interrupted" : "success";
   return (
-    // 2026-11-11 样式打磨：状态色左缘条（绿/红一眼分）+ 圆角升级 + 状态
-    // 点图标化；hover 边框反馈。视觉层级：条 > 标签 > 预览 > 统计。
-    <div
-      data-operation-state={fail ? "failed" : interrupted ? "interrupted" : undefined}
-      className={`group relative my-1.5 overflow-hidden rounded-lg border bg-base/40 font-mono text-xs transition-colors hover:border-line2 ${
-        fail ? "border-red-500/30" : "border-line"
-      }`}
-    >
-      {!fail && !interrupted && (
-        <span aria-hidden className="absolute inset-y-1 left-1 w-0.5 rounded-full bg-emerald-500/50" />
-      )}
-      <button
-        type="button" aria-expanded={expanded} data-reveal-record
+    <ToolRow state={state}>
+      <ToolRowHeader
+        label={label}
+        preview={argsPreview}
+        expanded={expanded}
         onClick={() => { setFailedKey(undefined); setOpen(!expanded); }}
-        className="flex w-full cursor-pointer items-center gap-1.5 py-1.5 pl-3.5 pr-2.5 text-left transition-colors hover:bg-card2/50"
         title={`${name} — ${expanded ? tc("tools.collapse") : tc("tools.expand")}`}
       >
-        <ChevronRight
-          className={`h-3 w-3 shrink-0 text-faint transition-transform ${expanded ? "rotate-90" : ""}`}
-        />
-        <span className="min-w-0 flex-1 truncate text-faint" title={argsPreview || undefined}>
-          {tc("tools.prefix")}<span className="font-medium text-txt/80">{label}</span>
-          {argsPreview && <span> · {argsPreview}</span>}
-        </span>
         {interrupted && <span className="shrink-0 text-faint">{tc("process.interrupted")}</span>}
         {reason && <span className="max-w-[42%] truncate text-red-500" title={reason}>{reason}</span>}
         {diff && (
@@ -164,24 +150,16 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
             <span className="text-red-600 dark:text-red-400">−{diff.removed}</span>
           </span>
         )}
-        <span
-          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none ${
-            fail
-              ? "bg-red-500/15 text-red-500"
-              : interrupted ? "bg-card2 text-faint" : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-          }`}
-        >
-          {fail ? "✗" : interrupted ? "–" : "✓"}
-        </span>
+        <ToolRowStatus state={state} />
         {del && (
           <span className="shrink-0 rounded-full border border-violet/40 bg-violet/10 px-1.5 text-[10px] leading-4 text-violet">
             {del.backend} · {del.mode} · {del.stop}
           </span>
         )}
-        <span className="ml-auto shrink-0 text-[10px] text-faint">
+        <span className={toolRowMetaClass}>
           {tc("tools.stats", { lines: lineCount, chars: charCount })}
         </span>
-      </button>
+      </ToolRowHeader>
       {del?.sid && (
         <button
           onClick={() =>
@@ -228,7 +206,7 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
           })()}
         </div>
       )}
-    </div>
+    </ToolRow>
   );
 }
 
