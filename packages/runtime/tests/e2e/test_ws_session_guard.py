@@ -40,6 +40,24 @@ from starlette.websockets import WebSocketDisconnect
 pytestmark = pytest.mark.e2e
 
 
+def test_external_invoke_echoes_user_text_to_another_session_socket(client, create_session, ws_conv):
+    sid = create_session([script(text="External reply.")])
+    prompt = "外部派发的完整用户消息。\n保留第二行。"
+    turn = "external-fixture-turn"
+    with ws_conv(sid) as viewer, ws_conv(sid) as sender:
+        sender.send({"type": "invoke", "message": prompt, "turn_id": turn})
+        start = viewer.recv_until("turn.start", "error")[-1]
+        assert start["event"] == "turn.start" and start["frame_session"] == sid
+        assert start["turn_id"] == turn and start.get("text") == prompt
+        done = viewer.recv_until("message.end", "error")[-1]
+        assert done["event"] == "message.end"
+        viewer.recv_until("session.activity.changed")
+    history = client.get(f"/api/sessions/{sid}/history").raise_for_status().json()
+    row, = [m for m in history["messages"] if m["role"] == "user"]
+    assert row["id"] == turn
+    assert {"kind": "text", "text": prompt} in row["blocks"]
+
+
 # --------------------------------------------------------------------------- #
 # shared helpers (same idioms as test_steering_ws / test_ws_reconnect_resume)
 # --------------------------------------------------------------------------- #

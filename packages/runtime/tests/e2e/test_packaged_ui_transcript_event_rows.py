@@ -220,6 +220,47 @@ def send_frame(page, sid, event, **payload):
     }''', [sid, {"event": event, **payload}])
 
 
+def test_external_invoke_appears_live_and_composer_echo_is_deduplicated(app):
+    from websockets.sync.client import connect
+
+    page, port, sid = app
+    save_messages(sid, [HumanMessage(id="earlier-turn", content="Earlier fixture message")])
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    transcript = page.locator("[data-chat-scroll]")
+    expect(transcript.get_by_text("Earlier fixture message", exact=True)).to_be_visible()
+    page.evaluate('''sid => {
+        window.__finishedTranscriptTurns = [];
+        const ws = window.__transcriptTestSockets.find(socket =>
+            new URL(socket.url).pathname.endsWith('/' + sid) && socket.readyState === WebSocket.OPEN);
+        ws.addEventListener('message', ({data}) => {
+            const frame = JSON.parse(data);
+            if (frame.event === 'message.end') window.__finishedTranscriptTurns.push(frame.turn_id);
+        });
+    }''', sid)
+
+    # The shim sends from a separate connection without using the composer.
+    turn = "external-fixture-turn"
+    prompt = "Message dispatched by the fixture shim"
+    with connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{sid}", open_timeout=5) as sender:
+        sender.send(json.dumps({"type": "invoke", "message": prompt, "turn_id": turn}))
+        live_message = transcript.locator(f'[data-msg-id="{turn}"]')
+        expect(live_message.get_by_text(prompt, exact=True)).to_be_visible()
+        page.wait_for_function("turn => window.__finishedTranscriptTurns.includes(turn)", arg=turn)
+        expect(live_message).to_have_count(1)
+        while json.loads(sender.recv(timeout=5))["event"] != "session.activity.changed":
+            pass
+
+    composer_text = "Message sent from the desktop composer"
+    composer = page.locator("textarea").first
+    composer.fill(composer_text)
+    composer.press("Enter")
+    page.wait_for_function("window.__finishedTranscriptTurns.length >= 2")
+    expect(transcript.get_by_text(composer_text, exact=True)).to_have_count(1)
+    expect(live_message.get_by_text(prompt, exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize(("app", "theme", "labels"), [
     ("en", "light", ("2 actions", "1 succeeded", "1 failed", "Command × 2")),
     ("zh-CN", "dark", ("共 2 项操作", "1 项成功", "1 项失败", "命令 × 2")),
