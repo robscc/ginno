@@ -128,6 +128,13 @@ def connection(project_slug: str, *, create: bool = False, write: bool = False) 
         db.close()
 
 
+# The sequence-zero step records the outer permission/hook decision. Its status
+# survives settlement and distinguishes historical hook results from pure cells.
+_PURE_PYTHON = """CASE WHEN status = 'success' AND inner_count = 0 THEN NOT EXISTS (
+    SELECT 1 FROM cm_step WHERE cm_step.run_id = cm_run.run_id AND sequence = 0 AND status = 'takeover'
+) ELSE 0 END AS pure_python"""
+
+
 def _header(run) -> dict:
     return {
         "runId": run["run_id"],
@@ -135,6 +142,7 @@ def _header(run) -> dict:
         "innerCount": run["inner_count"],
         "detailAvailable": True,
         "status": run["status"],
+        **({"purePython": True} if run["pure_python"] else {}),
     }
 
 
@@ -234,7 +242,8 @@ def run_details(project_slug: str, session_id: str, run_id: str) -> dict | None:
         if db is None:
             return None
         run = db.execute(
-            "SELECT * FROM cm_run WHERE session_id = ? AND run_id = ?", (session_id, run_id)
+            f"SELECT *, {_PURE_PYTHON} FROM cm_run WHERE session_id = ? AND run_id = ?",
+            (session_id, run_id),
         ).fetchone()
         if run is None:
             return None
@@ -269,7 +278,7 @@ def run_headers(
             placeholders = ",".join("?" for _ in batch)
             for run in db.execute(
                 f"""
-                SELECT run_id, outer_call_id, revision, inner_count, status FROM cm_run
+                SELECT run_id, outer_call_id, revision, inner_count, status, {_PURE_PYTHON} FROM cm_run
                 WHERE session_id = ? AND outer_call_id IN ({placeholders}) ORDER BY rowid
             """,
                 (session_id, *batch),
@@ -436,7 +445,7 @@ class Ledger:
 
     def current(self, db):
         return db.execute(
-            "SELECT * FROM cm_run WHERE run_id = ? AND session_id = ?",
+            f"SELECT *, {_PURE_PYTHON} FROM cm_run WHERE run_id = ? AND session_id = ?",
             (self.run_id, self.session_id),
         ).fetchone()
 

@@ -824,6 +824,7 @@ def _code_mode_header(data: object) -> dict | None:
         "revision": revision if type(revision) is int else 0,
         "innerCount": count if type(count) is int else 0,
         "detailAvailable": data.get("detailAvailable", True) is True,
+        **({"purePython": True} if data.get("purePython") is True else {}),
     }
 
 

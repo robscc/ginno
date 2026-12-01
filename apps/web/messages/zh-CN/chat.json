@@ -868,6 +868,8 @@
     "codeMode": {
       "title": "Code Mode",
       "count": "{count} 次内置调用",
+      "purePython": "纯 Python 计算 · 0 次内置调用",
+      "noCallsStarted": "未发起内置调用",
       "running": "运行中",
       "waiting": "等待批准",
       "success": "已完成",
