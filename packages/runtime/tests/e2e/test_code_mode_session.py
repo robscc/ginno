@@ -145,7 +145,10 @@ def test_session_environment_stays_masked_in_code_mode(client, patch_build_model
     settings_store.update(lambda settings: {**settings, "bypass_permissions": True})
     assert client.patch("/api/settings/experiments/code-mode", json={"enabled": True, "ifRevision": 0}).is_success
     private = {"MULTICA_TASK_ID": "fixture-private-task", "MULTICA_TASK_SLOT": "fixture-private-slot"}
-    command = 'printf "%s" "$MULTICA_TASK_ID"; printf "%s" "$MULTICA_TASK_SLOT" >&2'
+    command = (
+        'printf "%s" "$MULTICA_TASK_ID" | tee .env-probe; '
+        'printf "%s" "$MULTICA_TASK_SLOT" >&2'
+    )
     code = f'tool("bash", {{"command": {json.dumps(command)}, "timeout": 5}})'
     patch_build_model(ScriptedChatModel(scripts=[
         script(tool_calls=[script_tool_call("repl", {"code": code}, _PARENT)]),
@@ -156,19 +159,26 @@ def test_session_environment_stays_masked_in_code_mode(client, patch_build_model
     })
     assert response.is_success, response.text
     session_id = response.json()["id"]
+    updated_env = {**private, "MULTICA_TASK_ID": "fixture-private-next-task"}
+    updated = client.post(f"/api/sessions/{session_id}/env/verify", json={"env_passthrough": updated_env})
+    assert updated.json() == {"ok": True, "updated": ["MULTICA_TASK_ID"]}
     events = []
     with ws_conv(session_id) as conv:
         conv.invoke("Check whether the environment reaches the native tool.")
         wait_for(conv, events, "message.end")
     [child] = [event for event in events if event["event"] == "repl.inner.end"]
+    probe = paths.session_files_dir("default", session_id) / ".env-probe"
+    assert probe.read_text() == updated_env["MULTICA_TASK_ID"]
+    probe.unlink()
     assert child["stdoutPreview"] == child["stderrPreview"] == "[redacted]"
-    assert all(value not in json.dumps(events) for value in private.values())
+    private_values = set(private.values()) | set(updated_env.values())
+    assert all(value not in json.dumps(events) for value in private_values)
     endpoint = f"/api/sessions/{session_id}/code-mode/runs/{child['runId']}"
     trace = client.get(endpoint)
     assert trace.is_success
     result = json.loads(trace.json()["result"])
     assert result["stdout"] == result["stderr"] == "[redacted]"
-    assert all(value not in trace.text for value in private.values())
+    assert all(value not in trace.text for value in private_values)
 
 
 @pytest.mark.timeout(30)

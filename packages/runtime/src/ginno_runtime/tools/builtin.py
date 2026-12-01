@@ -49,7 +49,6 @@ from ..files.code_changes import encode_code_marker
 from ..files.images import diff_images, encode_images_marker, snapshot_images
 from ..lang import t
 from ..mcp.session import is_scoped_trust_path
-from ..session_env import allowed_env
 from .foreground_shell import collect_foreground
 from .native_result import (
     BashReceipt,
@@ -974,7 +973,7 @@ def build_builtin_tools(
     primary_path: str | None = None,
     observe_path: Callable[[Path], str | None] | None = None,
     session_id: str | None = None,
-    session_env: dict[str, str] | None = None,
+    load_shell_env: Callable[[], dict[str, str]] | None = None,
 ) -> list:
     """Build the six file/shell tools with ``workspace`` (and optionally the
     session's mounted context dirs) bound in.
@@ -992,6 +991,8 @@ def build_builtin_tools(
     ``context_folders.resolve_session_dirs`` (path/access/missing); entries
     marked ``missing`` are ignored. ``primary_path`` (a mounted dir's path)
     switches the relative-path base + bash cwd to that dir.
+
+    ``load_shell_env`` reads validated session variables for each bash launch.
 
     ``observe_path`` is the project-discovery hook (see ``projects.py``): every
     absolute path these tools touch is offered to it, and a non-empty return is
@@ -1029,7 +1030,7 @@ def build_builtin_tools(
         base_dir, mount_roots, ws_root, mounts, session_id, _observe,
     )
     glob_files, grep_files = _build_search_tools(base_dir, mount_roots, ws_root)
-    bash = _build_shell_tool(base_dir, mount_roots, ws_root, mounts, _observe, session_env=session_env)
+    bash = _build_shell_tool(base_dir, mount_roots, ws_root, mounts, _observe, load_shell_env=load_shell_env)
     return [read_file, write_file, glob_files, grep_files, edit_file, bash]
 
 
@@ -1468,11 +1469,8 @@ def _build_shell_tool(
     mounts: list[tuple[Path, str]],
     _observe: Callable[[Path], str],
     *,
-    session_env: dict[str, str] | None = None,
+    load_shell_env: Callable[[], dict[str, str]] | None = None,
 ) -> BaseTool:
-    shell_env = allowed_env(session_env)
-    private_values = tuple(sorted({value for value in shell_env.values() if value}, key=len, reverse=True))
-
     @native_tool
     def bash(command: str, timeout: int = 30) -> NativeToolResult:
         """Run a shell command with the session working directory (the primary
@@ -1547,6 +1545,8 @@ def _build_shell_tool(
 
             argv = wrap_argv([user_shell, "-lc", effective_command], cwd)
             child_cwd = sandbox_cwd(cwd)
+            # Use one launch-time snapshot for the process and its output redaction.
+            shell_env = load_shell_env() if load_shell_env else {}
             child_env = build_child_env(shell_env) if shell_env else build_child_env()
         except SandboxUnavailable as exc:
             return native_failure(f"[error] sandbox required but unavailable: {exc}")
@@ -1582,6 +1582,7 @@ def _build_shell_tool(
 
         so = {"head": [], "tail": deque(), "head_len": 0, "tail_len": 0, "total": 0}
         se = {"head": [], "tail": deque(), "head_len": 0, "tail_len": 0, "total": 0}
+        private_values = tuple(sorted({value for value in shell_env.values() if value}, key=len, reverse=True))
         stdout = _CappedOutput(BASH_OUT_HEAD, BASH_OUT_TAIL, so, open_stdout_spill, private_values=private_values)
         stderr = _CappedOutput(BASH_ERR_HEAD, BASH_ERR_TAIL, se, private_values=private_values)
         try:

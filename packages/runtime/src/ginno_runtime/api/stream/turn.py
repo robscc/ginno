@@ -30,7 +30,6 @@ from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph, build_turn_context
 from ...lang import t
 from ...server_shared import _log, _push_session_event, spawn_bg
-from ...session_meta import _session_env_for_rebuild
 from ...world_state import (
     TURN_CONTEXT_PREFIX,
     UPDATE_MSG_PREFIX,
@@ -281,7 +280,6 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
         # rebuild must not hand a restricted child its tools back.
         restrict_tools=session.get("restrict_tools") or [],
         skill_dirs=session.get("skill_dirs") or [],
-        session_env=_session_env_for_rebuild(session),
     )
     router, tool_selector = build_middlewares(session.get("session_id", ""))
     graph = build_graph(

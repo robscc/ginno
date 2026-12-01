@@ -230,15 +230,33 @@ def public_session_meta(meta: dict) -> dict:
     return visible
 
 
-def _session_env_for_rebuild(session: dict) -> dict[str, str] | None:
-    # The live entry only carries names. The index is the source of truth for
-    # values when an existing graph must rebind its bash tool.
-    if not session.get(session_env.NAMES_KEY):
-        return None
-    for meta in _session_meta_list(session["project_slug"]):
-        if meta.get("id") == session["session_id"]:
+def load_session_env(slug: str, session_id: str) -> dict[str, str]:
+    """Read the current environment for one bash launch from session metadata."""
+    for meta in _session_meta_list(slug):
+        if meta.get("id") == session_id:
             return session_env.allowed_env(meta.get(session_env.META_KEY))
-    return None
+    return {}
+
+
+def replace_session_env(session_id: str, values: dict[str, str]) -> list[str] | None:
+    """Persist a validated environment snapshot, returning changed key names."""
+    with _IDX_LOCK:
+        found = _find_meta(session_id)
+        if found is None:
+            return None
+        meta, slug = found
+        saved = session_env.allowed_env(meta.get(session_env.META_KEY))
+        updated = sorted(key for key in saved.keys() | values.keys() if saved.get(key) != values.get(key))
+        if updated:
+            if _session_meta_patch(slug, session_id, {session_env.META_KEY: values}, touch=False) is None:
+                return None
+            live = _SESSIONS.get(session_id)
+            if live is not None:
+                if values:
+                    live[session_env.NAMES_KEY] = sorted(values)
+                else:
+                    live.pop(session_env.NAMES_KEY, None)
+        return updated
 
 
 def _resolve_session_meta(session_id: str) -> dict | None:
