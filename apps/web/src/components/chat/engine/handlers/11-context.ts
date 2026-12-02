@@ -50,7 +50,6 @@ export function onContextCompacted(ctx: EngineCtx, sid: string, ev: ServerEvent)
           kind: "context",
           text: `Conversation compacted: ${n} older messages were replaced with a summary; recent messages are kept verbatim.`,
           i18n_key: "chat.context.compacted",
-          compactionOutcome: "saved",
           params: { n },
         },
       ],

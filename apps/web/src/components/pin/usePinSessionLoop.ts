@@ -239,7 +239,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
         break;
       }
       case "context.compacted":
-        addSystemRow(optsRef.current.texts.compacted(Number(ev.compacted_messages ?? 0)), "saved");
+        addSystemRow(optsRef.current.texts.compacted(Number(ev.compacted_messages ?? 0)));
         break;
       case "turn.state":
         if (ev.running && (ev.reasoning_summaries || ev.reasoning_summary)) mutateLive(ev);

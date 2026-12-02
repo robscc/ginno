@@ -140,10 +140,12 @@ export function ContextBlocks({
           key={i}
           data-block-idx={blockOffset + i}
           data-compaction-outcome={b.compactionOutcome}
-          className={`group relative selectable max-w-[85%] whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-card/40 px-3 py-1.5 text-xs leading-relaxed text-muted ${b.compactionOutcome ? "text-left" : "text-center"}`}
+          className={`group relative selectable max-w-[85%] whitespace-pre-wrap rounded-lg border border-line/60 bg-card/40 px-3 py-1.5 text-xs leading-relaxed text-muted ${b.compactionOutcome ? "break-words text-left" : "text-center"}`}
         >
           {/* 事件契约：i18n_key 命中即翻译，否则原样直显 text（历史会话兼容） */}
-          <span role={b.compactionOutcome ? "status" : undefined}>{contextDisplayText(b, evText)}</span>
+          {b.compactionOutcome ? (
+            <span role="status">{contextDisplayText(b, evText)}</span>
+          ) : contextDisplayText(b, evText)}
           {onDismiss && (
             <button
               onClick={() => onDismiss(b)}
