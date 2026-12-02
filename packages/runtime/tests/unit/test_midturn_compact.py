@@ -67,7 +67,7 @@ async def test_under_soft_limit_passthrough(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_over_soft_limit_compacts_with_tail_kept(monkeypatch):
+async def test_over_soft_limit_compacts_with_tail_kept(isolated_home, monkeypatch):
     """超软限：摘录旧段（RemoveMessage）+ 摘要消息；尾窗原样保留。"""
     import ginno_runtime.compaction as cmod
     import ginno_runtime.world_state as ws
@@ -103,6 +103,14 @@ async def test_over_soft_limit_compacts_with_tail_kept(monkeypatch):
     assert len(summaries) == 1
     assert "SUMMARY-TEXT" in summaries[0].content
     assert "compact" in summaries[0].content
+    import json
+
+    sent_input = model.ainvoke.await_args.args[0]
+    sample = json.loads((isolated_home / "compaction_history.jsonl").read_text())
+    assert sample["n"] == 4
+    assert sample["input_chars"] == sum(len(message.content) for message in sent_input)
+    assert sample["d"] > 0
+
 
 
 @pytest.mark.asyncio

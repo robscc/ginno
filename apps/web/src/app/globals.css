@@ -574,12 +574,19 @@ html.light [data-operation-state="interrupted"] {
   background: linear-gradient(90deg, rgb(var(--accent) / 0.55), rgb(var(--accent)));
   animation: ginno-compaction-glide 2.8s cubic-bezier(0.44, 0.02, 0.48, 0.97) infinite alternate;
 }
+.compaction-progress-track[data-estimated="true"]::after {
+  width: 100%;
+  transform: scaleX(var(--compaction-fill));
+  transform-origin: left;
+  animation: none;
+  transition: transform 450ms ease-out;
+}
 @keyframes ginno-compaction-glide {
   0%, 12% { transform: translateX(0); }
   88%, 100% { transform: translateX(233%); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .compaction-progress-track[data-compaction-track="active"]::after { animation: none; }
+  .compaction-progress-track[data-compaction-track="active"]::after { animation: none; transition: none; }
 }
 
 /* Session list and TopBar share the 16px rolling compaction indicator. */

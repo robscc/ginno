@@ -39,12 +39,15 @@ async def _setup(isolated_home, thread: str, threshold: int = 10):
 
 @pytest.mark.asyncio
 async def test_registry_reports_summary_and_write_phases(isolated_home, monkeypatch):
-    from ginno_runtime import server_shared
+    from ginno_runtime import compaction_stats, server_shared
 
     session, config, model = await _setup(isolated_home, "comp-phases")
     sid = session["session_id"]
+    compaction_stats.record(10, 2)
+    compaction_stats.record(14, 2)
     published = []
     snapshots = []
+    sent_chars = []
     assert sid not in running_work_report()["compacting"]
 
     async def push(session_id, event, payload, turn_id):
@@ -56,9 +59,10 @@ async def test_registry_reports_summary_and_write_phases(isolated_home, monkeypa
     generate = model._agenerate
     write = session["graph"].aupdate_state
 
-    async def summary(*args, **kwargs):
+    async def summary(messages, *args, **kwargs):
         assert server_shared._COMPACTING[sid]["stage"] == "summarizing"
-        return await generate(*args, **kwargs)
+        sent_chars.append(sum(len(message.content) for message in messages))
+        return await generate(messages, *args, **kwargs)
 
     async def update(*args, **kwargs):
         assert server_shared._COMPACTING[sid]["stage"] == "writing"
@@ -70,6 +74,11 @@ async def test_registry_reports_summary_and_write_phases(isolated_home, monkeypa
     assert [frame["stage"] for frame in published] == ["summarizing", "writing", "done"]
     assert len({frame["started_at"] for frame in published}) == 1
     assert published[0]["started_at"] > 0
+    assert {frame["estimated_summary_s"] for frame in published} == {12.0}
+    assert len({frame["summary_started_at"] for frame in published}) == 1
+    sample = json.loads((isolated_home / "compaction_history.jsonl").read_text().splitlines()[-1])
+    assert sample["input_chars"] == sent_chars[0]
+    assert sample["total_s"] >= sample["d"] > 0
     assert [sid in report["compacting"] for report in snapshots] == [True, True, False]
     for report in snapshots:
         assert all(session["id"] != sid for session in report["sessions"])
@@ -107,6 +116,8 @@ async def test_compacting_registry_cleared_on_abort(isolated_home, monkeypatch):
     assert stats is None, "abort must return None (no rewrite)"
     assert session["session_id"] not in _COMPACTING, "registry cleared on abort path"
     assert session["session_id"] not in running_work_report()["compacting"]
+    sample = json.loads((isolated_home / "compaction_history.jsonl").read_text())
+    assert sample["completed"] is False and sample["total_s"] > 0 and sample["input_chars"] > 0
 
 
 def test_history_replay_moves_microcompact_marker_out_of_transcript():

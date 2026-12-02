@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type CSSProperties } from "react";
 import { Check, ChevronDown, FileText } from "lucide-react";
 import { useTranslations } from "next-intl";
-import type { CompactionActivity } from "../compactionState";
+import { compactionPercent, COMPACTION_WRITING_PERCENT, type CompactionActivity } from "../compactionState";
 
 export function CompactionProgress({ activity, connected, compact = false }: {
   activity: CompactionActivity;
@@ -37,28 +37,39 @@ export function CompactionProgress({ activity, connected, compact = false }: {
     : t("compaction.summarizingHint");
   const labels = [t("compaction.summarizing"), t("compaction.writing")];
   const current = writing ? 1 : 0;
+  const percent = connected ? compactionPercent(activity, now) : null;
+  const estimateLabel = percent === null ? null : t("compaction.estimatedPercent", { percent });
+  const stepLabel = t("compaction.step", { step: current + 1, label: labels[current] });
+  const trackLayout = percent === null ? undefined : {
+    gridTemplateColumns: `minmax(0, ${COMPACTION_WRITING_PERCENT}fr) minmax(0, ${100 - COMPACTION_WRITING_PERCENT}fr)`,
+  };
   const minimal = compact || collapsed;
   const toggleLabel = t(collapsed ? "compaction.expand" : "compaction.collapse");
   const progress = connected && (
     <div role="progressbar" aria-label={t("compaction.progress")}
-      aria-valuetext={t("compaction.step", { step: current + 1, label: labels[current] })}
-      className={`grid min-w-0 grid-cols-2 ${collapsed ? "w-12 shrink-0 gap-1 sm:w-20" : "mt-2 gap-2"}`}>
-      {labels.map((label, index) => {
-        const state = index < current ? "complete" : index === current ? "active" : "waiting";
-        return (
-          <div key={label} aria-hidden="true" className="min-w-0">
-            <span data-compaction-track={state} className={`compaction-progress-track ${minimal ? "h-[3px]" : "h-1"}`} />
-            {!minimal && (
-              <span className={`mt-1 flex items-center gap-1 break-words text-xs ${state === "active" ? "font-medium text-txt" : "text-muted"}`}>
-                {state === "complete"
-                  ? <Check className="size-3 shrink-0" />
-                  : <span className={`size-1.5 shrink-0 rounded-full border border-current ${state === "active" ? "bg-current" : ""}`} />}
-                {label}
-              </span>
-            )}
-          </div>
-        );
-      })}
+      aria-valuenow={percent ?? undefined}
+      aria-valuetext={estimateLabel ? `${stepLabel} · ${estimateLabel}` : stepLabel}
+      className={`min-w-0 ${collapsed ? "w-12 shrink-0 sm:w-20" : "mt-2"}`}>
+      <div aria-hidden className={`grid grid-cols-2 ${collapsed || percent !== null ? "gap-1" : "gap-2"}`} style={trackLayout}>
+        {labels.map((label, index) => {
+          const state = index < current ? "complete" : index === current ? "active" : "waiting";
+          const fill = percent !== null && index === 0 && !writing ? percent / COMPACTION_WRITING_PERCENT : null;
+          return <span key={label} data-compaction-track={state} data-estimated={fill !== null || undefined}
+            style={fill !== null ? { "--compaction-fill": fill } as CSSProperties : undefined}
+            className={`compaction-progress-track ${minimal ? "h-[3px]" : "h-1"}`} />;
+        })}
+      </div>
+      {!minimal && (
+        <div aria-hidden className={`mt-1 gap-2 ${percent === null ? "grid grid-cols-2" : "flex justify-between"}`}>
+          {labels.map((label, index) => (
+            <span key={label} className={`flex items-center gap-1 break-words text-xs ${index === current ? "font-medium text-txt" : "text-muted"}`}>
+              {index < current ? <Check className="size-3 shrink-0" />
+                : <span className={`size-1.5 shrink-0 rounded-full border border-current ${index === current ? "bg-current" : ""}`} />}
+              {label}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
   const padding = collapsed ? "px-2 py-0.5" : compact ? "px-2.5 py-1.5" : "px-3 py-2";
@@ -73,6 +84,7 @@ export function CompactionProgress({ activity, connected, compact = false }: {
           {title}
         </div>
         {collapsed && progress}
+        {estimateLabel && <span className="whitespace-nowrap text-xs font-medium tabular-nums text-txt">{estimateLabel}</span>}
         {connected && activity.startedAtMs !== null && (collapsed || elapsed >= 8) && (
           <span className="whitespace-nowrap text-xs tabular-nums text-muted">{t("compaction.elapsed", { time })}</span>
         )}

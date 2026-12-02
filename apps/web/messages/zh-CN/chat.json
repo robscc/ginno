@@ -257,6 +257,7 @@
       "summarizing": "整理历史",
       "writing": "保存摘要",
       "step": "第 {step} 步，共 2 步。{label}",
+      "estimatedPercent": "约 {percent}%",
       "elapsed": "已等 {time}",
       "summarizingHint": "较早的消息将整理为摘要，最近几轮保留原文。",
       "writingHint": "摘要已生成，正在写入这段对话。",

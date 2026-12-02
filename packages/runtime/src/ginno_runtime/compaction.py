@@ -37,6 +37,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from . import compaction_stats
 from .lang import t
 from .tokens import estimate_messages_tokens
 from .usage import last_chat_input_tokens, last_turn_growth_tokens
@@ -245,6 +246,7 @@ def _effective_compact_threshold(settings: dict, session: dict | None = None) ->
 async def compaction_activity(
     session_id: str, turn_id: str | None = None, *,
     reservation: dict[str, str | float] | None = None, reuse: bool = False,
+    estimated_summary_s: float | None = None,
 ):
     """Expose compaction phases to connected and reconnecting clients.
 
@@ -257,13 +259,16 @@ async def compaction_activity(
     state = existing if existing is not None else (
         reservation if reservation is not None else {"stage": "summarizing"}
     )
-    started_at = state.setdefault("started_at", time.time())
+    state.setdefault("started_at", time.time())
+    if estimated_summary_s is not None:
+        state["estimated_summary_s"] = estimated_summary_s
+        state["summary_started_at"] = time.time()
     _COMPACTING[session_id] = state
 
     async def publish(stage: str) -> None:
         try:
             await _push_session_event(
-                session_id, "context.compacting", {"stage": stage, "started_at": started_at}, turn_id,
+                session_id, "context.compacting", {**state, "stage": stage}, turn_id,
             )
         except Exception:  # noqa: BLE001 — status delivery must not disrupt compaction
             log.debug("compaction_status_failed session=%s stage=%s", session_id, stage, exc_info=True)
@@ -274,7 +279,7 @@ async def compaction_activity(
             await publish("writing")
 
     try:
-        if existing is None:
+        if existing is None or estimated_summary_s is not None:
             await publish("summarizing")
         yield writing
     finally:
@@ -392,7 +397,21 @@ async def maybe_compact_history(
         log.info("compaction aborted before summary session=%s", session_id)
         return None
     turn_id = (config.get("configurable") or {}).get("turn_id")
-    async with compaction_activity(session_id, turn_id, reuse=force) as writing:
+    summary_input = [
+        _summary_system_message(),
+        HumanMessage(content=t(
+            f"Summarize the following conversation:\n\n{transcript}",
+            f"请总结以下对话记录:\n\n{transcript}",
+        )),
+    ]
+    input_chars = sum(len(message.content) for message in summary_input)
+    estimate = await asyncio.to_thread(compaction_stats.predict, len(old), input_chars=input_chars)
+    if abort_event is not None and abort_event.is_set():
+        return None
+    async with (
+        compaction_activity(session_id, turn_id, reuse=force, estimated_summary_s=estimate) as writing,
+        compaction_stats.measure(len(old), input_chars) as summarized,
+    ):
         # The model can change while waiting for the hook or publishing the status.
         model = session.get("model")
         if model is None:
@@ -400,14 +419,6 @@ async def maybe_compact_history(
         provider = session.get("model_provider") or ""
         model_name = session.get("model_name") or ""
         agent_id = session.get("agent_id") or None
-        started = time.perf_counter()
-        summary_input = [
-            _summary_system_message(),
-            HumanMessage(content=t(
-                f"Summarize the following conversation:\n\n{transcript}",
-                f"请总结以下对话记录:\n\n{transcript}",
-            )),
-        ]
         if abort_event is None:
             summary_resp = await model.ainvoke(summary_input)
         else:
@@ -424,13 +435,9 @@ async def maybe_compact_history(
                 if not summary_task.done():
                     summary_task.cancel()
 
-        # Record actual summary latency for diagnostics.
-        try:
-            from . import compaction_stats
-
-            compaction_stats.record(time.perf_counter() - started, len(old))
-        except Exception:
-            log.warning("compaction_stats_record_failed session=%s", session_id)
+        summary = _parse_summary_output(str(getattr(summary_resp, "content", "") or "")).strip()
+        if summary:
+            summarized()
         # 压缩摘要也是真金白银的模型调用：记入用量流水（source="compaction"，
         # 会话归属）。此前完全没记账——记账点挂在 _stream_graph 的消息流上，
         # 这里直连 model.ainvoke 绕过了它（2026-10-12 用户指出「压缩的也要
@@ -460,7 +467,6 @@ async def maybe_compact_history(
                 )
         except Exception:  # noqa: BLE001
             log.debug("compaction_usage_record_failed session=%s", session_id, exc_info=True)
-        summary = _parse_summary_output(str(getattr(summary_resp, "content", "") or "")).strip()
         if not summary:
             return None
 
