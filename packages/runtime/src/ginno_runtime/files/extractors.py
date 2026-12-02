@@ -25,6 +25,8 @@ IMAGE_MIME_TYPES = {
     ".svg": "image/svg+xml",
 }
 
+VIDEO_MIME_TYPES = {".mp4": "video/mp4"}
+
 # ext -> kind
 _KIND_BY_EXT = {
     ".xlsx": "spreadsheet",
@@ -41,6 +43,7 @@ _KIND_BY_EXT = {
     ".md": "text",
     ".markdown": "text",
     **dict.fromkeys(IMAGE_MIME_TYPES, "image"),
+    **dict.fromkeys(VIDEO_MIME_TYPES, "video"),
     # Rendered-page previews in the file modal (SheetViewer iframe) — the
     # same double-sandbox treatment as the code panel's HtmlPreview.
     ".html": "html",
@@ -403,7 +406,7 @@ def extract(path: str | Path, max_rows: int = 50, max_chars: int = 200_000) -> E
         return _extract_pdf(p, max_chars=max_chars)
     if kind in ("data", "text"):
         return _extract_text(p, max_chars=max_chars, kind=kind)
-    parseable = sorted(e for e, k in _KIND_BY_EXT.items() if k != "image")
+    parseable = sorted(e for e, k in _KIND_BY_EXT.items() if k not in ("image", "video"))
     raise UnsupportedFormat(
         t(f"Unsupported file format: {p.suffix}. Supported: {', '.join(parseable)}", f"不支持的文件格式: {p.suffix}。支持: {', '.join(parseable)}")
     )

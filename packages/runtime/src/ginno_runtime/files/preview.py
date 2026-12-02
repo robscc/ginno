@@ -155,6 +155,10 @@ def build_preview(
     if p.suffix.lower() == ".zip":
         return _zip_payload(p)
     kind = ex.classify(p)
+    if kind == "video":
+        if not p.is_file():
+            raise FileNotFoundError(p)
+        return {"kind": "video"}
     if kind == "html":
         # No extraction: the frontend streams the bytes into a sandboxed
         # iframe via GET /api/files/{id}/inline (same CSP as code panel).

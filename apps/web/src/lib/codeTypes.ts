@@ -37,10 +37,8 @@ export interface CodeListing {
 export interface CodeRead {
   root: string; path: string; version: string; encoding: string;
   language: string; editable: boolean;
-  /** Why the viewer is read-only. `"image"` is the one value that is not a
-   *  degradation: the panel streams the bytes and shows a picture instead of
-   *  text (the runtime decides it from the repo's own IMAGE_EXTS). */
+  /** Images and video use a dedicated player or viewer instead of the editor. */
   readonly_reason:
-    | "read-only-mount" | "too-large" | "binary" | "git-internal" | "image" | null;
+    | "read-only-mount" | "too-large" | "binary" | "git-internal" | "image" | "video" | null;
   text: string | null; eof: boolean;
 }

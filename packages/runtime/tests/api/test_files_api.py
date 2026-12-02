@@ -325,6 +325,36 @@ def test_resolve_markdown_image_limits_automatic_file_access(client, sid, tmp_pa
     assert len(registry.list_all()) == 2
 
 
+def test_mp4_preview_streams_ranges_even_for_legacy_registration(client, sid):
+    from ginno_runtime.files import registry
+
+    body = b"\x00\x00\x00\x18ftypmp42" + bytes(range(64))
+    upload = client.post(
+        "/api/files", data={"session_id": sid},
+        files={"file": ("视频.MP4", body, "application/octet-stream")},
+    )
+    assert upload.status_code == 200
+    entry = upload.json()["file"]
+    route = f"/api/files/{entry['id']}"
+    assert entry["kind"] == "video"
+    assert client.get(f"{route}/preview").json()["kind"] == "video"
+    registry.get_by_id(entry["id"])["kind"] = "unknown"
+    partial = client.get(f"{route}/inline", headers={"Range": "bytes=8-15"})
+    assert partial.status_code == 206
+    assert partial.content == body[8:16]
+    assert partial.headers["content-type"] == "video/mp4"
+    assert partial.headers["content-range"] == f"bytes 8-15/{len(body)}"
+    assert partial.headers["accept-ranges"] == "bytes"
+    assert partial.headers["content-disposition"].startswith("inline;")
+    assert partial.headers["x-content-type-options"] == "nosniff"
+    assert client.get(f"{route}/inline", headers={"Range": "bytes=1000-"}).status_code == 416
+    assert client.get(f"{route}/download").content == body
+
+    Path(entry["path"]).unlink()
+    assert client.get(f"{route}/preview").status_code == 404
+    assert client.get(f"{route}/inline", headers={"Range": "bytes=0-1"}).status_code == 404
+
+
 def test_inline_rejects_non_previewable_file(client, sid):
     upload = client.post(
         "/api/files", data={"session_id": sid}, files={"file": ("table.csv", b"a,b\n", "text/csv")},

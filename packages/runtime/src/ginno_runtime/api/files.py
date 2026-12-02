@@ -22,7 +22,7 @@ from ginno_runtime import jsonx as json
 from .. import artifacts as art_store
 from .. import files as files_mod
 from .. import paths
-from ..files.extractors import IMAGE_MIME_TYPES
+from ..files.extractors import IMAGE_MIME_TYPES, VIDEO_MIME_TYPES
 from ..server_shared import _log
 from ..session_meta import _resolve_session_meta, _session_meta_list
 
@@ -578,7 +578,7 @@ _CSP_INLINE_IMAGE = "sandbox; default-src 'none'; img-src data:; style-src 'unsa
 
 @router.get("/api/files/{file_id}/inline")
 async def file_inline_endpoint(file_id: str) -> Response:
-    """Serve registered images for display and HTML for sandboxed iframes."""
+    """Serve images and video inline and HTML in sandboxed iframes."""
     entry = files_mod.get_by_id(file_id)
     if entry is None:
         raise HTTPException(
@@ -602,6 +602,14 @@ async def file_inline_endpoint(file_id: str) -> Response:
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, no-cache",
             },
+        )
+    if video_mime := VIDEO_MIME_TYPES.get(p.suffix.lower()):
+        return FileResponse(
+            p,
+            media_type=video_mime,
+            filename=entry.get("name") or p.name,
+            content_disposition_type="inline",
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"},
         )
     if entry.get("kind") != "html":
         raise HTTPException(
