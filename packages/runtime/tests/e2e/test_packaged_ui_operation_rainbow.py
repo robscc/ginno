@@ -117,7 +117,7 @@ def test_operation_flow_can_be_paused_and_waiting_is_static(app):
         page.evaluate("url => { window.open(url, '_blank'); }", f"http://127.0.0.1:{port}/settings/general")
     settings = popup.value
     try:
-        toggle = settings.get_by_role("checkbox", name="Animate operation cards", exact=True)
+        toggle = settings.get_by_role("switch", name="Animate operation cards", exact=True)
         expect(toggle).to_be_checked()
         toggle.uncheck()
         expect(page.locator("html")).to_have_attribute("data-operation-motion-paused", "")
@@ -139,8 +139,8 @@ def test_operation_flow_can_be_paused_and_waiting_is_static(app):
 
 
 @pytest.mark.parametrize(("app", "summary", "label"), [
-    ("zh-CN", "命令 4 · 使用技能 1", "使用技能"),
-    ("en", "Commands 4 · Skill uses 1", "Using skill"),
+    ("zh-CN", "使用技能 × 1 · 命令 × 4", "使用技能"),
+    ("en", "Skill × 1 · Command × 4", "Using skill"),
 ], indirect=["app"])
 def test_skill_invocation_category_and_detail(app, summary, label):
     page, port, sid = _open_transcript(app)
@@ -150,7 +150,7 @@ def test_skill_invocation_category_and_detail(app, summary, label):
     def check_fold():
         fold = page.locator("[data-process-fold]")
         header = fold.locator(":scope > button")
-        expect(header.get_by_text(summary, exact=True)).to_be_visible()
+        expect(header.locator("[data-process-stats]")).to_have_text(summary)
         header.press("Enter")
         expect(fold.locator("[data-reveal-record]").get_by_text(label, exact=True)).to_have_count(1)
         expect(fold.get_by_text("ui-ux-pro-max", exact=False)).to_be_visible()
