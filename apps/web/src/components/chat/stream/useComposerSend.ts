@@ -48,6 +48,7 @@ export function useComposerSend({
   imagesReading,
   showComposerHint,
   attemptSend,
+  isReplacingSession,
   onSubmit,
   storeRef,
   busyBySessionRef,
@@ -85,7 +86,8 @@ export function useComposerSend({
   propose: VersionPropose | null;
   imagesReading: number;
   showComposerHint: (msg: string) => void;
-  attemptSend: (sid: string, payload: SendPayload, userMsgId?: string) => void;
+  attemptSend: (sid: string, payload: SendPayload, userMsgId?: string, fromComposer?: boolean) => void;
+  isReplacingSession: (sid: string) => boolean;
   onSubmit: () => void;
   storeRef: { current: Record<string, ChatMsg[]> };
   busyBySessionRef: { current: Record<string, boolean> };
@@ -194,6 +196,10 @@ export function useComposerSend({
       return;
     }
     const sid = session.id;
+    if (isReplacingSession(sid)) {
+      showComposerHint(tc("composer.replacingSession"));
+      return;
+    }
     if (compactionRef.current[sid]) {
       showComposerHint(tc("composer.compactingPlaceholder"));
       return;
@@ -255,7 +261,7 @@ export function useComposerSend({
     // Not connected? No silent no-op — the bubble is still created and lands
     // in the failed state (red ❗) so the send attempt always has a visible
     // outcome and can be retried.
-    attemptSend(sid, { text, images: attachments, files: readyFiles, mentions, agentId });
+    attemptSend(sid, { text, images: attachments, files: readyFiles, mentions, agentId }, undefined, true);
     setInput("");
     setAttachments([]);
     setFileAttachments([]);

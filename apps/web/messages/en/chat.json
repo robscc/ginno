@@ -37,6 +37,8 @@
       "ariaStatusClickable": "Connection status: {status}, click to reconnect"
     },
     "composer": {
+      "replacingSession": "Opening a new conversation…",
+      "replacedSession": "The previous conversation was deleted. A new conversation was opened.",
       "modBandCollapse": "Collapse mod band",
       "modBandExpand": "Expand mod band",
       "hintImagesProcessing": "Note: images still processing — please wait before sending",
@@ -164,6 +166,9 @@
       }
     },
     "sendFailed": {
+      "replacementFailed": "Could not open a new conversation after the previous one was deleted.",
+      "sessionMissing": "The conversation was deleted.",
+      "sessionUnavailable": "The conversation was deleted before the message could be sent.",
       "connNotReady": "Connection not ready",
       "connLost": "Connection lost — not delivered",
       "label": "Send failed",

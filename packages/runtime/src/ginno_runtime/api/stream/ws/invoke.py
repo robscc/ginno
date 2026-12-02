@@ -20,6 +20,7 @@ from ....server_shared import (
     _MANAGED_TURNS,
     _PENDING_RESUME,
     _RUNNING_TURNS,
+    _SESSIONS,
     _TURN_STOP,
     _TURN_TASKS,
     _ev,
@@ -36,7 +37,7 @@ from ...sessions import _first_agent_id, _start_goal_driver
 from ..engine import turn_error_fields
 from ...messages_ui import skill_display_text
 from ..turn import _run_stream
-from .handshake import WsConn
+from .handshake import WsConn, unknown_session_frame
 from .routing import handle_plan_deliveries, handle_plaza_route, handle_team_mention
 
 
@@ -121,6 +122,11 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # event), else mint one. Forward it via config so _stream_graph
         # tags every emitted event + log line with it.
         turn_id = msg.get("turn_id") or str(uuid.uuid4())
+        # The socket can outlive a DELETE in another window. Reject the invoke
+        # before commands, attachments, or the model can consume it.
+        if session_id not in _SESSIONS and _find_meta(session_id) is None:
+            await ws.send_text(unknown_session_frame(session_id, turn_id=turn_id))
+            return
         if await reject_compacting_invoke(conn, turn_id):
             return
         _imgs = msg.get("images") or []

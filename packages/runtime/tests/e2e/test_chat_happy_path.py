@@ -78,3 +78,31 @@ def test_unknown_session_closes_with_error(ws_conv):
         ev = conv.recv()
     assert ev["event"] == "error"
     assert "unknown session" in ev["message"]
+    assert ev["code"] == "session_not_found"
+    assert ev["frame_session"] == "does-not-exist"
+    assert "turn_id" not in ev
+
+
+def test_deleted_session_rejects_invoke_on_existing_socket(client, create_session, ws_conv):
+    sid = create_session([script(text="This turn must not run")])
+    path = f"/api/sessions/{sid}"
+    with ws_conv(sid) as conv:
+        conv.send({"type": "ping"})
+        assert conv.recv()["event"] == "pong"
+        assert client.delete(path).raise_for_status().json()["removed"]
+        assert client.get(path).status_code == 404
+        conv.send({"type": "invoke", "turn_id": "unaccepted-turn", "message": "Do not run in an orphan"})
+        event = conv.recv_until("error", "turn.start", "message.end")[-1]
+        assert event["event"] == "error" and event["code"] == "session_not_found"
+        assert event["frame_session"] == sid and event["turn_id"] == "unaccepted-turn"
+    assert client.get(f"{path}/history").status_code == 404
+
+
+def test_existing_session_that_cannot_rebuild_is_not_reported_missing(client, create_session, ws_conv, monkeypatch):
+    sid = create_session([script(text="ok")])
+    monkeypatch.setattr("ginno_runtime.api.stream.ws.handshake._ensure_session", lambda sid: None)
+    with ws_conv(sid) as conv:
+        event = conv.recv()
+    assert event["event"] == "error"
+    assert event.get("code") != "session_not_found"
+    assert client.get(f"/api/sessions/{sid}").status_code == 200

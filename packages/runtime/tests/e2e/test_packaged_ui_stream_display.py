@@ -14,6 +14,18 @@ from test_packaged_ui_transcript_event_rows import (
 pytestmark = pytest.mark.e2e
 
 
+def test_composer_agent_row_omits_duplicate_actions(app):
+    page, port, sid = app
+    open_session(page, port, sid)
+
+    expect(page.get_by_role("button", name="Ask Dev Agent", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="+ New Session", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Summarize into workflow", exact=True)).to_have_count(0)
+    expect(page.get_by_title("Back to the landing home; the session is created on first send")).to_be_visible()
+    page.get_by_role("button", name="Distill to…", exact=True).click()
+    expect(page.get_by_text("Summarize this session into a workflow", exact=True)).to_be_visible()
+
+
 def test_stream_frames_and_display_boundaries(app, tmp_path):
     page, port, sid = app
     second = harness._api(
@@ -214,3 +226,154 @@ def test_waiting_for_next_round_rotates_until_stream_resumes(app):
     send_frame(page, sid, "token.delta", turn_id=turn, content="The next model output")
     expect(page.get_by_text("The next model output", exact=True)).to_be_visible()
     expect(wait_phrase).to_have_count(0)
+
+
+@pytest.mark.parametrize("reconnect", [False, True], ids=["existing-socket", "reconnect"])
+def test_composer_replaces_a_deleted_session_on_next_send(app, tmp_path, reconnect):
+    page, port, default_sid = app
+    root = tmp_path / "fixture-workspace"
+    root.mkdir()
+    folder_id = harness._api(port, "POST", "/api/folders", {"path": str(root), "access": "rw"})["folder"]["id"]
+    session = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "To be removed in another window",
+        "agent_id": "dev", "context_folders": [folder_id], "primary_folder": folder_id,
+    })
+    sid = session["id"]
+    path = f"/api/sessions/{sid}"
+    created = []
+    page.on("request", lambda req: created.append(req.post_data_json)
+            if req.method == "POST" and req.url.endswith("/api/sessions") else None)
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    composer = page.locator("textarea").first
+    prompt = "Only send this message once in the new conversation"
+    composer.fill(prompt)
+    with page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith("/api/files")) as upload:
+        page.locator('input[type="file"]').set_input_files({
+            "name": "replacement-draft.txt", "mimeType": "text/plain", "buffer": b"Preserve this attachment",
+        })
+    attached_file = upload.value.json()["file"]
+    expect(page.get_by_role("button", name="Send", exact=True)).to_be_enabled()
+
+    other = page.context.browser.new_page()
+    try:
+        deleted = other.request.delete(f"http://127.0.0.1:{port}{path}")
+        assert deleted.ok and deleted.json()["removed"]
+    finally:
+        other.close()
+    # A foreground refresh can learn about the deletion before the user sends.
+    with page.expect_response(lambda res: res.url.endswith("/api/sessions?project_slug=default")):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    if reconnect:
+        page.evaluate('''sid => window.__transcriptTestSockets.find(ws =>
+            new URL(ws.url).pathname.endsWith('/' + sid) && ws.readyState === WebSocket.OPEN).close()''', sid)
+        expect(page.get_by_text("The conversation was deleted.", exact=True)).to_be_visible(timeout=10000)
+    assert created == []
+    expect(composer).to_have_value(prompt)
+
+    with page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith("/api/sessions")) as response:
+        composer.press("Enter")
+    replacement = response.value.json()
+    new_id = replacement["id"]
+    assert new_id not in {sid, default_sid}
+    assert replacement["context_folders"] == [folder_id]
+    assert replacement["primary_folder"] == folder_id
+    assert replacement["agent_id"] == session["agent_id"]
+    assert replacement["provider"] == session["provider"] and replacement["model"] == session["model"]
+    expect(page.locator("[data-chat-scroll]").get_by_text(prompt, exact=True)).to_have_count(1)
+    page.wait_for_function('''async ([id, prompt, fileId]) => {
+        const result = await fetch(`/api/sessions/${id}/history`);
+        const body = await result.json();
+        const messages = body.messages ?? [];
+        const users = messages.filter(message => message.role === 'user');
+        return users.length === 1 && users[0].blocks.some(block => block.text === prompt)
+            && users[0].blocks.some(block => block.kind === 'file' && block.fileId === fileId)
+            && messages.some(message => message.role === 'assistant');
+    }''', arg=[new_id, prompt, attached_file["id"]])
+    assert len(created) == 1
+    assert page.request.get(f"http://127.0.0.1:{port}{path}").status == 404
+
+
+def test_reconnect_after_deletion_does_not_replay_a_delivered_message(app):
+    page, port, sid = app
+    created = []
+    page.on("request", lambda req: created.append(req.url)
+            if req.method == "POST" and req.url.endswith("/api/sessions") else None)
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    # The Runtime will receive the invoke, but the browser loses its receipt.
+    page.evaluate('''sid => {
+        const ws = window.__transcriptTestSockets.find(socket => new URL(socket.url).pathname.endsWith('/' + sid));
+        const handle = ws.onmessage;
+        ws.onmessage = event => {
+            if (!['turn.start', 'message.end'].includes(JSON.parse(event.data).event)) handle.call(ws, event);
+        };
+    }''', sid)
+    composer = page.locator("textarea").first
+    composer.fill("Previously delivered message")
+    composer.press("Enter")
+    path = f"/api/sessions/{sid}"
+    page.wait_for_function('''async path => {
+        const body = await (await fetch(`${path}/history`)).json();
+        return body.messages?.some(message => message.role === 'assistant');
+    }''', arg=path)
+    expect(page.get_by_label("Sending", exact=True)).to_be_visible()
+    assert harness._api(port, "DELETE", path)["removed"]
+    page.evaluate('''sid => window.__transcriptTestSockets.find(ws =>
+        new URL(ws.url).pathname.endsWith('/' + sid) && ws.readyState === WebSocket.OPEN).close()''', sid)
+    expect(page.get_by_text("The conversation was deleted.", exact=True)).to_be_visible(timeout=10000)
+    assert created == []
+    assert harness._api(port, "GET", "/api/sessions?project_slug=default") == []
+
+    # A notification or deep link to the old session only tells the user it is gone.
+    another_window = page.context.browser.new_page()
+    try:
+        open_session(another_window, port, sid)
+        expect(another_window.get_by_text("The conversation was deleted.", exact=True)).to_be_visible()
+        assert harness._api(port, "GET", "/api/sessions?project_slug=default") == []
+    finally:
+        another_window.close()
+
+
+def test_failed_replacement_preserves_the_message_for_retry(app):
+    page, port, sid = app
+    capture_socket(page)
+    plans_path = f"/api/sessions/{sid}/plans"
+    pending_plans = []
+    page.route(f"**{plans_path}", lambda route: pending_plans.append(route))
+    with page.expect_request(lambda req: req.url.endswith(plans_path)):
+        open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    assert harness._api(port, "DELETE", f"/api/sessions/{sid}")["removed"]
+    # A late plan load for the deleted session must leave the composer usable.
+    with page.expect_response(lambda res: res.url.endswith(plans_path) and res.status == 404):
+        pending_plans[0].continue_()
+    prompt = "Keep my message if the new conversation cannot open"
+
+    def fail_creation(route):
+        if route.request.method == "POST":
+            route.fulfill(status=503, json={"ok": False, "error": "Fixture unavailable"})
+        else:
+            route.continue_()
+
+    endpoint = "**/api/sessions"
+    page.route(endpoint, fail_creation)
+    composer = page.locator("textarea").first
+    composer.fill(prompt)
+    composer.press("Enter")
+    expect(page.get_by_text("Could not open a new conversation", exact=False)).to_be_visible()
+    expect(page.get_by_text(prompt, exact=True)).to_have_count(1)
+    assert harness._api(port, "GET", "/api/sessions?project_slug=default") == []
+
+    page.unroute(endpoint, fail_creation)
+    with page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith("/api/sessions")) as created:
+        page.get_by_role("button", name="Send failed, click to retry").click()
+    new_id = created.value.json()["id"]
+    page.wait_for_function('''async id => {
+        const body = await (await fetch(`/api/sessions/${id}/history`)).json();
+        return body.messages?.some(message => message.role === 'assistant');
+    }''', arg=new_id)
+    expect(page.get_by_text(prompt, exact=True)).to_have_count(1)
+    assert [row["id"] for row in harness._api(port, "GET", "/api/sessions?project_slug=default")] == [new_id]

@@ -60,7 +60,6 @@ import { FindBar } from "./stream/FindBar";
 import { ChannelStatusBar } from "./stream/ChannelStatusBar";
 import { ModelChipMenu } from "./stream/ModelChipMenu";
 import { PermissionPromptCard } from "./stream/PermissionPromptCard";
-import { SummarizeMenu } from "./stream/SummarizeMenu";
 import { TranscriptList, useTranscriptProjection } from "./stream/TranscriptList";
 import { Composer } from "./stream/Composer";
 import { AgentChips } from "./stream/AgentChips";
@@ -75,6 +74,17 @@ import { SessionSuggestions } from "./SessionSuggestions";
 import { DistillMenu, type DistillKind } from "./DistillMenu";
 
 const EMPTY_TRANSCRIPT: ChatMsg[] = [];
+
+type PendingComposerSend = { sid: string; userMsgId: string; turnId: string; socket?: WebSocket };
+
+function canReplaceMissingSession(session: SessionMeta) {
+  // Scoped credentials and execution restrictions cannot be reconstructed from
+  // the public session metadata. Only ordinary local chats can be replaced.
+  return (!session.type || session.type === "main" || session.type === "quick")
+    && !session.channel && !session.remote_peer && !session.parent_session_id && !session.workflow_id
+    && !session.session_mcp?.length && !session.env_passthrough_keys?.length
+    && !session.skill_dirs?.length && !session.restrict_tools?.length && !session.tool_policy;
+}
 
 export function ChatStream({
   session,
@@ -107,6 +117,8 @@ export function ChatStream({
   const [linkedMembers, setLinkedMembers] = useState<LinkedMentionEntry[]>([]);
   const [streamAgent, setStreamAgent] = useState<string | null>(null);
   const [input, setInput] = useState("");
+  const pendingComposerSend = useRef<PendingComposerSend | null>(null);
+  const replacingSessions = useRef(new Set<string>());
 
   // Engine snapshots can replace the transcript on any frame or history fetch.
   // Keep dismissals per session and address the block in the unfiltered row.
@@ -268,7 +280,7 @@ export function ChatStream({
     activeSidRef, curSessionIdRef, storeRef, liveBySessionRef,
     socketsRef, permsRef, proposeRef, busyBySessionRef, compactionRef, streamAgentRef,
     seenTurnStartRef, ioSeqRef, sendSeqRef, draftCacheRef, mentionsRef,
-    runsBySessionRef, pendingDocsRef, pendingPathsRef,
+    runsBySessionRef, pendingDocsRef, pendingPathsRef, missingSessionsRef,
     syncDisplay, connectSession, waitForSocketOpen,
     dropSteer, showComposerHint, enqueueSteer, recallSteers,
     respond, stopTurn, respondPropose, answerQuestion, decideSubagentPlan,
@@ -282,7 +294,7 @@ export function ChatStream({
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
     connectRef, textareaRef, sumPendingRef,
-    pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu,
+    pinToBottom, uploadOneDoc, attachOne, attemptSend, onSessionMissing, recomputeMenu,
     finishSynthesisWait,
   });
   const sessionFind = useSessionFind({
@@ -295,9 +307,7 @@ export function ChatStream({
     g, session, sumPendingRef, runsBySessionRef, syncDisplay,
   });
   const {
-    summarize, sumBusy, sumErr, sumCreated, sumLoading, sumSource,
-    sumMenuOpen, setSumMenuOpen, sumLastN, setSumLastN, savedDraft,
-    freshSummarize, openSummarize, openDraftModal, deleteDraft,
+    summarize, sumBusy, sumErr, sumCreated, sumSource, freshSummarize, openSummarize,
     closeSummarize, createFromSummarize, openDevFromSummarize,
   } = sumFlow;
   // summarize hook 在 engine 之后调用，而 engine 的 synthesis.event 分支要
@@ -376,6 +386,7 @@ export function ChatStream({
     g, session, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
+    isReplacingSession: (sid) => replacingSessions.current.has(sid),
     onSubmit: jumpToLatest,
     storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
@@ -469,13 +480,68 @@ export function ChatStream({
     return () => ro.disconnect();
   }, [sessionId]);
 
+  function onSessionMissing(sid: string, socket?: WebSocket, turnId?: string): boolean {
+    if (replacingSessions.current.has(sid)) return true;
+    const pending = pendingComposerSend.current;
+    // An unknown-session handshake can only reject sends on that same socket.
+    // A reconnect cannot prove that the previous socket's invoke was rejected.
+    if (pending?.sid !== sid || (pending.socket && pending.socket !== socket) || (turnId && pending.turnId !== turnId)) {
+      return false;
+    }
+    const message = (storeRef.current[sid] ?? []).find((m) => m.id === pending.userMsgId && m.turnId === pending.turnId);
+    pendingComposerSend.current = null;
+    if (session?.id !== sid || !canReplaceMissingSession(session) || !message?.sendPayload || message.status !== "sending") {
+      return false;
+    }
+    const payload = message.sendPayload;
+    replacingSessions.current.add(sid);
+    const live = liveBySessionRef.current[sid];
+    liveBySessionRef.current[sid] = null;
+    busyBySessionRef.current[sid] = false;
+    storeRef.current[sid] = (storeRef.current[sid] ?? []).filter((m) => m.id !== live || m.blocks.length > 0);
+    syncDisplay(sid);
+
+    void (async () => {
+      try {
+        const replacement = await g.newSession(payload.agentId ?? session.agent_id ?? undefined, {
+          provider: session.provider,
+          model: session.model,
+          thinking_effort: session.thinking_effort,
+          project_slug: session.project_slug,
+          context_folders: session.context_folders,
+          primary_folder: session.primary_folder,
+          type: session.type === "quick" ? "quick" : undefined,
+          replaceMissingSessionId: sid,
+        });
+        if (!replacement) {
+          failSend(sid, message.id, "replacementFailed");
+          return;
+        }
+        connectSession(replacement.id);
+        await waitForSocketOpen(replacement.id);
+        attemptSend(replacement.id, payload);
+        pushNotice("info", tc("composer.replacedSession"), { inbox: false });
+      } finally {
+        replacingSessions.current.delete(sid);
+      }
+    })();
+    return true;
+  }
+
+  function failSend(sid: string, uid: string, reason: string) {
+    storeRef.current[sid] = (storeRef.current[sid] ?? []).map((m) =>
+      m.id === uid ? { ...m, status: "failed" as const, failReason: reason } : m,
+    );
+    syncDisplay(sid);
+  }
+
   /**
    * Post one user turn. The user bubble is created up-front and carries the
    * full send payload, so a failed delivery shows a red ❗ and can be retried
    * (or re-edited) without losing content. Passing `userMsgId` reuses an
    * existing failed bubble in place (retry); otherwise a new one is appended.
    */
-  function attemptSend(sid: string, payload: SendPayload, userMsgId?: string) {
+  function attemptSend(sid: string, payload: SendPayload, userMsgId?: string, fromComposer = false) {
     if (compactionRef.current[sid]) {
       if (userMsgId) {
         storeRef.current[sid] = (storeRef.current[sid] ?? []).map((m) =>
@@ -490,10 +556,8 @@ export function ChatStream({
     // On retry reuse the original turnId — the server sets HumanMessage.id = turn_id,
     // so resending the same id lets LangGraph's add_messages deduplicate the user
     // message in the checkpoint (update-in-place rather than append).
-    const existingTurn = userMsgId
-      ? (storeRef.current[sid] ?? []).find((m) => m.id === userMsgId)?.turnId
-      : undefined;
-    const turnId = existingTurn ?? newTurnId();
+    const original = userMsgId ? (storeRef.current[sid] ?? []).find((m) => m.id === userMsgId) : undefined;
+    const turnId = original?.turnId ?? newTurnId();
     const guessName = agentById(payload.agentId)?.name ?? "Agent";
     const userBlocks: Block[] = [
       ...payload.files.map((f) => ({
@@ -508,7 +572,10 @@ export function ChatStream({
     ];
     const uid = userMsgId ?? mid();
     const sock = socketsRef.current[sid];
-    const sockReady = !!sock && sock.readyState === WebSocket.OPEN;
+    const missing = missingSessionsRef.current.has(sid);
+    const sockReady = !missing && sock?.readyState === WebSocket.OPEN;
+    const canReplace = (fromComposer || original?.failReason === "replacementFailed")
+      && session?.id === sid && canReplaceMissingSession(session);
 
     // 超大文本前置拦截（D11）：后端 WS 对 >1MB 文本帧回 error 事件（uvicorn
     // 层 >16MB 直接 1009 断连）——与其发出后收到报错，发送前就拦下并给
@@ -537,6 +604,9 @@ export function ChatStream({
       return;
     }
 
+    if (canReplace) {
+      pendingComposerSend.current = { sid, userMsgId: uid, turnId, socket: sockReady ? sock : undefined };
+    }
     if (!sockReady) {
       // 断线窗口发送（2026-11-07 /compact「连接断开——未送达」实案）：
       // 断开后前端固定 3s 重连 + 握手，此前一击即标 connNotReady 太早。
@@ -565,6 +635,10 @@ export function ChatStream({
             },
           ];
       syncDisplay(sid);
+      if (missing) {
+        if (!canReplace || !onSessionMissing(sid)) failSend(sid, uid, "sessionUnavailable");
+        return;
+      }
       // Reconnect window: 60s (was 6s — 2026-11-09 user repro: sidecar cold
       // start / post-sleep WKWebView reconnect takes longer than 6s, the
       // short window produced false "未送达" marks while the socket was
@@ -573,6 +647,7 @@ export function ChatStream({
       // the socket truly stayed down for a minute.
       const deadline = Date.now() + 60_000;
       const waitOpen = (): Promise<boolean> => {
+        if (missingSessionsRef.current.has(sid)) return Promise.resolve(false);
         const s = socketsRef.current[sid];
         if (s?.readyState === WebSocket.OPEN) return Promise.resolve(true);
         if (Date.now() >= deadline) return Promise.resolve(false);
@@ -580,17 +655,12 @@ export function ChatStream({
       };
       void waitOpen().then((open) => {
         const cur = (storeRef.current[sid] ?? []).find((m) => m.id === uid);
-        if (!cur || cur.status !== "sending") return; // 撤回/编辑后放弃
+        if (!cur || cur.status !== "sending" || replacingSessions.current.has(sid)) return;
         if (!open) {
-          storeRef.current[sid] = (storeRef.current[sid] ?? []).map((m) =>
-            m.id === uid
-              ? { ...m, status: "failed" as const, failReason: "connNotReady" }
-              : m,
-          );
-          syncDisplay(sid);
+          failSend(sid, uid, "connNotReady");
           return;
         }
-        attemptSend(sid, payload, userMsgId ?? uid);
+        attemptSend(sid, payload, uid, !!canReplace);
       });
       return;
     }
@@ -633,7 +703,7 @@ export function ChatStream({
           // Append new user bubble + live bubble at the tail; leave everything
           // before untouched (old turns stay in the conversation trail).
           return [
-            ...store,
+            ...(orig.status === "sending" ? store.filter((m) => m !== orig) : store),
             { ...orig, id: uid, turnId, status: "sending" as const, failReason: undefined },
             liveBubble,
           ];
@@ -678,11 +748,8 @@ export function ChatStream({
       busyBySessionRef.current[sid] = false;
       liveBySessionRef.current[sid] = null;
       storeRef.current[sid] = (storeRef.current[sid] ?? [])
-        .filter((m) => m.id !== live)
-        .map((m) =>
-          m.id === uid ? { ...m, status: "failed" as const, failReason: "connLost" } : m,
-        );
-      syncDisplay(sid);
+        .filter((m) => m.id !== live);
+      failSend(sid, uid, "connLost");
     }
   }
 
@@ -1250,31 +1317,9 @@ export function ChatStream({
               </button>
             </div>
           )}
-          <div className="mb-2 flex flex-wrap gap-2">
-            {/* 回放会话（delegation）不显示 agent 切换 chips——静态档案无谓的噪音 */}
-            {session?.type !== "delegation" && agentChipsEl}
-            <button
-              onClick={() => g.setActiveSession(null)}
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted hover:text-txt"
-            >
-              {tc("composer.newSession")}
-            </button>
-            {/* S1/S5: summarize entry — session picker + trace range (last N
-                messages) live in one dropdown. */}
-            <SummarizeMenu
-              sessions={g.sessions}
-              currentSessionId={session?.id}
-              open={sumMenuOpen}
-              onToggle={() => setSumMenuOpen((v) => !v)}
-              loading={sumLoading}
-              savedDraft={savedDraft}
-              onOpenDraftModal={openDraftModal}
-              onDeleteDraft={deleteDraft}
-              onPickSession={(sid) => void openSummarize(sid)}
-              lastN={sumLastN}
-              onLastN={setSumLastN}
-            />
-          </div>
+          {session.type !== "delegation" && (
+            <div className="mb-2 flex flex-wrap gap-2 empty:hidden">{agentChipsEl}</div>
+          )}
 
           {session && compaction && (
             <CompactionProgress key={`${session.id}:${compaction.startedAtMs ?? "active"}`}
