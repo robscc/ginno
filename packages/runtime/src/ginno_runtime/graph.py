@@ -1063,27 +1063,32 @@ def _compact_check_node_factory(model_getter):
         old = non_system[:cut]
         transcript = "\n".join(_msg_line(m) for m in old)
 
+        from . import compaction_stats
         from .compaction import compaction_activity
 
+        summary_input = [
+            _summary_system_message(),
+            HumanMessage(content=(
+                "Summarize the following earlier conversation "
+                "(a long running task continues; keep task-relevant "
+                f"facts, decisions and file paths):\n\n{transcript}"
+            )),
+        ]
+        input_chars = sum(len(message.content) for message in summary_input)
+        estimate = await asyncio.to_thread(compaction_stats.predict, len(old), input_chars=input_chars)
         try:
-            async with compaction_activity(session_id, _cfg.get("turn_id")):
+            async with (
+                compaction_activity(session_id, _cfg.get("turn_id"), estimated_summary_s=estimate),
+                compaction_stats.measure(len(old), input_chars) as summarized,
+            ):
                 model = model_getter()
                 binding = _SESSIONS.get(session_id) or {}
                 provider = binding.get("model_provider") or ""
                 model_name = binding.get("model_name") or ""
                 agent_id = binding.get("agent_id") or None
-                summary = await model.ainvoke(
-                    [
-                        _summary_system_message(),
-                        HumanMessage(
-                            content=(
-                                "Summarize the following earlier conversation "
-                                "(a long running task continues; keep task-relevant "
-                                f"facts, decisions and file paths):\n\n{transcript}"
-                            )
-                        ),
-                    ]
-                )
+                summary = await model.ainvoke(summary_input)
+                if str(getattr(summary, "content", "") or "").strip():
+                    summarized()
         except Exception:  # noqa: BLE001 — 摘要失败：放行（不破坏 turn）
             _mclog.warning("mid_compact_summary_failed session=%s", session_id or "?")
             return {}

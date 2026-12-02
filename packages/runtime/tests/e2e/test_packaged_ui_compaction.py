@@ -28,7 +28,7 @@ def held_summary():
                 for message in request["messages"]
             )
             if summary:
-                summary_requests.append(1)
+                summary_requests.append(sum(len(message["content"]) for message in request["messages"]))
                 if not release.wait(60):
                     self.send_error(504)
                     return
@@ -68,7 +68,8 @@ def held_summary():
             thread.join()
 
 
-def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypatch, held_summary):
+@pytest.mark.parametrize("historical", [False, True], ids=["cold", "history"])
+def test_compaction_shows_estimate_when_history_is_available(tmp_path, monkeypatch, held_summary, historical):
     smoke._require_runtime()
     from playwright.sync_api import expect, sync_playwright
 
@@ -77,6 +78,10 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
     settings["context"] = {"compact_keep_turns": 1, "compaction_enabled": False}
     settings["providers"]["custom"].update(base_url=model_url, default_model="m", timeout_s=65)
     monkeypatch.setattr(smoke, "_settings", lambda: settings)
+    history_path = tmp_path / "compaction_history.jsonl"
+    if historical:
+        sample = {"d": 20, "n": 2, "input_chars": 1_000}
+        history_path.write_text((json.dumps(sample) + "\n") * 2, encoding="utf-8")
     port = smoke._free_port()
     proc, log = smoke._spawn(tmp_path, port, fake_llm=False)
     try:
@@ -113,11 +118,17 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
                 expect(page.get_by_text("Summarizing conversation history…", exact=True)).to_have_count(1)
                 rail = page.locator("[data-compaction-progress]")
                 progress = rail.get_by_role("progressbar")
-                expect(progress).to_have_attribute("aria-valuetext", "Step 1 of 2. Summarize history")
-                assert progress.get_attribute("aria-valuenow") is None
-                expect(rail).not_to_contain_text(re.compile(r"\d+%|\bs left"))
                 active_track = rail.locator('[data-compaction-track="active"]')
-                assert active_track.evaluate("el => getComputedStyle(el, '::after').animationName") == "ginno-compaction-glide"
+                if historical:
+                    expect(progress).to_have_attribute("aria-valuetext", re.compile(r"Step 1 of 2.*Approx\. \d+%"))
+                    expect(progress).to_have_attribute("aria-valuenow", re.compile(r"^[1-9]\d?$"))
+                    expect(active_track).to_have_attribute("data-estimated", "true")
+                    assert active_track.evaluate("el => getComputedStyle(el, '::after').animationName") == "none"
+                else:
+                    expect(progress).to_have_attribute("aria-valuetext", "Step 1 of 2. Summarize history")
+                    assert progress.get_attribute("aria-valuenow") is None
+                    expect(rail).not_to_contain_text(re.compile(r"\d+%|\bs left"))
+                    assert active_track.evaluate("el => getComputedStyle(el, '::after').animationName") == "ginno-compaction-glide"
                 composer.fill("Draft to use after compaction")
                 expect(send).to_be_disabled()
                 composer.press("Enter")
@@ -141,6 +152,8 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
                 expect(rail).to_have_attribute("data-stage", "reconnecting")
                 expect(progress).to_have_count(0)
                 expect(rail).to_have_attribute("data-stage", "summarizing", timeout=12_000)
+                if historical:
+                    expect(progress).to_have_attribute("aria-valuenow", re.compile(r"^[1-9]\d?$"))
                 expect(composer).to_have_value("Draft to use after compaction")
 
                 other_row.get_by_text(other, exact=True).click()
@@ -155,6 +168,8 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
                 wait_for_session_socket(pin, sid, require_turn_state=True)
                 pin_rail = pin.locator("[data-compaction-progress]")
                 expect(pin_rail).to_have_attribute("data-stage", "summarizing")
+                if historical:
+                    expect(pin_rail.get_by_role("progressbar")).to_have_attribute("aria-valuenow", re.compile(r"^[1-9]\d?$"))
                 release.set()
                 expect(pin_rail).to_have_count(0)
                 expect(pin.locator('[data-compaction-outcome="saved"]')).to_contain_text("Context compacted")
@@ -162,6 +177,10 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
                 expect(first_row.get_by_role("img", name="Compacting conversation")).to_have_count(0)
                 assert smoke._api(port, "GET", "/api/running")["compacting"] == []
                 assert len(summary_requests) == 1
+                rows = [json.loads(line) for line in history_path.read_text().splitlines()]
+                assert len(rows) == (3 if historical else 1)
+                assert rows[-1]["input_chars"] == summary_requests[0]
+                assert rows[-1]["total_s"] >= rows[-1]["d"] > 0
                 first_row.get_by_text(first, exact=True).click()
                 expect(page.locator('[data-compaction-outcome="saved"]')).to_contain_text("Context compacted", timeout=15_000)
                 expect(transcript_status).to_have_count(0)
@@ -275,6 +294,15 @@ def test_compaction_rail_moves_only_on_frames_and_uses_explicit_outcomes(tmp_pat
                 send_frame(page, sid, "context.compacting", stage="done", started_at=started)
                 expect(rail).to_have_count(0)
                 expect(page.locator("[data-compaction-outcome]")).to_have_count(0)
+                summary_started = time.time() - 1_000
+                estimate = {"started_at": summary_started, "summary_started_at": summary_started, "estimated_summary_s": 10}
+                send_frame(page, sid, "context.compacting", stage="summarizing", **estimate)
+                expect(rail.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "94")
+                expect(rail.get_by_text("约 94%", exact=True)).to_be_visible()
+                send_frame(page, sid, "context.compacting", stage="writing", **estimate)
+                expect(rail.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "95")
+                send_frame(page, sid, "context.compacting", stage="done", **estimate)
+                expect(rail).to_have_count(0)
                 for outcome, message in (("failed", "压缩失败：测试夹具"), ("skipped", "本次未保存新摘要。")):
                     send_frame(page, sid, "notice", compaction_outcome=outcome, turn_id=outcome, message=message)
                     send_frame(page, sid, "notice", compaction_outcome=outcome, turn_id=outcome, message=message)

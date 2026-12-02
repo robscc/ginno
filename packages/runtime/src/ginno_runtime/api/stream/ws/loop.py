@@ -130,6 +130,10 @@ async def run_receive_loop(conn: WsConn) -> None:
                             **({
                                 "compaction_stage": compaction["stage"],
                                 "compaction_started_at": compaction.get("started_at"),
+                                **({
+                                    "compaction_estimated_summary_s": compaction["estimated_summary_s"],
+                                    "compaction_summary_started_at": compaction["summary_started_at"],
+                                } if "estimated_summary_s" in compaction else {}),
                             } if compaction else {}),
                             **({"reasoning_summaries": summaries} if summaries else {}),
                         },

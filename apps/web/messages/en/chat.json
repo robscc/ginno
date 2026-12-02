@@ -257,6 +257,7 @@
       "summarizing": "Summarize history",
       "writing": "Save summary",
       "step": "Step {step} of 2. {label}",
+      "estimatedPercent": "Approx. {percent}%",
       "elapsed": "Elapsed {time}",
       "summarizingHint": "Earlier messages are summarized. The latest turns are kept as written.",
       "writingHint": "The summary is ready and is being saved to this conversation.",

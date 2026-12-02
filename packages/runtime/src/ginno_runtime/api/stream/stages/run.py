@@ -441,7 +441,11 @@ async def stream_graph_staged(
 
             async for mode, payload in chunked_stream(ctx):
                 if mode == "messages":
-                    chunk, _msg_meta = payload
+                    chunk, msg_meta = payload
+                    if (msg_meta or {}).get("langgraph_node") == "compact_check":
+                        # The summary feeds the checkpoint. Its chunks still
+                        # advance the stream watchdog, but never feed the reply.
+                        continue
                     # Only AI message chunks carry streaming text / thinking /
                     # tool-call chunks. ToolMessage chunks (the result emitted by
                     # the tools node, type "tool") must NOT be streamed as

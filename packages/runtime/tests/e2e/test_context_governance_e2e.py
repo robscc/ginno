@@ -99,6 +99,30 @@ def test_compaction_disabled_does_nothing(create_session, ws_conv, client, isola
     assert SUMMARY_MSG_PREFIX not in json.dumps(_all_history(client, sid), ensure_ascii=False)
 
 
+def test_mid_turn_summary_stays_out_of_the_live_reply(create_session, ws_conv, client, isolated_home):
+    _settings_context(
+        isolated_home, compaction_enabled=False, compact_threshold_tokens=10, world_state=False,
+    )
+    sid = create_session([
+        *(script(text=f"Prior reply {i}.") for i in range(7)),
+        script(tool_calls=[script_tool_call("read_file", {"path": "note.txt"})]),
+        script(text="INTERNAL-SUMMARY-SENTINEL"),
+        script(text="Final answer after compression."),
+    ])
+    (paths.session_files_dir("default", sid) / "note.txt").write_text("Example file", encoding="utf-8")
+    with ws_conv(sid) as conv:
+        for index in range(7):
+            conv.invoke(f"Prior question {index}")
+            conv.recv_until("message.end", "error")
+        conv.invoke("Read the note")
+        events = conv.recv_until("message.end", "error")
+
+    assert not events_of(events, "error")
+    assert [frame["stage"] for frame in events_of(events, "context.compacting")] == ["summarizing", "done"]
+    assert "".join(ev["content"] for ev in events_of(events, "token.delta")) == "Final answer after compression."
+    assert "INTERNAL-SUMMARY-SENTINEL" not in json.dumps(_all_history(client, sid))
+
+
 # --------------------------------------------------------------------------- #
 # E2 — tool output truncation in history
 # --------------------------------------------------------------------------- #
