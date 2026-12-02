@@ -14,6 +14,7 @@ import time
 import threading
 import uuid
 import zipfile
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -42,6 +43,7 @@ def mcp_server():
     calls = []
     failed = set()
     traffic = []
+    finish_stream = threading.Event()
     auth = {
         "/scoped": TOKEN, "/extra": TOKEN, "/redirect": TOKEN,
         "/task-a": TOKEN, "/task-b": OTHER_TOKEN, "/traced": TOKEN,
@@ -61,6 +63,22 @@ def mcp_server():
                 self.send_header(name.replace("_", "-"), value)
             self.end_headers()
             self.wfile.write(body)
+
+        def respond_with_heartbeats(self, request_id):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline and not finish_stream.is_set():
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    finish_stream.wait(0.025)
+                result = {"jsonrpc": "2.0", "id": request_id, "result": {
+                    "content": [{"type": "text", "text": "late tool result"}],
+                }}
+                self.wfile.write(f"event: message\ndata: {json.dumps(result)}\n\n".encode())
+                self.wfile.flush()
 
         def do_GET(self):
             self.respond(405)
@@ -109,8 +127,13 @@ def mcp_server():
                 else:
                     result = {"tools": [{"name": "echo", "description": "Return the scoped value",
                                          "inputSchema": {"type": "object", "properties": {}}}]}
+                    if method_path == "/call-timeout":
+                        result["tools"].append({**result["tools"][0], "name": "slow"})
             elif method == "tools/call":
                 calls.append((method_path, sid))
+                if method_path == "/call-timeout" and rpc["params"]["name"] == "slow":
+                    self.respond_with_heartbeats(rpc["id"])
+                    return
                 text = f"result:{method_path}:{token or TOKEN}"
                 if method_path == "/traced":
                     version = "first" if trace == TRACE else "updated"
@@ -141,6 +164,7 @@ def mcp_server():
     try:
         yield base, live, connected, closed, calls, failed, traffic
     finally:
+        finish_stream.set()
         httpd.shutdown()
         thread.join()
         httpd.server_close()
@@ -204,6 +228,42 @@ def run_turn(client, sid, *, approve=False):
         assert frames[-1]["event"] == "message.end", frames[-1]
         conv.recv_until("session.activity.changed")
     return frames
+
+
+def test_global_mcp_times_out_with_a_live_stream_and_keeps_other_results(mcp_server, client, patch_build_model):
+    from langchain_core.messages import ToolMessage
+
+    base, _, connected, _, calls, _, _ = mcp_server
+    config = {"transport": "streamable-http", "url": base + "/call-timeout", "call_timeout": 1}
+    paths.mcp_config_path().write_text(json.dumps({"mcpServers": {"fixture": config}}))
+    assert client.post("/api/mcp/reload").json()["ok"]
+    settings_file = paths.settings_path()
+    settings = json.loads(settings_file.read_text())
+    settings["permissions"] = {"allow": ["mcp_fixture_*"]}
+    settings_file.write_text(json.dumps(settings))
+    model = patch_build_model(RecordingModel(scripts=[
+        script(tool_calls=[
+            script_tool_call("mcp_fixture_slow", call_id="slow-call"),
+            script_tool_call("mcp_fixture_echo", call_id="echo-call"),
+        ]),
+        script("The batch finished"),
+        script(tool_calls=[script_tool_call("mcp_fixture_echo", call_id="next-call")]),
+        script("The connection still works"),
+    ]))
+    sid = create(client, [])["id"]
+    first = {frame["id"]: frame for frame in run_turn(client, sid) if frame["event"] == "tool.end"}
+    assert first["slow-call"]["failed"] is True
+    assert "timed out after 1s" in first["slow-call"]["content"]
+    assert "Verify the outcome before retrying" in first["slow-call"]["content"]
+    assert not first["echo-call"].get("failed")
+    assert "result:/call-timeout" in first["echo-call"]["content"]
+    observed = {m.tool_call_id: m for m in model._messages[1] if isinstance(m, ToolMessage)}
+    assert observed["slow-call"].status == "error"
+    assert observed["echo-call"].status == "success"
+
+    next_call = [frame for frame in run_turn(client, sid) if frame["event"] == "tool.end"]
+    assert len(next_call) == 1 and not next_call[0].get("failed")
+    assert len(connected) == 1 and calls == connected * 3
 
 
 def test_scoped_http_tools_permission_isolation_replace_and_delete(mcp_server, client, patch_build_model, caplog):

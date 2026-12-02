@@ -7,6 +7,8 @@ deny/ask→403、allow/bypass→调用）。权限断言走 settings.json 真读
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from ginno_runtime import jsonx as json
@@ -216,3 +218,26 @@ async def test_call_503_when_disconnected(monkeypatch, isolated_home):
     with pytest.raises(HTTPException) as ei:
         await mcp_apps.mcp_app_call(_call_body())
     assert ei.value.status_code == 503
+
+
+def test_call_timeout_returns_a_gateway_timeout(client, monkeypatch, isolated_home):
+    reg, session = _fake_registry(monkeypatch)
+    reg._live["s1"].config.call_timeout = 0.05
+    _write_permissions(isolated_home, {"allow": ["mcp_s1_show(*)"]})
+    stopped = []
+
+    async def slow_tool(name, args):
+        session.calls.append((name, args))
+        try:
+            await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            stopped.append(name)
+            raise
+
+    monkeypatch.setattr(session, "call_tool", slow_tool)
+    result = client.post("/api/mcp/call", json=_call_body())
+    assert result.status_code == 504
+    assert result.json()["code"] == "mcp_tool_timeout"
+    assert "Verify the outcome before retrying" in result.json()["error"]
+    assert stopped == ["show"] and session.calls == [("show", {"text": "hi"})]
+    assert reg._live["s1"].session is session
