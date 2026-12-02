@@ -288,16 +288,27 @@ async def test_background_observer_uses_the_active_anthropic_event_loop(isolated
                 "model": body["model"], "stop_reason": None, "stop_sequence": None,
                 "usage": {"input_tokens": 1, "output_tokens": 0},
             }
-            answer = "fixture complete" if foreground else '{"is_rule":false}'
-            events = [
-                {"type": "message_start", "message": message},
-                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer}},
-                {"type": "content_block_stop", "index": 0},
+            events = [{"type": "message_start", "message": message}]
+            if foreground:
+                answer = "fixture complete"
+                text_index = 0
+            else:
+                answer = '```json\n{"is_rule":true,"trigger":"Dispatch a task","behavior":"Check its scope"}\n```'
+                text_index = 1
+                events.extend([
+                    {"type": "content_block_start", "index": 0, "content_block": {
+                        "type": "thinking", "thinking": 'Considered {"is_rule":false}', "signature": "fixture",
+                    }},
+                    {"type": "content_block_stop", "index": 0},
+                ])
+            events.extend([
+                {"type": "content_block_start", "index": text_index, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": text_index, "delta": {"type": "text_delta", "text": answer}},
+                {"type": "content_block_stop", "index": text_index},
                 {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
                  "usage": {"output_tokens": 1}},
                 {"type": "message_stop"},
-            ]
+            ])
             first, *remaining = [f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events]
             tail = b"".join(remaining)
             self.send_response(200)
@@ -332,14 +343,18 @@ async def test_background_observer_uses_the_active_anthropic_event_loop(isolated
             "timeout": 5.0, "streaming": True, "max_retries": 0,
         }
         foreground = _healing_chat_anthropic()(model="foreground-fixture", **options)
-        observer = _healing_chat_anthropic()(model="observer-fixture", **options)
+        observer = _healing_chat_anthropic()(
+            model="observer-fixture", thinking={"type": "enabled", "budget_tokens": 1024}, **options,
+        )
         monkeypatch.setattr(obs_mod, "build_model", lambda *_: observer)
         stream = asyncio.create_task(foreground.ainvoke("fixture"))
         try:
             assert await asyncio.to_thread(foreground_started.wait, 4)
             await asyncio.to_thread(obs_mod.maybe_run_observer, "observer-fixture", True)
             observer_loop, result = await asyncio.wait_for(observer_done, timeout=5)
-            assert result["ok"] and not result["error"]
+            assert result["error"] == ""
+            assert result["ok"] and result["created"] == 1
+            assert obs_mod._load_state()["offset"] == 1
             # The foreground stream now reaps the idle observer connection.
             await asyncio.sleep(0.1)
             finish_foreground.set()
