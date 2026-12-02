@@ -331,15 +331,15 @@ def test_packaged_ui_code_generated_image_inline(tmp_path):
             ta.press("Enter")
 
             # The generated image renders inline (src served by the sidecar).
-            img = page.locator("img[src*='/api/files/'][src*='/download']")
+            inline_image = "img[src*='/api/files/'][src*='/inline']"
+            img = page.locator(inline_image)
             img.first.wait_for(timeout=20000)
 
             # The browser actually decoded the served bytes (full loop: bash →
-            # detect → register → image.emit → <img> → /api/files/{id}/download).
+            # detect → register → image.emit → <img> → /api/files/{id}/inline).
             page.wait_for_function(
-                "() => { const el = document.querySelector("
-                "\"img[src*='/api/files/'][src*='/download']\"); "
-                "return el && el.naturalWidth > 0; }",
+                "selector => document.querySelector(selector)?.naturalWidth > 0",
+                arg=inline_image,
                 timeout=10000,
             )
 
@@ -350,7 +350,7 @@ def test_packaged_ui_code_generated_image_inline(tmp_path):
             # Reload → history replay re-emits the image block.
             page.reload(wait_until="load")
             page.wait_for_timeout(2000)
-            img2 = page.locator("img[src*='/api/files/'][src*='/download']")
+            img2 = page.locator(inline_image)
             img2.first.wait_for(timeout=15000)
             browser.close()
     finally:
