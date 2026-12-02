@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import usage as usage_mod
+from ..graph_messages import text_of_content
 from ..lang import t
 from ..models import build_model
 from .capture import _confidence_for, _id_for_sig, _tool_denied_signature, _ts, observe
@@ -108,8 +109,8 @@ async def _judge_correction(
     )
     usage_mod.record_message(resp, source="instincts", provider=provider,
                              session_id=session_id)
-    raw = getattr(resp, "content", "") or ""
-    # 提取第一个 JSON 对象（模型可能裹 markdown 代码块）。
+    raw = text_of_content(resp.content)
+    # 提取 JSON 对象（模型可能裹 markdown 代码块）。
     s, e = raw.find("{"), raw.rfind("}")
     if s < 0 or e <= s:
         return None
