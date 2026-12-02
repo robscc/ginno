@@ -386,8 +386,7 @@ async def _child(workspace, crash):
     async def authorize(name, args):
         return await (ask if name == "bash" else allow)(name, args)
 
-    result = await cell(_WRITE_BASH, authorize=authorize, invoke=invoke, emit=emit)
-    print(json.dumps(result))
+    return await cell(_WRITE_BASH, authorize=authorize, invoke=invoke, emit=emit)
 
 
 def _host(workspace, crash="none"):
@@ -466,4 +465,9 @@ async def test_new_cell_leaves_current_approval_answerable():
 
 
 if __name__ == "__main__":
-    asyncio.run(_child(Path(sys.argv[1]), sys.argv[2]))
+    result = asyncio.run(_child(Path(sys.argv[1]), sys.argv[2]))
+    print(json.dumps(result), flush=True)
+    # The worker and event loop have closed. End this short-lived fixture after
+    # delivering its receipt to the parent. PyO3 has a race between its result
+    # delivery thread and CPython finalization (pyo3-async-runtimes#93).
+    os._exit(0)
