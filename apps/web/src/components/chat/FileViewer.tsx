@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, Download, FileDown, FileX2, FolderOpen, Loader2, RefreshCw, X } from "lucide-react";
+import { VideoPreview } from "@/components/VideoPreview";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import { isDesktop } from "@/lib/desktop";
@@ -269,7 +270,9 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
   const isImage = kind === "image";
   const isHtml = kind === "html" || /\.html?$/i.test(file.name);
   const isDrawio = kind === "drawio" || /\.(drawio|dio)$/i.test(file.name);
-  const rawKind = isImage ? "image" : isHtml ? "html" : isDrawio ? "drawio" : null;
+  // Before video support, registered .mp4 files were stored as unknown.
+  const isVideo = kind === "video" || /\.mp4$/i.test(file.name);
+  const rawKind = isImage ? "image" : isHtml ? "html" : isDrawio ? "drawio" : isVideo ? "video" : null;
   const rawVersion = `${previewNonce}:${refresh}:${file.mtime ?? 0}`;
 
   // Revoke ownership in the same commit that changes the selection or removes
@@ -363,6 +366,7 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
     "data",
     "text",
     "image",
+    "video",
     "html",
     "drawio",
     "unknown",
@@ -436,7 +440,7 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
             <button
               onClick={() => {
                 invalidate();
-                setRefresh((version) => version + 1);
+                setRefresh((version) => Math.max(Date.now(), version + 1));
               }}
               title={t("sheet.refresh")}
               className="rounded-lg p-1.5 text-muted hover:bg-card hover:text-txt"
@@ -518,6 +522,9 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
                 }}
               />
             </div>
+          )}
+          {isVideo && showPayload && (
+            <VideoPreview key={rawVersion} src={api.fileInlineUrl(id, refresh || mtime)} name={file.name} />
           )}
           {imageActions.overlays}
           {pv && isTable && showPayload && (

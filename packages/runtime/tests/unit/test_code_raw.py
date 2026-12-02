@@ -266,3 +266,28 @@ def test_raw_and_read_agree_on_what_is_reachable(client):
         rr = c.get("/api/code/raw", params={**Q, "root": "session", "path": path})
         rd = c.get("/api/code/read", params={**Q, "root": "session", "path": path})
         assert (rr.status_code == 200) == (rd.json().get("ok") is True), path
+
+@pytest.mark.parametrize("endpoint", ["raw", "file"])
+def test_mp4_preview_supports_seeking_above_the_image_size_cap(client, endpoint):
+    from ginno_runtime.api.code._bytes import RAW_MAX_BYTES
+
+    c, ws = client
+    name = "clip.MP4"
+    with (ws / name).open("wb") as video:
+        video.seek(RAW_MAX_BYTES + 9)
+        video.write(b"tail")
+    params = {**Q, "root": "session", "path": name}
+    meta = c.get("/api/code/read", params=params).json()
+    assert meta["readonly_reason"] == "video"
+    assert meta["encoding"] == "binary" and not meta["editable"] and meta["text"] is None
+
+    url = "/api/code/raw" if endpoint == "raw" else f"/api/code/file/{SLUG}/{SID}/session/{name}"
+    response = c.get(url, params=params, headers={"Range": "bytes=-4"})
+    assert response.status_code == 206
+    assert response.content == b"tail"
+    assert response.headers["content-type"] == "video/mp4"
+    first = RAW_MAX_BYTES + 9
+    assert response.headers["content-range"] == f"bytes {first}-{first + 3}/{first + 4}"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    if endpoint == "file":
+        assert "sandbox" in response.headers["content-security-policy"]

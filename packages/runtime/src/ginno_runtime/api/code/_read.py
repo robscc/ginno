@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from ...files.extractors import IMAGE_EXTS
+from ...files.extractors import IMAGE_EXTS, VIDEO_MIME_TYPES
 from ._common import (
     BINARY_SNIFF_BYTES,
     EDITABLE_MAX_BYTES,
@@ -204,8 +204,7 @@ async def code_read(
     version = f"{size}:{st.st_mtime_ns}"
     editable, reason = _write_state(ctx, target, root_info)
 
-    # Images are shown as PICTURES, never as text — including SVG, whose bytes
-    # are text but whose content is a picture.
+    # Media uses its own viewers. SVG comes here even though its bytes are text.
     #
     # Checked BEFORE the binary sniff on purpose: it makes the classification
     # independent of the sniff, so a text-formatted image lands here instead of
@@ -213,7 +212,8 @@ async def code_read(
     # NUL in its opening bytes can no longer fall through to the text path.
     # IMAGE_EXTS is the repo's single definition of "image"
     # (files/extractors.py), so a new format is picked up in one place.
-    if target.suffix.lower() in IMAGE_EXTS:
+    suffix = target.suffix.lower()
+    if suffix in IMAGE_EXTS or suffix in VIDEO_MIME_TYPES:
         return {
             "ok": True,
             "root": root_info["id"],
@@ -222,7 +222,7 @@ async def code_read(
             "encoding": "binary",
             "language": language,
             "editable": False,
-            "readonly_reason": "image",
+            "readonly_reason": "video" if suffix in VIDEO_MIME_TYPES else "image",
             "text": None,
             "eof": True,
         }

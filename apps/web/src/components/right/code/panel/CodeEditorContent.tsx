@@ -18,6 +18,7 @@ import { useTranslations } from "next-intl";
 import { codeFileUrl, codeRawUrl } from "@/lib/runtime";
 import { MonacoEditor } from "../MonacoEditor";
 import { ImagePreview } from "../ImagePreview";
+import { VideoPreview } from "@/components/VideoPreview";
 import { HtmlPreview } from "../HtmlPreview";
 import { ConflictDiff } from "../ConflictDiff";
 import { InlineDiffOverlay } from "../InlineDiffOverlay";
@@ -99,6 +100,12 @@ export function CodeEditorContent(props: CodeEditorContentProps) {
             activeRead.data.version,
           )}
         className="h-full"
+      />
+    ) : activeRead.data.readonly_reason === "video" ? (
+      <VideoPreview
+        key={`${codeTabKey(activeTab)}:${activeRead.data.version}`}
+        src={codeRawUrl(PROJECT_SLUG, sessionId, activeTab.rootId, activeTab.path, activeRead.data.version)}
+        name={activeTab.path.split("/").pop() ?? activeTab.path}
       />
     ) : htmlPreview ? (
       /* Rendered page for html/htm (HtmlPreview for the sandboxing

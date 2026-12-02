@@ -2,7 +2,7 @@
 
 Split from the former single-module ``api/code.py``;面板总述见
 ``api/code/__init__.py``。两个端点都为「无法消费 JSON/文本」的消费方服务:
-``raw`` 给 ``<img src>``,``file`` 给 HTML sandbox iframe 的路径形态子资源。
+``raw`` serves images and video, while ``file`` serves path-relative resources for HTML previews.
 """
 
 from __future__ import annotations
@@ -10,9 +10,9 @@ from __future__ import annotations
 import re
 
 from fastapi import Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
-from ...files.extractors import IMAGE_MIME_TYPES
+from ...files.extractors import IMAGE_MIME_TYPES, VIDEO_MIME_TYPES
 from ._common import (
     CodeAccessError,
     _session_ctx,
@@ -39,7 +39,7 @@ async def code_raw(
     root: str = "session",
     path: str = "",
 ) -> Response:
-    """A file's bytes, for surfaces that cannot consume text (image preview).
+    """A file's bytes for image or video preview.
 
     Runs the SAME fence as ``read`` (design §4.6) — a path the panel may not
     read is a path it may not stream either. The URL is cache-busted with the
@@ -55,6 +55,10 @@ async def code_raw(
         return _raw_error(e.code, e.message)
     if not target.is_file():
         return _raw_error("not-text", f"Not a file: {path!r}")
+    if video_mime := VIDEO_MIME_TYPES.get(target.suffix.lower()):
+        return FileResponse(target, media_type=video_mime, headers={
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache",
+        })
     try:
         size = target.stat().st_size
     except OSError as e:
@@ -144,7 +148,7 @@ _PREVIEW_MIME = {
     ".otf": "font/otf",
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
-    ".mp4": "video/mp4",
+    **VIDEO_MIME_TYPES,
     ".webm": "video/webm",
 }
 
@@ -181,8 +185,8 @@ async def code_file(
 ) -> Response:
     """A workspace file's bytes AT A PATH-SHAPED URL (HTML preview support).
 
-    Serves the same fence as ``read``/``raw`` (design §4.6) with the same
-    32 MB ceiling. The doc comment on ``_CSP_TMPL`` explains the sandboxing;
+    Serves the same fence as ``read``/``raw`` (design §4.6). MP4 uses
+    range streaming and other files retain the 32 MB ceiling. The doc comment on ``_CSP_TMPL`` explains the sandboxing;
     the shape of the route (segments, not a query string) is what lets a
     previewed page's relative sub-resources land back on this endpoint.
 
@@ -199,17 +203,6 @@ async def code_file(
         return _raw_error(e.code, e.message)
     if not target.is_file():
         return _raw_error("not-text", f"Not a file: {rel_path!r}")
-    try:
-        size = target.stat().st_size
-    except OSError as e:
-        return _raw_error("not-text", f"Failed to read file: {e}")
-    if size > RAW_MAX_BYTES:
-        return _raw_error("too-large", f"File too large ({size / 1048576:.1f} MB) to preview")
-    try:
-        data = target.read_bytes()
-    except OSError as e:
-        return _raw_error("not-text", f"Failed to read file: {e}")
-
     host = request.headers.get("host", "")
     origin = f"http://{host}" if _HOST_RE.match(host) else "'none'"
     headers = {
@@ -224,7 +217,21 @@ async def code_file(
         "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": _CSP_TMPL.format(origin=origin),
     }
-    mime = _PREVIEW_MIME.get(target.suffix.lower())
+    suffix = target.suffix.lower()
+    if video_mime := VIDEO_MIME_TYPES.get(suffix):
+        return FileResponse(target, media_type=video_mime, headers=headers)
+    try:
+        size = target.stat().st_size
+    except OSError as e:
+        return _raw_error("not-text", f"Failed to read file: {e}")
+    if size > RAW_MAX_BYTES:
+        return _raw_error("too-large", f"File too large ({size / 1048576:.1f} MB) to preview")
+    try:
+        data = target.read_bytes()
+    except OSError as e:
+        return _raw_error("not-text", f"Failed to read file: {e}")
+
+    mime = _PREVIEW_MIME.get(suffix)
     if mime is None:
         headers["Content-Disposition"] = "attachment"
     return Response(

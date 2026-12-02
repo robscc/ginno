@@ -1,9 +1,11 @@
-"""A preview response may update only the viewer selection that requested it."""
+"""File preview playback and guards against stale preview responses."""
 
 from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import pytest
@@ -296,3 +298,94 @@ def test_zip_preview_expands_archive_folders(preview_page, tmp_path):
     expect(tree.get_by_text("3 byte", exact=True)).to_be_visible()
     folder.click()
     expect(tree.get_by_text("main.py", exact=True)).to_have_count(0)
+
+
+def _mp4_fixture(page):
+    fixture_dir = Path(__file__).with_name("fixtures")
+    # Chromium distributions can differ in which codecs they bundle.
+    has_h264 = page.evaluate("""() => !!document.createElement('video')
+        .canPlayType('video/mp4; codecs="avc1.42E01E"')""")
+    fixture = fixture_dir / ("preview-h264.mp4" if has_h264 else "preview-vp9.mp4")
+    return fixture.read_bytes()
+
+
+def test_mp4_previews_in_chat_artifacts_and_code_panel(preview_page, tmp_path):
+    from playwright.sync_api import expect
+
+    page = preview_page
+    clip = _mp4_fixture(page)
+    path = tmp_path / "Sample_clip.MP4"
+    path.write_bytes(clip)
+    (chip,) = _attach(page, [path])
+
+    def assert_playable(video):
+        expect(video).to_be_visible()
+        expect(video).to_have_attribute("controls", "")
+        expect(video).to_have_attribute("playsinline", "")
+        expect(video).to_have_js_property("paused", True)
+        expect(video).to_have_js_property("videoWidth", 64)
+        expect(video).to_have_js_property("duration", 2)
+        video.focus()
+        expect(video).to_be_focused()
+        video.evaluate("""async video => {
+            video.muted = true;
+            await video.play();
+            video.pause();
+            video.currentTime = 1.25;
+        }""")
+        # WebKit may report the nearest frame position for the 6 fps fixture.
+        page.wait_for_function("""video => !video.seeking && Math.abs(video.currentTime - 1.25) <= 1 / 6""",
+                               arg=video.element_handle())
+
+    with page.expect_response(lambda r: urlsplit(r.url).path.endswith("/inline")) as media:
+        chip.click()
+    response = media.value
+    assert response.status == 206
+    assert response.headers["content-type"] == "video/mp4"
+    assert response.headers["accept-ranges"] == "bytes"
+    viewer = _viewer(page)
+    player = viewer.locator("video")
+    expect(player).to_have_attribute("aria-label", path.name)
+    assert_playable(player)
+    viewer.get_by_title("Close", exact=True).click()
+    expect(player).to_have_count(0)
+
+    page.get_by_role("tab", name="Artifacts", exact=True).click()
+    page.locator("[data-artifact-row]").filter(has=page.get_by_text(path.name, exact=True)).click()
+    expect(player).to_have_js_property("videoWidth", 64)
+    viewer.get_by_title("Close", exact=True).click()
+    expect(player).to_have_count(0)
+
+    sid = page.evaluate("localStorage.getItem('ginno-last-session')")
+    assert sid
+    session_dir = tmp_path / "projects" / "default" / "sessions" / sid
+    workspace_video = session_dir / path.name
+    workspace_video.write_bytes(clip)
+    page.get_by_role("tab", name="Code", exact=True).click()
+    row = page.get_by_role("tree", name="File tree").get_by_role("treeitem", name=path.name)
+    with page.expect_response(lambda r: urlsplit(r.url).path == "/api/code/raw") as code_media:
+        row.click()
+    assert code_media.value.status == 206
+    assert code_media.value.headers["content-type"] == "video/mp4"
+    assert_playable(page.locator("video"))
+
+
+def test_mp4_preview_reports_playback_failure_and_can_retry(preview_page, tmp_path):
+    from playwright.sync_api import expect
+
+    page = preview_page
+    path = tmp_path / "Corrupt.mp4"
+    path.write_bytes(b"not a video")
+    (chip,) = _attach(page, [path])
+    chip.click()
+    viewer = _viewer(page)
+    expect(viewer.get_by_role("alert")).to_contain_text("Could not play this video")
+    expect(viewer.get_by_title("Download original file")).to_be_visible()
+    (uploaded,) = tmp_path.rglob(f"*-{path.name}")
+    uploaded.write_bytes(_mp4_fixture(page))
+    with page.expect_response(lambda r: urlsplit(r.url).path.endswith("/inline")) as retry:
+        viewer.get_by_role("button", name="Retry playback", exact=True).click()
+    assert retry.value.status == 206
+    assert urlsplit(retry.value.url).query.startswith("retry=")
+    expect(viewer.get_by_role("alert")).to_have_count(0)
+    expect(viewer.locator("video")).to_have_js_property("videoWidth", 64)
