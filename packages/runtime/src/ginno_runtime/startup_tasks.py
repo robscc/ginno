@@ -240,6 +240,12 @@ async def _lastwords_recover_task() -> None:
 def _task_ensure_layout(handles: LifespanHandles) -> None:
     # 原块 1（无 try → abort）。
     paths.ensure_layout()
+    from .exec_access import create_token
+
+    try:
+        create_token()
+    except (OSError, AttributeError):
+        _log.warning("local_exec_dispatch_token_unavailable", exc_info=True)
 
 
 def _task_startup_maintenance(handles: LifespanHandles) -> None:

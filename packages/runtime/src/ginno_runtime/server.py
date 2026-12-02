@@ -294,6 +294,7 @@ from .api import devswap as _devswap_api  # noqa: E402
 from .api import doctor as _doctor_api  # noqa: E402
 from .api import diagnostics as _diagnostics_api  # noqa: E402
 from .api import distill as _distill_api  # noqa: E402
+from .api import exec_dispatch as _exec_dispatch_api  # noqa: E402
 from .api import export as _export_api  # noqa: E402
 from .api import files as _files_api  # noqa: E402
 from .api import tasks as _tasks_api  # noqa: E402
@@ -325,6 +326,7 @@ app.include_router(_devswap_api.router)
 app.include_router(_search_api.router)
 app.include_router(_export_api.router)
 app.include_router(_distill_api.router)
+app.include_router(_exec_dispatch_api.router)
 app.include_router(_badge_api.router)
 app.include_router(_connectors_api.router)
 app.include_router(_code_fsops_api.router)

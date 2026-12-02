@@ -4,8 +4,7 @@
 daemon、workbuddy-bench）以子进程拉起它，在指定工作目录完成一个任务
 turn，从 stdout 解析 claude-code stream-json 兼容的 JSONL。
 
-实现：`packages/runtime/src/ginno_runtime/cli.py`，与桌面版共享同一条
-turn 执行链（`create_session → _run_stream`，ws=None），完全进程内。
+实现位于 `packages/runtime/src/ginno_runtime/cli.py`，可复用本机 Runtime，也可在独立进程中执行。SOPFlow 通过专用参数启用目录授权、幂等回执和预检。调用格式见 [SOPFlow 接入契约](sopflow-headless.md)。
 
 ## 独立安装
 

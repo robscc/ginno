@@ -176,7 +176,10 @@ def _always_deny_roots() -> list[str]:
     so masked reads stay the job of the config API / settings UI
     (runtime-data-access-design.md §3).
     """
-    roots = [os.path.expanduser("~/.ssh"), os.path.expanduser("~/Library/Keychains")]
+    from ..exec_access import exec_root, runner_root
+
+    roots = [os.path.expanduser("~/.ssh"), os.path.expanduser("~/Library/Keychains"),
+             str(exec_root()), str(runner_root())]
     try:
         roots += [
             str(paths.settings_path()),
@@ -1026,11 +1029,27 @@ def build_builtin_tools(
     # deny whenever workspace == home (workflow cwd fallback).
     mount_roots: list[Path] = [p for p, _ in mounts]
 
+    from ..exec_access import DENIED, MOUNT_KEY, mount_is_current
+
+    mount = next((d[MOUNT_KEY] for d in (context_dirs or []) if MOUNT_KEY in d), None)
+
+    def check_dispatch_path(path: Path, *, write: bool = False) -> None:
+        if mount is None:
+            return
+        if not mount_is_current(mount):
+            raise PermissionError(f"{DENIED} Local directory authorization changed.")
+        if write and mount["access"] != "rw":
+            raise PermissionError(f"{DENIED} The working directory is read-only.")
+        if not path.resolve().is_relative_to(mount["path"]):
+            raise PermissionError(f"{DENIED} The path is outside the authorized directory.")
+
+    guard = check_dispatch_path if mount is not None else None
     read_file, write_file, edit_file = _build_file_tools(
-        base_dir, mount_roots, ws_root, mounts, session_id, _observe,
+        base_dir, mount_roots, ws_root, mounts, session_id, _observe, dispatch_guard=guard,
     )
-    glob_files, grep_files = _build_search_tools(base_dir, mount_roots, ws_root)
-    bash = _build_shell_tool(base_dir, mount_roots, ws_root, mounts, _observe, load_shell_env=load_shell_env)
+    glob_files, grep_files = _build_search_tools(base_dir, mount_roots, ws_root, dispatch_guard=guard)
+    bash = _build_shell_tool(base_dir, mount_roots, ws_root, mounts, _observe,
+                             load_shell_env=load_shell_env, dispatch_guard=guard)
     return [read_file, write_file, glob_files, grep_files, edit_file, bash]
 
 
@@ -1064,6 +1083,7 @@ def _build_file_tools(
     mounts: list[tuple[Path, str]],
     session_id: str | None,
     _observe: Callable[[Path], str],
+    *, dispatch_guard: Callable | None = None,
 ) -> tuple[BaseTool, BaseTool, BaseTool]:
     def _ro_write_msg(p: str) -> str:
         return t(
@@ -1090,6 +1110,9 @@ def _build_file_tools(
         读锁（与 write/edit 的写锁互斥，读者之间共享）。"""
         try:
             p = _ws(base_dir, path)
+            if dispatch_guard is not None:
+                p = p.resolve()
+                dispatch_guard(p)
             if _path_denied(p, base_dir, mount_roots, ws_root):
                 return native_failure(_deny_msg(path))
         except (OSError, RuntimeError, ValueError) as exc:
@@ -1161,6 +1184,9 @@ def _build_file_tools(
         """
         try:
             p = _ws(base_dir, path)
+            if dispatch_guard is not None:
+                p = p.resolve()
+                dispatch_guard(p, write=True)
             if _path_denied(p, base_dir, mount_roots, ws_root):
                 return native_failure(_deny_msg(path))
             if mount_access(p, mounts) == "ro":
@@ -1187,6 +1213,12 @@ def _build_file_tools(
     def edit_file(path: str, old: str, new: str) -> str:
         """Replace a unique occurrence of `old` with `new` in a file."""
         p = _ws(base_dir, path)
+        if dispatch_guard is not None:
+            try:
+                p = p.resolve()
+                dispatch_guard(p, write=True)
+            except (OSError, RuntimeError, ValueError) as exc:
+                return f"[error] {exc}"
         if _path_denied(p, base_dir, mount_roots, ws_root):
             return _deny_msg(path)
         if mount_access(p, mounts) == "ro":
@@ -1221,6 +1253,7 @@ def _build_search_tools(
     base_dir: Path,
     mount_roots: list[Path],
     ws_root: Path,
+    *, dispatch_guard: Callable | None = None,
 ) -> tuple[BaseTool, BaseTool]:
     # Explicit roots may resolve within the workspace or any mounted directory.
     search_roots = [ws_root, *mount_roots]
@@ -1266,6 +1299,8 @@ def _build_search_tools(
 
         check_native_guard()
         try:
+            if dispatch_guard is not None:
+                dispatch_guard(_ws(base_dir, (root or "").strip()))
             search_root = base_dir
             if (root or "").strip():
                 resolved = _resolve_search_root(root)
@@ -1374,6 +1409,8 @@ def _build_search_tools(
         except re.error as e:
             return native_failure(f"[error] invalid regex {pattern!r}: {e}")
         try:
+            if dispatch_guard is not None:
+                dispatch_guard(_ws(base_dir, (root or "").strip()))
             search_root = base_dir
             if (root or "").strip():
                 resolved = _resolve_search_root(root)
@@ -1470,6 +1507,7 @@ def _build_shell_tool(
     _observe: Callable[[Path], str],
     *,
     load_shell_env: Callable[[], dict[str, str]] | None = None,
+    dispatch_guard: Callable | None = None,
 ) -> BaseTool:
     @native_tool
     def bash(command: str, timeout: int = 30) -> NativeToolResult:
@@ -1497,6 +1535,11 @@ def _build_shell_tool(
         # dynamically built paths bypass this; full bash policy is TBD.
         from pathlib import Path as _P
 
+        if dispatch_guard is not None:
+            try:
+                dispatch_guard(base_dir, write=True)
+            except PermissionError as exc:
+                return native_failure(str(exc))
         observe_candidates: list[Path] = []
         for tok in command.split():
             tok = tok.strip("'\"`;|&")

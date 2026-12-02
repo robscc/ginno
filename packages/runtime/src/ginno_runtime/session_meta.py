@@ -220,7 +220,11 @@ def public_session_meta(meta: dict) -> dict:
     """Project a session to a client or hook payload without private values."""
     from .mcp.session import public_meta as public_mcp_meta
 
+    from .exec_access import MOUNT_KEY
+
     visible = public_mcp_meta(meta)
+    if MOUNT_KEY in visible:
+        visible = {key: value for key, value in visible.items() if key != MOUNT_KEY}
     if session_env.META_KEY not in visible:
         return visible
     visible = visible.copy()
