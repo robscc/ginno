@@ -697,9 +697,13 @@ const DISPATCH_TABLE: CaseSpec[] = [
     probe: (b) => expect(refOf(b, "compactStageRef")).toBe("summarizing"),
   },
   {
-    event: "context.compacted", desc: "压缩完成居中行",
-    ev: { compacted_messages: 5 },
-    probe: (b) => expect(blockOf(b, "context")).toMatchObject({ i18n_key: "chat.context.compacted", params: { n: 5 } }),
+    event: "context.compacted", desc: "压缩完成关闭进度，正文不追加消息",
+    seed: (b) => setRef(b, "compactStageRef", SID, "writing"),
+    ev: { compacted_messages: 639, turn_id: "compact-complete" },
+    probe: (b) => {
+      expect(rows(b)).toHaveLength(0);
+      expect(refOf(b, "compactStageRef")).toBeNull();
+    },
   },
   {
     event: "history.cleared", desc: "转录整体丢弃 + 流式状态复位",

@@ -5,7 +5,7 @@ import type { ContextChange } from "./types";
 
 export type ContextActivity = {
   id: string;
-  kind: "tool_cleanup" | "folder_rules" | "memory";
+  kind: "tool_cleanup" | "folder_rules" | "memory" | "compaction";
   at?: number;
   count?: number;
   file?: string;
@@ -37,7 +37,7 @@ export function mergeContextActivity(sid: string, entries: readonly ContextActiv
   const state = states.get(sid) ?? { ...EMPTY, seen: readSeen(sid) };
   const byId = new Map(state.records.map((r) => [r.id, r]));
   for (const item of entries) {
-    if (!item || typeof item.id !== "string" || !item.id || !["tool_cleanup", "folder_rules", "memory"].includes(item.kind)) continue;
+    if (!item || typeof item.id !== "string" || !item.id || !["tool_cleanup", "folder_rules", "memory", "compaction"].includes(item.kind)) continue;
     if (item.at !== undefined && (!Number.isFinite(item.at) || Math.abs(item.at) > 8.64e12)) continue;
     const existing = byId.get(item.id);
     // Prefer the durable copy when a historical snapshot shares the live ID.
@@ -105,6 +105,13 @@ export function recordContextFrame(sid: string, ev: Frame): LocalizedChange[] {
     if (count > 0) mergeContextActivity(sid, [{
       id: typeof ev.notice_id === "string" ? ev.notice_id : `microcompact:${turn}`,
       kind: "tool_cleanup", count, at,
+    }]);
+    return [];
+  }
+  if (ev.event === "context.compacted") {
+    const count = Number(ev.compacted_messages);
+    if (Number.isSafeInteger(count) && count > 0) mergeContextActivity(sid, [{
+      id: `compaction:${turn}`, kind: "compaction", count, at,
     }]);
     return [];
   }

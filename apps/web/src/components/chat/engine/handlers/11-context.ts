@@ -53,23 +53,7 @@ export function onContextCompacting(ctx: EngineCtx, sid: string, ev: ServerEvent
 
 export function onContextCompacted(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   onContextCompacting(ctx, sid, ev);
-  // History compaction announcement (E3) — always visible.
-  const n = Number(ev.compacted_messages ?? 0);
-  ctx.storeRef.current[sid] = [
-    ...(ctx.storeRef.current[sid] ?? []),
-    {
-      id: mid(),
-      role: "system" as const,
-      blocks: [
-        {
-          kind: "context",
-          text: `Conversation compacted: ${n} older messages were replaced with a summary; recent messages are kept verbatim.`,
-          i18n_key: "chat.context.compacted",
-          params: { n },
-        },
-      ],
-    },
-  ];
+  recordContextFrame(sid, ev);
   ctx.syncDisplay(sid);
 }
 

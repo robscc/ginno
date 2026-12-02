@@ -586,12 +586,6 @@ def test_dismissed_context_notice_stays_closed_during_live_updates(app):
     expect(page.get_by_text("Context dismissal test", exact=True)).to_be_visible()
     wait_for_session_socket(page, sid, require_turn_state=True)
 
-    send_frame(page, sid, "context.compacted", turn_id="compact-1", compacted_messages=320)
-    summary = page.get_by_text("Conversation compacted: 320 older messages", exact=False)
-    dismiss_notice(summary)
-    send_frame(page, sid, "context.compacted", turn_id="compact-2", compacted_messages=320)
-    expect(summary).to_have_count(1)
-
     # Closing a chip must preserve its siblings, including their original indexes.
     send_frame(page, sid, "context.updated", changes=[
         {"section": "files", "summary": "First context change"},
@@ -603,6 +597,48 @@ def test_dismissed_context_notice_stays_closed_during_live_updates(app):
     expect(second).to_be_visible()
     dismiss_notice(second)
     expect(first).to_have_count(0)
+
+
+@pytest.mark.parametrize("pin", [False, True], ids=["main", "pin"])
+def test_compaction_completion_is_activity_only_live_and_after_reload(app, pin):
+    from ginno_runtime.context_activity import record
+
+    page, port, sid = app
+    msg = "No compaction notice inside the transcript"
+    save_messages(sid, [HumanMessage(id="initial", content=msg)])
+    capture_socket(page)
+    if pin:
+        page.set_viewport_size({"width": 420, "height": 540})
+        page.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")
+        page.goto(f"http://127.0.0.1:{port}/pin", wait_until="load")
+    else:
+        open_session(page, port, sid)
+    expect(page.get_by_text(msg, exact=True)).to_be_visible()
+    wait_for_session_socket(page, sid, require_turn_state=False)
+    assert page.get_by_test_id("context-activity-unread").count() == 0
+    entry = {"id": "compaction:compact-1", "kind": "compaction", "count": 639}
+    activity = record("default", sid, [entry])
+    send_frame(page, sid, "context.compacted", turn_id="compact-1", compacted_messages=639, activity=activity)
+    expect(page.get_by_test_id("context-activity-unread")).to_be_visible()
+    expect(page.get_by_text("Conversation compacted", exact=False)).to_have_count(0)
+    ring = page.get_by_test_id("context-activity-button")
+    ring.click()
+    entries = page.get_by_test_id("context-activity-entry")
+    expect(entries).to_have_count(1)
+    expect(entries.get_by_role("heading", name="Conversation compacted", exact=True)).to_be_visible()
+    expect(entries).to_contain_text("Replaced 639 older messages with a summary.")
+    page.keyboard.press("Escape")
+    expect(page.get_by_text("Conversation compacted", exact=False)).to_have_count(0)
+    # Older runtime frames replayed without an activity payload share the same ID.
+    send_frame(page, sid, "context.compacted", turn_id="compact-1", compacted_messages=639)
+    expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
+    page.reload()
+    expect(page.get_by_text(msg, exact=True)).to_be_visible()
+    expect(page.get_by_text("Conversation compacted", exact=False)).to_have_count(0)
+    expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
+    ring.click()
+    expect(entries).to_have_count(1)
+    expect(entries).to_contain_text("Replaced 639 older messages")
 
 
 @pytest.mark.parametrize("from_live", [False, True], ids=["history", "live-to-history"])
