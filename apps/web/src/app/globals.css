@@ -551,6 +551,37 @@ html.light [data-operation-state="interrupted"] {
   100% { transform: scale(1.6); opacity: 0; }
 }
 
+/* Each segment represents one confirmed stage. Only the current stage moves. */
+.compaction-progress-track {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: rgb(var(--line2));
+}
+.compaction-progress-track[data-compaction-track="complete"] {
+  background: rgb(var(--accent));
+}
+.compaction-progress-track[data-compaction-track="active"] {
+  background: rgb(var(--accent) / 0.20);
+}
+.compaction-progress-track[data-compaction-track="active"]::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgb(var(--accent) / 0.55), rgb(var(--accent)));
+  animation: ginno-compaction-glide 2.8s cubic-bezier(0.44, 0.02, 0.48, 0.97) infinite alternate;
+}
+@keyframes ginno-compaction-glide {
+  0%, 12% { transform: translateX(0); }
+  88%, 100% { transform: translateX(233%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .compaction-progress-track[data-compaction-track="active"]::after { animation: none; }
+}
+
 /* Session list and TopBar share the 16px rolling compaction indicator. */
 .session-compaction-roller {
   position: relative;

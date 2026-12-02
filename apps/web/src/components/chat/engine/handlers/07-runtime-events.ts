@@ -14,9 +14,9 @@ export function onSessionStateChanged(ctx: EngineCtx, sid: string, ev: ServerEve
   const stSid = String(ev.session_id ?? "");
   if (!stSid) return;
   if (ev.state === "compacting") {
-    ctx.compactStageRef.current[stSid] ??= "summarizing";
+    ctx.compactionRef.current[stSid] ??= { stage: "summarizing", startedAtMs: null };
   } else if (ev.state === "idle") {
-    ctx.compactStageRef.current[stSid] = null;
+    ctx.compactionRef.current[stSid] = null;
   }
   ctx.syncDisplay(stSid);
 }

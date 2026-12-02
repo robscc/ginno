@@ -29,6 +29,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { mergeContextActivity } from "@/lib/contextActivity";
+import { compactionAfterFrame, compactionOutcome, type CompactionActivity, type CompactionOutcome } from "@/components/chat/compactionState";
 import { getSessionHistory } from "@/lib/runtime";
 import { hasPendingTool, type Block } from "@/components/chat/blocks";
 import {
@@ -88,7 +89,7 @@ export interface UsePinSessionLoopOpts<Msg extends SessionMsg> {
   mergeWithLive?: (hist: Msg[], live: Msg[]) => Msg[];
   /** 公共 case 之外的事件（steer.* / context.* / history.cleared / team.*…）。 */
   onExtraEvent?: (ev: SessionFrame, api: PinTurnApi<Msg>) => void;
-  /** 每帧钩子（含公共 case 帧）——Pin 的「压缩中…」瞬态清零需要看见流帧。 */
+  /** Observe every frame, including those consumed by the shared loop. */
   onFrame?: (ev: SessionFrame) => void;
   onTurnStart?: (ev: SessionFrame, liveId: string, api: PinTurnApi<Msg>) => void;
   onTurnEnd?: () => void;
@@ -107,6 +108,8 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
   const [messages, setMessages] = useState<Msg[]>([]);
   const [liveId, setLiveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [compaction, setCompaction] = useState<CompactionActivity | null>(null);
+  const compactionRef = useRef<CompactionActivity | null>(null);
   const [permission, setPermission] = useState<PermissionPrompt | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const liveRef = useRef<string | null>(null);
@@ -172,9 +175,9 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
     });
   }
 
-  function addSystemRow(text: string) {
-    setMessages((prev) => [
-      ...prev, asMsg({ id: mid(), role: "system", blocks: [{ kind: "context", text }] }),
+  function addSystemRow(text: string, outcome?: CompactionOutcome, id = mid()) {
+    setMessages((prev) => prev.some((row) => row.id === id) ? prev : [
+      ...prev, asMsg({ id, role: "system", blocks: [{ kind: "context", text, compactionOutcome: outcome }] }),
     ]);
   }
 
@@ -195,6 +198,11 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
 
   function handle(ev: SessionFrame) {
     lastSeenRef.current = Date.now();
+    const activity = compactionAfterFrame(compactionRef.current, ev);
+    if (activity !== compactionRef.current) {
+      compactionRef.current = activity;
+      setCompaction(activity);
+    }
     optsRef.current.onFrame?.(ev);
     switch (ev.event) {
       case "turn.start": {
@@ -219,12 +227,19 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
       case "permission.request":
         setPermission({ tool: ev.tool as string, args: ev.args });
         break;
-      case "notice":
-        // 内建命令回执 / busy 提示——落进 live 气泡。
-        mutateLive({ event: "token.delta", content: (ev.message as string) || "" });
+      case "notice": {
+        if (ev.i18n_key === "stream.compact_started" && compactionRef.current) break;
+        const outcome = compactionOutcome(ev);
+        const text = (ev.message as string) || "";
+        if (outcome) {
+          addSystemRow(text, outcome, ev.turn_id ? `compact-receipt-${ev.turn_id}` : undefined);
+        } else {
+          mutateLive({ event: "token.delta", content: text });
+        }
         break;
+      }
       case "context.compacted":
-        addSystemRow(optsRef.current.texts.compacted(Number(ev.compacted_messages ?? 0)));
+        addSystemRow(optsRef.current.texts.compacted(Number(ev.compacted_messages ?? 0)), "saved");
         break;
       case "turn.state":
         if (ev.running && (ev.reasoning_summaries || ev.reasoning_summary)) mutateLive(ev);
@@ -289,11 +304,12 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
     onOpen: (sendOnSock) => {
       setSendError(null);
       optsRef.current.onSocketReopen?.(sendOnSock);
+      // /compact runs independently of a streaming turn. A freshly opened
+      // pin needs the snapshot even when it has no local live bubble.
+      probeSeqRef.current = ++ioSeqRef.current;
+      sendOnSock({ type: "turn_state" });
       if (liveRef.current || busyRef.current) {
-        // 重连落在 turn 中途：探询 turn 是否还在（记 probeSeq）；无应答
-        // （旧 runtime）6s 后兜底 reconcile。
-        probeSeqRef.current = ++ioSeqRef.current;
-        sendOnSock({ type: "turn_state" });
+        // 重连落在 turn 中途且未收到应答时，6s 后兜底 reconcile。
         if (reconcileFallbackRef.current) clearTimeout(reconcileFallbackRef.current);
         reconcileFallbackRef.current = setTimeout(() => {
           reconcileFallbackRef.current = null;
@@ -333,7 +349,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
       const { probe } = pinWatchdogTick({
         now: Date.now(),
         lastSeen: lastSeenRef.current,
-        believingLive: Boolean(liveRef.current || busyRef.current),
+        believingLive: Boolean(liveRef.current || busyRef.current || compactionRef.current),
         socketOpen: socket.isOpen(),
       });
       if (probe) {
@@ -359,7 +375,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
    *  !isOpen 的 notReady 路径不调 onFailed（对齐共享版：此时 onSent 未执行、
    *  composer 内容未清）。 */
   function postTurn(args: PinPostTurnArgs): boolean {
-    if (busyRef.current) return false;
+    if (busyRef.current || compactionRef.current) return false;
     if (!socket.isOpen()) {
       setSendError(args.notReadyLabel());
       return false;
@@ -424,6 +440,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
     setMessages,
     liveId,
     busy,
+    compaction,
     permission,
     setPermission,
     sendError,

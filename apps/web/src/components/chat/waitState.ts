@@ -56,7 +56,6 @@ export function tailLineVisible(opts: {
   streaming: boolean | undefined;
   connLost: boolean;
   waitingNextRound: boolean;
-  hasStatusOverride: boolean;
   dsOwn: boolean;
   dsTail: boolean;
 }): boolean {
@@ -64,7 +63,6 @@ export function tailLineVisible(opts: {
     (!!opts.streaming &&
       (opts.connLost ||
         opts.waitingNextRound ||
-        opts.hasStatusOverride ||
         opts.dsOwn)) ||
     opts.dsTail
   );

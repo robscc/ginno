@@ -67,7 +67,7 @@ export function useComposerSend({
   uploadOneDoc,
   attachOne,
   waitForSocketOpen,
-  compactStageRef,
+  compactionRef,
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
@@ -106,7 +106,7 @@ export function useComposerSend({
   attachOne: ReturnType<typeof useComposerFiles>["attachOne"];
   waitForSocketOpen: ReturnType<typeof useChatStreamEngine>["waitForSocketOpen"];
   /** Read the session phase directly so a keypress cannot race a React render. */
-  compactStageRef: ReturnType<typeof useChatStreamEngine>["compactStageRef"];
+  compactionRef: ReturnType<typeof useChatStreamEngine>["compactionRef"];
 }) {
   const tc = useTranslations("chat");
   // Composer ↑/↓ input history, per session (shell-style recall; the seed
@@ -194,7 +194,7 @@ export function useComposerSend({
       return;
     }
     const sid = session.id;
-    if (compactStageRef.current[sid]) {
+    if (compactionRef.current[sid]) {
       showComposerHint(tc("composer.compactingPlaceholder"));
       return;
     }

@@ -19,7 +19,7 @@
 import type { CodeModeApprovalTarget } from "./codeModeApproval";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import type { CompactionStage } from "./engine/handlers/11-context";
+import type { CompactionActivity, SessionCompaction } from "./compactionState";
 import {
   listLastwordsPending,
   openSessionSocket,
@@ -128,7 +128,7 @@ export interface EngineDeps {
   setPropose: (v: VersionPropose | null | ((p: VersionPropose | null) => VersionPropose | null)) => void;
   setStreamAgent: (v: string | null | ((p: string | null) => string | null)) => void;
   setServerRunning: (v: boolean | ((p: boolean) => boolean)) => void;
-  setCompactStage: (v: CompactionStage | null) => void;
+  setCompaction: React.Dispatch<React.SetStateAction<SessionCompaction | null>>;
   setInput: (v: string | ((p: string) => string)) => void;
   setAttachments: (v: Attachment[] | ((p: Attachment[]) => Attachment[])) => void;
   setTarget: (v: string | null | ((p: string | null) => string | null)) => void;
@@ -179,7 +179,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     g, steerQ, session, onUsageChange, onContextChange, propose,
     input, attachments, fileAttachments,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
-    setStreamAgent, setServerRunning, setCompactStage, setInput, setAttachments, setTarget, setMenu,
+    setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
     connectRef, textareaRef, sumPendingRef,
     pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu, finishSynthesisWait,
@@ -241,7 +241,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
   const hintTimerRef     = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Per-session mirror of the `serverRunning` state (see syncDisplay).
   const serverRunningRef = useRef<Record<string, boolean>>({});
-  const compactStageRef = useRef<Record<string, CompactionStage | null>>({});
+  const compactionRef = useRef<Record<string, CompactionActivity | null>>({});
   const streamAgentRef   = useRef<Record<string, string | null>>({});
   // Orphan-stream tracking: this instance adopted an ALREADY-RUNNING turn
   // (remount mid-turn — the user navigated to another page while a reply was
@@ -315,7 +315,12 @@ export function useChatStreamEngine(deps: EngineDeps) {
     setPropose(proposeRef.current[sid] ?? null);
     setStreamAgent(streamAgentRef.current[sid] ?? null);
     setServerRunning(!!serverRunningRef.current[sid]);
-    setCompactStage(compactStageRef.current[sid] ?? null);
+    const activity = compactionRef.current[sid];
+    setCompaction((previous) => {
+      if (!activity) return null;
+      if (previous?.sessionId === sid && previous.activity === activity) return previous;
+      return { sessionId: sid, activity };
+    });
     // The steer queue is no longer mirrored here — useSteerQueue re-renders the
     // component itself when the queue changes, and `steerItems` reads it live.
   };
@@ -336,14 +341,14 @@ export function useChatStreamEngine(deps: EngineDeps) {
     g, steerQ, session, onUsageChange, onContextChange, propose,
     input, attachments, fileAttachments,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
-    setStreamAgent, setServerRunning, setCompactStage, setInput, setAttachments, setTarget, setMenu,
+    setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
     connectRef, textareaRef, sumPendingRef,
     pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu, finishSynthesisWait,
     i18nRef,
     liveIdRef, activeSidRef, socketReadyRef, prevSlotRef, curSessionIdRef,
     storeRef, historyRef, liveBySessionRef, socketsRef, statusRef, permsRef, proposeRef,
-    busyBySessionRef, hintTimerRef, serverRunningRef, compactStageRef, streamAgentRef,
+    busyBySessionRef, hintTimerRef, serverRunningRef, compactionRef, streamAgentRef,
     orphanStreamRef, adoptedTurnRef, retryNoticeRef, seenTurnStartRef, pingTimerRef, watchTimerRef,
     reconcileTimerRef, reconnTimerRef, lastSeenRef, ioSeqRef, probeSeqRef,
     sendSeqRef, draftCacheRef, mentionsRef, runsBySessionRef,
@@ -464,7 +469,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         delete busyBySessionRef.current[id]; delete streamAgentRef.current[id];
         clearSteerQueue(id);
         delete serverRunningRef.current[id];
-        delete compactStageRef.current[id];
+        delete compactionRef.current[id];
         delete draftCacheRef.current[id]; delete pingTimerRef.current[id];
         delete watchTimerRef.current[id]; delete reconnTimerRef.current[id];
         delete lastSeenRef.current[id];   delete reconcileTimerRef.current[id];
@@ -580,7 +585,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         // reconcileTurnFromHistory 从 checkpoint 重建（把 answered question 卡、
         // 终态 text 全部补齐）。sendSeq>probeSeq 守卫已存在，不会误伤刚发出的
         // 新 turn。30s 间隔 = 卡死上限一个探针周期。
-        if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid] || compactStageRef.current[sid]) {
+        if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid] || compactionRef.current[sid]) {
           const s = socketsRef.current[sid];
           if (s?.readyState === WebSocket.OPEN) {
             try {
@@ -811,7 +816,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
       setPropose(null);
       setStreamAgent(null);
       setServerRunning(false);
-      setCompactStage(null);
+      setCompaction(null);
       const draft = draftCacheRef.current[HOME_SLOT];
       if (draft) {
         setInput(draft.input);
@@ -993,7 +998,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // refs
     liveIdRef, activeSidRef, socketReadyRef, prevSlotRef, curSessionIdRef,
     storeRef, liveBySessionRef, socketsRef, statusRef, permsRef, proposeRef,
-    busyBySessionRef, hintTimerRef, serverRunningRef, compactStageRef, streamAgentRef,
+    busyBySessionRef, hintTimerRef, serverRunningRef, compactionRef, streamAgentRef,
     orphanStreamRef, seenTurnStartRef, pingTimerRef, watchTimerRef,
     reconcileTimerRef, reconnTimerRef, lastSeenRef, ioSeqRef, probeSeqRef,
     sendSeqRef, draftCacheRef, mentionsRef, runsBySessionRef,

@@ -19,7 +19,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { compactionStageAfterFrame, type CompactionStage } from "@/components/chat/engine/handlers/11-context";
+import { CompactionProgress } from "@/components/chat/stream/CompactionProgress";
 import { useEventI18nText } from "@/components/chat/blocks";
 import {
   appendEntry,
@@ -94,7 +94,6 @@ export function PinStream({
   // 悬浮窗会话视图的 UI 文案 catalog（i18n Wave2）
   const t = useTranslations("pin.stream");
   const evText = useEventI18nText();
-  const [compactStage, setCompactStage] = useState<CompactionStage | null>(null);
   // P2-24：follow 团队广场时的团队上卷态。广场主会话自己不跑 turn（消息都
   // 路由给成员），成员活动经 team.changed 的 rollup 聚合到这里驱动徽标。
   const [teamRollup, setTeamRollup] = useState<{ working: number; blocked: number } | null>(null);
@@ -160,9 +159,6 @@ export function PinStream({
     mergeWithLive: mergeHistoryWithLive,
     onFrame: (ev) => {
       if (ev.event === "usage" && ev.context) onContext?.(sessionId, ev.context as ContextState);
-      if (ev.event === "context.compacting" || ev.event === "context.compacted" || ev.event === "turn.state") {
-        setCompactStage((previous) => compactionStageAfterFrame(previous, ev));
-      }
     },
     texts: {
       interruptedTool: () => t("interrupted"),
@@ -218,6 +214,7 @@ export function PinStream({
     setMessages: loopSetMessages,
     liveId,
     busy,
+    compaction,
     permission,
     sendError,
     setSendError,
@@ -777,7 +774,7 @@ export function PinStream({
               <div className="pin-compact">
                 <InnerBlocks blocks={m.blocks} imageSessionId={sessionId} streaming={streaming} offline={wsStatus !== "live"} parked={!!permission} />
               </div>
-              {streaming && !compactStage && m.blocks.length === 0 && (
+              {streaming && !compaction && m.blocks.length === 0 && (
                 <span className="flex items-center gap-1.5 text-faint">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 </span>
@@ -785,12 +782,6 @@ export function PinStream({
             </div>
           );
         })}
-        {compactStage && wsStatus === "live" && (
-          <div role="status" className="flex items-center gap-1.5 text-xs text-muted">
-            <Loader2 aria-hidden className="h-3.5 w-3.5 motion-safe:animate-spin" />
-            {t(compactStage === "writing" ? "compactWriting" : "compacting")}
-          </div>
-        )}
         <div ref={bottomRef} />
       </div>
 
@@ -905,6 +896,7 @@ export function PinStream({
             <span className="shrink-0 text-faint">{t("stopToRecall")}</span>
           </div>
         )}
+        {compaction && <CompactionProgress activity={compaction} connected={wsStatus === "live"} compact />}
         <div className="flex items-end gap-1.5 rounded-xl border border-line2 bg-card px-2.5 py-1.5 transition-colors focus-within:border-violet/60">
           <textarea
             ref={textareaRef}
@@ -943,7 +935,7 @@ export function PinStream({
           <button
             type="button"
             onClick={() => sendText(input)}
-            disabled={!canSend}
+            disabled={!canSend || !!compaction}
             title={busy ? t("injectTitle") : t("sendTitle")}
             className="mb-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-30"
           >

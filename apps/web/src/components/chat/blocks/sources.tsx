@@ -139,10 +139,11 @@ export function ContextBlocks({
         <div
           key={i}
           data-block-idx={blockOffset + i}
-          className="group relative selectable max-w-[85%] whitespace-pre-wrap rounded-lg border border-line/60 bg-card/40 px-3 py-1.5 text-center text-xs leading-relaxed text-muted"
+          data-compaction-outcome={b.compactionOutcome}
+          className={`group relative selectable max-w-[85%] whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-card/40 px-3 py-1.5 text-xs leading-relaxed text-muted ${b.compactionOutcome ? "text-left" : "text-center"}`}
         >
           {/* 事件契约：i18n_key 命中即翻译，否则原样直显 text（历史会话兼容） */}
-          {contextDisplayText(b, evText)}
+          <span role={b.compactionOutcome ? "status" : undefined}>{contextDisplayText(b, evText)}</span>
           {onDismiss && (
             <button
               onClick={() => onDismiss(b)}

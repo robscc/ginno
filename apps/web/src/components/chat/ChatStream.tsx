@@ -14,7 +14,8 @@ import { MAX_SEND_TEXT_BYTES, textByteLength } from "@/lib/limits";
 import { useTranslations } from "next-intl";
 import { agentHex } from "@/lib/theme";
 import { hasPendingTool, type Block } from "@/components/chat/blocks";
-import type { CompactionStage } from "./engine/handlers/11-context";
+import type { SessionCompaction } from "./compactionState";
+import { CompactionProgress } from "./stream/CompactionProgress";
 import { LiveRunBlock } from "./RunBlocks";
 import { SummarizeModal } from "./SummarizeModal";
 import { ConfirmModal } from "@/components/ConfirmModal";
@@ -186,8 +187,9 @@ export function ChatStream({
   // from history — after a full reload liveId is null, yet a parked ask_user
   // still accepts answers (backend resumes them from ANY socket).
   const [serverRunning, setServerRunning] = useState(false);
-  const [compactStage, setCompactStage] = useState<CompactionStage | null>(null);
-  const compacting = compactStage !== null;
+  const [compactionState, setCompaction] = useState<SessionCompaction | null>(null);
+  const compaction = compactionState?.sessionId === session?.id ? compactionState?.activity : undefined;
+  const compacting = !!compaction;
   const [wsStatus, setWsStatus] = useState<"connecting" | "live" | "reconnecting" | "offline">("connecting");
   // Command/mention autocomplete: open menu (items + active index + trigger).
   const [menu, setMenu] = useState<{ items: MenuItem[]; active: number; trigger: Trigger } | null>(null);
@@ -264,7 +266,7 @@ export function ChatStream({
 
   const {
     activeSidRef, curSessionIdRef, storeRef, liveBySessionRef,
-    socketsRef, permsRef, proposeRef, busyBySessionRef, compactStageRef, streamAgentRef,
+    socketsRef, permsRef, proposeRef, busyBySessionRef, compactionRef, streamAgentRef,
     seenTurnStartRef, ioSeqRef, sendSeqRef, draftCacheRef, mentionsRef,
     runsBySessionRef, pendingDocsRef, pendingPathsRef,
     syncDisplay, connectSession, waitForSocketOpen,
@@ -277,7 +279,7 @@ export function ChatStream({
     g, steerQ, session, onUsageChange, onContextChange, propose,
     input, attachments, fileAttachments,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
-    setStreamAgent, setServerRunning, setCompactStage, setInput, setAttachments, setTarget, setMenu,
+    setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
     connectRef, textareaRef, sumPendingRef,
     pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu,
@@ -379,7 +381,7 @@ export function ChatStream({
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
     uploadOneDoc, attachOne, waitForSocketOpen,
-    compactStageRef,
+    compactionRef,
   });
 
   // Session goal (goal-design.md) — drives the stop=pause button and the
@@ -474,7 +476,7 @@ export function ChatStream({
    * existing failed bubble in place (retry); otherwise a new one is appended.
    */
   function attemptSend(sid: string, payload: SendPayload, userMsgId?: string) {
-    if (compactStageRef.current[sid]) {
+    if (compactionRef.current[sid]) {
       if (userMsgId) {
         storeRef.current[sid] = (storeRef.current[sid] ?? []).map((m) =>
           m.id === userMsgId && m.status === "sending"
@@ -1096,7 +1098,7 @@ export function ChatStream({
             session={session}
             liveId={liveId}
             running={running}
-            compactStage={compactStage}
+            compacting={compacting}
             serverRunning={serverRunning}
             wsStatus={wsStatus}
             parked={parked}
@@ -1274,6 +1276,10 @@ export function ChatStream({
             />
           </div>
 
+          {session && compaction && (
+            <CompactionProgress key={`${session.id}:${compaction.startedAtMs ?? "active"}`}
+              activity={compaction} connected={wsStatus === "live"} />
+          )}
           <div key="composer-session">
               {session?.type === "delegation" ? (
                 <DelegationStatusBar session={session} />
