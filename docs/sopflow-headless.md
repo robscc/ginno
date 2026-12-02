@@ -25,7 +25,7 @@ ginno exec --prompt-stdin \
   --dispatch-id "$job_id" --title "$job_title" < "$prompt_file"
 ```
 
-Swift 用 `Process` 的参数数组和标准输入管道传参。任务正文上限为 1 MiB UTF‑8，标准输入用完即关闭写端。每次新任务使用 SOPFlow 原始交办 ID。一项任务的重试须保留 ID、目录、PA、权限级别和原任务正文。收到 `init` 后可以先记录 `session_id`，用同一个 ID 和正文重试时也可以带回这个 `session_id`。
+Swift 用 `Process` 的参数数组和标准输入管道传参。可用 PATH 上的 `ginno`，也可直接使用桌面包里的 `Ginno.app/Contents/Resources/resources/runtime/ginno-runtime`，两者均保留首个 `exec` 参数。任务正文上限为 1 MiB UTF‑8，标准输入用完即关闭写端。每次新任务使用 SOPFlow 原始交办 ID。一项任务的重试须保留 ID、目录、PA、权限级别和原任务正文。收到 `init` 后可以先记录 `session_id`，用同一个 ID 和正文重试时也可以带回这个 `session_id`。
 
 对已有交办会话发起**新一轮**工作时，使用新的 `--dispatch-id` 并追加 `--resume "$session_id"`。Runtime 校验该会话由同一 Runner、PA、规范目录、目录身份和权限级别创建。目录重建、PA 变更以及普通桌面对话都需要新建交办会话。会话专属目录不会写入 Ginno 全局目录库。
 
