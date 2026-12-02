@@ -710,7 +710,26 @@ def main(argv: list[str] | None = None) -> None:
         default=1800.0,
         help="seconds to wait for subagents/wake-turns after the main turn (default: 1800)",
     )
+    parser.add_argument("--sopflow-runner", metavar="DEVICE_ID", help="use the local SOPFlow runner approval")
+    parser.add_argument("--sopflow-agent", metavar="PA_ID", help="locally approved SOPFlow personal agent")
+    parser.add_argument("--access", choices=("ro", "rw"), help="requested SOPFlow directory access (default: ro)")
+    parser.add_argument("--dispatch-id", help="stable external SOPFlow delivery ID")
+    parser.add_argument("--resume", metavar="SESSION_ID", help="continue a matching SOPFlow execution session")
+    parser.add_argument("--preflight", action="store_true", help="validate the SOPFlow runtime and authorization without running a turn")
+    parser.add_argument("--title", help="title of a new SOPFlow execution session")
     args = parser.parse_args(argv)
+
+    if any((args.sopflow_runner, args.sopflow_agent, args.access, args.dispatch_id, args.resume, args.preflight)):
+        from .exec_client import dispatch
+
+        if args.prompt_stdin and instruction:
+            _emit({"type": "result", "subtype": "error_deterministic", "status": "failed", "is_error": True,
+                   "session_id": args.resume, "dispatch_id": args.dispatch_id, "text": "",
+                   "error_code": "invalid_request", "error": "Use either --prompt-stdin or a prompt after --."})
+            raise SystemExit(2)
+        if args.prompt_stdin and not args.preflight:
+            instruction = sys.stdin.read(1_048_577)
+        raise SystemExit(dispatch(args, instruction, _emit))
 
     if args.prompt_stdin and instruction:
         parser.error("--prompt-stdin cannot be combined with a prompt after `--`")

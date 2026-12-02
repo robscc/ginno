@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from ... import context_folders as cf
+from ...exec_access import MOUNT_KEY, mount_dirs
 from ... import paths
 from ... import providers as prov_mod
 from ... import server_shared as shared
@@ -166,7 +167,10 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
     # resume with exactly the folders they had before the restart.
     folder_ids = meta.get("context_folders") or []
     primary_id = meta.get("primary_folder") or None
-    context_dirs, primary_path = cf.resolve_session_dirs(folder_ids, primary_id)
+    exec_mount = meta.get(MOUNT_KEY)
+    context_dirs, primary_path = (
+        mount_dirs(exec_mount) if exec_mount else cf.resolve_session_dirs(folder_ids, primary_id)
+    )
     from ...tool_policy import filter_mcp_tools as _ftp
     mcp_tools = _ftp(session_mcp.session_tools(session_id), meta)
     # Restore the subagent depth so the structural spawn cap survives a runtime
@@ -242,6 +246,8 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         # turn layer keeps injecting AgentState.skill_dirs / skills index.
         "skill_dirs": meta.get("skill_dirs") or [],
     }
+    if exec_mount:
+        s[MOUNT_KEY] = exec_mount
     if sub_depth is not None:
         s["type"] = "subagent"
         s["parent_session_id"] = meta.get("parent_session_id")

@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from ... import context_folders as cf
+from ...exec_access import MOUNT_ID, MOUNT_KEY, mount_dirs
 from ... import paths
 from ... import providers as prov_mod
 from ... import server_shared as shared
@@ -213,7 +214,10 @@ async def create_session(req: CreateSessionRequest) -> dict:
     return await _create_session(req)
 
 
-async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None = None) -> dict:
+async def _create_session(
+    req: CreateSessionRequest, *, fork_source: dict | None = None,
+    exec_mount: dict | None = None, exec_session_id: str | None = None,
+) -> dict:
     _validate_env_keys(req.env_passthrough)
     refs = session_mcp.validate_servers(req.mcp_servers)
     trust_dir = (
@@ -232,7 +236,7 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
     except ValueError as e:
         return {"error": str(e), "ok": False}
     effort = None if effort_stored == "auto" else effort_stored
-    session_id = uuid.uuid4().hex
+    session_id = exec_session_id or uuid.uuid4().hex
     try:
         model = _build_model_with_fallback(
             provider, model_name, session_id, thinking_effort=effort
@@ -255,7 +259,7 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
     external_session = (req.remote_peer or "").strip() or req.channel or req.type in {
         "channel", "delegation", "a2a",
     }
-    if not external_session:
+    if not external_session and exec_mount is None:
         if source is not None:
             code_mode_enabled = source.get("code_mode_enabled") is True
             if source_id := source.get("id"):
@@ -296,7 +300,11 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
     # one of the mounts (context-folders-design.md §4.1).
     folder_ids = [fid for fid in (req.context_folders or []) if cf.get_folder(fid)]
     primary_id = req.primary_folder if req.primary_folder in folder_ids else None
-    context_dirs, primary_path = cf.resolve_session_dirs(folder_ids, primary_id)
+    if exec_mount is not None:
+        folder_ids, primary_id = [], MOUNT_ID
+        context_dirs, primary_path = mount_dirs(exec_mount)
+    else:
+        context_dirs, primary_path = cf.resolve_session_dirs(folder_ids, primary_id)
     # skill-paths design: validate BEFORE build_all_tools so use_skill binds
     # the same dirs the WS layer will re-serve from meta["skill_dirs"].
     skill_dirs = _validate_skill_paths(
@@ -310,7 +318,7 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
         session_dir.mkdir(parents=True, exist_ok=True)
         mcp_tools = filter_mcp_tools(session_mcp.session_tools(session_id) + scope.tools(), _tp_src)
         for d in context_dirs:
-            if not d.get("missing"):
+            if d["id"] in folder_ids and not d.get("missing"):
                 cf.touch_folder(d["id"])
         all_tools = build_all_tools(
             mcp_tools,
@@ -397,6 +405,8 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
                 "status": "running",
                 "result_summary": "",
             }
+        if exec_mount is not None:
+            meta[MOUNT_KEY] = exec_mount
         if refs:
             meta[session_mcp.META_KEY] = session_mcp.dump_refs(refs, include_headers=True)
         if trust_dir is not None:
@@ -464,6 +474,8 @@ async def _create_session(req: CreateSessionRequest, *, fork_source: dict | None
             s_entry["depth"] = sub_depth
             # reverse index for the scheduler's tree walks (server_shared)
             shared.subagent_link_child(req.parent_session_id or "", session_id)
+        if exec_mount is not None:
+            s_entry[MOUNT_KEY] = exec_mount
         if refs:
             s_entry[session_mcp.META_KEY] = session_mcp.dump_refs(refs)
             s_entry["session_mcp_revision"] = scope.revision

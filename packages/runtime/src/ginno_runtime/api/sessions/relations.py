@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from ... import context_folders as cf
+from ...exec_access import MOUNT_KEY, mount_dirs, public_mount_dirs
 from ... import server_shared as shared
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
@@ -159,6 +160,8 @@ def apply_session_context(
     found = None if s else _find_meta(session_id)
     if s is None and found is None:
         return {"ok": False, "error": "unknown session"}
+    if (s or found[0]).get(MOUNT_KEY):
+        return {"ok": False, "error": "Managed execution has a fixed workspace."}
     slug = s["project_slug"] if s else found[1]
 
     folder_ids = [fid for fid in (folder_ids or []) if isinstance(fid, str) and fid]
@@ -229,7 +232,10 @@ async def get_session_context(session_id: str) -> dict:
     meta = s or found[0]
     folder_ids = list(meta.get("context_folders") or [])
     primary_id = meta.get("primary_folder") or None
-    dirs, primary_path = cf.resolve_session_dirs(folder_ids, primary_id)
+    exec_mount = meta.get(MOUNT_KEY)
+    dirs, primary_path = (
+        mount_dirs(exec_mount) if exec_mount else cf.resolve_session_dirs(folder_ids, primary_id)
+    )
     return {
         "ok": True,
         "session": {
@@ -237,7 +243,7 @@ async def get_session_context(session_id: str) -> dict:
             "context_folders": folder_ids,
             "primary_folder": primary_id,
         },
-        "context_dirs": dirs,
+        "context_dirs": public_mount_dirs(dirs),
         "primary_path": primary_path,
     }
 

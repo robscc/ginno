@@ -287,8 +287,15 @@ def _read_object(path: Path) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _publish_snapshot(sid: str, snap: dict, effort: dict | None) -> None:
+def _publish_snapshot(sid: str, snap: dict, effort: dict | None) -> bool:
     """Publish under _WRITE_LOCK after the caller verifies ownership."""
+    from .exec_access import MOUNT_KEY
+    from .server_shared import _SESSIONS
+
+    # The external delivery receipt owns recovery for these sessions. Automatic
+    # lastwords recovery could repeat an effect after an ambiguous shutdown.
+    if (_SESSIONS.get(sid) or {}).get(MOUNT_KEY):
+        return False
     if effort:
         snap["turn_id"] = effort["turn_id"]
         snap["registered_turn_id"] = effort["registered_turn_id"]
@@ -299,6 +306,7 @@ def _publish_snapshot(sid: str, snap: dict, effort: dict | None) -> None:
             snap[CODE_MODE_TURN_KEY] = effort[CODE_MODE_TURN_KEY]
     _write_atomic(_path(sid), snap)
     _LAST_WRITE_AT[sid] = time.monotonic()
+    return True
 
 
 def write_lastwords(
@@ -358,8 +366,8 @@ def write_lastwords(
                         peer=remote["peer"],
                     )
                 owned_effort = effort if effort and effort["registered_turn_id"] == turn_id else None
-                _publish_snapshot(sid, snap, owned_effort)
-                count += 1
+                if _publish_snapshot(sid, snap, owned_effort):
+                    count += 1
         except Exception:  # noqa: BLE001 — 单 session 失败不拖累其余
             _log.exception("lastwords_write_failed session=%s", sid)
     if not count and reason in (REASON_DEV_SWAP, REASON_SIGNAL):

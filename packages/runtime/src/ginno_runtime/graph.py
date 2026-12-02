@@ -820,7 +820,18 @@ def build_all_tools(
     request time in agent_node/permission_node), so a restricted child never
     binds, advertises, or can reach the excluded tools at all.
     """
+    from .exec_access import MOUNT_KEY
     from .session_meta import load_session_env
+
+    dispatch_mount = next((d[MOUNT_KEY] for d in (context_dirs or []) if MOUNT_KEY in d), None)
+    if dispatch_mount is not None:
+        tools = build_builtin_tools(workspace, context_dirs=context_dirs, primary_path=primary_path,
+                                    session_id=session_id)
+        if dispatch_mount["access"] == "ro":
+            tools = [tool for tool in tools if tool.name != "bash"]
+        tools += build_ask_tools(project_slug, session_id)
+        return _SessionTools(tools, [tool.name for tool in tools], context_dirs, primary_path, None)
+
     from .tools.a2a_tools import build_a2a_tools
     from .tools.browser_tools import build_browser_tools
     from .tools.code_mode_tools import build_code_mode_tools
