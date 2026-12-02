@@ -77,3 +77,22 @@ it("accepts legacy Worker attributes and preserves the callback message ID", () 
     { kind: "worker_result", sessionId: "w1", msgId: "m1", from: "Worker & Co", summary: "Report" },
   ]);
 });
+
+
+it("preserves task details and distinguishes a wake input from an absorbed steer", () => {
+  const text = `<ginno_worker_assign from='Product &amp; QA' session="requester">
+<goal>Review &lt;preview&gt; &amp; playback.</goal>
+<constraints>Only read the local sample.</constraints>
+<acceptance>Record results.&#10;Include the failing case.</acceptance>
+</ginno_worker_assign>`;
+  const assignment = {
+    kind: "worker_assign", from: "Product & QA", fromSessionId: "requester",
+    goal: "Review <preview> & playback.", constraints: "Only read the local sample.",
+    acceptance: "Record results.\nInclude the failing case.",
+  };
+  expect(foldSubagentResultBlocks([{ kind: "text", text }])).toEqual([assignment]);
+  expect(foldSubagentResultBlocks([{ kind: "steer", text, steerId: "worker-1" }])).toEqual([
+    { ...assignment, steerId: "worker-1" },
+  ]);
+  expect(foldSubagentResultBlocks([{ kind: "steer", text }])).toEqual([{ ...assignment, steerId: null }]);
+});

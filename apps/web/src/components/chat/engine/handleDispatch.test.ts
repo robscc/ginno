@@ -1145,6 +1145,56 @@ describe("③ 压缩阶段", () => {
   });
 });
 
+describe("worker assignment delivery", () => {
+  const text = '<ginno_worker_assign session="sender" from="Product"><goal>Check playback</goal></ginno_worker_assign>';
+
+  it("places the assignment at the injection point and dedupes by the steer ID", () => {
+    const bag = makeBag();
+    handle(bag.ctx, SID, { event: "turn.start", turn_id: "t1", agent_id: "a1" });
+    handle(bag.ctx, SID, { event: "token.delta", turn_id: "t1", content: "Before." });
+    const absorbed = { event: "steer.absorbed", turn_id: "t1", steer_id: "worker-1", text };
+    handle(bag.ctx, SID, absorbed);
+    handle(bag.ctx, SID, absorbed);
+    handle(bag.ctx, SID, { ...absorbed, steer_id: "worker-2" });
+    handle(bag.ctx, SID, { event: "token.delta", turn_id: "t1", content: "After." });
+    expect(rows(bag)).toHaveLength(1);
+    const row = rows(bag)[0];
+    expect(row).toMatchObject({ role: "assistant", turnId: "t1" });
+    expect(row.blocks.filter((b) => b.kind !== "turn_meta")).toMatchObject([
+      { kind: "text", text: "Before." },
+      { kind: "worker_assign", steerId: "worker-1", goal: "Check playback" },
+      { kind: "worker_assign", steerId: "worker-2", goal: "Check playback" },
+      { kind: "text", text: "After." },
+    ]);
+  });
+
+  it("adopts the replayed assistant bubble when connected after turn.start", () => {
+    const bag = makeBag();
+    bag.ctx.storeRef.current[SID] = [
+      { id: "earlier", role: "assistant", turnId: "old", blocks: [{ kind: "text", text: "Earlier turn" }] },
+      { id: "loaded", role: "assistant", turnId: "t1", blocks: [{ kind: "text", text: "Before." }] },
+    ];
+    handle(bag.ctx, SID, { event: "steer.absorbed", turn_id: "t1", steer_id: "worker-1", text });
+    handle(bag.ctx, SID, { event: "token.delta", turn_id: "t1", content: "After." });
+    expect(rows(bag)).toHaveLength(2);
+    expect(rows(bag)[1]).toMatchObject({ id: "loaded", blocks: [
+      { kind: "text", text: "Before." },
+      { kind: "worker_assign", steerId: "worker-1" },
+      { kind: "text", text: "After." },
+    ] });
+  });
+
+  it("keeps a wake assignment in its own input row ahead of the new assistant", () => {
+    const bag = makeBag();
+    const start = { event: "turn.start", turn_id: "wake-1", agent_id: "a1", text };
+    handle(bag.ctx, SID, start);
+    handle(bag.ctx, SID, start);
+    expect(rows(bag).map((row) => row.role)).toEqual(["user", "assistant"]);
+    expect(rows(bag)[0]).toMatchObject({ id: "wake-1", blocks: [{ kind: "worker_assign", from: "Product" }] });
+    expect(rows(bag)[0].blocks[0]).not.toHaveProperty("steerId");
+  });
+});
+
 // Run real reducers and the production scheduler with a manually advanced clock.
 function displayHarness() {
   const callbacks: FrameRequestCallback[] = [];

@@ -3,10 +3,11 @@
 
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
-import { omitRepeatedResults } from "../../blocks/subagentParse";
+import { omitRepeatedCollaborationBlocks } from "../../blocks/subagentParse";
 import { foldSubagentResultBlocks, type Block } from "@/components/chat/blocks";
 import { mid } from "../../streamCore";
 import { settleRecalled } from "../steer";
+import { adoptOrphanStream, ensureLive } from "../liveBubble";
 
 export function onSteerRecalled(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // ↑ 取回对账（steering 取回协议 2026-11-05）：服务端真实删除集
@@ -88,18 +89,23 @@ export function onSteerAbsorbed(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // 回落通用注入带。
   const effText = entry ? entry.text : foreignText;
   const foldedCards = foldSubagentResultBlocks([
-    { kind: "text" as const, text: effText },
-  ]).filter((b) => b.kind !== "text");
+    { kind: "steer", text: effText, steerId: absorbedId },
+  ]).filter((b) => b.kind !== "steer");
   if (foldedCards.length) {
     const store = ctx.storeRef.current[sid] ?? [];
-    const fresh = omitRepeatedResults(foldedCards, store.flatMap((m) => m.blocks));
-    if (fresh.length) {
-      ctx.storeRef.current[sid] = [
-        ...store,
-        { id: mid(), role: "system" as const, blocks: fresh },
-      ];
-      ctx.syncDisplay(sid);
+    const fresh = omitRepeatedCollaborationBlocks(foldedCards, store.flatMap((m) => m.blocks));
+    if (!fresh.length) return;
+    if (fresh[0].kind === "worker_assign") {
+      const turnId = typeof ev.turn_id === "string" ? ev.turn_id : undefined;
+      adoptOrphanStream(ctx, sid);
+      const id = ensureLive(ctx, sid, turnId);
+      ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).map((msg) =>
+        msg.id === id ? { ...msg, blocks: [...msg.blocks, ...fresh] } : msg,
+      );
+    } else {
+      ctx.storeRef.current[sid] = [...store, { id: mid(), role: "system", blocks: fresh }];
     }
+    ctx.syncDisplay(sid);
     return;
   }
   const band: Block = {

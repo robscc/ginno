@@ -21,6 +21,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CompactionProgress } from "@/components/chat/stream/CompactionProgress";
 import { useEventI18nText } from "@/components/chat/blocks";
+import { WorkerAssignBubbles } from "@/components/chat/blocks/subagentCards";
+import { foldWorkerAssignment, isWorkerAssignment } from "@/components/chat/blocks/subagentParse";
 import {
   appendEntry,
   caretOnFirstLine,
@@ -125,6 +127,7 @@ export function PinStream({
   // The turn the composer is writing into; "" lets the server use its own
   // running-turn id (SteerItem.turnId contract).
   const turnIdRef = useRef("");
+  const absorbedAssignments = useRef(new Set<string>());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -151,10 +154,13 @@ export function PinStream({
         withRetryText: true,
         // P2-24：历史里的成员回帖（messages_ui 序列化 teamReply）——重载 /
         // 重连 reconcile 后回帖卡不丢，与实时 team.reply 帧同渲染。
-        decorate: (raw, msg) => ({
-          ...msg,
-          teamReply: (raw as { teamReply?: TeamReplyMeta | null }).teamReply ?? null,
-        }),
+        decorate: (raw, msg) => {
+          const blocks = msg.blocks.map(foldWorkerAssignment);
+          for (const block of blocks) {
+            if (isWorkerAssignment(block) && block.steerId) absorbedAssignments.current.add(block.steerId);
+          }
+          return { ...msg, blocks, teamReply: (raw as { teamReply?: TeamReplyMeta | null }).teamReply ?? null };
+        },
       }),
     mergeWithLive: mergeHistoryWithLive,
     onFrame: (ev) => {
@@ -177,9 +183,15 @@ export function PinStream({
       const srvTurn = ev.turn_id as string | undefined;
       if (srvTurn) {
         turnIdRef.current = srvTurn;
-        api.setMessages((prev) =>
-          prev.map((m) => (m.id === liveId ? { ...m, turnId: srvTurn } : m)),
-        );
+        const assignment = foldWorkerAssignment({ kind: "text", text: typeof ev.text === "string" ? ev.text : "" });
+        api.setMessages((prev) => prev.flatMap((m) => {
+          if (m.id !== liveId) return [m];
+          const live = { ...m, turnId: srvTurn };
+          if (!isWorkerAssignment(assignment) || prev.some((row) => row.role === "user" && row.id === srvTurn)) {
+            return [live];
+          }
+          return [{ id: srvTurn, turnId: srvTurn, role: "user", blocks: [assignment] }, live];
+        }));
       }
     },
     onTurnEnd: () => {
@@ -307,7 +319,18 @@ export function PinStream({
         ? steerRef.current.itemsFor(sessionId).find((i) => i.steerId === ev.steer_id)
         : undefined;
     steerRef.current.handleEvent(ev, sessionId);
-    if (absorbedEntry) appendSteerBand(absorbedEntry, ev, api);
+    if (ev.event === "steer.absorbed" && typeof ev.steer_id === "string" && ev.steer_id) {
+      const text = absorbedEntry?.text ?? (typeof ev.text === "string" ? ev.text : "");
+      const assignment = foldWorkerAssignment({ kind: "steer", text, steerId: ev.steer_id });
+      if (isWorkerAssignment(assignment)) {
+        if (absorbedAssignments.current.has(ev.steer_id)) return;
+        absorbedAssignments.current.add(ev.steer_id);
+        const id = api.ensureLive();
+        api.setMessages((prev) => prev.map((m) => m.id === id ? { ...m, blocks: [...m.blocks, assignment] } : m));
+      } else if (absorbedEntry) {
+        appendSteerBand(absorbedEntry, ev, api);
+      }
+    }
 
     switch (ev.event) {
       case "context.updated":
@@ -319,6 +342,7 @@ export function PinStream({
         // /clear 清空了 checkpoint —— 本地 transcript 整体丢弃，live 气泡
         // 状态复位（紧随其后的收据 notice 会经 ensureLive 新开气泡）。
         turnIdRef.current = "";
+        absorbedAssignments.current.clear();
         api.closeLive(false);
         api.setMessages([]);
         break;
@@ -702,6 +726,9 @@ export function PinStream({
             );
           }
           if (m.role === "user") {
+            if (m.blocks.length && m.blocks.every(isWorkerAssignment)) {
+              return <WorkerAssignBubbles key={m.id} blocks={m.blocks} />;
+            }
             return (
               <div key={m.id} className="flex justify-end">
                 <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md border border-violet/25 bg-violet/[0.12] px-3 py-1.5 text-[13px] leading-relaxed text-txt">

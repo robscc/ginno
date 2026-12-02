@@ -152,10 +152,9 @@ export type Block =
   | { kind: "worker_result"; sessionId: string; msgId?: string; from?: string; status?: string;
       goal?: string; summary: string; digest?: boolean;
       viaFile?: boolean; filePath?: string }
-  // 员工任务卡：assign_worker 注入的 <ginno_worker_assign> 信封（worker
-  // 会话侧首屏折卡，同 subagent brief 的收纳语义）。
+  // steerId is present on mid-turn assignments, even if a legacy row has no ID.
   | { kind: "worker_assign"; fromSessionId: string; from?: string; goal: string;
-      constraints?: string; acceptance?: string }
+      constraints?: string; acceptance?: string; steerId?: string | null }
   // 后台任务事件注入（background-tasks-design §5/评审决策 4）：完成/healthy/
   // watch/停止的合成消息是模型侧输入，UI 只出这一行极薄标记——完整状态由
   // 同 transcript 里 bg_run 的常驻 TaskCard 承载（toolBlocks 特判渲染）。
@@ -245,12 +244,14 @@ export function useStatusLabel() {
   };
 }
 
+export type WorkerAssignBlock = Extract<Block, { kind: "worker_assign" }>;
+
 export type SubagentCardBlock =
   | Extract<Block, { kind: "subagent_spawn" }>
   | Extract<Block, { kind: "subagent_result" }>
   | Extract<Block, { kind: "subagent_brief" }>
   | Extract<Block, { kind: "worker_result" }>
-  | Extract<Block, { kind: "worker_assign" }>;
+  | WorkerAssignBlock;
 
 /** One attachment chip shown inside a steer band. */
 export type SteerBandImage = {

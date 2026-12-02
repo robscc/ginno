@@ -3,7 +3,7 @@
 
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
-import { omitRepeatedResults } from "../../blocks/subagentParse";
+import { omitRepeatedCollaborationBlocks } from "../../blocks/subagentParse";
 import { foldSubagentResultBlocks, type Block } from "@/components/chat/blocks";
 import type { ChatMsg } from "../../streamCore";
 import { mid } from "../../streamCore";
@@ -100,7 +100,7 @@ export function onTurnStart(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   if (srvTurn && (echoText || echoImgs.length)) {
     const store = ctx.storeRef.current[sid] ?? [];
     if (!store.some((m) => m.role === "user" && m.turnId === srvTurn)) {
-      const echoBlocks = omitRepeatedResults(foldSubagentResultBlocks([
+      const echoBlocks = omitRepeatedCollaborationBlocks(foldSubagentResultBlocks([
         ...(echoText ? [{ kind: "text" as const, text: echoText }] : []),
         ...echoImgs.map((i) => ({
           kind: "image" as const,
