@@ -148,7 +148,7 @@ export function dropAbsorbedSteers(ctx: EngineCtx, sid: string, mapped: ChatMsg[
   const absorbed = new Set<string>();
   for (const m of mapped) {
     for (const b of m.blocks) {
-      if (b.kind === "steer" && b.steerId) absorbed.add(b.steerId);
+      if ((b.kind === "steer" || b.kind === "worker_assign") && b.steerId) absorbed.add(b.steerId);
     }
   }
   if (absorbed.size) ctx.steerQ.remove(sid, absorbed);

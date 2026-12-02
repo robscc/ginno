@@ -21,7 +21,8 @@ import {
   type Block,
 } from "@/components/chat/blocks";
 import { TaskEventBand } from "../TaskCard";
-import { PlanUpdateCard } from "../blocks/subagentCards";
+import { PlanUpdateCard, WorkerAssignBubbles } from "../blocks/subagentCards";
+import { isWorkerAssignment } from "../blocks/subagentParse";
 import { foldReportRows, isReportRow, reportAttention } from "../blocks/reportFold";
 import { SubagentPlanCard } from "../subagentPlanCard";
 import { TeamReplyCard, requestOpenMemberWorkspace } from "../TeamReplyCard";
@@ -232,7 +233,11 @@ export function TranscriptList({
           "data-msg-id": m.id || undefined,
           tabIndex: -1,
         };
-        return isReportRow(m) ? (
+        return m.role !== "assistant" && m.blocks.length > 0 && m.blocks.every(isWorkerAssignment) ? (
+          <div key={rowKey} {...findAnchor}>
+            <WorkerAssignBubbles blocks={m.blocks} />
+          </div>
+        ) : isReportRow(m) ? (
           // 带回报的系统行：走与助手气泡同一个折叠渲染器——没挂靠到助手消息的
           // 回报串在这里自成一行「执行过程」，需要用户处理的卡留在组外；与员工
           // 回传等合并在一条的回报，实时与回放因此折得一样。
@@ -296,8 +301,7 @@ export function TranscriptList({
           // runtime 注入的子代理结果（契约 3）与子会话首条任务简报
           // （<ginno_subagent_brief>）在历史重放中是 HumanMessage，重载后以
           // user 角色回来：折成卡片系统行渲染，而不是落到 UserBlocks
-          // （它不认识这些块，会渲染成空气泡）。worker 协议信封
-          // （<ginno_worker_result>/<ginno_worker_assign>）同通道同处理。
+          // （它不认识这些块，会渲染成空气泡）。混合 worker 回传的旧记录也走这里。
           <div key={rowKey} {...findAnchor} className="flex flex-col items-center gap-2">
             <div className="flex w-full max-w-[85%] flex-col gap-2">
               <IndependentEvents blocks={m.blocks} />

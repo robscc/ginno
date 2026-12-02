@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight, ClipboardList } from "lucide-react";
 import { Markdown } from "../Markdown";
@@ -21,6 +21,7 @@ import {
   useStatusLabel,
   type Block,
   type SubagentCardBlock,
+  type WorkerAssignBlock,
 } from "./types";
 import { DuckStatusIcon } from "./duckStatus";
 
@@ -563,7 +564,7 @@ export function SubagentBlocks({
         ) : b.kind === "worker_result" ? (
           <div key={`wr-row-${b.sessionId}-${i}`} className="contents" data-block-idx={sourceBlocks?.indexOf(b)}><WorkerResultCard block={b} /></div>
         ) : b.kind === "worker_assign" ? (
-          <WorkerAssignCard key={`wa-row-${b.fromSessionId}-${i}`} block={b} />
+          <WorkerAssignCard key={b.steerId || `wa-row-${b.fromSessionId}-${i}`} block={b} blockIndex={sourceBlocks?.indexOf(b)} />
         ) : (
           <SubagentBriefCard key={`sa-brief-row-${i}`} block={b} session={session} />
         ),
@@ -654,40 +655,67 @@ export function WorkerResultCard({
   );
 }
 
-/** 员工任务卡：assign_worker 注入的 <ginno_worker_assign>（worker 会话
- *  首屏折卡，收纳语义同 subagent brief 卡）。 */
-export function WorkerAssignCard({
-  block,
-}: {
-  block: Extract<Block, { kind: "worker_assign" }>;
+/** An assignment can be a turn's input or a disclosure at its steering point. */
+export function WorkerAssignCard({ block, embedded = false, blockIndex }: {
+  block: WorkerAssignBlock;
+  embedded?: boolean;
+  blockIndex?: number;
 }) {
   const { tc } = useChatT();
-  const sections: Array<[string, string | undefined, string]> = [
-    [tc("worker.assignGoal"), block.goal, "text-txt"],
-    [tc("worker.assignConstraints"), block.constraints, "text-muted"],
-    [tc("worker.assignAcceptance"), block.acceptance, "text-muted"],
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const from = block.from || block.fromSessionId.slice(0, 8) || tc("worker.assignUnknownSource");
+  const sections = [
+    [tc("worker.assignGoal"), block.goal],
+    [tc("worker.assignConstraints"), block.constraints],
+    [tc("worker.assignAcceptance"), block.acceptance],
   ];
   return (
-    <div className="rounded-lg border border-violet/30 bg-violet/[0.04] px-3 py-2.5 text-xs">
-      <div className="flex items-center gap-1.5">
-        <span className="shrink-0">📮</span>
-        <span className="min-w-0 flex-1 truncate font-medium text-violet">
-          {tc("worker.assignTitle", { from: block.from || "?" })}
+    <div data-worker-assignment={embedded ? "steering" : "bubble"} data-block-idx={blockIndex}
+      className={`min-w-0 border border-violet/30 bg-violet/[0.06] text-sm leading-relaxed ${
+        embedded ? "my-2 rounded-lg border-l-[3px] border-l-violet/70" : "rounded-2xl rounded-tr-md"
+      }`}>
+      <button type="button" data-reveal-record aria-controls={`${id}-details`} aria-expanded={open}
+        aria-labelledby={`${id}-kind ${id}-source ${id}-action`} onClick={() => setOpen((value) => !value)}
+        className="block min-h-11 w-full min-w-0 rounded-[inherit] px-3 py-2 text-left hover:bg-violet/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet">
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+            <span className="font-semibold text-txt" id={`${id}-kind`}>
+              {tc(block.steerId !== undefined ? "worker.assignAbsorbed" : "worker.assignKind")}
+            </span>
+            <span className="min-w-0 break-words text-xs text-muted" id={`${id}-source`}>
+              {tc("worker.assignSource", { from })}
+            </span>
+          </span>
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted" id={`${id}-action`}>
+            {tc(open ? "worker.assignCollapse" : "worker.assignExpand")}
+            <ChevronRight aria-hidden className={`size-3 shrink-0 motion-safe:transition-transform ${open ? "-rotate-90" : "rotate-90"}`} />
+          </span>
         </span>
-      </div>
-      {sections.map(([label, value, cls]) =>
-        value ? (
-          <div key={label} className="mt-1.5">
-            <span className="text-[10px] font-medium text-muted">{label}</span>
-            <div className={`selectable whitespace-pre-wrap break-words leading-relaxed ${cls}`}>
-              {value}
-            </div>
+        {!open && (
+          <span aria-hidden className="mt-0.5 line-clamp-2 whitespace-normal break-words text-txt">{block.goal}</span>
+        )}
+      </button>
+      <dl id={`${id}-details`} hidden={!open} className="space-y-2 border-t border-violet/20 px-3 py-2">
+        {sections.map(([label, value]) => value && (
+          <div key={label}>
+            <dt className="text-xs font-medium text-muted">{label}</dt>
+            <dd className="selectable whitespace-pre-wrap break-words text-txt">{value}</dd>
           </div>
-        ) : null,
-      )}
-      <div className="mt-1.5 text-[10px] text-faint">
-        {tc("worker.senderLabel")}: {block.from || block.fromSessionId.slice(0, 8)}
-      </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+export function WorkerAssignBubbles({ blocks }: { blocks: WorkerAssignBlock[] }) {
+  return (
+    <div className="flex w-full min-w-0 flex-col items-end gap-2">
+      {blocks.map((block, index) => (
+        <div key={block.steerId || index} className="w-[92%] min-w-0 max-w-2xl sm:w-[78%]">
+          <WorkerAssignCard block={block} blockIndex={index} />
+        </div>
+      ))}
     </div>
   );
 }

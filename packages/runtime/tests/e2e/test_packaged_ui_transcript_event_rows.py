@@ -572,6 +572,112 @@ def test_independent_event_rows_from_stream(app):
     expect(page.get_by_text("Plan status update", exact=True)).to_have_count(0)
 
 
+@pytest.mark.parametrize("surface", ["main", "pin"])
+def test_worker_assignment_keeps_its_turn_position_live_and_on_reload(app, surface):
+    from ginno_runtime.server_shared import steer_messages
+    from ginno_runtime.worker_bus.deliver import build_assign_text
+
+    page, port, sid = app
+    sender = "Product & QA"
+    first_goal = "Verify the in-progress playback test. " + "Keep the original sample and validate seeking. " * 9
+    second_goal = "Start a separate verification of download behavior. " + "Record the actual outcome. " * 9
+    constraints = "Use only the isolated fixture workspace."
+    acceptance = "Report the case IDs and the result."
+    mid_task = build_assign_text("source-fixture", sender, first_goal, constraints, acceptance)
+    wake_task = build_assign_text("source-fixture", sender, second_goal, constraints, acceptance)
+    before = "The playback baseline passed."
+    after = "I will verify seeking next."
+    wake_reply = "Starting the new download check."
+    turn = "assignment-busy-turn"
+    next_turn = "assignment-wake-turn"
+    steer_id = "worker-fixture-steer"
+    user = HumanMessage(id=turn, content="Run the file preview check.")
+    save_messages(sid, [user])
+    capture_socket(page)
+    if surface == "pin":
+        page.set_viewport_size({"width": 420, "height": 540})
+        page.emulate_media(color_scheme="light", reduced_motion="reduce")
+        page.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")
+        page.goto(f"http://127.0.0.1:{port}/pin", wait_until="load")
+    else:
+        page.set_viewport_size({"width": 900, "height": 650})
+        open_session(page, port, sid)
+    expect(page.get_by_text(user.content, exact=True)).to_be_visible()
+    wait_for_session_socket(page, sid, require_turn_state=True)
+
+    steering = page.locator('[data-worker-assignment="steering"]')
+    independent = page.locator('[data-worker-assignment="bubble"]')
+    host_selector = ".pin-compact" if surface == "pin" else "[data-find-row]"
+
+    def assert_order(first, second):
+        assert first.evaluate("(el, next) => !!(el.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING)",
+                              second.element_handle())
+
+    def assert_placement(with_wake=False):
+        expect(steering).to_have_count(1)
+        host = page.locator(host_selector).filter(has=page.get_by_text(before, exact=True))
+        expect(host.locator('[data-worker-assignment="steering"]')).to_have_count(1)
+        continuation = host.get_by_text(after, exact=True)
+        expect(continuation).to_be_visible()
+        assert_order(host.get_by_text(before, exact=True), steering)
+        assert_order(steering, continuation)
+        expect(independent).to_have_count(int(with_wake))
+        if with_wake:
+            expect(independent).to_contain_text("Cross-session task")
+            reply = page.get_by_text(wake_reply, exact=True)
+            expect(reply).to_be_visible()
+            expect(host.get_by_text(wake_reply, exact=True)).to_have_count(0)
+            assert_order(continuation, independent)
+            assert_order(independent, reply)
+        expect(page.get_by_text("<ginno_worker_assign", exact=False)).to_have_count(0)
+
+    def assert_disclosure(card, goal):
+        button = card.get_by_role("button", name=f"From {sender}", exact=False)
+        expect(button).to_have_attribute("aria-expanded", "false")
+        expect(button.locator(".line-clamp-2")).to_have_css("-webkit-line-clamp", "2")
+        expect(card.get_by_text(constraints, exact=True)).to_be_hidden()
+        button.press("Enter")
+        expect(button).to_have_attribute("aria-expanded", "true")
+        expect(button).to_be_focused()
+        expect(card.get_by_text(goal.strip(), exact=True)).to_be_visible()
+        expect(card.get_by_text(constraints, exact=True)).to_be_visible()
+        expect(card.get_by_text(acceptance, exact=True)).to_be_visible()
+        button.press("Space")
+        expect(button).to_have_attribute("aria-expanded", "false")
+        assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    send_frame(page, sid, "token.delta", turn_id=turn, content=before)
+    for _ in range(2):
+        send_frame(page, sid, "steer.absorbed", turn_id=turn, steer_id=steer_id, text=mid_task, origin="worker")
+    send_frame(page, sid, "token.delta", turn_id=turn, content=after)
+    assert_placement()
+    expect(steering).to_contain_text("Task added to this turn")
+    assert_disclosure(steering, first_goal)
+
+    history = [
+        user, AIMessage(id="assistant-before", content=before),
+        *steer_messages([{"steer_id": steer_id, "text": mid_task, "turn_id": turn, "origin": "worker"}]),
+        AIMessage(id="assistant-after", content=after),
+    ]
+    save_messages(sid, history)
+    send_frame(page, sid, "message.end", turn_id=turn)
+    send_frame(page, sid, "turn.start", turn_id=next_turn, agent_id="dev", text=wake_task)
+    send_frame(page, sid, "token.delta", turn_id=next_turn, content=wake_reply)
+    assert_placement(with_wake=True)
+    assert_disclosure(independent, second_goal)
+
+    save_messages(sid, [*history, HumanMessage(id=next_turn, content=wake_task),
+                        AIMessage(id="assistant-wake", content=wake_reply)])
+    if surface == "pin":
+        page.reload(wait_until="load")
+    else:
+        open_session(page, port, sid)
+    assert_placement(with_wake=True)
+    assert_disclosure(steering, first_goal)
+    assert_disclosure(independent, second_goal)
+
+
 def dismiss_notice(notice):
     notice.hover()
     notice.get_by_role("button", name="Dismiss", exact=True).click(timeout=5_000)

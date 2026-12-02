@@ -1,5 +1,5 @@
 import { parseDelegation } from "./delegation";
-import type { Block } from "./types";
+import type { Block, WorkerAssignBlock } from "./types";
 
 /** 解析契约 3 的注入消息文本（整个 text 块恰为一个结果标签时才算命中）。
  *  属性名容忍乱序；正文是 result_summary 原文。属性值经 runtime 侧
@@ -24,7 +24,7 @@ function decodeEntities(s: string): string {
       const code = body[1] === "x" || body[1] === "X"
         ? parseInt(body.slice(2), 16)
         : parseInt(body.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
     }
     return NAMED[body] ?? whole;
   });
@@ -141,6 +141,11 @@ export function parseSubagentBrief(
   };
 }
 
+function workerAttribute(attrs: string, name: string): string {
+  const match = new RegExp(String.raw`(?:^|\s)${name}\s*=\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
+  return decodeEntities(match?.[1] ?? match?.[2] ?? "");
+}
+
 /** Worker 协议（worker-protocol-design.md §7）：注入消息里的全部
  *  <ginno_worker_result>（watch 终态回传 / digest）。属性 from=worker 标题、
  *  status=协议状态、kind=digest 标识进度节选；正文是摘要/节选原文。 */
@@ -159,10 +164,7 @@ export function parseWorkerResults(
 }> {
   return Array.from(text.matchAll(/<ginno_worker_result\b([^>]*)>([\s\S]*?)<\/ginno_worker_result>/g),
     ([, attrs, body]) => {
-      const attr = (name: string) => {
-        const match = new RegExp(String.raw`(?:^|\s)${name}\s*=\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
-        return decodeEntities(match?.[1] ?? match?.[2] ?? "");
-      };
+      const attr = (name: string) => workerAttribute(attrs, name);
       return {
         sessionId: attr("session"),
         msgId: attr("msg_id"),
@@ -180,30 +182,34 @@ export function parseWorkerResults(
 
 /** assign_worker 注入的 <ginno_worker_assign>：worker 会话侧的任务简报
  *  （from=派发方标题、session=派发方 id，段名与工具参数一一对应）。 */
-export function parseWorkerAssign(
-  text: string,
-): {
-  fromSessionId: string;
-  from: string;
-  goal: string;
-  constraints?: string;
-  acceptance?: string;
-} | null {
-  const doc = parseEnvelope(text);
-  if (!doc) return null;
-  const el = doc.getElementsByTagName("ginno_worker_assign")[0];
-  if (!el) return null;
-  const section = (tag: string) =>
-    (el.getElementsByTagName(tag)[0]?.textContent ?? "").trim();
+export function parseWorkerAssign(text: string): Omit<WorkerAssignBlock, "kind" | "steerId"> | null {
+  const match = /<ginno_worker_assign\b([^>]*)>([\s\S]*?)<\/ginno_worker_assign>/.exec(text);
+  if (!match) return null;
+  const [, attrs, body] = match;
+  const section = (tag: string) => decodeEntities(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(body)?.[1] ?? "").trim();
   const goal = section("goal");
   if (!goal) return null;
   return {
-    fromSessionId: el.getAttribute("session") ?? "",
-    from: el.getAttribute("from") ?? "",
+    fromSessionId: workerAttribute(attrs, "session"),
+    from: workerAttribute(attrs, "from"),
     goal,
     constraints: section("constraints") || undefined,
     acceptance: section("acceptance") || undefined,
   };
+}
+
+/** Preserve the injection identity when a worker assignment rode a steer. */
+export function foldWorkerAssignment(block: Block): Block {
+  if (block.kind !== "text" && block.kind !== "steer") return block;
+  const task = parseWorkerAssign(block.text);
+  if (!task) return block;
+  return block.kind === "steer"
+    ? { kind: "worker_assign", ...task, steerId: block.steerId ?? null }
+    : { kind: "worker_assign", ...task };
+}
+
+export function isWorkerAssignment(block: Block): block is WorkerAssignBlock {
+  return block.kind === "worker_assign";
 }
 
 /** 历史重放用：把持久化的注入消息（HumanMessage 原文）折成结果卡片块，避免原始
@@ -221,6 +227,11 @@ export function foldSubagentResultBlocks(blocks: Block[]): Block[] {
       // 外显（与 live steer.absorbed 分支同判据）。普通用户/渠道/团队
       // steer 原样保留（含附件）。
       if (typeof b.steerId === "string" && b.steerId.startsWith("recursion-warn-")) {
+        continue;
+      }
+      const assignment = foldWorkerAssignment(b);
+      if (assignment !== b) {
+        out.push(assignment);
         continue;
       }
       const inner = foldSubagentResultBlocks([
@@ -248,9 +259,9 @@ export function foldSubagentResultBlocks(blocks: Block[]): Block[] {
       continue;
     }
     // worker 协议信封（worker-protocol-design §7）：员工任务简报。
-    const wAssign = parseWorkerAssign(b.text);
-    if (wAssign) {
-      out.push({ kind: "worker_assign", ...wAssign });
+    const assignment = foldWorkerAssignment(b);
+    if (assignment !== b) {
+      out.push(assignment);
       continue;
     }
     // 旧版委托注入（2026-10-05 信封化之前落库的）：裸机器头 + delegation=
@@ -284,6 +295,7 @@ export function foldSubagentResultBlocks(blocks: Block[]): Block[] {
 // A worker session can send a series of digests and a separate terminal result.
 // Older envelopes lack a message ID; only identical legacy reports are replays.
 function resultKey(block: Block): string | undefined {
+  if (block.kind === "worker_assign" && block.steerId) return JSON.stringify([block.kind, block.steerId]);
   if (block.kind === "worker_result") {
     if (block.msgId) return JSON.stringify([block.kind, block.sessionId, block.msgId]);
     if (block.sessionId) {
@@ -297,7 +309,7 @@ function resultKey(block: Block): string | undefined {
   }
 }
 
-export function omitRepeatedResults(blocks: Block[], existing: Block[]): Block[] {
+export function omitRepeatedCollaborationBlocks(blocks: Block[], existing: Block[]): Block[] {
   const seen = new Set(existing.map(resultKey));
   return blocks.filter((block) => {
     const key = resultKey(block);
