@@ -7,6 +7,26 @@ versions.
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-02
+
+### 聊天与文件
+
+- 历史压缩显示整理和保存两个阶段及已用时间，断线重连后恢复进度。自动压缩完成记录可在「上下文动态」查看，手动压缩会报告成功、跳过或失败。
+- 规则和记忆更新可在「上下文动态」中查看。任务命令支持向上预览、固定和复制。
+- 聊天附件、本地产物和代码面板支持播放 MP4 和拖动进度。播放出错时可重试。
+- 外部程序派发的用户消息会在已打开的会话中实时显示。
+
+### 工具与设置
+
+- 新增默认关闭的 Code Mode 实验功能，可在一次 Python 调用中编排读取、搜索、写入和 Bash。各操作沿用工具权限审批，执行步骤可在聊天和历史中查看。
+- 通用设置使用单列分组和固定导航，可直接跳到各设置分区。
+
+### 会话集成与稳定性
+
+- 会话支持独立配置 Streamable HTTP MCP。管理员可预登记信任目录、凭据引用和允许透传的追踪头。
+- Multica 续接时可更新会话的任务环境，后续 Bash 执行使用当前任务的环境变量。
+- 修复后台本能分析与聊天并发时的事件循环错误，以及解析模型分块回复时的报错。
+
 ## [0.5.5] - 2026-11-30
 
 ### 聊天与恢复
@@ -599,7 +619,8 @@ First public release 🎉 (~2.5 months, 220+ commits, daily dogfooding).
 - **Channels**: DingTalk connector (Stream mode), WeCom.
 - Platforms: macOS (Apple Silicon).
 
-[Unreleased]: https://github.com/robscc/ginno/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/robscc/ginno/compare/v0.5.6...HEAD
+[0.5.6]: https://github.com/robscc/ginno/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/robscc/ginno/compare/v0.5.3...v0.5.5
 [0.5.3]: https://github.com/robscc/ginno/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/robscc/ginno/compare/v0.5.1...v0.5.2
