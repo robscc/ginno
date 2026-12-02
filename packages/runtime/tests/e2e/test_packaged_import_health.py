@@ -175,3 +175,25 @@ def test_duplicate_start_exits_before_reconciling_running_subagent(running_sidec
     assert primary.poll() is None
     code, body = _get(base, "/api/health")
     assert code == 200 and json.loads(body)["ok"] is True
+
+
+def test_packaged_exec_preflight_reuses_running_sidecar(running_sidecar, tmp_path):
+    base, env, primary, index, _ = running_sidecar
+    runner_id = "aaaaaaaa-bbbb-4444-9999-eeeeeeeeeeee"
+    pa_id = "pa_packaged"
+    runner = Path(env["HOME"]) / "Library/Application Support/SOPFlow/Runner"
+    runner.mkdir(mode=0o700, parents=True)
+    (runner / f"{runner_id}.json").write_text(json.dumps({"directories": {pa_id: tmp_path.as_uri()}}))
+    before = index.read_bytes()
+    result = subprocess.run(
+        [str(BIN), "exec", "--preflight", "--cwd", str(tmp_path),
+         "--sopflow-runner", runner_id, "--sopflow-agent", pa_id],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    frames = [json.loads(line) for line in result.stdout.splitlines()]
+    assert len(frames) == 1 and frames[0]["type"] == "result" and frames[0]["status"] == "ready", frames
+    assert frames[0]["cwd"] == str(tmp_path.resolve())
+    assert index.read_bytes() == before
+    assert primary.poll() is None
+    assert _get(base, "/api/health")[0] == 200

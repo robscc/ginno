@@ -5,7 +5,11 @@
 import sys
 
 import ginno_runtime._frozen_imports  # noqa: F401  (kept for entry compatibility; now a no-op)
-from ginno_runtime.server import main
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["exec"]:
+        from ginno_runtime.cli import main
+    else:
+        from ginno_runtime.server import main
+
     main()
