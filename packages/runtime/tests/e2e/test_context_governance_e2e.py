@@ -56,6 +56,12 @@ def test_compaction_fires_and_history_stays_usable(create_session, ws_conv, clie
     compacted = events_of(events, "context.compacted")
     assert len(compacted) == 1, "compaction should announce itself on turn 3"
     assert compacted[0]["compacted_messages"] >= 2
+    activity, = compacted[0]["activity"]
+    assert activity["id"] == f"compaction:{compacted[0]['turn_id']}"
+    assert activity["kind"] == "compaction" and activity["count"] == compacted[0]["compacted_messages"]
+    assert activity["at"] > 0
+    for params in ({}, {"turns": 10}):
+        assert activity in client.get(f"/api/sessions/{sid}/history", params=params).json()["context_activity"]
 
     entries = _all_history(client, sid)
     texts = json.dumps(entries, ensure_ascii=False)

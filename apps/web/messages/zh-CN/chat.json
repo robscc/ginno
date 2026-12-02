@@ -264,8 +264,7 @@
       "unknown": "未知错误"
     },
     "context": {
-      "microcompacted": "已清理 {n} 条较早的工具输出以节省上下文；需要时重新调用工具即可再取。",
-      "compacted": "对话已压缩：较早的 {n} 条消息已被摘要替换，近期消息原样保留。"
+      "microcompacted": "已清理 {n} 条较早的工具输出以节省上下文；需要时重新调用工具即可再取。"
     },
     "notify": {
       "replyCompleted": "回复完成",

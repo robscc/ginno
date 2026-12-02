@@ -28,7 +28,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { mergeContextActivity } from "@/lib/contextActivity";
+import { mergeContextActivity, recordContextFrame } from "@/lib/contextActivity";
 import { getSessionHistory } from "@/lib/runtime";
 import { hasPendingTool, type Block } from "@/components/chat/blocks";
 import {
@@ -97,7 +97,6 @@ export interface UsePinSessionLoopOpts<Msg extends SessionMsg> {
   texts: {
     interruptedTool: () => string;
     unknownError: () => string;
-    compacted: (count: number) => string;
   };
   buildErrorMsg?: (text: string, api: PinTurnApi<Msg>) => Msg;
 }
@@ -224,7 +223,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
         mutateLive({ event: "token.delta", content: (ev.message as string) || "" });
         break;
       case "context.compacted":
-        addSystemRow(optsRef.current.texts.compacted(Number(ev.compacted_messages ?? 0)));
+        recordContextFrame(sessionId, ev);
         break;
       case "turn.state":
         if (ev.running && (ev.reasoning_summaries || ev.reasoning_summary)) mutateLive(ev);

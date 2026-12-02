@@ -203,12 +203,22 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
               <ol className="divide-y divide-line">
                 {[...snapshot].reverse().map((entry) => {
                   const count = entry.count ?? 0;
-                  const detail = entry.kind === "tool_cleanup"
-                    ? tr(entry.historical ? "contextActivity.cleanupHistory" : "contextActivity.cleanupDetail", { count })
-                    : entry.kind === "folder_rules"
-                      ? entry.file ? tr("contextActivity.ruleFileDetail", { file: entry.file }) : tr("contextActivity.rulesDetail")
-                      : tr("contextActivity.memoryDetail");
-                  const title = tr(entry.kind === "tool_cleanup" ? "contextActivity.cleanup" : entry.kind === "folder_rules" ? "contextActivity.rules" : "contextActivity.memory");
+                  const [title, detail] = (() => {
+                    switch (entry.kind) {
+                      case "compaction": return [
+                        tr("contextActivity.compaction"), tr("contextActivity.compactionDetail", { count }),
+                      ];
+                      case "tool_cleanup": return [
+                        tr("contextActivity.cleanup"),
+                        tr(entry.historical ? "contextActivity.cleanupHistory" : "contextActivity.cleanupDetail", { count }),
+                      ];
+                      case "folder_rules": return [
+                        tr("contextActivity.rules"),
+                        entry.file ? tr("contextActivity.ruleFileDetail", { file: entry.file }) : tr("contextActivity.rulesDetail"),
+                      ];
+                      case "memory": return [tr("contextActivity.memory"), tr("contextActivity.memoryDetail")];
+                    }
+                  })();
                   const at = entry.at === undefined ? null : new Date(entry.at * 1000);
                   return (
                     <li key={entry.id} data-testid="context-activity-entry" className="py-2.5">

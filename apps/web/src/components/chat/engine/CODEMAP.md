@@ -145,7 +145,7 @@
 | context.updated | 挂载规则与全局记忆进入上下文动态。其余可见变化保留 context 行 | 活动记录。正文变更时 syncDisplay |
 | context.microcompacted | 旧工具输出清理进入上下文动态 | 活动记录 |
 | context.compacting | 按运行时阶段显示压缩状态，收到 done / context.compacted 后清除，turn.state 恢复当前阶段 | compactStageRef |
-| context.compacted | 压缩完成公告（恒可见） | store context 块 |
+| context.compacted | 压缩完成记录进入上下文动态，清除压缩进度 | 活动记录 / compactStageRef |
 | history.cleared | /clear：本地 transcript 整体丢弃 + 流状态复位 | store=[]；live/streamAgent/busy/orphan/retryNotice refs |
 
 ## 12-usage（1）— handlers/12-usage.ts

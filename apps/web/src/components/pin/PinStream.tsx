@@ -167,7 +167,6 @@ export function PinStream({
     texts: {
       interruptedTool: () => t("interrupted"),
       unknownError: () => t("unknownError"),
-      compacted: (count) => t("compacted", { count }),
     },
     buildErrorMsg: (text, api) => ({
       id: api.mid(),

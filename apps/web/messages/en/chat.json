@@ -264,8 +264,7 @@
       "unknown": "Unknown error"
     },
     "context": {
-      "microcompacted": "Cleared {n} older tool outputs to save context; call the tools again to re-fetch when needed.",
-      "compacted": "Conversation compacted: {n} older messages were replaced with a summary; recent messages are kept verbatim."
+      "microcompacted": "Cleared {n} older tool outputs to save context; call the tools again to re-fetch when needed."
     },
     "notify": {
       "replyCompleted": "Reply completed",

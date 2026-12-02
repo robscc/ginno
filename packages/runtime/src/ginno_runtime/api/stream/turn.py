@@ -710,12 +710,17 @@ async def _run_stream(
     except Exception:
         _log.exception("compaction_failed session=%s", session_id)
     if compaction_stats:
+        activity = await asyncio.to_thread(context_activity.record, slug, session_id, [
+            {"id": f"compaction:{turn_id or uuid4().hex}", "kind": "compaction",
+             "count": compaction_stats["compacted_messages"]},
+        ])
         await _push_session_event(
             session_id,
             "context.compacted",
             {
                 "compacted_messages": compaction_stats["compacted_messages"],
                 "kept_messages": compaction_stats["kept_messages"],
+                "activity": activity,
             },
             turn_id,
         )
