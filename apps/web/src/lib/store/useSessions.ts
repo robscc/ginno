@@ -164,6 +164,7 @@ export function useSessions({
   // 各自清一次。
   const setActiveSession = useCallback(
     (id: string | null) => {
+      activeSessionRef.current = id;
       setActiveSessionId(id);
       runViewHandlesRef.current.setActiveRunId(null);
       runViewHandlesRef.current.setScheduleRun(null);
@@ -213,6 +214,9 @@ export function useSessions({
         /** 远端会话（remote-session-design.md R3）：执行方选择器选了 A2A
          *  peer 时随建会话下发；缺省 = 本地。 */
         remote_peer?: string;
+        project_slug?: string;
+        type?: "quick";
+        replaceMissingSessionId?: string;
       },
     ) => {
       if (creatingRef.current) return null;
@@ -230,12 +234,18 @@ export function useSessions({
           context_folders: opts?.context_folders,
           primary_folder: opts?.primary_folder ?? undefined,
           remote_peer: opts?.remote_peer,
+          project_slug: opts?.project_slug ?? "default",
+          type: opts?.type,
         });
         if (s && s.ok !== false && s.id) {
-          setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
-          setActiveSessionId(s.id);
-          runViewHandlesRef.current.setActiveRunId(null); // 视图切到新会话，run 视图/定时回放一并关闭
-          runViewHandlesRef.current.setScheduleRun(null);
+          const replaced = opts?.replaceMissingSessionId;
+          setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id && x.id !== replaced)]);
+          if (!replaced || activeSessionRef.current === replaced) {
+            activeSessionRef.current = s.id;
+            setActiveSessionId(s.id);
+            runViewHandlesRef.current.setActiveRunId(null);
+            runViewHandlesRef.current.setScheduleRun(null);
+          }
           setSessionErrorRef.current(null);
           return s;
         }

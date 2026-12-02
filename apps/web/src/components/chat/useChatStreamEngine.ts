@@ -51,6 +51,7 @@ import {
   type ChatMsg,
   type FileAttachment,
   type PermissionPrompt,
+  closePendingBlocks,
   type SendPayload,
   type VersionPropose,
 } from "./streamCore";
@@ -163,6 +164,7 @@ export interface EngineDeps {
   uploadOneDoc: (sid: string, f: File, tmpId: string) => Promise<FileAttachment | null>;
   attachOne: (sid: string, p: string, tmpId: string) => Promise<FileAttachment | null>;
   attemptSend: (sid: string, payload: SendPayload, userMsgId?: string) => void;
+  onSessionMissing: (sid: string, socket: WebSocket, turnId?: string) => boolean;
   recomputeMenu: (text: string) => void;
   finishSynthesisWait: (id: string) => Promise<void>;
 }
@@ -182,7 +184,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
     connectRef, textareaRef, sumPendingRef,
-    pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu, finishSynthesisWait,
+    pinToBottom, uploadOneDoc, attachOne, attemptSend, onSessionMissing, recomputeMenu, finishSynthesisWait,
   } = deps;
 
   // steerQ 本身每 render 新建（useSteerQueue 返回一个字面量对象），但其方法都是
@@ -232,6 +234,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
   const historyRef = useRef(new Map<string, HistoryState>());
   const liveBySessionRef = useRef<Record<string, string | null>>({});
   const socketsRef       = useRef<Record<string, WebSocket>>({});
+  const missingSessionsRef = useRef(new Set<string>());
   const statusRef        = useRef<Record<string, "connecting" | "live" | "reconnecting" | "offline">>({});
   const permsRef         = useRef<Record<string, PermissionPrompt | null>>({});
   const proposeRef       = useRef<Record<string, VersionPropose | null>>({});
@@ -344,7 +347,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
     connectRef, textareaRef, sumPendingRef,
-    pinToBottom, uploadOneDoc, attachOne, attemptSend, recomputeMenu, finishSynthesisWait,
+    pinToBottom, uploadOneDoc, attachOne, attemptSend, onSessionMissing, recomputeMenu, finishSynthesisWait,
     i18nRef,
     liveIdRef, activeSidRef, socketReadyRef, prevSlotRef, curSessionIdRef,
     storeRef, historyRef, liveBySessionRef, socketsRef, statusRef, permsRef, proposeRef,
@@ -455,7 +458,8 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // Drop per-session state for deleted sessions to prevent memory leaks.
   useEffect(() => {
     const live = new Set(g.sessions.map((s) => s.id));
-    for (const id of Object.keys(storeRef.current)) {
+    if (session?.id) live.add(session.id);
+    for (const id of new Set([...Object.keys(storeRef.current), ...missingSessionsRef.current])) {
       if (!live.has(id)) {
         if (reconnTimerRef.current[id]) clearTimeout(reconnTimerRef.current[id]!);
         if (pingTimerRef.current[id])   clearInterval(pingTimerRef.current[id]!);
@@ -463,6 +467,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         if (reconcileTimerRef.current[id]) clearTimeout(reconcileTimerRef.current[id]!);
         try { socketsRef.current[id]?.close(); } catch { /* ignore */ }
         delete socketsRef.current[id];    delete storeRef.current[id];
+        missingSessionsRef.current.delete(id);
         historyRef.current.delete(id);
         delete liveBySessionRef.current[id]; delete statusRef.current[id];
         delete permsRef.current[id];      delete proposeRef.current[id];
@@ -476,7 +481,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         delete probeSeqRef.current[id];   delete sendSeqRef.current[id];
       }
     }
-  }, [g.sessions, clearSteerQueue]);
+  }, [g.sessions, session?.id, clearSteerQueue]);
 
   // Close all persistent sockets on component unmount.
   // 这些映射对象自 useRef 初始化后从不整体替换、只就地增删条目；effect 内把
@@ -501,6 +506,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // Open (or reuse) a per-session WebSocket. Sockets stay open when the user
   // switches sessions; they are only closed on unmount or session delete.
   function connectSession(sid: string) {
+    if (missingSessionsRef.current.has(sid)) return;
     const existing = socketsRef.current[sid];
     if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) return;
     if (reconnTimerRef.current[sid]) { clearTimeout(reconnTimerRef.current[sid]!); reconnTimerRef.current[sid] = null; }
@@ -600,7 +606,9 @@ export function useChatStreamEngine(deps: EngineDeps) {
       if (socketsRef.current[sid] !== sock) return;
       lastSeenRef.current[sid] = Date.now();
       try {
-        const ev = JSON.parse(e.data) as { event: string; frame_session?: string; stage?: string };
+        const ev = JSON.parse(e.data) as {
+          event: string; frame_session?: string; stage?: string; code?: string; turn_id?: string;
+        };
         // Frame-ownership guard (2026-10-01 渲染串线报告）：runtime 在每帧带上
         // frame_session（独立键——subagent 事件的 session_id 表示事件主题的
         // 子会话，不能混用）；不属于本会话的帧一律丢弃并告警。
@@ -615,6 +623,28 @@ export function useChatStreamEngine(deps: EngineDeps) {
               detail: { event: ev.event, frame_session: ev.frame_session, socket_session: sid },
             }));
           } catch { /* socket may be closing */ }
+          return;
+        }
+        if (ev.event === "error" && ev.code === "session_not_found" && ev.frame_session === sid) {
+          missingSessionsRef.current.add(sid);
+          statusRef.current[sid] = "offline";
+          if (reconcileTimerRef.current[sid]) clearTimeout(reconcileTimerRef.current[sid]!);
+          reconcileTimerRef.current[sid] = null;
+          socketReadyRef.current[sid]?.reject(new Error("session not found"));
+          permsRef.current[sid] = null;
+          proposeRef.current[sid] = null;
+          serverRunningRef.current[sid] = false;
+          compactionRef.current[sid] = null;
+          if (!currentCtx.current.onSessionMissing(sid, sock, ev.turn_id)) {
+            const live = liveBySessionRef.current[sid];
+            storeRef.current[sid] = (storeRef.current[sid] ?? [])
+              .filter((m) => m.id !== live || m.blocks.length > 0)
+              .map((m) => m.id === live ? { ...m, blocks: closePendingBlocks(m.blocks) } : m);
+            abandonLiveTurn(sid);
+            if (curSessionIdRef.current === sid) showComposerHint(i18nRef.current.tr("sendFailed.sessionMissing"));
+          }
+          sock.close();
+          syncDisplay(sid);
           return;
         }
         if (ev.event === "session.activity.changed") {
@@ -654,6 +684,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
       if (socketsRef.current[sid] !== sock) return;
       socketReadyRef.current[sid]?.reject(new Error("socket closed"));
       delete socketsRef.current[sid];
+      if (missingSessionsRef.current.has(sid)) return;
       statusRef.current[sid] = "reconnecting";
       syncDisplay(sid);
       reconnTimerRef.current[sid] = setTimeout(() => {
@@ -1002,7 +1033,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     orphanStreamRef, seenTurnStartRef, pingTimerRef, watchTimerRef,
     reconcileTimerRef, reconnTimerRef, lastSeenRef, ioSeqRef, probeSeqRef,
     sendSeqRef, draftCacheRef, mentionsRef, runsBySessionRef,
-    pendingDocsRef, pendingPathsRef,
+    pendingDocsRef, pendingPathsRef, missingSessionsRef,
     // functions
     syncDisplay, armSocketReady, waitForSocketOpen, abandonLiveTurn, mapHistory,
     reconcileTurnFromHistory, connectSession, cycleSessionSocket, markDelivered,

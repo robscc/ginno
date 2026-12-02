@@ -49,6 +49,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const g = useGinno();
   // shell 域文案（侧栏项目列表/导航按钮/窗口控件提示/菜单/空态引导）
   const t = useTranslations("shell");
+  const tc = useTranslations("chat");
   const pathname = usePathname();
   const router = useRouter();
   // 失焦期间 error 级通知的 OS 原生兜底（notice-unification §1 ③，P1 降级范围
@@ -150,7 +151,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [g.ready, g.sessions, g.activeSessionId, g]);
 
-  const session = g.sessions.find((s) => s.id === g.activeSessionId) ?? null;
+  const listedSession = g.sessions.find((s) => s.id === g.activeSessionId);
+  const lastViewedSession = useRef<SessionMeta | null>(null);
+  // Refreshing the sidebar can discover a cross-window deletion before the
+  // next send. Keep the current composer mounted with its draft and context.
+  const session = listedSession ?? (lastViewedSession.current?.id === g.activeSessionId
+    ? lastViewedSession.current : null);
+  useEffect(() => {
+    if (listedSession || lastViewedSession.current?.id !== g.activeSessionId) {
+      lastViewedSession.current = listedSession ?? null;
+    }
+  }, [listedSession, g.activeSessionId]);
   const agent = session ? g.agents.find((a) => a.id === session.agent_id) ?? null : null;
   // ─────────────────────────────────────────────────────────────────────────
 
@@ -400,7 +411,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!pendingOpen) return;
     if (pendingOpen.sid === g.activeSessionId) {
-      if (visibleSessionId !== pendingOpen.sid) return;
+      if (visibleSessionId !== pendingOpen.sid) {
+        if (!g.ready || session || !onWorkspace) return;
+        let current = true;
+        void api.getSession(pendingOpen.sid).then(() => {
+          if (current) void reloadSessions();
+        }).catch((error: unknown) => {
+          if (!current || !(error instanceof Error) || !("ginnoStatus" in error) || error.ginnoStatus !== 404) return;
+          pushNotice("warn", tc("sendFailed.sessionMissing"), { inbox: false });
+          setActiveSessionForNav(null);
+          setPendingOpen(null);
+        });
+        return () => { current = false; };
+      }
       if (pendingOpen.messageId) {
         window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", { detail: pendingOpen.messageId }));
       } else {
@@ -408,7 +431,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
     }
     setPendingOpen(null);
-  }, [pendingOpen, visibleSessionId, g.activeSessionId]);
+  }, [pendingOpen, visibleSessionId, g.activeSessionId, g.ready, session, onWorkspace, reloadSessions, setActiveSessionForNav, tc]);
 
   // workflow 运行行（侧栏运行伪条目）：事件语义在 SidebarRunRow 内保持与原先
   // 一致——取消/删除运行记录（正在查看时一并退出 run 视图）。

@@ -250,9 +250,26 @@ def test_compaction_rail_moves_only_on_frames_and_uses_explicit_outcomes(tmp_pat
                 expect(rail.get_by_text(re.compile("已等 "))).to_be_visible()
                 expect(rail.get_by_text(re.compile("可以先写草稿，或切换会话"))).to_be_visible()
                 expect(rail.locator('[data-compaction-track="complete"]')).to_have_count(0)
+
+                expanded_height = rail.bounding_box()["height"]
+                rail.get_by_role("button", name="收起进度").click()
+                expand = rail.get_by_role("button", name="展开进度")
+                expect(expand).to_be_focused()
+                expect(expand).to_have_attribute("aria-expanded", "false")
+                expect(rail.get_by_role("status")).to_have_text("正在整理历史对话……")
+                expect(rail.get_by_text(re.compile("已等 "))).to_be_visible()
+                expect(rail.get_by_text(re.compile("可以先写草稿，或切换会话"))).to_be_hidden()
+                expect(rail.get_by_text("整理历史", exact=True)).to_be_hidden()
+                collapsed_height = rail.bounding_box()["height"]
+                assert collapsed_height <= 32 and collapsed_height < expanded_height / 2
+
                 send_frame(page, sid, "context.compacting", stage="writing", started_at=started)
                 expect(rail.get_by_role("progressbar")).to_have_attribute("aria-valuetext", "第 2 步，共 2 步。保存摘要")
                 expect(rail.locator('[data-compaction-track="complete"]')).to_have_count(1)
+                assert rail.bounding_box()["height"] == collapsed_height
+                expand.press("Enter")
+                expect(rail.get_by_role("button", name="收起进度")).to_have_attribute("aria-expanded", "true")
+                expect(rail.get_by_text("摘要已生成，正在写入这段对话。", exact=True)).to_be_visible()
                 send_frame(page, sid, "context.compacting", stage="done", started_at=started - 15)
                 expect(rail).to_have_attribute("data-stage", "writing")
                 send_frame(page, sid, "context.compacting", stage="done", started_at=started)

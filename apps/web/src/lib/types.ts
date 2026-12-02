@@ -220,6 +220,12 @@ export interface SessionMeta {
   // the one mount whose dir is the bash cwd / relative-path base.
   context_folders?: string[];
   primary_folder?: string | null;
+  project_slug?: string;
+  skill_dirs?: string[];
+  session_mcp?: unknown[];
+  env_passthrough_keys?: string[];
+  restrict_tools?: string[];
+  tool_policy?: object;
   // Bound workflow for workflow-dev refine sessions (injected every turn).
   workflow_id?: string | null;
   // 侧栏置顶（sidebar pin）：显式置顶的会话排在天分组之上。

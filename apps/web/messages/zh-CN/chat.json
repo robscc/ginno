@@ -37,6 +37,8 @@
       "ariaStatusClickable": "连接状态：{status}，点击重连"
     },
     "composer": {
+      "replacingSession": "正在新建会话…",
+      "replacedSession": "原会话已删除，已新建会话。",
       "modBandCollapse": "收起 mod band",
       "modBandExpand": "展开 mod band",
       "hintImagesProcessing": "注意：图片仍在处理中，请稍候再发送",
@@ -164,6 +166,9 @@
       }
     },
     "sendFailed": {
+      "replacementFailed": "原会话已删除，新建会话失败。",
+      "sessionMissing": "原会话已删除。",
+      "sessionUnavailable": "原会话已删除，消息未发送。",
       "connNotReady": "连接未就绪",
       "connLost": "连接断开——未送达",
       "label": "发送失败",

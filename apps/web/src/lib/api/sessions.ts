@@ -234,6 +234,10 @@ export async function forkSession(session_id: string) {
   }>(`${BASE}/sessions/${encodeURIComponent(session_id)}/fork`, { method: "POST" });
 }
 
+export function getSession(id: string) {
+  return jsonStrict<SessionMeta>(`${BASE}/sessions/${encodeURIComponent(id)}`, { cache: "no-store" });
+}
+
 export async function createSession(req: {
   project_slug?: string;
   workspace: string;
@@ -525,7 +529,7 @@ export async function cleanupOrphanSessionDirs() {
 // ---- 任务清单编排（subagent-plan-orchestration-design.md §2/P3）------------
 // 读面 REST + 用户侧确认/取消（写面的其余入口是 agent 的 plan 工具）。
 export async function listSessionPlans(sessionId: string) {
-  return json<import("../types").Plan[]>(
+  return jsonStrict<import("../types").Plan[]>(
     `${BASE}/sessions/${sessionId}/plans`,
   );
 }

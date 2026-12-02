@@ -68,6 +68,19 @@ class WsConn:
         resume_pending_interrupt(self.session_id, resume_value, base_config=self.config)
 
 
+def unknown_session_frame(session_id: str, *, turn_id: str | None = None, missing: bool = True) -> str:
+    return _ev(
+        "error",
+        {
+            "message": f"unknown session: {session_id}",
+            "i18n_key": "stream.error_unknown_session",
+            "params": {"id": session_id},
+            **({"code": "session_not_found", "frame_session": session_id} if missing else {}),
+        },
+        turn_id,
+    )
+
+
 async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
     # Delegation 子会话是静态回放档案（external-agents-design.md §9）——
     # 无 graph、无 model，不接受 turn；否则 _ensure_session 会在深处的
@@ -91,18 +104,9 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
     session = _ensure_session(session_id)
     if not session:
         await ws.accept()
-        # Event contract (i18n-design.md §3): English fallback text + i18n_key
-        # + params — the frontend renders t(i18n_key, params) when present.
-        await ws.send_text(
-            _ev(
-                "error",
-                {
-                    "message": f"unknown session: {session_id}",
-                    "i18n_key": "stream.error_unknown_session",
-                    "params": {"id": session_id},
-                },
-            )
-        )
+        # A stored session can fail to rebuild (e.g. the model is unavailable).
+        # Only a truly missing session is eligible for a fresh conversation.
+        await ws.send_text(unknown_session_frame(session_id, missing=not _del_meta))
         await ws.close()
         return
 
