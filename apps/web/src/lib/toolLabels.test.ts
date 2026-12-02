@@ -4,7 +4,7 @@
 // 打桩口径（对齐 desktopNotifyGate.test.ts 范式）：
 // - JSON catalog 用真实文件（测的就是真实映射，不 mock）；
 // - 只桩 ./runtime 的 getSettings，精确控制 settings 返回值/异常；
-// - 模块级缓存（_catalog/_user/_labels/_loaded）无重置导出，每个用例
+// - 模块级缓存（_catalog/_user/_loaded）无重置导出，每个用例
 //   vi.resetModules() + 动态 import 拿全新实例，避免用例间串状态。
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,20 +33,15 @@ describe("初始状态与内置默认", () => {
     expect(m.toolLabel("bash")).toBe("Running command");
   });
 
-  it("DEFAULT_TOOL_LABELS 是英文 catalog 的完整拷贝", async () => {
+  it("为常见工具提供中英文默认值，设置页按语言读取同一份目录", async () => {
     const m = await fresh();
-    expect(m.DEFAULT_TOOL_LABELS).toEqual({
-      read_file: "Reading file",
-      write_file: "Writing file",
-      edit_file: "Editing file",
-      glob_files: "Searching files",
-      grep_files: "Searching content",
-      bash: "Running command",
-      delegate_agent: "Delegating to external agent",
-      parse_document: "Parsing document",
-      generate_image: "Generating image",
-      use_skill: "Using skill",
-    });
+    const en = m.toolLabelDefaults("en");
+    const zh = m.toolLabelDefaults("zh-CN");
+    expect(Object.keys(en)).toEqual(Object.keys(zh));
+    expect(en).toMatchObject({ repl: "Code Mode", bg_run: "Starting a background command" });
+    expect(zh).toMatchObject({ repl: "Code Mode", bg_run: "启动后台命令中", web_search: "联网搜索中" });
+    expect(m.defaultToolLabel("future_tool", "zh-CN")).toBe("future_tool");
+    expect(m.defaultToolLabel("mcp__fixture__task", "zh-CN")).toBe("调用 MCP：fixture");
   });
 
   it("未知工具原样返回；空名返回空串", async () => {

@@ -210,3 +210,59 @@ def test_packaged_ui_instincts_visibility_and_analyze(tmp_path):
             browser.close()
     finally:
         sc.stop_sidecar(proc)
+
+def test_instinct_prune_delete_and_retry_failed_analysis(tmp_path, monkeypatch):
+    import test_packaged_ui_tasks_overview as harness
+    from playwright.sync_api import expect, sync_playwright
+
+    harness._require_runtime()
+    _seed_observations(tmp_path)
+    (tmp_path / "instincts" / "observer-state.json").write_text(json.dumps({
+        "offset": 0, "last_error": "'list' object has no attribute 'find'",
+    }), encoding="utf-8")
+    scripts = tmp_path / "judge.json"
+    scripts.write_text('[{"content":"not a rule response"}]', encoding="utf-8")
+    monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", str(scripts))
+    port = harness._free_port()
+    proc, log = harness._spawn(tmp_path, port)
+    try:
+        harness._wait_health(port)
+        trigger = "Fixture rule for deletion"
+        harness._api(port, "POST", "/api/instincts", {
+            "id": "delete-fixture", "trigger": trigger, "behavior": "Use the fixture",
+            "scope": "global", "status": "active",
+        })
+        with sync_playwright() as pw:
+            browser, page = harness._new_page(pw)
+            page.goto(f"http://127.0.0.1:{port}/instincts")
+            card = page.get_by_text(trigger, exact=False)
+            expect(card).to_be_visible()
+            page.get_by_role("button", name="Move to Pruned").click()
+            expect(card).to_have_count(0)
+            state = page.get_by_role("combobox", name="Rule status")
+            state.select_option("pruned")
+            expect(card).to_be_visible()
+            page.get_by_role("button", name="Delete permanently").click()
+            dialog = page.get_by_role("dialog")
+            expect(dialog.get_by_text(trigger, exact=False)).to_be_visible()
+            dialog.get_by_role("button", name="Cancel").click()
+            expect(card).to_be_visible()
+            page.get_by_role("button", name="Delete permanently").click()
+            dialog.get_by_role("button", name="Delete permanently").click()
+            expect(card).to_have_count(0)
+            assert harness._api(port, "GET", "/api/instincts?status=pruned") == []
+
+            expect(page.get_by_text("The previous model reply had an invalid format.", exact=False)).to_be_visible()
+            analyze = page.get_by_role("button", name="Analyze now")
+            analyze.click()
+            expect(page.get_by_text("Analysis failed. The judge model did not return a valid rule response.")).to_be_visible()
+            failed = harness._api(port, "GET", "/api/instincts/observer-state")
+            assert failed["offset"] == 0 and failed["fresh"] == 4
+            _judge_scripts(scripts)
+            analyze.click()
+            expect(page.get_by_text("1 created", exact=False)).to_be_visible()
+            expect(page.get_by_text("Last error", exact=False)).to_have_count(0)
+            assert harness._api(port, "GET", "/api/instincts/observer-state")["offset"] == 4
+            browser.close()
+    finally:
+        harness._stop(proc, log)

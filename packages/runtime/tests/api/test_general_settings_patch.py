@@ -81,3 +81,60 @@ def test_patch_preserves_corrupt_settings_and_returns_recovery(client):
     assert response.status_code == 409
     assert response.json()["error"] == "settings_corrupt"
     assert path.read_bytes() == raw
+
+
+def test_tool_label_catalog_tracks_registered_names(client, monkeypatch):
+    from langchain_core.tools import tool
+
+    from ginno_runtime import graph, server_shared
+    from ginno_runtime.mcp.registry import MCPRegistry
+    from ginno_runtime.tools import browser_tools, mod_tools
+
+    @tool
+    def future_tool() -> str:
+        """Fixture for a tool added to the shared graph registration."""
+        pytest.fail("listing names must never execute tools")
+
+    def unexpected_browser(*args, **kwargs):
+        pytest.fail("listing names must not bind browser upload paths")
+
+    monkeypatch.setattr(graph, "ALL_DOCUMENT_TOOLS", [*graph.ALL_DOCUMENT_TOOLS, future_tool])
+    monkeypatch.setattr(browser_tools, "build_browser_tools", unexpected_browser)
+    monkeypatch.setattr(mod_tools, "_REGISTRY", {})
+    monkeypatch.setitem(server_shared._SESSIONS, "catalog-fixture", {
+        "all_tool_names": ["future_session_tool", "session_mcp_private_fixture", "mcp_disconnected_tool"],
+    })
+    mcp_names = ["mcp_search_fixture_list"]
+    registry = MCPRegistry()
+    monkeypatch.setattr(registry, "list_wrapped_tools", lambda: mcp_names)
+    monkeypatch.setattr(server_shared, "_mcp", registry)
+    mod_tools.register_tool("fixture", "future_mod_tool")
+
+    before = paths.settings_path().read_bytes()
+    response = client.get(f"{_URL}/tool-labels").raise_for_status().json()
+    names = response["names"]
+    assert names == sorted(set(names))
+    assert {
+        "read_file", "browser_navigate", "future_tool", "future_session_tool",
+        "mcp_search_fixture_list", "mcp__fixture__future_mod_tool",
+    }.issubset(names)
+    assert {"session_mcp_private_fixture", "mcp_disconnected_tool"}.isdisjoint(names)
+    mcp_names.append("mcp_search_fixture_new_tool")
+    assert mcp_names[-1] in client.get(f"{_URL}/tool-labels").raise_for_status().json()["names"]
+    assert paths.settings_path().read_bytes() == before
+
+
+def test_tool_label_changes_keep_other_overrides_and_reset_one_key(client):
+    settings_store.update(lambda _: {"tool_labels": {"read_file": "Read it", "bash": "Run it"}})
+    ready = Barrier(2, timeout=10)
+
+    def submit(changes):
+        ready.wait()
+        return client.patch(_URL, json={"tool_label_changes": changes}).raise_for_status().json()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        changes = [workers.submit(submit, value) for value in ({"bash": None}, {"future_tool": "My tool"})]
+        for future in changes:
+            assert future.result(timeout=10) == {"ok": True}
+    assert settings_store.load_doc().data["tool_labels"] == {"read_file": "Read it", "future_tool": "My tool"}
+    assert client.patch(_URL, json={"tool_label_changes": {"future_tool": 42}}).status_code == 422

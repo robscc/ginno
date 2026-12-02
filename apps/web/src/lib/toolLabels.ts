@@ -30,20 +30,35 @@ const TOOL_CATALOGS: Record<Locale, ToolCatalog> = {
   "zh-CN": { labels: zhToolJson.tool.labels, mcpCall: zhToolJson.tool.mcp_call },
 };
 
-/** Built-in defaults (en source catalog). ToolLabelsSettings shows these merged
- * with user overrides so every label is visible/editable pre-customization. */
-export const DEFAULT_TOOL_LABELS: Record<string, string> = { ...TOOL_CATALOGS.en.labels };
+export function toolLabelDefaults(locale: Locale): Readonly<Record<string, string>> {
+  return (TOOL_CATALOGS[locale] ?? TOOL_CATALOGS.en).labels;
+}
+
+function defaultLabel(name: string, catalog: ToolCatalog): string {
+  if (Object.hasOwn(catalog.labels, name)) return catalog.labels[name];
+  const server = /^mcp__(.+?)__/.exec(name)?.[1] ?? /^mcp_([^_]+)_/.exec(name)?.[1];
+  return server ? catalog.mcpCall.replace("{server}", () => server) : name;
+}
+
+export function defaultToolLabel(name: string, locale: Locale): string {
+  return defaultLabel(name, TOOL_CATALOGS[locale] ?? TOOL_CATALOGS.en);
+}
+
+export function readToolLabelOverrides(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  ));
+}
 
 let _catalog: ToolCatalog = TOOL_CATALOGS.en;
 let _user: Record<string, string> = {};
-// Module-level cache: defaults merged with user settings (settings win).
-let _labels: Record<string, string> = { ...TOOL_CATALOGS.en.labels };
 let _loaded = false;
+let _loadSeq = 0;
 
 /** i18n locale 切换时由 provider 调用：默认标签换到目标 catalog，用户覆盖保持优先。 */
 export function setToolLabelsLocale(locale: Locale): void {
   _catalog = TOOL_CATALOGS[locale] ?? TOOL_CATALOGS.en;
-  _labels = { ..._catalog.labels, ..._user };
 }
 
 /**
@@ -64,32 +79,29 @@ const LEGACY_SEEDED_LABELS: Record<string, string> = {
 };
 
 function migrateLegacySeeded(user: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(user)) {
-    out[k] = v
-      .split("|")
-      .map((seg) => LEGACY_SEEDED_LABELS[seg.trim()] ?? seg.trim())
-      .join("|");
-  }
-  return out;
+  return Object.fromEntries(Object.entries(user).map(([key, value]) => [key, value
+    .split("|")
+    .map((part) => {
+      const label = part.trim();
+      return Object.hasOwn(LEGACY_SEEDED_LABELS, label) ? LEGACY_SEEDED_LABELS[label] : label;
+    })
+    .join("|"),
+  ]));
 }
 
 /** Fetch settings and populate the label cache (defaults + user overrides). */
 export async function loadToolLabels(): Promise<void> {
+  const seq = ++_loadSeq;
   try {
-    const s = await getSettings();
-    let user = (s.tool_labels as Record<string, string>) || {};
-    // 旧版种子迁移只在英文 UI 下执行（2026-11-04 实案：用户在 zh-CN 下把
-    // edit_file 配成「编辑文件中」，被 LEGACY_SEEDED_LABELS 误判为旧种子而
-    // 强行迁成 "Editing file"——中文 locale 下中文值本就是正确值，迁移即破坏）。
-    if (_catalog === TOOL_CATALOGS.en) user = migrateLegacySeeded(user);
-    _user = user;
+    const settings = await getSettings();
+    if (seq === _loadSeq) {
+      const user = readToolLabelOverrides(settings.tool_labels);
+      _user = _catalog === TOOL_CATALOGS.en ? migrateLegacySeeded(user) : user;
+    }
   } catch {
-    // Settings API unavailable — keep the built-in defaults only.
-    _user = {};
+    if (seq === _loadSeq) _user = {};
   }
-  _labels = { ..._catalog.labels, ..._user };
-  _loaded = true;
+  if (seq === _loadSeq) _loaded = true;
 }
 
 /** Refresh labels (call after settings are saved). */
@@ -103,21 +115,8 @@ export async function refreshToolLabels(): Promise<void> {
  * variety (tool-call bubbles) pick one at random, others use the first.
  */
 export function toolLabelOptions(name: string): string[] {
-  let raw: string | undefined;
-  // 1. User-configured mapping, or 2. built-in default for the current locale
-  if (_labels[name]) raw = _labels[name];
-
-  // 3. MCP auto-detection: mcp_{server}_{tool} → "Calling MCP: {server}"
-  if (raw === undefined && name.startsWith("mcp_")) {
-    const parts = name.split("_");
-    // Format: mcp_{server}_{rest...} — server is parts[1]
-    if (parts.length >= 3) {
-      raw = _catalog.mcpCall.replace("{server}", parts[1]);
-    }
-  }
-
-  // 4. Raw name fallback
-  const opts = (raw ?? name).split("|").map((s) => s.trim()).filter(Boolean);
+  const raw = Object.hasOwn(_user, name) && _user[name] ? _user[name] : defaultLabel(name, _catalog);
+  const opts = raw.split("|").map((s) => s.trim()).filter(Boolean);
   return opts.length ? opts : [name];
 }
 

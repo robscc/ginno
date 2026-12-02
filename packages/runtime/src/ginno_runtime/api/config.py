@@ -275,6 +275,29 @@ def get_settings() -> dict:
     return prov_mod.mask_settings(doc.data)
 
 
+@router.get("/api/settings/tool-labels")
+async def list_tool_label_names() -> dict[str, list[str]]:
+    """Return names for display settings without installing tools or connecting servers."""
+    from ..graph import build_all_tools
+    from ..mcp.naming import is_mcp_tool_name
+    from ..tools.browser_tools import BROWSER_TOOL_NAMES
+    from ..tools.mod_tools import list_tools as list_mod_tools
+
+    # Building browser tools binds upload paths. Use their existing name list here.
+    tools = await run_in_threadpool(build_all_tools, include_browser=False)
+    names = {tool.name for tool in tools}
+    names.update(BROWSER_TOOL_NAMES)
+    names.update(
+        name for session in _SESSIONS.values()
+        for name in session.get("all_tool_names") or ()
+        if not is_mcp_tool_name(name)
+    )
+    if shared._mcp:
+        names.update(shared._mcp.list_wrapped_tools())
+    names.update(entry["fullName"] for entry in list_mod_tools())
+    return {"names": sorted(names)}
+
+
 @with_config(ConfigDict(extra="forbid", strict=True))
 class GeneralSettingsPatch(TypedDict, total=False):
     language: Literal["auto", "en", "zh-CN"]
@@ -286,6 +309,7 @@ class GeneralSettingsPatch(TypedDict, total=False):
     notifications: dict
     floating: dict
     tool_labels: dict[str, str]
+    tool_label_changes: dict[str, str | None]
     permissions: dict[str, list[str]]
 
 
@@ -304,6 +328,19 @@ def patch_general_settings(body: GeneralSettingsPatch) -> dict | JSONResponse:
     def mutate(settings: dict) -> dict | None:
         changed = False
         for key, value in body.items():
+            if key == "tool_label_changes":
+                stored = settings.get("tool_labels")
+                current = stored if isinstance(stored, dict) else {}
+                labels = current.copy()
+                for name, label in value.items():
+                    if label is None:
+                        labels.pop(name, None)
+                    else:
+                        labels[name] = label
+                if labels != current:
+                    settings["tool_labels"] = labels
+                    changed = True
+                continue
             *parents, leaf = _GENERAL_PREFERENCE_PATHS.get(key, (key,))
             section = settings
             for parent in parents:

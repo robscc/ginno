@@ -31,17 +31,20 @@
       "followMain": "跟随主模型",
       "noModel": "无可用模型",
       "threshold": "触发门槛：纠偏 ≥{c} · 其它 ≥{n}",
-      "error": "上次错误"
+      "error": "上次错误",
+      "legacyError": "上次模型回复格式异常。可点击「立即分析」重试。"
     },
     "loadFail": "加载失败（sidecar 未起？）",
     "empty": "暂无条目——同类操作被拒 3 次、或累计 3 次用户纠偏后，自动生成待确认规则",
     "edit": "编辑",
-    "delete": "删除（软删，可在 pruned 过滤器找回）",
+    "delete": "移至已废弃",
     "filter": {
       "all": "全部状态",
       "pending": "待确认",
       "active": "生效中",
-      "pruned": "已废弃"
+      "pruned": "已废弃",
+      "label": "规则状态",
+      "current": "未废弃"
     },
     "status": {
       "pending": "待确认",
@@ -101,6 +104,12 @@
     "exportDone": "已导出 {n} 条",
     "importDone": "导入完成：新增 {a}，更新 {u}，跳过 {s}",
     "importFail": "导入失败",
-    "promoteBadge": "可沉淀"
+    "promoteBadge": "可沉淀",
+    "analyzeError": "分析失败。{error}",
+    "deletePermanently": "彻底删除",
+    "confirmDelete": "彻底删除「{trigger}」这条规则？删除后无法恢复。",
+    "pruned": "规则已移至「已废弃」。",
+    "deleted": "规则已删除。",
+    "deleteFailed": "规则删除失败，请重试。"
   }
 }

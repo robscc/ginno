@@ -31,6 +31,7 @@ from .store import get_instinct, list_instincts, observations_path, save_instinc
 from .types import Instinct, load_instincts_config
 
 _STATE_VERSION = 1
+_OBSERVER_LOCK = asyncio.Lock()
 
 
 def _state_path():
@@ -98,7 +99,7 @@ def _build_observer_model(cfg):
 async def _judge_correction(
     model, before: str, after: str, session_id: str, provider: str = ""
 ) -> dict[str, Any] | None:
-    """observer 小模型判定；返回规则草稿或 None（不可泛化/失败）。"""
+    """Return a rule, or None when the model explicitly declines to create one."""
     from langchain_core.messages import HumanMessage, SystemMessage
 
     resp = await model.ainvoke(
@@ -112,18 +113,19 @@ async def _judge_correction(
     raw = text_of_content(resp.content)
     # 提取 JSON 对象（模型可能裹 markdown 代码块）。
     s, e = raw.find("{"), raw.rfind("}")
+    invalid = t("The judge model did not return a valid rule response.", "判定模型没有返回有效的规则结果。")
     if s < 0 or e <= s:
-        return None
+        raise ValueError(invalid)
     try:
         d = json.loads(raw[s : e + 1])
-    except Exception:
-        return None
-    if not d.get("is_rule"):
+    except ValueError as exc:
+        raise ValueError(invalid) from exc
+    if d.get("is_rule") is False:
         return None
     trigger = str(d.get("trigger") or "").strip()
     behavior = str(d.get("behavior") or "").strip()
-    if not trigger or not behavior:
-        return None
+    if d.get("is_rule") is not True or not (trigger and behavior):
+        raise ValueError(invalid)
     return {
         "trigger": trigger[:200],
         "behavior": behavior[:300],
@@ -145,20 +147,40 @@ def _matches_existing(trigger: str) -> Instinct | None:
     return None
 
 
-def _read_pending_observations(path: Path) -> tuple[dict[str, Any], int, int, list[dict]]:
+def _read_pending_observations(path: Path) -> tuple[dict[str, Any], int, int, list[tuple[int, dict]]]:
     lines = path.read_text(encoding="utf-8").splitlines()
     state = _load_state()
-    fresh = lines[min(state["offset"], len(lines)):]
+    start = min(state["offset"], len(lines))
+    fresh = lines[start:]
     events = []
-    for line in fresh:
+    for index, line in enumerate(fresh, start=start):
         try:
-            events.append(json.loads(line))
+            event = json.loads(line)
         except ValueError:
             continue
+        if isinstance(event, dict):
+            events.append((index, event))
     return state, len(lines), len(fresh), events
 
 
+async def _record_analysis(state: dict[str, Any], offset: int, error: str) -> None:
+    state.update(offset=offset, last_analyze_ts=time.time(), last_error=error)
+    await asyncio.to_thread(_save_state, state)
+
+
+def _analysis_error(exc: Exception) -> str:
+    from ..workflows.secret_redact import redact_text
+
+    return (redact_text(str(exc)).strip() or type(exc).__name__)[:200]
+
+
 async def run_observer(session_id: str = "", force: bool = False) -> dict[str, Any]:
+    # A manual retry and a background run share the same cursor.
+    async with _OBSERVER_LOCK:
+        return await _run_observer(session_id, force)
+
+
+async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
     """位点驱动的一次分析（自动分析在会话事件循环上后台执行）。
 
     force=True（管理页「立即分析」）跳过数量门槛与时间间隔。
@@ -173,7 +195,7 @@ async def run_observer(session_id: str = "", force: bool = False) -> dict[str, A
         st, total, fresh_count, events = await asyncio.to_thread(_read_pending_observations, observations_path())
     except FileNotFoundError:
         return {"ok": False, "skipped": "no-observations"}
-    n_corr = sum(1 for e in events if e.get("type") == "user_correction")
+    n_corr = sum(1 for _, e in events if e.get("type") == "user_correction")
     n_other = len(events) - n_corr
     if not force:
         if n_corr < cfg.correction_min_observations and n_other < cfg.min_observations:
@@ -190,16 +212,20 @@ async def run_observer(session_id: str = "", force: bool = False) -> dict[str, A
             provider = _resolve_observer_provider(cfg)
             model = _build_observer_model(cfg)
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "skipped": "model-error", "error": str(exc)[:200]}
+            error = _analysis_error(exc)
+            await _record_analysis(st, st["offset"], error)
+            return {"ok": False, "skipped": "model-error", "error": error}
 
     created = reinforced = 0
     last_error = ""
-    for ev in events:
+    next_offset = total
+    processed = len(events)
+    for index, (line_offset, ev) in enumerate(events):
         try:
             if ev.get("type") == "tool_denied":
                 sig = _tool_denied_signature(ev)
                 count = sum(
-                    1 for x in events if x.get("type") == "tool_denied"
+                    1 for _, x in events if x.get("type") == "tool_denied"
                     and _tool_denied_signature(x) == sig
                 )
                 if count < cfg.template_threshold:
@@ -253,16 +279,15 @@ async def run_observer(session_id: str = "", force: bool = False) -> dict[str, A
                                   "corrected": 0, "last_seen": _ts()},
                     ))
                     created += 1
-        except Exception as exc:  # noqa: BLE001 — 单条失败不挡整批
-            last_error = str(exc)[:200]
+        except Exception as exc:  # noqa: BLE001 — retry starting at this observation
+            last_error = _analysis_error(exc)
+            next_offset = line_offset
+            processed = index
+            break
 
-    # 成功才前进位点（失败可重试）；节流窗口以成功批次计。
-    st["offset"] = total
-    st["last_analyze_ts"] = time.time()
-    st["last_error"] = last_error
-    await asyncio.to_thread(_save_state, st)
-    return {"ok": True, "created": created, "reinforced": reinforced,
-            "processed": len(events), "error": last_error}
+    await _record_analysis(st, next_offset, last_error)
+    return {"ok": not last_error, "created": created, "reinforced": reinforced,
+            "processed": processed, "error": last_error}
 
 
 def capture_correction_signal(user_text: str, session_id: str = "") -> bool:

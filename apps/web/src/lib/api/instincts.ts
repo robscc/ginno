@@ -3,7 +3,7 @@
  *
  * Split out of lib/runtime.ts, which re-exports every name unchanged.
  */
-import { BASE, H, json } from "./core";
+import { BASE, H, json, jsonStrict } from "./core";
 
 export interface InstinctEvidence {
   observed: number;
@@ -54,7 +54,7 @@ export async function listInstincts(params?: {
     if (v !== undefined && v !== "") q.set(k, String(v));
   }
   const qs = q.toString();
-  return json(`${BASE}/instincts${qs ? `?${qs}` : ""}`);
+  return jsonStrict(`${BASE}/instincts${qs ? `?${qs}` : ""}`);
 }
 
 export async function listObservations(limit = 50): Promise<Record<string, unknown>[]> {
@@ -92,7 +92,7 @@ export interface AnalyzeResult {
 
 /** 立即分析（force 跳过节流）：模板路径 + observer 纠偏判定。 */
 export async function analyzeInstincts(): Promise<AnalyzeResult> {
-  return json(`${BASE}/instincts/analyze`, { method: "POST", headers: H });
+  return jsonStrict(`${BASE}/instincts/analyze`, { method: "POST", headers: H });
 }
 
 export async function createInstinct(body: InstinctBody): Promise<Instinct> {
@@ -113,7 +113,7 @@ export async function deleteInstinct(
   project_slug: string,
   hard = false,
 ): Promise<{ ok: boolean }> {
-  return json(
+  return jsonStrict(
     `${BASE}/instincts/${encodeURIComponent(id)}?scope=${scope}&project_slug=${encodeURIComponent(project_slug)}&hard=${hard}`,
     { method: "DELETE", headers: H },
   );

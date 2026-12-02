@@ -234,13 +234,18 @@
       "compacting": "Summarizing conversation history…",
       "compactWriting": "Saving conversation summary…",
       "stillThinking": "Still thinking — this may take a moment… ({seconds}s)",
-      "waitNextRound": "Waiting for the next round… ({seconds}s)",
+      "waitNextRound": "Waiting for the next round",
       "connLostReconnecting": "Connection lost — reconnecting…",
       "connLostOffline": "Offline — waiting to reconnect…",
       "justNow": "just now",
       "interrupted": "Reply interrupted — this reply is incomplete. Click \"Retry from scratch\" on the error card below to start over",
       "emptyReply": "(empty reply)",
-      "fallbackAgent": "Agent"
+      "fallbackAgent": "Agent",
+      "waitNextRoundReply": "Over to the model",
+      "waitNextRoundBlink": "A good moment to blink",
+      "waitNextRoundQuiet": "A little quiet before we continue",
+      "waitNextRoundLong": "Still waiting for the model",
+      "waitNextRoundTime": "{seconds}s"
     },
     "compaction": {
       "progress": "Conversation compaction progress",

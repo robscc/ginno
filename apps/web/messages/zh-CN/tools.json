@@ -2,7 +2,7 @@
   "tools": {
     "ui": {
       "title": "工具标签",
-      "description": "自定义工具调用气泡的显示名称。MCP 工具（以 <code>mcp_</code> 开头）未配置时默认显示「调用 MCP：{mcpDefault}」。可用 <code>|</code> 分隔多个名称（如「写入文件|保存文件」），每次调用随机选用一个。",
+      "description": "新增工具会自动出现在这里。修改标签后按回车或离开输入框即可保存。用 <code>|</code> 分隔备选短语，如「写入文件|保存文件」。",
       "delete": "删除",
       "newKeyPlaceholder": "工具名",
       "newValPlaceholder": "显示名称（多个用 | 分隔，随机）",
@@ -10,7 +10,12 @@
       "alreadyExists": "「{key}」已存在",
       "saved": "已保存",
       "saveFailed": "保存失败",
-      "loadFailed": "加载失败"
+      "loadFailed": "加载失败",
+      "search": "搜索工具名或标签",
+      "noMatches": "没有匹配的工具。",
+      "reset": "恢复默认",
+      "retry": "重试",
+      "catalogFailed": "工具清单刷新失败，当前显示可用的标签。"
     }
   },
   "settings": {

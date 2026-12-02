@@ -44,6 +44,18 @@ export function isWaitingNextRound(
   );
 }
 
+const WAIT_PHRASES = [
+  "waitNextRound",
+  "waitNextRoundReply",
+  "waitNextRoundBlink",
+  "waitNextRoundQuiet",
+] as const;
+
+export function nextRoundPhrase(seconds: number) {
+  if (seconds >= 30) return "waitNextRoundLong";
+  return WAIT_PHRASES[Math.floor(seconds / 5) % WAIT_PHRASES.length];
+}
+
 /**
  * live 气泡尾部活性行是否可见（streamCards 的 lineVisible 判据，抽纯函数供
  * node 测试）。dev-swap 进度行只门控到**发起会话** dsOwn——绝不能传全局

@@ -23,6 +23,8 @@ import {
   type Instinct,
   type ObserverState,
 } from "@/lib/runtime";
+import { pushNotice } from "@/lib/notice";
+import { ConfirmModal } from "../ConfirmModal";
 
 /**
  * 本能管理页 P0（docs/instincts-design.md §11 子集）：条目列表（状态过滤）
@@ -48,9 +50,11 @@ export function InstinctsPage() {
   const t = useTranslations("instincts");
   const [items, setItems] = useState<Instinct[]>([]);
   const [obs, setObs] = useState<Record<string, unknown>[]>([]);
-  const [status, setStatus] = useState(""); // ""=全部
+  const [status, setStatus] = useState("current");
   const [editing, setEditing] = useState<Instinct | null>(null);
   const [creating, setCreating] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<Instinct | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [msg, setMsg] = useState("");
   // P1 收尾（2026-11-12）：冲突对 + evolve 聚类
   const [conflicts, setConflicts] = useState<ConflictPair[]>([]);
@@ -61,7 +65,7 @@ export function InstinctsPage() {
 
   const reload = useCallback(async () => {
     try {
-      setItems(await listInstincts(status ? { status } : {}));
+      setItems(await listInstincts());
       setObs(await listObservations(30));
       setConflicts(await listConflicts().catch(() => []));
       setClusters(await listEvolveClusters().catch(() => []));
@@ -69,14 +73,17 @@ export function InstinctsPage() {
     } catch {
       setMsg(t("loadFail"));
     }
-  }, [status, t]);
+  }, [t]);
+
+  const describeAnalysisError = (error: string) => error === "'list' object has no attribute 'find'"
+    ? t("obsv.legacyError") : error;
 
   const analyze = async () => {
     setAnalyzing(true);
     setMsg("");
     try {
       const r = await analyzeInstincts();
-      if (r.ok) {
+      if (r.ok && !r.error) {
         setMsg(
           r.created || r.reinforced
             ? t("analyzeDone", { c: r.created ?? 0, r: r.reinforced ?? 0 })
@@ -85,9 +92,9 @@ export function InstinctsPage() {
       } else if (r.skipped && (SKIP_REASONS as readonly string[]).includes(r.skipped)) {
         setMsg(t(`skip.${r.skipped as SkipReason}`, { n: r.fresh ?? 0, e: r.error ?? "" }));
       } else {
-        setMsg(t("analyzeFail"));
+        setMsg(r.error ? t("analyzeError", { error: describeAnalysisError(r.error) }) : t("analyzeFail"));
       }
-      void reload();
+      await reload();
     } catch {
       setMsg(t("analyzeFail"));
     } finally {
@@ -99,7 +106,27 @@ export function InstinctsPage() {
     void reload();
   }, [reload]);
 
-  const sorted = [...items].sort((a, b) => {
+  async function remove(it: Instinct, permanent: boolean) {
+    setConfirmDelete(null);
+    setDeleting(true);
+    try {
+      const result = await deleteInstinct(it.id, it.scope, it.project_slug, permanent);
+      if (!result.ok) throw new Error("delete failed");
+      setItems((current) => current.flatMap((entry) => {
+        if (entry.id !== it.id || entry.scope !== it.scope || entry.project_slug !== it.project_slug) return [entry];
+        return permanent ? [] : [{ ...entry, status: "pruned" as const }];
+      }));
+      pushNotice("success", t(permanent ? "deleted" : "pruned"));
+      await reload();
+    } catch {
+      pushNotice("error", t("deleteFailed"));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const sorted = items.filter((item) => status === "current" ? item.status !== "pruned" : !status || item.status === status);
+  sorted.sort((a, b) => {
     const rank = (x: Instinct) => (x.status === "pending" ? 0 : x.status === "active" ? 1 : 2);
     return rank(a) - rank(b) || b.confidence - a.confidence;
   });
@@ -116,10 +143,12 @@ export function InstinctsPage() {
         </h1>
         <p className="ml-2 flex-1 truncate text-xs text-faint">{t("subtitle")}</p>
         <select
+          aria-label={t("filter.label")}
           value={status}
           onChange={(e) => setStatus(e.target.value)}
           className="rounded-md border border-line bg-card2 px-2 py-1 text-xs"
         >
+          <option value="current">{t("filter.current")}</option>
           <option value="">{t("filter.all")}</option>
           <option value="pending">{t("filter.pending")}</option>
           <option value="active">{t("filter.active")}</option>
@@ -189,7 +218,7 @@ export function InstinctsPage() {
           {t("create")}
         </button>
       </header>
-      {msg && <div className="mb-3 text-xs text-red">{msg}</div>}
+      {msg && <div role="status" className="mb-3 text-xs text-muted">{msg}</div>}
 
       {/* P1 冲突区（2026-11-12）：同 trigger 高重叠且行为肯/否对立的对，
           用户裁决（保 A / 保 B）或先冻结；冻结态条目不注入。 */}
@@ -316,12 +345,11 @@ export function InstinctsPage() {
                   {t("edit")}
                 </button>
                 <button
-                  onClick={async () => {
-                    await deleteInstinct(it.id, it.scope, it.project_slug);
-                    void reload();
-                  }}
-                  title={t("delete")}
-                  className="rounded p-1 text-faint hover:bg-red/10 hover:text-red"
+                  onClick={() => it.status === "pruned" ? setConfirmDelete(it) : void remove(it, false)}
+                  disabled={deleting}
+                  title={t(it.status === "pruned" ? "deletePermanently" : "delete")}
+                  aria-label={t(it.status === "pruned" ? "deletePermanently" : "delete")}
+                  className="rounded p-1 text-faint hover:bg-red/10 hover:text-red disabled:opacity-50"
                 >
                   <Trash2 className="h-3 w-3" aria-hidden />
                 </button>
@@ -346,6 +374,16 @@ export function InstinctsPage() {
           </div>
         ))}
       </div>
+
+      {confirmDelete && (
+        <ConfirmModal
+          title={t("deletePermanently")}
+          message={t("confirmDelete", { trigger: confirmDelete.trigger })}
+          confirmLabel={t("deletePermanently")}
+          onConfirm={() => void remove(confirmDelete, true)}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
 
       {(creating || editing) && (
         <Editor
@@ -398,7 +436,7 @@ export function InstinctsPage() {
           </div>
           {obsv.last_error && (
             <div className="mt-1 text-red">
-              {t("obsv.error")}: {obsv.last_error}
+              {t("obsv.error")}: {describeAnalysisError(obsv.last_error)}
             </div>
           )}
         </section>

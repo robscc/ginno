@@ -792,6 +792,8 @@ def build_all_tools(
     subagent_depth: int | None = None,
     restrict_tools: list[str] | None = None,
     skill_dirs: list[str] | None = None,
+    *,
+    include_browser: bool = True,
 ) -> list:
     """The union toolset shared by the main chat graph and the workflow engine.
 
@@ -887,7 +889,7 @@ def build_all_tools(
         # disabled in settings; extension relay preferred, dedicated-profile
         # Chrome as fallback. browser_js / browser_file_upload deliberately
         # NOT in the permission exempt set (default ask).
-        + build_browser_tools(session_id, workspace, context_dirs)
+        + (build_browser_tools(session_id, workspace, context_dirs) if include_browser else [])
         # Mod-registered tools (claude-code-mods-design.md §5.4 P1) — [] when
         # no mod registered anything or no session (same socket convention as
         # the skill tools; broker's grant gate already vetted the registration).

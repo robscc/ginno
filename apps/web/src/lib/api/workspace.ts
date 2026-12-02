@@ -511,6 +511,10 @@ export async function validateMod(name: string) {
 export async function getSettings() {
   return jsonStrict<Record<string, unknown>>(`${BASE}/settings`);
 }
+export async function getToolLabelNames(): Promise<string[]> {
+  const catalog = await jsonStrict<{ names: string[] }>(`${BASE}/settings/tool-labels`);
+  return catalog.names;
+}
 export async function putSettings(data: Record<string, unknown>) {
   return jsonStrict<{ ok: boolean }>(`${BASE}/settings`, {
     method: "PUT",
@@ -530,6 +534,7 @@ export interface GeneralSettingsPatch {
   notifications?: Record<string, unknown>;
   floating?: Record<string, unknown>;
   tool_labels?: Record<string, string>;
+  tool_label_changes?: Record<string, string | null>;
   permissions?: Record<string, string[]>;
 }
 

@@ -196,3 +196,21 @@ def test_chinese_typing_catches_up_without_rebuilding_markdown(app):
     expect(page.locator(".stream-typing-caret")).to_have_count(0)
     expect(text).to_contain_text("正在写入的末尾。" * 12)
     assert not page.evaluate("CSS.highlights.has('ginno-typing-pending')")
+
+
+def test_waiting_for_next_round_rotates_until_stream_resumes(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    turn = "waiting-phrase-fixture"
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    send_frame(page, sid, "tool.start", turn_id=turn, id="wait-tool", name="bash")
+    expect(page.get_by_text("Waiting for the next round", exact=True)).to_have_count(0)
+    send_frame(page, sid, "tool.end", turn_id=turn, id="wait-tool", name="bash", content="ok")
+    expect(page.get_by_text("Waiting for the next round", exact=True)).to_be_visible()
+    wait_phrase = page.get_by_text("Over to the model", exact=True)
+    expect(wait_phrase).to_be_visible(timeout=9000)
+    send_frame(page, sid, "token.delta", turn_id=turn, content="The next model output")
+    expect(page.get_by_text("The next model output", exact=True)).to_be_visible()
+    expect(wait_phrase).to_have_count(0)

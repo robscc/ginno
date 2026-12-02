@@ -68,20 +68,8 @@ _DEFAULT_SETTINGS = {
         "ask": ["Bash(*)", "bash(*)", "Write(*)", "Edit(*)", "write_file", "edit_file", "mcp_vault_write_*", "mcp_vault_edit_*", "mcp_vault_create_*", "mcp_vault_move_*"],
     },
     "hooks": {},
-    # Tool display labels: friendly names for tool call bubbles in the UI.
-    # Keys are raw tool names (e.g. "write_file"), values are display labels
-    # (e.g. "Writing file"; "|" separates several names, one is picked at random
-    # per call). MCP tools (mcp_{server}_{tool}) are auto-detected and
-    # shown as "Calling MCP: {server}" when no explicit mapping exists.
-    "tool_labels": {
-        "read_file": "Reading file",
-        "write_file": "Writing file",
-        "edit_file": "Editing file",
-        "glob_files": "Searching files",
-        "grep_files": "Searching content",
-        "bash": "Running command",
-        "parse_document": "Parsing document",
-    },
+    # User overrides for the localized tool labels shown in chat.
+    "tool_labels": {},
     # Context engineering (docs/design/world-state-plan.md). All keys have
     # safe defaults in world_state.context_settings(); values here override.
     "context": {
