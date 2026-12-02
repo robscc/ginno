@@ -286,3 +286,62 @@ def test_settings_bookmark_stays_aligned_after_preferences_load(settings_port, p
         section = "advanced" if anchor in {"experimental", "tool-labels"} else anchor
         expect(nav.locator(f'a[href="#{section}"]')).to_have_attribute("aria-current", "location")
         browser.close()
+
+
+def test_tool_labels_discover_new_tools_and_save_only_overrides(settings_port):
+    from playwright.sync_api import expect, sync_playwright
+
+    discovered = ["mcp_fixture_check", "future_tool"]
+    harness._api(settings_port, "PATCH", _SETTINGS, {"tool_labels": {"read_file": "My file label"}})
+
+    def catalog(route):
+        upstream = route.fetch()
+        assert upstream.ok
+        route.fulfill(json={"names": sorted(set(upstream.json()["names"] + discovered))})
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(locale="en-US")
+        page.route(f"**{_SETTINGS}/tool-labels", catalog)
+        page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}#tool-labels")
+        panel = page.locator("#tool-labels")
+        search = panel.get_by_role("searchbox")
+        search.fill("future_tool")
+        field = panel.get_by_role("textbox", name="future_tool", exact=True)
+        expect(field).to_have_value("future_tool")
+        field.fill("My future label|Another label")
+        field.press("Enter")
+        expect(panel.get_by_role("status")).to_have_text("Saved")
+        assert harness._api(settings_port, "GET", _SETTINGS)["tool_labels"] == {
+            "read_file": "My file label", "future_tool": "My future label|Another label",
+        }
+
+        discovered.append("future_second_tool")
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        search.fill("future_second_tool")
+        expect(panel.get_by_role("textbox", name="future_second_tool", exact=True)).to_have_value("future_second_tool")
+        search.fill("future_tool")
+        panel.get_by_role("button", name="Reset to default").click()
+        expect(field).to_have_value("future_tool")
+        assert harness._api(settings_port, "GET", _SETTINGS)["tool_labels"] == {"read_file": "My file label"}
+
+        search.fill("mcp_fixture_check")
+        expect(panel.get_by_role("textbox", name="mcp_fixture_check", exact=True)).to_have_value("Calling MCP: fixture")
+        page.get_by_role("combobox", name="Language").select_option("zh-CN")
+        search = panel.get_by_role("searchbox", name="搜索工具名或标签")
+        search.fill("repl")
+        expect(panel.get_by_role("textbox", name="repl", exact=True)).to_have_value("Code Mode")
+        search.fill("web_search")
+        expect(panel.get_by_role("textbox", name="web_search", exact=True)).to_have_value("联网搜索中")
+        search.fill("read_file")
+        expect(panel.get_by_role("textbox", name="read_file", exact=True)).to_have_value("My file label")
+        search.fill("manual_only_tool")
+        panel.get_by_role("textbox", name="工具名", exact=True).fill("manual_only_tool")
+        panel.get_by_role("textbox", name="显示名称（多个用 | 分隔，随机）").fill("Manual label")
+        panel.get_by_role("button", name="添加", exact=True).click()
+        manual = panel.get_by_role("textbox", name="manual_only_tool", exact=True)
+        expect(manual).to_have_value("Manual label")
+        panel.get_by_role("button", name="删除", exact=True).click()
+        expect(manual).to_have_count(0)
+        assert harness._api(settings_port, "GET", _SETTINGS)["tool_labels"] == {"read_file": "My file label"}
+        browser.close()

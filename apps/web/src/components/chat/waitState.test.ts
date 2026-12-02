@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { innerTail, isWaitingNextRound, tailLineVisible } from "./waitState";
+import { innerTail, isWaitingNextRound, nextRoundPhrase, tailLineVisible } from "./waitState";
 import type { Block } from "./blocks/types";
 
 // 最小块工厂：只填判据关心的字段（判据只读 kind/pending/status）。
@@ -127,5 +127,15 @@ describe("tailLineVisible（dev-swap 进度行的 sid 门控）", () => {
 
   it("非发起会话即使 dsTail 误传也只在尾部进度成立时点亮（dsOwn=false 不单独点亮）", () => {
     expect(tailLineVisible({ ...base, dsOwn: false, dsTail: false })).toBe(false);
+  });
+});
+
+
+describe("nextRoundPhrase", () => {
+  it("每五秒切换短语，长等待回到明确的状态提示", () => {
+    expect([0, 4, 5, 10, 15, 20, 29, 30, 70].map(nextRoundPhrase)).toEqual([
+      "waitNextRound", "waitNextRound", "waitNextRoundReply", "waitNextRoundBlink",
+      "waitNextRoundQuiet", "waitNextRound", "waitNextRoundReply", "waitNextRoundLong", "waitNextRoundLong",
+    ]);
   });
 });

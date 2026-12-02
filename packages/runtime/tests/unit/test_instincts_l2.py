@@ -248,6 +248,34 @@ def test_observer_state_and_analyze_endpoints(isolated_l2, monkeypatch):
     assert st2["offset"] == 3 and st2["fresh"] == 0
 
 
+async def test_observer_failure_only_retries_unprocessed_observations(isolated_l2, monkeypatch):
+    _enable_observer(monkeypatch)
+    rule = json.dumps({"is_rule": True, "trigger": "Reporting results", "behavior": "Use short sentences"})
+    replies = iter([rule, "invalid model reply", rule, '{"is_rule":false}'])
+
+    class Model:
+        async def ainvoke(self, messages):
+            from langchain_core.messages import AIMessage
+
+            return AIMessage(content=[{"type": "text", "text": next(replies)}])
+
+    monkeypatch.setattr(obs_mod, "build_model", lambda *_: Model())
+    for _ in range(3):
+        observe({"type": "user_correction", "before": "before", "after": "after"})
+
+    failed = await obs_mod.run_observer(force=True)
+    assert failed["ok"] is False
+    assert failed["processed"] == 1 and failed["created"] == 1
+    state = obs_mod._load_state()
+    assert state["offset"] == 1 and state["last_error"] == failed["error"]
+    assert "valid rule" in failed["error"]
+
+    success = await obs_mod.run_observer(force=True)
+    assert success == {"ok": True, "processed": 2, "created": 0, "reinforced": 1, "error": ""}
+    state = obs_mod._load_state()
+    assert state["offset"] == 3 and state["last_error"] == ""
+
+
 async def test_observer_vague_correction_not_rule(isolated_l2, monkeypatch):
     _enable_observer(monkeypatch)
     _fake_model(monkeypatch, {"is_rule": False})

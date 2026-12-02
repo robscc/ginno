@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { getCodeModeRun, type CodeModeRunDetail } from "@/lib/api/sessions";
+import { toolLabel } from "@/lib/toolLabels";
 import { activeCodeModeStep, mergeCodeModeSteps } from "../codeModeStream";
 import { DiffView } from "./diffView";
 import { ToolRow, ToolRowHeader, ToolRowStatus, toolRowMetaClass } from "./ToolRow";
@@ -103,7 +104,7 @@ export function CodeModeBlock({ block, sessionId }: {
     : pending ? detailResult : block.content;
   return (
     <ToolRow data-code-mode-run={runId ?? ""} state={status}>
-      <ToolRowHeader label={t("title")} expanded={open} aria-controls={detailsId} onClick={() => setOpen(value => !value)}>
+      <ToolRowHeader label={toolLabel(block.name)} expanded={open} aria-controls={detailsId} onClick={() => setOpen(value => !value)}>
         <ToolRowStatus state={status} decorative />
         <span className={toolRowMetaClass}>{t(status)}</span>
       </ToolRowHeader>

@@ -2,7 +2,7 @@
   "tools": {
     "ui": {
       "title": "Tool Labels",
-      "description": "Customize the display names of tool-call bubbles. MCP tools (starting with <code>mcp_</code>) default to “Calling MCP: {mcpDefault}” when not configured. Separate several names with <code>|</code> (e.g. “Writing file|Saving file”) — one is picked at random per call.",
+      "description": "New tools appear here automatically. Edit a label and press Enter or leave the field to save. Use <code>|</code> for alternatives, such as “Writing file|Saving file”.",
       "delete": "Delete",
       "newKeyPlaceholder": "Tool name",
       "newValPlaceholder": "Display name (several with |, random)",
@@ -10,7 +10,12 @@
       "alreadyExists": "“{key}” already exists",
       "saved": "Saved",
       "saveFailed": "Failed to save",
-      "loadFailed": "Failed to load"
+      "loadFailed": "Failed to load",
+      "search": "Find tools or labels",
+      "noMatches": "No matching tools.",
+      "reset": "Reset to default",
+      "retry": "Retry",
+      "catalogFailed": "Could not refresh the tool list. Available labels are shown below."
     }
   },
   "settings": {

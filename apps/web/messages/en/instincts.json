@@ -31,17 +31,20 @@
       "followMain": "follows main model",
       "noModel": "no model available",
       "threshold": "thresholds: corrections ≥{c} · others ≥{n}",
-      "error": "Last error"
+      "error": "Last error",
+      "legacyError": "The previous model reply had an invalid format. Select Analyze now to retry."
     },
     "loadFail": "Load failed (sidecar down?)",
     "empty": "Nothing yet — 3 denials of the same pattern or 3 user corrections auto-generate a pending rule",
     "edit": "Edit",
-    "delete": "Delete (soft; find under pruned filter)",
+    "delete": "Move to Pruned",
     "filter": {
       "all": "All statuses",
       "pending": "Pending",
       "active": "Active",
-      "pruned": "Pruned"
+      "pruned": "Pruned",
+      "label": "Rule status",
+      "current": "Current rules"
     },
     "status": {
       "pending": "Pending",
@@ -101,6 +104,12 @@
     "exportDone": "Exported {n} rules",
     "importDone": "Imported: {a} added, {u} updated, {s} skipped",
     "importFail": "Import failed",
-    "promoteBadge": "evolvable"
+    "promoteBadge": "evolvable",
+    "analyzeError": "Analysis failed. {error}",
+    "deletePermanently": "Delete permanently",
+    "confirmDelete": "Permanently delete the rule “{trigger}”? This cannot be undone.",
+    "pruned": "Rule moved to Pruned.",
+    "deleted": "Rule deleted.",
+    "deleteFailed": "Could not delete the rule. Try again."
   }
 }

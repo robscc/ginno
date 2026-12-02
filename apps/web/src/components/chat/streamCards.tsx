@@ -11,7 +11,7 @@ import { agentHex } from "@/lib/theme";
 import { relTime } from "@/lib/utils";
 import { useTranslations } from "next-intl";
 import { InnerBlocks, RefBlocks, subagentStatusMeta, SubagentKindBadges, useStatusLabel, type Block } from "@/components/chat/blocks";
-import { innerTail, isWaitingNextRound, tailLineVisible } from "./waitState";
+import { innerTail, isWaitingNextRound, nextRoundPhrase, tailLineVisible } from "./waitState";
 import { useDevSwapProgress } from "@/lib/useDevSwapProgress";
 import { expectationFor, waitLineData, fmtClock } from "@/lib/devswap/stats";
 import { copyText } from "./copyText";
@@ -349,26 +349,18 @@ const hasInner = blocks.some((b) => b.kind !== "ref" && b.kind !== "turn_meta");
 const waitingNextRound = !compacting && isWaitingNextRound(blocks, streaming, parkedTurn);
 const connLost = connState === "reconnecting" || connState === "offline";
 const tail = innerTail(blocks);
-// 秒表计「尾部静默了多久」：任何流事件改动尾部（tail 引用变化）即归零，静默
-// 期每秒 +1——数字在走本身就是「没卡住」的信号。
+// 每段等待单独计时，短语每隔几秒更新，秒数和短语分开渲染。
 const [waitElapsed, setWaitElapsed] = useState(0);
 useEffect(() => {
   setWaitElapsed(0);
-}, [tail]);
-useEffect(() => {
-  if (!waitingNextRound) return;
-  const timer = setInterval(() => setWaitElapsed((e) => e + 1), 1000);
+  if (!waitingNextRound || connLost) return;
+  const started = performance.now();
+  const timer = setInterval(() => setWaitElapsed(Math.floor((performance.now() - started) / 1000)), 1000);
   return () => clearInterval(timer);
-}, [waitingNextRound]);
-const waitText = useMemo(() => {
-  // 断线时事件根本到不了，
-  // 秒表空转会让人误以为在等下一轮。
-  if (connLost)
-    return connState === "offline"
-      ? tc("stream.connLostOffline")
-      : tc("stream.connLostReconnecting");
-  return tc("stream.waitNextRound", { seconds: waitElapsed });
-}, [connLost, connState, waitElapsed, tc]);
+}, [waitingNextRound, connLost, tail]);
+const waitText = connLost
+  ? tc(connState === "offline" ? "stream.connLostOffline" : "stream.connLostReconnecting")
+  : tc(`stream.${nextRoundPhrase(waitElapsed)}`);
 
 // ── dev-swap 进度倒计时（dev-swap-progress-design.md §4）───────────────────
 // /dev-swap 是后台任务：发起 turn 秒结，进度行不能依赖 streaming——run 进行
@@ -526,12 +518,17 @@ return (
                 </div>
                 <span
                   key={tailLabel}
-                  className={`animate-fade-in text-xs ${
+                  className={`text-xs motion-safe:animate-fade-in ${
                     tailAmber ? "text-amber-600 dark:text-amber-400" : "text-muted"
                   }`}
                 >
                   {tailLabel}
                 </span>
+                {waitingNextRound && !connLost && !dsLabelOn && (
+                  <span className="text-xs tabular-nums text-faint">
+                    {tc("stream.waitNextRoundTime", { seconds: waitElapsed })}
+                  </span>
+                )}
                 </div>
               </div>
             )}

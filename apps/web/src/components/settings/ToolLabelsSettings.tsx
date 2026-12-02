@@ -1,164 +1,242 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { RotateCcw, Trash2 } from "lucide-react";
+import type { Locale } from "@/i18n/config";
 import * as api from "@/lib/runtime";
+import {
+  defaultToolLabel, readToolLabelOverrides, refreshToolLabels, toolLabelDefaults,
+} from "@/lib/toolLabels";
 import { SettingsCard, SettingsGroup } from "./GeneralSettingsLayout";
 import styles from "./GeneralSettingsLayout.module.css";
-import { DEFAULT_TOOL_LABELS, refreshToolLabels } from "@/lib/toolLabels";
+
+function normalizedLabel(value: string): string {
+  return value.split("|").map((part) => part.trim()).filter(Boolean).join("|");
+}
 
 export function ToolLabelsSettings() {
-  // 面板界面文案走 tools.ui 域（工具标签数据本体在 P0 的 tool.labels，勿混用）
   const t = useTranslations("tools.ui");
-  const [labels, setLabels] = useState<Record<string, string>>({});
+  const locale = useLocale() as Locale;
+  const [overrides, setOverrides] = useState<Record<string, string> | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [names, setNames] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [msg, setMsg] = useState("");
   const [newKey, setNewKey] = useState("");
   const [newVal, setNewVal] = useState("");
+  const saves = useRef(new Map<string, { value: string | null; promise: Promise<boolean> }>());
 
   useEffect(() => {
-    api
-      .getSettings()
-      .then((s) => {
-        // Show built-in defaults merged with any user overrides so every
-        // label is visible/editable even on pre-existing settings files.
-        const user = (s.tool_labels as Record<string, string>) || {};
-        setLabels({ ...DEFAULT_TOOL_LABELS, ...user });
-      })
-      .catch(() => setMsg(t("loadFailed")));
-  }, [t]);
+    let active = true;
+    api.getSettings().then((settings) => {
+      if (settings.parseError) throw new Error("settings unavailable");
+      if (active) setOverrides(readToolLabelOverrides(settings.tool_labels));
+    }).catch(() => {
+      if (active) setLoadFailed(true);
+    });
+    return () => { active = false; };
+  }, [loadAttempt]);
 
-  // IME（拼音等）合成期间每次按键都触发 onChange；若直接落盘会并发保存
-  // 互相覆盖，且可能把拼音中间态写进配置。输入只改本地 state，去抖后落盘。
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveSeq = useRef(0);
-  const composing = useRef(false);
-
-  async function save(next: Record<string, string>) {
-    // 串行化：序号过期的旧保存不再刷 UI / 拉取，避免交错覆盖
-    const seq = ++saveSeq.current;
-    try {
-      await api.patchSettings({ tool_labels: next });
-      if (seq !== saveSeq.current) return;
-      await refreshToolLabels();
-      setMsg(t("saved"));
-      setTimeout(() => setMsg(""), 2000);
-    } catch {
-      setMsg(t("saveFailed"));
+  useEffect(() => {
+    let active = true;
+    let pending = false;
+    async function refreshNames() {
+      if (pending || document.visibilityState === "hidden") return;
+      pending = true;
+      try {
+        const discovered = await api.getToolLabelNames();
+        if (active) {
+          setNames((previous) => previous.length === discovered.length
+            && previous.every((name, index) => name === discovered[index]) ? previous : discovered);
+          setCatalogFailed(false);
+        }
+      } catch {
+        if (active) setCatalogFailed(true);
+      } finally {
+        pending = false;
+      }
     }
-  }
-
-  function scheduleSave(next: Record<string, string>, immediate = false) {
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    const flush = () => {
-      saveTimer.current = null;
-      if (composing.current) return; // 拼音选字过程中不落盘
-      save(next);
+    void refreshNames();
+    const timer = window.setInterval(refreshNames, 5000);
+    window.addEventListener("focus", refreshNames);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshNames);
     };
-    if (immediate) flush();
-    else saveTimer.current = setTimeout(flush, 600);
+  }, []);
+
+  async function save(key: string, value: string | null): Promise<boolean> {
+    if (!overrides) return false;
+    const previous = saves.current.get(key);
+    if (previous?.value === value) return previous.promise;
+    if (!previous && (Object.hasOwn(overrides, key) ? overrides[key] : null) === value) return true;
+
+    const promise = Promise.resolve(previous?.promise).then(async () => {
+      setMsg("");
+      try {
+        await api.patchSettings({ tool_label_changes: { [key]: value } });
+        setOverrides((current) => {
+          if (value !== null) return { ...current, [key]: value };
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+        setMsg(t("saved"));
+        void refreshToolLabels();
+        return true;
+      } catch {
+        setMsg(t("saveFailed"));
+        return false;
+      } finally {
+        if (saves.current.get(key)?.promise === promise) saves.current.delete(key);
+      }
+    });
+    saves.current.set(key, { value, promise });
+    return promise;
   }
 
-  function blurFlush() {
-    if (saveTimer.current) scheduleSave(labels, true);
+  function clearDraft(key: string, submitted: string | undefined) {
+    setDrafts((current) => {
+      if (!Object.hasOwn(current, key) || current[key] !== submitted) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
   }
 
-  function updateLabel(key: string, value: string) {
-    const next = { ...labels, [key]: value };
-    setLabels(next); // 输入框立即反映，不等网络往返
-    scheduleSave(next);
+  async function commitDraft(key: string) {
+    if (!Object.hasOwn(drafts, key)) return;
+    const draft = drafts[key];
+    const label = normalizedLabel(draft);
+    if (await save(key, label || null)) clearDraft(key, draft);
   }
 
-  function removeLabel(key: string) {
-    const next = { ...labels };
-    delete next[key];
-    scheduleSave(next, true);
-  }
-
-  function addLabel() {
-    const k = newKey.trim();
-    const v = newVal.trim();
-    if (!k || !v) return;
-    if (labels[k]) {
-      setMsg(t("alreadyExists", { key: k }));
+  async function addLabel() {
+    const key = newKey.trim();
+    const label = normalizedLabel(newVal);
+    if (!key || !label) return;
+    if (allNames.has(key)) {
+      setMsg(t("alreadyExists", { key }));
       return;
     }
-    const next = { ...labels, [k]: v };
-    setLabels(next);
-    scheduleSave(next, true);
-    setNewKey("");
-    setNewVal("");
+    if (await save(key, label)) {
+      setNewKey((current) => current === newKey ? "" : current);
+      setNewVal((current) => current === newVal ? "" : current);
+    }
   }
 
-  const entries = Object.entries(labels).sort(([a], [b]) => a.localeCompare(b));
-
-  const description = t.rich("description", {
-    code: (chunks) => <code className="text-muted">{chunks}</code>,
-    // ICU 模板里不便直写花括号，作为参数注入字面量 "{server}"
-    mcpDefault: "{server}",
+  const discovered = new Set([...Object.keys(toolLabelDefaults(locale)), ...names]);
+  const allNames = new Set([...discovered, ...Object.keys(overrides ?? {})]);
+  const search = query.trim().toLocaleLowerCase(locale);
+  const entries = [...allNames].sort().filter((key) => {
+    const label = overrides && Object.hasOwn(overrides, key) ? overrides[key] : defaultToolLabel(key, locale);
+    return key.toLocaleLowerCase(locale).includes(search) || label.toLocaleLowerCase(locale).includes(search);
   });
+
+  const description = t.rich("description", { code: (chunks) => <code className="text-muted">{chunks}</code> });
 
   return (
     <SettingsGroup id="tool-labels" title={t("title")} description={description} subsection>
       <SettingsCard>
         <div className={styles.block}>
-          {/* Existing labels */}
-          <div className="space-y-2">
-            {entries.map(([key, val]) => (
-              <div key={key} className="flex items-center gap-2">
-                <code className="w-24 sm:w-36 shrink-0 truncate text-xs text-muted" title={key}>
-                  {key}
-                </code>
-                <span className="text-faint">→</span>
-                <input
-                  className="field min-w-0 flex-1 !py-1 text-xs"
-                  value={val}
-                  onChange={(e) => updateLabel(key, e.target.value)}
-                  onCompositionStart={() => (composing.current = true)}
-                  onCompositionEnd={() => (composing.current = false)}
-                  onBlur={blurFlush}
-                />
-                <button
-                  onClick={() => removeLabel(key)}
-                  className="shrink-0 rounded px-1.5 py-0.5 text-xs text-faint hover:bg-card2 hover:text-txt"
-                  title={t("delete")}
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
+          <input
+            type="search"
+            className="field mb-3 w-full"
+            aria-label={t("search")}
+            placeholder={t("search")}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {loadFailed && (
+            <div className="mb-2 text-xs text-muted" role="status">
+              {t("loadFailed")}{" "}
+              <button type="button" className="underline" onClick={() => {
+                setLoadFailed(false);
+                setLoadAttempt((attempt) => attempt + 1);
+              }}>{t("retry")}</button>
+            </div>
+          )}
+          {catalogFailed && <p className="mb-2 text-xs text-muted">{t("catalogFailed")}</p>}
+          <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+            {entries.length === 0 && <p className="py-2 text-xs text-muted">{t("noMatches")}</p>}
+            {entries.map((key) => {
+              const custom = overrides && Object.hasOwn(overrides, key) ? overrides[key] : undefined;
+              const fallback = defaultToolLabel(key, locale);
+              const draft = Object.hasOwn(drafts, key) ? drafts[key] : undefined;
+              const action = discovered.has(key) ? "reset" : "delete";
+              const Icon = action === "reset" ? RotateCcw : Trash2;
+              return (
+                <div key={key} className="flex items-center gap-2">
+                  <code className="w-24 shrink-0 truncate text-xs text-muted sm:w-36" title={key}>{key}</code>
+                  <input
+                    className="field min-w-0 flex-1 !py-1 text-xs"
+                    aria-label={key}
+                    placeholder={fallback}
+                    value={draft ?? custom ?? fallback}
+                    disabled={!overrides}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setDrafts((current) => ({ ...current, [key]: value }));
+                    }}
+                    onBlur={() => void commitDraft(key)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                        void commitDraft(key);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="shrink-0 rounded p-1 text-faint hover:bg-card2 hover:text-txt disabled:invisible"
+                    title={t(action)}
+                    aria-label={t(action)}
+                    disabled={custom === undefined && draft === undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={async () => {
+                      if (await save(key, null)) clearDraft(key, draft);
+                    }}
+                  >
+                    <Icon size={12} aria-hidden />
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
-          {/* Add new */}
           <div className="mt-4 flex items-center gap-2">
             <input
-              className="field !w-24 sm:!w-36 shrink-0 !py-1 text-xs"
+              className="field !w-24 shrink-0 !py-1 text-xs sm:!w-36"
               placeholder={t("newKeyPlaceholder")}
+              aria-label={t("newKeyPlaceholder")}
               value={newKey}
               onChange={(e) => setNewKey(e.target.value)}
             />
-            <span className="text-faint">→</span>
             <input
               className="field min-w-0 flex-1 !py-1 text-xs"
               placeholder={t("newValPlaceholder")}
+              aria-label={t("newValPlaceholder")}
               value={newVal}
               onChange={(e) => setNewVal(e.target.value)}
-              // IME guard (same as the composer): Enter commits a CJK
-              // candidate first and must not add mid-composition.
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  addLabel();
-                }
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) void addLabel();
               }}
             />
             <button
-              onClick={addLabel}
-              className="shrink-0 rounded-lg border border-violet/40 px-2.5 py-1 text-xs text-violet hover:bg-violet/10"
+              type="button"
+              onClick={() => void addLabel()}
+              disabled={!overrides || !newKey.trim() || !newVal.trim()}
+              className="shrink-0 rounded-lg border border-violet/40 px-2.5 py-1 text-xs text-violet hover:bg-violet/10 disabled:opacity-45"
             >
               {t("add")}
             </button>
           </div>
 
-          {msg && <div className="mt-3 text-xs text-muted">{msg}</div>}
+          {msg && <div role="status" className="mt-3 text-xs text-muted">{msg}</div>}
         </div>
       </SettingsCard>
     </SettingsGroup>
