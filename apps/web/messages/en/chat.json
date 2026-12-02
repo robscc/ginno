@@ -242,6 +242,21 @@
       "emptyReply": "(empty reply)",
       "fallbackAgent": "Agent"
     },
+    "compaction": {
+      "progress": "Conversation compaction progress",
+      "summarizing": "Summarize history",
+      "writing": "Save summary",
+      "step": "Step {step} of 2. {label}",
+      "elapsed": "Elapsed {time}",
+      "summarizingHint": "Earlier messages are summarized. The latest turns are kept as written.",
+      "writingHint": "The summary is ready and is being saved to this conversation.",
+      "longWaitHint": "You can write a draft or switch conversations while compaction continues.",
+      "draftHint": "You can write a draft and send it after compaction.",
+      "reconnecting": "Reconnecting to check compaction…",
+      "reconnectHint": "The current stage will appear when the connection is restored.",
+      "collapse": "Collapse progress",
+      "expand": "Expand progress"
+    },
     "turnId": {
       "title": "turn {id} (click to copy, for locating logs)",
       "copied": "copied"

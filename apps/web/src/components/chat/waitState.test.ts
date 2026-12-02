@@ -89,12 +89,11 @@ describe("isWaitingNextRound", () => {
 });
 
 describe("tailLineVisible（dev-swap 进度行的 sid 门控）", () => {
-  // 基线：流式中、无连接中断、无瞬态覆盖、非 dev-swap 发起会话、非尾部进度。
+  // 基线：流式中、无连接中断、非 dev-swap 发起会话、非尾部进度。
   const base = {
     streaming: true,
     connLost: false,
     waitingNextRound: false,
-    hasStatusOverride: false,
     dsOwn: false,
     dsTail: false,
   };
@@ -115,10 +114,6 @@ describe("tailLineVisible（dev-swap 进度行的 sid 门控）", () => {
 
   it("连接中断 → 点亮（改报断线文案）", () => {
     expect(tailLineVisible({ ...base, connLost: true })).toBe(true);
-  });
-
-  it("瞬态覆盖（压缩中…）→ 点亮", () => {
-    expect(tailLineVisible({ ...base, hasStatusOverride: true })).toBe(true);
   });
 
   it("发起会话尾部进度行（dsTail，turn 已结束仍挂）→ 点亮", () => {

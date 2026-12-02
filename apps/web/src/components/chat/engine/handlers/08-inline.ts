@@ -4,6 +4,8 @@
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { ensureLive, markDelivered, mutateLive, stripFromLive } from "../liveBubble";
+import { compactionOutcome } from "../../compactionState";
+import { mid } from "../../streamCore";
 
 export function onDeliverReport(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // @session 投递回执（at-session-design §5.1）：系统提示条，非气泡——
@@ -40,8 +42,20 @@ export function onNotice(ctx: EngineCtx, sid: string, ev: ServerEvent) {
         ? { ...m, status: "failed" as const, failReason: "compacting" } : m,
     );
   }
+  const text = ctx.i18nRef.current.evText(ev, (ev.message as string) || "");
+  const outcome = compactionOutcome(ev);
+  if (outcome) {
+    const id = typeof ev.turn_id === "string" && ev.turn_id ? `compact-receipt-${ev.turn_id}` : mid();
+    const rows = ctx.storeRef.current[sid] ?? [];
+    if (!rows.some((row) => row.id === id)) {
+      ctx.storeRef.current[sid] = [...rows, {
+        id, role: "system", blocks: [{ kind: "context", text, compactionOutcome: outcome }],
+      }];
+    }
+    return;
+  }
   markDelivered(ctx, sid);
-  let _txt = ctx.i18nRef.current.evText(ev, (ev.message as string) || "");
+  if (ev.i18n_key === "stream.compact_started" && ctx.compactionRef.current[sid]) return;
   // 瞬态模型错误提示（auto_retry / model_error_backoff）——包成 code
   // span + ⚠️，气泡里呈现为琥珀色等宽小条而不是混入正文的普通文本
   // （用户反馈样式不显眼）。model_error_backoff 于 2026-11-08 并入：
@@ -66,13 +80,13 @@ export function onNotice(ctx: EngineCtx, sid: string, ev: ServerEvent) {
       lastB && (lastB.kind === "text" || lastB.kind === "thinking") && lastB.text
         ? "\n\n"
         : "";
-    const chunk = `${sep}\`⚠️ ${_txt}\``;
+    const chunk = `${sep}\`⚠️ ${text}\``;
     ctx.retryNoticeRef.current[sid] = chunk;
     mutateLive(ctx, sid, { event: "token.delta", content: chunk });
     return;
   }
   mutateLive(ctx, sid, {
     event: "token.delta",
-    content: _txt,
+    content: text,
   });
 }

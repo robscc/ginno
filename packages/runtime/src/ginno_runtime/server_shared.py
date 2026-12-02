@@ -457,7 +457,7 @@ _TURN_IMAGE_BASELINE: dict[str, dict[str, float]] = {}
 
 # Active compaction phases, including the history write, for turn.state probes.
 # Compaction owns registration and removes its entry when it settles.
-_COMPACTING: dict[str, dict[str, str]] = {}
+_COMPACTING: dict[str, dict[str, str | float]] = {}
 
 # Steering stash (docs/steering-design.md §3.2): messages the user sent while a
 # turn was running, held here until the next `agent` superstep absorbs them.

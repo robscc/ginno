@@ -242,6 +242,21 @@
       "emptyReply": "（空回复）",
       "fallbackAgent": "Agent"
     },
+    "compaction": {
+      "progress": "对话压缩进度",
+      "summarizing": "整理历史",
+      "writing": "保存摘要",
+      "step": "第 {step} 步，共 2 步。{label}",
+      "elapsed": "已等 {time}",
+      "summarizingHint": "较早的消息将整理为摘要，最近几轮保留原文。",
+      "writingHint": "摘要已生成，正在写入这段对话。",
+      "longWaitHint": "可以先写草稿，或切换会话，压缩会继续。",
+      "draftHint": "可以先写草稿，压缩完成后再发送。",
+      "reconnecting": "正在重连并同步压缩状态……",
+      "reconnectHint": "连接恢复后会显示当前步骤。",
+      "collapse": "收起进度",
+      "expand": "展开进度"
+    },
     "turnId": {
       "title": "turn {id}（点击复制，用于定位日志）",
       "copied": "已复制"

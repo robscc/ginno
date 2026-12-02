@@ -104,7 +104,7 @@
 
 | 事件 | 处理语义 | 状态副作用 |
 |---|---|---|
-| session.state_changed | P1 状态机：compacting 置位 / idle 解除（按事件内 session_id） | compactStageRef；syncDisplay |
+| session.state_changed | P1 状态机：compacting 置位 / idle 解除（按事件内 session_id） | compactionRef；syncDisplay |
 | runtime.devswap_progress | 热切换阶段事件推模块级总线（非本会话帧，不 markDelivered） | pushDevSwapRun |
 | runtime.lastwords_pending | 遗言恢复决策卡（常驻 + 恢复/忽略按钮真调 API）+ OS 通知（askUser 类即时弹） | pushNotice(kind:lastwords,duration:0)；notifyNative(askUser)；resume/dismissLastwords |
 | runtime.lastwords_restored | 恢复回执收件箱条目（跳回原会话） | pushNotice(kind:lastwords) |
@@ -144,8 +144,8 @@
 |---|---|---|
 | context.updated | 挂载规则与全局记忆进入上下文动态。其余可见变化保留 context 行 | 活动记录。正文变更时 syncDisplay |
 | context.microcompacted | 旧工具输出清理进入上下文动态 | 活动记录 |
-| context.compacting | 按运行时阶段显示压缩状态，收到 done / context.compacted 后清除，turn.state 恢复当前阶段 | compactStageRef |
-| context.compacted | 压缩完成记录进入上下文动态，清除压缩进度 | 活动记录 / compactStageRef |
+| context.compacting | 双段光轨使用运行时阶段和开始时间。done 清除状态，turn.state 恢复阶段与已等时长 | compactionRef |
+| context.compacted | 自动压缩完成记录进入上下文动态，清除压缩进度 | 活动记录 / compactionRef |
 | history.cleared | /clear：本地 transcript 整体丢弃 + 流状态复位 | store=[]；live/streamAgent/busy/orphan/retryNotice refs |
 
 ## 12-usage（1）— handlers/12-usage.ts

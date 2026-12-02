@@ -67,7 +67,9 @@ async def test_registry_reports_summary_and_write_phases(isolated_home, monkeypa
     monkeypatch.setattr(model, "_agenerate", summary)
     monkeypatch.setattr(session["graph"], "aupdate_state", update)
     assert await maybe_compact_history(session, config) is not None
-    assert published == [{"stage": "summarizing"}, {"stage": "writing"}, {"stage": "done"}]
+    assert [frame["stage"] for frame in published] == ["summarizing", "writing", "done"]
+    assert len({frame["started_at"] for frame in published}) == 1
+    assert published[0]["started_at"] > 0
     assert [sid in report["compacting"] for report in snapshots] == [True, True, False]
     for report in snapshots:
         assert all(session["id"] != sid for session in report["sessions"])

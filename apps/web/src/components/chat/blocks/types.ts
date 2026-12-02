@@ -83,6 +83,7 @@ export type Block =
   // 事件契约（i18n-design.md §3）：runtime 可附 i18n_key（dot 路径）+ params，
   // 渲染时翻译（ContextBlocks）；历史重放只有成品 text，原样直显。
   | { kind: "context"; text: string;
+      compactionOutcome?: import("../compactionState").CompactionOutcome;
       i18n_key?: string; params?: Record<string, string | number> }
   // turn 级耗时+token（turn 右下角小字）：engine 收尾写 session turns.jsonl，
   // history 投影按 bubble 内最后一条 AIMessage id 对齐；live 值由前端计时/

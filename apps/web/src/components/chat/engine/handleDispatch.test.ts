@@ -161,7 +161,7 @@ function makeBag(overrides: AnyRec = {}): Bag {
     proposeRef: ref<AnyRec>({}),
     busyBySessionRef: ref<AnyRec>({}),
     serverRunningRef: ref<AnyRec>({}),
-    compactStageRef: ref<AnyRec>({}),
+    compactionRef: ref<AnyRec>({}),
     streamAgentRef: ref<AnyRec>({}),
     orphanStreamRef: ref<AnyRec>({}),
     adoptedTurnRef: ref<AnyRec>({}),
@@ -559,7 +559,7 @@ const DISPATCH_TABLE: CaseSpec[] = [
   {
     event: "session.state_changed", desc: "compacting 镜像置位",
     ev: { session_id: SID, state: "compacting" },
-    probe: (b) => expect(refOf(b, "compactStageRef")).toBe("summarizing"),
+    probe: (b) => expect(refOf(b, "compactionRef")).toMatchObject({ stage: "summarizing" }),
   },
 
   // —— runtime 生命周期 ——
@@ -694,15 +694,15 @@ const DISPATCH_TABLE: CaseSpec[] = [
   {
     event: "context.compacting", desc: "置压缩镜像 + 阶段",
     ev: { stage: "summarizing", pct: 10 },
-    probe: (b) => expect(refOf(b, "compactStageRef")).toBe("summarizing"),
+    probe: (b) => expect(refOf(b, "compactionRef")).toMatchObject({ stage: "summarizing" }),
   },
   {
     event: "context.compacted", desc: "压缩完成关闭进度，正文不追加消息",
-    seed: (b) => setRef(b, "compactStageRef", SID, "writing"),
+    seed: (b) => setRef(b, "compactionRef", SID, { stage: "writing", startedAtMs: 20_000 }),
     ev: { compacted_messages: 639, turn_id: "compact-complete" },
     probe: (b) => {
       expect(rows(b)).toHaveLength(0);
-      expect(refOf(b, "compactStageRef")).toBeNull();
+      expect(refOf(b, "compactionRef")).toBeNull();
     },
   },
   {
@@ -1087,17 +1087,17 @@ describe("③ 压缩阶段", () => {
     handle(bag.ctx, SID, { event: "context.compacting", stage: "summarizing", pct: 8, predicted_s: 30 });
     handle(bag.ctx, SID, { event: "notice", message: "x" });
     handle(bag.ctx, SID, { event: "keepalive" });
-    expect(refOf(bag, "compactStageRef")).toBe("summarizing");
+    expect(refOf(bag, "compactionRef")).toMatchObject({ stage: "summarizing" });
     handle(bag.ctx, SID, { event: "context.compacting", stage: "writing" });
-    expect(refOf(bag, "compactStageRef")).toBe("writing");
+    expect(refOf(bag, "compactionRef")).toMatchObject({ stage: "writing" });
   });
 
   it("重连恢复保存阶段，后续探针可以补上丢失的完成帧", () => {
     const bag = makeBag();
     handle(bag.ctx, SID, { event: "turn.state", running: false, compacting: true, compaction_stage: "writing" });
-    expect(refOf(bag, "compactStageRef")).toBe("writing");
+    expect(refOf(bag, "compactionRef")).toMatchObject({ stage: "writing" });
     handle(bag.ctx, SID, { event: "turn.state", running: false, compacting: false });
-    expect(refOf(bag, "compactStageRef")).toBeNull();
+    expect(refOf(bag, "compactionRef")).toBeNull();
   });
 
   it("另一个窗口抢发被服务端拒绝时保留可重试消息", () => {
@@ -1108,11 +1108,40 @@ describe("③ 压缩阶段", () => {
     expect(rows(bag).find((m) => m.id === "u")).toMatchObject({ status: "failed", failReason: "compacting" });
   });
 
+  it("matches phase updates and final events to the same operation", () => {
+    const bag = makeBag();
+    handle(bag.ctx, SID, { event: "context.compacting", stage: "summarizing", started_at: 20 });
+    handle(bag.ctx, SID, { event: "context.compacting", stage: "writing", started_at: 20 });
+    handle(bag.ctx, SID, { event: "context.compacting", stage: "done", started_at: 10 });
+    expect(refOf(bag, "compactionRef")).toEqual({ stage: "writing", startedAtMs: 20_000 });
+    handle(bag.ctx, SID, { event: "turn.state", running: false, compacting: true, compaction_stage: "summarizing", compaction_started_at: 20 });
+    expect(refOf(bag, "compactionRef")).toEqual({ stage: "writing", startedAtMs: 20_000 });
+    handle(bag.ctx, SID, { event: "turn.state", running: false, compacting: true, compaction_stage: "summarizing", compaction_started_at: 30 });
+    expect(refOf(bag, "compactionRef")).toEqual({ stage: "summarizing", startedAtMs: 30_000 });
+  });
+
+  it.each(["saved", "skipped", "failed"])("renders a single %s receipt without starting another live turn", (outcome) => {
+    const bag = makeBag();
+    handle(bag.ctx, SID, { event: "context.compacting", stage: "summarizing", started_at: 20 });
+    handle(bag.ctx, SID, { event: "notice", i18n_key: "stream.compact_started", turn_id: "compact" });
+    handle(bag.ctx, SID, { event: "message.end", turn_id: "compact" });
+    expect(refOf(bag, "compactionRef")).toMatchObject({ stage: "summarizing" });
+    expect(rows(bag)).toHaveLength(0);
+    handle(bag.ctx, SID, { event: "context.compacting", stage: "done", started_at: 20 });
+    const receipt = { event: "notice", turn_id: "compact", compaction_outcome: outcome, message: "fixture receipt" };
+    handle(bag.ctx, SID, receipt);
+    handle(bag.ctx, SID, receipt);
+    expect(rows(bag)).toHaveLength(1);
+    expect(rows(bag)[0]).toMatchObject({ role: "system", blocks: [{ kind: "context", text: "fixture receipt", compactionOutcome: outcome }] });
+    expect(refOf(bag, "liveBySessionRef")).toBeFalsy();
+    expect(refOf(bag, "compactionRef")).toBeNull();
+  });
+
   it("压缩完成即清除阶段", () => {
     const bag = makeBag();
     handle(bag.ctx, SID, { event: "context.compacting", stage: "summarizing" });
     handle(bag.ctx, SID, { event: "context.compacting", stage: "done" });
-    expect(refOf(bag, "compactStageRef")).toBeNull();
+    expect(refOf(bag, "compactionRef")).toBeNull();
   });
 });
 

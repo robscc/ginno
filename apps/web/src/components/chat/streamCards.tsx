@@ -280,7 +280,7 @@ agent,
 agentName,
 blocks,
 streaming,
-statusOverride,
+compacting,
 turnId,
 failed,
 ts,
@@ -300,8 +300,8 @@ agentName?: string;
 subagentTypeName?: string;
 blocks: Block[];
 streaming?: boolean;
-/** Active compaction phase, shown once inside the bubble. */
-statusOverride?: string | null;
+/** The composer shows the live stage during history compaction. */
+compacting?: boolean;
 turnId?: string;
 failed?: boolean;
 // 完成态相对时间的源（unix 秒，message.end 时盖戳，见 handle.ts）：无 ts
@@ -346,7 +346,7 @@ const hasInner = blocks.some((b) => b.kind !== "ref" && b.kind !== "turn_meta");
 // 网关可达十几秒）：气泡已有内容时没有任何活性指示，看着像卡死。判据是纯
 // 函数（waitState.ts，供 node 测试）：尾块已收尾且未停车时，在气泡尾部给
 // 一条带秒表的活性行。
-const waitingNextRound = isWaitingNextRound(blocks, streaming, parkedTurn);
+const waitingNextRound = !compacting && isWaitingNextRound(blocks, streaming, parkedTurn);
 const connLost = connState === "reconnecting" || connState === "offline";
 const tail = innerTail(blocks);
 // 秒表计「尾部静默了多久」：任何流事件改动尾部（tail 引用变化）即归零，静默
@@ -361,15 +361,14 @@ useEffect(() => {
   return () => clearInterval(timer);
 }, [waitingNextRound]);
 const waitText = useMemo(() => {
-  // 优先级：连接中断 > 瞬态覆盖（压缩中）> 泛化等待。断线时事件根本到不了，
+  // 断线时事件根本到不了，
   // 秒表空转会让人误以为在等下一轮。
   if (connLost)
     return connState === "offline"
       ? tc("stream.connLostOffline")
       : tc("stream.connLostReconnecting");
-  if (statusOverride) return statusOverride;
   return tc("stream.waitNextRound", { seconds: waitElapsed });
-}, [connLost, connState, statusOverride, waitElapsed, tc]);
+}, [connLost, connState, waitElapsed, tc]);
 
 // ── dev-swap 进度倒计时（dev-swap-progress-design.md §4）───────────────────
 // /dev-swap 是后台任务：发起 turn 秒结，进度行不能依赖 streaming——run 进行
@@ -424,37 +423,35 @@ const dsLabelOn = dsTail || (dsOwn && !connLost && streaming);
 // 都被强制点亮尾部行，而文案只在 dsOwn 时取 dev-swap 进度、其余回退成
 // 「等待下一轮」——正在思考/执行命令的气泡也顶着「等待下一轮」骗人
 // （用户反馈 2026-11-17，与 §4.5「其他会话不打扰」sid 门控意图一致）。
-const lineVisible = !!statusOverride || tailLineVisible({
+const lineVisible = !compacting && tailLineVisible({
   streaming,
   connLost,
   waitingNextRound,
-  hasStatusOverride: !!statusOverride,
   dsOwn,
   dsTail,
 });
-// 优先级：进度行（dsOwn）> 连接中断 > 瞬态覆盖 > 泛化等待。
+// 优先级：dev-swap 进度行 > 连接状态 > 等待下一轮。
 const tailLabel = dsLabelOn ? (dsLine?.text ?? waitText) : waitText;
 const tailAmber = dsLabelOn && !!dsLine?.slow;
 
 // Track elapsed time for dynamic status text during TTFT wait
 const [elapsed, setElapsed] = useState(0);
 useEffect(() => {
-  if (!streaming || hasInner || statusOverride) {
+  if (!streaming || hasInner || compacting) {
     setElapsed(0);
     return;
   }
   setElapsed(0);
   const timer = setInterval(() => setElapsed((e) => e + 1), 1000);
   return () => clearInterval(timer);
-}, [streaming, hasInner, statusOverride]);
+}, [streaming, hasInner, compacting]);
 
 // Dynamic status text based on elapsed time
 const statusText = useMemo(() => {
-  if (statusOverride) return connLost ? waitText : statusOverride;
   if (elapsed < 2) return tc("stream.connecting");
   if (elapsed < 10) return tc("stream.thinking");
   return tc("stream.stillThinking", { seconds: elapsed });
-}, [statusOverride, connLost, waitText, elapsed, tc]);
+}, [elapsed, tc]);
 // 完成态相对时间要跟着墙钟走（2026-10-29 用户反馈：1h 后气泡仍显示「刚刚」）：
 // relTime 只在重渲染时重算，闲置会话没有天然的重渲染源——60s 一跳强制刷新
 // （relTime 最细粒度是分钟，60s 足够）；无 ts 不起定时器。
@@ -467,7 +464,8 @@ useEffect(() => {
 // 不渲染。旧的硬编码「刚刚」会说一小时的谎，宁可空着。
 // 已有内容的流式气泡头部不再显示状态行：elapsed 只在空气泡时计时，旧行为
 // 会把「正在连接模型……」冻在整个流式期；活性信号改由尾部等待行承担。
-const timeLabel = streaming ? (hasInner || statusOverride ? "" : statusText) : ts ? relTime(ts) : "";
+const timeLabel = streaming ? (hasInner || compacting ? "" : statusText) : ts ? relTime(ts) : "";
+if (compacting && streaming && !hasInner) return null;
 return (
   <div className="min-w-0">
     {/* C+ 方案②归属徽标：agent 色 dot + 名字 pill（原型风格），替代原先的
@@ -521,7 +519,7 @@ return (
                 期间升级为进度态（§4），超 P90 琥珀；发起 turn 已结束也由
                 dsTail 持续挂着，直到 run 终态。 */}
             {lineVisible && (
-              <div role={statusOverride ? "status" : undefined} className="mt-1.5 flex justify-end">
+              <div className="mt-1.5 flex justify-end">
                 <div className="flex items-center gap-2 px-1 py-0.5">
                 <div className="flex items-center gap-0.5">
                   <SonarDot color={connLost && !dsTail ? "#eab308" : hex} />
@@ -538,8 +536,8 @@ return (
               </div>
             )}
           </>
-        ) : (streaming || statusOverride) ? (
-          <div role={statusOverride ? "status" : undefined} className="my-1.5 rounded-md border border-line bg-base/40 px-2.5 py-1.5">
+        ) : streaming ? (
+          <div className="my-1.5 rounded-md border border-line bg-base/40 px-2.5 py-1.5">
             <div className="flex items-center gap-2">
               {/* Smaller animated wave dots */}
               <div className="flex items-center gap-0.5">
@@ -550,7 +548,7 @@ return (
                 {statusText}
               </span>
               {/* Subtle progress bar for long waits */}
-              {!statusOverride && elapsed >= 10 && (
+              {elapsed >= 10 && (
                 <div className="ml-auto flex-1 max-w-[80px]">
                   <div className="h-0.5 overflow-hidden rounded-full bg-muted/20">
                     <div

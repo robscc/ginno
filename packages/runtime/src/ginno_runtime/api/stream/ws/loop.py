@@ -127,7 +127,10 @@ async def run_receive_loop(conn: WsConn) -> None:
                             "running": session_id in _RUNNING_TURNS,
                             "turn_id": turn_id,
                             "compacting": compaction is not None,
-                            **({"compaction_stage": compaction["stage"]} if compaction else {}),
+                            **({
+                                "compaction_stage": compaction["stage"],
+                                "compaction_started_at": compaction.get("started_at"),
+                            } if compaction else {}),
                             **({"reasoning_summaries": summaries} if summaries else {}),
                         },
                     )
