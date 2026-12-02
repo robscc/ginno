@@ -14,7 +14,7 @@ import type {
 } from "../streamCore";
 import type { EngineDeps } from "../useChatStreamEngine";
 import type { HistoryState } from "./history";
-import type { CompactionStage } from "./handlers/11-context";
+import type { CompactionActivity } from "../compactionState";
 
 export type WsStatus = "connecting" | "live" | "reconnecting" | "offline";
 export interface MenuState { items: MenuItem[]; active: number; trigger: Trigger }
@@ -51,7 +51,7 @@ export interface EngineCtx extends EngineDeps {
   busyBySessionRef: { current: Record<string, boolean> };
   hintTimerRef: { current: ReturnType<typeof setTimeout> | null };
   serverRunningRef: { current: Record<string, boolean> };
-  compactStageRef: { current: Record<string, CompactionStage | null> };
+  compactionRef: { current: Record<string, CompactionActivity | null> };
   streamAgentRef: { current: Record<string, string | null> };
   orphanStreamRef: { current: Record<string, boolean> };
   // 孤儿流是否已认领服务端 turn id（见 mutateLive 的认领逻辑）

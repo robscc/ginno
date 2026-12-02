@@ -157,7 +157,9 @@ def test_compact_empty_session_reports_nothing(create_session, ws_conv):
         assert "压缩已启动" in events_of(events, "notice")[0]["message"] or \
                "Compaction started" in events_of(events, "notice")[0]["message"]
         result = conv.recv_until("notice", "error")
-    assert "no history messages to compact" in events_of(result, "notice")[0]["message"]
+    [notice] = events_of(result, "notice")
+    assert "no history messages to compact" in notice["message"]
+    assert notice["compaction_outcome"] == "skipped"
     assert not model._captured  # no graph turn, no model call
 
 
@@ -204,6 +206,7 @@ def test_compact_forces_summary_regardless_of_threshold(
                 probe = reconnected.recv_until("turn.state")[-1]
                 assert probe["compacting"] is True
                 assert probe["compaction_stage"] == "summarizing"
+                assert probe["compaction_started_at"] == events[0]["started_at"]
         finally:
             release.set()
         events.extend(conv.recv_until("notice", "error"))
@@ -217,8 +220,10 @@ def test_compact_forces_summary_regardless_of_threshold(
     frames = events_of(events, "context.compacting")
     assert [e["stage"] for e in frames] == ["summarizing", "writing", "done"]
     assert all("pct" not in e and "predicted_s" not in e for e in frames)
+    assert len({e["started_at"] for e in frames}) == 1
     result_notice = next(n for n in events_of(events, "notice") if "Context compacted" in n["message"])
     assert "tokens" in result_notice["message"]
+    assert result_notice["compaction_outcome"] == "saved"
     assert len(model._captured) >= 3
 
 

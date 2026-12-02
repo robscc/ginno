@@ -300,7 +300,7 @@ async def cancel_plan_and_broadcast(session_id: str, plan_id: str) -> bool:
 
 async def run_background_command(
     session: dict, name: str, args: str, turn_id: str = "", *,
-    compaction_reservation: dict[str, str] | None = None,
+    compaction_reservation: dict[str, str | float] | None = None,
 ) -> None:
     """The WS background job for the subagent command family (P3 contract 5,
     P2 遗留): run the builtin async handler OFF the receive loop and broadcast
@@ -311,6 +311,7 @@ async def run_background_command(
     from .commands.registry import BUILTINS
 
     sid = session.get("session_id") or ""
+    outcome = None
     async with AsyncExitStack() as activity:
         if name == "compact":
             from . import session_state
@@ -327,21 +328,26 @@ async def run_background_command(
             }, turn_id)
             await _push_session_event(sid, "message.end", {}, turn_id)
         try:
-            reply = await BUILTINS[name].async_handler(
-                session.get("project_slug"), session, args
-            )
+            if name == "compact":
+                from .commands.session_cmds import run_manual_compaction
+
+                outcome, reply = await run_manual_compaction(session.get("project_slug"), session)
+            else:
+                reply = await BUILTINS[name].async_handler(session.get("project_slug"), session, args)
         except Exception as e:
             _log.exception(
                 "subagent_async_job_failed name=%s session=%s",
                 name, session.get("session_id"),
             )
+            if name == "compact":
+                outcome = "failed"
             reply = t(
                 f"/{name} failed: {type(e).__name__}: {e}",
                 f"/{name} 失败：{type(e).__name__}: {e}",
             )
     try:
         await _push_session_event(
-            session.get("session_id") or "", "notice", {"message": reply}, turn_id
+            sid, "notice", {"message": reply, **({"compaction_outcome": outcome} if outcome else {})}, turn_id,
         )
     except Exception:
         pass

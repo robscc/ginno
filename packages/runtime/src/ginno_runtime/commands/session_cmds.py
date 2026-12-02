@@ -9,6 +9,7 @@ a live turn.
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 from langchain_core.messages import RemoveMessage
 
@@ -25,9 +26,16 @@ def _compact_handler(project_slug: str | None = None, session=None, args=None) -
     )
 
 async def _compact_async_handler(
-    project_slug: str | None = None, session=None, args=None
+    project_slug: str | None = None, session=None, args=None,
 ) -> str:
-    """/compact — force the E3 history compaction NOW (manual trigger).
+    _, message = await run_manual_compaction(project_slug, session)
+    return message
+
+
+async def run_manual_compaction(
+    project_slug: str | None, session: dict | None,
+) -> tuple[Literal["saved", "skipped", "failed"], str]:
+    """Force history compaction and return its outcome alongside the command reply.
 
     Same machinery as the automatic turn-entry compaction (microcompact the
     stale tool outputs first, then LLM-summarize the old prefix), but with
@@ -36,12 +44,12 @@ async def _compact_async_handler(
     get fragile (2026-09-29 incident), so users need an on-demand lever.
     """
     if not session:
-        return t("(/compact must be used inside a session)", "（/compact 必须在会话内使用）")
+        return "skipped", t("(/compact must be used inside a session)", "（/compact 必须在会话内使用）")
     # 远程会话 fail-loud（2026-11-18 远程安全网 C1 小修④）：远端会话的真实
     # 历史在对端节点的 checkpoint 里，本地只是 _persist_exchange 写的问答
     # 镜像——在这里压缩只会破坏镜像、且永远碰不到对端上下文。
     if str(session.get("remote_peer") or "").strip():
-        return t(
+        return "skipped", t(
             "Compaction runs on the peer node for remote sessions; the local "
             "side only mirrors the history — open a session on that node to "
             "run /compact",
@@ -50,7 +58,7 @@ async def _compact_async_handler(
     sid = session.get("session_id") or ""
     graph = session.get("graph")
     if graph is None or not sid:
-        return t("Session is not ready yet; try again shortly", "会话尚未就绪；请稍后再试")
+        return "skipped", t("Session is not ready yet; try again shortly", "会话尚未就绪；请稍后再试")
     slug = session.get("project_slug") or project_slug or "default"
     config = {"configurable": {"thread_id": sid, "project_slug": slug}}
 
@@ -60,7 +68,7 @@ async def _compact_async_handler(
         return await _compact_session_history(session, config)
 
 
-async def _compact_session_history(session, config) -> str:
+async def _compact_session_history(session, config) -> tuple[Literal["saved", "skipped", "failed"], str]:
     sid = session["session_id"]
     graph = session["graph"]
     from ..compaction import maybe_compact_history
@@ -70,10 +78,11 @@ async def _compact_session_history(session, config) -> str:
     try:
         snap = await graph.aget_state(config)
     except Exception:
-        snap = None
+        _log.exception("compact_cmd_read_failed session=%s", sid)
+        return "failed", t("Could not read conversation history. Try /compact again.", "无法读取对话历史。请重新运行 /compact。")
     msgs = list((getattr(snap, "values", None) or {}).get("messages") or [])
     if not msgs:
-        return t(
+        return "skipped", t(
             "This session has no history messages to compact yet",
             "本会话还没有可压缩的历史消息",
         )
@@ -89,7 +98,7 @@ async def _compact_session_history(session, config) -> str:
         from .. import server_shared as _shared
 
         if _shared.turn_gate_busy(sid):
-            return t(
+            return "skipped", t(
                 "The current turn is running or paused at a confirmation step (permission / question); finish or stop it before running /compact",
                 "当前回合仍在进行或停在确认步骤（权限 / 提问）上；请先完成或停止再运行 /compact",
             )
@@ -126,20 +135,16 @@ async def _compact_session_history(session, config) -> str:
         stats = await maybe_compact_history(session, config, force=True)
     except Exception as e:
         _log.exception("compact_cmd_failed session=%s", sid)
-        return t(
+        return "failed", t(
             f"Compaction failed: {type(e).__name__}: {e}",
             f"压缩失败：{type(e).__name__}: {e}",
         )
 
     if not stats:
-        # No user-turn boundary to split at (history shorter than
-        # compact_keep_turns) or the summarizer returned nothing.
-        tail = "; ".join(notes)
-        msg = t(
-            "History not long enough: full turns haven't exceeded the retention threshold (compact_keep_turns); no old messages to summarize yet",
-            "历史还不够长：完整回合数未超过保留阈值（compact_keep_turns）；暂无可摘要的旧消息",
-        )
-        return f"{msg} ({tail})" if tail else msg
+        # Short history, a hook declining compaction and an empty model result
+        # all leave no new summary. Do not claim to know which occurred here.
+        msg = t("No new summary was saved.", "本次未保存新摘要。")
+        return "skipped", "\n".join([msg, *notes])
 
     try:
         snap2 = await graph.aget_state(config)
@@ -166,7 +171,7 @@ async def _compact_session_history(session, config) -> str:
             )
         )
     lines.extend(f"- {n}" for n in notes)
-    return "\n".join(lines)
+    return "saved", "\n".join(lines)
 
 def _clear_handler(project_slug: str | None = None, session=None, args=None) -> str:
     # Never reached through the resolver (async_handler routes it); kept so

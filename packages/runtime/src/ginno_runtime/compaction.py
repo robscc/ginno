@@ -244,7 +244,7 @@ def _effective_compact_threshold(settings: dict, session: dict | None = None) ->
 @asynccontextmanager
 async def compaction_activity(
     session_id: str, turn_id: str | None = None, *,
-    reservation: dict[str, str] | None = None, reuse: bool = False,
+    reservation: dict[str, str | float] | None = None, reuse: bool = False,
 ):
     """Expose compaction phases to connected and reconnecting clients.
 
@@ -257,11 +257,14 @@ async def compaction_activity(
     state = existing if existing is not None else (
         reservation if reservation is not None else {"stage": "summarizing"}
     )
+    started_at = state.setdefault("started_at", time.time())
     _COMPACTING[session_id] = state
 
     async def publish(stage: str) -> None:
         try:
-            await _push_session_event(session_id, "context.compacting", {"stage": stage}, turn_id)
+            await _push_session_event(
+                session_id, "context.compacting", {"stage": stage, "started_at": started_at}, turn_id,
+            )
         except Exception:  # noqa: BLE001 — status delivery must not disrupt compaction
             log.debug("compaction_status_failed session=%s stage=%s", session_id, stage, exc_info=True)
 

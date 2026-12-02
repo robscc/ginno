@@ -34,7 +34,6 @@ import {
   TurnIdChip,
 } from "../streamCards";
 import type { ChatMsg } from "../streamCore";
-import type { CompactionStage } from "../engine/handlers/11-context";
 import { transcriptRowKeys } from "@/lib/sessionFind";
 import { CopyBubbleButton } from "./CopyBubbleButton";
 import { useMarkdownFileLinks } from "./useMarkdownFileLinks";
@@ -90,7 +89,7 @@ export function TranscriptList({
   session,
   liveId,
   running,
-  compactStage,
+  compacting,
   serverRunning,
   wsStatus,
   parked,
@@ -115,7 +114,7 @@ export function TranscriptList({
   session: SessionMeta | null;
   liveId: string | null;
   running: boolean;
-  compactStage: CompactionStage | null;
+  compacting: boolean;
   serverRunning: boolean;
   /** 本会话 WS 连接状态（ChatStream）：传给 live 气泡的等待行——断线期间
    *  改报连接中断，而不是让「等待下一轮」秒表空转。 */
@@ -511,9 +510,7 @@ export function TranscriptList({
               }
               blocks={m.blocks}
               streaming={m.id === liveId}
-              statusOverride={compactStage && m.id === (liveId ?? lastAssistantId)
-                ? tc(compactStage === "writing" ? "stream.compactWriting" : "stream.compacting")
-                : null}
+              compacting={compacting && m.id === liveId}
               connState={wsStatus ?? null}
               parkedTurn={parked}
               turnId={m.turnId}

@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import test_packaged_ui_tasks_overview as smoke
+from test_packaged_ui_transcript_event_rows import capture_socket, send_frame, wait_for_session_socket
 
 pytestmark = pytest.mark.e2e
 
@@ -16,6 +18,7 @@ pytestmark = pytest.mark.e2e
 @pytest.fixture
 def held_summary():
     release = threading.Event()
+    summary_requests = []
 
     class ModelGateway(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -25,7 +28,8 @@ def held_summary():
                 for message in request["messages"]
             )
             if summary:
-                if not release.wait(45):
+                summary_requests.append(1)
+                if not release.wait(60):
                     self.send_error(504)
                     return
                 text = "A summary of the early discussion."
@@ -57,7 +61,7 @@ def held_summary():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/v1", release
+            yield f"http://127.0.0.1:{server.server_port}/v1", release, summary_requests
         finally:
             release.set()
             server.shutdown()
@@ -68,10 +72,10 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
     smoke._require_runtime()
     from playwright.sync_api import expect, sync_playwright
 
-    model_url, release = held_summary
+    model_url, release, summary_requests = held_summary
     settings = smoke._settings()
     settings["context"] = {"compact_keep_turns": 1, "compaction_enabled": False}
-    settings["providers"]["custom"].update(base_url=model_url, default_model="m", timeout_s=50)
+    settings["providers"]["custom"].update(base_url=model_url, default_model="m", timeout_s=65)
     monkeypatch.setattr(smoke, "_settings", lambda: settings)
     port = smoke._free_port()
     proc, log = smoke._spawn(tmp_path, port, fake_llm=False)
@@ -86,12 +90,15 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
             browser, page = smoke._new_page(pw)
             try:
                 page.emulate_media(reduced_motion="no-preference")
+                capture_socket(page)
                 page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
                 first_row = page.locator(".nav-item").filter(has=page.get_by_text(first, exact=True))
                 other_row = page.locator(".nav-item").filter(has=page.get_by_text(other, exact=True))
                 top = page.locator(".topbar-session-activity")
                 first_row.get_by_text(first, exact=True).click()
+                wait_for_session_socket(page, sid, require_turn_state=True)
                 composer = page.locator("textarea").first
+                send = page.get_by_role("button", name="Send", exact=True)
                 for request, reply in [("First question", "The first answer."), ("Second question", "The second answer.")]:
                     composer.fill(request)
                     composer.press("Enter")
@@ -104,7 +111,21 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
                 transcript_status = page.get_by_role("status").filter(has_text="Summarizing conversation history")
                 expect(transcript_status).to_be_visible()
                 expect(page.get_by_text("Summarizing conversation history…", exact=True)).to_have_count(1)
-                expect(transcript_status).not_to_contain_text(re.compile(r"\d+%|\bs left"))
+                rail = page.locator("[data-compaction-progress]")
+                progress = rail.get_by_role("progressbar")
+                expect(progress).to_have_attribute("aria-valuetext", "Step 1 of 2. Summarize history")
+                assert progress.get_attribute("aria-valuenow") is None
+                expect(rail).not_to_contain_text(re.compile(r"\d+%|\bs left"))
+                active_track = rail.locator('[data-compaction-track="active"]')
+                assert active_track.evaluate("el => getComputedStyle(el, '::after').animationName") == "ginno-compaction-glide"
+                composer.fill("Draft to use after compaction")
+                expect(send).to_be_disabled()
+                composer.press("Enter")
+                expect(composer).to_have_value("Draft to use after compaction")
+                collapse = rail.get_by_role("button", name="Collapse progress")
+                collapse.click()
+                expect(rail.get_by_role("button", name="Expand progress")).to_have_attribute("aria-expanded", "false")
+                expect(active_track).to_be_visible()
                 assert smoke._api(port, "GET", "/api/running")["compacting"] == [sid]
                 for container in (first_row, top):
                     badge = container.get_by_role("img", name="Compacting conversation")
@@ -115,16 +136,38 @@ def test_compaction_shows_activity_without_estimated_progress(tmp_path, monkeypa
                 # Emulate Reduced Motion while the same real compaction is held.
                 page.emulate_media(reduced_motion="reduce")
                 expect(top.get_by_role("img", name="Compacting conversation").locator(".wheel")).to_have_css("animation-name", "none")
+                assert active_track.evaluate("el => getComputedStyle(el, '::after').animationName") == "none"
+                page.evaluate("sid => window.__transcriptTestSockets.find(ws => new URL(ws.url).pathname.endsWith('/' + sid) && ws.readyState === WebSocket.OPEN).close()", sid)
+                expect(rail).to_have_attribute("data-stage", "reconnecting")
+                expect(progress).to_have_count(0)
+                expect(rail).to_have_attribute("data-stage", "summarizing", timeout=12_000)
+                expect(composer).to_have_value("Draft to use after compaction")
+
                 other_row.get_by_text(other, exact=True).click()
                 expect(top.get_by_role("img", name="Idle")).to_be_visible()
                 expect(first_row.get_by_role("img", name="Compacting conversation")).to_be_visible()
+                expect(rail).to_have_count(0)
+
+                pin = browser.new_page(viewport={"width": 420, "height": 540}, reduced_motion="reduce")
+                pin.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")
+                capture_socket(pin)
+                pin.goto(f"http://127.0.0.1:{port}/pin", wait_until="load")
+                wait_for_session_socket(pin, sid, require_turn_state=True)
+                pin_rail = pin.locator("[data-compaction-progress]")
+                expect(pin_rail).to_have_attribute("data-stage", "summarizing")
                 release.set()
+                expect(pin_rail).to_have_count(0)
+                expect(pin.locator('[data-compaction-outcome="saved"]')).to_contain_text("Context compacted")
+                pin.close()
                 expect(first_row.get_by_role("img", name="Compacting conversation")).to_have_count(0)
                 assert smoke._api(port, "GET", "/api/running")["compacting"] == []
+                assert len(summary_requests) == 1
                 first_row.get_by_text(first, exact=True).click()
-                expect(page.get_by_text(re.compile(r"Context compacted"))).to_be_visible(timeout=15_000)
+                expect(page.locator('[data-compaction-outcome="saved"]')).to_contain_text("Context compacted", timeout=15_000)
                 expect(transcript_status).to_have_count(0)
                 expect(top.get_by_role("img", name="Idle")).to_be_visible()
+                expect(composer).to_have_value("Draft to use after compaction")
+                expect(send).to_be_enabled()
             finally:
                 release.set()
                 browser.close()
@@ -170,6 +213,79 @@ def test_topbar_waves_while_ask_user_waits(tmp_path, monkeypatch):
                 expect(page.get_by_text("Format confirmed.", exact=True)).to_be_visible()
                 expect(wait).to_have_count(0)
                 expect(top.get_by_role("img", name="Idle")).to_be_visible()
+            finally:
+                browser.close()
+    finally:
+        smoke._stop(proc, log)
+
+
+def test_compaction_rail_moves_only_on_frames_and_uses_explicit_outcomes(tmp_path, monkeypatch):
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    settings = smoke._settings()
+    settings["language"] = "zh-CN"
+    monkeypatch.setattr(smoke, "_settings", lambda: settings)
+    port = smoke._free_port()
+    proc, log = smoke._spawn(tmp_path, port)
+    try:
+        smoke._wait_health(port)
+        title = "光轨阶段验证"
+        sid = smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path), "title": title,
+        })["id"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.add_init_script("localStorage.setItem('ginno.language', 'zh-CN')")
+                capture_socket(page)
+                page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
+                page.locator(".nav-item").get_by_text(title, exact=True).click()
+                wait_for_session_socket(page, sid, require_turn_state=True)
+                started = time.time() - 34
+                send_frame(page, sid, "context.compacting", stage="summarizing", started_at=started)
+                rail = page.locator("[data-compaction-progress]")
+                expect(rail).to_have_attribute("data-stage", "summarizing")
+                expect(rail.get_by_text(re.compile("已等 "))).to_be_visible()
+                expect(rail.get_by_text(re.compile("可以先写草稿，或切换会话"))).to_be_visible()
+                expect(rail.locator('[data-compaction-track="complete"]')).to_have_count(0)
+                send_frame(page, sid, "context.compacting", stage="writing", started_at=started)
+                expect(rail.get_by_role("progressbar")).to_have_attribute("aria-valuetext", "第 2 步，共 2 步。保存摘要")
+                expect(rail.locator('[data-compaction-track="complete"]')).to_have_count(1)
+                send_frame(page, sid, "context.compacting", stage="done", started_at=started - 15)
+                expect(rail).to_have_attribute("data-stage", "writing")
+                send_frame(page, sid, "context.compacting", stage="done", started_at=started)
+                expect(rail).to_have_count(0)
+                expect(page.locator("[data-compaction-outcome]")).to_have_count(0)
+                for outcome, message in (("failed", "压缩失败：测试夹具"), ("skipped", "本次未保存新摘要。")):
+                    send_frame(page, sid, "notice", compaction_outcome=outcome, turn_id=outcome, message=message)
+                    send_frame(page, sid, "notice", compaction_outcome=outcome, turn_id=outcome, message=message)
+                    result = page.locator(f'[data-compaction-outcome="{outcome}"]')
+                    expect(result).to_have_count(1)
+                    expect(result.get_by_role("status")).to_have_text(message)
+
+                # The pin uses the same progress semantics in a narrower view.
+                page.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")
+                page.set_viewport_size({"width": 420, "height": 540})
+                page.emulate_media(reduced_motion="reduce", color_scheme="dark")
+                page.goto(f"http://127.0.0.1:{port}/pin", wait_until="load")
+                wait_for_session_socket(page, sid, require_turn_state=True)
+                pin_progress = page.locator("[data-compaction-progress]")
+                send_frame(page, sid, "turn.state", running=False, compacting=True,
+                           compaction_stage="writing", compaction_started_at=started)
+                expect(pin_progress).to_have_attribute("data-stage", "writing")
+                expect(pin_progress.get_by_role("progressbar")).to_have_attribute("aria-valuetext", "第 2 步，共 2 步。保存摘要")
+                assert pin_progress.locator('[data-compaction-track="active"]').evaluate(
+                    "el => getComputedStyle(el, '::after').animationName"
+                ) == "none"
+                pin_draft = page.locator("textarea").first
+                pin_draft.fill("浮窗草稿")
+                pin_draft.press("Enter")
+                expect(pin_draft).to_have_value("浮窗草稿")
+                send_frame(page, sid, "turn.state", running=False, compacting=False)
+                expect(pin_progress).to_have_count(0)
+                expect(pin_draft).to_have_value("浮窗草稿")
             finally:
                 browser.close()
     finally:
