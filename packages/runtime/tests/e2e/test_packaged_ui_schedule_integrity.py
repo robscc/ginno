@@ -25,11 +25,11 @@ C. run-now 三分型 + 对账闭环（复核缺口④）：
    （chip 可见、可清除）。断言真实服务端任务行与 GET /api/schedule/runs
    的过滤参数（对账路径真的落到 API，不是纯前端摆设）。
 
-运行前提与其它 packaged UI e2e 相同：本机 8787 被占用时自动 skip
-（CI 干净环境全跑）；本地跑前先退出 Ginno。
+支持源码与打包 sidecar，使用隔离端口。CI 的 GINNO_E2E_STRICT=1 会将缺失的测试环境视为失败。
 """
 
 import json
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_packaged_ui_ask_user as ask
@@ -155,7 +155,7 @@ def test_schedule_first_load_strict_backoff_stale(app):
 
 def test_run_now_unknown_opens_task_runs(app):
     """C：run-now 断连 → 结果未知 + 可点击对账入口 → 任务过滤锁定。"""
-    from playwright.sync_api import expect
+    from playwright.sync_api import Request, expect
 
     page, port, base = app
     made = smoke._api(port, 'POST', '/api/schedule/tasks', {
@@ -165,18 +165,23 @@ def test_run_now_unknown_opens_task_runs(app):
         'enabled': True,
     })
     tid = made['id']
-    runs_queries = []
 
-    def intercept(route):
-        if route.request.method == 'POST':
-            route.abort()  # 断连：回执丢失，结果未知
-            return
-        if '/api/schedule/runs' in route.request.url and '?' in route.request.url:
-            runs_queries.append(route.request.url.split('?', 1)[1])
-        route.continue_()
+    # Lose the POST receipt so the UI must offer reconciliation.
+    page.route(f'**/api/schedule/tasks/{tid}/run', lambda route: route.abort())
 
-    page.route('**/api/schedule/tasks/*/run', intercept)
-    page.route('**/api/schedule/runs**', intercept)
+    def runs_params(request: Request) -> dict[str, list[str]] | None:
+        url = urlsplit(request.url)
+        if request.method == 'GET' and url.path == '/api/schedule/runs':
+            return parse_qs(url.query, keep_blank_values=True)
+        return None
+
+    def is_filtered(request: Request) -> bool:
+        return (runs_params(request) or {}).get('task_id') == [tid]
+
+    def is_unfiltered(request: Request) -> bool:
+        query = runs_params(request)
+        return query is not None and 'task_id' not in query
+
     page.goto(base + '/scheduled')
 
     row = page.locator(f'[data-task-id="{tid}"]')
@@ -189,34 +194,18 @@ def test_run_now_unknown_opens_task_runs(app):
     expect(page.get_by_text('no receipt', exact=False).first).to_be_visible()
     expect(page.get_by_text('safe to retry', exact=False)).to_have_count(0)
 
-    # 点击「查看此任务运行记录」→ runs 页签 + 该任务锁定 chip
-    page.get_by_test_id(f'task-view-runs-{tid}').click()
+    # Arm the request listener before clicking: React can fetch before the click returns.
+    with page.expect_request(is_filtered, timeout=15_000) as filtered:
+        page.get_by_test_id(f'task-view-runs-{tid}').click()
+    filtered_response = filtered.value.response()
+    assert filtered_response is not None and filtered_response.ok
     chip = page.get_by_test_id('runs-task-filter-chip')
-    expect(chip).to_be_visible(timeout=15_000)
+    expect(chip).to_be_visible()
     expect(chip).to_contain_text('Recon task')
-    # 过滤真的下到 API：task_id 参数出现在 runs 请求里（对账闭环非摆设）。
-    # expect.poll 在仓库 playwright 版本不可用——手写 deadline 轮询
-    # （同 test_ask_user_flow._wait_question_blocks 的慢机器容错模式）。
-    import time
 
-    def _saw(filter_fn, timeout=10.0) -> bool:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if filter_fn(runs_queries):
-                return True
-            page.wait_for_timeout(200)
-        return filter_fn(runs_queries)
-
-    assert _saw(lambda qs: any(f'task_id={tid}' in q for q in qs)), \
-        f'runs 请求必须带 task_id={tid} 过滤（对账闭环），实际: {runs_queries[-3:]}'
-
-    # chip 可清除：清除后过滤参数不再带 task_id
-    chip.get_by_role('button').click()
-    expect(page.get_by_test_id('runs-task-filter-chip')).to_have_count(0)
-    seen_at = len(runs_queries)
-    assert _saw(
-        lambda qs: len(qs) > seen_at
-        and all(f'task_id={tid}' not in q for q in qs[seen_at:]),
-    ), f'清除过滤后新 runs 请求不得再带 task_id={tid}，实际: {runs_queries[seen_at:]}'
-    # 清理：删除测试任务（隔离的临时 GINNO_HOME，保险起见仍删）
+    with page.expect_request(is_unfiltered, timeout=15_000) as unfiltered:
+        chip.get_by_role('button').click()
+    unfiltered_response = unfiltered.value.response()
+    assert unfiltered_response is not None and unfiltered_response.ok
+    expect(chip).to_have_count(0)
     smoke._api(port, 'DELETE', f'/api/schedule/tasks/{tid}')
