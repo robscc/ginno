@@ -79,6 +79,17 @@ def test_normalized_transport_is_dispatchable():
         assert cfg.transport in recognized
 
 
+@pytest.mark.parametrize("raw", [0, -1, True, None, "bad", "NaN", "Infinity"])
+def test_invalid_call_deadline_uses_the_default(raw):
+    assert MCPServerConfig.from_dict("s", {"call_timeout": raw}).call_timeout == 60
+
+
+def test_call_deadline_is_separate_from_connect_timeout():
+    cfg = MCPServerConfig.from_dict("s", {"call_timeout": "120.5", "connect_timeout": 8})
+    assert cfg.call_timeout == 120.5
+    assert cfg.connect_timeout == 8
+
+
 # --------------------------------------------------------------------------- #
 # Lazy retry of failed connections (2026-08-10 incident: all servers failed
 # with a DNS blip at boot and stayed dead for days — nothing retried them).

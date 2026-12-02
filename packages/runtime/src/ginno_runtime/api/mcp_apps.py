@@ -166,6 +166,11 @@ async def mcp_app_call(body: dict) -> dict:
                 ),
             },
         ) from e
+    except mcp_reg.MCPToolTimeoutError as e:
+        raise HTTPException(
+            status_code=504,
+            detail={"ok": False, "code": "mcp_tool_timeout", "error": str(e)},
+        ) from e
     except Exception as e:  # noqa: BLE001 — app 侧要看到完整错误文本
         raise HTTPException(
             status_code=502,

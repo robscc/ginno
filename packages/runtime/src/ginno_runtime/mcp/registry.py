@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from contextlib import AsyncExitStack
@@ -57,6 +58,7 @@ from ..lang import t
 from . import naming as mcp_naming
 
 log = logging.getLogger(__name__)
+DEFAULT_CALL_TIMEOUT = 60.0
 
 
 def _full_tool_name(server_name: str, tool_name: str) -> str:
@@ -111,6 +113,10 @@ class MCPNotConnectedError(RuntimeError):
     (disabled, disconnected, or still connecting)."""
 
 
+class MCPToolTimeoutError(TimeoutError):
+    """The local deadline expired before the server returned a tool result."""
+
+
 def _tool_ui(mcp_tool: Any) -> dict[str, Any] | None:
     """MCP Apps 扩展（modelcontextprotocol.io/extensions/apps）：tool
     description 的 ``_meta.ui`` 块（``{resourceUri, csp, permissions}``）。
@@ -161,6 +167,7 @@ class MCPServerConfig:
     # 工具级黑名单：元素为服务器 tools/list 上报的原始工具名，命中者不包装
     # 进 graph（status 的 toolDetails 里仍完整可见，由前端打禁用标记）。
     disabled_tools: list[str] = field(default_factory=list)
+    call_timeout: float = DEFAULT_CALL_TIMEOUT
 
     @classmethod
     def from_dict(cls, name: str, cfg: dict[str, Any]) -> "MCPServerConfig":
@@ -188,6 +195,14 @@ class MCPServerConfig:
             if isinstance(raw_headers, dict)
             else None
         )
+        raw_timeout = cfg.get("call_timeout", DEFAULT_CALL_TIMEOUT)
+        try:
+            call_timeout = float(raw_timeout)
+        except (TypeError, ValueError, OverflowError):
+            call_timeout = 0.0
+        if isinstance(raw_timeout, bool) or not math.isfinite(call_timeout) or call_timeout <= 0:
+            log.warning("mcp[%s] invalid call_timeout; using %g seconds", name, DEFAULT_CALL_TIMEOUT)
+            call_timeout = DEFAULT_CALL_TIMEOUT
         return cls(
             name=name,
             transport=transport,
@@ -199,6 +214,7 @@ class MCPServerConfig:
             connect_timeout=float(cfg.get("connect_timeout", 15.0)),
             enabled=bool(cfg.get("enabled", True)),
             disabled_tools=disabled_tools,
+            call_timeout=call_timeout,
         )
 
 
@@ -329,8 +345,28 @@ class _LiveServer:
     def _current_connection(self) -> _LiveServer:
         return _resolve_live(self.config.name) or self
 
+    async def _request_tool(self, session: Any, name: str, payload: dict) -> Any:
+        # Bound the whole RPC, including queueing on the transport's write stream.
+        # SSE keepalives can keep a connection open without answering the request.
+        timeout = self.config.call_timeout
+        deadline = asyncio.timeout(timeout)
+        try:
+            async with deadline:
+                return await session.call_tool(name, payload)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            tool = self._tool_name(name)
+            log.warning("mcp_tool_timeout tool=%s timeout_s=%g", tool, timeout)
+            raise MCPToolTimeoutError(t(
+                f"MCP tool '{tool}' timed out after {timeout:g}s. "
+                "The server may still complete the request. Verify the outcome before retrying.",
+                f"MCP 工具「{tool}」等待响应超过 {timeout:g} 秒。"
+                "远端可能仍在执行，请先核实结果再决定是否重试。",
+            )) from None
+
     async def _call_tool(self, session: Any, name: str, payload: dict) -> str:
-        result = await session.call_tool(name, payload)
+        result = await self._request_tool(session, name, payload)
         return "\n".join(_content_texts(getattr(result, "content", None) or [])) or "(empty tool result)"
 
     async def _run_inner(self) -> None:
@@ -704,7 +740,7 @@ class MCPRegistry:
         - **新增**：解析进内存（未连接，由 reconnect / retry_failed 补连，
           status 里立即可见）。
         - **连接参数刻意不热同步**（url/command/args/env/transport/
-          connect_timeout）：已建立连接仍按旧参数通信，内存必须与连接保持
+          connect_timeout/call_timeout）：已建立连接仍按旧参数通信，内存必须与连接保持
           一致——改参数走 Save & Reload 的全量重建（api/mcp/reload）。
 
         返回被逐出（disable / 删除）的服务器名列表。逐条 try/except：单条
@@ -1009,7 +1045,7 @@ class MCPRegistry:
         session = live.session if live else None
         if session is None:
             raise MCPNotConnectedError(f"mcp server '{server_name}' is not connected")
-        result = await session.call_tool(tool_name, dict(arguments or {}))
+        result = await live._request_tool(session, tool_name, dict(arguments or {}))
         texts = _content_texts(getattr(result, "content", None) or [])
         structured = getattr(result, "structuredContent", None)
         return {"content": texts, "structured": structured}

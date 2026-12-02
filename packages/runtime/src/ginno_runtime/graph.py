@@ -70,6 +70,7 @@ from .graph_prompts import (
     tool_allowed,
 )
 from .lang import response_lang_directive, t
+from .mcp.registry import MCPToolTimeoutError
 from .model_history import stamp_model_origin
 from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .server_shared import _SESSIONS, _TURN_IMAGE_BASELINE, steer_drain, steer_messages
@@ -943,6 +944,8 @@ def _tool_error_reply(exc: Exception) -> str:
     任务回放里像出了大事(2026-10-21 用户报告:glm 两次把 read_file 参数发成
     空 {},回放满屏这个)。统一成内置工具的 `[error]` 风格:剥离包装、点名
     缺什么,模型照旧自愈,人看也不吓人。"""
+    if isinstance(exc, MCPToolTimeoutError):
+        return f"[error] {exc}"
     msg = str(exc)
     # ToolInvocationError 的 message 已含 "Error invoking tool 'x' with kwargs
     # … with error:\n <真因>"——取真因尾段。
