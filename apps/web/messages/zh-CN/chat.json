@@ -219,14 +219,16 @@
       "title": "把这个会话沉淀为可复用的 skill、知识卡或工作流",
       "skill": "Skill",
       "skillHint": "按本会话的工具步骤生成 SKILL.md 草稿",
-      "kb": "知识卡",
-      "kbHint": "写入知识库 Raw 目录",
+      "kb": "保存为待整理草稿",
+      "kbHint": "保存原始资料，编译后可搜索",
       "workflow": "Workflow",
       "workflowHint": "把本会话总结成一个工作流",
       "busy": "沉淀中……",
       "skillDone": "已生成 skill 草稿：{path}",
-      "kbDone": "已生成知识卡：{path}",
-      "failed": "沉淀失败"
+      "kbDone": "已保存为待整理草稿。编译后可在知识库检索。",
+      "failed": "沉淀失败",
+      "kbExisting": "该会话已有原稿。",
+      "openDraft": "打开草稿"
     },
     "confirmDeleteRun": {
       "title": "删除运行记录",
@@ -357,7 +359,13 @@
     "sources": {
       "dismissAria": "关闭",
       "title": "来源 · {count}",
-      "notIndexed": "未收录"
+      "notIndexed": "未收录",
+      "verified": "本轮提供",
+      "index_only": "库中存在",
+      "unverified": "无法核实",
+      "ambiguous": "请选择版本",
+      "loadFailed": "暂时无法查询资料，可再次尝试。",
+      "findInLibrary": "按名称查找资料"
     },
     "fileChips": {
       "clickPreview": "点击预览",

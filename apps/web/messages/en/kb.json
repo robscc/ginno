@@ -1,10 +1,9 @@
 {
   "kb": {
     "title": "Knowledge Base",
-    "subtitle": "Obsidian Knowledge Base: compiles Raw into Wiki, searches by relevance, and auto-injects into conversations (LLMWiki). Supports page preview, wikilink navigation/creation, and a graph view.",
+    "subtitle": "Search and organize local Markdown notes and manage the sources available to chat.",
     "actions": {
-      "build": "Build wiki",
-      "reindex": "Rebuild index"
+      "reindex": "Update index"
     },
     "stats": {
       "pages": "{count, plural, one {# page} other {# pages}}",
@@ -67,28 +66,30 @@
       "failed": "Reindex failed",
       "failedNoRuntime": "Reindex failed: cannot reach the runtime"
     },
-    "build": {
-      "sessionTitle": "📚 Wiki Compile",
-      "started": "Opened the「📚 Wiki Compile」session — agents are fanning out; see that session for details.",
-      "failed": "Failed to start Wiki Compile",
-      "failedNoRuntime": "Failed to start Wiki Compile: cannot reach the runtime"
-    },
     "import": {
-      "title": "Import an existing LLM Wiki knowledge base",
-      "hint": "Point to your Obsidian vault. If a Wiki is already built (e.g. <code>Molly/Wiki</code>), it will be indexed directly without rebuilding.",
-      "detect": "Detect",
-      "importAndIndex": "Import & index",
-      "settingsHint": "Need fine-tuning (top-K / auto-inject / folders)? Go to <link>Settings → Knowledge Base</link>.",
+      "title": "Connect a folder of notes",
+      "importAndIndex": "Connect and index",
       "needPath": "Please enter a vault path",
-      "detected": "Detected namespace \"{ns}\": {wiki} Wiki pages / {raw} Raw notes{hasIndex, select, yes { (INDEX included)} other {}}",
-      "noWikiDir": "No */Wiki directory detected — the whole vault will be indexed as the Knowledge Base ({total} notes total)",
       "detectFailed": "Detection failed",
       "detectFailedNoRuntime": "Detection failed: cannot reach the runtime",
-      "invalidPath": "Detection failed: invalid path",
-      "saveFailed": "Failed to save config",
       "imported": "Imported and indexed {count} pages",
-      "indexFailed": "Config saved, but indexing failed",
-      "importFailedNoRuntime": "Import failed: cannot reach the runtime"
+      "importFailedNoRuntime": "Import failed: cannot reach the runtime",
+      "folderPath": "Folder path",
+      "chooseFolder": "Choose folder",
+      "pickFailed": "Could not open the folder picker. Enter the path instead.",
+      "previewScope": "Preview index scope",
+      "willIndex": "{count, plural, one {# Markdown note} other {# Markdown notes}} will be indexed",
+      "scopeLocation": "Searchable Markdown under {path}, excluding raw sources and hidden folders.",
+      "wikiLocation": "Existing Wiki · {path} · {count, plural, one {# page} other {# pages}}",
+      "rawLocation": "Raw sources · {path} · {count} notes excluded from search.",
+      "plainFolder": "Markdown is searchable here. Set separate Raw and Wiki directories to compile notes.",
+      "skippedFormats": "Skipped formats · {formats}",
+      "autoUse": "Use relevant notes automatically in chat",
+      "working": "Checking folder…",
+      "cancel": "Cancel",
+      "changeFolder": "Change folder",
+      "findMaterials": "Find notes",
+      "importFailed": "Indexing failed. The previous library is still active."
     },
     "graph": {
       "empty": "No pages / links to draw yet.",
@@ -99,19 +100,65 @@
       "loading": "Loading…",
       "cannotLoad": "Cannot load",
       "emptyHint": "Pick a page on the left, or click a <wikilink>[[wikilink]]</wikilink> in the text to preview / navigate.",
-      "newBadge": "New",
       "close": "Close",
       "edit": "Edit",
       "preview": "Preview",
       "savePath": "Save path",
       "insertLink": "Insert [[link]]",
-      "insertLinkHint": "Select text then click to generate [[selection]]",
       "create": "Create",
       "save": "Save",
       "created": "Created",
       "saved": "Saved",
       "saveFailed": "Save failed",
-      "saveFailedNoRuntime": "Save failed: runtime not connected"
+      "saveFailedNoRuntime": "Save failed: runtime not connected",
+      "markdownEditor": "Edit Markdown",
+      "missingSource": "This source was moved or removed.",
+      "vaultChanged": "This source belongs to a different library.",
+      "findSource": "Search by title",
+      "conflict": "The file on disk changed. Your draft is still in the editor. Review the disk version and merge your edits.",
+      "fileGone": "The file was moved or deleted. You can copy the draft from the editor.",
+      "showDisk": "View version on disk",
+      "useDiskBase": "Use disk version as the new base",
+      "rawDraft": "Raw draft · awaiting compilation for search",
+      "openSession": "Open source conversation",
+      "compiledDraft": "Raw note compiled · available in search",
+      "openCompiled": "Open compiled page"
+    },
+    "compile": {
+      "open": "Compile pending notes",
+      "loading": "Checking raw sources…",
+      "pending": "{count, plural, one {# note} other {# notes}} to compile",
+      "directories": "Read from {raw}. Write to {wiki}.",
+      "start": "Start compilation",
+      "previewFailed": "Could not check pending sources.",
+      "requiresDirectories": "Set separate Raw and Wiki directories in Settings.",
+      "details": "Open run details",
+      "startFailed": "Could not start compilation.",
+      "statusFailed": "Could not read the run status. Retrying…",
+      "runFailed": "Compilation failed",
+      "running": "Compiling…",
+      "paused": "Compilation paused",
+      "result": "{written, plural, one {# page} other {# pages}} generated or updated, {failed} failed.",
+      "remaining": "{count} notes remain for the next batch.",
+      "broken": "{count} broken links are listed in the run result.",
+      "retryFile": "Retry this file",
+      "inspectAgain": "Check for pending notes",
+      "index": {
+        "written": "Index updated at {path}",
+        "failed": "Wiki pages saved. The generated index could not be written.",
+        "preserved": "Existing handwritten indexes were kept."
+      },
+      "reasons": {
+        "source_unreadable": "Could not read the original",
+        "draft_missing": "No usable draft returned",
+        "invalid_draft": "Invalid Markdown draft",
+        "source_changed": "Original changed during the run",
+        "page_changed": "Target page was edited",
+        "document_path_changed": "Source or target path changed",
+        "write_failed": "Could not save the page"
+      },
+      "settings": "Open Knowledge settings",
+      "reportMissing": "Compilation finished. The detailed receipt is unavailable."
     }
   }
 }

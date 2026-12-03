@@ -266,7 +266,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
         }
         break;
       case "message.end":
-        if (liveRef.current && (ev.reasoning_summaries || ev.reasoning_summary)) mutateLive(ev);
+        if (liveRef.current && (ev.meta || ev.reasoning_summaries || ev.reasoning_summary)) mutateLive(ev);
         closeLive(false);
         // 回合已结束：滞留的权限提示作废（可能已被主窗口应答，服务端
         // _PENDING_RESUME 会去重）。

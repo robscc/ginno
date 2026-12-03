@@ -72,3 +72,50 @@ def test_page_path_safety(client, cfg_vault):
     assert client.put("/api/kb/wiki/page", json={"path": "", "raw": "x"}).json()["ok"] is False
     # the escape attempts must not have created files outside the vault
     assert not (cfg_vault.parent / "escape.md").exists()
+
+
+def test_wiki_edit_conflict_uses_disk_revision(client, cfg_vault):
+    path = cfg_vault / 'handbook.md'
+    path.write_text('# Initial\n', encoding='utf-8')
+    first = client.get('/api/kb/wiki/page', params={'path': path.name}).json()
+    path.write_text('# Updated in Obsidian\n', encoding='utf-8')
+    payload = {'path': path.name, 'raw': '# My unsaved draft\n', 'if_version': first['version'], 'vault': first['vault_id']}
+    rejected = client.put('/api/kb/wiki/page', json=payload)
+    assert rejected.status_code == 409 and rejected.json()['current']['raw'] == '# Updated in Obsidian\n'
+    payload['if_version'] = rejected.json()['current']['version']
+    saved = client.put('/api/kb/wiki/page', json=payload).json()
+    assert saved['page']['title'] == 'My unsaved draft' and saved['page']['version'] != first['version']
+    assert path.read_text() == payload['raw']
+
+
+def test_concurrent_wiki_saves_claim_one_revision(client, cfg_vault):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = cfg_vault / 'note.md'
+    path.write_text('# Before\n', encoding='utf-8')
+    version = client.get('/api/kb/wiki/page', params={'path': path.name}).json()['version']
+    def save(text):
+        return client.put('/api/kb/wiki/page', json={'path': path.name, 'raw': text, 'if_version': version}).status_code
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(save, ['# Window A', '# Window B'])) == [200, 409]
+    assert path.read_text() in ['# Window A', '# Window B']
+
+
+
+def test_repeated_distill_preserves_edited_draft(client, create_session, ws_conv, cfg_vault):
+    from ginno_runtime.testing.fake_model import ScriptedChatModel, script
+
+    sid = create_session(ScriptedChatModel(scripts=[script(text='Keep the evidence for 30 days.')]), title='Retention guide')
+    with ws_conv(sid) as conv:
+        conv.invoke('How long should I keep the evidence?')
+        assert conv.recv_until('message.end', 'error')[-1]['event'] == 'message.end'
+    first = client.post(f'/api/sessions/{sid}/distill', json={'kind': 'kb'}).json()
+    assert first['ok'] and not first['reused']
+    draft = cfg_vault / first['page']
+    assert '30 days' in draft.read_text(encoding='utf-8')
+    draft.write_text(draft.read_text() + '\nHuman reviewed this.', encoding='utf-8')
+    previous = draft.read_bytes()
+    again = client.post(f'/api/sessions/{sid}/distill', json={'kind': 'kb'}).json()
+    assert again['reused'] and again['page'] == first['page'] and draft.read_bytes() == previous
+    assert client.get('/api/kb/wiki/page', params={'path': first['page']}).json()['source_session'] == sid
+    assert first['page'] not in {page['path'] for page in client.get('/api/kb/wiki/list').json()['pages']}

@@ -219,14 +219,16 @@
       "title": "Turn this session into a reusable skill, knowledge card or workflow",
       "skill": "Skill",
       "skillHint": "Draft a SKILL.md from this session's tool steps",
-      "kb": "Knowledge card",
-      "kbHint": "Write the session into the knowledge vault's Raw folder",
+      "kb": "Save as a raw draft",
+      "kbHint": "Save the original for future compilation",
       "workflow": "Workflow",
       "workflowHint": "Summarize this session into a workflow",
       "busy": "Distilling…",
       "skillDone": "Skill draft created: {path}",
-      "kbDone": "Knowledge card created: {path}",
-      "failed": "Distillation failed"
+      "kbDone": "Raw draft saved. Compile it to make it searchable.",
+      "failed": "Distillation failed",
+      "kbExisting": "This conversation already has a saved original.",
+      "openDraft": "Open draft"
     },
     "confirmDeleteRun": {
       "title": "Delete run record",
@@ -357,7 +359,13 @@
     "sources": {
       "dismissAria": "Dismiss",
       "title": "Sources · {count}",
-      "notIndexed": "Not indexed"
+      "notIndexed": "Not indexed",
+      "verified": "Provided this turn",
+      "index_only": "In the library",
+      "unverified": "Unverified",
+      "ambiguous": "Choose a version",
+      "loadFailed": "Could not look up the source. Try again.",
+      "findInLibrary": "Find notes by name"
     },
     "fileChips": {
       "clickPreview": "Click to preview",

@@ -1,10 +1,9 @@
 {
   "kb": {
     "title": "知识库",
-    "subtitle": "Obsidian 知识库：把 Raw 笔记编译为 Wiki，按相关度检索并自动注入对话（LLMWiki）。支持页面预览、wikilink 跳转/创建与图谱视图。",
+    "subtitle": "搜索和整理本机 Markdown 资料，管理聊天使用的知识来源。",
     "actions": {
-      "build": "构建 Wiki",
-      "reindex": "重建索引"
+      "reindex": "更新索引"
     },
     "stats": {
       "pages": "{count} 页",
@@ -67,28 +66,30 @@
       "failed": "重建索引失败",
       "failedNoRuntime": "重建索引失败：无法连接 Runtime"
     },
-    "build": {
-      "sessionTitle": "📚 Wiki 编译",
-      "started": "已打开「📚 Wiki 编译」会话,agent 正在扇出编译——详情见该会话对话。",
-      "failed": "Wiki 编译启动失败",
-      "failedNoRuntime": "Wiki 编译启动失败:无法连接 Runtime"
-    },
     "import": {
-      "title": "导入已有的 LLM Wiki 知识库",
-      "hint": "指向你的 Obsidian vault。如果 Wiki 已经构建过（如 <code>Molly/Wiki</code>），会直接索引、无需重建。",
-      "detect": "检测",
-      "importAndIndex": "导入并索引",
-      "settingsHint": "需要精调（top-K / 自动注入 / 目录）？前往<link>设置 → 知识库</link>。",
+      "title": "连接资料文件夹",
+      "importAndIndex": "确认接入",
       "needPath": "请填写 vault 路径",
-      "detected": "检测到命名空间「{ns}」：{wiki} 个 Wiki 页面 / {raw} 条原始笔记{hasIndex, select, yes {（含 INDEX）} other {}}",
-      "noWikiDir": "未检测到 */Wiki 目录——整个 vault 将作为知识库索引（共 {total} 条笔记）",
       "detectFailed": "检测失败",
       "detectFailedNoRuntime": "检测失败：无法连接 Runtime",
-      "invalidPath": "检测失败：路径无效",
-      "saveFailed": "保存配置失败",
       "imported": "已导入并索引 {count} 个页面",
-      "indexFailed": "配置已保存，但索引失败",
-      "importFailedNoRuntime": "导入失败：无法连接 Runtime"
+      "importFailedNoRuntime": "导入失败：无法连接 Runtime",
+      "folderPath": "资料文件夹路径",
+      "chooseFolder": "选择文件夹",
+      "pickFailed": "无法打开目录选择器，请填写路径。",
+      "previewScope": "预览索引范围",
+      "willIndex": "将索引 {count} 篇 Markdown",
+      "scopeLocation": "可搜索范围为 {path} 中的 Markdown（已排除原始资料与隐藏目录）。",
+      "wikiLocation": "现有 Wiki · {path} · {count} 页",
+      "rawLocation": "编译源 · {path} · {count} 篇，索引会跳过这些原稿。",
+      "plainFolder": "此目录可以直接搜索 Markdown。配置独立的 Raw 与 Wiki 后可编译。",
+      "skippedFormats": "跳过的文件类型 · {formats}",
+      "autoUse": "在聊天中自动使用相关资料",
+      "working": "正在读取文件夹…",
+      "cancel": "取消",
+      "changeFolder": "更改资料文件夹",
+      "findMaterials": "查找资料",
+      "importFailed": "索引失败，原资料库仍可用。"
     },
     "graph": {
       "empty": "还没有可绘制的页面 / 链接。",
@@ -99,19 +100,65 @@
       "loading": "加载中…",
       "cannotLoad": "无法加载",
       "emptyHint": "在左侧选择一个页面，或点击文中的<wikilink>[[wikilink]]</wikilink>进行预览 / 跳转。",
-      "newBadge": "新建",
       "close": "关闭",
       "edit": "编辑",
       "preview": "预览",
       "savePath": "保存路径",
       "insertLink": "插入 [[链接]]",
-      "insertLinkHint": "选中文字后点击，生成 [[所选内容]]",
       "create": "创建",
       "save": "保存",
       "created": "已创建",
       "saved": "已保存",
       "saveFailed": "保存失败",
-      "saveFailedNoRuntime": "保存失败：Runtime 未连接"
+      "saveFailedNoRuntime": "保存失败：Runtime 未连接",
+      "markdownEditor": "编辑 Markdown",
+      "missingSource": "原引用的资料已移动或移除。",
+      "vaultChanged": "该资料属于另一资料库。",
+      "findSource": "按标题查找",
+      "conflict": "磁盘版本已更新。当前草稿仍在编辑框中，请查看磁盘版本并合并。",
+      "fileGone": "文件已移走或删除。当前草稿仍在编辑框中，可以复制保存。",
+      "showDisk": "查看磁盘版本",
+      "useDiskBase": "使用磁盘版本作为保存基线",
+      "rawDraft": "已保存原稿 · 待编译，暂不可检索",
+      "openSession": "打开来源会话",
+      "compiledDraft": "原稿已整理 · 生成页可检索",
+      "openCompiled": "打开生成页"
+    },
+    "compile": {
+      "open": "编译待整理资料",
+      "loading": "正在检查原始资料…",
+      "pending": "{count} 篇待编译",
+      "directories": "读取 {raw}，写入 {wiki}。",
+      "start": "开始编译",
+      "previewFailed": "无法检查待编译资料。",
+      "requiresDirectories": "请在设置中指定独立的 Raw 与 Wiki 目录。",
+      "details": "查看运行详情",
+      "startFailed": "无法启动编译。",
+      "statusFailed": "暂时无法读取运行状态，正在重试。",
+      "runFailed": "编译失败",
+      "running": "正在编译…",
+      "paused": "编译已暂停",
+      "result": "已生成或更新 {written} 页，{failed} 篇失败。",
+      "remaining": "还有 {count} 篇等待下一批。",
+      "broken": "发现 {count} 条断链，可在运行结果中核对。",
+      "retryFile": "重试此文件",
+      "inspectAgain": "重新检查待编译资料",
+      "index": {
+        "written": "已更新目录 {path}",
+        "failed": "知识页已保存，生成目录写入失败。",
+        "preserved": "已保留手写目录。"
+      },
+      "reasons": {
+        "source_unreadable": "无法读取原稿",
+        "draft_missing": "未生成有效草稿",
+        "invalid_draft": "草稿格式有误",
+        "source_changed": "原稿在运行期间发生变更",
+        "page_changed": "目标页已被修改",
+        "document_path_changed": "原稿或目标路径已更改",
+        "write_failed": "写入文件失败"
+      },
+      "settings": "打开知识库设置",
+      "reportMissing": "编译已结束，暂时无法读取详细回执。"
     }
   }
 }

@@ -130,3 +130,39 @@ def test_answer_without_citations_is_a_noop(create_session, ws_conv, kb_vault):
     data = _ledger()
     assert data["Ginno/Wiki/concepts/permission.md"]["injected"] == 1
     assert data["Ginno/Wiki/concepts/permission.md"].get("cited", 0) == 0
+
+
+def test_disabled_auto_injection_never_reaches_chat(create_session, ws_conv, kb_vault, client):
+    assert client.put('/api/kb/wiki/config', json={'auto_inject': False}).json()['ok']
+    model = CitingModel(reply='No sources were requested.')
+    sid = create_session(model, agent_id='dev')
+    with ws_conv(sid) as conv:
+        conv.invoke('权限节点是怎么工作的？')
+        assert event_names(conv.recv_until('message.end', 'error'))[-1] == 'message.end'
+    assert not any('injected_wiki' in str(text) for text in model._humans)
+    assert sum(row.get('injected', 0) for row in _ledger().values()) == 0
+    assert client.get('/api/kb/wiki/search?q=权限节点').json()['results']
+
+
+def test_ambiguous_wiki_citations_share_live_and_history_identity(create_session, ws_conv, kb_vault, client):
+    historical = kb_vault / 'Ginno/Wiki/historical.md'
+    historical.write_text('---\ntitle: LangGraph 权限节点\ntags: [权限]\n---\n# 历史版\n\n保留 7 天。', encoding='utf-8')
+    model = CitingModel(reply=(
+        '现行版见引用。\n<ginno_citations>\nwiki|LangGraph 权限节点\n'
+        'wiki|Ginno/Wiki/concepts/permission.md\n</ginno_citations>'
+    ))
+    sid = create_session(model, agent_id='dev')
+    with ws_conv(sid) as conv:
+        conv.invoke('权限节点是怎么工作的？')
+        events = conv.recv_until('message.end', 'error')
+        assert events[-1]['event'] == 'message.end'
+        sources = events[-1]['meta']['sources']
+    assert sources[0]['status'] == 'ambiguous' and 'identity' not in sources[0]
+    assert {candidate['identity'] for candidate in sources[0]['candidates']} == {
+        'Ginno/Wiki/historical.md', 'Ginno/Wiki/concepts/permission.md',
+    }
+    assert sources[1]['status'] == 'verified'
+    assert sources[1]['identity'] == 'Ginno/Wiki/concepts/permission.md' and sources[1]['vault_id']
+    history = client.get(f'/api/sessions/{sid}/history').json()['messages']
+    assert next(block['items'] for row in history for block in row['blocks'] if block['kind'] == 'sources') == sources
+    assert _ledger()['Ginno/Wiki/concepts/permission.md']['cited'] == 1

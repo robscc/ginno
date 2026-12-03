@@ -3,7 +3,8 @@
 import type { WorkflowRun } from "@/lib/types";
 import { useChatT } from "./i18n";
 
-export type SourceItem = { kind: "wiki" | "web"; ref: string; note?: string };
+import type { SourceItem } from "@/lib/api/knowledge";
+export type { SourceItem };
 
 /** 编辑类工具的展示 diff（tool.end 载荷独立字段，不进消息 content/模型
  * 上下文——editdiff.py 契约）。added/removed 是全量统计（不受截断影响）。 */

@@ -350,45 +350,44 @@ def _maybe_auto_distill(cfg) -> None:
     spawn_bg(_auto_distill_task())
 
 
-async def _process_turn_citations(session_id: str, turn_id: str, text: str) -> int:
+async def _process_turn_citations(session_id: str, turn_id: str, text: str) -> list[dict]:
     """Parse the trailing ``<ginno_citations>`` block, validate it against the
     turn's registered sources, and record the wiki usage ledger
     (docs/citations-design.md §2-3). Telemetry-only: never raises outward.
 
-    Returns the number of verified citations — a quality signal for the
-    memory pool (cited turns carry more evidence weight when distilling).
+    The same resolved sources drive usage, live display and history replay.
     """
     from ...knowledge import usage as kb_usage
     from ...knowledge import web_usage
     from ...knowledge.config import load_knowledge_config
 
-    sources = cit.end_turn_sources(session_id)  # always pop — turn is over
+    sources = cit.end_turn_sources(session_id)
     if not text:
-        return 0
+        return []
     cfg = load_knowledge_config()
-    if not getattr(cfg, "citations", True):
-        return 0
+    if not cfg.citations:
+        return []
     entries = cit.parse_citation_block(text)
     if not entries:
-        return 0
+        return []
 
     resolve_wiki = None
-    if cfg.usable:
-        def resolve_wiki(ref: str):  # noqa: E306 — index lookup for index_only triage
-            try:
-                from ...knowledge.indexer import get_indexer
+    if cfg.usable and any(entry["kind"] == "wiki" for entry in entries):
+        from ...knowledge.documents import vault_id
+        from ...knowledge.indexer import get_indexer
 
-                idx = get_indexer(cfg.vault_path, cfg.rescan_interval_s)
-                key = cit._norm_wiki_ref(ref)
-                want_title = ref.strip().lower()
-                for e in idx.get_entries():
-                    if cit._norm_wiki_ref(e.relative_path) == key:
-                        return e.relative_path
-                    if (e.title or "").strip().lower() == want_title:
-                        return e.relative_path
+        corpus = vault_id(cfg.vault_path)
+        supplied_vaults = {s.get("vault_id") for s in sources if s.get("kind") == "wiki"}
+        # A vault change while the model is answering must never bind an old
+        # title/path to the newly configured vault.
+        if not supplied_vaults or supplied_vaults == {corpus}:
+            try:
+                idx = await asyncio.to_thread(get_indexer, cfg.vault_path, cfg.rescan_interval_s,
+                                              exclude_dirs=[cfg.raw_dir] if cfg.raw_dir else None)
+                indexed = idx.get_entries()
+                resolve_wiki = lambda ref: cit.wiki_matches(indexed, ref, corpus)
             except Exception:
-                pass
-            return None
+                _log.exception("wiki_citation_index_failed session=%s", session_id)
 
     validated = cit.validate_citations(entries, sources, resolve_wiki=resolve_wiki)
     invalid: list[str] = []
@@ -402,7 +401,7 @@ async def _process_turn_citations(session_id: str, turn_id: str, text: str) -> i
                 kb_usage.record_cited(ref, session_id, turn_id)
             elif status == "index_only":
                 kb_usage.record_cited(ref, session_id, turn_id, index_only=True)
-            else:
+            elif status == "unverified":
                 invalid.append(item.get("ref") or "")
         elif kind == "web" and status == "verified":
             # Web ledger (citations-design.md §4.6): credit domain + engine.
@@ -425,4 +424,4 @@ async def _process_turn_citations(session_id: str, turn_id: str, text: str) -> i
         verified,
         len(invalid),
     )
-    return verified
+    return validated

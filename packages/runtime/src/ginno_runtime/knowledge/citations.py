@@ -152,7 +152,7 @@ def register_server_search_hits(session_id: str, hits: list[dict]) -> list[dict]
     return out
 
 
-def register_wiki_sources(results: list) -> list[dict]:
+def register_wiki_sources(results: list, vault_id: str = "") -> list[dict]:
     """Register retrieval results as wiki sources of the active turn.
 
     ``results`` are ``knowledge.types.RetrievalResult``; each contributes its
@@ -171,6 +171,8 @@ def register_wiki_sources(results: list) -> list[dict]:
                 "title": getattr(e, "title", "") or rel,
                 "origin": "injected",
                 "depth": "injected",
+                "vault_id": vault_id,
+                "modified": e.modified,
             }
         )
         if src:
@@ -310,64 +312,68 @@ def _norm_wiki_ref(ref: str) -> str:
     while r.startswith("./"):
         r = r[2:]
     r = r.lstrip("/")
-    if r.lower().endswith(".md"):
-        r = r[: -len(".md")]
+    for suffix in (".markdown", ".md"):
+        if r.lower().endswith(suffix):
+            r = r[:-len(suffix)]
+            break
     return r.lower()
 
 
-def validate_citations(
-    entries: list[dict],
-    turn_sources: list[dict] | None,
-    resolve_wiki=None,
-) -> list[dict]:
-    """Classify parsed entries against the turn's registry.
+def wiki_matches(entries: list, ref: str, vault: str) -> list[dict]:
+    key = _norm_wiki_ref(ref)
+    matches = [e for e in entries if _norm_wiki_ref(e.relative_path) == key]
+    if not matches:
+        matches = [e for e in entries if e.title.strip().casefold() == ref.strip().casefold()]
+    return [
+        {"identity": e.relative_path, "title": e.title, "modified": e.modified, "vault_id": vault}
+        for e in sorted(matches, key=lambda entry: entry.relative_path)
+    ]
 
-    - wiki: verified when the ref matches an injected source (by relative
-      path or title); ``index_only`` when *resolve_wiki* (callable
-      ``ref -> canonical relative_path | None``) finds it in the index though
-      it was not injected this turn; else ``unverified``.
-    - web: verified when ``sN`` or the normalized URL matches a turn source;
-      else ``unverified``.
 
-    Returns copies of the entries augmented with ``status`` and, when
-    resolved, ``identity`` (canonical path/URL), ``title`` and ``depth``.
-    """
+def _wiki_citation(ref: str, supplied: list[dict], resolve_wiki) -> dict:
+    key = ref.strip().lower()
+    by_id = next((s for s in supplied if s.get("id") == key), None)
+    if by_id is not None:
+        return {**by_id, "status": "verified"}
+    path_key = _norm_wiki_ref(ref)
+    found = resolve_wiki(ref) if callable(resolve_wiki) else None
+    if isinstance(found, str):  # Legacy resolvers returned one indexed path.
+        found = [{"identity": found}]
+    indexed = found or []
+    path_matches = [s for s in (*supplied, *indexed) if _norm_wiki_ref(s["identity"]) == path_key]
+    title_matches = [s for s in supplied if (s.get("title") or "").strip().casefold() == ref.strip().casefold()]
+    matches = path_matches or [*title_matches, *indexed]
+    # Indexed duplicates count even when only one page made this turn's top K.
+    # Keep the turn's version of the identity when the same page appears twice.
+    distinct: dict[tuple, dict] = {}
+    for s in matches:
+        distinct.setdefault((s.get("vault_id"), s["identity"]), s)
+    if len(distinct) > 1:
+        candidates = [
+            {k: s[k] for k in ("identity", "title", "modified", "vault_id") if k in s}
+            for s in distinct.values()
+        ]
+        return {"status": "ambiguous", "candidates": candidates}
+    if distinct:
+        match = next(iter(distinct.values()))
+        return {**match, "status": "verified" if match in supplied else "index_only"}
+    return {"status": "unverified"}
+
+
+def validate_citations(entries: list[dict], turn_sources: list[dict] | None, resolve_wiki=None) -> list[dict]:
+    """Resolve source identities before charging usage or rendering links."""
     sources = turn_sources or []
-    wiki_by_path = {_norm_wiki_ref(s.get("identity", "")): s for s in sources if s.get("kind") == "wiki"}
-    wiki_by_title = {(s.get("title") or "").strip().lower(): s for s in sources if s.get("kind") == "wiki"}
+    wiki = [s for s in sources if s.get("kind") == "wiki"]
     web_by_id = {s.get("id"): s for s in sources if s.get("kind") == "web"}
     web_by_url = {normalize_web_ref(s.get("identity", "")): s for s in sources if s.get("kind") == "web"}
-
     out: list[dict] = []
-    for e in entries:
-        item = dict(e)
-        kind, ref = e["kind"], e["ref"]
-        src: dict | None = None
-        if kind == "wiki":
-            key = _norm_wiki_ref(ref)
-            src = wiki_by_path.get(key) or wiki_by_title.get(ref.strip().lower())
-            if src:
-                item.update(status="verified", identity=src.get("identity"), title=src.get("title"), depth=src.get("depth"), engine=src.get("engine") or "")
-            else:
-                canon = resolve_wiki(ref) if callable(resolve_wiki) else None
-                if canon:
-                    item.update(status="index_only", identity=canon)
-                else:
-                    item["status"] = "unverified"
-        else:  # web
-            if re.fullmatch(r"s\d+", ref, re.IGNORECASE):
-                src = web_by_id.get(ref.lower())
-            if src is None:
-                src = web_by_url.get(normalize_web_ref(ref))
-            if src:
-                item.update(
-                    status="verified",
-                    identity=src.get("identity"),
-                    title=src.get("title"),
-                    depth=src.get("depth"),
-                    engine=src.get("engine") or "",
-                )
-            else:
-                item["status"] = "unverified"
-        out.append(item)
+    for entry in entries:
+        ref = entry["ref"]
+        if entry["kind"] == "wiki":
+            resolved = _wiki_citation(ref, wiki, resolve_wiki)
+        else:
+            source = web_by_id.get(ref.lower()) or web_by_url.get(normalize_web_ref(ref))
+            resolved = {**source, "status": "verified"} if source else {"status": "unverified"}
+        public = {k: resolved[k] for k in ("identity", "title", "vault_id", "modified", "status", "candidates", "depth", "engine") if k in resolved}
+        out.append({**entry, **public})
     return out

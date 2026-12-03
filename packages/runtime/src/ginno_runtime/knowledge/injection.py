@@ -51,7 +51,7 @@ CITATIONS_CONTRACT_EN = (
     "for web pages write [number] (numbers come from the [sN] entries of search results);\n"
     "2. At the end: append exactly one citation block at the very end of your reply:\n\n"
     "<ginno_citations>\n"
-    "wiki|<relative path>|note=[how this page was used, one sentence]\n"
+    "wiki|<source ID or vault-relative path>|note=[how this page was used, one sentence]\n"
     "web|<sN or URL>|note=[how this source was used, one sentence]\n"
     "</ginno_citations>\n\n"
     "Discipline:\n"
@@ -70,7 +70,7 @@ CITATIONS_CONTRACT = (
     "1. 行内：wiki 页在结论旁写 [[标题或来源路径]]；网页写 [编号]（编号来自搜索结果的 [sN]）；\n"
     "2. 结尾：在回复最末尾追加恰好一个引用块：\n\n"
     "<ginno_citations>\n"
-    "wiki|<相对路径>|note=[该页如何被用到，一句话]\n"
+    "wiki|<来源编号或库内相对路径>|note=[该页如何被用到，一句话]\n"
     "web|<sN 或 URL>|note=[如何被用到，一句话]\n"
     "</ginno_citations>\n\n"
     "纪律：\n"
@@ -89,7 +89,7 @@ CITATIONS_CONTRACT_WIKI_ONLY_EN = (
     "1. Inline: next to a conclusion drawn from a page, write [[that page's title or source path]];\n"
     "2. At the end: append exactly one citation block at the very end of your reply:\n\n"
     "<ginno_citations>\n"
-    "wiki|<relative path>|note=[how this page was used, one sentence]\n"
+    "wiki|<source ID or vault-relative path>|note=[how this page was used, one sentence]\n"
     "</ginno_citations>\n\n"
     "Discipline:\n"
     "- Cite only pages that actually appear in the related knowledge above; never "
@@ -107,7 +107,7 @@ CITATIONS_CONTRACT_WIKI_ONLY = (
     "1. 行内：在用到某页的结论旁写 [[该页的标题或来源路径]]；\n"
     "2. 结尾：在回复最末尾追加恰好一个引用块：\n\n"
     "<ginno_citations>\n"
-    "wiki|<相对路径>|note=[该页如何被用到，一句话]\n"
+    "wiki|<来源编号或库内相对路径>|note=[该页如何被用到，一句话]\n"
     "</ginno_citations>\n\n"
     "纪律：\n"
     "- 只引用上方「相关知识」中真实出现的页面；不得编造页名或路径；\n"
@@ -154,6 +154,8 @@ def get_wiki_guidelines(cfg: KnowledgeConfig) -> str:
     # Present ABSOLUTE vault paths so the agent writes into the real vault even
     # when the session workspace differs. Relative dirs previously made the agent
     # emit paths like "/Ginno/Raw/…" (base lost) and crash write_file.
+    if not cfg.raw_dir or not cfg.wiki_dir:
+        return t("Use the connected notes as references in this conversation.", "在本轮对话中将已接入的笔记作为参考资料。")
     vault = Path(str(cfg.vault_path)).expanduser()
     raw = vault / cfg.raw_dir
     research = vault / cfg.research_dir
@@ -172,13 +174,15 @@ def get_wiki_guidelines(cfg: KnowledgeConfig) -> str:
     )
 
 
-def format_wiki_context(results: list[RetrievalResult]) -> str:
+def format_wiki_context(results: list[RetrievalResult], source_ids: dict[str, str] | None = None) -> str:
     sections = ["## 相关知识 (来自 Obsidian Wiki)\n"]
     for r in results:
         e = r.entry
         tags = ", ".join(e.tags) if e.tags else ""
         header = f"### {e.title}" + (f" ({tags})" if tags else "")
         meta = f"来源: [[{e.relative_path}]] | 相关度: {int(round(r.score * 100))}%"
+        if source_ids and e.relative_path in source_ids:
+            meta = f"[{source_ids[e.relative_path]}] {meta}"
         if r.matched_terms:
             shown = r.matched_terms[:8]
             extra = len(r.matched_terms) - len(shown)
@@ -223,7 +227,7 @@ def build_wiki_context(query: str, cfg: KnowledgeConfig | None = None) -> str:
     it at turn end) and counted in the usage ledger (``injected``).
     """
     cfg = cfg or load_knowledge_config()
-    if not cfg.usable or not query.strip() or not _has_retrieval_intent(query):
+    if not cfg.usable or not cfg.auto_inject or not query.strip() or not _has_retrieval_intent(query):
         return ""
     try:
         # Index the whole vault minus the raw sources dir, so finished notes
@@ -251,7 +255,8 @@ def build_wiki_context(query: str, cfg: KnowledgeConfig | None = None) -> str:
         # injecting the static guidelines alone was pure per-turn token waste.
         return ""
     parts = [get_wiki_guidelines(cfg)]
-    parts.append(format_wiki_context(results))
+    source_ids: dict[str, str] = {}
+    contract = ""
     if getattr(cfg, "citations", True):
         # Full wording once the built-in web tools exist; wiki-only before.
         # Locale picked at injection time (request-scoped), not import time.
@@ -260,18 +265,23 @@ def build_wiki_context(query: str, cfg: KnowledgeConfig | None = None) -> str:
             if _web_search_enabled()
             else t(CITATIONS_CONTRACT_WIKI_ONLY_EN, CITATIONS_CONTRACT_WIKI_ONLY)
         )
-        parts.append(contract)
         try:
             from . import citations as _cit
             from . import usage as _usage
 
-            _cit.register_wiki_sources(results)
+            from .documents import vault_id
+
+            registered = _cit.register_wiki_sources(results, vault_id(cfg.vault_path))
+            source_ids = {item["identity"]: item["id"] for item in registered}
             _usage.record_injected(
                 [r.entry.relative_path for r in results],
                 {r.entry.relative_path: r.entry.checksum for r in results},
             )
         except Exception:
             pass  # telemetry must never break injection
+    parts.append(format_wiki_context(results, source_ids))
+    if contract:
+        parts.append(contract)
     return "\n\n".join(parts)
 
 

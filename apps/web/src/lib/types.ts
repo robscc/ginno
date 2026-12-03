@@ -801,6 +801,11 @@ export interface PromotePreview {
 
 export interface WikiPageDoc {
   ok: boolean;
+  code?: string;
+  version?: string;
+  vault_id?: string;
+  source_session?: string;
+  compiled_page?: string | null;
   exists?: boolean;
   error?: string;
   path: string;
@@ -814,6 +819,8 @@ export interface WikiStats {
   ok: boolean;
   error?: string;
   vault_path?: string;
+  vault_id?: string;
+  auto_inject?: boolean;
   total_pages?: number;
   pages_by_dir?: Record<string, number>;
   total_links?: number;

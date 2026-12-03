@@ -156,52 +156,54 @@ async def distill_session(session_id: str, req: DistillRequest) -> dict:
         return {"ok": True, "kind": "skill", "name": name, "path": str(target)}
 
     if kind == "kb":
-        try:
-            from ..knowledge.config import load_knowledge_config
+        from ..knowledge.citations import strip_citation_block
+        from ..knowledge.config import load_knowledge_config
+        from ..knowledge.documents import create_page, vault_id, within
+        from ..knowledge.frontmatter import dump_frontmatter, split_frontmatter
+        from ..tools.builtin import _path_rw_lock
 
-            cfg = load_knowledge_config()
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(
-                status_code=400, detail={"ok": False, "error": f"knowledge unavailable: {e}"}
-            ) from e
-        vault = Path(cfg.vault_path).expanduser()
-        raw = vault / cfg.raw_dir
-        if not cfg.usable or not vault.is_dir():
-            raise HTTPException(
-                status_code=400,
-                detail={"ok": False, "error": "knowledge vault not configured"},
-            )
-        name = f"{time.strftime('%Y-%m-%d')}-{_slug(title)}.md"
-        target = raw / name
-        body = [
-            "---",
-            f"title: {title}",
-            "tags: [distilled, session]",
-            f"source_session: {session_id}",
-            f"date: {time.strftime('%Y-%m-%d')}",
-            "---",
-            "",
-            f"# {title}",
-            "",
-            "## 问题",
-            "",
-            first_user or "（无首条用户消息）",
-            "",
-            "## 关键步骤",
-            "",
-        ]
-        for i, s in enumerate(steps[:20], 1):
-            body.append(f"{i}. `{s['name']}` — `{s['args']}`")
-        body += ["", "## 结论", "", "（在此补充可复用的结论。）", ""]
-        try:
-            raw.mkdir(parents=True, exist_ok=True)
-            target.write_text("\n".join(body), encoding="utf-8")
-        except OSError as e:
-            raise HTTPException(
-                status_code=500, detail={"ok": False, "error": f"write failed: {e}"}
-            ) from e
-        _mark(meta, slug, session_id, "kb", str(target))
-        return {"ok": True, "kind": "kb", "path": str(target)}
+        cfg = load_knowledge_config()
+        vault = Path(cfg.vault_path).expanduser().resolve()
+        raw = within(vault, cfg.raw_dir) if cfg.raw_dir else None
+        if not cfg.usable or not vault.is_dir() or raw is None or raw == vault:
+            raise HTTPException(400, detail={"ok": False, "code": "raw_dir_required",
+                                             "error": "Configure a Raw directory in Knowledge settings."})
+        prefix = f"{time.strftime('%Y-%m-%d')}-{_slug(title)}"
+        target = raw / f"{prefix}-{session_id[:8]}.md"
+        conclusion = next((text for message in reversed(messages) if getattr(message, "type", "") == "ai"
+                           and (text := strip_citation_block(_text(message.content)).strip())), "")
+        frontmatter = dump_frontmatter({"title": title, "tags": ["distilled", "session"],
+                                        "source_session": session_id, "date": time.strftime("%Y-%m-%d")})
+        body = [f"# {title}", "", "## 问题", "", first_user or "（无首条用户消息）", "", "## 关键步骤", ""]
+        body += [f"{i}. `{step['name']}` — `{step['args']}`" for i, step in enumerate(steps[:20], 1)]
+        body += ["", "## 结论", "", conclusion or "（请补充可复用的结论。）", ""]
+
+        def existing(path: Path) -> dict:
+            return {"ok": True, "kind": "kb", "path": str(path), "page": path.relative_to(vault).as_posix(),
+                    "vault_id": vault_id(vault), "reused": True}
+
+        with _path_rw_lock(target).write_guard():
+            latest, _ = _find_meta(session_id) or (meta, slug)
+            for mark in reversed(latest.get("distilled_to") or []):
+                if mark.get("kind") == "kb":
+                    previous = within(raw, mark.get("path") or "")
+                    if previous is not None and previous.is_file():
+                        return existing(previous)
+            legacy = raw / f"{prefix}.md"
+            try:
+                if legacy.is_file() and within(raw, legacy) == legacy:
+                    fields, _ = split_frontmatter(legacy.read_text(encoding="utf-8", errors="replace"))
+                    if fields.get("source_session") == session_id:
+                        return existing(legacy)
+                create_page(target, frontmatter + "\n\n" + "\n".join(body))
+            except FileExistsError:
+                if within(raw, target) == target:
+                    return existing(target)
+                raise HTTPException(409, detail={"ok": False, "error": "The draft path already exists."}) from None
+            except OSError as e:
+                raise HTTPException(500, detail={"ok": False, "error": f"write failed: {e}"}) from e
+            _mark(latest, slug, session_id, "kb", str(target))
+        return {**existing(target), "reused": False}
 
     if kind == "workflow":
         return {

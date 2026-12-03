@@ -23,45 +23,50 @@ def _wiki_indexer(vault_path: str | Path, wiki_dir: str) -> WikiIndexer:
     return WikiIndexer(Path(vault_path), include_dirs=[wiki_dir])
 
 
-def update_index(vault_path: str | Path, wiki_dir: str = "Ginno/Wiki") -> str:
-    """Regenerate ``<wiki_dir>/INDEX.md`` grouped by directory; returns text."""
-    from ginno_runtime import jsonx as json
+def update_index(vault_path: str | Path, wiki_dir: str = "Ginno/Wiki") -> dict:
+    """Publish a generated directory while preserving user-owned index files."""
+    from ..atomic_json import write_text
+    from ..tools.builtin import _path_rw_lock
+    from .documents import create_page
 
     vault = Path(vault_path).expanduser().resolve()
     wdir = vault / wiki_dir
+    marker = "<!-- ginno-generated-index -->"
+    names = ("INDEX.md", "GINNO-INDEX.md")
     idx = _wiki_indexer(vault, wiki_dir)
     idx.scan()
     groups: dict[str, list] = {}
-    for e in idx.get_entries():
-        rel = Path(e.relative_path).as_posix()
-        grp = str(Path(rel).parent) if "/" in rel else "(root)"
-        groups.setdefault(grp, []).append(e)
-
-    def _q(s: str) -> str:
-        return json.dumps(s, ensure_ascii=False)
-
-    out = [
-        "---",
-        'title: "Wiki Index"',
-        "permission: public",
-        "---",
-        "",
-        "# Wiki Index",
-        "",
-        f"_Auto-generated. {sum(len(v) for v in groups.values())} pages._",
-        "",
-    ]
+    for entry in idx.get_entries():
+        path = Path(entry.relative_path)
+        if path.parent == Path(wiki_dir) and path.name in names:
+            continue
+        groups.setdefault(path.parent.as_posix(), []).append(entry)
+    pages = sum(len(entries) for entries in groups.values())
+    out = ["---", 'title: "Wiki Index"', "permission: public", "---", "", marker,
+           "# Wiki Index", "", f"_Auto-generated. {pages} pages._", ""]
     for grp in sorted(groups):
-        out.append(f"## {grp}")
+        out.extend((f"## {grp}", ""))
+        for entry in sorted(groups[grp], key=lambda page: page.title.casefold()):
+            out.append(f"- [[{entry.relative_path}|{entry.title}]]")
         out.append("")
-        for e in sorted(groups[grp], key=lambda x: x.title.lower()):
-            tags = f" _({', '.join(e.tags)})_" if e.tags else ""
-            out.append(f"- [[{e.relative_path}|{e.title}]]{tags}")
-        out.append("")
-    text = "\n".join(out)
-    wdir.mkdir(parents=True, exist_ok=True)
-    (wdir / "INDEX.md").write_text(text, encoding="utf-8")
-    return text
+    for name in names:
+        target = wdir / name
+        with _path_rw_lock(target).write_guard():
+            if target.is_symlink():
+                continue
+            try:
+                if not target.exists():
+                    create_page(target, "\n".join(out))
+                elif marker in target.read_text(encoding="utf-8", errors="replace").splitlines()[:12]:
+                    write_text(target, "\n".join(out), preserve_mode=True)
+                else:
+                    continue
+            except FileExistsError:
+                continue
+            except OSError:
+                return {"status": "failed", "pages": pages}
+            return {"status": "written", "path": target.relative_to(vault).as_posix(), "pages": pages}
+    return {"status": "preserved", "pages": pages}
 
 
 def lint_links(vault_path: str | Path, wiki_dir: str = "Ginno/Wiki") -> list[dict]:

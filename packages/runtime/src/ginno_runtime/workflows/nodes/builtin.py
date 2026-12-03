@@ -165,6 +165,7 @@ async def _run_agent_turn(node, cctx, state, render_ctx, emit) -> tuple[str, dic
         for s in (node.get("skills") or [])
         if isinstance(s, str) and s.strip()
     ]
+    allowlist = node.get("tool_allowlist")
     allowed = [
         t
         for t in tools
@@ -173,6 +174,7 @@ async def _run_agent_turn(node, cctx, state, render_ctx, emit) -> tuple[str, dic
             or (mcp_prefix and t.name.startswith(mcp_prefix))
         )
         and not t.name.startswith("workflow_")
+        and (allowlist is None or (isinstance(allowlist, list) and t.name in allowlist))
     ]
     bound = model.bind_tools(allowed) if allowed and hasattr(model, "bind_tools") else model
     tool_node = ToolNode(allowed, handle_tool_errors=True) if allowed else None
@@ -480,6 +482,7 @@ class AgentNode(BaseNode):
             # <skill> wrappers) — lets a step carry platform know-how (e.g. the
             # dws skill for todo-provider sync). Entries may be {{templates}}.
             "skills": {"type": "array", "items": {"type": "string"}},
+            "tool_allowlist": {"type": "array", "items": {"type": "string"}},
             # 团队成员执行模式（backlog P2-4）：带此字段时节点不跑进程内
             # goal→tools 循环，而是把 goal 投给常驻成员实例并等回帖。
             # instance_id 缺省投领队；timeout_s 缺省 1800。
@@ -549,6 +552,15 @@ class AgentNode(BaseNode):
             emit({"run_id": run_ctx["run_id"], "node_id": node_id, "kind": "warning", "message": agent_warning})
 
         writes = ah.parse_writes(result_text)
+        if owner is not None:
+            # A declared parallel loop can run sequentially by user preference.
+            # Preserve its index-ordered, per-item array contract on that path.
+            index = max(0, int(state["loop_iters"][owner["id"]]["index"]) - 1)
+            accumulated = {}
+            for key in node.get("writes") or {}:
+                previous = list((context.get(key) or [])[:index])
+                accumulated[key] = previous + [None] * (index - len(previous)) + [writes.get(key)]
+            writes = accumulated
         meta = dict(state.get("context_meta") or {})
         for k in writes:
             meta[k] = f"step:{node_id}"

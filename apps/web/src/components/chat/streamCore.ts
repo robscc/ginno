@@ -7,7 +7,7 @@ import { applyCodeModeFrame, codeModeParent } from "./codeModeStream";
 import type { ComposerImage, ComposerFile } from "@/lib/composerAttachments";
 import type { ResolvedMention } from "@/components/chat/commandMenu";
 import type { Block, QuestionBlock } from "@/components/chat/blocks";
-import type { EditDiffPayload as ImportDiff } from "@/components/chat/blocks/types";
+import type { EditDiffPayload as ImportDiff, SourceItem } from "@/components/chat/blocks/types";
 import type { TeamReplyMeta } from "@/lib/types";
 
 export interface ChatMsg {
@@ -364,10 +364,15 @@ switch (ev.event) {
   case "reasoning.summary":
     return applyReasoningSummary(blocks, ev.summaryDelta ?? ev.summary);
   case "turn.state":
-  case "message.end":
-    return Array.isArray(ev.reasoning_summaries)
+  case "message.end": {
+    const summarized = Array.isArray(ev.reasoning_summaries)
       ? ev.reasoning_summaries.reduceRight<Block[]>(applyReasoningSummary, blocks)
       : applyReasoningSummary(blocks, ev.reasoning_summary);
+    const sources = (ev.meta as { sources?: SourceItem[] } | undefined)?.sources;
+    return ev.event === "message.end" && Array.isArray(sources) && sources.length
+      ? [...summarized.filter(block => block.kind !== "sources"), { kind: "sources", items: sources }]
+      : summarized;
+  }
   case "tool.start":
     return [...blocks, {
       kind: "tool", id: ev.id as string | undefined, name: ev.name as string, content: "…", pending: true,

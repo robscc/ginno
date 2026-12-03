@@ -69,7 +69,7 @@ export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
 }
 
 export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
-  if ((ev.reasoning_summaries || ev.reasoning_summary) && ctx.liveBySessionRef.current[sid]) {
+  if ((ev.meta || ev.reasoning_summaries || ev.reasoning_summary) && ctx.liveBySessionRef.current[sid]) {
     mutateLive(ctx, sid, ev);
   }
   markDelivered(ctx, sid);

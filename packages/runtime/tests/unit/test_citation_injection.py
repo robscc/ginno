@@ -34,7 +34,7 @@ def test_contract_appended_and_injection_counted(kb_vault):
     assert "Citation rules" in ctx or "引用规范" in ctx
     assert "<ginno_citations>" in ctx
     assert (
-        "wiki|<relative path>" in ctx or "wiki|<相对路径>" in ctx
+        "wiki|<source ID or vault-relative path>" in ctx or "wiki|<来源编号或库内相对路径>" in ctx
     )
     from ginno_runtime.knowledge.injection import (
         CITATIONS_CONTRACT as _CT,
@@ -52,6 +52,7 @@ def test_contract_appended_and_injection_counted(kb_vault):
 
     contract = _CT_EN if current_locale() == "en" else _CT
     wiki_only = _CTW_EN if current_locale() == "en" else _CTW
+    assert any(f"[{source['id']}]" in ctx for source in lst)
     assert ctx.endswith(contract)
     assert "[sN]" in ctx
     # injection telemetry
