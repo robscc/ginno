@@ -264,11 +264,11 @@
     },
     "links": {
       "clearAria": "Clear search",
-      "chipTitle": "Linked sessions",
-      "header": "Linked sessions",
+      "chipTitle": "Session subscriptions",
+      "header": "Session subscriptions",
       "liveCount": "{n} live",
       "more": "+{n} more",
-      "empty": "Sessions you assign, spawn or watch show up here. Mount one below.",
+      "empty": "Sessions you subscribe to show up here; their progress and results flow back into this conversation.",
       "rel": {
         "spawned": "spawned",
         "delegated": "delegated",
@@ -291,12 +291,27 @@
       "open": "Open",
       "stopTitle": "Stop (cascades to its children)",
       "stopConfirm": "Stop \"{title}\"? This also stops its running children.",
-      "detachTitle": "Detach — unlink from this view only, the session itself keeps running",
-      "incomingHeader": "Incoming",
-      "mountPlaceholder": "Mount a session… (search by title)",
+      "incomingHeader": "Who assigns or subscribes to me",
+      "searchPlaceholder": "Search sessions to subscribe… (by title)",
       "searching": "Searching…",
-      "clearSearch": "× clear results",
-      "noHits": "No matching sessions"
+      "noHits": "No matching sessions",
+      "notSubscribable": "Channel sessions can't be subscribed to",
+      "modeLegend": "Delivery",
+      "mode": {
+        "digest": "Progress updates",
+        "terminal": "Once when the task ends"
+      },
+      "modeDigestDesc": "Get an excerpt here whenever it reports progress or fails.",
+      "modeTerminalDesc": "One message when it finishes, fails or stops; the subscription then ends.",
+      "confirmHint": "Replies arrive in this conversation and may wake it when idle.",
+      "subscribe": "Subscribe",
+      "confirmSubscribe": "Confirm",
+      "cancel": "Cancel",
+      "cancelSubscriptionTitle": "Cancel subscription — stops replies only; assignments stay",
+      "subscribed": "Subscribed to \"{title}\"",
+      "unsubscribed": "Unsubscribed from \"{title}\"",
+      "alreadySettled": "\"{title}\" already finished: {summary}",
+      "subscribeFailed": "Subscribe failed: {error}"
     },
     "sessionTags": {
       "menu": "Tags & icon",

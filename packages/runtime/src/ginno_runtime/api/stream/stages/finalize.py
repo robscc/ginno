@@ -295,14 +295,21 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             pass  # 推送失败不影响本会话收口
 
 
+def _linked_done_targets(incoming: list[dict]) -> list[dict]:
+    """收尾提醒的接收方 = 没有订阅登记的 incoming(派活方等)。有登记的
+    订阅方走 on_turn_settled_hook 的 worker.progress / 终态回传——此前
+    同一回合结束会同时弹回复提醒 + 进度提示 + 注入消息(2026-12-04 去重)。"""
+    return [w for w in incoming
+            if isinstance(w, dict) and w.get("id") and not w.get("subscriptions")]
+
+
 async def _push_linked_done(incoming: list[dict], payload: dict, turn_id: str) -> None:
     # Keep subscriber WebSocket timeouts off the turn's exit path.
-    for watcher in incoming:
-        if isinstance(watcher, dict) and watcher.get("id"):
-            try:
-                await eng._push_session_event(str(watcher["id"]), "linked.done", payload, turn_id)
-            except Exception:
-                eng._log.debug("linked_done_send_failed session=%s", watcher["id"], exc_info=True)
+    for watcher in _linked_done_targets(incoming):
+        try:
+            await eng._push_session_event(str(watcher["id"]), "linked.done", payload, turn_id)
+        except Exception:
+            eng._log.debug("linked_done_send_failed session=%s", watcher["id"], exc_info=True)
 
 
 # --------------------------------------------------------------------------- #

@@ -91,6 +91,12 @@ usage pill 移除(被 📊 取代)。
 
 ## 3. 方案 B — 关联会话(👥 Sessions,本次新功能)
 
+> **2026-12-04 更新**:本节的「关联会话」已改为**纯订阅**面板(「订阅会话」)。
+> 手动挂载 / 解除关联(``linked_user`` / ``linked_hidden``、POST/DELETE ``/linked``)
+> 下线,存量挂载启动时迁移为「回传进度」订阅;每行新增 ``subscriptions``
+> (回传方式,独立于 ``rel``)。现行设计与实现要点见
+> [linked-session-subscription.md](linked-session-subscription.md),下文保留作历史背景。
+
 ### 3.1 概念模型
 
 **像挂载目录一样,把会话挂进当前对话的视野。**

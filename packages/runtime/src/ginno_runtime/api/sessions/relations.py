@@ -61,28 +61,23 @@ async def get_linked_sessions(session_id: str) -> dict:
     return rep
 
 
-class MountLinkedRequest(BaseModel):
+class SubscribeSessionRequest(BaseModel):
     target: str
+    # digest(回传进度,默认)/ terminal(任务结束时回传一次)。main 会话没有
+    # 终态,terminal 由 watch_worker 拒绝并提示改用 digest。
+    want: str = "digest"
 
 
-@router.post("/api/sessions/{session_id}/linked")
-async def mount_linked_session(session_id: str, req: MountLinkedRequest) -> dict:
-    """手动挂载一个会话进当前对话视野(rel=mounted,P2)。"""
-    from ...session_links import mount_linked
+@router.post("/api/sessions/{session_id}/subscriptions")
+async def subscribe_session(session_id: str, req: SubscribeSessionRequest) -> dict:
+    """主动订阅(topbar 面板「订阅会话」):登记当前会话对 target 的订阅,
+    复用 watch_worker 的目标判定/幂等/回执——目标已终态且要终态回传时
+    不登记,直接带回已有结果(already_settled)。"""
+    from ...worker_bus.watch import watch_worker
 
-    out = mount_linked(session_id, req.target)
-    if not out.get("ok"):
-        raise HTTPException(status_code=400, detail=out)
-    return out
-
-
-@router.delete("/api/sessions/{session_id}/linked/{target}")
-async def detach_linked_session(session_id: str, target: str) -> dict:
-    """解除关联(detach):user 成员移出 linked_user,auto 成员落 linked_hidden。
-    只断视野,不动会话本体。"""
-    from ...session_links import detach_linked
-
-    out = detach_linked(session_id, target)
+    if not req.target or req.target == session_id:
+        raise HTTPException(status_code=400, detail={"ok": False, "error": "invalid target"})
+    out = await watch_worker(session_id, req.target, req.want)
     if not out.get("ok"):
         raise HTTPException(status_code=400, detail=out)
     return out

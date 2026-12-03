@@ -397,16 +397,25 @@ export async function getSessionUsage(id: string) {
 }
 
 // ---- linked sessions(topbar-unification.md §3) ----
-// 关联会话投影:派生(spawned/delegated/assigned/watching)+ 手动挂载
-// (mounted)+ incoming(谁在派我)。面板打开 2s 轮询、徽标 5s 轮询;
-// 404 = 旧 sidecar 无此端点,前端整个 chip 隐藏。
+// 会话订阅投影(topbar「订阅会话」面板;2026-12-04 起面板改纯订阅,手动挂载下线):
+// members = 我订阅/派活的对象——rel 是关系来源(派活/订阅),subscriptions 是
+// 回传方式(进度 digest / 结束时 terminal),二者独立;incoming = 谁在订阅我/派我。
+// 面板打开 2s 轮询、徽标 5s 轮询;404 = 旧 sidecar 无此端点,前端整个 chip 隐藏。
+export type SubscriptionWant = "digest" | "terminal";
+
+export interface SessionSubscription {
+  want: SubscriptionWant;
+  since: number;
+}
+
 export interface LinkedMember {
   id: string;
   title: string;
   type: string;
-  // 2026-11-19 面板改纯订阅/意图语义:rel 不再有 spawned/delegated(结构
-  // 关系只存在于级联删除/深度闸门/侧栏树,不进视野面板)。
-  rel: "assigned" | "watching" | "mounted";
+  // spawned/delegated/mounted 只会出现在旧索引残留里,面板不再产生它们。
+  rel: "assigned" | "watching" | "spawned" | "delegated" | "mounted";
+  /** 本会话对该目标的订阅登记(可为空 = 只派活未订阅)。 */
+  subscriptions: SessionSubscription[];
   live_status: "working" | "waiting" | "idle" | "done" | "failed" | "stopped" | "unknown" | "missing";
   updated: number | null;
   terminal: boolean;
@@ -414,8 +423,9 @@ export interface LinkedMember {
 
 export interface LinkedReport {
   ok: boolean;
-  members: LinkedMember[];
+  /** 行主的 subscriptions = 它订阅我的方式。 */
   incoming: Array<Omit<LinkedMember, "rel"> & { rel: LinkedMember["rel"] | "watching_me" | "assigned_me" }>;
+  members: LinkedMember[];
   live: number;
   error?: string;
 }
@@ -424,16 +434,31 @@ export async function getLinkedSessions(id: string) {
   return json<LinkedReport>(`${BASE}/sessions/${id}/linked`);
 }
 
-export async function mountLinkedSession(id: string, target: string) {
-  return json<{ ok: boolean; error?: string }>(`${BASE}/sessions/${id}/linked`, {
+export interface SubscribeResult {
+  ok: boolean;
+  watched?: boolean;
+  want?: SubscriptionWant;
+  status?: string;
+  /** 目标已终态且要终态回传:不登记,直接带回已有结果。 */
+  already_settled?: boolean;
+  result_summary?: string;
+  error?: string;
+}
+
+/** 主动订阅(面板入口):want 缺省 digest(回传进度);main 会话没有终态,
+ *  terminal 由服务端拒绝并提示改用 digest(非 2xx 的错误体同样带 ok:false)。 */
+export async function subscribeSession(id: string, target: string, want: SubscriptionWant = "digest") {
+  return json<SubscribeResult>(`${BASE}/sessions/${id}/subscriptions`, {
     method: "POST",
     headers: H,
-    body: JSON.stringify({ target }),
+    body: JSON.stringify({ target, want }),
   });
 }
 
-export async function detachLinkedSession(id: string, target: string) {
-  return json<{ ok: boolean; error?: string }>(`${BASE}/sessions/${id}/linked/${target}`, {
+/** 取消本会话对 target 的订阅(digest 与 terminal 一并移除);只停回传,
+ *  不动派活关系与对方会话。 */
+export async function cancelSessionSubscription(id: string, target: string) {
+  return json<{ ok: boolean; watched: boolean; error?: string }>(`${BASE}/sessions/${id}/subscriptions/${target}`, {
     method: "DELETE",
   });
 }
