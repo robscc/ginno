@@ -26,7 +26,7 @@ export async function kbWikiSearchByTag(tag: string) {
   );
 }
 export async function kbWikiList() {
-  return json<{ ok: boolean; error?: string; pages: import("../types").WikiPage[] }>(`${BASE}/kb/wiki/list`);
+  return json<{ ok: boolean; error?: string; vault_id?: string; pages: import("../types").WikiPage[] }>(`${BASE}/kb/wiki/list`);
 }
 export async function kbWikiStats() {
   return json<import("../types").WikiStats>(`${BASE}/kb/wiki/stats`);
@@ -47,28 +47,30 @@ export async function kbWikiRelated(title: string, top_k = 10) {
 export async function kbWikiOrphans() {
   return json<{ ok: boolean; pages: import("../types").WikiPage[] }>(`${BASE}/kb/wiki/orphans`);
 }
-export async function kbWikiPage(path = "", title = "") {
+export async function kbWikiPage(path = "", title = "", vault = "") {
   const q = new URLSearchParams();
   if (path) q.set("path", path);
   if (title) q.set("title", title);
+  if (vault) q.set("vault", vault);
   return json<import("../types").WikiPageDoc>(`${BASE}/kb/wiki/page?${q.toString()}`);
 }
-export async function kbWikiPutPage(path: string, raw: string) {
-  return json<{ ok: boolean; error?: string; path?: string }>(`${BASE}/kb/wiki/page`, {
+type WikiSave = { ok: boolean; error?: string; code?: string; path?: string;
+  page?: import("../types").WikiPageDoc; current?: import("../types").WikiPageDoc | null };
+export async function kbWikiPutPage(path: string, raw: string, ifVersion?: string, vault?: string) {
+  return json<WikiSave>(`${BASE}/kb/wiki/page`, {
     method: "PUT",
     headers: H,
-    body: JSON.stringify({ path, raw }),
+    body: JSON.stringify({ path, raw, if_version: ifVersion, vault }),
   });
 }
-export async function kbWikiCreatePage(path: string, raw: string) {
-  return json<{ ok: boolean; error?: string; path?: string }>(`${BASE}/kb/wiki/page`, {
+export async function kbWikiCreatePage(path: string, raw: string, vault?: string) {
+  return json<WikiSave>(`${BASE}/kb/wiki/page`, {
     method: "POST",
     headers: H,
-    body: JSON.stringify({ path, raw }),
+    body: JSON.stringify({ path, raw, vault }),
   });
 }
-export async function kbWikiProbe(path: string) {
-  return json<{
+export type WikiProbe = {
     ok: boolean;
     error?: string;
     vault_path?: string;
@@ -84,7 +86,33 @@ export async function kbWikiProbe(path: string) {
     raw_pages?: number;
     has_index?: boolean;
     total_md?: number;
-  }>(`${BASE}/kb/wiki/probe?path=${encodeURIComponent(path)}`);
+    indexed_pages?: number;
+    skipped_formats?: Record<string, number>;
+    auto_inject?: boolean;
+};
+export async function kbWikiProbe(path: string) {
+  return json<WikiProbe>(`${BASE}/kb/wiki/probe?path=${encodeURIComponent(path)}`);
+}
+export async function kbWikiImport(path: string, autoInject?: boolean) {
+  return json<{ ok: boolean; indexed?: number; vault_path?: string; error?: string }>(`${BASE}/kb/wiki/import`, {
+    method: "POST", headers: H, body: JSON.stringify({ path, auto_inject: autoInject }),
+  });
+}
+export type WikiCompileReport = {
+  written: { doc: string; page: string }[];
+  failed: { doc: string; reason: string }[];
+  index: { status: "written" | "preserved" | "failed"; path?: string; pages: number } | null;
+  remaining: number;
+  broken: { page: string; link: string }[];
+};
+export async function kbWikiCompilePreview() {
+  return json<{ ok: boolean; error?: string; raw_dir: string; wiki_dir: string; pending: number;
+    files: { path: string; reason: string }[] }>(`${BASE}/kb/wiki/compile`);
+}
+export async function kbWikiCompileStatus(runId: string) {
+  return json<{ ok: boolean; status?: string; error?: string; report?: WikiCompileReport }>(
+    `${BASE}/kb/wiki/compile?run_id=${encodeURIComponent(runId)}`,
+  );
 }
 export async function kbWikiPutConfig(data: object) {
   return json<{ ok: boolean }>(`${BASE}/kb/wiki/config`, {
@@ -273,7 +301,10 @@ export async function kbPromoteApply(path: string, raw: string, removeFromMemory
 }
 
 // ---- citations & web sources (docs/citations-design.md) ----
-export type SourceItem = { kind: "wiki" | "web"; ref: string; note?: string };
+export type WikiSourceTarget = { identity: string; title?: string; vault_id?: string; modified?: number };
+export type SourceItem = { kind: "wiki" | "web"; ref: string; note?: string;
+  status?: "verified" | "index_only" | "unverified" | "ambiguous";
+  identity?: string; title?: string; vault_id?: string; modified?: number; candidates?: WikiSourceTarget[] };
 
 export async function openExternal(url: string, localPreview = false) {
   return json<{ ok: boolean; error?: string }>(`${BASE}/open-external`, {

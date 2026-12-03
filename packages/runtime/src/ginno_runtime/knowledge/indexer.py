@@ -23,13 +23,22 @@ def _iter_markdown_files(
     root: Path,
     exclude_roots: tuple[Path, ...] = (),
     include_roots: tuple[Path, ...] = (),
+    *, strict: bool = False,
 ):
-    for dirpath, dirnames, filenames in os.walk(root):
+    def raise_error(error: OSError) -> None:
+        raise error
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=raise_error if strict else None):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for fn in filenames:
             if Path(fn).suffix.lower() in INDEX_EXTENSIONS:
                 fp = Path(dirpath) / fn
-                rfp = fp.resolve() if (exclude_roots or include_roots) else fp
+                try:
+                    rfp = fp.resolve() if (exclude_roots or include_roots or fp.is_symlink()) else fp
+                except (OSError, RuntimeError):
+                    continue
+                if not _is_under(rfp, root):
+                    continue
                 if include_roots and not any(_is_under(rfp, i) for i in include_roots):
                     continue
                 if exclude_roots and any(_is_under(rfp, e) for e in exclude_roots):
@@ -58,13 +67,13 @@ def parse_file(path: Path, vault_root: Path) -> WikiEntry | None:
     rel = path.relative_to(vault_root).as_posix()
 
     title = (
-        (meta.get("title") or "").strip()
+        str(meta.get("title") or "").strip()
         or fm.extract_title(body)
         or path.stem
         or "Untitled"
     )
     summary = (
-        (meta.get("abstract") or meta.get("summary") or "").strip()
+        str(meta.get("abstract") or meta.get("summary") or "").strip()
         or fm.extract_summary(body)
     )
     return WikiEntry(
@@ -106,14 +115,16 @@ class WikiIndexer:
         self.last_full_scan: float = 0.0
 
     # ---- scanning ----
-    def scan(self) -> int:
+    def scan(self, *, strict: bool = False) -> int:
         """Full rescan. Returns the number of indexed entries."""
         entries: list[WikiEntry] = []
         if self.vault_root.is_dir():
-            for f in _iter_markdown_files(self.vault_root, self.exclude_roots, self.include_roots):
+            for f in _iter_markdown_files(self.vault_root, self.exclude_roots, self.include_roots, strict=strict):
                 e = parse_file(f, self.vault_root)
                 if e:
                     entries.append(e)
+        elif strict:
+            raise FileNotFoundError(self.vault_root)
         self.entries = entries
         self._by_path = {e.path: e for e in entries}
         self._build_backlinks()
@@ -216,7 +227,7 @@ class WikiIndexer:
 
 
 # ---- shared indexers (one per vault), refreshed on an interval ----
-_INDEXERS: dict[str, WikiIndexer] = {}
+_INDEXERS: dict[tuple, WikiIndexer] = {}
 
 
 def get_indexer(
@@ -226,10 +237,11 @@ def get_indexer(
     include_dirs: list[str] | None = None,
 ) -> WikiIndexer:
     """Return a shared, freshly-refreshed indexer for the given vault."""
-    key = str(Path(vault_path).expanduser().resolve())
+    root = str(Path(vault_path).expanduser().resolve())
+    key = (root, tuple(exclude_dirs or ()), tuple(include_dirs or ()))
     idx = _INDEXERS.get(key)
     if idx is None:
-        idx = WikiIndexer(key, exclude_dirs=exclude_dirs, include_dirs=include_dirs)
+        idx = WikiIndexer(root, exclude_dirs=exclude_dirs, include_dirs=include_dirs)
         _INDEXERS[key] = idx
     idx.refresh(interval_s)
     return idx

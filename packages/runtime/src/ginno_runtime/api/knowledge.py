@@ -6,18 +6,25 @@ vault (knowledge-and-wiki-design.md).
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from ginno_runtime import jsonx as json
 
 from .. import paths
+from ..atomic_json import write_text
 from .. import server_shared as shared
 from ..knowledge.association import get_engine as _get_kb_engine
 from ..knowledge.association import reset_engines as _reset_kb_engines
 from ..knowledge.config import load_knowledge_config as _load_kb_cfg
+from ..knowledge.config import update_knowledge_config
+from ..knowledge.documents import create_page, read_page, vault_id, within
+from ..knowledge.indexer import INDEX_EXTENSIONS, SKIP_DIRS, WikiIndexer, reset_indexers
 from ..knowledge.indexer import get_indexer as _get_kb_indexer
+from ..tools.builtin import _path_rw_lock
 from ..knowledge.retriever import WikiRetriever as _WikiRetriever
 from ..knowledge.semantic import (
     get_semantic_index as _get_kb_semantic,
@@ -28,6 +35,7 @@ from ..knowledge.semantic import (
 from ..lang import t
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
 
 
 # ---- MCP-server backed search/list -----------------------------------------
@@ -130,28 +138,12 @@ def _kb_indexer(cfg):
     )
 
 
-def _count_md(root) -> int:
-    import os
-
-    from ..knowledge.indexer import INDEX_EXTENSIONS, SKIP_DIRS
-
-    if not root.exists():
-        return 0
-    n = 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
-        for fn in filenames:
-            if Path(fn).suffix.lower() in INDEX_EXTENSIONS:
-                n += 1
-    return n
-
-
 def _detect_wiki_layout(vault) -> dict:
     """Find a `<namespace>/Wiki` (or a root `Wiki`) layout in *vault*."""
 
     def _sister(ns_dir, name):
         d = (ns_dir / name) if ns_dir else (vault / name)
-        return d.relative_to(vault).as_posix() if d.is_dir() else ""
+        return d.relative_to(vault).as_posix() if d.is_dir() and not d.is_symlink() and d.resolve().is_relative_to(vault) else ""
 
     root_wiki = vault / "Wiki"
     if root_wiki.is_dir():
@@ -177,30 +169,78 @@ def _detect_wiki_layout(vault) -> dict:
     }
 
 
+def _import_candidate(path: str) -> tuple[dict, WikiIndexer]:
+    vault = Path(path).expanduser().resolve(strict=True)
+    if not vault.is_dir():
+        raise NotADirectoryError(vault)
+    layout = _detect_wiki_layout(vault)
+    idx = WikiIndexer(vault, exclude_dirs=[layout["raw_dir"]] if layout["raw_dir"] else None)
+    idx.scan(strict=True)
+    return layout, idx
+
+
 @router.get("/api/kb/wiki/probe")
 def kb_wiki_probe(path: str = "") -> dict:
-    """Read-only: detect an existing LLM-Wiki layout under *path* and count pages.
-
-    Does NOT write the vault. Used by the import UI to pre-fill config and show
-    how many compiled wiki pages / raw docs a vault contains.
-    """
-    if not path:
+    """Preview the same index scope that Import will activate."""
+    if not path.strip():
         return {"ok": False, "error": "path required"}
-    vault = Path(path).expanduser().resolve()
-    if not vault.is_dir():
-        return {"ok": False, "error": f"not a directory: {path}"}
-    layout = _detect_wiki_layout(vault)
-    wiki_abs = (vault / layout["wiki_dir"]) if layout["wiki_dir"] else vault
-    raw_abs = (vault / layout["raw_dir"]) if layout["raw_dir"] else None
+    try:
+        layout, idx = _import_candidate(path)
+        vault = idx.vault_root
+        raw_abs = vault / layout["raw_dir"] if layout["raw_dir"] else None
+        wiki_abs = vault / layout["wiki_dir"] if layout["wiki_dir"] else None
+        formats: dict[str, int] = {}
+        raw_pages = wiki_pages = total_md = 0
+        for parent, dirs, names in os.walk(vault):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+            folder = Path(parent)
+            for name in names:
+                ext = Path(name).suffix.lower()
+                path_on_disk = within(vault, folder / name)
+                if path_on_disk is None:
+                    continue
+                if ext in INDEX_EXTENSIONS:
+                    total_md += 1
+                    raw_pages += int(raw_abs is not None and path_on_disk.is_relative_to(raw_abs))
+                    wiki_pages += int(wiki_abs is not None and path_on_disk.is_relative_to(wiki_abs))
+                else:
+                    label = ext or "(none)"
+                    formats[label] = formats.get(label, 0) + 1
+    except (OSError, ValueError, RuntimeError) as e:
+        return {"ok": False, "error": str(e)}
+    cfg = _load_kb_cfg()
     return {
         "ok": True,
         "vault_path": str(vault),
         "detected": layout,
-        "wiki_pages": _count_md(wiki_abs),
-        "raw_pages": _count_md(raw_abs) if raw_abs else 0,
-        "has_index": (wiki_abs / "INDEX.md").is_file() if layout["wiki_dir"] else False,
-        "total_md": _count_md(vault),
+        "wiki_pages": wiki_pages if wiki_abs else total_md,
+        "raw_pages": raw_pages,
+        "has_index": bool(wiki_abs and (wiki_abs / "INDEX.md").is_file()),
+        "total_md": total_md,
+        "indexed_pages": len(idx.get_entries()),
+        "skipped_formats": formats,
+        "auto_inject": cfg.auto_inject if cfg.vault_path else False,
     }
+
+
+@router.post("/api/kb/wiki/import")
+def kb_wiki_import(data: dict) -> dict:
+    path = data.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return {"ok": False, "error": "path required"}
+    try:
+        layout, idx = _import_candidate(path)
+        patch = {"enabled": True, "vault_path": str(idx.vault_root),
+                 **{key: layout[key] for key in ("wiki_dir", "raw_dir", "research_dir")}}
+        if isinstance(data.get("auto_inject"), bool):
+            patch["auto_inject"] = data["auto_inject"]
+        update_knowledge_config(patch, importing=True)
+    except (OSError, ValueError, RuntimeError) as e:
+        _log.warning("wiki_import_failed: %s", e)
+        return {"ok": False, "error": str(e)}
+    _reset_wiki_caches()
+    _maybe_build_semantic(_load_kb_cfg())
+    return {"ok": True, "indexed": len(idx.get_entries()), "vault_path": str(idx.vault_root)}
 
 
 @router.get("/api/kb/wiki/search")
@@ -242,7 +282,7 @@ async def kb_wiki_list() -> dict:
         }
         for e in idx.get_entries()
     ]
-    return {"ok": True, "pages": pages}
+    return {"ok": True, "pages": pages, "vault_id": vault_id(cfg.vault_path)}
 
 
 @router.get("/api/kb/wiki/stats")
@@ -272,6 +312,8 @@ async def kb_wiki_stats() -> dict:
     return {
         "ok": True,
         "vault_path": cfg.vault_path,
+        "vault_id": vault_id(cfg.vault_path),
+        "auto_inject": cfg.auto_inject,
         "total_pages": len(entries),
         "pages_by_dir": by_dir,
         "total_links": sum(len(e.links) for e in entries),
@@ -322,113 +364,82 @@ async def kb_web_usage() -> dict:
 
 
 def _vault_resolve(cfg, rel: str):
-    """Resolve a vault-relative (or absolute) path and ensure it stays inside the
-    vault. Returns the resolved Path or None when it escapes the vault."""
-    vault = Path(cfg.vault_path).expanduser().resolve()
-    p = Path(rel)
-    p = (vault / p).resolve() if not p.is_absolute() else p.resolve()
-    try:
-        p.relative_to(vault)
-    except ValueError:
-        return None
-    return p
+    return within(Path(cfg.vault_path).expanduser().resolve(), rel)
 
 
 @router.get("/api/kb/wiki/page")
-def kb_wiki_page(path: str = "", title: str = "") -> dict:
-    """Read one vault note in full (raw text incl. frontmatter) for the preview /
-    editor. Resolves by ``path`` (vault-relative) or, failing that, by ``title``
-    via the index. A note that doesn't exist yet returns ``exists:false`` so the
-    UI can offer to create it (Obsidian-style click-on-dangling-wikilink)."""
-    from ..knowledge import frontmatter as _fm
-
+def kb_wiki_page(path: str = "", title: str = "", vault: str = "") -> dict:
     cfg = _load_kb_cfg()
     if not cfg.usable:
         return _kb_not_configured()
-    vault = Path(cfg.vault_path).expanduser().resolve()
-    p = _vault_resolve(cfg, path) if path else None
-    if p is None or not p.exists():
-        # fall back to title → indexed page
-        if title:
-            ent = _kb_indexer(cfg).find_by_title(title)
-            if ent:
-                p = Path(ent.path)
-    if p is None or not p.exists():
-        # dangling link: surface a create-able stub
-        stub_title = title or (Path(path).stem if path else "")
-        return {
-            "ok": True,
-            "exists": False,
-            "path": path,
-            "title": stub_title,
-            "tags": [],
-            "links": [],
-            "raw": "",
-        }
+    root = Path(cfg.vault_path).expanduser().resolve()
+    if vault and vault_id(root) != vault:
+        return {"ok": False, "code": "vault_changed", "error": "knowledge vault changed"}
     try:
-        raw = p.read_text(encoding="utf-8", errors="replace")
-    except OSError as e:
+        p = within(root, path) if path else None
+        if not path and title:
+            entry = _kb_indexer(cfg).find_by_title(title)
+            if entry:
+                p = within(root, entry.path)
+        if p is not None and p.is_file() and p.suffix.lower() in INDEX_EXTENSIONS:
+            page = read_page(root, p)
+            if page.get("source_session"):
+                from ..workflows.scripts.kb_wiki import compiled_page
+
+                page["compiled_page"] = compiled_page(root, page["path"], page["version"], cfg.wiki_dir)
+            return page
+    except (OSError, RuntimeError, ValueError) as e:
         return {"ok": False, "error": str(e)}
-    meta, body = _fm.split_frontmatter(raw)
-    rel = p.resolve().relative_to(vault).as_posix()
-    return {
-        "ok": True,
-        "exists": True,
-        "path": rel,
-        "title": (meta.get("title") or "").strip() or _fm.extract_title(body) or p.stem,
-        "tags": _fm._as_list(meta.get("tags")),
-        "links": _fm.extract_wikilinks(body),
-        "raw": raw,
-    }
+    return {"ok": True, "exists": False, "path": path, "title": title or Path(path).stem,
+            "vault_id": vault_id(root), "tags": [], "links": [], "raw": ""}
+
+
+def _save_page(data: dict, *, new: bool) -> dict:
+    cfg = _load_kb_cfg()
+    if not cfg.usable:
+        return _kb_not_configured()
+    root = Path(cfg.vault_path).expanduser().resolve()
+    rel, raw = data.get("path"), data.get("raw", "")
+    expected = data.get("if_version")
+    if not isinstance(rel, str) or Path(rel).suffix.lower() not in INDEX_EXTENSIONS:
+        return {"ok": False, "error": "path must be a .md file"}
+    if not isinstance(raw, str):
+        return {"ok": False, "error": "raw must be a string"}
+    try:
+        p = within(root, rel)
+        if p is None or p.suffix.lower() not in INDEX_EXTENSIONS:
+            return {"ok": False, "error": "path outside vault"}
+        with _path_rw_lock(p).write_guard():
+            if data.get("vault") and vault_id(_load_kb_cfg().vault_path) != data["vault"]:
+                raise HTTPException(409, detail={"ok": False, "code": "vault_changed", "error": "knowledge vault changed"})
+            if new:
+                create_page(p, raw)
+            else:
+                if expected is not None:
+                    current = read_page(root, p) if p.is_file() else None
+                    if current is None or current["version"] != expected:
+                        raise HTTPException(409, detail={"ok": False, "code": "edit_conflict",
+                                                         "error": "wiki page changed", "current": current})
+                p.parent.mkdir(parents=True, exist_ok=True)
+                write_text(p, raw, preserve_mode=True)
+            page = read_page(root, p)
+    except FileExistsError:
+        return {"ok": False, "error": "already exists"}
+    except (OSError, RuntimeError, ValueError) as e:
+        return {"ok": False, "error": str(e)}
+    _kb_refresh(cfg)
+    _maybe_build_semantic(cfg)
+    return {"ok": True, "path": rel, "page": page}
 
 
 @router.put("/api/kb/wiki/page")
 def kb_wiki_page_put(data: dict) -> dict:
-    """Write a note's full raw text back to the vault (path must stay in-vault and
-    end in .md), then refresh the index so the preview/list/graph update."""
-    cfg = _load_kb_cfg()
-    if not cfg.usable:
-        return _kb_not_configured()
-    rel = (data or {}).get("path", "")
-    raw = (data or {}).get("raw", "")
-    if not rel or not str(rel).lower().endswith((".md", ".markdown")):
-        return {"ok": False, "error": "path must be a .md file"}
-    p = _vault_resolve(cfg, rel)
-    if p is None:
-        return {"ok": False, "error": "path outside vault"}
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(raw if isinstance(raw, str) else "", encoding="utf-8")
-    except OSError as e:
-        return {"ok": False, "error": str(e)}
-    _kb_refresh(cfg)
-    _maybe_build_semantic(cfg)
-    return {"ok": True, "path": rel}
+    return _save_page(data, new=False)
 
 
 @router.post("/api/kb/wiki/page")
 def kb_wiki_page_post(data: dict) -> dict:
-    """Create a new note (fails if it already exists — use PUT to overwrite)."""
-    cfg = _load_kb_cfg()
-    if not cfg.usable:
-        return _kb_not_configured()
-    rel = (data or {}).get("path", "")
-    raw = (data or {}).get("raw", "")
-    if not rel or not str(rel).lower().endswith((".md", ".markdown")):
-        return {"ok": False, "error": "path must be a .md file"}
-    p = _vault_resolve(cfg, rel)
-    if p is None:
-        return {"ok": False, "error": "path outside vault"}
-    if p.exists():
-        return {"ok": False, "error": "already exists"}
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(raw if isinstance(raw, str) else "", encoding="utf-8")
-    except OSError as e:
-        return {"ok": False, "error": str(e)}
-    _kb_refresh(cfg)
-    _maybe_build_semantic(cfg)
-    return {"ok": True, "path": rel}
+    return _save_page(data, new=True)
 
 
 # ---- promote memory → KB (quality gate 3) ----------------------------------
@@ -612,9 +623,32 @@ def _maybe_build_semantic(cfg) -> None:
         pass
 
 
-# Wiki 页面由「Wiki 编译」workflow 撰写(agent-wiki-workflow-design.md):
-# 编译入口是 workflow run(POST /api/workflow_runs, workflow_id="wiki-compile"),
-# 不再有确定性 build/ingest 端点。KB 页的「Build wiki」按钮负责拉起该 run。
+@router.get("/api/kb/wiki/compile")
+def kb_wiki_compile(run_id: str = "") -> dict:
+    if run_id:
+        if len(run_id) != 10 or any(char not in "0123456789abcdef" for char in run_id):
+            return {"ok": False, "error": "unknown compile run"}
+        from ..checkpointer import FileCheckpointer
+        from ..workflows.store import get_run
+
+        run = get_run(run_id)
+        if not run or run.get("workflow_id") != "wiki-compile":
+            return {"ok": False, "error": "unknown compile run"}
+        result = {"ok": True, "status": run.get("status"), "error": run.get("error")}
+        if run.get("status") == "done":
+            state = FileCheckpointer("default").get_tuple({"configurable": {"thread_id": run_id}})
+            if state:
+                context = state.checkpoint.get("channel_values", {}).get("context") or {}
+                result["report"] = context.get("report")
+        return result
+    from ..workflows.scripts.kb_wiki import kb_wiki_inventory
+
+    try:
+        plan = kb_wiki_inventory({})["plan"]
+    except (OSError, ValueError) as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": True, "raw_dir": plan["raw_dir"], "wiki_dir": plan["wiki_dir"],
+            "pending": plan["pending"], "files": [{"path": f["rel"], "reason": f["reason"]} for f in plan["files"]]}
 
 
 @router.get("/api/kb/wiki/related")
@@ -655,31 +689,22 @@ def kb_wiki_backlinks(title: str = "") -> dict:
     return {"ok": True, "title": title, "backlinks": bl, "count": len(bl)}
 
 
+def _reset_wiki_caches() -> None:
+    reset_indexers()
+    _reset_kb_engines()
+    _reset_kb_semantic()
+
+
 @router.put("/api/kb/wiki/config")
 async def kb_wiki_put_config(data: dict) -> dict:
-    import logging as _logging
+    from dataclasses import asdict
 
-    _log = _logging.getLogger(__name__)
-    from dataclasses import fields as _fields
-
-    from ..knowledge.config import save_knowledge_config as _save_kb_cfg
-    from ..knowledge.types import KnowledgeConfig as _KC
-
-    current = _load_kb_cfg()
-    known = {f.name for f in _fields(_KC)}
-    merged = {**current.__dict__, **{k: v for k, v in data.items() if k in known}}
-    cfg = _KC(**merged)
-    _save_kb_cfg(cfg)
-    from ..knowledge.indexer import reset_indexers as _reset_kb
-
-    _reset_kb()  # pick up a changed vault_path on the next call
-    _reset_kb_semantic()  # embeddings are keyed by vault path
-    # Apply the new draft budget immediately: shrink the pending queue right
-    # away instead of waiting for the next periodic sweep (2026-11-04).
+    update_knowledge_config(data)
+    _reset_wiki_caches()
     try:
-        from ..memory import expire_stale_drafts as _expire_drafts
+        from ..memory import expire_stale_drafts
 
-        _expire_drafts()
+        expire_stale_drafts()
     except Exception:
         _log.exception("draft sweep after config save failed (continuing)")
-    return {"ok": True, "config": merged}
+    return {"ok": True, "config": asdict(_load_kb_cfg())}

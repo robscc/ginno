@@ -32,6 +32,7 @@ def test_wiki_compile_pipeline_shape():
     assert body["type"] == "agent"
     assert body["writes"]["compiled"]["type"] == "array"
     assert by_id["fin"]["entry"] == "kb_wiki_finalize"
-    assert by_id["fix"]["type"] == "agent"
+    assert loop["over"] == "plan.files"
+    assert body["tool_allowlist"] == ["read_file"]
     edges = {(e["from"], e["to"]) for e in d["edges"]}
-    assert edges == {("inv", "compile"), ("compile", "fin"), ("fin", "fix")}
+    assert edges == {("inv", "compile"), ("compile", "fin")}

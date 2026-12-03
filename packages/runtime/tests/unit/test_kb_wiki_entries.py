@@ -82,7 +82,8 @@ def test_inventory_lists_new_then_finalize_marks(tmp_path, monkeypatch):
 def test_inventory_flags_changed_and_missing_page(tmp_path, monkeypatch):
     monkeypatch.setenv("GINNO_HOME", str(tmp_path))
     vault = _vault(tmp_path)
-    rep = kb_wiki_finalize({"compiled": [{"doc": "Ginno/Raw/r.md", "page": "Test 报告"}]})
+    plan = kb_wiki_inventory({})["plan"]
+    rep = kb_wiki_finalize({"plan": plan, "compiled": [{"doc": "Ginno/Raw/r.md", "markdown": "# v1"}]})
     assert rep["marked"]
 
     # raw 变更 → reason=changed
@@ -90,14 +91,10 @@ def test_inventory_flags_changed_and_missing_page(tmp_path, monkeypatch):
     files = kb_wiki_inventory({})["files"]
     assert len(files) == 1 and files[0]["reason"] == "changed"
 
-    # 重新落台账;页被删 → reason=missing_page
-    wiki = vault / "Ginno" / "Wiki"
-    (wiki / "test-报告.md").write_text(
-        '---\ntitle: "Test 报告"\nsources:\n  - "Ginno/Raw/r.md"\n---\n\n# Test 报告\n\nv2。\n',
-        encoding="utf-8",
-    )
-    kb_wiki_finalize({"compiled": [{"doc": "Ginno/Raw/r.md", "page": "Test 报告"}]})
-    (wiki / "test-报告.md").unlink()
+    # A missing managed page makes the original eligible again.
+    plan = kb_wiki_inventory({})["plan"]
+    rep = kb_wiki_finalize({"plan": plan, "compiled": [{"doc": "Ginno/Raw/r.md", "markdown": "# v2"}]})
+    (vault / rep["written"][0]["page"]).unlink()
     files = kb_wiki_inventory({})["files"]
     assert len(files) == 1 and files[0]["reason"] == "missing_page"
 
@@ -124,7 +121,7 @@ def test_slug_matches_page_naming():
 
 def test_inventory_and_finalize_emit_the_dsl_writes_keys(tmp_path, monkeypatch):
     """The wiki-compile DSL declares `writes: {plan|report: object}` and reads
-    `{{plan.files}}` / `report.broken`; the entries must return those nested
+    `plan.files` / `report.broken`; the entries must return those nested
     keys or every run dies at the node ("key 'plan' missing or null", run
     cbfa7e2b23). The flat keys stay for older callers."""
     monkeypatch.setenv("GINNO_HOME", str(tmp_path))

@@ -103,7 +103,7 @@ export {
   maskPartialSources,
   ContextBlocks,
   normWikiRef,
-  matchWikiPage,
+  matchWikiPages,
   SourcesBlock,
 } from "./blocks/sources";
 export { FileChips, SkillChips } from "./blocks/chips";
@@ -530,7 +530,8 @@ export function InnerBlocks({
                 ? (mounted.current ? "fresh" : "snapshot") : undefined}
               onFileLink={onFileLink} />
           ))}
-          {cited.length > 0 && <SourcesBlock items={resolveSourceRefs(cited, refMap)} />}
+          {!streaming && cited.length > 0 && !blocks.some(block => block.kind === "sources")
+            && <SourcesBlock items={resolveSourceRefs(cited, refMap)} />}
         </div>,
       );
     } else if (b.kind === "sources") {

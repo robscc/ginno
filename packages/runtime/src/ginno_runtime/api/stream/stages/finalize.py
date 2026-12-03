@@ -80,9 +80,9 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
     # Citation framework: parse/validate the trailing block against the
     # turn's registered sources, record the usage ledger. Runs before
     # memory capture so the block can be stripped from the pool text.
-    _verified = 0
+    _sources: list[dict] = []
     try:
-        _verified = await eng._process_turn_citations(
+        _sources = await eng._process_turn_citations(
             ctx.session_id, ctx.turn_id, _final_text
         )
     except Exception:
@@ -104,7 +104,8 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
         _mem_cfg = load_knowledge_config()
         if _mem_cfg.capture:
             append_to_pool(
-                ctx.session_id, ctx.agent_id, _clean_text, cited=_verified > 0
+                ctx.session_id, ctx.agent_id, _clean_text,
+                cited=any(source.get("status") == "verified" for source in _sources),
             )
             eng._maybe_auto_distill(_mem_cfg)
     # Capture and template analysis may scan the observations on disk.
@@ -224,6 +225,8 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             "output_tokens": ctx._turn_usage["output_tokens"],
             "ts": int(eng.time.time()),
         }
+        if _sources:
+            _tm["sources"] = _sources
         _tf = eng.paths.session_files_dir(ctx.slug, ctx.session_id) / "turns.jsonl"
         _tf.parent.mkdir(parents=True, exist_ok=True)
         with _tf.open("a", encoding="utf-8") as _f:

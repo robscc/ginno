@@ -1,11 +1,9 @@
-"""Read the `knowledge` config block from settings.json (defaults merged in)."""
+"""Read and update the knowledge block in settings.json."""
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import asdict, fields, replace
 from typing import Any
-
-from ginno_runtime import jsonx as json
 
 from .. import settings_store
 from .types import KnowledgeConfig
@@ -25,12 +23,19 @@ def load_knowledge_config(settings: dict[str, Any] | None = None) -> KnowledgeCo
 
 
 def save_knowledge_config(cfg: KnowledgeConfig) -> None:
-    """Persist the knowledge block back into settings.json (锁内读-改-写，
-    保留其它键；损坏拒写保留原字节)."""
-    from dataclasses import asdict
+    update_knowledge_config(asdict(cfg))
 
-    def _mut(settings: dict[str, Any]) -> dict[str, Any]:
-        settings["knowledge"] = asdict(cfg)
+
+def update_knowledge_config(data: dict, *, importing: bool = False) -> None:
+    """Merge the patch against the latest preferences within the writer lock."""
+    known = {field.name for field in fields(KnowledgeConfig)}
+    patch = {key: value for key, value in data.items() if key in known}
+
+    def mutate(settings: dict[str, Any]) -> dict[str, Any]:
+        current = load_knowledge_config(settings)
+        if importing and not current.vault_path:
+            patch.setdefault("auto_inject", False)
+        settings["knowledge"] = asdict(replace(current, **patch))
         return settings
 
-    settings_store.update(_mut)
+    settings_store.update(mutate)

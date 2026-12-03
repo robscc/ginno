@@ -326,7 +326,9 @@ class RunResultCache:
 def build_run_cache(run: dict, workflow_id: str) -> RunResultCache | None:
     """Gate for the API drivers: the global settings flag (env-overridable)
     and the per-run ``cache_disabled`` opt-out (create-run ``no_cache``)."""
-    if not world_state.workflow_result_cache_enabled():
+    # A retry must regenerate a rejected Wiki draft, including replies that
+    # contained no tool calls and were therefore cacheable by the generic engine.
+    if workflow_id == "wiki-compile" or not world_state.workflow_result_cache_enabled():
         return None
     if isinstance(run, dict) and run.get("cache_disabled"):
         return None

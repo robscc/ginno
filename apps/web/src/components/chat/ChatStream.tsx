@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X, Check, ArrowDown } from "lucide-react";
 import { useGinno } from "@/lib/store";
+import { useRouter } from "next/navigation";
 import { useSteerQueue } from "@/lib/steerQueue";
 import { loadToolLabels } from "@/lib/toolLabels";
 import * as api from "@/lib/runtime";
@@ -98,6 +99,7 @@ export function ChatStream({
   onOpenGoal?: () => void;
 }) {
   const g = useGinno();
+  const router = useRouter();
   // chat 域翻译；tr 为动态 key（failReason 稳定 key、状态枚举等）收敛后的
   // string 签名版本，存在性用 has 前置校验（理由见 blocks.tsx useChatT）。
   const tc = useTranslations("chat");
@@ -757,18 +759,22 @@ export function ChatStream({
   /** Shared success/error surfacing for both distill entry points. The API
    *  returns `{detail:{error}}` on 4xx/5xx (FastAPI HTTPException body). */
   function reportDistill(
-    r: { ok?: boolean; path?: string; detail?: { error?: string } },
+    r: { ok?: boolean; path?: string; page?: string; vault_id?: string; reused?: boolean; error?: string; detail?: { error?: string } },
     kind: "skill" | "kb",
   ) {
     if (r?.ok && r.path) {
+      const page = r.page;
+      const draft = page && new URLSearchParams({ page, vault: r.vault_id || "", draft: "1" });
       pushNotice(
         "success",
-        tc(kind === "kb" ? "distill.kbDone" : "distill.skillDone", { path: r.path }),
-        { source: "general", duration: 8000 },
+        tc(kind === "kb" ? (r.reused ? "distill.kbExisting" : "distill.kbDone") : "distill.skillDone", { path: r.path }),
+        { source: "general", duration: 12000, ...(draft && {
+          action: { label: tc("distill.openDraft"), onClick: () => router.push(`/kb?${draft}`) },
+        }) },
       );
       return;
     }
-    pushNotice("error", r?.detail?.error || tc("distill.failed"), { source: "general" });
+    pushNotice("error", r?.detail?.error || r?.error || tc("distill.failed"), { source: "general" });
   }
 
   /** Skill / KB distillation (P1-2). Skill is deterministic server-side; KB

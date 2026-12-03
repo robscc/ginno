@@ -1009,6 +1009,10 @@ def _messages_to_ui(
             # 对齐（engine 收尾写入；对不上就不显示——老会话/工具轮无 meta）。
             _tm = _turn_metas.get(acc_last_ai_id or "")
             if _tm:
+                resolved = _tm.get("sources")
+                if isinstance(resolved, list) and resolved:
+                    acc = [block for block in acc if block.get("kind") != "sources"]
+                    acc.append({"kind": "sources", "items": _resolve_source_items(resolved, ref_map)})
                 acc.append(
                     {
                         "kind": "turn_meta",

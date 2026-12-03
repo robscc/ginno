@@ -96,7 +96,7 @@ export async function getSuggestions(session_id: string) {
 
 /** V2 P1-2: distil a session into a skill or a KB card. */
 export async function distillSession(session_id: string, kind: "skill" | "kb" | "workflow") {
-  return json<{ ok: boolean; kind?: string; name?: string; path?: string; hint?: string; detail?: { error?: string } }>(
+  return json<{ ok: boolean; kind?: string; name?: string; path?: string; page?: string; vault_id?: string; reused?: boolean; hint?: string; error?: string; detail?: { error?: string } }>(
     `${BASE}/sessions/${encodeURIComponent(session_id)}/distill`,
     {
       method: "POST",

@@ -89,9 +89,9 @@ export function KnowledgeSettings() {
     if (d?.wiki_dir) set("wiki_dir", d.wiki_dir);
     if (d?.raw_dir) set("raw_dir", d.raw_dir);
     setProbe(
-      d?.namespace
+      d?.wiki_dir
         ? t("detected", {
-            ns: d.namespace,
+            ns: d.namespace || d.wiki_dir,
             wiki: r.wiki_pages ?? 0,
             raw: r.raw_pages ?? 0,
           }) + (r.has_index ? t("withIndex") : "")

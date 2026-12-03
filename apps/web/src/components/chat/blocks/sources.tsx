@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { BookMarked, ChevronDown, Globe, Link2 } from "lucide-react";
 import type { WikiPage } from "@/lib/types";
+import type { WikiSourceTarget } from "@/lib/api/knowledge";
 import { useChatT, useEventI18nText } from "./i18n";
 import type { Block, SourceItem } from "./types";
 
@@ -177,134 +178,125 @@ export function normWikiRef(ref: string): string {
   let r = ref.trim();
   while (r.startsWith("./")) r = r.slice(2);
   r = r.replace(/^\/+/, "");
-  if (r.toLowerCase().endsWith(".md")) r = r.slice(0, -3);
+  r = r.replace(/\.(?:md|markdown)$/i, "");
   return r.toLowerCase();
 }
 
-/** Resolve a cited wiki ref against the KB page list (path first, then title —
- * same precedence the runtime's validate_citations uses). Null = not in KB. */
-export function matchWikiPage(pages: WikiPage[], ref: string): WikiPage | null {
+/** Legacy rows carry only ref. Distinguish a unique match from a title collision. */
+export function matchWikiPages(pages: WikiPage[], ref: string): WikiPage[] {
   const key = normWikiRef(ref);
-  if (key) {
-    const byPath = pages.find((p) => normWikiRef(p.path) === key);
-    if (byPath) return byPath;
-  }
-  const titleKey = ref.trim().toLowerCase();
-  return pages.find((p) => p.title.trim().toLowerCase() === titleKey) ?? null;
+  const exact = key ? pages.filter(page => normWikiRef(page.path) === key) : [];
+  return exact.length ? exact : pages.filter(page => page.title.trim().toLowerCase() === ref.trim().toLowerCase());
 }
 
-/** Answer provenance: cited wiki pages + web sources (citations-design.md §5.2).
- * Collapsed to one line; expands to a list. Web rows open in the system
- * browser (via sidecar — WKWebView won't hand off external links itself);
- * wiki rows deep-link to /kb?page=<path> (resolved against the KB list —
- * frontend-only, mirroring validate_citations' path-then-title matching).
- * Unresolvable refs (index_only citations, deleted pages, model drift)
- * degrade to the old plain row + 「未收录」 badge instead of navigating. */
+export function wikiSourceHref(target: WikiSourceTarget): string {
+  const query = new URLSearchParams({ page: target.identity });
+  if (target.vault_id) query.set("vault", target.vault_id);
+  if (target.title) query.set("title", target.title);
+  return `/kb?${query}`;
+}
+
 export function SourcesBlock({ items }: { items: SourceItem[] }) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [missed, setMissed] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState<number | null>(null);
+  const [legacy, setLegacy] = useState<Record<number, WikiSourceTarget[] | "error">>({});
   const router = useRouter();
   const { tc } = useChatT();
   if (!items.length) return null;
 
-  const openWeb = async (url: string) => {
-    setBusy(url);
+  async function openWeb(url: string, index: number) {
+    setBusy(index);
     try {
       const { openExternal } = await import("@/lib/runtime");
-      const r = await openExternal(url);
-      if (!r.ok) window.open(url, "_blank", "noopener");
+      if (!(await openExternal(url)).ok) window.open(url, "_blank", "noopener");
     } catch {
       window.open(url, "_blank", "noopener");
     } finally {
       setBusy(null);
     }
-  };
+  }
 
-  const openWiki = async (ref: string) => {
-    setBusy(ref);
+  async function openLegacy(ref: string, index: number) {
+    setBusy(index);
     try {
       const { kbWikiList } = await import("@/lib/runtime");
-      const r = await kbWikiList();
-      const target = r.ok ? matchWikiPage(r.pages ?? [], ref) : null;
-      if (target) {
-        router.push(`/kb?page=${encodeURIComponent(target.path)}`);
-      } else {
-        // Only "list loaded, no match" is a real miss — a fetch error keeps
-        // the row clickable (the page may exist; retry later).
-        setMissed((prev) => {
-          const next = new Set(prev);
-          next.add(ref);
-          return next;
-        });
-      }
+      const list = await kbWikiList();
+      if (!list.ok) throw new Error("wiki unavailable");
+      const matches = matchWikiPages(list.pages ?? [], ref).map(page => ({
+        identity: page.path, title: page.title, modified: page.modified, vault_id: list.vault_id,
+      }));
+      if (matches.length === 1) router.push(wikiSourceHref(matches[0]));
+      else setLegacy(previous => ({ ...previous, [index]: matches }));
     } catch {
-      /* sidecar unreachable — leave the row as-is */
+      setLegacy(previous => ({ ...previous, [index]: "error" }));
     } finally {
       setBusy(null);
     }
-  };
+  }
 
+  const linkStyle = "break-words text-left text-txt underline decoration-line underline-offset-2 hover:text-violet disabled:opacity-50";
   return (
     <div className="mt-2 rounded-lg border border-line/60 bg-card/40 text-xs">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-muted hover:text-txt"
-      >
-        <Link2 className="h-3.5 w-3.5 shrink-0" />
+      <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}
+        className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-muted hover:text-txt">
+        <Link2 aria-hidden className="h-3.5 w-3.5 shrink-0" />
         <span>{tc("sources.title", { count: items.length })}</span>
-        <ChevronDown className={`ml-auto h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} />
+        <ChevronDown aria-hidden className={`ml-auto h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
-        <div className="flex flex-col gap-0.5 border-t border-line/50 px-2 py-1.5">
-          {items.map((s, i) => {
-            const isWeb = s.kind === "web" && /^https?:\/\//i.test(s.ref);
-            const wikiMissed = s.kind === "wiki" && missed.has(s.ref);
-            const label = s.kind === "web" ? hostOf(s.ref) : s.ref.split("/").pop() || s.ref;
-            const Icon = s.kind === "web" ? Globe : BookMarked;
+        <ul className="flex flex-col gap-1 border-t border-line/50 px-2 py-1.5">
+          {items.map((source, index) => {
+            const web = source.kind === "web";
+            const href = source.identity || source.ref;
+            const label = web ? hostOf(href) : source.title || source.ref;
+            const Icon = web ? Globe : BookMarked;
+            const checkedLegacy = legacy[index];
+            const candidates = source.candidates || (Array.isArray(checkedLegacy) ? checkedLegacy : []);
+            const status = source.status;
+            const wikiTarget = source.identity ? { ...source, identity: source.identity } : null;
             return (
-              <div
-                key={i}
-                className="flex items-start gap-2 rounded-md px-1.5 py-1 hover:bg-panel/60"
-                title={s.note || s.ref}
-              >
-                <Icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${s.kind === "web" ? "text-blue" : "text-violet"}`} />
+              <li key={`${source.kind}:${source.ref}:${index}`} className="flex items-start gap-2 rounded-md px-1.5 py-1">
+                <Icon aria-hidden className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${web ? "text-blue" : "text-violet"}`} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    {isWeb ? (
-                      <button
-                        type="button"
-                        disabled={busy === s.ref}
-                        onClick={() => openWeb(s.ref)}
-                        className="max-w-full truncate text-left text-txt underline decoration-line underline-offset-2 hover:text-blue disabled:opacity-50"
-                      >
-                        {label}
-                      </button>
-                    ) : s.kind === "wiki" && !wikiMissed ? (
-                      <button
-                        type="button"
-                        disabled={busy === s.ref}
-                        onClick={() => openWiki(s.ref)}
-                        className="max-w-full truncate text-left text-txt underline decoration-line underline-offset-2 hover:text-violet disabled:opacity-50"
-                      >
-                        {label}
-                      </button>
-                    ) : (
-                      <span className="min-w-0 max-w-full truncate text-txt">{label}</span>
-                    )}
-                    {wikiMissed && (
-                      <span className="shrink-0 rounded border border-line px-1 text-[10px] leading-4 text-faint">
-                        {tc("sources.notIndexed")}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {web && /^https?:\/\//i.test(href) ? (
+                      <button type="button" disabled={busy === index} onClick={() => void openWeb(href, index)} className={linkStyle}>{label}</button>
+                    ) : !web && wikiTarget ? (
+                      <button type="button" onClick={() => router.push(wikiSourceHref(wikiTarget))} className={linkStyle}>{label}</button>
+                    ) : !web && !status && !Array.isArray(checkedLegacy) ? (
+                      <button type="button" onClick={() => void openLegacy(source.ref, index)} disabled={busy === index} className={linkStyle}>{label}</button>
+                    ) : <span className="break-words text-txt">{label}</span>}
+                    {!web && status && (
+                      <span className="rounded border border-line px-1 text-[11px] text-muted">
+                        {tc(`sources.${status}`)}
                       </span>
                     )}
                   </div>
-                  {s.note && <div className="truncate text-faint">{s.note}</div>}
+                  {!web && wikiTarget && <div className="break-all text-muted">{wikiTarget.identity}</div>}
+                  {source.note && <div className="break-words text-muted">{source.note}</div>}
+                  {!web && candidates.length > 0 && (
+                    <ul className="mt-1 space-y-1 border-l border-line pl-2">
+                      {candidates.map(candidate => (
+                        <li key={`${candidate.vault_id}:${candidate.identity}`}>
+                          <button type="button" onClick={() => router.push(wikiSourceHref(candidate))} className={linkStyle}>
+                            <span className="break-all">{candidate.identity}</span>
+                            {!!candidate.modified && <span className="ml-2 text-muted">{new Date(candidate.modified * 1000).toLocaleDateString()}</span>}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {checkedLegacy === "error" && <p role="alert" className="text-muted">{tc("sources.loadFailed")}</p>}
+                  {!web && (status === "unverified" || (Array.isArray(checkedLegacy) && !checkedLegacy.length)) && (
+                    <button type="button" className={linkStyle} onClick={() => router.push(`/kb?q=${encodeURIComponent(source.ref)}`)}>
+                      {tc("sources.findInLibrary")}
+                    </button>
+                  )}
                 </div>
-              </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </div>
   );

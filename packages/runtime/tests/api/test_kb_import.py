@@ -83,3 +83,40 @@ def test_import_indexes_vault_minus_raw(client, molly_vault):
 
     sr = client.get("/api/kb/wiki/search?q=权限").json()
     assert any("权限节点" in x["title"] for x in sr["results"])
+
+
+def test_import_prepares_index_before_switching_and_preserves_preferences(client, molly_vault, monkeypatch):
+    from ginno_runtime.knowledge.config import load_knowledge_config
+    from ginno_runtime.knowledge.indexer import WikiIndexer
+
+    assert client.put('/api/kb/wiki/config', json={
+        'enabled': True, 'vault_path': str(molly_vault), 'raw_dir': 'Molly/Raw',
+        'auto_inject': False, 'inject_top_k': 2, 'inject_min_score': 0.7, 'rescan_interval_s': 120,
+    }).json()['ok']
+    old = load_knowledge_config()
+    new = molly_vault.parent / 'root-wiki'
+    for name in ['Wiki/one.md', 'Wiki/two.md', 'Wiki/three.md', 'Wiki/four.md', 'Raw/source.md', 'Research/finished.md']:
+        _w(new / name, Path(name).stem)
+    (new / 'sample.docx').touch()
+    probe = client.get('/api/kb/wiki/probe', params={'path': str(new)}).json()
+    assert probe['detected']['wiki_dir'] == 'Wiki' and probe['indexed_pages'] == 5
+    assert probe['raw_pages'] == 1 and probe['skipped_formats'] == {'.docx': 1}
+    with monkeypatch.context() as patch:
+        def broken_index(self, **kwargs):
+            raise OSError('fixture directory could not be scanned')
+        patch.setattr(WikiIndexer, 'scan', broken_index)
+        failed = client.post('/api/kb/wiki/import', json={'path': str(new)}).json()
+        assert failed['ok'] is False
+    assert load_knowledge_config() == old
+    assert any(p['title'] == '权限节点' for p in client.get('/api/kb/wiki/list').json()['pages'])
+    response = client.post('/api/kb/wiki/import', json={'path': str(new)}).json()
+    assert response['ok'] and response['indexed'] == probe['indexed_pages']
+    current = load_knowledge_config()
+    for field in ('auto_inject', 'inject_top_k', 'inject_min_score', 'rescan_interval_s'):
+        assert getattr(current, field) == getattr(old, field)
+
+
+def test_first_import_keeps_automatic_use_off(client, tmp_path):
+    _w(tmp_path / 'guide.md', 'Guide')
+    assert client.post('/api/kb/wiki/import', json={'path': str(tmp_path)}).json()['ok']
+    assert client.get('/api/kb/wiki/stats').json()['auto_inject'] is False
