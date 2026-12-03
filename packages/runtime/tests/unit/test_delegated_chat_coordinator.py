@@ -932,3 +932,49 @@ async def test_manually_unsent_auto_batch_requires_explicit_new_approval(runtime
         await phase(service, mandate, "waiting")
         assert len(shim.sent) == 3 and shim.sent[-1]["send_key"] != key
         assert shim.sent[-1]["text"] == fresh["draft"]["text"]
+
+
+@pytest.mark.parametrize(("reason", "replace_first", "echo"), [
+    ("archived", True, False), ("cleared", False, False), ("deleted", True, True),
+])
+async def test_retired_owner_releases_binding_and_scopes_late_receipt(runtime, reason, replace_first, echo):
+    running, clock, shim, _, _ = runtime
+
+    async def unknown(_):
+        return {"state": "unknown"}
+
+    shim.submit = unknown
+    async with running() as service:
+        first = await phase(service, await create(service, mode="auto"), "ready")
+        await act(service, first, "start", **draft_fields(first))
+        clock.advance(2)
+        pending = await phase(service, first, "unknown")
+        key = pending["pending_delivery"]["send_key"]
+        service.retire_owner(OWNER["project_slug"], OWNER["session_id"], reason)
+        assert await service.list(**OWNER) == []
+        assert service.store.bound(BINDING["instance_id"], BINDING["binding_ref"]) is None
+        assert service.store.delivery(key)["state"] == "unknown"
+
+    async with running() as restarted:
+        async def replacement():
+            return await phase(restarted, await create(restarted, request_id="new-owner-generation"), "ready")
+
+        if replace_first:
+            new = await replacement()
+        receipt = (message(1, "首句", author="self_echo", send_key=key, remote_id="old-delivery") if echo else
+                   {"name": "send.receipt", "event_id": "ack:old", "cursor": 1,
+                    "data": {"send_key": key, "state": "accepted", "remote_id": "old-delivery"}})
+        await shim.event(receipt, instance="different-instance")
+        await shim.event({**receipt, "binding_ref": "different-contact"})
+        assert restarted.store.delivery(key)["state"] == "unknown"
+        await shim.event(receipt)
+        await shim.event(receipt)
+        if not replace_first:
+            new = await replacement()
+        assert restarted.store.delivery(key)["state"] == "accepted"
+        assert restarted.store.delivery(key)["remote_id"] == "old-delivery"
+        assert sum(e["kind"] == "outgoing" for e in restarted.store.events(first["id"])) == 1
+        assert not any(e["kind"] in ("incoming", "outgoing", "receipt") for e in restarted.store.events(new["id"]))
+        with pytest.raises(DelegatedChatNotFound):
+            await restarted.get(first["id"], **OWNER)
+        assert len(shim.sent) == 1
