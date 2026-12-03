@@ -9,6 +9,12 @@
       "hint": "检测到新的运行时构建。完全退出并重新打开 Ginno 后生效。",
       "dismiss": "稍后"
     },
+    "workspacePane": {
+      "label": "工作区面板",
+      "sessions": "会话",
+      "chat": "聊天",
+      "details": "详情"
+    },
     "nav": {
       "newSession": "新建会话",
       "newSessionHint": "返回首页；会话在首次发送时才真正创建",

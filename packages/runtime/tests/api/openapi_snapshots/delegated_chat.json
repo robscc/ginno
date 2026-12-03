@@ -231,7 +231,8 @@
        "take_over",
        "resume",
        "end",
-       "set_mode"
+       "set_mode",
+       "verify_delivery"
       ],
       "title": "Action",
       "type": "string"
@@ -322,6 +323,18 @@
       ],
       "title": "Save As"
      },
+     "send_key": {
+      "anyOf": [
+       {
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Send Key"
+     },
      "session_id": {
       "minLength": 1,
       "title": "Session Id",
@@ -348,6 +361,21 @@
        }
       ],
       "title": "Trial"
+     },
+     "verification": {
+      "anyOf": [
+       {
+        "enum": [
+         "sent",
+         "not_sent"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Verification"
      }
     },
     "required": [
@@ -357,6 +385,24 @@
      "action"
     ],
     "title": "MandateAction",
+    "type": "object"
+   },
+   "PendingDelivery": {
+    "properties": {
+     "send_key": {
+      "title": "Send Key",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "send_key",
+     "text"
+    ],
+    "title": "PendingDelivery",
     "type": "object"
    },
    "Profile": {
@@ -457,6 +503,16 @@
      "peer_label": {
       "title": "Peer Label",
       "type": "string"
+     },
+     "pending_delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PendingDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "phase": {
       "enum": [
@@ -576,7 +632,8 @@
      "events",
      "wait_reason",
      "started",
-     "pause_reason"
+     "pause_reason",
+     "pending_delivery"
     ],
     "title": "Snapshot",
     "type": "object"

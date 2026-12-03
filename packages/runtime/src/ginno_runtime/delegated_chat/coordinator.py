@@ -259,6 +259,10 @@ class DelegatedChatService:
             elif self._quiet_at(state) > now:
                 wait_reason = "silence"
         snapshot["wait_reason"] = wait_reason
+        delivery = self.store.delivery(state["active_send"]) if state["send_unknown"] else None
+        snapshot["pending_delivery"] = (
+            {"send_key": delivery["send_key"], "text": delivery["text"]} if delivery else None
+        )
         snapshot["events"] = self.store.events(state["id"])
         return snapshot
 
@@ -273,7 +277,7 @@ class DelegatedChatService:
         if state["draft"]:
             if not state["started"]:
                 return "ready"
-            requires_review = state["mode"] == "review" or not state["opened"]
+            requires_review = state["mode"] == "review" or not state["opened"] or state.get("require_send_review")
             return "review" if requires_review and not state["draft"]["approved"] else "settling"
         if state["turn_id"] or state["needs_turn"]:
             return "running" if state["started"] else "preparing"
@@ -371,10 +375,13 @@ class DelegatedChatService:
 
     async def action(self, mandate_id, *, project_slug, session_id, request_id, action,
                      expected_revision=None, draft_id=None, text=None, profile=None, mode=None,
-                     save_as=None, trial=None, samples=None):
+                     save_as=None, trial=None, samples=None, send_key=None, verification=None):
         _text(request_id, "request_id")
         state = self._owned(mandate_id, project_slug, session_id)
-        fingerprint = _fingerprint([action, expected_revision, draft_id, text, profile, mode, save_as, trial, samples])
+        payload = [action, expected_revision, draft_id, text, profile, mode, save_as, trial, samples]
+        if action == "verify_delivery":
+            payload.extend((send_key, verification))
+        fingerprint = _fingerprint(payload)
         async with self._lock((mandate_id, request_id)):
             previous = self._saved_request(mandate_id, request_id, fingerprint)
             if previous is not None:
@@ -401,11 +408,25 @@ class DelegatedChatService:
             if expired:
                 self._changed(state)
             with self.store.transaction():
-                self._apply_action(state, action, expected_revision, draft_id, text, profile, mode, save_as)
+                if action == "verify_delivery":
+                    self._verify_delivery(state, expected_revision, send_key, verification)
+                else:
+                    self._apply_action(state, action, expected_revision, draft_id, text, profile, mode, save_as)
                 self.store.save(state)
                 self.store.save_request(mandate_id, request_id, fingerprint, True)
         self._changed(state)
         return self._snapshot(state)
+
+    def _verify_delivery(self, state, revision, key, verification):
+        if revision is None or not key or verification not in ("sent", "not_sent"):
+            raise DelegatedChatError("delivery verification requires the revision, send key and outcome")
+        if revision != state["revision"] or key != state["active_send"] or not state["send_unknown"]:
+            raise DelegatedChatConflict("pending delivery has changed")
+        delivery = self.store.delivery(key)
+        if not delivery or delivery["mandate_id"] != state["id"] or delivery["state"] != "unknown":
+            raise DelegatedChatConflict("pending delivery has changed")
+        status = "accepted" if verification == "sent" else "failed_before_accept"
+        self._settle(state, delivery, {"state": status}, owner_verified=True)
 
     def _apply_action(self, state, action, expected_revision, draft_id, text, profile, mode, save_as):
         if state["terminal"]:
@@ -940,7 +961,7 @@ class DelegatedChatService:
                 or draft["covered_ids"] != self._record_ids(state) or draft["batch_id"] != state["batch_id"]
                 or self.clock.now() < self._quiet_at(state)):
             return False
-        if state["mode"] == "auto" and state["opened"]:
+        if state["mode"] == "auto" and state["opened"] and not state.get("require_send_review"):
             return True
         approval = state["approval"]
         return bool(approval and approval["draft_id"] == draft["id"] and approval["session_id"] == state["session_id"]
@@ -1027,11 +1048,11 @@ class DelegatedChatService:
             self._event(state, "receipt", "收到代发回声", external_id=external_id,
                         send_key=delivery["send_key"], remote_id=remote_id)
 
-    def _settle(self, state, delivery, result):
+    def _settle(self, state, delivery, result, *, owner_verified=False):
         status = result.get("state") if isinstance(result, dict) else None
         remote_id = result.get("remote_id") if isinstance(result, dict) else None
         key = delivery["send_key"]
-        if delivery["state"] in ("accepted", "failed_before_accept"):
+        if delivery["state"] in ("accepted", "failed_before_accept", "owner_verified_sent", "owner_verified_not_sent"):
             if delivery["state"] == status == "accepted" and remote_id and not delivery["remote_id"]:
                 delivery["remote_id"] = remote_id
                 self.store.save_delivery(delivery)
@@ -1039,29 +1060,38 @@ class DelegatedChatService:
         if state["active_send"] != key:
             return
         if status == "accepted":
-            delivery.update(state="accepted", remote_id=remote_id)
+            delivery.update(state="owner_verified_sent" if owner_verified else status, remote_id=remote_id)
             covered = set(delivery["covered_ids"])
             answered = [record for record in state["records"] if record["event_id"] in covered]
             state["records"] = [record for record in state["records"] if record["event_id"] not in covered]
             history = [*state.get("public_history", []), *answered,
                        {"author": "delegate", "text": delivery["text"], "send_key": key}]
             state["public_history"] = history[-20:]
-            state.update(active_send=None, send_unknown=False, opened=True, batch_id=_id())
+            state.update(active_send=None, send_unknown=False, opened=True, batch_id=_id(), require_send_review=False)
             unchanged = state["revision"] == delivery["revision"]
             self._invalidate(state, rerun=bool(state["records"]))
             self._event(state, "outgoing", delivery["text"], ref_ids=delivery["covered_ids"], send_key=key,
-                        external_id=remote_id, status="accepted", draft_id=delivery["draft_id"])
+                        external_id=remote_id, status=delivery["state"], draft_id=delivery["draft_id"])
             if delivery["finish"] and unchanged and not (state["terminal"] or state["paused"]):
                 self._finish(state, "finished", delivery["summary"])
         elif status == "failed_before_accept":
-            delivery["state"] = status
+            delivery["state"] = "owner_verified_not_sent" if owner_verified else status
             state.update(active_send=None, send_unknown=False)
             self._invalidate(state)
-            if not (state["terminal"] or state["paused"]):
-                state["error"] = "外部渠道明确未接受，请重新拟稿或恢复代聊"
-            self._event(state, "receipt", "外部渠道明确未接受", send_key=key, status=status)
+            if owner_verified:
+                state["require_send_review"] = True
+                if not (state["terminal"] or state["paused"]):
+                    state["error"] = "你已核实未发送。补发前请重新拟稿并确认正文"
+            else:
+                if not (state["terminal"] or state["paused"]):
+                    state["error"] = "外部渠道明确未接受，请重新拟稿或恢复代聊"
+                self._event(state, "receipt", "外部渠道明确未接受", send_key=key, status=status)
         elif delivery["state"] != "unknown":
             delivery["state"] = "unknown"
             state["send_unknown"] = True
             self._event(state, "receipt", "发送结果待核实", send_key=key, status="unknown")
+        if owner_verified:
+            sent = status == "accepted"
+            self._event(state, "delivery_verified", "你已核实发送" if sent else "你已核实未发送",
+                        send_key=key, status="sent" if sent else "not_sent", draft_id=delivery["draft_id"])
         self.store.save_delivery(delivery)

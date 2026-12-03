@@ -256,14 +256,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setSelected(new Set());
   };
   const setActiveSessionForNav = g.setActiveSession;
+  const [narrowPane, setNarrowPane] = useState<"sessions" | "chat" | "details">("chat");
   const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string } | null>(null);
   const openSession = useCallback((sid: string, messageId?: string) => {
     if (!sid) return;
+    setNarrowPane("chat");
     setPendingOpen({ sid, messageId });
     setActiveSessionForNav(sid);
     if (window.location.pathname !== "/") router.push("/");
   }, [setActiveSessionForNav, router]);
   const goHome = () => {
+    setNarrowPane("chat");
     setActiveSessionForNav(null);
     if (pathname !== "/") router.push("/");
   };
@@ -614,9 +617,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (pathname === "/pin") return <>{children}</>;
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-base text-txt">
+    <div className={`relative flex h-screen w-full overflow-hidden bg-base text-txt ${onWorkspace ? "max-sm:pt-14" : ""}`}>
+      {onWorkspace && <nav aria-label={t("workspacePane.label")}
+        className="absolute inset-x-0 top-0 flex h-14 items-center gap-2 border-b border-line bg-panel px-2 sm:hidden">
+        {(["sessions", "chat", "details"] as const).map((pane) => <button key={pane} type="button"
+          aria-pressed={narrowPane === pane} onClick={() => setNarrowPane(pane)}
+          className="min-h-11 flex-1 rounded-lg px-2 text-sm text-muted aria-pressed:bg-card aria-pressed:text-txt">
+          {t(`workspacePane.${pane}`)}
+        </button>)}
+      </nav>}
       {/* left nav */}
-      <aside className="flex w-72 shrink-0 select-none flex-col border-r border-line bg-panel">
+      <aside className={`flex w-72 shrink-0 select-none flex-col border-r border-line bg-panel ${onWorkspace
+        ? narrowPane === "sessions" ? "max-sm:w-full" : "max-sm:hidden"
+        : ""}`}>
         <SidebarHeader
           groupView={groupView}
           onGroupViewChange={setGroupView}
@@ -718,13 +731,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* main */}
-      <main className="flex min-w-0 flex-1">
+      <main className={`flex min-w-0 flex-1 ${onWorkspace && narrowPane === "sessions" ? "max-sm:hidden" : ""}`}>
         {/* Workspace: always mounted so ChatStream refs (WS, store, error cards)
             survive navigating to /settings or /kb and back. Hidden off-route.
             打开 run 视图时同样用 hidden（不卸载）——会话流的 WS/草稿等 ref 状态
             在回看运行期间保持存活。 */}
         <div className={`flex min-w-0 flex-1 ${onWorkspace ? "" : "hidden"}`}>
-          <div className={`flex min-w-0 flex-1 flex-col ${g.activeRunId || g.activeScheduleRunId ? "hidden" : ""}`}>
+          <div className={`flex min-w-0 flex-1 flex-col ${g.activeRunId || g.activeScheduleRunId ? "hidden" : ""} ${narrowPane === "details" ? "max-sm:hidden" : ""}`}>
             {runtimeStale && (
               <div className="flex items-center gap-2 border-b border-red/40 bg-red/[0.04] px-4 py-2 text-xs">
                 <span className="selectable font-medium text-red">{t("runtimeStale.title")}</span>
@@ -774,7 +787,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           )}
           {/* Right panel or its collapsed edge dock (right-panel-redesign.md) */}
-          {g.rightPanelOpen ? <RightPanel /> : <RightDock />}
+          <div className={`contents ${narrowPane === "details" ? "max-sm:flex max-sm:min-w-0 max-sm:flex-1 max-sm:overflow-auto" : "max-sm:hidden"}`}>
+            {g.rightPanelOpen ? <RightPanel /> : <RightDock />}
+          </div>
         </div>
         {/* Non-workspace routes (settings, kb, workflows, scheduled)。定时回放期间
             用 CSS hidden（不卸载）——/scheduled 的页签/过滤/时间条日期在「返回」后

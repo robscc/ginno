@@ -1,0 +1,352 @@
+"""Chromium → exported Web → sidecar → delegated LangGraph and real shim pipes."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import httpx
+import pytest
+import test_packaged_ui_tasks_overview as harness
+from test_packaged_ui_transcript_event_rows import capture_socket, open_session, wait_for_session_socket
+
+pytestmark = pytest.mark.e2e
+BASE = "/api/delegated-chat"
+BINDING = "demo:chat-01"
+HISTORY = "Existing private chat answer"
+OPENING = "Hello, can we confirm Friday's review?"
+INCOMING = ("客户端几点？", "更正，是服务端。", "还想确认会议室。")
+EARLY = "服务端评审 16:00。"
+FINAL = "服务端评审周五 16:00 开始，在竹厅。"
+FILE_TEXT = "review=16:00; room=竹厅"
+
+
+class ControlledModel:
+    def __init__(self):
+        self.inputs = []
+        self.at_first_reply = threading.Event()
+        self.allow_first_reply = threading.Event()
+
+    def reply(self, body):
+        try:
+            data = json.loads(body["messages"][-1]["content"])
+        except (TypeError, ValueError):
+            return {"content": HISTORY}
+        if not isinstance(data, dict) or "incoming" not in data:
+            return {"content": HISTORY}
+        self.inputs.append(data)
+        incoming = data["incoming"]
+        if data["opening"]:
+            text = OPENING
+        elif not data["local_reads"]:
+            if len(incoming) == 1:
+                self.at_first_reply.set()
+                if not self.allow_first_reply.wait(25):
+                    raise TimeoutError("test did not release the first reply")
+            return {"content": None, "tool_calls": [{"id": "read-agenda", "type": "function", "function": {
+                "name": "read_file", "arguments": json.dumps({"path": data["selected_files"][0]}),
+            }}]}
+        else:
+            text = FINAL if len(incoming) == 3 else EARLY
+        return {"content": json.dumps({"action": "reply", "text": text,
+                                       "evidence": [entry["event_id"] for entry in incoming]})}
+
+
+def model_handler(model):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            message = model.reply(body)
+            metadata = {"id": "local-model", "model": body["model"], "created": 1}
+            if body.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for delta, finish in (({"role": "assistant", **message}, None), ({}, "stop")):
+                    frame = {**metadata, "object": "chat.completion.chunk",
+                             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                    self.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+            else:
+                frame = {**metadata, "object": "chat.completion",
+                         "choices": [{"index": 0, "message": {"role": "assistant", **message},
+                                      "finish_reason": "tool_calls" if "tool_calls" in message else "stop"}]}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(frame).encode())
+
+    return Handler
+
+
+@pytest.fixture
+def delegated_app(tmp_path, monkeypatch, request):
+    harness._require_runtime()
+    from playwright.sync_api import sync_playwright
+
+    mobile, outcome = getattr(request, "param", (False, "accepted"))
+    model = ControlledModel()
+    model_server = ThreadingHTTPServer(("127.0.0.1", 0), model_handler(model))
+    model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
+    model_thread.start()
+    settings = harness._settings()
+    settings["providers"]["custom"].update(base_url=f"http://127.0.0.1:{model_server.server_port}/v1", timeout_s=30)
+    monkeypatch.setattr(harness, "_settings", lambda: settings)
+    ginno_home = tmp_path / "ginno"
+    desktop_home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    for directory in (ginno_home, desktop_home, workspace):
+        directory.mkdir()
+    shim_db = tmp_path / "shim.sqlite3"
+    (ginno_home / "delegated-chat-shims.json").write_text(json.dumps({"instances": [{
+        "instance_id": "mock", "command": sys.executable,
+        "args": [str(Path(__file__).with_name("_delegated_chat_shim.py")), str(shim_db), outcome],
+    }]}), encoding="utf-8")
+    port = harness._free_port()
+    try:
+        with monkeypatch.context() as child_env:
+            child_env.setenv("HOME", str(desktop_home))
+            child_env.setenv("NO_PROXY", "127.0.0.1,localhost")
+            proc, log = harness._spawn(ginno_home, port, fake_llm=False)
+        try:
+            harness._wait_health(port)
+            sid = harness._api(port, "POST", "/api/sessions", {
+                "project_slug": "default", "workspace": str(workspace), "title": "Existing review conversation",
+            })["id"]
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+                uploaded = client.post("/api/files", data={"session_id": sid},
+                                       files={"file": ("agenda.txt", FILE_TEXT.encode(), "text/plain")})
+                uploaded.raise_for_status()
+                agenda = uploaded.json()["file"]["path"]
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                page = browser.new_page(viewport={"width": 390, "height": 844} if mobile
+                                        else {"width": 1440, "height": 960}, has_touch=mobile, is_mobile=mobile)
+                page.add_init_script("localStorage.setItem('ginno.language', 'en')")
+                capture_socket(page)
+                yield SimpleNamespace(page=page, port=port, sid=sid, model=model, agenda=agenda, db=shim_db)
+                browser.close()
+        finally:
+            model.allow_first_reply.set()
+            harness._stop(proc, log)
+    finally:
+        model_server.shutdown()
+        model_server.server_close()
+        model_thread.join()
+
+
+def wait_state(app, test, mandate_id):
+    deadline = time.monotonic() + 12
+    last = None
+    query = urlencode({"project_slug": "default", "session_id": app.sid})
+    path = f"{BASE}/{mandate_id}?{query}"
+    while time.monotonic() < deadline:
+        last = harness._api(app.port, "GET", path)
+        if test(last):
+            return last
+        time.sleep(0.03)
+    pytest.fail(f"Delegation did not reach the requested state: {last}")
+
+
+def _db(app, sql, params=()):
+    with sqlite3.connect(app.db, timeout=3) as db:
+        return db.execute(sql, params).fetchall()
+
+
+def submits(app):
+    return _db(app, "SELECT send_key,binding_ref,text FROM submits ORDER BY seq")
+
+
+def incoming(app, index):
+    _db(app, "INSERT INTO events(event_id,name,data) VALUES (?, 'message', ?)",
+        (f"peer:{index}", json.dumps({"author": "peer", "text": INCOMING[index]})))
+
+
+def typing(app, active):
+    _db(app, "INSERT INTO controls(active) VALUES (?)", (active,))
+
+
+def start_session(app, with_history=False):
+    from playwright.sync_api import expect
+
+    open_session(app.page, app.port, app.sid)
+    wait_for_session_socket(app.page, app.sid, require_turn_state=True)
+    if with_history:
+        composer = app.page.locator("textarea").first
+        composer.fill("Private history: do not delegate this text")
+        composer.press("Enter")
+        expect(app.page.get_by_text(HISTORY, exact=True)).to_be_visible(timeout=12_000)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            history = harness._api(app.port, "GET", f"/api/sessions/{app.sid}/history")
+            if HISTORY in json.dumps(history["messages"]):
+                break
+            time.sleep(0.03)
+        else:
+            pytest.fail("ordinary chat response was not checkpointed before reload")
+        open_session(app.page, app.port, app.sid)
+        wait_for_session_socket(app.page, app.sid, require_turn_state=True)
+        expect(app.page.get_by_text(HISTORY, exact=True)).to_be_visible(timeout=12_000)
+
+
+def prepare(app, mode, *, with_file=False):
+    from playwright.sync_api import expect
+
+    page = app.page
+    page.get_by_role("button", name="Delegate a chat").click()
+    panel = page.get_by_role("complementary", name="Delegate a chat")
+    panel.get_by_label("Contact and sending account").select_option(label="王宁 · 演示账号 · mock")
+    panel.get_by_label("Goal and completion criteria").fill("Confirm review time and room")
+    panel.get_by_label("What Ginno may discuss or promise").fill("Only scheduling")
+    panel.get_by_label("Sending mode").select_option(mode)
+    if with_file:
+        panel.get_by_label("File path").fill(str(app.agenda))
+        panel.get_by_role("button", name="Add path").click()
+    with page.expect_response(lambda response: response.url.endswith(BASE) and response.request.method == "POST") as result:
+        panel.get_by_role("button", name="Draft first message").click()
+    assert result.value.ok, result.value.text()
+    mandate = result.value.json()
+    assert (mandate["session_id"], mandate["project_slug"], mandate["binding_ref"], mandate["mode"]) == (
+        app.sid, "default", BINDING, mode,
+    )
+    panel = page.get_by_role("complementary", name="Chat with 王宁")
+    expect(panel.get_by_text(OPENING, exact=True)).to_be_visible(timeout=12_000)
+    return panel, mandate["id"]
+
+
+def action(app, button, name, *, touch=False):
+    with app.page.expect_response(lambda response: response.url.endswith("/actions")
+                                  and response.request.post_data_json["action"] == name) as result:
+        if touch:
+            button.tap()
+        else:
+            button.click()
+    assert result.value.ok, result.value.text()
+    return result.value.request.post_data_json, result.value.json()
+
+
+@pytest.mark.parametrize("mode", ["review", "auto"])
+def test_real_browser_batches_and_replays_delegated_chat(delegated_app, mode):
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    start_session(app, with_history=True)
+    panel, mid = prepare(app, mode, with_file=True)
+    ready = wait_state(app, lambda s: s["phase"] == "ready", mid)
+    assert submits(app) == []
+    sent, _ = action(app, panel.get_by_role("button", name="Start with this exact message"), "start")
+    assert sent["text"] == OPENING and sent["draft_id"] == ready["draft"]["id"]
+    wait_state(app, lambda s: s["phase"] == "waiting", mid)
+    assert [row[2] for row in submits(app)] == [OPENING]
+
+    typing(app, True)
+    incoming(app, 0)
+    assert app.model.at_first_reply.wait(12)
+    typing(app, True)
+    incoming(app, 1)
+    wait_state(app, lambda s: any(e.get("external_id") == "peer:1" for e in s["events"]), mid)
+    app.model.allow_first_reply.set()
+    early = wait_state(app, lambda s: s["draft"] is not None and s["draft"]["text"] == EARLY, mid)
+    assert early["wait_reason"] == "typing"
+    assert [e["ref_ids"] for e in early["events"] if e["kind"] == "steering"] == [["peer:1"]]
+    expect(panel.get_by_text(EARLY, exact=True)).to_be_visible()
+    expect(panel.get_by_role("status").filter(has_text="Contact is typing")).to_be_visible()
+    if mode == "review":
+        first_approval, approved = action(app, panel.get_by_role("button", name="Approve this exact draft"), "approve")
+        assert approved["draft"]["approved"] is True
+    assert [row[2] for row in submits(app)] == [OPENING]
+
+    incoming(app, 2)
+    final = wait_state(app, lambda s: s["draft"] is not None and s["draft"]["text"] == FINAL, mid)
+    revoked = [e for e in final["events"] if e["kind"] == "draft_revoked"]
+    assert [e["draft_id"] for e in revoked] == [early["draft"]["id"]]
+    assert len([e for e in final["events"] if e["kind"] == "append"]) == 1
+    assert final["draft"]["id"] != early["draft"]["id"] and not final["draft"]["approved"]
+    expect(panel.get_by_text(FINAL, exact=True)).to_be_visible()
+    expect(panel.get_by_text(EARLY, exact=True)).to_have_count(0)
+    expect(panel.get_by_role("status").filter(has_text="Previous draft invalidated")).to_be_visible()
+    [*_, latest] = app.model.inputs
+    assert [entry["text"] for entry in latest["incoming"]] == list(INCOMING)
+    assert latest["local_reads"][-1]["text"] == FILE_TEXT
+    assert "Private history:" not in json.dumps(app.model.inputs) and HISTORY not in json.dumps(app.model.inputs)
+    if mode == "review":
+        stale = app.page.request.post(f"http://127.0.0.1:{app.port}{BASE}/{mid}/actions",
+                                      data={**first_approval, "request_id": "stale-click"})
+        assert stale.status == 409
+        approved, _ = action(app, panel.get_by_role("button", name="Approve this exact draft"), "approve")
+        assert approved["text"] == FINAL and approved["draft_id"] == final["draft"]["id"]
+    assert [row[2] for row in submits(app)] == [OPENING]
+    typing(app, False)
+    delivered = wait_state(app, lambda s: s["phase"] == "waiting" and
+                           _db(app, "SELECT MAX(cursor) FROM acks") == [(7,)], mid)
+    assert [(binding, text) for _, binding, text in submits(app)] == [(BINDING, OPENING), (BINDING, FINAL)]
+    assert len({key for key, _, _ in submits(app)}) == 2
+    assert _db(app, "SELECT send_key,binding_ref,text FROM mock_remote ORDER BY remote_id") == submits(app)
+    assert [(e["text"], e["status"]) for e in delivered["events"] if e["kind"] == "outgoing"] == [
+        (OPENING, "accepted"), (FINAL, "accepted"),
+    ]
+    assert _db(app, "SELECT MAX(cursor) FROM acks") == [(7,)]
+    action(app, panel.get_by_role("button", name="Take over"), "take_over")
+    start_session(app)
+    app.page.get_by_role("button", name="Listen in").click()
+    panel = app.page.get_by_role("complementary", name="Chat with 王宁")
+    expect(panel.get_by_text("You took over", exact=True)).to_be_visible()
+    expect(panel.get_by_role("region", name="External conversation").get_by_text(FINAL, exact=True)).to_be_visible()
+    panel.get_by_text(re.compile(r"^Local execution \(")).click()
+    for label in ("Added to current turn (steering)", "Queued a follow-up turn (append)", "Previous draft invalidated"):
+        expect(panel.get_by_text(label, exact=True)).to_be_visible()
+    assert len(submits(app)) == 2
+
+
+@pytest.mark.parametrize("delegated_app", [(True, "unknown")], indirect=True)
+def test_mobile_can_verify_unknown_after_end_without_resending(delegated_app):
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    app.page.goto(f"http://127.0.0.1:{app.port}/")
+    nav = app.page.get_by_role("navigation", name="Workspace panels")
+    nav.get_by_role("button", name="Details").tap()
+    expect(app.page.get_by_role("button", name="Collapse panel")).to_be_visible()
+    nav.get_by_role("button", name="Sessions").tap()
+    app.page.get_by_role("button", name=re.compile("Existing review conversation")).tap()
+    expect(nav.get_by_role("button", name="Chat")).to_have_attribute("aria-pressed", "true")
+    wait_for_session_socket(app.page, app.sid, require_turn_state=True)
+    panel, mid = prepare(app, "auto")
+    action(app, panel.get_by_role("button", name="Start with this exact message"), "start")
+    open_delivery = wait_state(app, lambda s: s["phase"] == "unknown", mid)
+    [submit] = submits(app)
+    assert open_delivery["pending_delivery"]["send_key"] == submit[0]
+    panel.get_by_role("button", name="End delegation").click()
+    _, ended = action(app, panel.get_by_role("button", name="Confirm end"), "end")
+    assert ended["phase"] == "finished" and ended["pending_delivery"] == open_delivery["pending_delivery"]
+    panel.get_by_role("button", name="Back to chat").click()
+    expect(panel).to_have_count(0)
+    start_session(app)
+    app.page.get_by_role("button", name="Verify sending status").click()
+    verify = panel.get_by_role("region", name="Verify sending status")
+    expect(verify.get_by_text(OPENING, exact=True)).to_be_visible()
+    payload, resolved = action(app, verify.get_by_role("button", name="I verified it was sent"),
+                               "verify_delivery", touch=True)
+    assert payload["expected_revision"] == ended["revision"] and payload["send_key"] == submit[0]
+    assert resolved["pending_delivery"] is None and resolved["phase"] == "finished"
+    endpoint = f"http://127.0.0.1:{app.port}{BASE}/{mid}/actions"
+    replay = app.page.request.post(endpoint, data=payload)
+    assert replay.ok and replay.json() == resolved
+    assert app.page.request.post(endpoint, data={**payload, "request_id": "old-verification"}).status == 409
+    expect(panel.get_by_text("Sent · verified by you", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Sent · shim accepted", exact=True)).to_have_count(0)
+    assert submits(app) == [submit]
+    panel.get_by_role("button", name="Back to chat").click()
+    _, repeated = prepare(app, "review")
+    assert repeated != mid and submits(app) == [submit]

@@ -58,7 +58,7 @@ class CreateMandate(_Mutation):
 class MandateAction(_Mutation):
     action: Literal[
         "start", "approve", "guide", "edit", "regenerate", "set_profile", "preview",
-        "distill", "take_over", "resume", "end", "set_mode",
+        "distill", "take_over", "resume", "end", "set_mode", "verify_delivery",
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
@@ -68,6 +68,8 @@ class MandateAction(_Mutation):
     save_as: Literal["contact", "default"] | None = None
     trial: str | None = None
     samples: str | None = None
+    send_key: Text | None = None
+    verification: Literal["sent", "not_sent"] | None = None
 
 
 class Draft(BaseModel):
@@ -84,6 +86,11 @@ class Event(BaseModel):
 
     seq: int
     kind: str
+    text: str
+
+
+class PendingDelivery(BaseModel):
+    send_key: str
     text: str
 
 
@@ -111,6 +118,7 @@ class Snapshot(_Host):
     wait_reason: Literal["typing", "silence", "receipt"] | None
     started: bool
     pause_reason: str | None
+    pending_delivery: PendingDelivery | None
 
 
 class _Mandates(BaseModel):
