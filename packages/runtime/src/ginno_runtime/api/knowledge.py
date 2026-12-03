@@ -22,6 +22,7 @@ from ..knowledge.association import reset_engines as _reset_kb_engines
 from ..knowledge.config import load_knowledge_config as _load_kb_cfg
 from ..knowledge.config import update_knowledge_config
 from ..knowledge.documents import create_page, read_page, vault_id, within
+from ..knowledge.frontmatter import split_frontmatter
 from ..knowledge.indexer import INDEX_EXTENSIONS, SKIP_DIRS, WikiIndexer, reset_indexers
 from ..knowledge.indexer import get_indexer as _get_kb_indexer
 from ..tools.builtin import _path_rw_lock
@@ -243,8 +244,30 @@ def kb_wiki_import(data: dict) -> dict:
     return {"ok": True, "indexed": len(idx.get_entries()), "vault_path": str(idx.vault_root)}
 
 
+def _search_excerpt(root: Path, relative_path: str, terms: list[str]) -> str:
+    """Read only the displayed hits; keep prompt snippets and ranking unchanged."""
+    try:
+        path = within(root, relative_path)
+        if path is None:
+            return ""
+        with path.open(encoding="utf-8", errors="replace") as file:
+            raw = file.read(128 * 1024)
+    except (OSError, RuntimeError):
+        return ""
+    _, body = split_frontmatter(raw)
+    lines = [line.strip() for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    for term in terms:
+        for line in lines:
+            at = line.lower().find(term.lower())
+            if at >= 0:
+                start = max(0, at - 60)
+                end = start + 200
+                return ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
+    return ""
+
+
 @router.get("/api/kb/wiki/search")
-async def kb_wiki_search(q: str = "", tag: str = "") -> dict:
+def kb_wiki_search(q: str = "", tag: str = "") -> dict:
     cfg = _load_kb_cfg()
     if not cfg.usable:
         return _kb_not_configured({"results": []})
@@ -261,7 +284,19 @@ async def kb_wiki_search(q: str = "", tag: str = "") -> dict:
             semantic=_get_kb_semantic(cfg, entries),
             semantic_weight=cfg.semantic_weight,
         )
-    return {"ok": True, "q": q, "tag": tag, "results": [r.to_dict() for r in results]}
+    rows = []
+    for hit in results:
+        row = hit.to_dict()
+        if q.strip() and not tag:
+            words = set()
+            for field in hit.matched_terms:
+                kind, _, value = field.partition(":")
+                if kind in {"title", "summary", "tag"} and len(value) > 1:
+                    words.add(value)
+            longest = sorted(words, key=lambda word: (-len(word), word))[:8]
+            row["excerpt"] = _search_excerpt(idx.vault_root, hit.entry.relative_path, [q.strip(), *longest])
+        rows.append(row)
+    return {"ok": True, "q": q, "tag": tag, "results": rows}
 
 
 @router.get("/api/kb/wiki/list")

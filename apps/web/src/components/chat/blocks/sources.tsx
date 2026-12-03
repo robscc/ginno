@@ -189,14 +189,15 @@ export function matchWikiPages(pages: WikiPage[], ref: string): WikiPage[] {
   return exact.length ? exact : pages.filter(page => page.title.trim().toLowerCase() === ref.trim().toLowerCase());
 }
 
-export function wikiSourceHref(target: WikiSourceTarget): string {
+export function wikiSourceHref(target: WikiSourceTarget, sessionId?: string | null): string {
   const query = new URLSearchParams({ page: target.identity });
   if (target.vault_id) query.set("vault", target.vault_id);
+  if (sessionId) query.set("fromSession", sessionId);
   if (target.title) query.set("title", target.title);
   return `/kb?${query}`;
 }
 
-export function SourcesBlock({ items }: { items: SourceItem[] }) {
+export function SourcesBlock({ items, sessionId }: { items: SourceItem[]; sessionId?: string | null }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<number | null>(null);
   const [legacy, setLegacy] = useState<Record<number, WikiSourceTarget[] | "error">>({});
@@ -225,7 +226,7 @@ export function SourcesBlock({ items }: { items: SourceItem[] }) {
       const matches = matchWikiPages(list.pages ?? [], ref).map(page => ({
         identity: page.path, title: page.title, modified: page.modified, vault_id: list.vault_id,
       }));
-      if (matches.length === 1) router.push(wikiSourceHref(matches[0]));
+      if (matches.length === 1) router.push(wikiSourceHref(matches[0], sessionId));
       else setLegacy(previous => ({ ...previous, [index]: matches }));
     } catch {
       setLegacy(previous => ({ ...previous, [index]: "error" }));
@@ -262,7 +263,7 @@ export function SourcesBlock({ items }: { items: SourceItem[] }) {
                     {web && /^https?:\/\//i.test(href) ? (
                       <button type="button" disabled={busy === index} onClick={() => void openWeb(href, index)} className={linkStyle}>{label}</button>
                     ) : !web && wikiTarget ? (
-                      <button type="button" onClick={() => router.push(wikiSourceHref(wikiTarget))} className={linkStyle}>{label}</button>
+                      <button type="button" onClick={() => router.push(wikiSourceHref(wikiTarget, sessionId))} className={linkStyle}>{label}</button>
                     ) : !web && !status && !Array.isArray(checkedLegacy) ? (
                       <button type="button" onClick={() => void openLegacy(source.ref, index)} disabled={busy === index} className={linkStyle}>{label}</button>
                     ) : <span className="break-words text-txt">{label}</span>}
@@ -278,7 +279,7 @@ export function SourcesBlock({ items }: { items: SourceItem[] }) {
                     <ul className="mt-1 space-y-1 border-l border-line pl-2">
                       {candidates.map(candidate => (
                         <li key={`${candidate.vault_id}:${candidate.identity}`}>
-                          <button type="button" onClick={() => router.push(wikiSourceHref(candidate))} className={linkStyle}>
+                          <button type="button" onClick={() => router.push(wikiSourceHref(candidate, sessionId))} className={linkStyle}>
                             <span className="break-all">{candidate.identity}</span>
                             {!!candidate.modified && <span className="ml-2 text-muted">{new Date(candidate.modified * 1000).toLocaleDateString()}</span>}
                           </button>
@@ -288,7 +289,7 @@ export function SourcesBlock({ items }: { items: SourceItem[] }) {
                   )}
                   {checkedLegacy === "error" && <p role="alert" className="text-muted">{tc("sources.loadFailed")}</p>}
                   {!web && (status === "unverified" || (Array.isArray(checkedLegacy) && !checkedLegacy.length)) && (
-                    <button type="button" className={linkStyle} onClick={() => router.push(`/kb?q=${encodeURIComponent(source.ref)}`)}>
+                    <button type="button" className={linkStyle} onClick={() => router.push(`/kb?q=${encodeURIComponent(source.ref)}${sessionId ? `&fromSession=${encodeURIComponent(sessionId)}` : ""}`)}>
                       {tc("sources.findInLibrary")}
                     </button>
                   )}

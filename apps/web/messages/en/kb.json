@@ -3,6 +3,7 @@
     "title": "Knowledge Base",
     "subtitle": "Search and organize local Markdown notes and manage the sources available to chat.",
     "actions": {
+      "manage": "Manage library",
       "reindex": "Update index"
     },
     "stats": {
@@ -28,6 +29,10 @@
       "graph": "Graph ({count})"
     },
     "search": {
+      "details": "Match details",
+      "score": "Relevance {score}%",
+      "filterTags": "Filter by tag",
+      "browseAll": "Browse all notes",
       "placeholder": "Search knowledge… (Chinese and English supported)",
       "button": "Search",
       "noResults": "No matching entries.",
@@ -96,6 +101,14 @@
       "hint": "Graph · {pages} pages · {links} links — drag nodes / hover for neighbors / click to open"
     },
     "viewer": {
+      "showGraph": "Show in graph",
+      "backChat": "Back to conversation",
+      "backGraph": "Back to graph",
+      "backResults": "Back to list",
+      "resumeDraft": "Resume draft",
+      "stashed": "Draft saved locally. The file has not been updated.",
+      "stashFailed": "Draft kept in this window. Local storage is unavailable.",
+      "discardDraft": "Discard draft",
       "loadFailed": "Load failed: runtime not connected",
       "loading": "Loading…",
       "cannotLoad": "Cannot load",

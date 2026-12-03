@@ -531,11 +531,11 @@ export function InnerBlocks({
               onFileLink={onFileLink} />
           ))}
           {!streaming && cited.length > 0 && !blocks.some(block => block.kind === "sources")
-            && <SourcesBlock items={resolveSourceRefs(cited, refMap)} />}
+            && <SourcesBlock sessionId={imageSessionId} items={resolveSourceRefs(cited, refMap)} />}
         </div>,
       );
     } else if (b.kind === "sources") {
-      out.push(<SourcesBlock key={key++} items={resolveSourceRefs(b.items, refMap)} />);
+      out.push(<SourcesBlock key={key++} sessionId={imageSessionId} items={resolveSourceRefs(b.items, refMap)} />);
     } else if (b.kind === "widget") {
       out.push(
         <WidgetBlock key={b.renderId || `w${key++}`} kind={b.widgetKind} data={b.data} />,

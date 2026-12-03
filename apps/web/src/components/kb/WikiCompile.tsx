@@ -29,7 +29,7 @@ export function WikiCompile({ open, onToggle, onPublished, onPage }: {
   const running = status === "running" || status === "pending";
 
   useEffect(() => {
-    if (!open || runId) return;
+    if (runId) return;
     let active = true;
     setPlan(undefined);
     setError("");
@@ -90,11 +90,12 @@ export function WikiCompile({ open, onToggle, onPublished, onPage }: {
     }
   }
 
+  const pendingCount = runId ? report?.remaining ?? 0 : plan?.pending ?? 0;
   const button = "inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-xs font-medium text-txt disabled:opacity-50";
   return (
     <>
-      <button type="button" aria-expanded={open} onClick={onToggle} className={button}>
-        <Hammer aria-hidden size={14} />{t("open")}
+      <button type="button" aria-expanded={open} onClick={onToggle} className={`${button} ${pendingCount > 0 || running ? "border-violet/50 bg-violet/10 text-violet" : ""}`}>
+        <Hammer aria-hidden size={14} />{t("open")}{pendingCount > 0 && <span>{pendingCount}</span>}
       </button>
       {open && <section className="absolute inset-x-0 top-full z-10 mt-2 space-y-2 rounded-xl border border-line bg-card p-4 text-xs shadow-lg" aria-label={t("open")}>
         {!runId && !plan && !error && <p role="status">{t("loading")}</p>}

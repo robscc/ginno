@@ -30,21 +30,28 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
   const [hover, setHover] = useState<string | null>(null);
   const nodesRef = useRef<Node[]>([]);
   const alphaRef = useRef(1);
-  const dragRef = useRef<{ id: string; moved: boolean } | null>(null);
+  const dragRef = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
   const rafRef = useRef<number | null>(null);
   const [, setFrame] = useState(0);
 
   const { edges, adjacency, nodes } = useMemo(() => {
-    const byTitle = new Map<string, WikiPage>();
+    const byTitle = new Map<string, WikiPage | null>();
     const byPath = new Map<string, WikiPage>();
-    for (const p of pages) { byTitle.set(p.title.toLowerCase(), p); byPath.set(p.path.toLowerCase(), p); }
+    const pathKey = (path: string) => path.replace(/^\.\//, "").replace(/\.(md|markdown)$/i, "").toLowerCase();
+    for (const page of pages) {
+      byPath.set(pathKey(page.path), page);
+      const title = page.title.toLowerCase();
+      // An unqualified, ambiguous title cannot identify a particular file.
+      byTitle.set(title, byTitle.has(title) ? null : page);
+    }
     const deg = new Map<string, number>();
     const seen = new Set<string>();
     const es: Edge[] = [];
     const adj = new Map<string, Set<string>>();
     for (const p of pages) {
-      for (const l of p.links || []) {
-        const t = byTitle.get(l.toLowerCase()) || byPath.get(l.toLowerCase());
+      const directory = p.path.slice(0, p.path.lastIndexOf("/") + 1);
+      for (const link of p.links || []) {
+        const t = byPath.get(pathKey(directory + link)) || byPath.get(pathKey(link)) || byTitle.get(link.toLowerCase());
         if (!t || t.path === p.path) continue;
         const key = [p.path, t.path].sort().join("");
         if (seen.has(key)) continue;
@@ -69,14 +76,19 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
     const { w, h } = sizeRef.current;
     const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.36;
     const n = nodes.length || 1;
+    const previous = new Map(nodesRef.current.map(node => [node.id, node]));
     nodes.forEach((nd, i) => {
+      const prior = previous.get(nd.id);
+      if (prior) { nd.x = prior.x; nd.y = prior.y; return; }
       const a = (i / n) * Math.PI * 2;
       nd.x = cx + Math.cos(a) * r + (Math.random() - 0.5) * 8;
       nd.y = cy + Math.sin(a) * r + (Math.random() - 0.5) * 8;
       nd.vx = 0; nd.vy = 0;
     });
     nodesRef.current = nodes;
-    alphaRef.current = 1;
+    alphaRef.current = previous.size ? 0.15 : 1;
+    if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
     ensureRunning();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodes]);
@@ -86,7 +98,17 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
     if (!el) return;
     const ro = new ResizeObserver(() => {
       const rect = el.getBoundingClientRect();
-      const s = { w: Math.max(320, rect.width), h: Math.max(360, rect.height) };
+      if (!rect.width || !rect.height) {
+        if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+        return;
+      }
+      const s = { w: rect.width, h: rect.height };
+      const prev = sizeRef.current;
+      for (const node of nodesRef.current) {
+        node.x *= s.w / prev.w;
+        node.y *= s.h / prev.h;
+      }
       sizeRef.current = s;
       setSize(s);
     });
@@ -153,12 +175,13 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
   const onDown = (e: React.PointerEvent, id: string) => {
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
-    dragRef.current = { id, moved: false };
+    dragRef.current = { id, x: e.clientX, y: e.clientY, moved: false };
     alphaRef.current = Math.max(alphaRef.current, 0.35);
     ensureRunning();
   };
   const onMove = (e: React.PointerEvent) => {
     if (!dragRef.current) return;
+    if (!dragRef.current.moved && Math.hypot(e.clientX - dragRef.current.x, e.clientY - dragRef.current.y) < 4) return;
     const { x, y } = toLocal(e);
     const nd = nodesRef.current.find((n) => n.id === dragRef.current!.id);
     if (nd) { nd.x = x; nd.y = y; nd.vx = 0; nd.vy = 0; dragRef.current.moved = true; }
@@ -204,6 +227,7 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
         className="block touch-none select-none"
         onPointerMove={onMove}
         onPointerUp={onUp}
+        onPointerCancel={() => { dragRef.current = null; }}
       >
         {edges.map((e, i) => {
           const a = nodesRef.current.find((n) => n.id === e.s);
@@ -222,12 +246,18 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
             <g
               key={n.id}
               transform={`translate(${n.x},${n.y})`}
+              role="button"
+              tabIndex={0}
+              aria-label={n.title}
+              aria-pressed={sel}
+              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(n.id); } }}
               className="cursor-pointer"
               onPointerDown={(e) => onDown(e, n.id)}
               onPointerEnter={() => setHover(n.id)}
               onPointerLeave={() => setHover((h) => (h === n.id ? null : h))}
               opacity={dim ? 0.3 : 1}
             >
+              <title>{n.id}</title>
               <circle
                 r={hi ? r + 1.5 : r}
                 fill={sel ? COL_SEL : hi ? COL_NEIGH : COL_NODE}
@@ -239,7 +269,7 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
                 }}
               />
               {showLabel && (
-                <text x={r + 4} y={3} fontSize={11} fill={hi ? "#e9e9f0" : "#9a9aa6"} className="pointer-events-none">
+                <text x={r + 4} y={3} fontSize={11} className={`pointer-events-none ${hi ? "fill-txt" : "fill-muted"}`}>
                   {n.title.length > 22 ? n.title.slice(0, 22) + "…" : n.title}
                 </text>
               )}
