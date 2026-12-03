@@ -210,6 +210,7 @@ class DelegatedChatService:
 
     def _retire(self, state, reason):
         state["owner_retired"] = reason
+        state["sync"] = "retired"
         if not state["terminal"]:
             self._finish(state, "finished", "宿主会话已结束代聊")
         self.store.save(state)
@@ -551,7 +552,7 @@ class DelegatedChatService:
         if not self._started:
             return
         mandate_id = state["id"]
-        subscribed = not state["terminal"] or state["active_send"]
+        subscribed = not state.get("owner_retired") and (not state["terminal"] or state["active_send"])
         if subscribed and state["sync"] in ("new", "manual", "offline") and mandate_id not in self._syncs:
             self._syncs[mandate_id] = asyncio.create_task(self._sync_loop(mandate_id))
         self._arm_timer(state)
@@ -693,11 +694,36 @@ class DelegatedChatService:
                 if not (state["terminal"] or state["paused"]):
                     self._pause(state, "离线来信无法核对，继续前请检查外部会话")
 
+    def _reconcile_retired_receipt(self, instance_id, binding, frame):
+        # A binding can be used by a new owner while the retired owner's last
+        # submission is still ambiguous. Only its exact send key may settle it.
+        data = frame.get("data") or {}
+        name = frame.get("name")
+        if not isinstance(data, dict) or type(frame.get("cursor")) is not int or frame["cursor"] <= 0:
+            return
+        if name == "send.receipt" and data.get("state") in ("accepted", "failed_before_accept"):
+            result = data
+        elif name == "message" and data.get("author") == "self_echo":
+            result = {"state": "accepted", "remote_id": data.get("remote_id")}
+        else:
+            return
+        key = data.get("send_key")
+        delivery = self.store.delivery(key) if isinstance(key, str) and key else None
+        if (not delivery or delivery["instance_id"] != instance_id or delivery["binding_ref"] != binding
+                or delivery["state"] not in ("dispatching", "unknown")):
+            return
+        owner = self.store.get(delivery["mandate_id"])
+        if owner.get("owner_retired") and owner["active_send"] == key:
+            with self.store.transaction():
+                self._settle(owner, delivery, result)
+                self.store.save(owner)
+
     async def on_shim_event(self, instance_id, frame):
         binding = frame.get("binding_ref")
         if self._closed or not isinstance(binding, str):
             return
         async with self._lock(("shim", instance_id, binding)):
+            self._reconcile_retired_receipt(instance_id, binding, frame)
             state = self.store.bound(instance_id, binding)
             if not state:
                 return

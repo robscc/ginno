@@ -77,7 +77,9 @@ class DelegatedChatStore:
         )
 
     def save(self, state):
-        held = not state["terminal"] or state["active_send"] is not None
+        # A retired owner has no remaining path to approve or verify a send.
+        # Keep its immutable outbox envelope, but let a new owner acquire the binding.
+        held = not state.get("owner_retired") and (not state["terminal"] or state["active_send"] is not None)
         self.db.execute("UPDATE mandates SET value=?, held=? WHERE id=?",
                         (_encode(state), held, state["id"]))
 
