@@ -37,8 +37,11 @@ import {
   kbPromotePreview,
   kbSearch,
   kbServers,
+  kbWikiCompilePreview,
+  kbWikiCompileStatus,
   kbWikiCreatePage,
   kbWikiDiscover,
+  kbWikiImport,
   kbWikiList,
   kbWikiOrphans,
   kbWikiPage,
@@ -295,6 +298,58 @@ describe("wiki 写操作", () => {
     reply(body);
     await expect(kbWikiProbe("/Users/x/vault")).resolves.toEqual(body);
     expectGet(`${API}/kb/wiki/probe?path=${encodeURIComponent("/Users/x/vault")}`);
+  });
+});
+
+describe("知识库导入与 Wiki 编译", () => {
+  it.each([
+    { preference: undefined, fields: {} },
+    { preference: false, fields: { auto_inject: false } },
+    { preference: true, fields: { auto_inject: true } },
+  ])("导入一次并发送自动使用偏好 $preference", async ({ preference, fields }) => {
+    const path = "/资料/团队知识库";
+    const receipt = { ok: true, indexed: 3, vault_path: path };
+    reply(receipt);
+    await expect(kbWikiImport(path, preference)).resolves.toEqual(receipt);
+    expectWrite("POST", "/kb/wiki/import", { path, ...fields });
+  });
+
+  it("通过只读请求取得待编译清单", async () => {
+    const preview = {
+      ok: true,
+      raw_dir: "Raw",
+      wiki_dir: "Wiki",
+      pending: 1,
+      files: [{ path: "Raw/rules.md", reason: "new" }],
+    };
+    reply(preview);
+    await expect(kbWikiCompilePreview()).resolves.toEqual(preview);
+    expectGet(`${API}/kb/wiki/compile`);
+  });
+
+  it("按运行 ID 查询编译回执", async () => {
+    const runId = "0123abcdef";
+    const receipt = {
+      ok: true,
+      status: "done",
+      report: {
+        written: [{ doc: "Raw/rules.md", page: "Wiki/rules.md" }],
+        failed: [{ doc: "Raw/notes.md", reason: "source_changed" }],
+        index: { status: "preserved", path: "Wiki/INDEX.md", pages: 1 },
+        remaining: 1,
+        broken: [],
+      },
+    };
+    reply(receipt);
+    await expect(kbWikiCompileStatus(runId)).resolves.toEqual(receipt);
+    expectGetQuery(`${API}/kb/wiki/compile?run_id=${runId}`, { run_id: runId });
+  });
+
+  it("编码无效运行 ID 并透传服务端错误", async () => {
+    const body = { ok: false, error: "unknown compile run" };
+    reply(body);
+    await expect(kbWikiCompileStatus("run/a&b")).resolves.toEqual(body);
+    expectGetQuery(`${API}/kb/wiki/compile?run_id=run%2Fa%26b`, { run_id: "run/a&b" });
   });
 });
 
