@@ -57,6 +57,56 @@ def app(tmp_path, monkeypatch):
         smoke._stop(proc, log)
 
 
+def test_manual_archive_moves_a_recent_session_out_of_today(app):
+    from datetime import datetime, timezone
+
+    from playwright.sync_api import expect
+
+    page, port, base = app
+    body = {"project_slug": "default", "workspace": "", "agent_id": "dev"}
+    title = "[multica] Recent archive fixture"
+    pinned_title = "Pinned archive fixture"
+    recent = smoke._api(port, "POST", "/api/sessions", {**body, "title": title})
+    sid = recent["id"]
+    pinned = smoke._api(port, "POST", "/api/sessions", {**body, "title": pinned_title})["id"]
+    assert smoke._api(port, "PATCH", f"/api/sessions/{pinned}", {"pinned": True})["ok"]
+
+    page.clock.set_fixed_time(datetime.fromtimestamp(recent["created"], timezone.utc))
+    page.goto(base)
+    recent_row = page.locator(".nav-item").get_by_text(title, exact=True)
+    pinned_row = page.locator(".nav-item").get_by_text(pinned_title, exact=True)
+    expect(recent_row).to_be_visible()
+    expect(page.get_by_text("Today", exact=True)).to_be_visible()
+    expect(pinned_row).to_be_visible()
+
+    archived = smoke._api(port, "POST", "/api/sessions/bulk", {"action": "archive", "ids": [sid]})
+    assert archived["done"] == [sid]
+    page.reload()
+    archive_group = page.get_by_role("button", name="Archived (1)", exact=True)
+    expect(archive_group).to_be_visible()
+    expect(recent_row).to_have_count(0)
+    expect(pinned_row).to_be_visible()
+
+    restored = smoke._api(port, "POST", "/api/sessions/bulk", {"action": "unarchive", "ids": [sid]})
+    assert restored["done"] == [sid]
+    page.reload()
+    expect(recent_row).to_be_visible()
+    expect(archive_group).to_have_count(0)
+
+    archived = smoke._api(port, "POST", "/api/sessions/bulk", {"action": "archive", "ids": [sid]})
+    assert archived["done"] == [sid]
+    page.reload()
+    archive_group.click()
+    recent_row.click()
+    page.locator("textarea").first.fill("Continue the archived conversation")
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(archive_group).to_have_count(0)
+    expect(page.get_by_text("Today", exact=True)).to_be_visible()
+    expect(recent_row).to_be_visible()
+    sessions = smoke._api(port, "GET", "/api/sessions?project_slug=default")
+    assert next(row for row in sessions if row["id"] == sid)["archived"] is False
+
+
 @pytest.mark.parametrize('failure', ['disconnect', 'http503', 'http503_json_body'])
 def test_env_read_failure_retry_dirty_save(app, failure):
     """① 首拉失败 → 不 PATCH；重试 → 脏编辑保存且 PATCH 是每键 CAS 载荷。
