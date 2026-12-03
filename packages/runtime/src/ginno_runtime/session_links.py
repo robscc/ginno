@@ -1,28 +1,29 @@
-"""关联会话(linked sessions)投影与意图存储(topbar-unification.md §3)。
+"""会话订阅投影(topbar-unification.md §3;2026-12-04 起面板改纯订阅)。
 
-概念:像挂目录一样把**独立会话**挂进当前对话的视野——不是父子从属,
-detach 只解除视野关联。派生为主、存储最小:
+右上角「订阅会话」面板的数据源。视野里的成员 = **订阅**(目标方
+``subscribers`` 反查 + 订阅方 ``linked_auto`` 戳):
 
-- **auto 派生**(运行时投影,不落新库;2026-11-19 用户决策:**面板改纯订阅/
-  意图语义**——spawned/delegated 的 parent==me 扫描分支已移除,结构关系
-  只存在于级联删除/深度闸门/侧栏树,不再进入视野面板):
+- **auto 派生**(运行时投影,不落新库;2026-11-19 用户决策:面板改纯订阅/
+  意图语义——spawned/delegated 的 parent==me 扫描分支已移除):
   - watching/assigned —— 订阅派生 + 动作戳(见下);
   - assigned/watching —— 动作发生时在**发起方** meta 落 ``linked_auto``
     戳(assign 不在发送方留任何记录、subscribers 在目标方,反向派生需要
     跨项目全量扫,设计明确禁止);
-- **用户意图**(仅这两个字段是新增存储):
-  - ``linked_user: [session_id]`` —— 手动挂载(P2);
-  - ``linked_hidden: [session_id]`` —— detach 过的 auto 成员抑制(同源
-    再发生不自动回来);
-- **incoming**(谁在派我):目标方视角 ``subscribers``(watch 现成)+
+- **手动挂载(``linked_user``)/隐藏(``linked_hidden``)已下线**(2026-12-04):
+  挂载已经会触发对方回复提醒,与「回传进度」订阅是同一件事却没有回传方式
+  与取消入口(本机 284 会话仅 1 处使用)。存量一次性迁移为 digest 订阅
+  (worker_bus.watch.migrate_mounted_links)。
+- **incoming**(谁在派我或订阅我):目标方视角 ``subscribers``(watch 现成)+
   ``in_links`` 戳(assign 时落)。
+
+每行附 ``subscriptions: [{want, since}]``——回传方式独立于关系来源展示
+(此前 rel 优先级让「派活」盖住订阅,面板看不出已订阅)。
 
 所有写走 _IDX_LOCK 串行 + touch=False(视野变更不得 bump 侧栏排序)。
 """
 
 from __future__ import annotations
 
-import json
 import time
 
 from . import paths
@@ -38,8 +39,9 @@ from .worker_bus.registry import TERMINAL_PROJECTED, _mtype, project_status
 # 戳/手动挂的容量上限——关联数是个位数量级,防的是异常循环写爆索引。
 _LINK_CAP = 32
 
-# rel 展示优先级:结构性关系 > 动作戳 > 手动(mounted 最后写入直接覆盖,
-# 但 hidden 抑制只作用于 auto 成员)。
+# rel 展示优先级:结构性关系 > 动作戳(存量索引里仍可能有 delegated/
+# spawned 旧戳;mounted 仅为读旧数据保留)。订阅方式走独立字段 subscriptions,
+# 不再参与优先级竞争。
 _PRECEDENCE = {"mounted": 0, "delegated": 1, "spawned": 2, "assigned": 3, "watching": 4}
 
 
@@ -89,31 +91,55 @@ def stamp_link(owner_id: str, other_id: str, rel: str, *, field: str = "linked_a
     return True
 
 
-def _member_row(tid: str, rel: str, tmeta: dict | None) -> dict:
-    """成员行(live_status 用磁盘 meta 投影;meta 缺失按 missing 仍给行——
-    面板里可见可 detach,而不是整行消失)。"""
-    if tmeta is None:
-        return {"id": tid, "title": tid[:8], "type": "unknown", "rel": rel,
-                "live_status": "missing", "updated": None, "terminal": True}
-    st = project_status(tid, tmeta)
-    return {
+def _subscription_modes(subs: list[dict] | None, subscriber_id: str) -> list[dict]:
+    """subscriber_id 在目标 ``subscribers`` 里的登记(digest/terminal 可并存,
+    面板一行展示多种回传方式)。旧安装的条目可能缺 want——按 digest 计
+    (on_turn_settled_hook 只认显式 digest,但收尾提醒的去重按「有登记」判)。"""
+    out: list[dict] = []
+    for s in subs or []:
+        if not (isinstance(s, dict) and s.get("session_id") == subscriber_id):
+            continue
+        out.append({
+            "want": str(s.get("want") or "digest"),
+            "since": int(s.get("since") or 0),
+        })
+    return out
+
+
+def _member_row(tid: str, rel: str, tmeta: dict | None, subscriptions: list[dict]) -> dict:
+    """成员行(live_status 用磁盘 meta 抢影;meta 缺失按 missing 仍给行——
+    面板里可见可退订,而不是整行消失)。``subscriptions`` 是**行主与当前
+    会话之间**的订阅登记:members 行 = 我订阅它;incoming 行 = 它订阅我。"""
+    row: dict = {
         "id": tid,
+        "title": tid[:8],
+        "type": "unknown",
+        "rel": rel,
+        "subscriptions": subscriptions,
+        "live_status": "missing",
+        "updated": None,
+        "terminal": True,
+    }
+    if tmeta is None:
+        return row
+    st = project_status(tid, tmeta)
+    row.update({
         "title": str(tmeta.get("title") or tid[:8]),
         "type": _mtype(tmeta),
-        "rel": rel,
         "live_status": st,
         "updated": tmeta.get("updated"),
         "terminal": st in TERMINAL_PROJECTED,
-    }
+    })
+    return row
 
 
 def linked_report(session_id: str) -> dict:
     """``GET /api/sessions/{id}/linked`` 的投影主体。
 
-    members = 订阅派生(subscribers 反查) + linked_auto 戳(watching/assigned)
-    ∪ linked_user,减 linked_hidden(只抑制 auto 成员);incoming = 我的
-    subscribers + in_links。排序:活着的(working/waiting)置顶,其余按
-    updated 倒序。磁盘是 meta 字段的事实来源(_SESSIONS 副本可能不含新键)。"""
+    members = 订阅派生(subscribers 反查) + linked_auto 戳(assigned/watching);
+    incoming = 我的 subscribers + in_links。每行带 subscriptions(回传方式)。
+    排序:活着的(working/waiting)置顶,其余按 updated 倒序。磁盘是 meta
+    字段的事实来源(_SESSIONS 副本可能不含新键)。"""
     found = _find_meta(session_id)
     if not found:
         return {"ok": False, "error": "unknown session"}
@@ -122,17 +148,14 @@ def linked_report(session_id: str) -> dict:
     rels: dict[str, str] = {}
     metas = _session_meta_list(slug)
     # 1) 同项目订阅派生:谁的 subscribers 里有我(同一份索引,零额外 I/O)。
-    #    (2026-11-19 起 members 不再含 spawned/delegated 的 parent==me 扫描
-    #    ——面板=「我订阅的/订阅我的+手动挂载」,结构关系不进视野。)
-    #     历史 watch 没有订阅方戳(戳只在动作时落——2026-10-30 实机踩过:
-    #     旧订阅的 members 空),这里兜底;新订阅已有戳,watching 优先级最
-    #     低不覆盖既有 rel。跨项目历史订阅靠启动对账 backfill_linked_stamps。
+    #    历史 watch 没有订阅方戳(戳只在动作时落——2026-10-30 实机踩过:
+    #    旧订阅的 members 空),这里兜底;新订阅已有戳,watching 优先级最
+    #    低不覆盖既有 rel。跨项目历史订阅靠启动对账 backfill_linked_stamps。
     for m in metas:
         mid = str(m.get("id") or "")
         if not mid or mid == session_id:
             continue
-        subs = m.get("subscribers") or []
-        if any(isinstance(s, dict) and s.get("session_id") == session_id for s in subs):
+        if _subscription_modes(m.get("subscribers"), session_id):
             rels.setdefault(mid, "watching")
     # 2) assigned/watching:动作戳
     for e in meta.get("linked_auto") or []:
@@ -140,59 +163,39 @@ def linked_report(session_id: str) -> dict:
             tid = str(e["id"])
             if tid not in rels or _PRECEDENCE.get(str(e.get("rel")), 99) < _PRECEDENCE.get(rels[tid], 99):
                 rels[tid] = str(e.get("rel") or "watching")
-    # 3) mounted:手动挂最后落(用户意图最强)
-    for tid in meta.get("linked_user") or []:
-        if tid:
-            rels[str(tid)] = "mounted"
-    # 4) hidden 抑制(只压 auto;用户又手动挂回来的不算)
-    hidden = {str(h) for h in (meta.get("linked_hidden") or []) if h}
     rows: list[dict] = []
     for tid, rel in rels.items():
-        if rel != "mounted" and tid in hidden:
-            continue
         if tid == session_id:
             continue
         tfound = _find_meta(tid)
-        rows.append(_member_row(tid, rel, tfound[0] if tfound else None))
+        tmeta = tfound[0] if tfound else None
+        rows.append(_member_row(tid, rel, tmeta, _subscription_modes((tmeta or {}).get("subscribers"), session_id)))
     rows.sort(key=lambda r: (
         0 if r["live_status"] in ("working", "waiting") else 1,
         -(r.get("updated") or 0),
     ))
 
-    # incoming:谁在看我/派我(去重;方向由字段决定)
-    incoming: dict[str, str] = {}
+    # incoming:谁在订阅我 / 派我(方向由字段决定;同一行主可两种并存,
+    # subscriptions 列出它订阅我的方式)。
+    incoming: dict[str, dict] = {}
     for s in meta.get("subscribers") or []:
-        if isinstance(s, dict) and s.get("session_id"):
-            incoming[str(s["session_id"])] = "watching_me"
+        if not (isinstance(s, dict) and s.get("session_id")):
+            continue
+        tid = str(s["session_id"])
+        row = incoming.setdefault(tid, {"rel": "watching_me", "subscriptions": []})
+        row["subscriptions"].append({
+            "want": str(s.get("want") or "digest"),
+            "since": int(s.get("since") or 0),
+        })
     for e in meta.get("in_links") or []:
         if isinstance(e, dict) and e.get("id"):
-            incoming.setdefault(str(e["id"]), "assigned_me")
-    # 手动挂载(P2/2026-11-06 完成推送闭环):订阅方 linked_user 含我 →
-    # 它在看我。方向戳只存订阅方,目标视角须反查——扫全项目索引(挂载可跨
-    # 项目;会话量数百级,每项目一次索引 IO,linked_report 时机=chip 打开/
-    # 收口推送,频率低可接受)。
-    try:
-        for proj_dir in (paths.home() / "projects").iterdir():
-            idx = proj_dir / "sessions" / "_index.json"
-            if not idx.exists():
-                continue
-            try:
-                rows_ = json.loads(idx.read_text() or "[]")
-            except Exception:
-                continue
-            for other in rows_:
-                if session_id in (other.get("linked_user") or []):
-                    incoming.setdefault(
-                        str(other.get("session_id") or other.get("id")), "watching_me"
-                    )
-    except Exception:
-        pass  # 反查失败只少一类 incoming,不阻断主视图
+            incoming.setdefault(str(e["id"]), {"rel": "assigned_me", "subscriptions": []})
     inc_rows: list[dict] = []
-    for tid, rel in incoming.items():
+    for tid, info in incoming.items():
         if tid == session_id:
             continue
         tfound = _find_meta(tid)
-        inc_rows.append(_member_row(tid, rel, tfound[0] if tfound else None))
+        inc_rows.append(_member_row(tid, info["rel"], tfound[0] if tfound else None, info["subscriptions"]))
     inc_rows.sort(key=lambda r: -(r.get("updated") or 0))
 
     live = sum(1 for r in rows if r["live_status"] in ("working", "waiting"))
@@ -202,61 +205,6 @@ def linked_report(session_id: str) -> dict:
         "incoming": inc_rows,
         "live": live,
     }
-
-
-def mount_linked(session_id: str, target: str) -> dict:
-    """手动挂载:target 进 ``linked_user``、出 ``linked_hidden``。"""
-    if not target or target == session_id:
-        return {"ok": False, "error": "invalid target"}
-    if not _find_meta(target):
-        return {"ok": False, "error": "unknown target"}
-    return _mutate_lists(session_id, add_user=target)
-
-
-def detach_linked(session_id: str, target: str) -> dict:
-    """解除关联:user 成员移出 ``linked_user``;auto 成员落 ``linked_hidden``
-    (同源再发生不自动回来)。一律无 confirm——无破坏性,会话本体不动。"""
-    if not target or target == session_id:
-        return {"ok": False, "error": "invalid target"}
-    return _mutate_lists(session_id, hide_auto=target)
-
-
-def _mutate_lists(session_id: str, *, add_user: str | None = None, hide_auto: str | None = None) -> dict:
-    """linked_user/linked_hidden 的原子读-改-写(锁内,touch 语义 = 不 bump
-    updated——视野变更不改变侧栏排序)。内存副本同步。"""
-    slug = _resolve_slug(session_id)
-    if not slug:
-        return {"ok": False, "error": "unknown session"}
-    with _IDX_LOCK:
-        items = _session_meta_list(slug)
-        entry = next((m for m in items if m.get("id") == session_id), None)
-        if entry is None:
-            return {"ok": False, "error": "unknown session"}
-        users = [str(u) for u in (entry.get("linked_user") or []) if u]
-        hidden = [str(h) for h in (entry.get("linked_hidden") or []) if h]
-        if add_user:
-            if add_user not in users:
-                users.append(add_user)
-            if len(users) > _LINK_CAP:
-                users = users[-_LINK_CAP:]
-            hidden = [h for h in hidden if h != add_user]
-        if hide_auto:
-            if hide_auto in users:
-                # user 成员 detach = 只移出 linked_user(它本就不是 auto 派生,
-                # 不落 hidden——否则未来真实 auto 关联会被误抑制)
-                users = [u for u in users if u != hide_auto]
-            elif hide_auto not in hidden:
-                hidden.append(hide_auto)
-                if len(hidden) > _LINK_CAP:
-                    hidden = hidden[-_LINK_CAP:]
-        entry["linked_user"] = users
-        entry["linked_hidden"] = hidden
-        _write_index(slug, items)
-    s = _SESSIONS.get(session_id)
-    if s is not None:
-        s["linked_user"] = users
-        s["linked_hidden"] = hidden
-    return {"ok": True}
 
 
 def backfill_linked_stamps() -> int:

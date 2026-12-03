@@ -17,12 +17,13 @@ from weakref import WeakValueDictionary
 
 from .. import paths
 from ..lang import t
-from ..server_shared import _log, _push_session_event, spawn_bg
+from ..server_shared import _SESSIONS, _log, _push_session_event, spawn_bg
 from ..session_meta import (
     _IDX_LOCK,
     _find_meta,
     _session_meta_list,
     _session_meta_patch,
+    _write_index,
 )
 from ..subagent_scheduler import _inject_result
 from ..subagent_scheduler.brief import _xml_attr, _xml_text
@@ -96,16 +97,16 @@ async def cancel_subscription(subscriber_id: str, target_id: str) -> dict:
             removed = len(subs) - len(remaining)
             if removed:
                 _session_meta_patch(slug, target_id, {"subscribers": remaining}, touch=False)
-                if target_id in server_shared._SESSIONS:
-                    server_shared._SESSIONS[target_id]["subscribers"] = remaining
+                if target_id in _SESSIONS:
+                    _SESSIONS[target_id]["subscribers"] = remaining
             if not remaining:
                 _WATCHED.discard(target_id)
             links = owner[0].get("linked_auto") or []
             kept = [e for e in links if not (isinstance(e, dict) and e.get("id") == target_id and e.get("rel") == "watching")]
             if kept != links:
                 _session_meta_patch(owner[1], subscriber_id, {"linked_auto": kept}, touch=False)
-                if subscriber_id in server_shared._SESSIONS:
-                    server_shared._SESSIONS[subscriber_id]["linked_auto"] = kept
+                if subscriber_id in _SESSIONS:
+                    _SESSIONS[subscriber_id]["linked_auto"] = kept
 
         # Recall deliveries still buffered for this subscriber, preserving direct
         # assignments, structural child results, and already committed history.
@@ -510,3 +511,59 @@ def reconcile_subscriptions() -> None:
             await notify_settled(sid)
 
     spawn_bg(_run())
+
+
+def migrate_mounted_links() -> int:
+    """一次性迁移(2026-12-04 面板改纯订阅):存量手动挂载 ``linked_user``
+    → 「回传进度」订阅;``linked_hidden`` 随挂载一起作废(整键移除)。
+
+    - 已有订阅的目标不重复登记(幂等);目标达 SUBSCRIBER_CAP 的跳过并记日志;
+    - 目标已删/自链:只清字段;
+    - 收敛后(索引里再无这两个键)每次启动零写入。返回迁移的订阅数。
+    """
+    from ..session_links import stamp_link
+
+    indexed: dict[str, tuple[dict, str]] = {}
+    metas: list[tuple[dict, str]] = []
+    for p in paths.home().glob("projects/*/sessions/_index.json"):
+        slug = p.parent.parent.name
+        for m in _session_meta_list(slug):
+            metas.append((m, slug))
+            if m.get("id"):
+                indexed[str(m["id"])] = (m, slug)
+    moved = 0
+    for m, slug in metas:
+        if "linked_user" not in m and "linked_hidden" not in m:
+            continue
+        sid = str(m.get("id") or "")
+        for tid in [str(x) for x in (m.get("linked_user") or []) if x]:
+            target = indexed.get(tid)
+            if not target or tid == sid:
+                continue
+            tmeta, tslug = target
+            subs = [s for s in (tmeta.get("subscribers") or []) if isinstance(s, dict)]
+            if any(s.get("session_id") == sid for s in subs):
+                continue
+            if len(subs) >= SUBSCRIBER_CAP:
+                _log.warning("linked_migrate_skip_cap owner=%s target=%s", sid, tid)
+                continue
+            entry = {"session_id": sid, "want": "digest", "since": int(time.time()),
+                     "watch_id": uuid.uuid4().hex}
+            _session_meta_patch(tslug, tid, {"subscribers": [*subs, entry]}, touch=False)
+            tmeta["subscribers"] = [*subs, entry]
+            _WATCHED.add(tid)
+            stamp_link(sid, tid, "watching")
+            moved += 1
+        # _session_meta_patch 跳过 None 值,删键只能走索引直写(锁内)。
+        with _IDX_LOCK:
+            items = _session_meta_list(slug)
+            entry = next((x for x in items if x.get("id") == sid), None)
+            if entry is not None:
+                entry.pop("linked_user", None)
+                entry.pop("linked_hidden", None)
+                _write_index(slug, items)
+        mem = _SESSIONS.get(sid)
+        if mem is not None:
+            mem.pop("linked_user", None)
+            mem.pop("linked_hidden", None)
+    return moved

@@ -1,14 +1,15 @@
-"""关联会话(linked sessions, topbar-unification.md §3)机制层单测。
+"""会话订阅投影(linked sessions, topbar-unification.md §3)机制层单测。
 
 覆盖:
 * stamp_link:幂等(同 id 同 rel 刷 ts)、rel 优先级(spawned 不被 watching
   覆盖)、自链/未知会话拒绝、内存 _SESSIONS 副本同步
 * linked_report:派生(订阅反查 + assigned/watching 戳;2026-11-19 起不含
-  parent==me 的结构孩子)、
-  mounted 手动挂、hidden 只压 auto、live 投影(working 置顶)、incoming
-  (subscribers → watching_me / in_links → assigned_me)、missing 目标行
-* mount/detach:linked_user 增删、linked_hidden 抑制、touch=False(不 bump
-  updated——视野变更不得顶侧栏排序)
+  parent==me 的结构孩子)、每行 subscriptions 回传方式独立于 rel、
+  live 投影(working 置顶)、incoming(subscribers → watching_me /
+  in_links → assigned_me)、missing 目标行
+* migrate_mounted_links:存量手动挂载一次性转 digest 订阅,linked_user /
+  linked_hidden 整键清除,touch=False,幂等
+* 收尾提醒去重:有订阅登记的 incoming 不再收 linked.done
 """
 
 from __future__ import annotations
@@ -19,9 +20,7 @@ import pytest
 
 from ginno_runtime import server_shared
 from ginno_runtime.session_links import (
-    detach_linked,
     linked_report,
-    mount_linked,
     stamp_link,
 )
 from ginno_runtime.session_meta import _session_meta_list, _session_meta_upsert
@@ -139,6 +138,10 @@ def test_report_subscription_only_no_parent_children():
     rep2 = linked_report("boss")
     rels2 = {m["id"]: m["rel"] for m in rep2["members"]}
     assert rels2.get("w3") == "watching"
+    w3 = next(m for m in rep2["members"] if m["id"] == "w3")
+    # 回传方式是独立字段,不靠 rel 表达
+    assert w3["subscriptions"] == [{"want": "digest", "since": 1}]
+    assert next(m for m in rep2["members"] if m["id"] == "w1")["subscriptions"] == []
 
 
 def test_report_working_first_and_live_count():
@@ -155,26 +158,25 @@ def test_report_working_first_and_live_count():
     assert rep["live"] == 1
 
 
-def test_report_hidden_and_mounted():
+def test_report_subscription_modes_independent_of_rel():
+    """2026-12-04:同一目标既被派活又订阅时,rel 按 _PRECEDENCE 留「派活」,
+    但 subscriptions 必须把回传方式带出来——否则面板看不出已订阅。
+    digest/terminal 可并存;旧安装缺 want 的条目按 digest 计。"""
     _put("boss")
-    _put("auto1")
-    _put("user1")
-    stamp_link("boss", "auto1", "assigned")
-    # detach auto 成员 → hidden;手动挂 user1
-    detach_linked("boss", "auto1")
-    mount_linked("boss", "user1")
-    rep = linked_report("boss")
-    ids = {m["id"] for m in rep["members"]}
-    assert "auto1" not in ids  # auto 被抑制
-    assert "user1" in ids
-    assert next(m for m in rep["members"] if m["id"] == "user1")["rel"] == "mounted"
+    _put("w1", subscribers=[
+        {"session_id": "boss", "want": "digest", "since": 1},
+        {"session_id": "boss", "want": "terminal", "since": 2},
+    ])
+    stamp_link("boss", "w1", "assigned")
+    _put("w2", subscribers=[{"session_id": "boss", "since": 3}])  # 旧条目缺 want
 
-    # 手动重新挂回被 hidden 的 auto 成员 → mounted 豁免抑制
-    mount_linked("boss", "auto1")
     rep = linked_report("boss")
-    ids = {m["id"] for m in rep["members"]}
-    assert "auto1" in ids
-    assert next(m for m in rep["members"] if m["id"] == "auto1")["rel"] == "mounted"
+    w1 = next(m for m in rep["members"] if m["id"] == "w1")
+    assert w1["rel"] == "assigned"
+    assert w1["subscriptions"] == [{"want": "digest", "since": 1}, {"want": "terminal", "since": 2}]
+    w2 = next(m for m in rep["members"] if m["id"] == "w2")
+    assert w2["rel"] == "watching"
+    assert w2["subscriptions"] == [{"want": "digest", "since": 3}]
 
 
 def test_report_incoming_from_subscribers_and_in_links():
@@ -187,10 +189,18 @@ def test_report_incoming_from_subscribers_and_in_links():
         SLUG,
         dict(_get("me2"), in_links=[{"id": "assigner", "rel": "assigned-by", "ts": 1}]),
     )
+    # 同一行主既派我又订阅我:rel 取 watching_me(subscribers 先到),
+    # subscriptions 列出它订阅我的方式
+    _session_meta_upsert(SLUG, dict(_get("me2"), subscribers=[
+        {"session_id": "watcher", "want": "digest", "since": 1},
+        {"session_id": "assigner", "want": "terminal", "since": 4},
+    ]))
     rep = linked_report("me2")
-    inc = {m["id"]: m["rel"] for m in rep["incoming"]}
-    assert inc["watcher"] == "watching_me"
-    assert inc["assigner"] == "assigned_me"
+    inc = {m["id"]: m for m in rep["incoming"]}
+    assert inc["watcher"]["rel"] == "watching_me"
+    assert inc["watcher"]["subscriptions"] == [{"want": "digest", "since": 1}]
+    assert inc["assigner"]["rel"] == "watching_me"
+    assert inc["assigner"]["subscriptions"] == [{"want": "terminal", "since": 4}]
     assert rep["members"] == []
 
 
@@ -229,35 +239,11 @@ def test_report_missing_target_row():
     assert len(rep["members"]) == 1
     m = rep["members"][0]
     assert m["id"] == "ghost" and m["live_status"] == "missing" and m["terminal"]
+    assert m["subscriptions"] == []
 
 
 def test_report_unknown_session():
     assert not linked_report("nope")["ok"]
-
-
-# ---------- mount / detach 持久化 ----------
-
-
-def test_mount_detach_meta_fields_and_no_touch():
-    _put("boss", updated=123.456)
-    _put("t1", updated=999.0)
-    _put("t2", updated=999.0)
-    stamp_link("boss", "t2", "assigned")
-
-    mount_linked("boss", "t1")
-    assert _get("boss")["updated"] == 123.456  # touch=False:侧栏排序不动
-    detach_linked("boss", "t1")  # user 成员 detach = 移出 linked_user
-    assert _get("boss").get("linked_user") == []
-    detach_linked("boss", "t2")  # auto 成员 detach = 落 hidden
-    assert _get("boss").get("linked_hidden") == ["t2"]
-    assert _get("boss")["updated"] == 123.456
-
-
-def test_mount_validates_target():
-    _put("boss")
-    assert not mount_linked("boss", "ghost")["ok"]
-    assert not mount_linked("boss", "boss")["ok"]
-    assert not mount_linked("ghost", "boss")["ok"]
 
 
 # ---------- assign 真实链路落戳(deliver.py 三 ok 出口之一) ----------
@@ -281,15 +267,63 @@ async def test_assign_flow_stamps_both_sides(monkeypatch):
     assert inc["sender"] == "assigned_me"
 
 
-def test_manual_mount_counts_as_incoming(isolated_home, monkeypatch):
-    """2026-11-06 完成推送闭环：手动挂载（订阅方 linked_user）必须出现在
-    目标的 incoming 里——否则挂载方永远收不到 linked.done（用户实录
-    c79b49cd 挂 16aef0a3 完成无推送）。"""
-    # 订阅方手动挂载目标：linked_user 含目标 id（挂载 API 的存储形态）
-    _put("main-watcher", title="watcher", linked_user=["target-x"])
-    _put("target-x", title="target")
-    from ginno_runtime.session_links import linked_report
+# ---------- 手动挂载 → 订阅 一次性迁移 ----------
 
-    rep = linked_report("target-x")
-    inc = {r["id"]: r["rel"] for r in (rep.get("incoming") or [])}
-    assert inc.get("main-watcher") == "watching_me"
+
+def test_migrate_mounted_links_to_digest_subscriptions():
+    """2026-12-04 面板改纯订阅:存量 linked_user 转成 digest 订阅、
+    linked_hidden/linked_user 整键清除;目标方 incoming 能看到迁移后的订阅方
+    (原「挂载方收不到 linked.done」的闭环由订阅回传承接)。"""
+    from ginno_runtime.worker_bus import watch as ww
+
+    _put("main-watcher", title="watcher", updated=123.456,
+         linked_user=["target-x", "gone", "main-watcher"], linked_hidden=["h1"])
+    _put("target-x", title="target", updated=999.0)
+    assert ww.migrate_mounted_links() == 1
+    target = _get("target-x")
+    sub = target["subscribers"][0]
+    assert sub["session_id"] == "main-watcher" and sub["want"] == "digest" and sub["watch_id"]
+    assert target["updated"] == 999.0  # touch=False
+    watcher = _get("main-watcher")
+    assert "linked_user" not in watcher and "linked_hidden" not in watcher
+    assert watcher["updated"] == 123.456
+    assert [e["id"] for e in watcher["linked_auto"]] == ["target-x"]
+    assert "target-x" in ww._WATCHED
+    ww._WATCHED.discard("target-x")
+    # 面板视角:订阅方看到目标 + 回传方式;目标 incoming 看到订阅方
+    row = linked_report("main-watcher")["members"][0]
+    assert row["id"] == "target-x" and row["subscriptions"] == [{"want": "digest", "since": sub["since"]}]
+    inc = linked_report("target-x")["incoming"]
+    assert [(r["id"], r["rel"]) for r in inc] == [("main-watcher", "watching_me")]
+    assert ww.migrate_mounted_links() == 0  # 幂等:收敛后零写入
+
+
+def test_migrate_mounted_links_respects_existing_and_cap():
+    from ginno_runtime.worker_bus import watch as ww
+
+    _put("owner", linked_user=["has-sub", "capped"])
+    _put("has-sub", subscribers=[{"session_id": "owner", "want": "terminal", "since": 1}])
+    _put("capped", subscribers=[
+        {"session_id": f"s{i}", "want": "digest", "since": 1} for i in range(ww.SUBSCRIBER_CAP)
+    ])
+    assert ww.migrate_mounted_links() == 0
+    assert [s["want"] for s in _get("has-sub")["subscribers"]] == ["terminal"]  # 不重复登记
+    assert len(_get("capped")["subscribers"]) == ww.SUBSCRIBER_CAP  # 满员跳过
+    assert "linked_user" not in _get("owner")
+
+
+# ---------- 收尾提醒去重 ----------
+
+
+def test_linked_done_skips_registered_subscribers():
+    """2026-12-04:有订阅登记的 incoming 走 worker.progress / 终态回传,
+    不再叠加 linked.done;无登记的派活方仍收。"""
+    from ginno_runtime.api.stream.stages.finalize import _linked_done_targets
+
+    incoming = [
+        {"id": "assigner", "rel": "assigned_me", "subscriptions": []},
+        {"id": "digest-sub", "rel": "watching_me", "subscriptions": [{"want": "digest", "since": 1}]},
+        {"id": "legacy-sub", "rel": "watching_me", "subscriptions": [{"want": "digest", "since": 0}]},
+        {"rel": "assigned_me"},  # 无 id 的脏行
+    ]
+    assert [w["id"] for w in _linked_done_targets(incoming)] == ["assigner"]

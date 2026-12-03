@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Ginno · 会话订阅原型</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: #0e0e14;
+      --sidebar: #111118;
+      --surface: #15151d;
+      --raised: #1d1c28;
+      --hover: #242333;
+      --field: #101017;
+      --line: #2b2a39;
+      --control-line: #716681;
+      --text: #eeedf4;
+      --muted: #b0adbf;
+      --subtle: #9b98af;
+      --accent: #d7c5ff;
+      --accent-ink: #1d142b;
+      --accent-fill: #c7aaff;
+      --accent-hover: #d6c1ff;
+      --accent-dim: #2e2541;
+      --accent-border: #9276b9;
+      --running: #72d7dd;
+      --waiting: #efbe7d;
+      --done: #ac91ed;
+      --danger: #f0a8bb;
+      --gutter: 1rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-height: 100vh; background: var(--background); color: var(--text); font-size: .875rem; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; background: none; border: 0; touch-action: manipulation; }
+    button:disabled { cursor: default; }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent-fill); outline-offset: 2px; }
+    p, h1, h2, ul, fieldset { margin: 0; }
+    ul { list-style: none; padding: 0; }
+    .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+    .app { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); min-height: 100vh; }
+    .sidebar { background: var(--sidebar); border-right: 1px solid var(--line); padding: 0 .75rem; }
+    .brand { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; padding: 1.12rem .55rem 1.3rem; }
+    .brand strong { font-size: 1.0625rem; letter-spacing: -.025em; }
+    .brand small, .side-label { color: var(--subtle); font-size: .75rem; }
+    .side-label { display: block; padding: .5rem .6rem; }
+    .sidebar li { color: var(--muted); padding: .57rem .6rem; margin-bottom: .18rem; border-radius: .5rem; font-size: .8125rem; }
+    .sidebar .active { background: var(--raised); color: var(--text); box-shadow: inset 2px 0 var(--done); }
+    .workspace { min-width: 0; }
+    .toolbar { display: flex; align-items: center; gap: .75rem; justify-content: space-between; padding: .55rem var(--gutter); min-height: 3.5rem; border-bottom: 1px solid var(--line); }
+    .toolbar h1 { min-width: 0; font-size: .875rem; font-weight: 620; overflow-wrap: anywhere; }
+    .transcript { max-width: 47rem; margin: 0 auto; padding: clamp(2rem, 7vh, 4.5rem) 1.75rem; }
+    .transcript p { max-width: 31rem; line-height: 1.75; color: var(--muted); }
+    .transcript .question {
+      width: fit-content; padding: .7rem .9rem; margin: 0 0 1.25rem auto;
+      color: var(--text); border: 1px solid var(--line); border-radius: .8rem; background: var(--surface);
+    }
+    .transcript .button { margin-top: 1.25rem; }
+    .picker { position: relative; flex: none; }
+    .panel {
+      position: absolute; z-index: 2; inset: calc(100% + .6rem) 0 auto auto;
+      width: min(23.5rem, calc(100vw - var(--gutter) * 2));
+      max-height: min(38rem, calc(100dvh - 5.25rem));
+      display: flex; flex-direction: column;
+      border: 1px solid var(--line); border-radius: 1rem; overflow: hidden;
+      background: var(--surface); box-shadow: 0 1.2rem 3.5rem #0008, 0 .15rem .65rem #0006;
+    }
+    .panel-head { display: flex; align-items: center; gap: .45rem; min-height: 3.5rem; padding: .5rem .7rem .5rem .85rem; }
+    .panel-head h2 { flex: 1; min-width: 0; font-weight: 630; font-size: .875rem; }
+    .panel-content { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--control-line) transparent; scroll-padding: .5rem; }
+    .feedback { color: var(--accent); font-size: .75rem; line-height: 1.45; }
+    .feedback:not(:empty) { margin: 0 .75rem .45rem; padding: .52rem .58rem; background: var(--accent-dim); border-radius: .5rem; }
+
+    .button {
+      min-height: 2.25rem; display: inline-flex; align-items: center; justify-content: center; gap: .36rem;
+      padding: .35rem .65rem; border: 1px solid transparent; border-radius: .52rem; font-weight: 560;
+      font-size: .8125rem; text-align: center; transition: background-color 130ms, border-color 130ms;
+    }
+    .button.solid { background: var(--accent-fill); color: var(--accent-ink); }
+    .button.solid:hover { background: var(--accent-hover); }
+    .button.tint { color: var(--accent); background: var(--accent-dim); border-color: var(--accent-border); }
+    .button.tint:hover, .button.tint:active { background: #3a2d51; }
+    .button.outline { color: var(--muted); border-color: var(--control-line); background: var(--field); }
+    .button.outline:hover, .button.quiet:hover, .button.danger:hover { background: var(--hover); color: var(--text); }
+    .button.trigger { border-color: var(--line); color: var(--muted); min-height: 2.25rem; }
+    .button.trigger[aria-expanded="true"] { background: var(--raised); border-color: var(--control-line); color: var(--text); }
+    .button.quiet { color: var(--muted); }
+    .button.danger { color: var(--danger); border-color: #785365; }
+    .button.icon-button { width: 2.25rem; flex: none; padding: 0; }
+    .count { display: inline-grid; place-items: center; min-width: 1.25rem; height: 1.25rem; padding: 0 .25rem; border-radius: .38rem; background: var(--hover); color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
+    .icon { display: inline-block; position: relative; flex: none; width: 1rem; height: 1rem; color: inherit; }
+    .icon::before, .icon::after { content: ""; position: absolute; box-sizing: border-box; }
+    .icon.plus::before { width: .65rem; height: 1.5px; top: calc(50% - .75px); left: .175rem; background: currentColor; }
+    .icon.plus::after { height: .65rem; width: 1.5px; left: calc(50% - .75px); top: .175rem; background: currentColor; }
+    .icon.search::before { width: .64rem; height: .64rem; border: 1.5px solid currentColor; border-radius: 50%; top: .07rem; left: .07rem; }
+    .icon.search::after { width: .37rem; height: 1.5px; background: currentColor; rotate: 45deg; left: .61rem; top: .72rem; }
+    .icon.chevron::before { top: .29rem; left: .31rem; width: .44rem; height: .44rem; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; rotate: 45deg; }
+    .icon.back { rotate: 180deg; }
+    .icon.back::before { top: .29rem; left: .31rem; width: .44rem; height: .44rem; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; rotate: 45deg; }
+    .icon.link::before, .icon.link::after { width: .66rem; height: .47rem; border: 1.5px solid currentColor; border-radius: .26rem; rotate: -44deg; }
+    .icon.link::before { top: .44rem; left: .03rem; }
+    .icon.link::after { top: .15rem; left: .35rem; }
+
+    .members { padding: 0 .42rem .25rem; }
+    .row { display: flex; align-items: center; gap: .65rem; min-height: 3.32rem; padding: .38rem .45rem .38rem .52rem; border-radius: .55rem; }
+    .row:hover, .row:focus-within { background: var(--raised); }
+    .dot { width: .48rem; height: .48rem; flex: 0 0 .48rem; border-radius: 50%; background: var(--subtle); }
+    .dot.running { background: var(--running); }
+    .dot.waiting { background: var(--waiting); }
+    .dot.done { background: var(--done); }
+    .row-text { min-width: 0; flex: 1; }
+    .row-name { display: block; width: 100%; min-height: 1.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: .8375rem; font-weight: 555; }
+    button.row-name { text-align: left; padding: 0; border-radius: .18rem; }
+    button.row-name:hover { color: var(--accent); }
+    .meta { display: flex; flex-wrap: wrap; gap: .16rem .32rem; color: var(--subtle); font-size: .75rem; line-height: 1.45; }
+    .meta > span + span::before { content: "·"; color: var(--subtle); margin-right: .32rem; }
+    .meta .watch-state { color: var(--accent); }
+    .row .manage { min-height: 2rem; flex: none; padding-inline: .5rem; }
+    .incoming-block { border-top: 1px solid var(--line); margin: 0 .55rem; padding: .15rem 0; }
+    .incoming-button, .add-link { display: flex; width: 100%; align-items: center; justify-content: flex-start; gap: .4rem; text-align: left; }
+    .incoming-button .icon, .add-link .icon.chevron { margin-left: auto; }
+    .incoming-button[aria-expanded="true"] .icon { rotate: 90deg; }
+    .incoming-list { padding: 0 .1rem .25rem; }
+    .incoming-list .row { min-height: 2.9rem; }
+    .panel-foot { padding: .58rem .65rem; border-top: 1px solid var(--line); }
+
+    .search-area { padding: 0 .75rem .5rem; }
+    .search-area label { display: block; color: var(--muted); margin: 0 0 .38rem; font-size: .75rem; }
+    .search-field { display: flex; align-items: center; position: relative; }
+    .search-field .icon { position: absolute; left: .6rem; color: var(--subtle); pointer-events: none; }
+    .search-field input {
+      width: 100%; min-height: 2.45rem; border-radius: .55rem; border: 1px solid var(--control-line);
+      background: var(--field); padding: .52rem .55rem .52rem 2rem; font-size: .875rem;
+    }
+    .search-field input::placeholder { color: var(--subtle); }
+    .section-label { margin: .4rem .8rem .25rem; font-size: .75rem; font-weight: 530; color: var(--subtle); }
+    .search-results { padding: 0 .42rem .45rem; }
+    .result-row { width: 100%; text-align: left; }
+    .result-row:disabled { background: transparent; }
+    .result-row .icon { color: var(--subtle); }
+    .empty-state { line-height: 1.55; color: var(--muted); padding: .75rem .55rem 1rem; font-size: .8125rem; }
+    .detail-body { padding: 0 .75rem .66rem; }
+    .selected { background: var(--field); border: 1px solid var(--line); padding: .55rem .65rem; border-radius: .62rem; margin-bottom: .8rem; }
+    .selected .row-name { white-space: normal; overflow-wrap: anywhere; }
+    .modes { padding: 0; border: 0; min-inline-size: 0; }
+    .modes legend { font-size: .75rem; color: var(--muted); margin-bottom: .48rem; padding: 0; }
+    .option { display: flex; align-items: flex-start; gap: .5rem; padding: .58rem .65rem; border: 1px solid var(--line); border-radius: .6rem; }
+    .option + .option { margin-top: .4rem; }
+    label.option { cursor: pointer; }
+    .option:has(input:checked) { border-color: var(--accent-border); background: var(--accent-dim); }
+    .option input { accent-color: var(--accent-fill); margin: .16rem 0 0; flex: none; }
+    .option-title { display: block; font-weight: 590; font-size: .8125rem; }
+    .option-desc, .detail-note { font-size: .75rem; line-height: 1.55; color: var(--muted); }
+    .option-desc { display: block; margin-top: .15rem; }
+    .detail-note { margin-top: .66rem; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .4rem; padding: .58rem .7rem; }
+    .actions .align-start { margin-right: auto; }
+    .manage-note { color: var(--muted); font-size: .75rem; line-height: 1.5; padding: .48rem .75rem .1rem; }
+    .result-copy { color: var(--text); line-height: 1.6; margin: .5rem 0 0; }
+
+    @media (max-width: 50rem) { .app { grid-template-columns: minmax(0, 1fr); } .sidebar { display: none; } }
+    @media (max-width: 30rem) { :root { --gutter: .625rem; } .toolbar { gap: .45rem; } .transcript { padding: 2rem 1rem; } }
+    @media (pointer: coarse) { .button, .row .manage, .search-field input, button.row-name { min-height: 2.75rem; } .button.icon-button { width: 2.75rem; } }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="示例会话列表">
+      <div class="brand"><strong>Ginno</strong><small>交互原型</small></div>
+      <span class="side-label">会话</span>
+      <ul>
+        <li class="active" aria-current="page">知识库改进</li>
+        <li>桌面构建</li>
+        <li>SOPFlow 接入联调</li>
+        <li>产品体验走查</li>
+      </ul>
+    </aside>
+
+    <main class="workspace">
+      <header class="toolbar">
+        <h1 id="workspace-title">知识库改进</h1>
+        <div class="picker" id="picker">
+          <button class="button trigger" id="panel-trigger" type="button" aria-controls="linked-panel" aria-expanded="true" aria-haspopup="dialog">
+            <span class="icon link" aria-hidden="true"></span>订阅会话 <span class="count" id="member-count" aria-hidden="true">3</span>
+          </button>
+          <section class="panel" id="linked-panel" role="dialog" aria-labelledby="panel-title">
+            <header class="panel-head">
+              <button class="button quiet icon-button" id="back" data-action="back" type="button" aria-label="返回" hidden><span class="icon back" aria-hidden="true"></span></button>
+              <h2 id="panel-title" tabindex="-1">订阅管理</h2>
+              <button class="button tint" id="new-subscription" data-action="find-watch" type="button"><span class="icon plus" aria-hidden="true"></span>订阅会话</button>
+            </header>
+            <p class="feedback" id="feedback" role="status"></p>
+            <div class="panel-content" id="panel-content"></div>
+          </section>
+        </div>
+      </header>
+      <article class="transcript" id="transcript">
+        <p class="question">安排回归会话验证知识库第一批改动。</p>
+        <p>回归会话已接手，正在验证导入和引用。</p>
+      </article>
+    </main>
+  </div>
+
+  <script>
+    const sessions = [
+      { id: 'd2c7f4a1', title: '知识库回归验收', type: '普通会话', status: '运行中', tone: 'running' },
+      { id: '68ab31e2', title: '桌面版构建验收', type: '子代理', status: '等待中', tone: 'waiting', task: true },
+      { id: 'b9a6e240', title: 'SOPFlow 接入联调', type: '普通会话', status: '空闲', tone: 'idle' },
+      { id: '7ca9de13', title: '发布候选包验收', type: '子代理', status: '运行中', tone: 'running', task: true },
+      { id: 'f71ca095', title: '知识库检索方案', type: '普通会话', status: '空闲', tone: 'idle' },
+      { id: '459b07ec', title: 'Wiki 编译检查', type: '外部委托', status: '运行中', tone: 'running', task: true },
+      { id: 'e0fb8216', title: '上一轮构建回归', type: '子代理', status: '已完成', tone: 'done', task: true, result: '两项启动检查和文件预览回归均通过。' },
+      { id: '31df72b9', title: '企业微信工作会话', type: '渠道会话', status: '空闲', tone: 'idle', linkOnly: true },
+    ];
+    const incoming = [
+      { id: '3b6cd907', title: '版本发布协调', type: '普通会话', status: '运行中', tone: 'running', relation: '已订阅本会话' },
+      { id: '87f920ae', title: '产品体验走查', type: '普通会话', status: '空闲', tone: 'idle', relation: '已派活给本会话' },
+      { id: '37e52f29', title: '知识库周报', type: '普通会话', status: '空闲', tone: 'idle', relation: '已订阅本会话' },
+    ];
+    const subscriptions = new Map([['d2c7f4a1', 'digest'], ['68ab31e2', 'terminal']]);
+    const modes = {
+      digest: { title: '回传进度', detail: '接收每轮可回传的进度或失败说明。' },
+      terminal: { title: '任务结束时回传', detail: '收到一次结果后，自动结束订阅。' },
+    };
+
+    const picker = document.querySelector('#picker');
+    const panel = document.querySelector('#linked-panel');
+    const trigger = document.querySelector('#panel-trigger');
+    const content = document.querySelector('#panel-content');
+    const heading = document.querySelector('#panel-title');
+    const feedback = document.querySelector('#feedback');
+    const transcript = document.querySelector('#transcript');
+    const demoTranscript = transcript.innerHTML;
+    let screen = 'overview';
+    let selected = null;
+    let query = '';
+    let returnFocus = '#new-subscription';
+    let expanded = false;
+
+    const icon = name => `<span class="icon ${name}" aria-hidden="true"></span>`;
+    const dot = tone => `<span class="dot ${tone}" aria-hidden="true"></span>`;
+    const meta = (parts, mode) => `<span class="meta">${parts.map(part => `<span>${part}</span>`).join('')}${mode ? `<span class="watch-state">${modes[mode].title}</span>` : ''}</span>`;
+    const watchable = session => !session.linkOnly;
+    const sessionName = session => `<span class="row-name" title="${session.title}">${session.title}</span>`;
+
+    function updateCount() {
+      const count = document.querySelector('#member-count');
+      count.textContent = subscriptions.size;
+      count.hidden = count.textContent === '0';
+    }
+
+    function overview() {
+      const members = sessions.filter(session => subscriptions.has(session.id));
+      const rows = members.map(session => `
+        <li class="row">
+          ${dot(session.tone)}
+          <div class="row-text">
+            <button class="row-name" type="button" title="${session.title}" data-action="open" data-id="${session.id}">${session.title}</button>
+            ${meta([session.status], subscriptions.get(session.id))}
+          </span>
+          <button class="button quiet manage" type="button" data-action="manage" data-id="${session.id}" aria-label="管理 ${session.title} 的订阅">管理</button>
+        </li>`).join('');
+      return `
+        <ul class="members" aria-label="订阅会话列表">${rows || '<li class="empty-state">尚无订阅会话。</li>'}</ul>
+        <div class="incoming-block">
+          <button class="button quiet incoming-button" type="button" data-action="expand-incoming" aria-expanded="${expanded}" aria-controls="incoming-list">
+            谁在派我或订阅我 <span class="count">${incoming.length}</span>${icon('chevron')}
+          </button>
+          <ul class="incoming-list" id="incoming-list" ${expanded ? '' : 'hidden'}>
+            ${incoming.map(row => `<li class="row">${dot(row.tone)}<div class="row-text">
+              <button class="row-name" type="button" title="${row.title}" data-action="open" data-id="${row.id}">${row.title}</button>
+              ${meta([row.relation])}</div></li>`).join('')}
+          </ul>
+        </div>
+        <footer class="panel-foot">
+          <button class="button outline add-link" type="button" data-action="find-watch">${icon('search')}查找并订阅会话${icon('chevron')}</button>
+        </footer>`;
+    }
+
+    function searchView() {
+      return `
+        <div class="search-area">
+          <label for="session-search">会话标题或 ID</label>
+          <div class="search-field">${icon('search')}<input id="session-search" type="search" placeholder="搜索会话" autocomplete="off" spellcheck="false"></div>
+        </div>
+        <p id="search-heading" class="section-label"></p>
+        <ul class="search-results" id="search-results" aria-labelledby="search-heading"></ul>`;
+    }
+
+    function renderResults() {
+      const key = query.trim().toLocaleLowerCase();
+      const recent = ['7ca9de13', 'f71ca095', '459b07ec', '31df72b9'];
+      const matches = key
+        ? sessions.filter(session => `${session.title} ${session.id}`.toLocaleLowerCase().includes(key))
+        : recent.map(id => sessions.find(session => session.id === id));
+      document.querySelector('#search-heading').textContent = key ? '搜索结果' : '最近会话';
+      document.querySelector('#search-results').innerHTML = matches.map(session => {
+        const unavailable = !watchable(session);
+        const extra = unavailable ? ['不支持订阅'] : [];
+        return `<li><button class="row result-row" type="button" data-action="select" data-id="${session.id}" ${unavailable ? 'disabled' : ''}>
+          ${dot(session.tone)}<span class="row-text">${sessionName(session)}${meta([session.type, session.status, ...extra], subscriptions.get(session.id))}</span>
+          ${unavailable ? '' : icon('chevron')}
+        </button></li>`;
+      }).join('') || '<li class="empty-state">没有匹配的会话。试试标题中的其他词或会话 ID。</li>';
+    }
+
+    function selectedSummary() {
+      return `<div class="row selected">${dot(selected.tone)}<div class="row-text">${sessionName(selected)}${meta([selected.type, selected.status])}</div></div>`;
+    }
+
+    function modeOption(mode, interactive) {
+      const { title, detail } = modes[mode];
+      const lines = `<span><span class="option-title">${title}</span><span class="option-desc">${detail}</span></span>`;
+      if (!interactive) return `<div class="option">${lines}</div>`;
+      return `<label class="option"><input name="mode" type="radio" value="${mode}" ${mode === 'digest' ? 'checked' : ''}>${lines}</label>`;
+    }
+
+    function configure() {
+      const details = selected.task
+        ? `<fieldset class="modes"><legend>回传方式</legend>${modeOption('digest', true)}${modeOption('terminal', true)}</fieldset>`
+        : modeOption('digest', false);
+      return `
+        <div class="detail-body">
+          ${selectedSummary()}${details}
+          <p class="detail-note">回传会进入本会话，空闲时可自动续跑。</p>
+        </div>
+        <footer class="panel-foot actions">
+          <button class="button outline" type="button" data-action="back">返回搜索</button>
+          <button class="button solid" type="button" data-action="confirm">确认订阅</button>
+        </footer>`;
+    }
+
+    function manage() {
+      const mode = subscriptions.get(selected.id);
+      return `
+        <div class="detail-body">
+          ${selectedSummary()}
+          ${modeOption(mode, false)}
+        </div>
+        <footer class="panel-foot actions">
+          <button class="button quiet align-start" type="button" data-action="open" data-id="${selected.id}">打开会话</button>
+          <button class="button danger" type="button" data-action="unsubscribe">取消订阅</button>
+        </footer>`;
+    }
+
+    function resultView() {
+      return `
+        <div class="detail-body">${selectedSummary()}<p class="section-label">已有结果</p><p class="result-copy">${selected.result}</p></div>
+        <footer class="panel-foot actions"><button class="button outline" type="button" data-action="back">返回搜索</button><button class="button outline" type="button" data-action="open" data-id="${selected.id}">打开会话</button></footer>`;
+    }
+
+    function show(next, focus = '#panel-title', message = '') {
+      screen = next;
+      heading.textContent = {
+        overview: '订阅管理', search: '订阅会话', configure: '设置回传', manage: '订阅设置', result: '任务结果',
+
+      }[screen];
+      document.querySelector('#back').hidden = screen === 'overview';
+      document.querySelector('#new-subscription').hidden = screen !== 'overview';
+      panel.removeAttribute('aria-busy');
+      feedback.textContent = message;
+      content.innerHTML = { overview, search: searchView, configure, manage, result: resultView }[screen]();
+      content.scrollTop = 0;
+      if (screen === 'search') {
+        document.querySelector('#session-search').value = query;
+        renderResults();
+      }
+      updateCount();
+      const field = focus && panel.querySelector(focus);
+      if (field && !field.disabled) field.focus();
+      else if (focus) heading.focus();
+    }
+
+    function openPanel() {
+      panel.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      show('overview');
+    }
+
+    function closePanel(restoreFocus = true) {
+      panel.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus();
+    }
+
+    function manageButton(id) {
+      return `[data-action="manage"][data-id="${id}"]`;
+    }
+
+    function back() {
+      if (screen === 'overview') {
+        closePanel();
+      } else if (screen === 'configure' || screen === 'result') {
+        show('search', `[data-action="select"][data-id="${selected.id}"]`);
+      } else if (screen === 'manage') {
+        show('search', `[data-action="select"][data-id="${selected.id}"]`);
+      } else {
+        show('overview', returnFocus);
+      }
+    }
+
+    function selectTarget(session) {
+      selected = session;
+      if (subscriptions.has(session.id)) show('manage');
+      else if (session.result) show('result');
+      else show('configure');
+    }
+
+    function openSession(session) {
+      closePanel(false);
+      picker.hidden = true;
+      document.querySelector('#workspace-title').textContent = session.title;
+      transcript.innerHTML = `<p>${session.result || `${session.type} · ${session.status}`}</p><button class="button outline" type="button" id="return-demo">返回知识库改进</button>`;
+      document.querySelector('#return-demo').focus();
+      document.querySelector('#return-demo').addEventListener('click', () => {
+        picker.hidden = false;
+        document.querySelector('#workspace-title').textContent = '知识库改进';
+        transcript.innerHTML = demoTranscript;
+        openPanel();
+      });
+    }
+
+    trigger.addEventListener('click', () => panel.hidden ? openPanel() : closePanel());
+    panel.addEventListener('click', event => {
+      const button = event.target.closest('button[data-action]');
+      if (!button || button.disabled) return;
+      const session = [...sessions, ...incoming].find(item => item.id === button.dataset.id);
+      switch (button.dataset.action) {
+        case 'back': back(); break;
+        case 'find-watch':
+          returnFocus = `[data-action="find-watch"]:not([hidden])`;
+          query = '';
+          show('search', '#session-search');
+          break;
+        case 'expand-incoming':
+          expanded = !expanded;
+          button.setAttribute('aria-expanded', String(expanded));
+          document.querySelector('#incoming-list').hidden = !expanded;
+          break;
+        case 'select': selectTarget(session); break;
+        case 'manage':
+          selected = session;
+          returnFocus = manageButton(session.id);
+          show('manage');
+          break;
+        case 'open': openSession(session); break;
+        case 'confirm':
+          const mode = panel.querySelector('input[name="mode"]:checked')?.value || 'digest';
+          button.disabled = true;
+          panel.setAttribute('aria-busy', 'true');
+          subscriptions.set(selected.id, mode);
+          show('overview', manageButton(selected.id), `已订阅 · ${selected.title}`);
+          break;
+        case 'unsubscribe': {
+          subscriptions.delete(selected.id);
+          show('overview', '#new-subscription', '已取消订阅。');
+          break;
+        }
+      }
+    });
+
+    panel.addEventListener('input', event => {
+      if (event.target.id !== 'session-search') return;
+      query = event.target.value;
+      renderResults();
+    });
+    document.addEventListener('keydown', event => {
+      if (panel.hidden || picker.hidden || event.isComposing) return;
+      if (document.activeElement !== document.body && !picker.contains(document.activeElement)) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        back();
+      } else if (event.key === 'Enter' && event.target.id === 'session-search') {
+        const choices = panel.querySelectorAll('[data-action="select"]:not(:disabled)');
+        if (choices.length === 1) choices[0].click();
+      }
+    });
+    document.addEventListener('pointerdown', event => {
+      if (!panel.hidden && !picker.hidden && !picker.contains(event.target)) closePanel(picker.contains(document.activeElement));
+    });
+    show('overview', null);
+  </script>
+</body>
+</html>

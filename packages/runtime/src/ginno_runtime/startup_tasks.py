@@ -297,6 +297,17 @@ def _task_delegation_reconcile(handles: LifespanHandles) -> None:
                 _log.info("session_type_backfill stamped=%d", n)
         except Exception:
             _log.exception("session_type_backfill_failed (continuing)")
+        # 手动挂载 → 订阅 一次性迁移（2026-12-04 面板改纯订阅）：存量
+        # linked_user 转成 digest 订阅、linked_hidden 作废。必须先于订阅对账,
+        # 迁移出的订阅才能进 _WATCHED / 补发。幂等，收敛后零写入。
+        try:
+            from .worker_bus.watch import migrate_mounted_links
+
+            n = migrate_mounted_links()
+            if n:
+                _log.info("linked_mounted_migrated=%d", n)
+        except Exception:
+            _log.exception("linked_mounted_migrate_failed (continuing)")
         # Worker 协议订阅对账（worker-protocol-design §6.2）：崩溃在终态
         # 翻转与回传之间错过的订阅，启动时补发 + 重建 _WATCHED 快查表。
         try:

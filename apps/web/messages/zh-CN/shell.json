@@ -264,11 +264,11 @@
     },
     "links": {
       "clearAria": "清除搜索",
-      "chipTitle": "关联会话",
-      "header": "关联会话",
+      "chipTitle": "订阅会话",
+      "header": "订阅会话",
       "liveCount": "{n} 个在跑",
       "more": "+{n} 更多",
-      "empty": "派活/孵化/订阅的会话会出现在这里,也可在下方手动挂载。",
+      "empty": "订阅的会话会出现在这里，进度和结果会回传到本对话。",
       "rel": {
         "spawned": "孵化",
         "delegated": "委托",
@@ -291,12 +291,27 @@
       "open": "打开",
       "stopTitle": "停止(级联其子会话)",
       "stopConfirm": "停止「{title}」?会一并停止其运行中的子会话。",
-      "detachTitle": "解除关联 —— 只断本对话视野,会话本体继续存在",
-      "incomingHeader": "谁在派我",
-      "mountPlaceholder": "挂载会话…(按标题搜索)",
+      "incomingHeader": "谁在派我或订阅我",
+      "searchPlaceholder": "搜索会话并订阅…(按标题)",
       "searching": "搜索中…",
-      "clearSearch": "× 清除结果",
-      "noHits": "无匹配会话"
+      "noHits": "无匹配会话",
+      "notSubscribable": "渠道会话不可订阅",
+      "modeLegend": "回传方式",
+      "mode": {
+        "digest": "回传进度",
+        "terminal": "任务结束时回传"
+      },
+      "modeDigestDesc": "对方有新进度或失败时，在本对话收到节选。",
+      "modeTerminalDesc": "完成、失败或停止时回传一次，随后结束订阅。",
+      "confirmHint": "回传会进入本对话，空闲时可自动续跑。",
+      "subscribe": "订阅",
+      "confirmSubscribe": "确认订阅",
+      "cancel": "取消",
+      "cancelSubscriptionTitle": "取消订阅 —— 只停止回传，派活关系保留",
+      "subscribed": "已订阅「{title}」",
+      "unsubscribed": "已取消订阅「{title}」",
+      "alreadySettled": "「{title}」已结束：{summary}",
+      "subscribeFailed": "订阅失败：{error}"
     },
     "sessionTags": {
       "menu": "标签与图标",

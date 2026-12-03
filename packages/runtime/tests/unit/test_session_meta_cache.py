@@ -38,7 +38,7 @@ def _write_rows(path: Path, *rows: dict) -> None:
 
 
 def test_linked_requests_parse_unchanged_index_once(index_path, index_loads):
-    _write_rows(index_path, {"id": "source", "linked_user": ["target"]}, {"id": "target"})
+    _write_rows(index_path, {"id": "source", "linked_auto": [{"id": "target", "rel": "watching", "ts": 1}]}, {"id": "target"})
     app = FastAPI()
     app.include_router(router)
     with TestClient(app) as client:

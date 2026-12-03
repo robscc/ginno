@@ -18,6 +18,7 @@ import {
   addTeamMember,
   addTeamMemberSession,
   bulkSessions,
+  cancelSessionSubscription,
   cancelSessionPlan,
   cleanupOrphanSessionDirs,
   clearSessionGoal,
@@ -31,7 +32,6 @@ import {
   deleteTeam,
   deleteTeamMemberSession,
   deliverToMember,
-  detachLinkedSession,
   dismissLastwords,
   distillSession,
   exportProject,
@@ -58,7 +58,7 @@ import {
   listTeams,
   markSessionSeen,
   markTeamMemberSeen,
-  mountLinkedSession,
+  subscribeSession,
   patchSession,
   patchTeam,
   patchTeamMember,
@@ -702,16 +702,32 @@ describe("linked sessions", () => {
     expectGet(mock, `${API}/sessions/s1/linked`);
   });
 
-  it("mountLinkedSession：POST linked，body {target}", async () => {
-    const mock = stubFetch({ ok: true });
-    await expect(mountLinkedSession("s1", "s2")).resolves.toEqual({ ok: true });
-    expectWrite(mock, "POST", `${API}/sessions/s1/linked`, { body: { target: "s2" } });
+  it("subscribeSession：POST subscriptions，want 缺省 digest", async () => {
+    const mock = stubFetch({ ok: true, watched: true, want: "digest" });
+    await expect(subscribeSession("s1", "s2")).resolves.toEqual({ ok: true, watched: true, want: "digest" });
+    expectWrite(mock, "POST", `${API}/sessions/s1/subscriptions`, { body: { target: "s2", want: "digest" } });
   });
 
-  it("detachLinkedSession：DELETE linked/{target}，无 body", async () => {
-    const mock = stubFetch({ ok: true });
-    await expect(detachLinkedSession("s1", "s2")).resolves.toEqual({ ok: true });
-    expectWrite(mock, "DELETE", `${API}/sessions/s1/linked/s2`);
+  it("subscribeSession：terminal 显式透传；已结束任务的 already_settled 回执原样返回", async () => {
+    const settled = { ok: true, already_settled: true, status: "done", result_summary: "done: 3 checks" };
+    const mock = stubFetch(settled);
+    await expect(subscribeSession("s1", "s2", "terminal")).resolves.toEqual(settled);
+    expectWrite(mock, "POST", `${API}/sessions/s1/subscriptions`, { body: { target: "s2", want: "terminal" } });
+  });
+
+  it("subscribeSession：服务端 400 的错误体(摊平 ok:false)原样返回供面板提示", async () => {
+    const mock = stubFetch({ ok: false, error: "this session has no terminal state" });
+    await expect(subscribeSession("s1", "s2", "terminal")).resolves.toEqual({
+      ok: false,
+      error: "this session has no terminal state",
+    });
+    expectWrite(mock, "POST", `${API}/sessions/s1/subscriptions`, { body: { target: "s2", want: "terminal" } });
+  });
+
+  it("cancelSessionSubscription：DELETE subscriptions/{target}，无 body", async () => {
+    const mock = stubFetch({ ok: true, watched: false });
+    await expect(cancelSessionSubscription("s1", "s2")).resolves.toEqual({ ok: true, watched: false });
+    expectWrite(mock, "DELETE", `${API}/sessions/s1/subscriptions/s2`);
   });
 
   it("旧 sidecar 无端点 → error 透传（前端据此隐藏 chip）", async () => {

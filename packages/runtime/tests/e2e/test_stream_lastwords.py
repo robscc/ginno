@@ -79,12 +79,15 @@ def test_staged_turn_snapshot_lifecycle(client, create_session, isolated_home, m
         assert lastwords.consume_lastwords() == []
 
 
-def test_completed_turn_notifies_linked_subscriber_without_holding_turn(
+def test_completed_turn_notifies_linked_assigner_without_holding_turn(
     client, create_session, ws_conv, monkeypatch,
 ):
-    subscriber = create_session([], title="Subscriber")
+    """收尾提醒扇出不得拖住回合清理。接收方用无订阅登记的派活方
+    (in_links 戳):有订阅登记的 incoming 自 2026-12-04 起不再收
+    linked.done(改走 worker.progress / 终态回传,见 test_session_links)。"""
+    subscriber = create_session([], title="Assigner")
     sid = create_session([script(text="Finished the linked turn.")], title="Linked turn")
-    _session_meta_patch("default", sid, {"subscribers": [{"session_id": subscriber}]})
+    _session_meta_patch("default", sid, {"in_links": [{"id": subscriber, "rel": "assigned-by", "ts": 1}]})
 
     observed = []
     release_subscriber = asyncio.Event()

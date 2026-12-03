@@ -98,16 +98,15 @@ from .meta import (  # noqa: F401,E402
     set_tool_policy,
 )
 from .relations import (  # noqa: F401,E402
-    MountLinkedRequest,
     PutSessionContextRequest,
+    SubscribeSessionRequest,
     _apply_context_to_live_session,
     apply_session_context,
-    detach_linked_session,
     fork_session_endpoint,
     get_linked_sessions,
     get_session_context,
-    mount_linked_session,
     put_session_context,
+    subscribe_session,
 )
 from .delegations import (  # noqa: F401,E402
     BulkSessionsRequest,

@@ -1,7 +1,7 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 34,
+  "endpoints": 33,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
   "paths": 26,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
@@ -422,19 +422,6 @@
     "title": "MCPIssue",
     "type": "object"
    },
-   "MountLinkedRequest": {
-    "properties": {
-     "target": {
-      "title": "Target",
-      "type": "string"
-     }
-    },
-    "required": [
-     "target"
-    ],
-    "title": "MountLinkedRequest",
-    "type": "object"
-   },
    "PatchSessionRequest": {
     "properties": {
      "agent_id": {
@@ -737,6 +724,24 @@
      "mcp_servers"
     ],
     "title": "SessionMCPUpdate",
+    "type": "object"
+   },
+   "SubscribeSessionRequest": {
+    "properties": {
+     "target": {
+      "title": "Target",
+      "type": "string"
+     },
+     "want": {
+      "default": "digest",
+      "title": "Want",
+      "type": "string"
+     }
+    },
+    "required": [
+     "target"
+    ],
+    "title": "SubscribeSessionRequest",
     "type": "object"
    },
    "ToolPolicyBody": {
@@ -1950,97 +1955,6 @@
       }
      }
     }
-   },
-   "post": {
-    "parameters": [
-     {
-      "in": "path",
-      "name": "session_id",
-      "required": true,
-      "schema": {
-       "title": "Session Id",
-       "type": "string"
-      }
-     }
-    ],
-    "requestBody": {
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/MountLinkedRequest"
-       }
-      }
-     },
-     "required": true
-    },
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "additionalProperties": true,
-         "title": "Response Mount Linked Session Api Sessions  Session Id  Linked Post",
-         "type": "object"
-        }
-       }
-      }
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      }
-     }
-    }
-   }
-  },
-  "/api/sessions/{session_id}/linked/{target}": {
-   "delete": {
-    "parameters": [
-     {
-      "in": "path",
-      "name": "session_id",
-      "required": true,
-      "schema": {
-       "title": "Session Id",
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "target",
-      "required": true,
-      "schema": {
-       "title": "Target",
-       "type": "string"
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "additionalProperties": true,
-         "title": "Response Detach Linked Session Api Sessions  Session Id  Linked  Target  Delete",
-         "type": "object"
-        }
-       }
-      }
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      }
-     }
-    }
    }
   },
   "/api/sessions/{session_id}/mcp": {
@@ -2276,6 +2190,53 @@
         "schema": {
          "additionalProperties": true,
          "title": "Response Stop Session Api Sessions  Session Id  Stop Post",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/subscriptions": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SubscribeSessionRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Subscribe Session Api Sessions  Session Id  Subscriptions Post",
          "type": "object"
         }
        }
