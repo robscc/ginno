@@ -1,0 +1,61 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { NextIntlClientProvider } from "next-intl";
+import { expect, it, vi } from "vitest";
+import messages from "../../../../messages/zh-CN/delegatedChat.json";
+import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
+import { DelegatedCards, DelegatedPanel } from "./DelegatedChat";
+import { DelegatedSessionState } from "./sessionState";
+
+const host = { project_slug: "work", session_id: "session-1" };
+const snapshot: DelegatedSnapshot = {
+  ...host, id: "mandate-1", instance_id: "shim", binding_ref: "contact/ref", peer_label: "王宁", account_label: "工作账号",
+  goal: "约评审", scope: "仅确认时间", mode: "review", profile: null, phase: "ready", revision: 1,
+  draft: { id: "first", revision: 1, text: " 王宁你好。\n周五方便吗？ ", reason: "reply", evidence: [], approved: false },
+  question: null, summary: null, events: [],
+};
+
+function render(current: DelegatedSnapshot) {
+  const surface = {
+    client: new DelegatedSessionState(host),
+    target: { id: current.id },
+    state: { mandates: [current], pending: false, error: null, invalidated: new Set<string>() },
+    open: vi.fn(), close: vi.fn(),
+  };
+  return renderToStaticMarkup(<NextIntlClientProvider locale="zh-CN" messages={messages} timeZone="Asia/Shanghai">
+    <DelegatedCards surface={surface} />
+    <DelegatedPanel surface={surface} />
+  </NextIntlClientProvider>);
+}
+
+it("shows the exact first message and both recipient labels before a separate start action", () => {
+  const html = render(snapshot);
+  expect(html).toContain("收件人 王宁 · 发送账号 工作账号");
+  expect(html).toContain(" 王宁你好。\n周五方便吗？ ");
+  expect(html).toContain("用这条正文启动");
+  expect(html).not.toContain("批准这版正文");
+});
+
+it("shows a referenced private question and specific waits without presenting an unknown receipt as sent", () => {
+  const html = render({
+    ...snapshot, phase: "unknown", wait_reason: "receipt", question: "是否可以承诺？", draft: null,
+    events: [
+      { seq: 1, kind: "incoming", text: "可以周五确认吗？", external_id: "question-ref" },
+      { seq: 2, kind: "decision", text: "是否可以承诺？", ref_ids: ["question-ref"], turn_id: "turn-2" },
+      { seq: 3, kind: "receipt", text: "等待核对", status: "unknown" },
+      { seq: 4, kind: "private", text: "请只说时间" },
+    ],
+  });
+  expect(html).toContain("投递状态待核实");
+  expect(html).toContain("投递结果待核实");
+  expect(html).toContain("本地执行记录（2）");
+  expect(html).toMatch(/<blockquote[^>]*>可以周五确认吗？<\/blockquote>/);
+  expect(html).not.toContain("shim 已接受");
+});
+
+it.each([
+  ["typing", "等待对方输入结束"],
+  ["silence", "等待静默"],
+  ["receipt", "等待投递回执"],
+])("shows the explicit %s wait supplied by runtime", (wait_reason, label) => {
+  expect(render({ ...snapshot, phase: "settling", wait_reason })).toContain(label);
+});

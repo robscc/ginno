@@ -1,0 +1,122 @@
+import {
+  createDelegatedChat, getDelegatedChat, listDelegatedChats, updateDelegatedChat,
+  type CreateDelegatedChat, type DelegatedAction, type DelegatedHost, type DelegatedSnapshot,
+} from "@/lib/api/delegatedChat";
+
+import { wasDraftInvalidated } from "./timeline";
+
+const requests = { createDelegatedChat, getDelegatedChat, listDelegatedChats, updateDelegatedChat };
+type State = {
+  mandates: DelegatedSnapshot[];
+  invalidated: ReadonlySet<string>;
+  pending: boolean;
+  error: { conflict: boolean; detail: string } | null;
+};
+
+export const EMPTY_DELEGATED_STATE: State = { mandates: [], invalidated: new Set(), pending: false, error: null };
+
+function cursor(snapshot: DelegatedSnapshot) {
+  return snapshot.events[snapshot.events.length - 1]?.seq ?? 0;
+}
+
+export function exactDraftAction(action: "start" | "approve", snapshot: DelegatedSnapshot) {
+  const draft = snapshot.draft;
+  if (snapshot.wait_reason === "receipt" || !draft || draft.revision !== snapshot.revision || draft.approved) return;
+  if (action === "start" ? snapshot.phase !== "ready" : !["review", "settling"].includes(snapshot.phase)) return;
+  return { action, draft_id: draft.id, text: draft.text };
+}
+
+export class DelegatedSessionState {
+  private state = EMPTY_DELEGATED_STATE;
+  private entries = new Map<string, { snapshot: DelegatedSnapshot; order: number }>();
+  private listeners = new Set<() => void>();
+  private order = 0;
+
+  constructor(readonly host: DelegatedHost, private api = requests, private requestId = () => crypto.randomUUID()) {}
+
+  get = () => this.state;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  private publish(change: Partial<State>) {
+    this.state = { ...this.state, ...change };
+    this.listeners.forEach((listener) => listener());
+  }
+
+  private merge(snapshots: DelegatedSnapshot[], order: number) {
+    let changed = false;
+    const invalidated = new Set(this.state.invalidated);
+    for (const snapshot of snapshots) {
+      const previous = this.entries.get(snapshot.id);
+      if (previous) {
+        const delta = snapshot.revision - previous.snapshot.revision
+          || cursor(snapshot) - cursor(previous.snapshot)
+          || order - previous.order;
+        if (delta < 0) continue;
+        if (wasDraftInvalidated(previous.snapshot, snapshot)) invalidated.add(snapshot.id);
+        if (snapshot.draft && previous.snapshot.draft?.id !== snapshot.draft.id && !previous.snapshot.draft) invalidated.delete(snapshot.id);
+      }
+      this.entries.set(snapshot.id, { snapshot, order });
+      changed = true;
+    }
+    if (changed) this.publish({ mandates: Array.from(this.entries.values(), ({ snapshot }) => snapshot), invalidated });
+  }
+
+  private report(error: unknown) {
+    this.publish({ error: {
+      conflict: (error as { ginnoStatus?: number } | null)?.ginnoStatus === 409,
+      detail: error instanceof Error ? error.message : String(error),
+    } });
+  }
+
+  clearError = () => this.publish({ error: null });
+
+  async refresh(signal?: AbortSignal, id?: string, reportError = false) {
+    const order = ++this.order;
+    try {
+      const snapshots = id
+        ? [await this.api.getDelegatedChat(this.host, id, signal)]
+        : await this.api.listDelegatedChats(this.host, signal);
+      if (signal?.aborted) return false;
+      this.merge(snapshots, order);
+      return true;
+    } catch (error) {
+      if (!signal?.aborted && reportError && order === this.order) this.report(error);
+      return false;
+    }
+  }
+
+  private async mutate(run: (requestId: string) => Promise<DelegatedSnapshot>, id?: string) {
+    const order = ++this.order;
+    this.publish({ pending: true, error: null });
+    try {
+      const snapshot = await run(this.requestId());
+      this.merge([snapshot], order);
+      return snapshot;
+    } catch (error) {
+      this.report(error);
+      await this.refresh(undefined, id);
+    } finally {
+      this.publish({ pending: false });
+    }
+  }
+
+  create(data: CreateDelegatedChat) {
+    if (this.state.pending) return;
+    return this.mutate((requestId) => this.api.createDelegatedChat(this.host, data, requestId));
+  }
+
+  act(snapshot: DelegatedSnapshot, command: DelegatedAction) {
+    if (this.state.pending) return;
+    const current = this.entries.get(snapshot.id)?.snapshot;
+    if (!current || current.revision !== snapshot.revision || current.phase !== snapshot.phase
+      || current.draft?.id !== snapshot.draft?.id || current.draft?.approved !== snapshot.draft?.approved) return;
+    if (command.action === "start" || command.action === "approve") {
+      const exact = exactDraftAction(command.action, current);
+      if (!exact || exact.text !== command.text || current.draft?.id !== command.draft_id) return;
+    }
+    return this.mutate((requestId) => this.api.updateDelegatedChat(this.host, snapshot, command, requestId), snapshot.id);
+  }
+}
