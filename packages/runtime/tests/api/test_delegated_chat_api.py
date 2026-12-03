@@ -1,0 +1,282 @@
+import asyncio
+import json
+import os
+import sqlite3
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
+
+from ginno_runtime import graph, paths, server, server_shared
+from ginno_runtime.commands.session_cmds import _clear_async_handler
+from ginno_runtime.delegated_chat import runtime, turns
+from ginno_runtime.session_meta import _session_meta_remove, _session_meta_upsert
+from ginno_runtime.testing.fake_model import ScriptedChatModel, script, script_tool_call
+
+from conftest import WSConversation
+
+pytestmark = pytest.mark.api
+BASE = "/api/delegated-chat"
+OWNER = {"project_slug": "default", "session_id": "local-chat"}
+BINDING = {"instance_id": "mock", "binding_ref": "demo:chat-01"}
+INTENT = {**OWNER, **BINDING, "goal": "约周五评审", "scope": "只确认时间", "mode": "review"}
+
+
+def _seed_owner(sid, **metadata):
+    _session_meta_upsert("default", {"id": sid, "type": "main", "created": time.time(), "updated": time.time(), **metadata})
+
+
+def _client():
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://localhost")
+
+
+class _Model:
+    def __init__(self):
+        self.inputs = []
+
+    def bind_tools(self, tools):
+        return self
+
+    async def ainvoke(self, messages):
+        data = json.loads(messages[-1].content)
+        self.inputs.append(data)
+        if "trial" in data:
+            return AIMessage(content="试说正文")
+        if "incoming" not in data:
+            return AIMessage(content="简明礼貌")
+        if data["opening"]:
+            if data["selected_files"] and not data["local_reads"]:
+                return AIMessage(content="", tool_calls=[{
+                    "name": "read_file", "args": {"path": data["selected_files"][0]}, "id": "agenda",
+                }])
+            return AIMessage(content='{"action":"reply","text":"您好，想约周五评审。"}')
+        return AIMessage(content=json.dumps({"action": "reply", "text": "确认 " + "/".join(
+            record["text"] for record in data["incoming"]),
+            "evidence": [record["event_id"] for record in data["incoming"]]}))
+
+
+async def _observed(client, mandate, condition):
+    async with asyncio.timeout(8):
+        while True:
+            response = await client.get(f"{BASE}/{mandate}", params=OWNER)
+            snapshot = response.json()
+            assert response.status_code == 200, snapshot
+            if condition(snapshot):
+                return snapshot
+            await asyncio.sleep(.015)
+
+
+def _configure_mock(isolated_home):
+    mock_db = isolated_home / "mock.sqlite3"
+    mock_shim = Path(__file__).resolve().parents[4] / "integrations/delegated-chat/mock_shim.py"
+    (isolated_home / "delegated-chat-shims.json").write_text(json.dumps({"instances": [{
+        "instance_id": "mock", "command": sys.executable, "args": [str(mock_shim), "--db", str(mock_db)],
+    }]}))
+    return mock_db
+
+
+def _remote_texts(db):
+    with sqlite3.connect(db) as connection:
+        return [row[0] for row in connection.execute("SELECT text FROM mock_remote ORDER BY remote_id")]
+
+
+async def _action(client, state, action, key, **data):
+    return await client.post(f"{BASE}/{state['id']}/actions", json={
+        **OWNER, "request_id": key, "action": action, "expected_revision": state["revision"], **data,
+    })
+
+
+class _Socket:
+    def __init__(self):
+        self.frames = []
+
+    async def send_text(self, frame):
+        self.frames.append(json.loads(frame))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty_config", [False, True])
+async def test_server_lifespan_without_shim_creates_no_database(isolated_home, empty_config):
+    if empty_config:
+        (isolated_home / "delegated-chat-shims.json").write_text('{"instances": []}')
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        assert (await client.get(f"{BASE}/bindings")).json() == {"bindings": []}
+        assert (await client.get(BASE, params=OWNER)).json() == {"mandates": []}
+        assert (await client.post(BASE, json={**INTENT, "request_id": "no-shim"})).status_code == 404
+        assert not (isolated_home / "delegated-chat.sqlite3").exists()
+
+
+@pytest.mark.asyncio
+async def test_stdio_mock_rest_and_recovery(isolated_home, monkeypatch):
+    mock_db = _configure_mock(isolated_home)
+    model = _Model()
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(model, "controlled"))
+    owner_socket, other_socket = _Socket(), _Socket()
+    process = None
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        selection = (await client.get(f"{BASE}/bindings")).json()["bindings"]
+        assert len(selection) == 1 and selection[0]["capabilities"]["replay"]
+        service = runtime.service()
+        process = service.shim._instances["mock"].connection.proc
+        assert process.returncode is None
+        _seed_owner(OWNER["session_id"])
+        _seed_owner("other-chat")
+        _seed_owner("channel-chat", type="channel", channel="wecom")
+        _seed_owner("remote-chat", remote_peer="peer")
+        _seed_owner("subagent-chat", parent_session_id=OWNER["session_id"])
+        monkeypatch.setitem(server_shared._SESSION_WS, OWNER["session_id"], [owner_socket])
+        monkeypatch.setitem(server_shared._SESSION_WS, "other-chat", [other_socket])
+        for sid in ("unknown", "channel-chat", "remote-chat", "subagent-chat", "../local-chat"):
+            assert (await client.post(BASE, json={**INTENT, "session_id": sid, "request_id": sid})).status_code == 404
+        assert (await client.get(f"{BASE}/bindings", headers={"origin": "chrome-extension://sample"})).status_code == 403
+        assert (await client.post(BASE, json={**INTENT, "request_id": "escape", "resources": [str(mock_db)]})).status_code == 400
+        workspace = paths.session_files_dir(OWNER["project_slug"], OWNER["session_id"])
+        workspace.mkdir(parents=True, exist_ok=True)
+        file = workspace / "agenda.txt"
+        file.write_text("周五 16:00", encoding="utf-8")
+        create = {**INTENT, "request_id": "new", "resources": ["agenda.txt"]}
+        first, replay = await asyncio.gather(*(client.post(BASE, json=create) for _ in range(2)))
+        assert first.status_code == replay.status_code == 200, (first.text, replay.text)
+        mandate = first.json()["id"]
+        assert replay.json()["id"] == mandate and first.json()["resources"] == [str(file)]
+        assert (await client.post(BASE, json={**create, "scope": "different"})).status_code == 409
+        assert (await client.get(f"{BASE}/{mandate}", params={**OWNER, "session_id": "other-chat"})).status_code == 404
+        assert (await client.get(f"{BASE}/{mandate}", params={**OWNER, "project_slug": "wrong"})).status_code == 404
+        ready = await _observed(client, mandate, lambda snap: snap["phase"] == "ready")
+        assert not ready["started"] and _remote_texts(mock_db) == []
+        assert "周五 16:00" in json.dumps(model.inputs[-1]["local_reads"], ensure_ascii=False)
+        draft = ready["draft"]
+        dest = f"{BASE}/{mandate}/actions"
+        assert (await client.post(dest, json={**OWNER, "session_id": "other-chat", "request_id": "wrong", "action": "start",
+                                             "expected_revision": ready["revision"], "draft_id": draft["id"]})).status_code == 404
+        assert (await client.post(dest, json={**OWNER, "request_id": "missing", "action": "start", "draft_id": draft["id"]})).status_code == 400
+        assert (await _action(client, {**ready, "revision": ready["revision"] + 1}, "start", "stale", draft_id=draft["id"])).status_code == 409
+        profile = {"name": "个人口吻", "traits": "简明", "samples": "收到。"}
+        trial = {"profile": profile, "trial": "时间方便吗"}
+        calls = len(model.inputs)
+        for _ in range(2):
+            assert (await _action(client, ready, "preview", "preview", **trial)).json() == {"text": "试说正文"}
+        assert len(model.inputs) == calls + 1
+        assert (await _action(client, ready, "preview", "preview", **{**trial, "trial": "另一句"})).status_code == 409
+        assert (await _action(client, ready, "distill", "distill", samples="好的，谢谢。")).json() == {"text": "简明礼貌"}
+        assert _remote_texts(mock_db) == []
+        changed = (await _action(client, ready, "edit", "edit-opening", draft_id=draft["id"], text="用户确认的首句")).json()
+        assert (await _action(client, ready, "start", "stale-edited", draft_id=draft["id"])).status_code == 409
+        opening = changed["draft"]
+        for _ in range(2):
+            assert (await _action(client, changed, "start", "go", draft_id=opening["id"], text=opening["text"])).status_code == 200
+        await _observed(client, mandate, lambda snap: snap["phase"] == "waiting")
+        assert _remote_texts(mock_db) == [opening["text"]]
+        for eid, text in [("one", "周五"), ("two", "16:00")]:
+            await service.shim.request("mock", "mock.inbound", {"binding_ref": BINDING["binding_ref"], "event_id": eid, "text": text})
+        pending = await _observed(client, mandate, lambda snap: snap["draft"] is not None and snap["draft"]["evidence"] == ["in:one", "in:two"])
+        assert pending["phase"] == "review" and _remote_texts(mock_db) == [opening["text"]]
+        updates = [frame for frame in owner_socket.frames if frame["event"] == "delegated_chat.updated"]
+        assert updates and all(frame["frame_session"] == OWNER["session_id"] and frame["mandate_id"] == mandate for frame in updates)
+        assert other_socket.frames == []
+    assert process.returncode == 0 and runtime.service() is None
+    with pytest.raises(ProcessLookupError):
+        os.kill(process.pid, 0)
+
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        current = await _observed(client, mandate, lambda snap: snap["phase"] == "review")
+        assert current["draft"]["id"] == pending["draft"]["id"]
+        drafted = current["draft"]
+        assert (await _action(client, current, "approve", "approve", draft_id=drafted["id"], text=drafted["text"])).status_code == 200
+        settled = await _observed(client, mandate, lambda snap: snap["phase"] == "waiting")
+        assert _remote_texts(mock_db) == [opening["text"], drafted["text"]]
+        assert [event["draft_id"] for event in settled["events"] if event["kind"] == "outgoing"] == [opening["id"], drafted["id"]]
+        assert drafted["id"] not in {event["draft_id"] for event in settled["events"] if event["kind"] == "draft_revoked"}
+        assert (await _action(client, settled, "take_over", "take")).json()["phase"] == "taken"
+        taken = (await client.get(f"{BASE}/{mandate}", params=OWNER)).json()
+        assert (await _action(client, taken, "resume", "resume")).status_code == 200
+        resumed = await _observed(client, mandate, lambda snap: snap["phase"] == "waiting")
+        for save_as in ("default", "contact"):
+            profile = {"name": save_as, "traits": "简洁", "samples": "好的"}
+            saved = await _action(client, resumed, "set_profile", save_as, profile=profile, save_as=save_as)
+            assert saved.status_code == 200
+            resumed = saved.json()
+        assert (await _action(client, resumed, "end", "end")).json()["phase"] == "finished"
+        tools = graph.build_all_tools(project_slug=OWNER["project_slug"], session_id=OWNER["session_id"])
+        prepare = next(tool for tool in tools if tool.name == "prepare_delegated_chat")
+        intent = {"contact": "王宁", "goal": "联系王宁", "scope": "只问时间"}
+        config = {"thread_id": OWNER["session_id"], "turn_id": "user-turn"}
+        rejected = await prepare.ainvoke(intent, config={"configurable": config})
+        assert "只能在本地普通会话" in rejected
+        result = await prepare.ainvoke(intent, config={
+            "configurable": {**config, "delegated_chat_owner_turn": True},
+        })
+        assert "已准备" in result
+        mandates = (await client.get(BASE, params=OWNER)).json()["mandates"]
+        assert len(mandates) == 2 and not mandates[-1]["started"]
+        assert mandates[-1]["profile"]["name"] == "contact"
+        assert _remote_texts(mock_db) == [opening["text"], drafted["text"]]
+        retired = mandates[-1]["id"]
+        assert (await client.post("/api/sessions/bulk", json={"ids": [OWNER["session_id"]], "action": "archive"})).json()["done"] == [OWNER["session_id"]]
+        assert (await client.get(f"{BASE}/{retired}", params=OWNER)).status_code == 404
+        assert (await client.post("/api/sessions/bulk", json={"ids": [OWNER["session_id"]], "action": "unarchive"})).status_code == 200
+        assert (await client.get(BASE, params=OWNER)).json() == {"mandates": []}
+        latest = (await client.post(BASE, json={**INTENT, "request_id": "after-archive"})).json()
+
+        class Checkpoint:
+            async def aget_state(self, config):
+                return SimpleNamespace(values={"messages": [HumanMessage(content="旧消息", id="old")]}, next=[])
+
+            async def aupdate_state(self, config, update, as_node):
+                assert update["messages"] == [RemoveMessage(id="old")]
+
+        await _clear_async_handler(session={**OWNER, "graph": Checkpoint()})
+        assert (await client.get(f"{BASE}/{latest['id']}", params=OWNER)).status_code == 404
+        assert (await client.get(BASE, params=OWNER)).json() == {"mandates": []}
+        expired_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        expired = await client.post(BASE, json={**INTENT, "request_id": "expired", "expires_at": expired_at})
+        assert expired.status_code == 400
+        latest = (await client.post(BASE, json={**INTENT, "request_id": "after-clear"})).json()
+        assert (await client.delete(f"/api/sessions/{OWNER['session_id']}?force=true")).status_code == 200
+        assert (await client.get(f"{BASE}/{latest['id']}", params=OWNER)).status_code == 404
+        assert _remote_texts(mock_db) == [opening["text"], drafted["text"]]
+
+        _seed_owner(OWNER["session_id"])
+        orphan = (await client.post(BASE, json={**INTENT, "request_id": "orphan"})).json()
+        _session_meta_remove(OWNER["project_slug"], OWNER["session_id"])
+
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        assert (await client.get(f"{BASE}/{orphan['id']}", params=OWNER)).status_code == 404
+        state = runtime.service().store.get(orphan["id"])
+        assert state["terminal"] == "finished" and state["owner_retired"] == "unavailable"
+        assert (await client.post(BASE, json={**INTENT, "request_id": "replacement"})).status_code == 200
+        assert _remote_texts(mock_db) == [opening["text"], drafted["text"]]
+
+
+def test_local_websocket_intent_prepares_without_sending(isolated_home, monkeypatch, patch_build_model):
+    mock_db = _configure_mock(isolated_home)
+    model = _Model()
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(model, "controlled"))
+    patch_build_model(ScriptedChatModel(scripts=[
+        script(tool_calls=[script_tool_call("prepare_delegated_chat", {
+            "contact": "王宁", "goal": "约评审", "scope": "只问时间",
+        })]),
+        script(text="请在委托卡确认首句。"),
+    ]))
+    with TestClient(server.app) as client:
+        response = client.post("/api/sessions", json={"project_slug": "default", "workspace": str(isolated_home)})
+        assert response.status_code == 200, response.text
+        sid = response.json()["id"]
+        with WSConversation(client, sid) as conv:
+            conv.invoke("帮我联系王宁约评审，只问时间。")
+            events = conv.recv_until("message.end", "error", "permission.request")
+            if events[-1]["event"] == "permission.request":
+                conv.respond_permission("allow")
+                events.extend(conv.recv_until("message.end", "error"))
+        assert events[-1]["event"] == "message.end", events
+        mandates = client.get(BASE, params={"project_slug": "default", "session_id": sid}).json()["mandates"]
+        assert len(mandates) == 1 and mandates[0]["goal"] == "约评审"
+        assert not mandates[0]["started"] and _remote_texts(mock_db) == []

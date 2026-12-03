@@ -1,0 +1,107 @@
+"""Assembly and owner policy for the desktop runtime's delegated chat service."""
+
+import asyncio
+
+from .. import paths
+from ..origin_guard import DEFAULT_ALLOWED_ORIGINS, LOOPBACK_ORIGIN_RE
+from ..session_meta import _session_meta_list
+
+_service = None
+
+
+def desktop_origin(origin: str | None) -> bool:
+    return origin is None or origin in DEFAULT_ALLOWED_ORIGINS or bool(LOOPBACK_ORIGIN_RE.fullmatch(origin))
+
+
+def owner_meta(project_slug: str, session_id: str) -> dict | None:
+    for value in (project_slug, session_id):
+        if not value or value in (".", "..") or "/" in value or "\\" in value or "\0" in value:
+            return None
+    return next((meta for meta in _session_meta_list(project_slug) if meta.get("id") == session_id), None)
+
+
+def owner_identity(project_slug: str, session_id: str) -> tuple | None:
+    meta = owner_meta(project_slug, session_id)
+    if (meta is None or meta.get("type") not in (None, "main") or any(meta.get(key) for key in (
+        "channel", "remote_peer", "parent_session_id", "subagent", "workflow_id", "archived", "exec_mount",
+    ))):
+        return None
+    return (meta.get("created"), meta.get("delegated_chat_generation"))
+
+
+async def _validate_resources(project_slug, session_id, selected):
+    from .coordinator import DelegatedChatError
+    from .turn_files import _authorized_path, _path, _workspace
+
+    context = {"project_slug": project_slug, "session_id": session_id, "resources": selected}
+
+    def validate():
+        try:
+            _, base, _ = _workspace(context)
+            paths = [_authorized_path(context, value) for value in selected]
+            if any(not path.is_file() or path != _path(base, value) for path, value in zip(paths, selected)):
+                raise PermissionError
+            return [str(path) for path in paths]
+        except (OSError, ValueError, RuntimeError) as error:
+            raise DelegatedChatError("Resource must be a selected file in the owner workspace") from error
+
+    return await asyncio.to_thread(validate)
+
+
+async def _notify(payload):
+    from ..server_shared import _push_session_event
+
+    if owner_identity(payload["project_slug"], payload["session_id"]) is not None:
+        await _push_session_event(payload["session_id"], payload["type"], payload)
+
+
+def service():
+    return _service
+
+
+async def start():
+    global _service
+    home = paths.home()
+    config = home / "delegated-chat-shims.json"
+    database = home / "delegated-chat.sqlite3"
+    if not config.exists() and not database.exists():
+        return
+
+    from .coordinator import DelegatedChatService
+    from .shim import ShimPool, _load_instances
+
+    if not database.exists() and not _load_instances(config):
+        return
+
+    from .turns import LocalTurnDriver
+
+    pool = ShimPool(config, lambda *args: instance.on_shim_event(*args),
+                    lambda *args: instance.on_shim_disconnect(*args),
+                    on_reconnect=lambda *args: instance.on_shim_reconnect(*args))
+    instance = DelegatedChatService(database, pool, LocalTurnDriver(), on_owner_event=_notify,
+                                    validate_resources=_validate_resources, owner_identity=owner_identity)
+    try:
+        await instance.start()
+    except BaseException:
+        await instance.close()
+        raise
+    _service = instance
+
+
+async def stop():
+    global _service
+    instance, _service = _service, None
+    if instance is not None:
+        await instance.close()
+
+
+def retire_owner(project_slug: str, session_id: str, reason: str):
+    from uuid import uuid4
+
+    from ..session_meta import _session_meta_patch
+
+    instance = service()
+    if reason != "deleted" and (instance is not None or (paths.home() / "delegated-chat.sqlite3").exists()):
+        _session_meta_patch(project_slug, session_id, {"delegated_chat_generation": uuid4().hex}, touch=False)
+    if instance is not None:
+        instance.retire_owner(project_slug, session_id, reason)

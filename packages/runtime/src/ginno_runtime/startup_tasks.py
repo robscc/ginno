@@ -697,6 +697,18 @@ def _task_lastwords_recover(handles: LifespanHandles) -> None:
 #: * shutdown 全表 — uvicorn timeout_graceful_shutdown=3s 才是真正的
 #:   关闭预算；执行器层加闸要么永不触发（>3s）要么抢跑 uvicorn 的
 #:   优雅收尾（<3s，误杀正常收尾），故整体不加。
+async def _task_delegated_chat_start(handles: LifespanHandles) -> None:
+    from .delegated_chat.runtime import start
+
+    await start()
+
+
+async def _task_delegated_chat_stop(handles: LifespanHandles) -> None:
+    from .delegated_chat.runtime import stop
+
+    await stop()
+
+
 STARTUP_TASKS: tuple[PhaseTask, ...] = (
     PhaseTask(
         name="ensure_layout",
@@ -957,6 +969,14 @@ STARTUP_TASKS: tuple[PhaseTask, ...] = (
         timeout_s=60.0,
         skip_when_settings_corrupt=True,
     ),
+    PhaseTask(
+        name="delegated_chat_start",
+        phase=PHASE_STARTUP,
+        depends_on=("refresh_session_metas",),
+        run=_task_delegated_chat_start,
+        timeout_s=15.0,
+        skip_when_settings_corrupt=True,
+    ),
 )
 
 
@@ -1075,6 +1095,11 @@ async def _task_mods_channel_shutdown(handles: LifespanHandles) -> None:
 #: 关闭任务表。**表序即执行序**，与 server.py 原 lifespan finally 段平铺
 #: 块 S-1..S-10 一一对应（见各任务体「原块 S-N」注释）。
 SHUTDOWN_TASKS: tuple[PhaseTask, ...] = (
+    PhaseTask(
+        name="delegated_chat_stop",
+        phase=PHASE_SHUTDOWN,
+        run=_task_delegated_chat_stop,
+    ),
     PhaseTask(
         name="lastwords_mark_shutdown",
         phase=PHASE_SHUTDOWN,

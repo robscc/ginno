@@ -132,9 +132,11 @@ STARTUP_SNAPSHOT: list[tuple[str, str, tuple[str, ...]]] = [
     ("devswap_watch", FAIL_ABORT, ()),
     ("shell_watch", FAIL_ABORT, ()),
     ("lastwords_recover", FAIL_ABORT, ()),
+    ("delegated_chat_start", FAIL_CONTINUE, ("refresh_session_metas",)),
 ]
 
 SHUTDOWN_SNAPSHOT: list[tuple[str, str, tuple[str, ...]]] = [
+    ("delegated_chat_stop", FAIL_CONTINUE, ()),
     ("lastwords_mark_shutdown", FAIL_CONTINUE, ()),
     ("cancel_background_tasks", FAIL_ABORT, ()),
     ("lastwords_write_signal", FAIL_CONTINUE, ()),
@@ -197,6 +199,7 @@ TIMEOUT_SNAPSHOT: dict[str, float] = {
     "scheduler_start": 60.0,
     "tasks_registry_start": 60.0,
     "lastwords_recover": 60.0,
+    "delegated_chat_start": 15.0,
 }
 
 #: 明确不加闸的任务白名单：name → 理由（startup_tasks.py 同款注释）。
@@ -211,6 +214,7 @@ UNTIMED_WHITELIST: dict[str, str] = {
     "shell_watch": "watchdog 型长驻 watcher，闸只会误杀；任务体仅 create_task",
     # shutdown 全表：uvicorn timeout_graceful_shutdown=3s 是真正的关闭
     # 预算；执行器层闸要么永不触发要么抢跑优雅收尾。
+    "delegated_chat_stop": "shim 自带 EOF 退出及进程回收保护",
     "lastwords_mark_shutdown": "shutdown 表整体不加闸（uvicorn 3s 窗口）",
     "cancel_background_tasks": "shutdown 表整体不加闸（uvicorn 3s 窗口）",
     "lastwords_write_signal": "shutdown 表整体不加闸（uvicorn 3s 窗口）",
@@ -369,7 +373,7 @@ async def test_real_async_tasks_have_live_gates():
         for t in st.STARTUP_TASKS
         if inspect.iscoroutinefunction(t.run)
     }
-    assert async_bodies == {"team_recovery", "requeue_pending_titles"}, (
+    assert async_bodies == {"team_recovery", "requeue_pending_titles", "delegated_chat_start"}, (
         "真实表 async 任务集变化：新 async 任务拥有可真实触发的闸，"
         "请同步本断言并复核其 timeout 档位"
     )

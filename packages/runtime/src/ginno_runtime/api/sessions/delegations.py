@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from ... import paths
 from ... import server_shared as shared
+from ...delegated_chat.runtime import retire_owner
 from ...goals import store as goal_store
 from ...server_shared import (
     _PENDING_KIND,
@@ -168,6 +169,7 @@ async def delete_session(
         cand = slug_dir.parent.parent.name
         if _session_meta_remove(cand, session_id):
             removed = True
+            retire_owner(cand, session_id, "deleted")
             slug = slug or cand
     from ...mcp.session import detach_scope
 
@@ -291,6 +293,8 @@ async def bulk_sessions(req: BulkSessionsRequest) -> dict:
         _session_meta_patch(
             slug, sid, {"archived": action == "archive", "archived_auto": False}, touch=False
         )
+        if action == "archive":
+            retire_owner(slug, sid, "archived")
         done.append(sid)
     _log.info(
         "sessions_bulk action=%s done=%d skipped=%d", action, len(done), len(skipped)
