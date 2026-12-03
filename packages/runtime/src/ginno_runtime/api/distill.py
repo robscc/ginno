@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from ginno_runtime import jsonx as json
 
 from .. import paths
+from ..lang import t
 from ..session_meta import _find_meta, _session_meta_patch
 
 router = APIRouter()
@@ -126,10 +127,8 @@ async def distill_session(session_id: str, req: DistillRequest) -> dict:
     meta, slug = found
     kind = (req.kind or "").strip()
     title = str(meta.get("title") or session_id)
-    messages = _messages(slug, session_id)
-    first_user, steps, tools = _collect(messages)
-
     if kind == "skill":
+        first_user, steps, tools = _collect(_messages(slug, session_id))
         name = _slug(title)
         target = paths.global_skills_dir() / name / "SKILL.md"
         if target.exists():
@@ -160,6 +159,7 @@ async def distill_session(session_id: str, req: DistillRequest) -> dict:
         from ..knowledge.config import load_knowledge_config
         from ..knowledge.documents import create_page, vault_id, within
         from ..knowledge.frontmatter import dump_frontmatter, split_frontmatter
+        from ..server_shared import turn_gate_busy
         from ..tools.builtin import _path_rw_lock
 
         cfg = load_knowledge_config()
@@ -170,13 +170,6 @@ async def distill_session(session_id: str, req: DistillRequest) -> dict:
                                              "error": "Configure a Raw directory in Knowledge settings."})
         prefix = f"{time.strftime('%Y-%m-%d')}-{_slug(title)}"
         target = raw / f"{prefix}-{session_id[:8]}.md"
-        conclusion = next((text for message in reversed(messages) if getattr(message, "type", "") == "ai"
-                           and (text := strip_citation_block(_text(message.content)).strip())), "")
-        frontmatter = dump_frontmatter({"title": title, "tags": ["distilled", "session"],
-                                        "source_session": session_id, "date": time.strftime("%Y-%m-%d")})
-        body = [f"# {title}", "", "## 问题", "", first_user or "（无首条用户消息）", "", "## 关键步骤", ""]
-        body += [f"{i}. `{step['name']}` — `{step['args']}`" for i, step in enumerate(steps[:20], 1)]
-        body += ["", "## 结论", "", conclusion or "（请补充可复用的结论。）", ""]
 
         def existing(path: Path) -> dict:
             return {"ok": True, "kind": "kb", "path": str(path), "page": path.relative_to(vault).as_posix(),
@@ -195,6 +188,32 @@ async def distill_session(session_id: str, req: DistillRequest) -> dict:
                     fields, _ = split_frontmatter(legacy.read_text(encoding="utf-8", errors="replace"))
                     if fields.get("source_session") == session_id:
                         return existing(legacy)
+                if target.is_file() and within(raw, target) == target:
+                    return existing(target)
+                # Streaming text can reach the client before the answer is checkpointed.
+                messages = [] if turn_gate_busy(session_id) else _messages(slug, session_id)
+                conclusion = next(
+                    (text for message in reversed(messages) if getattr(message, "type", "") == "ai"
+                     and (text := strip_citation_block(_text(message.content)).strip())),
+                    "",
+                )
+                if not conclusion:
+                    raise HTTPException(409, detail={
+                        "ok": False,
+                        "code": "answer_not_ready",
+                        "error": t(
+                            "Wait for the answer to finish before saving a raw draft.",
+                            "请等回答保存后再生成原始草稿。",
+                        ),
+                    })
+                first_user, steps, _ = _collect(messages)
+                frontmatter = dump_frontmatter({
+                    "title": title, "tags": ["distilled", "session"],
+                    "source_session": session_id, "date": time.strftime("%Y-%m-%d"),
+                })
+                body = [f"# {title}", "", "## 问题", "", first_user or "（无首条用户消息）", "", "## 关键步骤", ""]
+                body += [f"{i}. `{step['name']}` — `{step['args']}`" for i, step in enumerate(steps[:20], 1)]
+                body += ["", "## 结论", "", conclusion, ""]
                 create_page(target, frontmatter + "\n\n" + "\n".join(body))
             except FileExistsError:
                 if within(raw, target) == target:

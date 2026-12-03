@@ -102,6 +102,36 @@ def test_concurrent_wiki_saves_claim_one_revision(client, cfg_vault):
 
 
 
+def test_distill_does_not_write_a_draft_from_a_live_answer(client, create_session, ws_conv, cfg_vault):
+    import asyncio
+    from threading import Event
+
+    from ginno_runtime.testing.fake_model import ScriptedChatModel, script
+
+    release = Event()
+
+    class PausedModel(ScriptedChatModel):
+        async def _astream(self, *args, **kwargs):
+            async for chunk in super()._astream(*args, **kwargs):
+                yield chunk
+            assert await asyncio.to_thread(release.wait, 15), 'test did not release the model'
+
+    answer = 'Keep the evidence for 30 days.'
+    sid = create_session(PausedModel(scripts=[script(text=answer)]), title='Live retention guide')
+    with ws_conv(sid) as conv:
+        conv.invoke('How long should I keep the evidence?')
+        try:
+            event = conv.recv_until('token.delta', 'error')[-1]
+            assert event['event'] == 'token.delta' and event['content'] == answer
+            response = client.post(f'/api/sessions/{sid}/distill', json={'kind': 'kb'})
+            assert response.status_code == 409
+            assert response.json()['code'] == 'answer_not_ready'
+            assert list(cfg_vault.glob('Raw/*.md')) == []
+        finally:
+            release.set()
+        assert conv.recv_until('message.end', 'error')[-1]['event'] == 'message.end'
+
+
 def test_repeated_distill_preserves_edited_draft(client, create_session, ws_conv, cfg_vault):
     from ginno_runtime.testing.fake_model import ScriptedChatModel, script
 
