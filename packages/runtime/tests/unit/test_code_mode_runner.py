@@ -126,7 +126,7 @@ async def test_globals_reports_the_restriction_after_one_read():
     assert calls == [("read_file", "first.txt")]
 
 
-async def test_oversized_result_after_four_reads_keeps_the_data_for_a_zero_read_summary():
+async def test_oversized_result_after_four_reads_is_compacted_and_keeps_the_data_for_a_zero_read_summary():
     calls = []
     text = "结" * 1_500
     filenames = ["a.txt", "b.txt", "c.txt", "d.txt"]
@@ -136,19 +136,36 @@ async def test_oversized_result_after_four_reads_keeps_the_data_for_a_zero_read_
         return NativeToolResult(text, text)
 
     source = 'data = {path: tool("read_file", {"path": path}) for path in ' + repr(filenames) + '}\ndata'
-    failed = await cell(source, invoke=invoke)
-    assert failed["status"] == "error"
-    assert failed["header"]["innerCount"] == 4
-    assert await cell(source, authorize=unexpected) == failed
-    assert [step["status"] for step in details(failed)["innerCalls"]] == ["ok"] * 4
+    compacted = await cell(source, invoke=invoke)
+    assert compacted["status"] == "success"
+    assert compacted["header"]["innerCount"] == 4
+    assert await cell(source, authorize=unexpected) == compacted
+    assert [step["status"] for step in details(compacted)["innerCalls"]] == ["ok"] * 4
+    receipt = json.loads(compacted["content"])
+    assert set(receipt) == {"_ginno_truncated", "result"}
+    meta = receipt["_ginno_truncated"]
+    assert meta["tier"] == "strings" and meta["original_bytes"] > 16 * 1024
+    assert list(receipt["result"]) == filenames  # every path survives, only the bodies shrink
+    assert all(v.endswith("]") and v.startswith("结" * 1000) for v in receipt["result"].values())
+    assert len(compacted["content"].encode()) <= 16 * 1024
+    assert compacted["content"] == details(compacted)["result"]
     summary = await cell('{name: len(text) for name, text in data.items()}', outer_call_id="summary", authorize=unexpected)
     assert summary["status"] == "success"
     assert json.loads(summary["content"]) == dict.fromkeys(filenames, len(text))
     assert details(summary)["innerCalls"] == []
     assert calls == [("read_file", path) for path in filenames]
-    receipt = json.loads(failed["content"])
-    assert receipt["error"] == "result_too_large" and "16 KiB" in receipt["message"]
-    assert "saved" in receipt["message"] and failed["content"] == details(failed)["error"]
+
+
+async def test_oversized_single_string_keeps_head_and_the_full_variable():
+    result = await cell('data = "a" * 17000\ndata', outer_call_id="lone")
+    assert result["status"] == "success"
+    receipt = json.loads(result["content"])
+    assert receipt["_ginno_truncated"]["truncated_strings"] == 1
+    body = receipt["result"]
+    assert body.startswith("a" * 1000) and "...[+" in body
+    kept = len(body.split("...[+", 1)[0])
+    assert kept + int(body.split("[+", 1)[1].split(" ", 1)[0]) == 17000  # the stated loss is exact
+    assert json.loads((await cell("len(data)", authorize=unexpected))["content"]) == 17000
 
 
 async def test_oversized_snapshot_keeps_previous_variables_and_reports_the_result_limit(monkeypatch):
@@ -333,7 +350,7 @@ async def test_budget_terminal_and_denial_catchable():
     assert json.loads(result["content"])["error"] == "budget_exceeded"
     assert calls == ["read_file"] * 32
     result = await cell('"a" * 17000', outer_call_id="large")
-    assert json.loads(result["content"])["error"] == "result_too_large"
+    assert json.loads(result["content"])["_ginno_truncated"]["original_bytes"] > 17000
     result = await cell(
         'try:\n    tool("bash", {})\nexcept PermissionError:\n    x = "denied"\nx',
         outer_call_id="deny",

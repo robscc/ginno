@@ -11,6 +11,7 @@ import time
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
+from .compact import compact_result
 from .contract import MAX_RESULT
 from .monty_worker import resolve_worker
 from .store import (
@@ -653,11 +654,24 @@ async def _advance(cell, run, step, progress, vm, monty):
             raise oversized
         raise StopCell("budget_exceeded", "Code Mode interpreter snapshot exceeded 16 MiB.")
     if oversized is not None:
+        compacted = await asyncio.to_thread(
+            _compact_output, progress.output, MAX_RESULT, cell.max_result_chars
+        )
+        if compacted is not None:
+            return cell.finish(compacted, "success", idle=idle)
         return cell.finish(
             error_content("result_too_large", f"{_RESULT_LIMIT_MESSAGE} Variables were saved. Reuse them in the next cell."),
             "error", idle=idle,
         )
     return cell.finish(content, "success", idle=idle)
+
+
+def _compact_output(value, max_bytes: int, max_chars: int) -> str | None:
+    """Host-side, LLM-free shrinking of an oversized result; ``None`` keeps the old error."""
+    try:
+        return compact_result(value, max_bytes, max_chars)
+    except (ValueError, TypeError, RecursionError):
+        return None
 
 
 def derive_run_id(project_slug, session_id, assistant_message_id, outer_call_id) -> str:
