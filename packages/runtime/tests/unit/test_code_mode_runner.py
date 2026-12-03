@@ -242,6 +242,24 @@ async def test_scope_changes_revoke_heap_and_parked_approval():
     assert details(parked)["innerCalls"][0]["status"] == "stopped"
 
 
+async def test_task_environment_change_starts_empty_and_revokes_previous_approval():
+    await cell("prior_task = 91", scope_hash="task-a")
+    migrated = await cell("prior_task", outer_call_id="migrate", scope_hash="task-a", authority_hash="same-permissions")
+    assert json.loads(migrated["content"]) == 91
+    code = 'tool("read_file", {"path":"protected"})'
+    parked = await cell(code, outer_call_id="parked", authorize=ask,
+                        scope_hash="task-a", authority_hash="same-permissions")
+
+    new_task = await cell("40 + 2", outer_call_id="fresh", scope_hash="task-b", authority_hash="same-permissions")
+    assert new_task["status"] == "success" and json.loads(new_task["content"]) == 42
+    assert not approve(parked)
+    assert details(parked)["innerCalls"][0]["status"] == "stopped"
+    empty = await cell("prior_task", outer_call_id="verify", scope_hash="task-b", authority_hash="same-permissions")
+    assert json.loads(empty["content"])["error"] == "python_error"
+    changed = await cell("40 + 2", outer_call_id="changed", scope_hash="task-c", authority_hash="different-permissions")
+    assert json.loads(changed["content"])["error"] == "scope_changed"
+
+
 async def test_executor_loss_retires_stored_approval_and_heap(monkeypatch):
     await cell("secret = 91\nsecret")
     code = 'tool("read_file", {"path":"protected"})'

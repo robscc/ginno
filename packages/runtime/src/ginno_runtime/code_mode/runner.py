@@ -684,6 +684,7 @@ async def drive(
     outer_authorize=None,
     operation_scope=None,
     max_result_chars=0,
+    authority_hash=None,
 ):
     """Run or resume one stable parent invocation; release worker and lock on approval.
 
@@ -695,6 +696,8 @@ async def drive(
     run_id = derive_run_id(project_slug, session_id, assistant_message_id, outer_call_id)
     allowed = _TOOLS.intersection(allowed_names)
     scope_hash = fingerprint(encode([scope_hash, sorted(allowed)]).encode())
+    if authority_hash is not None:
+        authority_hash = fingerprint(encode([authority_hash, sorted(allowed)]).encode())
     if not executor_available():
         if os.name == "posix":
             async with _session_lock(project_slug, session_id):
@@ -728,6 +731,7 @@ async def drive(
                 code,
                 scope_hash,
                 timeout,
+                authority_hash=authority_hash,
             )
             cell = Cell(
                 ledger,

@@ -355,8 +355,9 @@ class Ledger:
         self.run_id = run_id
 
     def open_run(
-        self, assistant_id, outer_id, turn_id, code, effective_code, scope_hash, timeout_s=120
+        self, assistant_id, outer_id, turn_id, code, effective_code, scope_hash, timeout_s=120, *, authority_hash=None
     ):
+        scope_key = f"{scope_hash}:{authority_hash}" if authority_hash is not None else scope_hash
         with connection(self.project_slug, create=True, write=True) as db:
             session = db.execute(
                 "SELECT * FROM cm_session WHERE session_id = ?", (self.session_id,)
@@ -365,19 +366,25 @@ class Ledger:
             if session is None:
                 db.execute(
                     "INSERT INTO cm_session(session_id, generation, scope_hash, engine_tag) VALUES (?, ?, ?, ?)",
-                    (self.session_id, uuid4().hex, scope_hash, ENGINE_TAG),
+                    (self.session_id, uuid4().hex, scope_key, ENGINE_TAG),
                 )
-            elif session["scope_hash"] != scope_hash or session["engine_tag"] != ENGINE_TAG:
-                reset = (
-                    "scope_changed"
-                    if session["scope_hash"] != scope_hash
-                    else "snapshot_incompatible"
-                )
-                _retire_generation(db, self.session_id, reset)
-                db.execute(
-                    "UPDATE cm_session SET generation = ?, scope_hash = ?, engine_tag = ? WHERE session_id = ?",
-                    (uuid4().hex, scope_hash, ENGINE_TAG, self.session_id),
-                )
+            else:
+                old_scope, _, old_authority = session["scope_hash"].partition(":")
+                same_engine = session["engine_tag"] == ENGINE_TAG
+                if old_scope != scope_hash or not same_engine:
+                    reset = "scope_changed" if old_scope != scope_hash else "snapshot_incompatible"
+                    _retire_generation(db, self.session_id, reset)
+                    db.execute(
+                        "UPDATE cm_session SET generation = ?, scope_hash = ?, engine_tag = ? WHERE session_id = ?",
+                        (uuid4().hex, scope_key, ENGINE_TAG, self.session_id),
+                    )
+                    # A task environment change retires the heap and pending approvals.
+                    # A new invocation can start empty under the same authorization.
+                    if same_engine and authority_hash is not None and old_authority == authority_hash:
+                        reset = None
+                elif authority_hash is not None and not old_authority:
+                    # Backfill the split key of a legacy row with the same full scope.
+                    db.execute("UPDATE cm_session SET scope_hash = ? WHERE session_id = ?", (scope_key, self.session_id))
             session = db.execute(
                 "SELECT * FROM cm_session WHERE session_id = ?", (self.session_id,)
             ).fetchone()

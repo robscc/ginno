@@ -78,10 +78,12 @@ def test_write_then_bash_reconnect_and_history(client, create_session, ws_conv, 
 
     monkeypatch.setattr(builtin, "_atomic_write_text", count_write)
     events = []
+    turn_id = "code-mode-resume-fixture"
     with ws_conv(session_id) as conv:
-        conv.invoke("Write the failures and verify the number of lines.")
+        conv.send({"type": "invoke", "message": "Write the failures and verify the number of lines.", "turn_id": turn_id})
         gate = wait_for(conv, events, "permission.request")["permission.request"]
         assert gate["tool"] == "write_file" and gate["parentToolCallId"] == _PARENT
+        assert gate["turn_id"] == turn_id
         assert not summary.exists() and not checks.exists()
 
     # Exercise the actual restoration path, including fresh graph construction.
@@ -98,6 +100,7 @@ def test_write_then_bash_reconnect_and_history(client, create_session, ws_conv, 
         assert first["permission.ack"]["accepted"] is True
         shell_gate = first["permission.request"]
         assert shell_gate["tool"] == "bash" and shell_gate["runId"] == gate["runId"]
+        assert shell_gate["turn_id"] == turn_id
         assert shell_gate["innerCallId"] != gate["innerCallId"] and len(writes) == 1
         assert summary.read_text(encoding="utf-8") == "FAIL 甲\nFAIL 乙\n"
         assert not checks.exists()
@@ -110,6 +113,7 @@ def test_write_then_bash_reconnect_and_history(client, create_session, ws_conv, 
         send_decision(conv, shell_gate)
         final = wait_for(conv, events, "permission.ack", "message.end")
         assert final["permission.ack"]["accepted"] is True
+        assert final["message.end"]["turn_id"] == turn_id
 
     assert checks.read_text(encoding="utf-8").splitlines() == ["check"]
     assert len(writes) == 1
@@ -153,6 +157,8 @@ def test_session_environment_stays_masked_in_code_mode(client, patch_build_model
     patch_build_model(ScriptedChatModel(scripts=[
         script(tool_calls=[script_tool_call("repl", {"code": code}, _PARENT)]),
         script(text="Checked the shell environment."),
+        script(tool_calls=[script_tool_call("repl", {"code": code}, "new-task-bash")]),
+        script(text="Checked the next task's shell environment."),
     ]))
     response = client.post("/api/sessions", json={
         "project_slug": "default", "workspace": "", "agent_id": "dev", "env_passthrough": private,
@@ -173,6 +179,16 @@ def test_session_environment_stays_masked_in_code_mode(client, patch_build_model
     assert child["stdoutPreview"] == child["stderrPreview"] == "[redacted]"
     private_values = set(private.values()) | set(updated_env.values())
     assert all(value not in json.dumps(events) for value in private_values)
+
+    next_env = {**private, "MULTICA_TASK_ID": "fixture-third-task"}
+    assert client.post(f"/api/sessions/{session_id}/env/verify", json={"env_passthrough": next_env}).is_success
+    next_events = []
+    with ws_conv(session_id) as conv:
+        conv.invoke("Run a native shell for the next Multica task.")
+        wait_for(conv, next_events, "message.end")
+    [child] = [event for event in next_events if event["event"] == "repl.inner.end"]
+    assert probe.read_text() == next_env["MULTICA_TASK_ID"]
+    assert child["stdoutPreview"] == child["stderrPreview"] == "[redacted]"
     endpoint = f"/api/sessions/{session_id}/code-mode/runs/{child['runId']}"
     trace = client.get(endpoint)
     assert trace.is_success
