@@ -5,12 +5,14 @@
 懒加载 ``import anthropic``（链上 import httpx2）在 frozen 环境即炸
 ``PackageNotFoundError``，venv 里单测全绿防不住，``make smoke`` 的
 /api/health 也触不到（anthropic 是懒加载）。本用例对真 dist binary 起服务，
-经 HTTP 端点触发两条懒加载链：
+经 HTTP 端点触发懒加载：
 
 1. ``GET /api/connectors`` —— connectors registry + mods 路径
    （``mods/ops.py`` 的 ``version("ginno-runtime")`` 同款地雷）；
 2. ``POST /api/providers/anthropic/verify`` —— 触发 ``import anthropic``
-   → ``httpx2.__version__`` 元数据查询（事故主雷）。
+   → ``httpx2.__version__`` 元数据查询（事故主雷）；
+3. ``POST /api/connectors/wecom-bot/test`` —— 让打包版 WebSocket 客户端
+   与本机 SOCKS 探针握手，覆盖代理依赖缺失导致企业微信无法重连。
 
 verify 对无 key 环境返回业务失败（ok:false）是正常的——断言只钉
 「不因 import/元数据失败」：错误体不得含 PackageNotFoundError，HTTP 不得 500。
@@ -27,6 +29,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import _sidecar as sc
@@ -47,7 +50,15 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="module")
-def running_sidecar(tmp_path_factory):
+def socks_listener():
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        yield server
+
+
+@pytest.fixture(scope="module")
+def running_sidecar(tmp_path_factory, socks_listener):
     if not BIN.exists():
         pytest.skip("dist bundle 未构建（make runtime）")
     home = tmp_path_factory.mktemp("import-health-home")
@@ -84,6 +95,7 @@ def running_sidecar(tmp_path_factory):
         "GINNO_HOME": str(home),
         "GINNO_RUNTIME_PORT": str(port),
         "NO_PROXY": "127.0.0.1",
+        "WSS_PROXY": f"socks5h://127.0.0.1:{socks_listener.getsockname()[1]}",
     }
     base = f"http://127.0.0.1:{port}"
     log_path = home.parent / f"{home.name}.stderr.log"
@@ -118,8 +130,9 @@ def _get(base: str, path: str) -> tuple[int, str]:
         return e.code, e.read().decode("utf-8", "replace")
 
 
-def _post(base: str, path: str) -> tuple[int, str]:
-    req = urllib.request.Request(base + path, method="POST", data=b"{}")
+def _post(base: str, path: str, body: dict | None = None) -> tuple[int, str]:
+    req = urllib.request.Request(base + path, method="POST", data=json.dumps(body or {}).encode(),
+                                 headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read().decode("utf-8", "replace")
@@ -149,6 +162,27 @@ def test_anthropic_lazy_import_ok(sidecar):
         assert isinstance(d, dict)
     except Exception:
         pytest.fail(f"verify 响应非 JSON: {body[:200]}")
+
+
+def test_wecom_opens_socks_connection_from_frozen_bundle(sidecar, socks_listener):
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        response = worker.submit(_post, sidecar, "/api/connectors/wecom-bot/test",
+                                 {"bot_id": "fixture-bot", "secret": "fixture-secret"})
+        socks_listener.settimeout(6)
+        try:
+            conn, _ = socks_listener.accept()
+        except TimeoutError:
+            pytest.fail(f"Packaged Runtime did not reach the SOCKS proxy: {response.result(timeout=15)}")
+        with conn, conn.makefile("rb") as stream:
+            conn.settimeout(4)
+            assert stream.read(3) == b"\x05\x01\x00"
+            # Reject locally without forwarding traffic to the real WeCom service.
+            conn.sendall(b"\x05\xff")
+        code, body = response.result(timeout=15)
+    assert code == 200
+    result = json.loads(body)
+    assert result["ok"] is False
+    assert result["error"].startswith("ProxyError: "), result
 
 
 def test_duplicate_start_exits_before_reconciling_running_subagent(running_sidecar):
