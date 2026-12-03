@@ -36,6 +36,7 @@ from ... import sessions as sessions_mod
 from ...sessions import _first_agent_id, _start_goal_driver
 from ..engine import turn_error_fields
 from ...messages_ui import skill_display_text
+from ....delegated_chat.runtime import desktop_origin
 from ..turn import _run_stream
 from .handshake import WsConn, unknown_session_frame
 from .routing import handle_plan_deliveries, handle_plaza_route, handle_team_mention
@@ -412,6 +413,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                         # Other session sockets have no local composer bubble.
                         # The transcript deduplicates this echo by turn ID.
                         "echo_user": True,
+                        "delegated_chat_owner_turn": desktop_origin(ws.headers.get("origin")),
                     },
                 }
                 async with _turn_lock(session_id):

@@ -98,13 +98,14 @@ class DelegatedChatService:
 
     def __init__(self, db_path, shim, turn_driver, *, clock=None, on_owner_event=None,
                  validate_resources=None, quiet_seconds=2.0, typing_ttl=6.0,
-                 reconnect_seconds=2.0):
+                 reconnect_seconds=2.0, owner_identity=None):
         self.store = db_path if isinstance(db_path, DelegatedChatStore) else DelegatedChatStore(db_path)
         self.shim = shim
         self.turn_driver = turn_driver
         self.clock = clock or SystemClock()
         self.on_owner_event = on_owner_event
         self.validate_resources = validate_resources
+        self.owner_identity = owner_identity
         self.quiet_seconds = quiet_seconds
         self.typing_ttl = typing_ttl
         self.reconnect_seconds = reconnect_seconds
@@ -150,6 +151,7 @@ class DelegatedChatService:
                     delivery = self.store.delivery(state["active_send"])
                     if delivery["state"] == "dispatching":
                         self._settle(state, delivery, {"state": "unknown"})
+                self._retire_invalid_owner(state)
                 self._expire(state)
                 self.store.save(state)
         for state in states:
@@ -186,14 +188,57 @@ class DelegatedChatService:
     async def list_bindings(self):
         return await self.shim.list_bindings()
 
+    def _owner_token(self, project_slug, session_id):
+        if self.owner_identity is None:
+            return None
+        identity = self.owner_identity(project_slug, session_id)
+        if identity is None:
+            raise DelegatedChatNotFound("owner session not found")
+        return list(identity)
+
+    def _retire_invalid_owner(self, state):
+        if self.owner_identity is None or state.get("owner_retired"):
+            return False
+        try:
+            token = self._owner_token(state["project_slug"], state["session_id"])
+            if token == state.get("owner_token", token):
+                return False
+        except DelegatedChatNotFound:
+            pass
+        self._retire(state, "unavailable")
+        return True
+
+    def _retire(self, state, reason):
+        state["owner_retired"] = reason
+        if not state["terminal"]:
+            self._finish(state, "finished", "宿主会话已结束代聊")
+        self.store.save(state)
+
+    def retire_owner(self, project_slug, session_id, reason):
+        with self.store.transaction():
+            states = [state for state in self.store.list(project_slug, session_id)
+                      if not state.get("owner_retired")]
+            for state in states:
+                self._retire(state, reason)
+        for state in states:
+            self._changed(state)
+
+    def _owner_visible(self, state):
+        if state.get("owner_retired"):
+            return False
+        token = self._owner_token(state["project_slug"], state["session_id"])
+        return token == state.get("owner_token", token)
+
     def _owned(self, mandate_id, project_slug, session_id):
         state = self.store.get(mandate_id)
-        if not state or (state["project_slug"], state["session_id"]) != (project_slug, session_id):
+        if not state or (state["project_slug"], state["session_id"]) != (project_slug, session_id) or not self._owner_visible(state):
             raise DelegatedChatNotFound("mandate not found")
         return state
 
     async def list(self, project_slug, session_id):
-        return [self._snapshot(state) for state in self.store.list(project_slug, session_id)]
+        self._owner_token(project_slug, session_id)
+        return [self._snapshot(state) for state in self.store.list(project_slug, session_id)
+                if self._owner_visible(state)]
 
     async def get(self, mandate_id, project_slug, session_id):
         return self._snapshot(self._owned(mandate_id, project_slug, session_id))
@@ -204,6 +249,16 @@ class DelegatedChatService:
                   "revision", "draft", "question", "summary", "started", "pause_reason")
         snapshot = {key: state[key] for key in fields}
         snapshot["phase"] = self._phase(state)
+        now = self.clock.now()
+        wait_reason = None
+        if state["active_send"]:
+            wait_reason = "receipt"
+        elif state["draft"] and not (state["terminal"] or state["paused"]) and state["sync"] == "ready":
+            if (state["typing_until"] or 0) > now:
+                wait_reason = "typing"
+            elif self._quiet_at(state) > now:
+                wait_reason = "silence"
+        snapshot["wait_reason"] = wait_reason
         snapshot["events"] = self.store.events(state["id"])
         return snapshot
 
@@ -265,6 +320,7 @@ class DelegatedChatService:
         if not isinstance(scope, str):
             raise DelegatedChatError("scope must be text")
         _mode(mode)
+        token = self._owner_token(project_slug, session_id)
         namespace = json.dumps(["create", project_slug, session_id])
         fingerprint = _fingerprint([instance_id, binding_ref, goal, scope, mode, profile, resources, expires_at])
         async with self._lock((namespace, request_id)):
@@ -287,6 +343,8 @@ class DelegatedChatService:
             if deadline is not None and deadline <= now:
                 raise DelegatedChatError("mandate has already expired")
             with self.store.transaction():
+                if self._owner_token(project_slug, session_id) != token:
+                    raise DelegatedChatConflict("owner session has changed")
                 if self.store.bound(instance_id, binding_ref):
                     raise DelegatedChatConflict("binding already has an active mandate")
                 chosen = profile
@@ -301,7 +359,7 @@ class DelegatedChatService:
                     profile=_profile(chosen), resources=authorized, expires_at=expires_at, deadline=deadline,
                     revision=0, policy_rev=0, batch_id=_id(), in_seq=0, records=[], guidance=[], facts=[],
                     started=False, opened=False, paused=False, pause_reason=None, terminal=None, error=None,
-                    public_history=[],
+                    public_history=[], owner_token=token,
                     draft=None, approval=None, question=None, summary=None, finish_after_send=False,
                     cursor=head, sync="new", sync_generation=0, activity=now, typing_until=None,
                     needs_turn=True, turn_id=None, active_send=None, send_unknown=False,
@@ -322,11 +380,15 @@ class DelegatedChatService:
             if previous is not None:
                 return self._snapshot(self.store.get(mandate_id)) if previous is True else previous
             if action in ("preview", "distill"):
+                state = self._owned(mandate_id, project_slug, session_id)
+                if expected_revision is not None and expected_revision != state["revision"]:
+                    raise DelegatedChatConflict("mandate revision has changed")
                 if action == "preview":
                     value = await self.turn_driver.preview(self._context(state), _text(trial, "trial"),
                                                            _profile(profile) if profile is not None else state["profile"])
                 else:
                     value = await self.turn_driver.distill(_text(samples, "samples"))
+                self._owned(mandate_id, project_slug, session_id)
                 result = {"text": value}
                 with self.store.transaction():
                     self.store.save_request(mandate_id, request_id, fingerprint, result)
@@ -367,6 +429,7 @@ class DelegatedChatService:
                 raise DelegatedChatConflict("an active, matching draft is required")
             if action == "edit":
                 edited = _text(text, "text")
+                self._revoke_draft(state, "edit")
                 state["revision"] += 1
                 state["approval"] = None
                 state["draft"] = dict(draft, id=_id(), text=edited, revision=state["revision"], approved=False)
@@ -407,8 +470,14 @@ class DelegatedChatService:
         self._invalidate(state, policy=True,
                          rerun=bool(state["records"] or state["draft"] or state["turn_id"] or not state["opened"]))
 
-    @staticmethod
-    def _invalidate(state, *, policy=False, rerun=False):
+    def _revoke_draft(self, state, reason):
+        draft = state["draft"]
+        if draft is not None and state["active_send"] is None:
+            self._event(state, "draft_revoked", "草稿已作废", draft_id=draft["id"], reason=reason)
+
+    def _invalidate(self, state, *, policy=False, rerun=False, revoke=None):
+        if revoke or policy:
+            self._revoke_draft(state, revoke or "policy")
         state["revision"] += 1
         state["policy_rev"] += int(policy)
         if rerun:
@@ -484,6 +553,8 @@ class DelegatedChatService:
         now = self.clock.now()
         deadlines = [state["deadline"]] if state["deadline"] is not None else []
         if state["sync"] == "ready" and not state["paused"] and (state["draft"] or state["send_unknown"]):
+            if state["typing_until"] is not None and state["typing_until"] > now:
+                deadlines.append(state["typing_until"])
             quiet = self._quiet_at(state)
             if quiet > now:
                 deadlines.append(quiet)
@@ -504,6 +575,7 @@ class DelegatedChatService:
         if expired:
             self._changed(state)
         else:
+            self._notify(state)
             self._schedule(state)
 
     async def on_shim_disconnect(self, instance_id):
@@ -687,18 +759,22 @@ class DelegatedChatService:
             reason = "检测到本人手动发言" if author == "self_manual" else "检测到来源未确认的本人发言"
             self._pause(state, reason)
         elif author == "peer":
+            append = bool(state["draft"] or state["question"] or state["records"])
             self._event(state, "incoming", text, external_id=external_id, author=author)
             state["in_seq"] += 1
             state["records"].append({"event_id": external_id, "text": text, "author": author, "in_seq": state["in_seq"]})
             state.update(activity=self.clock.now(), error=None)
-            self._invalidate(state, rerun=True)
+            if append and not (state["turn_id"] or state["active_send"] or state["needs_turn"]):
+                self._event(state, "append", "收到补充，已安排合并重拟", ref_ids=[external_id])
+            self._invalidate(state, rerun=True, revoke="incoming")
 
     async def _drive(self, mandate_id):
         try:
             while self._started:
                 with self.store.transaction():
                     state = self.store.get(mandate_id)
-                    if self._expire(state):
+                    retired = self._retire_invalid_owner(state)
+                    if self._expire(state) or retired:
                         self.store.save(state)
                         self._notify(state)
                     if state["sync"] != "ready" or mandate_id in self._ingesting or self.store.has_gap(state):
@@ -784,13 +860,13 @@ class DelegatedChatService:
                 if state["sync"] != "ready" or self.store.has_gap(state):
                     state["needs_turn"] = True
                 else:
-                    self._apply_turn(state, turn_id, result, coverage, starting["revision"])
+                    self._apply_turn(state, turn_id, result, coverage, starting)
             self.store.save(state)
         self._notify(state)
 
-    def _apply_turn(self, state, turn_id, result, coverage, starting_revision):
+    def _apply_turn(self, state, turn_id, result, coverage, starting):
         if not isinstance(result, dict):
-            if state["revision"] != starting_revision:
+            if state["revision"] != starting["revision"]:
                 state["needs_turn"] = True
             else:
                 self._turn_error(state, turn_id)
@@ -801,9 +877,16 @@ class DelegatedChatService:
         if not well_formed or (revision, tuple(ids)) not in coverage:
             self._turn_error(state, turn_id)
             return
+        original_ids = set(self._record_ids(starting))
+        absorbed = [event_id for event_id in ids if event_id not in original_ids]
+        if absorbed:
+            self._event(state, "steering", "模型已吸收补充来信", ref_ids=absorbed, turn_id=turn_id)
         if revision != state["revision"] or list(ids) != self._record_ids(state):
             state["needs_turn"] = True
-            self._event(state, "turn", "本轮结束时有更新，已安排合并重拟", ref_ids=list(ids), turn_id=turn_id)
+            covered = set(ids)
+            self._event(state, "append", "本轮结束时有更新，已安排合并重拟",
+                        ref_ids=[event_id for event_id in self._record_ids(state) if event_id not in covered],
+                        turn_id=turn_id)
             return
         state["needs_turn"] = False
         action = result.get("action")
@@ -838,8 +921,16 @@ class DelegatedChatService:
         state["error"] = "代聊拟稿失败，请重新拟稿"
         self._event(state, "decision", state["error"], turn_id=turn_id)
 
+    def _owner_visible_for_send(self, state):
+        try:
+            return self._owner_visible(state)
+        except DelegatedChatNotFound:
+            return False
+
     def _can_submit(self, state, *, recovering=False):
         draft = state["draft"]
+        if not self._owner_visible_for_send(state):
+            return False
         if (state["terminal"] or state["paused"] or not state["started"] or state["error"] or not draft
                 or (state["opened"] and not state["records"])
                 or state["turn_id"] or state["needs_turn"] or (state["active_send"] and not recovering)
@@ -959,7 +1050,7 @@ class DelegatedChatService:
             unchanged = state["revision"] == delivery["revision"]
             self._invalidate(state, rerun=bool(state["records"]))
             self._event(state, "outgoing", delivery["text"], ref_ids=delivery["covered_ids"], send_key=key,
-                        external_id=remote_id, status="accepted")
+                        external_id=remote_id, status="accepted", draft_id=delivery["draft_id"])
             if delivery["finish"] and unchanged and not (state["terminal"] or state["paused"]):
                 self._finish(state, "finished", delivery["summary"])
         elif status == "failed_before_accept":

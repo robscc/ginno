@@ -1,0 +1,889 @@
+{
+ "_meta": {
+  "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
+  "endpoints": 5,
+  "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
+  "paths": 4,
+  "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
+  "router": "ginno_runtime.api.delegated_chat.router",
+  "source_module": "src/ginno_runtime/api/delegated_chat.py",
+  "stripped_prose": "summary/description/operationId/response description"
+ },
+ "components": {
+  "schemas": {
+   "Binding": {
+    "properties": {
+     "account_label": {
+      "title": "Account Label",
+      "type": "string"
+     },
+     "binding_ref": {
+      "title": "Binding Ref",
+      "type": "string"
+     },
+     "capabilities": {
+      "additionalProperties": {
+       "type": "boolean"
+      },
+      "title": "Capabilities",
+      "type": "object"
+     },
+     "instance_id": {
+      "title": "Instance Id",
+      "type": "string"
+     },
+     "peer_label": {
+      "title": "Peer Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "instance_id",
+     "binding_ref",
+     "account_label",
+     "peer_label",
+     "capabilities"
+    ],
+    "title": "Binding",
+    "type": "object"
+   },
+   "CreateMandate": {
+    "additionalProperties": false,
+    "properties": {
+     "binding_ref": {
+      "minLength": 1,
+      "title": "Binding Ref",
+      "type": "string"
+     },
+     "expires_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires At"
+     },
+     "goal": {
+      "minLength": 1,
+      "title": "Goal",
+      "type": "string"
+     },
+     "instance_id": {
+      "minLength": 1,
+      "title": "Instance Id",
+      "type": "string"
+     },
+     "mode": {
+      "default": "review",
+      "enum": [
+       "review",
+       "auto"
+      ],
+      "title": "Mode",
+      "type": "string"
+     },
+     "profile": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Profile"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "project_slug": {
+      "minLength": 1,
+      "title": "Project Slug",
+      "type": "string"
+     },
+     "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+     },
+     "resources": {
+      "items": {
+       "minLength": 1,
+       "type": "string"
+      },
+      "title": "Resources",
+      "type": "array"
+     },
+     "scope": {
+      "title": "Scope",
+      "type": "string"
+     },
+     "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project_slug",
+     "session_id",
+     "request_id",
+     "instance_id",
+     "binding_ref",
+     "goal",
+     "scope"
+    ],
+    "title": "CreateMandate",
+    "type": "object"
+   },
+   "Draft": {
+    "properties": {
+     "approved": {
+      "title": "Approved",
+      "type": "boolean"
+     },
+     "evidence": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Evidence",
+      "type": "array"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "reason": {
+      "title": "Reason",
+      "type": "string"
+     },
+     "revision": {
+      "title": "Revision",
+      "type": "integer"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "text",
+     "revision",
+     "reason",
+     "evidence",
+     "approved"
+    ],
+    "title": "Draft",
+    "type": "object"
+   },
+   "Event": {
+    "additionalProperties": true,
+    "properties": {
+     "kind": {
+      "title": "Kind",
+      "type": "string"
+     },
+     "seq": {
+      "title": "Seq",
+      "type": "integer"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "seq",
+     "kind",
+     "text"
+    ],
+    "title": "Event",
+    "type": "object"
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "title": "Detail",
+      "type": "array"
+     }
+    },
+    "title": "HTTPValidationError",
+    "type": "object"
+   },
+   "MandateAction": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "enum": [
+       "start",
+       "approve",
+       "guide",
+       "edit",
+       "regenerate",
+       "set_profile",
+       "preview",
+       "distill",
+       "take_over",
+       "resume",
+       "end",
+       "set_mode"
+      ],
+      "title": "Action",
+      "type": "string"
+     },
+     "draft_id": {
+      "anyOf": [
+       {
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Draft Id"
+     },
+     "expected_revision": {
+      "anyOf": [
+       {
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Revision"
+     },
+     "mode": {
+      "anyOf": [
+       {
+        "enum": [
+         "review",
+         "auto"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mode"
+     },
+     "profile": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Profile"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "project_slug": {
+      "minLength": 1,
+      "title": "Project Slug",
+      "type": "string"
+     },
+     "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+     },
+     "samples": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Samples"
+     },
+     "save_as": {
+      "anyOf": [
+       {
+        "enum": [
+         "contact",
+         "default"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Save As"
+     },
+     "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     },
+     "trial": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Trial"
+     }
+    },
+    "required": [
+     "project_slug",
+     "session_id",
+     "request_id",
+     "action"
+    ],
+    "title": "MandateAction",
+    "type": "object"
+   },
+   "Profile": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "samples": {
+      "title": "Samples",
+      "type": "string"
+     },
+     "traits": {
+      "title": "Traits",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "traits",
+     "samples"
+    ],
+    "title": "Profile",
+    "type": "object"
+   },
+   "Snapshot": {
+    "additionalProperties": false,
+    "properties": {
+     "account_label": {
+      "title": "Account Label",
+      "type": "string"
+     },
+     "binding_ref": {
+      "title": "Binding Ref",
+      "type": "string"
+     },
+     "draft": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Draft"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "events": {
+      "items": {
+       "$ref": "#/components/schemas/Event"
+      },
+      "title": "Events",
+      "type": "array"
+     },
+     "expires_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires At"
+     },
+     "goal": {
+      "title": "Goal",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "instance_id": {
+      "title": "Instance Id",
+      "type": "string"
+     },
+     "mode": {
+      "enum": [
+       "review",
+       "auto"
+      ],
+      "title": "Mode",
+      "type": "string"
+     },
+     "pause_reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pause Reason"
+     },
+     "peer_label": {
+      "title": "Peer Label",
+      "type": "string"
+     },
+     "phase": {
+      "enum": [
+       "preparing",
+       "ready",
+       "running",
+       "waiting",
+       "settling",
+       "review",
+       "decision",
+       "taken",
+       "unknown",
+       "finished",
+       "expired",
+       "error"
+      ],
+      "title": "Phase",
+      "type": "string"
+     },
+     "profile": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Profile"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "project_slug": {
+      "minLength": 1,
+      "title": "Project Slug",
+      "type": "string"
+     },
+     "question": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Question"
+     },
+     "resources": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Resources",
+      "type": "array"
+     },
+     "revision": {
+      "title": "Revision",
+      "type": "integer"
+     },
+     "scope": {
+      "title": "Scope",
+      "type": "string"
+     },
+     "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+     },
+     "started": {
+      "title": "Started",
+      "type": "boolean"
+     },
+     "summary": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Summary"
+     },
+     "wait_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "typing",
+         "silence",
+         "receipt"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Wait Reason"
+     }
+    },
+    "required": [
+     "project_slug",
+     "session_id",
+     "id",
+     "instance_id",
+     "binding_ref",
+     "account_label",
+     "peer_label",
+     "goal",
+     "scope",
+     "mode",
+     "profile",
+     "resources",
+     "expires_at",
+     "phase",
+     "revision",
+     "draft",
+     "question",
+     "summary",
+     "events",
+     "wait_reason",
+     "started",
+     "pause_reason"
+    ],
+    "title": "Snapshot",
+    "type": "object"
+   },
+   "ValidationError": {
+    "properties": {
+     "ctx": {
+      "title": "Context",
+      "type": "object"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "title": "Location",
+      "type": "array"
+     },
+     "msg": {
+      "title": "Message",
+      "type": "string"
+     },
+     "type": {
+      "title": "Error Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError",
+    "type": "object"
+   },
+   "_Bindings": {
+    "properties": {
+     "bindings": {
+      "items": {
+       "$ref": "#/components/schemas/Binding"
+      },
+      "title": "Bindings",
+      "type": "array"
+     }
+    },
+    "required": [
+     "bindings"
+    ],
+    "title": "_Bindings",
+    "type": "object"
+   },
+   "_Mandates": {
+    "properties": {
+     "mandates": {
+      "items": {
+       "$ref": "#/components/schemas/Snapshot"
+      },
+      "title": "Mandates",
+      "type": "array"
+     }
+    },
+    "required": [
+     "mandates"
+    ],
+    "title": "_Mandates",
+    "type": "object"
+   },
+   "_Trial": {
+    "properties": {
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "title": "_Trial",
+    "type": "object"
+   }
+  }
+ },
+ "paths": {
+  "/api/delegated-chat": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "project_slug",
+      "required": true,
+      "schema": {
+       "minLength": 1,
+       "title": "Project Slug",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "minLength": 1,
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_Mandates"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CreateMandate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Snapshot"
+        }
+       }
+      }
+     },
+     "400": {},
+     "403": {},
+     "404": {},
+     "409": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     },
+     "503": {}
+    }
+   }
+  },
+  "/api/delegated-chat/bindings": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_Bindings"
+        }
+       }
+      }
+     },
+     "403": {}
+    }
+   }
+  },
+  "/api/delegated-chat/{mandate_id}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "mandate_id",
+      "required": true,
+      "schema": {
+       "title": "Mandate Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "project_slug",
+      "required": true,
+      "schema": {
+       "minLength": 1,
+       "title": "Project Slug",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "minLength": 1,
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Snapshot"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/delegated-chat/{mandate_id}/actions": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "mandate_id",
+      "required": true,
+      "schema": {
+       "title": "Mandate Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MandateAction"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "anyOf": [
+          {
+           "$ref": "#/components/schemas/Snapshot"
+          },
+          {
+           "$ref": "#/components/schemas/_Trial"
+          }
+         ],
+         "title": "Response Mandate Action Api Delegated Chat  Mandate Id  Actions Post"
+        }
+       }
+      }
+     },
+     "400": {},
+     "403": {},
+     "404": {},
+     "409": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     },
+     "502": {}
+    }
+   }
+  }
+ }
+}

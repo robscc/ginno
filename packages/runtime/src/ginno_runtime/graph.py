@@ -832,6 +832,7 @@ def build_all_tools(
         tools += build_ask_tools(project_slug, session_id)
         return _SessionTools(tools, [tool.name for tool in tools], context_dirs, primary_path, None)
 
+    from .delegated_chat.owner_tool import build_owner_tools
     from .tools.a2a_tools import build_a2a_tools
     from .tools.browser_tools import build_browser_tools
     from .tools.code_mode_tools import build_code_mode_tools
@@ -889,6 +890,7 @@ def build_all_tools(
         + [render_widget, attach_ref]
         + ALL_TODO_TOOLS
         + goal_tools
+        + (build_owner_tools(project_slug, session_id) if project_slug and session_id else [])
         + ALL_WORKFLOW_TOOLS
         + ALL_WORKFLOW_DEV_TOOLS
         + ALL_ARTIFACT_TOOLS

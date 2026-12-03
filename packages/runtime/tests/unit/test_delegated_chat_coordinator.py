@@ -257,6 +257,12 @@ async def test_steer_then_append_replies_once_to_open_batch(runtime, mode):
         outgoing = [item for item in done["events"] if item["kind"] == "outgoing"][-1]
         assert outgoing["ref_ids"] == ["in:1", "in:2", "in:3"]
         assert outgoing["send_key"] == shim.sent[0]["send_key"]
+        deltas = [(event["kind"], event["ref_ids"]) for event in done["events"]
+                  if event["kind"] in ("steering", "append")]
+        assert deltas == [("steering", ["in:2"]), ("append", ["in:3"])]
+        revoked = [event for event in done["events"] if event["kind"] == "draft_revoked"]
+        assert [(event["draft_id"], event["reason"]) for event in revoked] == [(previous["draft"]["id"], "incoming")]
+        assert outgoing["draft_id"] == latest["draft"]["id"]
 
 
 async def test_late_steer_after_final_request_forces_one_append(runtime):
@@ -298,6 +304,7 @@ async def test_typing_extends_quiet_without_model_or_revision_change(runtime):
         assert len(driver.calls) == 1
         await shim.event(message(1, "几点？"))
         awaiting = await phase(service, mandate, "settling")
+        assert awaiting["wait_reason"] == "typing"
         clock.advance(1)
         await shim.event(typing)
         after_typing = await service.get(mandate["id"], **OWNER)
@@ -307,6 +314,7 @@ async def test_typing_extends_quiet_without_model_or_revision_change(runtime):
         await asyncio.sleep(0)
         assert len(shim.sent) == 1
         assert len(driver.calls) == 2
+        assert (await service.get(mandate["id"], **OWNER))["wait_reason"] == "silence"
         clock.advance(1)
         await phase(service, mandate, "waiting")
         assert len(shim.sent) == 2
@@ -675,6 +683,7 @@ async def test_late_message_lifts_owner_question_then_finish_waits_for_receipt(r
         await dispatched.wait()
         settling = await service.get(mandate["id"], **OWNER)
         assert settling["phase"] == "settling"
+        assert settling["wait_reason"] == "receipt"
         assert [item["text"] for item in settling["events"] if item["kind"] == "outgoing"] == ["首句"]
         receipt.set()
         finished = await phase(service, mandate, "finished")
@@ -827,6 +836,8 @@ async def test_policy_change_revokes_approval_before_submission(runtime):
         current = await phase(service, mandate, "review")
         assert driver.calls[-1]["guidance"] == ["只回答竹厅"]
         assert current["draft"]["id"] != old["draft"]["id"]
+        assert any(event["kind"] == "draft_revoked" and event["draft_id"] == old["draft"]["id"]
+                   and event["reason"] == "policy" for event in current["events"])
         assert not current["draft"]["approved"]
         assert len(shim.sent) == 1
         with pytest.raises(DelegatedChatConflict):

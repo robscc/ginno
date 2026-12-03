@@ -210,7 +210,11 @@ async def _clear_async_handler(
     except Exception:
         snap = None
     msgs = list((getattr(snap, "values", None) or {}).get("messages") or [])
+    from ..delegated_chat.runtime import retire_owner
+
     if not msgs:
+        if snap is not None and not getattr(snap, "next", None):
+            retire_owner(slug, sid, "cleared")
         return t("This session's context is already empty", "本会话上下文已经是空的")
     if getattr(snap, "next", None):
         # `next` 非空与 /compact 同理有两种含义（详见 /compact 处注释）：本进程
@@ -251,7 +255,8 @@ async def _clear_async_handler(
         {"messages": [RemoveMessage(id=m.id) for m in msgs]},
         as_node="agent",
     )
-    from ..server_shared import _push_global_event, _push_session_event
+    retire_owner(slug, sid, "cleared")
+    from ..server_shared import _push_session_event
 
     from ..context_activity import clear as clear_context_activity
 

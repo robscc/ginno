@@ -39,6 +39,7 @@ import pytest
 from ginno_runtime import server
 from ginno_runtime.api import code as code_api
 from ginno_runtime.api import config as config_api
+from ginno_runtime.api import delegated_chat as delegated_chat_api
 from ginno_runtime.api import sessions as sessions_api
 from ginno_runtime.api import tasks_counts as tasks_counts_api
 from ginno_runtime.api import tasks_overview as tasks_overview_api
@@ -322,6 +323,13 @@ def test_tasks_openapi_contract_snapshot() -> None:
     )
     assert meta["endpoints"] == 3, f"tasks 端点数漂移: {meta['endpoints']}"
     _assert_snapshot("tasks", contract, meta)
+
+
+def test_delegated_chat_openapi_contract_snapshot() -> None:
+    contract = _scoped_contract(delegated_chat_api.router)
+    meta = _meta("src/ginno_runtime/api/delegated_chat.py", "ginno_runtime.api.delegated_chat.router", contract)
+    assert meta["endpoints"] == 5
+    _assert_snapshot("delegated_chat", contract, meta)
 
 
 def test_foreign_prefix_paths_pinned() -> None:
