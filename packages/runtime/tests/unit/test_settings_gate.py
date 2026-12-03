@@ -50,6 +50,7 @@ CORRUPT_SKIP_SNAPSHOT = {
     "mcp_background_connect",  # 连外部 MCP 进程
     "scheduler_start",         # 定时执行 + 孤儿 running 自动续跑
     "tasks_registry_start",    # 后台任务恢复设施（detached 认领 + reaper）
+    "delegated_chat_start",    # 启动外部 shim 并恢复待处理的代聊投递
     "lastwords_recover",       # auto headless 续跑恢复
 }
 
