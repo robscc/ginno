@@ -399,7 +399,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         inner = {}
         scope_hash = None
         if code_mode is not None:
-            inner, scope_hash = code_mode.current(state, config)
+            inner, scope_hash, _ = code_mode.current(state, config)
             if inner and callable(getattr(model, "bind_tools", None)):
                 allowed = [tool for tool in allowed if tool.name != cm.REPL_NAME]
                 allowed.append(code_mode.repl)
@@ -1337,7 +1337,7 @@ class _CodeModeAuthority:
         self.native_schemas = {
             name: tool.tool_call_schema.model_json_schema() for name, tool in self.native_tools.items()
         }
-        self._last_scope: tuple[str, str] | None = None
+        self._last_scope: tuple[str, str, str] | None = None
         self.registered_location = self.location(self.workspace, self.mounts, self.primary)
 
     @staticmethod
@@ -1355,26 +1355,26 @@ class _CodeModeAuthority:
         cfg = (config or {}).get("configurable") or {}
         sid = str(cfg.get("thread_id") or "")
         if not sid or not cm.executor_available():
-            return {}, None
+            return {}, None, None
         if self.restrictions and not any(fnmatch.fnmatch(cm.REPL_NAME, p) for p in self.restrictions):
-            return {}, None
+            return {}, None, None
         agent = _resolve_agent(_turn_agent_id(state, config))
         extra = _skill_extra_allow(state)
         if not tool_allowed(agent, cm.REPL_NAME, extra):
-            return {}, None
+            return {}, None, None
         inner = {name: tool for name, tool in self.native_tools.items() if tool_allowed(agent, name, extra)}
         if not inner:
-            return {}, None
+            return {}, None, None
         live = _SESSIONS.get(sid) or {}
         if live.get("code_mode_enabled") is False:
-            return {}, None
+            return {}, None, None
         location = self.location(
             live.get("workspace") or self.workspace,
             live.get("context_dirs", self.mounts) or [],
             live.get("primary_path", self.primary),
         )
         if location != self.registered_location:
-            return {}, None
+            return {}, None, None
         doc = settings_store.load_doc()
         settings = doc.data
         from .tools.sandbox import sandbox_root
@@ -1405,12 +1405,13 @@ class _CodeModeAuthority:
         live_key = cm.fingerprint(scope)
         cached = self._last_scope
         if cached is not None and cached[0] == live_key:
-            return inner, cached[1]
-        # Keep the on-disk fingerprint compatible with existing heaps and approvals.
+            return inner, cached[1], cached[2]
+        # Keep the full fingerprint compatible with existing checkpoints.
         scope["tools"] = {name: self.native_schemas[name] for name in inner}
         digest = cm.fingerprint(scope)
-        self._last_scope = (live_key, digest)
-        return inner, digest
+        authority = cm.fingerprint({**scope, "session_env": None}) if shell_env else digest
+        self._last_scope = (live_key, digest, authority)
+        return inner, digest, authority
 
     def target_scope(self, name, args):
         cwd = Path(self.primary or self.workspace)
@@ -1449,11 +1450,11 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
     sid = str(cfg["thread_id"])
     granted = metadata["allowedNames"]
     scope_hash = metadata["scopeHash"]
-    tools, _ = authority.current(state, config)
+    tools, current_scope, authority_hash = authority.current(state, config)
     trusted_target = None
 
     def scope_current():
-        _, current = authority.current(state, config)
+        _, current, _ = authority.current(state, config)
         return current == scope_hash
 
     def operation_scope(name, args):
@@ -1504,6 +1505,7 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
         project_slug=project_slug, session_id=sid, assistant_message_id=ai.id,
         outer_call_id=tc["id"], origin_turn_id=metadata["originTurnId"],
         code=parsed.code, timeout_s=parsed.timeout_s, allowed_names=granted, scope_hash=scope_hash,
+        authority_hash=authority_hash if current_scope == scope_hash else None,
         authorize=authorize, invoke=invoke, emit=emit, scope_check=scope_current,
         outer_authorize=authorize_outer, operation_scope=operation_scope,
         max_result_chars=int(context_settings().get("tool_output_max_chars", 20000)),

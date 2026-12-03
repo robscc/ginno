@@ -378,6 +378,9 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
         **config,
         "configurable": {**config["configurable"], "agent_id": resume_agent},
     }
+    # An approval continues the same client-visible turn, with a fresh execution ID.
+    if has_approval_target(resume_value) and (ui_turn_id := shared._RUNNING_TURNS.get(session_id)):
+        resume_config["configurable"]["_ui_turn_id"] = ui_turn_id
     _TURN_STOP.setdefault(session_id, asyncio.Event())
     _resume_stop_evt = _TURN_STOP.get(session_id)
 
