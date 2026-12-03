@@ -2,7 +2,7 @@
 
 协议 v1 提案 · 2026-12-03 · 面向负责外部聊天工具接入的工程师
 
-Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 shim 要把它准确发出，告诉 Ginno 实际发生了什么，并把对方后续发言原样带回来。文末链接到仓库内的 Python 3 标准库参考实现，可在开发机独立启动。当前 Ginno 的代聊 shim 加载器仍属拟开发接口，本文的接口名、示例配置和错误码用于两端并行开发。
+Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 shim 要把它准确发出，告诉 Ginno 实际发生了什么，并把对方后续发言原样带回来。文末链接到仓库内的 Python 3 标准库参考实现，可在开发机独立启动。Ginno runtime 的 `ShimPool` 实现下述 v1 标准输入输出协议。
 
 配套文档：[代聊窗口技术方案](design/delegated-chat-window.md)。
 
@@ -18,14 +18,24 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 
 ## 2. 怎样被 Ginno 启动
 
-首版建议采用**本地子进程 + 双向标准输入输出**。宿主配置不透明的 `instance_id`、可执行程序的绝对路径和参数数组，通过 `exec` 启动。shim 可用 Python、Go、Rust 或 Node 开发。宿主可依照以下示例实现加载器。
+首版使用**本地子进程 + 双向标准输入输出**。宿主启动时从 `$GINNO_HOME/delegated-chat-shims.json` 读取配置。默认位置是 `~/.ginno/delegated-chat-shims.json`。配置文件缺失或 `instances` 为空数组时，绑定列表为空。修改配置后需重新启动宿主。
+
+`instance_id` 在配置中必须唯一，`command` 使用可执行程序的绝对路径，`args` 为字符串数组。宿主逐项传递参数并直接执行程序，不经 shell。只配置自己信任的本机程序。
 
 ```json
-{"instance_id":"demo-local","command":"/usr/bin/python3","args":["/path/to/mock_shim.py","--db","/path/to/shim-demo.sqlite3"]}
+{
+  "instances": [
+    {
+      "instance_id": "demo-local",
+      "command": "/usr/bin/python3",
+      "args": ["/path/to/mock_shim.py", "--db", "/path/to/shim-demo.sqlite3"]
+    }
+  ]
+}
 ```
 
-- stdin 接收宿主请求，stdout 只写 UTF-8 JSON Lines，每个对象单独一行且立即 flush。正文中的换行作为 JSON 字符串转义。诊断发到 stderr，默认记录请求 ID、错误码和耗时。
-- 每个进程连接先协商版本。请求 `id` 在一次连接内唯一，用来配对响应。重启后请求 ID 可以更换。业务发送键跨重启保持稳定。
+- stdin 接收宿主请求，stdout 只写 UTF-8 JSON Lines，每个对象单独一行且立即 flush。正文中的换行作为 JSON 字符串转义。Ginno 将子进程的 stderr 重定向到空设备。需要排障时，由 shim 自行记录脱敏的请求 ID、错误码和耗时。
+- 每个进程连接先协商版本。请求 `id` 在一次连接内唯一，用来配对响应。子进程意外退出后，宿主重启并重新握手，调用方根据持久游标恢复订阅。请求 ID 可以更换，业务发送键跨重启保持稳定。
 - 样例帧上限为 256 KiB，包含末尾换行。开发首版只传文本和短元数据。并发实现使用单一 stdout 写入队列，避免响应和事件相互插入字节。同一绑定按游标顺序交付。
 - 登录材料保存在 shim 侧适用的凭据存储中。窗口只获得显示标签及不透明引用。stdin 收到 EOF 表示宿主要关闭当前连接。停止接收新任务，保留已经落盘的事件与模糊回执，供下次查询或重放。
 
