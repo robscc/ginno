@@ -27,6 +27,8 @@ log = logging.getLogger("ginno.wecom")
 
 _ACK_TIMEOUT_S = 15.0
 _MAX_MISSED_PONG = 3
+# 环境里出现这些键之一即视为「用户显式配置了代理」（见 resolve_proxy）
+_PROXY_KEYS = ("wss", "ws", "https", "http", "socks", "all", "ftp")
 
 
 class WecomError(Exception):
@@ -82,10 +84,12 @@ class WecomClient:
         import websockets  # 延迟 import：与 PyInstaller 懒加载约定一致
 
         self._closed = False
-        # websockets 15：握手头走 additional_headers（UA 与其余出网请求统一）
+        # websockets 15：握手头走 additional_headers（UA 与其余出网请求统一）。
+        # proxy 不能交给库自动发现：见 resolve_proxy。
         self._ws = await websockets.connect(
             self.url, ping_interval=None, ping_timeout=None,
             additional_headers={"User-Agent": ginno_user_agent()},
+            proxy=resolve_proxy(self.url),
         )
         self._missed_pong = 0
         # recv 循环必须先于订阅 ack 的等待启动——否则没人读 socket，
@@ -250,6 +254,48 @@ class WecomClient:
                             exc_info=t.exception())
 
         task.add_done_callback(_done)
+
+
+def resolve_proxy(url: str) -> str | None:
+    """这条长连接该走的代理（``websockets.connect(proxy=...)`` 的实参）。
+
+    ``websockets`` 的自动发现基于 ``urllib.request.getproxies()``，而后者在
+    macOS 上是 ``getproxies_environment() or getproxies_macosx_sysconf()``：
+    环境里只要有**任意**代理变量就不再读系统代理。Ginno 的包初始化总会写入
+    ``no_proxy``/``NO_PROXY``（loopback bypass，2026-08-19 的 502 修复），于是
+    系统代理被整体屏蔽——需要代理的网络里，这条唯一依赖 OS 代理的长连接
+    退化成直连，握手超时、渠道永远停在「重连中」（2026-12-03）。
+
+    这里在「系统代理」语义下解析：用户显式的 ``wss/https`` 等环境变量仍然
+    优先；没有时才退回 macOS 系统配置。loopback 名单对公网主机无意义，
+    不参与判断。全局开关 ``use_system_proxy`` 关闭时直连。
+    """
+    import urllib.request
+    from urllib.request import getproxies_environment
+
+    from ... import providers
+
+    if not providers.use_system_proxy():
+        return None
+    proxies = getproxies_environment()
+    if not any(proxies.get(k) for k in _PROXY_KEYS):
+        # 环境里只有 no_proxy（包初始化种子）——读 macOS 系统代理
+        sysconf = getattr(urllib.request, "getproxies_macosx_sysconf", None)
+        proxies = sysconf() if sysconf else {}
+    return _route_for(url, proxies)
+
+
+def _route_for(url: str, proxies: dict[str, str]) -> str | None:
+    """按 RFC 6455 §4.1.2 的优先级从代理表里挑（与 websockets.uri.get_proxy 一致）。"""
+    schemes = ["wss", "socks", "https"] if url.lower().startswith("wss://") else \
+        ["ws", "socks", "https", "http"]
+    for scheme in schemes:
+        proxy = proxies.get(scheme)
+        if proxy:
+            if scheme == "socks" and proxy.startswith("http://"):
+                proxy = "socks5h://" + proxy[7:]
+            return proxy
+    return None
 
 
 async def probe_credentials(bot_id: str, secret: str) -> dict:
