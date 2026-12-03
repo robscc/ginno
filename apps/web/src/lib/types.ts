@@ -635,6 +635,7 @@ export interface FilePreview {
 
 // ---- knowledge base / LLMWiki ----
 export interface WikiSearchResult {
+  excerpt?: string;
   title: string;
   path: string;
   tags: string[];

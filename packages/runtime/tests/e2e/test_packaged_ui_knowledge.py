@@ -83,6 +83,7 @@ def test_library_import_previews_scope_and_retries_without_switching(knowledge_a
     expect(page.get_by_text('Imported and indexed 5 pages')).to_be_visible()
     assert _api(port, 'GET', '/api/kb/wiki/stats')['auto_inject'] is False
 
+    page.get_by_role('button', name='Manage library').click()
     page.get_by_role('button', name='Change folder').click()
     _preview_import(page, ns)
     expect(region).to_contain_text('Existing Wiki · Project/Wiki · 1 page')
@@ -163,8 +164,10 @@ def test_wiki_citations_open_by_identity_and_report_missing_page(knowledge_app):
     assert 'History' not in reads[-1]
     page.reload(wait_until='load')
     expect(page.get_by_text('Keep for 30 days.', exact=True)).to_be_visible()
-    open_session(page, port, sid)
-    sources.click()
+    page.get_by_role('button', name='Back to conversation').click()
+    expect(page.get_by_text('Retention is 30 days.', exact=True)).to_be_visible()
+    if sources.get_attribute('aria-expanded') != 'true':
+        sources.click()
     expect(page.get_by_text('Choose a version', exact=True)).to_be_visible()
     current.rename(vault / 'Wiki/Current/Moved.md')
     page.get_by_role('button', name='Retention rules', exact=True).click()
@@ -247,3 +250,92 @@ def test_distill_reopens_the_same_reviewed_raw_draft(knowledge_app):
     existing = distill().json()
     assert existing['ok'] and existing['reused'] and existing['path'] == new['path']
     assert raw.read_bytes() == reviewed
+
+def test_narrow_reader_restores_results_drafts_and_graph(knowledge_app):
+    page, port, tmp, _ = knowledge_app
+    root = tmp / 'notes'
+    original = '# Travel reimbursement\n\nFile reimbursement requests within ten days. [[Invoices]]'
+    current = _put(root, 'Wiki/Current/Travel.md', original)
+    _put(root, 'Wiki/Archive/Travel.md', '# Travel reimbursement\n\nLegacy reimbursement procedure.')
+    _put(root, 'Wiki/Invoices.md', '# Invoices\n\nAttach the original invoice. [[Wiki/Current/Travel]]')
+    assert _api(port, 'POST', '/api/kb/wiki/import', {'path': str(root)})['ok']
+    page.set_viewport_size({'width': 900, 'height': 800})
+    _open_kb(page, port)
+    search = page.get_by_role('textbox', name='Search', exact=True)
+    search.fill('reimbursement')
+    search.press('Enter')
+    hit = page.get_by_role('article').filter(has_text='Wiki / Current / Travel.md')
+    expect(hit.locator('mark').last).to_have_text('reimbursement')
+    expect(hit).to_contain_text('File reimbursement requests')
+    hit.get_by_role('button').click()
+    back = page.get_by_role('button', name='Back to list')
+    expect(back).to_be_in_viewport()
+    expect(search).to_be_hidden()
+    page.get_by_role('button', name='Edit', exact=True).click()
+    editor = page.get_by_role('textbox', name='Edit Markdown')
+    editor.fill('# Travel reimbursement\n\nMy local changes.')
+    expect(page.get_by_text('Draft saved locally.', exact=False)).to_be_visible()
+    assert current.read_text() == original
+    external = original + '\nReviewed in Obsidian.'
+    current.write_text(external, encoding='utf-8')
+    page.reload()
+    page.get_by_role('button', name='Resume draft').click()
+    expect(editor).to_have_value('# Travel reimbursement\n\nMy local changes.')
+    expect(page.get_by_role('button', name='Save', exact=True)).to_be_disabled()
+    expect(page.get_by_role('alert').filter(has_text='The file on disk changed')).to_be_visible()
+    back.click()
+    expect(search).to_have_value('reimbursement')
+    expect(hit.get_by_role('button')).to_have_attribute('aria-current', 'true')
+    hit.get_by_role('button').click()
+    page.get_by_role('button', name='Discard draft').click()
+    expect(page.get_by_role('button', name='Resume draft')).to_have_count(0)
+    assert current.read_text() == external
+    page.get_by_role('button', name='Show in graph').click()
+
+    graph = page.get_by_role('button', name=re.compile(r'^Graph \('))
+    expect(graph).to_have_attribute('aria-pressed', 'true')
+    node = page.get_by_role('button', name='Invoices', exact=True)
+    expect(node).to_be_visible()
+    canvas = node.locator('..')
+    expect(canvas.locator('line')).to_have_count(1)
+    # Exercise actual pointer gestures on the node, including a drag without opening.
+    circle = node.locator('circle')
+    circle.hover()
+    expect(canvas.locator('line')).to_have_attribute('stroke-opacity', '0.9')
+    box = circle.bounding_box()
+    x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x - 22, y + 14, steps=4)
+    page.mouse.up()
+    expect(page.get_by_role('button', name='Back to graph')).to_have_count(0)
+    circle.click()
+    graph_back = page.get_by_role('button', name='Back to graph')
+    expect(graph_back).to_be_in_viewport()
+    graph_back.click()
+    expect(node).to_have_attribute('aria-pressed', 'true')
+    expect(graph).to_have_attribute('aria-pressed', 'true')
+    page.set_viewport_size({'width': 1440, 'height': 900})
+    node.press('Enter')
+    expect(node).to_be_in_viewport()
+    expect(graph_back).to_be_in_viewport()
+
+
+def test_return_to_scrolled_note_list(knowledge_app):
+    page, port, tmp, _ = knowledge_app
+    vault = tmp / 'long-library'
+    for i in range(40):
+        _put(vault, f'Wiki/{i}.md', f'# Note {i}\n\nBody {i}')
+    assert _api(port, 'POST', '/api/kb/wiki/import', {'path': str(vault)})['indexed'] == 40
+    page.set_viewport_size({'width': 900, 'height': 800})
+    _open_kb(page, port)
+    last = page.get_by_role('button', name=re.compile(r'^Note \d+')).last
+    last.scroll_into_view_if_needed()
+    before = last.bounding_box()['y']
+    last.click()
+    back = page.get_by_role('button', name='Back to list')
+    expect(back).to_be_in_viewport()
+    back.click()
+    expect(last).to_be_focused()
+    expect(last).to_be_in_viewport()
+    assert abs(last.bounding_box()['y'] - before) < 2

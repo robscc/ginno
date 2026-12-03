@@ -13,6 +13,8 @@ def test_wiki_search(client, kb_vault):
     titles = [x["title"] for x in r["results"]]
     assert "LangGraph 权限节点" in titles
     assert "红烧肉做法" not in titles
+    permission = next(hit for hit in r["results"] if hit["title"] == "LangGraph 权限节点")
+    assert permission["excerpt"].startswith("权限节点按")
     # result shape
     first = r["results"][0]
     assert {"title", "path", "tags", "summary", "score", "matched_terms"} <= set(first)
