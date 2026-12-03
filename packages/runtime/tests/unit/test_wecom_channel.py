@@ -609,6 +609,105 @@ async def test_client_subscribe_rejects_credentials(monkeypatch):
         await client.connect_subscribe()
 
 
+# ---- 出站代理：系统代理须生效（2026-12-03 渠道「重连中」不恢复）--------------
+
+
+def _seed_loopback_only_env(monkeypatch):
+    """复刻包初始化后的环境：只有 no_proxy 种子，没有任何 *_PROXY 变量。"""
+    for key in ("http_proxy", "https_proxy", "ws_proxy", "wss_proxy",
+                "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "WS_PROXY",
+                "WSS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost,::1")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost,::1")
+
+
+def _capture_connect(monkeypatch):
+    """替换 websockets.connect，返回 (捕获到的 kwargs 列表, 假 ws)。"""
+    import ginno_runtime.channels.wecom.client as client_mod
+
+    captured: list[dict] = []
+
+    async def fake_connect(url, **kw):
+        captured.append(kw)
+        return _FakeWS()
+
+    monkeypatch.setattr("websockets.connect", fake_connect)
+    return captured
+
+
+def test_resolve_proxy_uses_system_proxy_when_only_no_proxy_seeded(monkeypatch):
+    """回归：包初始化写入 no_proxy 后 getproxies() 只剩 {'no': 'direct'}，
+    库自动发现 → 直连。系统代理（Clash 7890）必须被采用。"""
+    from ginno_runtime.channels.wecom.client import resolve_proxy
+
+    _seed_loopback_only_env(monkeypatch)
+    monkeypatch.setattr(
+        "urllib.request.getproxies_macosx_sysconf",
+        lambda: {"http": "http://127.0.0.1:7890",
+                 "https": "http://127.0.0.1:7890"}, raising=False)
+    # 前提：库的自动发现在此环境下确实失明（否则本测试没有覆盖到问题）
+    from urllib.request import getproxies
+    assert "https" not in getproxies()
+
+    assert resolve_proxy("wss://openws.work.weixin.qq.com") == "http://127.0.0.1:7890"
+
+
+def test_resolve_proxy_env_vars_still_win(monkeypatch):
+    """用户显式设置的 HTTPS_PROXY 优先于系统代理（与 httpx/curl 语义一致）。"""
+    from ginno_runtime.channels.wecom.client import resolve_proxy
+
+    _seed_loopback_only_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://10.0.0.2:3128")
+    monkeypatch.setattr(
+        "urllib.request.getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890"}, raising=False)
+    assert resolve_proxy("wss://openws.work.weixin.qq.com") == "http://10.0.0.2:3128"
+
+
+def test_resolve_proxy_off_switch_means_direct(monkeypatch):
+    """设置页「使用系统代理」关闭 → 直连（None），不读系统配置。"""
+    from ginno_runtime.channels.wecom import client as client_mod
+
+    _seed_loopback_only_env(monkeypatch)
+    monkeypatch.setattr("ginno_runtime.providers.use_system_proxy", lambda: False)
+    called = []
+    monkeypatch.setattr(
+        "urllib.request.getproxies_macosx_sysconf",
+        lambda: called.append(1) or {"https": "http://127.0.0.1:7890"}, raising=False)
+    assert client_mod.resolve_proxy("wss://openws.work.weixin.qq.com") is None
+    assert called == []
+
+
+def test_resolve_proxy_no_system_proxy_means_direct(monkeypatch):
+    """系统未配代理 → None（直连），不凭空造出代理。"""
+    from ginno_runtime.channels.wecom.client import resolve_proxy
+
+    _seed_loopback_only_env(monkeypatch)
+    monkeypatch.setattr("urllib.request.getproxies_macosx_sysconf", lambda: {}, raising=False)
+    assert resolve_proxy("wss://openws.work.weixin.qq.com") is None
+
+
+async def test_connect_subscribe_passes_resolved_proxy_to_websockets(monkeypatch):
+    """接线回归：connect_subscribe 必须把解析结果显式传给 websockets.connect
+    （漏传即回到库的自动发现 → 直连）。"""
+    import ginno_runtime.channels.wecom.client as client_mod
+
+    _seed_loopback_only_env(monkeypatch)
+    monkeypatch.setattr(
+        "urllib.request.getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890"}, raising=False)
+    captured = _capture_connect(monkeypatch)
+
+    client = client_mod.WecomClient("bot", "sec")
+    await client.connect_subscribe()
+    try:
+        assert len(captured) == 1
+        assert captured[0]["proxy"] == "http://127.0.0.1:7890"
+    finally:
+        await client.close()
+
+
 # ---------------------------------------------------------------- adapter 路由
 
 
