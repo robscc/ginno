@@ -402,14 +402,20 @@ def test_search_sessions_filters_and_paginates(client, patch_build_model):
 
 
 def test_bulk_archive_and_unarchive(client, patch_build_model):
+    from ginno_runtime.session_meta import _session_meta_patch
+
     patch_build_model(script(text="ok"))
-    a = _post_session(client).json()["id"]
+    session = _post_session(client).json()
+    a = session["id"]
     b = _post_session(client).json()["id"]
+    _session_meta_patch("default", a, {"archived": True, "archived_auto": True}, touch=False)
 
     r = client.post("/api/sessions/bulk", json={"action": "archive", "ids": [a, b]}).json()
     assert set(r["done"]) == {a, b} and r["skipped"] == []
     index = {m["id"]: m for m in json.loads(paths.session_index_path("default").read_text())}
     assert index[a]["archived"] is True and index[b]["archived"] is True
+    assert index[a]["archived_auto"] is False
+    assert index[a]["updated"] == session["updated"]
 
     r = client.post("/api/sessions/bulk", json={"action": "unarchive", "ids": [a]}).json()
     assert r["done"] == [a]

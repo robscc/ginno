@@ -411,7 +411,7 @@ const DISPATCH_TABLE: CaseSpec[] = [
       expect(refOf(b, "seenTurnStartRef")).toBe(true);
       const live = rows(b).find((m) => m.blocks.some((x) => x.kind === "turn_meta"));
       expect(live).toMatchObject({ agentId: "a1", turnId: "t1" });
-      expect(b.g.applySessionPatch).toHaveBeenCalledWith(SID, { updated: expect.any(Number) });
+      expect(b.g.applySessionPatch).toHaveBeenCalledWith(SID, { updated: expect.any(Number), archived: false });
       expect(rows(b).find((m) => m.id === "u1")).toMatchObject({ status: undefined });
     },
   },

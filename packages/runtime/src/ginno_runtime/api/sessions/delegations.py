@@ -289,7 +289,7 @@ async def bulk_sessions(req: BulkSessionsRequest) -> dict:
             done.append(sid)
             continue
         _session_meta_patch(
-            slug, sid, {"archived": action == "archive"}, touch=False
+            slug, sid, {"archived": action == "archive", "archived_auto": False}, touch=False
         )
         done.append(sid)
     _log.info(

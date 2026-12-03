@@ -3,9 +3,7 @@
 import { hiddenSessionIds } from "@/lib/sessionVisibility";
 import type { FolderEntry, SessionMeta, WorkflowRun } from "@/lib/types";
 
-// P1-1 自动归档：归档标记只有在该会话「新鲜度」过窗后才真正生效——7 天内有
-// 新活动（updated 被 turn 顶上去了）的会话即使服务端 archived 还是 true，也
-// 照常出现在正常分组里，等服务端回写 false。
+// 最近 7 天的时间分组窗口。自动归档的会话有新活动时也按这个窗口回到正常分组。
 export const SIDEBAR_ACTIVE_WINDOW = 7 * 86400;
 // 「一键归档」只碰超过 14 天没动静、且还没归档的非置顶会话。
 export const ARCHIVE_ALL_AFTER = 14 * 86400;
@@ -129,11 +127,11 @@ export function useSessionGrouping({
   // 显式置顶的会话独立成组，排在天分组之上，不受活动日分组影响。
   const pinnedSessions = sortedSessions.filter((s) => s.pinned);
   const unpinnedSessions = sortedSessions.filter((s) => !s.pinned);
-  // P1-1 自动归档：archived=true 且超过 7 天没活动才算归档；新 turn 会把
-  // updated 顶上来，于是它立刻回到正常分组（不必等服务端翻标记）。
+  // 手动归档立即生效。自动归档的会话在重新活跃后回到普通分组。
   const nowSec = Math.floor(Date.now() / 1000);
   const isArchived = (s: SessionMeta) =>
-    s.archived === true && nowSec - (s.updated ?? 0) > SIDEBAR_ACTIVE_WINDOW;
+    !s.pinned && s.archived === true &&
+    (s.archived_auto !== true || nowSec - (s.updated ?? 0) > SIDEBAR_ACTIVE_WINDOW);
   const activeUnpinned = unpinnedSessions.filter((s) => !isArchived(s));
   const archivedSessions = unpinnedSessions.filter(isArchived);
   // 归档区多选：普通行同样可勾选，但「恢复所选/删除所选」只针对归档子集。

@@ -230,9 +230,9 @@ export interface SessionMeta {
   workflow_id?: string | null;
   // 侧栏置顶（sidebar pin）：显式置顶的会话排在天分组之上。
   pinned?: boolean;
-  /** P1-1 自动归档：长期无活动且几乎没消息的一次性问答，收进折叠的归档区。
-   *  任何新 turn 都会把它置回 false。 */
+  /** 会话归档状态。新回合开始时由服务端恢复。 */
   archived?: boolean;
+  archived_auto?: boolean;
   // "quick" = created by the floating quick-chat window
   // (docs/floating-window-design.md §1.1); regular sessions omit the field.
   // "subagent" = a spawned child session (subagent-design.md §4.1); the parent

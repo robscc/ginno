@@ -21,11 +21,9 @@ export function onTurnStart(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // runtime 排在 turn lock 后面悬到 turn 结束才变成新 turn（2026-10-10
   // 子会话 steering 失效）。attemptSend 已置位时重复写无害。
   ctx.busyBySessionRef.current[sid] = true;
-  // Sidebar ordering (reactivated sessions float up): the runtime bumps
-  // `updated` on every invoke, but only this socket knows it happened —
-  // patch the store's copy so the day-group resort is live, not stale
-  // until the next full reload.
-  ctx.g.applySessionPatch(sid, { updated: Math.floor(Date.now() / 1000) });
+  // Fresh turns unarchive the session and bump its activity time in Runtime.
+  // Mirror both fields so it returns to the active sidebar group immediately.
+  ctx.g.applySessionPatch(sid, { updated: Math.floor(Date.now() / 1000), archived: false });
   // authoritative agent for this turn (server-resolved, never null).
   // The server echoes the turn_id we sent (or mints one); adopt it as the
   // bubble's trace UUID so it matches the sidecar logs exactly.
