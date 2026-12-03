@@ -673,6 +673,8 @@ def build_model(
     enable_search: bool | None = None,
     session_id: str | None = None,
     thinking_effort: str | None = None,
+    *,
+    max_retries: int = 6,
 ):
     """Return a LangChain chat model for the given provider id.
 
@@ -681,6 +683,8 @@ def build_model(
     协议映射成 thinking 参数(thinking-effort-design §3)——anthropic 出
     budget_tokens、responses 出 reasoning.effort、compat 按方言。
     Raises ValueError if the provider is unknown, disabled, or missing a key.
+    ``enable_search=False`` suppresses provider-side search. Set ``max_retries=0``
+    when the caller needs to rebuild request inputs for each retry.
 
     Test seam: when ``GINNO_FAKE_LLM`` is set, return a deterministic
     ScriptedChatModel (script from ``GINNO_FAKE_LLM_SCRIPTS``) instead of a real
@@ -780,7 +784,7 @@ def build_model(
             max_tokens=mt,
             streaming=True,
             timeout=_chat_timeout(cfg),
-            max_retries=6,
+            max_retries=max_retries,
             default_headers=default_headers,
         )
         # extra_body 透传（2026-11-04）：网关私有参数（如 enable_thinking、
@@ -812,7 +816,7 @@ def build_model(
                     int(chat_kwargs.get("max_tokens") or 0), budget + 4096
                 )
         m = _healing_chat_anthropic()(**chat_kwargs)
-        if server_web_search_on(cfg):
+        if enable_search is not False and server_web_search_on(cfg):
             m = _anthropic_with_server_search(m, cfg)
         return m
 
@@ -829,7 +833,7 @@ def build_model(
             temperature=None if codex else (temperature if temperature is not None else 0.7),
             streaming=True,
             timeout=_chat_timeout(cfg),
-            max_retries=6,
+            max_retries=max_retries,
             use_responses_api=True,
             image_generation_model=(
                 cfg.get("image_generation_model") or prov_mod.DEFAULT_IMAGE_GENERATION_MODEL
@@ -865,7 +869,7 @@ def build_model(
         temperature=None if codex else (temperature if temperature is not None else 0.7),
         streaming=True,
         timeout=_chat_timeout(cfg),
-        max_retries=6,
+        max_retries=max_retries,
     )
     if max_tokens:  # None(0=不传)不传——openai 协议不强制,端点自决
         chat_kw["max_tokens"] = max_tokens
