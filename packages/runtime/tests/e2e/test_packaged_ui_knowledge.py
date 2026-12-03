@@ -213,17 +213,27 @@ def test_distill_reopens_the_same_reviewed_raw_draft(knowledge_app):
     capture_socket(page)
     open_session(page, port, sid)
     wait_for_session_socket(page, sid, require_turn_state=True)
-    page.locator('textarea').fill('How long should I keep these?')
-    page.locator('textarea').press('Enter')
-    expect(page.get_by_text('Keep the records for 30 days.', exact=True)).to_be_visible()
 
     def distill():
         page.get_by_role('button', name='Distill to…', exact=True).click()
         with page.expect_response(lambda response: response.url.endswith('/distill')) as receipt:
             page.get_by_role('button', name=re.compile('^Save as a raw draft')).click()
-        return receipt.value.json()
+        return receipt.value
 
-    new = distill()
+    premature = distill()
+    assert premature.status == 409 and premature.json()['code'] == 'answer_not_ready'
+    expect(page.get_by_text('Wait for the answer to finish before saving a raw draft.', exact=True)).to_be_visible()
+    assert list((vault / 'Raw').glob('*.md')) == []
+
+    page.locator('textarea').fill('How long should I keep these?')
+    page.locator('textarea').press('Enter')
+    expect(page.get_by_text('Keep the records for 30 days.', exact=True)).to_be_visible()
+    page.wait_for_function('''async sid => {
+        const state = await (await fetch('/api/running')).json();
+        return state.ok && !state.sessions.some(session => session.id === sid);
+    }''', arg=sid, polling=100)
+
+    new = distill().json()
     assert new['ok'] and not new['reused']
     page.get_by_role('button', name='Open draft', exact=True).click()
     raw_status = page.get_by_text('Raw draft · awaiting compilation for search', exact=True)
@@ -234,6 +244,6 @@ def test_distill_reopens_the_same_reviewed_raw_draft(knowledge_app):
     reviewed = raw.read_bytes()
     page.get_by_role('button', name='Open source conversation', exact=True).click()
     expect(page.get_by_role('heading', name='Retention draft', exact=True)).to_be_visible()
-    existing = distill()
+    existing = distill().json()
     assert existing['ok'] and existing['reused'] and existing['path'] == new['path']
     assert raw.read_bytes() == reviewed
