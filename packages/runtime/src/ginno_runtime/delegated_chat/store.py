@@ -1,0 +1,173 @@
+"""Single-runtime SQLite ledger for delegated chat.
+
+A mandate's mutable state is a single aggregate. Its journal, protocol inbox,
+request outcomes and immutable delivery envelopes have independent keys.
+"""
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+
+def _encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+class DelegatedChatStore:
+    def __init__(self, path: str | Path):
+        self.path = path
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA synchronous = FULL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS mandates (
+                id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL,
+                instance TEXT NOT NULL, binding TEXT NOT NULL, held INTEGER NOT NULL,
+                value TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS held_binding ON mandates(instance, binding)
+                WHERE held = 1;
+            CREATE INDEX IF NOT EXISTS owner_mandates ON mandates(project, session);
+            CREATE TABLE IF NOT EXISTS events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, mandate TEXT NOT NULL, value TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS mandate_events ON events(mandate, seq);
+            CREATE TABLE IF NOT EXISTS inbox (
+                instance TEXT NOT NULL, binding TEXT NOT NULL, event_id TEXT NOT NULL,
+                mandate TEXT NOT NULL, cursor INTEGER NOT NULL, value TEXT NOT NULL,
+                PRIMARY KEY(instance, binding, event_id), UNIQUE(mandate, cursor)
+            );
+            CREATE TABLE IF NOT EXISTS requests (
+                namespace TEXT NOT NULL, id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                result TEXT NOT NULL, PRIMARY KEY(namespace, id)
+            );
+            CREATE TABLE IF NOT EXISTS profiles (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS drafts (
+                id TEXT PRIMARY KEY, mandate TEXT NOT NULL, value TEXT NOT NULL, approval TEXT
+            );
+            CREATE TABLE IF NOT EXISTS outbox (
+                send_key TEXT PRIMARY KEY, mandate TEXT NOT NULL, value TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS mandate_outbox ON outbox(mandate);
+        """)
+
+    @contextmanager
+    def transaction(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def insert(self, state):
+        self.db.execute(
+            "INSERT INTO mandates VALUES (?, ?, ?, ?, ?, 1, ?)",
+            (state["id"], state["project_slug"], state["session_id"], state["instance_id"],
+             state["binding_ref"], _encode(state)),
+        )
+
+    def save(self, state):
+        held = not state["terminal"] or state["active_send"] is not None
+        self.db.execute("UPDATE mandates SET value=?, held=? WHERE id=?",
+                        (_encode(state), held, state["id"]))
+
+    def _one(self, sql, args):
+        row = self.db.execute(sql, args).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def get(self, mandate_id):
+        return self._one("SELECT value FROM mandates WHERE id=?", (mandate_id,))
+
+    def bound(self, instance, binding):
+        return self._one("SELECT value FROM mandates WHERE instance=? AND binding=? AND held=1",
+                         (instance, binding))
+
+    def held(self):
+        rows = self.db.execute("SELECT value FROM mandates WHERE held=1")
+        return [json.loads(row[0]) for row in rows]
+
+    def list(self, project, session):
+        rows = self.db.execute("SELECT value FROM mandates WHERE project=? AND session=? ORDER BY rowid",
+                               (project, session))
+        return [json.loads(row[0]) for row in rows]
+
+    def event(self, mandate, kind, text, **details):
+        self.db.execute("INSERT INTO events(mandate, value) VALUES (?, ?)",
+                        (mandate, _encode({"kind": kind, "text": text, **details})))
+
+    def events(self, mandate, after=0):
+        rows = self.db.execute("SELECT seq, value FROM events WHERE mandate=? AND seq>? ORDER BY seq",
+                               (mandate, after))
+        return [{"seq": seq, **json.loads(value)} for seq, value in rows]
+
+    def record_frame(self, state, frame):
+        self.db.execute(
+            "INSERT OR IGNORE INTO inbox VALUES (?, ?, ?, ?, ?, ?)",
+            (state["instance_id"], state["binding_ref"], frame["event_id"],
+             state["id"], frame["cursor"], _encode(frame)),
+        )
+
+    def contiguous(self, state):
+        rows = self.db.execute("SELECT cursor, value FROM inbox WHERE mandate=? AND cursor>? ORDER BY cursor",
+                               (state["id"], state["cursor"]))
+        expected = state["cursor"] + 1
+        for cursor, value in rows:
+            if cursor != expected:
+                break
+            yield cursor, json.loads(value)
+            expected += 1
+
+    def has_gap(self, state):
+        return self.db.execute("SELECT 1 FROM inbox WHERE mandate=? AND cursor>? LIMIT 1",
+                               (state["id"], state["cursor"])).fetchone() is not None
+
+    def request(self, namespace, key):
+        row = self.db.execute("SELECT fingerprint, result FROM requests WHERE namespace=? AND id=?",
+                              (namespace, key)).fetchone()
+        return (row[0], json.loads(row[1])) if row else None
+
+    def save_request(self, namespace, key, fingerprint, result):
+        self.db.execute("INSERT INTO requests VALUES (?, ?, ?, ?)",
+                        (namespace, key, fingerprint, _encode(result)))
+
+    def profile(self, key):
+        return self._one("SELECT value FROM profiles WHERE key=?", (key,))
+
+    def save_profile(self, key, profile):
+        self.db.execute("INSERT INTO profiles VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, _encode(profile)))
+
+    def add_draft(self, mandate, draft):
+        self.db.execute("INSERT INTO drafts(id, mandate, value) VALUES (?, ?, ?)",
+                        (draft["id"], mandate, _encode(draft)))
+
+    def approve_draft(self, mandate, draft, approval):
+        # The insert also covers a draft persisted by an older coordinator.
+        self.db.execute("INSERT INTO drafts VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE "
+                        "SET approval=coalesce(drafts.approval, excluded.approval)",
+                        (draft["id"], mandate, _encode(dict(draft, approved=False)), _encode(approval)))
+
+    def delivery_by_remote(self, mandate, remote_id):
+        return self._one("SELECT value FROM outbox WHERE mandate=? AND json_extract(value, '$.remote_id')=?",
+                         (mandate, remote_id))
+
+    def delivery(self, key):
+        return self._one("SELECT value FROM outbox WHERE send_key=?", (key,))
+
+    def add_delivery(self, delivery):
+        self.db.execute("INSERT INTO outbox VALUES (?, ?, ?)",
+                        (delivery["send_key"], delivery["mandate_id"], _encode(delivery)))
+
+    def save_delivery(self, delivery):
+        self.db.execute("UPDATE outbox SET value=? WHERE send_key=?",
+                        (_encode(delivery), delivery["send_key"]))

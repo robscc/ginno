@@ -1,0 +1,836 @@
+import asyncio
+from contextlib import asynccontextmanager
+
+import pytest
+
+from ginno_runtime.delegated_chat import (
+    DelegatedChatConflict,
+    DelegatedChatError,
+    DelegatedChatNotFound,
+    DelegatedChatService,
+)
+
+pytestmark = pytest.mark.unit
+OWNER = {"project_slug": "project", "session_id": "owner"}
+BINDING = {"instance_id": "shim", "binding_ref": "account:chat"}
+
+
+class Clock:
+    def __init__(self):
+        self.time = 100.0
+        self.sleepers = {}
+
+    def now(self):
+        return self.time
+
+    async def sleep(self, seconds):
+        if seconds <= 0:
+            return
+        waiter = asyncio.get_running_loop().create_future()
+        self.sleepers[waiter] = self.time + seconds
+        try:
+            await waiter
+        finally:
+            self.sleepers.pop(waiter)
+
+    def advance(self, seconds):
+        self.time += seconds
+        for waiter, deadline in self.sleepers.items():
+            if deadline <= self.time and not waiter.done():
+                waiter.set_result(None)
+
+
+class Shim:
+    def __init__(self):
+        self.requests = []
+        self.sent = []
+        self.caps = {"replay": True, "typing": True}
+        self.head = 0
+        self.replay = []
+        self.submit = None
+        self.lookup = {"state": "unknown"}
+        self.auto_ready = True
+
+    async def start(self):
+        pass
+
+    async def close(self):
+        pass
+
+    async def list_bindings(self):
+        return [dict(BINDING, account_label="账号", peer_label="王宁")]
+
+    def capabilities(self, instance):
+        assert instance == BINDING["instance_id"]
+        return self.caps
+
+    async def request(self, instance, method, params):
+        assert instance == BINDING["instance_id"]
+        assert params["binding_ref"] == BINDING["binding_ref"]
+        assert not self.service.store.db.in_transaction
+        self.requests.append((method, params))
+        if method == "sync.head":
+            return {"cursor": self.head}
+        if method == "sync.open":
+            for frame in self.replay:
+                if frame["cursor"] > params["after"]:
+                    await self.event(frame)
+            if self.auto_ready:
+                await self.event({"name": "sync.ready", "data": {"through": self.head}})
+            return {"head": self.head}
+        if method == "sync.ack":
+            state = self.service.store.bound(instance, params["binding_ref"])
+            assert state["cursor"] == params["cursor"]
+            return {"acked": params["cursor"]}
+        if method == "send.submit":
+            self.sent.append(params)
+            if self.submit:
+                return await self.submit(params)
+            return {"state": "accepted", "remote_id": f"remote:{len(self.sent)}"}
+        assert method == "send.lookup"
+        return self.lookup
+
+    async def event(self, frame, instance=BINDING["instance_id"]):
+        if "cursor" in frame and instance == BINDING["instance_id"]:
+            self.head = max(self.head, frame["cursor"])
+        await self.service.on_shim_event(instance, {"binding_ref": BINDING["binding_ref"], **frame})
+
+
+def message(cursor, text, *, author="peer", **details):
+    return {"name": "message", "event_id": f"in:{cursor}", "cursor": cursor,
+            "data": {"author": author, "text": text, **details}}
+
+
+def candidate(context, text=None, **fields):
+    ids = [record["event_id"] for record in context["records"]]
+    return {"action": "reply", "text": text or " + ".join(ids) or "首句", "evidence": ids,
+            "covered_ids": ids, "covered_revision": context["revision"], **fields}
+
+
+class Driver:
+    def __init__(self):
+        self.calls = []
+        self.previews = []
+        self.distills = []
+        self.runner = None
+
+    async def run(self, context, refresh, emit):
+        self.calls.append(context)
+        if self.runner:
+            return await self.runner(context, refresh, emit)
+        return candidate(await refresh())
+
+    async def preview(self, context, trial, profile):
+        self.previews.append((context, trial, profile))
+        return "试说"
+
+    async def distill(self, samples):
+        self.distills.append(samples)
+        return "提炼"
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    clock, shim, driver, events = Clock(), Shim(), Driver(), []
+
+    @asynccontextmanager
+    async def running(**options):
+        service = DelegatedChatService(tmp_path / "delegate.sqlite3", shim, driver, clock=clock,
+                                       on_owner_event=events.append, **options)
+        shim.service = service
+        async with service.lifespan():
+            yield service
+
+    return running, clock, shim, driver, events
+
+
+async def until(check):
+    for _ in range(100):
+        if value := await check():
+            return value
+        await asyncio.sleep(0)
+    pytest.fail("background work did not reach the expected state")
+
+
+async def phase(service, snapshot, name):
+    async def check():
+        current = await service.get(snapshot["id"], **OWNER)
+        return current if current["phase"] == name else None
+    return await until(check)
+
+
+async def create(service, **overrides):
+    fields = dict(OWNER, **BINDING, request_id="create", goal="确认评审", scope="只谈时间和地点")
+    return await service.create(**(fields | overrides))
+
+
+async def act(service, snapshot, action, key=None, **fields):
+    return await service.action(snapshot["id"], **OWNER, request_id=key or action, action=action, **fields)
+
+
+def draft_fields(snapshot):
+    return {"expected_revision": snapshot["revision"], "draft_id": snapshot["draft"]["id"],
+            "text": snapshot["draft"]["text"]}
+
+
+async def test_create_opening_draft_requires_explicit_start(runtime):
+    running, clock, shim, driver, events = runtime
+    async with running() as service:
+        opening = await create(service, mode="auto")
+        ready = await phase(service, opening, "ready")
+        assert [method for method, _ in shim.requests] == ["sync.head", "sync.open"]
+        assert len(driver.calls) == 1
+        assert driver.calls[0]["records"] == []
+        assert driver.calls[0]["opening"] is True
+        clock.advance(10)
+        assert shim.sent == []
+        await act(service, ready, "start", **draft_fields(ready))
+        waiting = await phase(service, ready, "waiting")
+        assert [item["text"] for item in shim.sent] == ["首句"]
+        assert [item["text"] for item in waiting["events"] if item["kind"] == "outgoing"] == ["首句"]
+        assert events and all(item == {**OWNER, "type": "delegated_chat.updated",
+                                       "mandate_id": opening["id"]} for item in events)
+
+
+async def opened(runtime, service, mode="review", **options):
+    _, clock, _, _, _ = runtime
+    ready = await phase(service, await create(service, mode=mode, **options), "ready")
+    await act(service, ready, "start", **draft_fields(ready))
+    clock.advance(2)
+    return await phase(service, ready, "waiting")
+
+
+@pytest.mark.parametrize("mode", ["review", "auto"])
+async def test_steer_then_append_replies_once_to_open_batch(runtime, mode):
+    running, clock, shim, driver, _ = runtime
+    queried, steered, release_tools, release_append = (asyncio.Event() for _ in range(4))
+    seen = []
+
+    async def turn(context, refresh, emit):
+        if not queried.is_set():
+            seen.append(await refresh())
+            queried.set()
+            await release_tools.wait()
+            await emit("tool", "授权日程：服务端 16:00，竹厅")
+            updated = await refresh()
+            seen.append(updated)
+            steered.set()
+            return candidate(updated, "服务端 16:00")
+        await release_append.wait()
+        updated = await refresh()
+        seen.append(updated)
+        return candidate(updated, "服务端周五 16:00，在竹厅。")
+
+    async with running() as service:
+        mandate = await opened(runtime, service, mode)
+        shim.sent.clear()
+        driver.runner = turn
+        await shim.event(message(1, "客户端几点？"))
+        await queried.wait()
+        await shim.event(message(2, "是服务端。"))
+        release_tools.set()
+        await steered.wait()
+        previous = await phase(service, mandate, "review" if mode == "review" else "settling")
+        if mode == "review":
+            await act(service, previous, "approve", "early", **draft_fields(previous))
+        await shim.event(message(3, "会议室在哪？"))
+        assert shim.sent == []
+        if mode == "review":
+            with pytest.raises(DelegatedChatConflict):
+                await act(service, previous, "approve", "stale", **draft_fields(previous))
+            replay = await act(service, previous, "approve", "early", **draft_fields(previous))
+            assert not replay["draft"]
+        release_append.set()
+        latest = await phase(service, mandate, "review" if mode == "review" else "settling")
+        if mode == "review":
+            await asyncio.gather(act(service, latest, "approve", "approved", **draft_fields(latest)),
+                                 act(service, latest, "approve", "approved", **draft_fields(latest)),
+                                 act(service, latest, "approve", "second-click", **draft_fields(latest)))
+        clock.advance(2)
+        done = await phase(service, mandate, "waiting")
+        assert len(driver.calls) == 3
+        assert [len(call["records"]) for call in seen] == [1, 2, 3]
+        assert [record["text"] for record in seen[-1]["records"]] == ["客户端几点？", "是服务端。", "会议室在哪？"]
+        assert seen[-1]["facts"] == ["授权日程：服务端 16:00，竹厅"]
+        assert len({call["execution_id"] for call in driver.calls}) == 1
+        assert [item["text"] for item in shim.sent] == ["服务端周五 16:00，在竹厅。"]
+        outgoing = [item for item in done["events"] if item["kind"] == "outgoing"][-1]
+        assert outgoing["ref_ids"] == ["in:1", "in:2", "in:3"]
+        assert outgoing["send_key"] == shim.sent[0]["send_key"]
+
+
+async def test_late_steer_after_final_request_forces_one_append(runtime):
+    running, clock, shim, driver, _ = runtime
+    final_request, allow_finish = asyncio.Event(), asyncio.Event()
+
+    async def turn(context, refresh, emit):
+        snapshot = await refresh()
+        if not final_request.is_set():
+            final_request.set()
+            await allow_finish.wait()
+            return candidate(snapshot, "旧稿")
+        return candidate(snapshot, "合并稿")
+
+    async with running() as service:
+        mandate = await opened(runtime, service, "auto")
+        driver.runner = turn
+        await shim.event(message(1, "问题一"))
+        await final_request.wait()
+        await shim.event(message(2, "问题二"))
+        await shim.event(message(3, "问题三"))
+        clock.advance(10)
+        assert len(shim.sent) == 1
+        allow_finish.set()
+        waiting = await phase(service, mandate, "waiting")
+        assert [item["text"] for item in shim.sent] == ["首句", "合并稿"]
+        assert [len(call["records"]) for call in driver.calls] == [0, 1, 3]
+        assert waiting["events"][-1]["ref_ids"] == ["in:1", "in:2", "in:3"]
+
+
+async def test_typing_extends_quiet_without_model_or_revision_change(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service, "auto")
+        typing = {"name": "typing", "data": {"active": True, "ttl_ms": 6000}}
+        await shim.event(typing)
+        clock.advance(1)
+        await shim.event(typing)
+        assert len(driver.calls) == 1
+        await shim.event(message(1, "几点？"))
+        awaiting = await phase(service, mandate, "settling")
+        clock.advance(1)
+        await shim.event(typing)
+        after_typing = await service.get(mandate["id"], **OWNER)
+        assert after_typing["revision"] == awaiting["revision"]
+        assert after_typing["draft"] == awaiting["draft"]
+        clock.advance(7)
+        await asyncio.sleep(0)
+        assert len(shim.sent) == 1
+        assert len(driver.calls) == 2
+        clock.advance(1)
+        await phase(service, mandate, "waiting")
+        assert len(shim.sent) == 2
+        assert len(driver.calls) == 2
+
+
+@pytest.mark.parametrize("author", ["self_manual", "self_unknown"])
+async def test_self_message_pauses_during_turn_and_resume_replays(runtime, author):
+    running, clock, shim, driver, _ = runtime
+    in_turn, release_turn = asyncio.Event(), asyncio.Event()
+
+    async def turn(context, refresh, emit):
+        snapshot = await refresh()
+        if not in_turn.is_set():
+            in_turn.set()
+            await release_turn.wait()
+        return candidate(snapshot)
+
+    async with running() as service:
+        mandate = await opened(runtime, service, "auto")
+        driver.runner = turn
+        await shim.event(message(1, "几点？"))
+        await in_turn.wait()
+        await shim.event(message(2, "我已经接手", author=author))
+        await phase(service, mandate, "taken")
+        await shim.event(message(3, "也请确认房间。"))
+        clock.advance(20)
+        release_turn.set()
+        assert len(shim.sent) == 1
+        assert len(driver.calls) == 2
+        await act(service, mandate, "resume")
+        awaiting = await phase(service, mandate, "waiting")
+        assert [item["text"] for item in shim.sent] == ["首句", "in:1 + in:3"]
+        assert [item["author"] for item in awaiting["events"] if item["kind"] == "self"] == [author]
+        assert [params["after"] for method, params in shim.requests if method == "sync.open"] == [0, 3]
+
+
+async def test_expiry_while_paused_releases_binding_and_never_reopens(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service, expires_at=110)
+        await shim.event(message(1, "问题"))
+        review = await phase(service, mandate, "review")
+        await act(service, review, "approve", **draft_fields(review))
+        await act(service, mandate, "take_over")
+        clock.advance(8)
+        expired = await phase(service, mandate, "expired")
+        assert not expired["draft"]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, expired, "resume")
+        await shim.event(message(2, "过期后到达"))
+        assert len(shim.sent) == 1
+        assert len(driver.calls) == 2
+        replacement = await create(service, request_id="replacement")
+        assert replacement["id"] != expired["id"]
+
+
+async def test_inbox_contiguous_ack_account_guard_and_echo_dedup(runtime):
+    running, _, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        await shim.event(message(1, "冒充来信"), instance="another-account")
+        await shim.event(message(2, "后一个"))
+        assert [method for method, _ in shim.requests].count("sync.ack") == 0
+        assert len(driver.calls) == 1
+        await shim.event(message(1, "前一个"))
+        review = await phase(service, mandate, "review")
+        await shim.event(message(1, "重复"))
+        await shim.event(message(3, "首句", author="self_echo", remote_id="remote:1"))
+        await shim.event({"name": "send.receipt", "cursor": 4, "event_id": "receipt-4",
+                          "data": {"send_key": shim.sent[0]["send_key"], "state": "unknown"}})
+        current = await service.get(mandate["id"], **OWNER)
+        assert current["revision"] == review["revision"]
+        assert current["draft"] == review["draft"]
+        assert len(driver.calls) == 2
+        assert [item["text"] for item in current["events"] if item["kind"] == "incoming"] == ["前一个", "后一个"]
+        assert [params["cursor"] for method, params in shim.requests if method == "sync.ack"] == [2, 2, 3, 4]
+        assert [item["text"] for item in current["events"] if item["kind"] == "outgoing"] == ["首句"]
+
+
+async def test_scope_profiles_preview_and_edit_exact_body(runtime, tmp_path):
+    running, clock, shim, driver, _ = runtime
+    resource = tmp_path.resolve() / "agenda.txt"
+    resource.write_text("议程")
+    approved_paths = []
+
+    async def validate(project, session, paths):
+        approved_paths.append((project, session, paths))
+        return [str(resource)] if paths == ["agenda.txt"] else []
+
+    local = {"name": "本次", "traits": "简明", "samples": "时间？"}
+    contact = {**local, "name": "联系人"}
+    default = {**local, "name": "默认"}
+    alternate = {**BINDING, "binding_ref": "account:other", "account_label": "账号", "peer_label": "另一个人"}
+    shim.list_bindings = lambda: asyncio.sleep(0, result=[dict(BINDING, account_label="账号", peer_label="王宁"),
+                                                          alternate])
+    request = shim.request
+
+    async def shim_request(instance, method, params):
+        if params["binding_ref"] == alternate["binding_ref"] and method == "sync.head":
+            return {"cursor": 0}
+        return await request(instance, method, params)
+
+    shim.request = shim_request
+    async with running(validate_resources=validate) as service:
+        with pytest.raises(DelegatedChatError):
+            await create(service, resources=["forbidden.txt"])
+        ready = await phase(service, await create(service, profile=local, resources=["agenda.txt"]), "ready")
+        assert approved_paths[-1] == (OWNER["project_slug"], OWNER["session_id"], ["agenda.txt"])
+        assert driver.calls[0]["resources"] == [str(resource)]
+        assert driver.calls[0]["scope"] == "只谈时间和地点"
+        assert driver.calls[0]["profile"] == local
+        with pytest.raises(DelegatedChatNotFound):
+            await service.get(ready["id"], OWNER["project_slug"], "imposter")
+        with pytest.raises(DelegatedChatConflict):
+            await create(service, request_id="other-owner", session_id="imposter")
+        with pytest.raises(DelegatedChatConflict):
+            await create(service, goal="换个任务")
+        assert (await create(service, profile=local, resources=["agenda.txt"]))["id"] == ready["id"]
+        trial = {"trial": "几点？", "profile": contact}
+        assert await act(service, ready, "preview", **trial) == {"text": "试说"}
+        assert await act(service, ready, "preview", **trial) == {"text": "试说"}
+        assert await act(service, ready, "distill", samples=local["samples"]) == {"text": "提炼"}
+        assert driver.distills == [local["samples"]]
+        assert len(driver.previews) == 1 and driver.previews[0][1:] == ("几点？", contact)
+        assert len(driver.calls) == 1 and shim.sent == []
+        await act(service, ready, "set_profile", "default", profile=default, save_as="default")
+        await act(service, ready, "set_profile", "contact", profile=contact, save_as="contact")
+        current = await phase(service, ready, "ready")
+        assert current["profile"] == driver.calls[-1]["profile"] == contact
+        body = "  周五开会？\n竹厅。  "
+        edited = await act(service, current, "edit", **(draft_fields(current) | {"text": body}))
+        assert edited["draft"]["id"] != current["draft"]["id"]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, edited, "start", "wrong", **(draft_fields(edited) | {"text": body.strip()}))
+        clock.advance(2)
+        await act(service, edited, "start", **draft_fields(edited))
+        await phase(service, ready, "waiting")
+        assert [item["text"] for item in shim.sent] == [body]
+        await act(service, ready, "end")
+        same_peer = await create(service, request_id="contact-profile")
+        other_peer = await create(service, request_id="default-profile", binding_ref=alternate["binding_ref"])
+        assert same_peer["profile"] == contact
+        assert other_peer["profile"] == default
+
+
+@pytest.mark.parametrize("outcome", ["no-capability", "lookup-only", "lookup-accepted", "idempotent"])
+async def test_restart_during_dispatch_reconciles_without_blind_resend(runtime, outcome):
+    running, clock, shim, driver, _ = runtime
+    dispatched = asyncio.Event()
+    if outcome in ("lookup-only", "lookup-accepted", "idempotent"):
+        shim.caps["send_lookup"] = True
+    if outcome == "idempotent":
+        shim.caps["send_idempotency"] = True
+    if outcome == "lookup-accepted":
+        shim.lookup = {"state": "accepted", "remote_id": "already-accepted"}
+
+    async def crash_after_handoff(params):
+        delivery = shim.service.store.delivery(params["send_key"])
+        assert delivery["state"] == "dispatching"
+        dispatched.set()
+        await asyncio.Future()
+
+    shim.submit = crash_after_handoff
+    async with running() as service:
+        ready = await phase(service, await create(service), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await dispatched.wait()
+        original = shim.sent[0].copy()
+        assert not any(item["kind"] == "outgoing" for item in (await service.get(ready["id"], **OWNER))["events"])
+        # Exercise reading an aggregate written without the optional defaults.
+        state = service.store.get(ready["id"])
+        del state["opened"], state["sync_generation"]
+        with service.store.transaction():
+            service.store.save(state)
+
+    shim.submit = None
+    async with running() as restarted:
+        status = "waiting" if outcome in ("lookup-accepted", "idempotent") else "unknown"
+        if outcome == "idempotent":
+            clock.advance(2)
+            # The attempt waits for the new connection's local quiet window.
+        if outcome == "lookup-only":
+            async def lookup_finished():
+                delivery = restarted.store.delivery(original["send_key"])
+                return "lookup_epoch" in delivery and ready["id"] not in restarted._jobs
+            await until(lookup_finished)
+        current = await phase(restarted, ready, status)
+        assert [frame for frame in shim.sent] == [original] * (2 if outcome == "idempotent" else 1)
+        lookups = [params for method, params in shim.requests if method == "send.lookup"]
+        envelope = {key: original[key] for key in ("send_key", "binding_ref")}
+        assert lookups == ([] if outcome == "no-capability" else [envelope])
+        outgoing = [item for item in current["events"] if item["kind"] == "outgoing"]
+        assert len(outgoing) == (1 if status == "waiting" else 0)
+        assert len(driver.calls) == 1
+        assert (await restarted.list(**OWNER)) == [current]
+        assert restarted.store.get(current["id"])["execution_id"] == driver.calls[0]["execution_id"]
+
+
+async def test_replay_new_later_message_blocks_even_idempotent_retry(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service, "auto")
+        shim.caps.update(send_idempotency=True, send_lookup=True)
+        await shim.event(message(1, "先问第一件事"))
+        await phase(service, mandate, "settling")
+
+        async def unknown(params):
+            assert not service.store.db.in_transaction
+            await shim.event(message(2, "又问第二件事"))
+            return {"state": "unknown"}
+
+        shim.submit = unknown
+        clock.advance(2)
+        await phase(service, mandate, "unknown")
+        assert len(shim.sent) == 2
+        original = shim.sent[-1]
+        await service.on_shim_disconnect("shim")
+        shim.replay = [message(1, "先问第一件事"), message(2, "又问第二件事"), message(3, "再问第三件事")]
+        shim.head = 3
+        shim.lookup = {"state": "accepted", "remote_id": "found-remote"}
+        shim.submit = None
+        await service.on_shim_reconnect("shim")
+        after_lookup = await phase(service, mandate, "settling")
+        assert after_lookup["draft"]["covered_ids"] == ["in:2", "in:3"]
+        assert len(shim.sent) == 2
+        assert [params["after"] for method, params in shim.requests if method == "sync.open"] == [0, 2]
+        assert [params["send_key"] for method, params in shim.requests if method == "send.lookup"] == [
+            original["send_key"], original["send_key"],
+        ]
+        clock.advance(2)
+        await phase(service, mandate, "waiting")
+        assert [item["text"] for item in shim.sent] == ["首句", "in:1", "in:2 + in:3"]
+        assert [len(call["records"]) for call in driver.calls] == [0, 1, 2]
+
+
+async def test_restart_without_replay_pauses_and_terminal_remains_closed(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service, "auto")
+        await shim.event(message(1, "尚未回答"))
+        await phase(service, mandate, "settling")
+
+    shim.caps["replay"] = False
+    async with running() as service:
+        taken = await phase(service, mandate, "taken")
+        clock.advance(10)
+        assert len(shim.sent) == 1
+        assert len(driver.calls) == 2
+        assert "离线" in taken["pause_reason"]
+        await act(service, mandate, "end")
+
+    async with running() as service:
+        finished = await phase(service, mandate, "finished")
+        await shim.event(message(2, "已经结束"))
+        assert await service.get(finished["id"], **OWNER) == finished
+        assert len(shim.sent) == 1
+
+
+async def test_failed_before_accept_keeps_batch_and_regenerate_mints_key(runtime):
+    running, clock, shim, driver, _ = runtime
+
+    async def refused(params):
+        await shim.event(message(2, "后来追加"))
+        return {"state": "failed_before_accept"}
+
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        await shim.event(message(1, "最早的问题"))
+        old = await phase(service, mandate, "review")
+        shim.submit = refused
+        await act(service, old, "approve", "before-fail", **draft_fields(old))
+        clock.advance(2)
+        failed = await phase(service, mandate, "error")
+        assert len(shim.sent) == 2
+        assert [item["text"] for item in failed["events"] if item["kind"] == "outgoing"] == ["首句"]
+        shim.submit = None
+        await act(service, failed, "regenerate")
+        review = await phase(service, mandate, "review")
+        assert review["draft"]["covered_ids"] == ["in:1", "in:2"]
+        await act(service, review, "approve", "after-fail", **draft_fields(review))
+        clock.advance(2)
+        await phase(service, mandate, "waiting")
+        assert [item["text"] for item in shim.sent] == ["首句", "in:1", "in:1 + in:2"]
+        assert len({item["send_key"] for item in shim.sent}) == 3
+        assert len(driver.calls) == 3
+
+
+async def test_reconnect_waits_for_ready_and_replay_invalidates_approved_draft(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        await shim.event(message(1, "第一条"))
+        review = await phase(service, mandate, "review")
+        await act(service, review, "approve", **draft_fields(review))
+        await service.on_shim_disconnect("shim")
+        shim.auto_ready = False
+        shim.head = 2
+        await service.on_shim_reconnect("shim")
+
+        async def open_response_received():
+            state = service.store.get(mandate["id"])
+            return state.get("sync_head") == 2 and state["sync"] == "opening"
+
+        await until(open_response_received)
+        clock.advance(10)
+        await asyncio.sleep(0)
+        assert len(shim.sent) == 1
+        assert len(driver.calls) == 2
+        await shim.event(message(2, "离线补充"))
+        assert len(driver.calls) == 2
+        await shim.event({"name": "sync.ready", "data": {"through": 2}})
+        latest = await phase(service, mandate, "review")
+        assert latest["draft"]["covered_ids"] == ["in:1", "in:2"]
+        assert latest["draft"]["approved"] is False
+        assert len(shim.sent) == 1
+        assert len(driver.calls) == 3
+
+
+async def test_declared_ready_with_missing_replay_cursor_pauses(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service, "auto")
+        await service.on_shim_disconnect("shim")
+        shim.head = 2
+        shim.replay = [message(2, "缺第一条")]
+        await service.on_shim_reconnect("shim")
+        paused = await phase(service, mandate, "taken")
+        clock.advance(10)
+        assert "缺口" in paused["pause_reason"]
+        assert len(shim.sent) == len(driver.calls) == 1
+        assert [method for method, _ in shim.requests].count("sync.ack") == 0
+
+
+async def test_late_message_lifts_owner_question_then_finish_waits_for_receipt(runtime):
+    running, clock, shim, driver, _ = runtime
+    dispatched, receipt = asyncio.Event(), asyncio.Event()
+
+    async def turn(context, refresh, emit):
+        context = await refresh()
+        if len(context["records"]) == 1:
+            return candidate(context, action="ask_owner", question="可以确认房间吗？")
+        return candidate(context, "时间地点已确认", action="finish", summary="约好周五在竹厅评审")
+
+    async def send(params):
+        dispatched.set()
+        await receipt.wait()
+        return {"state": "accepted", "remote_id": "finish:accepted"}
+
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        driver.runner = turn
+        await shim.event(message(1, "周五可以"))
+        decision = await phase(service, mandate, "decision")
+        assert decision["question"] == "可以确认房间吗？"
+        assert decision["events"][-1]["ref_ids"] == ["in:1"]
+        await shim.event(message(2, "地点也是竹厅"))
+        latest = await phase(service, mandate, "review")
+        assert latest["question"] is None
+        assert latest["summary"] is None
+        assert latest["draft"]["covered_ids"] == ["in:1", "in:2"]
+        shim.submit = send
+        await act(service, latest, "approve", **draft_fields(latest))
+        clock.advance(2)
+        await dispatched.wait()
+        settling = await service.get(mandate["id"], **OWNER)
+        assert settling["phase"] == "settling"
+        assert [item["text"] for item in settling["events"] if item["kind"] == "outgoing"] == ["首句"]
+        receipt.set()
+        finished = await phase(service, mandate, "finished")
+        assert finished["summary"] == "约好周五在竹厅评审"
+        assert [item["kind"] for item in finished["events"][-2:]] == ["outgoing", "result"]
+
+
+async def test_service_with_real_jsonl_pool_and_local_turn_driver(tmp_path):
+    import json
+    import sqlite3
+    import sys
+    from contextlib import closing
+    from pathlib import Path
+
+    from langchain_core.messages import AIMessage
+
+    from ginno_runtime.delegated_chat.shim import ShimPool
+    from ginno_runtime.delegated_chat.turns import LocalTurnDriver
+
+    mock = Path(__file__).resolve().parents[4] / "integrations/delegated-chat/mock_shim.py"
+    config, remote_db = tmp_path / "shims.json", tmp_path / "remote.sqlite3"
+    config.write_text(json.dumps({"instances": [{"instance_id": "mock", "command": sys.executable,
+                                                  "args": [str(mock), "--db", str(remote_db)]}]}))
+    notifications = asyncio.Queue()
+    inputs = []
+
+    class Model:
+        async def ainvoke(self, messages):
+            payload = json.loads(messages[1].content)
+            inputs.append(payload)
+            return AIMessage(content=json.dumps({"action": "reply", "text": f"回合 {len(inputs)}"}))
+
+    async def on_event(instance, frame):
+        await service.on_shim_event(instance, frame)
+
+    async def on_disconnect(instance):
+        await service.on_shim_disconnect(instance)
+
+    async def on_reconnect(instance):
+        await service.on_shim_reconnect(instance)
+
+    pool = ShimPool(config, on_event, on_disconnect, on_reconnect=on_reconnect)
+    service = DelegatedChatService(tmp_path / "runtime.sqlite3", pool,
+                                   LocalTurnDriver(model_factory=lambda *_: Model()), clock=Clock(),
+                                   on_owner_event=notifications.put_nowait, quiet_seconds=0)
+
+    async def observed(check):
+        async with asyncio.timeout(5):
+            while True:
+                event = await notifications.get()
+                snapshot = await service.get(event["mandate_id"], **OWNER)
+                if check(snapshot):
+                    return snapshot
+
+    async with service.lifespan():
+        binding = {"instance_id": "mock", "binding_ref": "demo:chat-01"}
+        await create(service, **binding, mode="auto")
+        ready = await observed(lambda snapshot: snapshot["phase"] == "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        await observed(lambda snapshot: snapshot["phase"] == "waiting")
+        await pool.request(binding["instance_id"], "mock.inbound", {
+            "binding_ref": binding["binding_ref"], "event_id": "first", "text": "周五几点？",
+        })
+        delivered = await observed(lambda snapshot: sum(event["kind"] == "outgoing"
+                                                       for event in snapshot["events"]) == 2)
+        assert delivered["events"][-1]["kind"] in ("outgoing", "receipt")
+        assert [item["event_id"] for item in inputs[-1]["incoming"]] == ["in:first"]
+        assert [item["text"] for item in inputs[-1]["public_history"]] == ["回合 1"]
+        assert len(inputs) == 2
+        with closing(sqlite3.connect(remote_db)) as remote:
+            assert remote.execute("SELECT text FROM mock_remote ORDER BY remote_id").fetchall() == [
+                ("回合 1",), ("回合 2",),
+            ]
+
+
+async def test_wait_and_private_guidance_preserve_open_batch_without_unsolicited_send(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service, "auto")
+        guidance = "先确认时间，再问地点"
+        await act(service, mandate, "guide", text=guidance)
+        clock.advance(10)
+        await asyncio.sleep(0)
+        assert len(driver.calls) == len(shim.sent) == 1
+
+        async def turn(context, refresh, emit):
+            latest = await refresh()
+            if len(latest["records"]) == 1:
+                return candidate(latest, action="wait")
+            return candidate(latest, "答完本批")
+
+        driver.runner = turn
+        await shim.event(message(1, "问题一"))
+        waiting = await phase(service, mandate, "waiting")
+        assert driver.calls[-1]["guidance"] == [guidance]
+        assert waiting["draft"] is None
+        assert len(shim.sent) == 1
+        await shim.event(message(2, "补充"))
+        await phase(service, mandate, "settling")
+        clock.advance(2)
+        done = await phase(service, mandate, "waiting")
+        assert done["events"][-1]["ref_ids"] == ["in:1", "in:2"]
+        assert [item["text"] for item in shim.sent] == ["首句", "答完本批"]
+
+
+async def test_restart_rebuilds_unfinished_turn_after_replay_with_same_execution_identity(runtime):
+    running, clock, shim, driver, _ = runtime
+    blocked = asyncio.Event()
+
+    async def incomplete(context, refresh, emit):
+        await refresh()
+        await emit("tool", "已核对日程")
+        blocked.set()
+        await asyncio.Future()
+
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        driver.runner = incomplete
+        await shim.event(message(1, "几点？"))
+        await blocked.wait()
+        interrupted = driver.calls[-1]
+
+    driver.runner = None
+    shim.replay = [message(1, "几点？"), message(2, "离线时补问了地点。")]
+    shim.head = 2
+    async with running() as service:
+        review = await phase(service, mandate, "review")
+        assert driver.calls[-1]["execution_id"] == interrupted["execution_id"]
+        assert driver.calls[-1]["turn_id"] != interrupted["turn_id"]
+        assert driver.calls[-1]["facts"] == ["已核对日程"]
+        assert review["draft"]["covered_ids"] == ["in:1", "in:2"]
+        assert [params["after"] for method, params in shim.requests if method == "sync.open"] == [0, 1]
+        assert len(shim.sent) == 1
+        clock.advance(2)
+        await act(service, review, "approve", **draft_fields(review))
+        await phase(service, mandate, "waiting")
+        assert [item["text"] for item in shim.sent] == ["首句", "in:1 + in:2"]
+
+
+async def test_policy_change_revokes_approval_before_submission(runtime):
+    running, clock, shim, driver, _ = runtime
+    shim.caps["typing"] = False
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        await shim.event(message(1, "地点？"))
+        old = await phase(service, mandate, "review")
+        await act(service, old, "approve", "old", **draft_fields(old))
+        await act(service, old, "guide", text="只回答竹厅")
+        clock.advance(5)
+        current = await phase(service, mandate, "review")
+        assert driver.calls[-1]["guidance"] == ["只回答竹厅"]
+        assert current["draft"]["id"] != old["draft"]["id"]
+        assert not current["draft"]["approved"]
+        assert len(shim.sent) == 1
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, old, "approve", "stale-after-guidance", **draft_fields(old))
+        await act(service, current, "approve", "new", **draft_fields(current))
+        await phase(service, mandate, "waiting")
+        assert len(shim.sent) == 2

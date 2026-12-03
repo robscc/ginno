@@ -1,0 +1,976 @@
+"""Coordinate local turns, desktop decisions and transactional shim delivery."""
+
+import asyncio
+import hashlib
+import inspect
+import json
+import logging
+import math
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+from weakref import WeakValueDictionary
+
+from .store import DelegatedChatStore
+
+logger = logging.getLogger(__name__)
+
+
+class DelegatedChatError(ValueError):
+    status_code = 400
+
+
+class DelegatedChatNotFound(DelegatedChatError):
+    status_code = 404
+
+
+class DelegatedChatConflict(DelegatedChatError):
+    status_code = 409
+
+
+class SystemClock:
+    now = staticmethod(time.time)
+    sleep = staticmethod(asyncio.sleep)
+
+
+def _id():
+    return uuid4().hex
+
+
+def _fingerprint(value):
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _profile(value):
+    if value is None:
+        return {"name": "", "traits": "", "samples": ""}
+    if not isinstance(value, dict) or any(
+        not isinstance(value.get(key, ""), str) for key in ("name", "traits", "samples")
+    ):
+        raise DelegatedChatError("invalid profile")
+    return {key: value.get(key, "") for key in ("name", "traits", "samples")}
+
+
+def _text(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise DelegatedChatError(f"{field} is required")
+    return value
+
+
+def _mode(value):
+    if value not in ("review", "auto"):
+        raise DelegatedChatError("invalid sending mode")
+    return value
+
+
+def _expiry(value):
+    if value is None:
+        return None
+    try:
+        if isinstance(value, str):
+            date = datetime.fromisoformat(value)
+            if date.tzinfo is None:
+                raise ValueError
+            result = date.timestamp()
+        elif type(value) in (int, float):
+            result = float(value)
+        else:
+            raise ValueError
+        if math.isfinite(result):
+            return result
+    except (OverflowError, ValueError):
+        pass
+    raise DelegatedChatError("expires_at must be a timestamp or timezone-aware ISO datetime")
+
+
+class DelegatedChatService:
+    """One running service per database, on a single asyncio loop.
+
+    `clock` supplies `now()` (epoch seconds) and async `sleep(seconds)`.
+    `on_owner_event` receives a dict with `type`, `session_id`, `project_slug`
+    and `mandate_id`. `validate_resources(project_slug, session_id, paths)`
+    returns the canonical file paths approved by the desktop's workspace policy.
+    Both callbacks can be synchronous or asynchronous.
+    """
+
+    def __init__(self, db_path, shim, turn_driver, *, clock=None, on_owner_event=None,
+                 validate_resources=None, quiet_seconds=2.0, typing_ttl=6.0,
+                 reconnect_seconds=2.0):
+        self.store = db_path if isinstance(db_path, DelegatedChatStore) else DelegatedChatStore(db_path)
+        self.shim = shim
+        self.turn_driver = turn_driver
+        self.clock = clock or SystemClock()
+        self.on_owner_event = on_owner_event
+        self.validate_resources = validate_resources
+        self.quiet_seconds = quiet_seconds
+        self.typing_ttl = typing_ttl
+        self.reconnect_seconds = reconnect_seconds
+        self._started = False
+        self._closed = False
+        self._run_id = _id()
+        self._jobs = {}
+        self._timers = {}
+        self._syncs = {}
+        self._connections = {}
+        self._notifications = set()
+        self._ingesting = set()
+        self._locks = WeakValueDictionary()
+
+    @asynccontextmanager
+    async def lifespan(self):
+        try:
+            await self.start()
+            yield self
+        finally:
+            await self.close()
+
+    async def start(self):
+        if self._started:
+            return
+        if self._closed:
+            raise RuntimeError("delegated chat service is closed")
+        await self.shim.start()
+        self._started = True
+        with self.store.transaction():
+            states = self.store.held()
+            for state in states:
+                if "opened" not in state:
+                    state["opened"] = any(event["kind"] == "outgoing"
+                                          for event in self.store.events(state["id"]))
+                state["sync"] = "offline"
+                state["typing_until"] = None
+                state["activity"] = self.clock.now()
+                if state["turn_id"]:
+                    state["turn_id"] = None
+                    state["needs_turn"] = not (state["terminal"] or state["paused"])
+                if state["active_send"]:
+                    delivery = self.store.delivery(state["active_send"])
+                    if delivery["state"] == "dispatching":
+                        self._settle(state, delivery, {"state": "unknown"})
+                self._expire(state)
+                self.store.save(state)
+        for state in states:
+            self._changed(state)
+
+    async def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self._started = False
+        tasks = [*self._jobs.values(), *self._timers.values(), *self._syncs.values(), *self._notifications]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await self.shim.close()
+            close_driver = getattr(self.turn_driver, "close", None)
+            if close_driver:
+                await self._call(close_driver)
+        finally:
+            self.store.close()
+
+    @staticmethod
+    async def _call(callback, *args):
+        result = callback(*args)
+        return await result if inspect.isawaitable(result) else result
+
+    def _lock(self, key):
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        return lock
+
+    async def list_bindings(self):
+        return await self.shim.list_bindings()
+
+    def _owned(self, mandate_id, project_slug, session_id):
+        state = self.store.get(mandate_id)
+        if not state or (state["project_slug"], state["session_id"]) != (project_slug, session_id):
+            raise DelegatedChatNotFound("mandate not found")
+        return state
+
+    async def list(self, project_slug, session_id):
+        return [self._snapshot(state) for state in self.store.list(project_slug, session_id)]
+
+    async def get(self, mandate_id, project_slug, session_id):
+        return self._snapshot(self._owned(mandate_id, project_slug, session_id))
+
+    def _snapshot(self, state):
+        fields = ("id", "project_slug", "session_id", "instance_id", "binding_ref", "account_label",
+                  "peer_label", "goal", "scope", "mode", "profile", "resources", "expires_at",
+                  "revision", "draft", "question", "summary", "started", "pause_reason")
+        snapshot = {key: state[key] for key in fields}
+        snapshot["phase"] = self._phase(state)
+        snapshot["events"] = self.store.events(state["id"])
+        return snapshot
+
+    @staticmethod
+    def _phase(state):
+        if state["terminal"] or state["paused"]:
+            return state["terminal"] or "taken"
+        if state["active_send"]:
+            return "unknown" if state["send_unknown"] else "settling"
+        if state["error"]:
+            return "error"
+        if state["draft"]:
+            if not state["started"]:
+                return "ready"
+            requires_review = state["mode"] == "review" or not state["opened"]
+            return "review" if requires_review and not state["draft"]["approved"] else "settling"
+        if state["turn_id"] or state["needs_turn"]:
+            return "running" if state["started"] else "preparing"
+        return "decision" if state["question"] else "waiting"
+
+    def _saved_request(self, namespace, key, fingerprint):
+        previous = self.store.request(namespace, key)
+        if previous:
+            if previous[0] != fingerprint:
+                raise DelegatedChatConflict("request_id already has a different payload")
+            return previous[1]
+        return None
+
+    async def _resources(self, project_slug, session_id, resources):
+        if resources is None or resources == []:
+            return []
+        if not isinstance(resources, list) or not all(isinstance(path, str) and path for path in resources):
+            raise DelegatedChatError("resources must be selected file paths")
+        if self.validate_resources is None:
+            raise DelegatedChatError("workspace resource validation is unavailable")
+        validated = await self._call(self.validate_resources, project_slug, session_id, resources)
+        if not isinstance(validated, (list, tuple)) or len(validated) != len(resources):
+            raise DelegatedChatError("workspace resource authorization failed")
+        normalized = []
+        for path in validated:
+            file_path = Path(path)
+            if not file_path.is_absolute() or file_path.resolve() != file_path or not file_path.is_file():
+                raise DelegatedChatError("resource is not a canonical file")
+            normalized.append(str(file_path))
+        return list(dict.fromkeys(normalized))
+
+    @staticmethod
+    def _profile_key(instance=None, binding=None):
+        return json.dumps([instance, binding])
+
+    async def create(self, *, request_id, project_slug, session_id, instance_id, binding_ref,
+                     goal, scope, mode="review", profile=None, resources=None, expires_at=None):
+        _text(request_id, "request_id")
+        _text(project_slug, "project_slug")
+        _text(session_id, "session_id")
+        _text(instance_id, "instance_id")
+        _text(binding_ref, "binding_ref")
+        _text(goal, "goal")
+        if not isinstance(scope, str):
+            raise DelegatedChatError("scope must be text")
+        _mode(mode)
+        namespace = json.dumps(["create", project_slug, session_id])
+        fingerprint = _fingerprint([instance_id, binding_ref, goal, scope, mode, profile, resources, expires_at])
+        async with self._lock((namespace, request_id)):
+            previous = self._saved_request(namespace, request_id, fingerprint)
+            if previous:
+                return await self.get(previous, project_slug, session_id)
+            if self.store.bound(instance_id, binding_ref):
+                raise DelegatedChatConflict("binding already has an active mandate")
+            deadline = _expiry(expires_at)
+            authorized = await self._resources(project_slug, session_id, resources)
+            bindings = await self.list_bindings()
+            binding = next((item for item in bindings if (item["instance_id"], item["binding_ref"])
+                            == (instance_id, binding_ref)), None)
+            if not binding:
+                raise DelegatedChatNotFound("binding not found")
+            head = (await self.shim.request(instance_id, "sync.head", {"binding_ref": binding_ref})).get("cursor")
+            if type(head) is not int or head < 0:
+                raise DelegatedChatError("invalid binding cursor")
+            now = self.clock.now()
+            if deadline is not None and deadline <= now:
+                raise DelegatedChatError("mandate has already expired")
+            with self.store.transaction():
+                if self.store.bound(instance_id, binding_ref):
+                    raise DelegatedChatConflict("binding already has an active mandate")
+                chosen = profile
+                if chosen is None:
+                    chosen = self.store.profile(self._profile_key(instance_id, binding_ref))
+                if chosen is None:
+                    chosen = self.store.profile(self._profile_key())
+                state = dict(
+                    id=_id(), execution_id=_id(), project_slug=project_slug, session_id=session_id,
+                    instance_id=instance_id, binding_ref=binding_ref, goal=goal, scope=scope, mode=mode,
+                    account_label=binding["account_label"], peer_label=binding["peer_label"],
+                    profile=_profile(chosen), resources=authorized, expires_at=expires_at, deadline=deadline,
+                    revision=0, policy_rev=0, batch_id=_id(), in_seq=0, records=[], guidance=[], facts=[],
+                    started=False, opened=False, paused=False, pause_reason=None, terminal=None, error=None,
+                    public_history=[],
+                    draft=None, approval=None, question=None, summary=None, finish_after_send=False,
+                    cursor=head, sync="new", sync_generation=0, activity=now, typing_until=None,
+                    needs_turn=True, turn_id=None, active_send=None, send_unknown=False,
+                )
+                self.store.insert(state)
+                self.store.save_request(namespace, request_id, fingerprint, state["id"])
+        self._changed(state)
+        return self._snapshot(state)
+
+    async def action(self, mandate_id, *, project_slug, session_id, request_id, action,
+                     expected_revision=None, draft_id=None, text=None, profile=None, mode=None,
+                     save_as=None, trial=None, samples=None):
+        _text(request_id, "request_id")
+        state = self._owned(mandate_id, project_slug, session_id)
+        fingerprint = _fingerprint([action, expected_revision, draft_id, text, profile, mode, save_as, trial, samples])
+        async with self._lock((mandate_id, request_id)):
+            previous = self._saved_request(mandate_id, request_id, fingerprint)
+            if previous is not None:
+                return self._snapshot(self.store.get(mandate_id)) if previous is True else previous
+            if action in ("preview", "distill"):
+                if action == "preview":
+                    value = await self.turn_driver.preview(self._context(state), _text(trial, "trial"),
+                                                           _profile(profile) if profile is not None else state["profile"])
+                else:
+                    value = await self.turn_driver.distill(_text(samples, "samples"))
+                result = {"text": value}
+                with self.store.transaction():
+                    self.store.save_request(mandate_id, request_id, fingerprint, result)
+                return result
+            with self.store.transaction():
+                state = self._owned(mandate_id, project_slug, session_id)
+                expired = self._expire(state)
+                if expired:
+                    self.store.save(state)
+            if expired:
+                self._changed(state)
+            with self.store.transaction():
+                self._apply_action(state, action, expected_revision, draft_id, text, profile, mode, save_as)
+                self.store.save(state)
+                self.store.save_request(mandate_id, request_id, fingerprint, True)
+        self._changed(state)
+        return self._snapshot(state)
+
+    def _apply_action(self, state, action, expected_revision, draft_id, text, profile, mode, save_as):
+        if state["terminal"]:
+            raise DelegatedChatConflict("mandate is closed")
+        draft = state["draft"]
+        if expected_revision is not None and expected_revision != state["revision"]:
+            raise DelegatedChatConflict("mandate revision has changed")
+        if draft_id is not None and (not draft or draft_id != draft["id"]):
+            raise DelegatedChatConflict("draft has changed")
+        if action == "end":
+            self._finish(state, "finished", "用户结束代聊")
+        elif action == "take_over":
+            self._pause(state, "用户接管代聊")
+        elif action == "resume":
+            if not (state["paused"] or state["error"] or state["send_unknown"] or state["sync"] != "ready"):
+                raise DelegatedChatConflict("mandate is not paused")
+            state.update(paused=False, pause_reason=None, error=None, sync="manual")
+            self._invalidate(state, policy=True, rerun=bool(state["records"] or not state["opened"]))
+        elif action in ("start", "approve", "edit"):
+            if state["paused"] or state["active_send"] or not draft or draft_id is None:
+                raise DelegatedChatConflict("an active, matching draft is required")
+            if action == "edit":
+                edited = _text(text, "text")
+                state["revision"] += 1
+                state["approval"] = None
+                state["draft"] = dict(draft, id=_id(), text=edited, revision=state["revision"], approved=False)
+                self.store.add_draft(state["id"], state["draft"])
+            else:
+                if (action == "start") == state["started"]:
+                    raise DelegatedChatConflict("opening status has changed")
+                if text is not None and text != draft["text"]:
+                    raise DelegatedChatConflict("approved text differs from the draft")
+                state["started"] = True
+                state["approval"] = {"draft_id": draft["id"], "text_hash": _fingerprint(draft["text"]),
+                                     "session_id": state["session_id"]}
+                draft["approved"] = True
+                self.store.approve_draft(state["id"], draft, state["approval"])
+        elif action == "guide":
+            instruction = _text(text, "text")
+            state["guidance"].append(instruction)
+            self._event(state, "private", instruction)
+            self._policy_changed(state)
+        elif action == "regenerate":
+            self._policy_changed(state)
+        elif action == "set_profile":
+            if profile is None or save_as not in (None, "once", "mandate", "contact", "peer", "default"):
+                raise DelegatedChatError("invalid profile or save destination")
+            state["profile"] = _profile(profile)
+            if save_as in ("contact", "peer", "default"):
+                key = (self._profile_key() if save_as == "default" else
+                       self._profile_key(state["instance_id"], state["binding_ref"]))
+                self.store.save_profile(key, state["profile"])
+            self._policy_changed(state)
+        elif action == "set_mode":
+            state["mode"] = _mode(mode)
+            self._policy_changed(state)
+        else:
+            raise DelegatedChatError("unknown delegated chat action")
+
+    def _policy_changed(self, state):
+        self._invalidate(state, policy=True,
+                         rerun=bool(state["records"] or state["draft"] or state["turn_id"] or not state["opened"]))
+
+    @staticmethod
+    def _invalidate(state, *, policy=False, rerun=False):
+        state["revision"] += 1
+        state["policy_rev"] += int(policy)
+        if rerun:
+            state["error"] = None
+        if not state["terminal"]:
+            state["summary"] = None
+        state.update(draft=None, approval=None, question=None, finish_after_send=False,
+                     needs_turn=rerun and not (state["paused"] or state["terminal"]))
+
+    def _event(self, state, kind, text, **details):
+        self.store.event(state["id"], kind, text, **details)
+
+    def _pause(self, state, reason):
+        state.update(paused=True, pause_reason=reason, turn_interrupted=True)
+        self._invalidate(state, policy=True)
+        self._event(state, "decision", reason)
+
+    def _finish(self, state, phase, summary):
+        state.update(terminal=phase, summary=summary, turn_interrupted=True)
+        self._invalidate(state, policy=True)
+        self._event(state, "result", summary)
+
+    def _expire(self, state):
+        if not state["terminal"] and state["deadline"] is not None and self.clock.now() >= state["deadline"]:
+            self._finish(state, "expired", "授权期限已到")
+            return True
+        return False
+
+    def _notify(self, state):
+        if not self.on_owner_event or self._closed:
+            return
+        payload = {"type": "delegated_chat.updated", "session_id": state["session_id"],
+                   "project_slug": state["project_slug"], "mandate_id": state["id"]}
+
+        async def notify():
+            try:
+                await self._call(self.on_owner_event, payload)
+            except Exception:
+                logger.exception("delegated chat owner notification failed")
+
+        task = asyncio.create_task(notify())
+        self._notifications.add(task)
+        task.add_done_callback(self._notifications.discard)
+
+    def _changed(self, state):
+        self._notify(state)
+        self._schedule(state)
+
+    def _schedule(self, state):
+        if not self._started:
+            return
+        mandate_id = state["id"]
+        subscribed = not state["terminal"] or state["active_send"]
+        if subscribed and state["sync"] in ("new", "manual", "offline") and mandate_id not in self._syncs:
+            self._syncs[mandate_id] = asyncio.create_task(self._sync_loop(mandate_id))
+        self._arm_timer(state)
+        if subscribed and mandate_id not in self._jobs:
+            self._jobs[mandate_id] = asyncio.create_task(self._drive(mandate_id))
+
+    def _quiet_at(self, state):
+        last_activity = state["activity"]
+        if state["typing_until"] is not None:
+            last_activity = max(last_activity, state["typing_until"])
+        return last_activity + self.quiet_seconds
+
+    def _arm_timer(self, state):
+        mandate_id = state["id"]
+        old = self._timers.pop(mandate_id, None)
+        if old:
+            old.cancel()
+        if state["terminal"]:
+            return
+        now = self.clock.now()
+        deadlines = [state["deadline"]] if state["deadline"] is not None else []
+        if state["sync"] == "ready" and not state["paused"] and (state["draft"] or state["send_unknown"]):
+            quiet = self._quiet_at(state)
+            if quiet > now:
+                deadlines.append(quiet)
+        if deadlines:
+            self._timers[mandate_id] = asyncio.create_task(self._timer(mandate_id, min(deadlines)))
+
+    async def _timer(self, mandate_id, deadline):
+        try:
+            await self.clock.sleep(max(0, deadline - self.clock.now()))
+        finally:
+            if self._timers.get(mandate_id) is asyncio.current_task():
+                self._timers.pop(mandate_id)
+        with self.store.transaction():
+            state = self.store.get(mandate_id)
+            expired = self._expire(state)
+            if expired:
+                self.store.save(state)
+        if expired:
+            self._changed(state)
+        else:
+            self._schedule(state)
+
+    async def on_shim_disconnect(self, instance_id):
+        if self._closed:
+            return
+        self._connections[instance_id] = self._connections.get(instance_id, 0) + 1
+        states = []
+        with self.store.transaction():
+            for state in self.store.held():
+                if state["instance_id"] == instance_id:
+                    if state["sync"] != "gap":
+                        state["sync"] = "offline"
+                    state.update(typing_until=None, activity=self.clock.now())
+                    self.store.save(state)
+                    states.append(state)
+        for state in states:
+            task = self._syncs.pop(state["id"], None)
+            if task:
+                task.cancel()
+            self._changed(state)
+
+    async def on_shim_reconnect(self, instance_id):
+        if self._started:
+            for state in self.store.held():
+                if state["instance_id"] == instance_id and state["sync"] == "offline":
+                    task = self._syncs.pop(state["id"], None)
+                    if task:
+                        task.cancel()
+                    self._schedule(state)
+
+    async def _sync_loop(self, mandate_id):
+        try:
+            while self._started:
+                state = self.store.get(mandate_id)
+                origin = state["sync"]
+                if origin not in ("new", "manual", "offline") or (state["terminal"] and not state["active_send"]):
+                    return
+                instance = state["instance_id"]
+                connection = self._connections.get(instance, 0)
+                with self.store.transaction():
+                    state.update(sync="opening", sync_origin=origin, sync_head=None, sync_through=None)
+                    self.store.save(state)
+                params = {"binding_ref": state["binding_ref"], "after": state["cursor"]}
+                try:
+                    response = await self.shim.request(instance, "sync.open", params)
+                    head = response.get("head")
+                    if type(head) is not int or head < params["after"]:
+                        raise DelegatedChatError("invalid replay head")
+                except Exception as exc:
+                    state = self.store.get(mandate_id)
+                    if state["sync"] != "opening" or self._connections.get(instance, 0) != connection:
+                        return
+                    with self.store.transaction():
+                        if getattr(exc, "code", None) in ("GAP", "UNKNOWN_BINDING", "AUTH_REQUIRED", "UNSUPPORTED"):
+                            self._gap(state, "无法补读代聊记录，请核对外部会话")
+                        else:
+                            state["sync"] = origin
+                        self.store.save(state)
+                    if state["sync"] == "gap":
+                        self._changed(state)
+                        return
+                    await self.clock.sleep(self.reconnect_seconds)
+                    continue
+                with self.store.transaction():
+                    current = self.store.get(mandate_id)
+                    if current["sync"] != "opening" or self._connections.get(instance, 0) != connection:
+                        return
+                    current["sync_head"] = head
+                    self._sync_ready(current)
+                    self.store.save(current)
+                self._changed(current)
+                return
+        finally:
+            if self._syncs.get(mandate_id) is asyncio.current_task():
+                self._syncs.pop(mandate_id)
+                if self._started:
+                    self._schedule(self.store.get(mandate_id))
+
+    def _gap(self, state, reason):
+        state["sync"] = "gap"
+        if not (state["terminal"] or state["paused"]):
+            self._pause(state, reason)
+
+    def _sync_ready(self, state):
+        head, through = state["sync_head"], state["sync_through"]
+        if head is None or through is None:
+            return
+        if not head <= through <= state["cursor"] or self.store.has_gap(state):
+            self._gap(state, "外部会话游标有缺口，请核对代聊记录")
+        else:
+            state["sync"] = "ready"
+            state["sync_generation"] = state.get("sync_generation", 0) + 1
+            if state["sync_origin"] == "offline" and not self.shim.capabilities(state["instance_id"]).get("replay"):
+                if not (state["terminal"] or state["paused"]):
+                    self._pause(state, "离线来信无法核对，继续前请检查外部会话")
+
+    async def on_shim_event(self, instance_id, frame):
+        binding = frame.get("binding_ref")
+        if self._closed or not isinstance(binding, str):
+            return
+        async with self._lock(("shim", instance_id, binding)):
+            state = self.store.bound(instance_id, binding)
+            if not state:
+                return
+            mandate_id = state["id"]
+            name = frame.get("name")
+            data = frame.get("data") or {}
+            if name in ("typing", "sync.ready"):
+                with self.store.transaction():
+                    if name == "typing":
+                        if not self._typing(state, data):
+                            return
+                    else:
+                        through = data.get("through")
+                        if state["sync"] != "opening" or type(through) is not int:
+                            return
+                        state["sync_through"] = through
+                        self._sync_ready(state)
+                    self.store.save(state)
+                self._changed(state)
+                return
+            if name not in ("message", "send.receipt") or type(frame.get("cursor")) is not int:
+                return
+            if not isinstance(frame.get("event_id"), str) or not frame["event_id"] or frame["cursor"] <= 0:
+                return
+            self._ingesting.add(mandate_id)
+            try:
+                with self.store.transaction():
+                    self._expire(state)
+                    if frame["cursor"] > state["cursor"]:
+                        self.store.record_frame(state, frame)
+                        for cursor, incoming in self.store.contiguous(state):
+                            self._receive(state, incoming)
+                            state["cursor"] = cursor
+                    self.store.save(state)
+                if state["cursor"] > 0:
+                    ack = await self.shim.request(instance_id, "sync.ack", {
+                        "binding_ref": binding, "cursor": state["cursor"],
+                    })
+                    if type(ack.get("acked")) is not int or ack["acked"] < state["cursor"]:
+                        raise DelegatedChatError("shim did not acknowledge committed cursor")
+            except asyncio.CancelledError:
+                await self.on_shim_disconnect(instance_id)
+                raise
+            except Exception:
+                await self.on_shim_disconnect(instance_id)
+                raise
+            finally:
+                self._ingesting.discard(mandate_id)
+                if not self._closed:
+                    self._changed(self.store.get(mandate_id))
+
+    def _typing(self, state, data):
+        if state["terminal"] or type(data.get("active")) is not bool:
+            return False
+        now = self.clock.now()
+        if data["active"]:
+            millis = data.get("ttl_ms")
+            ttl = min(self.typing_ttl, millis / 1000) if type(millis) is int and millis > 0 else self.typing_ttl
+            state["typing_until"] = now + ttl
+        elif state["typing_until"] is not None:
+            state["activity"] = max(state["activity"], min(now, state["typing_until"]))
+            state["typing_until"] = None
+        else:
+            return False
+        return True
+
+    def _receive(self, state, frame):
+        data = frame["data"]
+        if frame["name"] == "send.receipt":
+            self._observe_receipt(state, data)
+            return
+        author, text = data["author"], data["text"]
+        external_id = frame["event_id"]
+        if author == "self_echo":
+            self._observe_echo(state, data, external_id)
+        elif state["terminal"]:
+            return
+        elif author in ("self_manual", "self_unknown"):
+            self._event(state, "self", text, external_id=external_id, author=author)
+            reason = "检测到本人手动发言" if author == "self_manual" else "检测到来源未确认的本人发言"
+            self._pause(state, reason)
+        elif author == "peer":
+            self._event(state, "incoming", text, external_id=external_id, author=author)
+            state["in_seq"] += 1
+            state["records"].append({"event_id": external_id, "text": text, "author": author, "in_seq": state["in_seq"]})
+            state.update(activity=self.clock.now(), error=None)
+            self._invalidate(state, rerun=True)
+
+    async def _drive(self, mandate_id):
+        try:
+            while self._started:
+                with self.store.transaction():
+                    state = self.store.get(mandate_id)
+                    if self._expire(state):
+                        self.store.save(state)
+                        self._notify(state)
+                    if state["sync"] != "ready" or mandate_id in self._ingesting or self.store.has_gap(state):
+                        return
+                    if state["active_send"]:
+                        operation = "recover" if state["send_unknown"] else None
+                    elif state["terminal"] or state["paused"]:
+                        return
+                    elif state["needs_turn"] and not state["error"]:
+                        state.update(turn_id=_id(), needs_turn=False, turn_interrupted=False)
+                        self._event(state, "turn", "开始拟稿", turn_id=state["turn_id"],
+                                    ref_ids=self._record_ids(state))
+                        self.store.save(state)
+                        self._notify(state)
+                        operation = "turn"
+                    elif self._can_submit(state):
+                        delivery = self._claim(state)
+                        operation = "submit"
+                    else:
+                        return
+                if operation == "turn":
+                    await self._turn(state)
+                elif operation == "submit":
+                    await self._submit(delivery)
+                elif operation == "recover" and await self._recover_delivery(state):
+                    continue
+                else:
+                    return
+        finally:
+            if self._jobs.get(mandate_id) is asyncio.current_task():
+                self._jobs.pop(mandate_id)
+            if self._started:
+                self._arm_timer(self.store.get(mandate_id))
+
+    @staticmethod
+    def _record_ids(state):
+        return [record["event_id"] for record in state["records"]]
+
+    @staticmethod
+    def _context(state):
+        fields = ("id", "execution_id", "turn_id", "project_slug", "session_id", "goal", "scope", "profile",
+                  "resources", "guidance", "records", "revision", "batch_id", "policy_rev", "facts")
+        context = {key: state[key] for key in fields}
+        context["opening"] = not state["opened"]
+        context["public_history"] = state.get("public_history", [])
+        return context
+
+    async def _turn(self, starting):
+        mandate, turn_id = starting["id"], starting["turn_id"]
+        coverage = {(starting["revision"], tuple(self._record_ids(starting)))}
+
+        async def refresh():
+            state = self.store.get(mandate)
+            if state["turn_id"] != turn_id or state["turn_interrupted"] or state["terminal"] or state["paused"]:
+                raise DelegatedChatConflict("delegated turn interrupted")
+            coverage.add((state["revision"], tuple(self._record_ids(state))))
+            return self._context(state)
+
+        async def emit(kind, text):
+            if kind not in ("turn", "tool"):
+                return  # Candidate actions are projected only after coverage validation.
+            with self.store.transaction():
+                state = self.store.get(mandate)
+                if state["turn_id"] != turn_id or state["turn_interrupted"] or state["terminal"] or state["paused"]:
+                    return
+                self._event(state, kind, str(text), turn_id=turn_id)
+                if kind == "tool":
+                    state["facts"].append(str(text))
+                    self.store.save(state)
+            self._notify(state)
+
+        try:
+            result = await self.turn_driver.run(self._context(starting), refresh, emit)
+        except Exception:
+            result = None
+            logger.debug("delegated turn did not produce a candidate", exc_info=True)
+        with self.store.transaction():
+            state = self.store.get(mandate)
+            if state["turn_id"] != turn_id:
+                return
+            state["turn_id"] = None
+            if not (self._expire(state) or state["terminal"] or state["paused"] or state["turn_interrupted"]):
+                if state["sync"] != "ready" or self.store.has_gap(state):
+                    state["needs_turn"] = True
+                else:
+                    self._apply_turn(state, turn_id, result, coverage, starting["revision"])
+            self.store.save(state)
+        self._notify(state)
+
+    def _apply_turn(self, state, turn_id, result, coverage, starting_revision):
+        if not isinstance(result, dict):
+            if state["revision"] != starting_revision:
+                state["needs_turn"] = True
+            else:
+                self._turn_error(state, turn_id)
+            return
+        revision, ids = result.get("covered_revision"), result.get("covered_ids")
+        well_formed = (type(revision) is int and isinstance(ids, (list, tuple))
+                       and all(isinstance(event_id, str) for event_id in ids))
+        if not well_formed or (revision, tuple(ids)) not in coverage:
+            self._turn_error(state, turn_id)
+            return
+        if revision != state["revision"] or list(ids) != self._record_ids(state):
+            state["needs_turn"] = True
+            self._event(state, "turn", "本轮结束时有更新，已安排合并重拟", ref_ids=list(ids), turn_id=turn_id)
+            return
+        state["needs_turn"] = False
+        action = result.get("action")
+        text = result.get("text")
+        summary = result.get("summary")
+        evidence = result.get("evidence")
+        if not isinstance(evidence, list) or not all(isinstance(item, str) for item in evidence):
+            evidence = []
+        facts = result.get("facts")
+        if isinstance(facts, list):
+            state["facts"].extend(item for item in facts if isinstance(item, str) and item not in state["facts"])
+        self._event(state, "turn", "拟稿完成", turn_id=turn_id, ref_ids=list(ids), action=action,
+                    revision=revision, evidence=evidence)
+        if action in ("reply", "finish") and isinstance(text, str) and text.strip():
+            state["draft"] = {"id": _id(), "text": text, "revision": revision, "approved": False,
+                              "reason": "finish" if action == "finish" else "reply", "evidence": evidence,
+                              "covered_ids": list(ids), "policy_rev": state["policy_rev"], "batch_id": state["batch_id"]}
+            state["finish_after_send"] = action == "finish"
+            if action == "finish":
+                state["draft"]["summary"] = summary if isinstance(summary, str) and summary.strip() else "代聊完成"
+            self.store.add_draft(state["id"], state["draft"])
+        elif action == "finish":
+            self._finish(state, "finished", summary if isinstance(summary, str) and summary.strip() else "代聊完成")
+        elif action == "ask_owner" and isinstance(result.get("question"), str) and result["question"].strip():
+            state["question"] = result["question"]
+            self._event(state, "decision", state["question"], ref_ids=evidence or list(ids), turn_id=turn_id)
+        elif action != "wait":
+            self._turn_error(state, turn_id)
+
+    def _turn_error(self, state, turn_id):
+        self._invalidate(state)
+        state["error"] = "代聊拟稿失败，请重新拟稿"
+        self._event(state, "decision", state["error"], turn_id=turn_id)
+
+    def _can_submit(self, state, *, recovering=False):
+        draft = state["draft"]
+        if (state["terminal"] or state["paused"] or not state["started"] or state["error"] or not draft
+                or (state["opened"] and not state["records"])
+                or state["turn_id"] or state["needs_turn"] or (state["active_send"] and not recovering)
+                or state["sync"] != "ready" or state["id"] in self._ingesting or self.store.has_gap(state)
+                or (state["deadline"] is not None and self.clock.now() >= state["deadline"])
+                or draft["revision"] != state["revision"] or draft["policy_rev"] != state["policy_rev"]
+                or draft["covered_ids"] != self._record_ids(state) or draft["batch_id"] != state["batch_id"]
+                or self.clock.now() < self._quiet_at(state)):
+            return False
+        if state["mode"] == "auto" and state["opened"]:
+            return True
+        approval = state["approval"]
+        return bool(approval and approval["draft_id"] == draft["id"] and approval["session_id"] == state["session_id"]
+                    and approval["text_hash"] == _fingerprint(draft["text"]))
+
+    def _claim(self, state):
+        draft = state["draft"]
+        delivery = {"send_key": _id(), "mandate_id": state["id"], "instance_id": state["instance_id"],
+                    "binding_ref": state["binding_ref"], "text": draft["text"], "draft_id": draft["id"],
+                    "covered_ids": draft["covered_ids"], "revision": state["revision"], "batch_id": state["batch_id"],
+                    "state": "dispatching", "retried": False, "remote_id": None,
+                    "finish": state["finish_after_send"], "summary": draft.get("summary", state["summary"])}
+        self.store.add_delivery(delivery)
+        state["active_send"] = delivery["send_key"]
+        self.store.save(state)
+        self._notify(state)
+        return delivery
+
+    @staticmethod
+    def _envelope(delivery):
+        return {key: delivery[key] for key in ("binding_ref", "send_key")}
+
+    async def _submit(self, delivery):
+        try:
+            result = await self.shim.request(delivery["instance_id"], "send.submit",
+                                             {**self._envelope(delivery), "text": delivery["text"]})
+        except Exception:
+            result = {"state": "unknown"}
+        self._complete_delivery(delivery, result)
+
+    def _complete_delivery(self, delivery, result):
+        with self.store.transaction():
+            state = self.store.get(delivery["mandate_id"])
+            current = self.store.delivery(delivery["send_key"])
+            self._expire(state)
+            self._settle(state, current, result)
+            self.store.save(state)
+        self._notify(state)
+
+    async def _recover_delivery(self, state):
+        key = state["active_send"]
+        delivery = self.store.delivery(key)
+        instance = state["instance_id"]
+        capabilities = self.shim.capabilities(instance)
+        lookup_epoch = (self._run_id, state["sync_generation"])
+        if capabilities.get("send_lookup") and delivery.get("lookup_epoch") != list(lookup_epoch):
+            with self.store.transaction():
+                delivery["lookup_epoch"] = list(lookup_epoch)
+                self.store.save_delivery(delivery)
+            try:
+                result = await self.shim.request(instance, "send.lookup", self._envelope(delivery))
+            except Exception:
+                result = {"state": "unknown"}
+            self._complete_delivery(delivery, result)
+            return True
+        if not capabilities.get("send_idempotency") or delivery["retried"]:
+            return False
+        with self.store.transaction():
+            state = self.store.get(state["id"])
+            if (not self._can_submit(state, recovering=True) or state["active_send"] != key
+                    or state["draft"]["id"] != delivery["draft_id"] or state["draft"]["text"] != delivery["text"]):
+                return False
+            delivery.update(state="dispatching", retried=True)
+            state["send_unknown"] = False
+            self.store.save_delivery(delivery)
+            self.store.save(state)
+        await self._submit(delivery)
+        return True
+
+    def _observe_receipt(self, state, data):
+        delivery = self.store.delivery(data.get("send_key"))
+        if delivery and delivery["mandate_id"] == state["id"]:
+            self._settle(state, delivery, data)
+
+    def _observe_echo(self, state, data, external_id):
+        key, remote_id = data.get("send_key"), data.get("remote_id")
+        delivery = self.store.delivery(key) if key else None
+        if delivery is not None and delivery["mandate_id"] != state["id"]:
+            return
+        if delivery is None and remote_id:
+            delivery = self.store.delivery_by_remote(state["id"], remote_id)
+        if delivery:
+            self._settle(state, delivery, {"state": "accepted", "remote_id": remote_id})
+            self._event(state, "receipt", "收到代发回声", external_id=external_id,
+                        send_key=delivery["send_key"], remote_id=remote_id)
+
+    def _settle(self, state, delivery, result):
+        status = result.get("state") if isinstance(result, dict) else None
+        remote_id = result.get("remote_id") if isinstance(result, dict) else None
+        key = delivery["send_key"]
+        if delivery["state"] in ("accepted", "failed_before_accept"):
+            if delivery["state"] == status == "accepted" and remote_id and not delivery["remote_id"]:
+                delivery["remote_id"] = remote_id
+                self.store.save_delivery(delivery)
+            return
+        if state["active_send"] != key:
+            return
+        if status == "accepted":
+            delivery.update(state="accepted", remote_id=remote_id)
+            covered = set(delivery["covered_ids"])
+            answered = [record for record in state["records"] if record["event_id"] in covered]
+            state["records"] = [record for record in state["records"] if record["event_id"] not in covered]
+            history = [*state.get("public_history", []), *answered,
+                       {"author": "delegate", "text": delivery["text"], "send_key": key}]
+            state["public_history"] = history[-20:]
+            state.update(active_send=None, send_unknown=False, opened=True, batch_id=_id())
+            unchanged = state["revision"] == delivery["revision"]
+            self._invalidate(state, rerun=bool(state["records"]))
+            self._event(state, "outgoing", delivery["text"], ref_ids=delivery["covered_ids"], send_key=key,
+                        external_id=remote_id, status="accepted")
+            if delivery["finish"] and unchanged and not (state["terminal"] or state["paused"]):
+                self._finish(state, "finished", delivery["summary"])
+        elif status == "failed_before_accept":
+            delivery["state"] = status
+            state.update(active_send=None, send_unknown=False)
+            self._invalidate(state)
+            if not (state["terminal"] or state["paused"]):
+                state["error"] = "外部渠道明确未接受，请重新拟稿或恢复代聊"
+            self._event(state, "receipt", "外部渠道明确未接受", send_key=key, status=status)
+        elif delivery["state"] != "unknown":
+            delivery["state"] = "unknown"
+            state["send_unknown"] = True
+            self._event(state, "receipt", "发送结果待核实", send_key=key, status="unknown")
+        self.store.save_delivery(delivery)
