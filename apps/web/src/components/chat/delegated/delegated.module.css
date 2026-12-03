@@ -1,0 +1,22 @@
+.layout {
+  container-type: inline-size;
+}
+
+.panel {
+  position: absolute;
+  inset: 0;
+}
+
+@container (min-width: 54rem) {
+  .panel {
+    position: relative;
+    inset: auto;
+    width: clamp(22rem, 41%, 32rem);
+  }
+}
+
+@container (max-width: 53.999rem) {
+  .covered {
+    visibility: hidden;
+  }
+}

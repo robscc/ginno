@@ -7,6 +7,7 @@
 // handler 签名统一 (ctx, sid, ev)：共享状态（store refs / 通知出口 / 调度动作）
 // 全部经 EngineCtx 传递；模块自身只允许模块级单例（与拆分前同生命周期）。
 
+import * as delegated from "./16-delegated-chat";
 import type { EventHandler } from "./types";
 import * as stream from "./01-stream";
 import * as turnStart from "./02-turn-start";
@@ -127,4 +128,5 @@ export const EVENT_HANDLERS: ReadonlyMap<string, EventHandler> = new Map<string,
   ["mod.pane.open", mods.onModPane],
   ["mod.pane.update", mods.onModPane],
   ["mod.pane.close", mods.onModPane],
+  ["delegated_chat.updated", delegated.onUpdated],
 ]);

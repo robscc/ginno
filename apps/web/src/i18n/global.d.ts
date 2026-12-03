@@ -30,6 +30,7 @@ type SchedMessages = typeof import("../../messages/en/sched.json");
 type GoalMessages = typeof import("../../messages/en/goal.json");
 type TasksMessages = typeof import("../../messages/en/tasks.json");
 type DevswapMessages = typeof import("../../messages/en/devswap.json");
+type DelegatedChatMessages = typeof import("../../messages/en/delegatedChat.json");
 type InstinctsMessages = typeof import("../../messages/en/instincts.json");
 type A2aMessages = typeof import("../../messages/en/a2a.json");
 
@@ -55,6 +56,7 @@ type AppMessages =
   GoalMessages &
   TasksMessages &
   DevswapMessages &
+  DelegatedChatMessages &
   InstinctsMessages &
   A2aMessages;
 

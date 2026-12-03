@@ -73,6 +73,9 @@ import { useFirstRun } from "./stream/useFirstRun";
 import { useChatEventBridge } from "./stream/useChatEventBridge";
 import { SessionSuggestions } from "./SessionSuggestions";
 import { DistillMenu, type DistillKind } from "./DistillMenu";
+import { DelegatedCards, DelegatedLauncher, DelegatedPanel } from "./delegated/DelegatedChat";
+import { useDelegatedChat } from "./delegated/useDelegatedChat";
+import delegatedStyles from "./delegated/delegated.module.css";
 
 const EMPTY_TRANSCRIPT: ChatMsg[] = [];
 
@@ -217,6 +220,7 @@ export function ChatStream({
   const [composerHint, setComposerHint] = useState<string | null>(null);
   // 滚动容器内的阅读列：内容高度变化时用它重新贴底（见下方 ResizeObserver）
   const innerRef = useRef<HTMLDivElement | null>(null);
+  const delegated = useDelegatedChat(session, wsStatus === "live");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Cmd+F 会话内搜索（session-find-bar-design）：索引=数据层全量，
   // 高亮=Highlight API painter，跳转复用转录的行键定位。
@@ -1036,7 +1040,8 @@ export function ChatStream({
   );
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className={`${delegatedStyles.layout} relative flex min-h-0 min-w-0 flex-1`}>
+      <div className={`${delegated.target ? delegatedStyles.covered : ""} relative flex min-h-0 min-w-0 flex-1 flex-col`}>
       {isHome ? (
         <HomeView
           agents={g.agents}
@@ -1192,6 +1197,8 @@ export function ChatStream({
             loadHistory={loadHistory}
           />
 
+          <DelegatedCards surface={delegated} />
+
           {runs.map((r) => (
             <LiveRunBlock
               key={r.id}
@@ -1331,6 +1338,7 @@ export function ChatStream({
             <CompactionProgress key={`${session.id}:${compaction.startedAtMs ?? "active"}`}
               activity={compaction} connected={wsStatus === "live"} />
           )}
+          <DelegatedLauncher surface={delegated} />
           <div key="composer-session">
               {session?.type === "delegation" ? (
                 <DelegationStatusBar session={session} />
@@ -1352,6 +1360,8 @@ export function ChatStream({
           onAnswer={(value) => sendModUiAnswer(session.id, modAsks[session.id]!.id, value)}
         />
       )}
+      </div>
+      <DelegatedPanel surface={delegated} />
     </div>
   );
 }

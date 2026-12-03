@@ -276,6 +276,7 @@ const EXPECTED_CASES = [
   "mod.bands", "mod.toast", "mod.state.changed",
   "mod.prompt.fill", "mod.prompt.suggest", "mod.ask",
   "mod.pane.open", "mod.pane.update", "mod.pane.close",
+  "delegated_chat.updated",
 ];
 
 describe("① handle() 事件类型全集枚举快照（防拆分丢 case）", () => {
@@ -880,6 +881,14 @@ const DISPATCH_TABLE: CaseSpec[] = [
     event: "mod.pane.close", desc: "pane 关",
     ev: { id: "pn1" },
     probe: () => expect(pushModPane).toHaveBeenCalledWith(SID, "close", expect.objectContaining({ id: "pn1" })),
+  },
+  {
+    event: "delegated_chat.updated", desc: "委托更新只标记宿主会话",
+    ev: { session_id: SID, project_slug: "p", mandate_id: "m" },
+    probe: (b) => {
+      expect(b.g.markSessionUnread).toHaveBeenCalledTimes(1);
+      expect(b.g.markSessionUnread).toHaveBeenCalledWith(SID);
+    },
   },
 ];
 

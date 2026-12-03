@@ -93,6 +93,8 @@ import devswapEn from "../../messages/en/devswap.json";
 import devswapZh from "../../messages/zh-CN/devswap.json";
 import instinctsEn from "../../messages/en/instincts.json";
 import instinctsZh from "../../messages/zh-CN/instincts.json";
+import delegatedChatEn from "../../messages/en/delegatedChat.json";
+import delegatedChatZh from "../../messages/zh-CN/delegatedChat.json";
 import a2aEn from "../../messages/en/a2a.json";
 import a2aZh from "../../messages/zh-CN/a2a.json";
 
@@ -139,6 +141,7 @@ const MESSAGES: Record<Locale, Messages> = {
     tasksEn,
     devswapEn,
     instinctsEn,
+    delegatedChatEn,
     a2aEn,
   ) as Messages,
   "zh-CN": deepMerge(
@@ -162,6 +165,7 @@ const MESSAGES: Record<Locale, Messages> = {
     tasksZh,
     devswapZh,
     instinctsZh,
+    delegatedChatZh,
     a2aZh,
   ) as Messages,
 };
