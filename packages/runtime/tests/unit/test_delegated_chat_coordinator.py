@@ -845,3 +845,90 @@ async def test_policy_change_revokes_approval_before_submission(runtime):
         await act(service, current, "approve", "new", **draft_fields(current))
         await phase(service, mandate, "waiting")
         assert len(shim.sent) == 2
+
+
+@pytest.mark.parametrize("verification", ["sent", "not_sent"])
+async def test_owner_can_resolve_unknown_after_end_and_reuse_binding(runtime, verification):
+    running, clock, shim, _, _ = runtime
+
+    async def unknown(_):
+        return {"state": "unknown"}
+
+    shim.submit = unknown
+    async with running() as service:
+        ready = await phase(service, await create(service), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        pending = await phase(service, ready, "unknown")
+        ended = await act(service, pending, "end")
+        assert ended["phase"] == "finished"
+        assert len(shim.sent) == 1
+        with pytest.raises(DelegatedChatConflict):
+            await create(service, request_id="blocked-by-unknown")
+        key = shim.sent[0]["send_key"]
+        assert ended["pending_delivery"] == {"send_key": key, "text": shim.sent[0]["text"]}
+
+    async with running() as service:
+        fields = {"send_key": key, "expected_revision": ended["revision"], "verification": verification}
+        with pytest.raises(DelegatedChatNotFound):
+            await service.action(ended["id"], project_slug=OWNER["project_slug"],
+                                 session_id="another-owner", request_id="wrong-owner",
+                                 action="verify_delivery", **fields)
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, ended, "verify_delivery", "stale-version",
+                      **(fields | {"expected_revision": pending["revision"]}))
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, ended, "verify_delivery", "wrong-delivery", **(fields | {"send_key": "old"}))
+        resolved, replay = await asyncio.gather(
+            act(service, ended, "verify_delivery", **fields), act(service, ended, "verify_delivery", **fields),
+        )
+        assert resolved == replay
+        assert resolved["phase"] == "finished" and resolved["pending_delivery"] is None
+        [event] = [event for event in resolved["events"] if event["kind"] == "delivery_verified"]
+        assert event["send_key"] == key and event["status"] == verification
+        assert not any(event.get("status") == "accepted" for event in resolved["events"])
+        assert len(shim.sent) == 1
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, ended, "verify_delivery", "double-click", **fields)
+        later = await phase(service, await create(service, request_id="reused-binding"), "ready")
+        await act(service, later, "start", "start-later", **draft_fields(later))
+        clock.advance(2)
+        newer = await phase(service, later, "unknown")
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, newer, "verify_delivery", "old-card-on-new-mandate",
+                      **(fields | {"expected_revision": newer["revision"]}))
+        await shim.event({"name": "send.receipt", "cursor": 1, "event_id": "old-receipt",
+                          "data": {"send_key": key, "state": "accepted", "remote_id": "old"}})
+        assert (await service.get(later["id"], **OWNER))["pending_delivery"] == newer["pending_delivery"]
+        assert len(shim.sent) == 2 and shim.sent[1]["send_key"] != key
+
+
+async def test_manually_unsent_auto_batch_requires_explicit_new_approval(runtime):
+    running, clock, shim, _, _ = runtime
+    async with running() as service:
+        mandate = await opened(runtime, service, mode="auto")
+
+        async def unknown(_):
+            return {"state": "unknown"}
+
+        shim.submit = unknown
+        await shim.event(message(1, "时间？"))
+        await phase(service, mandate, "settling")
+        clock.advance(2)
+        pending = await phase(service, mandate, "unknown")
+        key = shim.sent[-1]["send_key"]
+        assert len(shim.sent) == 2
+        verified = await act(service, pending, "verify_delivery", send_key=key,
+                             verification="not_sent", expected_revision=pending["revision"])
+        assert verified["phase"] == "error" and verified["pending_delivery"] is None
+        await act(service, verified, "regenerate")
+        fresh = await phase(service, mandate, "review")
+        await shim.event({"name": "send.receipt", "cursor": 2, "event_id": "old-receipt",
+                          "data": {"send_key": key, "state": "accepted"}})
+        assert len(shim.sent) == 2
+        assert (await service.get(mandate["id"], **OWNER))["draft"]["id"] == fresh["draft"]["id"]
+        shim.submit = None
+        await act(service, fresh, "approve", **draft_fields(fresh))
+        await phase(service, mandate, "waiting")
+        assert len(shim.sent) == 3 and shim.sent[-1]["send_key"] != key
+        assert shim.sent[-1]["text"] == fresh["draft"]["text"]

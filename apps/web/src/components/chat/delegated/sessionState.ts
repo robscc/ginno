@@ -3,7 +3,7 @@ import {
   type CreateDelegatedChat, type DelegatedAction, type DelegatedHost, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 
-import { wasDraftInvalidated } from "./timeline";
+import { hasRevokedDraft } from "./timeline";
 
 const requests = { createDelegatedChat, getDelegatedChat, listDelegatedChats, updateDelegatedChat };
 type State = {
@@ -55,9 +55,9 @@ export class DelegatedSessionState {
           || cursor(snapshot) - cursor(previous.snapshot)
           || order - previous.order;
         if (delta < 0) continue;
-        if (wasDraftInvalidated(previous.snapshot, snapshot)) invalidated.add(snapshot.id);
-        if (snapshot.draft && previous.snapshot.draft?.id !== snapshot.draft.id && !previous.snapshot.draft) invalidated.delete(snapshot.id);
       }
+      if (hasRevokedDraft(snapshot)) invalidated.add(snapshot.id);
+      else invalidated.delete(snapshot.id);
       this.entries.set(snapshot.id, { snapshot, order });
       changed = true;
     }
@@ -113,6 +113,7 @@ export class DelegatedSessionState {
     const current = this.entries.get(snapshot.id)?.snapshot;
     if (!current || current.revision !== snapshot.revision || current.phase !== snapshot.phase
       || current.draft?.id !== snapshot.draft?.id || current.draft?.approved !== snapshot.draft?.approved) return;
+    if (command.action === "verify_delivery" && current.pending_delivery?.send_key !== command.send_key) return;
     if (command.action === "start" || command.action === "approve") {
       const exact = exactDraftAction(command.action, current);
       if (!exact || exact.text !== command.text || current.draft?.id !== command.draft_id) return;

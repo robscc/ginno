@@ -9,6 +9,12 @@
       "hint": "A newer runtime build was installed. Quit and reopen Ginno to load it.",
       "dismiss": "Later"
     },
+    "workspacePane": {
+      "label": "Workspace panels",
+      "sessions": "Sessions",
+      "chat": "Chat",
+      "details": "Details"
+    },
     "nav": {
       "newSession": "New session",
       "newSessionHint": "Back to the landing home; the session is created on first send",

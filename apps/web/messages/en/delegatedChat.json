@@ -73,6 +73,10 @@
     "conflict": "This delegation changed. Review the current state before acting again.",
     "requestFailed": "Could not confirm the request. Check the current state.",
     "refresh": "Reload state",
+    "verifyDelivery": "Verify sending status",
+    "verifyDeliveryHelp": "Check the external conversation against this exact message. A new draft needs your approval before any resend.",
+    "verifiedSent": "I verified it was sent",
+    "verifiedNotSent": "I verified it was not sent",
     "phase": {
       "preparing": "Drafting first message",
       "ready": "Ready to start",
@@ -93,6 +97,9 @@
       "receipt": "Awaiting sending receipt"
     },
     "event": {
+      "owner_verified_sent": "Sent · verified by you",
+      "delivery_verified": "Owner verification",
+      "draft_revoked": "Previous draft invalidated",
       "incoming": "Received",
       "outgoing": "Sent · shim accepted",
       "receipt": "Sending receipt",

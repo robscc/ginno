@@ -15,7 +15,7 @@ import type { useDelegatedChat } from "./useDelegatedChat";
 import { projectDelegatedTimeline } from "./timeline";
 import styles from "./delegated.module.css";
 
-const button = "rounded-md border border-line2 px-2.5 py-1.5 text-xs text-txt hover:bg-hover disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet";
+const button = "max-sm:min-h-11 rounded-md border border-line2 px-2.5 py-1.5 text-xs text-txt hover:bg-hover disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet";
 const primary = `${button} border-violet text-violet`;
 const field = "min-w-0 w-full rounded-md border border-line2 bg-bg px-2.5 py-1.5 text-sm text-txt focus:outline-none focus:border-violet";
 const card = "rounded-lg border border-line bg-card p-3";
@@ -60,7 +60,7 @@ export function DelegatedCards({ surface }: { surface: Surface }) {
           <Status snapshot={snapshot} />
         </div>
         <button type="button" className={button} onClick={(event) => surface.open({ id: snapshot.id }, event.currentTarget)}>
-          {snapshot.question ? t("answer") : snapshot.draft && !snapshot.draft.approved ? t("viewDraft") : t("listen")}
+          {snapshot.pending_delivery ? t("verifyDelivery") : snapshot.question ? t("answer") : snapshot.draft && !snapshot.draft.approved ? t("viewDraft") : t("listen")}
         </button>
       </div>
       <p className={`${plain} mt-2 text-xs text-muted`}>{snapshot.goal}</p>
@@ -302,8 +302,9 @@ function EventRow({ event, byRef }: { event: DelegatedEvent; byRef: Map<string, 
   const t = useTranslations("delegatedChat");
   const translate = t as (key: string) => string;
   const has = t.has as (key: string) => boolean;
-  const label = event.kind === "receipt" && (event.status === "unknown" || event.status === "failed_before_accept")
-    ? `event.${event.status}` : `event.${event.kind}`;
+  const labeledState = event.kind === "receipt" && (event.status === "unknown" || event.status === "failed_before_accept")
+    || event.kind === "outgoing" && event.status === "owner_verified_sent";
+  const label = labeledState ? `event.${event.status}` : `event.${event.kind}`;
   const references = Array.from(new Set([...(event.ref_ids ?? []), ...(event.evidence ?? [])]));
   return <li className="rounded-md border border-line px-2.5 py-2 text-sm">
     <p className="text-xs font-medium text-muted">{has(label) ? translate(label) : t("event.operation")}</p>
@@ -340,7 +341,7 @@ function MandateView({ snapshot, client, pending, invalidated }: {
   const t = useTranslations("delegatedChat");
   const [guidance, setGuidance] = useState("");
   const [confirmEnd, setConfirmEnd] = useState(false);
-  const { phase } = snapshot;
+  const { phase, pending_delivery: delivery } = snapshot;
   const ended = phase === "expired" || phase === "finished";
   const canGuide = !ended && phase !== "unknown";
   const draft = snapshot.draft;
@@ -377,8 +378,19 @@ function MandateView({ snapshot, client, pending, invalidated }: {
         </p>}
       </div>}
     </section>
+    {delivery && <section className={`${card} grid gap-2`} aria-label={t("verifyDelivery")}>
+      <h3 className="text-sm font-medium text-txt">{t("verifyDelivery")}</h3>
+      <p className="text-xs text-muted">{t("verifyDeliveryHelp")}</p>
+      <p className={`${plain} rounded bg-card2 p-2 text-sm text-txt`}>{delivery.text}</p>
+      <div className={actions}>
+        <button type="button" className={button} disabled={pending}
+          onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "sent" })}>{t("verifiedSent")}</button>
+        <button type="button" className={button} disabled={pending}
+          onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "not_sent" })}>{t("verifiedNotSent")}</button>
+      </div>
+    </section>}
     {invalidated && !ended && <p role="status" className="text-xs text-muted">{t("previousDraftInvalidated")}</p>}
-    {draft && !ended && <DraftCard key={JSON.stringify([draft.id, snapshot.revision, draft.text])} snapshot={snapshot} submit={submit} pending={pending} />}
+    {draft && !ended && !delivery && <DraftCard key={JSON.stringify([draft.id, snapshot.revision, draft.text])} snapshot={snapshot} submit={submit} pending={pending} />}
     {!draft && phase === "error" && <div><button type="button" className={button} disabled={pending}
       onClick={() => void submit({ action: "regenerate" })}>{t("regenerate")}</button></div>}
     {canGuide && <form className={`${card} grid gap-2`} onSubmit={(event) => void guide(event)}>

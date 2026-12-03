@@ -73,6 +73,10 @@
     "conflict": "委托已更新。请核对最新状态后再操作。",
     "requestFailed": "无法确认请求结果，请核对当前状态。",
     "refresh": "重新加载状态",
+    "verifyDelivery": "核实发送结果",
+    "verifyDeliveryHelp": "请在外部会话中核对这条正文。如需补发，须重新拟稿并经你确认。",
+    "verifiedSent": "我已核实发送",
+    "verifiedNotSent": "我已核实未发送",
     "phase": {
       "preparing": "正在拟写首句",
       "ready": "待启动",
@@ -93,6 +97,9 @@
       "receipt": "等待投递回执"
     },
     "event": {
+      "owner_verified_sent": "已发送 · 你已核实",
+      "delivery_verified": "用户核实",
+      "draft_revoked": "旧草稿已作废",
       "incoming": "来信",
       "outgoing": "已发送 · shim 已接受",
       "receipt": "发送回执",

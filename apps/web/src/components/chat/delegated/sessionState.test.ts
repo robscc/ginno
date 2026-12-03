@@ -80,7 +80,7 @@ describe("delegated chat session and checked commands", () => {
   it("reloads the scoped mandate after a 409 and rejects an old approval and a late list response", async () => {
     const fetch = fetchMock();
     const old = snap({ phase: "review" });
-    const latest = snap({ phase: "review", revision: 3, draft: { ...old.draft!, id: "new", revision: 3, text: "new wording" } });
+    const latest = snap({ phase: "review", revision: 3, events: [{ seq: 1, kind: "draft_revoked", text: "revoked", draft_id: "first" }], draft: { ...old.draft!, id: "new", revision: 3, text: "new wording" } });
     const late = deferred<Response>();
     fetch.mockResolvedValueOnce(json({ mandates: [old] })).mockReturnValueOnce(late.promise)
       .mockResolvedValueOnce(json({ detail: "stale authorization" }, 409)).mockResolvedValueOnce(json(latest));
@@ -99,6 +99,25 @@ describe("delegated chat session and checked commands", () => {
     expect(requestId).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toMatchObject({ ...host, expected_revision: 2, draft_id: "first", text: body });
     expect(new URL(String(fetch.mock.calls[3][0])).pathname).toBe("/api/delegated-chat/mandate%2Fone");
+  });
+
+  it("replays persisted revocation and checks the exact pending send key before verification", async () => {
+    const fetch = fetchMock();
+    const ended = snap({ phase: "finished", draft: null, revision: 8,
+      pending_delivery: { send_key: "delivery-8", text: body },
+      events: [{ seq: 4, kind: "draft_revoked", draft_id: "old-draft", text: "localized" }],
+    });
+    const resolved = snap({ ...ended, revision: 9, pending_delivery: null });
+    fetch.mockResolvedValueOnce(json({ mandates: [ended] })).mockResolvedValueOnce(json(resolved));
+    const client = new DelegatedSessionState(host, undefined, () => "verify-1");
+    await client.refresh();
+    expect(client.get().invalidated.has(ended.id)).toBe(true);
+    expect(client.act(ended, { action: "verify_delivery", verification: "sent", send_key: "older-key" })).toBeUndefined();
+    await client.act(ended, { action: "verify_delivery", verification: "sent", send_key: "delivery-8" });
+    expect(client.act(ended, { action: "verify_delivery", verification: "sent", send_key: "delivery-8" })).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ ...host, request_id: "verify-1",
+      expected_revision: 8, action: "verify_delivery", verification: "sent", send_key: "delivery-8" });
   });
 
   it("isolates two owners and an aborted response even when the server returns another mandate", async () => {
@@ -186,8 +205,8 @@ describe("delegated chat session and checked commands", () => {
       { seq: 2, kind: "turn", text: "开始拟稿", turn_id: "t", ref_ids: ["a"] },
       { seq: 3, kind: "incoming", text: "是服务端", external_id: "b" },
       { seq: 4, kind: "tool", text: "读取已授权文件", turn_id: "t" },
-      { seq: 5, kind: "turn", text: "拟稿完成", turn_id: "t", action: "reply", ref_ids: ["a", "b"] },
-      { seq: 6, kind: "turn", text: "本轮结束时有更新，已安排合并重拟", turn_id: "u" },
+      { seq: 5, kind: "steering", text: "localized text", turn_id: "t", ref_ids: ["a", "b"] },
+      { seq: 6, kind: "append", text: "another locale", turn_id: "u" },
       { seq: 7, kind: "private", text: "只发时间" },
       { seq: 8, kind: "receipt", text: "未知", status: "unknown" },
       { seq: 9, kind: "outgoing", text: body, status: "accepted" },

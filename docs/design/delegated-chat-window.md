@@ -106,9 +106,11 @@ Runtime 将业务状态保存至 `$GINNO_HOME/delegated-chat.sqlite3`，用事�
 | `POST /api/delegated-chat` | 为宿主创建待确认委托，返回快照。 |
 | `GET /api/delegated-chat` | 按 `project_slug`、`session_id` 列出宿主委托。 |
 | `GET /api/delegated-chat/{id}` | 按同一宿主读取一项快照及有序事件。 |
-| `POST /api/delegated-chat/{id}/actions` | 支持 `start`、`approve`、`edit`、`guide`、`regenerate`、`set_mode`、`set_profile`、`take_over`、`resume`、`end`。`preview` 和 `distill` 返回 `{text}`。 |
+| `POST /api/delegated-chat/{id}/actions` | 支持 `start`、`approve`、`edit`、`guide`、`regenerate`、`set_mode`、`set_profile`、`take_over`、`resume`、`end`、`verify_delivery`。`preview` 和 `distill` 返回 `{text}`。 |
 
 修改请求带 `request_id`。同一宿主创建键或同一委托动作键可以按原内容安全重放。修改动作重放返回当前快照，试说和提炼重放返回已保存文本。`start`、`approve`、`edit` 要求 `expected_revision` 和 `draft_id`。同键换内容、旧版本或候选变化返回 `409`，随后重新读取快照。错误宿主或未知绑定返回 `404`。未配置 shim 且无既有账本时，启动不创建代聊数据库，绑定列表为空。
+
+若投递待核实，快照的 `pending_delivery` 提供 `send_key` 和固定正文。`verify_delivery` 需提供宿主、当前 `expected_revision`、该 `send_key` 和 `verification`（`sent` 或 `not_sent`）。操作只记录核实结果。用户核实发送以 `owner_verified_sent` 展示，渠道接受仍标记为 `accepted`。如果用户核实未发送，补发须重新拟稿并明确批准正文，自动档也适用。已结束的委托仍可核实，完成后释放绑定。
 
 `delegated_chat.updated` 定向推送到宿主会话，带 `frame_session`、`session_id`、`project_slug`、`mandate_id`，通知窗口重拉快照。`wait_reason` 可为 `typing`、`silence` 或 `receipt`。`steering`、`append` 作为独立事件写入账本。`draft_revoked` 携带 `draft_id` 和作废原因，已接受的稿件以带 `draft_id` 的 `outgoing` 记录。
 

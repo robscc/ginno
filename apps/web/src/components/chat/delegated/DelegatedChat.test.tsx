@@ -56,6 +56,6 @@ it.each([
   ["typing", "等待对方输入结束"],
   ["silence", "等待静默"],
   ["receipt", "等待投递回执"],
-])("shows the explicit %s wait supplied by runtime", (wait_reason, label) => {
+] as const)("shows the explicit %s wait supplied by runtime", (wait_reason, label) => {
   expect(render({ ...snapshot, phase: "settling", wait_reason })).toContain(label);
 });

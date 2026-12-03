@@ -39,6 +39,8 @@ export interface DelegatedEvent {
   external_id?: string;
   turn_id?: string;
   action?: string;
+  draft_id?: string;
+  send_key?: string;
   status?: string;
   evidence?: string[];
 }
@@ -62,7 +64,8 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   events: DelegatedEvent[];
   resources?: string[];
   expires_at?: string | null;
-  wait_reason?: string | null;
+  wait_reason?: "typing" | "silence" | "receipt" | null;
+  pending_delivery?: { send_key: string; text: string } | null;
   started?: boolean;
   pause_reason?: string | null;
 }
@@ -85,7 +88,8 @@ export type DelegatedAction =
   | { action: "regenerate"; draft_id?: string }
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
   | { action: "set_mode"; mode: DelegatedMode }
-  | { action: "take_over" | "resume" | "end" };
+  | { action: "take_over" | "resume" | "end" }
+  | { action: "verify_delivery"; send_key: string; verification: "sent" | "not_sent" };
 
 export type DelegatedTrial =
   | { action: "preview"; trial: string; profile: DelegatedProfile }
