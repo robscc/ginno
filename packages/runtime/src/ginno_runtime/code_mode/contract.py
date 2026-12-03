@@ -123,7 +123,8 @@ def bind_contract(repl: NativeRepl, inner: Mapping[str, dict]) -> NativeRepl:
             "Use a loop for built-in calls and regular dictionaries to keep data. "
             f"The last expression returns JSON with a {result_limit} UTF-8 limit. "
             "Keep raw data in variables and return only counts, paths, line numbers, record IDs or a few short samples. "
-            "If the result is too large and variables were saved, summarize them in the next cell. "
+            "An oversized result is compacted on the host, not rejected: the `_ginno_truncated` envelope names "
+            "the methods used and what was omitted, while the full values stay in the interpreter for the next cell. "
             "Report what remains unverified after errors, "
             "denials or truncation. The host pauses for approval and resumes the same call.",
             "执行一个 Python 单元。用 tool(name, args) 调用下列内置工具。结果直接交给 Python。"
@@ -131,7 +132,7 @@ def bind_contract(repl: NativeRepl, inner: Mapping[str, dict]) -> NativeRepl:
             "解释器不支持线程池（concurrent.futures）和 globals()。用循环调用内置工具，用普通字典保存数据。"
             f"末行表达式返回的 JSON 按 UTF-8 计，上限为 {result_limit}。"
             "将原始数据留在变量里，末行只返回计数、路径、行号、记录 ID 或少量短样例。"
-            "结果超限且变量已保存时，下一单元可直接生成摘要。"
+            "结果超限时由宿主压缩而非拒绝：`_ginno_truncated` 信封列出所用方法与省略量，完整值仍留在解释器里供下一单元使用。"
             "遇到错误、拒绝或截断时交代尚未核实的范围。审批由宿主挂起并恢复原调用。",
         ),
         t("Available built-ins", "可用内置工具"),
