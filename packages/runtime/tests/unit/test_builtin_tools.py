@@ -250,7 +250,9 @@ def test_bash_allows_source_user_rc_but_still_denies_secrets(monkeypatch, tmp_pa
     marker = fake_home / "rc-was-sourced"
     (fake_home / ".zshrc").write_text(f"touch {marker}\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("SHELL", "/bin/sh")
+    # /bin/bash 而不是 /bin/sh：Linux 的 sh 是 dash，不认 `source`，命令会以
+    # 「source: not found」失败后被 `; true` 兜成退出码 0——只有下面的标记断言能抓住。
+    monkeypatch.setenv("SHELL", "/bin/bash")
     rc = fake_home / ".zshrc"
     assert tools_builtin._is_user_rc(Path("~/.zshrc")) is True
     assert tools_builtin._is_user_rc(rc) is True
