@@ -160,11 +160,15 @@ def test_compact_empty_session_reports_nothing(create_session, ws_conv):
     [notice] = events_of(result, "notice")
     assert "no history messages to compact" in notice["message"]
     assert notice["compaction_outcome"] == "skipped"
+    receipt, = notice["activity"]
+    assert receipt["id"] == f"compaction:{notice['turn_id']}"
+    assert receipt["kind"] == "compaction" and receipt["outcome"] == "skipped"
+    assert receipt["detail"] == notice["message"]
     assert not model._captured  # no graph turn, no model call
 
 
 def test_compact_forces_summary_regardless_of_threshold(
-    create_session, ws_conv, isolated_home, monkeypatch,
+    create_session, ws_conv, isolated_home, monkeypatch, client,
 ):
     import asyncio
     from threading import Event
@@ -195,6 +199,7 @@ def test_compact_forces_summary_regardless_of_threshold(
             conv.invoke("/compact")
             events = conv.recv_until("message.end", "error")
             assert event_names(events) == ["context.compacting", "session.state_changed", "notice", "message.end"]
+            assert events[-1]["command"] == "compact"
             with ws_conv(sid) as reconnected:
                 for text in ("/compact", "Do not start this query"):
                     reconnected.invoke(text)
@@ -224,6 +229,14 @@ def test_compact_forces_summary_regardless_of_threshold(
     result_notice = next(n for n in events_of(events, "notice") if "Context compacted" in n["message"])
     assert "tokens" in result_notice["message"]
     assert result_notice["compaction_outcome"] == "saved"
+    receipt, = result_notice["activity"]
+    assert receipt["id"] == f"compaction:{result_notice['turn_id']}"
+    assert receipt["outcome"] == "saved" and receipt["detail"] == result_notice["message"]
+    history = client.get(f"/api/sessions/{sid}/history", params={"turns": 20}).json()
+    assert history["context_activity"] == [receipt]
+    with ws_conv(sid) as reconnected:
+        reconnected.send({"type": "turn_state", "include_context_activity": True})
+        assert reconnected.recv_until("turn.state")[-1]["activity"] == [receipt]
     assert len(model._captured) >= 3
 
 

@@ -17,6 +17,7 @@ import {
 import { isWatching, replyMerge } from "../notifyOut";
 import { notifyNative } from "@/lib/desktop";
 import { shouldNotify } from "@/lib/notifyHub";
+import { recordContextFrame } from "@/lib/contextActivity";
 import { onContextCompacting } from "./11-context";
 
 export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
@@ -26,6 +27,7 @@ export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     clearTimeout(ctx.reconcileTimerRef.current[sid]!);
     ctx.reconcileTimerRef.current[sid] = null;
   }
+  recordContextFrame(sid, ev);
   onContextCompacting(ctx, sid, ev);
   if (ctx.serverRunningRef.current[sid] !== !!ev.running) {
     ctx.serverRunningRef.current[sid] = !!ev.running;
@@ -69,21 +71,41 @@ export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
 }
 
 export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
-  if ((ev.meta || ev.reasoning_summaries || ev.reasoning_summary) && ctx.liveBySessionRef.current[sid]) {
-    mutateLive(ctx, sid, ev);
+  const compactCommand = ev.command === "compact";
+  const endTurn = typeof ev.turn_id === "string" ? ev.turn_id : "";
+  if (compactCommand) {
+    if (!endTurn) return;
+    markDelivered(ctx, sid, endTurn);
+    const rows = ctx.storeRef.current[sid] ?? [];
+    const placeholder = (m: (typeof rows)[number]) =>
+      m.role === "assistant" && m.turnId === endTurn && m.blocks.length === 0;
+    ctx.storeRef.current[sid] = rows.filter((m) => !placeholder(m));
+    // The acknowledgement is broadcast, including to windows with a different
+    // pending send. Only the compact command's own placeholder can end here.
+    if (!rows.some((m) => m.id === ctx.liveBySessionRef.current[sid] && placeholder(m))) return;
+  } else {
+    if ((ev.meta || ev.reasoning_summaries || ev.reasoning_summary) && ctx.liveBySessionRef.current[sid]) {
+      mutateLive(ctx, sid, ev);
+    }
+    markDelivered(ctx, sid);
   }
-  markDelivered(ctx, sid);
   const wasOrphan = !!ctx.orphanStreamRef.current[sid];
   // turn 收口要盖时间戳的气泡：清理 liveId 之前先捕获（收口后按 id /
   // turnId 在 store 里找它）。
   const endedLiveId = ctx.liveBySessionRef.current[sid] ?? null;
-  const endTurn = (ev.turn_id as string) || null;
   ctx.orphanStreamRef.current[sid] = false;
   ctx.adoptedTurnRef.current[sid] = false;
   ctx.liveBySessionRef.current[sid] = null;
   ctx.streamAgentRef.current[sid] = null;
   ctx.busyBySessionRef.current[sid] = false;
   ctx.serverRunningRef.current[sid] = false;
+  if (compactCommand) return;
+  // Old runtimes send the compact acknowledgement as an untyped message.end.
+  if (endTurn && ctx.compactionRef.current[sid] && !ev.meta) {
+    ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter((m) =>
+      !(m.role === "assistant" && m.turnId === endTurn && m.blocks.length === 0),
+    );
+  }
   // Turn 收口盖时间戳（2026-10-29 用户反馈：1h 后气泡仍显示「刚刚」）：
   // 完成态的相对时间以收口时刻计（不用气泡创建时刻——长 turn 一结束就会
   // 显示"N分钟前"）。orphan 重建后的气泡 id 已变，靠 turnId 兜底命中。

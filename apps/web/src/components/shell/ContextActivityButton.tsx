@@ -205,9 +205,9 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                   const count = entry.count ?? 0;
                   const [title, detail] = (() => {
                     switch (entry.kind) {
-                      case "compaction": return [
-                        tr("contextActivity.compaction"), tr("contextActivity.compactionDetail", { count }),
-                      ];
+                      case "compaction": return entry.outcome
+                        ? [tr("contextActivity.manualCompaction"), entry.detail ?? ""]
+                        : [tr("contextActivity.compaction"), tr("contextActivity.compactionDetail", { count })];
                       case "tool_cleanup": return [
                         tr("contextActivity.cleanup"),
                         tr(entry.historical ? "contextActivity.cleanupHistory" : "contextActivity.cleanupDetail", { count }),
@@ -221,14 +221,14 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                   })();
                   const at = entry.at === undefined ? null : new Date(entry.at * 1000);
                   return (
-                    <li key={entry.id} data-testid="context-activity-entry" className="py-2.5">
+                    <li key={entry.id} data-testid="context-activity-entry" data-compaction-outcome={entry.outcome} className="py-2.5">
                       <div className="flex flex-wrap items-baseline justify-between gap-x-2">
                         <h3 className="text-xs font-semibold">{title}</h3>
                         {at && <time className="text-[11px] text-muted" dateTime={at.toISOString()}>
                           {localTime.format(at)}
                         </time>}
                       </div>
-                      <p className="mt-0.5 text-xs leading-relaxed text-muted">{detail}</p>
+                      {detail && <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted">{detail}</p>}
                     </li>
                   );
                 })}

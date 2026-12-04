@@ -3,17 +3,19 @@
 // stripFromLive），自 handle.ts 机械拆出（批次 6-2），函数体逐字一致；
 // 原闭包引用改为经 ctx 取用。handle.ts re-export 保持外部 import 面不变。
 
-import { applyBlock, mid, newTurnId } from "../streamCore";
+import { applyBlock, mid, newTurnId, type ChatMsg } from "../streamCore";
 import type { EngineCtx } from "./ctx";
 import { decideTurnAdoption, mismatchReportBudget } from "@/lib/streamTurnGuard";
 
 // Delivery confirmed (the server started or finished the turn) → clear the
 // "sending" marker off user bubbles.
-export function markDelivered(ctx: EngineCtx, sid: string) {
+export function markDelivered(ctx: EngineCtx, sid: string, turnId?: string) {
   const list = ctx.storeRef.current[sid];
-  if (!list?.some((m) => m.status === "sending")) return;
+  const matches = (m: ChatMsg) =>
+    m.status === "sending" && (turnId === undefined || m.turnId === turnId);
+  if (!list?.some(matches)) return;
   ctx.storeRef.current[sid] = list.map((m) =>
-    m.status === "sending" ? { ...m, status: undefined, failReason: undefined } : m,
+    matches(m) ? { ...m, status: undefined, failReason: undefined } : m,
   );
 }
 

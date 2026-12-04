@@ -224,6 +224,7 @@
       "empty": "这个会话还没有上下文动态。",
       "viewNew": "查看 {count} 条新动态",
       "compaction": "对话已压缩",
+      "manualCompaction": "手动压缩",
       "compactionDetail": "已将较早的 {count} 条消息替换为摘要，近期消息原样保留。",
       "cleanup": "工具输出已清理",
       "cleanupDetail": "已清理 {count} 条较早的工具输出，需要时可重新调用对应工具。",
