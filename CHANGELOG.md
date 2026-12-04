@@ -9,7 +9,7 @@ versions.
 
 ### 工具
 
-- bash 工具默认不再把 `grep` 自动改写为 `rtk grep`：rtk 会按文件分组并截断超长行，定位后要编辑的任务拿不到整行原文。需要压缩时在命令里显式写 `rtk grep`，或在 settings.json 用 `rtk.include` / `rtk.exclude` 增删自动改写的命令。
+- bash 工具默认不再把 `grep` / `rg` 自动改写为 `rtk grep` / `rtk rg`：rtk 会按文件分组并截断超长行，定位后要编辑的任务拿不到整行原文。需要压缩时在命令里显式写 `rtk grep` / `rtk rg`，或在 settings.json 用 `rtk.include` / `rtk.exclude` 增删自动改写的命令。
 
 ### 会话
 

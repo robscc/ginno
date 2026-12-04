@@ -34,8 +34,8 @@ log = logging.getLogger(__name__)
 
 # 命令重写白名单（保守起步）：token 前缀精确匹配。2026-11-07 按 rtk 1.1.0
 # 逐条实测复核（rg/find/diff 为新增；其余沿用 0.42.1 实测结论）：
-#   ✅ rg    — 1.1.0 已非透传：分组头 "N matches in M files" + 截断保计数，
-#              5000 行样本 111 匹配压到 28 行；无匹配 rc=1 与原生一致
+#   ❌ rg    — 2026-12-04 与 grep 同口径移出：1.1.0 起非透传（分组头
+#              "N matches in M files" + 截断保计数），压缩的正是精确行内容
 #   ✅ find  — compact 树形输出；危险 flag（-delete 等）实测透传且生效
 #              （行为与原生一致，无静默吞掉）
 #   ✅ diff  — -u/普通格式输出与原生逐字一致，rc=1 一致；大 diff 才触发压缩
@@ -47,8 +47,8 @@ log = logging.getLogger(__name__)
 #   ❌ terraform — 无子命令（0.42.1 实测，1.1.0 help 未列出）
 #   ❌ grep  — 2026-12-04 移出默认白名单：rtk grep 按文件重新分组并截断超长行，
 #              需要「行号 + 整行原文」的任务（定位后 edit_file）会拿到被改过的行。
-#              要压缩就在命令里显式写 `rtk grep …`，或在 settings.json 的
-#              rtk.include 里加 "grep" 恢复自动改写。
+#              要压缩就在命令里显式写 `rtk grep …` / `rtk rg …`，或在
+#              settings.json 的 rtk.include 里加 "grep" / "rg" 恢复自动改写。
 _RTK_WHITELIST: tuple[tuple[str, ...], ...] = (
     ("git", "status"),
     ("git", "diff"),
@@ -65,7 +65,6 @@ _RTK_WHITELIST: tuple[tuple[str, ...], ...] = (
     ("kubectl", "get"),
     ("kubectl", "pods"),
     ("gh", "pr"),
-    ("rg",),
     ("find",),
     ("diff",),
 )
