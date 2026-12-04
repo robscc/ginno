@@ -3,7 +3,7 @@
 // over the wire contract the broker serves (crates/mod-broker/src/protocol.rs):
 // an event frame carries an id, and the hook's answer is its `result` frame.
 
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { MockBroker, BrokerError, asResult } from './harness.ts'
 import type { Frame } from '../src/frames.ts'
@@ -208,9 +208,16 @@ describe('event chains', () => {
     const answer = await takeAnswer(broker, event)
     expect(answer.ok).toBe(false)
     expect(String(answer.message)).toContain('ran past its')
-    // The hook's own throw lands afterwards and changes nothing: exactly one result went out.
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(broker.sent.filter(frame => frame.kind === 'result' && frame['id'] === event['id'])).toHaveLength(1)
+    // The hook's own throw lands afterwards and changes nothing: exactly one
+    // result went out. Drain every already-queued job (two macrotask turns
+    // cover the hook's microtask chain and any 0 ms timer) instead of a
+    // wall-clock sleep — the count is read after the runner has had its
+    // chance to emit a second frame, not after an arbitrary 20 ms.
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    const results = broker.sent.filter(frame => frame.kind === 'result' && frame['id'] === event['id'])
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject(answer)
     await broker.close()
   })
 })
@@ -272,15 +279,41 @@ describe('broker timers', () => {
     const event = eventFrame('session.start', 'i-8', { cwd: '/x' })
     broker.send(event)
     const timer = await broker.take(frame => frame.kind === 'call' && frame['ns'] === 'clock')
+    // The registration frame names the delay and the mod — the broker's
+    // `clock.after` op keys on both.
     expect(timer['method']).toBe('after')
+    expect(timer['args']).toEqual({ ms: 5 })
+    expect(timer['mod']).toBe('sample-mod')
+    const timerCallId = timer['id']
     broker.replies(frame => (frame.kind === 'call' && frame['method'] === 'after' ? { timer: 't-1' } : undefined))
-    // Let the registration round-trip land before the firing call does (frames share one pipe, in order).
-    await new Promise(resolve => setTimeout(resolve, 20))
-    broker.send({ kind: 'call', id: 51, ns: 'clock', method: 'fire', args: { timer: 't-1' }, session: 's-1', mod: 'sample-mod' })
+    // Wait for the registration round-trip itself — the mock has answered the
+    // `after` call with `{timer: 't-1'}` and the runner has consumed that line
+    // (so the callback is registered under 't-1') — instead of a wall-clock
+    // sleep. Frames share one pipe in order: anything written before this
+    // point is processed before the `fire` sent below.
+    await vi.waitFor(() => {
+      const reply = broker.written.find(frame => frame.kind === 'result' && frame['id'] === timerCallId)
+      expect(reply).toMatchObject({ ok: true, value: { timer: 't-1' } })
+    })
+    await broker.delivered()
+    // The fire frame comes from a DIFFERENT session on purpose: with every
+    // frame on `s-1` the assertion below could not tell "kept the registering
+    // session" from "rode the fire frame's session".
+    broker.send({ kind: 'call', id: 51, ns: 'clock', method: 'fire', args: { timer: 't-1' }, session: 's-FIRE', mod: 'sample-mod' })
     const log = await broker.take(frame => frame.kind === 'call' && frame['ns'] === 'ui' && frame['method'] === 'log')
+    // The callback's `$` keeps the session it was registered under (the
+    // `session.start` invocation's `s-1`) — it does NOT ride the fire frame's
+    // session. (hook-runtime: `context.session ?? ambientSession`.)
     expect(log['args']).toEqual({ text: 'tick', to: 'transcript' })
+    expect(log['session']).toBe('s-1')
+    // The fire call's ack arrives only after the callback's own `$` call
+    // resolved: the log frame precedes the ack in the runner's output.
+    const logAt = broker.sent.indexOf(log)
     const ack = asResult(await broker.take(frame => frame.kind === 'result' && frame['id'] === 51))
     expect(ack.ok).toBe(true)
+    expect(broker.sent.indexOf(ack)).toBeGreaterThan(logAt)
+    // Exactly one callback run for one fire.
+    expect(broker.sent.filter(frame => frame.kind === 'call' && frame['ns'] === 'ui' && frame['method'] === 'log')).toHaveLength(1)
     await broker.close()
   })
 })

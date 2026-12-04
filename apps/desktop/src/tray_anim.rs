@@ -92,9 +92,19 @@ mod tests {
     #[test]
     fn twelve_frames_embedded() {
         assert_eq!(FRAMES.len(), 12);
-        // PNG 魔数头，防 include_bytes 路径指空/指错
+        // PNG 完整签名（8 字节），防 include_bytes 路径指空/指错
         for (i, b) in FRAMES.iter().enumerate() {
-            assert_eq!(&b[..4], b"\x89PNG", "frame {i} not a PNG");
+            assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n", "frame {i} not a PNG");
+        }
+        // 帧两两不同：复制粘贴 include_bytes! 路径把多帧指向同一张图时，
+        // 托盘动画会退化成静帧——上面只查魔数抓不到。
+        for i in 0..FRAMES.len() {
+            for j in (i + 1)..FRAMES.len() {
+                assert_ne!(
+                    FRAMES[i], FRAMES[j],
+                    "frame {i} and frame {j} are the same image"
+                );
+            }
         }
     }
 }
