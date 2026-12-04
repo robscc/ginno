@@ -88,6 +88,19 @@ def _settings() -> dict:
     }
 
 
+def _wait_session_effort(port: int, effort: str, timeout: float = 15.0) -> dict:
+    """轮询到服务端会话落库的 thinking_effort == effort（完成信号，非固定等待）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        rows = _sessions(port)
+        if rows and rows[0].get("thinking_effort") == effort:
+            return rows[0]
+        time.sleep(0.1)
+    raise AssertionError(
+        f"server should persist thinking_effort={effort!r}, got {rows[0].get('thinking_effort')!r}"
+    )
+
+
 def _sessions(port: int) -> list:
     import urllib.request
 
@@ -118,33 +131,37 @@ def test_packaged_ui_model_effort_single_click_sticks(tmp_path):
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             page = browser.new_page()
+            from playwright.sync_api import expect
+
             page.goto(f"http://127.0.0.1:{PORT}/", wait_until="load")
-            page.wait_for_timeout(2000)
+            # 页面就绪的可观察信号：composer 已渲染可输入。
+            composer = page.locator("textarea").first
+            expect(composer).to_be_enabled()
 
             # 1) 造一个 session：首条消息（fake LLM 即回）。会话模型 = 默认
             #    provider(custom) 的 default_model = MODEL。
             ta = page.locator("textarea").first
-            ta.click()
             ta.fill("hello effort test")
             ta.press("Enter")
+            # 服务端落库（轮询完成信号，非固定等待）
             deadline = time.time() + 15
             while time.time() < deadline and len(_sessions(PORT)) == 0:
-                page.wait_for_timeout(300)
+                time.sleep(0.1)
             assert len(_sessions(PORT)) == 1, "first message should create one session"
-            page.wait_for_timeout(500)
-
-            # 2) 定位模型 chip（session 态 title=switchTitle）并点开菜单
+            # 客户端拿到会话态：chip 切到 session 态 title 并显示会话模型
             chip = page.locator(f'button[title*="{CHIP_TITLE_FRAG}"]').first
-            assert chip.count() >= 1, "model chip button should be present in session composer"
-            assert MODEL in chip.inner_text(), f"chip should show the session model, got {chip.inner_text()!r}"
-            chip.click()
-            page.wait_for_timeout(400)
+            expect(chip).to_be_visible()
+            expect(chip).to_contain_text(MODEL)
 
-            # 3) 行尾箭头（role=button, title=Thinking）内联展开思考档位手风琴
+            # 2) 点开菜单；可观察信号 = 模型行的思考档位展开箭头已渲染。
+            chip.click()
             arrow = page.locator(f'[role="button"][title="{ARROW_TITLE}"]').first
-            assert arrow.count() >= 1, "model row should expose a thinking-effort expand arrow"
+            expect(arrow).to_be_visible()
+            assert arrow.get_attribute("aria-expanded") == "false"
+
+            # 3) 点箭头内联展开思考档位手风琴；aria-expanded 翻 true 即就绪。
             arrow.click()
-            page.wait_for_timeout(300)
+            expect(arrow).to_have_attribute("aria-expanded", "true")
 
             # 监听会话 PATCH 请求——这是区分新旧实现的**确定性判据**：
             # 修复后点一次难度档只发一条含 provider+model+thinking_effort 的原子
@@ -167,11 +184,15 @@ def test_packaged_ui_model_effort_single_click_sticks(tmp_path):
 
             # 4) 点一次 "High · deep" 难度档（= 选模型 + 设档 + 关闭，单条原子 PATCH）
             high = page.get_by_role("button", name=HIGH_LABEL, exact=True).first
-            assert high.count() >= 1, f"effort option {HIGH_LABEL!r} should render after expand"
+            expect(high).to_be_visible()
+            expect(high).to_have_attribute("aria-pressed", "false")
             high.click()
 
-            # 5) 等异步沉降后断言。
-            page.wait_for_timeout(1200)
+            # 5) 沉降信号：菜单关闭 + chip 角标变 HI（客户端已应用）+ 服务端
+            #    持久化读到 thinking_effort=high；三者都是完成信号，非固定等待。
+            expect(high).to_have_count(0)
+            expect(chip).to_contain_text("HI")
+            _wait_session_effort(PORT, "high")
             # 5a) 确定性判据：恰好一条 PATCH，三字段齐全（旧实现=两条 → 失败）。
             assert len(patch_bodies) == 1, (
                 f"ONE effort click should issue exactly ONE atomic PATCH "
@@ -189,7 +210,7 @@ def test_packaged_ui_model_effort_single_click_sticks(tmp_path):
                 f"got {chip.inner_text()!r}"
             )
 
-            # 6) 服务端持久化校验
+            # 6) 服务端持久化校验（_wait_session_effort 已等到落库）
             sess = _sessions(PORT)[0]
             assert sess.get("thinking_effort") == "high", (
                 f"server should persist thinking_effort=high, got {sess.get('thinking_effort')!r}"
@@ -200,13 +221,15 @@ def test_packaged_ui_model_effort_single_click_sticks(tmp_path):
             #    （ModelChipMenu 组件不随 open 重挂载），故重开后档位可能已展开；
             #    仅在未见档位时才点箭头，避免把已展开的手风琴收起。
             chip.click()
-            page.wait_for_timeout(400)
-            high2 = page.get_by_role("button", name=HIGH_LABEL, exact=True)
-            if high2.count() == 0:
-                arrow2 = page.locator(f'[role="button"][title="{ARROW_TITLE}"]').first
+            arrow2 = page.locator(f'[role="button"][title="{ARROW_TITLE}"]').first
+            expect(arrow2).to_be_visible()
+            # 手风琴展开态在菜单开合间保持（ModelChipMenu 不随 open 重挂载）：
+            # 只在未展开时点箭头，避免把已展开的收起。
+            if arrow2.get_attribute("aria-expanded") != "true":
                 arrow2.click()
-                page.wait_for_timeout(300)
+            expect(arrow2).to_have_attribute("aria-expanded", "true")
             high2 = page.get_by_role("button", name=HIGH_LABEL, exact=True).first
+            expect(high2).to_be_visible()
             cls = high2.get_attribute("class") or ""
             assert re.search(r"violet", cls), (
                 f"reopened menu should keep {HIGH_LABEL!r} highlighted as selected, class={cls!r}"
