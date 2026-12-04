@@ -593,14 +593,14 @@ class DelegatedChatService:
             last_activity = max(last_activity, state["typing_until"])
         return last_activity + self.quiet_seconds
 
-    def _arm_timer(self, state):
+    def _arm_timer(self, state, *, checked_at=None):
         mandate_id = state["id"]
         old = self._timers.pop(mandate_id, None)
         if old:
             old.cancel()
         if state["terminal"]:
             return
-        now = self.clock.now()
+        now = self.clock.now() if checked_at is None else checked_at
         deadlines = [state["deadline"]] if state["deadline"] is not None else []
         if state["sync"] == "ready" and not state["paused"] and (state["draft"] or state["send_unknown"]):
             if state["typing_until"] is not None and state["typing_until"] > now:
@@ -844,8 +844,10 @@ class DelegatedChatService:
             self._invalidate(state, rerun=True, revoke="incoming")
 
     async def _drive(self, mandate_id):
+        checked_at = None
         try:
             while self._started:
+                checked_at = self.clock.now()
                 with self.store.transaction():
                     state = self.store.get(mandate_id)
                     retired = self._retire_invalid_owner(state)
@@ -882,7 +884,8 @@ class DelegatedChatService:
             if self._jobs.get(mandate_id) is asyncio.current_task():
                 self._jobs.pop(mandate_id)
             if self._started:
-                self._arm_timer(self.store.get(mandate_id))
+                # Preserve a wake that became due during the send check.
+                self._arm_timer(self.store.get(mandate_id), checked_at=checked_at)
 
     @staticmethod
     def _record_ids(state):

@@ -192,6 +192,26 @@ async def test_create_opening_draft_requires_explicit_start(runtime):
                                        "mandate_id": opening["id"]} for item in events)
 
 
+async def test_approved_draft_submits_when_quiet_period_ends_during_the_check(runtime, monkeypatch):
+    running, clock, shim, _, _ = runtime
+    async with running() as service:
+        ready = await phase(service, await create(service, mode="auto"), "ready")
+        clock.advance(service.quiet_seconds - 0.25)
+        original = service._can_submit
+
+        def check_at_boundary(state, **options):
+            eligible = original(state, **options)
+            if state["started"] and clock.now() < service._quiet_at(state):
+                assert not eligible
+                clock.advance(0.25)
+            return eligible
+
+        monkeypatch.setattr(service, "_can_submit", check_at_boundary)
+        await act(service, ready, "start", **draft_fields(ready))
+        await phase(service, ready, "waiting")
+        assert [sent["text"] for sent in shim.sent] == ["首句"]
+
+
 async def opened(runtime, service, mode="review", **options):
     _, clock, _, _, _ = runtime
     ready = await phase(service, await create(service, mode=mode, **options), "ready")
