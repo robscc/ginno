@@ -154,7 +154,7 @@ def _draft_or_404(draft_id: str) -> dict:
     from ..memory import draft_payload
 
     payload = draft_payload(draft_id)
-    if not payload.get("draft"):
+    if payload.get("draft") is None:
         raise HTTPException(
             status_code=404, detail={"ok": False, "error": "draft not found"}
         )

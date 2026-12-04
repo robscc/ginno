@@ -135,6 +135,11 @@ def _append_allow(tools: tuple[str, ...]) -> None:
         log.warning("permission migration write failed", exc_info=True)
 
 
+def ensure_memory_permissions() -> None:
+    """Default the read-only recalls to allow; writes use normal tool policy."""
+    _append_allow(("memory_recall", "obsidian_recall"))
+
+
 _WEB_TOOL_NAMES = ("web_search", "web_fetch")
 
 

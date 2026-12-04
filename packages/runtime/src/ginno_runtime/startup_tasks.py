@@ -530,6 +530,7 @@ def _task_agents_registry_seed(handles: LifespanHandles) -> None:
     agents_reg.ensure_research_discipline()
     agents_reg.ensure_goal_tools()
     agents_reg.ensure_web_tools()
+    agents_reg.ensure_memory_tools()
     agents_reg.ensure_workflow_dev_tools()
     agents_reg.ensure_workflow_dev()
     agents_reg.ensure_workflow_dev_discipline()
@@ -540,12 +541,14 @@ def _task_web_permissions_migration(handles: LifespanHandles) -> None:
     # permissions.allow (defaults seed only fresh homes) — migrate so they
     # don't fall through to `ask`.
     from .permission.policy import (
-    ensure_browser_permissions,
-    ensure_relay_permissions,
-    ensure_web_permissions,
-)
+        ensure_browser_permissions,
+        ensure_memory_permissions,
+        ensure_relay_permissions,
+        ensure_web_permissions,
+    )
 
     ensure_web_permissions()
+    ensure_memory_permissions()
     ensure_browser_permissions()
     ensure_relay_permissions()
 

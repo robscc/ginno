@@ -656,6 +656,7 @@ export interface WikiPage {
 
 // ---- memory refinery (draft → review → apply) ----
 export interface MemoryDraft {
+  operation?: "forget" | null;
   id?: string;
   draft: string | null;
   previous?: string;
@@ -676,6 +677,7 @@ export type MemoryDraftStatus = "pending" | "applied" | "discarded" | "expired";
 
 /** Queue row (no body/diff) — Settings → 智能体 → 记忆 › 草稿队列. */
 export interface MemoryDraftSummary {
+  operation?: "forget" | null;
   id: string;
   created_at: number | null;
   resolved_at: number | null;

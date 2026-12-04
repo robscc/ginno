@@ -56,7 +56,7 @@ export function MemoryPanel() {
         setPoolCount(r.pool_count);
         setKbUsable(r.kb_usable);
       }
-      setDraft(d.ok && d.draft ? d : null);
+      setDraft(d.ok && d.draft != null ? d : null);
       g.reloadMemoryBadge();
     } catch {
       /* sidecar down */
@@ -64,9 +64,10 @@ export function MemoryPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const pendingDraft = g.panelBadge.memory;
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, pendingDraft]);
 
   async function onDistill() {
     setBusy(true);
@@ -74,7 +75,7 @@ export function MemoryPanel() {
     try {
       const r = await api.summarizeMemory();
       if (r.ok) {
-        if (r.pool_entries === 0) {
+        if (!r.draft_exists && r.pool_entries === 0) {
           // runtime 的 "pool empty" 是英文单语兜底;结构化标志在此翻译。
           setMsg(t("poolEmpty"));
         } else if (r.message) {
@@ -122,7 +123,7 @@ export function MemoryPanel() {
           className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-violet/40 bg-violet/10 px-3 py-2 text-left text-xs text-txt hover:bg-violet/20"
         >
           <span className="inline-block h-2 w-2 shrink-0 animate-pulse-finite rounded-full bg-violet" />
-          {t("draftBanner", { n: draft.pool_entries ?? 0 })}
+          {draft.operation === "forget" ? t("forgetBanner") : t("draftBanner", { n: draft.pool_entries ?? 0 })}
           <span className="ml-auto text-violet">{t("review")}</span>
         </button>
       )}

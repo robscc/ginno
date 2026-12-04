@@ -254,7 +254,7 @@ _SEED: list[AgentConfig] = [
         color="orange",
         system_prompt=_RESEARCH_PROMPT,
         provider="custom",
-        tools_allow=["read_file", "glob_files", "grep_files", "mcp_*", "todo_list"],
+        tools_allow=["read_file", "glob_files", "grep_files", "mcp_*", "todo_list", "memory_recall", "obsidian_recall"],
     ),
     AgentConfig(
         id="writer",
@@ -266,7 +266,7 @@ _SEED: list[AgentConfig] = [
             "communications with a clear, polished voice."
         ),
         provider="custom",
-        tools_allow=["read_file", "write_file", "edit_file", "glob_files", "mcp_*", "todo_*"],
+        tools_allow=["read_file", "write_file", "edit_file", "glob_files", "mcp_*", "todo_*", "memory_*", "obsidian_recall"],
     ),
     AgentConfig(
         id="workflow-dev",
@@ -508,6 +508,21 @@ def ensure_web_tools() -> None:
         added = [p for p in needed if p not in allow]
         if added:
             update_agent(cfg.id, {"tools_allow": allow + added})
+
+
+def ensure_memory_tools() -> None:
+    """Give existing seeded roles the same memory tools as fresh installs."""
+    patterns = {
+        "research": ["memory_recall", "obsidian_recall"],
+        "writer": ["memory_*", "obsidian_recall"],
+    }
+    for cfg in list_agents():
+        needed = patterns.get(cfg.id)
+        if not needed or not cfg.tools_allow or "*" in cfg.tools_allow:
+            continue
+        missing = [name for name in needed if name not in cfg.tools_allow]
+        if missing:
+            update_agent(cfg.id, {"tools_allow": [*cfg.tools_allow, *missing]})
 
 
 _WORKFLOW_DEV_PATTERNS: dict[str, list[str]] = {

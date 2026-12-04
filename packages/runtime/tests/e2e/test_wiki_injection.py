@@ -94,3 +94,25 @@ def test_no_injection_when_disabled(create_session, ws_conv):
         conv.recv_until("message.end", "error")
     assert "<injected_wiki>" not in model._captured[-1]
     assert "<injected_wiki>" not in _turn_context(model)
+
+
+def test_explicit_wiki_recall_registers_citations_with_auto_inject_off(
+    create_session, ws_conv, kb_vault,
+):
+    from ginno_runtime.knowledge.config import update_knowledge_config
+    from ginno_runtime.testing.fake_model import ScriptedChatModel, script, script_tool_call
+
+    update_knowledge_config({"auto_inject": False})
+    model = ScriptedChatModel(scripts=[
+        script(tool_calls=[script_tool_call("obsidian_recall", {"query": "权限节点", "limit": 1})]),
+        script(text="首先检查拒绝规则。\n<ginno_citations>\nwiki|s1\n</ginno_citations>"),
+    ])
+    sid = create_session(model, agent_id="research")
+    with ws_conv(sid) as conv:
+        conv.invoke("请主动查询知识库中的权限节点。")
+        events = conv.recv_until("message.end", "error")
+    assert event_names(events)[-1] == "message.end"
+    source = events[-1]["meta"]["sources"][0]
+    assert source["identity"] == "Ginno/Wiki/concepts/permission.md"
+    assert source["status"] == "verified"
+    assert source["vault_id"]

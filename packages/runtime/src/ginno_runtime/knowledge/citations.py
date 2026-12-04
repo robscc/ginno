@@ -152,7 +152,9 @@ def register_server_search_hits(session_id: str, hits: list[dict]) -> list[dict]
     return out
 
 
-def register_wiki_sources(results: list, vault_id: str = "") -> list[dict]:
+def register_wiki_sources(
+    results: list, vault_id: str = "", *, session_id: str | None = None,
+) -> list[dict]:
     """Register retrieval results as wiki sources of the active turn.
 
     ``results`` are ``knowledge.types.RetrievalResult``; each contributes its
@@ -164,17 +166,23 @@ def register_wiki_sources(results: list, vault_id: str = "") -> list[dict]:
         rel = getattr(e, "relative_path", "") if e else ""
         if not rel:
             continue
-        src = register_source(
-            {
-                "kind": "wiki",
-                "identity": rel,
-                "title": getattr(e, "title", "") or rel,
-                "origin": "injected",
-                "depth": "injected",
-                "vault_id": vault_id,
-                "modified": e.modified,
-            }
-        )
+        source = {
+            "kind": "wiki",
+            "identity": rel,
+            "title": e.title or rel,
+            "origin": "recall" if session_id else "injected",
+            "depth": "snippet" if session_id else "injected",
+            "vault_id": vault_id,
+            "modified": e.modified,
+        }
+        if session_id:
+            existing = next((
+                item for item in peek_turn_sources(session_id) or []
+                if item.get("kind") == "wiki" and item.get("vault_id") == vault_id and item.get("identity") == rel
+            ), None)
+            src = existing or register_source_for(session_id, source)
+        else:
+            src = register_source(source)
         if src:
             out.append(src)
     return out

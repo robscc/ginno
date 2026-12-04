@@ -64,6 +64,7 @@
       "pool": "暂存池：{n}",
       "distill": "提炼草稿",
       "distillTitle": "用 LLM 把对话暂存池提炼为草稿；审阅确认后才会写入记忆",
+      "forgetBanner": "有一条记忆移除申请待审阅",
       "draftBanner": "来自 {n} 段对话的提炼草稿待审阅",
       "review": "去审阅",
       "promoteTitle": "晋升为知识库页面",
@@ -76,6 +77,7 @@
       "draftFailedConnect": "提炼失败：无法连接运行时"
     },
     "memoryDraft": {
+      "forgetTitle": "移除记忆",
       "title": "记忆草稿",
       "from": "来自 {n} 段对话",
       "triggerAuto": " · 达到阈值自动触发",
