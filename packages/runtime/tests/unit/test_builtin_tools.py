@@ -244,7 +244,14 @@ def test_bash_allows_source_user_rc_but_still_denies_secrets(monkeypatch, tmp_pa
     ws.mkdir(parents=True)
     monkeypatch.setattr(tools_builtin.paths, "home", lambda: fake_home)
 
-    rc = Path.home() / ".zshrc"
+    # bash 工具用 $SHELL -lc 执行，`source ~/.zshrc` 会真的加载 HOME 下的 rc：
+    # 这里把 HOME 和 SHELL 一并指到临时目录，不读写跑测试机器的真实配置。
+    # rc 里留一个标记：执行过就会落在临时目录里，用来证明走的是隔离后的 HOME。
+    marker = fake_home / "rc-was-sourced"
+    (fake_home / ".zshrc").write_text(f"touch {marker}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    rc = fake_home / ".zshrc"
     assert tools_builtin._is_user_rc(Path("~/.zshrc")) is True
     assert tools_builtin._is_user_rc(rc) is True
     assert tools_builtin._is_user_rc(Path.home() / ".ssh" / "id_rsa") is False
@@ -254,7 +261,8 @@ def test_bash_allows_source_user_rc_but_still_denies_secrets(monkeypatch, tmp_pa
     # Scanner-only: `true` after source short-circuits if the file is
     # missing; we only care that the token is not hard-denied.
     out = tools["bash"].invoke({"command": "source ~/.zshrc; true"})
-    assert not out.startswith("[error]"), out
+    assert out.startswith("[exit 0]"), out  # 没被硬拒绝，也没因 rc 缺失而失败
+    assert marker.exists(), "source 应在隔离后的 HOME 里真实执行，而不是被静默跳过"
 
     secret = fake_home / "settings.json"
     secret.write_text("nope", encoding="utf-8")
