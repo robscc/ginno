@@ -4,7 +4,7 @@
 
 Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 shim 要把它准确发出，告诉 Ginno 实际发生了什么，并把对方后续发言原样带回来。文末链接到仓库内的 Python 3 标准库参考实现，可在开发机独立启动。Ginno runtime 的 `ShimPool` 实现下述 v1 标准输入输出协议。
 
-配套文档：[代聊窗口技术方案](design/delegated-chat-window.md)。
+配套文档：[代聊窗口技术方案](design/delegated-chat-window.md) · [钉钉 dws shim 开发手册](dingtalk-dws-shim.md)。
 
 ## 1. 开始之前先定职责
 
