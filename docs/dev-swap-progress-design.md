@@ -85,9 +85,7 @@ sidecar 收到上报后缓存当前 run 状态（server_shared 单例 dict），
    绝对秒——构建时长抖动大，假精确反而误导。
 3. **超时告警**：某阶段超过历史 P90 时长，状态行变琥珀并提示「比往常慢（P90=xx）」，
    提前给用户「可能卡了」的信号，而不是干等超时。
-4. **完成/失败落块**：turn 结束时产出一个 `devswap_result` 块（复用 turn_meta 的角落
-   chrome 语言）：一行结果 + 指纹 + 耗时 + 失败时附带失败阶段与「查看日志」链接
-   （点开=DevSwapCard 日志展开同源）。这样进度既实时可见、结束后又沉淀为可回看的记录。
+4. **结果反馈**。验证成功后，发起会话显示一行回执，包含指纹与耗时。失败和回滚通过应用通知提示，失败阶段及尾部日志可在热切换卡片中查看。
 5. 跨会话：若在 A 会话发起、切到 B 会话，B 不打扰；回到 A 时先拉 `GET /api/devswap/progress`
    快照续播（与 §5 前端 hook 同源）。
 
@@ -130,10 +128,7 @@ sidecar 收到上报后缓存当前 run 状态（server_shared 单例 dict），
    run 进行中挂**发起会话最后一个 assistant 气泡**尾部（isTail）持续显示；
    发起会话的 streaming 等待位也优先显示进度。会话门控 §4.5：事件带 sid，
    仅发起会话显示；终端 make dev-swap（无 sid）只有弹窗卡片。
-4. **devswap_result 落块是 live-only 客户端块**：§4.4 的「可回看记录」降级为
-   live 会话内的 system 消息（subagent_spawn 同款先例，不持久化）——持久
-   凭证是 TopBar dev 指纹黄条。落块由 engine 订阅总线 + 会话切换补读双触发，
-   run_id 全局去重。
+4. 成功回执是实时客户端消息，运行版本以侧栏的开发指纹徽标为准。回执通过总线和会话切换时的快照更新，按 `run_id` 去重。构建失败通过 `runtime.devswap_progress` 上报，应用卡片和重连快照读取同一份结果。
 5. **EMA/P90 统计存前端 localStorage**（`ginno:devswap-stats`），不落
    `~/.ginno/devswap-stats.json`——不动后端，换机重学可接受。
 6. **build pct = dist 体积估算**：dev_swap.sh 后台 5s 采样 du（基线 = 构建

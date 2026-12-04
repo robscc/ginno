@@ -91,12 +91,8 @@ export type Block =
   // t0Ms 仅 live 阶段存在（组件据此每秒自跳）；定格/投影版带 elapsedS。
   | { kind: "turn_meta"; elapsedS?: number; t0Ms?: number;
       inputTokens?: number; outputTokens?: number }
-  // dev-swap 结果行（dev-swap-progress-design.md §4.4）：run 终态时由 engine
-  // 追加为独立 system 消息（发起会话，live-only——同 subagent_spawn 先例，
-  // 不持久化；持久凭证是 TopBar 指纹黄条）。失败/回滚带 failedStage 与
-  // logTail（点开看尾 30 行，与 DevSwapCard 日志同源）。
-  | { kind: "devswap_result"; runId: string; state: "ok" | "fail" | "rolled_back";
-      failedStage?: string | null; elapsedS?: number | null; logTail?: string | null }
+  // Successful dev-swap receipt in the initiating session (live only).
+  | { kind: "devswap_result"; runId: string; elapsedS?: number | null }
   // ---- LLM 请求级可观测（T3：llm.request / llm.response 事件对）----
   // 每次物理尝试一条紧凑行内条目，按 (reqId, attempt) 配对合并：request 建
   // pending 行（「请求中…」），response **原地**补耗时/token/成败——不渲染成

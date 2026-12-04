@@ -220,6 +220,59 @@ def send_frame(page, sid, event, **payload):
     }''', [sid, {"event": event, **payload}])
 
 
+@pytest.mark.parametrize("from_chat", [False, True], ids=["sidebar", "command"])
+def test_dev_swap_failure_only_appears_in_the_app_panel(app, tmp_path, from_chat):
+    page, port, sid = app
+    log_line = "Dev-swap fixture compiler output"
+    scripts = tmp_path / "swap-fixture" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "dev_swap.sh").write_text(
+        'printf \'%s\\n\' \'[devswap-progress] {"run_id":"fixture-swap","stage":"unit","state":"running"}\'\n'
+        f"printf '%s\\n' '{log_line}' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    save_messages(sid, [
+        HumanMessage(id="swap-question", content="Earlier question"),
+        AIMessage(id="swap-answer", content="Earlier answer"),
+    ])
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    transcript = page.locator("[data-chat-scroll]")
+    expect(transcript.get_by_text("Earlier answer", exact=True)).to_be_visible()
+    repo = str(scripts.parent)
+    if from_chat:
+        composer = page.locator("textarea").first
+        composer.fill(f"/dev-swap {repo}")
+        composer.press("Escape")
+        composer.press("Enter")
+    else:
+        assert harness._api(port, "POST", "/api/devswap/start", {"repo": repo})["ok"]
+
+    page.wait_for_function('''async () => {
+        const { run } = await (await fetch('/api/devswap/progress')).json();
+        return run?.run_id === 'fixture-swap' && run.state === 'fail';
+    }''')
+    expect(transcript.get_by_text(log_line, exact=False)).to_have_count(0)
+    expect(transcript.get_by_test_id("devswap-result")).to_have_count(0)
+    card = page.get_by_test_id("devswap-card")
+    page.get_by_test_id("devswap-Card-root").locator(":scope > div").first.hover()
+    card.get_by_role("button", name="logs (last 1 lines)", exact=True).click()
+    expect(card.locator("pre")).to_have_text(log_line)
+
+    # Older runtimes also emitted a trailing unstructured notice on session sockets.
+    send_frame(page, sid, "notice", message=f"dev-swap failed (exit 1), nothing swapped:\n{log_line}")
+    expect(transcript.get_by_text(log_line, exact=False)).to_have_count(0)
+    history = harness._api(port, "GET", f"/api/sessions/{sid}/history")
+    assert log_line not in json.dumps(history["messages"])
+
+    send_frame(page, sid, "runtime.devswap_progress", run={
+        "run_id": "fixture-rollback", "sid": sid, "stage": "finish", "state": "rolled_back",
+    })
+    expect(page.get_by_test_id("devswap-Card-root")).to_contain_text("Shell finish & verify")
+    expect(transcript.get_by_test_id("devswap-result")).to_have_count(0)
+
+
 def test_external_invoke_appears_live_and_composer_echo_is_deduplicated(app):
     from websockets.sync.client import connect
 

@@ -33,11 +33,7 @@
       "slow": "热切换 · {stage} —— 比往常慢（P90 {p90}）"
     },
     "result": {
-      "ok": "热切换 → {fp} · {elapsed}",
-      "fail": "热切换 失败于 {stage} · {elapsed}",
-      "rolledBack": "热切换 已回滚（失败于 {stage}）· {elapsed}",
-      "logs": "日志（尾 {n} 行）",
-      "hideLogs": "收起日志"
+      "ok": "热切换 → {fp} · {elapsed}"
     }
   }
 }

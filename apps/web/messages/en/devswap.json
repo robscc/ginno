@@ -33,11 +33,7 @@
       "slow": "dev-swap · {stage} — slower than usual (P90 {p90})"
     },
     "result": {
-      "ok": "dev-swap → {fp} · {elapsed}",
-      "fail": "dev-swap failed at {stage} · {elapsed}",
-      "rolledBack": "dev-swap rolled back (failed at {stage}) · {elapsed}",
-      "logs": "logs (last {n} lines)",
-      "hideLogs": "hide logs"
+      "ok": "dev-swap → {fp} · {elapsed}"
     }
   }
 }

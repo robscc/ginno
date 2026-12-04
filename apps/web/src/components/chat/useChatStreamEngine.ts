@@ -359,15 +359,11 @@ export function useChatStreamEngine(deps: EngineDeps) {
     syncDisplay,
   };
 
-  // dev-swap 结果落块（dev-swap-progress-design.md §4.4，live-only）：run 终态
-  // 一次性追加一条 system 消息到发起会话尾部（sid 门控 §4.5；持久凭证是
-  // TopBar 指纹黄条，同 subagent_spawn 的「live 追加、不持久化」先例）。
-  // 两个触发点：总线事件（用户正看着时实时落）；会话切换 store 就绪后直读
-  // 总线当前值（切走再切回 / 重载后补落）。markDevSwapResultDelivered 按
-  // run_id 全局去重——live 转移与快照回放看到同一终态只落一次。
+  // Only verified swaps get an inline receipt in their originating session.
+  // The app's dev-swap panel handles failure and rollback details.
   const appendDevSwapResult = () => {
     const run = getDevSwapRun();
-    if (!run || run.state === "running") return;
+    if (!run || run.state !== "ok") return;
     const sid = run.sid;
     if (!sid || sid !== curSessionIdRef.current) return;
     if (!(storeRef.current[sid]?.length)) return;
@@ -385,10 +381,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
           {
             kind: "devswap_result" as const,
             runId: run.run_id,
-            state: run.state,
-            failedStage: run.state === "ok" ? null : run.stage,
             elapsedS,
-            logTail: run.state === "ok" ? null : (run.log_tail ?? null),
           },
         ],
         ts: Math.floor(Date.now() / 1000),

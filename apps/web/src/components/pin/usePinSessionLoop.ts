@@ -31,6 +31,7 @@ import { useEffect, useRef, useState } from "react";
 import { mergeContextActivity, recordCompactionReceipt, recordContextFrame } from "@/lib/contextActivity";
 import { compactionAfterFrame, type CompactionActivity } from "@/components/chat/compactionState";
 import { getSessionHistory } from "@/lib/runtime";
+import { isLegacyDevSwapFailureNotice } from "@/lib/devswap/types";
 import { hasPendingTool, type Block } from "@/components/chat/blocks";
 import {
   applyBlock,
@@ -228,7 +229,8 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
         setPermission({ tool: ev.tool as string, args: ev.args });
         break;
       case "notice": {
-        if (ev.i18n_key === "stream.compact_started" || recordCompactionReceipt(sessionId, ev)) break;
+        if (isLegacyDevSwapFailureNotice(ev) || ev.i18n_key === "stream.compact_started" ||
+            recordCompactionReceipt(sessionId, ev)) break;
         mutateLive({ event: "token.delta", content: (ev.message as string) || "" });
         break;
       }

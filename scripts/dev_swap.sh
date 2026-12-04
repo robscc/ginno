@@ -25,22 +25,24 @@ die()   { printf '%s[dev-swap]%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
 RUN_ID=""      # = NEW_DIR（目标目录名），进度上报的幂等键
 CURRENT_STAGE=""   # die() 时给当前阶段标 fail 用
 
-# report <stage> <state> [detail] [pct]
+# report <stage> <state> [detail] [pct] [log_tail]
 #   1) 终端日志（保留原样）；2) [devswap-progress] 结构化行（sidecar 逐行
 #   解析通道，registry.py _dev_swap_background）；3) curl POST 上报端点。
 #   三个通道任何一个失败都静默——进度可视化绝不影响构建。
 report() {
-  local stage="$1" state="$2" detail="${3:-}" pct="${4:-}"
+  local stage="$1" state="$2" detail="${3:-}" pct="${4:-}" log_tail="${5:-}"
   CURRENT_STAGE="$stage"
   local json
-  json=$(RUN_ID="$RUN_ID" STAGE="$stage" STATE="$state" DETAIL="$detail" PCT="$pct" \
+  json=$(RUN_ID="$RUN_ID" STAGE="$stage" STATE="$state" DETAIL="$detail" PCT="$pct" LOG_TAIL="$log_tail" \
     python3 -c '
-import json, os
+import json, os, re
 d = {"run_id": os.environ["RUN_ID"], "stage": os.environ["STAGE"],
      "state": os.environ["STATE"], "detail": os.environ["DETAIL"] or None}
 pct = os.environ["PCT"]
 if pct:
     d["pct"] = int(pct)
+if log_tail := os.environ["LOG_TAIL"]:
+    d["log_tail"] = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", log_tail)
 print(json.dumps(d, ensure_ascii=False))
 ') || return 0
   # [devswap-progress] 前缀行：stdout 解析通道（run_id 为空时解析端会跳过）。
@@ -51,12 +53,14 @@ print(json.dumps(d, ensure_ascii=False))
 }
 
 die_stage() {
-  # die 的包装：先给当前阶段标 fail，再按原样报错退出。
-  [ -n "$RUN_ID" ] && [ -n "$CURRENT_STAGE" ] && report "$CURRENT_STAGE" fail "$*"
-  die "$@"
+  local detail="$1" log_tail="${2:-}"
+  if [ -n "$RUN_ID" ] && [ -n "$CURRENT_STAGE" ]; then
+    report "$CURRENT_STAGE" fail "$detail" "" "$log_tail"
+  fi
+  if [ -n "$log_tail" ]; then printf '%s\n' "$log_tail" >&2; fi
+  die "$detail"
 }
-# 颜色仅限 TTY：sidecar 是管道捕获，尾部输出会原样进聊天 notice
-# （registry.py _dev_swap_background），转义码漏进气泡就是 [31m 这种乱码。
+# 进度和可展开日志用于应用热切换面板。仅终端输出使用颜色。
 if [ -t 1 ] || [ -t 2 ]; then
   C_CYAN=$'\033[36m'; C_RED=$'\033[31m'; C_OFF=$'\033[0m'
 else
@@ -146,10 +150,7 @@ if [ "${SKIP_TESTS:-0}" != "1" ]; then
   log "pytest -m unit …（SKIP_TESTS=1 跳过）"
   UNIT_LOG="$(mktemp /tmp/ginno-devswap-unit.XXXXXX)"
   if ! (cd "$RUNTIME" && uv run --group test --extra docs pytest -v -m unit --no-header -x) >"$UNIT_LOG" 2>&1; then
-    UNIT_LAST="$(awk '/^tests\/.*::/ { last = $0 } END { print last }' "$UNIT_LOG")"
-    die_stage "pytest -m unit 失败（日志：$UNIT_LOG）：
-$UNIT_LAST
-$(tail -2 "$UNIT_LOG")"
+    die_stage "pytest -m unit 失败（日志：$UNIT_LOG）" "$(tail -c 4096 "$UNIT_LOG" | tail -n 30)"
   fi
   report unit ok "$(tail -2 "$UNIT_LOG")"
   rm -f "$UNIT_LOG"
@@ -175,6 +176,7 @@ log "make runtime …（构建日志: ${BUILD_LOG}）"
 T0=$(date +%s)
 ANCHOR_T=$T0
 LAST_ANCHOR=0
+report build_runtime running "make runtime（PyInstaller）"
 make -C "$ROOT" runtime > "$BUILD_LOG" 2>&1 &
 MAKE_PID=$!
 (
@@ -211,7 +213,11 @@ MAKE_PID=$!
   done
 ) &
 PCT_PID=$!
-wait "$MAKE_PID" || { kill "$PCT_PID" 2>/dev/null; wait "$PCT_PID" 2>/dev/null || true; log "构建失败，日志尾部："; tail -20 "$BUILD_LOG"; die_stage "make runtime 失败"; }
+if ! wait "$MAKE_PID"; then
+  kill "$PCT_PID" 2>/dev/null || true
+  wait "$PCT_PID" 2>/dev/null || true
+  die_stage "make runtime 失败（日志：$BUILD_LOG）" "$(tail -c 4096 "$BUILD_LOG" | tail -n 30)"
+fi
 kill "$PCT_PID" 2>/dev/null; wait "$PCT_PID" 2>/dev/null || true
 report build_runtime ok "bundle 已重建" 100
 

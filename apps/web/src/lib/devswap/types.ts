@@ -68,6 +68,12 @@ export function normalizeDevSwapRun(ev: {
   };
 }
 
+/** Older runtimes also sent unscoped chat notices for background swap failures. */
+export function isLegacyDevSwapFailureNotice(frame: Record<string, unknown>): boolean {
+  return !frame.turn_id && typeof frame.message === "string" &&
+    /^(?:\/?dev-swap failed \(exit -?\d+\), nothing swapped:|\/dev-swap: repo path invalid: )/.test(frame.message);
+}
+
 /** 单阶段在时间线上的状态（DevSwapCard 渲染用，纯函数）。 */
 export type StageCell = "done" | "active" | "fail" | "pending";
 

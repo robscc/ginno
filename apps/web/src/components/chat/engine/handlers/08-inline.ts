@@ -5,6 +5,7 @@ import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { ensureLive, markDelivered, mutateLive, stripFromLive } from "../liveBubble";
 import { recordCompactionReceipt } from "@/lib/contextActivity";
+import { isLegacyDevSwapFailureNotice } from "@/lib/devswap/types";
 
 export function onDeliverReport(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // @session 投递回执（at-session-design §5.1）：系统提示条，非气泡——
@@ -33,7 +34,7 @@ export function onNotice(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // Built-in command reply (e.g. /help): no graph turn ran, so the server
   // pushes the rendered text directly into the live bubble as one delta.
   // 事件契约：带 i18n_key 时落地即翻译，否则原样直显 message。
-  if (ev.i18n_key === "stream.compact_started" || recordCompactionReceipt(sid, ev)) return;
+  if (isLegacyDevSwapFailureNotice(ev) || ev.i18n_key === "stream.compact_started" || recordCompactionReceipt(sid, ev)) return;
   if (ev.i18n_key === "stream.busy_compacting" && ev.turn_id) {
     // A second window can send before receiving the compaction state.
     // Preserve its payload as retryable when the runtime rejects the turn.
