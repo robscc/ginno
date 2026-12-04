@@ -255,7 +255,7 @@ def test_stderr_tail_sources(tmp_path):
 # ---------- spawn_isolated：真起一个假 sidecar（shell 脚本，非 dist bundle） ----------
 
 _FAKE_SIDECAR = f"""#!{sys.executable}
-import json, os, sys, time
+import json, os, sys, tempfile, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 mode = os.environ.get("FAKE_MODE", "ok")
 if mode == "exit":
@@ -263,10 +263,20 @@ if mode == "exit":
     sys.stderr.flush()
     sys.exit(7)
 dump = os.environ["FAKE_DUMP"]
-# 模拟 install_host()：按 HOME 展开写文件——必须落在临时 HOME 里
+# 安全网：只有当 HOME 与 GINNO_HOME 同指一个临时目录时，才模拟 install_host() 的写入。
+# 否则说明隔离失效——此时必须拒绝写出。旧写法是往 ~/Library/.../app.ginno.connector.json
+# 写端口，隔离一旦失效就等于截断改写用户真实的浏览器清单（2026-12-05 实际发生）。
+home = os.path.realpath(os.environ["HOME"])
+allowed = os.path.realpath(os.environ.get("FAKE_ALLOWED_ROOT") or tempfile.gettempdir())
+if os.environ["HOME"] != os.environ["GINNO_HOME"] or not (home == allowed or home.startswith(allowed + os.sep)):
+    sys.stderr.write("fake sidecar: REFUSED to write, HOME is not an isolated temp dir: " + home + "\\n")
+    sys.stderr.flush()
+    sys.exit(91)
+# 按 HOME 展开写一个专用标记文件（不是任何真实清单的文件名），必须落在临时 HOME 里
 native = os.path.expanduser("~/Library/Application Support/Google/Chrome/NativeMessagingHosts")
 os.makedirs(native, exist_ok=True)
-open(os.path.join(native, "app.ginno.connector.json"), "w").write(os.environ["GINNO_RUNTIME_PORT"])
+with open(os.path.join(native, "ginno-e2e-home-probe.txt"), "w") as probe:
+    probe.write(os.environ["GINNO_RUNTIME_PORT"])
 with open(dump, "w") as f:
     json.dump({{"HOME": os.environ["HOME"], "GINNO_HOME": os.environ["GINNO_HOME"],
                 "PORT": os.environ["GINNO_RUNTIME_PORT"],
@@ -291,6 +301,30 @@ def _fake_binary(tmp_path):
     return bin_path
 
 
+def test_fake_sidecar_refuses_to_write_when_home_is_not_an_isolated_tempdir(tmp_path):
+    """HOME 不是隔离的临时目录时，假 sidecar 必须以 91 退出且不落任何文件。
+
+    回归：旧写法往 ~/Library/.../app.ginno.connector.json 写端口；隔离一失效（本用例用
+    FAKE_ALLOWED_ROOT 模拟）就会截断改写用户真实的浏览器清单。现在拒绝写出，用例以
+    带原因的 SidecarNotReady 失败，而不是留下副作用。
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    dump = tmp_path / "env-dump.json"
+    sidecar = iso.spawn_isolated(
+        home, _fake_binary(tmp_path),
+        extra_env={"FAKE_DUMP": str(dump), "FAKE_ALLOWED_ROOT": str(tmp_path / "elsewhere")},
+    )
+    try:
+        with pytest.raises(iso.SidecarNotReady, match="REFUSED to write"):
+            sidecar.wait_health(timeout_s=15)
+        assert sidecar.proc.poll() == 91
+    finally:
+        sidecar.stop()
+    assert not (home / "Library").exists(), "拒绝路径上不得创建任何文件"
+    assert not dump.exists(), "拒绝路径上不得写环境转储"
+
+
 def test_spawn_isolated_child_sees_tmp_home_and_free_port(tmp_path, monkeypatch):
     monkeypatch.setenv("GINNO_MOD_BROKER_SOCK", "/real/broker.sock")
     dump = tmp_path / "env-dump.json"
@@ -312,9 +346,8 @@ def test_spawn_isolated_child_sees_tmp_home_and_free_port(tmp_path, monkeypatch)
     assert seen["PORT"] == str(sidecar.port)
     assert seen["BROKER"] is None, "桌面壳注入的 broker socket 不得泄漏"
     assert seen["PATH"], "PATH 等非 GINNO 变量照常继承"
-    manifest = home / "Library" / "Application Support" / "Google" / "Chrome" / "NativeMessagingHosts"
-    assert (manifest / "app.ginno.connector.json").read_text() == str(sidecar.port), \
-        "按 ~/ 展开的写入必须落在临时 HOME"
+    probe = home / "Library" / "Application Support" / "Google" / "Chrome" / "NativeMessagingHosts" / "ginno-e2e-home-probe.txt"
+    assert probe.read_text() == str(sidecar.port), "按 ~/ 展开的写入必须落在临时 HOME"
     deadline = time.monotonic() + 10
     while sidecar.proc.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
