@@ -2,15 +2,18 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeft, MessagesSquare } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronRight, MessagesSquare, Plus, X } from "lucide-react";
 import { isDesktop } from "@/lib/desktop";
 import { listFolders } from "@/lib/api/workspace";
+import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
+import { TopBarFuncButton } from "@/components/shell/TopBarFuncButton";
+import { detachDelegation, returnToOwner } from "./delegatedWindows";
 import {
   bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, trialDelegatedChat,
   type DelegatedAction, type DelegatedBinding, type DelegatedContact, type DelegatedHost, type DelegatedMode,
   type DelegatedProfile, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
-import { exactDraftAction, type DelegatedSessionState } from "./sessionState";
+import { delegatedAttention, delegatedEnded, exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import type { useDelegatedChat } from "./useDelegatedChat";
 import { DelegatedTimeline } from "./DelegatedTimeline";
 import styles from "./delegated.module.css";
@@ -61,37 +64,50 @@ function Status({ snapshot }: { snapshot: DelegatedSnapshot }) {
 export function DelegatedLauncher({ surface }: { surface: Surface }) {
   const t = useTranslations("delegatedChat");
   if (!surface.client) return null;
-  return <button type="button" className={`${button} mb-2 inline-flex items-center gap-1.5`}
-    onClick={(event) => surface.open("create", event.currentTarget)}>
-    <MessagesSquare aria-hidden className="h-3.5 w-3.5" />{t("launch")}
-  </button>;
+  const count = surface.state.mandates.filter(delegatedAttention).length;
+  const active = surface.state.mandates.some((snapshot) => !delegatedEnded(snapshot));
+  const title = count ? `${t("mandates")} · ${t("attentionCount", { count })}` : t("mandates");
+  return <TopBarFuncButton title={title} open={!!surface.target} controls="delegated-chat-panel" count={count}
+    dot={active ? "var(--st-ok)" : undefined} badgeColor="var(--st-missed)"
+    onClick={(event) => surface.target ? surface.close() : surface.open("list", event.currentTarget)}>
+    <MessagesSquare aria-hidden className="h-4 w-4" />
+  </TopBarFuncButton>;
 }
 
-export function DelegatedCards({ surface }: { surface: Surface }) {
+function DelegatedList({ surface }: { surface: Surface }) {
   const t = useTranslations("delegatedChat");
-  if (!surface.state.mandates.length) return null;
-  return <section className="my-3 grid gap-2" aria-label={t("mandates")}>
-    {surface.state.mandates.map((snapshot) => <article className={card} key={snapshot.id}>
-      <div className={`${actions} justify-between`}>
-        <div className={actions}>
-          <span className="text-sm font-medium text-txt">{snapshot.peer_label}</span>
-          <Status snapshot={snapshot} />
-        </div>
-        <button type="button" className={button} onClick={(event) => surface.open({ id: snapshot.id }, event.currentTarget)}>
-          {snapshot.pending_delivery ? t("verifyDelivery") : snapshot.question ? t("answer") : snapshot.draft && !snapshot.draft.approved ? t("viewDraft") : t("listen")}
-        </button>
-      </div>
-      <p className={`${plain} mt-2 text-xs text-muted`}>{snapshot.goal}</p>
-      {surface.state.invalidated.has(snapshot.id) && <p className="mt-1 text-xs text-muted">{t("previousDraftInvalidated")}</p>}
-      {snapshot.summary && <p className={`${plain} mt-2 text-sm text-txt`}>{snapshot.summary}</p>}
-      {snapshot.question && <p className={`${plain} mt-2 text-sm text-violet`}>{snapshot.question}</p>}
-      {snapshot.draft && !snapshot.draft.approved && ["ready", "review", "settling"].includes(snapshot.phase) &&
-        <div className="mt-2 grid gap-1">
-          <p className="text-xs text-muted">{t("to", { peer: snapshot.peer_label, account: snapshot.account_label })}</p>
-          <p className={`${plain} rounded bg-card2 p-2 text-sm text-txt`}>{snapshot.draft.text}</p>
-        </div>}
-    </article>)}
-  </section>;
+  const mandates = [...surface.state.mandates].reverse();
+  const attention = mandates.filter(delegatedAttention);
+  const active = mandates.filter((item) => !delegatedEnded(item) && !delegatedAttention(item));
+  const history = mandates.filter((item) => delegatedEnded(item) && !delegatedAttention(item));
+  const rows = (items: DelegatedSnapshot[]) => <ul className="grid gap-1">
+    {items.map((item) => <li key={item.id}>
+      <button type="button" onClick={() => surface.open({ id:item.id })}
+        className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 rounded-lg p-2 text-left hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
+        <span className="grid min-w-0 gap-0.5">
+          <span className="truncate text-sm font-medium text-txt">{item.peer_label}</span>
+          <span className="truncate text-xs text-muted">{item.goal}</span>
+        </span>
+        <Status snapshot={item} />
+        <ChevronRight aria-hidden className="size-3.5 text-faint" />
+      </button>
+    </li>)}
+  </ul>;
+  return <div className="grid gap-4">
+    {attention.length > 0 && <section className="grid gap-1" aria-label={t("attentionGroup")}>
+      <h3 className="px-2 text-xs font-medium text-muted">{t("attentionGroup")}</h3>
+      {rows(attention)}
+    </section>}
+    {active.length > 0 && <section className="grid gap-1" aria-label={t("activeGroup")}>
+      <h3 className="px-2 text-xs font-medium text-muted">{t("activeGroup")}</h3>
+      {rows(active)}
+    </section>}
+    {history.length > 0 && <details className="border-t border-line px-2 pt-3">
+      <summary className="cursor-pointer text-xs font-medium text-muted">{t("historyGroup", { count: history.length })}</summary>
+      <div className="mt-1">{rows(history)}</div>
+    </details>}
+    {!mandates.length && !surface.state.error && <p className="px-2 py-4 text-sm text-muted">{t(surface.state.loaded ? "noMandates" : "loadingMandates")}</p>}
+  </div>;
 }
 
 function ProfileFields({ profile, onChange }: { profile: DelegatedProfile; onChange: (value: DelegatedProfile) => void }) {
@@ -399,8 +415,9 @@ function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSnapshot;
   </div>;
 }
 
-function MandateView({ snapshot, client, pending, invalidated }: {
+function MandateView({ snapshot, client, pending, invalidated, onQuote }: {
   snapshot: DelegatedSnapshot; client: DelegatedSessionState; pending: boolean; invalidated: boolean;
+  onQuote: (address: DelegatedAddress) => void;
 }) {
   const t = useTranslations("delegatedChat");
   const [guidance, setGuidance] = useState("");
@@ -430,7 +447,11 @@ function MandateView({ snapshot, client, pending, invalidated }: {
         <p>{t("resources")}</p><ul className="mt-1 grid gap-0.5">{snapshot.resources.map((resource) => <li key={resource} className={plain}>{resource}</li>)}</ul>
       </div>}
       {date && !Number.isNaN(date.getTime()) && <p className="text-xs text-muted">{t("deadline")} · {date.toLocaleString()}</p>}
-      {snapshot.summary && <p className={`${plain} rounded bg-card2 p-2 text-sm text-txt`}>{snapshot.summary}</p>}
+      {snapshot.summary && <div className="grid gap-1 rounded bg-card2 p-2" data-delegated-source={ended ? "result" : undefined} tabIndex={ended ? -1 : undefined}>
+        <p className={`${plain} text-sm text-txt`}>{snapshot.summary}</p>
+        {ended && <div><button type="button" className="text-xs text-violet hover:underline"
+          onClick={() => { const source = delegatedSource(snapshot, "result"); if (source) onQuote(source); }}>{t("quoteResult")}</button></div>}
+      </div>}
       {snapshot.question && <div className="rounded bg-card2 p-2 text-sm">
         <p className="text-xs text-violet">{t("question")}</p>
         <p className={`${plain} mt-1 text-txt`}>{snapshot.question}</p>
@@ -443,7 +464,7 @@ function MandateView({ snapshot, client, pending, invalidated }: {
       </div>}
     </section>
     {invalidated && !ended && <p role="status" className="text-xs text-muted">{t("previousDraftInvalidated")}</p>}
-    <DelegatedTimeline snapshot={snapshot} candidate={delivery ? <section className="grid gap-2" aria-label={t("verifyDelivery")}>
+    <DelegatedTimeline snapshot={snapshot} onQuote={onQuote} candidate={delivery ? <section className="grid gap-2" aria-label={t("verifyDelivery")}>
       <h3 className="text-sm font-medium text-txt">{t("verifyDelivery")}</h3>
       <p className="text-xs text-muted">{t("verifyDeliveryHelp")}</p>
       <p className={`${plain} text-sm text-txt`}>{delivery.text}</p>
@@ -485,33 +506,80 @@ function MandateView({ snapshot, client, pending, invalidated }: {
   </div>;
 }
 
-export function DelegatedPanel({ surface }: { surface: Surface }) {
+export function DelegatedPanel({ surface, ownerTitle, onQuote, detached = false }: {
+  surface: Surface;
+  ownerTitle: string;
+  onQuote: (address: DelegatedAddress) => void;
+  detached?: boolean;
+}) {
   const t = useTranslations("delegatedChat");
   const heading = useRef<HTMLHeadingElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const { client, target, state } = surface;
-  const open = Boolean(target);
-  useEffect(() => { if (open) heading.current?.focus({ preventScroll: true }); }, [open, client]);
+  const [windowFailed, setWindowFailed] = useState(false);
+  const id = typeof target === "object" ? target?.id : undefined;
+  const source = typeof target === "object" ? target?.source : undefined;
+  const selected = id ? state.mandates.find((item) => item.id === id) : undefined;
+  const selectedId = selected?.id;
+  const address = client && selectedId ? { ...client.host, mandate_id: selectedId } : undefined;
+  useEffect(() => {
+    setWindowFailed(false);
+    if (!target) return;
+    if (body.current) body.current.scrollTop = 0;
+    heading.current?.focus({ preventScroll: true });
+    // The selected source scrolls separately, after its snapshot is loaded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, client]);
+  useEffect(() => {
+    if (source === undefined || !selectedId) return;
+    const entry = body.current?.querySelector<HTMLElement>(`[data-delegated-source="${source}"]`);
+    entry?.focus({ preventScroll: true });
+    entry?.scrollIntoView({ block: "center" });
+  }, [target, source, selectedId]);
   if (!client || !target) return null;
-  const selected = target === "create" ? null : state.mandates.find((snapshot) => snapshot.id === target.id);
-  return <aside className={`${styles.panel} z-40 flex min-h-0 shrink-0 flex-col border-l border-line bg-bg`} aria-labelledby="delegated-chat-title">
-    <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-      <button type="button" className={`${button} inline-flex items-center gap-1`} onClick={surface.close}>
-        <ArrowLeft aria-hidden className="h-3.5 w-3.5" />{t("back")}
-      </button>
-      <h2 id="delegated-chat-title" ref={heading} tabIndex={-1} className="min-w-0 break-words text-sm font-semibold text-txt">
+  return <aside id="delegated-chat-panel"
+    className={`${detached ? "h-dvh w-full" : styles.panel} z-40 flex min-h-0 min-w-0 shrink-0 flex-col bg-panel`}
+    aria-labelledby="delegated-chat-title" onKeyDown={(event) => {
+      if (!detached && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+        event.preventDefault(); event.stopPropagation(); surface.close();
+      }
+    }}>
+    <div className="grid gap-2 border-b border-line px-3 py-2.5">
+      <div className="flex min-h-8 items-center gap-1.5">
+        {!detached && target !== "list" && <button type="button" className={`${button} inline-flex items-center gap-1`}
+          onClick={() => surface.open("list")}><ArrowLeft aria-hidden className="size-3.5" />{t("backToList")}</button>}
+        <div className="ml-auto flex items-center gap-1.5">
+          {target === "list" && <button type="button" className={`${primary} inline-flex items-center gap-1`}
+            onClick={() => surface.open("create")}><Plus aria-hidden className="size-3.5" />{t("launch")}</button>}
+          {address && (detached ? <button type="button" className={button}
+            onClick={() => returnToOwner({ address, action: "open" })}>{t("backToOwner")}</button> :
+            <button type="button" className={`${button} inline-flex items-center gap-1`} onClick={async () => {
+              if (await detachDelegation(address)) surface.close(false);
+              else setWindowFailed(true);
+            }}><ArrowUpRight aria-hidden className="size-3.5" />{t("detach")}</button>)}
+          {!detached && <button type="button" className={`${button} inline-flex items-center justify-center p-2`}
+            aria-label={t("closePanel")} title={t("closePanel")} onClick={() => surface.close()}><X aria-hidden className="size-4" /></button>}
+        </div>
+      </div>
+      <h2 id="delegated-chat-title" ref={heading} tabIndex={-1} className="min-w-0 break-words text-base font-semibold text-txt">
         {target === "create" ? t("launch") : selected ? t("windowTitle", { peer: selected.peer_label }) : t("mandates")}
       </h2>
+      {(detached || ownerTitle) && <p className={`${plain} text-xs text-muted`}>{t("ownerLabel", { title: ownerTitle || client.host.session_id })}</p>}
+      {windowFailed && <p role="alert" className="text-xs text-muted">{t("detachFailed")}</p>}
     </div>
-    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
+    <div ref={body} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
       {state.error && <div role="alert" className={`${card} grid gap-2 text-xs text-red`}>
         <p>{t(state.error.conflict ? "conflict" : "requestFailed")}</p>
         {!state.error.conflict && <p className={plain}>{state.error.detail}</p>}
         <div><button type="button" className={button} onClick={async () => {
-          if (await client.refresh(undefined, selected?.id, true)) client.clearError();
+          if (await client.refresh(undefined, id, true)) client.clearError();
         }}>{t("refresh")}</button></div>
       </div>}
+      {target === "list" && <DelegatedList surface={surface} />}
       {target === "create" && <CreateForm key={JSON.stringify(client.host)} client={client} pending={state.pending} onCreated={(id) => surface.open({ id })} />}
-      {selected && <MandateView key={JSON.stringify([client.host, selected.id])} snapshot={selected} client={client} pending={state.pending} invalidated={state.invalidated.has(selected.id)} />}
+      {selected && <MandateView key={selected.id} snapshot={selected} client={client} pending={state.pending}
+        invalidated={state.invalidated.has(selected.id)} onQuote={onQuote} />}
+      {id && !selected && !state.error && <p role="status" className="text-sm text-muted">{t("loadingMandates")}</p>}
     </div>
   </aside>;
 }

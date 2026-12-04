@@ -42,6 +42,7 @@ mod autostart;
 mod badge;
 mod code_cmds;
 mod common;
+mod delegated_chat;
 mod dev_swap;
 mod image_save;
 mod keep_awake;
@@ -159,6 +160,7 @@ pub fn run() {
             image_save::image_save_reveal,
             keep_awake::set_keep_awake,
             keep_awake::get_keep_awake,
+            delegated_chat::open_delegated_chat_window,
             dev_swap::finish_dev_swap
         ])
         .on_menu_event(|app, event| {
@@ -259,7 +261,9 @@ pub fn run() {
                     // flips the flag first, making this a real close; the
                     // sidecar is terminated on RunEvent::Exit as before.
                     WindowEvent::CloseRequested { api, .. } => {
-                        if !quitting.load(Ordering::SeqCst) {
+                        if !label.starts_with(delegated_chat::WINDOW_PREFIX)
+                            && !quitting.load(Ordering::SeqCst)
+                        {
                             shell_log(window, &format!("close_requested -> hide ({label})"));
                             api.prevent_close();
                             if label == PIN_LABEL {

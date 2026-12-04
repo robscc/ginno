@@ -73,9 +73,10 @@ import { useFirstRun } from "./stream/useFirstRun";
 import { useChatEventBridge } from "./stream/useChatEventBridge";
 import { SessionSuggestions } from "./SessionSuggestions";
 import { DistillMenu, type DistillKind } from "./DistillMenu";
-import { DelegatedCards, DelegatedLauncher, DelegatedPanel } from "./delegated/DelegatedChat";
-import { useDelegatedChat } from "./delegated/useDelegatedChat";
-import delegatedStyles from "./delegated/delegated.module.css";
+import { DelegatedGuideDialog, type SessionGuidance } from "./delegated/DelegatedGuideDialog";
+import { DelegatedQuoteChips } from "./delegated/DelegatedQuoteChips";
+import type { useDelegatedWorkspace } from "./delegated/useDelegatedWorkspace";
+import { splitDelegatedQuotes } from "@/lib/delegatedReferences";
 
 const EMPTY_TRANSCRIPT: ChatMsg[] = [];
 
@@ -95,11 +96,15 @@ export function ChatStream({
   onUsageChange,
   onContextChange,
   onOpenGoal,
+  delegated,
+  onSocketLive,
 }: {
   session: SessionMeta | null;
   onUsageChange?: (u: SessionUsage) => void;
   onContextChange?: (c: ContextState) => void;
   onOpenGoal?: () => void;
+  delegated?: ReturnType<typeof useDelegatedWorkspace>;
+  onSocketLive?: (live: boolean) => void;
 }) {
   const g = useGinno();
   const router = useRouter();
@@ -220,7 +225,13 @@ export function ChatStream({
   const [composerHint, setComposerHint] = useState<string | null>(null);
   // 滚动容器内的阅读列：内容高度变化时用它重新贴底（见下方 ResizeObserver）
   const innerRef = useRef<HTMLDivElement | null>(null);
-  const delegated = useDelegatedChat(session, wsStatus === "live");
+  const delegatedClient = delegated?.surface.client;
+  const [guidance, setGuidance] = useState<{ client: NonNullable<typeof delegatedClient>; selection: SessionGuidance }>();
+  const guidanceTarget = guidance?.client === delegatedClient ? guidance?.selection : undefined;
+  useEffect(() => {
+    if (guidance && !guidanceTarget) setGuidance(undefined);
+  }, [guidance, guidanceTarget]);
+  useEffect(() => { onSocketLive?.(wsStatus === "live"); }, [onSocketLive, wsStatus]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Cmd+F 会话内搜索（session-find-bar-design）：索引=数据层全量，
   // 高亮=Highlight API painter，跳转复用转录的行键定位。
@@ -309,6 +320,10 @@ export function ChatStream({
     visibleMessages, mapHistory, loadHistory, historyRevision,
   });
   composerRefsHolder.current = { curSessionIdRef, draftCacheRef, pendingDocsRef, pendingPathsRef };
+  const focusComposer = delegated?.focusComposer;
+  useEffect(() => {
+    if (focusComposer) textareaRef.current?.focus({ preventScroll: true });
+  }, [focusComposer]);
   const sumFlow = useSummarizeFlow({
     g, session, sumPendingRef, runsBySessionRef, syncDisplay,
   });
@@ -389,7 +404,7 @@ export function ChatStream({
 
   // Composer 发送管线（输入历史 / parked 分派 / steering 排队 / 首页懒建）。
   const { send, historyFor, inputHistoryRef } = useComposerSend({
-    g, session, input, setInput, attachments, setAttachments,
+    g, session, delegatedQuotes: delegated?.quotes, clearDelegatedQuotes: delegated?.clearQuotes, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
     isReplacingSession: (sid) => replacingSessions.current.has(sid),
@@ -496,7 +511,8 @@ export function ChatStream({
     }
     const message = (storeRef.current[sid] ?? []).find((m) => m.id === pending.userMsgId && m.turnId === pending.turnId);
     pendingComposerSend.current = null;
-    if (session?.id !== sid || !canReplaceMissingSession(session) || !message?.sendPayload || message.status !== "sending") {
+    if (session?.id !== sid || !canReplaceMissingSession(session) || !message?.sendPayload || message.status !== "sending"
+        || splitDelegatedQuotes(message.sendPayload.text).references.length) {
       return false;
     }
     const payload = message.sendPayload;
@@ -581,7 +597,7 @@ export function ChatStream({
     const missing = missingSessionsRef.current.has(sid);
     const sockReady = !missing && sock?.readyState === WebSocket.OPEN;
     const canReplace = (fromComposer || original?.failReason === "replacementFailed")
-      && session?.id === sid && canReplaceMissingSession(session);
+      && session?.id === sid && canReplaceMissingSession(session) && !splitDelegatedQuotes(payload.text).references.length;
 
     // 超大文本前置拦截（D11）：后端 WS 对 >1MB 文本帧回 error 事件（uvicorn
     // 层 >16MB 直接 1009 断连）——与其发出后收到报错，发送前就拦下并给
@@ -933,6 +949,7 @@ export function ChatStream({
       g={g}
       session={session}
       isHome={isHome}
+      delegatedQuotes={delegated?.quotes.length ? <DelegatedQuoteChips quotes={delegated.quotes} remove={delegated.removeQuote} /> : undefined}
       running={running}
       parked={parked}
       wsStatus={wsStatus}
@@ -1040,8 +1057,7 @@ export function ChatStream({
   );
 
   return (
-    <div className={`${delegatedStyles.layout} relative flex min-h-0 min-w-0 flex-1`}>
-      <div className={`${delegated.target ? delegatedStyles.covered : ""} relative flex min-h-0 min-w-0 flex-1 flex-col`}>
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {isHome ? (
         <HomeView
           agents={g.agents}
@@ -1195,9 +1211,11 @@ export function ChatStream({
             onWindowEndChange={onWindowEndChange}
             hasOlderHistory={hasOlderHistory}
             loadHistory={loadHistory}
+            delegationActions={delegatedClient && delegated ? {
+              mandates: delegated.surface.state.mandates,
+              guide: (selection) => setGuidance({ client: delegatedClient, selection }),
+            } : undefined}
           />
-
-          <DelegatedCards surface={delegated} />
 
           {runs.map((r) => (
             <LiveRunBlock
@@ -1338,7 +1356,6 @@ export function ChatStream({
             <CompactionProgress key={`${session.id}:${compaction.startedAtMs ?? "active"}`}
               activity={compaction} connected={wsStatus === "live"} />
           )}
-          <DelegatedLauncher surface={delegated} />
           <div key="composer-session">
               {session?.type === "delegation" ? (
                 <DelegationStatusBar session={session} />
@@ -1360,8 +1377,13 @@ export function ChatStream({
           onAnswer={(value) => sendModUiAnswer(session.id, modAsks[session.id]!.id, value)}
         />
       )}
-      </div>
-      <DelegatedPanel surface={delegated} />
+      {guidanceTarget && delegatedClient && delegated && <DelegatedGuideDialog key={guidanceTarget.messageId}
+        ownerTitle={session?.title ?? ""} selection={guidanceTarget} client={delegatedClient}
+        mandates={delegated.surface.state.mandates} pending={delegated.surface.state.pending}
+        close={() => setGuidance(undefined)} onApplied={(id) => {
+          setGuidance(undefined);
+          delegated.surface.open({ id });
+        }} />}
     </div>
   );
 }

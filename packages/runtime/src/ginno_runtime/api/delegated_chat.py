@@ -57,11 +57,12 @@ class CreateMandate(_Mutation):
 
 class MandateAction(_Mutation):
     action: Literal[
-        "start", "approve", "guide", "edit", "regenerate", "set_profile", "preview",
+        "start", "approve", "guide", "guide_from_session", "edit", "regenerate", "set_profile", "preview",
         "distill", "take_over", "resume", "end", "set_mode", "verify_delivery",
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
+    source_message_id: Annotated[str, StringConstraints(min_length=1, max_length=256)] | None = None
     text: str | None = None
     profile: Profile | None = None
     mode: Mode | None = None

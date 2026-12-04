@@ -309,3 +309,46 @@ async def test_contact_discovery_requires_an_eligible_owner_and_binds_a_candidat
         assert (await client.get(f"{BASE}/bindings")).json()["bindings"] == [selected.json()]
         assert (await client.post(BASE, json={**INTENT, "request_id": "must-review", "mode": "auto"})).status_code == 400
         assert _remote_texts(mock_db) == []
+
+
+@pytest.mark.asyncio
+async def test_main_session_can_read_public_sources_without_opening_another_sessions_delegation(isolated_home, monkeypatch):
+    from ginno_runtime.delegated_chat.owner_tool import build_owner_tools
+    from ginno_runtime.delegated_chat.references import public_source, referenced_context
+
+    _configure_mock(isolated_home)
+    model = _Model()
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(model, "controlled"))
+    other = {**OWNER, "session_id": "another-session"}
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        _seed_owner(other["session_id"])
+        created = await client.post(BASE, json={**INTENT, "request_id": "read-delegation"})
+        assert created.status_code == 200
+        mandate = created.json()["id"]
+        await _observed(client, mandate, lambda row: row["phase"] == "ready")
+        store = runtime.service().store
+        store.event(mandate, "incoming", "周五 14:30 可以。", external_id="peer-1")
+        store.event(mandate, "private", "内部备注只用于代聊")
+        snapshot = (await client.get(f"{BASE}/{mandate}", params=OWNER)).json()
+        peer = next(row for row in snapshot["events"] if row["kind"] == "incoming")
+        private = next(row for row in snapshot["events"] if row["kind"] == "private")
+        source = public_source(snapshot, peer["seq"])
+        assert source["text"] == "周五 14:30 可以。"
+        assert public_source(snapshot, private["seq"]) is None
+        token = f"[delegated-source]({source['source']})"
+        ctx = await referenced_context(token + "\n" + token, **OWNER)
+        assert ctx.count("周五 14:30 可以。") == 1 and "内部备注" not in ctx
+        impersonated = source["source"].replace(OWNER["session_id"], other["session_id"])
+        assert "周五 14:30 可以。" not in await referenced_context(f"[delegated-source]({impersonated})", **other)
+        assert await referenced_context(token, **other) == ""
+        read = next(tool for tool in build_owner_tools(**OWNER) if tool.name == "read_delegated_chat")
+        config = {"configurable": {"thread_id": OWNER["session_id"], "turn_id": "reader", "delegated_chat_owner_turn": True}}
+        data = json.loads(await read.ainvoke({"contact": "王宁"}, config=config))
+        [row] = data["mandates"]
+        assert row["mandate_id"] == mandate and row["sources"] == [source]
+        assert "内部备注" not in json.dumps(data, ensure_ascii=False)
+        read_other = next(tool for tool in build_owner_tools(**other) if tool.name == "read_delegated_chat")
+        wrong = {"configurable": {**config["configurable"], "thread_id": other["session_id"]}}
+        assert source["text"] not in await read_other.ainvoke({"mandate_id": mandate}, config=wrong)
+        assert source["text"] not in await read.ainvoke({"mandate_id": mandate}, config={})

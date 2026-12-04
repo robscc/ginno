@@ -29,10 +29,13 @@ import {
   type VersionPropose,
 } from "../streamCore";
 import { parsePeerTarget } from "./peerTarget";
+import { appendDelegatedQuotes, splitDelegatedQuotes, type DelegatedQuote } from "@/lib/delegatedReferences";
 
 export function useComposerSend({
   g,
   session,
+  delegatedQuotes = [],
+  clearDelegatedQuotes,
   input,
   setInput,
   attachments,
@@ -72,6 +75,8 @@ export function useComposerSend({
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
+  delegatedQuotes?: readonly DelegatedQuote[];
+  clearDelegatedQuotes?: () => void;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   attachments: Attachment[];
@@ -111,6 +116,7 @@ export function useComposerSend({
   compactionRef: ReturnType<typeof useChatStreamEngine>["compactionRef"];
 }) {
   const tc = useTranslations("chat");
+  const td = useTranslations("delegatedChat");
   // Composer ↑/↓ input history, per session (shell-style recall; the seed
   // comes from the session's already-loaded user messages, so a reload or
   // device switch still recalls the full history). See inputHistory.ts.
@@ -168,7 +174,7 @@ export function useComposerSend({
       seedEntries(
         (storeRef.current[sid] ?? [])
           .filter((m) => m.role === "user")
-          .map((m) => m.sendPayload?.text ?? ""),
+          .map((m) => splitDelegatedQuotes(m.sendPayload?.text ?? "").text),
       ),
     );
     inputHistoryRef.current[sid] = seeded;
@@ -208,6 +214,10 @@ export function useComposerSend({
     // peer chips）；万一残留到这里，按「未暂选」处理——绝不把前缀串当
     // agent id 发出去（remote-session-design.md R3）。
     const localTarget = parsePeerTarget(target) ? null : target;
+    if (delegatedQuotes.length && (parked || busyBySessionRef.current[sid])) {
+      showComposerHint(td("quoteWaitForTurn"));
+      return;
+    }
     // Parked at a card: the user is answering or changing their mind, not
     // queueing (design §3.4). Checked BEFORE the busy gate because a parked
     // turn is still busy but must never receive a queue entry. (Answering is
@@ -228,7 +238,7 @@ export function useComposerSend({
       showComposerHint(tc("composer.hintFileUploading"));
       return;
     }
-    if (!text && attachments.length === 0 && readyFiles.length === 0) return;
+    if (!text && attachments.length === 0 && readyFiles.length === 0 && !delegatedQuotes.length) return;
     onSubmit();
     if (busyBySessionRef.current[sid]) {
       // A turn is running → this is steering, not a
@@ -261,7 +271,9 @@ export function useComposerSend({
     // Not connected? No silent no-op — the bubble is still created and lands
     // in the failed state (red ❗) so the send attempt always has a visible
     // outcome and can be retried.
-    attemptSend(sid, { text, images: attachments, files: readyFiles, mentions, agentId }, undefined, true);
+    const message = appendDelegatedQuotes(text, delegatedQuotes);
+    attemptSend(sid, { text: message, images: attachments, files: readyFiles, mentions, agentId }, undefined, true);
+    if (delegatedQuotes.length) clearDelegatedQuotes?.();
     setInput("");
     setAttachments([]);
     setFileAttachments([]);

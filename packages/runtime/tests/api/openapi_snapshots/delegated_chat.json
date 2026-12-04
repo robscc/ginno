@@ -334,6 +334,7 @@
        "start",
        "approve",
        "guide",
+       "guide_from_session",
        "edit",
        "regenerate",
        "set_profile",
@@ -450,6 +451,19 @@
       "minLength": 1,
       "title": "Session Id",
       "type": "string"
+     },
+     "source_message_id": {
+      "anyOf": [
+       {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source Message Id"
      },
      "text": {
       "anyOf": [

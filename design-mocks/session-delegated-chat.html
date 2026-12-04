@@ -1,0 +1,790 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>会话代聊 · Ginno 交互原型</title>
+  <style>
+    :root {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #292832; background: #faf9fb; font-size: 14px; line-height: 1.55;
+      --ink: #292832; --muted: #6c6977; --faint: #83808c; --line: #e3e1e8;
+      --purple: #6842ae; --soft: #f1ebfa; --amber: #8a550d; --amber-bg: #fff1d5;
+      --green: #286651; --green-bg: #eaf4ef; --sidebar: #f3f2f6;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    button, input, textarea { font: inherit; color: inherit; }
+    button, summary { -webkit-tap-highlight-color: transparent; }
+    button { cursor: pointer; border: 0; background: transparent; }
+    button:disabled { cursor: default; opacity: .45; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
+      outline: 2px solid #9976cc; outline-offset: 3px;
+    }
+    [hidden] { display: none !important; }
+    h1, h2, h3, p, ol, ul { margin: 0; }
+    h1, h2, h3 { line-height: 1.34; }
+    ol, ul { padding: 0; list-style: none; }
+    .app { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; }
+    .sidebar { background: var(--sidebar); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 20px 13px 12px; min-width: 0; }
+    .brand { display: flex; align-items: center; gap: 10px; margin: 0 8px 28px; font-size: 21px; font-weight: 740; letter-spacing: -.75px; }
+    .brand-mark { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 9px; background: #47335f; color: #fff; font-size: 20px; letter-spacing: -1px; font-weight: 720; }
+    .new-session, .quiet, .solid, .text-btn { min-height: 33px; border-radius: 7px; padding: 5px 11px; font-size: 12px; font-weight: 560; }
+    .new-session { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 12px; background: #fff; border: 1px solid #d9d6e1; text-align: left; font-size: 13px; }
+    .new-session:hover, .quiet:hover { border-color: #b9afc8; background: #faf8fc; }
+    .plus { font-size: 18px; line-height: 1; }
+    .nav-title { color: var(--muted); font-size: 11px; font-weight: 650; margin: 25px 9px 8px; }
+    .session-list { overflow-y: auto; min-height: 0; }
+    .session-row { display: flex; align-items: center; gap: 8px; padding: 9px 10px; width: 100%; border-radius: 8px; text-align: left; font-size: 13px; }
+    .session-row:hover { background: #ebe9ef; }
+    .session-row[aria-current="page"] { background: #e7e2ee; color: #513976; font-weight: 650; }
+    .session-name, .ellipsis { min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+    .nav-icon { width: 13px; height: 11px; border: 1.35px solid currentColor; border-radius: 3px; display: inline-block; flex: none; opacity: .7; }
+    .attention-dot { flex: none; margin-left: auto; height: 6px; width: 6px; border-radius: 50%; background: #c98729; }
+    .local-foot { margin-top: auto; padding: 12px 6px 0; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
+    .reset { font-size: 11px; padding: 4px; color: var(--muted); }
+    .reset:hover { color: var(--purple); text-decoration: underline; }
+    .workspace { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .topbar { min-height: 63px; padding: 10px clamp(16px, 3vw, 36px); border-bottom: 1px solid var(--line); background: #fff; display: flex; align-items: center; gap: 12px; flex: none; }
+    .topbar h1 { font-size: 16px; font-weight: 640; }
+    .agent-dot { width: 9px; height: 9px; border-radius: 3px; background: #9581b1; flex: none; }
+    .entry { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex: none; min-height: 34px; border: 1px solid #d9d1e5; border-radius: 9px; background: #faf8fd; color: #573c7b; padding: 4px 10px; font-weight: 650; }
+    .entry:hover, .entry[aria-expanded="true"] { background: #f0eaf7; border-color: #bfacd9; }
+    .chat-icon { width: 15px; height: 12px; border: 1.6px solid currentColor; border-radius: 4px; position: relative; margin-bottom: 2px; }
+    .chat-icon::after { content: ""; position: absolute; left: 2px; bottom: -4px; height: 4px; width: 5px; background: #faf8fd; border-left: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: skewY(-30deg); }
+    .badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 5px; white-space: nowrap; font-size: 11px; font-weight: 600; line-height: 1.55; flex: none; }
+    .attention { color: var(--amber); background: var(--amber-bg); }
+    .active { color: var(--green); background: var(--green-bg); }
+    .done { color: var(--muted); background: #eeedf1; }
+    .workspace-body { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr); }
+    .conversation { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: #fcfbfd; }
+    .feed { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .reading, .composer-wrap { width: min(100%, 870px); margin: 0 auto; padding: 0 clamp(22px, 4vw, 64px); }
+    .reading { padding-top: clamp(22px, 6vh, 55px); padding-bottom: 30px; }
+    .day { text-align: center; color: var(--faint); font-size: 11px; margin-bottom: 24px; }
+    .chat-turn { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 22px; }
+    .chat-turn.user { align-items: flex-end; }
+    .turn-by { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; color: var(--muted); font-weight: 620; margin-bottom: 6px; }
+    .spark { display: inline-block; width: 8px; height: 8px; border-radius: 2px; transform: rotate(45deg); background: #9777c3; }
+    .time { color: var(--faint); font: 10px/1.4 "IBM Plex Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; font-weight: 450; }
+    .chat-bubble { max-width: 93%; white-space: pre-wrap; overflow-wrap: anywhere; padding: 11px 15px; border-radius: 13px; line-height: 1.75; }
+    .user .chat-bubble { background: #efedf3; border-top-right-radius: 4px; }
+    .agent .chat-bubble { padding: 1px 0; }
+    details > summary { cursor: pointer; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    .fold { margin-top: 9px; border: 1px solid var(--line); padding: 6px 9px; border-radius: 6px; color: var(--muted); font-size: 11px; background: #fff; }
+    .fold ol { padding: 4px 3px 1px 16px; line-height: 1.8; list-style: decimal; }
+    .fold summary::before, .steps summary::before, .history > summary::before { content: "›"; display: inline-block; margin-right: 6px; font-weight: 700; transition: transform .15s; }
+    .fold[open] summary::before, .steps[open] summary::before, .history[open] > summary::before { transform: rotate(90deg); }
+    .composer-wrap { padding-bottom: 20px; padding-top: 8px; }
+    .composer { display: flex; gap: 10px; align-items: flex-end; min-height: 75px; border: 1px solid #dad5e3; box-shadow: 0 2px 6px #2a163207; background: white; border-radius: 13px; padding: 10px 12px; }
+    .composer:focus-within { border-color: #b29acc; }
+    .compose-body { flex: 1; min-width: 0; display: grid; gap: 5px; }
+    .compose-body textarea { width: 100%; }
+    .refs { display: grid; gap: 5px; min-width: 0; max-width: 100%; }
+    .refs:empty { display: none; }
+    .ref { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; background: #f5f1f9; border-left: 2px solid #a38abf; border-radius: 3px 7px 7px 3px; }
+    .ref-link { text-align: left; color: #543e70; font-size: 11.5px; min-width: 0; max-width: 100%; padding: 5px 8px; display: block; }
+    .ref-link:hover, .bridge-link:hover { color: #4c2988; text-decoration: underline; }
+    .ref-title, .ref-snippet { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ref-title { font-weight: 620; } .ref-snippet { color: var(--muted); }
+    .ref-remove { margin-left: auto; color: var(--muted); min-height: 30px; min-width: 27px; }
+    .chat-turn .refs { margin-top: 5px; }
+    .bridge-link { font-size: 11px; color: var(--purple); border-radius: 4px; padding: 3px 0; }
+    .bridge-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
+    @media (hover: hover) and (pointer: fine) {
+      .chat-turn:not(:last-child):not(:hover):not(:focus-within) [data-use] { opacity: 0; }
+    }
+    .source-hit { outline: 2px solid #9873bc; outline-offset: 3px; }
+    .guide-log { margin-top: 12px; background: #f7f5fa; border-radius: 7px; padding: 7px 10px; font-size: 12px; color: var(--muted); }
+    .guide-log summary { font-weight: 600; }
+    .guide-log li { padding: 6px 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #guide-dialog { width: min(92vw, 425px); max-width: 425px; max-height: 88dvh; padding: 19px; }
+    #guide-dialog label { display:block; margin: 13px 0 4px; font-size: 12px; font-weight: 630; }
+    #guide-dialog select, #guide-dialog textarea { width: 100%; border: 1px solid #d8d4df; border-radius: 7px; padding: 7px 8px; background: white; font: inherit; font-size: 13px; color: inherit; }
+    #guide-dialog textarea { resize: vertical; } #guide-dialog .action-row { margin-top: 12px; justify-content: flex-end; }
+    #guide-dialog select:focus-visible { outline: 2px solid #9976cc; outline-offset: 2px; }
+    .guide-error { color: #9b452f; }
+    .composer textarea { flex: 1; min-width: 0; border: none; outline: none; resize: none; height: 46px; background: transparent; font-size: 13px; }
+    .composer textarea:focus-visible { outline: none; }
+    ::placeholder { color: #8b8794; }
+    .send { border-radius: 8px; height: 32px; width: 32px; color: white; background: #715395; font-size: 18px; }
+    .send:disabled { background: #e9e5ef; color: #827b8e; opacity: 1; }
+    .drawer { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #fff; z-index: 5; border-left: 1px solid var(--line); }
+    .workspace-body.panel-open { grid-template-columns: minmax(0,1fr) clamp(350px, 33vw, 460px); }
+    .drawer-head { border-bottom: 1px solid var(--line); padding: 17px 18px 14px; flex: none; }
+    .drawer-tools, .drawer-title-line, .between, .action-row, .person, .meta { display: flex; align-items: center; gap: 8px; }
+    .drawer-tools { min-height: 28px; gap: 6px; }
+    .drawer-tools .right { margin-left: auto; }
+    .mini-btn { min-height: 29px; padding: 3px 8px; border-radius: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .mini-btn:hover, .text-btn:hover { background: #f3f0f7; color: var(--purple); }
+    .icon-btn { display: grid; place-items: center; padding: 0; height: 32px; width: 32px; font-size: 21px; flex: none; }
+    .drawer-title-line { margin-top: 8px; }
+    .drawer-title-line h2 { min-width: 0; font-size: 20px; font-weight: 670; letter-spacing: -.45px; overflow-wrap: anywhere; }
+    .owner { font-size: 11px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+    .drawer-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .overview, .detail, .create { padding: 18px; }
+    .quiet { border: 1px solid #dad6e1; background: #fff; }
+    .solid { color: white; background: #644684; border: 1px solid #644684; }
+    .solid:hover:not(:disabled) { background: #53376f; }
+    .text-btn { color: var(--muted); }
+    .group { margin-top: 20px; }
+    .group h3, .history > summary { font-size: 12px; font-weight: 650; color: var(--muted); }
+    .group h3 { margin-bottom: 7px; }
+    .group h3 .count, .history .count { font-variant-numeric: tabular-nums; color: var(--faint); margin-left: 4px; font-size: 11px; }
+    .row { display: grid; grid-template-columns: 32px minmax(0,1fr) auto; gap: 9px; align-items: center; width: 100%; border-radius: 8px; padding: 9px 6px; text-align: left; }
+    .row:hover { background: #f7f5f9; }
+    .avatar { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: #e9e5ef; color: #655978; font-weight: 650; font-size: 13px; }
+    .avatar.sage { color: #446a60; background: #e5efea; }
+    .avatar.blue { color: #45627e; background: #e4edf5; }
+    .row .who { display: block; font-size: 13px; font-weight: 640; }
+    .row .what { display: block; font-size: 12px; color: var(--muted); }
+    .history { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .history > summary { padding: 4px 0; }
+    .empty, .note { font-size: 12px; color: var(--muted); }
+    .empty { padding: 24px 0; }
+    .detail-head { padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+    .detail-head h3 { font-size: 14px; font-weight: 600; margin: 9px 0 3px; overflow-wrap: anywhere; }
+    .meta { flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+    .external-title, .form-field label { display: block; font-size: 12px; font-weight: 630; margin-bottom: 10px; }
+    .external { display: grid; gap: 12px; }
+    .bubble { max-width: 91%; min-width: 0; padding: 8px 11px; border-radius: 13px; justify-self: start; background: #f2f1f4; border-top-left-radius: 4px; }
+    .bubble.assistant { justify-self: end; border: 1px solid #e2d9ed; background: #f5f1fa; border-radius: 13px 4px 13px 13px; }
+    .bubble.candidate { border-color: #dbbd8e; background: #fff9ed; }
+    .bubble .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
+    .bubble-label { display: flex; flex-wrap: wrap; gap: 7px; align-items: baseline; margin-bottom: 3px; color: var(--muted); font-size: 10.5px; font-weight: 630; }
+    .steps { font-size: 11px; color: var(--muted); margin-top: 7px; border-top: 1px solid #29213115; padding-top: 5px; }
+    .steps ol { display: grid; gap: 2px; padding: 4px 0 0 10px; }
+    .steps li { display: grid; grid-template-columns: 7px minmax(0,1fr); gap: 5px; align-items: baseline; overflow-wrap: anywhere; }
+    .steps li::before { content: ""; height: 4px; width: 4px; border-radius: 50%; background: #9d92ac; }
+    .bubble .action-row { flex-wrap: wrap; margin-top: 9px; }
+    .bubble .action-row button { min-height: 29px; padding: 3px 8px; }
+    .inline-edit, .form-field input, .form-field textarea { width: 100%; border: 1px solid #d8d4df; border-radius: 7px; padding: 8px 9px; background: #fff; font-size: 13px; }
+    .inline-edit, .form-field textarea { resize: vertical; }
+    .detail-actions { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 20px; display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+    .confirm-end { margin-top: 8px; font-size: 12px; color: var(--muted); }
+    .form-field { margin-bottom: 17px; }
+    .form-field label { margin-bottom: 6px; }
+    .contact-choices { margin-top: 6px; display: grid; max-height: 135px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px; }
+    .contact-choices:empty { display: none; }
+    .contact-choice { padding: 6px 8px; text-align: left; font-size: 12px; }
+    .contact-choice:hover { background: var(--soft); }
+    .contact-choice span { margin-left: 7px; color: var(--muted); font-size: 11px; }
+    .contact-choice[aria-pressed="true"] { color: var(--purple); background: var(--soft); }
+    .drawer-foot { padding: 8px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10.5px; background: #fcfbfd; }
+    .mobile-nav, .scrim { display: none; }
+    .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); color: white; background: #39313f; padding: 7px 12px; border-radius: 8px; box-shadow: 0 4px 18px #0002; font-size: 12px; z-index: 40; max-width: min(92vw, 460px); pointer-events: none; }
+    dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; color: var(--ink); max-width: min(90vw, 340px); box-shadow: 0 14px 45px #21112e22; }
+    dialog::backdrop { background: #21192b40; }
+    dialog h2 { font-size: 17px; } dialog p { font-size: 13px; color: var(--muted); margin: 8px 0 16px; }
+    .pinned .drawer { position: absolute; z-index: 12; right: 14px; top: 12px; bottom: 12px; width: min(405px, calc(100% - 28px)); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 45px #24152f27; overflow: hidden; }
+    @media (max-width: 1040px) {
+      .app { grid-template-columns: 186px minmax(0,1fr); }
+      .workspace-body.panel-open { grid-template-columns: minmax(0,1fr); }
+      .panel-open .drawer { position: absolute; right: 0; top: 0; bottom: 0; width: min(415px,100%); box-shadow: -10px 0 32px #291b3615; }
+      .reading, .composer-wrap { padding-left: 24px; padding-right: 24px; }
+    }
+    @media (max-width: 700px) {
+      .app { grid-template-columns: minmax(0,1fr); }
+      .sidebar { display: none; }
+      .nav-open .sidebar { display: flex; position: fixed; z-index: 21; inset: 0 auto 0 0; width: min(82vw,280px); }
+      .nav-open .scrim { display: block; position: fixed; inset: 0; background: #21192b55; z-index: 20; }
+      .topbar { padding: 8px 12px; min-height: 54px; gap: 8px; }
+      .topbar h1 { font-size: 14px; }
+      .mobile-nav { display: inline-grid; font-size: 16px; }
+      .agent-dot { display: none; }
+      .entry { padding: 4px 7px; gap: 6px; font-size: 12px; }
+      .reading, .composer-wrap { padding-left: 16px; padding-right: 16px; }
+      .composer-wrap { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+      .drawer-head { padding: 12px 14px; }
+      .overview, .detail, .create { padding: 14px; }
+      .panel-open .drawer { width: 100%; }
+      .panel-open .conversation { visibility: hidden; }
+      .pinned .drawer { inset: 6px; width: auto; }
+      .bubble { max-width: 96%; }
+    }
+    .standalone .app { grid-template-columns: minmax(0,1fr); }
+    .standalone .sidebar, .standalone .topbar, .standalone .conversation { display: none; }
+    .standalone .workspace-body { display: flex; }
+    .standalone .drawer { position: static; flex: 1; width: 100%; border: 0; box-shadow: none; }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; } }
+  </style>
+</head>
+<body>
+<div class="app" id="app">
+  <button class="scrim" id="nav-scrim" aria-label="收起会话列表"></button>
+  <aside class="sidebar" aria-label="会话导航" id="sidebar">
+    <div class="brand"><span aria-hidden="true" class="brand-mark">G</span>GinnoWork</div>
+    <button class="new-session" id="new-session"><span aria-hidden="true" class="plus">＋</span>新建会话</button>
+    <h2 class="nav-title">我的会话</h2>
+    <nav class="session-list" id="sessions" aria-label="我的会话"></nav>
+    <div class="local-foot"><span>本地交互原型</span><button class="reset" id="reset">重置示例</button></div>
+  </aside>
+  <main class="workspace">
+    <header class="topbar">
+      <button class="mini-btn icon-btn mobile-nav" id="nav-toggle" aria-label="打开会话列表" aria-expanded="false" aria-controls="sidebar">☰</button>
+      <span class="agent-dot" aria-hidden="true"></span><h1 id="session-title" class="ellipsis" tabindex="-1"></h1>
+      <button class="entry" id="delegation-entry" aria-controls="delegation-panel" aria-expanded="false"><span aria-hidden="true" class="chat-icon"></span>代聊<span id="entry-count" class="badge" hidden></span></button>
+    </header>
+    <div class="workspace-body" id="workspace-body">
+      <div class="conversation" id="conversation">
+        <div class="feed" id="feed" role="region" aria-label="主会话消息" tabindex="-1"><div class="reading" id="transcript"></div></div>
+        <div class="composer-wrap"><form class="composer" id="composer"><div class="compose-body"><div class="refs" id="compose-refs" aria-label="待发送的代聊引用"></div><textarea id="composer-input" rows="2" aria-label="会话消息" placeholder="在当前会话输入消息…"></textarea></div><button class="send" type="submit" id="send" aria-label="发送到当前会话" title="发送到当前会话" disabled>↑</button></form></div>
+      </div>
+      <aside class="drawer" id="delegation-panel" aria-labelledby="panel-title" hidden>
+        <header class="drawer-head" id="panel-head"></header>
+        <div class="drawer-scroll" id="panel-scroll"><div id="panel-body"></div></div>
+        <footer class="drawer-foot">本地演示 · 所有收发均为模拟</footer>
+      </aside>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
+<dialog id="reset-dialog"><h2>重置示例？</h2><p>本原型里新增的会话、草稿和模拟消息将被清除。</p><div class="action-row"><button class="quiet" id="reset-cancel">取消</button><button class="solid" id="reset-confirm">重置</button></div></dialog>
+<dialog id="guide-dialog" aria-labelledby="guide-title"><form id="guide-form">
+  <h2 id="guide-title">用于代聊</h2><p class="note" id="guide-owner"></p>
+  <label for="guide-target">交给哪项委托</label><select id="guide-target" required></select>
+  <label for="guide-text">给 Ginno 的私下指导</label><textarea id="guide-text" rows="4" required></textarea>
+  <div class="note">Ginno 会据此重拟对外草稿，由你核对后发送。</div>
+  <div id="guide-error" class="note guide-error" role="alert"></div>
+  <div class="action-row"><button type="button" class="quiet" id="guide-cancel">取消</button><button class="solid" type="submit" id="guide-apply">交给代聊拟稿</button></div>
+</form></dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const contacts = [
+  {id:'1001', name:'林澈', tone:''}, {id:'1002', name:'周宁', tone:'sage'},
+  {id:'1003', name:'许言', tone:'blue'}, {id:'1004', name:'唐禾', tone:'sage'}
+];
+const storageKey = 'ginno.prototype.session-delegated-chat.v1';
+const hash = new URLSearchParams(location.hash.slice(1));
+const standalone = hash.get('view') === 'delegation';
+const chips = {review:['待确认','attention'], ready:['待启动','attention'], waiting:['等回复','active'], finished:['已结束','done']};
+const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const now = () => new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+const uid = () => globalThis.crypto?.randomUUID?.() ?? `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const sentSteps = ['核对本次委托的目标和收件人','你已确认正文','模拟渠道已接受'];
+function ai(id, text, time, steps = sentSteps) { return {id, role:'ai', text, time, steps:[...steps]}; }
+function peer(id, text, time) { return {id, role:'peer', text, time}; }
+function initial() {
+  return {version:1, sessions:[
+    {id:'release', title:'周五发布联调', messages:[
+      {role:'user', time:'09:32', text:'帮我梳理周五发布前还要确认的事项。'},
+      {role:'agent', time:'09:33', text:'周五 14:30 已安排内部复核，15:00 可以联调。还需要和测试同事敲定时间，请接口同事确认最终回执样例。', steps:['读取发布验收清单','核对未完成事项及负责人']},
+      {role:'user', time:'09:35', text:'帮我分别跟进，回复草稿由我确认。'},
+      {role:'agent', time:'09:35', text:'两项委托都已建立。我们可以在这里继续讨论发布安排。'}]},
+    {id:'docs', title:'接口文档整理', messages:[{role:'user',time:'昨天 16:10',text:'把接口变更整理到交付清单里。'},{role:'agent',time:'昨天 16:12',text:'接口字段和回执格式都已核对，文档审核已经结束。'}]},
+    {id:'retro', title:'迭代复盘', messages:[{role:'agent',time:'昨天 14:20',text:'复盘提纲已整理好，可以在这里补充本周的观察。'}]}
+  ], orders:[
+    {id:'window',owner:'release',contact:'1001',goal:'确认周五的联调窗口',status:'review', messages:[ai('w1','周五可以安排半小时联调吗？','09:38'),peer('w2','14:30 可以，我会提前准备测试环境。','09:42')],draft:ai('w3','收到，那就定周五 14:30。我会提前准备回执样例。','09:43',['收到林澈关于 14:30 的回复','依据委托目标拟写确认消息'])},
+    {id:'sample',owner:'release',contact:'1002',goal:'核对接口回执的最终样例',status:'waiting', messages:[ai('s1','方便把最终版回执样例发过来吗？','09:39')], draft:null},
+    {id:'scope',owner:'release',contact:'1003',goal:'确认灰度范围',status:'finished',summary:'灰度范围已核对，确认记录已归档。',messages:[ai('h1','请确认本轮灰度范围。','昨天 15:06'),peer('h2','按评审确定的测试账号范围执行。','昨天 15:10')]},
+    {id:'version',owner:'release',contact:'1004',goal:'核对验收版本号',status:'finished',summary:'验收版本已记录。',messages:[ai('v1','请核对这次联调的验收版本。','昨天 11:34'),peer('v2','已核对，可以按这一版验收。','昨天 11:42')]},
+    {id:'review-docs',owner:'docs',contact:'1003',goal:'确认接口文档已审阅',status:'finished',summary:'字段和回执格式均已核对。',messages:[ai('d1','可以帮忙审一下这版接口说明吗？','昨天 15:02'),peer('d2','已审阅，字段说明齐全。','昨天 16:05')]}
+  ]};
+}
+function withMessageIds(data) {
+  for (const session of data.sessions) {
+    session.messages.forEach((m, i) => { m.id ??= `${session.id}-original-${i}`; });
+  }
+  return data;
+}
+function stored() {
+  try { const data = JSON.parse(localStorage.getItem(storageKey));
+    return data?.version === 1 && Array.isArray(data.sessions) && data.sessions.length && Array.isArray(data.orders) ? withMessageIds(data) : null;
+  } catch { return null; }
+}
+let db = stored() ?? withMessageIds(initial());
+let shared = true;
+function save() { try { localStorage.setItem(storageKey,JSON.stringify(db)); } catch { shared = false; } }
+if (!stored()) save();
+let current = db.sessions.some(s=>s.id===hash.get('session')) ? hash.get('session') : db.sessions[0].id;
+const sessionById = id => db.sessions.find(s=>s.id===id);
+const contactById = id => contacts.find(c=>c.id===id);
+const orderById = (owner,id) => db.orders.find(o=>o.owner===owner && o.id===id);
+const statusChip = status => `<span class="badge ${chips[status][1]}">${chips[status][0]}</span>`;
+const needsReview = o => o.status==='review' || o.status==='ready';
+function groups(owner) {
+  const items = db.orders.filter(o=>o.owner===owner);
+  return { attention:items.filter(needsReview), active:items.filter(o=>o.status==='waiting'), history:items.filter(o=>o.status==='finished') };
+}
+const chatDrafts = new Map(), chatScroll = new Map(), forms = new Map(), historyOpen = new Set();
+const children = new Map();
+const quoteDrafts = new Map(); // Unsaved references and text belong to the same composer session.
+let guideSelection = null;
+let view = null, pinned = false, navOpen = false, editing = null, ending = false, toastTimer = null;
+let lastSession = null, lastChat = '', panelToken = '', returnTicket = null;
+const messageOrigin = location.protocol === 'file:' ? '*' : location.origin;
+if (standalone) {
+  document.documentElement.classList.add('standalone');
+  const owner = hash.get('session');
+  const item = orderById(owner, hash.get('item'));
+  view = item ? {owner, screen:'detail', id:item.id} : {owner, screen:'list'};
+} else if (orderById(current, hash.get('item'))) {
+  view = {owner:current, screen:'detail', id:hash.get('item')};
+}
+function notice(text) {
+  const toast=$('toast'); toast.textContent=text; toast.hidden=false; clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>toast.hidden=true,2500);
+}
+function latest() { const fresh=stored(); if (fresh) db=fresh; }
+function change(fn) { latest(); fn(); save(); render(); }
+function ownerForm() {
+  if (!forms.has(view.owner)) forms.set(view.owner,{query:'',contact:'',goal:''});
+  return forms.get(view.owner);
+}
+const RESULT = 'order-result';
+function sourceFor(owner, orderId, messageId) {
+  const order = orderById(owner, orderId);
+  if (!order) return null;
+  const person = contactById(order.contact).name;
+  if (messageId === RESULT && order.status === 'finished' && order.summary) {
+    return {owner, orderId, messageId, label:`${person} · 委托结果`, text:order.summary};
+  }
+  const message = order.messages.find(m => m.id === messageId);
+  if (!message) return null;
+  const author = message.role === 'peer' ? '来信' : '已代发';
+  return {owner, orderId, messageId, label:`${person} · ${author} · ${message.time}`, text:message.text};
+}
+function refsHtml(refs, removable = false) {
+  return refs.map(r=>`<div class="ref"><button class="ref-link" type="button" data-ref="open" data-owner="${esc(r.owner)}" data-order="${esc(r.orderId)}" data-message="${esc(r.messageId)}" title="查看代聊来源"><span class="ref-title">↗ ${esc(r.label)}</span><span class="ref-snippet">${esc(r.text)}</span></button>${removable?`<button type="button" class="ref-remove" data-ref="remove" data-order="${esc(r.orderId)}" data-message="${esc(r.messageId)}" aria-label="移除引用 ${esc(r.label)}">×</button>`:''}</div>`).join('');
+}
+function messageHtml(m, owner, active, used) {
+  const who = m.role === 'user' ? '你' : 'Dev Agent';
+  const links = used.filter(o => o.guides.some(g => g.messageId === m.id)).map(o =>
+    `<button type="button" class="bridge-link" data-linked-order="${esc(o.id)}">查看与${esc(contactById(o.contact).name)}的代聊 ↗</button>`);
+  if (active) links.push(`<button type="button" class="bridge-link" data-use="${esc(m.id)}" aria-label="将这条会话消息用于代聊">用于代聊</button>`);
+  const refs = (m.refs ?? []).filter(r => r.owner === owner);
+  return `<article class="chat-turn ${m.role==='user'?'user':'agent'}" data-host-msg="${esc(m.id)}"><div class="turn-by">${m.role==='agent'?'<span class="spark" aria-hidden="true"></span>':''}${who}<time class="time">${esc(m.time)}</time></div>${m.text?`<p class="chat-bubble">${esc(m.text)}</p>`:''}${refs.length?`<div class="refs" aria-label="代聊引用">${refsHtml(refs)}</div>`:''}${m.steps?`<details class="fold"><summary>已完成 ${m.steps.length} 项操作</summary><ol>${m.steps.map(step=>`<li>${esc(step)}</li>`).join('')}</ol></details>`:''}${links.length?`<div class="bridge-tools">${links.join('')}</div>`:''}</article>`;
+}
+function updateComposer() {
+  const refs = quoteDrafts.get(current) ?? [];
+  const input = $('composer-input'), value = chatDrafts.get(current) ?? '';
+  if (input.value !== value) input.value = value;
+  const example=db.orders.find(o=>o.owner===current && o.status!=='finished');
+  input.placeholder = refs.length ? '基于引用，想和 Ginno 讨论什么？' : example
+    ? `问问 Ginno，例如「${contactById(example.contact).name}回复了吗？」` : '在当前会话输入消息…';
+  $('compose-refs').innerHTML = refsHtml(refs, true);
+  $('send').disabled = !value.trim() && !refs.length;
+}
+function renderMain() {
+  const session=sessionById(current);
+  $('app').classList.toggle('nav-open',navOpen);
+  $('nav-toggle').setAttribute('aria-expanded',String(navOpen));
+  $('sessions').innerHTML=db.sessions.map(s=>{
+    const n=groups(s.id).attention.length;
+    return `<button class="session-row" data-session="${esc(s.id)}" ${s.id===current?'aria-current="page"':''} title="${esc(s.title+(n?' · '+n+' 项代聊待处理':''))}"><span class="nav-icon" aria-hidden="true"></span><span class="session-name">${esc(s.title)}</span>${n?`<span class="attention-dot" role="img" aria-label="${n} 项代聊待处理"></span>`:''}</button>`;
+  }).join('');
+  $('session-title').textContent=session.title;
+  const set=groups(session.id), label=set.attention.length?`${set.attention.length} 待处理`:set.active.length?`${set.active.length} 进行中`:'';
+  const badge=$('entry-count'); badge.hidden=!label; badge.textContent=label; badge.className='badge '+(set.attention.length?'attention':'active');
+  const entry=$('delegation-entry'); entry.setAttribute('aria-expanded',String(!!view && view.owner===current));
+  entry.setAttribute('aria-label',`本会话代聊${label?'，'+label:''}`); entry.title=`${session.title}的代聊${label?' · '+label:''}`;
+  const hasActive = set.attention.length + set.active.length > 0;
+  const used = [...set.attention, ...set.active, ...set.history].filter(o => o.guides?.length);
+  const content = JSON.stringify([session.messages, hasActive, used.map(o => [o.id, o.guides.map(g => g.messageId)])]);
+  if (lastSession !== current || lastChat !== content) {
+    $('transcript').innerHTML = (session.messages.length ? '<div class="day">会话记录</div>' : '') +
+      session.messages.map(m => messageHtml(m, current, hasActive, used)).join('');
+    if (lastSession !== current) $('feed').scrollTop = chatScroll.get(current) ?? 0;
+    lastSession = current; lastChat = content;
+  }
+  updateComposer();
+}
+function rowHtml(o) {
+  const c=contactById(o.contact);
+  return `<li><button class="row" data-action="detail" data-id="${esc(o.id)}"><span class="avatar ${c.tone}" aria-hidden="true">${esc(c.name.slice(-1))}</span><span class="ellipsis"><span class="who ellipsis">${esc(c.name)}</span><span class="what ellipsis">${esc(o.goal)}</span></span>${statusChip(o.status)}</button></li>`;
+}
+function overview(owner) {
+  const set=groups(owner);
+  const section=(title,items)=>items.length?`<section class="group" aria-label="${title}"><h3>${title}<span class="count">${items.length}</span></h3><ul>${items.map(rowHtml).join('')}</ul></section>`:'';
+  return `<div class="overview"><button class="solid" data-action="create">＋ 新建代聊</button>${section('待处理',set.attention)}${section('进行中',set.active)}${set.history.length?`<details class="history" id="history" ${historyOpen.has(owner)?'open':''}><summary>已结束<span class="count">${set.history.length}</span></summary><ul>${set.history.map(rowHtml).join('')}</ul></details>`:''}${set.attention.length+set.active.length+set.history.length===0?'<p class="empty">这个会话还没有代聊委托。</p>':''}</div>`;
+}
+const closedSteps=new Set();
+function stepHtml(o,m) {
+  const key=`${o.owner}/${o.id}/${m.id}`;
+  return `<details class="steps" data-step="${esc(key)}" ${closedSteps.has(key)?'':'open'}><summary>处理过程</summary><ol>${m.steps.map(s=>`<li>${esc(s)}</li>`).join('')}</ol></details>`;
+}
+function detail(o) {
+  const c=contactById(o.contact);
+  const quoteButton = (id,label) => `<button type="button" class="bridge-link" data-action="quote" data-id="${esc(id)}">${label}</button>`;
+  const messages=o.messages.map(m=>`<li tabindex="-1" data-source-msg="${esc(m.id)}" class="bubble ${m.role==='ai'?'assistant':'peer'}"><div class="bubble-label">${m.role==='ai'?'AI 代发':esc(c.name)}<time class="time">${esc(m.time)}</time></div><p class="body">${esc(m.text)}</p>${m.role==='ai'?stepHtml(o,m):''}${quoteButton(m.id,'引用到主会话')}</li>`);
+  if (o.draft) {
+    const d=o.draft, edit=editing?.id===d.id;
+    messages.push(`<li class="bubble assistant candidate"><div class="bubble-label">${o.status==='ready'?'首句草稿':'回复草稿'}<time class="time">${esc(d.time)}</time></div>${edit?`<textarea class="inline-edit" rows="3" id="edit-draft" aria-label="编辑草稿">${esc(editing.text)}</textarea>`:`<p class="body">${esc(d.text)}</p>`}${stepHtml(o,d)}<div class="action-row">${edit?`<button class="solid" data-action="save-edit" ${editing.text.trim()?'':'disabled'}>保存草稿</button><button class="quiet" data-action="cancel-edit">取消</button>`:`<button class="solid" data-action="approve" data-id="${esc(d.id)}">${o.status==='ready'?'确认首句并启动':'确认发送'}</button><button class="quiet" data-action="edit">编辑草稿</button>`}</div></li>`);
+  }
+  const guides = o.guides?.length ? `<details class="guide-log"><summary>私下指导 · ${o.guides.length} 条</summary><ol>${o.guides.map(g=>`<li><strong>${esc(g.time)}</strong>　${esc(g.text)}</li>`).join('')}</ol></details>` : '';
+  return `<div class="detail"><div class="detail-head"><div class="meta">${statusChip(o.status)}<span>钉钉 · 逐条确认</span></div><h3>${esc(o.goal)}</h3>${o.summary?`<div tabindex="-1" data-source-msg="${RESULT}"><p class="note">${esc(o.summary)}</p>${quoteButton(RESULT,'将结果引用到主会话')}</div>`:''}</div><h3 class="external-title">对外会话</h3><ol class="external">${messages.join('')}</ol>${guides}${o.status==='finished'?'':`<div class="detail-actions">${o.status==='waiting'?'<button class="quiet" data-action="simulate">模拟来信</button>':''}<button class="text-btn" data-action="ask-end">结束委托</button></div>${ending?'<div class="confirm-end">结束后可在本会话的「已结束」中回看。<div class="action-row"><button class="quiet" data-action="end">确认结束</button><button class="text-btn" data-action="cancel-end">取消</button></div></div>':''}`}</div>`;
+}
+function choices(form) {
+  const q=form.query.trim().toLowerCase();
+  const filtered=contacts.filter(c=>!q || c.name.toLowerCase().includes(q) || c.id.includes(q));
+  return filtered.length?filtered.map(c=>`<button type="button" class="contact-choice" data-action="contact" data-id="${c.id}" aria-pressed="${form.contact===c.id}">${esc(c.name)}<span>演示工号 ${c.id}</span></button>`).join(''):'<p class="note" style="padding:8px">没有匹配的示例联系人。</p>';
+}
+function createForm() {
+  const f=ownerForm();
+  return `<form class="create" id="new-order"><div class="form-field"><label for="contact-query">联系人</label><input id="contact-query" type="search" autocomplete="off" placeholder="输入姓名或演示工号" value="${esc(f.query)}"><div class="contact-choices" id="contact-choices" aria-label="示例联系人">${choices(f)}</div></div><div class="form-field"><label for="goal">委托目标</label><textarea id="goal" maxlength="240" rows="3" placeholder="希望对方帮忙确认什么？">${esc(f.goal)}</textarea></div><p class="note" style="margin-bottom:12px">发送方式为逐条确认。</p><button class="solid" type="submit" id="generate" ${f.contact && f.goal.trim()?'':'disabled'}>拟写首句</button></form>`;
+}
+function renderPanel() {
+  const el=$('delegation-panel'), body=$('workspace-body');
+  el.hidden=!view;
+  body.classList.toggle('panel-open',!!view && !pinned && !standalone);
+  body.classList.toggle('pinned',!!view && pinned && !standalone);
+  if (!view) { $('panel-head').replaceChildren(); $('panel-body').replaceChildren(); panelToken=''; return; }
+  const owner=sessionById(view.owner);
+  let o=view.screen==='detail' ? orderById(view.owner,view.id) : null;
+  if (view.screen==='detail' && !o) { view={owner:view.owner,screen:'list'}; }
+  const title=o?`与${contactById(o.contact).name}的代聊`:view.screen==='create'?'新建代聊':'本会话代聊';
+  $('panel-head').innerHTML=`<div class="drawer-tools">${view.screen!=='list'?'<button class="mini-btn" data-action="list" aria-label="返回代聊列表">‹ 委托列表</button>':''}<span class="right"></span>${standalone?'<button class="mini-btn" data-action="return-session">回到所属会话</button>':pinned?'<button class="mini-btn" data-action="dock">回到所属会话</button>':view.screen!=='create'?'<button class="mini-btn" data-action="detach" title="在独立窗口查看这份委托或列表">独立窗口 ↗</button>':''}<button class="mini-btn icon-btn" data-action="close" aria-label="关闭代聊" title="关闭代聊（Esc）">×</button></div><div class="drawer-title-line"><h2 tabindex="-1" id="panel-title">${esc(title)}</h2></div><p class="owner">所属会话 · ${esc(owner.title)}</p>`;
+  $('panel-body').innerHTML=o?detail(o):view.screen==='create'?createForm():overview(view.owner);
+  const token=`${view.owner}/${view.screen}/${view.id??''}`;
+  if (token!==panelToken) $('panel-scroll').scrollTop=0;
+  panelToken=token;
+  if (standalone) document.title=`${title} · ${owner.title} · Ginno`;
+}
+function render() {
+  if (!sessionById(current)) current=db.sessions[0].id;
+  if (view && !sessionById(view.owner)) { if (standalone) { showMissingOwner(); return; } view=null; pinned=false; }
+  const active=document.activeElement, focusId=active?.id;
+  const selection=(active?.tagName==='TEXTAREA'||active?.tagName==='INPUT') ? [active.selectionStart,active.selectionEnd] : null;
+  renderMain(); renderPanel();
+  if (focusId && active!==document.activeElement && selection && $(focusId)) {
+    $(focusId).focus({preventScroll:true}); try { $(focusId).setSelectionRange(...selection); } catch {}
+  }
+}
+function showMissingOwner() {
+  $('delegation-panel').hidden=false;
+  $('panel-head').innerHTML='<h2 id="panel-title" tabindex="-1">原会话已重置</h2>';
+  $('panel-body').innerHTML='<div class="overview"><button class="quiet" data-action="close">关闭窗口</button></div>';
+}
+function navigate(owner,screen='list',id=null) {
+  if (!sessionById(owner)) return;
+  view={owner,screen,id}; editing=null; ending=false; navOpen=false;
+  if (standalone) {
+    const next=new URLSearchParams({view:'delegation',session:owner}); if(id) next.set('item',id);
+    history.replaceState(null,'','#'+next.toString());
+  }
+  render(); $('panel-title')?.focus({preventScroll:true});
+}
+function closePanel() {
+  if (standalone) { if(window.opener && !window.opener.closed) window.close(); else showMain(view?.owner); return; }
+  view=null; editing=null; ending=false; pinned=false; render(); $('delegation-entry').focus({preventScroll:true});
+}
+function switchSession(id) {
+  if (!sessionById(id)) return;
+  chatScroll.set(current,$('feed').scrollTop); current=id; navOpen=false;
+  if (!pinned) { view=null; editing=null; ending=false; }
+  render(); $('session-title').focus({preventScroll:true});
+}
+function detach() {
+  if (!view || view.screen==='create') return;
+  const owner=view.owner, item=view.id;
+  const url=new URL(location.href); const params=new URLSearchParams({view:'delegation',session:owner});
+  if(item) params.set('item',item); url.hash=params.toString();
+  let child=null;
+  if (shared) {
+    try { child=window.open(url.href,'ginno-demo-delegation-'+owner,'popup=yes,width=494,height=740,resizable=yes,scrollbars=yes'); } catch {}
+  }
+  if (child) { children.set(owner,child); child.focus(); closePanel(); }
+  else { pinned=true; render(); notice('已在页内浮窗打开，切换会话后仍可旁听。'); }
+}
+function showMain(owner,item,quoteId) {
+  const next = new URL(location.href);
+  const params = new URLSearchParams();
+  if (sessionById(owner)) params.set('session',owner);
+  if (orderById(owner,item)) params.set('item',item);
+  if (sourceFor(owner,item,quoteId)) params.set('quote',quoteId);
+  next.hash = params.toString(); location.replace(next.href);
+}
+function returnToOwner(quoteId = null) {
+  const {owner, id:item}=view;
+  if(!window.opener || window.opener.closed) { showMain(owner,item,quoteId); return; }
+  const request = returnTicket = {ticket:uid(), quoteId};
+  window.opener.postMessage({kind:'ginno-demo-return',owner,item,ticket:request.ticket,quoteId},messageOrigin);
+  window.opener.focus();
+  // A reloaded opener no longer has its popup handles. An ID-only deep link
+  // still opens the right session and resolves the quote against its ledger.
+  setTimeout(()=>{ if(returnTicket===request) {returnTicket=null;showMain(owner,item,quoteId);} },900);
+}
+function currentOrder() { return view?.screen==='detail' ? orderById(view.owner,view.id) : null; }
+function placeQuote(owner, orderId, messageId) {
+  latest();
+  const ref = sourceFor(owner, orderId, messageId);
+  if (!ref) { notice('这条代聊来源已不可用。'); return false; }
+  const pending = quoteDrafts.get(owner) ?? [];
+  if (!pending.some(r => r.orderId === orderId && r.messageId === messageId)) {
+    quoteDrafts.set(owner, [...pending, ref]);
+  }
+  pinned = false;
+  switchSession(owner);
+  $('composer-input').focus({preventScroll:true});
+  notice(`已引用到「${sessionById(owner).title}」的输入框`);
+  return true;
+}
+function revealSource(owner, orderId, messageId) {
+  latest();
+  if (owner !== current || !sourceFor(owner,orderId,messageId)) {
+    notice('当前会话无法定位这条来源。'); return;
+  }
+  pinned = false;
+  navigate(owner,'detail',orderId);
+  const target = [...$('panel-body').querySelectorAll('[data-source-msg]')].find(e => e.dataset.sourceMsg === messageId);
+  if (target) {
+    target.classList.add('source-hit'); target.focus({preventScroll:true});
+    target.scrollIntoView({block:'center',inline:'nearest'});
+  }
+}
+
+// This offline prototype can answer status questions from the selected owner's
+// sample records. Related replies keep verifiable pointers to those records.
+function discussInSession(session, question, quotes) {
+  const orders = db.orders.filter(o => o.owner === session.id);
+  let refs = quotes;
+  if (!refs.length) {
+    const names = contacts.filter(c => question.includes(c.name));
+    if ((!names.length && !question.includes('代聊')) || !/进度|进展|回复|说了|怎么说|答复|确认了吗|结果|状态/.test(question)) return null;
+    const matches = names.length ? orders.filter(o => names.some(c => c.id === o.contact)) : orders;
+    if (!matches.length) return {text:'这个会话里还没有对应的代聊记录。'};
+    const open = matches.filter(o => o.status !== 'finished');
+    const selected = open.length && !/已结束|历史/.test(question) ? open : matches;
+    refs = selected.map(o => {
+      const message = o.messages.at(-1);
+      return sourceFor(session.id,o.id,o.status === 'finished' && o.summary ? RESULT : message?.id);
+    }).filter(Boolean);
+    if (!refs.length) return {text:'相应委托仍在等首句确认，还没有对外收发记录。'};
+  }
+  const log = refs.map(ref => {
+    const o = orderById(session.id,ref.orderId);
+    const name = contactById(o.contact).name;
+    if (ref.messageId === RESULT) return `与${name}的委托已结束。${ref.text}`;
+    const message = o.messages.find(m => m.id === ref.messageId);
+    if (message.role === 'peer') return `${name}回复：“${message.text}”`;
+    if (!quotes.length && o.status === 'waiting') return `已向${name}发出询问，目前还在等对方回复。最近发出的是：“${message.text}”`;
+    if (!o.messages.some(m => m.role === 'peer')) return `引用的是向${name}发出的询问：“${message.text}”`;
+    return `向${name}发出的这句话是：“${message.text}”`;
+  });
+  const checkTime = refs.some(r => r.messageId === 'w2' && r.orderId === 'window');
+  const checklist = session.messages.find(m => m.id === 'release-original-1' && m.text.includes('14:30 已安排内部复核，15:00 可以联调'));
+  if (checkTime && checklist) log.push('这与本会话清单里的 14:30 内部复核冲突。建议改约周五 15:00，先问林澈是否方便。');
+  return {text:log.join('\n'), refs:[...refs]};
+}
+
+function openGuide(messageId) {
+  latest();
+  const owner=current, session=sessionById(owner), msg=session?.messages.find(m=>m.id===messageId);
+  if (!msg) return;
+  const orders=db.orders.filter(o=>o.owner===owner && o.status!=='finished');
+  if (!orders.length) { notice('本会话没有进行中的代聊。'); render(); return; }
+  guideSelection={owner,messageId,sourceText:msg.text};
+  const select=$('guide-target');
+  select.innerHTML='<option value="">请选择本会话的委托</option>'+orders.map(o=>
+    `<option value="${esc(o.id)}">${esc(contactById(o.contact).name)} · ${esc(o.goal)}</option>`).join('');
+  const related=orders.filter(o=>(msg.refs??[]).some(r=>r.owner===owner && r.orderId===o.id));
+  select.value=related.length===1 ? related[0].id : orders.length===1 ? orders[0].id : '';
+  $('guide-owner').textContent=`所属会话 · ${session.title}`;
+  $('guide-text').value=msg.text;
+  $('guide-error').textContent='';
+  guideEnabled();
+  $('guide-dialog').showModal();
+  (select.value ? $('guide-text') : select).focus();
+}
+function guideEnabled() {
+  $('guide-apply').disabled=!$('guide-target').value || !$('guide-text').value.trim();
+}
+function draftWithGuidance(order, instruction) {
+  // Only the explicit schedule change supported by the sample is projected
+  // into external wording. The original private message remains inspectable
+  // under the local guidance log, separate from this draft.
+  const schedule=instruction.match(/(?:改约|改到|改为|改在|改期到|调整到|调整为)\s*(?:周[一二三四五六日天]\s*)?((?:[01]?\d|2[0-3]):[0-5]\d)/);
+  if (schedule && order.contact === '1001') return `想再确认一下，周五改到 ${schedule[1]} 联调方便吗？`;
+  if (order.contact === '1002' && /样例|回执/.test(instruction)) return '想和你核对一下，方便提供最终版的接口回执样例吗？';
+  return order.messages.length ? '收到，我先核对一下具体安排，再和你确认。' : '你好，想和你核对一下这次的安排。';
+}
+$('guide-target').addEventListener('change',guideEnabled);
+$('guide-text').addEventListener('input',guideEnabled);
+$('guide-cancel').addEventListener('click',()=>$('guide-dialog').close());
+$('guide-dialog').addEventListener('close',()=>{guideSelection=null;});
+$('guide-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const picked=guideSelection, instruction=$('guide-text').value.trim();
+  if (!picked || !instruction) return;
+  latest();
+  const msg=sessionById(picked.owner)?.messages.find(m=>m.id===picked.messageId);
+  const order=orderById(picked.owner,$('guide-target').value);
+  if (picked.owner!==current || !msg || msg.text!==picked.sourceText || !order || order.status==='finished') {
+    $('guide-error').textContent='会话或委托已变化，请重新选择。';
+    $('guide-apply').disabled=true; return;
+  }
+  const t=now();
+  (order.guides??=[]).push({id:uid(),messageId:msg.id,time:t,text:instruction});
+  const steps=['参考来自所属会话的私下指导'];
+  if(order.draft) steps.push('替换上一版未确认草稿');
+  steps.push('生成新版本，等待你确认对外正文');
+  order.draft=ai(uid(),draftWithGuidance(order,instruction),t,steps);
+  order.status=order.messages.length?'review':'ready';
+  save(); $('guide-dialog').close(); pinned=false;
+  navigate(picked.owner,'detail',order.id);
+  $('panel-body').querySelector('.candidate')?.scrollIntoView({block:'nearest'});
+  notice('已生成新的待确认草稿');
+});
+$('conversation').addEventListener('click',event=>{
+  const ref=event.target.closest('button[data-ref]');
+  if(ref) {
+    if(ref.dataset.ref==='remove') {
+      quoteDrafts.set(current,(quoteDrafts.get(current)??[]).filter(r=>r.orderId!==ref.dataset.order || r.messageId!==ref.dataset.message));
+      updateComposer(); $('composer-input').focus({preventScroll:true});
+    } else if(ref.dataset.ref==='open') revealSource(ref.dataset.owner,ref.dataset.order,ref.dataset.message);
+    return;
+  }
+  const use=event.target.closest('button[data-use]');
+  if(use) { openGuide(use.dataset.use); return; }
+  const linked=event.target.closest('button[data-linked-order]');
+  if(linked && orderById(current,linked.dataset.linkedOrder)) navigate(current,'detail',linked.dataset.linkedOrder);
+});
+
+function approve(expectedId) {
+  const owner=view.owner, id=view.id, shown=currentOrder()?.draft?.text;
+  change(()=>{
+    const o=orderById(owner,id);
+    if(!o?.draft || o.draft.id!==expectedId || o.draft.text!==shown) { notice('草稿已更新，请核对当前版本。'); return; }
+    o.messages.push(ai(o.draft.id,o.draft.text,now(),[...o.draft.steps,'你已确认本版正文','模拟渠道已接受']));
+    o.draft=null; o.status='waiting'; editing=null; notice('已模拟发送');
+  });
+}
+function endOrder() {
+  const owner=view.owner, id=view.id;
+  change(()=>{const o=orderById(owner,id); if(!o || o.status==='finished') return;
+    o.draft=null; o.status='finished'; o.summary='本次委托已结束，可在所属会话中回看记录。'; ending=false; editing=null;
+  });
+}
+function simulate() {
+  const owner=view.owner,id=view.id;
+  change(()=>{const o=orderById(owner,id); if(o?.status!=='waiting') return;
+    o.messages.push(peer(uid(),'收到，我会按约定的时间准备好。',now()));
+    o.draft=ai(uid(),'收到，谢谢配合。',now(),['收到一条新的单聊回复','根据本次委托目标拟稿']); o.status='review';
+  }); notice('示例来信已到达，草稿待确认');
+}
+function refreshCreate() {
+  const form=ownerForm(); $('contact-choices').innerHTML=choices(form);
+  $('generate').disabled=!(form.contact && form.goal.trim());
+}
+$('panel-body').addEventListener('input',event=>{
+  if (event.target.id==='edit-draft' && editing) {
+    editing.text=event.target.value; $('panel-body').querySelector('[data-action="save-edit"]').disabled=!editing.text.trim();
+  } else if (view?.screen==='create') {
+    const f=ownerForm();
+    if(event.target.id==='contact-query') { f.query=event.target.value; f.contact=''; refreshCreate(); }
+    if(event.target.id==='goal') { f.goal=event.target.value; $('generate').disabled=!(f.contact && f.goal.trim()); }
+  }
+});
+$('panel-body').addEventListener('submit',event=>{
+  event.preventDefault(); if(event.target.id!=='new-order' || view?.screen!=='create') return;
+  const f=ownerForm(), contact=contactById(f.contact), goal=f.goal.trim(), owner=view.owner;
+  if(!contact || !goal) return;
+  latest();
+  const existing=db.orders.find(o=>o.contact===contact.id && o.status!=='finished');
+  if(existing) { notice(`这位联系人已有进行中的委托，归属「${sessionById(existing.owner).title}」。`); return; }
+  const order={id:uid(),owner,contact:contact.id,status:'ready',goal,messages:[],draft:ai(uid(),`你好，想请你帮忙：${goal}`,now(),['已核对示例联系人和所属会话','依据委托目标拟写首句'])};
+  db.orders.unshift(order); save(); forms.delete(owner); navigate(owner,'detail',order.id);
+});
+$('delegation-panel').addEventListener('toggle',event=>{
+  const e=event.target;
+  if (e.tagName!=='DETAILS' || !e.isConnected) return;
+  if (e.id==='history' && view?.screen==='list') { if(e.open) historyOpen.add(view.owner); else historyOpen.delete(view.owner); }
+  if (e.dataset.step) { if(e.open) closedSteps.delete(e.dataset.step); else closedSteps.add(e.dataset.step); }
+},true);
+$('delegation-panel').addEventListener('click',event=>{
+  const b=event.target.closest('button[data-action]'); if(!b || b.disabled) return;
+  const action=b.dataset.action;
+  if(action==='close') { closePanel(); return; }
+  if(!view) return;
+  if(action==='list') navigate(view.owner);
+  if(action==='detail') navigate(view.owner,'detail',b.dataset.id);
+  if(action==='create') navigate(view.owner,'create');
+  if(action==='detach') detach();
+  if(action==='dock') { current=view.owner; pinned=false; render(); }
+  if(action==='return-session') returnToOwner();
+  if(action==='quote') {
+    if(standalone) returnToOwner(b.dataset.id);
+    else placeQuote(view.owner,view.id,b.dataset.id);
+  }
+  if(action==='contact') { const f=ownerForm(); f.contact=b.dataset.id; f.query=contactById(f.contact).name; $('contact-query').value=f.query; refreshCreate(); $('goal').focus(); }
+  if(action==='edit') { const d=currentOrder()?.draft; if(d) { editing={id:d.id,text:d.text}; renderPanel(); $('edit-draft').focus(); } }
+  if(action==='cancel-edit') { editing=null; renderPanel(); $('panel-body').querySelector('[data-action="edit"]')?.focus(); }
+  if(action==='save-edit') {
+    const owner=view.owner, id=view.id, edit=editing;
+    if(!edit || !edit.text.trim()) return;
+    change(()=>{const o=orderById(owner,id); editing=null;
+      if(o?.draft?.id!==edit.id) { notice('草稿已更新，请核对当前版本。'); return; }
+      o.draft={...o.draft,id:uid(),text:edit.text,steps:[...o.draft.steps,'你已修改草稿']};
+    });
+  }
+  if(action==='approve') approve(b.dataset.id);
+  if(action==='simulate') simulate();
+  if(action==='ask-end' || action==='cancel-end') { ending=action==='ask-end'; renderPanel(); $('panel-body').querySelector(ending?'[data-action="end"]':'[data-action="ask-end"]')?.focus(); }
+  if(action==='end') endOrder();
+});
+$('delegation-entry').addEventListener('click',()=>{
+  if(view && view.owner===current) closePanel(); else { pinned=false; navigate(current); }
+});
+$('sessions').addEventListener('click',event=>{ const b=event.target.closest('[data-session]'); if(b) switchSession(b.dataset.session); });
+$('nav-toggle').addEventListener('click',()=>{ navOpen=!navOpen; renderMain(); });
+$('nav-scrim').addEventListener('click',()=>{ navOpen=false; renderMain(); $('nav-toggle').focus(); });
+$('new-session').addEventListener('click',()=>{
+  latest();const id=uid(); const name=`新会话 ${1+db.sessions.filter(s=>s.title.startsWith('新会话')).length}`;
+  db.sessions.unshift({id,title:name,messages:[]});save();switchSession(id);$('composer-input').focus();
+});
+$('composer-input').addEventListener('input',event=>{ chatDrafts.set(current,event.target.value); $('send').disabled=!event.target.value.trim() && !(quoteDrafts.get(current)?.length); });
+$('composer-input').addEventListener('keydown',event=>{
+  if(event.key==='Enter' && !event.shiftKey && !event.isComposing && !$('send').disabled) { event.preventDefault(); $('composer').requestSubmit(); }
+});
+$('composer').addEventListener('submit',event=>{
+  event.preventDefault();
+  const owner=current, text=(chatDrafts.get(owner)??'').trim(), refs=quoteDrafts.get(owner)??[];
+  if (!text && !refs.length) return;
+  change(()=>{
+    const session=sessionById(owner);
+    if (!session || refs.some(r => r.owner !== owner || sourceFor(owner,r.orderId,r.messageId)?.text !== r.text)) {
+      notice('引用的来源已变化，请重新选择。'); return;
+    }
+    const reply=discussInSession(session,text,refs);
+    session.messages.push({id:uid(),role:'user',time:now(),text,refs});
+    if(reply) session.messages.push({id:uid(),role:'agent',time:now(),...reply});
+    chatDrafts.delete(owner); quoteDrafts.delete(owner);
+  });
+  $('feed').scrollTop=$('feed').scrollHeight; $('composer-input').focus();
+});
+$('reset').addEventListener('click',()=>$('reset-dialog').showModal());
+$('reset-cancel').addEventListener('click',()=>$('reset-dialog').close());
+$('reset-confirm').addEventListener('click',()=>{db=withMessageIds(initial());current=db.sessions[0].id;view=null;pinned=false;editing=null;ending=false;navOpen=false;
+  chatDrafts.clear();quoteDrafts.clear();chatScroll.clear();forms.clear();historyOpen.clear();closedSteps.clear();$('reset-dialog').close();save();render();notice('已恢复示例数据');});
+document.addEventListener('keydown',event=>{
+  if(event.key!=='Escape' || event.isComposing || event.defaultPrevented || $('reset-dialog').open || $('guide-dialog').open) return;
+  if(navOpen) { navOpen=false; renderMain(); $('nav-toggle').focus(); }
+  else if(view && !standalone) closePanel();
+});
+window.addEventListener('hashchange', () => location.reload());
+window.addEventListener('storage', event=>{ if(event.key===storageKey) {latest();render();} });
+window.addEventListener('message', event=>{
+  const data=event.data;
+  const local = event.origin===location.origin || (location.protocol==='file:' && event.origin==='null');
+  if(!local || !data) return;
+  if(standalone && data.kind==='ginno-demo-returned' && event.source===window.opener && returnTicket && data.ticket===returnTicket.ticket) {
+    const quoting=Boolean(returnTicket.quoteId); returnTicket=null;
+    if(quoting) notice('已引用到所属会话草稿'); else window.close();
+    return;
+  }
+  if(standalone || data.kind!=='ginno-demo-return' || !children.has(data.owner) || children.get(data.owner)!==event.source || !sessionById(data.owner)) return;
+  if(data.quoteId) { if(!placeQuote(data.owner,data.item,data.quoteId)) return; }
+  else { switchSession(data.owner); navigate(data.owner,orderById(data.owner,data.item)?'detail':'list',data.item); }
+  event.source.postMessage({kind:'ginno-demo-returned',ticket:data.ticket},messageOrigin);
+});
+if(standalone) { document.getElementById('sidebar').hidden=true; }
+render();
+if (!standalone && hash.has('quote') && placeQuote(current,hash.get('item'),hash.get('quote'))) {
+  history.replaceState(null,'','#'+new URLSearchParams({session:current}));
+}
+</script>
+</body>
+</html>

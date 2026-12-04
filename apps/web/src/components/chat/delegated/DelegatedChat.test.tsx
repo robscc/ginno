@@ -3,7 +3,8 @@ import { NextIntlClientProvider } from "next-intl";
 import { expect, it, vi } from "vitest";
 import messages from "../../../../messages/zh-CN/delegatedChat.json";
 import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
-import { DelegatedCards, DelegatedPanel } from "./DelegatedChat";
+import { DelegatedLauncher, DelegatedPanel } from "./DelegatedChat";
+import type { DelegatedTarget } from "./useDelegatedChat";
 import { DelegatedSessionState } from "./sessionState";
 
 const host = { project_slug: "work", session_id: "session-1" };
@@ -14,16 +15,16 @@ const snapshot: DelegatedSnapshot = {
   question: null, summary: null, events: [],
 };
 
-function render(current: DelegatedSnapshot) {
+function render(current: DelegatedSnapshot, target: DelegatedTarget | null = { id: current.id }, others: DelegatedSnapshot[] = []) {
   const surface = {
     client: new DelegatedSessionState(host),
-    target: { id: current.id },
-    state: { mandates: [current], pending: false, error: null, invalidated: new Set<string>() },
+    target,
+    state: { loaded: true, mandates: [current, ...others], pending: false, error: null, invalidated: new Set<string>() },
     open: vi.fn(), close: vi.fn(),
   };
   return renderToStaticMarkup(<NextIntlClientProvider locale="zh-CN" messages={messages} timeZone="Asia/Shanghai">
-    <DelegatedCards surface={surface} />
-    <DelegatedPanel surface={surface} />
+    <DelegatedLauncher surface={surface} />
+    <DelegatedPanel surface={surface} ownerTitle="联调会话" onQuote={vi.fn()} />
   </NextIntlClientProvider>);
 }
 
@@ -59,4 +60,21 @@ it.each([
   ["receipt", "等待投递回执"],
 ] as const)("shows the explicit %s wait supplied by runtime", (wait_reason, label) => {
   expect(render({ ...snapshot, phase: "settling", wait_reason })).toContain(label);
+});
+
+
+it("keeps the draft out of the closed workspace and counts items needing action", () => {
+  const html = render(snapshot, null);
+  expect(html).toContain("1 项待处理");
+  expect(html).not.toContain(snapshot.draft!.text);
+  expect(html).not.toContain("联调会话");
+});
+
+it("groups finished history separately from a finished mandate whose delivery is still unknown", () => {
+  const unknown = { ...snapshot, id: "unknown", phase: "finished" as const, pending_delivery: { send_key: "check", text: "one" } };
+  const ended = { ...snapshot, id: "archived", phase: "expired" as const, draft: null };
+  const html = render(snapshot, "list", [unknown, ended]);
+  expect(html).toContain("2 项待处理");
+  expect(html).toMatch(/<details[^>]*><summary[^>]*>已结束（1）<\/summary>/);
+  expect(html).not.toContain(snapshot.draft!.text);
 });

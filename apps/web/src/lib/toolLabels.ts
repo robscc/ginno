@@ -21,7 +21,6 @@
 import enToolJson from "../../messages/en/tool.json";
 import zhToolJson from "../../messages/zh-CN/tool.json";
 import type { Locale } from "../i18n/config";
-import { getSettings } from "./runtime";
 
 type ToolCatalog = { labels: Record<string, string>; mcpCall: string };
 
@@ -93,6 +92,7 @@ function migrateLegacySeeded(user: Record<string, string>): Record<string, strin
 export async function loadToolLabels(): Promise<void> {
   const seq = ++_loadSeq;
   try {
+    const { getSettings } = await import("./runtime");
     const settings = await getSettings();
     if (seq === _loadSeq) {
       const user = readToolLabelOverrides(settings.tool_labels);

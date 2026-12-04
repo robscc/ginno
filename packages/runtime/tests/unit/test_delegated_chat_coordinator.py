@@ -1044,3 +1044,33 @@ async def test_late_channel_receipt_adds_message_id_to_user_verified_send(runtim
         state = await service.get(pending["id"], **OWNER)
         assert len([event for event in state["events"] if event["kind"] == "outgoing"]) == 1
         assert len(shim.sent) == 1
+
+
+async def test_session_guidance_can_request_a_followup_but_always_needs_review(runtime):
+    running, clock, shim, driver, _ = runtime
+    async with running() as service:
+        waiting = await opened(runtime, service, mode="auto")
+        with pytest.raises(DelegatedChatError, match="source message"):
+            await act(service, waiting, "guide_from_session", text="改约 15:00", expected_revision=waiting["revision"])
+        async def followup(context, refresh, emit):
+            current = await refresh()
+            assert current["owner_requested_followup"] and not current["records"]
+            assert current["guidance"][-1] == "改约 15:00"
+            return candidate(current, "方便改约 15:00 吗？")
+
+        driver.runner = followup
+        fields = {"text": "改约 15:00", "source_message_id": "message-in-session", "expected_revision": waiting["revision"]}
+        await act(service, waiting, "guide_from_session", **fields)
+        pending = await phase(service, waiting, "review")
+        assert pending["draft"]["text"] == "方便改约 15:00 吗？"
+        assert pending["mode"] == "auto" and not pending["draft"]["approved"]
+        assert [row.get("source_message_id") for row in pending["events"] if row["kind"] == "private"] == ["message-in-session"]
+        await act(service, waiting, "guide_from_session", **fields)
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, waiting, "guide_from_session", key="stale-guidance", **fields)
+        clock.advance(8)
+        assert [sent["text"] for sent in shim.sent] == ["首句"]
+        await act(service, pending, "approve", **draft_fields(pending))
+        await phase(service, waiting, "waiting")
+        assert [sent["text"] for sent in shim.sent] == ["首句", "方便改约 15:00 吗？"]
+        assert not service.store.get(waiting["id"])["owner_requested_followup"]

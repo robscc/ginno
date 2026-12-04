@@ -7,15 +7,21 @@
   inset: 0;
 }
 
-@container (min-width: 54rem) {
+.panel [data-delegated-source]:focus {
+  outline: 2px solid rgb(var(--accent) / 0.65);
+  outline-offset: 2px;
+}
+
+@container (min-width: 50rem) {
   .panel {
     position: relative;
     inset: auto;
-    width: clamp(22rem, 41%, 32rem);
+    width: clamp(22rem, 42%, 32rem);
+    border-left: 1px solid rgb(var(--line));
   }
 }
 
-@container (max-width: 53.999rem) {
+@container (max-width: 49.999rem) {
   .covered {
     visibility: hidden;
   }

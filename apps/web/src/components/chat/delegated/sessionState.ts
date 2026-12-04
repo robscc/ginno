@@ -7,13 +7,27 @@ import { hasRevokedDraft } from "./timeline";
 
 const requests = { createDelegatedChat, getDelegatedChat, listDelegatedChats, updateDelegatedChat };
 type State = {
+  loaded: boolean;
   mandates: DelegatedSnapshot[];
   invalidated: ReadonlySet<string>;
   pending: boolean;
   error: { conflict: boolean; detail: string } | null;
 };
 
-export const EMPTY_DELEGATED_STATE: State = { mandates: [], invalidated: new Set(), pending: false, error: null };
+export const EMPTY_DELEGATED_STATE: State = { loaded: false, mandates: [], invalidated: new Set(), pending: false, error: null };
+
+export function delegatedEnded(snapshot: DelegatedSnapshot) {
+  return snapshot.phase === "finished" || snapshot.phase === "expired";
+}
+
+export function delegatedAttention(snapshot: DelegatedSnapshot) {
+  return !!snapshot.pending_delivery || ["ready", "review", "decision", "unknown", "error"].includes(snapshot.phase);
+}
+
+export function canGuideFromSession(snapshot: DelegatedSnapshot) {
+  return !delegatedEnded(snapshot) && snapshot.phase !== "taken" && snapshot.phase !== "unknown"
+    && snapshot.wait_reason !== "receipt" && !snapshot.pending_delivery;
+}
 
 function cursor(snapshot: DelegatedSnapshot) {
   return snapshot.events[snapshot.events.length - 1]?.seq ?? 0;
@@ -31,6 +45,8 @@ export class DelegatedSessionState {
   private entries = new Map<string, { snapshot: DelegatedSnapshot; order: number }>();
   private listeners = new Set<() => void>();
   private order = 0;
+  private lastList = 0;
+  private removed = new Map<string, number>();
 
   constructor(readonly host: DelegatedHost, private api = requests, private requestId = () => crypto.randomUUID()) {}
 
@@ -50,6 +66,8 @@ export class DelegatedSessionState {
     const invalidated = new Set(this.state.invalidated);
     for (const snapshot of snapshots) {
       const previous = this.entries.get(snapshot.id);
+      if (order < (this.removed.get(snapshot.id) ?? 0)) continue;
+      this.removed.delete(snapshot.id);
       if (previous) {
         const delta = snapshot.revision - previous.snapshot.revision
           || cursor(snapshot) - cursor(previous.snapshot)
@@ -80,10 +98,35 @@ export class DelegatedSessionState {
         ? [await this.api.getDelegatedChat(this.host, id, signal)]
         : await this.api.listDelegatedChats(this.host, signal);
       if (signal?.aborted) return false;
+      if (!id) {
+        if (order < this.lastList) return true;
+        this.lastList = order;
+        const received = new Set(snapshots.map((snapshot) => snapshot.id));
+        const invalidated = new Set(this.state.invalidated);
+        for (const [key, entry] of this.entries) {
+          if (received.has(key) || entry.order > order) continue;
+          this.entries.delete(key);
+          this.removed.set(key, order);
+          invalidated.delete(key);
+        }
+        this.publish({ loaded: true, mandates: Array.from(this.entries.values(), ({ snapshot }) => snapshot), invalidated });
+      }
       this.merge(snapshots, order);
       return true;
     } catch (error) {
-      if (!signal?.aborted && reportError && order === this.order) this.report(error);
+      if (signal?.aborted) return false;
+      if (id && (error as { ginnoStatus?: number } | null)?.ginnoStatus === 404) {
+        const previous = this.entries.get(id);
+        if (!previous || previous.order <= order) {
+          this.removed.set(id, order);
+          if (this.entries.delete(id)) {
+            const invalidated = new Set(this.state.invalidated);
+            invalidated.delete(id);
+            this.publish({ mandates: this.state.mandates.filter((item) => item.id !== id), invalidated });
+          }
+        }
+      }
+      if (reportError && order === this.order) this.report(error);
       return false;
     }
   }

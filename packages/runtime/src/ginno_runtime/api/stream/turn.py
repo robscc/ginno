@@ -797,6 +797,13 @@ async def _run_stream(
     finally:
         _citations_mod.CURRENT_TURN_SOURCES.reset(_src_token)
 
+    if config.get("configurable", {}).get("delegated_chat_owner_turn") and "/delegated-view?" in (user_text or ""):
+        from ...delegated_chat.references import referenced_context
+
+        quotes = await referenced_context(user_text, slug, session_id)
+        if quotes:
+            turn_ctx_text = "\n\n".join(filter(None, (turn_ctx_text, quotes)))
+
     messages: list = []
     if compaction_stats and compaction_stats.get("reinject"):
         messages.append(HumanMessage(content=compaction_stats["reinject"]))  # E4

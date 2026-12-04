@@ -37,6 +37,9 @@ import {
 import type { ChatMsg } from "../streamCore";
 import { transcriptRowKeys } from "@/lib/sessionFind";
 import { CopyBubbleButton } from "./CopyBubbleButton";
+import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
+import type { SessionGuidance } from "../delegated/DelegatedGuideDialog";
+import { DelegatedMessageActions } from "../delegated/DelegatedMessageActions";
 import { useMarkdownFileLinks } from "./useMarkdownFileLinks";
 import type { SessionMeta } from "@/lib/types";
 import { useTranscriptWindow } from "./useTranscriptWindow";
@@ -109,6 +112,7 @@ export function TranscriptList({
   onWindowEndChange,
   hasOlderHistory,
   loadHistory,
+  delegationActions,
 }: {
   messages: ChatMsg[];
   projection: ReturnType<typeof useTranscriptProjection>;
@@ -143,6 +147,7 @@ export function TranscriptList({
   onWindowEndChange: (hasLater: boolean) => void;
   hasOlderHistory: boolean;
   loadHistory: (sid: string, target?: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
+  delegationActions?: { mandates: DelegatedSnapshot[]; guide: (selection: SessionGuidance) => void };
 }) {
   const g = useGinno();
   const tc = useTranslations("chat");
@@ -355,7 +360,7 @@ export function TranscriptList({
             <TurnIdChip turnId={m.turnId} />
           </div>
         ) : m.role === "user" ? (
-          <div key={rowKey} {...findAnchor} className="flex flex-col items-end gap-1">
+          <div key={rowKey} {...findAnchor} className="group/delegated-message flex flex-col items-end gap-1">
             <TurnIdChip turnId={m.turnId} />
             {/* w-full (not max-w-full): the row width must be definite so the
                 bubble's max-w-[78%] resolves against the column, not against
@@ -415,6 +420,7 @@ export function TranscriptList({
                 <UserBlocks blocks={m.blocks} />
               </div>
             </div>
+            {delegationActions && <DelegatedMessageActions {...delegationActions} message={m} align="right" />}
             {m.status === "failed" && (
               <div className="selectable text-[10px] text-red/80">
                 {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}
@@ -499,7 +505,7 @@ export function TranscriptList({
             {handoffBefore[rowIndex] && (
               <HandoffDivider agent={agentById(m.agentId)} agentName={m.agentName} />
             )}
-            <div {...findAnchor} className="min-w-0 rounded-xl">
+            <div {...findAnchor} className="group/delegated-message min-w-0 rounded-xl">
             {m.teamReply ? (
               // AgentTeam 成员回帖（§5.2 要点 2）：渲染成回帖卡而非普通气泡。
               <TeamReplyCard meta={m.teamReply} agentId={m.agentId} blocks={m.blocks} />
@@ -544,6 +550,7 @@ export function TranscriptList({
               }
             />
             )}
+            {m.id !== liveId && delegationActions && <DelegatedMessageActions {...delegationActions} message={m} />}
             </div>
           </Fragment>
         );

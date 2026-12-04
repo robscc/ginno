@@ -384,12 +384,17 @@ class DelegatedChatService:
 
     async def action(self, mandate_id, *, project_slug, session_id, request_id, action,
                      expected_revision=None, draft_id=None, text=None, profile=None, mode=None,
-                     save_as=None, trial=None, samples=None, send_key=None, verification=None):
+                     save_as=None, trial=None, samples=None, send_key=None, verification=None,
+                     source_message_id=None):
         _text(request_id, "request_id")
         state = self._owned(mandate_id, project_slug, session_id)
         payload = [action, expected_revision, draft_id, text, profile, mode, save_as, trial, samples]
         if action == "verify_delivery":
             payload.extend((send_key, verification))
+        if action == "guide_from_session":
+            if expected_revision is None or not isinstance(source_message_id, str) or not source_message_id.strip() or len(source_message_id) > 256:
+                raise DelegatedChatError("session guidance requires the current revision and source message")
+            payload.append(source_message_id)
         fingerprint = _fingerprint(payload)
         async with self._lock((mandate_id, request_id)):
             previous = self._saved_request(mandate_id, request_id, fingerprint)
@@ -420,7 +425,8 @@ class DelegatedChatService:
                 if action == "verify_delivery":
                     self._verify_delivery(state, expected_revision, send_key, verification)
                 else:
-                    self._apply_action(state, action, expected_revision, draft_id, text, profile, mode, save_as)
+                    self._apply_action(state, action, expected_revision, draft_id, text, profile, mode, save_as,
+                                       source_message_id=source_message_id)
                 self.store.save(state)
                 self.store.save_request(mandate_id, request_id, fingerprint, True)
         self._changed(state)
@@ -437,7 +443,8 @@ class DelegatedChatService:
         status = "accepted" if verification == "sent" else "failed_before_accept"
         self._settle(state, delivery, {"state": status}, owner_verified=True)
 
-    def _apply_action(self, state, action, expected_revision, draft_id, text, profile, mode, save_as):
+    def _apply_action(self, state, action, expected_revision, draft_id, text, profile, mode, save_as, *,
+                      source_message_id=None):
         if state["terminal"]:
             raise DelegatedChatConflict("mandate is closed")
         draft = state["draft"]
@@ -453,7 +460,8 @@ class DelegatedChatService:
             if not (state["paused"] or state["error"] or state["send_unknown"] or state["sync"] != "ready"):
                 raise DelegatedChatConflict("mandate is not paused")
             state.update(paused=False, pause_reason=None, error=None, sync="manual")
-            self._invalidate(state, policy=True, rerun=bool(state["records"] or not state["opened"]))
+            self._invalidate(state, policy=True, rerun=bool(state["records"] or not state["opened"]
+                                                           or state.get("owner_requested_followup")))
         elif action in ("start", "approve", "edit"):
             if state["paused"] or state["active_send"] or not draft or draft_id is None:
                 raise DelegatedChatConflict("an active, matching draft is required")
@@ -477,10 +485,16 @@ class DelegatedChatService:
                 draft["approved"] = True
                 self.store.approve_draft(state["id"], draft, state["approval"])
                 self._event(state, "approval", "你已确认这版正文", draft_id=draft["id"], turn_id=draft.get("turn_id"))
-        elif action == "guide":
+        elif action in ("guide", "guide_from_session"):
             instruction = _text(text, "text")
+            if action == "guide_from_session":
+                if state["paused"] or state["active_send"]:
+                    raise DelegatedChatConflict("resume the mandate or finish checking its current delivery first")
+                state.update(owner_requested_followup=True, require_send_review=True)
+                self._event(state, "private", instruction, source_message_id=source_message_id)
+            else:
+                self._event(state, "private", instruction)
             state["guidance"].append(instruction)
-            self._event(state, "private", instruction)
             self._policy_changed(state)
         elif action == "regenerate":
             self._policy_changed(state)
@@ -503,7 +517,8 @@ class DelegatedChatService:
 
     def _policy_changed(self, state):
         self._invalidate(state, policy=True,
-                         rerun=bool(state["records"] or state["draft"] or state["turn_id"] or not state["opened"]))
+                         rerun=bool(state["records"] or state["draft"] or state["turn_id"] or not state["opened"]
+                                    or state.get("owner_requested_followup")))
 
     def _revoke_draft(self, state, reason):
         draft = state["draft"]
@@ -880,6 +895,8 @@ class DelegatedChatService:
         context = {key: state[key] for key in fields}
         context["opening"] = not state["opened"]
         context["public_history"] = state.get("public_history", [])
+        if state.get("owner_requested_followup"):
+            context["owner_requested_followup"] = True
         return context
 
     async def _turn(self, starting):
@@ -993,7 +1010,7 @@ class DelegatedChatService:
         if not self._owner_visible_for_send(state):
             return False
         if (state["terminal"] or state["paused"] or not state["started"] or state["error"] or not draft
-                or (state["opened"] and not state["records"])
+                or (state["opened"] and not state["records"] and not state.get("owner_requested_followup"))
                 or state["turn_id"] or state["needs_turn"] or (state["active_send"] and not recovering)
                 or state["sync"] != "ready" or state["id"] in self._ingesting or self.store.has_gap(state)
                 or (state["deadline"] is not None and self.clock.now() >= state["deadline"])
@@ -1125,7 +1142,8 @@ class DelegatedChatService:
             history = [*state.get("public_history", []), *answered,
                        {"author": "delegate", "text": delivery["text"], "send_key": key}]
             state["public_history"] = history[-20:]
-            state.update(active_send=None, send_unknown=False, opened=True, batch_id=_id(), require_send_review=False)
+            state.update(active_send=None, send_unknown=False, opened=True, batch_id=_id(), require_send_review=False,
+                         owner_requested_followup=False)
             unchanged = state["revision"] == delivery["revision"]
             self._invalidate(state, rerun=bool(state["records"]))
             self._event(state, "outgoing", delivery["text"], ref_ids=delivery["covered_ids"], send_key=key,

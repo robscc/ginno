@@ -4,7 +4,7 @@
 // 所有状态仍归 ChatStream（composer 是单实例、home/session 两槽按 key 重挂，
 // 状态必须留在父级），这里只接收状态 + 回调并渲染。
 
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
 import { useState } from "react";
 import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Server, Square, RotateCcw, Mic } from "lucide-react";
 import Link from "next/link";
@@ -41,6 +41,7 @@ export function Composer({
   g,
   session,
   isHome,
+  delegatedQuotes,
   running,
   parked,
   compacting = false,
@@ -83,6 +84,7 @@ export function Composer({
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
   isHome: boolean;
+  delegatedQuotes?: ReactNode;
   running: boolean;
   parked: boolean;
   /** 压缩进行中（2026-11-12）：锁输入与发送——压缩期间的消息会落进
@@ -284,6 +286,7 @@ export function Composer({
         </div>
         {(voice.confirmed || voice.preview) && <p className="mt-1 break-words whitespace-pre-wrap">{voice.confirmed}<span className="text-muted">{voice.preview}</span></p>}
       </div>}
+      {delegatedQuotes}
       <textarea
         ref={textareaRef}
         value={input}
@@ -582,7 +585,7 @@ export function Composer({
             // home they're deferred until lazy creation, so they must
             // not disable the button (same deadlock as send()'s guard).
             (!!session && fileAttachments.some((f) => f.uploading)) ||
-            (!input.trim() && attachments.length === 0 && fileAttachments.length === 0)
+            (!input.trim() && attachments.length === 0 && fileAttachments.length === 0 && !delegatedQuotes)
           }
           className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40"
         >
