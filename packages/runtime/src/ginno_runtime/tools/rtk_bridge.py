@@ -12,6 +12,9 @@ rtk（https://github.com/... 本机 /opt/homebrew/bin/rtk）是 CLI 输出压缩
 - 只重写「首 token 序列精确匹配」的简单命令行——含管道/重定向/组合（``| & ; < >
   `` ` ``）的复合命令一律不重写；
 - settings.json 的 ``rtk.enabled`` 开关（默认 true）可整体关闭；
+  ``rtk.include`` / ``rtk.exclude``（命令前缀的字符串列表）在默认白名单上
+  增删条目，按首 token 计——例如 ``{"rtk": {"include": ["grep"]}}`` 恢复
+  grep 的自动改写，``{"rtk": {"exclude": ["ls"]}}`` 停掉 ls；
 - 任何异常都不允许阻塞 bash 工具——最坏情况就是「一切照旧」。
 """
 
@@ -42,6 +45,10 @@ log = logging.getLogger(__name__)
 #   ❌ log   — rtk log 是 macOS 系统 log 命令的代理（show/stream/collect），
 #              不是文件日志过滤器；首 token 为 log 的场景无压缩收益——不加
 #   ❌ terraform — 无子命令（0.42.1 实测，1.1.0 help 未列出）
+#   ❌ grep  — 2026-12-04 移出默认白名单：rtk grep 按文件重新分组并截断超长行，
+#              需要「行号 + 整行原文」的任务（定位后 edit_file）会拿到被改过的行。
+#              要压缩就在命令里显式写 `rtk grep …`，或在 settings.json 的
+#              rtk.include 里加 "grep" 恢复自动改写。
 _RTK_WHITELIST: tuple[tuple[str, ...], ...] = (
     ("git", "status"),
     ("git", "diff"),
@@ -58,7 +65,6 @@ _RTK_WHITELIST: tuple[tuple[str, ...], ...] = (
     ("kubectl", "get"),
     ("kubectl", "pods"),
     ("gh", "pr"),
-    ("grep",),
     ("rg",),
     ("find",),
     ("diff",),
@@ -117,19 +123,42 @@ def detect_rtk() -> str | None:
     return result
 
 
-def _rtk_enabled() -> bool:
-    """读 settings.json 的 ``rtk.enabled``（默认 true）。文件缺失/坏 JSON 视为开启。"""
+def _rtk_config() -> dict:
+    """settings.json 的 ``rtk`` 对象。文件缺失 / 坏 JSON / 类型不对 → {}。"""
     try:
         p = settings_path()
         if not p.exists():
-            return True
+            return {}
         data = json.loads(p.read_text(encoding="utf-8") or "{}")
         rtk = data.get("rtk")
-        if isinstance(rtk, dict):
-            return rtk.get("enabled", True) is not False
-        return True
-    except Exception:  # noqa: BLE001 — 开关读取失败绝不能挡住 bash 工具
-        return True
+        return rtk if isinstance(rtk, dict) else {}
+    except Exception:  # noqa: BLE001 — 配置读取失败绝不能挡住 bash 工具
+        return {}
+
+
+def _rtk_enabled() -> bool:
+    """读 settings.json 的 ``rtk.enabled``（默认 true）。文件缺失/坏 JSON 视为开启。"""
+    return _rtk_config().get("enabled", True) is not False
+
+
+def effective_whitelist() -> tuple[tuple[str, ...], ...]:
+    """默认白名单经 ``rtk.include`` / ``rtk.exclude`` 调整后的条目。
+
+    两项都是命令前缀的字符串列表：exclude 按首 token 移除默认条目，include
+    追加条目（多词前缀按空白拆开，如 ``"gh issue"``）。类型不对的条目忽略，
+    永远退回默认行为。
+    """
+    config = _rtk_config()
+    include = config.get("include")
+    exclude = config.get("exclude")
+    include = include if isinstance(include, list) else []
+    exclude = exclude if isinstance(exclude, list) else []
+    dropped = {name for name in exclude if isinstance(name, str)}
+    entries = [entry for entry in _RTK_WHITELIST if entry[0] not in dropped]
+    for name in include:
+        if isinstance(name, str) and (prefix := tuple(name.split())) and prefix not in entries:
+            entries.append(prefix)
+    return tuple(entries)
 
 
 def reset_rtk_cache() -> None:
@@ -185,7 +214,7 @@ def _split_segments(command: str) -> list[tuple[str, str]] | None:
     return segs
 
 
-def _seg_whitelisted(seg: str) -> bool:
+def _seg_whitelisted(seg: str, whitelist: tuple[tuple[str, ...], ...] | None = None) -> bool:
     """单段是否命中白名单（含 ``git -C <path> <sub>`` 形态）。
 
     段内含任何段级元字符（``| < > &``）即 False——管道/重定向段整段原样。
@@ -199,16 +228,14 @@ def _seg_whitelisted(seg: str) -> bool:
         return False
     if not tokens:
         return False
-    for prefix in _RTK_WHITELIST:
+    for prefix in whitelist or ():
         if tuple(tokens[: len(prefix)]) == prefix:
             return True
-    # git -C <path> status|diff|log（B2）：目录参数形态，rtk 1.1.0 实测透传正常
-    return bool(
-        len(tokens) >= 4
-        and tokens[0] == "git"
-        and tokens[1] == "-C"
-        and tokens[3] in ("status", "diff", "log")
-    )
+    # git -C <path> status|diff|log（B2）：目录参数形态，rtk 1.1.0 实测透传正常。
+    # 跟随白名单里对应的 git 条目：exclude 掉 "git" 后这种形态也不再改写。
+    return len(tokens) >= 4 and tokens[0] == "git" and tokens[1] == "-C" and (
+        "git", tokens[3]
+    ) in (whitelist or ())
 
 
 def rewrite(command: str) -> str | None:
@@ -229,13 +256,14 @@ def rewrite(command: str) -> str | None:
     segs = _split_segments(command)
     if segs is None:
         return None
+    whitelist = effective_whitelist()
     # 用绝对路径调用 rtk：GUI sidecar 的最小 PATH 环境（或测试环境）下登录
     # shell 未必含 rtk 所在目录——裸 `rtk` 会 command not found（exit 127），
     # detect_rtk 的 Homebrew fallback 探到的正是这种环境。
     parts: list[str] = []
     changed = False
     for seg, sep in segs:
-        if _seg_whitelisted(seg):
+        if _seg_whitelisted(seg, whitelist):
             # 保留段两侧原有空白，只在核心命令前插 rtk —— 重组结果与原命令
             # 逐字节对齐（仅多出 "<rtk> "），`cd X && git log` → `cd X && <rtk> git log`
             lead = seg[: len(seg) - len(seg.lstrip())]

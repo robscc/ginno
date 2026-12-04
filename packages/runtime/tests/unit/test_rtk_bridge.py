@@ -71,7 +71,6 @@ def rtk_installed(monkeypatch):
         "kubectl pods",
         "gh pr list",
         "gh pr status",
-        "grep -rn TODO src",
         # 2026-11-07 rtk 1.1.0 实测加白（见 _RTK_WHITELIST 注释的逐条结论）
         "rg TODO src",
         "rg --pcre2 '(a)\\1' .",
@@ -101,6 +100,10 @@ def test_rewrite_whitelisted_commands(rtk_installed, cmd):
         "test -d /tmp && echo y",
         "read -r line",
         "log show --last 1h",
+        # 2026-12-04 移出默认白名单：rtk grep 会分组并截断长行，定位后要
+        # edit_file 的任务需要「行号 + 整行原文」。见下方 include 的反向用例。
+        "grep -rn TODO src",
+        "grep -c foo a.txt",
     ],
 )
 def test_rewrite_non_whitelisted(rtk_installed, cmd):
@@ -352,3 +355,75 @@ def test_bash_tool_unaffected_without_rtk(monkeypatch, ws, bash_launches):
     bash, launches = bash_launches
     assert bash.invoke({"command": "git status", "timeout": 5}).startswith("[exit 0]")
     assert launches == [("git status", ws, True)]
+
+
+# ---- grep 默认不改写；include / exclude 可配置 ----
+
+
+def test_grep_is_left_alone_but_sibling_segments_still_rewrite(rtk_installed):
+    """反例：grep 段原样；正例对照：同一条命令里的 git 段照常改写。"""
+    assert rewrite("grep -rn TODO src") is None
+    cmd = "grep -rn TODO src && git status"
+    assert rewrite(cmd) == f"grep -rn TODO src && {_RTK} git status"
+
+
+def test_explicit_rtk_grep_is_never_touched(rtk_installed):
+    """用户显式写 `rtk grep` 时保持原样（不会被二次改写，也不会被剥掉）。"""
+    assert rewrite("rtk grep -rn TODO src") is None
+    assert rewrite(f"{_RTK} grep -rn TODO src") is None
+
+
+def test_include_restores_grep_rewrite(rtk_installed, monkeypatch, tmp_path):
+    """正例：settings.json 的 rtk.include 加 "grep" 后恢复自动改写。"""
+    sp = tmp_path / "settings.json"
+    _write_settings(sp, {"rtk": {"include": ["grep"]}})
+    monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
+    assert rewrite("grep -rn TODO src") == f"{_RTK} grep -rn TODO src"
+    assert rewrite("git status") == f"{_RTK} git status"  # 默认条目不受影响
+
+
+def test_include_accepts_multi_word_prefixes_and_no_duplicates(rtk_installed, monkeypatch, tmp_path):
+    sp = tmp_path / "settings.json"
+    _write_settings(sp, {"rtk": {"include": ["gh issue", "git status", "   "]}})
+    monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
+    assert rewrite("gh issue list") == f"{_RTK} gh issue list"
+    assert rewrite("gh pr list") == f"{_RTK} gh pr list"
+    whitelist = rtk_bridge.effective_whitelist()
+    assert whitelist.count(("git", "status")) == 1
+
+
+def test_exclude_removes_a_default_entry(rtk_installed, monkeypatch, tmp_path):
+    """反例：exclude 掉 ls 后不再改写；正例对照：其余默认条目照常。"""
+    sp = tmp_path / "settings.json"
+    _write_settings(sp, {"rtk": {"exclude": ["ls"]}})
+    monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
+    assert rewrite("ls -la") is None
+    assert rewrite("git status") == f"{_RTK} git status"
+
+
+def test_exclude_git_drops_the_directory_form_too(rtk_installed, monkeypatch, tmp_path):
+    sp = tmp_path / "settings.json"
+    _write_settings(sp, {"rtk": {"exclude": ["git"]}})
+    monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
+    assert rewrite("git status") is None
+    assert rewrite("git -C /repo status") is None
+    assert rewrite("ls") == f"{_RTK} ls"
+
+
+def test_malformed_config_values_fall_back_to_defaults(rtk_installed, monkeypatch, tmp_path):
+    """配置类型不对时忽略该项：include 不是列表 → grep 仍不改写；
+    exclude 里混入非字符串 → 只采纳合法的 "ls"。"""
+    sp = tmp_path / "settings.json"
+    _write_settings(sp, {"rtk": {"include": "grep", "exclude": [1, {"a": 1}, None, "ls"]}})
+    monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
+    assert rewrite("grep -rn TODO src") is None
+    assert rewrite("ls -la") is None
+    assert rewrite("git status") == f"{_RTK} git status"
+
+
+def test_bash_tool_runs_plain_grep_unmodified(monkeypatch, ws, bash_launches):
+    """端到端反例：有 rtk 时 bash 工具照原样执行 grep（行号与整行内容不经压缩）。"""
+    _install_rtk(monkeypatch)
+    bash, launches = bash_launches
+    assert bash.invoke({"command": "grep -rn TODO src", "timeout": 5}).startswith("[exit 0]")
+    assert launches == [("grep -rn TODO src", ws, True)]
