@@ -203,6 +203,7 @@ function StatusPill({ status }: { status: MemoryDraftSummary["status"] }) {
 
 export function MemorySettings() {
   const t = useTranslations("settings.memory");
+  const tReview = useTranslations("right.memoryDraft");
   const g = useGinno();
 
   const [status, setStatus] = useState<MemoryStatus | null>(null);
@@ -288,12 +289,12 @@ export function MemorySettings() {
     setMsg("");
     try {
       const r = await api.summarizeMemory();
-      if (r.ok && r.pool_entries === 0) setMsg(t("distillEmpty"));
+      if (r.ok && !r.draft_exists && r.pool_entries === 0) setMsg(t("distillEmpty"));
       else if (r.ok) {
         setMsg(t("distilled"));
         await load();
         const p = await api.getMemoryDraft();
-        if (p.ok && p.draft) setDraftReview(p);
+        if (p.ok && p.draft != null) setDraftReview(p);
       } else setMsg(r.error || t("connError"));
     } catch {
       setMsg(t("connError"));
@@ -305,7 +306,7 @@ export function MemorySettings() {
   async function openDraft(id: string) {
     try {
       const r = await api.getMemoryDraftById(id);
-      if (r.ok && r.draft) setDraftReview(r);
+      if (r.ok && r.draft != null) setDraftReview(r);
     } catch {
       setMsg(t("connError"));
     }
@@ -710,7 +711,7 @@ export function MemorySettings() {
                       <span className="text-[12.5px] tabular-nums text-txt">
                         {fmtWhen(d.created_at)}
                       </span>
-                      <span className="pill bg-white/5 text-faint">{d.trigger}</span>
+                      <span className="pill bg-white/5 text-faint">{d.operation === "forget" ? tReview("forgetTitle") : d.trigger}</span>
                       <StatusPill status={d.status} />
                       {d.status === "pending" && ageDays(d.created_at) > 0 && (
                         <span className="pill bg-red/15 text-red">
@@ -719,7 +720,7 @@ export function MemorySettings() {
                       )}
                     </div>
                     <div className="mt-1 flex flex-wrap gap-3 text-[11.5px] text-faint">
-                      <span>{t("draftMeta", { pool: d.pool_entries })}</span>
+                      {d.operation !== "forget" && <span>{t("draftMeta", { pool: d.pool_entries })}</span>}
                       <span className={d.over_budget ? "text-red" : ""}>
                         {d.over_budget
                           ? t("draftOver", {

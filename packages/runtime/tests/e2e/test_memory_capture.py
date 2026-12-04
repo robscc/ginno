@@ -87,3 +87,36 @@ def test_auto_distill_at_threshold_produces_draft(client, create_session, ws_con
     d = client.get("/api/memory/draft").json()
     assert d["trigger"] == "auto"
     assert "自动起草的内容" in (d["draft"] or "")
+
+
+def test_agent_can_propose_and_user_can_approve_removing_last_memory(
+    client, create_session, ws_conv,
+):
+    from ginno_runtime import paths, settings_store
+    from ginno_runtime.memory.recall import memory_blocks
+    from ginno_runtime.testing.fake_model import script, script_tool_call
+
+    settings_store.update(lambda settings: {**settings, "bypass_permissions": False})
+    memory = paths.memory_index_path()
+    original = "Prefers Jasmine tea."
+    memory.write_text(original, encoding="utf-8")
+    block = memory_blocks(original, "global", memory)[0]
+    sid = create_session([
+        script(tool_calls=[script_tool_call("memory_forget", {"memory_id": block.entry.relative_path})]),
+        script(text="移除草稿已提交审核。"),
+    ])
+    with ws_conv(sid) as conv:
+        conv.invoke("请忘记我之前偏爱茉莉花茶。")
+        prompt = conv.recv_until("permission.request", "message.end", "error")[-1]
+        assert prompt["event"] == "permission.request" and prompt["tool"] == "memory_forget"
+        assert client.get("/api/memory/draft").json()["draft"] is None
+        conv.respond_permission("allow")
+        assert conv.recv_until("message.end", "error")[-1]["event"] == "message.end"
+
+    pending = client.get("/api/memory/draft").json()
+    assert pending["operation"] == "forget" and pending["draft"] == ""
+    detail = client.get(f"/api/memory/drafts/{pending['id']}")
+    assert detail.status_code == 200 and detail.json()["draft"] == ""
+    assert memory.read_text(encoding="utf-8") == original
+    assert client.post(f"/api/memory/drafts/{pending['id']}/apply", json={}).json()["ok"]
+    assert memory.read_text(encoding="utf-8") == ""

@@ -838,6 +838,7 @@ def build_all_tools(
     from .tools.code_mode_tools import build_code_mode_tools
     from .tools.external_agent import build_external_agent_tools
     from .tools.goal_tools import build_goal_tools
+    from .tools.memory_tools import build_memory_tools
     from .tools.mod_tools import build_mod_tools
     from .tools.plan_tools import build_plan_tools
     from .tools.subagent import build_subagent_tools
@@ -899,6 +900,7 @@ def build_all_tools(
         # settings; session_id binds citation source registration. Also [] when
         # the provider searches server-side (see _server_web_search_active).
         + web_tools
+        + build_memory_tools(session_id)
         # Browser tools (browser-companion-extension-design.md §4) — [] when
         # disabled in settings; extension relay preferred, dedicated-profile
         # Chrome as fallback. browser_js / browser_file_upload deliberately

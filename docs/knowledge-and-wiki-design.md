@@ -363,13 +363,14 @@ clear_pool()
 
 ### 4.8 记忆工具（`tools/memory_tools.py`，注册进 `build_graph`）
 
-让 agent 主动管理知识（呼应 architecture.md 规划）：
-- `memory_save(text, tags)` —— 追加到 `memory/entries/`（或 pool）。
-- `memory_recall(query)` —— 词法检索 `MEMORY.md` + entries（可选语义）。
-- `obsidian_recall(query)` —— 走 wiki `retriever.retrieve`，返回 top-K 条目。
-- `memory_summarize()` —— 手动触发 `summarize_pool()`。
+Agent 可以主动管理和检索知识：
 
-工具命名进入 `build_graph.all_tools`；权限默认 `memory_*` allow、写 vault 的工具走 ask。
+- `memory_save(text, tags)` 把用户要求记住的内容加入提炼队列。
+- `memory_recall(query)` 从已生效的全局记忆和当前 Agent 私有记忆中查找相关段落。开启语义检索且运行时模型可用时，用本地向量辅助词法排序。向量只保存在内存。
+- `obsidian_recall(query)` 按需检索配置的 Wiki，返回可引用的原文路径与摘要。它独立于聊天的资料自动使用开关。
+- `memory_summarize()` 生成或打开待审记忆草稿。`memory_forget(memory_id)` 将指定全局记忆段落的移除提案加入同一个审核队列。Agent 提交的草稿由人工审阅，移除草稿获批后保留原有的待提炼队列。
+
+工具沿用现有 Agent 工具名单和权限设置。研究 Agent 默认只提供两种检索工具。
 
 ### 4.9 （G3，可选）经验循环
 
@@ -491,11 +492,11 @@ clear_pool()
 | **P1 · 编译 + 关联 + 发现** | `compiler`（确定性基线）+ `association` + `POST /kb/wiki/{index,ingest,build}` + `GET /kb/wiki/{related,discover,orphans}` + KB 页「Build/发现」 | KB 页 **Build wiki** / `POST /kb/wiki/build` 生成 concept 页与 INDEX（无 `/kb build` 命令）；发现页展示关联/聚类 |
 | **P2 · 自动总结记忆** | `memory_pool/summarize` + `server` 捕获改造 + `tools/memory_tools` + `GET/POST /knowledge/memory*` + 右侧 Memory tab + Settings 知识 tab | 对话自动入池；达阈值/点按钮总结成 MEMORY.md 并回注所有 agent |
 | **P3 · 经验循环（可选）** | `analyzer/experience_store/promote` + `/knowledge/experiences*` + Memory tab 审核区 | LLM 抽取经验→人工 promote→并入记忆 |
-| **P4 · 语义增强（可选）** | LanceDB 向量库（用既有 `rag` extra）+ `use_semantic` 开关（**KB 检索语义已实现**：本地 sentence-transformers + LanceDB 缓存 + 词法余弦融合，缺依赖自动退回词法）+ `memory.recall/obsidian.recall` 语义版（待做） | 检索/召回支持语义相似度，与词法融合排序 |
+| **P4 · 语义增强（可选）** | LanceDB 向量库（用既有 `rag` extra）+ `use_semantic` 开关（**KB 检索语义已实现**：本地 sentence-transformers + LanceDB 缓存 + 词法余弦融合，缺依赖自动退回词法）+ `memory_recall/obsidian_recall` 已接入可选语义检索 | 检索/召回支持语义相似度，与词法融合排序 |
 
 > 建议从 **P0 → P2** 作为 MVP（读路径 + 写路径闭环），P1/P3/P4 增量迭代。
 
-**状态更新（2026-08-30，记忆×KB 质量门控打通）**：P2 升级为**门控版**并已落地——蒸馏不再静默覆写，改为「LLM 起草 → 差异审核 → 人批准」（`create_draft/apply_draft`）；阈值自动起草（A5b）与五个死配置复活；蒸馏感知 KB 使用台账（B1）；新增**记忆 → KB 提升路径**（`Ginno/Memory/` 落点 + 检索去重闸，见 §3.1 记忆副本区），即 P3「人工审核→晋升」理念在记忆域的落地（`tools/memory_tools` 与 experiences 独立存储仍未做）。对账见 `docs/memory-kb-gates-implementation-notes.md`。
+**历史状态（2026-08-30，记忆×KB 质量门控打通）**：P2 升级为**门控版**并已落地——蒸馏不再静默覆写，改为「LLM 起草 → 差异审核 → 人批准」（`create_draft/apply_draft`）；阈值自动起草（A5b）与五个死配置复活；蒸馏感知 KB 使用台账（B1）；新增**记忆 → KB 提升路径**（`Ginno/Memory/` 落点 + 检索去重闸，见 §3.1 记忆副本区），即 P3「人工审核→晋升」理念在记忆域的落地（`tools/memory_tools` 与 experiences 独立存储仍未做）。对账见 `docs/memory-kb-gates-implementation-notes.md`。
 
 ---
 

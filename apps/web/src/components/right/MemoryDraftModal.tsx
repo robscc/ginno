@@ -137,10 +137,10 @@ export function MemoryDraftModal({
       >
         <div className="flex items-center border-b border-line px-4 py-3">
           <span className="rounded-full bg-violet/20 px-2 py-0.5 text-[11px] text-violet">
-            {t("title")}
+            {t(draft.operation === "forget" ? "forgetTitle" : "title")}
           </span>
           <span className="ml-2 text-xs text-muted">
-            {t("from", { n: draft.pool_entries ?? 0 })}
+            {draft.operation !== "forget" && t("from", { n: draft.pool_entries ?? 0 })}
             {draft.trigger === "auto" ? t("triggerAuto") : t("triggerManual")}
             {created ? ` · ${created}` : ""}
           </span>

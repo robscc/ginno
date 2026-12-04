@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from .. import paths
@@ -229,4 +232,52 @@ def get_semantic_index(
 
 def reset_semantic() -> None:
     """Drop cached indices (e.g. after the vault path changes)."""
+    global _MEMORY_INDEX
     _CACHE.clear()
+    with _MEMORY_LOCK:
+        _MEMORY_INDEX = None
+
+
+_MEMORY_LOCK = Lock()
+_MEMORY_INDEX: tuple[tuple[Path, str], SemanticIndex, dict[str, list[float]]] | None = None
+
+
+def score_in_memory(cfg: "KnowledgeConfig", entries: list["WikiEntry"], query: str) -> _MemoryScores | None:
+    """Score approved memory blocks without writing their vectors to disk."""
+    global _MEMORY_INDEX
+    if not cfg.use_semantic or _ST is None:
+        return None
+    with _MEMORY_LOCK:
+        key = (paths.home(), cfg.embedding_model)
+        if _MEMORY_INDEX is None or _MEMORY_INDEX[0] != key:
+            _MEMORY_INDEX = (key, SemanticIndex(cfg, cfg.embedding_model), {})
+        _, index, cached = _MEMORY_INDEX
+        try:
+            # Track by content hash because editing a file can change the IDs of
+            # unchanged blocks. Hold the approved vectors only in memory.
+            texts = {}
+            keys = {}
+            for entry in entries:
+                text = _text_for(entry)
+                checksum = sha256(text.encode()).hexdigest()
+                keys[entry.relative_path] = checksum
+                texts[checksum] = text
+            missing = [checksum for checksum in texts if checksum not in cached]
+            vectors = {checksum: cached[checksum] for checksum in texts if checksum in cached}
+            vectors.update(zip(missing, index._encode([texts[checksum] for checksum in missing])))
+            _MEMORY_INDEX = (key, index, vectors)
+            index._vecs = {rel: vectors[checksum] for rel, checksum in keys.items() if checksum in vectors}
+            index.ready = bool(index._vecs)
+            return _MemoryScores(index.scores(query), index.ready)
+        except Exception:  # noqa: BLE001
+            log.warning("memory semantic recall failed, using lexical search", exc_info=True)
+            return None
+
+
+@dataclass(frozen=True)
+class _MemoryScores:
+    values: dict[str, float]
+    ready: bool
+
+    def scores(self, _query: str) -> dict[str, float]:
+        return self.values

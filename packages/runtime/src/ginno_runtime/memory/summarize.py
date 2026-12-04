@@ -322,6 +322,7 @@ def draft_payload(draft_id: str | None = None) -> dict[str, Any]:
         "pool_cutoff": meta.get("pool_cutoff"),
         "created_at": meta.get("created_at"),
         "trigger": meta.get("trigger", "manual"),
+        "operation": meta.get("operation"),
         "model": meta.get("model") or "",
         "provider": meta.get("provider") or "",
         "status": meta.get("status", PENDING),
@@ -343,6 +344,7 @@ def draft_summary(meta: dict[str, Any]) -> dict[str, Any]:
         "created_at": meta.get("created_at"),
         "resolved_at": meta.get("resolved_at"),
         "trigger": meta.get("trigger", "manual"),
+        "operation": meta.get("operation"),
         "provider": meta.get("provider") or "",
         "model": meta.get("model") or "",
         "pool_entries": meta.get("pool_entries", 0),
@@ -564,6 +566,8 @@ def auto_apply_draft(draft_id: str | None = None, *, reason: str = "schedule") -
     d = read_draft(draft_id)
     if not d:
         return {"ok": False, "error": "no_draft"}
+    if d["meta"].get("requires_review"):
+        return {"ok": False, "error": "review_required"}
     backup = _backup_memory()
     result = apply_draft(draft_id=draft_id, truncate=True)
     result["auto"] = True
@@ -638,6 +642,40 @@ def _model_name(model: Any, cfg: dict[str, Any] | None = None) -> str:
     return ""
 
 
+async def create_forget_draft(memory_id: str) -> dict:
+    """Stage removal of one exact global memory block for human review."""
+    from .recall import memory_blocks, read_memory_file
+
+    async with _DISTILL_LOCK:
+        _ensure_layout()
+        expire_stale_drafts()
+        path = paths.memory_index_path()
+        raw = read_memory_file(path)
+        selected = next((b for b in memory_blocks(raw, "global", path) if b.entry.relative_path == memory_id), None)
+        if selected is None:
+            return {"ok": False, "error": "memory_changed_or_missing"}
+        if has_draft():
+            return {"ok": False, "error": "review_pending", "id": _latest_pending_id()}
+        lines = raw.splitlines(keepends=True)
+        updated = "".join(lines[:selected.start] + lines[selected.end:]).strip()
+        draft_id = f"{int(time.time())}-{secrets.token_hex(2)}"
+        meta = {
+            "id": draft_id,
+            "created_at": time.time(),
+            "trigger": "manual",
+            "operation": "forget",
+            "requires_review": True,
+            "budget": _live_budget(),
+            "chars": len(updated),
+            "previous": raw,
+            "previous_raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            "status": PENDING,
+        }
+        _atomic_write(_draft_paths(draft_id)[0], updated)
+        _save_meta(draft_id, meta)
+        return {"ok": True, "id": draft_id}
+
+
 async def create_draft(trigger: str = "manual", provider: str | None = None) -> dict:
     """Distill the pool into a pending draft (never touches MEMORY.md/pool).
 
@@ -706,6 +744,11 @@ async def create_draft(trigger: str = "manual", provider: str | None = None) -> 
                 continue
             if e.get("cited"):
                 content = t("[citation-verified] ", "[有引用验证] ") + content
+            tags = e.get("tags")
+            if isinstance(tags, list):
+                labels = [tag for tag in tags if isinstance(tag, str)]
+                if labels:
+                    content = f"[tags: {', '.join(labels)}] {content}"
             excerpt_lines.append(content)
         excerpts = "\n\n---\n\n".join(excerpt_lines)
 
@@ -788,6 +831,7 @@ async def create_draft(trigger: str = "manual", provider: str | None = None) -> 
             "model": model_label,
             "pool_entries": len(pool),
             "pool_cutoff": cutoff,
+            "requires_review": trigger == "agent",
             "budget": budget,
             "chars": len(new_memory),
             "previous": existing,
@@ -902,11 +946,22 @@ def apply_draft(
     if not d:
         return {"ok": False, "error": "no_draft"}
     meta = d["meta"]
+    if meta.get("status", PENDING) != PENDING:
+        return {"ok": False, "error": "not_pending"}
 
-    current = _read_existing_memory()
-    current_sha = hashlib.sha1(current.encode("utf-8")).hexdigest()
-    if not force and meta.get("previous_sha1") and current_sha != meta["previous_sha1"]:
-        return {"ok": False, "error": "memory_changed"}
+    if not force:
+        raw_version = meta.get("previous_raw_sha256")
+        if raw_version:
+            from .recall import read_memory_file
+
+            current = read_memory_file(paths.memory_index_path())
+            if hashlib.sha256(current.encode("utf-8")).hexdigest() != raw_version:
+                return {"ok": False, "error": "memory_changed"}
+        else:
+            current = _read_existing_memory()
+            current_sha = hashlib.sha1(current.encode("utf-8")).hexdigest()
+            if meta.get("previous_sha1") and current_sha != meta["previous_sha1"]:
+                return {"ok": False, "error": "memory_changed"}
 
     text = content if content is not None else d["draft"]
     budget = _live_budget()  # 拦截线跟当前配置走,不用创建时冻结的 meta 值
@@ -922,7 +977,8 @@ def apply_draft(
 
     _write_memory(text)
     cutoff = meta.get("pool_cutoff")
-    clear_pool(before_ts=float(cutoff) if cutoff else None)
+    if meta.get("operation") != "forget":
+        clear_pool(before_ts=float(cutoff) if cutoff else None)
     remaining = len(read_pool())
     _resolve(str(meta["id"]), APPLIED)
     written = sanitize_for_memory(text)

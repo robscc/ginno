@@ -64,6 +64,7 @@
       "pool": "pool: {n}",
       "distill": "Distill draft",
       "distillTitle": "Use an LLM to distill the conversation pool into a draft; it is written to memory only after review",
+      "forgetBanner": "A memory removal is awaiting review",
       "draftBanner": "A distilled draft from {n} conversations awaits review",
       "review": "Review",
       "promoteTitle": "Promote to Knowledge Base",
@@ -76,6 +77,7 @@
       "draftFailedConnect": "Failed to draft: cannot connect to the runtime"
     },
     "memoryDraft": {
+      "forgetTitle": "Remove memory",
       "title": "Memory draft",
       "from": "From {n} conversations",
       "triggerAuto": " · auto-triggered by threshold",
