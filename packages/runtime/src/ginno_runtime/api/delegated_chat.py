@@ -74,6 +74,7 @@ class MandateAction(_Mutation):
 
 class Draft(BaseModel):
     id: str
+    turn_id: str | None = None
     text: str
     revision: int
     reason: str
@@ -119,6 +120,7 @@ class Snapshot(_Host):
     started: bool
     pause_reason: str | None
     pending_delivery: PendingDelivery | None
+    active_turn_id: str | None = None
 
 
 class _Mandates(BaseModel):
@@ -135,6 +137,28 @@ class Binding(BaseModel):
 
 class _Bindings(BaseModel):
     bindings: list[Binding]
+    contact_discovery: bool | None = None
+
+
+class ContactQuery(_Host):
+    query: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
+
+
+class ContactSelection(_Host):
+    instance_id: Text
+    contact_ref: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+
+
+class Contact(BaseModel):
+    instance_id: str
+    contact_ref: str
+    account_label: str
+    peer_label: str
+    detail: str | None = None
+
+
+class _Contacts(BaseModel):
+    contacts: list[Contact]
 
 
 class _Trial(BaseModel):
@@ -162,15 +186,38 @@ async def _call(operation: Awaitable):
     except DelegatedChatError as error:
         raise HTTPException(error.status_code, str(error)) from error
     except ShimError as error:
+        if error.code == "CONTACT_EXPIRED":
+            raise HTTPException(409, "Delegated contact selection expired") from error
+        if error.code == "CONTACT_UNVERIFIED":
+            raise HTTPException(422, "Could not verify a direct chat for the selected contact") from error
         raise HTTPException(503, "Delegated chat shim unavailable") from error
     except TurnError as error:
         raise HTTPException(502, "Delegated chat trial failed") from error
 
 
-@router.get("/bindings", response_model=_Bindings)
+@router.get("/bindings", response_model=_Bindings, response_model_exclude_none=True)
 async def bindings():
     instance = runtime.service()
-    return {"bindings": await _call(instance.list_bindings()) if instance else []}
+    rows = await _call(instance.list_bindings()) if instance else []
+    return {"bindings": rows, "contact_discovery": True if instance and instance.shim.contact_sources() else None}
+
+
+@router.post("/contacts/search", response_model=_Contacts, responses={
+    404: {"description": "Owner session or shim not found"}, 503: {"description": "Contact search unavailable"},
+})
+async def search_contacts(body: ContactQuery):
+    _owner(body.project_slug, body.session_id)
+    contacts = await _call(_service("Shim not found").shim.discover_contacts(body.query))
+    return {"contacts": contacts}
+
+
+@router.post("/contacts/bind", response_model=Binding, responses={
+    404: {"description": "Owner session or shim not found"}, 409: {"description": "Contact selection expired"},
+    503: {"description": "Contact selection unavailable"},
+})
+async def bind_contact(body: ContactSelection):
+    _owner(body.project_slug, body.session_id)
+    return await _call(_service("Shim not found").shim.bind_contact(body.instance_id, body.contact_ref))
 
 
 @router.get("", response_model=_Mandates, responses={404: {"description": "Owner session not found"}})

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  getDelegatedBindings, getDelegatedChat, trialDelegatedChat,
+  bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, getDelegatedChat, trialDelegatedChat,
   type DelegatedEvent, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { dispatchDelegatedUpdate, subscribeDelegatedUpdates } from "./delegatedEvents";
@@ -157,11 +157,25 @@ describe("delegated chat session and checked commands", () => {
 
   it("exposes real bindings only and rejects service errors", async () => {
     const fetch = fetchMock();
-    fetch.mockResolvedValueOnce(json({ bindings: [] })).mockResolvedValueOnce(json({ bindings: [binding] }))
+    fetch.mockResolvedValueOnce(json({ bindings: [] })).mockResolvedValueOnce(json({ bindings: [binding], contact_discovery: true }))
       .mockResolvedValueOnce(json({ detail: "offline" }, 503));
-    await expect(getDelegatedBindings()).resolves.toEqual([]);
-    await expect(getDelegatedBindings()).resolves.toEqual([binding]);
+    await expect(getDelegatedBindings()).resolves.toEqual({ bindings: [], canDiscover: false });
+    await expect(getDelegatedBindings()).resolves.toEqual({ bindings: [binding], canDiscover: true });
     await expect(getDelegatedBindings()).rejects.toMatchObject({ ginnoStatus: 503 });
+  });
+
+  it("uses a scoped opaque contact selection without passing a display label as an identity", async () => {
+    const fetch = fetchMock();
+    const contact = { instance_id: "shim", contact_ref: "temporary", peer_label: "Lee", account_label: "Work", detail: "1002" };
+    fetch.mockResolvedValueOnce(json({ contacts: [contact] })).mockResolvedValueOnce(json(binding))
+      .mockResolvedValueOnce(json({ ...binding, instance_id: "other" }));
+    const { signal } = new AbortController();
+    await expect(discoverDelegatedContacts(host, "1002", signal)).resolves.toEqual([contact]);
+    await expect(bindDelegatedContact(host, contact, signal)).resolves.toEqual(binding);
+    await expect(bindDelegatedContact(host, contact, signal)).rejects.toThrow("Invalid delegated-chat binding");
+    expect(fetch.mock.calls.slice(0, 2).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { ...host, query: "1002" }, { ...host, instance_id: "shim", contact_ref: "temporary" },
+    ]);
   });
 
   it("routes private guidance, model trials and takeover through separate, scoped actions", async () => {
@@ -208,12 +222,30 @@ describe("delegated chat session and checked commands", () => {
       { seq: 5, kind: "steering", text: "localized text", turn_id: "t", ref_ids: ["a", "b"] },
       { seq: 6, kind: "append", text: "another locale", turn_id: "u" },
       { seq: 7, kind: "private", text: "只发时间" },
-      { seq: 8, kind: "receipt", text: "未知", status: "unknown" },
-      { seq: 9, kind: "outgoing", text: body, status: "accepted" },
+      { seq: 8, kind: "receipt", text: "未知", status: "unknown", send_key: "send" },
+      { seq: 9, kind: "outgoing", text: body, status: "accepted", turn_id: "t", send_key: "send" },
+      { seq: 10, kind: "receipt", text: "回声", send_key: "send" },
     ];
     const timeline = projectDelegatedTimeline(events);
-    expect(timeline.external.map(({ kind }) => kind)).toEqual(["incoming", "incoming", "receipt", "outgoing"]);
-    expect(timeline.local.map(({ kind }) => kind)).toEqual(["turn", "tool", "steering", "append", "private"]);
-    expect(timeline.local[2].ref_ids?.map((id) => timeline.byRef.get(id)?.text)).toEqual(["客户端几点？", "是服务端"]);
+    expect(timeline.external.map(({ kind }) => kind)).toEqual(["incoming", "incoming", "outgoing"]);
+    expect(timeline.local.map(({ kind }) => kind)).toEqual(["append", "private"]);
+    expect(timeline.replies.get(9)?.map(({ seq }) => seq)).toEqual([2, 4, 5, 8, 10]);
+    expect(timeline.replies.get(9)?.[2].ref_ids?.map((id) => timeline.byRef.get(id)?.text)).toEqual(["客户端几点？", "是服务端"]);
+  });
+
+  it("associates old replies using covered inputs and preserves the current draft separately", () => {
+    const events: DelegatedEvent[] = [
+      { seq: 1, kind: "turn", text: "拟稿完成", ref_ids: [], turn_id: "first", action: "reply" },
+      { seq: 2, kind: "outgoing", text: "你好", ref_ids: [] },
+      { seq: 3, kind: "tool", text: '{"tool":"read_file","id":"sheet","path":"agenda.md"}', turn_id: "second" },
+      { seq: 4, kind: "turn", text: "拟稿完成", ref_ids: ["reply"], turn_id: "third", action: "reply", evidence: ["sheet"] },
+      { seq: 5, kind: "outgoing", text: "明天见", ref_ids: ["reply"] },
+      { seq: 6, kind: "turn", text: "拟稿完成", ref_ids: [], turn_id: "draft", action: "reply", revision: 3 },
+    ];
+    const timeline = projectDelegatedTimeline(events, { ...snap().draft!, revision: 3 });
+    expect(timeline.replies.get(2)?.map(({ seq }) => seq)).toEqual([1]);
+    expect(timeline.replies.get(5)?.map(({ seq }) => seq)).toEqual([3, 4]);
+    expect(timeline.current.map(({ seq }) => seq)).toEqual([6]);
+    expect(timeline.local).toEqual([]);
   });
 });

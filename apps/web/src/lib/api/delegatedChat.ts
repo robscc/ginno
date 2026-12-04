@@ -15,6 +15,14 @@ export interface DelegatedBinding {
   capabilities?: Record<string, boolean>;
 }
 
+export interface DelegatedContact {
+  instance_id: string;
+  contact_ref: string;
+  account_label: string;
+  peer_label: string;
+  detail?: string | null;
+}
+
 export type DelegatedMode = "review" | "auto";
 export interface DelegatedProfile {
   name: string;
@@ -24,6 +32,7 @@ export interface DelegatedProfile {
 
 export interface DelegatedDraft {
   id: string;
+  turn_id?: string | null;
   text: string;
   revision: number;
   reason: string;
@@ -37,7 +46,9 @@ export interface DelegatedEvent {
   text: string;
   ref_ids?: string[];
   external_id?: string;
-  turn_id?: string;
+  turn_id?: string | null;
+  revision?: number;
+  basis?: string;
   action?: string;
   draft_id?: string;
   send_key?: string;
@@ -68,6 +79,7 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   pending_delivery?: { send_key: string; text: string } | null;
   started?: boolean;
   pause_reason?: string | null;
+  active_turn_id?: string | null;
 }
 
 export interface CreateDelegatedChat {
@@ -113,9 +125,28 @@ function checkSnapshot(snapshot: DelegatedSnapshot, host: DelegatedHost, id?: st
   return snapshot;
 }
 
+function validBinding(binding: DelegatedBinding) {
+  return Boolean(binding?.instance_id && binding.binding_ref && binding.account_label && binding.peer_label);
+}
+
 export async function getDelegatedBindings(signal?: AbortSignal) {
-  const { bindings } = await jsonStrict<{ bindings: DelegatedBinding[] }>(`${endpoint}/bindings`, { signal });
-  return bindings.filter((binding) => binding.instance_id && binding.binding_ref && binding.account_label && binding.peer_label);
+  const directory = await jsonStrict<{ bindings: DelegatedBinding[]; contact_discovery?: boolean }>(
+    `${endpoint}/bindings`, { signal, cache: "no-store" });
+  return { bindings: directory.bindings.filter(validBinding), canDiscover: directory.contact_discovery === true };
+}
+
+export async function discoverDelegatedContacts(host: DelegatedHost, nameOrId: string, signal: AbortSignal) {
+  const { contacts } = await jsonStrict<{ contacts: DelegatedContact[] }>(
+    `${endpoint}/contacts/search`, { ...post({ ...host, query: nameOrId }), signal });
+  return contacts.filter((entry) => entry?.instance_id && entry.contact_ref && entry.account_label && entry.peer_label);
+}
+
+export async function bindDelegatedContact(host: DelegatedHost, contact: DelegatedContact, signal: AbortSignal) {
+  const { instance_id, contact_ref } = contact;
+  const binding = await jsonStrict<DelegatedBinding>(`${endpoint}/contacts/bind`,
+    { ...post({ ...host, instance_id, contact_ref }), signal });
+  if (!validBinding(binding) || binding.instance_id !== instance_id) throw new Error("Invalid delegated-chat binding");
+  return binding;
 }
 
 export async function listDelegatedChats(host: DelegatedHost, signal?: AbortSignal) {

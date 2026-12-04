@@ -7,12 +7,19 @@ import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "integrations" / "delegated-chat"))
-from mock_shim import CAPS, ProtocolError, Shim, wire  # noqa: E402
+from mock_shim import BINDING, CAPS, ProtocolError, Shim, wire  # noqa: E402
 
 
 def main():
     shim = Shim(sys.argv[1])
     unknown = sys.argv[2] == "unknown"
+    discovery = sys.argv[2] == "contacts"
+    selected = None
+    contacts = {
+        "recent": {"contact_ref": "recent", "peer_label": "陈小雨", "account_label": "演示账号", "detail": "2026-12-04 10:00:00"},
+        "1001": {"contact_ref": "1001", "peer_label": "王宁", "account_label": "演示账号", "detail": "1001"},
+        "1002": {"contact_ref": "1002", "peer_label": "王宁", "account_label": "演示账号", "detail": "1002"},
+    }
     shim.db.executescript('''
         CREATE TABLE submits (seq INTEGER PRIMARY KEY, send_key TEXT, binding_ref TEXT, text TEXT);
         CREATE TABLE acks (cursor INTEGER PRIMARY KEY);
@@ -48,10 +55,28 @@ def main():
                 with shim.db:
                     shim.db.execute("INSERT INTO submits(send_key,binding_ref,text) VALUES (?,?,?)",
                                     (params["send_key"], params["binding_ref"], params["text"]))
-            if unknown and method == "send.submit":
+            if discovery and method == "contacts.list":
+                query = params.get("query")
+                if not query:
+                    matches = [contacts["recent"]]
+                else:
+                    matches = [contacts[key] for key in ("1001", "1002") if query in (key, "王宁")]
+                result = {"contacts": matches}
+            elif discovery and method == "contacts.bind":
+                candidate = contacts.get(params.get("contact_ref"))
+                if not candidate:
+                    raise ProtocolError("CONTACT_EXPIRED", "Select a fresh candidate")
+                selected = {"binding_ref": BINDING, "peer_label": candidate["peer_label"],
+                            "account_label": candidate["account_label"]}
+                result = {"binding": selected}
+            elif discovery and method == "bindings.list":
+                result = {"bindings": [selected] if selected else []}
+            elif unknown and method == "send.submit":
                 result = {"state": "unknown"}
             else:
                 result, events = shim.request(method, params)
+            if discovery and method == "hello":
+                result = {**result, "capabilities": dict(CAPS, contact_discovery=True, requires_confirmation=True)}
             if unknown and method == "hello":
                 result = {**result, "capabilities": dict(CAPS, send_lookup=False, send_idempotency=False)}
             if method == "sync.ack":
@@ -59,7 +84,7 @@ def main():
                     shim.db.execute("INSERT OR IGNORE INTO acks VALUES (?)", (result["acked"],))
             response = {"ok": True, "result": result}
         except ProtocolError as error:
-            response = {"ok": False, "error": {"code": error.code, "message": error.message}}
+            response = {"ok": False, "error": {"code": error.code, "message": str(error)}}
         print(wire({"type": "response", "id": req["id"], **response}), flush=True)
         for event in events:
             print(wire(event), flush=True)

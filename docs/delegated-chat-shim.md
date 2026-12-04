@@ -52,17 +52,23 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 
 需要逐条确认的渠道可声明 `requires_confirmation=true`。Ginno 对这类渠道只允许确认档。宿主核验用户已确认的绑定和正文后，将当时的连续收件游标作为 `send.submit.params.approved_cursor`。支持该能力的 shim 在收到外发请求时复核游标和收件状态。
 
+支持从渠道发现单聊的 shim 可声明 `contact_discovery=true`，并实现下面的 `contacts.list` 和 `contacts.bind`。未声明该能力的 shim 继续使用预配置绑定。
+
 ## 3. v1 命令表
 
 | 宿主方法 | 输入 `params` | 成功响应 `result` 与行为 |
 |---|---|---|
 | `hello` | `versions` 整数数组 | 选定 `version`，返回 `capabilities`。 |
 | `bindings.list` | `{}` | `bindings[]`，每项有 `binding_ref`、`account_label`、`peer_label`。重名仍是两条不同绑定。 |
+| `contacts.list` | `query` 字符串，最多 80 字符，空串取最近单聊 | `contacts[]`，最多 20 项。每项返回临时 `contact_ref`、`account_label`、`peer_label` 和可选显示字段 `detail`。 |
+| `contacts.bind` | `contact_ref` | 用户选定后核对单聊并返回 `binding`，字段同 `bindings.list` 的一项。成功后该稳定绑定应出现在 `bindings.list`。 |
 | `sync.head` | `binding_ref` | `cursor` 为当前持久流的末尾。空流为 `0`。首次交办用此值确定观察起点。 |
 | `sync.open` | `binding_ref, after` | 返回捕获的 `head`，然后重放 `(after, head]`，发送 `sync.ready`，再推送新事件。`after` 是排他游标。 |
 | `sync.ack` | `binding_ref, cursor` | 返回 `acked`。宿主已持久化截至此游标的连续事件。重复 ACK 幂等。 |
 | `send.submit` | `binding_ref, send_key, text` | 返回 `state` 与可用的 `remote_id`，同一键只对应同一绑定与精确正文。 |
 | `send.lookup` | `binding_ref, send_key` | 返回同样的结果结构。只有 `send_lookup=true` 才要求实现。没有记录、也无法证明上游未接受时返回 `unknown`。 |
+
+联系人候选属于返回它的 shim 实例。展示名称、工号和最近聊天时间供用户辨认。`contacts.bind` 使用临时引用，过期时返回 `CONTACT_EXPIRED`，无法核对单聊时返回 `CONTACT_UNVERIFIED`。两个联系人方法只查询或保存绑定，委托仍由宿主单独创建。
 
 `binding_ref` 在**同一实例的同一外部账号与会话**上稳定，身份切换后不得把旧引用重用给新账号。宿主以 `(instance_id, binding_ref)` 定位，并在接收事件、提交和核对时检查同一绑定。显示名称和头像只供人辨认。
 

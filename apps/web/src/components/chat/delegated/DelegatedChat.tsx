@@ -6,13 +6,13 @@ import { ArrowLeft, MessagesSquare } from "lucide-react";
 import { isDesktop } from "@/lib/desktop";
 import { listFolders } from "@/lib/api/workspace";
 import {
-  getDelegatedBindings, trialDelegatedChat,
-  type DelegatedAction, type DelegatedBinding, type DelegatedEvent, type DelegatedMode,
+  bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, trialDelegatedChat,
+  type DelegatedAction, type DelegatedBinding, type DelegatedContact, type DelegatedHost, type DelegatedMode,
   type DelegatedProfile, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import type { useDelegatedChat } from "./useDelegatedChat";
-import { projectDelegatedTimeline } from "./timeline";
+import { DelegatedTimeline } from "./DelegatedTimeline";
 import styles from "./delegated.module.css";
 
 const button = "max-sm:min-h-11 rounded-md border border-line2 px-2.5 py-1.5 text-xs text-txt hover:bg-hover disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet";
@@ -114,11 +114,87 @@ function BindingHelp({ failed, retry }: { failed: boolean; retry: () => void }) 
   </div>;
 }
 
+function ContactDiscovery({ host, onSelect, disabled }: {
+  host: DelegatedHost; onSelect: (binding?: DelegatedBinding) => void; disabled: boolean;
+}) {
+  const t = useTranslations("delegatedChat");
+  const [text, setText] = useState("");
+  const [results, setResults] = useState<DelegatedContact[] | "loading" | null>(null);
+  const [binding, setBinding] = useState(false);
+  const [message, setMessage] = useState("");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function search(query: string) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setResults("loading");
+    setMessage("");
+    try {
+      const contacts = await discoverDelegatedContacts(host, query, controller.signal);
+      if (!controller.signal.aborted) setResults(contacts);
+    } catch {
+      if (!controller.signal.aborted) { setResults(null); setMessage(t(query ? "contactSearchFailed" : "recentContactsFailed")); }
+    }
+  }
+
+  async function choose(contact: DelegatedContact) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    onSelect();
+    setBinding(true);
+    setMessage("");
+    try {
+      const verified = await bindDelegatedContact(host, contact, controller.signal);
+      if (!controller.signal.aborted) { onSelect(verified); setResults(null); }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const status = (error as { ginnoStatus?: number })?.ginnoStatus;
+        setMessage(t(status === 409 ? "contactSelectionExpired" : "contactBindFailed"));
+      }
+    } finally {
+      if (!controller.signal.aborted) setBinding(false);
+    }
+  }
+
+  return <div className="grid gap-2">
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={button} disabled={binding || disabled}
+        onClick={() => void search("")}>{t("recentContacts")}</button>
+      <input type="search" className={`${field} min-w-32 flex-[1_1_9rem]`} aria-label={t("contactQuery")}
+        placeholder={t("contactQuery")} maxLength={80} value={text} disabled={binding || disabled}
+        onChange={(event) => { request.current?.abort(); setText(event.target.value); setResults(null); setMessage(""); }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          if (text.trim()) void search(text.trim());
+        }} />
+      <button type="button" className={button} disabled={binding || disabled || !text.trim()}
+        onClick={() => void search(text.trim())}>{t("searchContacts")}</button>
+    </div>
+    {binding && <p role="status" className="text-xs text-muted">{t("verifyingContact")}</p>}
+    {results === "loading" && <p role="status" className="text-xs text-muted">{t("bindingsLoading")}</p>}
+    {Array.isArray(results) && (results.length ?
+      <ul aria-label={t("contactResults")} className="grid max-h-56 gap-1 overflow-auto rounded-md border border-line p-1">
+        {results.map((contact) => <li key={JSON.stringify([contact.instance_id, contact.contact_ref])}>
+          <button type="button" className={`${button} block w-full text-left`} disabled={binding || disabled}
+            onClick={() => void choose(contact)}>
+            <span className={`${plain} block font-medium text-txt`}>{contact.peer_label}</span>
+            <span className={`${plain} block text-muted`}>{[contact.account_label, contact.detail].filter(Boolean).join(" · ")}</span>
+          </button>
+        </li>)}
+      </ul> : <p role="status" className="text-xs text-muted">{t("noContactResults")}</p>)}
+    {message && <p role="alert" className="text-xs text-red">{message}</p>}
+  </div>;
+}
+
 function CreateForm({ client, pending, onCreated }: {
   client: DelegatedSessionState; pending: boolean; onCreated: (id: string) => void;
 }) {
   const t = useTranslations("delegatedChat");
-  const [bindings, setBindings] = useState<DelegatedBinding[] | "loading" | "error">("loading");
+  const [directory, setDirectory] = useState<Awaited<ReturnType<typeof getDelegatedBindings>> | "loading" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState("");
   const [goal, setGoal] = useState("");
@@ -134,12 +210,21 @@ function CreateForm({ client, pending, onCreated }: {
   useEffect(() => {
     const controller = new AbortController();
     void getDelegatedBindings(controller.signal).then((value) => {
-      if (!controller.signal.aborted) setBindings(value);
-    }).catch(() => { if (!controller.signal.aborted) setBindings("error"); });
+      if (!controller.signal.aborted) setDirectory(value);
+    }).catch(() => { if (!controller.signal.aborted) setDirectory("error"); });
     return () => controller.abort();
   }, [attempt]);
   const key = (binding: DelegatedBinding) => JSON.stringify([binding.instance_id, binding.binding_ref]);
-  const binding = Array.isArray(bindings) ? bindings.find((entry) => key(entry) === selected) : undefined;
+  const bindings = typeof directory === "string" ? [] : directory.bindings;
+  const binding = bindings.find((entry) => key(entry) === selected);
+  const requiresConfirmation = binding?.capabilities?.requires_confirmation === true;
+  const sendingMode = requiresConfirmation ? "review" : mode;
+  const chooseBinding = (entry?: DelegatedBinding) => {
+    setSelected(entry ? key(entry) : "");
+    if (entry) setDirectory((current) => typeof current === "string" ? current : {
+      ...current, bindings: [...current.bindings.filter((previous) => key(previous) !== key(entry)), entry],
+    });
+  };
   const addResources = (paths: string[]) => setResources((old) => Array.from(new Set([...old, ...paths])));
 
   async function create(event: FormEvent) {
@@ -150,15 +235,15 @@ function CreateForm({ client, pending, onCreated }: {
     setError("");
     const created = await client.create({
       instance_id: binding.instance_id, binding_ref: binding.binding_ref, goal: goal.trim(), scope: scope.trim(),
-      mode, resources, ...(date ? { expires_at: date.toISOString() } : {}),
+      mode: sendingMode, resources, ...(date ? { expires_at: date.toISOString() } : {}),
       ...(Object.values(profile).some((part) => part.trim()) ? { profile } : {}),
     });
     if (alive.current && created) onCreated(created.id);
   }
 
-  if (bindings === "loading") return <p role="status" className="text-sm text-muted">{t("bindingsLoading")}</p>;
-  if (bindings === "error" || !bindings.length) return <BindingHelp failed={bindings === "error"} retry={() => {
-    setBindings("loading");
+  if (directory === "loading") return <p role="status" className="text-sm text-muted">{t("bindingsLoading")}</p>;
+  if (directory === "error" || (!bindings.length && !directory.canDiscover)) return <BindingHelp failed={directory === "error"} retry={() => {
+    setDirectory("loading");
     setAttempt((count) => count + 1);
   }} />;
 
@@ -171,6 +256,7 @@ function CreateForm({ client, pending, onCreated }: {
           other.peer_label === entry.peer_label && other.account_label === entry.account_label) ? ` · ${entry.binding_ref}` : ""}
       </option>)}
     </select></Field>
+    {directory.canDiscover && <ContactDiscovery host={client.host} onSelect={chooseBinding} disabled={pending} />}
     <Field label={t("goal")}><textarea className={field} rows={2} required value={goal} onChange={(event) => setGoal(event.target.value)} /></Field>
     <Field label={t("scope")}><textarea className={field} rows={2} required value={scope} onChange={(event) => setScope(event.target.value)} /></Field>
     <fieldset className={`${card} grid gap-2`}>
@@ -196,8 +282,9 @@ function CreateForm({ client, pending, onCreated }: {
       </div>
     </fieldset>
     <Field label={t("deadline")}><input className={field} type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
-    <Field label={t("mode")}><select className={field} value={mode} onChange={(event) => setMode(event.target.value as DelegatedMode)}>
-      <option value="review">{t("review")}</option><option value="auto">{t("auto")}</option>
+    <Field label={t("mode")}><select className={field} value={sendingMode} disabled={requiresConfirmation}
+      onChange={(event) => setMode(event.target.value as DelegatedMode)}>
+      <option value="review">{t("review")}</option>{!requiresConfirmation && <option value="auto">{t("auto")}</option>}
     </select></Field>
     <details className={card}>
       <summary className="cursor-pointer text-sm text-txt">{t("voice")}</summary>
@@ -273,12 +360,11 @@ function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSnapshot;
   const [editing, setEditing] = useState(false);
   const command = exactDraftAction(snapshot.phase === "ready" ? "start" : "approve", snapshot);
   const editable = Boolean(command);
-  return <div className={`${card} grid gap-2`}>
+  return <div className="grid gap-2">
     <h3 className="text-sm font-medium text-txt">{t(draft.approved ? "approvedDraft" : snapshot.phase === "ready" ? "firstDraft" : "draft")}</h3>
     <p className="text-xs text-muted">{t("to", { peer: snapshot.peer_label, account: snapshot.account_label })}</p>
-    <p className={`${plain} rounded bg-card2 p-2 text-sm text-txt`}>{draft.text}</p>
+    <p className={`${plain} text-sm text-txt`}>{draft.text}</p>
     {draft.reason && !["reply", "finish"].includes(draft.reason) && <p className={`${plain} text-xs text-muted`}>{draft.reason}</p>}
-    {!!draft.evidence?.length && <p className={`${plain} text-xs text-muted`}>{t("refs", { refs: draft.evidence.join(" · ") })}</p>}
     {editing && <Field label={t("editDraft")}><textarea className={field} rows={4} value={text}
       onChange={(event) => setText(event.target.value)} /></Field>}
     {editable && <div className={actions}>
@@ -296,43 +382,6 @@ function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSnapshot;
       </>}
     </div>}
   </div>;
-}
-
-function EventRow({ event, byRef }: { event: DelegatedEvent; byRef: Map<string, DelegatedEvent> }) {
-  const t = useTranslations("delegatedChat");
-  const translate = t as (key: string) => string;
-  const has = t.has as (key: string) => boolean;
-  const labeledState = event.kind === "receipt" && (event.status === "unknown" || event.status === "failed_before_accept")
-    || event.kind === "outgoing" && event.status === "owner_verified_sent";
-  const label = labeledState ? `event.${event.status}` : `event.${event.kind}`;
-  const references = Array.from(new Set([...(event.ref_ids ?? []), ...(event.evidence ?? [])]));
-  return <li className="rounded-md border border-line px-2.5 py-2 text-sm">
-    <p className="text-xs font-medium text-muted">{has(label) ? translate(label) : t("event.operation")}</p>
-    <p className={`${plain} mt-0.5 text-txt`}>{event.text}</p>
-    {(event.turn_id || event.external_id) && <p className={`${plain} mt-1 text-xs text-faint`}>{[event.turn_id, event.external_id].filter(Boolean).join(" · ")}</p>}
-    {!!references.length && <details className="mt-1 text-xs text-muted">
-      <summary className="cursor-pointer">{t("sources")}</summary>
-      <ul className="mt-1 grid gap-1">{references.map((id) => <li key={id} className={plain}>
-        <span className="text-faint">{id}</span>{byRef.get(id)?.text ? ` · ${byRef.get(id)?.text}` : ""}
-      </li>)}</ul>
-    </details>}
-  </li>;
-}
-
-function Timeline({ events }: { events: DelegatedEvent[] }) {
-  const t = useTranslations("delegatedChat");
-  const { external: visible, local: internal, byRef } = projectDelegatedTimeline(events);
-  return <>
-    <section className={`${card} grid gap-2`} aria-label={t("external")}>
-      <h3 className="text-sm font-medium text-txt">{t("external")}</h3>
-      {visible.length ? <ol className="grid gap-2">{visible.map((event) => <EventRow key={event.seq} event={event} byRef={byRef} />)}</ol>
-        : <p className="text-xs text-muted">{t("noExternal")}</p>}
-    </section>
-    <details className={card}>
-      <summary className="cursor-pointer text-sm font-medium text-txt">{t("localExecution", { count: internal.length })}</summary>
-      <ol className="mt-2 grid gap-2">{internal.map((event) => <EventRow key={event.seq} event={event} byRef={byRef} />)}</ol>
-    </details>
-  </>;
 }
 
 function MandateView({ snapshot, client, pending, invalidated }: {
@@ -378,19 +427,19 @@ function MandateView({ snapshot, client, pending, invalidated }: {
         </p>}
       </div>}
     </section>
-    {delivery && <section className={`${card} grid gap-2`} aria-label={t("verifyDelivery")}>
+    {invalidated && !ended && <p role="status" className="text-xs text-muted">{t("previousDraftInvalidated")}</p>}
+    <DelegatedTimeline snapshot={snapshot} candidate={delivery ? <section className="grid gap-2" aria-label={t("verifyDelivery")}>
       <h3 className="text-sm font-medium text-txt">{t("verifyDelivery")}</h3>
       <p className="text-xs text-muted">{t("verifyDeliveryHelp")}</p>
-      <p className={`${plain} rounded bg-card2 p-2 text-sm text-txt`}>{delivery.text}</p>
+      <p className={`${plain} text-sm text-txt`}>{delivery.text}</p>
       <div className={actions}>
         <button type="button" className={button} disabled={pending}
           onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "sent" })}>{t("verifiedSent")}</button>
         <button type="button" className={button} disabled={pending}
           onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "not_sent" })}>{t("verifiedNotSent")}</button>
       </div>
-    </section>}
-    {invalidated && !ended && <p role="status" className="text-xs text-muted">{t("previousDraftInvalidated")}</p>}
-    {draft && !ended && !delivery && <DraftCard key={JSON.stringify([draft.id, snapshot.revision, draft.text])} snapshot={snapshot} submit={submit} pending={pending} />}
+    </section> : draft && !ended ?
+      <DraftCard key={JSON.stringify([draft.id, snapshot.revision, draft.text])} snapshot={snapshot} submit={submit} pending={pending} /> : undefined} />
     {!draft && phase === "error" && <div><button type="button" className={button} disabled={pending}
       onClick={() => void submit({ action: "regenerate" })}>{t("regenerate")}</button></div>}
     {canGuide && <form className={`${card} grid gap-2`} onSubmit={(event) => void guide(event)}>
@@ -398,7 +447,6 @@ function MandateView({ snapshot, client, pending, invalidated }: {
         onChange={(event) => setGuidance(event.target.value)} /></Field>
       <div><button className={primary} disabled={pending || !guidance.trim()}>{t(snapshot.question ? "answerPrivately" : "sendGuide")}</button></div>
     </form>}
-    <Timeline events={snapshot.events} />
     {!ended && <>
       <VoiceEditor key={JSON.stringify(snapshot.profile)} client={client} snapshot={snapshot} submit={submit} pending={pending} />
       <div className={`${card} grid gap-2`}>

@@ -38,18 +38,19 @@ it("shows the exact first message and both recipient labels before a separate st
 it("shows a referenced private question and specific waits without presenting an unknown receipt as sent", () => {
   const html = render({
     ...snapshot, phase: "unknown", wait_reason: "receipt", question: "是否可以承诺？", draft: null,
+    pending_delivery: { send_key: "send-1", text: "请确认评审时间" },
     events: [
       { seq: 1, kind: "incoming", text: "可以周五确认吗？", external_id: "question-ref" },
       { seq: 2, kind: "decision", text: "是否可以承诺？", ref_ids: ["question-ref"], turn_id: "turn-2" },
-      { seq: 3, kind: "receipt", text: "等待核对", status: "unknown" },
+      { seq: 3, kind: "receipt", text: "等待核对", status: "unknown", send_key: "send-1" },
       { seq: 4, kind: "private", text: "请只说时间" },
     ],
   });
   expect(html).toContain("投递状态待核实");
-  expect(html).toContain("投递结果待核实");
+  expect(html).toMatch(/data-delegated-bubble="candidate"[^>]*>[\s\S]*?请确认评审时间[\s\S]*?处理过程[\s\S]*?投递结果待核实[\s\S]*?等待核对/);
   expect(html).toContain("本地执行记录（2）");
   expect(html).toMatch(/<blockquote[^>]*>可以周五确认吗？<\/blockquote>/);
-  expect(html).not.toContain("shim 已接受");
+  expect(html).not.toContain('data-delegated-bubble="assistant"');
 });
 
 it.each([

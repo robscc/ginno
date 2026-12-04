@@ -280,3 +280,32 @@ def test_local_websocket_intent_prepares_without_sending(isolated_home, monkeypa
         mandates = client.get(BASE, params={"project_slug": "default", "session_id": sid}).json()["mandates"]
         assert len(mandates) == 1 and mandates[0]["goal"] == "约评审"
         assert not mandates[0]["started"] and _remote_texts(mock_db) == []
+
+
+@pytest.mark.asyncio
+async def test_contact_discovery_requires_an_eligible_owner_and_binds_a_candidate(isolated_home):
+    adapter = Path(__file__).resolve().parents[1] / "e2e/_delegated_chat_shim.py"
+    mock_db = isolated_home / "contacts.sqlite3"
+    (isolated_home / "delegated-chat-shims.json").write_text(json.dumps({"instances": [{
+        "instance_id": "mock", "command": sys.executable, "args": [str(adapter), str(mock_db), "contacts"],
+    }]}))
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        _seed_owner("remote", type="channel", channel="wecom")
+        assert (await client.get(f"{BASE}/bindings")).json() == {"bindings": [], "contact_discovery": True}
+        query, pick = f"{BASE}/contacts/search", f"{BASE}/contacts/bind"
+        assert (await client.post(query, json={**OWNER, "session_id": "remote"})).status_code == 404
+        assert (await client.post(query, json=OWNER, headers={"origin": "https://example.net"})).status_code == 403
+        response = await client.post(query, json={**OWNER, "query": " 1002 "})
+        assert response.status_code == 200
+        assert response.json()["contacts"] == [{
+            "instance_id": "mock", "contact_ref": "1002", "peer_label": "王宁", "account_label": "演示账号", "detail": "1002",
+        }]
+        assert (await client.post(pick, json={**OWNER, "instance_id": "mock", "contact_ref": "forged"})).status_code == 409
+        selected = await client.post(pick, json={**OWNER, "instance_id": "mock", "contact_ref": "1002"})
+        assert selected.status_code == 200
+        assert selected.json()["binding_ref"] == BINDING["binding_ref"]
+        assert selected.json()["capabilities"]["requires_confirmation"] is True
+        assert (await client.get(f"{BASE}/bindings")).json()["bindings"] == [selected.json()]
+        assert (await client.post(BASE, json={**INTENT, "request_id": "must-review", "mode": "auto"})).status_code == 400
+        assert _remote_texts(mock_db) == []
