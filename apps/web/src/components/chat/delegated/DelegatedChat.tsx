@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowLeft, MessagesSquare } from "lucide-react";
 import { isDesktop } from "@/lib/desktop";
@@ -28,6 +28,24 @@ type Submit = (command: DelegatedAction) => Promise<DelegatedSnapshot | undefine
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="grid gap-1 text-xs text-muted"><span>{label}</span>{children}</label>;
+}
+
+function SendingModeField({ mode, requiresConfirmation, disabled, onChange }: {
+  mode: DelegatedMode; requiresConfirmation: boolean; disabled?: boolean; onChange: (mode: DelegatedMode) => void;
+}) {
+  const t = useTranslations("delegatedChat");
+  const explanation = useId();
+  return <div className="grid gap-1">
+    <Field label={t("mode")}>
+      <select className={field} value={requiresConfirmation ? "review" : mode} disabled={disabled || requiresConfirmation}
+        aria-describedby={requiresConfirmation ? explanation : undefined}
+        onChange={(event) => onChange(event.target.value as DelegatedMode)}>
+        <option value="review">{t("review")}</option>
+        {!requiresConfirmation && <option value="auto">{t("auto")}</option>}
+      </select>
+    </Field>
+    {requiresConfirmation && <p id={explanation} className="text-xs text-muted">{t("confirmationRequired")}</p>}
+  </div>;
 }
 
 function Status({ snapshot }: { snapshot: DelegatedSnapshot }) {
@@ -282,10 +300,7 @@ function CreateForm({ client, pending, onCreated }: {
       </div>
     </fieldset>
     <Field label={t("deadline")}><input className={field} type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
-    <Field label={t("mode")}><select className={field} value={sendingMode} disabled={requiresConfirmation}
-      onChange={(event) => setMode(event.target.value as DelegatedMode)}>
-      <option value="review">{t("review")}</option>{!requiresConfirmation && <option value="auto">{t("auto")}</option>}
-    </select></Field>
+    <SendingModeField mode={mode} requiresConfirmation={requiresConfirmation} disabled={pending} onChange={setMode} />
     <details className={card}>
       <summary className="cursor-pointer text-sm text-txt">{t("voice")}</summary>
       <div className="mt-3 grid gap-2"><ProfileFields profile={profile} onChange={setProfile} /></div>
@@ -450,10 +465,9 @@ function MandateView({ snapshot, client, pending, invalidated }: {
     {!ended && <>
       <VoiceEditor key={JSON.stringify(snapshot.profile)} client={client} snapshot={snapshot} submit={submit} pending={pending} />
       <div className={`${card} grid gap-2`}>
-        <Field label={t("mode")}><select className={field} value={snapshot.mode} disabled={pending || phase === "unknown"}
-          onChange={(event) => void submit({ action: "set_mode", mode: event.target.value as DelegatedMode })}>
-          <option value="review">{t("review")}</option><option value="auto">{t("auto")}</option>
-        </select></Field>
+        <SendingModeField mode={snapshot.mode} requiresConfirmation={snapshot.requires_confirmation === true}
+          disabled={pending || phase === "unknown"}
+          onChange={(mode) => void submit({ action: "set_mode", mode })} />
         <div className={actions}>
           {(phase === "taken" || phase === "error" || phase === "unknown") && <button type="button" className={primary} disabled={pending}
             onClick={() => void submit({ action: "resume" })}>{t(phase === "unknown" ? "checkAndResume" : "resume")}</button>}

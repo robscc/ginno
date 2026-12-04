@@ -249,7 +249,9 @@ class DelegatedChatService:
                   "peer_label", "goal", "scope", "mode", "profile", "resources", "expires_at",
                   "revision", "draft", "question", "summary", "started", "pause_reason")
         snapshot = {key: state[key] for key in fields}
-        snapshot["phase"] = self._phase(state)
+        requires_confirmation = self._confirmation_required(state)
+        snapshot["requires_confirmation"] = requires_confirmation
+        snapshot["phase"] = self._phase(state, requires_confirmation)
         snapshot["active_turn_id"] = state["turn_id"]
         now = self.clock.now()
         wait_reason = None
@@ -269,7 +271,7 @@ class DelegatedChatService:
         return snapshot
 
     @staticmethod
-    def _phase(state):
+    def _phase(state, requires_confirmation):
         if state["terminal"] or state["paused"]:
             return state["terminal"] or "taken"
         if state["active_send"]:
@@ -279,7 +281,8 @@ class DelegatedChatService:
         if state["draft"]:
             if not state["started"]:
                 return "ready"
-            requires_review = state["mode"] == "review" or not state["opened"] or state.get("require_send_review")
+            requires_review = (requires_confirmation or state["mode"] == "review"
+                               or not state["opened"] or state.get("require_send_review"))
             return "review" if requires_review and not state["draft"]["approved"] else "settling"
         if state["turn_id"] or state["needs_turn"]:
             return "running" if state["started"] else "preparing"

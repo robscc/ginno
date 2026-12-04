@@ -121,6 +121,7 @@ class Snapshot(_Host):
     pause_reason: str | None
     pending_delivery: PendingDelivery | None
     active_turn_id: str | None = None
+    requires_confirmation: bool = False
 
 
 class _Mandates(BaseModel):

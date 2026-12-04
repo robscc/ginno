@@ -680,6 +680,11 @@
       ],
       "title": "Question"
      },
+     "requires_confirmation": {
+      "default": false,
+      "title": "Requires Confirmation",
+      "type": "boolean"
+     },
      "resources": {
       "items": {
        "type": "string"
