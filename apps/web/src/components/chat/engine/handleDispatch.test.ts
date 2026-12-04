@@ -13,6 +13,10 @@
 //      origin 门）、permission.request 与 user.question 的弹层边界、
 //      error 即时通知、turn.stopped 全量复位、notice auto_retry 原位替换、
 //      压缩镜像收尾与 turn.state 探针保镜像。
+//   ④ 归并状态契约：按 SPEC「事件重放」模式（同 ID 两次 → 一次效果；再送
+//      不同 ID → 正常生效）钉住 team.reply / subagent.status 结果卡 /
+//      turn.start task_events / team.delivered 多回执 / linked.done 合并窗。
+//      每条都经真实 handle() + 真实 reducer，夹具 ID 逐用例唯一。
 //
 // mock 范式继承 handleNotify.test.ts / handleUsage.test.ts：node 环境无 DOM，
 // 副作用出口（OS 通知 / notice 总线 / runtime fetch / steer·connect 兄弟模块）
@@ -22,7 +26,7 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 // vi.mock 提升到 import 之前，工厂不能引用顶层 const —— 全走 vi.hoisted。
 const { notifyNative } = vi.hoisted(() => ({
@@ -311,8 +315,11 @@ interface CaseSpec {
   ev?: AnyRec;
   /** ctx 种子（pre 之前应用） */
   seed?: (bag: Bag) => void;
+  /** handle 之前挂 spy（probe 经闭包读取；afterEach 的 restoreAllMocks 统一还原） */
+  setup?: () => void;
   probe: (bag: Bag) => void | Promise<void>;
 }
+let pushSpy: MockInstance<ReplyMergeWindow["push"]>;
 
 const DISPATCH_TABLE: CaseSpec[] = [
   // —— 流帧（adoptOrphanStream + mutateLive 家族）——
@@ -520,9 +527,15 @@ const DISPATCH_TABLE: CaseSpec[] = [
     probe: (b) => expect(pushNotice).toHaveBeenCalledWith("info", expect.any(String), expect.objectContaining({ dedupeKey: "worker.pending_questions-q1" })),
   },
   {
-    event: "linked.done", desc: "进 reply 合并窗（与 message.end 同窗，不直发）",
+    event: "linked.done", desc: "推进 reply 合并窗（与 message.end 同窗，不直发）",
     ev: { session_id: "s2", text: "完成" },
+    // 正向触达：必须真的推进了合并窗。只写「未直发/未进收件箱」两个负向
+    // 断言时，handler 体被清空也会全绿（2026-12-04 变异实证）。
+    setup: () => { pushSpy = vi.spyOn(ReplyMergeWindow.prototype, "push"); },
     probe: () => {
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+      expect(pushSpy).toHaveBeenCalledWith("s2", expect.objectContaining({ body: "完成" }));
+      expect(pushSpy).toHaveBeenCalledWith("s2", expect.objectContaining({ body: "完成" }));
       expect(notifyNative).not.toHaveBeenCalled(); // 30s 窗内绝不直发
       expect(pushNotice).not.toHaveBeenCalled();
     },
@@ -814,8 +827,8 @@ const DISPATCH_TABLE: CaseSpec[] = [
     ev: { message_id: "mr1", text: "回帖内容" },
     probe: (b) => {
       const m = rows(b).find((x) => x.id === "mr1");
-      expect(m).toBeTruthy();
-      expect(String(blockOf(b, "text", SID) === undefined ? "" : "")).toBe(""); // no-op（形状断言在上面）
+      expect(m).toMatchObject({ role: "assistant", teamReply: { instance_id: "" }, blocks: [{ kind: "text", text: "回帖内容" }] });
+      expect(rows(b)).toHaveLength(1);
     },
   },
 
@@ -896,6 +909,7 @@ describe("② 全事件 dispatch 触达表（注册表化重构的验收网）",
   it.each(DISPATCH_TABLE)("$event — $desc", async (c) => {
     const bag = makeBag();
     c.seed?.(bag);
+    c.setup?.();
     for (const p of c.pre ?? []) handle(bag.ctx, SID, p);
     handle(bag.ctx, SID, { event: c.event, ...(c.ev ?? {}) });
     await c.probe(bag);
@@ -1246,6 +1260,111 @@ describe("worker assignment delivery", () => {
     expect(rows(bag).map((row) => row.role)).toEqual(["user", "assistant"]);
     expect(rows(bag)[0]).toMatchObject({ id: "wake-1", blocks: [{ kind: "worker_assign", from: "Product" }] });
     expect(rows(bag)[0].blocks[0]).not.toHaveProperty("steerId");
+  });
+});
+
+// ── ④ 重放/多回执的归并状态契约 ──────────────────────────────────────────
+// 每条都走真实 handle() 入口 + 真实 reducer，模式统一为 SPEC §二「事件重放」：
+// 同 ID 两次 → 只产生一次效果；再送一条不同 ID → 正常生效（识别「把后续
+// 事件全部丢弃」的错误实现）。夹具里的事件 ID 逐条互不相同——09 模块的
+// _teamBlockedSeen 是模块级单例，跨用例复用 ID 会让「首次 blocked」变成
+// 「重复 blocked」而静默不通知（并非被测行为）。
+describe("④ 归并状态：同 ID 重放只生效一次，后续不同 ID 正常生效", () => {
+  it("team.reply：同一 message_id 重放不新增不删除，不同 message_id 各落一条", () => {
+    const bag = makeBag();
+    const replayed = { event: "team.reply", message_id: "mr-replay", text: "回帖一", instance_id: "inst-replay" };
+    handle(bag.ctx, SID, replayed);
+    const first = rows(bag)[0];
+    handle(bag.ctx, SID, replayed);
+    expect(rows(bag)).toHaveLength(1);
+    expect(rows(bag)[0]).toBe(first); // 同一对象引用：重放既没追加也没重建
+    handle(bag.ctx, SID, { event: "team.reply", message_id: "mr-next", text: "回帖二", instance_id: "inst-next" });
+    expect(rows(bag).map((m) => m.id)).toEqual(["mr-replay", "mr-next"]);
+    expect(rows(bag)[1]).toMatchObject({ role: "assistant", teamReply: { instance_id: "inst-next" } });
+    expect(rows(bag)[1].blocks).toEqual([{ kind: "text", text: "回帖二" }]);
+    // 重放在 reducer 入口早退：不落卡也不重复通知；新 ID 才再通知一次。
+    expect(pushNotice).toHaveBeenCalledTimes(2);
+  });
+
+  it("subagent.status：同一子会话的终态结果卡只落一张，另一个子会话照常落卡", () => {
+    const bag = makeBag();
+    const done = { event: "subagent.status", parent_session_id: SID, session_id: "sub-replay", status: "done", result_summary: "ok" };
+    handle(bag.ctx, SID, done);
+    handle(bag.ctx, SID, done);
+    expect(rows(bag)).toHaveLength(1);
+    expect(rows(bag)[0].blocks).toEqual([{ kind: "subagent_result", sessionId: "sub-replay", summary: "ok", error: undefined }]);
+    // 先到的结果卡同样吸收后续 status 帧（steer.absorbed 已渲染过结果卡的时序）
+    handle(bag.ctx, SID, { event: "subagent.status", parent_session_id: SID, session_id: "sub-replay", status: "done", result_summary: "改写后的摘要" });
+    expect(rows(bag)).toHaveLength(1);
+    expect(rows(bag)[0].blocks[0]).toMatchObject({ summary: "ok" });
+    handle(bag.ctx, SID, { event: "subagent.status", parent_session_id: SID, session_id: "sub-other", status: "failed", error: "炸了" });
+    expect(rows(bag)).toHaveLength(2);
+    expect(rows(bag)[1].blocks).toEqual([{ kind: "subagent_result", sessionId: "sub-other", summary: "", error: "炸了" }]);
+    expect(bag.g.notifySubagentStatus).toHaveBeenCalledTimes(4); // 侧栏行每次都换挡
+  });
+
+  it("turn.start：task_events 行按 <turn_id>-task-events 去重，下一个 turn 的事件行另起一行", () => {
+    const bag = makeBag();
+    const start = {
+      event: "turn.start", turn_id: "turn-replay", agent_id: "a1",
+      task_events: [{ task: "job-1", kind: "finished", title: "备份", exit: 0 }],
+    };
+    handle(bag.ctx, SID, start);
+    handle(bag.ctx, SID, start);
+    // 事件行 ID = <turn_id>-task-events（可去重）；live 气泡 ID 是 mid() 进程级
+    // 自增，不在契约内——按角色/turnId 定位。顺序：事件行紧贴 live 气泡之前。
+    expect(rows(bag).map((m) => [m.id, m.role])).toEqual([["turn-replay-task-events", "system"], [expect.any(String), "assistant"]]);
+    expect(rows(bag)[0]).toMatchObject({ blocks: [{ kind: "task_event", taskId: "job-1", title: "备份", exit: 0 }] });
+    expect(rows(bag)[1]).toMatchObject({ turnId: "turn-replay" });
+    handle(bag.ctx, SID, { event: "message.end", turn_id: "turn-replay" });
+    handle(bag.ctx, SID, { ...start, turn_id: "turn-next", task_events: [{ task: "job-2", kind: "finished" }] });
+    expect(rows(bag).map((m) => [m.id, m.role, m.turnId])).toEqual([
+      ["turn-replay-task-events", "system", undefined],
+      [expect.any(String), "assistant", "turn-replay"],
+      ["turn-next-task-events", "system", undefined],
+      [expect.any(String), "assistant", "turn-next"],
+    ]);
+    expect(rows(bag)[2].blocks).toEqual([{ kind: "task_event", taskId: "job-2", ev: "finished", title: "", exit: null, dur: "" }]);
+  });
+
+  it("team.delivered：多回执只保留最严重的一条，后到的 delivered 不抹掉 failed 回执", () => {
+    const bag = makeBag();
+    bag.ctx.storeRef.current[SID] = [{ id: "u-team", role: "user", blocks: [], status: "sending" }];
+    const receipt = (r: string, member: string) =>
+      ({ event: "team.delivered", receipt: r, turn_id: "team-turn", session_id: member, display_name: member });
+    handle(bag.ctx, SID, receipt("failed", "member-a"));
+    expect(rows(bag)[0]).toMatchObject({
+      status: "failed", failReason: "delivery failed", teamDelivery: { receipt: "failed", memberSessionId: "member-a" },
+    });
+    handle(bag.ctx, SID, receipt("delivered", "member-b"));
+    expect(rows(bag)).toHaveLength(1);
+    expect(rows(bag)[0]).toMatchObject({
+      id: "u-team", teamDelivery: { receipt: "failed", memberSessionId: "member-a" },
+    });
+    handle(bag.ctx, SID, receipt("failed", "member-c"));
+    expect(rows(bag)).toHaveLength(1);
+    expect(rows(bag)[0].teamDelivery).toMatchObject({ receipt: "failed", memberSessionId: "member-c" }); // 同级后到覆盖
+    handle(bag.ctx, SID, receipt("delivered", "member-b"));
+    expect(rows(bag)[0].teamDelivery).toMatchObject({ receipt: "failed", memberSessionId: "member-c" });
+    // ⚠️ 已知不一致（范围外，未修）：teamDelivery 保留最严重，但气泡 status /
+    // failReason 按**最新**回执覆盖——后到的 delivered 会抹掉失败态与重试入口
+    // （handlers/14-team-replies.ts onTeamDelivered 的 status 三元）。这里只
+    // 钉住回执归并；修复该不一致时应在此补 status 仍为 failed 的断言。
+  });
+
+  it("linked.done：推进同一个 replyMerge 窗口（与 message.end 同窗），不同目标各推进一次", () => {
+    const pushSpy = vi.spyOn(ReplyMergeWindow.prototype, "push");
+    const bag = makeBag();
+    handle(bag.ctx, SID, { event: "linked.done", session_id: "target-a", text: "A 完成" });
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(pushSpy).toHaveBeenCalledWith("target-a", expect.objectContaining({ body: "A 完成" }));
+    // linked.done 走的窗与 message.end 同一个实例：两次 push 落在同一个窗上。
+    const pushCount = pushSpy.mock.calls.length;
+    handle(bag.ctx, SID, { event: "linked.done", session_id: "target-b", text: "B 完成" });
+    expect(pushSpy.mock.calls.length).toBe(pushCount + 1);
+    expect(pushSpy.mock.calls.at(-1)?.[0]).toBe("target-b");
+    expect(pushSpy.mock.instances[0]).toBe(pushSpy.mock.instances.at(-1));
+    expect(notifyNative).not.toHaveBeenCalled(); // 窗内不直发
   });
 });
 
