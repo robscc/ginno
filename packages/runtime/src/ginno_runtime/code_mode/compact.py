@@ -12,6 +12,12 @@ Text chain (long string values): ``ansi`` -> ``progress`` -> ``dedup`` ->
 fit (``items``), else every item with clipped strings (``strings``), else both
 (``items+strings``); clipping is ``cap`` (head + tail, omitted count stated).
 
+``toon`` tier (rtk's shape gate, ``toon.py``): a list of same-shaped flat rows
+is encoded as a tab-separated TOON table — key names written once — and kept
+only when it is smaller than the JSON. Lossless first: the whole table if it
+fits; otherwise whole head+tail rows (a ``#`` line states the gap), chosen
+over the JSON ``items`` tier only when it keeps more rows.
+
 Contract:
 
 * Values that already fit are returned byte-identical: no envelope, no marker.
@@ -28,6 +34,7 @@ from __future__ import annotations
 import re
 
 from .store import encode
+from .toon import encode_rows, uniform_rows
 
 ENVELOPE_KEY = "_ginno_truncated"
 OMITTED_KEY = "_omitted"
@@ -76,13 +83,42 @@ def compact_result(value, max_bytes: int, max_chars: int = 0) -> str | None:
         out = encode({ENVELOPE_KEY: meta, "result": body})
         return out if _fits(out, max_bytes, max_chars) else None
 
+    def toon_probe(keep):
+        """TOON table for the gated shape. Whole table only when smaller than the
+        JSON (never worse); a window states the rows it kept and dropped."""
+        body, window = encode_rows(value, keys, keep)
+        if window is None and not len(body.encode()) < original_bytes:
+            return None
+        meta = {
+            "original_bytes": original_bytes,
+            "tier": "toon",
+            "methods": [*methods, "toon"],
+            "format": "toon",
+            "rows": len(value),
+            "columns": len(keys),
+        }
+        if window is not None:
+            meta.update({"kept": list(window), "omitted_rows": len(value) - sum(window), "hint": _HINT})
+        out = encode({ENVELOPE_KEY: meta, "result": body})
+        return out if _fits(out, max_bytes, max_chars) else None
+
     if methods and (out := probe(None, None, "text", prepared=value)) is not None:
         return out
     n = len(value) if isinstance(value, (list, dict)) else 0
     keeps = list(range(2, n + 1))
 
+    keys = uniform_rows(value)
+    if keys is not None:
+        if (out := toon_probe(None)) is not None:
+            return out
+    whole = None
     if isinstance(value, list) and n > 2:
         whole = _largest(keeps, lambda k: probe(k, None, "items"))
+        if keys is not None:
+            # Two lossy candidates: keep whichever keeps more whole rows.
+            tabular = _largest(keeps, toon_probe)
+            if tabular is not None and (whole is None or tabular > whole):
+                return toon_probe(tabular)
         if whole is not None and whole >= WHOLE_ITEMS_MIN:
             return probe(whole, None, "items")
     longest = max((len(s) for s in _strings(value)), default=0)

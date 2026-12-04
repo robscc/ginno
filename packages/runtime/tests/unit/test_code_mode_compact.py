@@ -191,3 +191,168 @@ def test_user_omitted_key_does_not_collide_with_the_marker():
     result = body[1]
     assert "_omitted_" in result and isinstance(result["_omitted_"], int)
     assert result.get("_omitted") == "user data" or "_omitted" not in result
+
+
+# ---------- toon tier: rtk's shape gate (gate -> encode -> compare -> keep smaller) ----------
+
+import re  # noqa: E402
+
+from ginno_runtime.code_mode.toon import encode_rows  # noqa: E402
+
+_INT = r"-?(?:0|[1-9][0-9]*)"
+_NUM = rf"{_INT}(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+
+
+def _split_cells(text):
+    """Split on the comma delimiter, but never inside a quoted token."""
+    cells, start, quoted, i = [], 0, False, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            quoted = not quoted
+        elif ch == "\\":
+            i += 1
+        elif ch == "," and not quoted:
+            cells.append(text[start:i])
+            start = i + 1
+        i += 1
+    cells.append(text[start:])
+    return cells
+
+
+def _decode_toon_table(text):
+    """Reader for the exact root tabular form compact emits: header, depth-1
+    rows, `#` lines dropped. Quoted tokens use the JSON-compatible escapes."""
+    header, *rest = text.split("\n")
+    match = re.match(r"^\[(\d+)\]\{(.*)\}:$", header)
+    assert match, header
+    keys = [json.loads(k) if k.startswith('"') else k for k in _split_cells(match.group(2))]
+    rows = []
+    for line in rest:
+        assert line.startswith("  ") and line.strip(), line
+        body = line[2:]
+        if body.startswith("#"):
+            continue
+        cells = _split_cells(body)
+        assert len(cells) == len(keys), line
+        row = {}
+        for key, cell in zip(keys, cells):
+            if cell.startswith('"'):
+                row[key] = json.loads(cell)
+            elif cell in ("true", "false", "null"):
+                row[key] = {"true": True, "false": False, "null": None}[cell]
+            elif re.match(_NUM, cell):
+                row[key] = float(cell) if any(c in cell for c in ".eE") else int(cell)
+            else:
+                row[key] = cell
+        rows.append(row)
+    assert len(rows) == int(match.group(1)), "header count must equal the rows present"
+    return rows
+
+
+def _records(count):
+    return [
+        {"path": f"src/m{i // 40:02d}/f{i:04d}.py", "line": i + 1, "ok": i % 3 != 0,
+         "note": None if i % 5 else f"note {i}"}
+        for i in range(count)
+    ]
+
+
+def test_uniform_rows_come_back_as_a_lossless_toon_table():
+    rows = _records(400)
+    raw = encode(rows)
+    assert len(raw.encode()) > BUDGET
+    out = unpack(compact_result(rows, BUDGET))
+    meta, body = out[ENVELOPE_KEY], out["result"]
+    assert meta["tier"] == "toon" and meta["methods"] == ["toon"] and meta["format"] == "toon"
+    assert (meta["rows"], meta["columns"]) == (400, 4) and "omitted_rows" not in meta
+    assert _decode_toon_table(body) == rows  # lossless: every row, every key
+    assert len(body.encode()) < len(raw.encode())  # never worse than the JSON
+
+
+def test_oversized_table_keeps_a_window_and_beats_the_json_items_tier(monkeypatch):
+    rows = [
+        {"path": f"packages/runtime/src/ginno_runtime/module_{i // 40:02d}/deeply/nested/file_{i:04d}.py",
+         "line": i + 1, "text": "import os  # a fairly long trailing comment to widen the row"}
+        for i in range(600)
+    ]
+    out = unpack(compact_result(rows, BUDGET))
+    meta, body = out[ENVELOPE_KEY], out["result"]
+    assert meta["tier"] == "toon" and meta["omitted_rows"] == 600 - sum(meta["kept"])
+    head, tail = meta["kept"]
+    assert f"  # [{meta['omitted_rows']} rows omitted]" in body
+    assert _decode_toon_table(body) == rows[:head] + rows[600 - tail:]  # whole rows, gap stated
+
+    monkeypatch.setattr(compact, "uniform_rows", lambda value: None)  # JSON ladder only
+    json_meta = unpack(compact_result(rows, BUDGET))[ENVELOPE_KEY]
+    kept_json = sum(json_meta["kept"]) if "kept" in json_meta else 0
+    assert sum(meta["kept"]) > kept_json  # same budget, more whole rows visible
+
+
+def test_toon_round_trip_keeps_scalar_types_and_quotes_only_when_required():
+    rows = [
+        {"k": "plain", "s": "has: colon", "n": "42", "b": "true", "e": "", "l": " lead", "t": "x\ty",
+         "q": 'say "hi"\\', "cjk": "中文，带逗号", "neg": "-x", "hash": "#tag", "num-like": "+1.5e3", "": "empty key"},
+        {"k": "second", "s": "a,b", "n": "-05", "b": "false", "e": "null", "l": "trail ", "t": "line\nbreak",
+         "q": "[bracket]", "cjk": "emoji 🚀 ok", "neg": "normal", "hash": "true", "num-like": "1e-6", "": "x"},
+    ]
+    text, window = encode_rows(rows, list(rows[0]))
+    assert window is None  # every row present
+    assert _decode_toon_table(text) == rows  # number-like / boolean-like / empty strings stay strings
+    header, first, second = text.split("\n")
+    assert header == '[2]{k,s,n,b,e,l,t,q,cjk,neg,hash,"num-like",""}:'
+    cells = _split_cells(first[2:])
+    assert cells[:4] == ["plain", '"has: colon"', '"42"', '"true"']
+    assert cells[4:8] == ['""', '" lead"', '"x\\ty"', '"say \\"hi\\"\\\\"']
+    assert cells[8:11] == ["中文，带逗号", '"-x"', '"#tag"']  # a fullwidth comma and CJK stay unquoted
+    assert _split_cells(second[2:])[1:4] == ['"a,b"', '"-05"', '"false"']  # an ASCII comma quotes the cell
+
+
+def test_toon_numbers_are_canonical_and_round_trip():
+    rows = [
+        {"a": 2.0, "b": 1e-6, "c": 1e21, "d": 1e-7, "e": -0.0, "f": 10 ** 30, "g": 0.1 + 0.2, "h": 1.5, "i": True, "j": None},
+        {"a": -3, "b": 1.5e18, "c": 5e-7, "d": 123.456, "e": 0, "f": -10 ** 25, "g": 1e21 - 1, "h": 100.0, "i": False, "j": None},
+    ]
+    text, _ = encode_rows(rows, list(rows[0]))
+    assert _decode_toon_table(text) == rows
+    first = _split_cells(text.split("\n")[1][2:])
+    assert first[:7] == ["2", "0.000001", "1e+21", "1e-7", "0", "1000000000000000000000000000000", "0.30000000000000004"]
+    assert first[7:] == ["1.5", "true", "null"]
+    second = _split_cells(text.split("\n")[2][2:])
+    assert second[:4] == ["-3", "1500000000000000000", "5e-7", "123.456"]  # 1.5e18 -> plain decimal, exactly representable
+    assert second[7:] == ["100", "false", "null"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [{"a": 1}],                                  # too few rows
+        [{"a": 1}, {"a": 2, "b": 3}],                # differing key sets
+        [{"a": 1}, {"a": {"x": 1}}],                 # nested value
+        [{"a": 1}, {}],                              # empty object
+        [{"a": 1}, {"a": [1, 2]}],                   # list value
+        {"a": 1},                                    # not a list
+        [{"a": 1}, {"a": 2.5}],                      # fine, but fits anyway -> byte-identical
+    ],
+)
+def test_shapes_outside_the_gate_never_use_toon(value):
+    gated = value == [{"a": 1}, {"a": 2.5}]  # the one in-shape case (fits, so untouched)
+    assert (compact.uniform_rows(value) is not None) is gated
+    assert compact_result(value, BUDGET) == encode(value)  # nothing oversized: byte-identical
+
+
+def test_oversized_non_uniform_lists_stay_on_the_json_ladder():
+    mixed_keys = [{"id": i, **({"a": "x" * 40} if i % 2 else {"b": "x" * 40})} for i in range(800)]
+    nested = [{"id": i, "tags": [i, i + 1]} for i in range(3000)]
+    for value in (mixed_keys, nested):
+        assert compact.uniform_rows(value) is None
+        assert unpack(compact_result(value, BUDGET))[ENVELOPE_KEY]["tier"] != "toon"
+
+
+def test_toon_output_is_deterministic_and_honours_the_char_budget():
+    rows = _records(400)
+    assert compact_result(rows, BUDGET) == compact_result(rows, BUDGET)
+    out = compact_result(rows, BUDGET, 3000)
+    assert out is not None and len(out) <= 3000
+    meta = json.loads(out)[ENVELOPE_KEY]
+    assert meta["tier"] == "toon" and meta["omitted_rows"] == 400 - sum(meta["kept"])
