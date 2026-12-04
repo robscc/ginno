@@ -56,17 +56,20 @@ def test_empty_names_degrade_safely() -> None:
     assert VALID.match(naming.server_prefix(""))
 
 
-def test_real_mcp_config_prefixes_are_valid() -> None:
-    """用户真实配置里的每个服务器名都要产出合法前缀。"""
-    import os
+def test_every_server_name_in_a_config_yields_a_valid_prefix(tmp_path) -> None:
+    """配置文件里的每个服务器名（含中文名）都要产出合法前缀。
 
+    样本是固定的临时文件，不读真实用户配置：原用例读 ~/.ginno/mcp/mcp.json，
+    读不到就直接 return 当通过，结果取决于跑测试的机器，CI 上恒为空跑。
+    """
     from ginno_runtime import jsonx as json
 
-    path = os.path.expanduser("~/.ginno/mcp/mcp.json")
-    try:
-        data = json.load(open(path))
-    except (OSError, json.JSONDecodeError):
-        return  # 测试机没有真实配置时跳过
+    names = ["vault", "my-server.v2", "Trello", "钉钉文档", "知识 库", "a" * 80]
+    config = tmp_path / "mcp.json"
+    config.write_text(json.dumps({"mcpServers": {n: {"command": "x"} for n in names}}), encoding="utf-8")
+
+    data = json.load(open(config))
     servers = data.get("mcpServers") or data.get("servers") or {}
+    assert sorted(servers) == sorted(names), "夹具必须覆盖全部样本名，否则下面的循环会空跑"
     for name in servers:
         assert VALID.match(naming.server_prefix(name)), name
