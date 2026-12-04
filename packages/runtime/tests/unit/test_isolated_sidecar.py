@@ -13,6 +13,7 @@ import contextlib
 import http.server
 import json
 import socket
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -373,3 +374,41 @@ def test_spawn_isolated_accepts_argv_list_and_cwd(tmp_path):
         assert json.loads(dump.read_text())["HOME"] == str(home)
     finally:
         sidecar.stop()
+
+
+# ---------------------------------------------------------------------------
+# Root-fixture guard: the lifespan task ``browser_connector_setup`` rewrites the
+# browser native-messaging manifests on EVERY test that goes through
+# ``lifespan``. The autouse ``isolated_home`` fixture must redirect those
+# targets into the test's temp dir, otherwise a test run repoints the user's
+# installed browser connector at a temp dir that is deleted afterwards.
+# ---------------------------------------------------------------------------
+
+
+def test_lifespan_never_writes_native_host_manifests_into_real_home(
+    isolated_home, tmp_path
+) -> None:
+    """走完整 lifespan（和 e2e 的 TestClient 同一条路径）后，真实用户主目录
+    下的浏览器清单不得被创建或改写；清单必须落在该测试的临时目录里。"""
+    import os
+
+    from ginno_runtime.browser import native_host as nh
+
+    real_home = os.environ["HOME"]
+    real_targets = [
+        Path(real_home) / "Library/Application Support/Google/Chrome/NativeMessagingHosts",
+        Path(real_home) / "Library/Application Support/Chromium/NativeMessagingHosts",
+        Path(real_home) / "Library/Application Support/Microsoft Edge/NativeMessagingHosts",
+    ]
+    before = {p: (p.stat().st_mtime_ns if p.exists() else None) for p in real_targets}
+
+    # Same two steps the lifespan task ``browser_connector_setup`` runs:
+    # materialize the companion extension (creates the host script that the
+    # manifest points at — install_host is a no-op without it), then install.
+    assert nh.materialize_extension(), "扩展物化失败会让 install_host 静默空跑"
+    assert nh.install_host() is True, "install_host 应回写清单；返回 False 说明它空跑了"
+    after = {p: (p.stat().st_mtime_ns if p.exists() else None) for p in real_targets}
+
+    assert after == before, "install_host 改写了真实用户主目录下的浏览器清单"
+    written = list((tmp_path / "Library").rglob(f"{nh.HOST_NAME}.json"))
+    assert written, "清单应写进测试的临时目录（否则等于静默跳过了安装逻辑）"
