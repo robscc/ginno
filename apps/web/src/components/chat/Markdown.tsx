@@ -18,6 +18,7 @@ import remarkGfm from "remark-gfm";
 import { useTranslations } from "next-intl";
 import { FileText } from "lucide-react";
 import { openLinkExternal } from "@/lib/runtime";
+import { openDelegatedLink, parseDelegatedHref } from "@/lib/delegatedReferences";
 import { splitFrontmatter, type FrontmatterEntry } from "@/lib/markdownFrontmatter";
 import { parseMarkdownFileTarget, type MarkdownFileTarget } from "@/lib/codePaths";
 import { MermaidBlock } from "./MermaidBlock";
@@ -240,6 +241,9 @@ export const Markdown = memo(function Markdown({
       return <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{children}</p>;
     },
     a({ href, children }) {
+      const delegated = parseDelegatedHref(href);
+      if (delegated) return <a href={href} className="text-violet underline underline-offset-2"
+        onClick={(event) => { event.preventDefault(); openDelegatedLink(delegated); }}>{children}</a>;
       if (onWikilink && href && href.startsWith("#wl:")) {
         const target = decodeURIComponent(href.slice(4));
         return (

@@ -15,6 +15,7 @@ import { useGinno } from "@/lib/store";
 import { ensureFileRegistered } from "@/lib/api/workspace";
 import { toolsWithUi, type McpToolUiInfo } from "@/lib/runtime";
 import { openLinkExternal } from "@/lib/api/knowledge";
+import { delegatedHref, openDelegatedLink, splitDelegatedQuotes } from "@/lib/delegatedReferences";
 import { pushNotice } from "@/lib/notice";
 import { useChatT } from "./blocks/i18n";
 import { McpAppCard } from "./McpAppCard";
@@ -620,6 +621,7 @@ export function LastwordsCard({ text }: { text: string }) {
 }
 
 export function UserBlocks({ blocks }: { blocks: Block[] }) {
+  const td = useTranslations("delegatedChat");
   const files = blocks.flatMap((block, index) => block.kind === "file" ? [{ block, index }] : []);
   const skills = blocks.flatMap((block, index) => block.kind === "skill" ? [{ block, index }] : []);
   const imgs = blocks
@@ -638,16 +640,23 @@ export function UserBlocks({ blocks }: { blocks: Block[] }) {
         // 普通文本照旧 MentionText。解析失败（未知变体）时 items 为空，
         // 走原路径——永不吞文本。
         const { rest, items } = parseWorkerQuestions(t);
+        const { text, references } = splitDelegatedQuotes(rest);
         return (
           <div key={index} data-block-idx={index}>
             {items.length > 0 && <WorkerQuestionCard items={items} />}
-            {rest.trim() && (
+            {text.trim() && (
               // break-words: pasted terminal output carries long unbroken paths —
               // without it the transcript overflows the page into horizontal scroll
               <div className="selectable min-w-0 whitespace-pre-wrap break-words">
-                <MentionText text={rest} />
+                <MentionText text={text} />
               </div>
             )}
+            {!!references.length && <ul className="mt-1 grid gap-1" aria-label={td("messageQuotes")}>
+              {references.map((address) => <li key={delegatedHref(address)}>
+                <button type="button" className="rounded bg-violet/10 px-2 py-0.5 text-xs text-violet hover:bg-violet/20"
+                  onClick={() => openDelegatedLink(address)}>{td(address.source === "result" ? "resultSource" : "messageSource")}</button>
+              </li>)}
+            </ul>}
           </div>
         );
       })}

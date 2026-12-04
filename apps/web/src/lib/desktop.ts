@@ -79,7 +79,7 @@ export interface NativeNotification {
 export function isNotifyOwnerWindow(): boolean {
   if (typeof window === "undefined") return false;
   try {
-    return window.location.pathname !== "/pin";
+    return window.location.pathname !== "/pin" && window.location.pathname !== "/delegated-view";
   } catch {
     return true;
   }

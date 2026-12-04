@@ -34,7 +34,6 @@ import {
   type AbstractIntlMessages,
   type Messages,
 } from "next-intl";
-import { getSettings, patchSettings } from "@/lib/runtime";
 import { setToolLabelsLocale } from "@/lib/toolLabels";
 import { setErrorTextLocale } from "./errorText";
 import { setUiTextLocale } from "./uiText";
@@ -263,6 +262,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   setTasksTextLocale(locale);
 
   const applyLocale = useCallback(async (v: LanguageSetting) => {
+    const { patchSettings } = await import("@/lib/runtime");
     await patchSettings({ language: v });
     savedRevision.current += 1;
     try {
@@ -290,7 +290,9 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     const revision = savedRevision.current;
-    getSettings()
+    // The API reads the effective locale from this module. Load it on mount
+    // so a direct entry into a secondary window can initialize either first.
+    void import("@/lib/runtime").then(({ getSettings }) => getSettings())
       .then((s) => {
         if (cancelled || savedRevision.current !== revision || s.parseError !== undefined) return;
         const v = normalizeLanguageSetting(s.language);

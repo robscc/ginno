@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowDownUp } from "lucide-react";
 import { useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
@@ -57,6 +57,7 @@ export function TopBar({
   compacting,
   usage,
   context,
+  delegated,
 }: {
   session: SessionMeta | null;
   agent: AgentConfig | null;
@@ -65,6 +66,7 @@ export function TopBar({
   compacting?: boolean;
   usage?: SessionUsage | null;
   context?: ContextState | null;
+  delegated?: ReactNode;
 }) {
   const g = useGinno();
   const tr = useTranslations("shell");
@@ -74,7 +76,7 @@ export function TopBar({
 
 
   return (
-    <header className="flex min-h-14 min-w-0 shrink-0 select-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-5 py-1.5">
+    <header data-session-topbar className="flex min-h-14 min-w-0 shrink-0 select-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-5 py-1.5">
       <div className="flex min-w-[min(100%,12rem)] flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
         {/* 身份区(topbar-unification.md §2.4):agent 纯图标、标题左侧,名称进
             tooltip——侧栏行同款「图标+颜色」识别,让出的宽度全给标题。 */}
@@ -114,6 +116,8 @@ export function TopBar({
           <ContextFoldersChip session={session} />
 
           <LinkedSessionsChip session={session} />
+
+          {delegated}
 
           {/* ⭕ 上下文占用圆环：最近一次调用的 prompt / 模型窗口。 */}
           <ContextActivityButton key={session.id} sessionId={session.id} context={context} />

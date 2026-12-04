@@ -54,6 +54,7 @@ export interface DelegatedEvent {
   send_key?: string;
   status?: string;
   evidence?: string[];
+  source_message_id?: string;
 }
 
 export const delegatedPhases = [
@@ -98,6 +99,7 @@ export type DelegatedAction =
   | { action: "start" | "approve"; draft_id: string; text: string }
   | { action: "edit"; draft_id: string; text: string }
   | { action: "guide"; text: string }
+  | { action: "guide_from_session"; text: string; source_message_id: string }
   | { action: "regenerate"; draft_id?: string }
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
   | { action: "set_mode"; mode: DelegatedMode }

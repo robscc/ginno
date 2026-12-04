@@ -32,6 +32,7 @@ FILE_TEXT = "review=16:00; room=竹厅"
 class ControlledModel:
     def __init__(self):
         self.inputs = []
+        self.owner_inputs = []
         self.at_first_reply = threading.Event()
         self.allow_first_reply = threading.Event()
 
@@ -39,11 +40,18 @@ class ControlledModel:
         try:
             data = json.loads(body["messages"][-1]["content"])
         except (TypeError, ValueError):
+            self.owner_inputs.append(body["messages"])
+            user = body["messages"][-1]["content"]
+            if isinstance(user, str) and "[delegated-source]" in user:
+                link = re.search(r"\[delegated-source\]\(([^)]+)\)", user)
+                return {"content": f"建议改约 15:00。 [查看原话]({link[1]})"}
             return {"content": HISTORY}
         if not isinstance(data, dict) or "incoming" not in data:
             return {"content": HISTORY}
         self.inputs.append(data)
         incoming = data["incoming"]
+        if data.get("owner_requested_followup"):
+            return {"content": json.dumps({"action": "reply", "text": "方便改到 15:00 吗？"})}
         if data["opening"]:
             text = OPENING
         elif not data["local_reads"]:
@@ -136,7 +144,8 @@ def delegated_app(tmp_path, monkeypatch, request):
                                         else {"width": 1440, "height": 960}, has_touch=mobile, is_mobile=mobile)
                 page.add_init_script("localStorage.setItem('ginno.language', 'en')")
                 capture_socket(page)
-                yield SimpleNamespace(page=page, port=port, sid=sid, model=model, agenda=agenda, db=shim_db)
+                yield SimpleNamespace(page=page, port=port, sid=sid, model=model, agenda=agenda,
+                                      workspace=workspace, db=shim_db)
                 browser.close()
         finally:
             model.allow_first_reply.set()
@@ -201,12 +210,25 @@ def start_session(app, with_history=False):
         expect(app.page.get_by_text(HISTORY, exact=True)).to_be_visible(timeout=12_000)
 
 
+def open_delegations(page):
+    from playwright.sync_api import expect
+
+    page.locator("[data-session-topbar]").get_by_role("button", name=re.compile(r"^Delegated chats(?: ·|$)")).click()
+    panel = page.get_by_role("complementary", name="Delegated chats", exact=True)
+    expect(panel).to_be_visible()
+    return panel
+
+
+def open_creation(page):
+    open_delegations(page).get_by_role("button", name="Delegate a chat", exact=True).click()
+    return page.get_by_role("complementary", name="Delegate a chat", exact=True)
+
+
 def prepare(app, mode, *, with_file=False):
     from playwright.sync_api import expect
 
     page = app.page
-    page.get_by_role("button", name="Delegate a chat").click()
-    panel = page.get_by_role("complementary", name="Delegate a chat")
+    panel = open_creation(page)
     panel.get_by_label("Contact and sending account").select_option(label="王宁 · 演示账号 · mock")
     panel.get_by_label("Goal and completion criteria").fill("Confirm review time and room")
     panel.get_by_label("What Ginno may discuss or promise").fill("Only scheduling")
@@ -304,7 +326,7 @@ def test_real_browser_batches_and_replays_delegated_chat(delegated_app, mode):
     assert _db(app, "SELECT MAX(cursor) FROM acks") == [(7,)]
     action(app, panel.get_by_role("button", name="Take over"), "take_over")
     start_session(app)
-    app.page.get_by_role("button", name="Listen in").click()
+    open_delegations(app.page).get_by_role("button", name=re.compile("王宁")).click()
     panel = app.page.get_by_role("complementary", name="Chat with 王宁")
     expect(panel.get_by_text("You took over", exact=True)).to_be_visible()
     external = panel.get_by_role("region", name="External conversation")
@@ -349,10 +371,10 @@ def test_mobile_can_verify_unknown_after_end_without_resending(delegated_app):
     panel.get_by_role("button", name="End delegation").click()
     _, ended = action(app, panel.get_by_role("button", name="Confirm end"), "end")
     assert ended["phase"] == "finished" and ended["pending_delivery"] == open_delivery["pending_delivery"]
-    panel.get_by_role("button", name="Back to chat").click()
+    panel.get_by_role("button", name="Close delegated chats").click()
     expect(panel).to_have_count(0)
     start_session(app)
-    app.page.get_by_role("button", name="Verify sending status").click()
+    open_delegations(app.page).get_by_role("region", name="Needs attention").get_by_role("button", name=re.compile("王宁")).click()
     verify = panel.get_by_role("region", name="Verify sending status")
     expect(verify.get_by_text(OPENING, exact=True)).to_be_visible()
     payload, resolved = action(app, verify.get_by_role("button", name="I verified it was sent"),
@@ -366,7 +388,7 @@ def test_mobile_can_verify_unknown_after_end_without_resending(delegated_app):
     expect(panel.get_by_text("Sent · verified by you", exact=True)).to_be_visible()
     expect(panel.get_by_text("Sent · shim accepted", exact=True)).to_have_count(0)
     assert submits(app) == [submit]
-    panel.get_by_role("button", name="Back to chat").click()
+    panel.get_by_role("button", name="Close delegated chats").click()
     _, repeated = prepare(app, "review")
     assert repeated != mid and submits(app) == [submit]
 
@@ -377,8 +399,7 @@ def test_delegated_chat_discovers_recent_and_searches_contacts(delegated_app):
 
     app = delegated_app
     start_session(app)
-    app.page.get_by_role("button", name="Delegate a chat").click()
-    panel = app.page.get_by_role("complementary", name="Delegate a chat")
+    panel = open_creation(app.page)
     draft = panel.get_by_role("button", name="Draft first message")
     expect(draft).to_be_disabled()
     panel.get_by_role("button", name="Recent chats").click()
@@ -412,3 +433,84 @@ def test_delegated_chat_discovers_recent_and_searches_contacts(delegated_app):
     expect(conversation.get_by_text(OPENING, exact=True)).to_be_visible(timeout=12_000)
     expect(conversation.locator('[data-delegated-bubble="candidate"]').get_by_text("Reply process", exact=True)).to_be_visible()
     assert submits(app) == []
+
+
+def test_session_delegation_quote_and_private_guidance_from_a_separate_window(delegated_app):
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    page = app.page
+    page.set_viewport_size({"width": 1740, "height": 960})
+    other = harness._api(app.port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(app.workspace), "title": "An unrelated session",
+    })["id"]
+    start_session(app)
+    panel, mid = prepare(app, "auto", with_file=True)
+    action(app, panel.get_by_role("button", name="Start with this exact message"), "start")
+    wait_state(app, lambda state: state["phase"] == "waiting", mid)
+    assert len(submits(app)) == 1
+    header = page.locator("[data-session-topbar]")
+    toolbar = header.get_by_role("button", name="Delegated chats", exact=True)
+    expect(toolbar).to_have_attribute("aria-expanded", "true")
+    expect(page.locator("[data-chat-scroll]").get_by_text(OPENING, exact=True)).to_have_count(0)
+    composer = page.locator("[data-composer] textarea")
+    composer.fill("Can we move the review to 15:00?")
+    with page.expect_popup() as event:
+        panel.get_by_role("button", name="Open in a separate window").click()
+    child = event.value
+    independent = child.get_by_role("complementary", name="Chat with 王宁")
+    expect(independent.get_by_text(OPENING, exact=True)).to_be_visible()
+    expect(independent.get_by_text("Owning session · Existing review conversation")).to_be_visible()
+    page.get_by_role("button", name=re.compile("An unrelated session")).click()
+    expect(header.get_by_role("heading", name="An unrelated session")).to_be_visible()
+    composer.fill("Keep this other draft")
+    expect(independent.get_by_role("heading", name="Chat with 王宁")).to_be_visible()
+    independent.get_by_role("button", name="Quote in owning session").click()
+    expect(header.get_by_role("heading", name="Existing review conversation")).to_be_visible()
+    quotes = page.get_by_role("list", name="Pending delegated quotes")
+    expect(quotes.get_by_text(OPENING, exact=True)).to_be_visible()
+    expect(composer).to_be_focused()
+    expect(composer).to_have_value("Can we move the review to 15:00?")
+    assert len(submits(app)) == 1
+    composer.press("Enter")
+    answer = page.get_by_text("建议改约 15:00。", exact=False)
+    expect(answer).to_be_visible(timeout=12_000)
+    payload = app.model.owner_inputs[-1]
+    assert any("Delegated-chat references explicitly selected" in str(message["content"]) and OPENING in str(message["content"])
+               for message in payload[:-1])
+    assert OPENING not in payload[-1]["content"] and mid in payload[-1]["content"]
+    expect(quotes).to_have_count(0)
+    page.get_by_role("link", name="查看原话").click()
+    expect(panel.locator('[data-delegated-bubble="assistant"]').first).to_be_focused()
+    panel.get_by_role("button", name="Close delegated chats").click()
+    reply = answer.locator("xpath=ancestor::div[contains(@class, 'group/delegated-message')][1]")
+    reply.hover()
+    reply.get_by_role("button", name="Use in delegation").click()
+    dialog = page.get_by_role("dialog", name="Use in delegation")
+    expect(dialog.get_by_label("Which delegation should use this?")).to_have_value(mid)
+    dialog.get_by_role("textbox", name="Private guidance for Ginno").fill("改约周五 15:00，内部复核信息只供 Ginno。")
+    applied, _ = action(app, dialog.get_by_role("button", name="Draft with this guidance"), "guide_from_session")
+    assert applied["source_message_id"]
+    revised = wait_state(app, lambda state: state["phase"] == "review", mid)
+    assert revised["mode"] == "auto" and revised["draft"]["text"] == "方便改到 15:00 吗？"
+    expect(independent.get_by_text("方便改到 15:00 吗？", exact=True)).to_be_visible()
+    assert len(submits(app)) == 1
+    action(app, panel.get_by_role("button", name="Approve this exact draft"), "approve")
+    wait_state(app, lambda state: state["phase"] == "waiting", mid)
+    assert [row[2] for row in submits(app)] == [OPENING, "方便改到 15:00 吗？"]
+    panel.get_by_role("button", name="Close delegated chats").click()
+    page.evaluate("id => window.__ginnoOpenSession(id)", other)
+    expect(header.get_by_role("heading", name="An unrelated session")).to_be_visible()
+    expect(composer).to_have_value("Keep this other draft")
+    expect(page.locator("[data-chat-scroll]").get_by_text(OPENING)).to_have_count(0)
+    expect(quotes).to_have_count(0)
+
+    open_session(page, app.port, other)
+    wait_for_session_socket(page, other, require_turn_state=True)
+    expect(header.get_by_role("heading", name="An unrelated session")).to_be_visible()
+    independent.get_by_role("button", name="Back to owning session").click()
+    expect(header.get_by_role("heading", name="Existing review conversation")).to_be_visible()
+    expect(panel.get_by_text("方便改到 15:00 吗？", exact=True)).to_be_visible()
+    expect(reply.get_by_role("button", name="View chat with 王宁")).to_be_visible()
+    expect(independent.get_by_role("heading", name="Chat with 王宁")).to_be_visible()
+    assert len(submits(app)) == 2

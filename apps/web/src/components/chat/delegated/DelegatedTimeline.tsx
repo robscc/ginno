@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import type { DelegatedEvent, DelegatedSnapshot } from "@/lib/api/delegatedChat";
+import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
 import { parseDelegatedTool, projectDelegatedTimeline } from "./timeline";
 
 const plain = "whitespace-pre-wrap break-words [overflow-wrap:anywhere]";
@@ -56,7 +57,9 @@ function Process({ events, byRef, showEmpty = false }: {
   </details>;
 }
 
-export function DelegatedTimeline({ snapshot, candidate }: { snapshot: DelegatedSnapshot; candidate?: ReactNode }) {
+export function DelegatedTimeline({ snapshot, candidate, onQuote }: {
+  snapshot: DelegatedSnapshot; candidate?: ReactNode; onQuote: (address: DelegatedAddress) => void;
+}) {
   const t = useTranslations("delegatedChat");
   const active = snapshot.phase === "preparing" || snapshot.phase === "running";
   const { external, local, byRef, replies, current } = projectDelegatedTimeline(snapshot.events,
@@ -70,7 +73,8 @@ export function DelegatedTimeline({ snapshot, candidate }: { snapshot: Delegated
           const ai = event.kind === "outgoing";
           const author = ai ? t("aiSender") : incoming ? snapshot.peer_label : t("event.self");
           const decoration = incoming ? "mr-auto rounded-tl-md" : "ml-auto rounded-tr-md";
-          return <li key={event.seq} data-delegated-bubble={ai ? "assistant" : incoming ? "peer" : "self"}
+          return <li key={event.seq} tabIndex={-1} data-delegated-source={event.seq}
+            data-delegated-bubble={ai ? "assistant" : incoming ? "peer" : "self"}
             className={ai ? assistant : `${decoration} w-fit max-w-[88%] min-w-0 rounded-2xl bg-card2 px-3 py-2.5`}>
             <p className="flex flex-wrap items-baseline gap-x-2 text-xs font-medium text-muted">
               {author}
@@ -78,6 +82,10 @@ export function DelegatedTimeline({ snapshot, candidate }: { snapshot: Delegated
             </p>
             <p className={`${plain} mt-0.5 text-sm text-txt`}>{event.text}</p>
             {ai && <Process events={replies.get(event.seq) ?? []} byRef={byRef} showEmpty />}
+            <button type="button" className="mt-1 text-xs text-violet hover:underline" onClick={() => {
+              const source = delegatedSource(snapshot, event.seq);
+              if (source) onQuote(source);
+            }}>{t("quoteToSession")}</button>
           </li>;
         })}
         {(candidate || active) && <li className={assistant} data-delegated-bubble="candidate">

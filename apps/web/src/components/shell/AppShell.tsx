@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { GoalEditor } from "@/components/shell/GoalChip";
 import { pushNotice } from "@/lib/notice";
-import { useGinno, LAST_SESSION_KEY } from "@/lib/store";
+import { GinnoProvider, useGinno, LAST_SESSION_KEY } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import { SettingsCorruptBanner } from "@/components/settings/SettingsCorruptBanner";
 import { filterByText } from "@/lib/sessionTextFilter";
@@ -15,6 +15,10 @@ import { watchTheme } from "@/lib/themeInit";
 import { TopBar } from "@/components/shell/TopBar";
 import { SessionSearchModal } from "@/components/shell/SessionSearchModal";
 import { ChatStream } from "@/components/chat/ChatStream";
+import { DelegatedLauncher, DelegatedPanel } from "@/components/chat/delegated/DelegatedChat";
+import { useDelegatedWorkspace } from "@/components/chat/delegated/useDelegatedWorkspace";
+import delegatedStyles from "@/components/chat/delegated/delegated.module.css";
+import { DELEGATED_VIEW } from "@/lib/delegatedReferences";
 import { RunSubSessionView } from "@/components/chat/RunSubSessionView";
 import { ScheduleRunView } from "@/components/chat/ScheduleRunView";
 import { FileViewer } from "@/components/chat/FileViewer";
@@ -46,6 +50,12 @@ const ARCHIVED_OPEN_KEY = "ginno-sidebar-archived-open";
 const GROUP_VIEW_KEY = "ginno-sidebar-group-view";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  if (pathname === DELEGATED_VIEW) return <>{children}</>;
+  return <GinnoProvider><WorkspaceShell>{children}</WorkspaceShell></GinnoProvider>;
+}
+
+function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const g = useGinno();
   // shell 域文案（侧栏项目列表/导航按钮/窗口控件提示/菜单/空态引导）
   const t = useTranslations("shell");
@@ -291,6 +301,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   } = useShellActivity(g, router, pathname, openSession);
 
   const onWorkspace = pathname === "/";
+  const [delegatedConnected, setDelegatedConnected] = useState(false);
+  const delegated = useDelegatedWorkspace({
+    session: pathname === "/pin" ? null : session,
+    sessions: g.sessions, ready: g.ready,
+    visible: onWorkspace && narrowPane === "chat" && !g.activeRunId && !g.activeScheduleRunId,
+    connected: delegatedConnected, selectSession: openSession,
+  });
   const onSettings = pathname.startsWith("/settings");
   const onKb = pathname.startsWith("/kb");
   const onInstincts = pathname.startsWith("/instincts");
@@ -763,22 +780,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 compacting={compactingIds.has(session.id)}
                 usage={usage}
                 context={contextState}
+                delegated={<DelegatedLauncher surface={delegated.surface} />}
               />
             )}
-            <ChatStream
-              session={session}
-              onUsageChange={(turn) =>
-                setUsageDelta((d) => ({
-                  input_tokens: (d?.input_tokens ?? 0) + turn.input_tokens,
-                  output_tokens: (d?.output_tokens ?? 0) + turn.output_tokens,
-                  cache_read_tokens: (d?.cache_read_tokens ?? 0) + turn.cache_read_tokens,
-                  cache_creation_tokens: (d?.cache_creation_tokens ?? 0) + turn.cache_creation_tokens,
-                  calls: (d?.calls ?? 0) + 1,
-                }))
-              }
-              onContextChange={setContextState}
-              onOpenGoal={() => setGoalSessionModal(true)}
-            />
+            <div className={`${delegatedStyles.layout} relative flex min-h-0 min-w-0 flex-1`}>
+              <div className={`${delegated.surface.target ? delegatedStyles.covered : ""} flex min-h-0 min-w-0 flex-1`}>
+                <ChatStream
+                  session={session}
+                  onUsageChange={(turn) =>
+                    setUsageDelta((d) => ({
+                      input_tokens: (d?.input_tokens ?? 0) + turn.input_tokens,
+                      output_tokens: (d?.output_tokens ?? 0) + turn.output_tokens,
+                      cache_read_tokens: (d?.cache_read_tokens ?? 0) + turn.cache_read_tokens,
+                      cache_creation_tokens: (d?.cache_creation_tokens ?? 0) + turn.cache_creation_tokens,
+                      calls: (d?.calls ?? 0) + 1,
+                    }))
+                  }
+                  onContextChange={setContextState}
+                  onOpenGoal={() => setGoalSessionModal(true)}
+                  delegated={delegated}
+                  onSocketLive={setDelegatedConnected}
+                />
+              </div>
+              <DelegatedPanel surface={delegated.surface} ownerTitle={session?.title ?? ""} onQuote={delegated.quote} />
+            </div>
           </div>
           {/* run 视图：workflow 运行的中央回看区（RunSubSessionView 自取数据） */}
           {g.activeRunId && onWorkspace && (
