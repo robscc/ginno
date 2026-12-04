@@ -136,10 +136,32 @@ def as_fake_model(model_or_scripts: Any) -> ScriptedChatModel:
 # --------------------------------------------------------------------------- #
 # Isolation
 # --------------------------------------------------------------------------- #
+def _redirect_native_host_dirs(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Point native_host's ``~/`` manifest targets at ``root`` (see isolated_home)."""
+    from ginno_runtime.browser import native_host as nh
+
+    def _under(path: Path) -> Path:
+        return root / path.expanduser().relative_to(Path.home())
+
+    monkeypatch.setattr(nh, "_MAC_HOST_DIRS", [_under(d) for d in nh._MAC_HOST_DIRS])
+    monkeypatch.setattr(nh, "_LINUX_HOST_DIRS", [_under(d) for d in nh._LINUX_HOST_DIRS])
+
+
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point $GINNO_HOME at a fresh temp dir and reset server globals per test."""
     monkeypatch.setenv("GINNO_HOME", str(tmp_path))
+    # Keep the browser native-messaging manifests inside the test's temp dir.
+    # ``install_host()`` runs from the lifespan task ``browser_connector_setup``,
+    # so EVERY test that goes through ``lifespan`` (TestClient / in-process
+    # server / spawned sidecar alike) rewrites these manifests. Their targets
+    # are ``~/Library/Application Support/*/NativeMessagingHosts`` expanded via
+    # ``Path.expanduser`` — i.e. the REAL user home, not ``$GINNO_HOME``. Left
+    # alone, a test run repoints the user's installed browser connector at a
+    # temp dir that is deleted afterwards. Redirect the module-level targets to
+    # this test's temp dir; the install logic itself is untouched, so tests
+    # that assert on it (test_browser_connectors) keep their coverage.
+    _redirect_native_host_dirs(monkeypatch, tmp_path)
     # Pin the "auto" locale resolution away from the dev machine (a zh-region
     # macOS flips the product default to zh-CN while the suite asserts the en
     # variants). Tests that exercise auto→zh or a settings/env language patch
