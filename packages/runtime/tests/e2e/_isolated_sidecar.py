@@ -67,6 +67,11 @@ def build_isolated_env(
     """
     source = os.environ if base_env is None else base_env
     env = {k: v for k, v in source.items() if not k.startswith(_STRIPPED_ENV_PREFIXES)}
+    # 剧本类变量（GINNO_FAKE_LLM_*，不含开关本身）是测试夹具经 os.environ 传给
+    # 假模型的输入（monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", …)），必须透传——
+    # 46 个借用方都靠这条约定驱动 ask_user / 审批 / knowledge 等剧本；
+    # 开关 GINNO_FAKE_LLM 仍只由 extra_env 显式给出，不从环境继承。
+    env.update({k: v for k, v in source.items() if k.startswith("GINNO_FAKE_LLM_")})
     env.update({
         "HOME": str(home),
         "GINNO_HOME": str(home),

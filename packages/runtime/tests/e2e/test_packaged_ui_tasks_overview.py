@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 import urllib.request
 from pathlib import Path
 
@@ -106,7 +107,9 @@ def _api(port: int, method: str, path: str, body: dict | None = None):
         return json.loads(r.read().decode()) if r.status != 204 else {}
 
 
-def _spawn(tmp_path: Path, *, port: int | None = None, fake_llm: bool = True) -> iso.IsolatedSidecar:
+def _spawn_isolated(
+    tmp_path: Path, *, port: int | None = None, fake_llm: bool = True,
+) -> iso.IsolatedSidecar:
     """起隔离 sidecar（packaged bundle 或源码），端口缺省向内核要空闲口。
 
     HOME 与 GINNO_HOME 同指 tmp_path（公共夹具 _isolated_sidecar）：与根
@@ -127,8 +130,53 @@ def _spawn(tmp_path: Path, *, port: int | None = None, fake_llm: bool = True) ->
     )
 
 
-def _stop(sidecar: iso.IsolatedSidecar) -> None:
-    sidecar.stop()
+# ---- 向后兼容层 -------------------------------------------------------------
+# 46 个 packaged e2e 文件 `from test_packaged_ui_tasks_overview import _free_port,
+# _spawn, _stop, _wait_health` 并按旧形状使用（`proc, log = _spawn(tmp, port)`、
+# `_stop(proc, log)`）。这些名字、签名与返回形状必须保留；实现全部转到隔离
+# 夹具上，于是借用方不改一行也拿到 HOME 隔离与空闲端口。
+
+_BY_PID: dict[int, iso.IsolatedSidecar] = {}
+
+
+def _free_port() -> int:
+    return iso.free_port()
+
+
+def _wait_health(port: int, timeout: float = 60) -> None:
+    """旧签名：只凭端口轮询 /api/health（借用方还没有 proc 可查早退）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if _api(port, "GET", "/api/health").get("ok"):
+                return
+        except Exception:
+            pass
+        time.sleep(0.25)
+    raise AssertionError(f"runtime on :{port} did not become healthy in {timeout}s")
+
+
+def _spawn(tmp_path: Path, port: int | None = None, *, fake_llm: bool = True):
+    """旧签名：返回 ``(proc, err_log)``，供按元组解包的借用方使用。"""
+    sidecar = _spawn_isolated(tmp_path, port=port, fake_llm=fake_llm)
+    _BY_PID[sidecar.proc.pid] = sidecar
+    return sidecar.proc, sidecar.err_log
+
+
+def _stop(target, err_log=None) -> None:
+    """接受 IsolatedSidecar（本文件用例）或旧形状的 ``(proc, err_log)``（借用方）。"""
+    if isinstance(target, iso.IsolatedSidecar):
+        target.stop()
+        return
+    sidecar = _BY_PID.pop(target.pid, None)
+    if sidecar is not None:
+        sidecar.stop()
+        return
+    target.terminate()
+    try:
+        target.wait(timeout=5)
+    except Exception:
+        target.kill()
 
 
 def _open_running_tab(page) -> None:
@@ -169,7 +217,7 @@ def _is_stop_url(r) -> bool:
 def test_packaged_ui_tasks_overview_pause_schedule(tmp_path):
     """调度暂停：UI 停止 → 请求体正确 → 服务端任务 enabled=false。"""
     _require_runtime()
-    sidecar = _spawn(tmp_path)
+    sidecar = _spawn_isolated(tmp_path)
     port = sidecar.port
     try:
         sidecar.wait_health()
@@ -239,7 +287,7 @@ def test_packaged_ui_tasks_overview_pause_schedule(tmp_path):
 def test_packaged_ui_tasks_overview_cancel_plan(tmp_path):
     """清单取消：UI 取消 → 请求体带 session_id → 服务端 plan=cancelled。"""
     _require_runtime()
-    sidecar = _spawn(tmp_path)
+    sidecar = _spawn_isolated(tmp_path)
     port = sidecar.port
     try:
         sidecar.wait_health()
