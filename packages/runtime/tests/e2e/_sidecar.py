@@ -24,17 +24,20 @@ _TERM_GRACE_S = 5.0
 _SPAWNED: set[subprocess.Popen] = set()
 
 
-def spawn_sidecar(bin_path: str, env: dict, err=None) -> subprocess.Popen:
+def spawn_sidecar(bin_path, env: dict, err=None, cwd=None) -> subprocess.Popen:
     """独立进程组启动 packaged sidecar（``setsid`` 语义）。
 
     进程组是 stop_sidecar 能连子进程一起强拆的前提；Popen 默认同组，
-    killpg 会误伤 pytest 自己。
+    killpg 会误伤 pytest 自己。``bin_path`` 可为 str 或 argv 列表（源码模式
+    ``uv run …``）；``cwd`` 缺省继承当前进程，与旧行为一致。
     """
+    argv = list(bin_path) if isinstance(bin_path, (list, tuple)) else [str(bin_path)]
     proc = subprocess.Popen(
-        [str(bin_path)],
+        argv,
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=err if err is not None else subprocess.DEVNULL,
+        cwd=cwd,
         start_new_session=True,
     )
     _SPAWNED.add(proc)

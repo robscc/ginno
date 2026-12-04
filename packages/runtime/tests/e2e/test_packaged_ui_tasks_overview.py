@@ -30,13 +30,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import socket
-import subprocess
-import time
 import urllib.request
 from pathlib import Path
 
-import _sidecar as sc
+import _isolated_sidecar as iso
 import pytest
 
 pytestmark = pytest.mark.e2e
@@ -81,25 +78,6 @@ def _require_runtime():
         _skip_or_fail("packaged sidecar not built (run `make runtime`)")
 
 
-def _free_port() -> int:
-    """隔离端口：向内核要一个当前空闲的 ephemeral port，绝不硬编码。"""
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-def _wait_health(port: int, timeout: float = 60) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as r:
-                if r.status == 200:
-                    return
-        except Exception:
-            time.sleep(0.4)
-    raise RuntimeError(f"sidecar on :{port} did not become healthy in {timeout}s")
 
 
 def _settings() -> dict:
@@ -128,35 +106,29 @@ def _api(port: int, method: str, path: str, body: dict | None = None):
         return json.loads(r.read().decode()) if r.status != 204 else {}
 
 
-def _spawn(tmp_path: Path, port: int, *, fake_llm: bool = True):
-    """起 sidecar（packaged bundle 或源码），返回 (proc, stderr 日志句柄)。
+def _spawn(tmp_path: Path, *, port: int | None = None, fake_llm: bool = True) -> iso.IsolatedSidecar:
+    """起隔离 sidecar（packaged bundle 或源码），端口缺省向内核要空闲口。
 
-    GINNO_HOME 直接用 tmp_path——与根 conftest 的 isolated_home 同一目录，
-    测试进程内 plan_store 写盘 = sidecar 读盘，天然同源。
+    HOME 与 GINNO_HOME 同指 tmp_path（公共夹具 _isolated_sidecar）：与根
+    conftest 的 isolated_home 同一目录，测试进程内 plan_store 写盘 = sidecar
+    读盘；install_host() 等按 ~/ 展开的写入也只落在 tmp_path。就绪等待用
+    iso.wait_health——子进程早退立即失败并附 stderr 末尾。
     """
     (tmp_path / "settings.json").write_text(json.dumps(_settings()), encoding="utf-8")
-    env = dict(os.environ, GINNO_HOME=str(tmp_path), GINNO_RUNTIME_PORT=str(port))
-    if fake_llm:
-        env["GINNO_FAKE_LLM"] = "1"
-    else:
-        env.pop("GINNO_FAKE_LLM", None)
-    err_log = (tmp_path / "sidecar-stderr.log").open("wb")
+    extra = {"GINNO_FAKE_LLM": "1"} if fake_llm else {}
     if RUNTIME_MODE == "source":
-        proc = subprocess.Popen(
-            ["uv", "run", "--no-sync", "ginno-runtime"],
-            cwd=str(_REPO), env=env,
-            stdout=subprocess.DEVNULL, stderr=err_log,
-            start_new_session=True,
+        return iso.spawn_isolated(
+            tmp_path, ["uv", "run", "--no-sync", "ginno-runtime"], port=port,
+            extra_env=extra, err_log=tmp_path / "sidecar-stderr.log", cwd=str(_REPO),
         )
-        return proc, err_log
-    return sc.spawn_sidecar(str(RUNTIME_BIN), env, err=err_log), err_log
+    return iso.spawn_isolated(
+        tmp_path, str(RUNTIME_BIN), port=port, extra_env=extra,
+        err_log=tmp_path / "sidecar-stderr.log",
+    )
 
 
-def _stop(proc, err_log) -> None:
-    try:
-        sc.stop_sidecar(proc)
-    finally:
-        err_log.close()
+def _stop(sidecar: iso.IsolatedSidecar) -> None:
+    sidecar.stop()
 
 
 def _open_running_tab(page) -> None:
@@ -197,10 +169,10 @@ def _is_stop_url(r) -> bool:
 def test_packaged_ui_tasks_overview_pause_schedule(tmp_path):
     """调度暂停：UI 停止 → 请求体正确 → 服务端任务 enabled=false。"""
     _require_runtime()
-    port = _free_port()
-    proc, err_log = _spawn(tmp_path, port)
+    sidecar = _spawn(tmp_path)
+    port = sidecar.port
     try:
-        _wait_health(port)
+        sidecar.wait_health()
         # interval 60min：next fire 在一小时外，测试生命周期内绝不真的触发
         # （daily 08:30 这类会撞 catch-up 补跑窗口，制造噪音）。
         task = _api(port, "POST", "/api/schedule/tasks", {
@@ -261,16 +233,16 @@ def test_packaged_ui_tasks_overview_pause_schedule(tmp_path):
         assert not mine.get("next_run_at"), mine
         assert sched["enabled"] is True, "任务级暂停不得误关全局调度"
     finally:
-        _stop(proc, err_log)
+        _stop(sidecar)
 
 
 def test_packaged_ui_tasks_overview_cancel_plan(tmp_path):
     """清单取消：UI 取消 → 请求体带 session_id → 服务端 plan=cancelled。"""
     _require_runtime()
-    port = _free_port()
-    proc, err_log = _spawn(tmp_path, port)
+    sidecar = _spawn(tmp_path)
+    port = sidecar.port
     try:
-        _wait_health(port)
+        sidecar.wait_health()
         sess = _api(port, "POST", "/api/sessions", {
             "project_slug": SLUG,
             "workspace": str(tmp_path / "ws"),
@@ -339,4 +311,4 @@ def test_packaged_ui_tasks_overview_cancel_plan(tmp_path):
         assert p.get("status") == "cancelled", p
         assert all(it["status"] == "stopped" for it in p.get("items") or []), p
     finally:
-        _stop(proc, err_log)
+        _stop(sidecar)
