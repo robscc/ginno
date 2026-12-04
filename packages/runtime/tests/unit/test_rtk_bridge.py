@@ -72,8 +72,6 @@ def rtk_installed(monkeypatch):
         "gh pr list",
         "gh pr status",
         # 2026-11-07 rtk 1.1.0 实测加白（见 _RTK_WHITELIST 注释的逐条结论）
-        "rg TODO src",
-        "rg --pcre2 '(a)\\1' .",
         "find . -name '*.py'",
         "diff a.txt b.txt",
         "diff -u a.txt b.txt",
@@ -100,10 +98,12 @@ def test_rewrite_whitelisted_commands(rtk_installed, cmd):
         "test -d /tmp && echo y",
         "read -r line",
         "log show --last 1h",
-        # 2026-12-04 移出默认白名单：rtk grep 会分组并截断长行，定位后要
+        # 2026-12-04 移出默认白名单：rtk grep / rg 会分组并截断长行，定位后要
         # edit_file 的任务需要「行号 + 整行原文」。见下方 include 的反向用例。
         "grep -rn TODO src",
         "grep -c foo a.txt",
+        "rg -n TODO src",
+        r"rg --pcre2 '(a)\\1' .",
     ],
 )
 def test_rewrite_non_whitelisted(rtk_installed, cmd):
@@ -152,10 +152,10 @@ def test_rewrite_git_c_non_whitelisted(rtk_installed, cmd):
         ("echo hi && git status && echo bye", f"echo hi && {_RTK} git status && echo bye"),
         ("ls; echo done", f"{_RTK} ls; echo done"),
         ("git status && git diff", f"{_RTK} git status && {_RTK} git diff"),
-        ("rg TODO . ; rg DONE .", f"{_RTK} rg TODO . ; {_RTK} rg DONE ."),
+        ("tree . ; docker ps", f"{_RTK} tree . ; {_RTK} docker ps"),
         # 引号内的 && / ; 不拆段（引号内是参数文本）
         ('echo "a && b" ; ls', f'echo "a && b" ; {_RTK} ls'),
-        ("echo 'x|y' && rg foo", f"echo 'x|y' && {_RTK} rg foo"),
+        ("echo 'x|y' && gh pr list", f"echo 'x|y' && {_RTK} gh pr list"),
         # 重组保留原空白（仅多出 "rtk "）
         (" pytest -q ", f" {_RTK} pytest -q "),
         ("cd  x   &&   git status", f"cd  x   &&   {_RTK} git status"),
@@ -357,39 +357,47 @@ def test_bash_tool_unaffected_without_rtk(monkeypatch, ws, bash_launches):
     assert launches == [("git status", ws, True)]
 
 
-# ---- grep 默认不改写；include / exclude 可配置 ----
+# ---- grep / rg 默认不改写；include / exclude 可配置 ----
+
+_SEARCH = ["grep -rn TODO src", "rg -n TODO src"]
 
 
-def test_grep_is_left_alone_but_sibling_segments_still_rewrite(rtk_installed):
-    """反例：grep 段原样；正例对照：同一条命令里的 git 段照常改写。"""
-    assert rewrite("grep -rn TODO src") is None
-    cmd = "grep -rn TODO src && git status"
-    assert rewrite(cmd) == f"grep -rn TODO src && {_RTK} git status"
+@pytest.mark.parametrize("cmd", _SEARCH)
+def test_search_commands_are_left_alone_but_sibling_segments_still_rewrite(rtk_installed, cmd):
+    """反例：grep / rg 段原样；正例对照：同一条命令里的 git 段照常改写。"""
+    assert rewrite(cmd) is None
+    assert rewrite(f"{cmd} && git status") == f"{cmd} && {_RTK} git status"
 
 
-def test_explicit_rtk_grep_is_never_touched(rtk_installed):
-    """用户显式写 `rtk grep` 时保持原样（不会被二次改写，也不会被剥掉）。"""
-    assert rewrite("rtk grep -rn TODO src") is None
-    assert rewrite(f"{_RTK} grep -rn TODO src") is None
+@pytest.mark.parametrize("cmd", _SEARCH)
+def test_explicit_rtk_prefix_is_never_touched(rtk_installed, cmd):
+    """用户显式写 `rtk grep` / `rtk rg` 时保持原样（不会被二次改写，也不会被剥掉）。"""
+    assert rewrite(f"rtk {cmd}") is None
+    assert rewrite(f"{_RTK} {cmd}") is None
 
 
-def test_include_restores_grep_rewrite(rtk_installed, monkeypatch, tmp_path):
-    """正例：settings.json 的 rtk.include 加 "grep" 后恢复自动改写。"""
+@pytest.mark.parametrize("name,cmd", [("grep", _SEARCH[0]), ("rg", _SEARCH[1])])
+def test_include_restores_a_search_command_rewrite(rtk_installed, monkeypatch, tmp_path, name, cmd):
+    """正例：settings.json 的 rtk.include 加回 grep / rg 后恢复自动改写，
+    且只恢复点名的那一个。"""
     sp = tmp_path / "settings.json"
-    _write_settings(sp, {"rtk": {"include": ["grep"]}})
+    _write_settings(sp, {"rtk": {"include": [name]}})
     monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
-    assert rewrite("grep -rn TODO src") == f"{_RTK} grep -rn TODO src"
+    assert rewrite(cmd) == f"{_RTK} {cmd}"
     assert rewrite("git status") == f"{_RTK} git status"  # 默认条目不受影响
+    other = _SEARCH[1] if name == "grep" else _SEARCH[0]
+    assert rewrite(other) is None
 
 
 def test_include_accepts_multi_word_prefixes_and_no_duplicates(rtk_installed, monkeypatch, tmp_path):
     sp = tmp_path / "settings.json"
-    _write_settings(sp, {"rtk": {"include": ["gh issue", "git status", "   "]}})
+    _write_settings(sp, {"rtk": {"include": ["gh issue", "git status", "grep", "grep", "   "]}})
     monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
     assert rewrite("gh issue list") == f"{_RTK} gh issue list"
     assert rewrite("gh pr list") == f"{_RTK} gh pr list"
     whitelist = rtk_bridge.effective_whitelist()
     assert whitelist.count(("git", "status")) == 1
+    assert whitelist.count(("grep",)) == 1
 
 
 def test_exclude_removes_a_default_entry(rtk_installed, monkeypatch, tmp_path):
@@ -411,19 +419,21 @@ def test_exclude_git_drops_the_directory_form_too(rtk_installed, monkeypatch, tm
 
 
 def test_malformed_config_values_fall_back_to_defaults(rtk_installed, monkeypatch, tmp_path):
-    """配置类型不对时忽略该项：include 不是列表 → grep 仍不改写；
+    """配置类型不对时忽略该项：include 不是列表 → grep / rg 仍不改写；
     exclude 里混入非字符串 → 只采纳合法的 "ls"。"""
     sp = tmp_path / "settings.json"
     _write_settings(sp, {"rtk": {"include": "grep", "exclude": [1, {"a": 1}, None, "ls"]}})
     monkeypatch.setattr(rtk_bridge, "settings_path", lambda: sp)
     assert rewrite("grep -rn TODO src") is None
+    assert rewrite("rg -n TODO src") is None
     assert rewrite("ls -la") is None
     assert rewrite("git status") == f"{_RTK} git status"
 
 
-def test_bash_tool_runs_plain_grep_unmodified(monkeypatch, ws, bash_launches):
-    """端到端反例：有 rtk 时 bash 工具照原样执行 grep（行号与整行内容不经压缩）。"""
+@pytest.mark.parametrize("cmd", _SEARCH)
+def test_bash_tool_runs_plain_search_unmodified(monkeypatch, ws, bash_launches, cmd):
+    """端到端反例：有 rtk 时 bash 工具照原样执行 grep / rg（行号与整行内容不经压缩）。"""
     _install_rtk(monkeypatch)
     bash, launches = bash_launches
-    assert bash.invoke({"command": "grep -rn TODO src", "timeout": 5}).startswith("[exit 0]")
-    assert launches == [("grep -rn TODO src", ws, True)]
+    assert bash.invoke({"command": cmd, "timeout": 5}).startswith("[exit 0]")
+    assert launches == [(cmd, ws, True)]
