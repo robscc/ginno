@@ -18,6 +18,8 @@ from uuid import uuid4
 import pytest
 from websockets.sync.client import connect
 
+from ginno_runtime.exec_access import read_token
+
 pytestmark = pytest.mark.e2e
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -77,15 +79,7 @@ class Harness:
         with self.log.open("ab") as stream:
             proc = subprocess.Popen(launcher or self.bin, cwd=self.home, env=self.env, stdout=stream, stderr=stream)
             try:
-                deadline = time.monotonic() + 25
-                while proc.poll() is None and time.monotonic() < deadline:
-                    try:
-                        if self.api("/api/health")["ok"]:
-                            break
-                    except (URLError, OSError):
-                        time.sleep(0.05)
-                else:
-                    pytest.fail(self.log.read_text()[-6000:])
+                self.wait_ready(proc)
                 yield proc
             finally:
                 if proc.poll() is None:
@@ -95,6 +89,43 @@ class Harness:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
+
+    def token(self) -> str:
+        """The dispatch token exactly as the CLI transport reads it (exec_client → read_token)."""
+        return read_token(self.state)
+
+    def wait_ready(self, proc: subprocess.Popen, *, timeout: float = 25) -> None:
+        """Wait until *this* runtime process can accept a dispatch.
+
+        ``/api/health`` answering ``ok`` is not a readiness signal on its own:
+        any runtime listening on the port answers it. The port is picked with
+        ``bind(0)`` and released before the child starts, so a sibling runtime
+        (another xdist worker / a runtime still draining from a previous test)
+        can own it; the child then exits with code 3 via the sole-runtime guard
+        while the probe happily talks to the stranger (CI run 47243938614,
+        attempt 1: ``exec-dispatch/token`` FileNotFoundError). Readiness is
+        therefore the conjunction of what the harness consumes afterwards:
+
+        * the child is still alive,
+        * ``/api/health`` answers ``ok``,
+        * the dispatch token exists and is valid (written by the lifespan
+          ``ensure_layout`` task before uvicorn starts listening; checked
+          explicitly so the contract does not ride on uvicorn internals).
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                pytest.fail(
+                    f"runtime exited with code {proc.returncode} before becoming ready:\n"
+                    + self.log.read_text()[-6000:]
+                )
+            try:
+                if self.api("/api/health")["ok"] and self.token():
+                    return
+            except (URLError, OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        pytest.fail(f"runtime not ready within {timeout}s:\n" + self.log.read_text()[-6000:])
 
     def cli(self, *args: str, cwd: Path | None = None, prompt: str | None = None):
         command = [*self.bin, "exec", "--cwd", str(cwd or self.work), "--sopflow-runner", DEVICE,
@@ -112,7 +143,7 @@ class Harness:
         return self.api(f"/api/sessions/{session_id}/history")["messages"]
 
     def drop_start_reply(self, dispatch_id: str) -> None:
-        token = (self.state / "exec-dispatch/token").read_text()
+        token = self.token()
         payload = {"op": "start", "runner_id": DEVICE, "pa_id": PA, "cwd": str(self.work),
                    "dispatch_id": dispatch_id, "prompt": PROMPT}
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -167,6 +198,102 @@ def test_exec_dispatch_headless_relative_read_lost_ack_and_resume(tmp_path):
         assert len([m for m in harness.history(sid) if m["role"] == "user"]) == 2
 
 
+def test_runtime_readiness_rejects_a_stranger_answering_health(tmp_path):
+    """A health answer from another process must not be mistaken for our runtime.
+
+    CI run 47243938614 attempt 1 failed with ``exec-dispatch/token``
+    FileNotFoundError: the harness port had been taken by a sibling runtime, so
+    ``/api/health`` said ``ok`` while our child had already exited (code 3, the
+    sole-runtime guard) and never wrote a token. The readiness wait must notice
+    the dead child and fail with its exit code and log, instead of yielding and
+    letting a later direct read raise FileNotFoundError.
+    """
+    harness = Harness(tmp_path)
+    other_home = tmp_path / "stranger"
+    (other_home / ".ginno").mkdir(parents=True)
+    env = dict(harness.env, HOME=str(other_home), GINNO_HOME=str(other_home / ".ginno"))
+    with (tmp_path / "stranger.log").open("ab") as stream:
+        stranger = subprocess.Popen(harness.bin, cwd=harness.home, env=env, stdout=stream, stderr=stream)
+    try:
+        deadline = time.monotonic() + 25
+        while True:
+            try:
+                assert harness.api("/api/health")["ok"]
+                break
+            except OSError:
+                assert time.monotonic() < deadline, (tmp_path / "stranger.log").read_text()[-3000:]
+                time.sleep(0.05)
+        assert not (harness.state / "exec-dispatch/token").exists()
+        with pytest.raises(pytest.fail.Exception) as failed:
+            with harness.runtime():
+                pass
+        # The readiness wait names the dead child; it never yielded to the
+        # body (a yield would let the test continue with a stranger's health).
+        message = str(failed.value)
+        assert "runtime exited with code 3 before becoming ready" in message
+        assert "已被另一个 Ginno runtime 占用" in message
+        assert not (harness.state / "exec-dispatch/token").exists()
+    finally:
+        stranger.terminate()
+        stranger.wait(timeout=10)
+
+
+def test_runtime_readiness_waits_for_dispatch_token(tmp_path):
+    """Readiness does not return before the dispatch token is consumable.
+
+    The token is created by the lifespan ``ensure_layout`` task; the launcher
+    below holds that task back until a release file appears. With the pinned
+    uvicorn the listening socket opens only after the lifespan, so health is
+    unreachable while held and the wait times out; the token check itself is
+    the contract (not a ride on uvicorn internals). Once released the same
+    wait returns and every direct-read path (drop_start_reply / token()) works.
+    """
+    harness = Harness(tmp_path)
+    release = tmp_path / "release-token"
+    launcher = [
+        sys.executable, "-c",
+        "import dataclasses, sys, time\n"
+        "from pathlib import Path\n"
+        "from ginno_runtime import startup_tasks\n"
+        "release = Path(sys.argv[1])\n"
+        "original = startup_tasks._task_ensure_layout\n"
+        "def delayed(handles):\n"
+        "    deadline = time.monotonic() + 20\n"
+        "    while not release.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.01)\n"
+        "    original(handles)\n"
+        "startup_tasks.STARTUP_TASKS = tuple(\n"
+        "    dataclasses.replace(task, run=delayed) if task.name == 'ensure_layout' else task\n"
+        "    for task in startup_tasks.STARTUP_TASKS)\n"
+        "from ginno_runtime.server import main\n"
+        "main()\n",
+        str(release),
+    ]
+    harness.env["PYTHONPATH"] = str(SRC)  # launcher imports the same source tree
+    with harness.log.open("ab") as stream:
+        proc = subprocess.Popen(launcher, cwd=harness.home, env=harness.env, stdout=stream, stderr=stream)
+    try:
+        # While the layout task is held back nothing serves the port: a wait
+        # started now must not return. Give the child time to boot first.
+        time.sleep(1.0)
+        with pytest.raises(pytest.fail.Exception, match="runtime not ready"):
+            harness.wait_ready(proc, timeout=0.3)
+        assert proc.poll() is None  # the wait gave up, the runtime itself did not
+        assert not (harness.state / "exec-dispatch/token").exists()
+        release.touch()
+        harness.wait_ready(proc)
+        assert len(harness.token()) == 64
+        harness.drop_start_reply(f"sop-{uuid4().hex}")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def test_exec_dispatch_preflight_and_read_only_reject_mutation(tmp_path):
     harness = Harness(tmp_path)
     offline = harness.cli("--preflight")
@@ -185,8 +312,7 @@ def test_exec_dispatch_preflight_and_read_only_reject_mutation(tmp_path):
         assert sorted((harness.state / "exec-dispatch").iterdir()) == snapshot
         request = {"op": "preflight", "cwd": str(harness.work), "runner_id": DEVICE, "pa_id": PA}
         assert harness.api("/api/exec/dispatch", request)["error_code"] == "permission_denied"
-        token = (harness.state / "exec-dispatch/token").read_text()
-        headers = {"Authorization": f"Bearer {token}", "Origin": harness.base}
+        headers = {"Authorization": f"Bearer {harness.token()}", "Origin": harness.base}
         assert harness.api("/api/exec/dispatch", request, headers=headers)["error_code"] == "permission_denied"
         failure = harness.cli("--dispatch-id", "cannot-write", prompt="Create a file.")
         assert failure[0] == 1 and failure[1][-1]["error_code"] == "permission_denied", failure
@@ -247,12 +373,11 @@ async def held(self, *args, **kwargs):
 ScriptedChatModel._astream = held
 main()
 """
-    token_path = harness.state / "exec-dispatch/token"
     request = {"op": "start", "cwd": str(harness.work), "runner_id": DEVICE, "pa_id": PA,
                "access": "rw", "dispatch_id": "crashed-job", "prompt": "Write an effect."}
     with harness.runtime([sys.executable, "-c", held_runtime, str(entered)]) as runtime:
         accepted = harness.api("/api/exec/dispatch", request,
-                               headers={"Authorization": f"Bearer {token_path.read_text()}"})
+                               headers={"Authorization": f"Bearer {harness.token()}"})
         assert accepted["status"] == "running"
         sid = accepted["session_id"]
         deadline = time.monotonic() + 8
