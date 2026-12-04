@@ -784,13 +784,22 @@ class TestEffortGate:
         assert got == {"s-5"} and not lastwords._path("s-3").exists()
 
     def test_settings_zero_disables_tool_gate(self, isolated_home: Path):
-        """tool_calls=0 关闭工具维度门槛（时长维度仍生效）。"""
+        """tool_calls=0 关闭工具维度门槛。
+
+        样本必须是 **0 工具 + 短时长**：若用 ≥1 工具的样本，门槛被回归成
+        「最少 1 个工具」（``max(tc, 0)`` → ``max(tc, 1)``）时照样放行，
+        本用例会假绿（2026-12-04 受控故障复现：旧样本下 92 条全绿）。
+        顺带钉住 ``min_effort()`` 返回 0 而非被 clamp 到 1。
+        """
         (isolated_home / "settings.json").write_text(
             json.dumps({"devswap": {"lastwords": {"min_effort": {"tool_calls": 0}}}})
         )
+        assert lastwords.min_effort() == (0, 120.0)
         ts = time.time()
-        _write_valid("s-any", reason="running", ts=int(ts), effort=_effort(1, 5.0, ts=ts))
-        assert len(lastwords.consume_lastwords()) == 1
+        _write_valid("s-any", reason="running", ts=int(ts), effort=_effort(0, 5.0, ts=ts))
+        got = {e["session_id"] for e in lastwords.consume_lastwords()}
+        assert got == {"s-any"}
+        assert lastwords._path("s-any").exists()
 
     def test_min_effort_reads_settings(self, isolated_home: Path):
         assert lastwords.min_effort() == (3, 120.0)
