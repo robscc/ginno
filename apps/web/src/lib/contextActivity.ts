@@ -10,6 +10,8 @@ export type ContextActivity = {
   count?: number;
   file?: string;
   historical?: boolean;
+  outcome?: "saved" | "skipped" | "failed";
+  detail?: string;
 };
 
 type State = { records: ContextActivity[]; seen: string[] };
@@ -89,6 +91,23 @@ export function useContextActivity(sid: string) {
 type Frame = { event: string; [key: string]: unknown };
 type LocalizedChange = ContextChange & { i18n_key?: string; params?: Record<string, string | number> };
 const LEGACY_GLOBAL = /^(?:Global long-term memory \(MEMORY\.md\) was updated\.|全局长期记忆（MEMORY\.md）已更新。)(?:\s+|$)/;
+
+/** Manual compaction receipts from older runtimes carry only the outcome and text. */
+export function recordCompactionReceipt(sid: string, ev: Frame): boolean {
+  const outcome = ev.compaction_outcome;
+  if (outcome !== "saved" && outcome !== "skipped" && outcome !== "failed") return false;
+  if (Array.isArray(ev.activity)) {
+    mergeContextActivity(sid, ev.activity);
+  } else {
+    const at = Date.now() / 1000;
+    const turn = typeof ev.turn_id === "string" && ev.turn_id ? ev.turn_id : `${at}:${Math.random()}`;
+    mergeContextActivity(sid, [{
+      id: `compaction:${turn}`, kind: "compaction", at, outcome,
+      detail: typeof ev.message === "string" ? ev.message : undefined,
+    }]);
+  }
+  return true;
+}
 
 /** Route the new side channel and tolerate frames sent before it existed. */
 export function recordContextFrame(sid: string, ev: Frame): LocalizedChange[] {

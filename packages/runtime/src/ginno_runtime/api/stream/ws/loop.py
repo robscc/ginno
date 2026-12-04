@@ -11,6 +11,8 @@ pings, mod UI forwarding) stay inline; stateful families live in
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from .... import jsonx as json
@@ -113,6 +115,13 @@ async def run_receive_loop(conn: WsConn) -> None:
             # also covers background /compact, which has no running turn.
             from ....server_shared import _COMPACTING
 
+            activity = []
+            if msg.get("include_context_activity") is True:
+                from .... import context_activity
+
+                activity = await asyncio.to_thread(
+                    context_activity.history, conn.session.get("project_slug") or "default", session_id, [],
+                )
             compaction = _COMPACTING.get(session_id)
             turn_id = _RUNNING_TURNS.get(session_id, "")
             summaries = (
@@ -136,6 +145,7 @@ async def run_receive_loop(conn: WsConn) -> None:
                                 } if "estimated_summary_s" in compaction else {}),
                             } if compaction else {}),
                             **({"reasoning_summaries": summaries} if summaries else {}),
+                            **({"activity": activity} if activity else {}),
                         },
                     )
                 )

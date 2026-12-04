@@ -115,6 +115,8 @@ def test_compaction_shows_estimate_when_history_is_available(tmp_path, monkeypat
                 composer.press("Enter")
                 transcript_status = page.get_by_role("status").filter(has_text="Summarizing conversation history")
                 expect(transcript_status).to_be_visible()
+                expect(page.locator("[data-chat-scroll]").get_by_text("/compact", exact=True)).to_be_visible()
+                expect(page.get_by_text("(empty reply)", exact=True)).to_have_count(0)
                 expect(page.get_by_text("Summarizing conversation history…", exact=True)).to_have_count(1)
                 rail = page.locator("[data-compaction-progress]")
                 progress = rail.get_by_role("progressbar")
@@ -170,10 +172,20 @@ def test_compaction_shows_estimate_when_history_is_available(tmp_path, monkeypat
                 expect(pin_rail).to_have_attribute("data-stage", "summarizing")
                 if historical:
                     expect(pin_rail.get_by_role("progressbar")).to_have_attribute("aria-valuenow", re.compile(r"^[1-9]\d?$"))
+                if historical:
+                    # Exercise recovery when the main window misses the broadcast.
+                    page.context.set_offline(True)
+                    page.evaluate("sid => window.__transcriptTestSockets.find(ws => new URL(ws.url).pathname.endsWith('/' + sid) && ws.readyState === WebSocket.OPEN).close()", sid)
                 release.set()
                 expect(pin_rail).to_have_count(0)
-                expect(pin.locator('[data-compaction-outcome="saved"]')).to_contain_text("Context compacted")
+                expect(pin.get_by_text("Context compacted", exact=False)).to_have_count(0)
+                expect(pin.get_by_test_id("context-activity-unread")).to_be_visible()
+                pin.get_by_test_id("context-activity-button").click()
+                pin_receipt = pin.get_by_test_id("context-activity-panel").locator('[data-compaction-outcome="saved"]')
+                expect(pin_receipt).to_contain_text("Context compacted")
                 pin.close()
+                if historical:
+                    page.context.set_offline(False)
                 expect(first_row.get_by_role("img", name="Compacting conversation")).to_have_count(0)
                 assert smoke._api(port, "GET", "/api/running")["compacting"] == []
                 assert len(summary_requests) == 1
@@ -182,11 +194,31 @@ def test_compaction_shows_estimate_when_history_is_available(tmp_path, monkeypat
                 assert rows[-1]["input_chars"] == summary_requests[0]
                 assert rows[-1]["total_s"] >= rows[-1]["d"] > 0
                 first_row.get_by_text(first, exact=True).click()
-                expect(page.locator('[data-compaction-outcome="saved"]')).to_contain_text("Context compacted", timeout=15_000)
+                wait_for_session_socket(page, sid, require_turn_state=True)
+                expect(page.get_by_test_id("context-activity-unread")).to_be_visible()
+                expect(page.get_by_text("(empty reply)", exact=True)).to_have_count(0)
+                expect(page.get_by_text("Context compacted", exact=False)).to_have_count(0)
+                ring = page.get_by_test_id("context-activity-button")
+                ring.click()
+                panel = page.get_by_test_id("context-activity-panel")
+                receipt = panel.locator('[data-compaction-outcome="saved"]')
+                expect(receipt).to_have_count(1)
+                expect(receipt).to_contain_text("History tokens")
+                panel.get_by_role("button", name="Close context activity").click()
                 expect(transcript_status).to_have_count(0)
                 expect(top.get_by_role("img", name="Idle")).to_be_visible()
                 expect(composer).to_have_value("Draft to use after compaction")
                 expect(send).to_be_enabled()
+
+                page.reload(wait_until="load")
+                first_row.get_by_text(first, exact=True).click()
+                wait_for_session_socket(page, sid, require_turn_state=True)
+                expect(page.get_by_text("(empty reply)", exact=True)).to_have_count(0)
+                expect(page.get_by_text("Context compacted", exact=False)).to_have_count(0)
+                ring.click()
+                expect(receipt).to_have_count(1)
+                expect(receipt).to_contain_text("Context compacted")
+                expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
             finally:
                 release.set()
                 browser.close()
@@ -306,9 +338,14 @@ def test_compaction_rail_moves_only_on_frames_and_uses_explicit_outcomes(tmp_pat
                 for outcome, message in (("failed", "压缩失败：测试夹具"), ("skipped", "本次未保存新摘要。")):
                     send_frame(page, sid, "notice", compaction_outcome=outcome, turn_id=outcome, message=message)
                     send_frame(page, sid, "notice", compaction_outcome=outcome, turn_id=outcome, message=message)
-                    result = page.locator(f'[data-compaction-outcome="{outcome}"]')
+                    expect(page.get_by_test_id("context-activity-unread")).to_be_visible()
+                    expect(page.get_by_text(message, exact=True)).to_have_count(0)
+                page.get_by_test_id("context-activity-button").click()
+                panel = page.get_by_test_id("context-activity-panel")
+                for outcome, message in (("failed", "压缩失败：测试夹具"), ("skipped", "本次未保存新摘要。")):
+                    result = panel.locator(f'[data-compaction-outcome="{outcome}"]')
                     expect(result).to_have_count(1)
-                    expect(result.get_by_role("status")).to_have_text(message)
+                    expect(result).to_contain_text(message)
 
                 # The pin uses the same progress semantics in a narrower view.
                 page.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")

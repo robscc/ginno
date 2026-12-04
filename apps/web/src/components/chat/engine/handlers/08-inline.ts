@@ -4,8 +4,7 @@
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { ensureLive, markDelivered, mutateLive, stripFromLive } from "../liveBubble";
-import { compactionOutcome } from "../../compactionState";
-import { mid } from "../../streamCore";
+import { recordCompactionReceipt } from "@/lib/contextActivity";
 
 export function onDeliverReport(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // @session 投递回执（at-session-design §5.1）：系统提示条，非气泡——
@@ -34,6 +33,7 @@ export function onNotice(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // Built-in command reply (e.g. /help): no graph turn ran, so the server
   // pushes the rendered text directly into the live bubble as one delta.
   // 事件契约：带 i18n_key 时落地即翻译，否则原样直显 message。
+  if (ev.i18n_key === "stream.compact_started" || recordCompactionReceipt(sid, ev)) return;
   if (ev.i18n_key === "stream.busy_compacting" && ev.turn_id) {
     // A second window can send before receiving the compaction state.
     // Preserve its payload as retryable when the runtime rejects the turn.
@@ -43,19 +43,7 @@ export function onNotice(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     );
   }
   const text = ctx.i18nRef.current.evText(ev, (ev.message as string) || "");
-  const outcome = compactionOutcome(ev);
-  if (outcome) {
-    const id = typeof ev.turn_id === "string" && ev.turn_id ? `compact-receipt-${ev.turn_id}` : mid();
-    const rows = ctx.storeRef.current[sid] ?? [];
-    if (!rows.some((row) => row.id === id)) {
-      ctx.storeRef.current[sid] = [...rows, {
-        id, role: "system", blocks: [{ kind: "context", text, compactionOutcome: outcome }],
-      }];
-    }
-    return;
-  }
   markDelivered(ctx, sid);
-  if (ev.i18n_key === "stream.compact_started" && ctx.compactionRef.current[sid]) return;
   // 瞬态模型错误提示（auto_retry / model_error_backoff）——包成 code
   // span + ⚠️，气泡里呈现为琥珀色等宽小条而不是混入正文的普通文本
   // （用户反馈样式不显眼）。model_error_backoff 于 2026-11-08 并入：

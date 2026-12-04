@@ -1129,21 +1129,47 @@ describe("③ 压缩阶段", () => {
     expect(refOf(bag, "compactionRef")).toEqual({ stage: "summarizing", startedAtMs: 30_000 });
   });
 
-  it.each(["saved", "skipped", "failed"])("renders a single %s receipt without starting another live turn", (outcome) => {
+  it.each([undefined, "compact"])("removes the optimistic reply when the compact command is acknowledged (%s)", (command) => {
     const bag = makeBag();
+    bag.ctx.storeRef.current[SID] = [
+      { id: "u", role: "user", blocks: [{ kind: "text", text: "/compact" }], turnId: "compact", status: "sending" },
+      { id: "a", role: "assistant", blocks: [], turnId: "compact" },
+    ];
+    bag.ctx.liveBySessionRef.current[SID] = "a";
+    bag.ctx.busyBySessionRef.current[SID] = true;
     handle(bag.ctx, SID, { event: "context.compacting", stage: "summarizing", started_at: 20 });
     handle(bag.ctx, SID, { event: "notice", i18n_key: "stream.compact_started", turn_id: "compact" });
-    handle(bag.ctx, SID, { event: "message.end", turn_id: "compact" });
+    handle(bag.ctx, SID, { event: "message.end", turn_id: "compact", command });
+    expect(rows(bag).map((row) => row.id)).toEqual(["u"]);
+    expect(rows(bag)[0].status).toBeUndefined();
+    expect(refOf(bag, "busyBySessionRef")).toBe(false);
     expect(refOf(bag, "compactionRef")).toMatchObject({ stage: "summarizing" });
-    expect(rows(bag)).toHaveLength(0);
-    handle(bag.ctx, SID, { event: "context.compacting", stage: "done", started_at: 20 });
-    const receipt = { event: "notice", turn_id: "compact", compaction_outcome: outcome, message: "fixture receipt" };
-    handle(bag.ctx, SID, receipt);
-    handle(bag.ctx, SID, receipt);
-    expect(rows(bag)).toHaveLength(1);
-    expect(rows(bag)[0]).toMatchObject({ role: "system", blocks: [{ kind: "context", text: "fixture receipt", compactionOutcome: outcome }] });
     expect(refOf(bag, "liveBySessionRef")).toBeFalsy();
-    expect(refOf(bag, "compactionRef")).toBeNull();
+  });
+
+  it("does not end a different send when a compact acknowledgement is broadcast", () => {
+    const bag = makeBag();
+    bag.ctx.storeRef.current[SID] = [
+      { id: "u", role: "user", blocks: [], turnId: "query", status: "sending" },
+      { id: "a", role: "assistant", blocks: [], turnId: "query" },
+    ];
+    bag.ctx.liveBySessionRef.current[SID] = "a";
+    bag.ctx.busyBySessionRef.current[SID] = true;
+    handle(bag.ctx, SID, { event: "notice", i18n_key: "stream.compact_started", turn_id: "compact" });
+    handle(bag.ctx, SID, { event: "message.end", turn_id: "compact", command: "compact" });
+    expect(rows(bag)).toHaveLength(2);
+    expect(rows(bag)[0].status).toBe("sending");
+    expect(refOf(bag, "liveBySessionRef")).toBe("a");
+    expect(refOf(bag, "busyBySessionRef")).toBe(true);
+  });
+
+  it.each(["saved", "skipped", "failed"])("routes the %s receipt away from the transcript", (outcome) => {
+    const bag = makeBag();
+    const receipt = { event: "notice", turn_id: `compact-${outcome}`, compaction_outcome: outcome, message: "fixture receipt" };
+    handle(bag.ctx, SID, receipt);
+    handle(bag.ctx, SID, receipt);
+    expect(rows(bag)).toHaveLength(0);
+    expect(refOf(bag, "liveBySessionRef")).toBeFalsy();
   });
 
   it("压缩完成即清除阶段", () => {

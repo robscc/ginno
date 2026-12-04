@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+from ginno_runtime import context_activity
 from ginno_runtime.commands.session_cmds import _compact_async_handler
 from ginno_runtime.subagent_plan import run_background_command
 
@@ -61,6 +62,9 @@ async def test_compact_failure_done_event_sent_exactly_once(monkeypatch, isolate
         event, receipt = events[-1]
         assert event == "notice" and receipt["compaction_outcome"] == "failed"
         out = receipt["message"]
+        record, = receipt["activity"]
+        assert record["outcome"] == "failed" and record["detail"] == out
+        assert context_activity.history("default", "cc-done-1", []) == [record]
     else:
         out = await _compact_async_handler(session=session)
 

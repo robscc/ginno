@@ -7,7 +7,6 @@ export type CompactionActivity = {
   summaryEstimate?: { startedAtMs: number; durationMs: number };
 };
 export type SessionCompaction = { sessionId: string; activity: CompactionActivity };
-export type CompactionOutcome = "saved" | "skipped" | "failed";
 
 function secondsToMs(value: unknown) {
   if (typeof value !== "number" || value <= 0) return null;
@@ -72,9 +71,4 @@ export function compactionPercent(activity: CompactionActivity, nowMs: number): 
   const percent = fraction <= 1 ? expectedPercent * fraction
     : expectedPercent + (COMPACTION_WRITING_PERCENT - expectedPercent) * (1 - 1 / fraction);
   return Math.min(COMPACTION_WRITING_PERCENT - 1, Math.floor(percent));
-}
-
-export function compactionOutcome(frame: Frame): CompactionOutcome | undefined {
-  const value = frame.compaction_outcome;
-  if (value === "saved" || value === "skipped" || value === "failed") return value;
 }

@@ -532,7 +532,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
       // card interactive.
       try {
         probeSeqRef.current[sid] = ++ioSeqRef.current;
-        sock.send(JSON.stringify({ type: "turn_state" }));
+        sock.send(JSON.stringify({ type: "turn_state", include_context_activity: true }));
       } catch { /* ignore */ }
       // dev-swap 进度续播（dev-swap-progress-design.md §5）：重连（典型是
       // 壳收尾重启 sidecar 后整页回来）后先拉 GET /api/devswap/progress
@@ -596,7 +596,8 @@ export function useChatStreamEngine(deps: EngineDeps) {
           if (s?.readyState === WebSocket.OPEN) {
             try {
               probeSeqRef.current[sid] = ++ioSeqRef.current;
-              s.send(JSON.stringify({ type: "turn_state", include_reasoning_summaries: false }));
+              s.send(JSON.stringify({ type: "turn_state", include_reasoning_summaries: false,
+                include_context_activity: !!compactionRef.current[sid] }));
             } catch { /* ignore */ }
           }
         }
@@ -608,6 +609,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
       try {
         const ev = JSON.parse(e.data) as {
           event: string; frame_session?: string; stage?: string; code?: string; turn_id?: string;
+          compaction_outcome?: string;
         };
         // Frame-ownership guard (2026-10-01 渲染串线报告）：runtime 在每帧带上
         // frame_session（独立键——subagent 事件的 session_id 表示事件主题的
@@ -655,7 +657,8 @@ export function useChatStreamEngine(deps: EngineDeps) {
         }
         if (!acceptSummaryFrame(ev)) return;
         const changesHistory = ["message.end", "turn.stopped", "error", "history.cleared",
-          "context.microcompacted", "context.compacted"].includes(ev.event);
+          "context.microcompacted", "context.compacted"].includes(ev.event) ||
+          (ev.event === "notice" && ev.compaction_outcome === "saved");
         const revision = changesHistory ? historyRef.current.get(sid)?.page?.revision : undefined;
         handle(sid, ev);
         if (SESSION_ACTIVITY_EVENTS.has(ev.event) ||

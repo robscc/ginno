@@ -21,6 +21,7 @@ model factory and the scheduler's spawn path are imported lazily.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from contextlib import AsyncExitStack
@@ -312,6 +313,7 @@ async def run_background_command(
 
     sid = session.get("session_id") or ""
     outcome = None
+    receipt_activity = []
     async with AsyncExitStack() as activity:
         if name == "compact":
             from . import session_state
@@ -326,7 +328,7 @@ async def run_background_command(
                 "message": "压缩已启动，完成后通知结果",
                 "i18n_key": "stream.compact_started",
             }, turn_id)
-            await _push_session_event(sid, "message.end", {}, turn_id)
+            await _push_session_event(sid, "message.end", {"command": "compact"}, turn_id)
         try:
             if name == "compact":
                 from .commands.session_cmds import run_manual_compaction
@@ -345,10 +347,26 @@ async def run_background_command(
                 f"/{name} failed: {type(e).__name__}: {e}",
                 f"/{name} 失败：{type(e).__name__}: {e}",
             )
+        if outcome:
+            from . import context_activity
+            from .workflows.secret_redact import redact_text
+
+            reply = redact_text(reply)
+            if len(reply) > 2000:
+                reply = reply[:1999] + "…"
+            # Persist before clearing the active state so a reconnect can read
+            # the same receipt even if it misses the broadcast.
+            receipt_activity = await asyncio.to_thread(
+                context_activity.record, session.get("project_slug") or "default", sid, [{
+                    "id": f"compaction:{turn_id or uuid.uuid4().hex}",
+                    "kind": "compaction", "outcome": outcome, "detail": reply,
+                }],
+            )
+    payload = {"message": reply}
+    if outcome:
+        payload.update(compaction_outcome=outcome, activity=receipt_activity)
     try:
-        await _push_session_event(
-            sid, "notice", {"message": reply, **({"compaction_outcome": outcome} if outcome else {})}, turn_id,
-        )
+        await _push_session_event(sid, "notice", payload, turn_id)
     except Exception:
         pass
 
