@@ -191,29 +191,44 @@ mod tests {
 
     #[tokio::test]
     async fn counts_only_busy_time_and_pauses_nested() {
-        let clock = Budget::new(100);
-        assert_eq!(clock.remaining_ms(), 100);
+        // 限制 20ms；每次「暂停中」的观察窗口 60ms（≥3 倍限制）——pause 若没
+        // 真的停表，到期一定落在窗口内，select 的 expired 分支会翻红。
+        let clock = Budget::new(20);
+        assert_eq!(clock.remaining_ms(), 20);
         clock.start();
         clock.pause();
         clock.pause();
-        // While paused the deadline cannot fire even though the limit is tiny
-        // relative to this wait.
         tokio::select! {
             _ = clock.expired() => panic!("expired while paused"),
-            _ = tokio::time::sleep(Duration::from_millis(30)) => {}
+            _ = tokio::time::sleep(Duration::from_millis(60)) => {}
         }
-        // Remaining time barely moved while paused.
         assert!(
-            clock.remaining_ms() > 60,
+            clock.remaining_ms() > 10,
             "pause must freeze the clock: {}",
             clock.remaining_ms()
         );
         clock.resume();
         clock.resume();
-        clock.stop();
-        clock.start();
+        // Pause/resume 的嵌套计数在两次 resume 后归零：再 pause 一次必须真的
+        // 停表（漏掉一次 resume 的实现会让这次 pause 变成 no-op，时钟照走）。
         clock.pause();
+        tokio::select! {
+            _ = clock.expired() => panic!("expired while paused"),
+            _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+        }
+        assert!(
+            clock.remaining_ms() > 10,
+            "second pause must freeze the clock: {}",
+            clock.remaining_ms()
+        );
         clock.resume();
+        clock.stop();
+        // stop 之后 start 是 no-op（钩子已结算），时钟不会再走。
+        clock.start();
+        tokio::select! {
+            _ = clock.expired() => panic!("expired after stop"),
+            _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+        }
         assert!(!clock.is_expired());
     }
 
@@ -221,19 +236,49 @@ mod tests {
     async fn fires_once_busy_time_reaches_the_limit() {
         let clock = Budget::new(20);
         clock.start();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // 边界前：限制 20ms，等 5ms 时驱动任务已被调度过但到期未到，
+        // 必须仍未触发（把限制误写成 0 或「start 即触发」会在这里翻红）。
+        tokio::select! {
+            _ = clock.expired() => panic!("expired before the limit"),
+            _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+        assert!(
+            !clock.is_expired(),
+            "expired after only 5 ms of a 20 ms limit"
+        );
+        // 边界后：等到期（上限 2s 仅用于兜底挂死），而不是盲睡 50ms。
+        tokio::time::timeout(Duration::from_secs(2), clock.expired())
+            .await
+            .expect("deadline must fire once busy time passes the limit");
         assert!(clock.is_expired());
         assert_eq!(clock.remaining_ms(), 0);
-        clock.expired().await;
+        // 已触发后再等：`expired()` 对后来的等待者也要立即返回（watch 里存了值）。
+        tokio::time::timeout(Duration::from_millis(200), clock.expired())
+            .await
+            .expect("a late waiter on an expired clock must resolve");
     }
 
     #[tokio::test]
     async fn resume_without_pause_is_a_noop_and_stop_silences_the_deadline() {
-        let clock = Budget::new(10);
+        let clock = Budget::new(20);
         clock.resume();
-        assert_eq!(clock.remaining_ms(), 10);
+        assert_eq!(clock.remaining_ms(), 20);
+        // 未 start 就 resume 不得把时钟置为「忙碌中」：否则下面 start 之前的
+        // 这段等待会被计入——而真正要验证的是 stop 后静默。
+        assert_eq!(clock.remaining_ms(), 20);
+        clock.start();
         clock.stop();
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // 观察窗口 60ms（3 倍限制）：stop 若没把 stopped 置上，驱动任务在
+        // 窗口内到期并触发。
+        tokio::select! {
+            _ = clock.expired() => panic!("expired after stop"),
+            _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+        }
         assert!(!clock.is_expired());
+        assert!(
+            clock.remaining_ms() <= 20,
+            "stop must freeze the books: {}",
+            clock.remaining_ms()
+        );
     }
 }

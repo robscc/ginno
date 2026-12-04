@@ -436,18 +436,81 @@ mod tests {
 
     #[test]
     fn decodes_design_examples_verbatim() {
-        // The exact frames printed in design §6.1 must decode.
-        assert!(decode_line(r#"{"v":1,"id":42,"kind":"call","ns":"fs","method":"read","args":{"path":"./x.py"},"session":"s1","mod":"token-weather"}"#).is_ok());
-        assert!(
-            decode_line(r#"{"v":1,"id":42,"kind":"result","ok":true,"value":"<content>"}"#).is_ok()
+        // The exact frames printed in design §6.1 must decode — and land in
+        // the right fields (a bare `is_ok()` passes even when `session` or
+        // `deadlineMs` silently fall back to their defaults).
+        let Frame::Call { id, ns, method, args, session, mod_name, .. } =
+            decode_line(r#"{"v":1,"id":42,"kind":"call","ns":"fs","method":"read","args":{"path":"./x.py"},"session":"s1","mod":"token-weather"}"#)
+                .expect("call frame")
+        else {
+            panic!("design call frame must decode as a Call");
+        };
+        assert_eq!((id, ns.as_str(), method.as_str()), (42, "fs", "read"));
+        assert_eq!(args, json!({"path": "./x.py"}));
+        assert_eq!(session.as_deref(), Some("s1"));
+        assert_eq!(mod_name.as_deref(), Some("token-weather"));
+
+        let Frame::Result { id, ok, value, .. } =
+            decode_line(r#"{"v":1,"id":42,"kind":"result","ok":true,"value":"<content>"}"#)
+                .expect("result frame")
+        else {
+            panic!("design result frame must decode as a Result");
+        };
+        assert_eq!((id, ok), (42, true));
+        assert_eq!(value, Some(json!("<content>")));
+
+        let Frame::Event { id, event, session, invocation, payload, deadline_ms, .. } =
+            decode_line(r#"{"v":1,"kind":"event","event":"tool.call","session":"s1","invocation":"i-17","payload":{},"deadlineMs":10000,"id":1}"#)
+                .expect("event frame")
+        else {
+            panic!("design event frame must decode as an Event");
+        };
+        assert_eq!(
+            (id, event.as_str(), invocation.as_str()),
+            (1, "tool.call", "i-17")
         );
-        assert!(decode_line(r#"{"v":1,"kind":"event","event":"tool.call","session":"s1","invocation":"i-17","payload":{},"deadlineMs":10000,"id":1}"#).is_ok());
-        assert!(decode_line(r#"{"v":1,"kind":"next","invocation":"i-17","e":{},"id":2}"#).is_ok());
-        assert!(decode_line(r#"{"v":1,"kind":"catch-call","invocation":"i-17","id":3,"event":"e","payload":{},"failure":{"kind":"throw","message":"m"}}"#).is_ok());
-        assert!(decode_line(
-            r#"{"v":1,"kind":"notify","method":"bands.update","session":"s1","args":{},"mod":"m"}"#
+        assert_eq!(session.as_deref(), Some("s1"));
+        assert_eq!(payload, json!({}));
+        assert_eq!(deadline_ms, Some(10_000));
+
+        let Frame::Next {
+            id, invocation, e, ..
+        } = decode_line(r#"{"v":1,"kind":"next","invocation":"i-17","e":{},"id":2}"#)
+            .expect("next frame")
+        else {
+            panic!("design next frame must decode as a Next");
+        };
+        assert_eq!((id, invocation.as_str(), e), (2, "i-17", json!({})));
+
+        let Frame::CatchCall { id, invocation, event, failure, .. } = decode_line(
+            r#"{"v":1,"kind":"catch-call","invocation":"i-17","id":3,"event":"e","payload":{},"failure":{"kind":"throw","message":"m"}}"#,
         )
-        .is_ok());
+        .expect("catch-call frame")
+        else {
+            panic!("design catch-call frame must decode as a CatchCall");
+        };
+        assert_eq!((id, invocation.as_str(), event.as_str()), (3, "i-17", "e"));
+        assert_eq!(
+            (failure.kind.as_str(), failure.message.as_str()),
+            ("throw", "m")
+        );
+
+        let Frame::Notify {
+            method,
+            session,
+            args,
+            ..
+        } = decode_line(
+            r#"{"v":1,"kind":"notify","method":"bands.update","session":"s1","args":{},"mod":"m"}"#,
+        )
+        .expect("notify frame")
+        else {
+            panic!("design notify frame must decode as a Notify");
+        };
+        assert_eq!(
+            (method.as_str(), session.as_deref(), args),
+            ("bands.update", Some("s1"), json!({}))
+        );
     }
 
     #[test]

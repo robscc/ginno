@@ -219,9 +219,14 @@ mod tests {
 
     #[test]
     fn bare_json_body_without_headers_parses() {
-        let body = "{\"needs\":0,\"running\":1,\"pinned_sessions\":[]}";
+        // 非退化值（两个计数互不相同、pinned 非空）：`needs`/`running` 读串、
+        // 任一字段回落成 0、或 pinned 被丢成空数组，都会在这里翻红。
+        let body =
+            "{\"needs\":5,\"running\":1,\"pinned_sessions\":[{\"id\":\"p1\",\"title\":\"周报\"}]}";
         let info = parse_badge(body).unwrap();
-        assert_eq!((info.needs, info.running), (0, 1));
-        assert!(info.pinned.is_empty());
+        assert_eq!((info.needs, info.running), (5, 1));
+        assert_eq!(info.pinned.len(), 1);
+        assert_eq!(info.pinned[0].id, "p1");
+        assert_eq!(info.pinned[0].title, "周报");
     }
 }

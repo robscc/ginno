@@ -31,6 +31,8 @@ const defaultHandler: RequestHandler = frame => {
 export class MockBroker {
   /** Every frame the runner sent, in order. */
   readonly sent: Frame[] = []
+  /** Every frame this mock wrote back to the runner, in order (results and injected frames alike). */
+  readonly written: Frame[] = []
   /** The runner's handles; ready once the promise resolves. */
   readonly runner: Promise<RunnerHandle>
   /** Resolved with stdin-EOF's error (always undefined) after the stream ends. */
@@ -161,7 +163,20 @@ export class MockBroker {
   }
 
   private write(frame: Frame): void {
-    this.toRunner.write(`${JSON.stringify({ v: 1, ...frame })}\n`)
+    const line = { v: 1, ...frame }
+    this.written.push(line as Frame)
+    this.toRunner.write(`${JSON.stringify(line)}\n`)
+  }
+
+  /**
+   * Resolve once the runner has had a macrotask turn to consume everything
+   * this mock has written so far (stdin lines delivered, their `.then`
+   * continuations run) — the deterministic replacement for a "let the
+   * round-trip land" wall-clock sleep.
+   */
+  async delivered(): Promise<void> {
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
   }
 }
 

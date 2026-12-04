@@ -157,15 +157,51 @@ mod tests {
         );
     }
 
+    // `legacy_plist_exists` 读的是 `$HOME/Library/LaunchAgents/`。测试进程内
+    // 没有其它用例读 HOME（四个含测试的模块仅此一处），所以把它指向临时
+    // 目录即可经真实入口验证「存在 → 移除 → 不存在」，不碰用户真实目录。
+    // RAII 守卫保证panic 时也恢复原值。
+    struct ScopedHome(Option<std::ffi::OsString>);
+    impl ScopedHome {
+        fn set(path: &std::path::Path) -> ScopedHome {
+            let previous = std::env::var_os("HOME");
+            // SAFETY: 本测试模块内仅此一处读写 HOME，其它测试线程不读它。
+            unsafe { std::env::set_var("HOME", path) };
+            ScopedHome(previous)
+        }
+    }
+    impl Drop for ScopedHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => unsafe { std::env::set_var("HOME", value) },
+                None => unsafe { std::env::remove_var("HOME") },
+            }
+        }
+    }
+
     #[test]
-    fn legacy_plist_exists_reflects_file() {
-        let dir = std::env::temp_dir().join(format!("ginno-autostart-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let plist = dir.join("Ginno.plist");
+    fn legacy_plist_exists_reflects_file_under_home() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = ScopedHome::set(home.path());
+        let agents = home.path().join("Library").join("LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+
+        // 不存在 → false；路径落在临时 HOME 下而不是真实用户目录。
+        assert!(!legacy_plist_exists("Ginno"));
+        let plist = legacy_plist_path("Ginno").expect("HOME is set");
+        assert_eq!(plist, agents.join("Ginno.plist"));
+        assert!(!plist.exists());
+
+        // 写入 → true；移除 → false，且文件确实没了。
         std::fs::write(&plist, "<plist/>").unwrap();
-        assert!(plist.is_file());
-        std::fs::remove_file(&plist).unwrap();
-        assert!(!plist.is_file());
+        assert!(legacy_plist_exists("Ginno"));
+        legacy_plist_remove("Ginno");
+        assert!(!legacy_plist_exists("Ginno"));
+        assert!(!plist.exists());
+
+        // 再移除一次：文件已不存在，不应 panic（NotFound 被吞）。
+        legacy_plist_remove("Ginno");
+        assert!(!legacy_plist_exists("Ginno"));
     }
 
     #[test]
