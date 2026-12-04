@@ -42,14 +42,19 @@ def test_env_strips_inherited_ginno_variables_and_keeps_the_rest(tmp_path):
         "GINNO_MOD_BROKER_SOCK": "/real/sock",
         "GINNO_MOD_BROKER_TOKEN": "real-token",
         "GINNO_FAKE_LLM": "1",
+        # 借用方经 os.environ 传给假模型的剧本：是输入，必须透传
+        "GINNO_FAKE_LLM_SCRIPTS": "/tmp/scripts.json",
         "HOME": "/Users/real-user",
     }
     env = iso.build_isolated_env(tmp_path, 4321, base_env=base)
     assert env["PATH"] == "/usr/bin"
     assert env["HTTP_PROXY"] == "http://127.0.0.1:7890"
     assert env["HOME"] == str(tmp_path), "继承的 HOME 必须被覆盖"
+    assert "GINNO_MOD_BROKER_SOCK" not in env and "GINNO_MOD_BROKER_TOKEN" not in env
+    assert "GINNO_FAKE_LLM" not in env, "上一轮的开关不得泄漏（只由 extra_env 显式给出）"
+    assert env["GINNO_FAKE_LLM_SCRIPTS"] == "/tmp/scripts.json", "剧本变量必须透传给假模型"
     ginno_keys = {k for k in env if k.startswith("GINNO_")}
-    assert ginno_keys == {"GINNO_HOME", "GINNO_RUNTIME_PORT"}
+    assert ginno_keys == {"GINNO_HOME", "GINNO_RUNTIME_PORT", "GINNO_FAKE_LLM_SCRIPTS"}
 
 
 def test_env_extra_env_is_applied_last(tmp_path):
@@ -418,15 +423,20 @@ def test_spawn_isolated_accepts_argv_list_and_cwd(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("os_name", ["Darwin", "Linux"])
 def test_lifespan_never_writes_native_host_manifests_into_real_home(
-    isolated_home, tmp_path
+    isolated_home, tmp_path, monkeypatch, os_name
 ) -> None:
     """走完整 lifespan（和 e2e 的 TestClient 同一条路径）后，真实用户主目录
     下的浏览器清单不得被创建或改写；清单必须落在该测试的临时目录里。"""
     import os
+    import platform
 
     from ginno_runtime.browser import native_host as nh
 
+    # install_host() picks _MAC_HOST_DIRS on Darwin and _LINUX_HOST_DIRS
+    # elsewhere; cover both branches on every dev machine (CI is Linux).
+    monkeypatch.setattr(platform, "system", lambda: os_name)
     real_home = os.environ["HOME"]
     real_targets = [
         Path(real_home) / "Library/Application Support/Google/Chrome/NativeMessagingHosts",
@@ -443,5 +453,8 @@ def test_lifespan_never_writes_native_host_manifests_into_real_home(
     after = {p: (p.stat().st_mtime_ns if p.exists() else None) for p in real_targets}
 
     assert after == before, "install_host 改写了真实用户主目录下的浏览器清单"
-    written = list((tmp_path / "Library").rglob(f"{nh.HOST_NAME}.json"))
-    assert written, "清单应写进测试的临时目录（否则等于静默跳过了安装逻辑）"
+    written = [p for p in tmp_path.rglob(f"{nh.HOST_NAME}.json")]
+    assert written, f"[{os_name}] 清单应写进测试的临时目录（否则等于静默跳过了安装逻辑）"
+    # 写入目标就是被重定向后的那组目录（Library/… on macOS, .config/… on Linux）。
+    dirs = nh._MAC_HOST_DIRS if os_name == "Darwin" else nh._LINUX_HOST_DIRS
+    assert {p.parent for p in written} == {d for d in dirs}, (os_name, written)
