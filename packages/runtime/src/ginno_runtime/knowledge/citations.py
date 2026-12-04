@@ -174,6 +174,7 @@ def register_wiki_sources(
             "depth": "snippet" if session_id else "injected",
             "vault_id": vault_id,
             "modified": e.modified,
+            "checksum": e.checksum,
         }
         if session_id:
             existing = next((

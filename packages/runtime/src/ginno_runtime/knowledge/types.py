@@ -100,8 +100,7 @@ class KnowledgeConfig:
     # MEMORY.md is backed up to memory/backups/ before each auto-apply.
     dream_auto_apply: bool = False
     # citation framework (docs/citations-design.md): master switch for the
-    # citation contract + usage telemetry; the retrieval usage bonus and its
-    # small-sample floor (bonus wiring lands in P2, fields reserved now).
+    # citation contract, usage telemetry, and the bounded ranking bonus.
     citations: bool = True
     citation_bonus: float = 0.05
     min_injected_for_bonus: int = 3

@@ -33,6 +33,7 @@ def read_page(root: Path, path: Path) -> dict:
         "tags": fm._as_list(meta.get("tags")),
         "links": fm.extract_wikilinks(body),
         "raw": raw,
+        **({"source_url": str(meta["source_url"])} if meta.get("source_url") else {}),
         **({"source_session": str(meta["source_session"])} if meta.get("source_session") else {}),
     }
 

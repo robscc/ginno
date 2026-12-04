@@ -40,7 +40,8 @@
       "failed": "搜索失败",
       "failedNoRuntime": "搜索失败：无法连接 Runtime",
       "source": "来源：{path}",
-      "matches": "命中：{terms}"
+      "matches": "命中：{terms}",
+      "citationHistory": "历史引用加权"
     },
     "all": {
       "empty": "还没有已索引的页面（先点击「构建 Wiki」把 Raw 编译成 Wiki）。",
@@ -98,7 +99,11 @@
     },
     "graph": {
       "empty": "还没有可绘制的页面 / 链接。",
-      "hint": "图谱 · {pages} 页 · {links} 条链接——拖拽节点 / 悬停看邻居 / 点击打开"
+      "hint": "{pages} 页 · {links} 条链接 · 滚轮缩放，拖动空白处平移，点节点读正文",
+      "zoomIn": "放大图谱",
+      "zoomOut": "缩小图谱",
+      "fit": "适应画布",
+      "centerSelected": "居中选中节点"
     },
     "viewer": {
       "showGraph": "在图谱中查看",
@@ -135,7 +140,8 @@
       "rawDraft": "已保存原稿 · 待编译，暂不可检索",
       "openSession": "打开来源会话",
       "compiledDraft": "原稿已整理 · 生成页可检索",
-      "openCompiled": "打开生成页"
+      "openCompiled": "打开生成页",
+      "webArchive": "网页已存档，待整理入库"
     },
     "compile": {
       "open": "编译待整理资料",
@@ -172,6 +178,26 @@
       },
       "settings": "打开知识库设置",
       "reportMissing": "编译已结束，暂时无法读取详细回执。"
+    },
+    "citations": {
+      "title": "引用这篇资料的回答",
+      "titleCount": "引用这篇资料的回答（{count}）",
+      "loading": "正在查找引用…",
+      "empty": "没有找到引用这篇资料的已保存回答。",
+      "failed": "无法加载引用。",
+      "retry": "重试",
+      "more": "加载更多"
+    },
+    "archive": {
+      "save": "存档到原始资料",
+      "saving": "正在存档…",
+      "done": "已存档到原始资料",
+      "exists": "已存在存档",
+      "truncated": "已存档，正文超出长度限制的部分已截断。",
+      "open": "打开存档",
+      "rawRequired": "请先在知识库设置中配置原始资料目录。",
+      "vaultChanged": "资料库已切换，请重试。",
+      "failed": "无法存档该网页，请重试。"
     }
   }
 }

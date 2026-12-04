@@ -6,7 +6,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import { apiErrorText } from "@/i18n/errorText";
 import * as api from "@/lib/runtime";
-import { useGinno } from "@/lib/store";
 import type {
   WikiDiscover,
   WikiPage,
@@ -66,7 +65,6 @@ function KnowledgeWorkspace() {
   // kb 域 catalog（messages/{en,zh-CN}/kb.json）。翻译函数命名 tKb：本文件多处
   // `.map((t) => …)` 回调形参会遮蔽 `t`（已知坑），域前缀名彻底避开。
   const tKb = useTranslations("kb");
-  const g = useGinno();
   const router = useRouter();
   const params = useSearchParams();
   const [stats, setStats] = useState<WikiStats | null>(null);
@@ -119,9 +117,8 @@ function KnowledgeWorkspace() {
     }
   }, [openTarget]);
 
-  function openSession(id: string) {
-    g.setActiveSession(id);
-    router.push("/");
+  function openSession(id: string, messageId?: string) {
+    window.dispatchEvent(new CustomEvent("ginno:open-session", { detail: { id, messageId } }));
   }
 
   function closeReader() {
@@ -423,7 +420,7 @@ function KnowledgeWorkspace() {
           <div className={`grid min-w-0 grid-cols-1 gap-4 ${openTarget ? "lg:mt-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]" : "mt-4"}`}>
             <div className={`min-w-0 space-y-3 ${openTarget ? "hidden lg:block" : ""} ${!configured ? "!hidden" : ""}`}>
               {view === "graph" && (
-                <GraphView pages={pages} selected={selectedPath} onSelect={(p) => openReader({ path: p })} />
+                <GraphView key={stats?.vault_id} pages={pages} selected={selectedPath} onSelect={(p) => openReader({ path: p })} />
               )}
 
               {view === "search" &&

@@ -28,6 +28,24 @@ export async function kbWikiSearchByTag(tag: string) {
 export async function kbWikiList() {
   return json<{ ok: boolean; error?: string; vault_id?: string; pages: import("../types").WikiPage[] }>(`${BASE}/kb/wiki/list`);
 }
+export type CitingAnswer = {
+  session_id: string;
+  message_id: string;
+  title: string;
+  timestamp: number;
+};
+
+export async function kbWikiCitations(path: string, vault: string, offset = 0) {
+  const query = new URLSearchParams({ path, vault, offset: String(offset) });
+  return json<{ ok: boolean; total: number; answers: CitingAnswer[] }>(`${BASE}/kb/wiki/citations?${query}`);
+}
+
+export async function kbWikiArchiveWeb(url: string) {
+  return json<{ ok: boolean; code?: string; page?: string; vault_id?: string; reused?: boolean; truncated?: boolean }>(
+    `${BASE}/kb/wiki/archive-web`, { method: "POST", headers: H, body: JSON.stringify({ url }) },
+  );
+}
+
 export async function kbWikiStats() {
   return json<import("../types").WikiStats>(`${BASE}/kb/wiki/stats`);
 }

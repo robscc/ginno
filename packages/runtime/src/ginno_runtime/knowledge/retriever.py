@@ -80,6 +80,7 @@ class WikiRetriever:
         min_score: float = 0.3,
         semantic: Any = None,
         semantic_weight: float = 0.5,
+        citation_bonuses: dict[str, float] | None = None,
     ) -> list[RetrievalResult]:
         tokens = tokenize_query(query)
         # cosine similarity per page from the (optional) semantic index; degrades
@@ -112,6 +113,10 @@ class WikiRetriever:
             if ss >= 0.3:
                 matched = [*matched, f"semantic:{round(ss, 2)}"]
             if combined >= min_score:
+                bonus = (citation_bonuses or {}).get(e.relative_path, 0.0)
+                if bonus > 0 and combined > 0:
+                    combined = min(1.0, combined + bonus)
+                    matched = [*matched, "citation_history"]
                 results.append(
                     RetrievalResult(
                         entry=e,

@@ -67,3 +67,31 @@ def test_corrupt_ledger_reads_empty(isolated_home):
     usage.usage_path().parent.mkdir(parents=True, exist_ok=True)
     usage.usage_path().write_text("{not json")
     assert usage.all_usage() == {}
+
+
+def test_citation_ranking_weights_only_relevant_hits_from_the_active_vault(isolated_home):
+    from ginno_runtime.knowledge.documents import vault_id
+    from ginno_runtime.knowledge.retriever import WikiRetriever
+    from ginno_runtime.knowledge.types import KnowledgeConfig, WikiEntry
+
+    cfg = KnowledgeConfig(enabled=True, vault_path="/vault-one")
+    corpus = vault_id(cfg.vault_path)
+    hot = WikiEntry("", "hot.md", "Invoice policy", "", checksum="old")
+    cold = WikiEntry("", "cold.md", "Invoice checklist", "", checksum="other")
+    entries = [cold, hot]
+    ret = WikiRetriever(entries)
+    usage.record_injected([hot.relative_path], vault=corpus)
+    usage.record_injected([hot.relative_path], vault=corpus)
+    usage.record_cited(hot.relative_path, "s1", "t1", vault=corpus, checksum=hot.checksum)
+    usage.record_cited(hot.relative_path, "s1", "t1", vault=corpus, checksum=hot.checksum)
+    assert usage.ranking_bonuses(cfg, entries) == {}
+    usage.record_injected([hot.relative_path], vault=corpus)
+    bonus = usage.ranking_bonuses(cfg, entries)
+    assert bonus[hot.relative_path] == pytest.approx(0.05 / 3)
+    ranked = ret.retrieve("invoice", citation_bonuses=bonus)
+    assert [hit.entry.relative_path for hit in ranked] == ["hot.md", "cold.md"]
+    assert "citation_history" in ranked[0].matched_terms
+    assert ret.retrieve("vacation", citation_bonuses={hot.relative_path: 0.05}, min_score=0.02) == []
+    hot.checksum = "edited"
+    assert usage.ranking_bonuses(cfg, entries)[hot.relative_path] == pytest.approx(bonus[hot.relative_path] / 2)
+    assert usage.ranking_bonuses(KnowledgeConfig(enabled=True, vault_path="/vault-two"), entries) == {}

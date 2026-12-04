@@ -8,7 +8,7 @@ import logging
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
-from ..knowledge import citations
+from ..knowledge import citations, usage
 from ..knowledge.config import load_knowledge_config
 from ..knowledge.documents import vault_id
 from ..knowledge.indexer import get_indexer
@@ -62,6 +62,7 @@ def build_memory_tools(session_id: str | None) -> list:
             hits = WikiRetriever(entries).retrieve(
                 query[:1000], top_k=min(max(limit, 1), 10), min_score=0.2,
                 semantic=get_semantic_index(cfg, entries), semantic_weight=cfg.semantic_weight,
+                citation_bonuses=usage.ranking_bonuses(cfg, entries),
             )
         except (OSError, ValueError):
             log.warning("could not search the Wiki vault", exc_info=True)

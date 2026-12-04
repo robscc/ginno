@@ -390,6 +390,10 @@ async def _process_turn_citations(session_id: str, turn_id: str, text: str) -> l
                 _log.exception("wiki_citation_index_failed session=%s", session_id)
 
     validated = cit.validate_citations(entries, sources, resolve_wiki=resolve_wiki)
+    wiki_checksums = {
+        (source.get("vault_id"), source.get("identity")): source.get("checksum") or ""
+        for source in sources or [] if source.get("kind") == "wiki"
+    }
     invalid: list[str] = []
     web_cited = 0
     for item in validated:
@@ -398,7 +402,9 @@ async def _process_turn_citations(session_id: str, turn_id: str, text: str) -> l
         ref = item.get("identity") or item.get("ref") or ""
         if kind == "wiki":
             if status == "verified":
-                kb_usage.record_cited(ref, session_id, turn_id)
+                vault = item.get("vault_id") or ""
+                kb_usage.record_cited(ref, session_id, turn_id, vault=vault,
+                                      checksum=wiki_checksums.get((vault, ref), ""))
             elif status == "index_only":
                 kb_usage.record_cited(ref, session_id, turn_id, index_only=True)
             elif status == "unverified":

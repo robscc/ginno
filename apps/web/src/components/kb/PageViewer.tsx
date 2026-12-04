@@ -7,6 +7,7 @@ import * as api from "@/lib/runtime";
 import type { WikiPageDoc } from "@/lib/types";
 import { Markdown } from "@/components/chat/Markdown";
 import { clearDraft, draftKey, readDraft, stashDraft, type PageDraft } from "./pageDraft";
+import { CitingAnswers } from "./CitingAnswers";
 import { ConflictDiff } from "@/components/right/code/ConflictDiff";
 
 export interface ViewTarget {
@@ -33,7 +34,7 @@ export function PageViewer({ target, onNavigate, onSaved, onClose, backLabel, on
   backLabel: string;
   onShowGraph?: () => void;
   onFind: (query: string) => void;
-  onOpenSession: (sessionId: string) => void;
+  onOpenSession: (sessionId: string, messageId?: string) => void;
 }) {
   const t = useTranslations("kb.viewer");
   const [doc, setDoc] = useState<WikiPageDoc | null>(null);
@@ -195,9 +196,9 @@ export function PageViewer({ target, onNavigate, onSaved, onClose, backLabel, on
           <ArrowLeft aria-hidden className="h-4 w-4" />{backLabel}
         </button>
       </div>
-      {(target.draft || doc.source_session) && (
+      {(target.draft || doc.source_session || doc.source_url) && (
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-muted">
-          <span>{t(doc.compiled_page ? "compiledDraft" : "rawDraft")}</span>
+          <span>{t(doc.compiled_page ? "compiledDraft" : doc.source_url ? "webArchive" : "rawDraft")}</span>
           {doc.compiled_page && <button type="button" className="text-violet underline" onClick={() => onNavigate(doc.compiled_page!)}>{t("openCompiled")}</button>}
           {doc.source_session && <button type="button" className="text-violet underline" onClick={() => onOpenSession(doc.source_session!)}>{t("openSession")}</button>}
         </div>
@@ -242,6 +243,8 @@ export function PageViewer({ target, onNavigate, onSaved, onClose, backLabel, on
           {reading && !!doc.tags.length && <div className="mb-3 flex flex-wrap gap-1">
             {doc.tags.map(tag => <span key={tag} className="rounded border border-line2 px-1.5 py-0.5 text-xs text-muted">#{tag}</span>)}
           </div>}
+          {reading && doc.exists && doc.vault_id && !target.draft && <CitingAnswers
+            key={`${doc.vault_id}:${doc.path}`} vault={doc.vault_id} path={doc.path} onOpen={onOpenSession} />}
           <Markdown text={pageBody(reading ? doc.raw : draft.text, title)} onWikilink={reading && !busy ? onNavigate : undefined} />
         </div>
       )}

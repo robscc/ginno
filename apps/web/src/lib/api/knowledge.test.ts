@@ -41,6 +41,8 @@ import {
   kbWikiCompileStatus,
   kbWikiCreatePage,
   kbWikiDiscover,
+  kbWikiArchiveWeb,
+  kbWikiCitations,
   kbWikiImport,
   kbWikiList,
   kbWikiOrphans,
@@ -192,6 +194,23 @@ describe("wiki 检索 / 列表 / 统计", () => {
     reply(body);
     await expect(kbWikiList()).resolves.toEqual(body);
     expectGet(`${API}/kb/wiki/list`);
+  });
+
+  it("requests citing answers by the exact vault and page, with pagination", async () => {
+    const data = { ok: true, total: 0, answers: [] };
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => data });
+    await expect(kbWikiCitations("Wiki/Invoice rules.md", "active-vault", 15)).resolves.toEqual(data);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API}/kb/wiki/citations?path=Wiki%2FInvoice+rules.md&vault=active-vault&offset=15`);
+  });
+
+  it("archives a web source with a single POST", async () => {
+    const data = { ok: true, page: "Raw/web/service.example/a.md", vault_id: "vault" };
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => data });
+    const url = "https://service.example/a?q=1";
+    await expect(kbWikiArchiveWeb(url)).resolves.toEqual(data);
+    expect(fetchMock).toHaveBeenCalledWith(`${API}/kb/wiki/archive-web`, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ url }),
+    }));
   });
 
   it("kbWikiStats：GET /kb/wiki/stats", async () => {
