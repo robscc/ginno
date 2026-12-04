@@ -65,3 +65,49 @@ def test_wiki_put_config(client, isolated_home):
     stats = client.get("/api/kb/wiki/stats").json()
     assert stats["ok"] is True
     assert stats["total_pages"] == 0
+
+
+def test_archive_web_creates_one_compilable_raw_note(client, kb_vault, monkeypatch):
+    from ginno_runtime.knowledge import citation_management
+    from ginno_runtime.knowledge.frontmatter import split_frontmatter
+
+    calls = []
+    source = "https://example.com/guides/retention"
+    raw_dir = kb_vault / "Ginno/Raw"
+    raw_dir.mkdir()
+    def fetch(url, *, max_chars):
+        calls.append(url)
+        return {
+            "final_url": url,
+            "title": "Retention guide",
+            "text": "Keep records for 30 days.",
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(citation_management, "fetch_page", fetch)
+    endpoint = "/api/kb/wiki/archive-web"
+    saved = client.post(endpoint, json={"url": source + "#summary"}).json()
+    assert saved["ok"] and not saved["reused"]
+    assert saved["page"].startswith("Ginno/Raw/web/example.com/retention-")
+    doc = kb_vault / saved["page"]
+    metadata, body = split_frontmatter(doc.read_text(encoding="utf-8"))
+    assert metadata["sources"] == [source]
+    assert "Keep records for 30 days." in body
+    doc.write_text(doc.read_text(encoding="utf-8") + "\nReviewed.", encoding="utf-8")
+    reused = client.post(endpoint, json={"url": source}).json()
+    assert reused["ok"] and reused["reused"] and reused["page"] == saved["page"]
+    assert calls == [source] and doc.read_text().endswith("Reviewed.")
+    assert saved["page"] not in [page["path"] for page in client.get("/api/kb/wiki/list").json()["pages"]]
+    assert saved["page"] in [file["path"] for file in client.get("/api/kb/wiki/compile").json()["files"]]
+
+
+def test_archive_web_keeps_public_fetch_and_vault_boundaries(client, kb_vault, tmp_path):
+    endpoint = "/api/kb/wiki/archive-web"
+    assert client.post(endpoint, json={"url": "http://127.0.0.1/"}).json()["code"] == "fetch_failed"
+    raw = kb_vault / "Ginno/Raw"
+    raw.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (raw / "web").symlink_to(outside, target_is_directory=True)
+    assert client.post(endpoint, json={"url": "https://example.com/"}).json()["code"] == "invalid_archive_path"
+    assert not list(outside.iterdir())

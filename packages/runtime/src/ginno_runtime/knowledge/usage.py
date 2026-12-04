@@ -15,11 +15,15 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ginno_runtime import jsonx as json
 
 from .. import paths
+from .documents import vault_id as _vault_id
+
+if TYPE_CHECKING:
+    from .types import KnowledgeConfig, WikiEntry
 
 _LOCK = threading.RLock()
 
@@ -65,7 +69,13 @@ def _entry(data: dict[str, Any], rel_path: str) -> dict[str, Any]:
     return e
 
 
-def record_injected(rel_paths: list[str], checksums: dict[str, str] | None = None) -> None:
+def _scoped(entry: dict[str, Any], vault: str) -> dict[str, Any]:
+    return entry.setdefault("vaults", {}).setdefault(vault, {})
+
+
+def record_injected(
+    rel_paths: list[str], checksums: dict[str, str] | None = None, *, vault: str = "",
+) -> None:
     """Count one injection per page (deduped per call = per turn)."""
     checksums = checksums or {}
     if not rel_paths:
@@ -77,11 +87,12 @@ def record_injected(rel_paths: list[str], checksums: dict[str, str] | None = Non
             if not rel:
                 continue
             e = _entry(data, rel)
-            e["injected"] = int(e.get("injected") or 0) + 1
-            e["last_injected"] = now
             ck = checksums.get(rel)
-            if ck:
-                e["checksum"] = ck
+            for row in (e, _scoped(e, vault)) if vault else (e,):
+                row["injected"] = int(row.get("injected") or 0) + 1
+                row["last_injected"] = now
+                if ck:
+                    row["checksum"] = ck
         _save(data)
 
 
@@ -90,6 +101,9 @@ def record_cited(
     session_id: str = "",
     turn_id: str = "",
     index_only: bool = False,
+    *,
+    vault: str = "",
+    checksum: str = "",
 ) -> None:
     """Count a verified citation (or an index_only hit — retrieval-blind spot)."""
     if not rel_path:
@@ -98,15 +112,20 @@ def record_cited(
     with _LOCK:
         data = _load()
         e = _entry(data, rel_path)
-        if index_only:
-            e["cited_index_only"] = int(e.get("cited_index_only") or 0) + 1
-        else:
-            e["cited"] = int(e.get("cited") or 0) + 1
-            e["last_cited"] = now
+        for row in (e, _scoped(e, vault)) if vault else (e,):
+            if index_only:
+                row["cited_index_only"] = int(row.get("cited_index_only") or 0) + 1
+                continue
+            if session_id and turn_id and row.get("last_session") == session_id and row.get("last_turn") == turn_id:
+                continue
+            row["cited"] = int(row.get("cited") or 0) + 1
+            row["last_cited"] = now
             if session_id:
-                e["last_session"] = session_id
+                row["last_session"] = session_id
             if turn_id:
-                e["last_turn"] = turn_id
+                row["last_turn"] = turn_id
+            if checksum:
+                row["cited_checksum"] = checksum
         _save(data)
 
 
@@ -136,6 +155,28 @@ def is_drifted(entry: dict[str, Any], current_checksum: str | None) -> bool:
 def all_usage() -> dict[str, Any]:
     with _LOCK:
         return _load()
+
+
+def ranking_bonuses(cfg: KnowledgeConfig, entries: list[WikiEntry]) -> dict[str, float]:
+    if not cfg.citations or not cfg.usable or cfg.citation_bonus <= 0:
+        return {}
+    try:
+        data = all_usage()
+        corpus = _vault_id(cfg.vault_path)
+        minimum = max(3, cfg.min_injected_for_bonus)
+        cap = min(0.05, cfg.citation_bonus)
+        bonuses = {}
+        for entry in entries:
+            row = data.get(entry.relative_path, {}).get("vaults", {}).get(corpus, {})
+            shown = int(row.get("injected") or 0)
+            cited = int(row.get("cited") or 0)
+            previous = row.get("cited_checksum")
+            if shown >= minimum and cited > 0 and previous:
+                drift = 0.5 if previous != entry.checksum else 1.0
+                bonuses[entry.relative_path] = cap * min(1.0, cited / shown) * drift
+        return bonuses
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return {}
 
 
 def top(sort: str = "cited", limit: int = 20) -> list[dict[str, Any]]:

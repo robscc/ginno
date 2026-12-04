@@ -40,7 +40,8 @@
       "failed": "Search failed",
       "failedNoRuntime": "Search failed: cannot reach the runtime",
       "source": "Source: {path}",
-      "matches": "Matches: {terms}"
+      "matches": "Matches: {terms}",
+      "citationHistory": "Citation history boost"
     },
     "all": {
       "empty": "No pages indexed yet (click Build wiki first to compile Raw).",
@@ -98,7 +99,11 @@
     },
     "graph": {
       "empty": "No pages / links to draw yet.",
-      "hint": "Graph · {pages} pages · {links} links — drag nodes / hover for neighbors / click to open"
+      "hint": "{pages} pages · {links} links · Scroll to zoom, drag the canvas to pan, select a node to read",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit graph",
+      "centerSelected": "Center selected node"
     },
     "viewer": {
       "showGraph": "Show in graph",
@@ -135,7 +140,8 @@
       "rawDraft": "Raw draft · awaiting compilation for search",
       "openSession": "Open source conversation",
       "compiledDraft": "Raw note compiled · available in search",
-      "openCompiled": "Open compiled page"
+      "openCompiled": "Open compiled page",
+      "webArchive": "Archived web page · awaiting compilation"
     },
     "compile": {
       "open": "Compile pending notes",
@@ -172,6 +178,26 @@
       },
       "settings": "Open Knowledge settings",
       "reportMissing": "Compilation finished. The detailed receipt is unavailable."
+    },
+    "citations": {
+      "title": "Answers citing this page",
+      "titleCount": "Answers citing this page ({count})",
+      "loading": "Finding citing answers…",
+      "empty": "No saved answers cite this page.",
+      "failed": "Could not load citing answers.",
+      "retry": "Retry",
+      "more": "Load more"
+    },
+    "archive": {
+      "save": "Archive to raw sources",
+      "saving": "Archiving…",
+      "done": "Archived to raw sources",
+      "exists": "An archive already exists",
+      "truncated": "Archived. The text was truncated at the length limit.",
+      "open": "Open archive",
+      "rawRequired": "Configure a raw sources directory in Knowledge Base settings first.",
+      "vaultChanged": "The active library changed. Try again.",
+      "failed": "Could not archive this web page. Try again."
     }
   }
 }

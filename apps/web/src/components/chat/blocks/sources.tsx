@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookMarked, ChevronDown, Globe, Link2 } from "lucide-react";
+import { Archive, BookMarked, ChevronDown, Globe, Link2 } from "lucide-react";
 import type { WikiPage } from "@/lib/types";
-import type { WikiSourceTarget } from "@/lib/api/knowledge";
+import { kbWikiArchiveWeb, type WikiSourceTarget } from "@/lib/api/knowledge";
+import { useTranslations } from "next-intl";
 import { useChatT, useEventI18nText } from "./i18n";
 import type { Block, SourceItem } from "./types";
 
@@ -194,6 +195,49 @@ export function wikiSourceHref(target: WikiSourceTarget, sessionId?: string | nu
   return `/kb?${query}`;
 }
 
+function ArchiveSource({ url, sessionId }: { url: string; sessionId?: string | null }) {
+  const t = useTranslations("kb.archive");
+  const router = useRouter();
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof kbWikiArchiveWeb>>>();
+
+  async function archive() {
+    setPending(true);
+    setResult(undefined);
+    try {
+      setResult(await kbWikiArchiveWeb(url));
+    } catch {
+      setResult({ ok: false });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function openArchive(page: string) {
+    const href = wikiSourceHref({ identity: page, vault_id: result?.vault_id }, sessionId);
+    router.push(`${href}&draft=1`);
+  }
+
+  if (result?.ok && result.page) return (
+    <div className="mt-1 flex flex-wrap gap-2">
+      <span role="status" className="text-muted">{t(result.reused ? "exists" : result.truncated ? "truncated" : "done")}</span>
+      <button type="button" className="text-violet underline" onClick={() => openArchive(result.page!)}>{t("open")}</button>
+    </div>
+  );
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2">
+      <button type="button" disabled={pending} onClick={() => void archive()}
+        className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-1 text-muted hover:text-txt disabled:opacity-50">
+        <Archive size={13} aria-hidden />{t(pending ? "saving" : "save")}
+      </button>
+      {result && !result.ok && (
+        <span role="alert" className="text-red">{t(result.code === "raw_required" ? "rawRequired"
+          : result.code === "vault_changed" ? "vaultChanged" : "failed")}</span>
+      )}
+    </div>
+  );
+}
+
 export function SourcesBlock({ items, sessionId }: { items: SourceItem[]; sessionId?: string | null }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<number | null>(null);
@@ -272,6 +316,7 @@ export function SourcesBlock({ items, sessionId }: { items: SourceItem[]; sessio
                   </div>
                   {!web && wikiTarget && <div className="break-all text-muted">{wikiTarget.identity}</div>}
                   {source.note && <div className="break-words text-muted">{source.note}</div>}
+                  {web && /^https?:\/\//i.test(href) && <ArchiveSource url={href} sessionId={sessionId} />}
                   {!web && candidates.length > 0 && (
                     <ul className="mt-1 space-y-1 border-l border-line pl-2">
                       {candidates.map(candidate => (

@@ -237,6 +237,8 @@ def build_wiki_context(query: str, cfg: KnowledgeConfig | None = None) -> str:
             cfg.rescan_interval_s,
             exclude_dirs=[cfg.raw_dir] if cfg.raw_dir else None,
         )
+        from .usage import ranking_bonuses
+
         entries = idx.get_entries()
         # build=False: never block injection on a full re-encode; if no cached
         # semantic index exists yet, sem is None and retrieval stays lexical.
@@ -247,6 +249,7 @@ def build_wiki_context(query: str, cfg: KnowledgeConfig | None = None) -> str:
             min_score=cfg.inject_min_score,
             semantic=sem,
             semantic_weight=cfg.semantic_weight,
+            citation_bonuses=ranking_bonuses(cfg, entries),
         )
     except Exception:
         results = []
@@ -276,6 +279,7 @@ def build_wiki_context(query: str, cfg: KnowledgeConfig | None = None) -> str:
             _usage.record_injected(
                 [r.entry.relative_path for r in results],
                 {r.entry.relative_path: r.entry.checksum for r in results},
+                vault=vault_id(cfg.vault_path),
             )
         except Exception:
             pass  # telemetry must never break injection

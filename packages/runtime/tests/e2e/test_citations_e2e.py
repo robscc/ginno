@@ -95,6 +95,16 @@ def test_citation_loop_end_to_end(create_session, ws_conv, kb_vault, client):
     refs = [i["ref"] for i in src["items"]]
     assert "Ginno/Wiki/concepts/permission.md" in refs
     assert "Ginno/Wiki/ghost.md" in refs  # parsed even if unverified
+    endpoint = "/api/kb/wiki/citations"
+    corpus = events[-1]["meta"]["sources"][0]["vault_id"]
+    args = {"path": "Ginno/Wiki/concepts/permission.md", "vault": corpus}
+    reverse = client.get(endpoint, params=args).json()
+    assert reverse["total"] == 1 and reverse["answers"][0]["session_id"] == sid
+    target = reverse["answers"][0]["message_id"]
+    history = client.get(f"/api/sessions/{sid}/history", params={"turns": 1, "target": target}).json()
+    assert history["page"]["target"]["id"] == assistant[-1]["id"]
+    assert client.get(endpoint, params={**args, "vault": "other"}).json()["code"] == "vault_changed"
+    assert client.get(endpoint, params={**args, "path": "Ginno/Wiki/ghost.md"}).json()["answers"] == []
     for b in blocks:
         if b.get("kind") == "text":
             assert "ginno_citations" not in b["text"]

@@ -808,6 +808,7 @@ export interface WikiPageDoc {
   version?: string;
   vault_id?: string;
   source_session?: string;
+  source_url?: string;
   compiled_page?: string | null;
   exists?: boolean;
   error?: string;

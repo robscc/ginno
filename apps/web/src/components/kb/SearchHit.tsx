@@ -27,7 +27,9 @@ export function SearchHit({ hit, query, selected, onOpen }: {
       <details className="px-3 pb-2 text-xs text-muted">
         <summary className="cursor-pointer">{t("details")}</summary>
         <p className="mt-1">{t("score", { score: Math.round(hit.score * 100) })}</p>
-        {!!hit.matched_terms.length && <p>{t("matches", { terms: hit.matched_terms.join(" · ") })}</p>}
+        {!!hit.matched_terms.length && <p>{t("matches", {
+          terms: hit.matched_terms.map(term => term === "citation_history" ? t("citationHistory") : term).join(" · "),
+        })}</p>}
       </details>
     </article>
   );

@@ -10,13 +10,14 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ginno_runtime import jsonx as json
 
 from .. import paths
 from ..atomic_json import write_text
 from .. import server_shared as shared
+from ..knowledge import usage as _wiki_usage
 from ..knowledge.association import get_engine as _get_kb_engine
 from ..knowledge.association import reset_engines as _reset_kb_engines
 from ..knowledge.config import load_knowledge_config as _load_kb_cfg
@@ -283,6 +284,7 @@ def kb_wiki_search(q: str = "", tag: str = "") -> dict:
             min_score=0.2,
             semantic=_get_kb_semantic(cfg, entries),
             semantic_weight=cfg.semantic_weight,
+            citation_bonuses=_wiki_usage.ranking_bonuses(cfg, entries),
         )
     rows = []
     for hit in results:
@@ -359,6 +361,35 @@ async def kb_wiki_stats() -> dict:
     }
 
 
+@router.get("/api/kb/wiki/citations")
+def kb_wiki_citations(path: str, vault: str, limit: int = Query(15, ge=1, le=50), offset: int = Query(0, ge=0)) -> dict:
+    from ..knowledge.citation_management import citing_answers
+
+    cfg = _load_kb_cfg()
+    if not cfg.usable:
+        return _kb_not_configured({"answers": []})
+    root = Path(cfg.vault_path).expanduser().resolve()
+    if vault != vault_id(root):
+        return {"ok": False, "code": "vault_changed", "answers": []}
+    try:
+        page = within(root, path)
+    except (OSError, RuntimeError, ValueError):
+        page = None
+    if page is None or page.suffix.lower() not in INDEX_EXTENSIONS:
+        return {"ok": False, "code": "invalid_page", "answers": []}
+    return citing_answers(vault, page.relative_to(root).as_posix(), limit, offset)
+
+
+@router.post("/api/kb/wiki/archive-web")
+def kb_wiki_archive_web(data: dict) -> dict:
+    from ..knowledge.citation_management import archive_web_page
+
+    url = data.get("url")
+    if not isinstance(url, str):
+        return {"ok": False, "code": "invalid_url"}
+    return archive_web_page(url)
+
+
 @router.get("/api/kb/wiki/usage")
 async def kb_wiki_usage(sort: str = "cited", limit: int = 20) -> dict:
     """Per-page citation usage ledger (citations-design.md §6.1).
@@ -418,7 +449,7 @@ def kb_wiki_page(path: str = "", title: str = "", vault: str = "") -> dict:
                 p = within(root, entry.path)
         if p is not None and p.is_file() and p.suffix.lower() in INDEX_EXTENSIONS:
             page = read_page(root, p)
-            if page.get("source_session"):
+            if page.get("source_session") or page.get("source_url"):
                 from ..workflows.scripts.kb_wiki import compiled_page
 
                 page["compiled_page"] = compiled_page(root, page["path"], page["version"], cfg.wiki_dir)

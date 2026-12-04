@@ -275,6 +275,15 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     setActiveSessionForNav(sid);
     if (window.location.pathname !== "/") router.push("/");
   }, [setActiveSessionForNav, router]);
+  useEffect(() => {
+    function onOpenSession(event: Event) {
+      const { id, messageId } = (event as CustomEvent<{ id: string; messageId?: string }>).detail;
+      openSession(id, messageId);
+    }
+    window.addEventListener("ginno:open-session", onOpenSession);
+    return () => window.removeEventListener("ginno:open-session", onOpenSession);
+  }, [openSession]);
+
   const goHome = () => {
     setNarrowPane("chat");
     setActiveSessionForNav(null);

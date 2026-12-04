@@ -1,11 +1,17 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forceLink, forceManyBody, forceSimulation, forceX, forceY, select, zoom, zoomIdentity, zoomTransform } from "d3";
+import type { Simulation, ZoomBehavior } from "d3";
+import { Focus, Maximize, Minus, Plus } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { WikiPage } from "@/lib/types";
 
-interface Node { id: string; title: string; x: number; y: number; vx: number; vy: number; deg: number; }
+interface Node { id: string; title: string; x: number; y: number; deg: number; fx?: number | null; fy?: number | null; }
 interface Edge { s: string; t: string; }
+
+const MIN_ZOOM = 0.03;
+const MAX_ZOOM = 5;
 
 const COL_NODE = "#9a9aa6";
 const COL_SEL = "#a78bfa";
@@ -13,28 +19,23 @@ const COL_NEIGH = "#c4b5fd";
 const COL_EDGE = "#34343f";
 const COL_EDGE_HI = "#8b5cf6";
 
-/**
- * Obsidian-style graph view: one node per vault page, one edge per resolved
- * wikilink. Hand-rolled force simulation on an SVG (no d3/vis dependency):
- * repulsion + edge springs + gentle centering, with drag, hover-neighbour
- * highlighting and click-to-open.
- */
+/** Force-directed Wiki graph with an independent pan and zoom viewport. */
 export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; selected?: string | null; onSelect: (path: string) => void; }) {
-  // kb 域 catalog（messages/{en,zh-CN}/kb.json）。翻译函数命名 tKb：本组件
-  // useMemo 里已有局部变量 `t`（标题解析），避免遮蔽翻译函数（已知坑）。
   const tKb = useTranslations("kb");
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const layerRef = useRef<SVGGElement | null>(null);
+  const navigation = useRef<ZoomBehavior<SVGSVGElement, unknown>>();
+  const simulation = useRef<Simulation<Node, undefined> | null>(null);
   const [size, setSize] = useState({ w: 800, h: 520 });
   const sizeRef = useRef(size);
   const [hover, setHover] = useState<string | null>(null);
-  const nodesRef = useRef<Node[]>([]);
-  const alphaRef = useRef(1);
-  const dragRef = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const [scale, setScale] = useState(1);
+  const previousNodes = useRef(new Map<string, Node>());
+  const drag = useRef<{ node: Node; pointer: number; x: number; y: number; moved: boolean } | null>(null);
   const [, setFrame] = useState(0);
 
-  const { edges, adjacency, nodes } = useMemo(() => {
+  const { edges, adjacency, nodes, nodesById } = useMemo(() => {
     const byTitle = new Map<string, WikiPage | null>();
     const byPath = new Map<string, WikiPage>();
     const pathKey = (path: string) => path.replace(/^\.\//, "").replace(/\.(md|markdown)$/i, "").toLowerCase();
@@ -66,134 +67,144 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
       }
     }
     const ns: Node[] = pages.map((p) => ({
-      id: p.path, title: p.title, deg: deg.get(p.path) || 0, vx: 0, vy: 0, x: 0, y: 0,
+      id: p.path, title: p.title, deg: deg.get(p.path) || 0, x: 0, y: 0,
     }));
-    return { edges: es, adjacency: adj, nodes: ns };
+    return { edges: es, adjacency: adj, nodes: ns, nodesById: new Map(ns.map(node => [node.id, node])) };
   }, [pages]);
 
-  // (re)lay out nodes in a circle whenever the page set changes.
-  useEffect(() => {
+  const hasNodes = nodes.length > 0;
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const behavior = zoom<SVGSVGElement, unknown>()
+      .scaleExtent([MIN_ZOOM, MAX_ZOOM])
+      .extent((): [[number, number], [number, number]] => [[0, 0], [sizeRef.current.w, sizeRef.current.h]])
+      .filter(event => event.type === "wheel" || (
+        !event.button && !event.ctrlKey && !(event.target instanceof Element && event.target.closest("[data-graph-node]"))
+      ))
+      .on("zoom", event => {
+        layerRef.current?.setAttribute("transform", event.transform.toString());
+        setScale(event.transform.k);
+      });
+    const selection = select(svg);
+    selection.call(behavior).on("dblclick.zoom", null);
     const { w, h } = sizeRef.current;
-    const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.36;
-    const n = nodes.length || 1;
-    const previous = new Map(nodesRef.current.map(node => [node.id, node]));
-    nodes.forEach((nd, i) => {
-      const prior = previous.get(nd.id);
-      if (prior) { nd.x = prior.x; nd.y = prior.y; return; }
-      const a = (i / n) * Math.PI * 2;
-      nd.x = cx + Math.cos(a) * r + (Math.random() - 0.5) * 8;
-      nd.y = cy + Math.sin(a) * r + (Math.random() - 0.5) * 8;
-      nd.vx = 0; nd.vy = 0;
-    });
-    nodesRef.current = nodes;
-    alphaRef.current = previous.size ? 0.15 : 1;
-    if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
-    ensureRunning();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes]);
+    behavior.transform(selection, zoomIdentity.translate(w / 2, h / 2));
+    navigation.current = behavior;
+    return () => { selection.on(".zoom", null); navigation.current = undefined; };
+  }, [hasNodes]);
 
   useLayoutEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => {
-      const rect = el.getBoundingClientRect();
-      if (!rect.width || !rect.height) {
-        if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width: w, height: h } = entry.contentRect;
+      const run = simulation.current;
+      if (!w || !h) { run?.stop(); return; }
+      const before = sizeRef.current;
+      if (w === before.w && h === before.h) {
+        if (run && run.alpha() > run.alphaMin()) run.restart();
         return;
       }
-      const s = { w: rect.width, h: rect.height };
-      const prev = sizeRef.current;
-      for (const node of nodesRef.current) {
-        node.x *= s.w / prev.w;
-        node.y *= s.h / prev.h;
+      sizeRef.current = { w, h };
+      setSize({ w, h });
+      const svg = svgRef.current;
+      if (svg && navigation.current) {
+        const view = zoomTransform(svg);
+        navigation.current.transform(select(svg), view.translate((w - before.w) / (2 * view.k), (h - before.h) / (2 * view.k)));
       }
-      sizeRef.current = s;
-      setSize(s);
+      if (run && run.alpha() > run.alphaMin()) run.restart();
     });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasNodes]);
 
-  function ensureRunning() {
-    if (rafRef.current != null) return;
-    const loop = () => {
-      step();
-      setFrame((f) => (f + 1) % 1000000);
-      if (alphaRef.current > 0.02 || dragRef.current) rafRef.current = requestAnimationFrame(loop);
-      else rafRef.current = null;
-    };
-    rafRef.current = requestAnimationFrame(loop);
-  }
-  useEffect(() => () => { if (rafRef.current != null) cancelAnimationFrame(rafRef.current); }, []);
-
-  function step() {
-    const ns = nodesRef.current;
+  useEffect(() => {
     const { w, h } = sizeRef.current;
-    const cx = w / 2, cy = h / 2;
-    const alpha = alphaRef.current;
-    for (let i = 0; i < ns.length; i++) {
-      for (let j = i + 1; j < ns.length; j++) {
-        let dx = ns[i].x - ns[j].x, dy = ns[i].y - ns[j].y;
-        let d2 = dx * dx + dy * dy;
-        if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 0.01; }
-        const f = (4200 * alpha) / d2;
-        const d = Math.sqrt(d2);
-        const fx = (dx / d) * f, fy = (dy / d) * f;
-        ns[i].vx += fx; ns[i].vy += fy; ns[j].vx -= fx; ns[j].vy -= fy;
-      }
-    }
-    const byId = new Map(ns.map((n) => [n.id, n]));
-    for (const e of edges) {
-      const a = byId.get(e.s), b = byId.get(e.t);
-      if (!a || !b) continue;
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
-      const f = (d - 96) * 0.02 * alpha;
-      const fx = (dx / d) * f, fy = (dy / d) * f;
-      a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
-    }
-    for (const nd of ns) {
-      nd.vx += (cx - nd.x) * 0.004 * alpha;
-      nd.vy += (cy - nd.y) * 0.004 * alpha;
-      if (dragRef.current && dragRef.current.id === nd.id) { nd.vx = 0; nd.vy = 0; continue; }
-      nd.vx *= 0.85; nd.vy *= 0.85;
-      const sp = Math.hypot(nd.vx, nd.vy);
-      if (sp > 30) { nd.vx = (nd.vx / sp) * 30; nd.vy = (nd.vy / sp) * 30; }
-      nd.x += nd.vx; nd.y += nd.vy;
-      nd.x = Math.max(20, Math.min(w - 20, nd.x));
-      nd.y = Math.max(20, Math.min(h - 20, nd.y));
-    }
-    alphaRef.current = Math.max(0, alpha * 0.985 - 0.0008);
+    const radius = Math.max(Math.min(w, h) * 0.32, Math.sqrt(nodes.length) * 18);
+    nodes.forEach((node, i) => {
+      const prior = previousNodes.current.get(node.id);
+      const angle = i / nodes.length * Math.PI * 2;
+      node.x = prior?.x ?? Math.cos(angle) * radius;
+      node.y = prior?.y ?? Math.sin(angle) * radius;
+    });
+    const run = forceSimulation(nodes)
+      .alpha(previousNodes.current.size ? 0.18 : 0.85)
+      .velocityDecay(0.65)
+      .force("links", forceLink<Node, { source: string; target: string }>(
+        edges.map(edge => ({ source: edge.s, target: edge.t })),
+      ).id(node => node.id).distance(85).strength(0.4))
+      .force("repel", forceManyBody<Node>().strength(-85).distanceMax(500))
+      .force("x", forceX<Node>(0).strength(0.025))
+      .force("y", forceY<Node>(0).strength(0.025))
+      .on("tick", () => setFrame(frame => frame + 1));
+    previousNodes.current = nodesById;
+    simulation.current = run;
+    if (!wrapRef.current?.getBoundingClientRect().width) run.stop();
+    setFrame(frame => frame + 1);
+    return () => { run.stop(); simulation.current = null; };
+  }, [nodes, edges, nodesById]);
+
+  function fitGraph() {
+    const svg = svgRef.current;
+    if (!svg || !navigation.current || !nodes.length) return;
+    const bounds = nodes.reduce((b, node) => ({
+      left: Math.min(b.left, node.x), right: Math.max(b.right, node.x),
+      top: Math.min(b.top, node.y), bottom: Math.max(b.bottom, node.y),
+    }), { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity });
+    const { w, h } = sizeRef.current;
+    const fit = Math.max(MIN_ZOOM, Math.min(1, (w - 90) / Math.max(1, bounds.right - bounds.left),
+      (h - 90) / Math.max(1, bounds.bottom - bounds.top)));
+    const x = (bounds.left + bounds.right) / 2, y = (bounds.top + bounds.bottom) / 2;
+    navigation.current.transform(select(svg), zoomIdentity.translate(w / 2, h / 2).scale(fit).translate(-x, -y));
   }
 
-  const toLocal = (e: React.PointerEvent) => {
-    const rect = svgRef.current!.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  };
-  const onDown = (e: React.PointerEvent, id: string) => {
-    e.stopPropagation();
-    (e.target as Element).setPointerCapture?.(e.pointerId);
-    dragRef.current = { id, x: e.clientX, y: e.clientY, moved: false };
-    alphaRef.current = Math.max(alphaRef.current, 0.35);
-    ensureRunning();
-  };
-  const onMove = (e: React.PointerEvent) => {
-    if (!dragRef.current) return;
-    if (!dragRef.current.moved && Math.hypot(e.clientX - dragRef.current.x, e.clientY - dragRef.current.y) < 4) return;
-    const { x, y } = toLocal(e);
-    const nd = nodesRef.current.find((n) => n.id === dragRef.current!.id);
-    if (nd) { nd.x = x; nd.y = y; nd.vx = 0; nd.vy = 0; dragRef.current.moved = true; }
-  };
-  const onUp = (e: React.PointerEvent) => {
-    const d = dragRef.current;
-    dragRef.current = null;
-    if (d && !d.moved) onSelect(d.id);
-    alphaRef.current = Math.max(alphaRef.current, 0.15);
-    ensureRunning();
-    void e;
-  };
+  function zoomBy(multiplier: number) {
+    if (svgRef.current) navigation.current?.scaleBy(select(svgRef.current), multiplier);
+  }
+
+  function centerSelected() {
+    const node = selected && nodesById.get(selected);
+    if (node && svgRef.current) navigation.current?.translateTo(select(svgRef.current), node.x, node.y);
+  }
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    const node = selected && nodesById.get(selected);
+    if (!svg || !node || !navigation.current) return;
+    const [x, y] = zoomTransform(svg).apply([node.x, node.y]);
+    const { w, h } = sizeRef.current;
+    if (x < 24 || x > w - 24 || y < 24 || y > h - 24)
+      navigation.current.translateTo(select(svg), node.x, node.y);
+  }, [selected, nodesById]);
+
+  function onDown(event: React.PointerEvent<SVGGElement>, node: Node) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { node, pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+  }
+
+  function onMove(event: React.PointerEvent) {
+    const gesture = drag.current, svg = svgRef.current;
+    if (!gesture || !svg || gesture.pointer !== event.pointerId) return;
+    if (!gesture.moved && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 4) return;
+    if (!gesture.moved) {
+      gesture.moved = true;
+      simulation.current?.alphaTarget(0.2).restart();
+    }
+    const rect = svg.getBoundingClientRect();
+    const view = zoomTransform(svg);
+    [gesture.node.fx, gesture.node.fy] = view.invert([event.clientX - rect.left, event.clientY - rect.top]);
+  }
+
+  function finishDrag(event: React.PointerEvent, cancelled = false) {
+    const gesture = drag.current;
+    if (!gesture || gesture.pointer !== event.pointerId) return;
+    drag.current = null;
+    gesture.node.fx = gesture.node.fy = null;
+    simulation.current?.alphaTarget(0);
+    if (!cancelled && !gesture.moved) onSelect(gesture.node.id);
+  }
 
   const focus = hover || selected || null;
   const neigh = focus ? adjacency.get(focus) : null;
@@ -207,6 +218,7 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
     );
   }
 
+  const cameraButton = "rounded-md p-1.5 text-muted hover:bg-card2 hover:text-txt disabled:opacity-40";
   return (
     <div
       ref={wrapRef}
@@ -219,63 +231,78 @@ export function GraphView({ pages, selected, onSelect }: { pages: WikiPage[]; se
       <div className="pointer-events-none absolute left-3 top-2 z-10 text-[11px] text-faint">
         {tKb("graph.hint", { pages: nodes.length, links: edges.length })}
       </div>
+      <div className="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-card px-1 py-0.5 shadow-sm">
+        <button type="button" className={cameraButton} disabled={scale <= MIN_ZOOM} aria-label={tKb("graph.zoomOut")}
+          onClick={() => zoomBy(1 / 1.25)}><Minus size={16} aria-hidden /></button>
+        <span className="w-10 text-center text-xs tabular-nums">{Math.round(scale * 100)}%</span>
+        <button type="button" className={cameraButton} disabled={scale >= MAX_ZOOM} aria-label={tKb("graph.zoomIn")}
+          onClick={() => zoomBy(1.25)}><Plus size={16} aria-hidden /></button>
+        {selected && nodesById.has(selected) && <button type="button" className={cameraButton} aria-label={tKb("graph.centerSelected")}
+          title={tKb("graph.centerSelected")} onClick={centerSelected}><Focus size={16} aria-hidden /></button>}
+        <button type="button" className={cameraButton} aria-label={tKb("graph.fit")}
+          title={tKb("graph.fit")} onClick={fitGraph}><Maximize size={16} aria-hidden /></button>
+      </div>
       <svg
         ref={svgRef}
         width={size.w}
         height={size.h}
         viewBox={`0 0 ${size.w} ${size.h}`}
-        className="block touch-none select-none"
+        className="block cursor-grab touch-none select-none active:cursor-grabbing"
         onPointerMove={onMove}
-        onPointerUp={onUp}
-        onPointerCancel={() => { dragRef.current = null; }}
+        onPointerUp={event => finishDrag(event)}
+        onPointerCancel={event => finishDrag(event, true)}
+        onLostPointerCapture={event => finishDrag(event, true)}
       >
-        {edges.map((e, i) => {
-          const a = nodesRef.current.find((n) => n.id === e.s);
-          const b = nodesRef.current.find((n) => n.id === e.t);
-          if (!a || !b) return null;
-          const hi = !!focus && (e.s === focus || e.t === focus);
-          return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={hi ? COL_EDGE_HI : COL_EDGE} strokeWidth={hi ? 1.6 : 1} strokeOpacity={hi ? 0.9 : focus ? 0.25 : 0.6} />;
-        })}
-        {nodesRef.current.map((n) => {
-          const sel = n.id === selected;
-          const hi = isHi(n.id);
-          const dim = !!focus && !hi;
-          const r = 4 + Math.min(n.deg, 8);
-          const showLabel = nodes.length <= 60 || hi;
-          return (
-            <g
-              key={n.id}
-              transform={`translate(${n.x},${n.y})`}
-              role="button"
-              tabIndex={0}
-              aria-label={n.title}
-              aria-pressed={sel}
-              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(n.id); } }}
-              className="cursor-pointer"
-              onPointerDown={(e) => onDown(e, n.id)}
-              onPointerEnter={() => setHover(n.id)}
-              onPointerLeave={() => setHover((h) => (h === n.id ? null : h))}
-              opacity={dim ? 0.3 : 1}
-            >
-              <title>{n.id}</title>
-              <circle
-                r={hi ? r + 1.5 : r}
-                fill={sel ? COL_SEL : hi ? COL_NEIGH : COL_NODE}
-                stroke={sel ? "#fff" : "none"}
-                strokeWidth={sel ? 1.5 : 0}
-                style={{
-                  transition: "fill .15s ease, r .15s ease",
-                  filter: sel || hi ? "drop-shadow(0 0 6px rgba(167,139,250,0.7))" : "none",
-                }}
-              />
-              {showLabel && (
-                <text x={r + 4} y={3} fontSize={11} className={`pointer-events-none ${hi ? "fill-txt" : "fill-muted"}`}>
-                  {n.title.length > 22 ? n.title.slice(0, 22) + "…" : n.title}
-                </text>
-              )}
-            </g>
-          );
-        })}
+        <g ref={layerRef}>
+          {edges.map((e, i) => {
+            const a = nodesById.get(e.s);
+            const b = nodesById.get(e.t);
+            if (!a || !b) return null;
+            const hi = !!focus && (e.s === focus || e.t === focus);
+            return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={hi ? COL_EDGE_HI : COL_EDGE} strokeWidth={hi ? 1.6 : 1} strokeOpacity={hi ? 0.9 : focus ? 0.25 : 0.6} />;
+          })}
+          {nodes.map((n) => {
+            const sel = n.id === selected;
+            const hi = isHi(n.id);
+            const dim = !!focus && !hi;
+            const r = 4 + Math.min(n.deg, 8);
+            const showLabel = nodes.length <= 60 || hi;
+            return (
+              <g
+                key={n.id}
+                transform={`translate(${n.x},${n.y})`}
+                data-graph-node
+                role="button"
+                tabIndex={0}
+                aria-label={n.title}
+                aria-pressed={sel}
+                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(n.id); } }}
+                className="cursor-pointer"
+                onPointerDown={(e) => onDown(e, n)}
+                onPointerEnter={() => setHover(n.id)}
+                onPointerLeave={() => setHover((h) => (h === n.id ? null : h))}
+                opacity={dim ? 0.3 : 1}
+              >
+                <title>{n.id}</title>
+                <circle
+                  r={hi ? r + 1.5 : r}
+                  fill={sel ? COL_SEL : hi ? COL_NEIGH : COL_NODE}
+                  stroke={sel ? "#fff" : "none"}
+                  strokeWidth={sel ? 1.5 : 0}
+                  style={{
+                    transition: "fill .15s ease, r .15s ease",
+                    filter: sel || hi ? "drop-shadow(0 0 6px rgba(167,139,250,0.7))" : "none",
+                  }}
+                />
+                {showLabel && (
+                  <text x={r + 4} y={3} fontSize={11} className={`pointer-events-none ${hi ? "fill-txt" : "fill-muted"}`}>
+                    {n.title.length > 22 ? n.title.slice(0, 22) + "…" : n.title}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </g>
       </svg>
     </div>
   );

@@ -164,7 +164,10 @@ def test_wiki_citations_open_by_identity_and_report_missing_page(knowledge_app):
     assert 'History' not in reads[-1]
     page.reload(wait_until='load')
     expect(page.get_by_text('Keep for 30 days.', exact=True)).to_be_visible()
-    page.get_by_role('button', name='Back to conversation').click()
+    page.get_by_text('Answers citing this page', exact=True).click()
+    expect(page.get_by_text('Answers citing this page (1)', exact=True)).to_be_visible()
+    section = page.get_by_text('Answers citing this page (1)', exact=True).locator('..')
+    section.get_by_role('button', name=re.compile(r'^Citations ', re.I)).click()
     expect(page.get_by_text('Retention is 30 days.', exact=True)).to_be_visible()
     if sources.get_attribute('aria-expanded') != 'true':
         sources.click()
@@ -298,6 +301,22 @@ def test_narrow_reader_restores_results_drafts_and_graph(knowledge_app):
     expect(node).to_be_visible()
     canvas = node.locator('..')
     expect(canvas.locator('line')).to_have_count(1)
+    page.get_by_role('button', name='Zoom in').click()
+    expect(canvas).to_have_attribute('transform', re.compile(r'scale\(1\.25\)'))
+    graph_svg = canvas.locator('..')
+    box = graph_svg.bounding_box()
+    start_x, start_y = box['x'] + 30, box['y'] + 70
+    before_pan = canvas.get_attribute('transform')
+    page.mouse.move(start_x, start_y)
+    page.mouse.down()
+    page.mouse.move(start_x + 45, start_y + 35, steps=4)
+    page.mouse.up()
+    expect(canvas).not_to_have_attribute('transform', before_pan)
+    page.mouse.move(start_x, start_y)
+    page.mouse.wheel(0, -120)
+    expect(canvas).not_to_have_attribute('transform', re.compile(r'scale\(1\.25\)'))
+    page.get_by_role('button', name='Fit graph').click()
+    expect(canvas).to_have_attribute('transform', re.compile(r'scale\(1\)'))
     # Exercise actual pointer gestures on the node, including a drag without opening.
     circle = node.locator('circle')
     circle.hover()
@@ -309,11 +328,14 @@ def test_narrow_reader_restores_results_drafts_and_graph(knowledge_app):
     page.mouse.move(x - 22, y + 14, steps=4)
     page.mouse.up()
     expect(page.get_by_role('button', name='Back to graph')).to_have_count(0)
+    page.get_by_role('button', name='Zoom in').click()
+    page.get_by_role('button', name='Center selected node').click()
     circle.click()
     graph_back = page.get_by_role('button', name='Back to graph')
     expect(graph_back).to_be_in_viewport()
     graph_back.click()
     expect(node).to_have_attribute('aria-pressed', 'true')
+    expect(canvas).to_have_attribute('transform', re.compile(r'scale\(1\.25\)'))
     expect(graph).to_have_attribute('aria-pressed', 'true')
     page.set_viewport_size({'width': 1440, 'height': 900})
     node.press('Enter')
@@ -339,3 +361,35 @@ def test_return_to_scrolled_note_list(knowledge_app):
     expect(last).to_be_focused()
     expect(last).to_be_in_viewport()
     assert abs(last.bounding_box()['y'] - before) < 2
+
+def test_web_citation_archive_action_sends_url_and_opens_raw_note(knowledge_app):
+    page, port, tmp, scripts = knowledge_app
+    vault = tmp / 'web-vault'
+    raw = 'Raw/web/docs.example.com/guide.md'
+    archived_file = _put(vault, raw, '# Saved web guide\n\nContent from the web source.')
+    (vault / 'Wiki').mkdir()
+    assert _api(port, 'POST', '/api/kb/wiki/import', {'path': str(vault)})['ok']
+    stats = _api(port, 'GET', '/api/kb/wiki/stats')
+    url = 'https://docs.example.com/guide'
+    reply = f'Here is the guide.\n<ginno_citations>\nweb|{url}\n</ginno_citations>'
+    scripts.write_text(json.dumps([{'content': reply}]), encoding='utf-8')
+    sid = _api(port, 'POST', '/api/sessions', {'project_slug': 'default', 'workspace': str(vault), 'title': 'Web archive'})['id']
+    requested = []
+    def archive_response(route):
+        requested.append(route.request.post_data_json)
+        route.fulfill(json={'ok': True, 'page': raw, 'vault_id': stats['vault_id']})
+
+    page.route('**/api/kb/wiki/archive-web', archive_response)
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    page.locator('textarea').fill('Find a guide')
+    page.locator('textarea').press('Enter')
+    page.get_by_role('button', name=re.compile(r'^Sources\b')).click()
+    page.get_by_role('button', name='Archive to raw sources', exact=True).click()
+    assert requested == [{'url': url}]
+    page.get_by_role('button', name='Open archive').click()
+    expect(page.get_by_text('Content from the web source.', exact=True)).to_be_visible()
+    assert archived_file.is_file()
+    page.get_by_role('button', name='Back to conversation').click()
+    expect(page.get_by_text('Here is the guide.', exact=True)).to_be_visible()
