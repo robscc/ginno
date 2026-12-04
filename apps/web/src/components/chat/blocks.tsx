@@ -309,58 +309,18 @@ export function TurnMetaLine({ block }: { block: Extract<Block, { kind: "turn_me
   );
 }
 
-/** dev-swap run 终态结果行（§4.4）：与 turn_meta 同款角落 chrome 语言。
- * 失败/回滚带失败阶段与可展开的尾日志（与 DevSwapCard 日志同源）。 */
+/** Successful swap receipt in the initiating session. */
 export function DevSwapResultLine({ block }: { block: Extract<Block, { kind: "devswap_result" }> }) {
-  const [open, setOpen] = React.useState(false);
-  // devswap 域动态 key（state 枚举）收敛转型，理由同 streamCards 的 tds。
-  const t = useTranslations("devswap") as unknown as (
-    key: string,
-    values?: Record<string, string | number>,
-  ) => string;
-  const ok = block.state === "ok";
-  const elapsed =
-    typeof block.elapsedS === "number" ? fmtClock(block.elapsedS) : null;
-  // runId 是完整目录名 ginno-runtime.v{sha}.{ts}——展示收敛到指纹段。
+  const t = useTranslations("devswap.result");
+  const elapsed = typeof block.elapsedS === "number" ? fmtClock(block.elapsedS) : "";
   const fp = block.runId.startsWith("ginno-runtime.")
     ? (block.runId.split(".")[1] ?? block.runId)
     : block.runId;
-  const stageLabel = block.failedStage
-    ? t(`card.stage.${block.failedStage}`)
-    : "";
-  const label = ok
-    ? t("result.ok", { fp, elapsed: elapsed ?? "" })
-    : t(block.state === "rolled_back" ? "result.rolledBack" : "result.fail", {
-        stage: stageLabel,
-        elapsed: elapsed ?? "",
-      });
-  const logLines = (block.logTail ?? "").split("\n").filter(Boolean);
   return (
-    <div className="mt-1 flex select-none flex-col items-end gap-1">
-      <div
-        className={`flex items-center gap-1.5 font-mono text-[11px] leading-4 ${
-          ok
-            ? "text-emerald-600 dark:text-emerald-400"
-            : "text-red-600 dark:text-red-400"
-        }`}
-        data-testid="devswap-result"
-      >
-        <span>{ok ? "✔" : "✖"}</span>
-        <span>{label}</span>
-        {!ok && !!logLines.length && (
-          <button
-            onClick={() => setOpen((o) => !o)}
-            className="text-muted underline decoration-line2 underline-offset-2 hover:text-txt"
-          >
-            {open ? t("result.hideLogs") : t("result.logs", { n: Math.min(logLines.length, 30) })}
-          </button>
-        )}
-      </div>
-      {open && !!logLines.length && (
-        <pre className="max-h-40 w-full overflow-auto rounded-md border border-line bg-base/60 p-2 text-left font-mono text-[10px] leading-snug text-muted">
-          {logLines.slice(-30).join("\n")}
-        </pre>
-      )}
+    <div className="mt-1 flex select-none justify-end gap-1.5 font-mono text-[11px] leading-4 text-emerald-600 dark:text-emerald-400"
+      data-testid="devswap-result">
+      <span aria-hidden>✔</span>
+      <span>{t("ok", { fp, elapsed })}</span>
     </div>
   );
 }

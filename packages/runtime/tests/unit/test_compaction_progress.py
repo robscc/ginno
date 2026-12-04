@@ -93,25 +93,22 @@ async def test_compacting_registry_cleared_on_abort(isolated_home, monkeypatch):
 
     from ginno_runtime.server_shared import _COMPACTING
 
-    hang = asyncio.Event()
-    real_agenerate = model._agenerate
+    summary_started = asyncio.Event()
+    stop = asyncio.Event()
 
-    async def hung_agenerate(*a, **kw):
-        if model._i >= 2:
-            await hang.wait()
-        return await real_agenerate(*a, **kw)
+    async def hung_agenerate(*args, **kwargs):
+        summary_started.set()
+        await asyncio.Future()
 
     monkeypatch.setattr(model, "_agenerate", hung_agenerate)
 
-    stop = asyncio.Event()
-
-    async def fire_stop_later():
-        await asyncio.sleep(0.05)
+    task = asyncio.create_task(maybe_compact_history(session, config, abort_event=stop))
+    try:
+        await asyncio.wait_for(summary_started.wait(), timeout=5)
+        assert _COMPACTING[session["session_id"]]["stage"] == "summarizing"
+    finally:
         stop.set()
-
-    asyncio.get_running_loop().create_task(fire_stop_later())
-    stats = await maybe_compact_history(session, config, abort_event=stop)
-    hang.set()
+        stats = await asyncio.wait_for(task, timeout=5)
 
     assert stats is None, "abort must return None (no rewrite)"
     assert session["session_id"] not in _COMPACTING, "registry cleared on abort path"

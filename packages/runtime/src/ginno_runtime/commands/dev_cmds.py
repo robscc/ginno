@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from uuid import uuid4
 
 from ..lang import t
 from ._base import BuiltinCommand
@@ -76,16 +77,35 @@ async def _dev_swap_background(sid: str, repo: str) -> None:
 
     成功 → ``runtime.dev_swap_pending``（前端 invoke 壳 finish_dev_swap：
     重启+指纹验证+失败回滚，之后本进程被重启换掉——这就是闭环）。
-    失败 → notice 带构建尾部输出（当前运行不受任何影响，未切换）。
+    失败 → 通过应用级热切换进度报告失败阶段和日志。
 
     进度可视化（docs/dev-swap-progress-design.md §2.3）：逐行读 stdout，
     解析 dev_swap.sh 的 ``[devswap-progress] {json}`` 行直调
     ``api.devswap.update_progress`` 回填同一进度通道（与 shell 的 curl
-    上报以签名去重）；notice 尾 600 字符逻辑不变。
+    上报以签名去重），子进程未报告失败时在同一通道兜底。
     """
     import os as _os
 
+    from ..api.devswap import STAGES, STATES, ProgressReport, get_snapshot, update_progress
     from ..server_shared import _push_global_event, _push_session_event
+
+    reported_run_id: str | None = None
+
+    def report_failure(detail: str, log_tail: str) -> None:
+        stage = STAGES[0]
+        run = get_snapshot()["run"]
+        if reported_run_id and run:
+            if run["run_id"] != reported_run_id or run["state"] != "running":
+                return
+            stage = run["stage"]
+            if run["stages"][stage] == "ok":
+                stage = STAGES[STAGES.index(stage) + 1]
+        update_progress(ProgressReport(
+            run_id=reported_run_id or f"dev-swap-{uuid4().hex}",
+            stage=stage, state="fail", detail=detail,
+            log_tail=_ANSI_RE.sub("", log_tail).strip()[-4096:] or None,
+            sid=sid or None,
+        ))
 
     # G1 无头授权（channel-devswap-unattended-design.md §1.4）：channel 会话
     # 发起时带 confirm 标记 + chat_key——构建完成后经企微 y/n 确认 finish。
@@ -130,13 +150,9 @@ async def _dev_swap_background(sid: str, repo: str) -> None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-    except FileNotFoundError:
-        await _push_session_event(
-            sid, "notice", {"message": "/dev-swap: repo path invalid: " + repo}
-        )
+    except OSError as exc:
+        report_failure(t("Could not start dev-swap", "无法启动热切换"), str(exc))
         return
-
-    from ..api.devswap import ProgressReport, update_progress
 
     tail_buf: list[bytes] = []
     tail_len = 0
@@ -146,31 +162,31 @@ async def _dev_swap_background(sid: str, repo: str) -> None:
             line = await proc.stdout.readline()
             if not line:
                 break
-            tail_buf.append(line)
-            tail_len += len(line)
-            while tail_len > 4096 and len(tail_buf) > 1:  # 只留尾 4KB 供 notice
-                tail_len -= len(tail_buf.pop(0))
             text = line.decode(errors="replace").strip()
             if not text.startswith("[devswap-progress]"):
+                tail_buf.append(line)
+                tail_len += len(line)
+                while tail_len > 4096 and len(tail_buf) > 1:
+                    tail_len -= len(tail_buf.pop(0))
                 continue
             payload = text[len("[devswap-progress]"):].strip()
             try:
                 import json as _json
 
                 data = _json.loads(payload)
-                if not data.get("run_id"):
+                if not data.get("run_id") or data.get("stage") not in STAGES or data.get("state") not in STATES:
                     continue
-                update_progress(
-                    ProgressReport(
-                        run_id=str(data["run_id"]),
-                        stage=str(data["stage"]),
-                        state=str(data["state"]),
-                        detail=data.get("detail"),
-                        pct=data.get("pct"),
-                        log_tail=data.get("log_tail"),
-                        sid=sid or None,
-                    )
+                report = ProgressReport(
+                    run_id=str(data["run_id"]),
+                    stage=data["stage"],
+                    state=data["state"],
+                    detail=data.get("detail"),
+                    pct=data.get("pct"),
+                    log_tail=data.get("log_tail"),
+                    sid=sid or None,
                 )
+                update_progress(report)
+                reported_run_id = report.run_id
             except Exception:
                 continue  # 进度行解析失败绝不影响构建结果
     except asyncio.CancelledError:
@@ -196,7 +212,6 @@ async def _dev_swap_background(sid: str, repo: str) -> None:
         )
         raise
     await proc.wait()
-    tail = _ANSI_RE.sub("", b"".join(tail_buf)[-600:].decode(errors="replace"))
     if proc.returncode == 0:
         # finish 阶段由 shell 已报 running；壳收尾终态由重启后的新进程接管。
         # 空 sid（侧栏热更新按钮等无会话发起方，2026-11-05）→ 全局广播，
@@ -213,16 +228,10 @@ async def _dev_swap_background(sid: str, repo: str) -> None:
                 {"message": "dev-swap build ready; finishing swap (restart + verify)"},
             )
     else:
-        if sid:
-            await _push_session_event(
-                sid, "notice",
-                {"message": f"/dev-swap failed (exit {proc.returncode}), nothing swapped:\n{tail}"},
-            )
-        else:
-            await _push_global_event(
-                "notice",
-                {"message": f"dev-swap failed (exit {proc.returncode}), nothing swapped:\n{tail}"},
-            )
+        report_failure(
+            t(f"dev-swap exited with code {proc.returncode}", f"热切换进程退出，退出码 {proc.returncode}"),
+            b"".join(tail_buf)[-4096:].decode(errors="replace"),
+        )
 
 async def _dev_swap_async_handler(
     project_slug: str | None = None, session=None, args=None

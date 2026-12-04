@@ -1090,6 +1090,25 @@ describe("③ 弹层边界与收口复位", () => {
   });
 });
 
+describe("dev-swap failure notices", () => {
+  it.each([
+    "dev-swap failed (exit 1), nothing swapped:\nunit test output",
+    "/dev-swap failed (exit -9), nothing swapped:\nunit test output",
+    "/dev-swap: repo path invalid: /fixture",
+  ])("leaves the current reply and pending send alone for %s", (message) => {
+    const bag = makeBag();
+    const transcript = [
+      { id: "u", role: "user" as const, blocks: [], status: "sending" as const },
+      { id: "a", role: "assistant" as const, blocks: [{ kind: "text" as const, text: "model reply" }] },
+    ];
+    bag.ctx.storeRef.current[SID] = transcript;
+    bag.ctx.liveBySessionRef.current[SID] = "a";
+    handle(bag.ctx, SID, { event: "notice", message });
+    expect(rows(bag)).toBe(transcript);
+    expect(refOf(bag, "liveBySessionRef")).toBe("a");
+  });
+});
+
 describe("③ 压缩阶段", () => {
   it("旧运行时的估算值不影响阶段，通知和保活也不会清除状态", () => {
     const bag = makeBag();

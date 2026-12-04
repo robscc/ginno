@@ -516,45 +516,55 @@ async def test_dev_swap_rejects_git_url_with_hint(isolated_home):
         assert "clone" in reply  # en/zh 双语文案都含 "clone"
 
 
-async def test_dev_swap_failure_notice_strips_ansi(isolated_home, monkeypatch):
-    # 失败 notice 携带构建尾部输出；pytest/make/脚本的颜色码若不剥掉，
-    # 聊天气泡里就是 [31m[dev-swap][0m 这种乱码（2026-11-04 真机截图所见）。
-    import asyncio as _aio
+@pytest.mark.parametrize("sid", ["", "s1"], ids=["sidebar", "command"])
+@pytest.mark.parametrize("mode", ["structured", "unreported", "after_ok", "spawn_error"])
+async def test_dev_swap_failure_uses_progress_only(isolated_home, monkeypatch, sid, mode):
+    import asyncio
+    from unittest.mock import AsyncMock
 
-    from ginno_runtime.commands import registry as commands_registry
+    from ginno_runtime.api import devswap
+    from ginno_runtime.commands.dev_cmds import _dev_swap_background
 
-    async def fake_exec(*args, **kw):
-        class FakeStdout:
-            def __init__(self):
-                self._lines = iter([
-                    b"\x1b[31m[dev-swap]\x1b[0m uv \xe4\xb8\x8d\xe5\x9c\xa8 PATH\n",
-                ])
+    raw_tail = b"\x1b[31m[dev-swap]\x1b[0m fixture build failure\n"
+    lines = []
+    if mode != "spawn_error":
+        lines.append(b'[devswap-progress] {"run_id":"fixture","stage":"unit","state":"running"}\n')
+        if mode == "after_ok":
+            lines.append(b'[devswap-progress] {"run_id":"fixture","stage":"unit","state":"ok"}\n')
+        if mode in ("structured", "after_ok"):
+            lines.append(b'[devswap-progress] {"run_id":"fixture","stage":"unit","state":"fail","detail":"pytest failed","log_tail":"fixture test stack"}\n')
+        lines.append(raw_tail)
 
-            async def readline(self):
-                try:
-                    return next(self._lines)
-                except StopIteration:
-                    return b""
+    async def fake_exec(*args, **kwargs):
+        if mode == "spawn_error":
+            raise FileNotFoundError("fixture checkout missing")
+        stdout = asyncio.StreamReader()
+        stdout.feed_data(b"".join(lines))
+        stdout.feed_eof()
+        return SimpleNamespace(returncode=1, stdout=stdout, wait=AsyncMock(return_value=1))
 
-            async def wait(self):
-                return 1
+    broadcast = AsyncMock()
+    chat = AsyncMock()
+    monkeypatch.setattr(server_shared, "_DEVSWAP_PROGRESS", {})
+    monkeypatch.setattr(server_shared, "_push_session_event", chat)
+    monkeypatch.setattr(server_shared, "_push_global_event", broadcast)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    await _dev_swap_background(sid, "/repo")
+    await asyncio.sleep(0)  # progress broadcasts are scheduled on the event loop
 
-        proc = SimpleNamespace(returncode=1, stdout=FakeStdout())
-        proc.wait = lambda: _aio.sleep(0)  # 调用返回 coroutine，await 一次即完成
-        return proc
-
-    events = []
-
-    async def fake_push(session_id, event, data, turn_id=None):
-        events.append((event, data))
-
-    monkeypatch.setattr(_aio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(server_shared, "_push_session_event", fake_push)
-    await commands_registry._dev_swap_background("s1", "/repo")
-    assert [e for e, _ in events] == ["notice"]
-    msg = events[0][1]["message"]
-    assert "\x1b" not in msg and "[31m" not in msg
-    assert "[dev-swap] uv" in msg and "exit 1" in msg
+    assert not chat.called
+    assert all(call.args[0] == "runtime.devswap_progress" for call in broadcast.await_args_list)
+    failed, = [call.args[1]["run"] for call in broadcast.await_args_list if call.args[1]["run"]["state"] == "fail"]
+    assert devswap.get_snapshot()["run"] == failed
+    assert failed["sid"] == (sid or None)
+    if mode == "spawn_error":
+        assert failed["stage"] == "quiesce"
+        assert "fixture checkout missing" in failed["log_tail"]
+    else:
+        assert failed["run_id"] == "fixture"
+        assert failed["stage"] == ("build_runtime" if mode == "after_ok" else "unit")
+        assert failed["log_tail"] == ("fixture test stack" if mode == "structured" else "[dev-swap] fixture build failure")
+        assert "[devswap-progress]" not in failed["log_tail"]
 
 
 def test_result_mention_resolves_beyond_linked_but_session_does_not(monkeypatch, tmp_path) -> None:

@@ -14,6 +14,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { getSessionHistory } from "@/lib/runtime";
+import { isLegacyDevSwapFailureNotice } from "@/lib/devswap/types";
 import { hasPendingTool, type Block } from "@/components/chat/blocks";
 import {
   applyBlock,
@@ -189,6 +190,7 @@ export function useSessionTurn<Msg extends SessionMsg>(opts: UseSessionTurnOpts<
         setPermission({ tool: ev.tool as string, args: ev.args });
         break;
       case "notice":
+        if (isLegacyDevSwapFailureNotice(ev)) break;
         // 内建命令回执 / busy 提示——落进 live 气泡（两消费方同款）。
         mutateLive({ event: "token.delta", content: (ev.message as string) || "" });
         break;
