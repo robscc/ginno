@@ -50,6 +50,8 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 
 共同版本为空时回 `INCOMPATIBLE_VERSION`。运行时按能力声明选择路径。`typing` 表示有真实输入提示。`replay` 表示能补齐声明范围内的中断缺口。`send_lookup` 表示能按键核对。`send_idempotency` 表示**上游实际发送效果**支持按键去重。`self_events` 表示能报告本账号发言、至少对可见回声做标记。能力缺失可以明确设为 `false`。上线前头一次联调就要测试这些声明。
 
+需要逐条确认的渠道可声明 `requires_confirmation=true`。Ginno 对这类渠道只允许确认档。宿主核验用户已确认的绑定和正文后，将当时的连续收件游标作为 `send.submit.params.approved_cursor`。支持该能力的 shim 在收到外发请求时复核游标和收件状态。
+
 ## 3. v1 命令表
 
 | 宿主方法 | 输入 `params` | 成功响应 `result` 与行为 |

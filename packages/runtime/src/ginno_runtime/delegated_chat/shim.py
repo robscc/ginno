@@ -447,6 +447,8 @@ class ShimPool:
                 if connection.failure:
                     raise ShimError(connection.failure)
                 connection.capabilities = {key: caps.get(key, False) for key in _CAPABILITIES}
+                if caps.get("requires_confirmation"):
+                    connection.capabilities["requires_confirmation"] = True
                 instance.connection = connection
                 online = True
                 delay = self._retry_delay

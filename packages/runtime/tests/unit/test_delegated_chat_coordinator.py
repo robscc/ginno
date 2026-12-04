@@ -58,7 +58,7 @@ class Shim:
         pass
 
     async def list_bindings(self):
-        return [dict(BINDING, account_label="账号", peer_label="王宁")]
+        return [dict(BINDING, account_label="账号", peer_label="王宁", capabilities=dict(self.caps))]
 
     def capabilities(self, instance):
         assert instance == BINDING["instance_id"]
@@ -198,6 +198,29 @@ async def opened(runtime, service, mode="review", **options):
     await act(service, ready, "start", **draft_fields(ready))
     clock.advance(2)
     return await phase(service, ready, "waiting")
+
+
+async def test_required_confirmation_is_bound_to_each_dws_send_and_cursor(runtime):
+    running, clock, shim, _, _ = runtime
+    shim.caps["requires_confirmation"] = True
+    async with running() as service:
+        with pytest.raises(DelegatedChatError, match="逐条确认"):
+            await create(service, mode="auto", request_id="auto")
+        opening = await phase(service, await create(service), "ready")
+        with pytest.raises(DelegatedChatError, match="逐条确认"):
+            await act(service, opening, "set_mode", mode="auto")
+        assert not shim.sent
+        await act(service, opening, "start", **draft_fields(opening))
+        clock.advance(2)
+        await phase(service, opening, "waiting")
+        assert shim.sent[0]["approved_cursor"] == 0
+        await shim.event(message(1, "还要确认地点"))
+        draft = await phase(service, opening, "review")
+        clock.advance(5)
+        assert len(shim.sent) == 1
+        await act(service, draft, "approve", **draft_fields(draft))
+        await phase(service, opening, "waiting")
+        assert [p["approved_cursor"] for p in shim.sent] == [0, 1]
 
 
 @pytest.mark.parametrize("mode", ["review", "auto"])
@@ -977,4 +1000,28 @@ async def test_retired_owner_releases_binding_and_scopes_late_receipt(runtime, r
         assert not any(e["kind"] in ("incoming", "outgoing", "receipt") for e in restarted.store.events(new["id"]))
         with pytest.raises(DelegatedChatNotFound):
             await restarted.get(first["id"], **OWNER)
+        assert len(shim.sent) == 1
+
+
+async def test_late_channel_receipt_adds_message_id_to_user_verified_send(runtime):
+    running, clock, shim, _, _ = runtime
+
+    async def unknown(_):
+        return {"state": "unknown"}
+
+    shim.submit = unknown
+    async with running() as service:
+        opening = await phase(service, await create(service), "ready")
+        await act(service, opening, "start", **draft_fields(opening))
+        clock.advance(2)
+        pending = await phase(service, opening, "unknown")
+        key = pending["pending_delivery"]["send_key"]
+        await act(service, pending, "verify_delivery", send_key=key, verification="sent",
+                  expected_revision=pending["revision"])
+        await shim.event({"name": "send.receipt", "cursor": 1, "event_id": "actual-receipt",
+                          "data": {"send_key": key, "state": "accepted", "remote_id": "message-1"}})
+        saved = service.store.delivery(key)
+        assert saved["state"] == "owner_verified_sent" and saved["remote_id"] == "message-1"
+        state = await service.get(pending["id"], **OWNER)
+        assert len([event for event in state["events"] if event["kind"] == "outgoing"]) == 1
         assert len(shim.sent) == 1
