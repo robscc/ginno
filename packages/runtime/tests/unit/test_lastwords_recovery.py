@@ -354,3 +354,96 @@ async def test_old_id_cannot_accept_or_dismiss_new_candidate(recovery_fixture):
     lastwords._write_atomic(lastwords._path(sid), {**snap, "turn_id": "another"})
     await lastwords.recover_lastwords()
     assert not lastwords.list_pending()
+
+
+def _receipt_events(events):
+    """从全局事件替身里抽出 (事件名, recovery_id, status) 序列。"""
+    return [
+        (call.args[0], call.args[1].get("recovery_id"), call.args[1].get("status"))
+        for call in events.await_args_list
+    ]
+
+
+async def test_receipt_keeps_one_recovery_id_across_status_changes(recovery_fixture, monkeypatch):
+    """保护：同一候选的回执从 pending→queued→running→completed 全程共用一个
+    recovery_id。折叠带消息 ID = ``lastwords-<recovery_id>`` 锚定它——ID 中途
+    换新会让已注入的消息与后续回执失联（前端按 ID 归并回执将失配）。"""
+    sid, _, messages, _, events = recovery_fixture()
+    run = AsyncMock(return_value="completed")
+    monkeypatch.setattr(stream, "_run_stream", run)
+    spawned = []
+    monkeypatch.setattr(shared, "spawn_bg", spawned.append)
+
+    assert await lastwords.recover_lastwords() == 0
+    pending = lastwords.list_pending()[0]
+    recovery_id = pending["recovery_id"]
+    assert [m.id for m in messages] == [f"lastwords-{recovery_id}"]
+
+    ack = await lastwords.resume_pending(sid, recovery_id)
+    assert ack["status"] == "queued"
+    await spawned[0]
+    run.assert_awaited_once()
+
+    receipt = json.loads(lastwords._receipt_path(sid).read_text())
+    assert receipt["status"] == "completed"
+    assert receipt["recovery_id"] == recovery_id == ack["recovery_id"]
+    # 落盘回执与广播回执一致：四种状态都挂在同一个 recovery_id 上，且只各发一次
+    assert _receipt_events(events) == [
+        ("runtime.lastwords_pending", recovery_id, None),
+        ("runtime.lastwords_status", recovery_id, "running"),
+        ("runtime.lastwords_restored", recovery_id, "completed"),
+    ]
+    assert lastwords.list_receipts() == [
+        {"session_id": sid, "recovery_id": recovery_id, "status": "completed", "updated_at": receipt["updated_at"]}
+    ]
+    # 终态收口：候选与保留源都删，确认过一次后再确认是 no_pending
+    assert not lastwords._path(sid).exists()
+    retained = lastwords.lastwords_dir() / "retained"
+    assert not retained.exists() or not list(retained.glob("*.json"))
+    assert (await lastwords.resume_pending(sid, recovery_id))["error"] == "no_pending"
+
+
+async def test_completed_recovery_publishes_restored_event_exactly_once(recovery_fixture, monkeypatch):
+    """保护：auto 续跑成功后恰好广播一次 ``runtime.lastwords_restored``
+    （前端「已恢复」提示的唯一来源），status=completed。"""
+    sid, _, _, _, events = recovery_fixture(mode="auto")
+    run = AsyncMock(return_value="completed")
+    monkeypatch.setattr(stream, "_run_stream", run)
+    spawned = []
+    monkeypatch.setattr(shared, "spawn_bg", spawned.append)
+
+    assert await lastwords.recover_lastwords() == 1
+    for task in spawned:
+        await task
+    run.assert_awaited_once()
+    restored = [call.args for call in events.await_args_list if call.args[0] == "runtime.lastwords_restored"]
+    assert len(restored) == 1
+    assert restored[0][1]["status"] == "completed"
+    assert restored[0][1]["session_id"] == sid
+    # 重启重扫：候选已消费，不会再发第二次
+    events.reset_mock()
+    assert await lastwords.recover_lastwords() == 0
+    assert events.await_args_list == []
+
+
+async def test_dismissed_candidate_cannot_come_back_on_restart(recovery_fixture):
+    """保护：用户点「忽略」后，候选文件删除、回执落 dismissed；重启重扫不再
+    弹待确认卡，且旧 recovery_id 的 resume/dismiss 都不再生效。"""
+    sid, _, messages, _, events = recovery_fixture()
+    await lastwords.recover_lastwords()
+    pending = lastwords.list_pending()[0]
+    recovery_id = pending["recovery_id"]
+
+    result = await lastwords.confirm_dismissal(sid, recovery_id)
+    assert result["had"] is True and result["status"] == "dismissed"
+    assert not lastwords._path(sid).exists()
+    assert lastwords.pending_resume_snapshot(sid) is None
+    assert _receipt_events(events)[-1] == ("runtime.lastwords_status", recovery_id, "dismissed")
+
+    lastwords._PENDING_RESUME.clear()
+    assert await lastwords.recover_lastwords() == 0
+    assert lastwords.list_pending() == []
+    assert (await lastwords.resume_pending(sid, recovery_id))["error"] == "no_pending"
+    assert lastwords.dismiss_pending(sid, recovery_id)["had"] is False
+    # 已注入的折叠带消息不受 dismiss 影响（它只是历史，不是待办）
+    assert [m.id for m in messages] == [f"lastwords-{recovery_id}"]
