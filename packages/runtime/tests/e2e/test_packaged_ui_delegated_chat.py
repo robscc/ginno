@@ -57,7 +57,8 @@ class ControlledModel:
         else:
             text = FINAL if len(incoming) == 3 else EARLY
         return {"content": json.dumps({"action": "reply", "text": text,
-                                       "evidence": [entry["event_id"] for entry in incoming]})}
+                                       "evidence": [entry["event_id"] for entry in incoming]
+                                       + [entry["id"] for entry in data["local_reads"]]})}
 
 
 def model_handler(model):
@@ -302,7 +303,21 @@ def test_real_browser_batches_and_replays_delegated_chat(delegated_app, mode):
     app.page.get_by_role("button", name="Listen in").click()
     panel = app.page.get_by_role("complementary", name="Chat with 王宁")
     expect(panel.get_by_text("You took over", exact=True)).to_be_visible()
-    expect(panel.get_by_role("region", name="External conversation").get_by_text(FINAL, exact=True)).to_be_visible()
+    external = panel.get_by_role("region", name="External conversation")
+    replies = external.locator('[data-delegated-bubble="assistant"]')
+    expect(replies).to_have_count(2)
+    expect(replies.nth(0).get_by_text(OPENING, exact=True)).to_be_visible()
+    expect(replies.nth(0).get_by_text("read_file", exact=True)).to_have_count(0)
+    second = replies.nth(1)
+    expect(second.get_by_text(FINAL, exact=True)).to_be_visible()
+    expect(second.get_by_text("Reply process", exact=True)).to_be_visible()
+    expect(second.get_by_text("read_file", exact=True)).to_be_visible()
+    second.get_by_text("Tool result", exact=True).click()
+    expect(second.get_by_text(FILE_TEXT, exact=True)).to_be_visible()
+    expect(second.get_by_text("Send request", exact=True)).to_be_visible()
+    if mode == "review":
+        expect(second.get_by_text("Message approval", exact=True)).to_be_visible()
+    expect(external.locator('[data-delegated-bubble="peer"]')).to_have_count(3)
     panel.get_by_text(re.compile(r"^Local execution \(")).click()
     for label in ("Added to current turn (steering)", "Queued a follow-up turn (append)", "Previous draft invalidated"):
         expect(panel.get_by_text(label, exact=True)).to_be_visible()
@@ -350,3 +365,39 @@ def test_mobile_can_verify_unknown_after_end_without_resending(delegated_app):
     panel.get_by_role("button", name="Back to chat").click()
     _, repeated = prepare(app, "review")
     assert repeated != mid and submits(app) == [submit]
+
+
+@pytest.mark.parametrize("delegated_app", [(True, "contacts")], indirect=True)
+def test_delegated_chat_discovers_recent_and_searches_contacts(delegated_app):
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    start_session(app)
+    app.page.get_by_role("button", name="Delegate a chat").click()
+    panel = app.page.get_by_role("complementary", name="Delegate a chat")
+    draft = panel.get_by_role("button", name="Draft first message")
+    expect(draft).to_be_disabled()
+    panel.get_by_role("button", name="Recent chats").click()
+    recent = panel.get_by_role("button", name=re.compile("陈小雨"))
+    expect(recent).to_be_visible()
+    recent.click()
+    contact = panel.get_by_label("Contact and sending account")
+    expect(contact.locator("option:checked")).to_have_text("陈小雨 · 演示账号 · mock")
+    query = panel.get_by_label("Name or employee ID")
+    query.fill("王宁")
+    query.press("Enter")
+    expect(panel.get_by_role("list", name="Matching contacts").get_by_role("button")).to_have_count(2)
+    with app.page.expect_response(lambda r: r.url.endswith(f"{BASE}/contacts/bind")) as response:
+        panel.get_by_role("button", name=re.compile("王宁.*1002")).click()
+    assert response.value.ok and response.value.request.post_data_json["contact_ref"] == "1002"
+    expect(contact.locator("option:checked")).to_have_text("王宁 · 演示账号 · mock")
+    expect(panel.get_by_label("Sending mode")).to_be_disabled()
+    panel.get_by_label("Goal and completion criteria").fill("Confirm review time and room")
+    panel.get_by_label("What Ginno may discuss or promise").fill("Only scheduling")
+    with app.page.expect_response(lambda r: r.url.endswith(BASE) and r.request.method == "POST") as created:
+        draft.click()
+    assert created.value.ok and created.value.json()["mode"] == "review"
+    conversation = app.page.get_by_role("complementary", name="Chat with 王宁")
+    expect(conversation.get_by_text(OPENING, exact=True)).to_be_visible(timeout=12_000)
+    expect(conversation.locator('[data-delegated-bubble="candidate"]').get_by_text("Reply process", exact=True)).to_be_visible()
+    assert submits(app) == []

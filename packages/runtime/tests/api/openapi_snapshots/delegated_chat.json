@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 5,
+  "endpoints": 7,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 4,
+  "paths": 6,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -45,6 +45,106 @@
      "capabilities"
     ],
     "title": "Binding",
+    "type": "object"
+   },
+   "Contact": {
+    "properties": {
+     "account_label": {
+      "title": "Account Label",
+      "type": "string"
+     },
+     "contact_ref": {
+      "title": "Contact Ref",
+      "type": "string"
+     },
+     "detail": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Detail"
+     },
+     "instance_id": {
+      "title": "Instance Id",
+      "type": "string"
+     },
+     "peer_label": {
+      "title": "Peer Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "instance_id",
+     "contact_ref",
+     "account_label",
+     "peer_label"
+    ],
+    "title": "Contact",
+    "type": "object"
+   },
+   "ContactQuery": {
+    "additionalProperties": false,
+    "properties": {
+     "project_slug": {
+      "minLength": 1,
+      "title": "Project Slug",
+      "type": "string"
+     },
+     "query": {
+      "default": "",
+      "maxLength": 80,
+      "title": "Query",
+      "type": "string"
+     },
+     "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project_slug",
+     "session_id"
+    ],
+    "title": "ContactQuery",
+    "type": "object"
+   },
+   "ContactSelection": {
+    "additionalProperties": false,
+    "properties": {
+     "contact_ref": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Contact Ref",
+      "type": "string"
+     },
+     "instance_id": {
+      "minLength": 1,
+      "title": "Instance Id",
+      "type": "string"
+     },
+     "project_slug": {
+      "minLength": 1,
+      "title": "Project Slug",
+      "type": "string"
+     },
+     "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project_slug",
+     "session_id",
+     "instance_id",
+     "contact_ref"
+    ],
+    "title": "ContactSelection",
     "type": "object"
    },
    "CreateMandate": {
@@ -165,6 +265,17 @@
      "text": {
       "title": "Text",
       "type": "string"
+     },
+     "turn_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Turn Id"
      }
     },
     "required": [
@@ -436,6 +547,17 @@
       "title": "Account Label",
       "type": "string"
      },
+     "active_turn_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Active Turn Id"
+     },
      "binding_ref": {
       "title": "Binding Ref",
       "type": "string"
@@ -686,12 +808,39 @@
       },
       "title": "Bindings",
       "type": "array"
+     },
+     "contact_discovery": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact Discovery"
      }
     },
     "required": [
      "bindings"
     ],
     "title": "_Bindings",
+    "type": "object"
+   },
+   "_Contacts": {
+    "properties": {
+     "contacts": {
+      "items": {
+       "$ref": "#/components/schemas/Contact"
+      },
+      "title": "Contacts",
+      "type": "array"
+     }
+    },
+    "required": [
+     "contacts"
+    ],
+    "title": "_Contacts",
     "type": "object"
    },
    "_Mandates": {
@@ -824,6 +973,81 @@
       }
      },
      "403": {}
+    }
+   }
+  },
+  "/api/delegated-chat/contacts/bind": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ContactSelection"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Binding"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {},
+     "409": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     },
+     "503": {}
+    }
+   }
+  },
+  "/api/delegated-chat/contacts/search": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ContactQuery"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_Contacts"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     },
+     "503": {}
     }
    }
   },

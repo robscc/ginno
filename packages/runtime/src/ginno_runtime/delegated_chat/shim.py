@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 MAX_FRAME_BYTES = 256 * 1024
 _EXIT_GRACE = 0.5
 _CAPABILITIES = ("typing", "replay", "send_lookup", "send_idempotency", "self_events")
+_OPTIONAL_CAPABILITIES = ("requires_confirmation", "contact_discovery")
+_CONTACT_TIMEOUT = 30.0
 _SEND_STATES = ("accepted", "failed_before_accept", "unknown")
 _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
@@ -59,6 +61,32 @@ def _origin(frame: dict, instance_id: str, **expected: object) -> None:
     for key, value in {"instance_id": instance_id, **expected}.items():
         if key in frame and frame[key] != value:
             raise ShimError("INVALID_FRAME")
+
+
+def _binding(entry, instance_id, capabilities):
+    fields = ("binding_ref", "account_label", "peer_label")
+    if not isinstance(entry, dict) or not all(_nonempty(entry.get(key)) for key in fields):
+        raise ShimError("INVALID_FRAME")
+    _origin(entry, instance_id)
+    return {**{key: entry[key] for key in fields}, "instance_id": instance_id, "capabilities": capabilities}
+
+
+def _contacts(value, instance_id):
+    if not isinstance(value, list) or len(value) > 20:
+        raise ShimError("INVALID_FRAME")
+    contacts = []
+    seen = set()
+    for entry in value:
+        required = ("contact_ref", "account_label", "peer_label")
+        if not isinstance(entry, dict) or not all(_nonempty(entry.get(key)) and len(entry[key]) <= 200 for key in required):
+            raise ShimError("INVALID_FRAME")
+        _origin(entry, instance_id)
+        detail = entry.get("detail")
+        if entry["contact_ref"] in seen or detail is not None and (not isinstance(detail, str) or len(detail) > 200):
+            raise ShimError("INVALID_FRAME")
+        seen.add(entry["contact_ref"])
+        contacts.append({**{key: entry[key] for key in required}, "instance_id": instance_id, "detail": detail})
+    return contacts
 
 
 @dataclass
@@ -387,18 +415,35 @@ class ShimPool:
             bindings = []
             seen = set()
             for entry in result["bindings"]:
-                keys = ("binding_ref", "account_label", "peer_label")
-                if not isinstance(entry, dict) or not all(_nonempty(entry.get(key)) for key in keys):
+                binding = _binding(entry, instance_id, dict(capabilities))
+                if binding["binding_ref"] in seen:
                     raise ShimError("INVALID_FRAME")
-                _origin(entry, instance_id)
-                if entry["binding_ref"] in seen:
-                    raise ShimError("INVALID_FRAME")
-                seen.add(entry["binding_ref"])
-                bindings.append({**{key: entry[key] for key in keys}, "instance_id": instance_id,
-                                 "capabilities": dict(capabilities)})
+                seen.add(binding["binding_ref"])
+                bindings.append(binding)
             return bindings
         except ShimError:
             return []
+
+    def contact_sources(self) -> list[str]:
+        return [key for key in self._instances if self.capabilities(key).get("contact_discovery")]
+
+    async def discover_contacts(self, query: str) -> list[dict]:
+        async def discover(instance_id):
+            result = await self.request(instance_id, "contacts.list", {"query": query})
+            return _contacts(result.get("contacts"), instance_id)
+
+        sources = self.contact_sources()
+        if not sources:
+            raise ShimError("UNSUPPORTED")
+        groups = await asyncio.gather(*(discover(key) for key in sources), return_exceptions=True)
+        available = [group for group in groups if isinstance(group, list)]
+        if not available:
+            raise groups[0]
+        return [contact for group in available for contact in group]
+
+    async def bind_contact(self, instance_id: str, contact_ref: str) -> dict:
+        result = await self.request(instance_id, "contacts.bind", {"contact_ref": contact_ref})
+        return _binding(result.get("binding"), instance_id, self.capabilities(instance_id))
 
     async def request(self, instance_id: str, method: str, params: dict) -> dict:
         """Send exactly one request on the current connection. No implicit retry."""
@@ -412,6 +457,10 @@ class ShimPool:
         if instance is None or instance.connection is None:
             raise ShimError("NOT_READY")
         connection = instance.connection
+        if method.startswith("contacts."):
+            if not connection.capabilities.get("contact_discovery"):
+                raise ShimError("UNSUPPORTED")
+            return await connection.request(method, params, _CONTACT_TIMEOUT)
         if method == "send.lookup" and not connection.capabilities["send_lookup"]:
             raise ShimError("UNSUPPORTED")
         return await connection.request(method, params, self._timeout)
@@ -447,8 +496,7 @@ class ShimPool:
                 if connection.failure:
                     raise ShimError(connection.failure)
                 connection.capabilities = {key: caps.get(key, False) for key in _CAPABILITIES}
-                if caps.get("requires_confirmation"):
-                    connection.capabilities["requires_confirmation"] = True
+                connection.capabilities.update({key: True for key in _OPTIONAL_CAPABILITIES if caps.get(key)})
                 instance.connection = connection
                 online = True
                 delay = self._retry_delay

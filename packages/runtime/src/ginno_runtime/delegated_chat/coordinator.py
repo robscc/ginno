@@ -250,6 +250,7 @@ class DelegatedChatService:
                   "revision", "draft", "question", "summary", "started", "pause_reason")
         snapshot = {key: state[key] for key in fields}
         snapshot["phase"] = self._phase(state)
+        snapshot["active_turn_id"] = state["turn_id"]
         now = self.clock.now()
         wait_reason = None
         if state["active_send"]:
@@ -460,6 +461,8 @@ class DelegatedChatService:
                 state["approval"] = None
                 state["draft"] = dict(draft, id=_id(), text=edited, revision=state["revision"], approved=False)
                 self.store.add_draft(state["id"], state["draft"])
+                self._event(state, "draft_edited", "你已修改草稿", draft_id=state["draft"]["id"],
+                            turn_id=draft.get("turn_id"))
             else:
                 if (action == "start") == state["started"]:
                     raise DelegatedChatConflict("opening status has changed")
@@ -470,6 +473,7 @@ class DelegatedChatService:
                                      "session_id": state["session_id"], "cursor": state["cursor"]}
                 draft["approved"] = True
                 self.store.approve_draft(state["id"], draft, state["approval"])
+                self._event(state, "approval", "你已确认这版正文", draft_id=draft["id"], turn_id=draft.get("turn_id"))
         elif action == "guide":
             instruction = _text(text, "text")
             state["guidance"].append(instruction)
@@ -952,9 +956,10 @@ class DelegatedChatService:
         if isinstance(facts, list):
             state["facts"].extend(item for item in facts if isinstance(item, str) and item not in state["facts"])
         self._event(state, "turn", "拟稿完成", turn_id=turn_id, ref_ids=list(ids), action=action,
-                    revision=revision, evidence=evidence)
+                    revision=revision, evidence=evidence,
+                    **({"basis": summary} if action == "reply" and isinstance(summary, str) and summary.strip() else {}))
         if action in ("reply", "finish") and isinstance(text, str) and text.strip():
-            state["draft"] = {"id": _id(), "text": text, "revision": revision, "approved": False,
+            state["draft"] = {"id": _id(), "turn_id": turn_id, "text": text, "revision": revision, "approved": False,
                               "reason": "finish" if action == "finish" else "reply", "evidence": evidence,
                               "covered_ids": list(ids), "policy_rev": state["policy_rev"], "batch_id": state["batch_id"]}
             state["finish_after_send"] = action == "finish"
@@ -1013,6 +1018,7 @@ class DelegatedChatService:
         draft = state["draft"]
         delivery = {"send_key": _id(), "mandate_id": state["id"], "instance_id": state["instance_id"],
                     "binding_ref": state["binding_ref"], "text": draft["text"], "draft_id": draft["id"],
+                    "turn_id": draft.get("turn_id"),
                     "covered_ids": draft["covered_ids"], "revision": state["revision"], "batch_id": state["batch_id"],
                     "state": "dispatching", "retried": False, "remote_id": None,
                     "finish": state["finish_after_send"], "summary": draft.get("summary", state["summary"])}
@@ -1020,6 +1026,8 @@ class DelegatedChatService:
             delivery["approved_cursor"] = state["approval"].get("cursor", state["cursor"])
         self.store.add_delivery(delivery)
         state["active_send"] = delivery["send_key"]
+        self._event(state, "dispatch", "准备提交发送请求", send_key=delivery["send_key"],
+                    draft_id=draft["id"], turn_id=draft.get("turn_id"))
         self.store.save(state)
         self._notify(state)
         return delivery
@@ -1118,7 +1126,8 @@ class DelegatedChatService:
             unchanged = state["revision"] == delivery["revision"]
             self._invalidate(state, rerun=bool(state["records"]))
             self._event(state, "outgoing", delivery["text"], ref_ids=delivery["covered_ids"], send_key=key,
-                        external_id=remote_id, status=delivery["state"], draft_id=delivery["draft_id"])
+                        external_id=remote_id, status=delivery["state"], draft_id=delivery["draft_id"],
+                        turn_id=delivery.get("turn_id"))
             if delivery["finish"] and unchanged and not (state["terminal"] or state["paused"]):
                 self._finish(state, "finished", delivery["summary"])
         elif status == "failed_before_accept":
