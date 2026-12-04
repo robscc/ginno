@@ -48,6 +48,7 @@
     "mode": "发送方式",
     "review": "逐条确认",
     "auto": "后续自动发送",
+    "confirmationRequired": "此渠道的每条回复都需要你确认后发送。",
     "generateFirst": "拟写首句",
     "distill": "从样例提炼口吻",
     "trialInput": "用于试说的来信",

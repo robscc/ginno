@@ -48,6 +48,7 @@
     "mode": "Sending mode",
     "review": "Approve each reply",
     "auto": "Send later replies automatically",
+    "confirmationRequired": "This channel requires your approval for each reply.",
     "generateFirst": "Draft first message",
     "distill": "Extract writing habits",
     "trialInput": "Message to try responding to",

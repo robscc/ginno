@@ -207,6 +207,9 @@ async def test_required_confirmation_is_bound_to_each_dws_send_and_cursor(runtim
         with pytest.raises(DelegatedChatError, match="逐条确认"):
             await create(service, mode="auto", request_id="auto")
         opening = await phase(service, await create(service), "ready")
+        assert opening["requires_confirmation"] is True
+        shim.caps.pop("requires_confirmation")
+        assert (await service.get(opening["id"], **OWNER))["requires_confirmation"] is True
         with pytest.raises(DelegatedChatError, match="逐条确认"):
             await act(service, opening, "set_mode", mode="auto")
         assert not shim.sent
@@ -221,6 +224,22 @@ async def test_required_confirmation_is_bound_to_each_dws_send_and_cursor(runtim
         await act(service, draft, "approve", **draft_fields(draft))
         await phase(service, opening, "waiting")
         assert [p["approved_cursor"] for p in shim.sent] == [0, 1]
+
+
+async def test_live_confirmation_requirement_surfaces_review_on_an_automatic_mandate(runtime):
+    running, clock, shim, _, _ = runtime
+    async with running() as service:
+        opening = await opened(runtime, service, mode="auto")
+        assert opening["requires_confirmation"] is False
+        shim.caps["requires_confirmation"] = True
+        await shim.event(message(1, "还要确认地点"))
+        draft = await phase(service, opening, "review")
+        assert draft["mode"] == "auto" and draft["requires_confirmation"] is True
+        clock.advance(5)
+        assert len(shim.sent) == 1
+        await act(service, draft, "approve", **draft_fields(draft))
+        await phase(service, opening, "waiting")
+        assert shim.sent[1]["approved_cursor"] == 1
 
 
 @pytest.mark.parametrize("mode", ["review", "auto"])

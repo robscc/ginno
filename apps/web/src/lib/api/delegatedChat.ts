@@ -80,6 +80,7 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   started?: boolean;
   pause_reason?: string | null;
   active_turn_id?: string | null;
+  requires_confirmation?: boolean;
 }
 
 export interface CreateDelegatedChat {

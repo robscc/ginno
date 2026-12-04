@@ -223,6 +223,10 @@ def prepare(app, mode, *, with_file=False):
     )
     panel = page.get_by_role("complementary", name="Chat with 王宁")
     expect(panel.get_by_text(OPENING, exact=True)).to_be_visible(timeout=12_000)
+    sending_mode = panel.get_by_label("Sending mode")
+    expect(sending_mode).to_be_enabled()
+    expect(sending_mode).to_have_value(mode)
+    expect(sending_mode.locator('option[value="auto"]')).to_have_count(1)
     return panel, mandate["id"]
 
 
@@ -391,13 +395,20 @@ def test_delegated_chat_discovers_recent_and_searches_contacts(delegated_app):
         panel.get_by_role("button", name=re.compile("王宁.*1002")).click()
     assert response.value.ok and response.value.request.post_data_json["contact_ref"] == "1002"
     expect(contact.locator("option:checked")).to_have_text("王宁 · 演示账号 · mock")
+    approval_hint = "This channel requires your approval for each reply."
     expect(panel.get_by_label("Sending mode")).to_be_disabled()
+    expect(panel.get_by_text(approval_hint)).to_be_visible()
     panel.get_by_label("Goal and completion criteria").fill("Confirm review time and room")
     panel.get_by_label("What Ginno may discuss or promise").fill("Only scheduling")
     with app.page.expect_response(lambda r: r.url.endswith(BASE) and r.request.method == "POST") as created:
         draft.click()
     assert created.value.ok and created.value.json()["mode"] == "review"
+    assert created.value.json()["requires_confirmation"] is True
     conversation = app.page.get_by_role("complementary", name="Chat with 王宁")
+    expect(conversation.get_by_label("Sending mode")).to_be_disabled()
+    expect(conversation.get_by_label("Sending mode")).to_have_value("review")
+    expect(conversation.get_by_label("Sending mode").locator('option[value="auto"]')).to_have_count(0)
+    expect(conversation.get_by_text(approval_hint)).to_be_visible()
     expect(conversation.get_by_text(OPENING, exact=True)).to_be_visible(timeout=12_000)
     expect(conversation.locator('[data-delegated-bubble="candidate"]').get_by_text("Reply process", exact=True)).to_be_visible()
     assert submits(app) == []
