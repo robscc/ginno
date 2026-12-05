@@ -450,27 +450,43 @@ def use_system_proxy(settings: dict[str, Any] | None = None) -> bool:
     return bool(settings.get("use_system_proxy", True))
 
 
+def _httpx_proxy_mounts() -> dict[str, str | None]:
+    """Supplement proxy exclusions with macOS system proxies when needed."""
+    from urllib import request
+
+    from httpx._utils import get_environment_proxies
+
+    mounts = get_environment_proxies()
+    # Ginno's loopback NO_PROXY makes urllib skip macOS proxy discovery even
+    # when the environment has only exclusions. Preserve httpx's exclusions,
+    # explicit proxy mounts, and the empty map for NO_PROXY=*.
+    if not mounts or any(proxy is not None for proxy in mounts.values()):
+        return mounts
+
+    system_proxies = getattr(request, "getproxies_macosx_sysconf", None)
+    if system_proxies is not None:
+        for scheme, proxy in system_proxies().items():
+            if scheme in ("http", "https", "all") and proxy:
+                url = proxy if "://" in proxy else f"http://{proxy}"
+                mounts.setdefault(f"{scheme}://", url)
+    return mounts
+
+
 def apply_system_proxy(enabled: bool) -> None:
     """Make the switch effective for every httpx-based client in this process.
 
-    All LLM traffic (anthropic/openai SDKs, langchain ChatAnthropic /
-    ChatOpenAI) rides httpx with ``trust_env=True``; each client freezes its
-    proxy map at init from ``httpx._client.get_environment_proxies`` — a
-    module-global name resolved at call time. Swapping that one name is the
-    process-wide choke point; there is no per-client wiring for
-    ChatAnthropic anyway (langchain_anthropic builds its httpx client
-    internally and shares one ``functools.lru_cache``'d instance per
-    (base_url, timeout)).
+    The model SDKs freeze their proxy map at client construction via
+    ``httpx._client.get_environment_proxies``. Use the macOS fallback when the
+    switch is on, and an empty mount map when it is off.
 
     Already-built clients keep their frozen proxy map, so callers must also
     evict whatever caches still hold them (``_SESSIONS``); the lru_cache
     clear below covers the shared langchain_anthropic clients.
     """
     import httpx._client as _hx_client
-    import httpx._utils as _hx_utils
 
     if enabled:
-        _hx_client.get_environment_proxies = _hx_utils.get_environment_proxies
+        _hx_client.get_environment_proxies = _httpx_proxy_mounts
     else:
         _hx_client.get_environment_proxies = lambda: {}
     # langchain_anthropic shares one lru_cache'd httpx client across ALL
