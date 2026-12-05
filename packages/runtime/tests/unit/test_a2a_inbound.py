@@ -6,7 +6,9 @@ uvicorn 用本机随机端口（port=0）真实起停；lan 档枚举用 monkeyp
 
 from __future__ import annotations
 
+import socket
 import stat
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -54,10 +56,51 @@ def test_bind_lan_fail_closed_when_no_private(monkeypatch):
         inbound.resolve_bind("lan")  # 绝不回退 wildcard
 
 
-def test_list_lan_addresses_never_wildcard():
-    for addr in inbound.list_lan_addresses():
-        assert addr not in ("0.0.0.0", "::")
-        assert not addr.startswith("127.")
+def test_list_lan_addresses_never_wildcard(monkeypatch):
+    """候选地址由受控 socket 替身给出（不依赖本机网卡，离线可复现）。
+
+    保护行为：环回 / unspecified / 链路本地 / 组播地址一律不进结果，
+    去 zone id 后重复的地址只保留一次，默认路由地址排最前。
+    """
+    probes: dict[int, str] = {}
+
+    class _Sock:
+        def __init__(self, family, _type):
+            self.family = family
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def connect(self, addr):
+            probes[self.family] = addr[0]
+
+        def getsockname(self):
+            return {
+                socket.AF_INET: ("10.0.0.5", 0),
+                socket.AF_INET6: ("fe80::1%en0", 0, 0, 0),
+            }[self.family]
+
+    monkeypatch.setattr(
+        inbound, "socket",
+        SimpleNamespace(
+            AF_INET=socket.AF_INET, AF_INET6=socket.AF_INET6,
+            SOCK_DGRAM=socket.SOCK_DGRAM, IPPROTO_TCP=socket.IPPROTO_TCP,
+            socket=_Sock,
+            gethostname=lambda: "host",
+            getaddrinfo=lambda host, port, **kw: [
+                (None, None, None, "", ("127.0.0.1", 0)),
+                (None, None, None, "", ("10.0.0.5", 0)),  # 与默认路由重复
+                (None, None, None, "", ("0.0.0.0", 0)),
+                (None, None, None, "", ("::", 0)),
+                (None, None, None, "", ("ff02::1", 0, 0, 0)),
+                (None, None, None, "", ("2001:db8::1", 0, 0, 0)),
+            ],
+        ),
+    )
+    assert inbound.list_lan_addresses() == ["10.0.0.5", "2001:db8::1"]
 
 
 def test_unknown_bind_mode_rejected():

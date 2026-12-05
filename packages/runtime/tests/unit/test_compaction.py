@@ -588,7 +588,15 @@ async def test_threshold_uses_real_usage_molecule(isolated_home):
         source="chat", session_id="mol-1",
     )
     stats = await maybe_compact_history(session, config)
-    assert stats is not None, "usage molecule (5000) must cross threshold=100 despite tiny estimate"
+    assert stats is not None, "usage molecule (5000) must cross threshold=3000 despite tiny estimate"
+    # 真压了：三问全部进摘要、按 keep_turns=1 只留末尾 1 条、摘要写回状态
+    assert stats["compacted_messages"] == 12 and stats["kept_messages"] == 1
+    state = await session["graph"].aget_state(config)
+    msgs = state.values["messages"]
+    summaries = [m for m in msgs if SUMMARY_MSG_PREFIX in str(m.content)]
+    assert len(summaries) == 1 and summaries[0] is msgs[0]
+    # 三条原始提问都已不在上下文里（进了摘要）
+    assert all(q not in str(m.content) for m in msgs for q in ("q1", "q2", "q3"))
 
 
 async def test_threshold_ignores_sideband_usage(isolated_home):
@@ -758,6 +766,12 @@ async def test_compact_records_context_baseline(isolated_home):
     graph, config, model = await _race_setup(
         isolated_home, "comp-base-1", ["r0", "r1", "这是前情摘要。"]
     )
+    # 压缩前最后一次对话调用的全量 prompt（远超阈值 10）：若不落基线，
+    # last_chat_input_tokens 会一直回读这个巨值 → 压完立即再压
+    usage_store.record(
+        input_tokens=5000, output_tokens=1, provider="p", model="m",
+        source="chat", session_id="comp-base-1",
+    )
     session = {"graph": graph, "model": model, "project_slug": "default",
                "session_id": "comp-base-1"}
     stats = await maybe_compact_history(session, config, ctx_factory=None)
@@ -765,6 +779,10 @@ async def test_compact_records_context_baseline(isolated_home):
 
     rows = usage_store.query_requests(session_id="comp-base-1", page=1, page_size=10)["rows"]
     base = [r for r in rows if r.get("source") == "context_baseline"]
-    assert base, "压缩成功后必须落 context_baseline 基线"
+    assert len(base) == 1, "压缩成功后恰好落一条 context_baseline 基线（重复/缺失都会让 E3 误判）"
+    assert base[0]["session_id"] == "comp-base-1"
+    # 基线是压缩后水位：远小于压缩前的 5000，且与压缩后实际状态同量级
+    # （摘要 + 保留尾窗，而非压缩前的全量历史）
+    assert 0 < int(base[0]["input_tokens"]) < 500
     # usage 口径即时校正：last_chat_input_tokens 不再回读压缩前巨值
     assert last_chat_input_tokens("comp-base-1") == int(base[0]["input_tokens"]) > 0

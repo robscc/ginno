@@ -17,10 +17,22 @@ pytestmark = pytest.mark.unit
 
 
 async def test_no_env_noop(monkeypatch):
+    """无 env = 看守未启用：**立即返回**（不进轮询循环）且不触发自退。
+    用 wait_for 限时——回退成「先睡再判断」的实现在这里超时红，而不是
+    把测试挂到 pytest 的 120s 兜底。"""
     monkeypatch.delenv("GINNO_SHELL_PID", raising=False)
     fired: list[int] = []
-    await server._watch_shell_pid(poll_s=0.01, fire=lambda: fired.append(1))
-    assert not fired
+    await asyncio.wait_for(
+        server._watch_shell_pid(poll_s=5.0, fire=lambda: fired.append(1)), timeout=1.0
+    )
+    assert fired == []
+    # 非 digit / 非法 pid 同样视为未启用
+    for bad in ("", "0", "1", "abc", "-5"):
+        monkeypatch.setenv("GINNO_SHELL_PID", bad)
+        await asyncio.wait_for(
+            server._watch_shell_pid(poll_s=5.0, fire=lambda: fired.append(1)), timeout=1.0
+        )
+    assert fired == []
 
 
 async def test_dead_shell_pid_fires_once(monkeypatch):

@@ -94,10 +94,18 @@ async def test_duplicate_settle_same_turn_replies_once(team, spy):
 
     缺陷原状：每条 steer 投递各 spawn 一个 waiter，N 次 steer = N 条重复回帖。
     """
+    iid = team["members"][0]["instance_id"]
     await lifecycle.on_turn_settled("sess-dev", "turn-A")
     await lifecycle.on_turn_settled("sess-dev", "turn-A")
     await lifecycle.on_turn_settled("sess-dev", "turn-A")
     assert len(spy["reply"]) == 1, "同一 turn 重复回帖（P1-4）"
+    assert spy["reply"][0] == (team["id"], iid)
+    # 去重命中是纯 no-op：不重复广播 / 不重复 drain，成员状态不被再次改写
+    assert spy["broadcast"] == [team["id"]]
+    assert spy["drain"] == [team["id"]]
+    m = team_store.get_member(team["id"], iid)
+    assert m["status"] == "done"
+    assert m["last_reply_turn"] == "turn-A"
 
 
 async def test_different_turns_each_reply(team, spy):

@@ -38,16 +38,22 @@ def _par_dsl(parallel=True, body_extra=None, loop_extra=None):
 
 def test_validate_parallel_body_writes_must_be_arrays():
     dsl = _par_dsl(body_extra={"writes": {"reports": {"type": "string"}}})
-    errs = wf_dsl.validate_dsl(dsl)
-    assert any("array" in e for e in errs)
+    # Exactly one error, on the offending key: per-item gathers append in
+    # index order, so a scalar write on a parallel body is a contract break.
+    assert wf_dsl.validate_dsl(dsl) == [
+        'loop \'lp\' is parallel: body writes key \'reports\' must be {"type":"array"} (one element per item)'
+    ]
 
 
 def test_validate_parallel_body_must_be_step():
     dsl = _par_dsl()
     dsl["nodes"][2] = {"id": "b", "type": "llm", "prompt": "x",
                        "writes": {"reports": {"type": "array", "items": {"type": "string"}}}}
-    errs = wf_dsl.validate_dsl(dsl)
-    assert any("step/agent" in e for e in errs)
+    # Not "unknown type 'llm'": llm is a legal type, just not a parallel body.
+    assert wf_dsl.validate_dsl(dsl) == [
+        "loop 'lp' is parallel but body 'b' is not a step/agent node "
+        "(only agent steps run per-item)"
+    ]
 
 
 def test_validate_parallel_shape():
@@ -62,7 +68,12 @@ def test_validate_parallel_shape():
 def test_doctor_flags_parallel_body_contract():
     dsl = _par_dsl(body_extra={"writes": {"reports": {"type": "object"}}})
     doc = wf_doctor.run_doctor(dsl)
-    assert any(f["rule"] == "loop.parallel.body_writes_not_array" for f in doc["errors"])
+    # One finding, attributed to the loop head and naming the key — the
+    # doctor is what the UI shows, so node_id/message are user-visible.
+    assert [(f["rule"], f["node_id"]) for f in doc["errors"]] == [
+        ("loop.parallel.body_writes_not_array", "lp")]
+    assert "reports" in doc["errors"][0]["message"]
+    assert doc["warnings"] == []
 
 
 def test_compiler_skips_extract_for_parallel_body():

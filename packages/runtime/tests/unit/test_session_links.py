@@ -95,14 +95,28 @@ def test_stamp_link_idempotent_and_precedence():
 
 
 def test_stamp_link_guards():
+    """自链 / 不认识的 owner：返回 False **且** 不落任何戳；目标不存在不算错。
+
+    只看返回值分不出「嘴上说 False、手上却写了戳」的实现，所以三条之后
+    直接核对磁盘索引：boss 只有 ghost 一条，nobody 没被凭空建出来。
+    """
     _put("boss")
     assert stamp_link("boss", "boss", "assigned") is False  # 自链
     assert stamp_link("nobody", "boss", "assigned") is False  # 未知 owner
-    # 两次拒绝都不得留下任何戳：owner 的 meta 没被写入，未知 owner 也没被顺带建出来
-    assert "linked_auto" not in _get("boss")
-    assert _get("nobody") is None
     # 目标不存在允许落戳(戳后目标被删是正常演化,面板给 missing 行可 detach)
-    assert stamp_link("boss", "ghost", "assigned")
+    assert stamp_link("boss", "ghost", "assigned") is True
+
+    stamps = _get("boss")["linked_auto"]
+    assert [e["id"] for e in stamps] == ["ghost"], stamps
+    assert _get("nobody") is None, "被拒绝的 owner 不得被建出 meta"
+
+    # owner 只剩内存条目、磁盘索引里已没有（回执晚到于会话删除）：同样拒绝。
+    server_shared._SESSIONS["ghost-owner"] = {
+        "session_id": "ghost-owner", "title": "ghost-owner", "project_slug": SLUG,
+    }
+    assert stamp_link("ghost-owner", "boss", "assigned") is False
+    assert "linked_auto" not in server_shared._SESSIONS["ghost-owner"]
+    assert _get("ghost-owner") is None
 
 
 def test_stamp_link_syncs_memory_entry():
@@ -110,9 +124,15 @@ def test_stamp_link_syncs_memory_entry():
     server_shared._SESSIONS["boss"] = {
         "session_id": "boss", "title": "boss", "project_slug": SLUG,
     }
-    stamp_link("boss", "w9", "assigned")
+    assert stamp_link("boss", "w9", "assigned") is True
     mem = server_shared._SESSIONS["boss"]
-    assert any(e["id"] == "w9" for e in mem["linked_auto"])
+    # The in-memory copy must carry the same stamp as the persisted index —
+    # id, rel AND ts (a memory copy missing rel/ts renders as an unknown
+    # relation until the next reload).
+    assert mem["linked_auto"] == _get("boss")["linked_auto"]
+    assert [(e["id"], e["rel"]) for e in mem["linked_auto"]] == [("w9", "assigned")]
+    assert isinstance(mem["linked_auto"][0]["ts"], int)
+    assert mem["linked_auto"][0]["ts"] <= int(time.time())
 
 
 # ---------- linked_report ----------

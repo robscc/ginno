@@ -57,10 +57,22 @@ def test_tool_preflights_stored_workflow(isolated_home: Path, monkeypatch):
         wt.wf_store, "get_def", lambda _id: {"id": _id, "dsl": _GOOD_DSL}
     )
     out = workflow_dry_run.invoke({"workflow_id": "wf-x"})
+    # Same verdict surface as the draft path — node count proves the STORED
+    # dsl was the input, not a canned ok.
     assert out.startswith("ok: DSL compiles cleanly")
+    assert "2 nodes" in out and "failed" not in out
+
+    # A stored dsl that broke since it was saved must be reported as such.
+    monkeypatch.setattr(
+        wt.wf_store, "get_def", lambda _id: {"id": _id, "dsl": dict(_GOOD_DSL, entry="nope")}
+    )
+    out = workflow_dry_run.invoke({"workflow_id": "wf-broken"})
+    assert out.startswith("failed:")
+    assert any(line.startswith("- ") and "nope" in line for line in out.splitlines())
 
     monkeypatch.setattr(wt.wf_store, "get_def", lambda _id: None)
-    assert workflow_dry_run.invoke({"workflow_id": "missing"}).startswith("error:")
+    out = workflow_dry_run.invoke({"workflow_id": "missing"})
+    assert out.startswith("error:") and "workflow_id" in out
 
 
 # --------------------------------------------------------------------------- #

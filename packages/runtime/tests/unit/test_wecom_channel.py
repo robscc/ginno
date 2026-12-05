@@ -640,14 +640,35 @@ class _FakeWS:
 async def test_client_subscribe_ack_correlation(monkeypatch):
     import ginno_runtime.channels.wecom.client as client_mod
 
+    sent: list[dict] = []
+
+    class _RecordingWS(_FakeWS):
+        async def send(self, payload: str) -> None:
+            sent.append(json.loads(payload))
+            await super().send(payload)
+
+    ws = _RecordingWS()
+
     async def fake_connect(*a, **kw):
-        return _FakeWS()
+        return ws
 
     monkeypatch.setattr("websockets.connect", fake_connect)
     client = client_mod.WecomClient("bot", "sec")
     await client.connect_subscribe()
-    assert client._recv_task is not None
+    # Subscribe handshake: exactly one frame on the wire, carrying the
+    # credentials; the ack (keyed by req_id) drained the pending table —
+    # it did not time out and leave a dangling future behind.
+    assert [f["cmd"] for f in sent] == [p.CMD_SUBSCRIBE]
+    assert sent[0]["body"] == {"bot_id": "bot", "secret": "sec"}
+    assert client._pending == {}
+    # A successful subscribe leaves a LIVE connection: background recv loop
+    # (started before the ack wait) and heartbeat both running.
+    assert client._recv_task is not None and not client._recv_task.done()
+    assert client._heartbeat_task is not None
+    assert client._closed is False and client._ws is ws
     await client.close()
+    assert client._closed is True and client._ws is None
+    assert client._heartbeat_task is None
 
 
 async def test_client_subscribe_rejects_credentials(monkeypatch):
@@ -1442,8 +1463,15 @@ async def test_tap_push_only_artifact_skips_upload_and_pushes_receipt(
     await tap.send_text(_frame("ref.emit", kind="file",
                                name=img.name, ref_id=str(img)))
     await tap.close()
-    assert ad.client.pushes and any("📎 产物文件" in c and str(img) in c
-                                    for _, c in ad.client.pushes)
+    # Exactly ONE push, to the tap's chat, carrying the path receipt with the
+    # push_only note — and nothing through the callback/media outlets.
+    assert len(ad.client.pushes) == 1
+    chat, content = ad.client.pushes[0]
+    assert chat == "chat1"
+    assert "📎 产物文件" in content and str(img) in content
+    assert "本轮无回复流" in content
+    assert ad.client.responds == []
+    assert ad.client.sent_images == [] and ad.client.sent_files == []
 
 
 async def test_tap_finalize_flushes_text_media(tmp_path: Path, monkeypatch):

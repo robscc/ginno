@@ -49,7 +49,10 @@ def test_register_custom_node_and_validate_accepts():
 
 def test_validate_rejects_truly_unknown_type():
     d = {"name": "w", "entry": "x", "nodes": [{"id": "x", "type": "nope_type"}], "edges": []}
-    assert any("unknown type" in e for e in wf_dsl.validate_dsl(wf_dsl.normalize_dsl(d)))
+    errs = wf_dsl.validate_dsl(wf_dsl.normalize_dsl(d))
+    # The editor shows this string to the user: it must name the offending
+    # node and the unknown type, and nothing else is wrong with the doc.
+    assert errs == ["node 'x' unknown type 'nope_type'"]
 
 
 def test_load_plugin_modules_registers_from_file(tmp_path):

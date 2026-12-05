@@ -59,7 +59,8 @@ def test_stream_i18n_keys_exist_in_web_catalogs():
     for rel in _STREAM_SOURCES:
         src = (base / rel).read_text("utf-8")
         referenced |= set(_KEY_RE.findall(src))
-    assert referenced, "stream layer must reference at least one i18n_key"
+    # 反空跑：扫描必须真的抓到引用（钉一个已知发射的 key，防正则/路径失配后集合为空）
+    assert {"stream.busy_wait", "stream.steer_continue"} <= referenced, sorted(referenced)
     for locale_dir in ("en", "zh-CN"):
         cat = _load_catalog(locale_dir, "stream")["stream"]
         missing = sorted(k for k in referenced if k.removeprefix("stream.") not in cat)

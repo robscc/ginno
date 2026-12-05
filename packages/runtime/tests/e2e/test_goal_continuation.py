@@ -9,6 +9,7 @@ the agent-switch auto-pause rule.
 from __future__ import annotations
 
 import json
+import asyncio
 import time
 
 import pytest
@@ -60,6 +61,23 @@ def _wait_goal(client, sid, predicate, timeout=15.0, interval=0.1):
             return last
         time.sleep(interval)
     raise AssertionError(f"goal did not reach state; last={last}")
+
+
+def _wait_until(predicate, timeout=10.0, interval=0.02, what: str = "condition", tick=None):
+    """Poll ``predicate`` until true — the wait is tied to the event, not a span.
+
+    ``tick`` (optional) advances the server's event loop once per poll: without
+    it a coroutine that became runnable AFTER our last request would never be
+    scheduled while we poll, and the wait could only end in a timeout.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if tick is not None:
+            tick()
+        if predicate():
+            return
+        time.sleep(interval)
+    raise AssertionError(f"timed out waiting for {what}")
 
 
 @pytest.fixture(autouse=True)
@@ -167,12 +185,27 @@ def test_pause_stops_continuation(create_session, client, monkeypatch):
     model = [script(text="still working…")] * 5
     sid = create_session(model)
     client.put(f"/api/sessions/{sid}/goal", json={"objective": "Long task"})
+    from ginno_runtime import server_shared
+
+    # The driver must be UP before we pause, otherwise "it is gone" is vacuously
+    # true (never registered) and the test would prove nothing.
+    _tick = lambda: client.portal.call(asyncio.sleep, 0)  # noqa: E731 — schedule runnable server coroutines
+    _wait_until(lambda: server_shared._GOAL_DRIVERS.get(sid) is not None, timeout=10,
+                what="goal driver to start", tick=_tick)
     # Pause within the grace window → driver stops before running a turn.
     client.put(f"/api/sessions/{sid}/goal", json={"status": "paused"})
 
     goal = client.get(f"/api/sessions/{sid}/goal").json()["goal"]
     assert goal["status"] == "paused"
-    time.sleep(2.6)  # past the grace; nothing should have run
+    # The event to wait for is the driver winding down, not a wall-clock span:
+    # inside the grace window it re-reads the goal every 0.5s and returns as
+    # soon as the status is no longer active. A driver that lingers (leaks)
+    # after a pause must fail here — the old 2.6s sleep could not see that.
+    def _driver_gone() -> bool:
+        task = server_shared._GOAL_DRIVERS.get(sid)
+        return task is None or task.done()
+
+    _wait_until(_driver_gone, timeout=10, what="goal driver to leave after pause", tick=_tick)
     again = client.get(f"/api/sessions/{sid}/goal").json()["goal"]
     assert again["status"] == "paused"
     assert again["turns_used"] == 0

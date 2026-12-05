@@ -253,5 +253,12 @@ def test_async_put_and_sync_put_interleaved_multi_instance(isolated_home):
 
     ids = asyncio.run(drive())
     fresh = FileCheckpointer(project_slug="p")
-    for cid in ids:
-        assert fresh.get_tuple(_cfg(checkpoint_id=cid)) is not None
+    # 每条都要能按自己的 id 取回、且取到的就是那一条（不是"有返回"而是没串号）
+    for i, cid in enumerate(ids):
+        tup = fresh.get_tuple(_cfg(checkpoint_id=cid))
+        assert tup is not None, f"lost checkpoint {i} ({cid})"
+        assert tup.checkpoint["id"] == cid
+        assert tup.metadata["step"] == i
+    # 落盘日志里恰好是这 10 条、按写入顺序，没有截断/重复
+    log = load_entries(isolated_home / "projects" / "p" / "sessions" / "s1.jsonl")
+    assert [e["checkpoint_id"] for e in log if e.get("op", "cp") == "cp"] == ids

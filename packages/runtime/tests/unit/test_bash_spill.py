@@ -9,6 +9,7 @@ _compose_capped 省略行给出 read_file 取回提示；落盘失败/超大小�
 from __future__ import annotations
 
 import io
+import os
 import threading
 from pathlib import Path
 
@@ -217,9 +218,19 @@ def test_sweep_keeps_max_files_deletes_oldest(ws):
 def test_sweep_under_limit_is_noop(ws):
     d = ws / BASH_SPILL_DIR
     d.mkdir(parents=True)
-    (d / "a.log").write_text("x")
-    _sweep_spill_dir(d, d / "a.log")  # 不抛即过
-    assert (d / "a.log").exists()
+    # 边界值：正好 MAX 个（含 keep）——"不超限"是 <= 而非 <，差一就会误删最老一个
+    before = {}
+    for i in range(BASH_SPILL_MAX_FILES):
+        p = d / f"a{i:02d}.log"
+        p.write_text(f"body{i}")
+        os.utime(p, (1000 + i, 1000 + i))
+        before[p.name] = ("body%d" % i, p.stat().st_mtime_ns)
+    keep = d / "a00.log"
+    _sweep_spill_dir(d, keep)
+    assert sorted(p.name for p in d.iterdir()) == sorted(before)
+    for name, (body, mtime) in before.items():
+        assert (d / name).read_text() == body
+        assert (d / name).stat().st_mtime_ns == mtime
 
 
 # ---- bash() 端到端（小预算 monkeypatch + 真实命令） ---------------------------

@@ -287,9 +287,14 @@ def test_unknown_backend(delegate):
     assert "claude-code" in out and "codex" in out
 
 
-def test_empty_prompt(delegate):
+def test_empty_prompt(delegate, monkeypatch):
+    # 需先让 CLI「已安装」：空 prompt 校验排在 unknown backend / 未安装之后，
+    # 否则这里只会撞到「not installed」而从未触达目标分支。
+    _stub_cli(monkeypatch, "/opt/claude")
+    created = fake_popen(monkeypatch, stdout=CLAUDE_OK)
     out = delegate.invoke({"backend": "claude-code", "prompt": "   "})
-    assert out.startswith("[error]")
+    assert out == "[error] prompt must not be empty"
+    assert created == []  # 校验失败不得起子进程
 
 
 def test_unknown_mode(delegate, monkeypatch):
@@ -414,7 +419,9 @@ def test_no_usage_booking_without_session(ws, enabled, monkeypatch):
     fake_popen(monkeypatch, stdout=CLAUDE_OK)
     tools = build_external_agent_tools(ws)
     out = tools[0].invoke({"backend": "claude-code", "prompt": "x"})
-    assert out.startswith("[delegate")
+    # 委托确实跑成功（非校验错误/未安装提前返回），只是不记账
+    assert out.startswith("[delegate backend=claude-code mode=read-only stop=success")
+    assert "[error]" not in out
     assert not recorded
 
 

@@ -36,12 +36,20 @@ def tools(ws):
     return {t.name: t for t in (read_file, write_file, glob_files, grep_files, edit_file, bash)}
 
 
-def test_write_to_unwritable_path_returns_error_not_raise(tools, tmp_path):
+def test_write_to_unwritable_path_returns_error_not_raise(tools, ws):
     # parent is a FILE -> mkdir must fail; write_file should return [error], not raise.
-    blocker = tmp_path / "blocker"
+    # The blocker must live INSIDE the workspace: outside it the hard-deny
+    # branch answers first (its message carries the path too), and the mkdir
+    # failure this test is about is never reached.
+    blocker = Path(ws) / "blocker"
     blocker.write_text("x")
-    res = tools["write_file"].invoke({"path": str(blocker / "sub" / "x.md"), "content": "hi"})
+    target = str(blocker / "sub" / "x.md")
+    res = tools["write_file"].invoke({"path": target, "content": "hi"})
     assert res.startswith("[error]")
+    # 报错要能指路：带上目标路径；且不留半成品、不碰挡路的文件
+    assert target in res
+    assert not (blocker / "sub").exists()
+    assert blocker.read_text() == "x"
 
 
 def test_write_then_read_roundtrip(tools):
@@ -140,8 +148,12 @@ def test_concurrent_edits_to_same_file_all_land(tools):
 def test_atomic_edit_leaves_no_tmp_file(tools, ws):
     # _atomic_write_text 的临时文件必须被清理，不污染工作区（glob / 用户可见）。
     tools["write_file"].invoke({"path": "a.txt", "content": "foo"})
-    assert tools["edit_file"].invoke({"path": "a.txt", "old": "foo", "new": "bar"}).startswith("ok")
-    assert not any(n.endswith(".ginno-tmp") for n in os.listdir(ws))
+    r = tools["edit_file"].invoke({"path": "a.txt", "old": "foo", "new": "bar"})
+    assert r.startswith("ok")
+    # 目标文件已是新内容（临时文件确已被换入）……
+    assert (Path(ws) / "a.txt").read_text(encoding="utf-8") == "bar"
+    # ……且工作区里只剩目标文件本身：任何名字的中间文件都不该留下。
+    assert sorted(os.listdir(ws)) == ["a.txt"]
 
 
 def test_bash_captures_exit_and_output(tools):
@@ -179,12 +191,16 @@ def test_bash_cwd_is_bound_workspace(ws):
 def test_glob_missing_workspace_dir_returns_error(tmp_path):
     tools = {t.name: t for t in build_builtin_tools(str(tmp_path / "does-not-exist"))}
     out = tools["glob_files"].invoke({"pattern": "**/skills/**"})
-    assert out.startswith("[error]")
+    # 报错原因是"工作目录不存在"，不是模式非法或别的——模型据此去修工作区而不是改 pattern
+    assert out.startswith("[error] workspace is not a directory")
+    assert str(tmp_path / "does-not-exist") in out
 
 
 def test_grep_missing_workspace_dir_returns_error(tmp_path):
     tools = {t.name: t for t in build_builtin_tools(str(tmp_path / "nope"))}
-    assert tools["grep_files"].invoke({"pattern": "x"}).startswith("[error]")
+    out = tools["grep_files"].invoke({"pattern": "x"})
+    assert out.startswith("[error] workspace is not a directory")
+    assert str(tmp_path / "nope") in out
 
 
 def test_grep_invalid_regex_returns_error(tools):
@@ -192,9 +208,15 @@ def test_grep_invalid_regex_returns_error(tools):
     assert out.startswith("[error] invalid regex")
 
 
-def test_read_directory_returns_error_not_raise(tools, tmp_path):
-    out = tools["read_file"].invoke({"path": str(tmp_path)})
-    assert out.startswith("[error]")
+def test_read_directory_returns_error_not_raise(tools, ws):
+    # 用工作区内的子目录：tmp_path 本身落在受保护区域，会先被"拒绝区域"分支拦下，
+    # 测不到"目标是目录"这条路径
+    sub_dir = Path(ws) / "pkg"
+    sub_dir.mkdir()
+    out = tools["read_file"].invoke({"path": "pkg"})
+    # 原因是"这是个目录、读不了"，不是"文件不存在"——模型据此改用 glob 而不是重试同一路径
+    assert out.startswith("[error] cannot read")
+    assert "Is a directory" in out and "pkg" in out
 
 
 def test_edit_missing_file_returns_error_not_raise(tools):
@@ -358,7 +380,12 @@ def test_read_file_small_file_is_byte_identical(tools, ws):
 
 def test_read_file_offset_beyond_end_is_error(tools, ws):
     (Path(ws) / "s.txt").write_text("hi\n", encoding="utf-8")
-    assert tools["read_file"].invoke({"path": "s.txt", "offset": 99}).startswith("[error]")
+    # 报错带上真实行数：模型据此改正 offset，而不是盲猜
+    assert tools["read_file"].invoke({"path": "s.txt", "offset": 99}) == (
+        "[error] offset 99 is beyond the end of the file (1 lines)"
+    )
+    # 边界：offset == 行数（最后一行）合法
+    assert tools["read_file"].invoke({"path": "s.txt", "offset": 1}) == "hi\n"
 
 
 def test_edit_file_semantics_unchanged_after_find_rewrite(tools, ws):
