@@ -75,13 +75,29 @@ export function RightPanel({
     );
     return () => setTasksCountsPollMs(TASKS_COUNTS_POLL_MS);
   }, [tab]);
-  // Leave room for the two header controls and for badges beside an icon.
+  // Budget for both header controls, plus the space between tab buttons.
   const tabSpace = width - 76;
-  const compact = g.visibleRightTabs.length * 96 > tabSpace;
-  const tabsFit = Math.max(1, Math.floor(tabSpace / 36));
-  const limit = tabsFit < g.visibleRightTabs.length ? Math.max(1, tabsFit - 1) : tabsFit;
-  const firstTabs = g.visibleRightTabs.slice(0, limit);
-  const inlineTabs = firstTabs.includes(tab) ? firstTabs : [...firstTabs.slice(0, -1), tab];
+  const iconWidth = 36;
+  const labelWidth = 98;
+  const runningWidth = Math.min(144, Math.max(96, tabSpace - 2 * iconWidth));
+  const showRunningBadge = runningTotal > 0 && g.visibleRightTabs.includes("running");
+  const extraForRunning = showRunningBadge ? runningWidth - labelWidth : 0;
+  const compact = g.visibleRightTabs.length * labelWidth + extraForRunning > tabSpace;
+  const tabWidth = (id: RightTab) => id === "running" && showRunningBadge ? runningWidth : compact ? iconWidth : labelWidth;
+  const allTabsFit = g.visibleRightTabs.reduce((total, id) => total + tabWidth(id), 0) <= tabSpace;
+  const keptTabs = new Set<RightTab>([tab]);
+  let remaining = tabSpace - iconWidth - tabWidth(tab); // reserve the More button
+  if (!allTabsFit) {
+    // Preserve the selected tab and the activity counts before filling the remaining slots.
+    const priority = showRunningBadge ? ["running" as const, ...g.visibleRightTabs] : g.visibleRightTabs;
+    for (const id of priority) {
+      const needed = tabWidth(id);
+      if (keptTabs.has(id) || needed > remaining) continue;
+      keptTabs.add(id);
+      remaining -= needed;
+    }
+  }
+  const inlineTabs = allTabsFit ? g.visibleRightTabs : g.visibleRightTabs.filter((id) => keptTabs.has(id));
   const overflowTabs = g.visibleRightTabs.filter((id) => !inlineTabs.includes(id));
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
@@ -147,15 +163,16 @@ export function RightPanel({
             requestAnimationFrame(() => document.getElementById(`right-panel-tab-${id}`)?.focus());
           }
         }}
+        style={!inOverflow && showRunningTotal ? { width: runningWidth - 2 } : undefined}
         className={`relative flex min-h-8 min-w-0 shrink-0 items-center rounded-lg text-[13px] font-medium transition-colors ${
-          inOverflow ? "w-full px-2" : compact ? "w-[34px] justify-center" : "max-w-[96px] px-2"
+          inOverflow ? "w-full px-2" : showRunningTotal ? "px-2" : compact ? "w-[34px] justify-center" : "max-w-[96px] px-2"
         } ${
           tab === meta.id ? "bg-card2 text-txt" : "text-muted hover:text-txt"
         }`}
       >
         <Ic className="h-3.5 w-3.5 shrink-0" />
-        {(!compact || inOverflow) && <span className="ml-1 min-w-0 truncate">{label}</span>}
-        {!inOverflow && (ariaExtra || showRunningTotal) && (
+        {(inOverflow || (!compact && !showRunningTotal)) && <span className="ml-1 min-w-0 truncate">{label}</span>}
+        {!inOverflow && ariaExtra && (
           <span aria-hidden className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
             showHuman ? "bg-yellow" : showFailed || showNoticeUnread ? "bg-red" : "bg-violet"
           }`} />
@@ -204,10 +221,10 @@ export function RightPanel({
             {noticeUnread > 99 ? "99+" : noticeUnread}
           </span>
         )}
-        {inOverflow && showRunningTotal && (
-          <span className="ml-1 inline-flex items-center gap-1 whitespace-nowrap text-[10px] font-semibold" title={runningBadgeTitle}>
+        {showRunningTotal && (
+          <span className="ml-1 flex min-w-0 flex-wrap items-center gap-x-1 text-left text-[10px] font-semibold" title={runningBadgeTitle}>
             {runningPhases ? (["waiting", "running", "scheduled"] as const).map(phase => runningPhases[phase] > 0 && (
-              <span key={phase} className={phase === "waiting" ? "text-yellow" : phase === "running" ? "text-blue" : "text-muted"}>
+              <span key={phase} className={`max-w-full truncate ${phase === "waiting" ? "text-yellow" : phase === "running" ? "text-blue" : "text-muted"}`}>
                 {tn(`tasksOverview.phases.${phase}`)} {runningPhases[phase]}
               </span>
             )) : runningTotal}
