@@ -31,17 +31,34 @@ def test_settings_put_roundtrip(client):
     assert client.get("/api/settings").json()["custom_key"] == "value"
 
 
-def test_unknown_route_falls_through_to_ui_or_404(client):
-    # The trailing catch-all either serves the bundled SPA (so deep links like
-    # /kb resolve via index.html -> 200) when the UI is built, or 404s when it
-    # isn't (CI / runtime-only dev). Both are correct; the guarantee is that an
-    # unknown path never 500s and never collides with a real API endpoint.
+def test_unknown_api_route_is_a_json_404_whether_or_not_the_ui_is_bundled(client, monkeypatch):
+    """NEW-01（harness run-20261118）：未知的 /api/* 必须落 API 错误契约
+    （404 + JSON），绝不被 SPA 兜底吞成 200+HTML——前端拿到 HTML 当 JSON 解析，
+    真正的 404 被掩盖。这条契约与前端是否打包无关，所以两种产物状态都断言。
+
+    旧用例在「已打包」分支断言 200+text/html，与该修复相悖：CI 没有前端产物
+    走的是另一分支所以一直绿，只有带 web/out 的开发机才暴露。"""
+    body = {"ok": False, "error": "unknown API endpoint: /api/this/route/does/not/exist"}
     r = client.get("/api/this/route/does/not/exist")
-    if server.WEB_OUT is not None:
-        assert r.status_code == 200
-        assert "text/html" in r.headers.get("content-type", "")
-    else:
-        assert r.status_code == 404
+    assert r.status_code == 404 and r.json() == body
+    monkeypatch.setattr(server, "WEB_OUT", None)  # 未打包
+    r2 = client.get("/api/this/route/does/not/exist")
+    assert r2.status_code == 404 and r2.json() == body
+
+
+def test_unknown_page_route_serves_the_spa_only_when_bundled(client, monkeypatch, tmp_path):
+    """非 API 的深链（如 /kb/...）：已打包 → 回 index.html（200 text/html）；
+    未打包 → 404。保证未知路径不会 500，也不与真实接口冲突。"""
+    bundled = tmp_path / "out"
+    bundled.mkdir()
+    (bundled / "index.html").write_text("<html>spa-shell</html>", encoding="utf-8")
+    monkeypatch.setattr(server, "WEB_OUT", bundled)
+    r = client.get("/kb/deep/link")
+    assert r.status_code == 200, r.text
+    assert r.headers.get("content-type", "").startswith("text/html")
+    assert "spa-shell" in r.text
+    monkeypatch.setattr(server, "WEB_OUT", None)
+    assert client.get("/kb/deep/link").status_code == 404
 
 
 def test_skills_body_unknown_returns_empty(client):
