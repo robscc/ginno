@@ -41,6 +41,9 @@
       "expandTitle": "Expand panel (⌘\\ / Ctrl+\\)"
     },
     "panel": {
+      "moreTabs": "More panels",
+      "maximize": "Maximize details panel",
+      "restoreSize": "Restore details panel size",
       "resize": "Drag to resize panel width (double-click to reset)",
       "collapse": "Collapse panel",
       "collapseTitle": "Collapse panel (⌘\\ / Ctrl+\\)",

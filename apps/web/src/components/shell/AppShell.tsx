@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
+import { Focus, PanelLeft, PanelRight } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { GoalEditor } from "@/components/shell/GoalChip";
 import { pushNotice } from "@/lib/notice";
-import { GinnoProvider, useGinno, LAST_SESSION_KEY } from "@/lib/store";
+import { GinnoProvider, useGinno, LAST_SESSION_KEY, panelWidthMax } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import { SettingsCorruptBanner } from "@/components/settings/SettingsCorruptBanner";
 import { filterByText } from "@/lib/sessionTextFilter";
@@ -25,6 +27,8 @@ import { FileViewer } from "@/components/chat/FileViewer";
 import { NoticeHost, useNoticeNativeFallback } from "@/components/notice/NoticeHost";
 import { DevSwapCard } from "@/components/devswap/DevSwapCard";
 import { RightPanel } from "@/components/right/RightPanel";
+import { PanelResizer } from "@/components/workflow/studio/PanelResizer";
+import { SESSION_WIDTH_DEFAULT, useWorkspaceLayout } from "./useWorkspaceLayout";
 import { RightDock } from "@/components/right/RightDock";
 import { SidebarArchive } from "@/components/shell/SidebarArchive";
 import { SidebarBulkBar } from "@/components/shell/SidebarBulkBar";
@@ -268,6 +272,11 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   };
   const setActiveSessionForNav = g.setActiveSession;
   const [narrowPane, setNarrowPane] = useState<"sessions" | "chat" | "details">("chat");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const detailsToggleRef = useRef<HTMLButtonElement>(null);
   const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string } | null>(null);
   const openSession = useCallback((sid: string, messageId?: string) => {
     if (!sid) return;
@@ -309,11 +318,21 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   } = useShellActivity(g, router, pathname, openSession);
 
   const onWorkspace = pathname === "/";
+  const layout = useWorkspaceLayout(!sidebarCollapsed);
+  const single = layout.mode === "single";
+  const drawer = layout.mode === "drawer";
+  const focused = focusMode && !single;
+  const expanded = detailsExpanded && !focused && !single;
+  const showSidebar = !single && !focused && !expanded && !sidebarCollapsed;
+  const showRight = !focused && (single ? narrowPane === "details" : expanded || (drawer ? drawerOpen : g.rightPanelOpen));
+  const rightMax = Math.min(layout.rightMax, panelWidthMax(g.rightTab));
+  const rightWidth = single || expanded ? layout.viewport
+    : Math.min(g.rightPanelWidth, drawer ? layout.viewport - (showSidebar ? layout.left : 0) - 48 : rightMax);
   const [delegatedConnected, setDelegatedConnected] = useState(false);
   const delegated = useDelegatedWorkspace({
     session: pathname === "/pin" ? null : session,
     sessions: g.sessions, ready: g.ready,
-    visible: onWorkspace && narrowPane === "chat" && !g.activeRunId && !g.activeScheduleRunId,
+    visible: onWorkspace && !expanded && (!single || narrowPane === "chat") && !g.activeRunId && !g.activeScheduleRunId,
     connected: delegatedConnected, selectSession: openSession,
   });
   const onSettings = pathname.startsWith("/settings");
@@ -572,23 +591,48 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     }
   }
 
-  // Toggle the right panel with ⌘\ / Ctrl+\ (right-panel-redesign.md §3.3).
-  // Workspace-only: on settings/kb/workflows routes there is no panel.
-  // Stable refs destructured out of `g` so the listener isn't re-armed on
-  // every provider render.
-  const rightPanelOpen = g.rightPanelOpen;
-  const setRightPanelOpen = g.setRightPanelOpen;
+  const { rightPanelOpen, rightPanelOpenRequest, setRightPanelOpen } = g;
+  const lastRightRequest = useRef(rightPanelOpenRequest);
+  // A drawer opens on an explicit action (including links to files and notices).
+  // Resizing an inline panel into drawer mode leaves the composer accessible.
+  useEffect(() => setDrawerOpen(false), [layout.mode, onWorkspace]);
+  useEffect(() => {
+    if (!onWorkspace || lastRightRequest.current === rightPanelOpenRequest) return;
+    lastRightRequest.current = rightPanelOpenRequest;
+    setFocusMode(false);
+    if (single) setNarrowPane("details");
+    if (drawer) setDrawerOpen(true);
+  }, [drawer, onWorkspace, rightPanelOpenRequest, single]);
+
+  const closeRight = useCallback(() => {
+    setDetailsExpanded(false);
+    if (single) setNarrowPane("chat");
+    else if (drawer) setDrawerOpen(false);
+    else setRightPanelOpen(false);
+    detailsToggleRef.current?.focus();
+  }, [drawer, setRightPanelOpen, single]);
+  const toggleRight = useCallback(() => {
+    if (showRight) closeRight();
+    else if (single) setNarrowPane("details");
+    else if (drawer) setDrawerOpen(true);
+    else setRightPanelOpen(!rightPanelOpen);
+  }, [closeRight, drawer, rightPanelOpen, setRightPanelOpen, showRight, single]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!onWorkspace) return;
+      if (!onWorkspace || e.defaultPrevented) return;
+      if (e.key === "Escape" && drawer && showRight && !expanded) {
+        const right = document.getElementById("workspace-details");
+        if (e.target instanceof Node && right?.contains(e.target)) closeRight();
+      }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === "\\") {
         e.preventDefault();
-        setRightPanelOpen(!rightPanelOpen);
+        if (focused) setFocusMode(false);
+        else toggleRight();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onWorkspace, rightPanelOpen, setRightPanelOpen]);
+  }, [closeRight, drawer, expanded, focused, onWorkspace, showRight, toggleRight]);
 
   // ⌘N → home (new session is created lazily on first send); ⌘K → session
   // search. Global on purpose: reachable from settings/kb/workflows too.
@@ -652,9 +696,13 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </button>)}
       </nav>}
       {/* left nav */}
-      <aside data-workspace-pane="sessions" className={`flex w-72 shrink-0 select-none flex-col border-r border-line bg-panel ${onWorkspace
-        ? narrowPane === "sessions" ? "max-sm:w-full" : "max-sm:hidden"
-        : ""}`}>
+      <aside id="workspace-sessions" data-workspace-pane="sessions"
+        className={`min-h-0 shrink-0 select-none flex-col border-r border-line bg-panel ${
+          onWorkspace
+            ? `${(single ? narrowPane === "sessions" : showSidebar) ? "flex" : "hidden"} ${narrowPane !== "sessions" ? "max-sm:hidden" : ""}`
+            : "flex max-sm:hidden"
+        }`}
+        style={{ width: single ? "100%" : layout.left }}>
         <SidebarHeader
           groupView={groupView}
           onGroupViewChange={setGroupView}
@@ -755,86 +803,130 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         />
       </aside>
 
-      {/* main */}
-      <main className={`flex min-w-0 flex-1 ${onWorkspace && narrowPane === "sessions" ? "max-sm:hidden" : ""}`}>
+      {onWorkspace && showSidebar && <PanelResizer
+        ariaLabel={t("layout.resizeSessions")}
+        className="max-sm:hidden"
+        onDrag={(delta) => layout.setLeftPreference((previous) => {
+          const current = Math.min(previous, layout.leftMax);
+          const next = Math.min(current + delta, layout.leftMax);
+          return next === current ? previous : next;
+        })}
+        onReset={() => layout.setLeftPreference(SESSION_WIDTH_DEFAULT)}
+      />}
+      <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${onWorkspace && single && narrowPane === "sessions" ? "hidden" : ""}`}>
+        {!onWorkspace && <Link href="/" className="shrink-0 border-b border-line px-4 py-2.5 text-sm text-muted sm:hidden">
+          {t("layout.backToWorkspace")}
+        </Link>}
         {/* Workspace: always mounted so ChatStream refs (WS, store, error cards)
             survive navigating to /settings or /kb and back. Hidden off-route.
             打开 run 视图时同样用 hidden（不卸载）——会话流的 WS/草稿等 ref 状态
             在回看运行期间保持存活。 */}
-        <div className={`flex min-w-0 flex-1 ${onWorkspace ? "" : "hidden"}`}>
-          <div data-workspace-pane="chat" className={`flex min-w-0 flex-1 flex-col ${g.activeRunId || g.activeScheduleRunId ? "hidden" : ""} ${narrowPane === "details" ? "max-sm:hidden" : ""}`}>
-            {runtimeStale && (
-              <div className="flex items-center gap-2 border-b border-red/40 bg-red/[0.04] px-4 py-2 text-xs">
-                <span className="selectable font-medium text-red">{t("runtimeStale.title")}</span>
-                <span className="selectable text-muted">{t("runtimeStale.hint")}</span>
-                <button
-                  onClick={dismissRuntimeStale}
-                  className="ml-auto shrink-0 rounded border border-line px-2 py-0.5 text-faint hover:text-txt"
-                >
-                  {t("runtimeStale.dismiss")}
-                </button>
-              </div>
-            )}
-            {/* settings.json 损坏（契约 §1 health 三态）：app 级紧凑提示——
-                主页不弹恢复流程全文，给「保存已锁定 + 查看恢复步骤」入口即可；
-                完整流程在设置页顶部（SettingsView 的 panel 横幅）。 */}
-            <SettingsCorruptBanner variant="app" />
-            {session && (
-              <TopBar
-                session={session}
-                agent={agent}
-                running={runningIds.has(session.id)}
-                waiting={Object.hasOwn(waitingMap, session.id)}
-                compacting={compactingIds.has(session.id)}
-                usage={usage}
-                context={contextState}
-                delegated={<DelegatedLauncher surface={delegated.surface} />}
-              />
-            )}
-            <div className={`${delegatedStyles.layout} relative flex min-h-0 min-w-0 flex-1`}>
-              <div className={`${delegated.surface.target ? delegatedStyles.covered : ""} flex min-h-0 min-w-0 flex-1`}>
-                <ChatStream
+        <div className={`min-h-0 min-w-0 flex-1 flex-col ${onWorkspace ? "flex" : "hidden"}`}>
+          {!single && <div role="toolbar" aria-label={t("layout.label")} className="flex shrink-0 items-center gap-1 border-b border-line bg-panel px-2 py-0.5 max-sm:hidden">
+            <button type="button" className="rounded p-1.5 text-muted hover:bg-card2 aria-pressed:bg-card2 disabled:opacity-40"
+              aria-label={t("layout.sessions")} title={t("layout.sessions")} aria-controls="workspace-sessions" aria-pressed={showSidebar}
+              disabled={focused || expanded} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>
+              <PanelLeft className="h-4 w-4" />
+            </button>
+            <button type="button" className="rounded p-1.5 text-muted hover:bg-card2 aria-pressed:bg-card2"
+              aria-label={t("layout.focus")} title={t("layout.focus")} aria-pressed={focused} onClick={() => setFocusMode((enabled) => !enabled)}>
+              <Focus className="h-4 w-4" />
+            </button>
+            <button ref={detailsToggleRef} type="button" className="ml-auto rounded p-1.5 text-muted hover:bg-card2 aria-expanded:bg-card2 disabled:opacity-40"
+              aria-label={t("layout.details")} title={t("layout.details")} aria-expanded={showRight} aria-controls="workspace-details"
+              disabled={focused} onClick={toggleRight}>
+              <PanelRight className="h-4 w-4" />
+            </button>
+          </div>}
+          <div className="relative flex min-h-0 min-w-0 flex-1">
+            <div data-workspace-pane="chat" className={`min-h-0 min-w-0 flex-1 flex-col ${
+              g.activeRunId || g.activeScheduleRunId || expanded || (single && narrowPane === "details") ? "hidden" : "flex"
+            }`}>
+              {runtimeStale && (
+                <div className="flex items-center gap-2 border-b border-red/40 bg-red/[0.04] px-4 py-2 text-xs">
+                  <span className="selectable font-medium text-red">{t("runtimeStale.title")}</span>
+                  <span className="selectable text-muted">{t("runtimeStale.hint")}</span>
+                  <button
+                    onClick={dismissRuntimeStale}
+                    className="ml-auto shrink-0 rounded border border-line px-2 py-0.5 text-faint hover:text-txt"
+                  >
+                    {t("runtimeStale.dismiss")}
+                  </button>
+                </div>
+              )}
+              {/* settings.json 损坏（契约 §1 health 三态）：app 级紧凑提示——
+                  主页不弹恢复流程全文，给「保存已锁定 + 查看恢复步骤」入口即可；
+                  完整流程在设置页顶部（SettingsView 的 panel 横幅）。 */}
+              <SettingsCorruptBanner variant="app" />
+              {session && (
+                <TopBar
                   session={session}
-                  onUsageChange={(turn) =>
-                    setUsageDelta((d) => ({
-                      input_tokens: (d?.input_tokens ?? 0) + turn.input_tokens,
-                      output_tokens: (d?.output_tokens ?? 0) + turn.output_tokens,
-                      cache_read_tokens: (d?.cache_read_tokens ?? 0) + turn.cache_read_tokens,
-                      cache_creation_tokens: (d?.cache_creation_tokens ?? 0) + turn.cache_creation_tokens,
-                      calls: (d?.calls ?? 0) + 1,
-                    }))
-                  }
-                  onContextChange={setContextState}
-                  onOpenGoal={() => setGoalSessionModal(true)}
-                  delegated={delegated}
-                  onSocketLive={setDelegatedConnected}
+                  agent={agent}
+                  running={runningIds.has(session.id)}
+                  waiting={Object.hasOwn(waitingMap, session.id)}
+                  compacting={compactingIds.has(session.id)}
+                  usage={usage}
+                  context={contextState}
+                  delegated={<DelegatedLauncher surface={delegated.surface} />}
                 />
+              )}
+              <div className={`${delegatedStyles.layout} relative flex min-h-0 min-w-0 flex-1`}>
+                <div className={`${delegated.surface.target ? delegatedStyles.covered : ""} flex min-h-0 min-w-0 flex-1`}>
+                  <ChatStream
+                    session={session}
+                    onUsageChange={(turn) =>
+                      setUsageDelta((d) => ({
+                        input_tokens: (d?.input_tokens ?? 0) + turn.input_tokens,
+                        output_tokens: (d?.output_tokens ?? 0) + turn.output_tokens,
+                        cache_read_tokens: (d?.cache_read_tokens ?? 0) + turn.cache_read_tokens,
+                        cache_creation_tokens: (d?.cache_creation_tokens ?? 0) + turn.cache_creation_tokens,
+                        calls: (d?.calls ?? 0) + 1,
+                      }))
+                    }
+                    onContextChange={setContextState}
+                    onOpenGoal={() => setGoalSessionModal(true)}
+                    delegated={delegated}
+                    onSocketLive={setDelegatedConnected}
+                  />
+                </div>
+                <DelegatedPanel surface={delegated.surface} ownerTitle={session?.title ?? ""} onQuote={delegated.quote} />
               </div>
-              <DelegatedPanel surface={delegated.surface} ownerTitle={session?.title ?? ""} onQuote={delegated.quote} />
             </div>
-          </div>
-          {/* run 视图：workflow 运行的中央回看区（RunSubSessionView 自取数据） */}
-          {g.activeRunId && onWorkspace && (
-            <div className="flex min-w-0 flex-1 flex-col">
-              <RunSubSessionView runId={g.activeRunId} />
+            {/* run 视图：workflow 运行的中央回看区（RunSubSessionView 自取数据） */}
+            {g.activeRunId && onWorkspace && (
+              <div className={`${expanded || (single && narrowPane === "details") ? "hidden" : "flex"} min-w-0 flex-1 flex-col`}>
+                <RunSubSessionView runId={g.activeRunId} />
+              </div>
+            )}
+            {/* Right panel or its collapsed edge dock (right-panel-redesign.md) */}
+            <div id="workspace-details" className={!showRight ? "hidden" : expanded || single
+              ? "flex min-w-0 flex-1"
+              : drawer ? "absolute inset-y-0 right-0 z-30 flex max-w-full shadow-xl" : "contents max-sm:hidden"}>
+              {(showRight || rightPanelOpen) && <RightPanel
+                width={Math.max(0, rightWidth)}
+                maxWidth={rightMax}
+                fullWidth={expanded || single}
+                resizable={!single && !drawer && !expanded}
+                expanded={expanded}
+                focusOnOpen={drawer && showRight && !expanded}
+                onExpand={single ? undefined : () => setDetailsExpanded((value) => !value)}
+                onCollapse={closeRight}
+              />}
             </div>
-          )}
-          {/* Right panel or its collapsed edge dock (right-panel-redesign.md) */}
-          <div className={`contents ${narrowPane === "details" ? "max-sm:flex max-sm:min-w-0 max-sm:flex-1 max-sm:overflow-auto" : "max-sm:hidden"}`}>
-            {g.rightPanelOpen ? <RightPanel /> : <RightDock />}
+            {!showRight && !focused && !drawer && !single && <RightDock />}
           </div>
         </div>
         {/* Non-workspace routes (settings, kb, workflows, scheduled)。定时回放期间
             用 CSS hidden（不卸载）——/scheduled 的页签/过滤/时间条日期在「返回」后
             无缝还原（同工作区的 hidden 不卸载骨架，§3.6）。 */}
         {!onWorkspace && (
-          <div className={`flex min-w-0 flex-1 ${g.activeScheduleRunId ? "hidden" : ""}`}>{children}</div>
+          <div className={`min-h-0 min-w-0 flex-1 ${g.activeScheduleRunId ? "hidden" : "flex"}`}>{children}</div>
         )}
         {/* 定时任务回放（scheduled-tasks-design §3.6）：与 run 视图互斥，挂载在
             main 顶层——/scheduled 里点执行记录也直接全屏回看，不离开当前路由；
             返回即还原（children/工作区都只是被 hidden，状态无损）。 */}
         {g.activeScheduleRunId && g.activeScheduleRun && (
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <ScheduleRunView run={g.activeScheduleRun} />
           </div>
         )}

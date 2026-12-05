@@ -49,16 +49,11 @@ export interface ComposerInsertRequest {
 
 export function useCodePanel({
   setRightTab,
-  rightPanelOpenRef,
   setRightPanelOpen,
 }: {
   setRightTab: (tab: "code") => void;
-  rightPanelOpenRef: { current: boolean };
   setRightPanelOpen: (open: boolean) => void;
 }) {
-  // The panel-open ref is stable; wrapping it locally keeps openInCode's
-  // dependency array identical to the pre-split store.
-  const handlesRef = useRef({ rightPanelOpenRef });
   // ---- code panel (docs/code-panel-design.md §4.5) ----
   const [codeRootId, setCodeRootIdState] = useState<string | null>(null);
   const [codePanelMode, setCodePanelModeState] = useState<"file" | "side">("file");
@@ -141,7 +136,7 @@ export function useCodePanel({
     (target: { rootId: string; path: string; line?: number }) => {
       setCodeRootIdState(target.rootId);
       setRightTab("code");
-      if (!handlesRef.current.rightPanelOpenRef.current) setRightPanelOpen(true);
+      setRightPanelOpen(true);
       codeOpenNonceRef.current += 1;
       setCodeOpenRequest({ ...target, nonce: codeOpenNonceRef.current });
     },

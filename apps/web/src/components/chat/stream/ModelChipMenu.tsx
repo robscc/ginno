@@ -93,7 +93,7 @@ export function ModelChipMenu({
   // 老会话仍可能有 off。普通模型保留 OFF，Codex 显示兼容档位。
   const activeEffort = thinkingEffort === "off" ? normalizeHomeEffort("off", currentLevels) : thinkingEffort;
   return (
-    <div className="relative">
+    <div className="relative min-w-0 max-w-full">
       <button
         type="button"
         onClick={onToggle}
@@ -113,14 +113,14 @@ export function ModelChipMenu({
                   ? tc("model.fromDefaultTitle", { model: label })
                   : tc("model.pickTitle")
         }
-        className="flex items-center gap-1.5 rounded-md border border-line2 bg-card px-2 py-1 text-xs text-muted hover:border-line hover:bg-card2 hover:text-txt disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-line2 disabled:hover:bg-card disabled:hover:text-muted"
+        className="flex max-w-full items-center gap-1.5 rounded-md border border-line2 bg-card px-2 py-1 text-xs text-muted hover:border-line hover:bg-card2 hover:text-txt disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-line2 disabled:hover:bg-card disabled:hover:text-muted"
       >
         {remotePeer ? (
           <Server className="h-3.5 w-3.5 shrink-0" />
         ) : (
           <Globe className="h-3.5 w-3.5 shrink-0" />
         )}
-        <span className="max-w-[160px] truncate font-medium">
+        <span className="min-w-0 max-w-[160px] truncate font-medium">
           {remotePeer ? remoteName : label}
         </span>
         {!remotePeer && EFFORT_BADGE[activeEffort] && (

@@ -436,7 +436,7 @@ export function Composer({
         className="w-full resize-none bg-transparent px-1.5 py-1 text-sm text-txt outline-none placeholder:text-faint"
       />
       <div className="flex flex-wrap items-center justify-between gap-1 px-1 pt-1">
-        <div className="flex min-w-0 items-center gap-1 text-faint">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-faint">
           <input
             ref={fileRef}
             type="file"
@@ -495,7 +495,7 @@ export function Composer({
             />
           )}
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
         {/* 首页挂载 chip(home-mount-picker-design.md §2.1)：操作的是「首条
             消息将生效」的 pending 列表；会话内由 TopBar 的 live chip 负责。 */}
         {!session && (
@@ -569,7 +569,7 @@ export function Composer({
             onClick={stopTurn}
             title={tc("composer.stopTitle")}
             aria-label={tc("composer.stopAria")}
-            className="flex h-8 w-8 items-center justify-center rounded-lg bg-red text-white transition-opacity hover:opacity-90"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red text-white transition-opacity hover:opacity-90"
           >
             <Square className="h-3.5 w-3.5" fill="currentColor" />
           </button>
@@ -588,7 +588,7 @@ export function Composer({
             (!!session && fileAttachments.some((f) => f.uploading)) ||
             (!input.trim() && attachments.length === 0 && fileAttachments.length === 0 && !delegatedQuotes)
           }
-          className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40"
         >
           <ArrowUp className="h-4 w-4" />
         </button>

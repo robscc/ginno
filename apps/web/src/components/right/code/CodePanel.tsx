@@ -62,7 +62,7 @@ interface OutsideRootGuidance {
   error: string | null;
 }
 
-export function CodePanel() {
+export function CodePanel({ panelWidth }: { panelWidth: number }) {
   const g = useGinno();
   const t = useTranslations("code");
   // notice.err.<code> 是运行时动态 key(Rust 侧错误码),宽化后经 has() 门控,
@@ -73,7 +73,6 @@ export function CodePanel() {
   };
   // codeCmdNotice（动态错误码 i18n 门控）→ panel/useCodeTree。
   const sessionId = g.activeSessionId;
-  const panelWidth = g.rightPanelWidth;
   const wide = panelWidth >= WIDE_PX;
   // Below 600px "side" is not allowed — the tree becomes a drawer instead.
   const effectiveMode: "file" | "side" = wide ? g.codePanelMode : "file";

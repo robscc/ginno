@@ -41,6 +41,9 @@
       "expandTitle": "展开面板（⌘\\ / Ctrl+\\）"
     },
     "panel": {
+      "moreTabs": "更多面板",
+      "maximize": "最大化详情栏",
+      "restoreSize": "恢复详情栏大小",
       "resize": "拖动调整面板宽度（双击恢复默认）",
       "collapse": "收起面板",
       "collapseTitle": "收起面板（⌘\\ / Ctrl+\\）",

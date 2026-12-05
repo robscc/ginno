@@ -106,7 +106,7 @@ export function TopBar({
       {/* 功能按钮组(§2.3):五个同宽 32px,徽标 + hover 数据 + click 面板;
           home(无 session)整组隐藏(维持现状)。 */}
       {session && (
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-0.5">
           <span className="topbar-session-activity flex w-8 shrink-0 items-center justify-center">
             <SessionActivityIndicator activity={waiting ? "waiting" : compacting ? "compacting" : running ? "running" : "idle"} />
           </span>

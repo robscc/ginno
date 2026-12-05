@@ -9,6 +9,14 @@
       "hint": "A newer runtime build was installed. Quit and reopen Ginno to load it.",
       "dismiss": "Later"
     },
+    "layout": {
+      "label": "Workspace layout",
+      "sessions": "Toggle session sidebar",
+      "resizeSessions": "Resize session sidebar (double-click to reset)",
+      "focus": "Focus on chat",
+      "details": "Toggle details panel",
+      "backToWorkspace": "Back to workspace"
+    },
     "workspacePane": {
       "label": "Workspace panels",
       "sessions": "Sessions",
