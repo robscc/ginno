@@ -326,5 +326,9 @@ def test_exec_version_flag(tmp_path):
         capture_output=True, text=True, env=env, cwd=tmp_path, timeout=60,
     )
     assert proc.returncode == 0
-    out = proc.stdout.strip()
-    assert out.startswith("ginno ") and out.split()[1][0].isdigit()
+    # stdout 只有一行，且与 runtime 的单一版本源逐字相等（UA / /api/health /
+    # A2A Agent Card 都从同一 ``__version__`` 取值，这里钉住 CLI 入口没走偏）。
+    from ginno_runtime._version import __version__
+
+    assert proc.stdout.strip() == f"ginno {__version__}"
+    assert proc.stdout.strip().count("\n") == 0 and proc.stderr.strip() == ""

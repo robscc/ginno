@@ -274,5 +274,18 @@ def test_preexisting_image_not_reemitted(
         conv.send({"type": "invoke", "message": "读一下"})
         events = conv.recv_until("message.end", "error")
 
+    # 对照面：turn 真的跑完、read_file 的 tool.end 真的到了 post-tool 钩子
+    # （通用 registry-diff 回退正是在那里执行）——否则下面的「无 image.emit」
+    # 只是在对一个没跑起来的 turn 空转（识别「整轮帧全丢」的假绿）。
+    names = [e["event"] for e in events]
+    assert "message.end" in names and "error" not in names, names
+    tool_starts = [e for e in events if e["event"] == "tool.start"]
+    assert tool_starts and tool_starts[0]["name"] == "read_file", tool_starts
+    tool_end_ids = [e.get("id") for e in events if e["event"] == "tool.end"]
+    assert tool_starts[0]["id"] in tool_end_ids  # 工具真跑完 → post-tool 钩子执行过
+    # 上传的图片仍在登记表里（基线快照不是靠「把它从 registry 清掉」通过的）
+    assert any(
+        e.get("name") == "uploaded.png" for e in get_registry("default").list_session(sid)
+    ), "pre-turn picture vanished from the registry"
     emits = [e for e in events if e["event"] == "image.emit"]
     assert not emits, f"pre-turn picture re-broadcast: {emits}"
