@@ -36,9 +36,12 @@ def tools(ws):
     return {t.name: t for t in (read_file, write_file, glob_files, grep_files, edit_file, bash)}
 
 
-def test_write_to_unwritable_path_returns_error_not_raise(tools, tmp_path):
+def test_write_to_unwritable_path_returns_error_not_raise(tools, ws):
     # parent is a FILE -> mkdir must fail; write_file should return [error], not raise.
-    blocker = tmp_path / "blocker"
+    # The blocker must live INSIDE the workspace: outside it the hard-deny
+    # branch answers first (its message carries the path too), and the mkdir
+    # failure this test is about is never reached.
+    blocker = Path(ws) / "blocker"
     blocker.write_text("x")
     target = str(blocker / "sub" / "x.md")
     res = tools["write_file"].invoke({"path": target, "content": "hi"})
