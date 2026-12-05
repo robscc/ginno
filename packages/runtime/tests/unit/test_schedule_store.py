@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 import pytest
@@ -212,14 +213,35 @@ def test_query_runs_filters_sort_page(isolated_home):
     assert store.query_runs(date_str=_today())["total"] == 3
 
 
-def test_record_run_never_raises(isolated_home, monkeypatch):
+def test_record_run_never_raises(isolated_home, monkeypatch, caplog):
+    """记账失败（目录不可写 / 清理炸）绝不拖垮调度主流程，但要留下告警。
+
+    两种故障都真实触发：目录位置被普通文件占住 → record_run 的 mkdir/open
+    OSError；cleanup 直接抛 OSError → _maybe_cleanup 的兜底。
+    """
     # 目录位置被一个普通文件占住 → mkdir/open 全部 OSError，都必须被吞掉
     blocker = paths.home() / "blocker"
     blocker.parent.mkdir(parents=True, exist_ok=True)
     blocker.write_text("I am a file, not a dir")
     monkeypatch.setattr(paths, "schedule_runs_dir", lambda: blocker / "schedule-runs")
-    store.record_run({"run_id": "sr-z", "status": "ok"})  # must not raise
-    store._maybe_cleanup("1970-01-01")  # cleanup path likewise never raises
+    with caplog.at_level(logging.WARNING):
+        store.record_run({"run_id": "sr-z", "status": "ok"})  # must not raise
+        warnings = [r.getMessage() for r in caplog.records]
+    assert "schedule run record failed" in warnings, "吞掉的失败必须留告警"
+    assert store.load_day(_today()) == [], "失败时不得留下半条记录"
+
+    def _cleanup_boom(retention_days: int) -> int:
+        raise OSError("cleanup blocked")
+
+    monkeypatch.setattr(store, "_LAST_CLEANUP_DAY", None)
+    monkeypatch.setattr(store, "cleanup", _cleanup_boom)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        store._maybe_cleanup("1970-01-01")  # cleanup path likewise never raises
+    assert [r.getMessage() for r in caplog.records] == ["schedule runs cleanup failed"]
+    # 清理当天只尝试一次：失败也算尝试过
+    store._maybe_cleanup("1970-01-01")
+    assert len(caplog.records) == 1
 
 
 # ---- 已读状态（schedule-unseen：红点 = 未查看的执行结果） ---------------------

@@ -156,21 +156,74 @@ def test_notify_session_deleted_unbinds_and_pushes(tmp_path: Path):
     assert ad2._mapper.chats_for("gone1") == []
 
 
-def test_notify_channel_session_deleted_no_adapter(monkeypatch):
+def test_notify_channel_session_deleted_no_adapter(monkeypatch, caplog):
     """渠道未启用/无适配器时 base 反向通知静默跳过，不抛。"""
     import ginno_runtime.connectors.builtin as builtin_mod
     from ginno_runtime.channels.base import notify_channel_session_deleted
 
-    monkeypatch.setattr(builtin_mod, "channel_adapter", lambda ch: None)
-    asyncio.run(notify_channel_session_deleted("wecom", "nosuch"))
-    asyncio.run(notify_channel_session_deleted(None, "x"))
-    asyncio.run(notify_channel_session_deleted("nosuch-channel", "x"))
+    looked_up: list[str | None] = []
+
+    def _lookup(ch):
+        looked_up.append(ch)
+        return None
+
+    monkeypatch.setattr(builtin_mod, "channel_adapter", _lookup)
+    # 必须「静默跳过」而不是「吞掉一次异常」：不得抛，也不得留下失败日志。
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(notify_channel_session_deleted("wecom", "nosuch"))
+        asyncio.run(notify_channel_session_deleted(None, "x"))
+        asyncio.run(notify_channel_session_deleted("nosuch-channel", "x"))
+    # 空渠道名在查找前就返回；其余按名查找、拿到 None 即止。
+    assert looked_up == ["wecom", "nosuch-channel"]
+    assert not [r for r in caplog.records if r.getMessage().startswith("channel_delete_notice")]
 
 
-def test_connector_apply_config_disabled_is_noop():
+def test_connector_apply_config_disabled_is_noop(monkeypatch):
+    """enabled=False 且凭证齐全（否则本来就是未启用态）→ 不新建、不启动适配器。
+
+    替身放在适配器类的 start/stop（网络边界）：start 被调即红。
+    """
+    import ginno_runtime.connectors.builtin as builtin_mod
+    from ginno_runtime.channels.wecom.adapter import WeComChannelAdapter
     from ginno_runtime.connectors.builtin import WeComConnector
 
-    asyncio.run(WeComConnector().apply_config({"enabled": False}))
+    started: list[dict] = []
+    monkeypatch.setattr(builtin_mod, "_wecom_adapter", None)
+    monkeypatch.setattr(WeComChannelAdapter, "start", _spy_start(started))
+    asyncio.run(WeComConnector().apply_config({"enabled": False, "bot_id": "b", "secret": "s"}))
+    assert started == [], "禁用配置不得启动适配器"
+    assert builtin_mod.channel_adapter("wecom") is None
+
+
+def test_connector_apply_config_disabled_stops_running_adapter(monkeypatch):
+    """关闭开关时，正在运行的适配器被停掉一次并从单例摘除。"""
+    import ginno_runtime.connectors.builtin as builtin_mod
+    from ginno_runtime.channels.wecom.adapter import WeComChannelAdapter
+    from ginno_runtime.connectors.builtin import WeComConnector
+
+    started: list[dict] = []
+    monkeypatch.setattr(WeComChannelAdapter, "start", _spy_start(started))
+    running = _Stopped()
+    monkeypatch.setattr(builtin_mod, "_wecom_adapter", running)
+    asyncio.run(WeComConnector().apply_config({"enabled": False, "bot_id": "b", "secret": "s"}))
+    assert running.stops == 1
+    assert builtin_mod.channel_adapter("wecom") is None
+    assert started == []
+
+
+async def _spy_start(started: list[dict]):
+    def _start(self, cfg):
+        started.append(cfg)
+
+    return _start
+
+
+class _Stopped:
+    def __init__(self) -> None:
+        self.stops = 0
+
+    async def stop(self) -> None:
+        self.stops += 1
 
 
 def test_notify_turn_reply_pushes_to_bound_chats(tmp_path: Path):

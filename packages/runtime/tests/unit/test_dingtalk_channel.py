@@ -53,11 +53,52 @@ def test_default_agent_field_dropdown(monkeypatch):
     assert spec["x-ginno-enum-labels"][""] == "Auto (default agent)"
 
 
-def test_connector_apply_config_disabled_is_noop():
-    """enabled=False → apply_config 直接返回（无 adapter 可停也不炸）。"""
+def test_connector_apply_config_disabled_is_noop(monkeypatch):
+    """enabled=False 且凭证齐全（否则本来就是未启用态）→ 不新建、不启动适配器。
+
+    替身放在适配器类的 start/stop（网络边界）：start 被调即红。
+    """
+    import ginno_runtime.connectors.builtin as builtin_mod
+    from ginno_runtime.channels.dingtalk.adapter import DingTalkChannelAdapter
     from ginno_runtime.connectors.builtin import DingTalkConnector
 
-    asyncio.run(DingTalkConnector().apply_config({"enabled": False}))
+    started: list[dict] = []
+    monkeypatch.setattr(builtin_mod, "_dingtalk_adapter", None)
+    monkeypatch.setattr(DingTalkChannelAdapter, "start", _spy_start(started))
+    asyncio.run(DingTalkConnector().apply_config({"enabled": False, "app_key": "k", "app_secret": "s"}))
+    assert started == [], "禁用配置不得启动适配器"
+    assert builtin_mod.channel_adapter("dingtalk") is None
+
+
+def test_connector_apply_config_disabled_stops_running_adapter(monkeypatch):
+    """关闭开关时，正在运行的适配器被停掉一次并从单例摘除。"""
+    import ginno_runtime.connectors.builtin as builtin_mod
+    from ginno_runtime.channels.dingtalk.adapter import DingTalkChannelAdapter
+    from ginno_runtime.connectors.builtin import DingTalkConnector
+
+    started: list[dict] = []
+    monkeypatch.setattr(DingTalkChannelAdapter, "start", _spy_start(started))
+    running = _Stopped()
+    monkeypatch.setattr(builtin_mod, "_dingtalk_adapter", running)
+    asyncio.run(DingTalkConnector().apply_config({"enabled": False, "app_key": "k", "app_secret": "s"}))
+    assert running.stops == 1
+    assert builtin_mod.channel_adapter("dingtalk") is None
+    assert started == []
+
+
+def _spy_start(started: list[dict]):
+    def _start(self, cfg):
+        started.append(cfg)
+
+    return _start
+
+
+class _Stopped:
+    def __init__(self) -> None:
+        self.stops = 0
+
+    async def stop(self) -> None:
+        self.stops += 1
 
 
 # ---------------------------------------------------------------- fakes
