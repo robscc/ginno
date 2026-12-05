@@ -43,8 +43,14 @@ def test_mixed_segment_keeps_both():
 
 
 def test_dedupe():
+    """重复片段只产出一份 token，且去重不丢内容：三个相同的 CJK 片段
+    恰好得到「权」「限」「权限」三个 token（索引侧按集合建倒排）。"""
     toks = tokenize_query("权限 权限 权限")
-    assert toks.count("权限") == 1
+    assert len(toks) == 3
+    assert set(toks) == {"权", "限", "权限"}
+    # 混合片段同样去重：重复的 latin token 与 CJK gram 各一份
+    toks = tokenize_query("api 权限 api 权限")
+    assert sorted(toks) == sorted(["api", "权", "限", "权限"])
 
 
 def test_has_cjk():

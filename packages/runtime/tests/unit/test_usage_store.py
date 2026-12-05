@@ -54,12 +54,27 @@ def test_record_appends_jsonl_line(isolated_home):
 
 
 def test_record_never_raises_on_bad_input(isolated_home):
-    # non-serializable junk in optional fields must not break a turn
+    # Optional fields left empty must not break a turn — and the record is
+    # still persisted with the values the caller did supply (the day's
+    # totals come from these lines).
     usage_store.record(
         input_tokens=1, output_tokens=1, provider="p", model="m",
         turn_id=None, latency_ms=None,
     )
-    assert usage_store.load_day(_today())
+    rows = usage_store.load_day(_today())
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["input_tokens"], row["output_tokens"]) == (1, 1)
+    assert (row["provider"], row["model"], row["source"]) == ("p", "m", "chat")
+    assert row["turn_id"] is None and row["latency_ms"] is None
+    assert row["ok"] is True and row["error"] is None
+    # Non-serializable junk in an optional field: swallowed (never raises),
+    # and the earlier good line is untouched.
+    usage_store.record(
+        input_tokens=5, output_tokens=5, provider="p", model="m",
+        turn_id=object(),  # type: ignore[arg-type]
+    )
+    assert [r["input_tokens"] for r in usage_store.load_day(_today())] == [1]
 
 
 def test_overview_aggregates_window(isolated_home):
@@ -306,5 +321,10 @@ def test_corrupt_lines_skipped(isolated_home):
     _record()
     p = paths.usage_dir() / f"requests-{_today()}.jsonl"
     with open(p, "a", encoding="utf-8") as f:
-        f.write("{not json}\n")
-    assert len(usage_store.load_day(_today())) == 1
+        # 三类坏行：语法坏、合法 JSON 但非 object、空行
+        f.write("{not json}\n[1, 2]\nnull\n\n")
+    _record(input_tokens=7, output_tokens=3)  # 坏行之后的好行也必须保留
+    rows = usage_store.load_day(_today())
+    assert [r["input_tokens"] for r in rows] == [1000, 7]
+    assert [r["output_tokens"] for r in rows] == [100, 3]
+    assert all(r["model"] == "claude-x" for r in rows)

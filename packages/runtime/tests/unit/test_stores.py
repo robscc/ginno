@@ -204,7 +204,22 @@ def test_workflow_run_step_rollup(isolated_home):
 
 def test_workflow_seed(isolated_home):
     wf_store.ensure_seeded()
-    assert wf_store.get_def("pr-triage") is not None
+    wf = wf_store.get_def("pr-triage")
+    assert wf is not None
+    assert wf["id"] == "pr-triage"
+    assert wf["version"] == 1 and wf["system"] is False
+    # seed 的三个步骤都进了 DSL（legacy steps → nodes），顺序保留
+    assert [s["title"] for s in wf["steps"]] == [
+        "List open PRs", "Review each PR", "Summarise findings",
+    ]
+    assert [s["id"] for s in wf["steps"]] == ["s1", "s2", "s3"]
+    assert len(wf["dsl"]["nodes"]) == 3
+    # 幂等：重复 seed 不覆盖用户已有定义、不抛、不产生第二份
+    wf_store.update_def("pr-triage", {"name": "Mine"})
+    wf_store.ensure_seeded()
+    assert wf_store.get_def("pr-triage")["name"] == "Mine"
+    with pytest.raises(ValueError, match="already exists"):
+        wf_store.create_def({"id": "pr-triage", "steps": [{"title": "x"}]})
 
 
 # --------------------------- artifacts --------------------------- #

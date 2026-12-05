@@ -52,16 +52,30 @@ def test_missing_vs_corrupt_distinguished(tmp_path):
 
 
 def test_corrupt_status_and_error(tmp_path):
+    """截断的 JSON → status=corrupt，error 带异常类名与位置（UI 横幅据此
+    区分「手改坏了」与「非 object」两类损坏），data 回空而不是半截对象。"""
     _write_raw(CORRUPT_SAMPLE)
     doc = settings_store.load_doc()
+    assert doc.status == settings_store.STATUS_CORRUPT
     assert doc.corrupt
-    assert doc.error  # 解析错误可展示（供 UI 横幅）
+    assert doc.error.startswith("JSONDecodeError"), doc.error
+    assert doc.data == {}
+    assert doc.path == paths.settings_path()
 
 
 def test_top_level_non_object_is_corrupt(tmp_path):
     _write_raw('["not", "an", "object"]')
     doc = settings_store.load_doc()
+    assert doc.status == settings_store.STATUS_CORRUPT
     assert doc.corrupt
+    assert doc.data == {}
+    # 可解析但非 object：错误文案是专属的一条（不是 JSONDecodeError），
+    # UI 横幅才能告诉用户「结构不对」而非「语法坏了」。
+    assert doc.error == "settings.json is not a JSON object"
+    # 损坏态下写入口拒写（而非覆盖用户文件）
+    with pytest.raises(settings_store.SettingsCorruptError):
+        settings_store.atomic_write({"a": 1})
+    assert _raw_bytes() == b'["not", "an", "object"]'
 
 
 def test_empty_file_treated_as_missing(tmp_path):

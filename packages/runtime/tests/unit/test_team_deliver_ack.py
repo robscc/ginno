@@ -18,6 +18,7 @@ ack 链路端到端可测。
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -138,13 +139,22 @@ async def test_notify_turn_started_fires_ack(member_iid, monkeypatch):
     """ack 事件源钉住：`notify_turn_started` set 注册中的 future；无等待者
     时是 no-op（subagent/wake-parent 路径零行为变化）。"""
     loop = asyncio.get_running_loop()
+    before = time.time()
     fut = loop.create_future()
     server_shared._TURN_START_ACKS["sess-x"] = fut
     try:
         server_shared.notify_turn_started("sess-x")
-        assert fut.done() and not fut.cancelled()
-        # 无等待者：不抛
+        assert fut.done() and not fut.cancelled() and fut.exception() is None
+        # 结果是 ack 时刻的 wall-clock（deliver 用它算排队耗时）
+        assert isinstance(fut.result(), float) and fut.result() == pytest.approx(
+            before, abs=5.0
+        )
+        # 一次性：键随 set 一并摘除，不会给下一轮投递复用旧 future
+        assert "sess-x" not in server_shared._TURN_START_ACKS
+        # 已完成的 future 不被再次 set（InvalidStateError）；无等待者不抛
+        server_shared.notify_turn_started("sess-x")
         server_shared.notify_turn_started("sess-nobody")
+        assert server_shared._TURN_START_ACKS == {}
     finally:
         server_shared._TURN_START_ACKS.pop("sess-x", None)
         if not fut.done():
