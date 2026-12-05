@@ -278,12 +278,28 @@ async def test_observer_failure_only_retries_unprocessed_observations(isolated_l
 
 async def test_observer_vague_correction_not_rule(isolated_l2, monkeypatch):
     _enable_observer(monkeypatch)
-    _fake_model(monkeypatch, {"is_rule": False})
+    judged: list[str] = []
+
+    def _model(payload, _m=None):
+        class R:
+            content = json.dumps({"is_rule": False})
+
+        class M:
+            async def ainvoke(self, msgs):
+                judged.append(str(msgs))
+                return R()
+
+        return M()
+
+    monkeypatch.setattr(obs_mod, "build_model", _model)
+    monkeypatch.setattr(obs_mod.usage_mod, "record_message", lambda *a, **k: None)
     for _ in range(20):
         observe({"type": "user_correction", "reason": "correction-word",
                  "before": "b", "after": "a"})
     r = await obs_mod.run_observer("s")
-    assert r["ok"] and r["created"] == 0
+    # 20 条全部送到判定模型并判为「非规则」：零新建不是因为没判、报错或跳过
+    assert len(judged) == 20
+    assert r == {"ok": True, "created": 0, "reinforced": 0, "processed": 20, "error": ""}
 
 
 async def test_background_observer_uses_the_active_anthropic_event_loop(isolated_l2, monkeypatch):
