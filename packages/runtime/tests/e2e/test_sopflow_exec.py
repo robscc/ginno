@@ -127,6 +127,16 @@ class Harness:
             time.sleep(0.05)
         pytest.fail(f"runtime not ready within {timeout}s:\n" + self.log.read_text()[-6000:])
 
+    def wait_for_log(self, needle: str, timeout: float = 20.0) -> None:
+        """Block until the child has written ``needle`` to its log (the event),
+        failing with the log tail if it exits or stays silent."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if needle in self.log.read_text(errors="replace"):
+                return
+            time.sleep(0.02)
+        pytest.fail(f"child never logged {needle!r}; log tail:\n" + self.log.read_text()[-4000:])
+
     def cli(self, *args: str, cwd: Path | None = None, prompt: str | None = None):
         command = [*self.bin, "exec", "--cwd", str(cwd or self.work), "--sopflow-runner", DEVICE,
                    "--sopflow-agent", PA, "--settle-timeout", "16", *args]
@@ -258,6 +268,7 @@ def test_runtime_readiness_waits_for_dispatch_token(tmp_path):
         "release = Path(sys.argv[1])\n"
         "original = startup_tasks._task_ensure_layout\n"
         "def delayed(handles):\n"
+        "    print('LAYOUT_HELD', flush=True)\n"
         "    deadline = time.monotonic() + 20\n"
         "    while not release.exists() and time.monotonic() < deadline:\n"
         "        time.sleep(0.01)\n"
@@ -274,8 +285,9 @@ def test_runtime_readiness_waits_for_dispatch_token(tmp_path):
         proc = subprocess.Popen(launcher, cwd=harness.home, env=harness.env, stdout=stream, stderr=stream)
     try:
         # While the layout task is held back nothing serves the port: a wait
-        # started now must not return. Give the child time to boot first.
-        time.sleep(1.0)
+        # started now must not return. Wait for the child to actually reach
+        # that state (the held task announces itself) instead of sleeping.
+        harness.wait_for_log("LAYOUT_HELD")
         with pytest.raises(pytest.fail.Exception, match="runtime not ready"):
             harness.wait_ready(proc, timeout=0.3)
         assert proc.poll() is None  # the wait gave up, the runtime itself did not
