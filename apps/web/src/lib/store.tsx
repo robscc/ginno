@@ -380,6 +380,8 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
   } = sessionApi;
 
   const { notifySubagentSpawned, notifySubagentStatus } = useSubagents({
+    sessions,
+    sessionsRef,
     setSessions,
     markSessionUnread,
   });

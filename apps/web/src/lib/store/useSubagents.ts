@@ -1,19 +1,60 @@
 "use client";
 
-import { useCallback, useRef } from "react";
-import type { SessionMeta, SubagentSpawnEvent, SubagentStatusEvent } from "../types";
+import { useCallback, useEffect, useRef } from "react";
+import { getSession } from "../api/sessions";
+import type { SessionMeta, SubagentMeta, SubagentSpawnEvent, SubagentStatusEvent } from "../types";
 import { uiText } from "../../i18n/uiText";
 
+function isActiveSubagent(session: SessionMeta): session is SessionMeta & { subagent: SubagentMeta } {
+  const status = session.subagent?.status;
+  return session.type === "subagent" && (status === "running" || status === "waiting");
+}
+
 export function useSubagents({
+  sessions,
+  sessionsRef,
   setSessions,
   markSessionUnread,
 }: {
+  sessions: SessionMeta[];
+  sessionsRef: { current: SessionMeta[] };
   setSessions: (updater: (prev: SessionMeta[]) => SessionMeta[]) => void;
   markSessionUnread: (id: string) => void;
 }) {
   // Stable setter from the sessions slice; the ref keeps the dependency
   // arrays below identical to the pre-split store.
   const setSessionsRef = useRef(setSessions);
+  const statusReads = useRef(new Set<string>());
+  const hasActiveSubagent = sessions.some(isActiveSubagent);
+
+  useEffect(() => {
+    if (!hasActiveSubagent) return;
+    const pending = statusReads.current;
+    // Status frames are best-effort. Recheck only active rows so a missed
+    // frame can settle the sidebar even if its parent socket never reconnects.
+    const timer = window.setInterval(() => {
+      for (const session of sessionsRef.current) {
+        if (!isActiveSubagent(session) || pending.has(session.id)) continue;
+        const { id, subagent: before } = session;
+        pending.add(id);
+        void getSession(id).then(({ subagent }) => {
+          if (!subagent || subagent.status === before.status) return;
+          setSessionsRef.current((current) => {
+            // A newer status frame or session reload can win during the GET.
+            const index = current.findIndex((row) => row.id === id && row.subagent === before);
+            if (index === -1) return current;
+            const next = current.slice();
+            next[index] = { ...current[index], subagent };
+            return next;
+          });
+        }).catch(() => {
+          // Keep the last known status until a later check can reach the runtime.
+        }).finally(() => pending.delete(id));
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveSubagent, sessionsRef]);
+
   // ---- subagent（subagent-design.md §4.1/§6.1）----
   const notifySubagentSpawned = useCallback((ev: SubagentSpawnEvent) => {
     if (!ev.session_id) return;

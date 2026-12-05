@@ -57,6 +57,79 @@ def app(tmp_path, monkeypatch):
         smoke._stop(proc, log)
 
 
+def test_subagent_status_recovers_without_a_finish_event(app):
+    from collections import Counter
+    from uuid import uuid4
+
+    from playwright.sync_api import expect
+
+    from ginno_runtime.session_meta import _session_meta_patch, _session_meta_upsert
+
+    page, port, base = app
+    parent = smoke._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": "", "title": "Parent task",
+    })
+    cases = [
+        ("Running child", "running", "done", "Running", "Completed"),
+        ("Waiting child", "waiting", "failed", "Waiting for your answer", "Failed"),
+        ("Finished child", "done", "done", "Completed", "Completed"),
+    ]
+    children = {}
+    for title, initial, *_ in cases:
+        child = {
+            **parent,
+            "id": uuid4().hex,
+            "type": "subagent",
+            "title": title,
+            "parent_session_id": parent["id"],
+            "depth": 1,
+            "subagent": {"status": initial, "goal": title, "origin": "agent", "result_summary": ""},
+        }
+        _session_meta_upsert("default", child)
+        children[title] = child
+
+    urls = {base + f"/api/sessions/{child['id']}": title for title, child in children.items()}
+    reads = Counter()
+    navigations = []
+
+    def record_read(request):
+        if request.method == "GET" and request.url in urls:
+            reads[urls[request.url]] += 1
+
+    page.on("request", record_read)
+    page.on("framenavigated", lambda frame: navigations.append(frame.url) if frame == page.main_frame else None)
+    page.clock.install()
+    page.goto(base)
+    page.get_by_role("button", name="Completed · 1", exact=True).click()
+    for title, _, _, initial_label, _ in cases:
+        row = page.locator(".nav-item").filter(has=page.get_by_text(title, exact=True))
+        expect(row.get_by_title(f"Status: {initial_label}", exact=True)).to_be_visible()
+    assert not reads
+    initial_navigations = list(navigations)
+
+    # Commit server-side results without broadcasting subagent.status.
+    for title, initial, terminal, *_ in cases:
+        if initial == terminal:
+            continue
+        child = children[title]
+        sid = child["id"]
+        assert _session_meta_patch("default", sid, {
+            "subagent": {**child["subagent"], "status": terminal, "result_summary": title},
+        })
+        assert smoke._api(port, "GET", f"/api/sessions/{sid}")["subagent"]["status"] == terminal
+
+    page.clock.fast_forward(10_000)
+    expect(page.get_by_role("button", name="Failed · 1", exact=True)).to_be_visible()
+    for title, _, _, _, terminal_label in cases:
+        row = page.locator(".nav-item").filter(has=page.get_by_text(title, exact=True))
+        expect(row.get_by_title(f"Status: {terminal_label}", exact=True)).to_be_visible()
+    assert reads == {"Running child": 1, "Waiting child": 1}
+    assert navigations == initial_navigations
+
+    page.clock.fast_forward(20_000)
+    assert reads == {"Running child": 1, "Waiting child": 1}
+
+
 def test_manual_archive_moves_a_recent_session_out_of_today(app):
     from datetime import datetime, timezone
 
