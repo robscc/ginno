@@ -5,6 +5,7 @@ fake Popen 提供罐装 claude stream-json；CLI 桩注入 base._CLI_CACHE。
 异步语义：工具立即返回回执（delegation=<id> started），后台跑完经
 subagent 注入通道回流（前端 🧭 卡同款）。
 """
+import asyncio
 import subprocess
 import time as _time
 
@@ -155,8 +156,19 @@ def test_delegation_session_ws_silent(client, create_session, ws_conv, monkeypat
     assert child
     with ws_conv(child["id"]) as conv2:
         conv2.invoke("hello?")  # 应被吞掉：无事件、无 turn
-        _time.sleep(1.0)
-    # 没有为回放会话开过 turn（checkpoint 不新增消息）
+        # The replay pump is silent BY DESIGN (no frame ever comes back — see
+        # handshake.py), so there is no event to wait for. Drive the server
+        # loop deterministically instead of sleeping wall-clock time: each
+        # portal call runs only after every coroutine the invoke frame made
+        # runnable, so by the last one a turn (if one were wrongly started)
+        # would already be registered.
+        for _ in range(3):
+            client.portal.call(asyncio.sleep, 0)
+    # 没有为回放会话开过 turn：既没登记回合任务，checkpoint 也不新增消息
+    from ginno_runtime import server_shared
+
+    assert server_shared._TURN_TASKS.get(child["id"]) is None, "回放会话不得起 turn 任务"
+    assert child["id"] not in server_shared._RUNNING_TURNS
     hist = client.get(f"/api/sessions/{child['id']}/history").json()
     flat = json.dumps(hist, ensure_ascii=False)
     assert "hello?" not in flat and "read-only" not in flat
