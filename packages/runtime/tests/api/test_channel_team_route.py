@@ -58,17 +58,39 @@ async def test_channel_team_delivers_and_replies_member_output(client, patch_bui
     assert m["status"] in ("done", "idle", "working"), m
 
 
-async def test_channel_team_empty_team_replies_hint(client, patch_build_model):
+async def test_channel_team_empty_team_replies_hint(client, patch_build_model, monkeypatch):
+    """空团队：不向任何人投递，回恰好一条固定提示，且帧类型是 IM 会发的 message.end。"""
+    from ginno_runtime.teams import deliver as team_deliver
+
     patch_build_model(_model("ok"))
     t = client.post("/api/teams", json={"name": "空队", "project_slug": "default"}).json()["team"]
+    deliveries: list[tuple] = []
+    real_deliver = team_deliver.deliver
+
+    async def _spy(team_id, iid, text):
+        deliveries.append((team_id, iid, text))
+        return await real_deliver(team_id, iid, text)
+
+    monkeypatch.setattr(team_deliver, "deliver", _spy)
     tap = FakeTap()
-    await _run_channel_team_turn(t, "hi", tap, t["main_session_id"])
-    assert any("成员" in x for x in tap.texts()), tap.texts()
+    out = await _run_channel_team_turn(t, "hi", tap, t["main_session_id"])
+    assert out == []
+    assert deliveries == [], "空团队不得向任何成员投递"
+    assert tap.texts() == ["团队还没有成员，请先在桌面端添加。"]
+    assert [json.loads(p)["event"] for p in tap.sent] == ["message.end"]
 
 
-async def test_channel_team_blocked_member_refused_not_silent(client, patch_build_model):
+async def test_channel_team_blocked_member_refused_not_silent(client, patch_build_model, monkeypatch):
     """blocked 原子拒绝 → 如实回「被卡住」，不静默吞也不假装已处理。"""
     from ginno_runtime import server_shared
+    from ginno_runtime.teams import wait as team_wait
+
+    waits: list[tuple] = []
+
+    async def _no_wait(*a, **k):
+        waits.append((a, k))
+
+    monkeypatch.setattr(team_wait, "wait_for_members", _no_wait)
 
     patch_build_model(_model("ok"))
     t = client.post("/api/teams", json={
@@ -79,13 +101,16 @@ async def test_channel_team_blocked_member_refused_not_silent(client, patch_buil
     try:
         tap = FakeTap()
         await _run_channel_team_turn(t, "干活", tap, t["main_session_id"])
-        joined = " ".join(tap.texts())
-        assert joined.strip(), "拒绝时必须回一条消息，不能静默"
+        texts = tap.texts()
+        assert len(texts) == 1, f"拒绝时恰回一条，不重复刷屏：{texts}"
+        assert [json.loads(p)["event"] for p in tap.sent] == ["message.end"]
+        joined = texts[0]
         low = joined.lower()
         # 双语断言（isolated_home pin en，但文案可能随 locale 变）
         assert any(k in low for k in (
             "refused", "blocked", "stopped", "卡", "拒绝",
         )), joined
+        assert waits == [], "被拒绝的投递不得再去等成员产出"
     finally:
         server_shared._PENDING_RESUME.discard(m["session_id"])
 

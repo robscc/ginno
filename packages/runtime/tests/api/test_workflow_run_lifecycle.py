@@ -240,8 +240,13 @@ def test_cleanup_respects_status_filter(client, monkeypatch):
     done = client.post("/api/workflow_runs", json={"workflow_id": wf["id"]}).json()["run"]
     client.post(f"/api/workflow_runs/{done['id']}/_await")
     r = client.post("/api/workflow_runs/cleanup", json={"statuses": ["failed"]})
-    assert r.json()["deleted"] == 0
+    assert r.json()["deleted"] == 0, "a done run is outside the failed filter"
     assert store.get_run(done["id"]) is not None
+    # the same filter DOES delete when the status matches — so the 0 above
+    # is the filter working, not cleanup being a no-op
+    r = client.post("/api/workflow_runs/cleanup", json={"statuses": ["done"]})
+    assert r.json()["deleted"] == 1, r.json()
+    assert store.get_run(done["id"]) is None
 
 
 # --- cancel records event + ledger ---

@@ -87,10 +87,16 @@ def test_create_session_model_error_returns_ok_false(client, monkeypatch):
 
 
 def test_list_sessions_prefers_disk_index(client, patch_build_model):
+    """有磁盘索引时列表以磁盘为准：内存里的标题被改写也不会盖过去。"""
     patch_build_model(script(text="ok"))
     sid = _post_session(client).json()["id"]
-    listed = client.get("/api/sessions?project_slug=default").json()
-    assert any(s["id"] == sid for s in listed)
+    disk = [m for m in json.loads(paths.session_index_path("default").read_text()) if m["id"] == sid]
+    assert disk, "创建会话后磁盘索引里应有它"
+    disk[0]["title"] = "disk-title"
+    paths.session_index_path("default").write_text(json.dumps(disk + [m for m in json.loads(paths.session_index_path("default").read_text()) if m["id"] != sid]))
+    server._SESSIONS[sid]["title"] = "memory-only-title"
+    rows = client.get("/api/sessions?project_slug=default").json()
+    assert [(s["id"], s["title"]) for s in rows if s["id"] == sid] == [(sid, "disk-title")], rows
 
 
 def test_get_session(client, patch_build_model):

@@ -328,21 +328,24 @@ def test_validate_rejects_bad_writes_and_reserved_id():
         "nodes": [{"id": "s1", "type": "step", "goal": "x", "writes": {"k": {"no_type": 1}}}],
         "edges": [],
     }))
-    assert any("writes" in e for e in errs)
+    # exactly that one rule fires — nothing else about the node is wrong
+    assert errs == ["node 's1' writes['k'] must be an object with a 'type'"], errs
 
     errs = wf_dsl.validate_dsl(wf_dsl.normalize_dsl({
         "entry": "a__extract",
         "nodes": [{"id": "a__extract", "type": "step", "goal": "x"}],
         "edges": [],
     }))
-    assert any("__extract" in e for e in errs)
+    assert errs == ["node 'a__extract' id must not end with '__extract' (reserved)"], errs
 
     errs = wf_dsl.validate_dsl(wf_dsl.normalize_dsl({
         "entry": "e",
         "nodes": [{"id": "e", "type": "extract", "source_node": "x", "writes": {"k": {"type": "string"}}}],
         "edges": [],
     }))
-    assert any("extract" in e and "internal" in e for e in errs)
+    assert errs == [
+        "node 'e' type 'extract' is compiler-internal — declare `writes` on a step node instead"
+    ], errs
 
 
 def test_steps_from_dsl_include_extracts_for_accounting():
@@ -455,8 +458,13 @@ def test_events_carry_own_ts(client, monkeypatch):
     client.post(f"/api/workflow_runs/{run_id}/_await")
     evs = client.get(f"/api/workflow_runs/{run_id}/events").json()["events"]
     node_evs = [e for e in evs if e["kind"] in ("node_enter", "node_exit")]
-    assert node_evs, evs
-    assert all(isinstance(e.get("ts"), (int, float)) for e in node_evs)
+    # a real step ran: enter then exit, in that order
+    assert [e["kind"] for e in node_evs] == ["node_enter", "node_exit"], node_evs
+    ts = [e["ts"] for e in node_evs]
+    # each event carries its own wall-clock stamp: positive, never decreasing,
+    # and taken at run time (not epoch 0 / a placeholder / the ledger's ts)
+    assert all(isinstance(x, (int, float)) and x > 1_000_000_000 for x in ts), ts
+    assert ts == sorted(ts), ts
 
 
 def test_node_exit_carries_usage_shape(client, monkeypatch):

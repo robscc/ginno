@@ -56,6 +56,19 @@ def test_resolve_falls_back_round_robin_when_no_hints_hit(monkeypatch):
     assert all(m["agent_id"] == "only-agent" for m in out["spec"]["members"])
 
 
+def test_resolve_round_robins_across_agents_when_no_hint_hits(monkeypatch):
+    """无 hints 命中且有两个 agent：成员按序在两者间轮转（「多实例」的前提）。"""
+    monkeypatch.setattr(tpl, "_resolve_agents", lambda: _agents("alpha", "beta"))
+    monkeypatch.setattr(tpl.team_gen_api, "_normalize_spec", lambda s: s)
+    # cabinet has 4 members > 2 agents: the 3rd/4th REUSE agents and must
+    # keep alternating (a template with <= agents members can't tell).
+    out = tpl.resolve_template("cabinet")
+    tpl_members = next(t for t in tpl.TEAM_TEMPLATES if t["id"] == "cabinet")["members"]
+    assert len(tpl_members) > 2, "precondition: more members than agents"
+    got = [m["agent_id"] for m in out["spec"]["members"]]
+    assert got == (["alpha", "beta"] * len(tpl_members))[: len(tpl_members)], got
+
+
 def test_resolve_unknown_template_404():
     from fastapi import HTTPException
 
@@ -78,6 +91,18 @@ def test_endpoints_shape(monkeypatch):
 
     monkeypatch.setattr(tpl, "_resolve_agents", lambda: _agents("main", "reviewer"))
     listing = asyncio.run(tpl.list_templates())
-    assert listing["ok"] and any(t["id"] == "cabinet" for t in listing["templates"])
+    assert listing["ok"] is True
+    # the listing IS the registry: every template, nothing invented
+    assert sorted(t["id"] for t in listing["templates"]) == sorted(t["id"] for t in tpl.TEAM_TEMPLATES)
     preview = asyncio.run(tpl.preview_template("cabinet"))
-    assert preview["ok"] and preview["spec"]["members"]
+    assert preview["ok"] is True
+    members = preview["spec"]["members"]
+    cabinet = next(t for t in tpl.TEAM_TEMPLATES if t["id"] == "cabinet")
+    # the preview resolves the same roster: same size, same display names, exactly
+    # one leader, and every member bound to SOME agent (ids are normalized to the
+    # real registry, so they are not pinned here).
+    assert len(members) == len(cabinet["members"])
+    assert [m["display_name"] for m in members] == [m["display_name"] for m in cabinet["members"]]
+    assert [m["role"] for m in members] == [m["role"] for m in cabinet["members"]]
+    assert [m["role"] for m in members].count("leader") == 1
+    assert all(isinstance(m["agent_id"], str) and m["agent_id"] for m in members), members

@@ -25,35 +25,33 @@ def test_team_target_type_accepted():
 def test_team_target_validation():
     """team 目标必须有 team_id 与要投递的消息。"""
     base = {"name": "站会", "schedule": {"kind": "daily", "at": "09:00"}, "enabled": True}
-    # 缺 team_id
+    # 缺 team_id → 恰好那一条（不是任何含 team 的错误）
     errs = schedule_store.validate_task({
         **base, "target": {"type": "team", "prompt": "开个站会"},
     })
-    assert any("team" in str(e).lower() for e in errs), errs
-    # 缺 prompt
+    assert errs == ["team target requires a team"], errs
+    # 缺 prompt → 恰好那一条
     errs = schedule_store.validate_task({
         **base, "target": {"type": "team", "team_id": "t_x"},
     })
-    assert errs, "缺消息应报错"
-    # 齐全 → 通过
-    errs = schedule_store.validate_task({
+    assert errs == ["team target requires a message to deliver"], errs
+    # 两个都缺 → 两条都报，顺序固定
+    errs = schedule_store.validate_task({**base, "target": {"type": "team"}})
+    assert errs == ["team target requires a team", "team target requires a message to deliver"], errs
+    # 齐全 → 一条都不报
+    assert schedule_store.validate_task({
         **base, "target": {"type": "team", "team_id": "t_x", "prompt": "开个站会"},
-    })
-    assert not errs, errs
+    }) == []
 
 
 def test_prompt_and_workflow_targets_unchanged():
     """放开 team 不得破坏既有两类目标的校验。"""
     base = {"name": "x", "schedule": {"kind": "daily", "at": "09:00"}, "enabled": True}
-    assert not schedule_store.validate_task({
-        **base, "target": {"type": "prompt", "prompt": "hi"},
-    })
-    assert schedule_store.validate_task({
-        **base, "target": {"type": "prompt", "prompt": ""},
-    })
-    assert schedule_store.validate_task({
-        **base, "target": {"type": "bogus"},
-    })
+    v = schedule_store.validate_task
+    assert v({**base, "target": {"type": "prompt", "prompt": "hi"}}) == []
+    assert v({**base, "target": {"type": "prompt", "prompt": ""}}) == ["prompt target requires a prompt"]
+    assert v({**base, "target": {"type": "workflow"}}) == ["workflow target requires a workflow recipe"]
+    assert v({**base, "target": {"type": "bogus"}}) == ["target.type must be prompt, workflow or team"]
 
 
 async def test_run_team_target_delivers_to_leader(client, patch_build_model):
