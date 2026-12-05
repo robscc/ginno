@@ -18,17 +18,15 @@ export interface RunToolActivity {
 
 export function useWorkflows({
   activateRightTab,
-  rightPanelOpenRef,
   setRightPanelOpen,
 }: {
   activateRightTab: (tab: RightTab) => void;
-  rightPanelOpenRef: { current: boolean };
   setRightPanelOpen: (open: boolean) => void;
 }) {
   // Stable callbacks/refs from the right-panel slice. Bundling them in a
   // hook-local ref keeps the dependency arrays below identical to the
   // pre-split store (the original captured them as same-scope constants).
-  const panelHandlesRef = useRef({ activateRightTab, rightPanelOpenRef, setRightPanelOpen });
+  const panelHandlesRef = useRef({ activateRightTab, setRightPanelOpen });
 
   const [workflows, setWorkflows] = useState<WorkflowDef[]>([]);
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
@@ -113,9 +111,7 @@ export function useWorkflows({
         // tab even if they had hidden it. Contrast reloadArtifacts below,
         // where a BACKGROUND event must respect the hidden preference.
         panelHandlesRef.current.activateRightTab("workflow");
-        if (!panelHandlesRef.current.rightPanelOpenRef.current) {
-          panelHandlesRef.current.setRightPanelOpen(true);
-        }
+        panelHandlesRef.current.setRightPanelOpen(true);
       });
       // Prune stale tool-activity entries (deleted runs / runs that finished
       // between WS events — e.g. the poll path misses a tool_result).

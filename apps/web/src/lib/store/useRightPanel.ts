@@ -18,8 +18,7 @@ export type RightTab =
 export const PANEL_WIDTH_MIN = 280;
 export const PANEL_WIDTH_MAX = 560;
 export const PANEL_WIDTH_DEFAULT = 380;
-// The code tab is allowed a much wider panel — it holds a tree + editor
-// (docs/code-panel-design.md §4.5): min(50vw, this cap).
+// The code tab holds a tree + editor. Keep its preference across window sizes.
 export const PANEL_WIDTH_MAX_CODE = 1100;
 
 /** Per-tab right-panel widths, all starting at the shared default. Width is
@@ -38,15 +37,9 @@ export function defaultPanelWidths(): Record<RightTab, number> {
   };
 }
 
-/** Max right-panel width for a tab (design §4.5): the code tab may grow to
- *  half the viewport (capped at PANEL_WIDTH_MAX_CODE); every other tab keeps
- *  the historical 560px cap. Evaluated on demand so it tracks the window size
- *  while dragging. */
+/** Preference ceiling. The workspace limits the rendered width separately. */
 export function panelWidthMax(tab: RightTab): number {
-  if (tab !== "code") return PANEL_WIDTH_MAX;
-  const vw = typeof window !== "undefined" ? window.innerWidth : 0;
-  if (!vw) return PANEL_WIDTH_MAX_CODE;
-  return Math.max(PANEL_WIDTH_MIN, Math.min(0.5 * vw, PANEL_WIDTH_MAX_CODE));
+  return tab === "code" ? PANEL_WIDTH_MAX_CODE : PANEL_WIDTH_MAX;
 }
 
 // localStorage key for the persisted right-panel prefs.
@@ -72,6 +65,7 @@ export function useRightPanel() {
   // Defaults match the pre-redesign behavior (open, 380px) so upgrading users
   // see no sudden change. Persisted as one JSON blob (`ginno-right-panel`).
   const [rightPanelOpen, setRightPanelOpenState] = useState(true);
+  const [rightPanelOpenRequest, setRightPanelOpenRequest] = useState(0);
   // Width is per tab (design §4.5): the active tab's entry is what the panel
   // renders, so a switch reads the new tab's remembered width. The ref mirrors
   // the record for the persist callback (writes must not read stale state).
@@ -184,6 +178,7 @@ export function useRightPanel() {
       rightPanelOpenRef.current = open;
       setRightPanelOpenState(open);
       if (open) {
+        setRightPanelOpenRequest((request) => request + 1);
         // Reopening consumes the badges and replays the missed-arrival pulse.
         setPanelBadge({});
         if (pendingFlashRef.current.length) {
@@ -302,6 +297,7 @@ export function useRightPanel() {
     flashArtifactIds,
     setFlashArtifactIds,
     rightPanelOpen,
+    rightPanelOpenRequest,
     rightPanelWidth,
     rightPanelWidthByTab,
     panelBadge,

@@ -1,0 +1,21 @@
+.container {
+  container: settings / inline-size;
+  min-width: 0;
+  flex: 1;
+  display: flex;
+}
+
+.layout {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.compactNav { display: none; }
+
+@container settings (max-width: 600px) {
+  .layout { flex-direction: column; }
+  .sidebar { display: none; }
+  .compactNav { display: flex; }
+}

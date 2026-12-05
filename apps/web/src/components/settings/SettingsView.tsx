@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import { useTranslations } from "next-intl";
 import { SettingsNav } from "./SettingsNav";
+import styles from "./SettingsView.module.css";
 import { SettingsTabs } from "./SettingsTabs";
 import { defaultTab, getGroup, isValidSub } from "./settingsGroups";
 import { VoiceSettings } from "./VoiceSettings";
@@ -81,29 +82,31 @@ export function SettingsView({ group, sub }: { group: string; sub?: string }) {
     if (hash) window.history.replaceState(null, "", `${pathname}${search}`);
   }
   return (
-    <div className="flex min-w-0 flex-1">
-      <SettingsNav active={group} onReselect={group === "general" ? returnToTop : undefined} />
-      <div ref={scrollPanel} className="min-w-0 flex-1 overflow-y-auto">
-        {/* settings.json 损坏（health 三态探测）：所有分组顶部统一挂恢复横幅——
-            锁写期间用户在这里拿到备份/手动修复/UI 修复的可操作步骤（契约 §5）。 */}
-        <SettingsCorruptBanner variant="panel" />
-        {!g ? (
-          <div className="px-8 py-10 text-sm text-faint">{t("unknownTab", { tab: group })}</div>
-        ) : g.id === "general" ? (
-          <GeneralSettings scrollPanel={scrollPanel} />
-        ) : g.id === "diagnostics" ? (
-          // P4-1 内置体检：单页分组；id 供侧栏角标滚动定位（P4-2）。
-          <div id="diagnostics" className="scroll-mt-4">
-            <DiagnosticsSettings />
-          </div>
-        ) : !isValidSub(g, sub ?? defaultTab(g)) ? (
-          <div className="px-8 py-10 text-sm text-faint">{t("unknownTab", { tab: sub ?? group })}</div>
-        ) : (
-          <>
-            <SettingsTabs group={g} active={sub ?? defaultTab(g)} />
-            <TabPanel tab={sub ?? defaultTab(g)} />
-          </>
-        )}
+    <div className={styles.container}>
+      <div className={styles.layout}>
+        <SettingsNav active={group} onReselect={group === "general" ? returnToTop : undefined} />
+        <div ref={scrollPanel} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          {/* settings.json 损坏（health 三态探测）：所有分组顶部统一挂恢复横幅——
+              锁写期间用户在这里拿到备份/手动修复/UI 修复的可操作步骤（契约 §5）。 */}
+          <SettingsCorruptBanner variant="panel" />
+          {!g ? (
+            <div className="px-8 py-10 text-sm text-faint">{t("unknownTab", { tab: group })}</div>
+          ) : g.id === "general" ? (
+            <GeneralSettings scrollPanel={scrollPanel} />
+          ) : g.id === "diagnostics" ? (
+            // P4-1 内置体检：单页分组；id 供侧栏角标滚动定位（P4-2）。
+            <div id="diagnostics" className="scroll-mt-4">
+              <DiagnosticsSettings />
+            </div>
+          ) : !isValidSub(g, sub ?? defaultTab(g)) ? (
+            <div className="px-8 py-10 text-sm text-faint">{t("unknownTab", { tab: sub ?? group })}</div>
+          ) : (
+            <>
+              <SettingsTabs group={g} active={sub ?? defaultTab(g)} />
+              <TabPanel tab={sub ?? defaultTab(g)} />
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

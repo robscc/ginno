@@ -86,6 +86,7 @@ interface GinnoState {
   setRightTab: (tab: RightTab, opts?: { manual?: boolean }) => void;
   // ---- right panel open/width/badges (right-panel-redesign.md) ----
   rightPanelOpen: boolean;
+  rightPanelOpenRequest: number;
   rightPanelWidth: number; // px, clamped to [PANEL_WIDTH_MIN, panelWidthMax(tab)]
   // Per-tab widths (design §4.5): switching tabs restores that tab's width.
   // `rightPanelWidth` mirrors the active tab's entry for existing consumers.
@@ -287,6 +288,7 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     artifactsFollow,
     flashArtifactIds,
     rightPanelOpen,
+    rightPanelOpenRequest,
     rightPanelWidth,
     rightPanelWidthByTab,
     panelBadge,
@@ -317,7 +319,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
 
   const workflowApi = useWorkflows({
     activateRightTab,
-    rightPanelOpenRef,
     setRightPanelOpen,
   });
   const {
@@ -420,7 +421,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
 
   const codeApi = useCodePanel({
     setRightTab,
-    rightPanelOpenRef,
     setRightPanelOpen,
   });
   // 会话切换 → 清空上一会话的 agent 改动徽标/变更列表（P1 2026-11-04）。
@@ -579,6 +579,7 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     closeScheduleRun,
     setRightTab,
     rightPanelOpen,
+    rightPanelOpenRequest,
     rightPanelWidth,
     rightPanelWidthByTab,
     panelBadge,

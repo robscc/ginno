@@ -9,6 +9,14 @@
       "hint": "检测到新的运行时构建。完全退出并重新打开 Ginno 后生效。",
       "dismiss": "稍后"
     },
+    "layout": {
+      "label": "工作区布局",
+      "sessions": "展开或收起会话栏",
+      "resizeSessions": "调整会话栏宽度（双击重置）",
+      "focus": "专注对话",
+      "details": "展开或收起详情栏",
+      "backToWorkspace": "返回工作区"
+    },
     "workspacePane": {
       "label": "工作区面板",
       "sessions": "会话",

@@ -1,0 +1,171 @@
+"""Regression coverage for workspace sizing, pane controls and narrow settings."""
+
+import json
+from urllib.parse import urlsplit
+
+import pytest
+from playwright.sync_api import expect
+from test_packaged_ui_transcript_event_rows import (
+    app as app,
+    capture_socket,
+    open_session,
+    send_frame,
+    wait_for_session_socket,
+)
+
+pytestmark = pytest.mark.e2e
+_SESSIONS = '[data-workspace-pane="sessions"]'
+_CHAT = '[data-workspace-pane="chat"]'
+_DETAILS = '[data-workspace-pane="details"]'
+
+
+def _set_width(page, width, height=800):
+    page.set_viewport_size({"width": width, "height": height})
+
+
+def _skin(page, theme="pixel-desktop", **widths):
+    prefs = json.dumps({"open": True, "widths": widths})
+    page.add_init_script(f"""
+        localStorage.setItem('ginno-theme', {json.dumps(theme)});
+        if (!localStorage.getItem('ginno-right-panel')) {{
+            localStorage.setItem('ginno-right-panel', {json.dumps(prefs)});
+        }}
+    """)
+
+
+@pytest.mark.parametrize("theme", ["pixel-desktop", "light"])
+def test_saved_code_width_never_covers_chat_controls(app, theme):
+    page, port, sid = app
+    _set_width(page, 1600)
+    _skin(page, theme, artifacts=560, code=720)
+    capture_socket(page)
+    with page.expect_websocket(lambda socket: urlsplit(socket.url).path.endswith(f"/api/ws/sessions/{sid}")) as opened:
+        open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+
+    details = page.locator(_DETAILS)
+    page.get_by_role("tab", name="Code", exact=True).click()
+    expect(details).to_have_css("width", "720px")
+    draft = page.locator("[data-chat-composer] textarea")
+    draft.fill("Keep this draft when resizing")
+
+    _set_width(page, 1120)
+    expect(details).to_have_css("width", "368px")
+    assert page.locator(_CHAT).bounding_box()["width"] >= 400
+    _set_width(page, 900, 600)
+    expect(details).to_be_hidden()
+    expect(draft).to_have_value("Keep this draft when resizing")
+    page.get_by_role("button", name="Send", exact=True).click(trial=True)
+
+    send_frame(page, sid, "turn.start", turn_id="layout-turn", agent_id="dev")
+    with opened.value.expect_event("framesent", lambda raw: json.loads(raw).get("type") == "stop") as sent:
+        page.get_by_role("button", name="Stop", exact=True).click()
+    assert json.loads(sent.value) == {"type": "stop"}
+
+    _set_width(page, 1600)
+    expect(details).to_have_css("width", "720px")
+    expect(page.get_by_role("tab", name="Code", exact=True)).to_have_attribute("aria-selected", "true")
+    assert page.evaluate("JSON.parse(localStorage.getItem('ginno-right-panel')).widths.code") == 720
+
+    # Hydration in a narrow window must keep the preference as well.
+    _set_width(page, 900, 600)
+    page.reload()
+    expect(page.get_by_role("heading", name="Transcript event rows")).to_be_visible()
+    expect(details).to_be_hidden()
+    _set_width(page, 1600)
+    page.get_by_role("tab", name="Code", exact=True).click()
+    expect(details).to_have_css("width", "720px")
+
+
+def test_resize_collapse_focus_and_expand_workspace(app):
+    page, port, sid = app
+    _set_width(page, 1440)
+    _skin(page, artifacts=280, code=720)
+    open_session(page, port, sid)
+    chat = page.locator(_CHAT)
+    sessions = page.locator(_SESSIONS)
+    details = page.locator(_DETAILS)
+    expect(sessions).to_have_css("width", "288px")
+    separator = page.get_by_role("separator", name="Resize session sidebar", exact=False)
+    handle = separator.bounding_box()
+    x = handle["x"] + handle["width"] / 2
+    y = handle["y"] + handle["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 48, y, steps=4)
+    page.mouse.up()
+    expect(sessions).to_have_css("width", "336px")
+    separator.press("ArrowRight")
+    expect(sessions).to_have_css("width", "352px")
+    page.reload()
+    expect(sessions).to_have_css("width", "352px")
+
+    focus = page.get_by_role("button", name="Focus on chat")
+    focus.click()
+    expect(sessions).to_be_hidden()
+    expect(details).to_be_hidden()
+    expect(chat).to_be_visible()
+    focus.click()
+    expect(sessions).to_have_css("width", "352px")
+    expect(details).to_have_css("width", "280px")
+
+    sidebar = page.get_by_role("button", name="Toggle session sidebar")
+    sidebar.click()
+    expect(sessions).to_be_hidden()
+    sidebar.click()
+    expect(sessions).to_have_css("width", "352px")
+
+    more = details.get_by_role("button", name="More panels")
+    more.press("Enter")
+    details.get_by_role("button", name="Code", exact=True).click()
+    code_tab = details.get_by_role("tab", name="Code", exact=True)
+    expect(code_tab).to_have_attribute("aria-selected", "true")
+    expect(code_tab).to_be_focused()
+    expect(details.get_by_role("button", name="More panels")).to_have_count(0)
+    maximize = details.get_by_role("button", name="Maximize details panel")
+    maximize.click()
+    expect(sessions).to_be_hidden()
+    expect(chat).to_be_hidden()
+    assert details.bounding_box()["width"] > 1300
+    details.get_by_role("button", name="Restore details panel size").click()
+    expect(chat).to_be_visible()
+    expect(sessions).to_have_css("width", "352px")
+    assert details.bounding_box()["width"] < 720  # The wider left preference leaves less space.
+
+    _set_width(page, 900, 600)
+    toggle = page.get_by_role("button", name="Toggle details panel")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.click()
+    expect(details).to_be_visible()
+    expect(details.get_by_role("button", name="Collapse panel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(details).to_be_hidden()
+    expect(toggle).to_be_focused()
+
+
+def test_narrow_details_and_settings_use_the_full_content_width(app):
+    page, port, sid = app
+    _set_width(page, 390, 720)
+    _skin(page, artifacts=560)
+    open_session(page, port, sid)
+    pane_switcher = page.get_by_role("navigation", name="Workspace panels")
+    pane_switcher.get_by_role("button", name="Details").click()
+    details = page.locator(_DETAILS)
+    expect(details).to_have_css("width", "390px")
+    assert details.evaluate("el => el.scrollWidth === el.clientWidth")
+    expect(page.get_by_role("separator")).to_have_count(0)
+    pane_switcher.get_by_role("button", name="Chat").click()
+    expect(page.locator(_CHAT)).to_have_css("width", "390px")
+
+    page.goto(f"http://127.0.0.1:{port}/settings/general")
+    expect(page.get_by_role("heading", name="General", exact=True)).to_be_in_viewport()
+    page.get_by_text("Light", exact=True).click()
+    expect(page.get_by_role("radio", name="Light", exact=True)).to_be_checked()
+    page.get_by_text("Pixel desktop", exact=True).click()
+    expect(page.get_by_role("radio", name="Pixel desktop", exact=True)).to_be_checked()
+    expect(page.get_by_role("link", name="Back to workspace")).to_be_visible()
+    groups = page.get_by_role("combobox", name="Settings", exact=True)
+    groups.select_option("diagnostics")
+    expect(page).to_have_url(f"http://127.0.0.1:{port}/settings/diagnostics")
+    expect(groups).to_have_value("diagnostics")
+    assert page.locator("main").evaluate("el => el.scrollWidth === el.clientWidth")

@@ -67,11 +67,6 @@ html.pixel-desktop [data-workspace-pane="details"] > :first-child {
   border-bottom: 1px solid var(--pixel-frame);
 }
 
-html.pixel-desktop [data-workspace-pane="details"] [role="tablist"] {
-  flex-wrap: wrap;
-  row-gap: 3px;
-}
-
 html.pixel-desktop [data-workspace-pane="details"] [role="tab"][aria-selected="true"] {
   color: white;
   background: rgb(var(--accent));
@@ -110,13 +105,12 @@ html.pixel-desktop [data-chat-composer]:focus-within { border-color: rgb(var(--a
 html.pixel-desktop [data-message-bubble] { border-radius: 2px; }
 html.pixel-desktop [data-message-bubble="assistant"] { box-shadow: 2px 2px #d8d1df; }
 
-@media (min-width: 1200px) {
-  html.pixel-desktop [data-workspace-shell] { padding: 9px; gap: 9px; }
+@media (min-width: 640px) {
+  html.pixel-desktop [data-workspace-shell] { padding: clamp(0px, 2vw - 18px, 9px); }
   html.pixel-desktop [data-workspace-pane] {
     border: 1px solid var(--pixel-frame);
     box-shadow: 2px 2px var(--pixel-shadow);
   }
-  html.pixel-desktop [data-workspace-pane="chat"] { margin-inline-end: 5px; }
 }
 
 @media (forced-colors: active) {
