@@ -1,0 +1,124 @@
+@import "./icons.css";
+
+/* Keep .light on the root too: Markdown, diagrams and code editors consume the
+   resolved color scheme independently of the selected skin. */
+html.light.pixel-desktop {
+  --base: 250 249 245;
+  --panel: 245 242 249;
+  --card: 255 254 250;
+  --card2: 232 226 243;
+  --line: 198 190 210;
+  --line2: 137 127 153;
+  --txt: 37 34 56;
+  --muted: 86 78 100;
+  --faint: 101 93 114;
+  --accent: 84 66 155;
+  --scroll: 173 162 190;
+  --code-bg: 240 237 244;
+  --inline-code: 110 61 102;
+  --sel: 117 88 168;
+  --sel-a: .25;
+  --pixel-frame: #645a76;
+  --pixel-shadow: #82768e;
+  --pixel-rail: repeating-linear-gradient(to bottom, #b4a8ce 0 1px, transparent 1px 3px);
+}
+
+html.pixel-desktop [data-workspace-shell] {
+  background: repeating-linear-gradient(135deg, #c4bed4 0 2px, #d2ccdf 2px 5px);
+}
+
+html.pixel-desktop [data-workspace-shell] > main {
+  min-height: 0;
+  background: rgb(var(--base));
+}
+
+html.pixel-desktop [data-workspace-brand] {
+  padding-block: .65rem;
+  background: #e4dfed;
+  border-bottom: 1px solid var(--pixel-frame);
+}
+
+html.pixel-desktop [data-workspace-brand]::after {
+  content: "";
+  flex: 1 1 0;
+  height: 7px;
+  background: var(--pixel-rail);
+}
+
+html.pixel-desktop [data-workspace-brand] img {
+  content: url("./duck.svg");
+  image-rendering: pixelated;
+}
+
+html.pixel-desktop [data-workspace-brand] > span:first-of-type {
+  font-family: ui-monospace, Menlo, monospace;
+  letter-spacing: -.065em;
+}
+
+html.pixel-desktop [data-workspace-pane="chat"] { background: rgb(var(--base)); }
+
+html.pixel-desktop [data-session-topbar] {
+  border-bottom: 1px solid var(--pixel-frame);
+  background: linear-gradient(to bottom, #544287 0 3px, #a697c1 3px 4px, #f0edf5 4px);
+}
+
+html.pixel-desktop [data-workspace-pane="details"] > :first-child {
+  background: #e9e4f1;
+  border-bottom: 1px solid var(--pixel-frame);
+}
+
+html.pixel-desktop [data-workspace-pane="details"] [role="tablist"] {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+
+html.pixel-desktop [data-workspace-pane="details"] [role="tab"][aria-selected="true"] {
+  color: white;
+  background: rgb(var(--accent));
+  box-shadow: inset 0 -2px #3e315f;
+}
+
+html.pixel-desktop :where(button:not([role="switch"]), .field, .nav-item, [role="dialog"], [data-operation-state="waiting"]) {
+  border-radius: 2px;
+}
+
+html.pixel-desktop :where(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+
+html.pixel-desktop .nav-item:hover,
+html.pixel-desktop .nav-item-active { background: rgb(var(--card2)); }
+
+html.pixel-desktop .nav-item:has([aria-current="page"]) {
+  box-shadow: inset 3px 0 rgb(var(--accent));
+}
+
+html.pixel-desktop [data-agent-duck] {
+  background: url("./duck.svg") center / contain no-repeat;
+}
+
+html.pixel-desktop [data-agent-duck] path { visibility: hidden; }
+
+html.pixel-desktop [data-chat-composer] {
+  border-radius: 2px;
+  border-color: var(--pixel-frame);
+  box-shadow: var(--tw-ring-shadow, 0 0 #0000), inset 1px 1px #d6d0df, 2px 2px var(--pixel-shadow);
+}
+
+html.pixel-desktop [data-chat-composer]:focus-within { border-color: rgb(var(--accent)); }
+html.pixel-desktop [data-message-bubble] { border-radius: 2px; }
+html.pixel-desktop [data-message-bubble="assistant"] { box-shadow: 2px 2px #d8d1df; }
+
+@media (min-width: 1200px) {
+  html.pixel-desktop [data-workspace-shell] { padding: 9px; gap: 9px; }
+  html.pixel-desktop [data-workspace-pane] {
+    border: 1px solid var(--pixel-frame);
+    box-shadow: 2px 2px var(--pixel-shadow);
+  }
+  html.pixel-desktop [data-workspace-pane="chat"] { margin-inline-end: 5px; }
+}
+
+@media (forced-colors: active) {
+  html.pixel-desktop [data-workspace-shell] { background: Canvas; }
+}

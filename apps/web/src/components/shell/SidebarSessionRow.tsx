@@ -251,6 +251,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
           <>
             <button
               onClick={openChild}
+              aria-current={sel ? "page" : undefined}
               onDoubleClick={(e) => {
                 if (selectMode) return; // 多选模式下双击不进入重命名
                 e.stopPropagation();

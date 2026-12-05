@@ -12,7 +12,7 @@ import * as api from "@/lib/runtime";
 import { useLocaleCtx } from "@/i18n/provider";
 import type { LanguageSetting } from "@/i18n/config";
 import { readMermaidPref, writeMermaidPref } from "@/lib/mermaidPrefs";
-import { readThemePreference, setThemePreference, subscribeThemePreference } from "@/lib/themeInit";
+import { readThemePreference, setThemePreference, subscribeThemePreference, THEME_OPTIONS } from "@/lib/themeInit";
 import { NumberPreference, PreferenceFeedback, usePreferenceSave, useStoredPreference } from "./PreferenceField";
 import { SettingsCard, SettingsGroup, SettingsRow, SettingsSwitchRow } from "./GeneralSettingsLayout";
 import styles from "./GeneralSettingsLayout.module.css";
@@ -347,7 +347,6 @@ function RightTabsSection() {
   );
 }
 
-const THEME_OPTIONS = ["system", "light", "dark"] as const;
 const GENERAL_SECTIONS = ["appearance", "startup", "conversation", "notifications", "floating", "advanced"] as const;
 type GeneralSection = (typeof GENERAL_SECTIONS)[number];
 const RESTART_OPTIONS: api.RestartRecovery[] = ["notify", "auto", "off"];
@@ -364,7 +363,7 @@ function AppearanceSettings() {
     <SettingsGroup id="appearance" title={t("general.appearance")}>
       <SettingsCard>
         <SettingsRow label={<span id="general-theme-label">{t("general.themeLabel")}</span>}>
-          <div className={styles.segments} role="radiogroup" aria-labelledby="general-theme-label">
+          <div className={`${styles.segments} ${styles.themeOptions}`} role="radiogroup" aria-labelledby="general-theme-label">
             {THEME_OPTIONS.map((option) => (
               <label key={option} className="cursor-pointer">
                 <input

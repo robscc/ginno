@@ -185,6 +185,7 @@ export function Composer({
         if (remoteSession) return;
         void addFiles(e.dataTransfer.files);
       }}
+      data-chat-composer
       className={`relative rounded-2xl border bg-card p-2.5 transition-colors focus-within:border-line2 ${
         dragOver || g.composerDragOver ? "border-violet/70 ring-2 ring-violet/30" : "border-line"
       }`}

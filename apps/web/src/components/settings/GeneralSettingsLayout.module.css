@@ -125,6 +125,20 @@
   background: rgb(var(--base));
 }
 
+.themeOptions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+:global(html.pixel-desktop) :is(.card, .segments, .quickNav a, .segments label > span) {
+  border-radius: 2px;
+}
+
+:global(html.pixel-desktop) .segments input:checked + span {
+  background: rgb(var(--accent));
+  color: white;
+}
+
 .segments > :is(label, button) { flex: 1; min-width: 0; text-align: center; }
 
 .segments > button,
@@ -218,4 +232,13 @@
 
 @container (max-width: 300px) {
   .row { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container (min-width: 301px) {
+  .row:has(.themeOptions) { grid-template-columns: max-content minmax(0, 1fr); }
+  .themeOptions {
+    justify-self: end;
+    max-width: 20rem;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
