@@ -96,8 +96,11 @@ def test_stamp_link_idempotent_and_precedence():
 
 def test_stamp_link_guards():
     _put("boss")
-    assert not stamp_link("boss", "boss", "assigned")  # 自链
-    assert not stamp_link("nobody", "boss", "assigned")  # 未知 owner
+    assert stamp_link("boss", "boss", "assigned") is False  # 自链
+    assert stamp_link("nobody", "boss", "assigned") is False  # 未知 owner
+    # 两次拒绝都不得留下任何戳：owner 的 meta 没被写入，未知 owner 也没被顺带建出来
+    assert "linked_auto" not in _get("boss")
+    assert _get("nobody") is None
     # 目标不存在允许落戳(戳后目标被删是正常演化,面板给 missing 行可 detach)
     assert stamp_link("boss", "ghost", "assigned")
 

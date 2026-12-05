@@ -1054,7 +1054,11 @@ async def test_stream_refs_survive_prune(wire, isolated_home):
     await rt.run_remote_turn(sess, "hi", "tid-p")
     dropped = art_store_mod.prune_artifacts("default", {"s-prune"})
     assert dropped == 0, f"remote 条目被 prune 误清: dropped={dropped}"
-    assert any(a["ref"] == "/srv/w/x.md" for a in art_store_mod.list_artifacts("default"))
+    items = art_store_mod.list_artifacts("default")
+    # prune 前后条目集合一致：恰好一条、仍是 remote 来源（而非被改写/复制）
+    assert [(a["ref"], a["origin"], a["name"]) for a in items] == [
+        ("/srv/w/x.md", "remote", "x.md"),
+    ], items
 
 
 async def test_persist_exchange_appends_ref_tags(isolated_home):
