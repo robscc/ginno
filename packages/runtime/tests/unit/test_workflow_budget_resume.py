@@ -137,6 +137,17 @@ async def test_continue_inherits_budget():
     assert seen["limit"] == 5 and seen["spent0"] == 3
 
 
-def test_make_agent_budget_rejects_bad_spent() -> None:
+def test_make_agent_budget_rejects_bad_spent(monkeypatch) -> None:
+    """spent 入参为 0 / 负数时都不得污染计数：未配置预算 → limit 0（不设限），
+    spent 保持 0。负数若被原样接受，续跑段的「已用量」会变成负数——后续
+    ``spent > limit`` 判断被推迟，等于预算闸被绕过（issue #7 的另一形态）。
+
+    设置来源钉为「未配置」：limit 的合成优先级是 run 参数 > DSL > 设置，
+    不钉住就取决于同进程先前用例留下的 workflow_max_agent_calls。
+    """
+    monkeypatch.setattr(engine, "workflow_max_agent_calls_setting", lambda: None)
     b = engine._make_agent_budget({}, None, 0)
     assert isinstance(b, AgentCallBudget) and b.limit == 0
+    assert b.spent == 0
+    # 坏的 spent（负数）被钳到 0，而不是原样进入计数器
+    assert engine._make_agent_budget({}, None, -3).spent == 0

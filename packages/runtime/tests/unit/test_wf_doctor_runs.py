@@ -66,9 +66,17 @@ def test_clean_latest_run_is_silent():
 
 
 def test_runs_from_older_versions_are_ignored():
-    runs = [dict(_FAILED_PY, dsl_version=1)]
-    r = run_doctor(_DSL, runs=runs, version=2)
-    assert not _rules(r)
+    # 两条旧版本(dsl_version=1)失败 run：单条就足以触发 latest_failed，
+    # 两条才达到 failure_rate 的窗口下限——两条运行时规则都不得看到旧证据。
+    stale = [dict(_FAILED_PY, id="r0"), dict(_FAILED_PY, id="r1")]
+    assert all(r["dsl_version"] == 1 for r in stale)
+    # 对照：同一批证据在版本匹配时确实会被报出来——下面被忽略是因为版本，
+    # 而不是规则本身没匹配上。
+    assert "python.writes_runtime_mismatch" in _rules(run_doctor(_DSL, runs=stale, version=1))
+    r = run_doctor(_DSL, runs=stale, version=2)
+    # 旧版本 run 对当前定义零贡献：errors 与 warnings 都与「没有任何 run」
+    # 完全一致（只看 errors 会放过「旧失败降级成 warning / 漏进失败率窗口」）。
+    assert r == run_doctor(_DSL), r
 
 
 def test_high_failure_rate_warns():

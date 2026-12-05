@@ -308,19 +308,29 @@ def test_cleanup_expired(isolated_home: Path, monkeypatch):
 
 
 def test_shrink_log(isolated_home: Path, monkeypatch):
+    cap = 1024 * 1024  # log_cap_mb=1
     monkeypatch.setattr(task_store, "config",
                         lambda: {**task_store.DEFAULTS, "log_cap_mb": 1})
     reg_rec = {"id": "t_shrink", "log_bytes": 0, "truncated": False}
     d = task_store.task_dir("t_shrink")
     d.mkdir(parents=True, exist_ok=True)
-    task_store.log_path("t_shrink").write_bytes(b"x" * 100 + b"TAIL-MARKER\n")
-    # 1MB 阈值没到 → 不截
-    assert not task_store.shrink_log_if_needed("t_shrink", reg_rec)
-    # 超 1MB → 截头保尾，TAIL-MARKER 必须还在
-    big = b"x" * (1024 * 1024 + 512) + b"TAIL-MARKER\n"
-    task_store.log_path("t_shrink").write_bytes(big)
-    assert task_store.shrink_log_if_needed("t_shrink", reg_rec)
-    assert reg_rec["truncated"]
+    log = task_store.log_path("t_shrink")
+    # 阈值下 1 字节、且 > cap//2（截断在机械上可行）：负样本必须落在「阈值
+    # 守卫一消失就真的会被截」的区间——太小的文件会因 seek 越界走
+    # except OSError → False，让被删掉的守卫也测得绿。
+    under = b"x" * (cap - 1 - len(b"TAIL-MARKER\n")) + b"TAIL-MARKER\n"
+    assert len(under) == cap - 1
+    log.write_bytes(under)
+    assert task_store.shrink_log_if_needed("t_shrink", reg_rec) is False
+    assert log.read_bytes() == under, "阈值下日志必须逐字节原样保留"
+    assert reg_rec["truncated"] is False
+    # 超 1MB → 截头保尾：体积压回阈值内、尾标记还在、标记如实写回 record
+    big = b"x" * (cap + 512 - len(b"TAIL-MARKER\n")) + b"TAIL-MARKER\n"
+    log.write_bytes(big)
+    assert task_store.shrink_log_if_needed("t_shrink", reg_rec) is True
+    assert reg_rec["truncated"] is True
+    assert log.stat().st_size <= cap, "截断后体积必须回到阈值内"
+    assert reg_rec["log_bytes"] == log.stat().st_size
     assert task_store.read_log_tail("t_shrink", 5)[-1].endswith("TAIL-MARKER")
 
 
