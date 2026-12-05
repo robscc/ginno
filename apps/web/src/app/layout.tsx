@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "@/themes/pixel-desktop/theme.css";
 import { AppShell } from "@/components/shell/AppShell";
 import { I18nProvider } from "@/i18n/provider";
 

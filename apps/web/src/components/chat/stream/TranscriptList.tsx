@@ -411,6 +411,7 @@ export function TranscriptList({
                 className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
               />
               <div
+                data-message-bubble="user"
                 className={`max-w-[78%] rounded-2xl rounded-tr-md border px-4 py-2.5 text-sm leading-relaxed ${
                   m.status === "failed"
                     ? "border-red/40 bg-card2/60 text-muted"

@@ -135,10 +135,45 @@ def test_general_settings_save_only_changes_and_retry_in_place(settings_port):
         page.get_by_role("combobox", name="Language").select_option("zh-CN")
         expect(page.get_by_role("heading", name="通用", exact=True)).to_be_in_viewport()
         expect(page.get_by_role("radio", name="跟随系统")).to_be_checked()
-        for label in ("浅色", "深色"):
+        for label in ("浅色", "深色", "像素桌面"):
             expect(page.get_by_role("radio", name=label, exact=True)).to_have_count(1)
         assert writes[-1] == ("PATCH", {"language": "zh-CN"})
         assert harness._api(settings_port, "GET", _SETTINGS)["language"] == "zh-CN"
+        browser.close()
+
+
+def test_pixel_desktop_theme_persists_and_syncs_workspace(settings_port):
+    from playwright.sync_api import expect, sync_playwright
+
+    origin = f"http://127.0.0.1:{settings_port}"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(color_scheme="dark", locale="en-US")
+        settings = context.new_page()
+        settings.goto(origin + _GENERAL)
+        workspace = context.new_page()
+        workspace.goto(origin)
+        icon = workspace.locator('[data-workspace-pane="sessions"] .lucide-search').first
+        expect(icon).to_be_visible()
+        expect(icon).to_have_css("mask-image", "none")
+
+        pixel = settings.get_by_role("radio", name="Pixel desktop", exact=True)
+        pixel.press("Space")
+        expect(pixel).to_be_checked()
+        expect(workspace.locator("html")).to_have_css("color-scheme", "light")
+        expect(icon).to_have_css("mask-image", re.compile("data:image/svg"))
+        expect(workspace.locator("[data-workspace-brand] img")).to_have_css("content", re.compile("duck.*svg"))
+        tabs = workspace.locator('[data-workspace-pane="details"] [role="tablist"]')
+        last_tab = tabs.get_by_role("tab").last
+        expect(last_tab).to_be_in_viewport(ratio=1)
+        last_tab.click()
+        expect(last_tab).to_have_attribute("aria-selected", "true")
+        settings.reload()
+        expect(pixel).to_be_checked()
+        settings.get_by_role("radio", name="Follow system").press("Space")
+        expect(workspace.locator("html")).to_have_css("color-scheme", "dark")
+        expect(icon).to_have_css("mask-image", "none")
+        expect(workspace.locator("[data-workspace-brand] img")).to_have_css("content", "normal")
         browser.close()
 
 

@@ -95,7 +95,8 @@
       "theme": {
         "system": "Follow system",
         "light": "Light",
-        "dark": "Dark"
+        "dark": "Dark",
+        "pixel-desktop": "Pixel desktop"
       },
       "recovery": {
         "notify": "Notify (default)",

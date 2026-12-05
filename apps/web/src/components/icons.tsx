@@ -71,7 +71,7 @@ function PiMark(props: LucideProps) {
 // 图标，和 apps/web/public/icon.png 的卡通鸭同一形象语言。
 function Duck(props: LucideProps) {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" {...props}>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" data-agent-duck {...props}>
       <title>Ginno</title>
       <path
         fill="currentColor"
