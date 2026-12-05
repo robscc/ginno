@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 from ginno_runtime import paths
@@ -131,6 +134,19 @@ def test_global_copy_with_own_tools_keeps_them(isolated_home):
     assert s.sticky is False
 
 
-def test_builtin_skill_dir_resolves(isolated_home):
+def test_builtin_skill_dir_resolves(isolated_home, tmp_path, monkeypatch):
     d = paths.builtin_skills_dir()
     assert (d / "todo" / "SKILL.md").exists()
+    # dev：解析到包内 skills/builtin（与源码树同一份，不是用户目录）
+    assert d == Path(paths.__file__).resolve().parent / "skills" / "builtin"
+    # 打包：sys._MEIPASS 存在时以它为基（.md 走 spec datas，随包定位）
+    meipass = tmp_path / "Meipass"
+    (meipass / "ginno_runtime" / "skills" / "builtin" / "todo").mkdir(parents=True)
+    (meipass / "ginno_runtime" / "skills" / "builtin" / "todo" / "SKILL.md").write_text(
+        "---\nname: todo\ndescription: BUNDLED\n---\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
+    d = paths.builtin_skills_dir()
+    assert d == meipass / "ginno_runtime" / "skills" / "builtin"
+    s = SkillLoader().get("todo")
+    assert s is not None and s.description == "BUNDLED"

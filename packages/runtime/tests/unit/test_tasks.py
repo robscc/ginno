@@ -229,19 +229,32 @@ def test_healthy_fires_once(isolated_home: Path, monkeypatch):
 
 
 def test_watch_every_events(isolated_home: Path, monkeypatch):
-    calls = _with_inject_recorder(monkeypatch)
+    """every=True：每一轮命中的行都发 watch 事件（label + 行原文随事件投递），
+    不命中的行不发。两次命中间隔 1s（reaper 50ms 一轮）落在不同 drain 轮；
+    默认 15s 节流会把第二次合并掉，掩盖 every 语义——这里把
+    WATCH_MIN_INTERVAL_S 置 0，验证的才是 every 本身（every=False 的实现
+    只会发出第一条）。"""
+    events: list[tuple[str, str]] = []
+
+    def fake_on_task_event(record, kind, *, line="", label=""):
+        events.append((kind, f"{label}|{line}"))
+
+    monkeypatch.setattr(task_inject, "on_task_event", fake_on_task_event)
+    monkeypatch.setattr(registry_mod, "WATCH_MIN_INTERVAL_S", 0.0)
     reg = get_registry()
     rec = reg.spawn(
-        command="echo HIT one; echo HIT two; sleep 5",
+        command="echo HIT one; echo MISS; sleep 1; echo HIT two; sleep 4",
         title="w", cwd=None, origin_session=None, origin_turn=None,
         watch=[{"pattern": "HIT", "label": "hits", "every": True}],
     )
     _reap_until(reg, rec["id"], timeout_s=6)
     reg.stop(rec["id"])
     _reap_until(reg, rec["id"])
-    watch_kinds = [k for _r, k in calls if k == "watch"]
-    # 两条 HIT 命中但 15s 节流合并为首条（WATCH_MIN_INTERVAL_S）
-    assert len(watch_kinds) >= 1
+    assert [(k, v) for k, v in events if k == "watch"] == [
+        ("watch", "hits|HIT one"),
+        ("watch", "hits|HIT two"),
+    ]
+    assert all("MISS" not in v for _k, v in events)
 
 
 # --------------------------------------------------------------------------- #

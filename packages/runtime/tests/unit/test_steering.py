@@ -227,6 +227,11 @@ def test_steer_band_is_not_folded_into_a_context_row(isolated_home):
         ],
         agent_id="dev",
     )
+    # steer 吸收进紧随其后的 assistant 气泡，且是独立的 steer 块、全文可见
+    # ——不是 system/context 行，也不是被折成一段摘要文本。
+    assert [m["role"] for m in ui] == ["user", "assistant"]
+    kinds = [(b["kind"], b["text"]) for b in ui[1]["blocks"]]
+    assert kinds == [("steer", "先跑测试"), ("text", "ok")]
     assert all(m["role"] != "system" for m in ui)
 
 
@@ -796,51 +801,100 @@ def test_steer_recall_removes_unabsorbed_only(isolated_home):
 
 def test_digest_steer_into_channel_session_warns(isolated_home, caplog, monkeypatch):
     """2026-11-06 digest 排查实录：忙的 channel 会话吸收 digest = 呈现盲区
-    （渠道无桌面注入带，事后「查无此物」）——absorbed 时必须 warn 点名。"""
+    （渠道无桌面注入带，事后「查无此物」）——absorbed 时必须 warn 点名
+    会话与 steer。对照组：普通 steer 进 channel 会话、digest 进桌面会话，
+    都不得出这条 warn。"""
+    import asyncio
     import logging
+    from types import SimpleNamespace
 
     from ginno_runtime import server_shared as shared
+    from ginno_runtime.api.stream.stages.streamio import make_steer_absorbed
 
-    caplog.set_level(logging.WARNING, logger="ginno_runtime")
+    caplog.set_level(logging.INFO, logger="ginno_runtime")
     shared._STEER_STASH.clear()
-    shared.steer_enqueue(
-        "chan-1",
-        {
-            "steer_id": "dgt-1",
-            "turn_id": "t-1",
-            "text": "[digest] body",
-            "injected_at": 0,
-            "extra_kwargs": {"ginno_worker_msg": {"kind": "digest", "sent_at": 0}},
-        },
-    )
-    shared._SESSIONS["chan-1"] = {"id": "chan-1", "type": "channel"}
-    # 直接调用吸收回调（engine._stream_graph 内部闭包的等价逻辑走这条 stash）
-    from ginno_runtime.worker_bus.watch import DIGEST_MIN_INTERVAL_S  # noqa: F401
+    shared._STEER_INFLIGHT.clear()
 
-    # 模拟 _steer_absorbed 的 warn 判据（channel + digest → warn）
-    entries = shared._STEER_STASH.pop("chan-1") or []
-    for e in entries:
-        wmsg = (e.get("extra_kwargs") or {}).get("ginno_worker_msg")
-        if isinstance(wmsg, dict) and wmsg.get("kind") == "digest":
-            srow = shared._SESSIONS.get("chan-1") or {}
-            if str(srow.get("type") or "").startswith("channel"):
-                logging.getLogger("ginno_runtime").warning(
-                    "digest_absorbed_into_channel_session session=%s steer=%s",
-                    "chan-1", e.get("steer_id"),
-                )
-    assert any(
-        "digest_absorbed_into_channel_session" in r.message for r in caplog.records
-    )
-    shared._SESSIONS.pop("chan-1", None)
+    def _absorb(session_id: str, entries: list[dict]) -> list:
+        """驱动真实吸收回调（stages/run.py 注入 config 的同一闭包）。"""
+        sent: list = []
+        ctx = SimpleNamespace(
+            session_id=session_id, turn_id="t-1", _steer_user_arrived=False,
+        )
+
+        async def _flush():
+            return None
+
+        async def _safe_send(payload):
+            sent.append(payload)
+
+        ctx._coal = SimpleNamespace(flush=_flush)
+        ctx.safe_send = _safe_send
+        ctx.emit = lambda ev, data: (ev, data)
+
+        async def _drive():
+            await make_steer_absorbed(ctx)(entries)
+
+        asyncio.run(_drive())
+        return sent
+
+    digest_entry = {
+        "steer_id": "dgt-1",
+        "turn_id": "t-1",
+        "text": "[digest] body",
+        "injected_at": 0,
+        "extra_kwargs": {"ginno_worker_msg": {"kind": "digest", "sent_at": 0}},
+    }
+    plain_entry = {"steer_id": "st-9", "turn_id": "t-1", "text": "继续", "injected_at": 0}
+
+    def _digest_warns() -> list[logging.LogRecord]:
+        return [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING
+            and "digest_absorbed_into_channel_session" in r.getMessage()
+        ]
+
+    # ① channel 会话 + digest → 恰好一条 warn，点名 session 与 steer
+    shared._SESSIONS["chan-1"] = {"id": "chan-1", "type": "channel"}
+    try:
+        sent = _absorb("chan-1", [digest_entry])
+        warns = _digest_warns()
+        assert len(warns) == 1, [r.getMessage() for r in caplog.records]
+        assert "session=chan-1" in warns[0].getMessage()
+        assert "steer=dgt-1" in warns[0].getMessage()
+        # 吸收回调的其余契约照常：inflight 登记 + steer.absorbed 事件带原文
+        assert shared._STEER_INFLIGHT["chan-1"] == [digest_entry]
+        assert [p[0] for p in sent] == ["steer.absorbed"]
+        assert sent[0][1]["steer_id"] == "dgt-1" and sent[0][1]["text"] == "[digest] body"
+
+        # ② 对照：普通用户 steer 吸收进 channel 会话 —— 不出 digest warn
+        caplog.clear()
+        _absorb("chan-1", [plain_entry])
+        assert _digest_warns() == []
+
+        # ③ 对照：digest 吸收进桌面会话 —— 不出 warn
+        caplog.clear()
+        shared._SESSIONS["desk-1"] = {"id": "desk-1", "type": "chat"}
+        try:
+            _absorb("desk-1", [digest_entry])
+            assert _digest_warns() == []
+        finally:
+            shared._SESSIONS.pop("desk-1", None)
+    finally:
+        shared._SESSIONS.pop("chan-1", None)
+        shared._STEER_INFLIGHT.clear()
 
 
 def test_digest_channel_legacy_binding_injects_desktop(isolated_home, caplog, monkeypatch):
     """digest 分流语义（2026-11-06 用户拍板"1"）：channel 绑定残留的订阅方
-    收到 digest 时注入桌面会话（不静默分流到渠道）——日志必须显式声明。"""
+    收到 digest 时注入桌面会话（不静默分流到渠道）——结果必须真的进了该
+    会话的 steer 队列（带 ginno_subagent_result 戳），且日志声明去向。"""
+    import asyncio
     import logging
 
     from ginno_runtime import server_shared as shared
     from ginno_runtime.subagent_scheduler import runner as _runner
+    from ginno_runtime.subagent_scheduler.runner import _inject_result
 
     _NS = _runner._NS
 
@@ -851,12 +905,13 @@ def test_digest_channel_legacy_binding_injects_desktop(isolated_home, caplog, mo
         _NS, "_find_meta",
         lambda sid: ({"id": sid, "type": "channel", "title": "企微 fork"}, "default"),
     )
+    monkeypatch.setattr(_NS, "_is_subagent", lambda meta: False)
     _NS._TURN_TASKS.pop("sub-chan", None)
     _NS._RUNNING_TURNS.pop("sub-chan", None)
-    from ginno_runtime.subagent_scheduler.runner import _inject_result
-
-    import asyncio
-
+    _NS._PENDING_INJECTIONS.pop("sub-chan", None)
+    shared._STEER_STASH.pop("sub-chan", None)
+    # 父 turn 在跑 → 走 steer 注入路径（而非 idle 的 coalesce）
+    _NS._RUNNING_TURNS["sub-chan"] = "turn-live"
     loop = asyncio.new_event_loop()  # 前面测试可能关掉主线程 loop（TestClient）
     try:
         asyncio.set_event_loop(loop)
@@ -866,8 +921,18 @@ def test_digest_channel_legacy_binding_injects_desktop(isolated_home, caplog, mo
     finally:
         loop.close()
         asyncio.set_event_loop(None)
+        queued = list(shared._STEER_STASH.get("sub-chan") or [])
+        _NS._RUNNING_TURNS.pop("sub-chan", None)
+        shared._STEER_STASH.pop("sub-chan", None)
     assert any(
-        "channeled session, injecting desktop" in r.message for r in caplog.records
-    )
-    # 桌面路径：idle 订阅方 → coalesce 注入（spawn_bg flush 消费 pending，
-    # 不进渠道）——pending 已被正确消费，断言落在日志声明上。
+        "channeled session, injecting desktop" in r.getMessage() and "sub-chan" in r.getMessage()
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+    # 去向：桌面会话的 steer 队列，恰好一条，带来源子会话戳与当前 turn id
+    assert len(queued) == 1
+    assert queued[0]["text"] == "[digest] body"
+    assert queued[0]["turn_id"] == "turn-live"
+    assert queued[0]["extra_kwargs"]["ginno_subagent_result"] == "target-1"
+    assert str(queued[0]["steer_id"]).startswith("subagent-target-1-")
+    # 没走 idle 的合并队列
+    assert "sub-chan" not in _NS._PENDING_INJECTIONS

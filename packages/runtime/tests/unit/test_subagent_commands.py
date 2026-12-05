@@ -214,8 +214,16 @@ async def test_decompose_tolerates_prefill_echo_and_fences(isolated_home, monkey
     monkeypatch.setattr(
         "ginno_runtime.models.build_model", lambda *a, **k: _text_model(raw)
     )
-    await _subagent_async_handler(SLUG, _main_session("S2"), "拆分 任务")
-    assert plan_mod.get_pending_plan("S2") is not None
+    reply = await _subagent_async_handler(SLUG, _main_session("S2"), "拆分 任务")
+    assert reply.startswith("Split plan"), reply
+    pending = plan_mod.get_pending_plan("S2")
+    assert pending is not None
+    assert pending["task"] == "任务"
+    # 容错只剥壳（fence / prefill 回显），内容逐字保留：goal 与 reason 都在
+    assert [st["goal"] for st in pending["subtasks"]] == [st["goal"] for st in _VALID]
+    assert [st["reason"] for st in pending["subtasks"]] == [st["reason"] for st in _VALID]
+    assert pending["subtasks"][0]["constraints"] == "只读"
+    assert pending["subtasks"][0]["acceptance"] == "给出选型结论"
 
 
 @pytest.mark.parametrize(
