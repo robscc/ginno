@@ -4,6 +4,7 @@ import json
 from urllib.parse import urlsplit
 
 import pytest
+import test_packaged_ui_tasks_overview as harness
 from playwright.sync_api import expect
 from test_packaged_ui_transcript_event_rows import (
     app as app,
@@ -169,3 +170,24 @@ def test_narrow_details_and_settings_use_the_full_content_width(app):
     expect(page).to_have_url(f"http://127.0.0.1:{port}/settings/diagnostics")
     expect(groups).to_have_value("diagnostics")
     assert page.locator("main").evaluate("el => el.scrollWidth === el.clientWidth")
+
+
+def test_activity_counts_fit_in_the_compact_tab_strip(app):
+    page, port, sid = app
+    _set_width(page, 1440)
+    _skin(page, running=280)
+    harness._api(port, "POST", "/api/schedule/tasks", {
+        "name": "Compact activity badge fixture",
+        "target": {"type": "prompt", "prompt": "hi"},
+        "schedule": {"kind": "interval", "minutes": 60},
+    })
+    open_session(page, port, sid)
+    details = page.locator(_DETAILS)
+    running = details.get_by_role("tab", name="Running", exact=False)
+    running.click()
+    expect(details).to_have_css("width", "280px")
+    badge = running.get_by_text("Scheduled 1", exact=True)
+    expect(badge).to_be_visible()
+    assert badge.evaluate("el => el.scrollWidth === el.clientWidth")
+    expect(details.get_by_role("button", name="More panels")).to_be_visible()
+    assert details.locator(":scope > div").first.evaluate("el => el.scrollWidth === el.clientWidth")
