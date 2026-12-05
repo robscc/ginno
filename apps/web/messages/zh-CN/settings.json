@@ -95,7 +95,8 @@
       "theme": {
         "system": "跟随系统",
         "light": "浅色",
-        "dark": "深色"
+        "dark": "深色",
+        "pixel-desktop": "像素桌面"
       },
       "recovery": {
         "notify": "通知（默认）",

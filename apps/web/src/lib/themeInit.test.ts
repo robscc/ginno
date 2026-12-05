@@ -65,6 +65,22 @@ describe("theme preference", () => {
     expect(classes.has("light")).toBe(false);
   });
 
+  it("restores the pixel skin, keeps its light palette and removes it when switching", () => {
+    storage.set(THEME_KEY, "pixel-desktop");
+    stop = watchTheme();
+    expect(classes).toEqual(new Set(["light", "pixel-desktop"]));
+    systemTheme(true);
+    systemTheme(false);
+    expect(classes).toEqual(new Set(["light", "pixel-desktop"]));
+    setThemePreference("light");
+    expect(classes).toEqual(new Set(["light"]));
+    setThemePreference("pixel-desktop");
+    expect(storage.get(THEME_KEY)).toBe("pixel-desktop");
+    storage.set(THEME_KEY, "system");
+    storageChanged();
+    expect(classes.size).toBe(0);
+  });
+
   it("syncs changes from another window and stops listening on cleanup", () => {
     stop = watchTheme();
     setThemePreference("dark");

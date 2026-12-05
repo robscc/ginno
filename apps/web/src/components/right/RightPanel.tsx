@@ -90,7 +90,7 @@ export function RightPanel() {
         }}
         onReset={() => setRightPanelWidth(PANEL_WIDTH_DEFAULT)}
       />
-      <aside className="relative flex shrink-0 flex-col border-l border-line bg-panel" style={{ width }}>
+      <aside data-workspace-pane="details" className="relative flex shrink-0 flex-col border-l border-line bg-panel" style={{ width }}>
         <div className="flex items-center gap-0.5 border-b border-line px-2 py-2.5">
           <div role="tablist" aria-label={tn("name")} className="flex min-w-0 flex-1 items-center gap-0.5">
             {g.visibleRightTabs.map((id) => {

@@ -66,7 +66,7 @@ export function SidebarHeader({
       {/* brand：右侧挂 dev bundle 徽标 + 热切换入口按钮（devswap-progress-design
           §5）——dev-swap 进度/确认卡已迁 AppShell 右下角统一容器（notice-
           unification §4）；非 dev bundle 时各自渲染 null 不占位；flex-wrap 兜窄侧栏。 */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pb-2 pt-4">
+      <div data-workspace-brand className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pb-2 pt-4">
         {/* 鸭子 logo 恢复（2026-11-09 用户要求；侧栏已由 w-64 加宽到 w-72
             给品牌行留位）。 */}
         <img src="/icon.png" alt="" className="h-7 w-7 shrink-0" />

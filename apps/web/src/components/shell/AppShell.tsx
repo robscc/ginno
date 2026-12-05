@@ -51,6 +51,7 @@ const GROUP_VIEW_KEY = "ginno-sidebar-group-view";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  useEffect(watchTheme, []);
   if (pathname === DELEGATED_VIEW) return <>{children}</>;
   return <GinnoProvider><WorkspaceShell>{children}</WorkspaceShell></GinnoProvider>;
 }
@@ -290,8 +291,6 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     if (pathname !== "/") router.push("/");
   };
   const onNewSession = goHome;
-
-  useEffect(watchTheme, []);
 
   useEffect(() => {
     applyFontPrefs(readFontPrefs());
@@ -643,7 +642,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   if (pathname === "/pin") return <>{children}</>;
 
   return (
-    <div className={`relative flex h-screen w-full overflow-hidden bg-base text-txt ${onWorkspace ? "max-sm:pt-14" : ""}`}>
+    <div data-workspace-shell className={`relative flex h-screen w-full overflow-hidden bg-base text-txt ${onWorkspace ? "max-sm:pt-14" : ""}`}>
       {onWorkspace && <nav aria-label={t("workspacePane.label")}
         className="absolute inset-x-0 top-0 flex h-14 items-center gap-2 border-b border-line bg-panel px-2 sm:hidden">
         {(["sessions", "chat", "details"] as const).map((pane) => <button key={pane} type="button"
@@ -653,7 +652,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </button>)}
       </nav>}
       {/* left nav */}
-      <aside className={`flex w-72 shrink-0 select-none flex-col border-r border-line bg-panel ${onWorkspace
+      <aside data-workspace-pane="sessions" className={`flex w-72 shrink-0 select-none flex-col border-r border-line bg-panel ${onWorkspace
         ? narrowPane === "sessions" ? "max-sm:w-full" : "max-sm:hidden"
         : ""}`}>
         <SidebarHeader
@@ -763,7 +762,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             打开 run 视图时同样用 hidden（不卸载）——会话流的 WS/草稿等 ref 状态
             在回看运行期间保持存活。 */}
         <div className={`flex min-w-0 flex-1 ${onWorkspace ? "" : "hidden"}`}>
-          <div className={`flex min-w-0 flex-1 flex-col ${g.activeRunId || g.activeScheduleRunId ? "hidden" : ""} ${narrowPane === "details" ? "max-sm:hidden" : ""}`}>
+          <div data-workspace-pane="chat" className={`flex min-w-0 flex-1 flex-col ${g.activeRunId || g.activeScheduleRunId ? "hidden" : ""} ${narrowPane === "details" ? "max-sm:hidden" : ""}`}>
             {runtimeStale && (
               <div className="flex items-center gap-2 border-b border-red/40 bg-red/[0.04] px-4 py-2 text-xs">
                 <span className="selectable font-medium text-red">{t("runtimeStale.title")}</span>

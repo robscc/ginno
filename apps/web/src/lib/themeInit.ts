@@ -2,7 +2,8 @@ export const THEME_KEY = "ginno-theme";
 const SYSTEM_THEME_QUERY = "(prefers-color-scheme: light)";
 
 export type Theme = "light" | "dark";
-export type ThemePreference = "system" | Theme;
+export const THEME_OPTIONS = ["system", "light", "dark", "pixel-desktop"] as const;
+export type ThemePreference = (typeof THEME_OPTIONS)[number];
 
 const listeners = new Set<() => void>();
 let sessionPreference: ThemePreference | undefined;
@@ -11,7 +12,7 @@ export function readThemePreference(): ThemePreference {
   if (sessionPreference !== undefined) return sessionPreference;
   try {
     const stored = localStorage.getItem(THEME_KEY);
-    if (stored === "light" || stored === "dark") return stored;
+    if (stored === "light" || stored === "dark" || stored === "pixel-desktop") return stored;
   } catch {
     // The system preference is still available when storage is disabled.
   }
@@ -19,6 +20,7 @@ export function readThemePreference(): ThemePreference {
 }
 
 export function resolveTheme(preference: ThemePreference, prefersLight: boolean): Theme {
+  if (preference === "pixel-desktop") return "light";
   if (preference !== "system") return preference;
   return prefersLight ? "light" : "dark";
 }
@@ -46,8 +48,11 @@ export function watchTheme(): () => void {
     // Default to dark if the WebView cannot report its preference.
   }
   const apply = () => {
-    const theme = resolveTheme(readThemePreference(), media?.matches ?? false);
-    document.documentElement.classList.toggle("light", theme === "light");
+    const preference = readThemePreference();
+    const theme = resolveTheme(preference, media?.matches ?? false);
+    const classes = document.documentElement.classList;
+    classes.toggle("light", theme === "light");
+    classes.toggle("pixel-desktop", preference === "pixel-desktop");
   };
   const syncStorage = (event: StorageEvent) => {
     if (event.key !== THEME_KEY && event.key !== null) return;
