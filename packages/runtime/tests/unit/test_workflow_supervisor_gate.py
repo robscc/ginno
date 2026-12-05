@@ -97,7 +97,9 @@ def test_reserved_suffix_rejected():
         "nodes": [{"id": "x__sup", "type": "llm", "prompt": "a"}],
         "edges": [],
     })
-    assert any("__sup" in e for e in errs)
+    # Exactly one error, and it must say WHY (reserved for compiler-synthesized
+    # gates) rather than e.g. "unknown type".
+    assert errs == ["node 'x__sup' id must not end with '__sup' (reserved)"]
 
 
 def test_supervisor_config_validation():
@@ -108,6 +110,18 @@ def test_supervisor_config_validation():
         "supervisor": {"enabled": True, "mode": "human", "retry_limit": 0,
                        "confidence_min": 1.5, "checkpoints": {"after_nodes": "s1"}},
     })
-    assert any("retry_limit" in e for e in bad)
-    assert any("confidence_min" in e for e in bad)
-    assert any("after_nodes" in e for e in bad)
+    # Each bad field yields exactly its own message (no duplicates, no
+    # missing one); a valid config stays silent.
+    assert sorted(bad) == sorted([
+        "supervisor.checkpoints.after_nodes must be a list of node ids",
+        "supervisor.retry_limit must be an integer >= 1",
+        "supervisor.confidence_min must be a number in 0..1",
+    ])
+    good = wf_dsl.validate_dsl({
+        "entry": "s1",
+        "nodes": [{"id": "s1", "type": "llm", "prompt": "a"}],
+        "edges": [],
+        "supervisor": {"enabled": True, "mode": "human", "retry_limit": 2,
+                       "confidence_min": 0.5, "checkpoints": {"after_nodes": ["s1"]}},
+    })
+    assert good == []

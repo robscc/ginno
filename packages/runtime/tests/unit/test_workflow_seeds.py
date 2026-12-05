@@ -11,12 +11,16 @@ pytestmark = pytest.mark.unit
 
 
 def test_all_seeds_have_valid_dsl():
+    checked = []
     for wf in _SEED:
         d = wf.get("dsl")
         if not d:
             continue
+        checked.append(wf["id"])
         errs = wf_dsl.validate_dsl(wf_dsl.normalize_dsl(dict(d)))
         assert not errs, (wf["id"], errs)
+    # Guard against a vacuous pass (every seed silently losing its DSL).
+    assert "wiki-compile" in checked
 
 
 def test_wiki_compile_pipeline_shape():

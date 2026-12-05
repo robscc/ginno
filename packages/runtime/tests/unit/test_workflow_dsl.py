@@ -24,35 +24,34 @@ def test_validate_accepts_valid_dsl():
 def test_validate_missing_entry():
     d = dsl.normalize_dsl(_valid())
     d["entry"] = "zzz"
-    errs = dsl.validate_dsl(d)
-    assert any("entry" in e for e in errs)
+    # Exactly one error, naming the dangling entry: a validator that reports
+    # nothing, blames another field, or floods unrelated errors all fail.
+    assert dsl.validate_dsl(d) == ["entry 'zzz' is not a node id"]
 
 
 def test_validate_unknown_edge_endpoint():
     d = dsl.normalize_dsl(_valid())
-    d["edges"].append({"from": "a", "to": "ghost"})
-    errs = dsl.validate_dsl(d)
-    assert any("ghost" in e for e in errs)
+    d["edges"].append({"from": "b", "to": "ghost"})  # b had no out-edge: no multi-edge noise
+    assert dsl.validate_dsl(d) == ["edges[1].to 'ghost' unknown"]
 
 
 def test_validate_branch_needs_cases_or_default():
     d = dsl.normalize_dsl(_valid())
     d["nodes"].append({"id": "br", "type": "branch"})
-    assert any("branch 'br'" in e for e in dsl.validate_dsl(d))
+    assert dsl.validate_dsl(d) == ["branch 'br' needs cases or default"]
 
 
 def test_validate_loop_needs_max_iters_and_body():
     d = dsl.normalize_dsl(_valid())
     d["nodes"].append({"id": "lp", "type": "loop", "over": "context.x"})
-    errs = dsl.validate_dsl(d)
-    assert any("loop 'lp'" in e and "body" in e for e in errs)
-    assert any("loop 'lp'" in e and "max_iters" in e for e in errs)
+    assert dsl.validate_dsl(d) == ["loop 'lp' needs body", "loop 'lp' needs max_iters >= 1"]
 
 
 def test_validate_subflow_rejected_in_v1():
     d = dsl.normalize_dsl(_valid())
     d["nodes"].append({"id": "sf", "type": "subflow"})
-    assert any("subflow" in e for e in dsl.validate_dsl(d))
+    # Not "unknown type": the type is recognised and explicitly deferred to v2.
+    assert dsl.validate_dsl(d) == ["node 'sf' type 'subflow' is not supported until v2"]
 
 
 def test_legacy_steps_to_dsl_builds_linear_chain():

@@ -21,20 +21,30 @@ def _dsl():
     }
 
 
-def test_compile_builds_graph_for_step_and_branch():
+async def test_compile_builds_graph_for_step_and_branch():
     d = dict(_dsl())
     d["nodes"].append(
         {"id": "br", "type": "branch", "cases": [{"when": "context.x", "then": "b"}], "default": "b"}
     )
+    d["edges"] = [{"from": "a", "to": "br"}]
     # branch routes via cases/default — NO explicit edge from br
-    g = compiler.compile_workflow(d, ScriptedChatModel(scripts=[script(text="ok")]), [], {"run_id": "r", "events": []})
-    assert g is not None
+    g = compiler.compile_workflow(d, ScriptedChatModel(scripts=[script(text="ok")] * 2), [], {"run_id": "r", "events": []})
+    assert _nodes_of(g) == {"a", "b", "br"}
+    # br's out-edges are CONDITIONAL (routes via cases/default + the
+    # implicit END branch), never a plain edge.
+    assert _edges_of(g) == {("__start__", "a"), ("a", "br"), ("br", "b"), ("br", "__end__"), ("b", "__end__")}
+    # Running it proves the branch wiring: the structural (non-edge) route
+    # from br reaches b — context.x is unset, so the default is taken.
+    state = await _run(g)
+    assert _visits(state) == ["a", "br", "b"]
+    assert _route_taken(state, "br") == "b"
 
 
-def test_compile_loop_with_structural_routing():
+async def test_compile_loop_with_structural_routing():
     d = {
         "name": "w",
         "entry": "a",
+        "context": {"initial": {"items": ["x", "y"]}},
         "nodes": [
             {"id": "a", "type": "step", "goal": "first"},
             {"id": "lp", "type": "loop", "over": "context.items", "as": "it", "body": "body", "max_iters": 5},
@@ -43,9 +53,46 @@ def test_compile_loop_with_structural_routing():
         "edges": [{"from": "a", "to": "lp"}],  # body->lp is synthesized, not declared
     }
     g = compiler.compile_workflow(
-        d, ScriptedChatModel(scripts=[script(text="ok")]), [], {"run_id": "r", "events": []}
+        d, ScriptedChatModel(scripts=[script(text="ok")] * 4), [], {"run_id": "r", "events": []}
     )
-    assert g is not None
+    assert _nodes_of(g) == {"a", "lp", "body"}
+    assert _edges_of(g) == {
+        ("__start__", "a"), ("a", "lp"),
+        ("lp", "body"), ("body", "lp"),  # synthesized round trip
+        ("lp", "__end__"),               # the loop's exit route
+    }
+    # Two items → body runs exactly twice, then the loop head exits to END
+    # (a missing back-edge would run the body 0×; a missing exit would hang).
+    state = await _run(g, {"items": ["x", "y"]})
+    assert _visits(state) == ["a", "lp", "body", "lp", "body", "lp"]
+    assert state["loop_iters"]["lp"]["done"] is True
+    assert state["loop_iters"]["lp"]["index"] == 2
+
+
+def _nodes_of(g) -> set:
+    return {n.id for n in g.get_graph().nodes.values()
+            if n.id not in ("__start__", "__end__")}
+
+
+def _edges_of(g) -> set:
+    return {(e.source, e.target) for e in g.get_graph().edges}
+
+
+async def _run(g, context: dict | None = None) -> dict:
+    return await g.ainvoke(
+        {"context": context or {}, "context_meta": {}, "results": {}, "loop_iters": {},
+         "loop_vars": {}, "events": [], "inputs": {}, "outputs": {}},
+        {"recursion_limit": 50},
+    )
+
+
+def _visits(state: dict) -> list:
+    return [e["node_id"] for e in state["events"] if e.get("kind") == "node_enter"]
+
+
+def _route_taken(state: dict, node_id: str):
+    return next(e["route"] for e in state["events"]
+                if e.get("kind") == "node_exit" and e["node_id"] == node_id)
 
 
 def test_validate_loop_explicit_edge_rules():

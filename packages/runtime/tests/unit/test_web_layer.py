@@ -147,8 +147,11 @@ def test_openable_host_never_dns_probes(monkeypatch):
         raise AssertionError("open-external must not resolve DNS")
 
     monkeypatch.setattr(fetch.socket, "getaddrinfo", _no_dns)
-    assert fetch._assert_openable_host("https://github.com/robscc/sopflow")
-    assert fetch._assert_openable_host("http://198.18.0.21.example.org/x")  # 域名不是 IP
+    # The guard's return value IS what /api/open-external hands to the OS —
+    # it must be the caller's URL unchanged (not a rewritten/normalized one).
+    for url in ("https://github.com/robscc/sopflow",
+                "http://198.18.0.21.example.org/x"):  # 域名不是 IP
+        assert fetch._assert_openable_host(url) == url
 
 
 @pytest.mark.parametrize(
@@ -224,8 +227,17 @@ def test_web_search_error_contract(isolated_home, monkeypatch):
     monkeypatch.setattr(web_tools, "engine_search", boom)
     tools = web_tools.build_web_tools("s2")
     ws = next(t for t in tools if t.name == "web_search")
+    cit.begin_turn_sources("s2")
     out = ws.invoke({"query": "x"})
-    assert out.startswith("[error]")
+    # One "[error]" prefix is not enough: the contract is that an engine
+    # failure surfaces the engine's own message (not the generic
+    # "<TypeName>: ..." form reserved for unexpected exceptions), registers
+    # no citation source, and does not count as a completed search.
+    assert out.startswith("[error] Web search failed: ")
+    assert "引擎挂了" in out
+    assert "EngineError" not in out
+    assert cit.peek_turn_sources("s2") == []
+    assert not web_usage.web_usage_path().exists()
 
 
 def test_web_fetch_upgrades_source(isolated_home, monkeypatch):
@@ -248,13 +260,24 @@ def test_web_fetch_upgrades_source(isolated_home, monkeypatch):
     assert data["domains"]["e.com"]["fetched"] == 1
 
 
-def test_web_fetch_private_rejected(isolated_home):
+def test_web_fetch_private_rejected(isolated_home, monkeypatch):
     from ginno_runtime.tools import web_tools
 
     tools = web_tools.build_web_tools("s3")
     wf = next(t for t in tools if t.name == "web_fetch")
+
+    def _no_socket(*a, **k):  # pragma: no cover — must never be reached
+        raise AssertionError("web_fetch must refuse a private IP before opening a socket")
+
+    monkeypatch.setattr(fetch.socket, "socket", _no_socket)
+    cit.begin_turn_sources("s3")
     out = wf.invoke({"url": "http://192.168.1.10/"})
-    assert out.startswith("[error]")
+    # Guard rejection (FetchError → "Fetch failed: <msg>", naming the address),
+    # not a transport-level "[error] Fetch failed: <TypeName>: ...".
+    assert out.startswith("[error] Fetch failed: ")
+    assert "192.168.1.10" in out and "AssertionError" not in out
+    assert cit.peek_turn_sources("s3") == []
+    assert not web_usage.web_usage_path().exists()
 
 
 # ----------------------------- web usage ----------------------------- #
