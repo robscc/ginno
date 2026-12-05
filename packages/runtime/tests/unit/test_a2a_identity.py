@@ -11,6 +11,7 @@ import base64
 import hashlib
 import ssl
 import stat
+import time
 
 import pytest
 from cryptography import x509
@@ -101,11 +102,58 @@ def test_private_key_file_is_0600(tmp_path):
     assert stat.S_IMODE(cert_path.stat().st_mode) == 0o644
 
 
-def test_ssl_context_loads_cert_chain(tmp_path):
+def _handshake_loopback(server_ctx: ssl.SSLContext, client_ctx: ssl.SSLContext):
+    """用 MemoryBIO 做一次真实的 TLS 握手（零端口、零网络、零线程），返回客户端视图。
+
+    两端都是非阻塞的：谁报 SSLWantReadError 就先把对面的输出泵给它。
+    """
+    s_in, s_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    server = server_ctx.wrap_bio(s_in, s_out, server_side=True)
+    c_in, c_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = client_ctx.wrap_bio(c_in, c_out, server_hostname="ginno.local")
+    server_done = client_done = False
+    for _ in range(200):
+        while c_out.pending:
+            s_in.write(c_out.read())
+        while s_out.pending:
+            c_in.write(s_out.read())
+        if not server_done:
+            try:
+                server.do_handshake()
+                server_done = True
+            except ssl.SSLWantReadError:
+                pass
+        if not client_done:
+            try:
+                client.do_handshake()
+                client_done = True
+            except ssl.SSLWantReadError:
+                pass
+        if server_done and client_done:
+            return client
+        time.sleep(0.005)
+    pytest.fail("TLS 握手未完成")
+
+
+def test_ssl_context_loads_saved_chain_and_serves_that_cert(tmp_path):
+    """保护行为：save_identity 落盘的证书+私钥能被 stdlib ssl 当作服务端链加载，
+    且握手时呈现给对端的正是这份证书（指纹与内存中 identity 一致）。"""
+    original = _gen()
     cert_path, key_path = _paths(tmp_path)
-    ident.save_identity(_gen(), cert_path=cert_path, key_path=key_path)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(str(cert_path), str(key_path))  # must not raise
+    ident.save_identity(original, cert_path=cert_path, key_path=key_path)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(str(cert_path), str(key_path))
+
+    client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_ctx.check_hostname = False  # 只验链与身份，SAN 匹配另有用例
+    client_ctx.verify_mode = ssl.CERT_REQUIRED
+    client_ctx.load_verify_locations(cafile=str(cert_path))  # 自签 → 自身即信任锚
+    client = _handshake_loopback(server_ctx, client_ctx)
+
+    der = client.getpeercert(binary_form=True)
+    expected_der = original.certificate.public_bytes(serialization.Encoding.DER)
+    assert der == expected_der
+    assert ident.fingerprint(der) == original.fingerprint
 
 
 def test_key_is_ecdsa_p256():

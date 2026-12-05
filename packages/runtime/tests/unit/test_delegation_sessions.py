@@ -7,7 +7,11 @@ from types import SimpleNamespace
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from ginno_runtime.checkpointer import FileCheckpointer
-from ginno_runtime.delegation_sessions import _ir_to_messages, record_delegation
+from ginno_runtime.delegation_sessions import (
+    _ir_to_messages,
+    create_delegation,
+    record_delegation,
+)
 from ginno_runtime.session_meta import _session_meta_list
 from ginno_runtime.tools.external_agents.base import DelegationResult
 
@@ -213,13 +217,27 @@ def test_reap_orphan_cli_identity_gate(monkeypatch):
 
 
 def test_register_delegation_persists_pid():
-    from ginno_runtime.tools.external_agent import _register_delegation_proc
+    """保护行为：登记委托进程时 (a) 运行期注册表记下 session_id+proc，
+    (b) pid 落到该 delegation 子会话的 meta（重启后对账孤儿 CLI 的依据），
+    (c) 无 did 时不抛，也绝不把 pid 写进任何会话 meta。"""
+    from ginno_runtime.tools import external_agent as ea
 
-    _register_delegation_proc(
-        "did-1", "parent-1", SimpleNamespace(pid=777), project_slug="default"
+    proc = SimpleNamespace(pid=777)
+    did = create_delegation("parent-1", "default", "pi", "edit", "跑一下", "/tmp")
+    ea._register_delegation_proc(did, "parent-1", proc, project_slug="default")
+
+    assert ea._ACTIVE_DELEGATIONS[did] == {"session_id": "parent-1", "proc": proc}
+    entry = next(m for m in _session_meta_list("default") if m["id"] == did)
+    assert entry["pid"] == 777
+    assert entry["type"] == "delegation"
+
+    # 无 did：不抛、不新建会话、不凭空写出 pid
+    before = {m["id"] for m in _session_meta_list("default")}
+    ea._register_delegation_proc(
+        "", "parent-1", SimpleNamespace(pid=778), project_slug="default"
     )
-    # 无对应 delegation meta 时静默不抛（簿记绝不影响运行）
-    _register_delegation_proc("", "parent-1", SimpleNamespace(pid=778))
+    assert {m["id"] for m in _session_meta_list("default")} == before
+    assert not any(m.get("pid") == 778 for m in _session_meta_list("default"))
 
 
 # ---- dsh（2026-10-25）：CLI 映射 + Electron 进程名身份提示 ----

@@ -426,12 +426,23 @@ async def test_terminate_group_kills_parent_and_children(tmp_path):
             await inbound_exec._terminate_group(proc)
 
 
-async def test_terminate_group_idempotent_on_dead_process(tmp_path):
+async def test_terminate_group_idempotent_on_dead_process(monkeypatch):
+    """保护行为：进程已退出 → _terminate_group 静默返回且**不发任何信号**。
+
+    pid 退出后可能被系统复用；对已死 proc 仍 killpg 会误杀无关进程组。
+    """
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-c", "pass", start_new_session=True,
     )
     await proc.wait()
-    await inbound_exec._terminate_group(proc)  # 已退 → 静默幂等，不抛
+    returncode = proc.returncode
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(inbound_exec.os, "killpg", lambda pgid, sig: signals.append((pgid, sig)))
+
+    await asyncio.wait_for(inbound_exec._terminate_group(proc), timeout=5)
+
+    assert signals == [], f"对已退出的进程发了信号: {signals}"
+    assert proc.returncode == returncode
 
 
 # ── 权限放行面按 trust 派生（2026-11-16 修 headless 死锁）──────────────────
