@@ -177,8 +177,12 @@ def test_pixel_desktop_theme_persists_and_syncs_workspace(settings_port):
         browser.close()
 
 
-@pytest.mark.parametrize("width,height", [(1200, 800), (900, 600)])
-def test_theme_section_navigation_and_permissions(settings_port, width, height):
+@pytest.mark.parametrize("width,height,monospace", [
+    pytest.param(1200, 800, False, id="1200-800"),
+    pytest.param(900, 600, False, id="900-600"),
+    pytest.param(900, 600, True, id="900-600-monospace"),
+])
+def test_theme_section_navigation_and_permissions(settings_port, width, height, monospace):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
@@ -188,6 +192,8 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height):
             invoke: async (command) => command === 'ginno_autostart_is_enabled',
             transformCallback: () => 1,
         };""")
+        if monospace:
+            page.add_init_script("""localStorage.setItem('ginno-font-prefs', '{"family":"mono","size":"medium"}');""")
         page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}")
         main_nav = page.get_by_role("button", name="General", exact=True)
         expect(main_nav).to_have_attribute("aria-current", "page")

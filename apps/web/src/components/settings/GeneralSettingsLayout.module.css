@@ -224,7 +224,8 @@
   .page { padding-inline: 16px; }
 }
 
-@container (max-width: 450px) {
+/* Keep room for translated help text when desktop sidebars share the window. */
+@container (max-width: 520px) {
   .row { grid-template-columns: minmax(0, 1fr) minmax(0, 8.875rem); gap: 5px 10px; padding-inline: 10px; }
   .control { align-self: start; }
   .control > :global(.field) { padding-inline-start: 7px; }
