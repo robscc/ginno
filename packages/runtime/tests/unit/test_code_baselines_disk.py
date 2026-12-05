@@ -125,15 +125,24 @@ def test_diff_endpoint_after_memory_wipe(warm_session):
     assert body["current_content"] == "after\n"
 
 
-def test_anonymous_session_stays_memory_only(tmp_path):
+def test_anonymous_session_stays_memory_only(tmp_path, monkeypatch):
     """No resolvable slug → no disk write (keeps the classic unit tests pure)."""
+    # 磁盘位置由 $GINNO_HOME 决定：指向本用例的临时目录，既不读也不写用户
+    # 真实的 ~/.ginno（否则用户机器上已存在的 baselines.json 会误报）。
+    home = tmp_path / "home"
+    monkeypatch.setenv("GINNO_HOME", str(home))
     f = tmp_path / "x.txt"
     f.write_text("v0\n", encoding="utf-8")
+    st = f.stat()
     baselines.snapshot_before_write("anon-sid", f)
-    assert baselines.get_baseline("anon-sid", f) is not None
-    assert not (paths.home() / "projects").exists() or not list(
-        (paths.home() / "projects").rglob("baselines.json")
-    )
+    # 内存基线就是写入前的完整快照（内容 + 版本标记）
+    assert baselines.get_baseline("anon-sid", f) == {
+        "content": "v0\n",
+        "base_version": f"{st.st_size}:{st.st_mtime_ns}",
+        "degraded": False,
+    }
+    # 匿名会话没有任何落盘：projects 目录根本不创建
+    assert not (home / "projects").exists()
 
 
 def test_corrupt_disk_file_degrades(warm_session):

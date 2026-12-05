@@ -146,7 +146,14 @@ def test_mapper_no_tmp_file_left_behind(tmp_path):
     """原子写不残留 .tmp 中间文件（半截文件不会成为下一次 load 的输入）。"""
     m = _mapper(tmp_path)
     m.bind(staff_id="s1", conversation_id="cid1", ginno_session="g1")
-    assert not (tmp_path / "dingtalk_sessions.json.tmp").exists()
+    # 存储文件这一族里只剩正式文件本身（任何后缀的中间文件都不该留下——
+    # 半截文件不会成为下一次 load 的输入；tmp_path 下其余条目属于测试基建）……
+    assert sorted(p.name for p in tmp_path.glob("*dingtalk_sessions.json*")) == [
+        "dingtalk_sessions.json"]
+    # ……且正式文件已是完整内容：新实例不借助 tmp 就能读回这条映射。
+    reloaded = SessionMapper(tmp_path / "dingtalk_sessions.json")
+    reloaded.load()
+    assert reloaded.get(staff_id="s1", conversation_id="cid1") == "g1"
 
 
 # ---- menus（F8）-----------------------------------------------------------

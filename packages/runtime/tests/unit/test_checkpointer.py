@@ -269,10 +269,18 @@ def test_put_writes_stored_without_exposing(isolated_home):
     cp.put(_cfg(), empty_checkpoint(), {"source": "input", "step": 0, "writes": {}}, {})
     cp.put_writes(_cfg(), [("messages", HumanMessage(content="w", id="w1"))], "task-1")
     raw = load_entries(isolated_home / "projects" / "p" / "sessions" / "s1.jsonl")
-    assert raw[0].get("pending_writes"), "writes should be persisted"
-    # behavior parity: get_tuple still exposes no pending writes
-    tup = cp.get_tuple(_cfg())
-    assert not getattr(tup, "pending_writes", None)
+    # 落盘的是这一条写入本身（归属 checkpoint + task-1 + messages 通道），
+    # 而不是任意非空内容——崩溃取证靠的就是这些字段。
+    writes = raw[0]["pending_writes"]
+    assert [(w["task_id"], w["channel"]) for w in writes] == [("task-1", "messages")]
+    # 存的值能原样读回（公开读路径：开启 surface 的实例走同一份日志）。
+    surfacing = FileCheckpointer(project_slug="p", surface_pending_writes=True)
+    assert surfacing.get_tuple(_cfg()).pending_writes == [
+        ("task-1", "messages", HumanMessage(content="w", id="w1"))
+    ]
+    # behavior parity: 聊天默认实例的 get_tuple 仍不暴露 pending writes
+    # （pending_writes=None，见 FileCheckpointer.__init__ 的 resume 语义说明）。
+    assert cp.get_tuple(_cfg()).pending_writes is None
 
 
 
