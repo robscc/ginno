@@ -144,17 +144,29 @@ async def test_non_member_session_is_noop(seeded_home, spy):
     assert t is not None
 
 
-async def test_hook_never_raises(team, monkeypatch):
-    """钩子内部异常必须被吞掉——绝不带崩成员的 turn。"""
+async def test_hook_never_raises(team, spy, monkeypatch):
+    """钩子内部异常必须被吞掉——绝不带崩成员的 turn，也不得把半截状态写成已完成。"""
     from ginno_runtime.teams import deliver as team_deliver
 
+    attempts: list[str] = []
+
     async def _boom(*a, **k):
+        attempts.append("post_reply")
         raise RuntimeError("boom")
 
     monkeypatch.setattr(team_deliver, "post_reply", _boom)
     # 不得抛出
     await lifecycle.on_turn_settled("sess-dev", "turn-X")
+    # 异常确实发生在钩子内部（而非钩子提前 no-op 让用例假绿）
+    assert attempts == ["post_reply"]
+    # 回帖炸了：绝不能落「已完成 / 本 turn 已回帖」——否则去重会焊死重试窗口
+    m = team_store.get_member(team["id"], team["members"][0]["instance_id"])
+    assert m["status"] != "done"
+    assert m.get("last_reply_turn") != "turn-X"
+    assert spy["drain"] == [], "回帖失败路径未走完，不得放行排队"
+    # parked 钩子同样不带崩：状态广播照常发出
     await lifecycle.on_turn_parked("sess-dev")
+    assert spy["broadcast"] == [team["id"]]
 
 
 async def test_locate_rejects_main_session(team):
