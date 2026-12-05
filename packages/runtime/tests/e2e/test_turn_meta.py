@@ -49,13 +49,36 @@ def test_turn_meta_jsonl_projection_and_end_payload(client, create_session, ws_c
     assert blocks[0]["inputTokens"] == 120 and blocks[0]["outputTokens"] == 35
 
 
-def test_turn_meta_absent_for_old_sessions(client, create_session):
-    """没有 turns.jsonl 的会话（老数据/工具轮）投影不带 turn_meta——静默降级。"""
-    sid = create_session([script(text="hi")])
+def test_turn_meta_absent_for_old_sessions(client, create_session, ws_conv, isolated_home):
+    """没有 turns.jsonl 的会话（老数据/工具轮）投影不带 turn_meta——静默降级：
+    消息照常投影（human + ai 正文完整），只是气泡上没有耗时/token 小字。"""
+    sid = create_session([script(text="hi")], agent_id="dev")
+    with ws_conv(sid) as conv:
+        conv.invoke("hello")
+        conv.recv_until("message.end", "error")
+
+    def _blocks(hist):
+        return [
+            b
+            for m in hist
+            for b in (m.get("blocks") or [])
+            if isinstance(b, dict)
+        ]
+
+    # 对照面：turn 跑过后 turns.jsonl 存在，此时投影确实带 turn_meta（下面删掉
+    # 文件后的「没有」才说明是投影按文件缺席降级，而不是这个会话本来就不带）
+    tf = paths.session_files_dir("default", sid) / "turns.jsonl"
+    assert tf.is_file(), "turns.jsonl not written for a fresh turn"
     hist = client.get(f"/api/sessions/{sid}/history").json()["messages"]
-    assert not any(
-        isinstance(b, dict) and b.get("kind") == "turn_meta" for m in hist for b in (m.get("blocks") or [])
-    )
+    assert [b["kind"] for b in _blocks(hist) if b["kind"] == "turn_meta"] == ["turn_meta"]
+
+    # 模拟老会话：没有任何 turns.jsonl
+    tf.unlink()
+    hist = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert [(m["role"], [b.get("text") for b in m.get("blocks") or []]) for m in hist] == [
+        ("user", ["hello"]), ("assistant", ["hi"]),
+    ], hist
+    assert [b["kind"] for b in _blocks(hist)] == ["text", "text"], hist
 
 
 def test_context_ring_monotonic_within_turn(client, create_session, ws_conv):

@@ -157,7 +157,11 @@ def test_bash_pwd_is_session_workspace(create_session, ws_conv, bypass_on):
     assert tool_ends and workspace in tool_ends[0]["content"]
 
 
-def test_write_file_relative_lands_in_workspace(create_session, ws_conv, client, bypass_on):
+def test_write_file_relative_lands_in_workspace(
+    create_session, ws_conv, client, bypass_on, tmp_path, monkeypatch
+):
+    """相对路径 write_file 解析到会话工作区，而不是 sidecar 的进程 cwd
+    （2026-08-04 事故的根因之一：工具从 cwd `/` 起步）。"""
     model = CapturingModel(
         scripts=[
             script(
@@ -166,11 +170,26 @@ def test_write_file_relative_lands_in_workspace(create_session, ws_conv, client,
             script(text="done"),
         ]
     )
+    # 进程 cwd 指到一个可观测的空目录：若相对路径被解析到 cwd，这里会留痕
+    sidecar_cwd = tmp_path / "sidecar-cwd"
+    sidecar_cwd.mkdir()
+    monkeypatch.chdir(sidecar_cwd)
     sid = create_session(model, agent_id="dev")
     with ws_conv(sid) as conv:
         conv.invoke("write it")
-        conv.recv_until("message.end", "error")
-    assert (paths.session_files_dir("default", sid) / "note.md").exists()
+        events = conv.recv_until("message.end", "error")
+    assert not events_of(events, "error"), "turn must not fail"
+    tool_starts = events_of(events, "tool.start")
+    assert tool_starts and tool_starts[0]["name"] == "write_file", tool_starts
+    tool_ends = events_of(events, "tool.end")
+    assert tool_ends and tool_ends[0]["id"] == tool_starts[0]["id"]
+    assert "wrote 2 bytes" in tool_ends[0]["content"], tool_ends[0]
+
+    target = paths.session_files_dir("default", sid) / "note.md"
+    assert target.read_text(encoding="utf-8") == "hi"
+    assert str(sidecar_cwd) != str(paths.session_files_dir("default", sid))
+    assert not (sidecar_cwd / "note.md").exists(), "relative path resolved against the process cwd"
+    assert list(sidecar_cwd.iterdir()) == [], f"residue in the sidecar cwd: {sidecar_cwd}"
 
 
 # --------------------------------------------------------------------------- #
@@ -444,4 +463,15 @@ def test_global_install_is_not_gated(create_session, ws_conv, repo_outside_home)
         evs = conv.recv_until("message.end", "error")
         assert not events_of(evs, "permission.request")
         assert not events_of(evs, "error")
-    assert (paths.global_skills_dir() / "pkg" / "SKILL.md").exists()
+    # 「不拦」不等于「没跑」：install_skills 真正执行并成功导入，turn 跑完
+    #（识别「turn 静默没起来 / 工具被跳过」的假绿）。
+    assert "message.end" in [e["event"] for e in evs], [e["event"] for e in evs]
+    tool_starts = events_of(evs, "tool.start")
+    assert tool_starts and tool_starts[0]["name"] == "install_skills", tool_starts
+    tool_ends = events_of(evs, "tool.end")
+    assert tool_ends and tool_ends[0]["id"] == tool_starts[0]["id"]
+    report = json.loads(tool_ends[0]["content"])
+    assert report["ok"] is True and [x["name"] for x in report["imported"]] == ["pkg"]
+    assert (paths.global_skills_dir() / "pkg" / "SKILL.md").read_text(
+        encoding="utf-8"
+    ) == (src / "pkg" / "SKILL.md").read_text(encoding="utf-8")
