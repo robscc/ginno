@@ -13,9 +13,11 @@ sidecar 会忽略 SIGTERM，``finally: proc.terminate()`` 只对快退出者有�
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
+from pathlib import Path
 
 # PyInstaller bootloader 对 TERM 的处理不可靠（实测 45 个泄漏进程全部
 # 无视 SIGTERM），等待窗口给正常退出留个机会即可，超时直接 KILL。
@@ -58,6 +60,27 @@ def looks_like_sidecar(args) -> bool:
     return False
 
 
+def opt_out_of_default_mcp(home: str | os.PathLike[str]) -> Path | None:
+    """让测试数据目录不带默认的 Playwright MCP；返回写入的配置路径（未写则 None）。
+
+    背景（2026-12-05 实测）：首启布局 ``paths.ensure_layout`` 只在 ``mcp/mcp.json``
+    缺失或为空时种入默认 MCP，其中 playwright 是
+    ``npx -y @playwright/mcp@latest --headless --browser chrome``。根夹具
+    ``isolated_home`` 给 ``<tmp_path>/mcp/mcp.json`` 写了空服务列表来挡掉它，但三十多个
+    e2e 把数据目录设在 ``<tmp_path>`` 的子目录（如 ``home/``）——空列表不在它们的数据
+    目录里，服务一起动就联网拉包并拉起一个无头 Chrome（一个 10 秒的用例里全程在跑）。
+
+    规则：``<home>/mcp/mcp.json`` 缺失或为空 → 写入 ``{"mcpServers": {}}``；已有非空
+    配置（测试自己写的，含显式要测 Playwright MCP 的）→ 一个字节都不动。
+    """
+    cfg = Path(home) / "mcp" / "mcp.json"
+    if cfg.exists() and cfg.stat().st_size > 0:
+        return None
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+    return cfg
+
+
 def guard_test_home(env: dict | None) -> dict:
     """测试起 sidecar 的兜底隔离：返回新 env，不改入参。
 
@@ -77,6 +100,10 @@ def guard_test_home(env: dict | None) -> dict:
     - 调用方已把 ``HOME`` 指到别处 → 原样返回（尊重显式隔离）。
     - 其余（``HOME`` 缺失或仍是真实家目录）→ ``HOME`` 同步为 ``GINNO_HOME``，与
       ``_isolated_sidecar.build_isolated_env`` 的语义一致。
+
+    同时（2026-12-05）：数据目录里没有 MCP 配置时写一份空服务列表，见
+    :func:`opt_out_of_default_mcp`——否则首启布局会种入默认的 Playwright MCP，
+    每起一个 sidecar 就拉起一个无头 Chrome。测试自己写了配置的不会被碰。
     """
     env = dict(os.environ if env is None else env)
     gh = env.get("GINNO_HOME")
@@ -91,6 +118,7 @@ def guard_test_home(env: dict | None) -> dict:
             f"测试不得把 GINNO_HOME 指向用户真实数据目录 {real_data_dir}；"
             "参见 _sidecar.guard_test_home"
         )
+    opt_out_of_default_mcp(gh)
     home = env.get("HOME")
     if home and os.path.realpath(home) != _REAL_HOME:
         return env
