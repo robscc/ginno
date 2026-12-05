@@ -19,6 +19,7 @@ Two client styles
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -193,6 +194,26 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     mcp_dir.mkdir(parents=True, exist_ok=True)
     (mcp_dir / "mcp.json").write_text(json.dumps({"mcpServers": {}}))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _sidecar_env_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """拦截测试自建的 sidecar 子进程环境（见 _sidecar.guard_test_home）。
+
+    ``isolated_home`` 只管进程内；凡是 ``subprocess.Popen`` 出去的 runtime（走
+    ``_sidecar.spawn_sidecar``、各测试自己的 ``Popen``、``subprocess.run`` 都算）
+    在这里统一过一遍 ``guard_test_home``：没隔离 ``HOME`` 的同步到 ``GINNO_HOME``，
+    没指定 ``GINNO_HOME`` 的直接报错。非 runtime 的子进程原样透传。
+    """
+    real_popen = subprocess.Popen
+
+    class _GuardedPopen(real_popen):  # 子类而非函数：isinstance(x, subprocess.Popen) 仍成立
+        def __init__(self, args, *a, **kw):
+            if _sidecar.looks_like_sidecar(args):
+                kw["env"] = _sidecar.guard_test_home(kw.get("env"))
+            super().__init__(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "Popen", _GuardedPopen)
 
 
 @pytest.fixture
