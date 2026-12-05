@@ -21,12 +21,23 @@ def test_home_falls_back_to_dot_ginno(monkeypatch):
 
 
 def test_ensure_layout_creates_tree_and_defaults(seeded_home):
-    for sub in ("memory", "projects", "skills", "mcp", "agents", "workflows", "logs"):
-        assert (seeded_home / sub).is_dir()
-    assert (seeded_home / "settings.json").is_file()
-    assert (seeded_home / "config.json").is_file()
-    assert (seeded_home / "MEMORY.md").is_file()
-    assert (seeded_home / "mcp" / "mcp.json").is_file()
+    # Every directory a first-run user needs: later code (usage ledgers, mods
+    # broker, teams, schedules…) writes into these assuming they exist.
+    for sub in (
+        "memory", "projects", "skills", "mcp", "hooks", "vectorstore", "logs",
+        "cache", "agents", "workflows", "knowledge", "usage", "schedule-runs",
+        "mods", "teams", "instincts",
+    ):
+        assert (seeded_home / sub).is_dir(), sub
+    # The seed files are read back at startup — each must parse to the shape
+    # its reader indexes into, not merely exist.
+    settings = json.loads((seeded_home / "settings.json").read_text())
+    assert settings["permissions"]["allow"] and settings["permissions"]["ask"]
+    assert isinstance(settings["providers"], dict)
+    assert json.loads((seeded_home / "config.json").read_text()) == {"theme": "dark"}
+    assert (seeded_home / "MEMORY.md").read_text().strip()
+    mcp = json.loads((seeded_home / "mcp" / "mcp.json").read_text())
+    assert isinstance(mcp["mcpServers"], dict)
 
 
 def test_ensure_layout_seeds_default_permissions(seeded_home):
@@ -100,9 +111,15 @@ def test_session_dir_coexists_with_checkpoint_file(isolated_home):
     sess_dir.mkdir(parents=True, exist_ok=True)
     (sess_dir / "sid123.json").write_text("[]")  # checkpoint file
     fdir = paths.session_files_dir("default", "sid123")
+    # Same parent, same base name, distinguished only by extension — the
+    # accessor must target exactly that path (uploads live under it).
+    assert fdir == sess_dir / "sid123"
     fdir.mkdir(parents=True, exist_ok=True)  # same base name, different type
+    assert paths.session_uploads_dir("default", "sid123") == fdir / "uploads"
     assert (sess_dir / "sid123.json").is_file()
+    assert (sess_dir / "sid123.json").read_text() == "[]"  # untouched by the dir
     assert fdir.is_dir()
+    assert fdir.parent == sess_dir
     # a glob cleanup like `sessions/sid123*` would hit BOTH — the accessor targets
     # the exact .json instead, so deleting the checkpoint leaves the dir intact
     (sess_dir / "sid123.json").unlink()

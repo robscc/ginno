@@ -48,7 +48,14 @@ def test_validate_rejects_unknown_entry():
     doc = _dsl([{"id": "p", "type": "python", "entry": "nope_entry",
                  "writes": {"x": {"type": "object"}}}])
     errs = dsl.validate_dsl(doc)
-    assert any("unknown entry" in e for e in errs), errs
+    # One error, on the offending node, and it carries the fix: the list of
+    # entries that ARE registered (shown verbatim in the workflow editor).
+    assert errs == [
+        "node python: unknown entry 'nope_entry' "
+        f"(registered: {', '.join(sorted(ENTRY_REGISTRY))})"
+    ]
+    assert "normalize_and_compare" in errs[0]
+    assert "nope_entry" not in ENTRY_REGISTRY
 
 
 def test_validate_accepts_registered_entry():

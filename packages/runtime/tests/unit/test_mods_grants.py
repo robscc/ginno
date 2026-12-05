@@ -194,12 +194,26 @@ async def test_ask_default_denies_dangerous_and_toasts(tmp_path, monkeypatch):
 
 async def test_allow_runs_dangerous(tmp_path, monkeypatch, fake_brew):
     monkeypatch.setenv("GINNO_HOOKS_TEST_DRYRUN", "1")
+    # The hook runs as a child shell: give it the same isolated home as the
+    # test process so nothing it does can reach the real user directory.
+    monkeypatch.setenv("HOME", str(tmp_path))
     sentinel = tmp_path / "ran"
     _grant(SETTINGS_HOOK_MOD, "allow")
+    toasts: list[dict] = []
+
+    async def fake_push(event: str, data: dict) -> None:
+        toasts.append({"event": event, **data})
+
+    monkeypatch.setattr("ginno_runtime.server_shared._push_global_event", fake_push)
     d = _settings_dispatcher(tmp_path, _touch_and_install_cmd(sentinel))
-    await d.dispatch(HookEvent(name="SessionStart", context={}))
-    assert fake_brew.is_file()
-    assert sentinel.exists()  # allow 放行
+    results = await d.dispatch(HookEvent(name="SessionStart", context={}))
+    await _drain_bg()
+    assert fake_brew.is_file()  # the hook's `brew install` really ran
+    assert sentinel.exists()  # …and the rest of the command after it
+    # allow is silent: the hook produced no stdout → no HookResult, and no
+    # grant-blocked toast (the warn toast is the ask-path's signal only).
+    assert results == []
+    assert toasts == []
 
 
 async def test_deny_blocks_dangerous_without_toast(tmp_path, monkeypatch):

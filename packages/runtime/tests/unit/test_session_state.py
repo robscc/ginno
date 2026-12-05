@@ -53,9 +53,19 @@ def test_idle_removes_entry_and_broadcasts(_clean):
 def test_same_state_no_broadcast(_clean):
     async def run():
         await session_state.set_state("s1", "compacting")
-        await session_state.set_state("s1", "compacting")
+        await session_state.set_state("s1", "compacting", detail="仍在摘要")
+
     asyncio.run(run())
-    assert len(_clean) == 1  # 重复迁移不广播
+    # Exactly one transition event — the first — with the payload the
+    # frontend keys on; a repeat set_state (even with a new detail) is not a
+    # transition and must not re-broadcast.
+    assert _clean == [
+        (
+            "session.state_changed",
+            {"session_id": "s1", "state": "compacting", "prev": "idle", "detail": None},
+        )
+    ]
+    assert session_state.get_state("s1")["state"] == "compacting"
 
 
 def test_bad_state_raises():

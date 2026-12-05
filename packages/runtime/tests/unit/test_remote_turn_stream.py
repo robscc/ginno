@@ -260,8 +260,24 @@ async def test_stream_message_connect_error_wrapped():
 
 async def test_stream_message_clean_eof_without_terminal_returns():
     """对端空闲收流（未达终态）→ 正常结束，由调用方决定轮询，不抛错。"""
-    got = await _collect(_sse_client([_status_frame("working")]).stream_message("hi"))
-    assert len(got) == 1
+    got = await _collect(
+        _sse_client(
+            [_status_frame("working"), _turn_event_frame("token.delta", {"content": "部分"}),
+             _status_frame("working", text="still going")]
+        ).stream_message("hi")
+    )
+    # Every frame before the EOF is delivered as-is, in order; nothing is
+    # synthesized (no fake terminal) and the caller polls with the task id
+    # carried by the status frames.
+    assert [f["event"] for f in got] == ["status", "progress", "status"]
+    assert [f["data"]["id"] for f in got if f["event"] == "status"] == ["task-1", "task-1"]
+    assert got[0]["data"]["status"]["state"] == "working"
+    assert got[1]["data"]["kind"] == "turn_event"
+    assert got[1]["data"]["event"] == "token.delta"
+    assert got[1]["data"]["data"]["content"] == "部分"
+    assert got[1]["data"]["data"]["frame_session"] == REMOTE_SID
+    assert got[2]["data"]["status"]["message"]["parts"][0]["text"] == "still going"
+    assert all(f["event"] != "status" or f["data"]["status"]["state"] == "working" for f in got)
 
 
 async def test_stream_message_fp_pinning_checked_before_request(monkeypatch):
