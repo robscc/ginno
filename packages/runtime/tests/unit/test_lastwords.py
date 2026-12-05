@@ -1113,10 +1113,17 @@ class TestPendingForAllReasons:
             pushed.append((event, data))
 
         monkeypatch.setattr(server_shared, "_push_global_event", fake_push)
-        await lastwords.recover_lastwords()
+        n = await lastwords.recover_lastwords()
         assert stream_calls == [], f"{mode}/{reason} 不得自动跑 turn"
-        assert lastwords.pending_resume_snapshot("s-p") is not None
-        assert any(e == "runtime.lastwords_pending" for e, _ in pushed)
+        assert n == 0, f"{mode}/{reason} 挂起不计 restored"
+        snap = lastwords.pending_resume_snapshot("s-p")
+        assert snap is not None
+        # the pending card is built from the on-disk snapshot, not a stub:
+        # exactly one notification, carrying the session and the reason
+        assert snap["reason"] == reason and snap["session_id"] == "s-p"
+        assert snap["fingerprint_old"] == "abc123def456"
+        pend = [d for e, d in pushed if e == "runtime.lastwords_pending"]
+        assert [(d["session_id"], d["reason"]) for d in pend] == [("s-p", reason)]
         # 文件保留至 resume/dismiss
         assert lastwords._path("s-p").exists()
 

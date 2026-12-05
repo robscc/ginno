@@ -213,6 +213,8 @@ def test_patch_title_clears_llm_pending(client, patch_build_model):
 def test_delete_session_removes_index_and_checkpoint(client, patch_build_model):
     patch_build_model(script(text="ok"))
     sid = _post_session(client).json()["id"]
+    other = _post_session(client).json()["id"]
+    before_count = len(client.get("/api/sessions").json())
     assert any(m["id"] == sid for m in json.loads(paths.session_index_path("default").read_text()))
     # a checkpoint file exists once the session has run at least once; create it
     cp = paths.project_sessions_dir("default") / f"{sid}.json"
@@ -223,12 +225,17 @@ def test_delete_session_removes_index_and_checkpoint(client, patch_build_model):
     r = client.delete(f"/api/sessions/{sid}")
     assert r.status_code == 200
     assert r.json()["ok"] is True
-    # gone from the index
-    assert not any(m["id"] == sid for m in json.loads(paths.session_index_path("default").read_text()))
-    # checkpoint file removed
+    # gone from the index — and nothing else was: the other sessions stay
+    index = json.loads(paths.session_index_path("default").read_text())
+    assert [m["id"] for m in index if m["id"] == sid] == []
+    assert len(index) == before_count - 1
+    # checkpoint file removed (log + legacy forms)
     assert not cp.exists()
+    assert not cp.with_suffix(".jsonl").exists()
     # no longer listed
-    assert all(s["id"] != sid for s in client.get("/api/sessions").json())
+    listed = client.get("/api/sessions").json()
+    assert [s["id"] for s in listed if s["id"] == sid] == []
+    assert len(listed) == before_count - 1
 
 
 def test_delete_session_unknown_is_ok(client):

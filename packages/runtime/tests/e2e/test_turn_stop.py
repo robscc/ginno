@@ -164,13 +164,31 @@ def test_double_stop_from_two_sockets(client, create_session, ws_conv, bypass_on
 
     with ws_conv(sid) as conv1, ws_conv(sid) as conv2:
         conv1.invoke("run the slow tool")
-        conv1.recv_until("tool.start", "error")
-        time.sleep(0.5)
+        # the tool is running → the turn is registered, so BOTH stops land on
+        # the same live turn (no sleep: tool.start IS the signal)
+        started = conv1.recv_until("tool.start", "error")
+        turn_id = events_of(started, "turn.start")[0]["turn_id"]
+        conv2.recv_until("turn.start", "error")
         conv1.send({"type": "stop"})
         conv2.send({"type": "stop"})
         e1 = _drain_stopped(conv1)
         e2 = conv2.recv_until("turn.stopped", "error", "message.end")
-        assert len(events_of(e1, "turn.stopped")) == 1
-        assert len(events_of(e2, "turn.stopped")) == 1
+        # exactly one turn.stopped per socket, both for the SAME turn
+        assert [e["turn_id"] for e in events_of(e1, "turn.stopped")] == [turn_id]
+        assert [e["turn_id"] for e in events_of(e2, "turn.stopped")] == [turn_id]
+        # nothing after the stop on either socket: the turn must not run on
+        # to a model step / message.end (the 2nd script stays unconsumed)
         assert not events_of(e2, "error")
+        assert not events_of(e2, "message.end")
         _wait_idle(conv1)
+        conv1.send({"type": "turn_state"})
+        assert conv1.recv_until("turn.state")[-1]["running"] is False
+    # the stop killed the turn before the model's second step: no "done"
+    # reply landed, and the session is healthy enough for a clean next turn
+    msgs = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert [m["role"] for m in msgs] == ["user"], msgs
+    with ws_conv(sid) as conv1:
+        conv1.invoke("carry on")
+        rest = conv1.recv_until("message.end", "error")
+        assert not events_of(rest, "error"), rest
+        assert rest[-1]["event"] == "message.end"

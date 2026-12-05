@@ -136,20 +136,36 @@ async def test_exponential_backoff_sequence(monkeypatch):
 
 def test_validate_fault_tolerance_fields():
     base = _step(retry={"max_attempts": 11})
-    assert any("max_attempts" in e for e in wf_dsl.validate_dsl(_dsl([base])))
+    assert [e for e in wf_dsl.validate_dsl(_dsl([base])) if "max_attempts" in e] == [
+        "node 'a' retry.max_attempts must be an integer in 1..10"
+    ]
     base = _step(retry={"backoff": "linear"})
-    assert any("backoff" in e for e in wf_dsl.validate_dsl(_dsl([base])))
+    assert [e for e in wf_dsl.validate_dsl(_dsl([base])) if "backoff" in e] == [
+        "node 'a' retry.backoff must be 'fixed' or 'exponential'"
+    ]
     base = _step(retry={"backoff_ms": -5})
-    assert any("backoff_ms" in e for e in wf_dsl.validate_dsl(_dsl([base])))
+    assert [e for e in wf_dsl.validate_dsl(_dsl([base])) if "backoff_ms" in e] == [
+        "node 'a' retry.backoff_ms must be an integer in 0..60000"
+    ]
     base = _step(timeout_s=0)
-    assert any("timeout_s" in e for e in wf_dsl.validate_dsl(_dsl([base])))
+    assert [e for e in wf_dsl.validate_dsl(_dsl([base])) if "timeout_s" in e] == [
+        "node 'a' timeout_s must be a number > 0"
+    ]
     base = _step(on_error="ignore")
-    assert any("on_error" in e for e in wf_dsl.validate_dsl(_dsl([base])))
+    assert [e for e in wf_dsl.validate_dsl(_dsl([base])) if "on_error" in e] == [
+        "node 'a' on_error must be 'stop' or 'continue'"
+    ]
     # on_error is meaningless on flow-control nodes
     dsl = _dsl([{"id": "br", "type": "branch", "cases": [{"when": "True", "then": "x"}], "default": "x", "on_error": "continue"}, _step("x")])
-    assert any("on_error" in e for e in wf_dsl.validate_dsl(dsl))
-    # absent fields stay valid (legacy DSLs untouched)
-    assert wf_dsl.validate_dsl(_dsl([_step()])) == []
+    assert [e for e in wf_dsl.validate_dsl(dsl) if "on_error" in e] == [
+        "node 'br' on_error is only supported on step/agent/llm/browser nodes"
+    ]
+    # the same fields, in range, raise nothing (so the errors above are range
+    # checks, not "field present" rejections)
+    assert wf_dsl.validate_dsl(
+        _dsl([_step(retry={"max_attempts": 10, "backoff": "exponential", "backoff_ms": 0},
+                    timeout_s=1, on_error="continue")])
+    ) == []
 
 
 def test_multi_out_edge_rejected_by_default_and_flag_rolls_off(monkeypatch):

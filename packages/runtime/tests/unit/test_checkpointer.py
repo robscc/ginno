@@ -330,19 +330,30 @@ def test_legacy_document_is_migrated_on_first_write(isolated_home):
     sessions = isolated_home / "projects" / "p" / "sessions"
     cp = FileCheckpointer(project_slug="p")
     cp.put(_cfg(), empty_checkpoint(), {"source": "input", "step": 0, "writes": {}}, {})
-    entries = load_entries(_log(isolated_home))
+    entries_before = load_entries(_log(isolated_home))
     _log(isolated_home).unlink()
     (sessions / "s1.json").write_text(
-        json.dumps({"session_id": "s1", "checkpoints": entries})
+        json.dumps({"session_id": "s1", "checkpoints": entries_before})
     )
 
     # reads still serve the legacy document
-    assert cp.get_tuple(_cfg()) is not None
+    legacy = cp.get_tuple(_cfg())
+    assert legacy is not None
+    assert legacy.metadata["step"] == 0 and legacy.metadata["source"] == "input"
 
     cp.put(_cfg(), empty_checkpoint(), {"source": "loop", "step": 1, "writes": {}}, {})
     assert _log(isolated_home).exists() and not (sessions / "s1.json").exists()
-    assert len(load_entries(_log(isolated_home))) == 2
-    assert cp.get_tuple(_cfg()) is not None
+    entries = load_entries(_log(isolated_home))
+    assert len(entries) == 2
+    # the legacy checkpoint must be folded in verbatim (same bytes, same
+    # checkpoint id), and the new head must be parented onto it
+    assert entries[0] == entries_before[0]
+    assert entries[1]["parent_id"] == entries_before[0]["checkpoint_id"]
+    # and a reader reconstructs from the log, not the deleted document
+    head = cp.get_tuple(_cfg())
+    assert head is not None
+    assert head.metadata["step"] == 1 and head.metadata["source"] == "loop"
+    assert head.parent_config["configurable"]["checkpoint_id"] == entries_before[0]["checkpoint_id"]
 
 
 def test_truncate_appends_and_rewinds_head(isolated_home):

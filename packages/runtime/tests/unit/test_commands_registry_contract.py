@@ -142,15 +142,21 @@ def test_registry_snapshot_matches_byte_for_byte() -> None:
 
 def test_registry_entries_wellformed() -> None:
     """注册表结构不变量（不依赖快照，红的时候给出语义化报错）。"""
-    assert BUILTINS, "注册表为空——拆包/重构把 BUILTINS 弄丢了"
+    # the registry must still be the single source /help renders from: a
+    # non-empty table whose "help" entry resolves through the same accessor
+    assert "help" in BUILTINS and len(BUILTINS) >= 10, sorted(BUILTINS)
     for name, cmd in BUILTINS.items():
         assert _NAME_RE.match(name), f"/{name}: 命令名应为小写 token（^a-z0-9-）"
         assert isinstance(cmd.description, tuple) and len(cmd.description) == 2, (
             f"/{name}: description 必须是 (en, zh) 二元组"
         )
-        assert all(isinstance(s, str) and s.strip() for s in cmd.description), (
-            f"/{name}: 描述两个语言变体都必须非空"
-        )
+        en, zh = cmd.description
+        assert isinstance(en, str) and en.strip(), f"/{name}: en 描述不能为空"
+        assert isinstance(zh, str) and zh.strip(), f"/{name}: zh 描述不能为空"
+        # a Chinese user must not be shown the English line: the localized
+        # description has to be the zh variant, and the two must differ
+        assert _desc(cmd, "zh") == zh and _desc(cmd, "en") == en, f"/{name}: locale 绑定失效"
+        assert en != zh, f"/{name}: zh 描述是 en 的复制（中文用户会看到英文）"
         assert cmd.channel_policy in _VALID_POLICIES, f"/{name}: 非法 channel_policy"
         assert callable(cmd.handler), f"/{name}: handler 必须可调用"
         if cmd.async_handler is not None:

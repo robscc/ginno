@@ -290,11 +290,16 @@ def test_cleanup_removes_old_files_only(isolated_home):
     (udir / f"requests-{old_day}.jsonl").write_text("{}\n")
     (udir / f"requests-{keep_day}.jsonl").write_text("{}\n")
     (udir / f"requests-{_today()}.jsonl").write_text("{}\n")
+    # a decoy the cleanup must NOT touch: a non-matching name in the same dir
+    (udir / "summary-old.jsonl").write_text("{}\n")
+    (udir / f"requests-{old_day}.jsonl.bak").write_text("{}\n")
     removed = usage_store.cleanup(90)
-    assert removed == 1
-    assert not (udir / f"requests-{old_day}.jsonl").exists()
-    assert (udir / f"requests-{keep_day}.jsonl").exists()
-    assert (udir / f"requests-{_today()}.jsonl").exists()
+    assert removed == 1, "only the expired requests-*.jsonl may be removed"
+    names = sorted(p.name for p in udir.iterdir())
+    assert names == sorted([
+        f"requests-{keep_day}.jsonl", f"requests-{_today()}.jsonl",
+        "summary-old.jsonl", f"requests-{old_day}.jsonl.bak",
+    ])
 
 
 def test_corrupt_lines_skipped(isolated_home):

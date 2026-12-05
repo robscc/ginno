@@ -375,13 +375,13 @@ def test_mention_token_fallback_without_structured_list(create_session, ws_conv)
 # idle 目标后台 headless turn；working 目标 steer 队列；本会话不开 turn。
 # --------------------------------------------------------------------------- #
 def test_session_mention_delivers_to_idle_target(create_session, ws_conv):
+    import time as _t
+
     model_t = CapturingModel(reply="收到，开跑")
-    main = create_session(CapturingModel(reply="ok"), agent_id="dev")
+    main = create_session(CapturingModel(reply="ok"), agent_id="dev", title="主会话")
     target = create_session(model_t, agent_id="dev")
     from ginno_runtime.session_links import stamp_link
-    stamp_link(main, target, "watching")
-    import time as _t
-    _t.sleep(0.05)
+    assert stamp_link(main, target, "watching") is True
 
     with ws_conv(main) as conv:
         conv.invoke("去跑一期", mentions=[{"kind": "session", "id": target}])
@@ -389,7 +389,7 @@ def test_session_mention_delivers_to_idle_target(create_session, ws_conv):
         # 来源会话：deliver.report + message.end，无 turn.start（不开本会话 turn）
         reports = events_of(events, "deliver.report")
         assert len(reports) == 1
-        assert reports[0]["targets"][0]["state"] == "started"
+        assert [(t["id"], t["state"]) for t in reports[0]["targets"]] == [(target, "started")]
         assert not events_of(events, "turn.start")
         # 目标后台 turn 落盘——必须在本 WS 生命周期内轮询（TestClient loop
         # 存活，spawn_bg 的任务才能被调度；连接断开后 loop 停转任务饿死）
@@ -408,9 +408,12 @@ def test_session_mention_delivers_to_idle_target(create_session, ws_conv):
             ):
                 break
             _t.sleep(0.2)
-    humans = [getattr(m, "content", "") for m in msgs]
-    assert any(h.startswith("[来自") and "去跑一期" in h for h in humans)
-    assert any(h == "收到，开跑" for h in humans)
+    # exactly one delivery reached the target, with the source title and the
+    # body verbatim, followed by the target model's reply — nothing else
+    assert [(getattr(m, "type", ""), getattr(m, "content", "")) for m in msgs] == [
+        ("human", "[来自 主会话 的投递]\n去跑一期"),
+        ("ai", "收到，开跑"),
+    ]
 
 
 def test_session_mention_busy_target_queues_steer(create_session, ws_conv):

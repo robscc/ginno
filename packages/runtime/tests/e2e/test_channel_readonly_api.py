@@ -10,8 +10,10 @@ field (pre type-marker) are covered too.
 
 from __future__ import annotations
 
+import json
+
 import pytest
-from conftest import as_fake_model
+from conftest import as_fake_model, events_of
 from ginno_runtime.testing.fake_model import script
 
 pytestmark = pytest.mark.e2e
@@ -37,15 +39,26 @@ def _is_readonly_error(events):
     )
 
 
+def _readonly_errors(events):
+    return [e for e in events if e.get("event") == "error"
+            and e.get("i18n_key") == "stream.error_channel_readonly"]
+
+
 def test_invoke_into_wecom_session_rejected(client, ws_conv, patch_build_model):
     sid = _mk_session(client, patch_build_model, type="channel", channel="wecom", title="ro-wecom")
     with ws_conv(sid) as conv:
         conv.invoke("hello from desktop")
         events = conv.recv_until("error", "message.end")
-    assert _is_readonly_error(events), events
-    assert not any(e.get("event") == "turn.start" for e in events), (
+    # exactly one rejection, as the first (and only) event: no model step ran
+    errs = _readonly_errors(events)
+    assert len(errs) == 1, events
+    assert events[0] is errs[0], "the rejection must precede any other event"
+    assert not events_of(events, "turn.start"), (
         "no turn may start in a channel session via WS invoke"
     )
+    # nothing was persisted: the invoke must not enter the channel session's history
+    msgs = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert "hello from desktop" not in json.dumps(msgs, ensure_ascii=False), msgs
 
 
 def test_invoke_into_dingtalk_session_rejected(client, ws_conv, patch_build_model):
@@ -75,9 +88,17 @@ def test_legacy_channel_field_only_rejected(client, ws_conv, patch_build_model):
 
 def test_normal_session_invoke_unaffected(client, ws_conv, patch_build_model):
     sid = _mk_session(client, patch_build_model, title="ro-normal")
-    patch_build_model(as_fake_model(script(text="normal reply")))
+    # (the session already holds the scripted "ok" model from _mk_session)
     with ws_conv(sid) as conv:
         conv.invoke("hello")
         events = conv.recv_until("message.end", "error")
-    assert any(e.get("event") == "message.end" for e in events), events
+    # the gate is scoped to channel sessions: a normal invoke runs a full turn
     assert not _is_readonly_error(events), events
+    assert [e["event"] for e in events if e["event"] in ("turn.start", "message.end")] == [
+        "turn.start", "message.end"
+    ]
+    assert events[-1]["event"] == "message.end"
+    # and the reply is the model's text, persisted in history
+    msgs = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant"], msgs
+    assert msgs[-1]["blocks"][0] == {"kind": "text", "text": "ok"}

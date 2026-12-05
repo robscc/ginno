@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from ginno_runtime import jsonx as json
 from ginno_runtime import paths
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script
 from ginno_runtime.workflows import store
@@ -155,7 +156,19 @@ def test_delete_workflow_drops_cache(client, monkeypatch):
     assert _await(client, r1)["run"]["status"] == "done"
     idx = paths.workflow_cache_dir() / f"{wf['id']}.json"
     assert idx.exists()
+    # sanity: the index really holds this workflow's step outputs
+    cached = json.loads(idx.read_text())
+    assert cached, f"empty cache index for a completed run: {cached}"
 
-    ok = client.delete(f"/api/workflows/{wf['id']}").json()["ok"]
-    assert ok
+    # a second workflow's cache must survive this delete (scoped removal)
+    wf2 = store.create_def(_chain_wf())
+    assert _await(client, _create(client, wf2["id"]))["run"]["status"] == "done"
+    idx2 = paths.workflow_cache_dir() / f"{wf2['id']}.json"
+    assert idx2.exists()
+
+    r = client.delete(f"/api/workflows/{wf['id']}")
+    assert r.status_code == 200 and r.json()["ok"] is True
     assert not idx.exists()
+    assert idx2.exists(), "deleting one workflow must not drop another's cache"
+    assert client.get(f"/api/workflows/{wf['id']}").status_code == 404
+    assert client.get(f"/api/workflows/{wf2['id']}").status_code == 200

@@ -322,10 +322,17 @@ def test_traversal_deep_dotdot_then_escape(root, tmp_path):
 
 
 def test_legit_inside_paths_allowed(root):
-    # root 内合法路径放行：绝对 / 相对 / 深层 / 恰好 root。
-    assert ensure_within_exec_root(str(root / "sub" / "f.txt"), str(root))
-    assert ensure_within_exec_root("sub/f.txt", str(root))
-    assert ensure_within_exec_root(str(root), str(root))
+    # root 内合法路径放行：绝对 / 相对 / 深层 / 恰好 root。返回值是执行层
+    # 真正落盘用的绝对路径——必须是「root 为基的归一化结果」，而不是原样
+    # 回显入参（相对路径回显会让执行层写到 cwd 里）。
+    root_abs = str(root.resolve())
+    assert ensure_within_exec_root(str(root / "sub" / "f.txt"), str(root)) == str(
+        root.resolve() / "sub" / "f.txt"
+    )
+    assert ensure_within_exec_root("sub/f.txt", str(root)) == str(
+        root.resolve() / "sub" / "f.txt"
+    )
+    assert ensure_within_exec_root(str(root), str(root)) == root_abs
     # `..` 回退后仍在 root 内 → 放行（不是盲目拒 `..`，只拒越界）。
     (root / "a" / "b").mkdir(parents=True)
     resolved = ensure_within_exec_root("a/b/../../c.txt", str(root))
