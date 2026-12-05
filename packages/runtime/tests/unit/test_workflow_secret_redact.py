@@ -93,8 +93,33 @@ def test_redact_depth_cap_keeps_subtree() -> None:
         node["a"] = {"a": None}
         node = node["a"]
     node["a"] = {"token": "x"}
+    deep["api_key"] = "k"
+    # Secrets at ordinary nesting depths (well inside any sane cap) MUST be
+    # masked: a cap that kicks in early leaks them to disk.
+    mid = deep
+    for _ in range(10):
+        mid = mid["a"]
+    mid["api_key"] = "k-mid"
     out = redact(deep)  # 不炸栈;超深子树原样
-    assert isinstance(out, dict)
+    assert out["api_key"] == "[REDACTED]" and deep["api_key"] == "k"  # input untouched
+    out_mid = out
+    for _ in range(10):
+        out_mid = out_mid["a"]
+    assert out_mid["api_key"] == "[REDACTED]" and mid["api_key"] == "k-mid"
+    # The over-cap tail is handed back as the SAME object (kept verbatim —
+    # neither truncated nor dropped), so its secret is intentionally left
+    # alone; walking down, the output turns into the input at some level.
+    cur, cur_out, capped_at = deep, out, None
+    for level in range(41):
+        if cur_out is cur:
+            capped_at = level
+            break
+        cur, cur_out = cur["a"], cur_out["a"]
+    assert capped_at is not None and capped_at > 10
+    leaf = cur_out
+    while "a" in leaf:
+        leaf = leaf["a"]
+    assert leaf == {"token": "x"}
 
 
 def test_redact_env_masks_secret_names() -> None:
