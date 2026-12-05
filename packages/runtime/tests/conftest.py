@@ -112,9 +112,16 @@ def _clean_running_turns():
     ——test_running_work 曾因此整组 4≠0）。用 clear() 保持对象同一性：
     tasks/inject.py 与 running_work.py 都持有同一 dict 的引用。
     ``_RUNNING_TURNS_AT`` 同清：活性读路径把它当心跳时间戳，残留同名
-    条目会把下一个测试里刚 arm 的 turn 误判成 stale。"""
+    条目会把下一个测试里刚 arm 的 turn 误判成 stale。
+
+    ``_TURN_STOP`` 同清（2026-12-05 CI 间歇红）：它是「每会话一个停止事件」的
+    注册表。残留的、已置位的事件会被「把注册表里所有事件都置位并计数」类用例
+    多算一个（test_transient_retry 的 stop-during-backoff 在 CI 的调度顺序下
+    2≠1）。同样用 clear() 保对象同一性——engine / ws 模块 import 的是同一个 dict。
+    """
     server_shared._RUNNING_TURNS.clear()
     server_shared._RUNNING_TURNS_AT.clear()
+    server_shared._TURN_STOP.clear()
     yield
 
 
