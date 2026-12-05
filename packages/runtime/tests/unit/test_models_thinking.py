@@ -147,7 +147,30 @@ def test_empty_choices_chunk_does_not_crash(monkeypatch):
     monkeypatch.setattr(prov_mod, "load_providers", lambda: {"custom": _cfg()})
     m = build_model("custom")
     gc = _convert(m, {"id": "c1", "choices": [], "usage": None})
-    assert gc is not None
+    # An empty-choices chunk carries no delta: the yielded chunk is an empty
+    # assistant delta — no content, no tool call, and in particular no
+    # ``reasoning_content`` key (a default "" here would be replayed to the
+    # provider on the next request as a bogus empty reasoning turn).
+    assert gc.message.content == ""
+    assert gc.message.tool_calls == []
+    assert gc.message.tool_call_chunks == []
+    assert "reasoning_content" not in gc.message.additional_kwargs
+    # The usage-only tail chunk (choices=[] + usage) is the one the stream
+    # aggregator bills on — its token counts must survive the subclass.
+    tail = _convert(
+        m,
+        {
+            "id": "c1",
+            "choices": [],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8},
+        },
+    )
+    assert tail is not None
+    assert tail.message.content == ""
+    assert tail.message.usage_metadata["input_tokens"] == 3
+    assert tail.message.usage_metadata["output_tokens"] == 5
+    assert tail.message.usage_metadata["total_tokens"] == 8
+    assert "reasoning_content" not in tail.message.additional_kwargs
 
 
 def test_empty_reasoning_delta_survives(monkeypatch):

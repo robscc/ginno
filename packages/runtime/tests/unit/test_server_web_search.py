@@ -78,21 +78,28 @@ def test_server_web_search_coexists_with_local_tools(monkeypatch):
 
     monkeypatch.setattr(prov_mod, "load_providers", lambda: {"anthropic": _cfg(server_web_search=True)})
     sent = build_model("anthropic").bind_tools([read_file]).kwargs["tools"]
+    assert len(sent) == 2  # one local tool + one gateway tool, nothing else
     # langchain converts local tools to the Anthropic wire form (plain dicts,
-    # no `type` key) — only the gateway tool carries a `type`.
-    assert any(t.get("name") == "read_file" for t in sent if isinstance(t, dict))
-    assert any(isinstance(t, dict) and str(t.get("type", "")).startswith("web_search_") for t in sent)
+    # no `type` key) — and keeps what the model needs to call it: name,
+    # description and schema.
+    local = next(t for t in sent if isinstance(t, dict) and t.get("name") == "read_file")
+    assert "type" not in local
+    assert local["description"] == "Read a file."
+    assert local["input_schema"]["type"] == "object"
+    web = next(t for t in sent if isinstance(t, dict) and str(t.get("type", "")).startswith("web_search_"))
+    assert web["name"] == "web_search"
+    assert web["max_uses"] == 5  # the provider's configured budget
 
 
 def test_server_web_search_not_duplicated(monkeypatch):
     """A caller that already bound the tool must not get a second copy."""
     monkeypatch.setattr(prov_mod, "load_providers", lambda: {"anthropic": _cfg(server_web_search=True)})
-    sent = (
-        build_model("anthropic")
-        .bind_tools([{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}])
-        .kwargs["tools"]
-    )
-    assert len([t for t in sent if isinstance(t, dict) and str(t.get("type", "")).startswith("web_search_")]) == 1
+    caller_tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": 2}
+    sent = build_model("anthropic").bind_tools([caller_tool]).kwargs["tools"]
+    assert len(sent) == 1
+    # The caller's own binding survives verbatim (its tighter max_uses is not
+    # swapped for the provider default).
+    assert sent[0] == caller_tool
 
 
 def test_no_server_tool_when_disabled(monkeypatch):
@@ -164,7 +171,9 @@ def test_skips_hits_without_url():
 
 def test_unwraps_nested_content_envelope():
     nested = {"type": "web_search_tool_result", "content": {"content": [_hit()]}}
-    assert len(_server_search_hits(nested, _SERVER_SEARCH_BLOCK_TYPES)) == 1
+    assert _server_search_hits(nested, _SERVER_SEARCH_BLOCK_TYPES) == [
+        {"url": "https://a.example/1", "title": "A", "content": "body", "page_age": ""}
+    ]
 
 
 def test_non_list_payload_is_ignored():

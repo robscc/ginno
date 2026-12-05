@@ -77,10 +77,18 @@ def test_retriever_fusion_lifts_semantic_hit():
 
 
 def test_retriever_ignores_not_ready_semantic():
-    entries = [_entry("a.md", "the keyword lives here", "keyword keyword")]
     not_ready = FakeSemantic({"a.md": 0.9}, ready=False)
+    entries = [_entry("a.md", "the keyword lives here", "keyword keyword")]
+    lex = WikiRetriever(entries).retrieve("keyword", top_k=5, min_score=0.0)
     res = WikiRetriever(entries).retrieve("keyword", top_k=5, min_score=0.0, semantic=not_ready)
-    assert res and not any(t.startswith("semantic:") for t in res[0].matched_terms)
+    # "Ignored" means no influence at all: same hits, same order, same scores
+    # and matched terms as a lexical-only retrieval — not merely an untagged
+    # boost (the fake index scores a.md 0.9, enough to lift it if consulted).
+    assert len(res) == 1
+    assert res[0].entry.relative_path == "a.md"
+    assert res[0].score == lex[0].score
+    assert res[0].matched_terms == lex[0].matched_terms
+    assert not any(t.startswith("semantic:") for t in res[0].matched_terms)
 
 
 def test_retriever_semantic_only_when_no_lexical_tokens():

@@ -107,9 +107,15 @@ def test_stamp_link_syncs_memory_entry():
     server_shared._SESSIONS["boss"] = {
         "session_id": "boss", "title": "boss", "project_slug": SLUG,
     }
-    stamp_link("boss", "w9", "assigned")
+    assert stamp_link("boss", "w9", "assigned") is True
     mem = server_shared._SESSIONS["boss"]
-    assert any(e["id"] == "w9" for e in mem["linked_auto"])
+    # The in-memory copy must carry the same stamp as the persisted index —
+    # id, rel AND ts (a memory copy missing rel/ts renders as an unknown
+    # relation until the next reload).
+    assert mem["linked_auto"] == _get("boss")["linked_auto"]
+    assert [(e["id"], e["rel"]) for e in mem["linked_auto"]] == [("w9", "assigned")]
+    assert isinstance(mem["linked_auto"][0]["ts"], int)
+    assert mem["linked_auto"][0]["ts"] <= int(time.time())
 
 
 # ---------- linked_report ----------

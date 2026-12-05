@@ -118,20 +118,24 @@ def test_anthropic_payload_carries_tool_result(monkeypatch):
             "custom": _cfg(protocol="anthropic", base_url="https://example.com")
         },
     )
+    # The repair rides the Anthropic wire shape: exactly one tool_result, the
+    # placeholder body, directly answering tool_use c1, and sitting in the
+    # same user turn as — but ahead of — the next real user text.
     payload = build_model("custom")._get_request_payload(
         [HumanMessage("go"), _ai("c1"), HumanMessage("继续")]
     )
-    blocks = [
-        b
-        for m in payload["messages"]
-        if isinstance(m.get("content"), list)
-        for b in m["content"]
-        if isinstance(b, dict)
-    ]
-    assert any(
-        b.get("type") == "tool_result" and b.get("tool_use_id") == "c1"
-        for b in blocks
-    )
+    assert [m["role"] for m in payload["messages"]] == ["user", "assistant", "user"]
+    tool_uses = payload["messages"][1]["content"]
+    assert [b["id"] for b in tool_uses if b.get("type") == "tool_use"] == ["c1"]
+    results = [b for b in payload["messages"][2]["content"] if b.get("type") == "tool_result"]
+    assert len(results) == 1
+    assert results[0]["tool_use_id"] == "c1"
+    assert results[0]["content"] == "(interrupted)"
+    assert results[0]["is_error"] is False
+    # Anthropic requires tool_result blocks to precede text in a user turn.
+    kinds = [b.get("type") for b in payload["messages"][2]["content"]]
+    assert kinds == ["tool_result", "text"]
+    assert payload["messages"][2]["content"][1]["text"] == "继续"
 
 
 def test_tool_result_is_re_attached_to_its_own_call():

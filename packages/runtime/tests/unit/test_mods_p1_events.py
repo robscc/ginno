@@ -77,7 +77,12 @@ async def test_prompt_submit_nested_answer_deny(settle_channel):
     # Both deny spellings appear in the wild (§6.1 settle convention).
     settle_channel({"prompt.submit": {"answer": {"drop": True}}})
     r = await mods_events.dispatch_prompt_submit("s1", "hi")
-    assert r.blocked
+    # Blocked by the mods bus (source labels who, for the user-facing
+    # notice); the original prompt is kept and no context is injected.
+    assert r.blocked is True
+    assert r.source == "mod"
+    assert r.text == "hi"
+    assert r.context is None
 
 
 async def test_prompt_submit_classic_block_source(settle_channel, monkeypatch):
