@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from ginno_runtime import jsonx as json
 from ginno_runtime import paths
 from ginno_runtime.graph import strip_old_images
+from ginno_runtime.lang import t
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script
 
 pytestmark = pytest.mark.unit
@@ -71,9 +72,16 @@ def test_does_not_mutate_input():
 
 
 def test_keep_turns_zero_strips_all():
+    """keep_turns=0：每一轮的图片都换成占位文本；正文与消息条数不变，
+    入参对象不被改写（「全清」不得退化成「整条消息丢掉」）。"""
     msgs = [_human("one", "A"), _human("two", "B")]
     out = strip_old_images(msgs, keep_turns=0)
-    assert not any(_has_image(m) for m in out)
+    assert len(out) == 2, out
+    assert [[b["type"] for b in m.content] for m in out] == [["text", "text"]] * 2
+    assert [m.content[0]["text"] for m in out] == ["one", "two"]
+    placeholder = t("[1 earlier images omitted]", "[1 张历史图片已省略]")
+    assert [m.content[1]["text"] for m in out] == [placeholder] * 2
+    assert [_has_image(m) for m in msgs] == [True, True]
 
 
 def test_string_content_passthrough_and_ai_untouched():

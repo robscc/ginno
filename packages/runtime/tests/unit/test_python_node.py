@@ -61,7 +61,8 @@ def test_validate_rejects_unknown_entry():
 def test_validate_accepts_registered_entry():
     doc = _dsl([{"id": "p", "type": "python", "entry": "normalize_and_compare",
                  "writes": {"comparison_summary": {"type": "object"}}}])
-    assert not dsl.validate_dsl(doc)
+    # 契约是「错误列表为空」（validate_dsl docstring），不是任意假值
+    assert dsl.validate_dsl(doc) == []
 
 
 async def test_python_node_writes_context_and_extract_fast_path():
