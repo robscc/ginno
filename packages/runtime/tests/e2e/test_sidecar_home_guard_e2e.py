@@ -12,6 +12,7 @@ runtime 启动任务 ``browser_connector_setup`` 写出的 Native Messaging 清�
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sys
@@ -98,3 +99,34 @@ def test_hand_built_env_sidecar_keeps_user_browser_manifests_untouched(tmp_path:
     assert before == after, "用户真实的浏览器清单被改写了"
     tail = err_log.read_text(encoding="utf-8", errors="replace")[-1500:]
     assert "Traceback" not in tail, tail
+
+
+@pytest.mark.skipif(not RUNTIME_BIN.exists(), reason="packaged runtime not built")
+def test_hand_built_env_sidecar_does_not_start_the_default_playwright_mcp(tmp_path: Path):
+    """自建 env 起的 sidecar 不得拉起默认的 Playwright MCP（联网 npx + 无头 Chrome）。
+
+    保护的行为：测试数据目录里没有 MCP 配置时，守卫在启动前写入空服务列表，首启布局
+    （只在配置缺失/为空时种入默认）因此不会把 Playwright 种回去。
+
+    完成信号：落盘的 ``mcp/mcp.json``（首启布局在 health 之前跑，确定性）与
+    ``/api/mcp`` 报告的服务列表（空配置下恒为空）。不数进程、不用固定睡眠。
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    port = _free_port()
+    # 故意沿用漏网测试的写法：只换 GINNO_HOME，HOME 继承真实值（守卫负责兜底）。
+    env = dict(os.environ, GINNO_HOME=str(home), GINNO_RUNTIME_PORT=str(port))
+
+    err_log = tmp_path / "sidecar.err"
+    with err_log.open("wb") as err:
+        proc = sc.spawn_sidecar(str(RUNTIME_BIN), env, err=err)
+    try:
+        _wait_health(port)
+        cfg = home / "mcp" / "mcp.json"
+        text = cfg.read_text(encoding="utf-8")
+        assert json.loads(text) == {"mcpServers": {}}, f"首启布局把默认 MCP 种回了测试数据目录：{text[:300]}"
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/mcp", timeout=5) as r:
+            servers = json.load(r)["servers"]
+        assert servers == [], f"不应有任何 MCP 服务被拉起：{servers}"
+    finally:
+        sc.stop_sidecar(proc)

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -173,3 +174,71 @@ def test_without_the_guard_the_same_popen_leaks_the_real_home(sidecar, monkeypat
     assert proc.returncode == 91, err
     assert f"HOME={_sidecar._REAL_HOME}" in err
     assert not marker.exists()
+
+
+# ---- 默认 Playwright MCP 的退出（2026-12-05）--------------------------------
+#
+# 背景：首启布局只在 mcp/mcp.json 缺失或为空时种入默认 MCP（含 playwright =
+# `npx -y @playwright/mcp@latest --headless --browser chrome`）。根夹具给
+# <tmp_path>/mcp/mcp.json 写了空服务列表，但把数据目录设在子目录（home/）的三十多个
+# e2e 拿不到它——实测一个 10 秒的打包 UI 用例里 npx 进程全程在跑。
+
+
+def _explicit_playwright_config() -> bytes:
+    return json.dumps({"mcpServers": {"playwright": {"command": "npx", "args": ["@playwright/mcp"]}}}, indent=2).encode("utf-8")
+
+
+def test_opt_out_writes_an_empty_server_list_when_the_config_is_missing(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    written = _sidecar.opt_out_of_default_mcp(home)
+    assert written == home / "mcp" / "mcp.json"
+    assert json.loads(written.read_text(encoding="utf-8")) == {"mcpServers": {}}
+
+
+def test_opt_out_replaces_an_empty_config(tmp_path: Path):
+    cfg = tmp_path / "home" / "mcp" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("", encoding="utf-8")  # 首启布局对空文件同样会种入默认
+    assert _sidecar.opt_out_of_default_mcp(tmp_path / "home") == cfg
+    assert json.loads(cfg.read_text(encoding="utf-8")) == {"mcpServers": {}}
+
+
+def test_opt_out_never_touches_a_config_the_test_wrote(tmp_path: Path):
+    cfg = tmp_path / "home" / "mcp" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_bytes(_explicit_playwright_config())
+    assert _sidecar.opt_out_of_default_mcp(tmp_path / "home") is None
+    assert cfg.read_bytes() == _explicit_playwright_config()
+
+
+def test_guard_opts_a_hand_built_data_dir_out_of_the_default_mcp(sidecar):
+    _bin, home, _marker = sidecar
+    _sidecar.guard_test_home({"GINNO_HOME": str(home)})
+    cfg = home / "mcp" / "mcp.json"
+    assert json.loads(cfg.read_text(encoding="utf-8")) == {"mcpServers": {}}, "数据目录应被写入空服务列表，否则首启会种入 Playwright"
+
+
+def test_guard_keeps_an_explicit_config_for_tests_that_need_playwright(sidecar):
+    _bin, home, _marker = sidecar
+    cfg = home / "mcp" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_bytes(_explicit_playwright_config())
+    _sidecar.guard_test_home({"GINNO_HOME": str(home)})
+    assert cfg.read_bytes() == _explicit_playwright_config()
+
+
+def test_popen_path_opts_out_as_well(sidecar):
+    """根夹具的 Popen 拦截也走 guard：漏网写法的子进程启动前，配置已就位。"""
+    bin_path, home, marker = sidecar
+    proc = subprocess.Popen([str(bin_path)], env=_env(home, marker))
+    assert proc.wait(timeout=10) == 0
+    assert json.loads((home / "mcp" / "mcp.json").read_text(encoding="utf-8")) == {"mcpServers": {}}
+
+
+def test_without_the_opt_out_the_same_guard_leaves_the_data_dir_to_be_seeded(sidecar, monkeypatch):
+    """对照（受控故障常驻化）：退出步骤失效时数据目录没有 MCP 配置，首启布局会种入默认的 Playwright。"""
+    _bin, home, _marker = sidecar
+    monkeypatch.setattr(_sidecar, "opt_out_of_default_mcp", lambda home: None)
+    _sidecar.guard_test_home({"GINNO_HOME": str(home)})
+    assert not (home / "mcp" / "mcp.json").exists()
