@@ -48,9 +48,17 @@ describe("parseDiffLines", () => {
     ]);
   });
 
-  it("非 diff 垃圾输入不炸（按 ctx 容错）", () => {
-    const ls = parseDiffLines("random\ntext");
-    expect(ls).toHaveLength(0); // 未进 hunk 的行被忽略
+  it("hunk 之前的非 diff 垃圾行被忽略（不炸、不产生行）", () => {
+    expect(parseDiffLines("random\ntext")).toEqual([]);
+  });
+
+  it("hunk 之内不带 +/- 前缀的垃圾行按 ctx 容错（去首字符、行号各 +1）", () => {
+    expect(parseDiffLines("@@ -1,2 +1,2 @@\nrandom\n-ok\n+ok")).toEqual([
+      { t: "hunk", text: "@@ -1,2 +1,2 @@" },
+      { t: "ctx", ln1: 1, ln2: 1, text: "andom" }, // 实现对 ctx 统一 slice(1)
+      { t: "del", ln1: 2, text: "ok" },
+      { t: "add", ln2: 2, text: "ok" },
+    ]);
   });
 });
 

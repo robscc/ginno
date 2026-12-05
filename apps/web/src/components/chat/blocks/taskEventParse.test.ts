@@ -42,11 +42,12 @@ describe("foldTaskEventBlocks", () => {
     expect(foldTaskEventBlocks(src)).toEqual(src);
   });
 
-  it("无尾行的注入带不产生空 text block", () => {
+  it("无尾行的注入带只折出一条 task_event，不留空 text block", () => {
     const out = foldTaskEventBlocks([
       { kind: "text" as const, text: '[task finished] "x" (t_9f8e7d6c) exit 0 · ran 3s' },
     ]);
     expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ kind: "task_event", taskId: "t_9f8e7d6c", ev: "finished", exit: 0 });
   });
 
   it("preserves the complete legacy lastwords envelope for LastwordsCard", () => {

@@ -659,13 +659,14 @@ describe("notifyTaskTransitions", () => {
       { id: "a", status: "finished", title: "A", exit_code: null },
       { id: "b", status: "finished", title: "B" },
     ]);
+    expect(notifyNative).toHaveBeenCalledTimes(2);
     expect(notifyNative).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ body: 'tasks:notifyFinished:{"name":"A","exit":"?","dur":""}' }),
+      expect.objectContaining({ id: "a", title: "A", body: 'tasks:notifyFinished:{"name":"A","exit":"?","dur":""}' }),
     );
     expect(notifyNative).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ body: 'tasks:notifyFinished:{"name":"B","exit":"?","dur":""}' }),
+      expect.objectContaining({ id: "b", title: "B", body: 'tasks:notifyFinished:{"name":"B","exit":"?","dur":""}' }),
     );
   });
 
@@ -689,13 +690,14 @@ describe("notifyTaskTransitions", () => {
       { id: "a", status: "stopped", title: "A", dur: "8s" },
       { id: "b", status: "timeout", title: "B" },
     ]);
+    expect(notifyNative).toHaveBeenCalledTimes(2);
     expect(notifyNative).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ body: 'tasks:notifyStopped:{"name":"A","dur":"8s"}' }),
+      expect.objectContaining({ id: "a", title: "A", body: 'tasks:notifyStopped:{"name":"A","dur":"8s"}' }),
     );
     expect(notifyNative).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ body: 'tasks:notifyStopped:{"name":"B","dur":""}' }),
+      expect.objectContaining({ id: "b", title: "B", body: 'tasks:notifyStopped:{"name":"B","dur":""}' }),
     );
   });
 
