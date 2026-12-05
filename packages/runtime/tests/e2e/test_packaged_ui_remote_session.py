@@ -290,8 +290,17 @@ def test_select_peer_creates_remote_session_and_badge(app):
     assert page.get_by_test_id(f"remote-peer-chip-{PEER_SLUG}").count() == 0
 
     # 远端 turn 对端不可达 → fail-fast（定案 #7），绝不静默回退本地：
-    # 会话归属字段不被抹掉。
-    time.sleep(2)
+    # 会话归属字段不被抹掉。等「回合确实已失败」这个事件（history 的
+    # last_error），而不是睡固定 2 秒——慢机上 2 秒内回合可能还没失败，
+    # 「归属还在」就成了空真。
+    deadline = time.time() + 30
+    last_error = None
+    while time.time() < deadline:
+        last_error = _api(port, f"/api/sessions/{s['id']}/history").get("last_error")
+        if last_error:
+            break
+        time.sleep(0.2)
+    assert last_error and "远端执行失败" in last_error.get("message", ""), last_error
     s2 = next(x for x in _sessions(port) if x["id"] == s["id"])
     assert s2.get("remote_peer") == PEER_SLUG, "远端归属不得因 turn 失败被抹掉"
 
