@@ -365,10 +365,17 @@ async def test_aclose_does_not_close_injected_client():
     c = A2AClient(ENDPOINT, http_client=injected)
     await c.aclose()
     assert not injected.is_closed  # 注入的 client 生命周期归注入方
+    # 「没关」要落到「还能用」：注入方（复用连接池的调用方）后续请求照常发出
+    await c.get_task("t-1")
+    assert [b["method"] for b in rec.bodies] == ["tasks/get"]
     await injected.aclose()
+    assert injected.is_closed  # 关闭权在注入方手里，由它自己关
 
 
 async def test_aclose_closes_owned_client():
     c = A2AClient(ENDPOINT)
     await c.aclose()
     assert c._http.is_closed
+    # 调用方可见的结果：自建的 client 关闭后连接池不可再用（不会悄悄重建/泄漏）
+    with pytest.raises(RuntimeError, match="closed"):
+        await c.get_task("t-1")

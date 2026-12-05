@@ -210,6 +210,14 @@ def test_save_creates_parent_dirs(tmp_path):
     cert_path, key_path = nested / "d.crt", nested / "d.key"
     ident.save_identity(_gen(), cert_path=cert_path, key_path=key_path)
     assert cert_path.exists() and key_path.exists()
+    # 落盘的是可再读的一对，且权限即契约：私钥 0600、证书 0644（公开），
+    # 目录里不留临时文件（temp+rename 收尾干净）
+    loaded = ident.load_identity(cert_path, key_path)
+    assert loaded.key_pem == key_path.read_bytes()
+    assert loaded.cert_pem == cert_path.read_bytes()
+    assert key_path.stat().st_mode & 0o777 == 0o600
+    assert cert_path.stat().st_mode & 0o777 == 0o644
+    assert sorted(p.name for p in nested.iterdir()) == ["d.crt", "d.key"]
 
 
 def test_self_signed_issuer_equals_subject():

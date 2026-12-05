@@ -187,9 +187,18 @@ async def test_tool_file_effects_touch_resolves_workspace_relative_path():
     # write_file's path arg is workspace-relative; the touch must resolve it
     # the same way the tool does (not against the sidecar cwd) so the
     # registered entry is matched and previews get invalidated.
+    # decoy：同会话另一个已登记文件，本次 write_file 没碰它 → 绝不能被失效
+    decoy_file = ws / "other.html"
+    decoy_file.write_text("y", encoding="utf-8")
+    decoy = get_registry("default").register("other.html", decoy_file, session_id=sid)
+
     await server._tool_file_effects(
         safe_send, emit, "default", sid, ("write_file", {"path": "report.html"}), "wrote 1 bytes"
     )
-    assert any(
-        e.get("event") == "preview.invalidate" and e.get("file_id") == entry["id"] for e in sent
-    )
+    invalidations = [e for e in sent if e.get("event") == "preview.invalidate"]
+    # 恰好一条、打在登记条目上（不是"全量失效"蒙对），且带原因
+    assert [e["file_id"] for e in invalidations] == [entry["id"]]
+    assert invalidations[0]["reason"] == "tool:write_file"
+    assert decoy["id"] not in {e["file_id"] for e in invalidations}
+    # touch 的副作用：登记条目 mtime 跟上真实文件（预览缓存按它判新旧）
+    assert get_registry("default").get(entry["id"])["mtime"] == f.stat().st_mtime

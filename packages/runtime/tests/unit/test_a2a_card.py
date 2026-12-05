@@ -249,9 +249,11 @@ async def test_fetch_card_fingerprint_mismatch_aborts_before_request(monkeypatch
 async def test_fetch_card_fingerprint_case_insensitive(monkeypatch):
     monkeypatch.setattr(card, "_peer_cert_der", lambda h, p, t: _DER)
     rec = _Recorder()
+    fingerprint = fingerprint_of(_DER)
+    assert fingerprint != fingerprint.lower()  # 夹具自检：确有大小写差异，不是空转
     await card.fetch_card(
         "https://peer.example.com",
-        verify_fp=fingerprint_of(_DER).lower(),
+        verify_fp=fingerprint.lower(),
         http_client=_mock_client(rec),
     )
     assert len(rec.requests) == 1

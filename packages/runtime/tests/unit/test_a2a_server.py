@@ -391,14 +391,23 @@ async def test_tasks_resubscribe_unknown_task_not_found(client, token):
         )
 
 
-async def test_sse_requires_auth(client, token):
+async def test_sse_requires_auth(client, token, deps):
     """SSE 端点同样受鉴权闸保护（无 token 不得进流）。"""
     bad = "C" * 26
     resp = await client.post(
         f"/a2a/{bad}/message/stream",
         json=rpc("message/stream", {"message": {"role": "user", "parts": [{"kind": "text", "text": "hi"}]}}),
     )
-    assert resp.status_code in (401, 403)
+    # 与 message/send 同一道闸、同一份响应：精确 401（不是 403/404/500 的"反正没过"），
+    # 逐字节统一的 JSON 体（不泄露路径是否存在）+ Bearer 挑战头；绝不出 SSE 流
+    assert resp.status_code == 401
+    assert resp.content == b'{"error":"unauthorized"}'
+    assert resp.headers["www-authenticate"] == "Bearer"
+    assert not resp.headers["content-type"].startswith("text/event-stream")
+    assert "data:" not in resp.text
+    audit = [json.loads(line) for line in deps.audit.path.read_text(encoding="utf-8").splitlines()]
+    assert [(e.get("method"), e.get("outcome")) for e in audit] == [("http:POST", "auth_failed")]
+    assert bad not in deps.audit.path.read_text(encoding="utf-8")
 
 
 def test_sse_frame_format():
