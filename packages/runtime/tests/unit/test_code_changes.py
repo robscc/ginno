@@ -308,7 +308,10 @@ def test_history_replay_tool_bubble_hides_the_marker(session_ws: Path):
     ui = _messages_to_ui(msgs, "dev", None, project_slug=SLUG, session_id=SID)
     assistant = [m for m in ui if m["role"] == "assistant"][0]
     tools = [b for b in assistant["blocks"] if b["kind"] == "tool"]
-    assert tools and all("ginno-code" not in t["content"] for t in tools)
+    assert len(tools) == 1
+    assert tools[0]["id"] == "c1" and tools[0]["name"] == "write_file"
+    # 回放气泡显示的是写回执本身（路径可辨），marker 一个字符都不漏
+    assert tools[0]["content"] == f"wrote 6 bytes to {session_ws / 'probe.py'}"
 
 
 # ── WS emit ──────────────────────────────────────────────────────────────────

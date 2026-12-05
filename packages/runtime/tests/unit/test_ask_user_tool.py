@@ -92,8 +92,17 @@ def test_skip(isolated_home, monkeypatch):
     assert out["ok"] is True and out["skipped"] is True and out["source"] == "skipped"
 
 
-def test_missing_question(isolated_home):
-    assert _invoke(_tool(), {"question": "   "}).startswith("[error]")
+def test_missing_question(isolated_home, monkeypatch):
+    # 空白 question（且无 questions）→ 明确报错；绝不能带着空卡片去打断用户
+    asked: list[object] = []
+
+    def _fail(value):
+        asked.append(value)
+        return {"skip": True}
+
+    monkeypatch.setattr(at, "interrupt", _fail)
+    assert _invoke(_tool(), {"question": "   "}) == "[error] question is required"
+    assert asked == []
 
 
 # ---- 多问题（契约 v2，2026-10-29 e48be8a3 实测：3 问塞 1 题 + 组合套餐选项）---- #
@@ -140,7 +149,12 @@ def test_multi_whole_card_skip(isolated_home, monkeypatch):
     out = json.loads(
         _invoke(_tool(), {"questions": [{"question": "a?"}, {"question": "b?"}]})
     )
-    assert out["multi"] and all(r["source"] == "skipped" for r in out["results"])
+    assert out["ok"] is True and out["multi"] is True
+    # 逐题一条、题面原样带回、答案为空——模型据此知道"两题都没答"，而不是只有一条或零条
+    assert [(r["question"], r["source"], r["answer"], r["option_index"]) for r in out["results"]] == [
+        ("a?", "skipped", "", None),
+        ("b?", "skipped", "", None),
+    ]
 
 
 def test_multi_legacy_single_answer_degrades_to_first(isolated_home, monkeypatch):
