@@ -232,13 +232,18 @@ async def test_deny_blocks_dangerous_without_toast(tmp_path, monkeypatch):
     assert calls == []  # deny 静默拒绝(只有 ask 才 toast)
 
 
-async def test_deny_still_runs_benign(tmp_path):
+async def test_deny_still_runs_benign(tmp_path, monkeypatch):
     sentinel = tmp_path / "ran"
+    seen_home = tmp_path / "seen-home"
+    # 真执行的 hook 子 shell 不得看到开发者的真实家目录（与同文件其它真执行用例一致）；
+    # 让命令把它看到的 $HOME 写出来，把这条不变量变成断言而不是靠人工记。
+    monkeypatch.setenv("HOME", str(tmp_path))
     _grant(SETTINGS_HOOK_MOD, "deny")
-    d = _settings_dispatcher(tmp_path, f"echo benign; touch {sentinel}")
+    d = _settings_dispatcher(tmp_path, f'echo benign; printf \'%s\' "$HOME" > {seen_home}; touch {sentinel}')
     results = await d.dispatch(HookEvent(name="SessionStart", context={}))
     assert sentinel.exists()  # 非危险命令不受 deny 影响
     assert results == []
+    assert seen_home.read_text(encoding="utf-8") == str(tmp_path), "hook 子 shell 看到了非测试目录的 HOME"
 
 
 def test_classic_grant_for_reads_settings(isolated_home):
@@ -354,18 +359,31 @@ async def test_claude_music_regression_allow_runs(isolated_home, monkeypatch):
     }
 
 
-async def test_claude_music_prompt_check_hook_not_blocked(isolated_home):
+async def test_claude_music_prompt_check_hook_not_blocked(isolated_home, monkeypatch):
     """session-start.sh 该拦,但同一插件的良性脚本(prompt-check.sh)不受牵连。"""
     mod = _install_claude_music(isolated_home)
-    (mod / "hooks" / "prompt-check.sh").write_text(
-        "#!/usr/bin/env bash\nHOOK_INPUT=$(cat)\necho '{}'\n"
+    seen_home = mod / "seen-home"
+    script = mod / "hooks" / "prompt-check.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\nHOOK_INPUT=$(cat)\nprintf '%s' \"$HOME\" > "
+        f"{seen_home}\necho '{{}}'\n",
+        encoding="utf-8",
     )
+    # 必须真的可执行：执行器用 shell 直接跑命令，没有可执行位 → Permission denied →
+    # 输出为空 → 不产生结果。原用例正是这样「通过」的——它分不清「良性 hook 照常执行」
+    # 与「根本没跑起来」。
+    script.chmod(0o755)
     doc = json.loads((mod / "hooks" / "hooks.json").read_text())
     doc["hooks"]["UserPromptSubmit"] = [
-        {"hooks": [{"type": "command", "command": f"{mod}/hooks/prompt-check.sh"}]}
+        {"hooks": [{"type": "command", "command": f"{script}"}]}
     ]
+    # 真执行的 hook 子 shell 不得看到开发者的真实家目录；脚本把它看到的 $HOME 写出来。
+    monkeypatch.setenv("HOME", str(isolated_home))
     d = HookDispatcher(settings={})
     d.register_plugin("claude-music", doc, str(mod))
     results = await d.dispatch(HookEvent(name="UserPromptSubmit", context={"prompt": "hi"}))
-    # 良性 hook 照常执行(输出 {} → 无结果字段,不产生 HookResult)
-    assert results == []
+    # 良性 hook 不受牵连、真的执行了（留下了它看到的 HOME），且不拦截、不注入：
+    # 执行器把它的 stdout `{}` 解析成恰好一个空结果对象。
+    assert seen_home.read_text(encoding="utf-8") == str(isolated_home), "hook 子 shell 看到了非测试目录的 HOME"
+    assert len(results) == 1 and results[0].block is False, results
+    assert (results[0].reason, results[0].inject, results[0].rewrite) == ("", None, None)
