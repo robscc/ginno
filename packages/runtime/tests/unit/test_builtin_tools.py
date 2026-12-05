@@ -140,8 +140,12 @@ def test_concurrent_edits_to_same_file_all_land(tools):
 def test_atomic_edit_leaves_no_tmp_file(tools, ws):
     # _atomic_write_text 的临时文件必须被清理，不污染工作区（glob / 用户可见）。
     tools["write_file"].invoke({"path": "a.txt", "content": "foo"})
-    assert tools["edit_file"].invoke({"path": "a.txt", "old": "foo", "new": "bar"}).startswith("ok")
-    assert not any(n.endswith(".ginno-tmp") for n in os.listdir(ws))
+    r = tools["edit_file"].invoke({"path": "a.txt", "old": "foo", "new": "bar"})
+    assert r.startswith("ok")
+    # 目标文件已是新内容（临时文件确已被换入）……
+    assert (Path(ws) / "a.txt").read_text(encoding="utf-8") == "bar"
+    # ……且工作区里只剩目标文件本身：任何名字的中间文件都不该留下。
+    assert sorted(os.listdir(ws)) == ["a.txt"]
 
 
 def test_bash_captures_exit_and_output(tools):
