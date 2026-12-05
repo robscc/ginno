@@ -95,8 +95,27 @@ def test_workflow_create_and_delete(client):
     assert client.delete(f"/api/workflows/{wf['id']}").json()["ok"] is True
 
 
-def test_workflow_runs_list(client):
-    assert isinstance(client.get("/api/workflow_runs").json(), list)
+def test_workflow_runs_list(client, monkeypatch):
+    """运行列表以运行记录为准：初始为空；创建一个后恰好列出它（带 id 与状态）。"""
+    from ginno_runtime.testing.fake_model import ScriptedChatModel, script
+    from ginno_runtime.workflows import store as wf_store
+
+    assert client.get("/api/workflow_runs").json() == []
+    monkeypatch.setattr(
+        "ginno_runtime.api.workflows.build_model",
+        lambda *a, **k: ScriptedChatModel(scripts=[script(text="ok")]),
+    )
+    wf = wf_store.create_def({"name": "LsWf", "dsl": {
+        "entry": "s1",
+        "nodes": [{"id": "s1", "type": "step", "agent": "dev", "goal": "x"}],
+        "edges": [],
+    }})
+    run = client.post("/api/workflow_runs", json={"workflow_id": wf["id"]}).json()["run"]
+    client.post(f"/api/workflow_runs/{run['id']}/_await")
+    rows = client.get("/api/workflow_runs").json()
+    assert [(r["id"], r["workflow_id"], r["status"]) for r in rows] == [
+        (run["id"], wf["id"], "done")
+    ], rows
 
 
 # ---------------------------- providers ---------------------------- #

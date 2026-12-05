@@ -157,8 +157,16 @@ def test_tool_check_allow_falls_through_to_policy(client, create_session, ws_con
     with ws_conv(sid) as conv:
         conv.invoke("run it")
         events = _run_until_end(conv)
+    starts = [e for e in events if e.get("event") == "tool.start" and e.get("id")]
     ends = [e for e in events if e.get("event") == "tool.end" and e.get("id")]
-    assert ends and "fine" in ends[0]["content"]
+    # exactly one tool call, and its result is the command's real output
+    assert len(starts) == 1 and [e["id"] for e in ends] == [starts[0]["id"]], events
+    assert "[exit 0]" in ends[0]["content"] and "fine" in ends[0]["content"], ends[0]
+    # "falls through to policy": the mod's allow does NOT short-circuit the
+    # permission gate (it may still ask) — and does not block either: the tool
+    # ran to completion with no error and no mod-level refusal.
+    assert not [e for e in events if e.get("event") == "error"], events
+    assert not [e for e in events if e.get("event") == "tool.end" and e.get("status") not in (None, "ok", "success", "done")], events
 
 
 def test_mod_slash_command_round_trip(client, create_session, ws_conv, stub_channel):
