@@ -183,10 +183,21 @@ def test_double_stop_from_two_sockets(client, create_session, ws_conv, bypass_on
         _wait_idle(conv1)
         conv1.send({"type": "turn_state"})
         assert conv1.recv_until("turn.state")[-1]["running"] is False
-    # the stop killed the turn before the model's second step: no "done"
-    # reply landed, and the session is healthy enough for a clean next turn
+    # The stop killed the turn before the model's second step: no "done"
+    # reply landed. Whether the FIRST (tool-calling) assistant message is
+    # already checkpointed depends on timing (fast dev box: not yet; slow CI:
+    # yes) — so assert on what must hold either way: the user turn is there,
+    # and no assistant text "done" exists.
     msgs = client.get(f"/api/sessions/{sid}/history").json()["messages"]
-    assert [m["role"] for m in msgs] == ["user"], msgs
+    assert msgs[0]["role"] == "user", msgs
+    assistant_texts = [
+        b.get("text")
+        for m in msgs
+        if m["role"] == "assistant"
+        for b in m.get("blocks") or []
+        if b.get("kind") == "text"
+    ]
+    assert "done" not in assistant_texts, msgs
     with ws_conv(sid) as conv1:
         conv1.invoke("carry on")
         rest = conv1.recv_until("message.end", "error")
