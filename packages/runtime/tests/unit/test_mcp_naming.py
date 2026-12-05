@@ -52,8 +52,10 @@ def test_long_names_are_capped_at_provider_limit() -> None:
 
 
 def test_empty_names_degrade_safely() -> None:
-    assert VALID.match(naming.full_tool_name("", ""))
-    assert VALID.match(naming.server_prefix(""))
+    # 空服务器名/工具名退化为占位 srv（不产出空段、不产出 "mcp__"）
+    assert naming.full_tool_name("", "") == "mcp_srv_srv"
+    assert naming.server_prefix("") == "mcp_srv_"
+    assert naming.full_tool_name("vault", "") == "mcp_vault_srv"
 
 
 def test_every_server_name_in_a_config_yields_a_valid_prefix(tmp_path) -> None:

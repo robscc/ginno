@@ -192,7 +192,8 @@ def test_history_replay_skips_missing_file(tmp_path: Path):
     img.unlink()
     ui = _ui(msgs)
     assistant = [m for m in ui if m["role"] == "assistant"][0]
-    assert all(b["kind"] != "image" for b in assistant["blocks"])
+    # 其余块照常渲染（正文 + 工具气泡），只是没有 image 块
+    assert [b["kind"] for b in assistant["blocks"]] == ["tool", "text"]
 
 
 # ── AIMessage 正文裸 markdown 图引用（2026-11-21 811b… 报障） ────────────────

@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
-from ginno_runtime import doctor
+from ginno_runtime import doctor, paths
 from ginno_runtime.doctor import DoctorContext
 
 pytestmark = pytest.mark.unit
@@ -454,23 +455,30 @@ def test_runtime_disk_space_healthy_no_finding(monkeypatch):
 
 
 def test_runtime_writable_catches_missing_dir():
-    import shutil as _shutil
-
+    # 先铺齐标准布局：隔离 HOME 默认是空的，不铺的话 projects/cache/logs 本就
+    # 「missing」，旧断言 any(...) 不删目录也能过（空跑）。
+    paths.ensure_layout()
+    assert doctor._check_runtime_writable(ctx()) == []  # 健康基线
     cache = home() / "cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    _shutil.rmtree(cache)
+    shutil.rmtree(cache)
     findings = doctor._check_runtime_writable(ctx())
-    assert any("missing" in f.detail for f in findings)
+    # 只报 cache 这一项；其余目录健康不得连带误报
+    assert [(f.name, f.detail) for f in findings] == [
+        (str(cache.resolve()), "expected directory is missing")
+    ]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
 def test_runtime_writable_catches_readonly_dir():
+    paths.ensure_layout()
+    assert doctor._check_runtime_writable(ctx()) == []  # 健康基线
     p = home() / "logs"
-    p.mkdir(parents=True, exist_ok=True)
     os.chmod(p, 0o555)
     try:
         findings = doctor._check_runtime_writable(ctx())
-        assert any("not writable" in f.detail for f in findings)
+        assert [(f.name, f.detail) for f in findings] == [
+            (str(p.resolve()), "directory is not writable")
+        ]
     finally:
         os.chmod(p, 0o755)  # restore so tmp cleanup works
 

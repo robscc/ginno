@@ -57,9 +57,16 @@ async def _seed_turns(graph, config, n: int):
 
 
 async def test_marker_text():
-    # Two marker generations, one idempotency prefix (startswith, not ==).
-    assert "[old tool output cleared]".startswith("[old tool output")
-    assert (HEAD_PREFIX + "abc").startswith("[old tool output")
+    """两代标记（legacy 全清 / head-kept）都被 _is_cleared 识别为已清 → 升级后幂等。"""
+    from ginno_runtime.microcompact import CLEARED_TOOL_OUTPUT, _is_cleared
+
+    assert CLEARED_TOOL_OUTPUT == "[old tool output cleared]"
+    assert HEAD_PREFIX == "[old tool output cleared, head kept]\n"
+    assert _is_cleared(CLEARED_TOOL_OUTPUT)
+    assert _is_cleared(HEAD_PREFIX + "abc")
+    # 未清理的正文 / 非字符串不得被误判
+    assert not _is_cleared("y" * 3000)
+    assert not _is_cleared(None)
 
 
 def test_cleared_content_keeps_head_and_strips_trailing_whitespace():

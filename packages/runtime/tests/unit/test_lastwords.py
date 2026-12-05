@@ -206,7 +206,7 @@ class TestWriteConsume:
 
     def test_within_ttl_kept(self):
         _write_valid("s-new", ts=int(time.time()) - 60)
-        assert len(lastwords.consume_lastwords()) == 1
+        assert _kept() == [("s-new", "dev-swap")]
 
     def test_corrupt_file_dropped(self):
         lastwords.lastwords_dir().mkdir(parents=True, exist_ok=True)
@@ -250,7 +250,9 @@ class TestWalThrottle:
         monkeypatch.setattr(lastwords, "_resolve_slug", lambda sid: "default")
         monkeypatch.setattr(lastwords, "_load_thread_messages", _fake_loader)
         lastwords.note_turn_start("s2", "t9", "default")
-        assert lastwords._path("s2").exists()
+        snap = json.loads(lastwords._path("s2").read_text())
+        assert snap["reason"] == "running" and snap["turn_id"] == "t9"
+        assert snap["session_id"] == "s2" and snap["project"] == "default"
 
     def test_turn_end_removes_file(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(lastwords, "_resolve_slug", lambda sid: "default")
@@ -717,6 +719,12 @@ class TestRender:
 # --------------------------------------------------------------------------- #
 
 
+def _kept(*, now: float | None = None) -> list[tuple[str, str]]:
+    """consume 并返回 (session_id, reason) 列表：钉住「保留的是哪个会话、以何 reason」。"""
+    entries = lastwords.consume_lastwords(now=now)
+    return [(e["session_id"], e["reason"]) for e in entries]
+
+
 def _effort(tool_calls: int, elapsed_s: float, *, ts: float | None = None) -> dict:
     """构造与快照 ts 相对偏移的 effort（started_at = ts - elapsed）。"""
     t = time.time() if ts is None else ts
@@ -743,7 +751,7 @@ class TestEffortGate:
         """0 工具但长 turn（纯生成 ≥120s）也值得恢复——时长维度放行。"""
         ts = time.time()
         _write_valid("s-long", reason="running", ts=int(ts), effort=_effort(0, 121.0, ts=ts))
-        assert len(lastwords.consume_lastwords()) == 1
+        assert _kept() == [("s-long", "running")]
 
     def test_running_below_duration_dropped(self):
         ts = time.time()
@@ -754,12 +762,12 @@ class TestEffortGate:
         """dev-swap/signal 门槛减半（3→2 工具 / 120→60s）：2 工具放行。"""
         ts = time.time()
         _write_valid("s-halved", reason="dev-swap", ts=int(ts), effort=_effort(2, 5.0, ts=ts))
-        assert len(lastwords.consume_lastwords()) == 1
+        assert _kept() == [("s-halved", "dev-swap")]
 
     def test_explicit_reason_halved_duration(self):
         ts = time.time()
         _write_valid("s-hd", reason="signal", ts=int(ts), effort=_effort(0, 61.0, ts=ts))
-        assert len(lastwords.consume_lastwords()) == 1
+        assert _kept() == [("s-hd", "signal")]
 
     def test_explicit_reason_still_drops_low(self):
         """减半后仍低于门槛（1 工具、30s）→ 丢弃。"""
@@ -829,7 +837,7 @@ class TestRunningTtl:
             reason="running",
             ts=int(time.time()) - int(lastwords.RUNNING_TTL_S) + 60,
         )
-        assert len(lastwords.consume_lastwords()) == 1
+        assert _kept() == [("s-r14", "running")]
 
     def test_signal_kept_past_running_ttl(self):
         """显式优雅关闭的遗言保持 1h TTL。"""
@@ -838,7 +846,8 @@ class TestRunningTtl:
             reason="signal",
             ts=int(time.time()) - int(lastwords.RUNNING_TTL_S) - 600,
         )
-        assert len(lastwords.consume_lastwords()) == 1
+        # 过了 running 的 15min TTL 但仍在 1h 内：只有显式 reason 才保留
+        assert _kept() == [("s-sig50", "signal")]
 
     def test_ttl_uses_consume_now(self):
         """TTL 以 consume 的 now 参数为准（不依赖文件 mtime）。"""
@@ -909,7 +918,11 @@ class TestShutdownGuard:
         assert lastwords._path("s-sd").exists()
         lastwords.mark_shutdown()
         lastwords.note_turn_end("s-sd", "t1")
-        assert lastwords._path("s-sd").exists()  # signal 遗言保住了
+        # 遗言保住：文件仍在、内容未被改写成 terminal，且仍可被启动扫描消费
+        kept = json.loads(lastwords._path("s-sd").read_text())
+        assert kept["session_id"] == "s-sd" and kept["turn_id"] == "t1"
+        assert not kept.get("terminal")  # 未被改写成终态
+        # 对照：非关闭态下同一调用会删文件（见 test_turn_end_removes_file）
 
 
 class TestBgReconcile:

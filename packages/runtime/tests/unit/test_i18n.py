@@ -88,8 +88,11 @@ def test_health_check_detects_key_gap():
         problems = i18n.i18n_health_check()
     finally:
         i18n._load_catalog = orig
-    assert any("missing in zh-CN" in p and "c.d" in p for p in problems)
-    assert any("missing in en" in p and "e.f" in p for p in problems)
+    # 两个方向各报一条，且不带无关问题（加载失败 / 占位符）
+    assert problems == [
+        "keys missing in zh-CN: c.d",
+        "keys missing in en: e.f",
+    ]
 
 
 def test_health_check_detects_placeholder_mismatch():
