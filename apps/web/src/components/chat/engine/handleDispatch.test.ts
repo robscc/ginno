@@ -47,6 +47,12 @@ const { pushDevSwapRun, setDevSwapPendingConfirm } = vi.hoisted(() => ({
   pushDevSwapRun: vi.fn(),
   setDevSwapPendingConfirm: vi.fn(),
 }));
+// 压缩回执去向探针：透传真实 recordCompactionReceipt（保留真实归并逻辑），
+// 只记录 handle 是否把回执转交给了上下文活动记录通道。
+const compactionReceipt = vi.hoisted(() => ({
+  real: null as null | ((sid: string, ev: unknown) => boolean),
+  spy: vi.fn((sid: string, ev: unknown): boolean => compactionReceipt.real!(sid, ev)),
+}));
 
 vi.mock("@/lib/desktop", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -86,6 +92,14 @@ vi.mock("@/lib/notifyHub", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   shouldNotify: () => true,
 }));
+
+vi.mock("@/lib/contextActivity", async (importOriginal) => {
+  const original = await importOriginal<
+    Record<string, unknown> & { recordCompactionReceipt: (sid: string, ev: unknown) => boolean }
+  >();
+  compactionReceipt.real = original.recordCompactionReceipt;
+  return { ...original, recordCompactionReceipt: compactionReceipt.spy };
+});
 
 import { ReplyMergeWindow } from "@/lib/notifyHub";
 import { createDisplayScheduler, handle } from "@/components/chat/engine/handle";
@@ -1201,6 +1215,15 @@ describe("③ 压缩阶段", () => {
     const receipt = { event: "notice", turn_id: `compact-${outcome}`, compaction_outcome: outcome, message: "fixture receipt" };
     handle(bag.ctx, SID, receipt);
     handle(bag.ctx, SID, receipt);
+    handle(bag.ctx, SID, { ...receipt, turn_id: `compact-${outcome}-2` });
+    // 去向：三条回执都转交给上下文活动记录通道（不是被 notice 分支静默吞掉）
+    expect(compactionReceipt.spy).toHaveBeenCalledTimes(3);
+    for (const [sid, ev] of compactionReceipt.spy.mock.calls) {
+      expect(sid).toBe(SID);
+      expect((ev as { compaction_outcome?: string }).compaction_outcome).toBe(outcome);
+    }
+    expect(compactionReceipt.spy.mock.results.map((r) => r.value)).toEqual([true, true, true]);
+    // 且不落气泡、不占 live 行
     expect(rows(bag)).toHaveLength(0);
     expect(refOf(bag, "liveBySessionRef")).toBeFalsy();
   });

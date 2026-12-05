@@ -708,13 +708,26 @@ describe("停止在途的轮询竞态防御（2026-11-21 数据同步审查）",
       expect(tasksOverviewSnapshot().data.turns).toHaveLength(0); // 乐观移除
     });
 
-    // 在途期间轮询再拉同一份旧快照 —— 已摘句柄不得回屏（GET 不挂起）
+    // 在途期间轮询再拉一份快照：含旧句柄 s1 + 服务端新出现的 s2。
+    // 契约是「只过滤已摘句柄」而不是「丢弃整份快照」——s2 必须上屏。
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+      if (String(input).endsWith("/api/tasks/overview/stop")) return held!.promise;
+      return new Response(JSON.stringify({
+        ok: true,
+        counts: { turns: 2, total: 2 },
+        turns: [
+          { kind: "turn", id: "s1", title: "跑着", stoppable: true, detail: "12s" },
+          { kind: "turn", id: "s2", title: "新任务", stoppable: true, detail: "1s" },
+        ],
+      }), { status: 200 });
+    }));
     await refreshTasksOverview();
-    expect(tasksOverviewSnapshot().data.turns).toHaveLength(0);
+    expect(tasksOverviewSnapshot().data.turns.map((t) => t.id)).toEqual(["s2"]);
 
+    // POST 完成：s1 已停，不得随之后续刷新回屏；s2 保留
     held!.release();
     await p;
-    expect(tasksOverviewSnapshot().data.turns).toHaveLength(0);
+    expect(tasksOverviewSnapshot().data.turns.map((t) => t.id)).toEqual(["s2"]);
   });
 });
 

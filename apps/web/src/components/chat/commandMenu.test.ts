@@ -16,8 +16,11 @@ describe("mention display tokens (2026-11-10 显示形态化)", () => {
 
   it("每个 mention kind 都有显示 emoji", () => {
     for (const k of ["agent", "artifact", "session", "result"]) {
-      expect(MENTION_DISPLAY_EMOJI[k]).toBeTruthy();
+      // 必须是真实的 emoji，而不是 mentionDisplayToken 的通用回退 "🔗"
+      expect(MENTION_DISPLAY_EMOJI[k]).toMatch(/^\p{Extended_Pictographic}$/u);
+      expect(MENTION_DISPLAY_EMOJI[k]).not.toBe("🔗");
     }
+    expect(Object.keys(MENTION_DISPLAY_EMOJI).sort()).toEqual(["agent", "artifact", "result", "session"]);
   });
 
   it("display token = emoji + label + 尾空格", () => {
