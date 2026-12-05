@@ -62,6 +62,16 @@ def test_real_server_starts_and_shuts_down_cleanly(tmp_path):
         GINNO_RUNTIME_PORT=str(port),
     )
     env.pop("GINNO_SHELL_PID", None)  # 壳看守只认桌面壳注入的 pid
+    # An empty MCP table opts the server out of the seeded default (Playwright
+    # MCP → `npm exec @playwright/mcp@latest` → a headless Chrome). That child
+    # inherits this test's stdout pipe; when the network hiccups, `npm exec
+    # @latest` hangs on the registry, survives the server's SIGTERM and keeps
+    # the write end open, so `proc.stdout.read()` below never returns
+    # (2026-12-05: the whole non-unit run stalled here). Same stub the root
+    # `isolated_home` fixture writes.
+    mcp_dir = home / "mcp"
+    mcp_dir.mkdir(parents=True, exist_ok=True)
+    (mcp_dir / "mcp.json").write_text(_json.dumps({"mcpServers": {}}))
     proc = subprocess.Popen(
         [sys.executable, "-m", "ginno_runtime"],
         env=env,
