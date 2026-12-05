@@ -65,7 +65,11 @@ def test_anthropic_ua_is_ginno(isolated_home, monkeypatch):
     cfg = _anthropic_cfg()
     monkeypatch.setattr(models.prov_mod, "load_providers", lambda: {"p": cfg})
     m = models.build_model("p")
-    assert m.default_headers["User-Agent"].startswith("ginno/")
+    from ginno_runtime._version import __version__, ginno_user_agent
+
+    # UA 必须是统一来源的 ginno/<ver>（网关按它识别 Ginno 流量），
+    # SDK 自带的 langchain-anthropic UA 不得残留
+    assert m.default_headers["User-Agent"] == ginno_user_agent() == f"ginno/{__version__}"
 
 
 def test_anthropic_bearer_auth_keeps_ginno_ua(isolated_home, monkeypatch):

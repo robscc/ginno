@@ -78,12 +78,25 @@ def test_record_delegation_error_note_and_never_raises():
         parent_session_id=None, project_slug="default", backend="codex",
         mode="edit", prompt="p", workspace="/tmp", result=res, timeout_s=10,
     )
-    assert sid  # 失败 run 也落子会话（含 [error] 注记）
+    # 失败 run 也落子会话（含 [error] 注记），meta 终态与模型照常回填
+    entry = next(m for m in _session_meta_list("default") if m["id"] == sid)
+    assert entry["type"] == "delegation" and entry["stop_reason"] == "error"
+    assert entry["backend"] == "codex" and entry["mode"] == "edit"
     tup = FileCheckpointer("default").get_tuple({"configurable": {"thread_id": sid}})
     msgs = (tup.checkpoint.get("channel_values") or {}).get("messages") or []
-    assert any(isinstance(m, AIMessage) and "boom" in (m.content or "") for m in msgs)
+    # 空转录 + 空输出 → 仅 prompt + 一条 [error] 注记（不应混入成功转录）
+    assert [(type(m).__name__, m.content) for m in msgs] == [
+        ("HumanMessage", "p"),
+        ("AIMessage", "[error] boom"),
+    ]
     # 契约：任何异常都不上抛；缺字段的鸭子类型 result 静默降级为空转录照常归档
-    assert record_delegation(None, "default", "pi", "edit", "p", "/tmp", object(), 5)
+    sid2 = record_delegation(None, "default", "pi", "edit", "p", "/tmp", object(), 5)
+    assert isinstance(sid2, str) and sid2 and sid2 != sid
+    entry2 = next(m for m in _session_meta_list("default") if m["id"] == sid2)
+    assert entry2["type"] == "delegation" and entry2["stop_reason"] == ""
+    tup2 = FileCheckpointer("default").get_tuple({"configurable": {"thread_id": sid2}})
+    msgs2 = (tup2.checkpoint.get("channel_values") or {}).get("messages") or []
+    assert [(type(m).__name__, m.content) for m in msgs2] == [("HumanMessage", "p")]
 
 
 def test_create_then_finalize_lifecycle():
