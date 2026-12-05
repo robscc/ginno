@@ -302,7 +302,40 @@ def test_steer_at_permission_card_survives_the_park_gap(
     assert not events_of(rest, "error"), rest
     assert [e["steer_id"] for e in events_of(rest, "steer.absorbed")] == ["s-again"]
     assert len(_steer_bands(client, sid)) == 1
+    assert _steer_bands(client, sid)[0]["steerId"] == "s-again"
     assert _saw_in_one_call(model, "记一下这点", "AGAIN")
+
+    # The re-send the client does on resume: same steer_id, AFTER the turn
+    # ended. Nothing is running to absorb it, so the server says so
+    # (stream.no_turn_running — the client then falls back to `invoke`) and
+    # must NOT park it for the next turn, otherwise the already-absorbed
+    # text would be injected a second time.
+    calls_before = len(model.seen)
+    with ws_conv(sid) as conv:
+        _steer(conv, "记一下这点", "s-again")
+        ack = conv.recv_until("steer.accepted", "steer.parked", "error")
+        assert [e.get("i18n_key") for e in events_of(ack, "error")] == [
+            "stream.no_turn_running"
+        ], ack
+        assert not events_of(ack, "steer.accepted") and not events_of(ack, "steer.parked"), ack
+        conv.invoke("继续")
+        rest2 = conv.recv_until("message.end", "error")
+    assert not events_of(rest2, "error"), rest2
+    new_turn_calls = model.seen[calls_before:]
+    assert new_turn_calls, "the follow-up turn must have reached the model"
+
+    def _mentions(call) -> int:
+        return sum("记一下这点" in str(getattr(m, "content", "")) for m in call)
+
+    # The absorbed steer IS part of the history the next turn sees; what must
+    # not happen is a SECOND copy (a parked re-send injected on top of it).
+    baseline = _mentions(model.seen[calls_before - 1])
+    assert baseline >= 1, "precondition: the absorbed steer reached the model in turn 1"
+    assert all(_mentions(call) == baseline for call in new_turn_calls), [
+        _mentions(call) for call in new_turn_calls
+    ]
+    assert not events_of(rest2, "steer.absorbed")
+    assert len(_steer_bands(client, sid)) == 1
 
 def test_managed_running_turn_takes_steer_not_invoke(
     client, create_session, ws_conv, bypass_on

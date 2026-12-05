@@ -244,7 +244,15 @@ def test_e7_short_commands_no_omission_no_residue(tools, ws):
         out = tools["bash"].invoke({"command": cmd, "timeout": 15})
         assert out.startswith("[exit 0]"), (cmd, out)
         assert "中间省略" not in out
+        # one shell, one result section: no second exit banner or spill hint
+        assert out.count("[exit ") == 1 and ".ginno-bash-out" not in out, (cmd, out)
+    # the output that DID arrive is the command's real stdout, verbatim —
+    # not a summary that merely kept the exit line
+    assert tools["bash"].invoke({"command": "echo hello", "timeout": 15}) == (
+        "[exit 0]\nhello\n\n--- stderr ---\n"
+    )
     assert not (Path(ws) / BASH_SPILL_DIR).exists()
+    assert sorted(p.name for p in Path(ws).iterdir()) == [".git"], "no residue files in ws"
 
 
 # ---- E8：中文 / 非 UTF-8 字节 --------------------------------------------------

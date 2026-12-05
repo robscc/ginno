@@ -452,11 +452,14 @@ async def test_card_answer_after_desktop_answer_rejected(monkeypatch):
         ok = await resume_question(
             "sess-raced", answer="A", option_index=0, answered_by="user")
         assert ok is True and len(rec.resumes) == 1
+        assert rec.resumes[0][0] == "sess-raced", "the one resume must target the desktop-answered session"
         # 钉钉按钮晚到（tap 尚未收尾，登记还在）
+        sends_before = len(rec.sends)
         await a.handle_card_callback(_click("q-raced", i=0))
-        assert len(rec.resumes) == 1        # 恰一次，未二次执行
-        assert any("已结束" in str(p) for _, k, p in rec.sends
-                   if k == "sampleMarkdown")
+        assert len(rec.resumes) == 1, "late tap must not trigger a second resume"
+        # the user sees WHY nothing happened: exactly one "已结束" card reply
+        ended = [p for _, k, p in rec.sends[sends_before:] if k == "sampleMarkdown"]
+        assert len(ended) == 1 and "已结束" in str(ended[0]), rec.sends[sends_before:]
         assert "q-raced" not in a._q2session
     finally:
         _disarm("sess-raced")

@@ -207,14 +207,17 @@ def test_steer_continuation_is_bounded():
 def test_system_steer_does_not_count_as_user_work():
     """The recursion-warn steer must not make a turn eligible for continuation
     — otherwise the anti-loop mechanism would extend the loop it exists to stop."""
-    from ginno_runtime.api.stream.engine import (
-        STEER_CONT_MAX,
-        STEER_ID_SYSTEM_PREFIX,
-        _is_user_steer,
-    )
+    from ginno_runtime.api.stream.engine import STEER_ID_SYSTEM_PREFIX, _is_user_steer
 
-    assert not _is_user_steer({"steer_id": f"{STEER_ID_SYSTEM_PREFIX}turn-1"})
-    assert _is_user_steer({"steer_id": "m4"})
-    assert _is_user_steer({"steer_id": "user-2026-10-08-abc"})
-    assert _is_user_steer({})  # no id → treat as user (conservative)
-    assert STEER_CONT_MAX >= 1
+    # Each shape must map to the right side: the system prefix is the ONLY
+    # thing that denies budget; prefixes that merely look similar ("user-",
+    # "recursion-warn" without the trailing dash) must not be misclassified.
+    assert _is_user_steer({"steer_id": f"{STEER_ID_SYSTEM_PREFIX}turn-1"}) is False
+    assert _is_user_steer({"steer_id": f"{STEER_ID_SYSTEM_PREFIX}"}) is False
+    assert _is_user_steer({"steer_id": "m4"}) is True
+    assert _is_user_steer({"steer_id": "user-2026-10-08-abc"}) is True
+    assert _is_user_steer({"steer_id": STEER_ID_SYSTEM_PREFIX.rstrip("-")}) is True, (
+        "a look-alike prefix is a user steer"
+    )
+    assert _is_user_steer({"steer_id": ""}) is True
+    assert _is_user_steer({}) is True  # no id → treat as user (conservative)

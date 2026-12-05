@@ -60,18 +60,25 @@ def test_validate_loop_explicit_edge_rules():
     # a single explicit "done/next" out-edge is allowed (loop chaining)
     d["edges"].append({"from": "lp", "to": "b"})
     assert wf_dsl.validate_dsl(d) == []
-    # an edge from the loop to its own body is structural -> rejected
+    # an edge from the loop to its own body is structural -> rejected, and
+    # ONLY that rule fires (the loop still has its single legit out-edge)
     d2 = dict(d)
     d2["edges"] = d["edges"] + [{"from": "lp", "to": "bd"}]
-    assert any("body" in e for e in wf_dsl.validate_dsl(d2))
+    assert wf_dsl.validate_dsl(d2) == [
+        "edge from 'lp' to its body not allowed (body returns to loop head)"
+    ]
     # more than one explicit out-edge is rejected
     d3 = dict(d)
     d3["edges"] = d["edges"] + [{"from": "lp", "to": "c"}]
-    assert any("at most one" in e for e in wf_dsl.validate_dsl(d3))
+    assert wf_dsl.validate_dsl(d3) == [
+        "loop 'lp' may have at most one explicit out-edge (the done/next edge)"
+    ]
     # a body node carrying its own out-edge is rejected (return is structural)
     d4 = dict(d)
     d4["edges"] = d["edges"] + [{"from": "bd", "to": "c"}]
-    assert any("loop body returns" in e for e in wf_dsl.validate_dsl(d4))
+    assert wf_dsl.validate_dsl(d4) == [
+        "edge from 'bd' not allowed (loop body returns to loop head)"
+    ]
 
 
 @pytest.mark.asyncio

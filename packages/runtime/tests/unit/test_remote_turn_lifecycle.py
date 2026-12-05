@@ -376,9 +376,14 @@ async def test_recover_auto_blocked_for_remote(wire, monkeypatch):
 
     n = await lastwords.recover_lastwords()
     assert n == 0, "挂起待确认不计 restored"
-    assert not ran, "auto 对 remote 会话绝不能自动直跑（重复派活风险）"
-    assert SID in lastwords._PENDING_RESUME, "应挂起待用户确认"
-    assert any(e == "runtime.lastwords_pending" for e, _ in pushed)
-    assert any(d.get("remote") for _, d in pushed), "通知应带 remote 标记"
+    assert ran == [], "auto 对 remote 会话绝不能自动直跑（重复派活风险）"
+    pending = lastwords.pending_resume_snapshot(SID)
+    assert pending is not None, "应挂起待用户确认"
+    assert pending["remote"] is True and pending["turn_id"] == "tid-linux"
+    # exactly one pending notification, carrying what the confirm card needs
+    pend = [d for e, d in pushed if e == "runtime.lastwords_pending"]
+    assert len(pend) == 1
+    assert (pend[0]["session_id"], pend[0]["reason"], pend[0]["remote"]) == (SID, "dev-swap", True)
+    assert pend[0]["head"] == REAL_REQUEST[:160]
     # 文件保留（resume/dismiss 才处置）
     assert lastwords._path(SID).exists()
