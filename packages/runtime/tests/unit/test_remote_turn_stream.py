@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import httpx
@@ -1038,23 +1039,41 @@ async def test_stream_refs_landed_as_remote_artifacts(wire, isolated_home):
 
 
 async def test_stream_refs_survive_prune(wire, isolated_home):
-    """startup prune 不清 remote 条目——对端路径本地不存在是设计而非失效。"""
+    """startup prune 不清 remote 条目——对端路径本地不存在是设计而非失效。
+
+    真正走到豁免分支的形态是 ``kind="doc"`` + ``origin="remote"`` + 本地不存在的
+    路径 + 会话仍在保留集：去掉 ``origin != "remote"`` 这一条件它就会被当成本地
+    失联文档清掉。（``kind="file"`` 本来就不进文档失联判定，证明不了豁免。）
+    同一面板里放一条同形态的**本地** doc 作对照——prune 确实在干活，只放行 remote。
+    """
     from ginno_runtime.artifacts import store as art_store_mod
 
     frames = [
         _status_frame("working"),
         _turn_event_frame("ref.emit", {
-            "kind": "file", "name": "x.md", "ref_id": "/srv/w/x.md",
+            "kind": "doc", "name": "x.md", "ref_id": "/srv/w/x.md",
         }),
         _status_frame("completed", text="ok"),
     ]
     wire.install(FakeStreamClient(frames=frames))
     sess = {"id": "s-prune", "remote_peer": "vps", "graph": None,
             "project_slug": "default"}
-    await rt.run_remote_turn(sess, "hi", "tid-p")
+    res = await rt.run_remote_turn(sess, "hi", "tid-p")
+    assert res["ok"] is True, res.get("error")
+    missing_local = str(isolated_home / "gone" / "local.md")
+    art_store_mod.add_artifact(
+        "default", "doc", "local.md", missing_local, "s-prune"
+    )
+    assert not os.path.exists(missing_local), "对照条目的路径必须本地不存在"
+
     dropped = art_store_mod.prune_artifacts("default", {"s-prune"})
-    assert dropped == 0, f"remote 条目被 prune 误清: dropped={dropped}"
-    assert any(a["ref"] == "/srv/w/x.md" for a in art_store_mod.list_artifacts("default"))
+
+    assert dropped == 1, f"只应清掉本地失联 doc 一条: dropped={dropped}"
+    remaining = art_store_mod.list_artifacts("default")
+    assert [a["ref"] for a in remaining if a["kind"] == "doc"] == ["/srv/w/x.md"], (
+        f"remote doc 被 prune 误清: {remaining}"
+    )
+    assert [a["origin"] for a in remaining if a["ref"] == "/srv/w/x.md"] == ["remote"]
 
 
 async def test_persist_exchange_appends_ref_tags(isolated_home):
