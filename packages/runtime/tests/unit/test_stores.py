@@ -70,18 +70,58 @@ def test_todo_corrupt_file_is_quarantined_not_rebuilt(isolated_home):
     assert t["id"]
 
 
-def test_todo_write_is_atomic(isolated_home):
+def test_todo_write_is_atomic(isolated_home, monkeypatch):
     """写走 tmp + os.replace：任何时刻磁盘上要么是完整旧表要么是完整新表，
-    并发读者永远不会看到半截 JSON（也无 .tmp 残留）。"""
-    from ginno_runtime import paths
+    并发读者永远不会看到半截 JSON（也无 .tmp 残留）。
+
+    探针设在 OS 边界（``atomic_json`` 命名空间里的 ``os.replace``）：replace
+    是目标文件内容发生变化的唯一时刻——此刻目标必须仍是完整旧表、来源必须
+    是**同目录**已写完的完整新表（同文件系统 rename 才是原子的）。直接
+    ``write_text`` 覆盖目标的非原子实现一次 replace 都不会发生。
+    """
+    import json as _json
+    import os
+    from pathlib import Path
+
+    from ginno_runtime import atomic_json, paths
 
     todo_store.create_todo({"title": "a"})
     p = paths.todos_path()
-    assert not (p.parent / "todos.json.tmp").exists()
-    import json as _json
+    assert [t["title"] for t in _json.loads(p.read_text())] == ["a"]  # 完整合法
 
-    data = _json.loads(p.read_text())  # 完整合法
-    assert len(data) == 1
+    publishes: list[tuple[Path, Path]] = []
+    real_os = os
+
+    class _OsSpy:
+        """只拦 os.replace，其余属性透传；作用域仅限 atomic_json 的命名空间。"""
+
+        def __getattr__(self, name: str):
+            return getattr(real_os, name)
+
+        def replace(self, src, dst, *args, **kwargs):
+            src, dst = Path(src), Path(dst)
+            if dst == p:
+                assert [t["title"] for t in _json.loads(dst.read_text())] == ["a"], (
+                    "发布前一刻读者看到的必须仍是完整旧表"
+                )
+                assert [t["title"] for t in _json.loads(src.read_text())] == ["a", "b"], (
+                    "待发布的 tmp 必须已是完整新表"
+                )
+                publishes.append((src, dst))
+            return real_os.replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_json, "os", _OsSpy())
+
+    todo_store.create_todo({"title": "b"})
+
+    assert len(publishes) == 1, f"一次写入恰好一次原子发布，实际 {publishes}"
+    src, dst = publishes[0]
+    assert dst == p
+    assert src.parent == p.parent, "tmp 必须与目标同目录（跨文件系统 rename 不原子）"
+    assert src != p and src.name.endswith(".tmp")
+    assert [t["title"] for t in _json.loads(p.read_text())] == ["a", "b"]
+    assert list(p.parent.glob("*.tmp")) == [], "发布后不得残留 tmp"
+    assert [t["title"] for t in todo_store.list_todos()] == ["a", "b"]
 
 
 def test_todo_purge_stale_done_after_one_week(isolated_home):
