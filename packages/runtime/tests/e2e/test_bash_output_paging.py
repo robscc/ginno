@@ -221,14 +221,26 @@ def test_e5_stderr_over_budget_no_regression(tools, ws):
 
 
 def test_e6_spill_dir_capped_after_many_runs(tools, ws):
-    """连跑 25 次超预算命令：目录文件数 ≤ BASH_SPILL_MAX_FILES（最老先删）。"""
+    """连跑 25 次超预算命令：目录恰好剩 BASH_SPILL_MAX_FILES 个文件，且留下的
+    是最近 BASH_SPILL_MAX_FILES 次的落盘——最早 5 次的文件已被删（最老先删，
+    而不是删最新/删错对象）；残留文件仍可 read_file 取回。"""
     cmd = "for i in $(seq 1 2500); do echo \"line $i 0123456789\"; done"
+    assert 25 > BASH_SPILL_MAX_FILES, "连跑次数必须超过上限才触发清理"
+    spilled: list[Path] = []
     for _ in range(25):
         out = tools["bash"].invoke({"command": cmd, "timeout": 60})
         assert out.startswith("[exit 0]")
+        rel = re.search(r"全量已存 (\S+?)，", out).group(1)
+        spilled.append(Path(ws) / rel)
+    assert len(set(spilled)) == 25, "每次运行必须落盘各自的文件"
+
     d = Path(ws) / BASH_SPILL_DIR
-    files = list(d.iterdir())
-    assert 1 <= len(files) <= BASH_SPILL_MAX_FILES, len(files)
+    files = sorted(d.iterdir())
+    assert len(files) == BASH_SPILL_MAX_FILES, len(files)
+    # 留下的正好是最近 N 次；更早的 5 个已删（识别「删最新保最老」的错误实现）
+    assert set(files) == set(spilled[-BASH_SPILL_MAX_FILES:])
+    for gone in spilled[: 25 - BASH_SPILL_MAX_FILES]:
+        assert not gone.exists(), f"最老的落盘文件未被清理: {gone.name}"
     for f in files:  # 残留文件仍可读（read_file 路径不被拒）
         page = tools["read_file"].invoke({"path": f"{BASH_SPILL_DIR}/{f.name}", "offset": 1, "limit": 3})
         assert page.startswith("line ")
