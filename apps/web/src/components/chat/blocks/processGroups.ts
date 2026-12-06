@@ -33,6 +33,9 @@ function isProcess(block: Block, interactive: ReadonlySet<string>, attention?: R
     return !(attention ? attention(block) : reportAttention(block));
   }
   if (block.kind === "thinking" || block.kind === "reasoning_summary") return true;
+  // A running command stays outside the fold: its background handoff button
+  // must be reachable without opening the process group.
+  if (block.kind === "tool" && block.name === "bash" && block.pending) return false;
   return block.kind === "tool" && !block.backgroundTaskId && !standaloneTools.has(block.name) && !interactive.has(block.name)
     && !toolInterrupted(block.content);
 }

@@ -1913,7 +1913,8 @@ def test_shell_handoff_card_transfers_once_and_replays(app):
     wait_for_session_socket(page, sid, require_turn_state=True)
     send_frame(page, sid, "turn.start", turn_id=turn_id, agent_id="dev")
     send_frame(page, sid, "tool.start", turn_id=turn_id, id=call_id, name="bash")
-    page.get_by_role("button", name=re.compile("Running.*Running command")).click()
+    expect(page.get_by_role("button", name="Run in background", exact=True)).to_be_visible()
+    assert page.get_by_role("button", name=re.compile("Running.*Running command")).count() == 0
     page.get_by_role("button", name="Run in background", exact=True).click(timeout=5000)
     card = page.get_by_test_id(f"bg-task-{task_id}")
     expect(card.get_by_text(title, exact=True)).to_be_visible()
@@ -1975,7 +1976,8 @@ def test_shell_handoff_runs_one_real_command_and_keeps_original_turn(tmp_path, m
             wait_for_session_socket(page, sid, require_turn_state=True)
             page.locator("[data-chat-composer] textarea").fill("Run the tests")
             page.get_by_role("button", name="Send", exact=True).click()
-            page.get_by_role("button", name=re.compile("Running.*Running command")).click(timeout=9000)
+            # The running command is not folded into the process group.
+            expect(page.get_by_role("button", name="Run in background", exact=True)).to_be_visible()
             page.get_by_role("button", name="Run in background", exact=True).click(timeout=9000)
             expect(page.get_by_text(answer, exact=True)).to_be_visible()
             start = next(frame for frame in frames if frame.get("event") == "tool.start" and frame.get("name") == "bash")
