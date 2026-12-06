@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import logging
 
+from pathlib import Path
+
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..tasks import get_registry
 from ..tasks import store as task_store
+from . import config as config_api
 
 _log = logging.getLogger("ginno.api.tasks")
 
@@ -91,9 +95,48 @@ async def delete_task_endpoint(task_id: str) -> dict:
 async def get_shell_handoff(session_id: str, call_id: str) -> dict:
     from ..tools.shell_handoff import lookup
 
+    from ..tools.shell_handoff import admissible
+
     handle = lookup(session_id, call_id)
+    live = bool(handle and handle.task_id is None and handle.pid and not handle.finished.is_set())
+    # ``admissible`` marks a build/test command that is running under supervision
+    # but has not been registered by the user yet.
     return {"available": bool(handle and handle.task_id is None and handle.eligible()),
-            "turn_id": handle.turn if handle else None, "task_id": handle.task_id if handle else None}
+            "turn_id": handle.turn if handle else None, "task_id": handle.task_id if handle else None,
+            "command": handle.command if live else None,
+            "cwd": handle.cwd if live and admissible(handle.cwd, handle.command) else None}
+
+
+class ShellHandoffAuthorize(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1, max_length=512)
+
+
+@router.post("/api/tasks/shell-handoff/{session_id}/{call_id}/authorize")
+async def authorize_shell_handoff(session_id: str, call_id: str, body: ShellHandoffAuthorize, turn_id: str):
+    """Register the running command for its directory after an explicit user confirmation."""
+    from ..tools.shell_handoff import admissible, lookup
+
+    handle = lookup(session_id, call_id)
+    cwd = handle.cwd if handle else None
+    if (not handle or not cwd or handle.turn != turn_id or handle.task_id or handle.finished.is_set()
+            or handle.command != body.command or not admissible(cwd, body.command)):
+        raise HTTPException(409, detail="The original tool call can no longer be moved to the background")
+    directory = str(Path(cwd).resolve())
+    command = body.command
+
+    def register(current: dict[str, list[str]]) -> dict[str, list[str]]:
+        return {**current, directory: sorted([*current.get(directory, []), command])}
+
+    saved = config_api.save_shell_handoff_commands(register, None)
+    if saved == 500:
+        raise HTTPException(503, detail="The registration could not be saved")
+    if isinstance(saved, str):
+        raise HTTPException(409, detail="Settings are corrupt; repair them in Settings before registering commands")
+    if isinstance(saved, int):
+        raise HTTPException(409, detail="The registration could not be saved")
+    return {"ok": True, "command": command, "cwd": directory}
 
 
 @router.post("/api/tasks/shell-handoff/{session_id}/{call_id}")

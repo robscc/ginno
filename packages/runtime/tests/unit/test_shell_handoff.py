@@ -10,7 +10,12 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from ginno_runtime.api.tasks import get_shell_handoff, transfer_shell_handoff
+from ginno_runtime.api.tasks import (
+    ShellHandoffAuthorize,
+    authorize_shell_handoff,
+    get_shell_handoff,
+    transfer_shell_handoff,
+)
 from ginno_runtime.tasks import inject, store
 from ginno_runtime.tasks.registry import TaskRegistry
 from ginno_runtime.tools import shell_handoff
@@ -26,7 +31,8 @@ async def _until(check):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop", [False, True])
-async def test_original_tool_graph_continues_with_same_process(tmp_path, isolated_home, monkeypatch, stop):
+@pytest.mark.parametrize("registered", [True, False], ids=["registered", "unregistered"])
+async def test_original_tool_graph_continues_with_same_process(tmp_path, isolated_home, monkeypatch, stop, registered):
     work = tmp_path / "workspace"
     work.mkdir()
     (work / "Makefile").write_text(
@@ -34,7 +40,8 @@ async def test_original_tool_graph_continues_with_same_process(tmp_path, isolate
         "\t@echo started >> launches; echo begin; while [ ! -f finish ]; do sleep 0.05; done; echo end\n"
     )
     settings = isolated_home / "settings.json"
-    settings.write_text(json.dumps({"background_tasks": {"shell_handoff_commands": {str(work.resolve()): ["make test"]}}}))
+    settings.write_text(json.dumps({"background_tasks": {"shell_handoff_commands": (
+        {str(work.resolve()): ["make test"]} if registered else {})}}))
     monkeypatch.setenv("SHELL", "/bin/sh")
     reg = TaskRegistry()
     monkeypatch.setattr(shell_handoff, "get_registry", lambda: reg)
@@ -62,7 +69,28 @@ async def test_original_tool_graph_continues_with_same_process(tmp_path, isolate
         handle = shell_handoff.lookup("session", "call")
         assert handle and handle.pid
         foreground_pid = handle.pid
-        assert (await get_shell_handoff("session", "call"))["available"]
+        state = await get_shell_handoff("session", "call")
+        assert state["available"] is registered
+        assert state["command"] == "make test"
+        assert state["cwd"] == str(work.resolve())
+        if not registered:
+            # An unregistered command is supervised but cannot be handed off until
+            # the user registers it; the registration must name the running command.
+            with pytest.raises(HTTPException) as error:
+                await transfer_shell_handoff("session", "call", "original-turn")
+            assert error.value.status_code == 409
+            for sid, turn, command in (("session", "original-turn", "make deploy"), ("session", "stale", "make test"),
+                                       ("another-session", "original-turn", "make test")):
+                with pytest.raises(HTTPException) as error:
+                    await authorize_shell_handoff(sid, "call", ShellHandoffAuthorize(command=command), turn)
+                assert error.value.status_code == 409
+            assert json.loads(settings.read_text())["background_tasks"]["shell_handoff_commands"] == {}
+            authorized = await authorize_shell_handoff("session", "call", ShellHandoffAuthorize(command="make test"),
+                                                       "original-turn")
+            assert authorized == {"ok": True, "command": "make test", "cwd": str(work.resolve())}
+            assert json.loads(settings.read_text())["background_tasks"]["shell_handoff_commands"] == {
+                str(work.resolve()): ["make test"]}
+            assert (await get_shell_handoff("session", "call"))["available"] is True
         with pytest.raises(HTTPException) as error:
             await transfer_shell_handoff("session", "call", "stale-turn")
         assert error.value.status_code == 409
@@ -147,3 +175,26 @@ async def test_shell_wrapper_preserves_foreground_interrupt_and_resume():
     resumed = await compiled.ainvoke(Command(resume="Answer"), config)
     reply = resumed["messages"][-1]
     assert isinstance(reply, ToolMessage) and reply.tool_call_id == "ask-call" and reply.content == "Answer"
+
+
+@pytest.mark.asyncio
+async def test_unstructured_command_is_neither_supervised_nor_offered(tmp_path, isolated_home, monkeypatch):
+    (isolated_home / "settings.json").write_text("{}")
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    reg = TaskRegistry()
+    monkeypatch.setattr(shell_handoff, "get_registry", lambda: reg)
+    bash = next(tool for tool in build_builtin_tools(workspace=str(tmp_path)) if tool.name == "bash")
+    graph = StateGraph(MessagesState)
+    graph.add_node("tools", ToolNode([bash], awrap_tool_call=shell_handoff.wrap_tool_call))
+    graph.add_edge(START, "tools")
+    compiled = graph.compile()
+    messages = [AIMessage(content="", tool_calls=[{"name": "bash", "args": {"command": "echo hi | cat"}, "id": "call"}])]
+    config = {"configurable": {"thread_id": "session", "turn_id": "turn", "shell_handoff_enabled": True}}
+    state = await asyncio.wait_for(compiled.ainvoke({"messages": messages}, config), 10)
+    assert "[exit 0]" in state["messages"][-1].content
+    offered = await get_shell_handoff("session", "call")
+    assert offered["cwd"] is None and offered["available"] is False
+    with pytest.raises(HTTPException) as error:
+        await authorize_shell_handoff("session", "call", ShellHandoffAuthorize(command="echo hi | cat"), "turn")
+    assert error.value.status_code == 409
+    await reg.stop_all()

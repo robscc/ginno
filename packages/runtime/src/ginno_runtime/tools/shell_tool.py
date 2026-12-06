@@ -389,11 +389,13 @@ def _build_shell_tool(
             # bash 必须走 OS 级隔离。**只影响入站上下文**，桌面用户自己的
             # bash 原样执行。要求沙箱但不可用 → fail-closed 拒绝，绝不静默降级。
             from .sandbox import SandboxUnavailable, sandbox_cwd, sandbox_root, wrap_argv
-            from .shell_handoff import allowed, current
+            from .shell_handoff import admissible, current
 
             handoff = current.get()
-            if handoff and (handoff.command != command or sandbox_root() or not allowed(cwd, command)):
-                handoff = None
+            # Structure decides whether the process is supervised; registration
+            # (allowed) only decides whether it may be handed off.
+            handoff = handoff if handoff and handoff.command == command and not sandbox_root() \
+                and admissible(cwd, command) else None
             argv = wrap_argv([user_shell, "-lc", effective_command], cwd)
             child_cwd = sandbox_cwd(cwd)
             # Use one launch-time snapshot for the process and its output redaction.

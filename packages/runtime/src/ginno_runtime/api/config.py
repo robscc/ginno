@@ -7,6 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 from typing import Annotated, Literal
@@ -453,26 +454,30 @@ def get_shell_handoff_commands() -> ShellHandoffCommands | JSONResponse:
     return ShellHandoffCommands(commands=commands, revision=revision)
 
 
-@router.put("/api/settings/background-tasks/shell-handoff-commands", response_model=ShellHandoffCommands)
-def put_shell_handoff_commands(body: PutShellHandoffCommands) -> ShellHandoffCommands | JSONResponse:
-    """Replace the whole registration list after validating every entry."""
+def save_shell_handoff_commands(
+    build: Callable[[dict[str, list[str]]], dict[str, list[str]]], expected_revision: int | None,
+) -> dict[str, list[str]] | int | str:
+    """Rewrite the registration list under the settings lock.
+
+    ``build`` receives the currently stored (cleaned) commands and returns the
+    new list. Returns ``{"commands", "revision"}``, or a failure marker for the
+    caller to turn into a response: an HTTP status (409 / 500) or the corrupt
+    file's error text. ``expected_revision`` of ``None`` skips the compare.
+    """
     doc = settings_store.load_doc()
     if doc.corrupt:
-        return env_settings_api.corrupt_response(
-            settings_store.SettingsCorruptError(doc.error, error=doc.error, path=str(doc.path))
-        )
-    current, revision = _handoff_commands(doc.data)
-    if errors := _validate_handoff_commands(body.commands):
-        return JSONResponse(status_code=422, content={"ok": False, "error": "invalid_commands", "errors": errors})
-    if revision != body.ifRevision:
-        return JSONResponse(status_code=409, content={"ok": False, "error": "revision_conflict",
-                                                      "current": {"commands": current, "revision": revision}})
-    # Canonical keys: the runtime looks registrations up by the resolved directory.
-    normalized = {str(Path(cwd).resolve()): sorted(set(entries)) for cwd, entries in sorted(body.commands.items())}
+        return doc.error or "corrupt"
+    conflict: list[None] = []
 
     def mutate(settings: dict) -> dict | None:
         section = settings.get("background_tasks")
         section = dict(section) if isinstance(section, dict) else {}
+        stored = section.get("shell_handoff_revision")
+        revision = stored if isinstance(stored, int) and stored >= 0 else 0
+        if expected_revision is not None and revision != expected_revision:
+            conflict.append(None)
+            return None
+        normalized = build(_handoff_commands(settings)[0])
         if (section.get("shell_handoff_commands") == normalized
                 and section.get("shell_handoff_revision") == revision):
             return None
@@ -481,11 +486,40 @@ def put_shell_handoff_commands(body: PutShellHandoffCommands) -> ShellHandoffCom
         return settings
 
     try:
-        saved = settings_store.update(mutate)
-    except settings_store.SettingsWriteError as e:
-        return JSONResponse(status_code=500, content={"ok": False, "error": "write_failed", "detail": str(e)})
-    _, saved_revision = _handoff_commands(saved)
-    return ShellHandoffCommands(commands=normalized, revision=saved_revision)
+        settings_store.update(mutate)
+    except settings_store.SettingsCorruptError as e:
+        return e.error or str(e)
+    except settings_store.SettingsWriteError:
+        return 500
+    if conflict:
+        return 409
+    commands, revision = _handoff_commands(settings_store.load_doc().data)
+    return {"commands": commands, "revision": revision}
+
+
+@router.put("/api/settings/background-tasks/shell-handoff-commands", response_model=ShellHandoffCommands)
+def put_shell_handoff_commands(body: PutShellHandoffCommands) -> ShellHandoffCommands | JSONResponse:
+    """Replace the whole registration list after validating every entry."""
+    current, revision = _handoff_commands(settings_store.load_doc().data)
+    if errors := _validate_handoff_commands(body.commands):
+        return JSONResponse(status_code=422, content={"ok": False, "error": "invalid_commands", "errors": errors})
+    # Canonical keys: the runtime looks registrations up by the resolved directory.
+    normalized = {str(Path(cwd).resolve()): sorted(set(entries)) for cwd, entries in sorted(body.commands.items())}
+    saved = save_shell_handoff_commands(lambda _: normalized, body.ifRevision)
+    if saved == 409:
+        return JSONResponse(status_code=409, content={"ok": False, "error": "revision_conflict",
+                                                      "current": {"commands": current, "revision": revision}})
+    if isinstance(saved, int):
+        return _handoff_write_failed()
+    if isinstance(saved, str):
+        return env_settings_api.corrupt_response(
+            settings_store.SettingsCorruptError(saved, error=saved, path=str(paths.settings_path()))
+        )
+    return ShellHandoffCommands(**saved)
+
+
+def _handoff_write_failed() -> JSONResponse:
+    return JSONResponse(status_code=500, content={"ok": False, "error": "write_failed"})
 
 
 @router.get("/api/settings/experiments/code-mode", response_model=CodeModePreference)

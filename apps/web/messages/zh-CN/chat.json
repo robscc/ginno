@@ -414,7 +414,11 @@
     },
     "shellHandoff": {
       "action": "转到后台",
-      "failed": "本次未能转到后台，请查看工具卡的当前状态。"
+      "failed": "本次未能转到后台，请查看工具卡的当前状态。",
+      "unauthorized": "转后台（未授权）",
+      "confirmTitle": "登记这条命令并转到后台？",
+      "confirmBody": "会把「{command}」登记到 设置 → 通用 → 实验功能 的可转后台命令（目录：{directory}），然后把本次运行转到后台。命令不会重新执行。",
+      "confirmAction": "登记并转到后台"
     },
     "taskCard": {
       "commandPreview": "预览命令",
