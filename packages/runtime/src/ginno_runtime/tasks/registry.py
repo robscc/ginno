@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import queue
@@ -127,6 +128,7 @@ class Task:
 class TaskRegistry:
     def __init__(self) -> None:
         self._tasks: dict[str, Task] = {}
+        self._shell_handoffs: dict[str, tuple[threading.Event, asyncio.Task]] = {}
         self._lock = threading.Lock()
         self._reaper: Any = None  # asyncio.Task
         self._running_loop: Any = None
@@ -198,8 +200,14 @@ class TaskRegistry:
         """lifespan 关闭：全体 SIGTERM，宽限后 SIGKILL（D4：子进程随 sidecar 死）。"""
         with self._lock:
             tasks = list(self._tasks.values())
+        handoffs = list(self._shell_handoffs.values())
+        for stop, _ in handoffs:
+            stop.set()
         for t in tasks:
-            self._signal(t, signal.SIGTERM)
+            if t.record.get("source") != "shell_handoff":
+                self._signal(t, signal.SIGTERM)
+        if handoffs:
+            await asyncio.gather(*(worker for _, worker in handoffs), return_exceptions=True)
         deadline = time.time() + STOP_GRACE_S
         for t in tasks:
             remaining = max(0.0, deadline - time.time())
@@ -217,6 +225,25 @@ class TaskRegistry:
     # ------------------------------------------------------------------ #
     # spawn / query
     # ------------------------------------------------------------------ #
+
+    def adopt_shell(self, record: dict, stop: threading.Event, worker: asyncio.Task) -> dict:
+        """The original collector retains the pipes, deadline and process ownership."""
+        task = Task(record)
+        with self._lock:
+            if sum(t.record.get("status") == store.STATUS_RUNNING for t in self._tasks.values()) >= store.config()["max_concurrent"]:
+                raise ValueError("Background task limit reached")
+            records = store.read_index()
+            records[record["id"]] = record
+            store.write_index(records)
+            self._tasks[record["id"]] = task
+        self._shell_handoffs[record["id"]] = (stop, worker)
+        return dict(record)
+
+    def finish_shell_handoff(self, task_id: str, status: str, exit_code: int | None) -> None:
+        try:
+            self._finalize(self._get(task_id), status, exit_code)
+        finally:
+            self._shell_handoffs.pop(task_id, None)
 
     def spawn(
         self,
@@ -410,6 +437,8 @@ class TaskRegistry:
             tasks = list(self._tasks.values())
         for t in tasks:
             rec = t.record
+            if rec.get("source") == "shell_handoff":
+                continue
             if rec.get("status") != store.STATUS_RUNNING:
                 self._drain_watch_events(t, inject=False)
                 continue
@@ -566,6 +595,10 @@ class TaskRegistry:
         t = self._get(task_id)
         if t.record.get("status") != store.STATUS_RUNNING:
             return dict(t.record)
+        if t.record.get("source") == "shell_handoff":
+            if handoff := self._shell_handoffs.get(task_id):
+                handoff[0].set()
+            return dict(t.record)
         t.pending_stop = "user"
         self._signal_stop(t)
         _log.info("task_stop_requested task=%s", task_id)
@@ -573,6 +606,9 @@ class TaskRegistry:
 
     def remove(self, task_id: str) -> None:
         """停止（如在跑）并删除记录与日志。"""
+        current = self.try_get(task_id)
+        if current and current.get("source") == "shell_handoff" and current.get("status") == store.STATUS_RUNNING:
+            raise ValueError("Stop the shell task before removing it")
         with self._lock:
             t = self._tasks.pop(task_id, None)
         if t is not None:

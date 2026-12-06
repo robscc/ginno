@@ -412,6 +412,10 @@
       "unchangedLines": "{n} 行未更改",
       "truncatedNote": "已截断 — diff 限 200 行，完整内容见 CodePanel / git diff"
     },
+    "shellHandoff": {
+      "action": "转到后台",
+      "failed": "本次未能转到后台，请查看工具卡的当前状态。"
+    },
     "taskCard": {
       "commandPreview": "预览命令",
       "closeCommand": "关闭命令预览",

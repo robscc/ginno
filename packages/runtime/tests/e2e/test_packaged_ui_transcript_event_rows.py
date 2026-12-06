@@ -6,6 +6,7 @@ toggle. Background task bands are unchanged.
 """
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
@@ -1888,3 +1889,104 @@ def test_find_matches_visible_markdown_and_skips_hidden_link(app):
     expect_active_find(page, "Visible label", row="md-answer")
     field.fill("hidden-link-sentinel")
     expect(page.get_by_text("No hits", exact=True)).to_be_visible()
+
+
+def test_shell_handoff_card_transfers_once_and_replays(app):
+    page, port, sid = app
+    call_id, task_id, turn_id = "handoff-call", "t_0123abcd", "handoff-turn"
+    title = "Shell handoff fixture"
+    transfers = []
+    record = {"id": task_id, "title": title, "command": "make test", "status": "running"}
+
+    def handoff(route):
+        if route.request.method == "GET":
+            route.fulfill(json={"available": not transfers, "turn_id": turn_id})
+        else:
+            transfers.append(parse_qs(urlsplit(route.request.url).query)["turn_id"])
+            route.fulfill(json={"ok": True, "task_id": task_id})
+
+    page.route(f"**/shell-handoff/{sid}/{call_id}*", handoff)
+    page.route(f"**/api/tasks/{task_id}", lambda route: route.fulfill(json=record))
+    page.route(f"**/api/tasks/{task_id}/logs?*", lambda route: route.fulfill(json={"lines": [], "total": 0}))
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "turn.start", turn_id=turn_id, agent_id="dev")
+    send_frame(page, sid, "tool.start", turn_id=turn_id, id=call_id, name="bash")
+    page.get_by_role("button", name=re.compile("Running.*Running command")).click()
+    page.get_by_role("button", name="Run in background", exact=True).click(timeout=5000)
+    card = page.get_by_test_id(f"bg-task-{task_id}")
+    expect(card.get_by_text(title, exact=True)).to_be_visible()
+    assert transfers == [[turn_id]]
+    send_frame(page, sid, "tool.end", turn_id=turn_id, id=call_id, name="bash",
+               content="Running in background", background_task_id=task_id)
+    expect(card).to_have_count(1)
+    record.update(status="finished", exit_code=0)
+    expect(card.get_by_text("EXIT 0", exact=True)).to_be_visible()
+    save_messages(sid, [
+        HumanMessage(id="handoff-question", content="Run the tests"),
+        AIMessage(id="handoff-request", content="", tool_calls=[{"name": "bash", "args": {}, "id": call_id}]),
+        ToolMessage(id="handoff-receipt", tool_call_id=call_id, name="bash", content="Running in background",
+                    additional_kwargs={"ginno_background_task": task_id}),
+        AIMessage(id="handoff-next-step", content="The original response continued."),
+    ])
+    open_session(page, port, sid)
+    expect(card).to_have_count(1)
+    expect(card.get_by_text("EXIT 0", exact=True)).to_be_visible()
+
+
+def test_shell_handoff_runs_one_real_command_and_keeps_original_turn(tmp_path, monkeypatch):
+    harness._require_runtime()
+    repo = tmp_path / "fixture-repo"
+    repo.mkdir()
+    (repo / "Makefile").write_text(
+        "test:\n"
+        "\t@echo started >> launches; echo build-start; while [ ! -f release ]; do sleep 0.05; done; echo build-end\n"
+    )
+    answer = "The model continued the originating turn."
+    monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([
+        {"tool_calls": [{"name": "bash", "args": {"command": "make test", "timeout": 45}}]},
+        {"content": answer},
+        {"content": "Received the system result."},
+    ]))
+    settings = harness._settings()
+    monkeypatch.setattr(harness, "_settings", lambda: {
+        **settings, "language": "en", "code_mode": {"enabled": False}, "bypass_permissions": False,
+        "permissions": {"allow": ["bash"], "ask": [], "deny": []},
+        "background_tasks": {"shell_handoff_commands": {str(repo.resolve()): ["make test"]}},
+    })
+    with harness._spawn_isolated(tmp_path) as sidecar:
+        sidecar.wait_health(timeout_s=25)
+        port = sidecar.port
+        folder = harness._api(port, "POST", "/api/folders", {"path": str(repo), "access": "rw", "load_rules": False})
+        folder_id = folder["folder"]["id"]
+        sid = harness._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(repo), "title": "Shell handoff live",
+            "context_folders": [folder_id], "primary_folder": folder_id,
+        })["id"]
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page()
+            page.add_init_script("localStorage.setItem('ginno.language', 'en')")
+            frames = []
+            page.on("websocket", lambda ws: ws.on("framereceived", lambda raw: frames.append(json.loads(raw))))
+            capture_socket(page)
+            open_session(page, port, sid)
+            wait_for_session_socket(page, sid, require_turn_state=True)
+            page.locator("[data-chat-composer] textarea").fill("Run the tests")
+            page.get_by_role("button", name="Send", exact=True).click()
+            page.get_by_role("button", name=re.compile("Running.*Running command")).click(timeout=9000)
+            page.get_by_role("button", name="Run in background", exact=True).click(timeout=9000)
+            expect(page.get_by_text(answer, exact=True)).to_be_visible()
+            start = next(frame for frame in frames if frame.get("event") == "tool.start" and frame.get("name") == "bash")
+            result = next(frame for frame in frames if frame.get("event") == "tool.end" and frame.get("id") == start["id"])
+            assert result["turn_id"] == start["turn_id"]
+            task_id = result["background_task_id"]
+            card = page.get_by_test_id(f"bg-task-{task_id}")
+            expect(card).to_have_count(1)
+            assert harness._api(port, "GET", f"/api/tasks/{task_id}")["status"] == "running"
+            (repo / "release").touch()
+            expect(card.get_by_text("EXIT 0", exact=True)).to_be_visible(timeout=9000)
+            assert (repo / "launches").read_text().splitlines() == ["started"]
+            assert "build-end" in harness._api(port, "GET", f"/api/tasks/{task_id}/logs")["lines"]
+            browser.close()

@@ -1187,7 +1187,9 @@ def _tools_node_factory(all_tools):
     error ToolMessage the agent can read and recover from. Builtin tools
     already never raise; this is the safety net for MCP/third-party tools.
     """
-    node = ToolNode(all_tools, handle_tool_errors=_tool_error_reply)
+    from .tools.shell_handoff import wrap_tool_call
+
+    node = ToolNode(all_tools, handle_tool_errors=_tool_error_reply, awrap_tool_call=wrap_tool_call)
 
     async def tools_node(state: AgentState, config=None) -> dict:
         # 遗言 WAL 工具边界写（docs/lastwords-design.md P2）：每个工具执行
@@ -1282,6 +1284,8 @@ def _tools_node_factory(all_tools):
                         name=getattr(m, "name", None),
                         id=getattr(m, "id", None),
                         status=getattr(m, "status", None),
+                        additional_kwargs={"ginno_background_task": task_id}
+                        if (task_id := m.additional_kwargs.get("ginno_background_task")) else {},
                     )
                 )
                 # A successful use_skill widens this turn's allowlist to the

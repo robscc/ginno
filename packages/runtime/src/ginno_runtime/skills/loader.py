@@ -48,6 +48,7 @@ class Skill:
     # bound for the REST OF THE SESSION (the sticky_skills state channel —
     # unlike active_skills, which the WS layer resets every turn).
     sticky: bool = False
+    background: bool = True
     body: str = ""
     path: Path | None = None
     builtin: bool = False  # shipped with Ginno; not deletable via the API
@@ -123,6 +124,7 @@ def _parse_skill_file(p: Path, builtin: bool = False, *, include_body: bool = Tr
         allowed_tools=meta.get("tools", []) or [],
         todo_provider=str(meta.get("todo_provider") or ""),
         sticky=bool(meta.get("sticky", False)),
+        background=meta.get("background", True) is True,
         body=body,
         path=p,
         builtin=builtin,
@@ -147,6 +149,7 @@ def _scan_dir(root: Path, builtin: bool, into: dict[str, Skill], *, include_body
             # as a WHOLE: a copy that omits `tools:` takes the built-in's
             # tools+sticky; one that declares its own `tools:` owns the entire
             # binding (no inherited stickiness for a self-declared toolset).
+            s.background = s.background and prev.background
             if not s.allowed_tools:
                 s.allowed_tools = list(prev.allowed_tools)
                 if not s.sticky:

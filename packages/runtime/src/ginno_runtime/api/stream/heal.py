@@ -118,7 +118,13 @@ async def _heal_interrupted_turn(
                 headers = (message.additional_kwargs.get(META_KEY) or {}) if abandon_code_mode else {}
                 for call in message.tool_calls:
                     if call.get("id") and call["id"] not in answered:
-                        heal.append(ToolMessage(
+                        receipt = None
+                        if call.get("name") == "bash":
+                            from ...tools.shell_handoff import saved_receipt
+
+                            cfg = config.get("configurable") or {}
+                            receipt = saved_receipt(session_id, cfg.get("_ui_turn_id") or cfg.get("turn_id"), call["id"])
+                        heal.append(receipt or ToolMessage(
                             content="(interrupted)", tool_call_id=call["id"], name=call.get("name") or "",
                         ))
                         if run_id := (headers.get(call["id"]) or {}).get("runId"):

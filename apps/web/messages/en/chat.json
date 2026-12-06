@@ -412,6 +412,10 @@
       "unchangedLines": "{n} unchanged",
       "truncatedNote": "Truncated — diff capped at 200 lines; see CodePanel / git diff for the full content"
     },
+    "shellHandoff": {
+      "action": "Run in background",
+      "failed": "Could not hand off this command. Check the tool card for its current status."
+    },
     "taskCard": {
       "commandPreview": "Preview command",
       "closeCommand": "Close command preview",
