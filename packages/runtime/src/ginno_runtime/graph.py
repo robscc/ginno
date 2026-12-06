@@ -22,6 +22,7 @@ from typing import Literal
 from xml.sax.saxutils import escape as _xml_escape
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
@@ -959,6 +960,10 @@ def _tool_error_reply(exc: Exception) -> str:
     任务回放里像出了大事(2026-10-21 用户报告:glm 两次把 read_file 参数发成
     空 {},回放满屏这个)。统一成内置工具的 `[error]` 风格:剥离包装、点名
     缺什么,模型照旧自愈,人看也不吓人。"""
+    # ToolNode's outer wrapper catches Exception, including graph control
+    # signals that the underlying tool execution deliberately re-raises.
+    if isinstance(exc, GraphBubbleUp):
+        raise exc
     if isinstance(exc, MCPToolTimeoutError):
         return f"[error] {exc}"
     msg = str(exc)

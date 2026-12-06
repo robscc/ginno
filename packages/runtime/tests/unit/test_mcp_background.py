@@ -154,3 +154,33 @@ async def test_failed_handoff_waits_for_existing_rpc_instead_of_retrying(tasks, 
     reply = await asyncio.wait_for(background.run(live, live.session, live.tools[0], {}, subject), 1)
     assert reply == "foreground result"
     assert live.session.call_tool.await_count == 1 and not notices
+
+
+@pytest.mark.asyncio
+async def test_mcp_wrapper_preserves_foreground_interrupt_and_resume():
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, interrupt
+
+    from ginno_runtime.graph import _tool_error_reply
+
+    @tool
+    def ask_user() -> str:
+        """Wait for a human answer in the foreground."""
+        return interrupt({"kind": "user_question", "id": "ask-call"})
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("tools", ToolNode([ask_user], awrap_tool_call=background.wrap_tool_call,
+                                    handle_tool_errors=_tool_error_reply))
+    graph.add_edge(START, "tools")
+    graph.add_edge("tools", END)
+    compiled = graph.compile(checkpointer=InMemorySaver())
+    config = {"configurable": {"mcp_background_enabled": True, "thread_id": "sid", "turn_id": "turn"}}
+    parked = await compiled.ainvoke({"messages": [AIMessage(content="", tool_calls=[
+        {"name": "ask_user", "args": {}, "id": "ask-call"},
+    ])]}, config)
+    assert len(parked["messages"]) == 1
+    assert parked["__interrupt__"][0].value == {"kind": "user_question", "id": "ask-call"}
+    resumed = await compiled.ainvoke(Command(resume="Answer"), config)
+    reply = resumed["messages"][-1]
+    assert isinstance(reply, ToolMessage) and reply.tool_call_id == "ask-call" and reply.content == "Answer"
