@@ -1,8 +1,15 @@
 # Code Mode（工具调用代码化）Ginno 切入方案
 
-> 状态：**2026-11-14 旧原型设计归档**。下列基准结论保留原口径，往返次数和累计用量已发现计数误差，见[历史报告的复核说明](./code-mode-real-bench-report.md)。
->
-> 2026-12-01 首版实验功能单独采用 Python Monty 执行器。通用设置默认关闭。本地聊天在下一条用户消息开始时应用最新偏好，审批和检查点重试沿用原轮的模式。一次 `repl` 可以调用若干原生 `read_file`、`glob_files`、`grep_files`、`write_file` 或 `bash`，用原 ID 返回一条结果。内置步骤复用权限，审批可从持久化等待点恢复，未确认结果的写入和命令进入待核实状态。聊天里可以展开完整代码及执行记录。
+> 2026-12-01 起，Code Mode 作为默认关闭的实验功能交付。本文后半部分保留 2026-11-14 的原型设计与历史基准，计数口径见[复核说明](./code-mode-real-bench-report.md)。
+
+## 当前实验实现
+
+- **回合与图接线**。通用设置的偏好在下一条本地用户消息开始时应用。审批恢复和检查点重试沿用原轮模式。[`graph.py`](../../packages/runtime/src/ginno_runtime/graph.py) 装配可选的 `code_mode_batch`、`code_mode_wait` 节点。
+- **执行与恢复**。[`code_mode/`](../../packages/runtime/src/ginno_runtime/code_mode) 管理 Python Monty 执行、记录和恢复。内层文件操作或 Bash 复用原生工具和权限，审批可以从持久化等待点恢复。写入或命令结果无法确认时进入待核实状态。父 `repl` 调用按原 ID 返回一条结果。
+- **历史与详情**。[`messages_ui.py`](../../packages/runtime/src/ginno_runtime/api/messages_ui.py) 将 Code Mode 记录转换成聊天历史块，`GET /api/sessions/{session_id}/code-mode/runs/{run_id}` 提供展开所需的执行详情。
+
+## 历史原型与基准
+
 > 归档理由：真实 Ginno + magpie qwen3.8-flash 对比（PR #133）显示 ROI 不足——
 > 强模型本身批量并行发工具调用，传统模式也仅 1 次往返，Code Mode 的「往返
 > 压缩」收益≈0；return-only 上下文收益仅 1~18%（随中间输出体积），而 P0 成本
