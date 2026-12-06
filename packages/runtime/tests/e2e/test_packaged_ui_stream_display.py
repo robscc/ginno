@@ -41,7 +41,11 @@ def test_stream_frames_and_display_boundaries(app, tmp_path):
     send_frame(page, sid, "tool.args_delta", turn_id="display-turn", id="display-tool", tail="pending argument")
     process = page.locator("[data-process-active]")
     toggle = process.locator(":scope > button")
-    expect(toggle).to_have_attribute("aria-expanded", "false")
+    # A running command opens its group by itself; folding it is still the user's call.
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(process.get_by_text("· pending argument", exact=True)).to_be_visible()
+    toggle.click()
+    expect(process.get_by_text("· pending argument", exact=True)).not_to_be_visible()
     toggle.click()
     expect(process.get_by_text("· pending argument", exact=True)).to_be_visible()
     send_frame(page, sid, "tool.args", turn_id="display-turn", id="display-tool", preview="final argument")

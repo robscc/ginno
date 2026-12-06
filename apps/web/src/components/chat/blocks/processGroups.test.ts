@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { processGroups, processStatus, toolFailed } from "./processGroups";
+import { processGroups, processStatus, showsRunningCommand, toolFailed } from "./processGroups";
 import { reportAttention, type ReportBlock } from "./reportFold";
 import type { Block } from "./types";
 
@@ -17,15 +17,6 @@ describe("process groups", () => {
       tool("bash"), { kind: "question", question: "Continue?", options: [], allowFreeText: true, status: "pending" },
     ];
     expect(processGroups(blocks, new Set(["mcp_ui"]))).toEqual([[0, 1, 3, 4], [6], [10], [12]]);
-  });
-
-  it("keeps a running command outside the fold so its handoff button stays reachable", () => {
-    const running = tool("bash", { pending: true });
-    expect(processGroups([summary, tool("read_file"), running, tool("read_file")], new Set()))
-      .toEqual([[0, 1], [3]]);
-    expect(processGroups([running, running], new Set())).toEqual([]);
-    // Once the command ends it folds again like any other tool.
-    expect(processGroups([tool("read_file"), tool("bash", { content: "[exit 0]" })], new Set())).toEqual([[0, 1]]);
   });
 
   it("keeps failed tools in the group and interrupted tools independently visible", () => {
