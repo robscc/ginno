@@ -114,7 +114,7 @@ def _resolve_cli(name: str) -> str | None:
     """Locate a CLI on PATH, falling back to the user's login shell.
 
     Ginno launched from Finder inherits a bare GUI environment (the bash
-    tool uses ``$SHELL -lc`` for the same reason — see builtin.py), so a
+    tool uses ``$SHELL -lc`` for the same reason — see shell_tool.py), so a
     plain ``shutil.which`` misses homebrew/~/.local/bin entries exported in
     zshrc. Resolved paths are cached per process.
     """

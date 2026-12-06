@@ -12,7 +12,7 @@ from ginno_runtime.api.sessions import _base
 from ginno_runtime.checkpointer import CODE_MODE_TURN_KEY, FileCheckpointer, checkpoint_code_mode
 from ginno_runtime.code_mode import runner, store
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script, script_tool_call
-from ginno_runtime.tools import builtin
+from ginno_runtime.tools import builtin, shell_tool
 
 pytestmark = pytest.mark.e2e
 
@@ -209,7 +209,7 @@ def test_stop_reaps_the_active_native_shell_and_skips_later_steps(client, create
         'tool("write_file", {"path": "must-not-run.txt", "content": "late"})',
     ])
     session_id = create_session([script(tool_calls=[script_tool_call("repl", {"code": source}, _PARENT)])])
-    collect = builtin.collect_foreground
+    collect = shell_tool.collect_foreground
     spawned = []
     started = Event()
     ended = Event()
@@ -222,7 +222,7 @@ def test_stop_reaps_the_active_native_shell_and_skips_later_steps(client, create
         finally:
             ended.set()
 
-    monkeypatch.setattr(builtin, "collect_foreground", record)
+    monkeypatch.setattr(shell_tool, "collect_foreground", record)
     events = []
     with ws_conv(session_id) as conv:
         conv.invoke("Start a local command and then write a file.")

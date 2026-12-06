@@ -15,15 +15,15 @@ from pathlib import Path
 
 import pytest
 
-from ginno_runtime.tools import builtin
-from ginno_runtime.tools.builtin import (
+from ginno_runtime.tools import builtin, shell_tool
+from ginno_runtime.tools.builtin import build_builtin_tools
+from ginno_runtime.tools.shell_tool import (
     BASH_SPILL_DIR,
     BASH_SPILL_MAX_FILES,
     _compose_capped,
     _drain_pipe,
     _open_spill,
     _sweep_spill_dir,
-    build_builtin_tools,
 )
 
 pytestmark = pytest.mark.unit
@@ -117,7 +117,7 @@ def test_open_spill_oserror_returns_none(tmp_path):
 
 def test_drain_spill_write_failure_abandons_file(ws, monkeypatch):
     """写中途 OSError（磁盘满等）→ 关闭并删除半成品，退回纯省略行。"""
-    monkeypatch.setattr(builtin, "BASH_SPILL_MAX_FILE_BYTES", 10**9)
+    monkeypatch.setattr(shell_tool, "BASH_SPILL_MAX_FILE_BYTES", 10**9)
     st = _state()
     opened = _open_spill(ws)
     assert opened is not None
@@ -148,7 +148,7 @@ def test_drain_spill_write_failure_abandons_file(ws, monkeypatch):
 
 def test_drain_spill_size_cap_deletes_file(ws, monkeypatch):
     """累计写入超 BASH_SPILL_MAX_FILE_BYTES → 删文件退化为纯省略行。"""
-    monkeypatch.setattr(builtin, "BASH_SPILL_MAX_FILE_BYTES", 40)
+    monkeypatch.setattr(shell_tool, "BASH_SPILL_MAX_FILE_BYTES", 40)
     st = _state()
     opener = lambda: _open_spill(ws)  # noqa: E731
     _run_drain("H" * 9000 + "M" * 200 + "T" * 10, 100, 50, st, opener)
@@ -238,10 +238,10 @@ def test_sweep_under_limit_is_noop(ws):
 
 @pytest.fixture
 def small_budget(monkeypatch):
-    monkeypatch.setattr(builtin, "BASH_OUT_HEAD", 200)
-    monkeypatch.setattr(builtin, "BASH_OUT_TAIL", 100)
-    monkeypatch.setattr(builtin, "BASH_ERR_HEAD", 200)
-    monkeypatch.setattr(builtin, "BASH_ERR_TAIL", 100)
+    monkeypatch.setattr(shell_tool, "BASH_OUT_HEAD", 200)
+    monkeypatch.setattr(shell_tool, "BASH_OUT_TAIL", 100)
+    monkeypatch.setattr(shell_tool, "BASH_ERR_HEAD", 200)
+    monkeypatch.setattr(shell_tool, "BASH_ERR_TAIL", 100)
 
 
 def test_bash_end_to_end_spill_and_readback(ws, small_budget):

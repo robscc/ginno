@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from ginno_runtime import context_folders as cf
-from ginno_runtime.tools.builtin import _deny_policy
+from ginno_runtime.tools.path_policy import _deny_policy
 
 pytestmark = pytest.mark.unit
 

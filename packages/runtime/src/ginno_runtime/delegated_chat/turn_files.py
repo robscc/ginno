@@ -11,7 +11,7 @@ from .. import context_folders, paths, settings_store
 from ..exec_access import MOUNT_KEY, mount_dirs, mount_is_current
 from ..permission.policy import PermissionPolicy
 from ..session_meta import _session_meta_list
-from ..tools.builtin import _always_deny_roots, _path_denied, resolve_mounts
+from ..tools.path_policy import _always_deny_roots, _path_denied, resolve_mounts
 
 _MAX_FILE_BYTES = 64 * 1024
 

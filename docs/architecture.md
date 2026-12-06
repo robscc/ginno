@@ -246,6 +246,8 @@ START → agent → END
 聊天主图与 Workflow 引擎共享同一 union 工具集。内置工具**永不抛异常**（返回 `[error] …` 字符串），
 并按 session workspace 绑定（模型看不到 workspace 参数）。
 
+共享目录解析和访问判定由 [`tools/path_policy.py`](../packages/runtime/src/ginno_runtime/tools/path_policy.py) 提供，供内置工具、代码面板、技能加载和代聊使用。Bash 的进程执行、输出采集与溢出落盘位于 [`tools/shell_tool.py`](../packages/runtime/src/ginno_runtime/tools/shell_tool.py)。
+
 **文件类工具的并发契约**（`tools/builtin.py`）：`write_file` / `edit_file` 持**进程级 `_FILE_WRITE_LOCK`**，
 锁覆盖 `edit_file` 的 read → match → replace → write **全程**（分两段拿锁仍会 lost update：B 在 A 的 read 与
 write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（同目录临时文件 → `os.replace`）。
