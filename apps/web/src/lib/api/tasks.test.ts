@@ -8,11 +8,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TASK_TERMINAL,
+  getShellHandoff,
   getTask,
   listTasks,
   removeTask,
   stopTask,
   taskLogs,
+  transferShellHandoff,
   type TaskRecord,
 } from "./tasks";
 
@@ -195,5 +197,19 @@ describe("错误传播", () => {
     }));
     vi.stubGlobal("fetch", mock);
     await expect(taskLogs("t1", { tail: 10 })).rejects.toThrow("Unexpected end of JSON input");
+  });
+});
+
+describe("shell handoff client", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the running call's state and transfers it inside the named turn", async () => {
+    const mock = stubFetch({ available: true, turn_id: "turn 1", task_id: null });
+    expect(await getShellHandoff("s/1", "c 2")).toEqual({ available: true, turn_id: "turn 1", task_id: null });
+    expect(mock.mock.calls[0][0]).toBe(`${BASE}/tasks/shell-handoff/s%2F1/c%202`);
+    mock.mockImplementation(async () => ({ json: async () => ({ ok: true, task_id: "t1" }) }));
+    expect(await transferShellHandoff("s/1", "c 2", "turn 1")).toEqual({ ok: true, task_id: "t1" });
+    const [url, init] = mock.mock.calls[1] as unknown as [string, RequestInit];
+    expect([init.method, url]).toEqual(["POST", `${BASE}/tasks/shell-handoff/s%2F1/c%202?turn_id=turn%201`]);
   });
 });
