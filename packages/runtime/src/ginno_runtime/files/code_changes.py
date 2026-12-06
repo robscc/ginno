@@ -97,7 +97,7 @@ def match_root_id(path: str, roots: list[dict]) -> str | None:
     ``roots`` is ``api/code.py``'s wire list (``[{"id", "path", ...}]`` — the
     session's mounts plus the workspace). Longest prefix wins, the same rule the
     frontend applies to place the file in the tree, and the same rule
-    ``builtin.mount_access`` uses for nested mounts.
+    ``path_policy.mount_access`` uses for nested mounts.
 
     Both sides are ``realpath``-ed: macOS ``/tmp`` is really ``/private/tmp``,
     and a mount registered through a symlink must still match the path the tool

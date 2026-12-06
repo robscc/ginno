@@ -408,7 +408,7 @@ def _validate_upload_paths(paths: list[str]) -> None:
     mounted context dir, or ~/.ginno — the browser must not become a
     file-permission side door (设计 §6)."""
     from .. import paths as gpaths
-    from .builtin import resolve_mounts
+    from .path_policy import resolve_mounts
 
     allowed: list[Path] = [gpaths.home()]
     for root, _acc in resolve_mounts(getattr(_validate_upload_paths, "_ctx_dirs", None)):

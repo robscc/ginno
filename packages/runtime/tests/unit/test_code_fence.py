@@ -24,7 +24,7 @@ from ginno_runtime import jsonx as json
 from ginno_runtime import paths
 from ginno_runtime.api import code as code_panel
 from ginno_runtime.api.code import CodeAccessError, resolve_code_target
-from ginno_runtime.tools.builtin import _path_denied
+from ginno_runtime.tools.path_policy import _path_denied
 
 pytestmark = pytest.mark.unit
 
@@ -144,7 +144,7 @@ def test_session_root_allowed_when_primary_folder_is_outside_home(tmp_path, tmp_
 # 2. mount_roots must NOT contain the session workspace.
 # --------------------------------------------------------------------------- #
 def test_mount_roots_never_include_the_session_workspace(tmp_path, tmp_path_factory):
-    """``extra_roots`` is mounts-only — see the comment at builtin.py:243-247.
+    """``extra_roots`` is mounts-only — see the shared path policy.
 
     ``_path_denied`` exempts anything inside an ``extra_roots`` entry BEFORE it
     even looks at the home deny. The session workspace is exempted separately,

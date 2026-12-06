@@ -17,8 +17,8 @@ from ...tools.builtin import (
     GLOB_MAX_DIRS,
     GLOB_MAX_HITS,
     GLOB_TIME_BUDGET_S,
-    _path_denied,
 )
+from ...tools.path_policy import _path_denied
 
 from ._common import (
     EDITABLE_MAX_BYTES,
