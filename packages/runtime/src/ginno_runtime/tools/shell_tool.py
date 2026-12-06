@@ -388,13 +388,19 @@ def _build_shell_tool(
             # shell 不生效（命令串只在 readonly 下查白名单），故远端派活的
             # bash 必须走 OS 级隔离。**只影响入站上下文**，桌面用户自己的
             # bash 原样执行。要求沙箱但不可用 → fail-closed 拒绝，绝不静默降级。
-            from .sandbox import SandboxUnavailable, sandbox_cwd, wrap_argv
+            from .sandbox import SandboxUnavailable, sandbox_cwd, sandbox_root, wrap_argv
+            from .shell_handoff import allowed, current
 
+            handoff = current.get()
+            if handoff and (handoff.command != command or sandbox_root() or not allowed(cwd, command)):
+                handoff = None
             argv = wrap_argv([user_shell, "-lc", effective_command], cwd)
             child_cwd = sandbox_cwd(cwd)
             # Use one launch-time snapshot for the process and its output redaction.
             shell_env = load_shell_env() if load_shell_env else {}
             child_env = build_child_env(shell_env) if shell_env else build_child_env()
+            if handoff:
+                argv, child_env = handoff.launch_args(argv, child_env)
         except SandboxUnavailable as exc:
             return native_failure(f"[error] sandbox required but unavailable: {exc}")
         except (OSError, ValueError) as exc:
@@ -412,10 +418,14 @@ def _build_shell_tool(
                 env=child_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL if handoff else None,
                 start_new_session=True,
             )
         except (OSError, ValueError) as exc:
             return native_failure(f"[error] cannot execute: {type(exc).__name__}: {exc}")
+
+        if handoff:
+            handoff.started(proc.pid, cwd)
 
         def open_stdout_spill():
             spill_dir = base_dir / BASH_SPILL_DIR
@@ -432,16 +442,30 @@ def _build_shell_tool(
         private_values = tuple(sorted({value for value in shell_env.values() if value}, key=len, reverse=True))
         stdout = _CappedOutput(BASH_OUT_HEAD, BASH_OUT_TAIL, so, open_stdout_spill, private_values=private_values)
         stderr = _CappedOutput(BASH_ERR_HEAD, BASH_ERR_TAIL, se, private_values=private_values)
+        log_masks = (_OutputMasker(private_values), _OutputMasker(private_values)) if handoff else ()
+
+        def capture(stream, mask):
+            def feed(text):
+                stream.feed(text)
+                handoff.capture(mask.feed(text))
+            return feed
+
+        completion = None
         try:
             completion = collect_foreground(
-                proc, stdout.feed, stderr.feed, deadline,
-                execution.cancelled if execution is not None else None,
+                proc, capture(stdout, log_masks[0]) if handoff else stdout.feed,
+                capture(stderr, log_masks[1]) if handoff else stderr.feed, deadline,
+                handoff.stop if handoff else execution.cancelled if execution is not None else None,
             )
         except OSError as exc:
             return native_failure(
                 f"[error] cannot collect shell result: {type(exc).__name__}: {exc}", uncertain=True,
             )
         finally:
+            if handoff:
+                handoff.complete(completion)
+                for mask in log_masks:
+                    handoff.capture(mask.finish())
             stdout.finish()
             stderr.finish()
         if execution is not None and execution.cancelled.is_set():

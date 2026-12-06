@@ -33,7 +33,7 @@ function isProcess(block: Block, interactive: ReadonlySet<string>, attention?: R
     return !(attention ? attention(block) : reportAttention(block));
   }
   if (block.kind === "thinking" || block.kind === "reasoning_summary") return true;
-  return block.kind === "tool" && !standaloneTools.has(block.name) && !interactive.has(block.name)
+  return block.kind === "tool" && !block.backgroundTaskId && !standaloneTools.has(block.name) && !interactive.has(block.name)
     && !toolInterrupted(block.content);
 }
 

@@ -212,6 +212,8 @@ def build_task_tools(
             return f"[error] unknown task: {task_id}"
         if rec.get("status") != "running":
             return f"{task_id} already {rec.get('status')} (exit {rec.get('exit_code')})"
+        if rec.get("source") == "shell_handoff":
+            return f"{task_id}: stop requested; waiting for the command to exit."
         return f"{task_id}: stop signal sent (SIGTERM, escalates to SIGKILL after 2s); status will settle as stopped."
 
     @tool
@@ -222,6 +224,8 @@ def build_task_tools(
         reg = get_registry()
         try:
             reg.remove(task_id)
+        except ValueError as exc:
+            return f"[error] {exc}"
         except KeyError:
             return f"[error] unknown task: {task_id}"
         return f"{task_id}: task removed, logs deleted."

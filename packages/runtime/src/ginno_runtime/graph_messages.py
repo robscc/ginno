@@ -255,7 +255,8 @@ def _wrap_steered_for_model(history: list) -> list:
     for m in history:
         steer = (getattr(m, "additional_kwargs", None) or {}).get("ginno_steer")
         content = getattr(m, "content", None)
-        if not steer:
+        task_event = (getattr(m, "additional_kwargs", None) or {}).get("ginno_task_event")
+        if not steer or (isinstance(task_event, dict) and task_event.get("source") == "shell_handoff"):
             out.append(m)
             continue
         if isinstance(content, str):

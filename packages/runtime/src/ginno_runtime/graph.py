@@ -22,6 +22,7 @@ from typing import Literal
 from xml.sax.saxutils import escape as _xml_escape
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
@@ -959,6 +960,9 @@ def _tool_error_reply(exc: Exception) -> str:
     任务回放里像出了大事(2026-10-21 用户报告:glm 两次把 read_file 参数发成
     空 {},回放满屏这个)。统一成内置工具的 `[error]` 风格:剥离包装、点名
     缺什么,模型照旧自愈,人看也不吓人。"""
+    # ToolNode wrappers route graph control signals through the error handler.
+    if isinstance(exc, GraphBubbleUp):
+        raise exc
     if isinstance(exc, MCPToolTimeoutError):
         return f"[error] {exc}"
     msg = str(exc)
@@ -989,7 +993,9 @@ def _tools_node_factory(all_tools):
     error ToolMessage the agent can read and recover from. Builtin tools
     already never raise; this is the safety net for MCP/third-party tools.
     """
-    node = ToolNode(all_tools, handle_tool_errors=_tool_error_reply)
+    from .tools.shell_handoff import wrap_tool_call
+
+    node = ToolNode(all_tools, handle_tool_errors=_tool_error_reply, awrap_tool_call=wrap_tool_call)
 
     async def tools_node(state: AgentState, config=None) -> dict:
         # 遗言 WAL 工具边界写（docs/lastwords-design.md P2）：每个工具执行
@@ -1084,6 +1090,8 @@ def _tools_node_factory(all_tools):
                         name=getattr(m, "name", None),
                         id=getattr(m, "id", None),
                         status=getattr(m, "status", None),
+                        additional_kwargs={"ginno_background_task": task_id}
+                        if (task_id := m.additional_kwargs.get("ginno_background_task")) else {},
                     )
                 )
                 # A successful use_skill widens this turn's allowlist to the

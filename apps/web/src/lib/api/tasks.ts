@@ -67,3 +67,18 @@ export function stopTask(taskId: string) {
 export function removeTask(taskId: string) {
   return json<{ ok: boolean }>(`${BASE}/tasks/${taskId}`, { method: "DELETE", headers: H });
 }
+
+
+function shellHandoffUrl(sessionId: string, callId: string) {
+  return `${BASE}/tasks/shell-handoff/${encodeURIComponent(sessionId)}/${encodeURIComponent(callId)}`;
+}
+
+export function getShellHandoff(sessionId: string, callId: string) {
+  return json<{ available: boolean; turn_id: string | null; task_id?: string | null }>(shellHandoffUrl(sessionId, callId));
+}
+
+export function transferShellHandoff(sessionId: string, callId: string, turnId: string) {
+  return json<{ ok?: boolean; task_id?: string }>(`${shellHandoffUrl(sessionId, callId)}?turn_id=${encodeURIComponent(turnId)}`, {
+    method: "POST", headers: H,
+  });
+}
