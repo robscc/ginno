@@ -16,10 +16,10 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 def _mk_node(model=None, settings=None, est_ret=None, boost=1.0):
     """构造 compact_check 节点 + 可控依赖。"""
-    from ginno_runtime import graph as gmod
+    from ginno_runtime import compaction as compaction_module
 
     model = model or AsyncMock()
-    factory = gmod._compact_check_node_factory(lambda: model)
+    factory = compaction_module.compact_check_node_factory(lambda: model)
     node = factory
     return node
 
@@ -39,10 +39,10 @@ def _msgs(n_head: int, n_turn_tail: int):
 async def test_under_soft_limit_passthrough(monkeypatch):
     """未超软限：直通（无 state 更新、无 LLM 调用）。"""
     from ginno_runtime.compaction import estimate_messages_tokens
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
 
     model = AsyncMock()
-    node = _compact_check_node_factory(lambda: model)
+    node = compact_check_node_factory(lambda: model)
 
     def fake_settings():
         return {"compact_mid_turn": True, "compact_mid_headroom_tokens": 32768}
@@ -71,11 +71,11 @@ async def test_over_soft_limit_compacts_with_tail_kept(isolated_home, monkeypatc
     """超软限：摘录旧段（RemoveMessage）+ 摘要消息；尾窗原样保留。"""
     import ginno_runtime.compaction as cmod
     import ginno_runtime.world_state as ws
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
 
     model = AsyncMock()
     model.ainvoke = AsyncMock(return_value=AIMessage(content="SUMMARY-TEXT"))
-    node = _compact_check_node_factory(lambda: model)
+    node = compact_check_node_factory(lambda: model)
 
     def fake_settings():
         return {"compact_mid_turn": True}
@@ -118,11 +118,11 @@ async def test_summary_failure_passthrough(monkeypatch):
     """摘要失败：放行（空更新），turn 不被破坏。"""
     import ginno_runtime.compaction as cmod
     import ginno_runtime.world_state as ws
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
 
     model = AsyncMock()
     model.ainvoke = AsyncMock(side_effect=RuntimeError("boom"))
-    node = _compact_check_node_factory(lambda: model)
+    node = compact_check_node_factory(lambda: model)
 
     def fake_settings():
         return {"compact_mid_turn": True}
@@ -290,11 +290,11 @@ async def test_integration_long_turn_triggers_midcompact(isolated_home, monkeypa
     # 审计 B/C 定罪钉：节点必须真的收到 langgraph 注入的 config（此前
     # config 参数注解 dict|None 被 RunnableCallable 拒绝注入，恒为 None
     # → 节流 key/事件 sid 全空）。真实路径下 key = thread_id。
-    import ginno_runtime.graph as gmod
+    from ginno_runtime import compaction as compaction_module
 
-    assert gmod._MID_STATE.get("t-midcompact") == (1, 1.25)
-    assert "" not in gmod._MID_STATE
-    gmod.reset_mid_compact_state("t-midcompact")
+    assert compaction_module._MID_STATE.get("t-midcompact") == (1, 1.25)
+    assert "" not in compaction_module._MID_STATE
+    compaction_module.reset_mid_compact_state("t-midcompact")
 
 
 # --------------------------------------------------------------------------- #
@@ -313,11 +313,11 @@ async def test_tail_boundary_backs_off_orphan_toolmessage(monkeypatch):
     400，已实测复现：t0 在尾窗首位、a0 在窗外）。"""
     import ginno_runtime.compaction as cmod
     import ginno_runtime.world_state as ws
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
 
     model = AsyncMock()
     model.ainvoke = AsyncMock(return_value=AIMessage(content="SUM"))
-    node = _compact_check_node_factory(lambda: model)
+    node = compact_check_node_factory(lambda: model)
     monkeypatch.setattr(cmod, "estimate_messages_tokens", lambda m: 900_000)
     monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda s, sess: 500_000)
     monkeypatch.setattr(
@@ -360,10 +360,10 @@ async def test_all_tool_chain_skips_compaction(monkeypatch):
     """切点回退到 0（整段一条工具链）→ old 为空直接放行，不动 state。"""
     import ginno_runtime.compaction as cmod
     import ginno_runtime.world_state as ws
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
 
     model = AsyncMock()
-    node = _compact_check_node_factory(lambda: model)
+    node = compact_check_node_factory(lambda: model)
     monkeypatch.setattr(cmod, "estimate_messages_tokens", lambda m: 900_000)
     monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda s, sess: 500_000)
     monkeypatch.setattr(
@@ -393,44 +393,44 @@ async def test_throttle_persists_across_node_calls_and_resets(monkeypatch):
     拦下；reset_mid_compact_state 归零后恢复压缩（ContextVar 版三步后
     计数仍 1，节流失效——已实测定罪）。"""
     import ginno_runtime.compaction as cmod
-    import ginno_runtime.graph as gmod
+    from ginno_runtime import compaction as compaction_module
     import ginno_runtime.world_state as ws
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
 
     model = AsyncMock()
     model.ainvoke = AsyncMock(return_value=AIMessage(content="SUM"))
-    node = _compact_check_node_factory(lambda: model)
+    node = compact_check_node_factory(lambda: model)
     monkeypatch.setattr(cmod, "estimate_messages_tokens", lambda m: 900_000)
     monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda s, sess: 500_000)
     monkeypatch.setattr(ws, "context_settings", lambda: _mid_settings())
     cfg = {"configurable": {"thread_id": "t-throttle"}}
 
-    gmod.reset_mid_compact_state("t-throttle")
+    compaction_module.reset_mid_compact_state("t-throttle")
     msgs = _msgs(20, 6)
     for m in msgs:
         m.id = f"m-{id(m)}"
     await node({"messages": msgs}, cfg)
     await node({"messages": msgs}, cfg)
     # 两次后：计数 2、软限抬升 1.5625 —— 跨调用持久（模块 dict）
-    assert gmod._MID_STATE["t-throttle"] == (2, 1.25**2)
+    assert compaction_module._MID_STATE["t-throttle"] == (2, 1.25**2)
     out3 = await node({"messages": msgs}, cfg)
     assert out3 == {}  # 第 3 次放行兜底
     assert model.ainvoke.await_count == 2
     # turn 入口重置 → 恢复压缩
-    gmod.reset_mid_compact_state("t-throttle")
-    assert "t-throttle" not in gmod._MID_STATE
+    compaction_module.reset_mid_compact_state("t-throttle")
+    assert "t-throttle" not in compaction_module._MID_STATE
     await node({"messages": msgs}, cfg)
-    assert gmod._MID_STATE["t-throttle"] == (1, 1.25)
+    assert compaction_module._MID_STATE["t-throttle"] == (1, 1.25)
     assert model.ainvoke.await_count == 3
-    gmod.reset_mid_compact_state("t-throttle")
+    compaction_module.reset_mid_compact_state("t-throttle")
 
 
 def test_reset_mid_compact_state_empty_id_is_noop():
-    import ginno_runtime.graph as gmod
+    from ginno_runtime import compaction as compaction_module
 
-    gmod.reset_mid_compact_state("")  # 空 id no-op，不抛
-    gmod.reset_mid_compact_state("never-exists")  # 未命中也 no-op
-    assert "" not in gmod._MID_STATE
+    compaction_module.reset_mid_compact_state("")  # 空 id no-op，不抛
+    compaction_module.reset_mid_compact_state("never-exists")  # 未命中也 no-op
+    assert "" not in compaction_module._MID_STATE
 
 
 # --------------------------------------------------------------------------- #
@@ -443,11 +443,11 @@ async def test_events_routed_by_thread_id(monkeypatch):
     import ginno_runtime.compaction as cmod
     import ginno_runtime.server_shared as sshared
     import ginno_runtime.world_state as ws
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
 
     model = AsyncMock()
     model.ainvoke = AsyncMock(return_value=AIMessage(content="SUM"))
-    node = _compact_check_node_factory(lambda: model)
+    node = compact_check_node_factory(lambda: model)
     monkeypatch.setattr(cmod, "estimate_messages_tokens", lambda m: 900_000)
     monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda s, sess: 500_000)
     monkeypatch.setattr(ws, "context_settings", lambda: _mid_settings())
@@ -478,7 +478,7 @@ async def test_midcompact_records_usage_and_baseline(monkeypatch):
     import ginno_runtime.compaction as cmod
     import ginno_runtime.usage_store as ustore
     import ginno_runtime.world_state as ws
-    from ginno_runtime.graph import _compact_check_node_factory
+    from ginno_runtime.compaction import compact_check_node_factory
     from ginno_runtime.server_shared import _SESSIONS, make_session_model_getter
 
     sid = "t-usage"
@@ -486,7 +486,7 @@ async def test_midcompact_records_usage_and_baseline(monkeypatch):
     model = AsyncMock()
     session = {"model": old_model, "model_provider": "old", "model_name": "old"}
     monkeypatch.setitem(_SESSIONS, sid, session)
-    node = _compact_check_node_factory(make_session_model_getter(sid, old_model))
+    node = compact_check_node_factory(make_session_model_getter(sid, old_model))
     session.update(model=model, model_provider="current", model_name="summarizer")
 
     async def summarize(_messages):

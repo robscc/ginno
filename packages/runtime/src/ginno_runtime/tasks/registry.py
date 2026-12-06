@@ -128,6 +128,7 @@ class Task:
 class TaskRegistry:
     def __init__(self) -> None:
         self._tasks: dict[str, Task] = {}
+        self._shell_handoffs: dict[str, tuple[threading.Event, asyncio.Task]] = {}
         self._lock = threading.Lock()
         self._external_stops: dict[str, asyncio.Event] = {}
         self._external: dict[str, Any] = {}  # asyncio tasks owned by the registry
@@ -203,13 +204,15 @@ class TaskRegistry:
         with self._lock:
             tasks = list(self._tasks.values())
         workers = list(self._external.values())
+        handoffs = list(self._shell_handoffs.values())
         for worker in workers:
             worker.cancel()
-        if workers:
-            await asyncio.gather(*workers, return_exceptions=True)
+        for stop, _ in handoffs:
+            stop.set()
         for t in tasks:
-            if t.record.get("source") != "mcp":
+            if t.record.get("source") not in {"mcp", "shell_handoff"}:
                 self._signal(t, signal.SIGTERM)
+        await asyncio.gather(*workers, *(worker for _, worker in handoffs), return_exceptions=True)
         deadline = time.time() + STOP_GRACE_S
         for t in tasks:
             remaining = max(0.0, deadline - time.time())
@@ -281,6 +284,25 @@ class TaskRegistry:
 
     def external_stop_requested(self, task_id: str) -> bool:
         return bool(self._get(task_id).record.get("cancel_requested"))
+
+    def adopt_shell(self, record: dict, stop: threading.Event, worker: asyncio.Task) -> dict:
+        """The original collector retains the pipes, deadline and process ownership."""
+        task = Task(record)
+        with self._lock:
+            if sum(t.record.get("status") == store.STATUS_RUNNING for t in self._tasks.values()) >= store.config()["max_concurrent"]:
+                raise ValueError("Background task limit reached")
+            records = store.read_index()
+            records[record["id"]] = record
+            store.write_index(records)
+            self._tasks[record["id"]] = task
+        self._shell_handoffs[record["id"]] = (stop, worker)
+        return dict(record)
+
+    def finish_shell_handoff(self, task_id: str, status: str, exit_code: int | None) -> None:
+        try:
+            self._finalize(self._get(task_id), status, exit_code)
+        finally:
+            self._shell_handoffs.pop(task_id, None)
 
     def spawn(
         self,
@@ -474,7 +496,7 @@ class TaskRegistry:
             tasks = list(self._tasks.values())
         for t in tasks:
             rec = t.record
-            if rec.get("source") == "mcp":
+            if rec.get("source") in {"mcp", "shell_handoff"}:
                 continue
             if rec.get("status") != store.STATUS_RUNNING:
                 self._drain_watch_events(t, inject=False)
@@ -637,6 +659,10 @@ class TaskRegistry:
             if (event := self._external_stops.get(task_id)) is not None:
                 self._running_loop.call_soon_threadsafe(event.set) if self._running_loop else event.set()
             return dict(t.record)
+        if t.record.get("source") == "shell_handoff":
+            if handoff := self._shell_handoffs.get(task_id):
+                handoff[0].set()
+            return dict(t.record)
         t.pending_stop = "user"
         self._signal_stop(t)
         _log.info("task_stop_requested task=%s", task_id)
@@ -647,6 +673,8 @@ class TaskRegistry:
         current = self.try_get(task_id)
         if current and current.get("source") == "mcp" and current.get("status") == store.STATUS_RUNNING:
             raise ValueError("Stop tracking the MCP task before removing its record")
+        if current and current.get("source") == "shell_handoff" and current.get("status") == store.STATUS_RUNNING:
+            raise ValueError("Stop the shell task before removing it")
         with self._lock:
             t = self._tasks.pop(task_id, None)
         if t is not None:

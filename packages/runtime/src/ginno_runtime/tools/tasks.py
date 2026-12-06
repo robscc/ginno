@@ -19,7 +19,7 @@ from langchain_core.tools import tool
 
 from ..tasks import get_registry
 from ..tasks import store as task_store
-from .builtin import _deny_msg, _is_user_rc, _path_denied, resolve_mounts
+from .path_policy import _deny_msg, _is_user_rc, _path_denied, resolve_mounts
 
 # 管道尾接 tail/head（`… | tail -60`）——上游全量攥到退出才放，实时日志
 # 整场为空；bg 场景永远不该这么写（spool 自带体积帽，bg_logs 可 tail）。
@@ -33,7 +33,7 @@ def build_task_tools(
     session_id: str | None = None,
 ) -> list:
     """Build the five bg_* tools bound to this session's workspace/origin."""
-    from .builtin import _base
+    from .path_policy import _base
 
     ws_root = _base(workspace)
     mounts: list[tuple[Path, str]] = resolve_mounts(context_dirs)
@@ -45,7 +45,7 @@ def build_task_tools(
             base_dir = cand
 
     def _deny_scan(command: str) -> str | None:
-        """与 builtin.bash 同款弱硬拒绝扫描（含 user-rc 豁免）。"""
+        """与 shell_tool.bash 同款弱硬拒绝扫描（含 user-rc 豁免）。"""
         for tok in command.split():
             tok = tok.strip("'\"`;|&")
             if not tok or not (tok.startswith("/") or tok.startswith("~")):
@@ -212,6 +212,8 @@ def build_task_tools(
             return f"[error] unknown task: {task_id}"
         if rec.get("status") != "running":
             return f"{task_id} already {rec.get('status')} (exit {rec.get('exit_code')})"
+        if rec.get("source") == "shell_handoff":
+            return f"{task_id}: stop requested; waiting for the command to exit."
         return f"{task_id}: stop signal sent (SIGTERM, escalates to SIGKILL after 2s); status will settle as stopped."
 
     @tool
@@ -222,6 +224,8 @@ def build_task_tools(
         reg = get_registry()
         try:
             reg.remove(task_id)
+        except ValueError as exc:
+            return f"[error] {exc}"
         except KeyError:
             return f"[error] unknown task: {task_id}"
         return f"{task_id}: task removed, logs deleted."

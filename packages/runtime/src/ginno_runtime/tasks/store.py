@@ -29,6 +29,7 @@ _log = logging.getLogger("ginno.tasks")
 
 DEFAULTS: dict[str, Any] = {
     "max_concurrent": 5,
+    "shell_handoff_commands": {},
     "default_timeout_s": 7200,
     "log_cap_mb": 10,
     "inject_tail_lines": 40,

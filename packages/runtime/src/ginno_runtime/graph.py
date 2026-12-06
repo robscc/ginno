@@ -960,8 +960,7 @@ def _tool_error_reply(exc: Exception) -> str:
     任务回放里像出了大事(2026-10-21 用户报告:glm 两次把 read_file 参数发成
     空 {},回放满屏这个)。统一成内置工具的 `[error]` 风格:剥离包装、点名
     缺什么,模型照旧自愈,人看也不吓人。"""
-    # ToolNode's outer wrapper catches Exception, including graph control
-    # signals that the underlying tool execution deliberately re-raises.
+    # ToolNode wrappers route graph control signals through the error handler.
     if isinstance(exc, GraphBubbleUp):
         raise exc
     if isinstance(exc, MCPToolTimeoutError):
@@ -979,204 +978,6 @@ def _tool_error_reply(exc: Exception) -> str:
     )
 
 
-# 审计 B（2026-11-21，P0）：mid-turn 压缩节流状态。ContextVar 版已实测
-# 失效——langgraph 每个 superstep 在独立 task context 里执行节点，节点内
-# set() 的计数/软限抬升不回传（三步工具循环后计数仍是 1），节流形同虚设。
-# 改为模块级 dict（key = configurable.thread_id or session_id，与事件路由
-# 同 key），由真正发起 turn 的入口（api/stream/turn.py 的 _run_stream /
-# _run_resume、ws/control.py 的 checkpoint retry）best-effort 调
-# reset_mid_compact_state 归零，防上一 turn 的计数跨 turn 泄漏。
-_MID_STATE: dict[str, tuple[int, float]] = {}
-
-
-def reset_mid_compact_state(session_id: str) -> None:
-    """新 turn 开始时归零 mid-turn 压缩节流（计数 →0 / 软限抬升 →1.0）。
-
-    删除条目即等价置 (0, 1.0)（读侧 get 带同款默认），且陈旧会话不驻留
-    dict。空 id 是 no-op。
-    """
-    sid = str(session_id or "")
-    if sid:
-        _MID_STATE.pop(sid, None)
-
-
-def _compact_check_node_factory(model_getter):
-    """turn 中压缩检查节点（P1，2026-11-21 mid-turn compaction 方案）。
-
-    接在 tools→agent 之间，每轮工具循环直通检查（本地 token 估算 <1ms）；
-    超软限（阈值−headroom）时对「历史轮次 + 当前 turn 前段」做摘要压缩、
-    **保留当前 turn 尾窗**（工作记忆），以 RemoveMessage + 摘要消息的
-    state 更新落地——add_messages reducer 语义天然串行，无 checkpoint
-    双写者（这正是不复用 turn 外 maybe_compact_history 的原因：它直接
-    aupdate_state，与本 graph run 并发冲突）。
-
-    节流：每 turn ≤2 次（模块级 _MID_STATE 计数，见上方审计 B 注释）；
-    触发后软限 ×1.25 抬升（防「压完立刻又超」循环）；2 次后放行让模型
-    自然报错（保留可诊断性）。
-    """
-    import logging as _logging
-
-    from langchain_core.messages import HumanMessage
-    from langchain_core.messages import RemoveMessage, ToolMessage
-
-    from .server_shared import _SESSIONS
-
-    _mclog = _logging.getLogger("ginno_runtime.midcompact")
-
-    # config 参数必须**不带注解**（或 Optional[RunnableConfig]）：langgraph
-    # 的 RunnableCallable 只向无注解/正确注解的 config 参数注入配置——
-    # 注解成 dict | None / RunnableConfig | None（PEP604 UnionType 不在
-    # 其接受表内）时静默不注入（仅发 UserWarning），节点内 config 恒为
-    # None，thread_id/session_id 全空（审计 C 的深层根因，2026-11-21
-    # 集成测试实测定罪：_MID_STATE 落了个 "" key）。
-    async def compact_check(state: dict, config=None) -> dict:
-        from .compaction import (
-            _effective_compact_threshold,
-            _msg_line,
-            _summary_system_message,
-            estimate_messages_tokens,
-        )
-        from .world_state import context_settings as _cs
-
-        settings = _cs()
-        if not settings.get("compact_mid_turn", True):
-            return {}
-        messages = state.get("messages") or []
-        est = estimate_messages_tokens(messages)
-        # 审计 C（P1）：路由 id 读 thread_id——全仓 config 只有 thread_id /
-        # project_slug，旧读法恒拿空 session_id，事件全被 _push_session_event
-        # 的空 sid 早退丢掉。节流 key（审计 B）与阈值会话解析（审计 G①）
-        # 复用同一个 id。
-        _cfg = (config or {}).get("configurable") or {}
-        session_id = str(_cfg.get("thread_id") or _cfg.get("session_id") or "")
-        # 审计 G①（P3）：软限阈值按本会话模型窗口收紧（与 turn 外
-        # maybe_compact_history 同口径）——惰性取 server_shared 注册表，
-        # 取不到回退 None（全局默认模型，原行为）。
-        session_reg = _SESSIONS.get(session_id) or None
-        threshold = _effective_compact_threshold(settings, session_reg)
-        headroom = int(settings.get("compact_mid_headroom_tokens", 32768))
-        count, boost = _MID_STATE.get(session_id, (0, 1.0))
-        soft = (threshold - headroom) * boost
-        if count >= int(settings.get("compact_mid_max_per_turn", 2)):
-            return {}  # 放行兜底：保留模型自然报错的可诊断性
-        if est <= soft:
-            return {}
-
-        # 尾窗切分：当前 turn 尾部 K 条原样保留（工作记忆）；system 类
-        # 消息（world 注入）一律保留；其余进摘要。
-        # 审计 A（P0，孤儿 ToolMessage）：切点回退——尾窗起点恰落在
-        # ToolMessage 上时，其配对的 AIMessage(tool_calls) 会进摘要段被
-        # 删，尾窗留下孤儿 ToolMessage（provider 校验 tool 消息必须跟随
-        # 发起它的 assistant 消息）→ 下一次模型调用 400（已实测复现：
-        # t0 在尾窗首位、a0 在窗外）。逐格回退直到边界不再落在
-        # ToolMessage（ToolMessage 与 owner 一起进摘要段）；退到 0 说明
-        # 全段是一条工具链，无可压缩内容，直接放行。
-        keep_tail = max(4, int(settings.get("compact_mid_tail_messages", 12)))
-        non_system = [m for m in messages if getattr(m, "type", "") != "system"]
-        cut = max(0, len(non_system) - keep_tail)
-        while cut > 0 and isinstance(non_system[cut], ToolMessage):
-            cut -= 1
-        if cut == 0:
-            return {}
-        protected = [m for m in messages if getattr(m, "type", "") == "system"]
-        tail = non_system[cut:]
-        old = non_system[:cut]
-        transcript = "\n".join(_msg_line(m) for m in old)
-
-        from . import compaction_stats
-        from .compaction import compaction_activity
-
-        summary_input = [
-            _summary_system_message(),
-            HumanMessage(content=(
-                "Summarize the following earlier conversation "
-                "(a long running task continues; keep task-relevant "
-                f"facts, decisions and file paths):\n\n{transcript}"
-            )),
-        ]
-        input_chars = sum(len(message.content) for message in summary_input)
-        estimate = await asyncio.to_thread(compaction_stats.predict, len(old), input_chars=input_chars)
-        try:
-            async with (
-                compaction_activity(session_id, _cfg.get("turn_id"), estimated_summary_s=estimate),
-                compaction_stats.measure(len(old), input_chars) as summarized,
-            ):
-                model = model_getter()
-                binding = _SESSIONS.get(session_id) or {}
-                provider = binding.get("model_provider") or ""
-                model_name = binding.get("model_name") or ""
-                agent_id = binding.get("agent_id") or None
-                summary = await model.ainvoke(summary_input)
-                if str(getattr(summary, "content", "") or "").strip():
-                    summarized()
-        except Exception:  # noqa: BLE001 — 摘要失败：放行（不破坏 turn）
-            _mclog.warning("mid_compact_summary_failed session=%s", session_id or "?")
-            return {}
-        drop = [
-            RemoveMessage(id=m.id)
-            for m in old
-            if getattr(m, "id", None) is not None
-        ]
-        _MID_STATE[session_id] = (count + 1, boost * 1.25)
-        _mclog.info(
-            "mid_turn_compact session=%s est=%d soft=%d dropped=%d kept_tail=%d",
-            session_id or "?", est, int(soft), len(drop), len(tail),
-        )
-        summary_msg = HumanMessage(
-            content=(
-                "[compact] 前段对话已压缩摘要（turn 中自动压缩）：\n"
-                + str(getattr(summary, "content", "") or "")
-            )
-        )
-        # 审计 G②（P3）：mid 压缩的摘要调用同样真金白银——usage 记账
-        # （source="compaction"，同 maybe_compact_history 的 extract_usage
-        # 路径）+ 压后落一条 context_baseline 基线（input=压缩后
-        # protected+tail+summary 的估算，堵「压完立即又超软限」）。均
-        # best-effort，绝不影响节点结果。
-        try:
-            from . import usage_store
-            from .usage import extract_usage
-
-            u = extract_usage(summary)
-            if u:
-                usage_store.record(
-                    input_tokens=u["input_tokens"],
-                    output_tokens=u["output_tokens"],
-                    cache_read_tokens=u["cache_read_tokens"],
-                    cache_creation_tokens=u["cache_creation_tokens"],
-                    provider=provider,
-                    model=model_name,
-                    source="compaction",
-                    session_id=session_id or None,
-                    project_slug=str(_cfg.get("project_slug") or "default"),
-                    agent_id=agent_id,
-                )
-        except Exception:  # noqa: BLE001
-            _mclog.debug("mid_compact_usage_record_failed", exc_info=True)
-        try:
-            from . import usage_store
-
-            usage_store.record(
-                input_tokens=estimate_messages_tokens(
-                    protected + tail + [summary_msg]
-                ),
-                output_tokens=0,
-                cache_read_tokens=0,
-                cache_creation_tokens=0,
-                provider="",
-                model="",
-                source="context_baseline",
-                session_id=session_id or None,
-                project_slug=str(_cfg.get("project_slug") or "default"),
-                agent_id=None,
-            )
-        except Exception:  # noqa: BLE001
-            _mclog.debug("mid_compact_baseline_record_failed", exc_info=True)
-        return {"messages": drop + [summary_msg]}
-
-    return compact_check
-
-
 def _tools_node_factory(all_tools):
     """Wrap the prebuilt ToolNode with output truncation (plan E2).
 
@@ -1192,7 +993,12 @@ def _tools_node_factory(all_tools):
     error ToolMessage the agent can read and recover from. Builtin tools
     already never raise; this is the safety net for MCP/third-party tools.
     """
-    from .mcp.background import wrap_tool_call
+    from .mcp.background import wrap_tool_call as wrap_mcp
+    from .tools.shell_handoff import wrap_tool_call as wrap_shell
+
+    async def wrap_tool_call(request, execute):
+        wrapper = wrap_shell if request.tool_call.get("name") == "bash" else wrap_mcp
+        return await wrapper(request, execute)
 
     node = ToolNode(all_tools, handle_tool_errors=_tool_error_reply, awrap_tool_call=wrap_tool_call)
 
@@ -1289,8 +1095,8 @@ def _tools_node_factory(all_tools):
                         name=getattr(m, "name", None),
                         id=getattr(m, "id", None),
                         status=getattr(m, "status", None),
-                        additional_kwargs={"ginno_background_task": m.additional_kwargs["ginno_background_task"]}
-                        if "ginno_background_task" in m.additional_kwargs else {},
+                        additional_kwargs={"ginno_background_task": task_id}
+                        if (task_id := m.additional_kwargs.get("ginno_background_task")) else {},
                     )
                 )
                 # A successful use_skill widens this turn's allowlist to the
@@ -1639,6 +1445,8 @@ def build_graph(
     由 ``classifier.build_middlewares(session_id)`` 构造；mode=off 时为
     (None, None)，graph 行为与从前逐字节一致。
     """
+    from .compaction import compact_check_node_factory
+
     if all_tools is None:
         all_tools = build_all_tools(
             mcp_tools,
@@ -1680,7 +1488,7 @@ def build_graph(
     # like bg_run spawned duplicate tasks — 2026-11-03 session 1a0c1d77,
     # four pytest/cargo spawns from two calls). Verified by
     # test_permission_block_does_not_fork_lanes.
-    g.add_node("compact_check", _compact_check_node_factory(resolve_model))
+    g.add_node("compact_check", compact_check_node_factory(resolve_model))
     # turn 中压缩（P1）：工具循环每轮回 agent 前过一遍软限检查——
     # 未超时直通零开销（本地估算 <1ms），超软限做「摘要旧轮次 + 保留
     # 当前 turn 尾窗」的部分压缩（全量重建仍归 turn 边界 E3）。

@@ -85,3 +85,27 @@ async def delete_task_endpoint(task_id: str) -> dict:
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     return {"ok": True}
+
+
+@router.get("/api/tasks/shell-handoff/{session_id}/{call_id}")
+async def get_shell_handoff(session_id: str, call_id: str) -> dict:
+    from ..tools.shell_handoff import lookup
+
+    handle = lookup(session_id, call_id)
+    return {"available": bool(handle and handle.task_id is None and handle.eligible()),
+            "turn_id": handle.turn if handle else None, "task_id": handle.task_id if handle else None}
+
+
+@router.post("/api/tasks/shell-handoff/{session_id}/{call_id}")
+async def transfer_shell_handoff(session_id: str, call_id: str, turn_id: str) -> dict:
+    from ..tools.shell_handoff import lookup
+
+    handle = lookup(session_id, call_id)
+    if not handle or handle.turn != turn_id:
+        raise HTTPException(409, detail="The original tool call is no longer running")
+    try:
+        return {"ok": True, "task_id": handle.transfer()}
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, detail="The background task could not be saved") from exc

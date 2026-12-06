@@ -92,14 +92,15 @@ TOC 偏移量读到新归档的垃圾数据 → zlib 解压失败。**只有重�
 
 ## 测试与 CI
 
-**CI 三栈**（`.github/workflows/ci.yml`，每次 push main / PR 全跑）：
+**CI 检查与触发条件**见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。
 
 | Job | 内容 |
 |---|---|
 | `runtime-tests` | `uv run --group test --extra docs pytest -q --cov`（coverage 上传 Codecov） |
-| `ui-e2e` | macos：`make runtime`（web+PyInstaller bundle）→ playwright 跑 `tests/e2e/test_packaged_ui_*.py` 浏览器级用例（@ mention 菜单/ask_user/MCP trending 等）。**前端交互改动必须在 `tests/e2e/` 加 packaged UI 用例**（2026-11-12 起，@ 菜单全灭三天才被发现的教训——vitest/tsc 抓不到渲染层断裂） |
+| `ui-e2e-smoke` | PR 按改动路径选择浏览器回归。前端交互改动在 `tests/e2e/` 补打包 UI 用例。 |
+| `ui-e2e` | 手动触发。macOS 上先 `make runtime`，再用 Chromium 跑 `test_packaged_ui_*.py`。 |
 | `web` | pnpm lint + typecheck + **vitest** + next build |
-| `rust` | cargo fmt --check + cargo check（desktop + mod-broker；runner macos-14） |
+| `rust` | 手动或计划任务。macOS 上运行 desktop 和 mod-broker 的 `cargo fmt --check`、`cargo check` 等检查。 |
 
 **本地跑测试**：
 
@@ -113,7 +114,7 @@ cd packages/runtime && uv run --group test --extra docs pytest -q          # 全
 # 提速并行：加 `-n 4 --dist loadgroup`（CI 即此配置）
 uv run --group test --extra docs pytest -m unit -q                        # 纯单测
 # 前端
-cd apps/web && pnpm test          # vitest（src/lib/*.test.ts，node 环境，无 DOM）
+cd apps/web && pnpm test          # Vitest，Node 环境下收集 src/**/*.test.{ts,tsx}
 ```
 
 ### 提交前门禁（pre-commit）
@@ -121,6 +122,8 @@ cd apps/web && pnpm test          # vitest（src/lib/*.test.ts，node 环境，�
 ```bash
 ./scripts/install-hooks.sh   # clone 后跑一次；hook 指向仓库内 scripts/pre-commit.sh
 ```
+
+Python worktree 首次提交前运行 `uv sync --directory packages/runtime --group test --extra docs --locked`，为 hook 安装 Ruff。
 
 按 staged 文件类型分发：rust 变更 → `cargo fmt --check`（desktop + mod-broker 两个
 manifest）；python 变更 → `ruff check`；前端变更 → `next lint`。未涉及的栈零开销。
@@ -147,8 +150,7 @@ fmt/ruff 已在 CI 连红过五次（都是提交前没跑）——**装了它�
 - graph 的 429/限流错误**不再立即失败**：走 `rate_limited_backoff`（30s 起指数退避 ×5，
   共 ~15 分钟）。测试 429→usage_limited 之类语义时 monkeypatch `graph._RATE_LIMIT_WAIT_S`
   （见 `test_goal_continuation.py` 的先例）。
-- 打包 UI 的 playwright e2e（`test_packaged_ui_*`）需要运行中的 dist sidecar——
-  本地 8787 被 Ginno/dev 占着会挂，CI 干净环境自动 skip。跑它们前先退出 Ginno。
+- 跑 `test_packaged_ui_*` 先从仓库根目录执行 `make runtime`。用例启动测试 sidecar 和 Chromium。无 bundle 的 runtime 测试环境会跳过依赖打包产物的用例。
 
 ## 特性分支 PR 自动化（CI 绿 → 自动合并 main）
 

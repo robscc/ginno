@@ -14,7 +14,7 @@ from ginno_runtime.api.sessions.crud import (
     verify_session_env,
 )
 from ginno_runtime.session_env import ALLOWED_KEYS, META_KEY, allowed_env
-from ginno_runtime.tools.builtin import _output_chunks
+from ginno_runtime.tools.shell_tool import _output_chunks
 
 pytestmark = pytest.mark.unit
 

@@ -21,8 +21,9 @@ from pathlib import Path
 
 import pytest
 
-from ginno_runtime.tools import builtin, rtk_bridge
-from ginno_runtime.tools.builtin import BASH_SPILL_DIR, BASH_SPILL_MAX_FILES, build_builtin_tools
+from ginno_runtime.tools import rtk_bridge, shell_tool
+from ginno_runtime.tools.builtin import build_builtin_tools
+from ginno_runtime.tools.shell_tool import BASH_SPILL_DIR, BASH_SPILL_MAX_FILES
 from ginno_runtime.tools.rtk_bridge import detect_rtk, reset_rtk_cache
 
 pytestmark = pytest.mark.e2e
@@ -65,7 +66,7 @@ def popen_spy(monkeypatch):
         calls.append(argv[-1] if argv else "?")
         return real(*a, **kw)
 
-    monkeypatch.setattr(builtin.subprocess, "Popen", spy)
+    monkeypatch.setattr(shell_tool.subprocess, "Popen", spy)
     return calls
 
 

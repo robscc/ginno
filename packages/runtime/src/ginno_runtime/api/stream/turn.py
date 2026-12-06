@@ -370,14 +370,14 @@ def _sync_rewrite_into_content(
 
 
 def _reset_mid_compact(config: dict) -> None:
-    """turn 发起时归零 mid-turn 压缩节流（graph._MID_STATE，审计 B）。
+    """turn 发起时归零 mid-turn 压缩节流（compaction._MID_STATE，审计 B）。
 
     ContextVar 版跨 langgraph superstep 丢状态后改为模块级 dict——计数
     会跨 turn 泄漏（上 turn 用满额度的会话，新 turn 永远放行兜底），
     每个真正发起 turn 的入口 best-effort 重置；失败绝不阻断 turn。
     """
     try:
-        from ...graph import reset_mid_compact_state
+        from ...compaction import reset_mid_compact_state
 
         reset_mid_compact_state(
             str(((config or {}).get("configurable") or {}).get("thread_id") or "")

@@ -28,7 +28,7 @@ def _maybe_edit_diff(
     edit_file：old/new 直取本 turn 的工具参数（ctx.tool_args_by_id，
     精确到这次调用，无并发竞态）；write_file：新内容取参数 content，
     旧内容取 files/baselines.py 的首写前快照（无快照 = 新文件全绿）。
-    相对路径按 builtin._ws 同款语义绑到 session workspace（与
+    相对路径按 path_policy._ws 同款语义绑到 session workspace（与
     effects.py 的 touched 解析对齐），baseline key 才能对上。
     """
     if nm not in ("edit_file", "write_file", "bash"):

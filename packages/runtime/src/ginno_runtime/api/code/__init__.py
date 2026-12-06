@@ -8,7 +8,7 @@ git decoration is S3, and ``search`` (name ⌘P / content ⇧⌘F) is S4.
 Fence model (design §4.6): every request runs through ``resolve_code_target``,
 which applies the gates in order — root lookup, containment, symlink
 re-resolution, the permanent deny regions, and (for writes) the ``ro`` tier /
-``.git`` rule. Gate 4 mirrors ``tools/builtin._path_denied`` EXACTLY: the
+``.git`` rule. Gate 4 mirrors ``tools/path_policy._path_denied`` EXACTLY: the
 exempt base is the SESSION WORKSPACE dir, never ``primary_path`` (a mount lives
 outside ``~/.ginno``, so passing it silently disables the workspace exemption
 and the session-workspace root comes back empty).

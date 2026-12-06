@@ -23,6 +23,7 @@ class ShellCompletion:
     exit_code: int | None
     timed_out: bool
     uncertain: bool
+    cancelled: bool = False
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> bool:
@@ -53,6 +54,7 @@ def collect_foreground(
     cleanup_deadline: float | None = None
     timed_out = False
     group_stopped = True
+    interrupted = False
     try:
         with selectors.DefaultSelector() as selector:
             for pipe, sink in streams:
@@ -66,12 +68,13 @@ def collect_foreground(
                     stopping = cancelled is not None and cancelled.is_set()
                     if stopping or now >= deadline:
                         timed_out = not stopping
+                        interrupted = stopping
                         group_stopped = _kill_group(proc)
                         cleanup_deadline = now + _RECOVERY_S
                 # Keep the leader's PID reserved while descendants still hold
                 # pipes, so a timeout cannot signal a recycled process group.
                 if not selector.get_map() and (rc := proc.poll()) is not None:
-                    return ShellCompletion(rc, timed_out, not group_stopped)
+                    return ShellCompletion(rc, timed_out, not group_stopped, interrupted)
                 remaining = (cleanup_deadline or deadline) - now
                 if remaining <= 0:
                     # A process outside the managed group can hold an inherited
@@ -79,7 +82,7 @@ def collect_foreground(
                     for key in selector.get_map().values():
                         decoder, sink = key.data
                         sink(decoder.decode(b"", final=True))
-                    return ShellCompletion(proc.poll(), timed_out, uncertain=True)
+                    return ShellCompletion(proc.poll(), timed_out, uncertain=True, cancelled=interrupted)
                 for key, _ in selector.select(min(_POLL_S, remaining)):
                     pipe: BinaryIO = key.fileobj
                     decoder, sink = key.data

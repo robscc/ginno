@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Copy, Loader2, Sparkles } from "lucide-react";
+import { getShellHandoff, transferShellHandoff } from "@/lib/api/tasks";
 import { connectorAction } from "@/lib/runtime";
 import { copyText } from "../copyText";
 import { loadHistoryTool } from "./historyTool";
@@ -49,7 +50,57 @@ function BrowserHandoffCard() {
   );
 }
 
-export function ToolBlock({ name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true }: { name: string; content: string; pending: boolean; failed?: boolean; argsPreview?: string; argsStream?: string; diff?: ImportDiffPayload; detail?: HistoryToolRef; isLatestTurn?: boolean }) {
+function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; callId: string; children: React.ReactNode }) {
+  const { tc } = useChatT();
+  const [turn, setTurn] = useState<string | null>(null);
+  const [task, setTask] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const result = await getShellHandoff(sessionId, callId);
+        if (!active) return;
+        if (result?.task_id) {
+          setTask(result.task_id);
+          return;
+        }
+        setTurn(result?.available ? result.turn_id : null);
+      } catch { /* Keep the ordinary pending row during reconnect. */ }
+      if (active) timer = setTimeout(check, 1200);
+    };
+    void check();
+    return () => { active = false; clearTimeout(timer); };
+  }, [sessionId, callId]);
+
+  if (task) return <TaskCard taskId={task} />;
+  if (!turn && !failed) return children;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 py-1 text-xs text-muted">
+      <div className="min-w-0 flex-1">{children}</div>
+      {turn && <button type="button" className="rounded border border-line px-2 py-1 hover:bg-card2 disabled:opacity-50"
+        disabled={busy} onClick={async () => {
+          setBusy(true);
+          setFailed(false);
+          try {
+            const result = await transferShellHandoff(sessionId, callId, turn);
+            if (result?.ok && result.task_id) setTask(result.task_id);
+            else setFailed(true);
+          } catch { setFailed(true); }
+          finally { setBusy(false); }
+        }}>{tc("shellHandoff.action")}</button>}
+      {failed && <span role="status">{tc("shellHandoff.failed")}</span>}
+    </div>
+  );
+}
+
+export function ToolBlock({ name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true,
+  sessionId, callId, backgroundTaskId }: { name: string; content: string; pending: boolean; failed?: boolean;
+    argsPreview?: string; argsStream?: string; diff?: ImportDiffPayload; detail?: HistoryToolRef; isLatestTurn?: boolean;
+    sessionId?: string; callId?: string; backgroundTaskId?: string }) {
   // null = user hasn't toggled yet → default depends on output length
   // (re-evaluated once content arrives, so pending→done stays correct).
   const [open, setOpen] = useState<boolean | null>(null);
@@ -88,6 +139,7 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
     // 可操作卡片——点「已接管,继续」释放,tool.end 自然接棒。
     return <BrowserHandoffCard />;
   }
+  if (backgroundTaskId) return <TaskCard taskId={backgroundTaskId} />;
   // bg_run 的气泡升级为常驻 TaskCard（background-tasks-design §6.1，评审
   // 决策 4）：卡片横跨 turn 存活、状态由 /api/tasks 轮询驱动，不随 tool.end
   // 折叠。pending 期间 bg_run 毫秒级返回，走通用 spinner 即可。
@@ -101,7 +153,7 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
     // （tool.args_delta 的累计尾部快照）——「能显示多少信息就显示多少」，
     // 长参数生成期不再只有 "…" 干等。终态到达后由 reducer 清空回 argsPreview。
     const live = argsPreview ?? argsStream;
-    return (
+    const row = (
       // 2026-11-11 样式打磨：左缘琥珀状态条 + 轻呼吸光——比纯灰框更有
       // 「正在执行」的存在感，又不至于抢正文注意力。
       <div className="relative my-1.5 overflow-hidden rounded-lg border border-line bg-base/40 py-1.5 pl-3.5 pr-2.5 font-mono text-xs transition-colors hover:border-line2">
@@ -116,6 +168,9 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
         </span>
       </div>
     );
+    return name === "bash" && sessionId && callId && isLatestTurn
+      ? <ShellHandoffRow key={`${sessionId}/${callId}`} sessionId={sessionId} callId={callId}>{row}</ShellHandoffRow>
+      : row;
   }
   const body = value?.content ?? content;
   const bodyDiff = value?.diff ?? diff;

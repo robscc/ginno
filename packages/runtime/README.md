@@ -11,9 +11,7 @@ uv run uvicorn ginno_runtime.server:app --reload --port 8787
 
 ## Bundle
 
-```bash
-uv run pyinstaller --onefile src/ginno_runtime/__main__.py --name ginno-runtime
-```
+From the repository root, run `make runtime`. It builds the web export and packages it with the sidecar in PyInstaller's `onedir` mode. The bundle is staged in `packages/runtime/dist/ginno-runtime/`.
 
 ## Layout
 
@@ -21,12 +19,13 @@ uv run pyinstaller --onefile src/ginno_runtime/__main__.py --name ginno-runtime
 src/ginno_runtime/
 ├── paths.py            # ~/.ginno path resolution
 ├── state.py            # AgentState TypedDict
-├── checkpointer.py     # FileCheckpointer (JSON-on-disk, no DB)
-├── graph.py            # main LangGraph: load_context → agent → permission → tools
+├── checkpointer.py     # FileCheckpointer backed by append-only JSONL
+├── graph.py            # LangGraph assembly, see the topology in the architecture guide
 ├── server.py           # FastAPI app shell + router wiring (+ compat facade)
 ├── server_shared.py    # process-wide mutable state + WS event push helpers
 ├── session_meta.py     # per-project session index helpers
-├── api/                # domain routers: sessions/stream/workflows/files/…
+├── api/                # Domain routers, turn execution and WebSocket handlers
+├── code_mode/          # Code Mode execution and recovery
 ├── __main__.py         # PyInstaller entry
 ├── skills/loader.py    # SKILL.md loader
 ├── mcp/registry.py    # MCP server registry + tool bridge
@@ -37,4 +36,4 @@ src/ginno_runtime/
 
 ## Runtime layout on disk
 
-See `docs/architecture.md` — all state under `~/.ginno/`.
+See the [architecture guide](../../docs/architecture.md) for process topology, development commands, and the runtime data layout under `~/.ginno/`.

@@ -4,6 +4,7 @@
 > 2026-11-03 增量核对：图拓扑（权限边删除/限流退避）、CI 与发布流水线、测试基建、仓库布局、浏览器双轨落地状态；
 > 2026-11-21 增量核对：可维护性绞杀者重构终态（布局/stages 四阶段/前端 handlers 注册表）、worker ask_user
 > 中断透传 relay（§6.15）、运行中任务聚合面板、REST 面 ~275 端点、测试基数 4582(runtime)+1783(web)、v0.5.0 发布线）。
+> 2026-12-06 核对主图拓扑、桌面 IPC、构建和 CI，并补充新模块入口。
 > Ginno 已从"单轮 ReAct 骨架"演进为：多 Agent 对话 + 工具/权限/技能/MCP/记忆/知识库
 > + Workflow DSL 引擎 + Goal 长程自主推进 + TODO 外部平台同步 + 内置 Web 搜索与引用溯源
 > 的个人 AI Agent 桌面应用。
@@ -45,9 +46,9 @@
 
 | 层 | 选型 |
 |---|---|
-| 壳 | Tauri 2（Rust），仅作进程管理 + webview，**不注册任何 `#[tauri::command]`** |
+| 壳 | Tauri 2（Rust），负责 sidecar 生命周期、WebView 与桌面原生 IPC |
 | UI | Next.js 14（`output:"export"` 纯静态）+ React 18 + Tailwind + shadcn 风格手写组件 + d3（仅数学）+ react-markdown |
-| 运行时 | Python ≥3.11 · FastAPI + uvicorn · LangGraph ≥0.2 · langchain-core/anthropic/openai · mcp ≥1.0 · pydantic 2 |
+| 运行时 | Python ≥3.11 · FastAPI + uvicorn · LangGraph 1.2.x · langchain-core/anthropic/openai · mcp ≥1.0 · pydantic 2 |
 | 状态管理 | 前端单一 React Context（`GinnoProvider`）；聊天消息态在组件 per-session refs |
 | 存储 | 纯文件（JSON/JSONL/MD），无 DB；可选 LanceDB（仅语义检索向量缓存，`--extra rag`） |
 | 打包 | PyInstaller **onedir** bundle（内嵌 web 静态产物）→ Tauri resource → `.app/.dmg` |
@@ -61,11 +62,11 @@
 ┌─────────────────────────────────────────────────────────────────────┐
 │  Tauri Shell (Rust, apps/desktop/src/lib.rs)                        │
 │   • release: std::process::Command 拉起 sidecar（先 kill 占用 8787   │
-│     的 stale ginno-runtime）；日志重定向 ~/.ginno/logs/sidecar.log   │
+│     的 stale ginno-runtime）；原始输出写入 sidecar-stdio.log   │
 │   • dev: 不拉起，假定 `pnpm dev:runtime` 已起                        │
 │   • 菜单栏 Debug：重启后端 / 打开日志 / 重新加载界面（不必退应用）     │
 │   • 冷启动未就绪 → 先导航 data: URL 内嵌 splash，轮询 /api/health     │
-│   • 唯一 Rust→JS 桥：原生拖放 window.__ginnoFileDrop(paths)          │
+│   • 原生 IPC 与 WebView 事件（置顶、文件操作、拖放等）                │
 │  ┌──────────────────────────────────────────────────────────────┐   │
 │  │  WKWebView ──► http://127.0.0.1:8787                         │   │
 │  │  路由：/ 聊天工作台 · /workflows Studio · /kb · /pin ·       │   │
@@ -79,7 +80,7 @@
 │  Python Sidecar  =  FastAPI app（server.py 壳 + api/ 路由包）       │
 │   • GET /_next/*、catch-all GET /{path}  → 托管 Next 静态导出       │
 │       打包时来自 sys._MEIPASS/web_out，开发时来自 apps/web/out      │
-│   • /api/**          → ~130 个 REST 端点（§7.1）                    │
+│   • /api/**          → REST 路由（见 §7.1）                         │
 │   • 两条 WebSocket 通道（§7.2）：                                   │
 │     WS /api/ws/sessions/{sid} → 会话/turn 流（流式 + HITL）         │
 │         消费方：聊天工作台（run 卡片经 turn 流 adoption 驱动）      │
@@ -98,15 +99,10 @@
 的跨协议/混合内容拦截。
 
 ### Runtime 启动流程（FastAPI lifespan）
-1. `paths.ensure_layout()`：建 `~/.ginno` 目录树 + 种子文件（settings/config/MEMORY.md/mcp.json/todos.json/agents）。
-2. 初始化轮转日志 `sidecar.log`（5MB×3）；`usage_store.cleanup()` 清过期用量日志（保留期裁剪）。
-3. `migration.migrate_session_files()`：遗留会话文件迁移（幂等、非致命）。
-4. `HookDispatcher.from_settings()`；种子 todos / workflows；agents 幂等迁移
-   （`ensure_todo_tools / ensure_research_discipline / ensure_goal_tools / ensure_web_tools`）。
-5. `_reconcile_orphan_runs()`：上次崩溃遗留的 "running" workflow run 置 interrupted。
-6. `_refresh_session_metas()`：按当前 provider 重解析所有 session meta。
-7. `MCPRegistry.load()` 后**后台** `connect_all()`——端口绑定不被慢 MCP 阻塞。
-8. CORS 全开；shutdown 时取消 run 后台任务、关闭 MCP。
+
+[`server.py`](../packages/runtime/src/ginno_runtime/server.py) 执行 [`startup_tasks.py`](../packages/runtime/src/ginno_runtime/startup_tasks.py) 的 `STARTUP_TASKS` 和 `SHUTDOWN_TASKS`。任务表记录执行顺序、依赖、超时和失败处理，统一持有 MCP、调度器与恢复任务的生命周期句柄。MCP 连接在后台建立，端口绑定可以先完成。
+
+打包界面、REST 和 WebSocket 共享 sidecar 的环回来源。开发环境的跨源请求走环回来源白名单，HTTP 和 WebSocket 的入口由 [`OriginGuardMiddleware`](../packages/runtime/src/ginno_runtime/origin_guard.py) 校验。
 
 ---
 
@@ -195,12 +191,16 @@ ginno/
 
 ### 6.1 聊天主图（`graph.py`）— 真实拓扑
 
-只有 **3 个节点**（早期文档中的 `load_context` / `post_hooks` / `cancel` 节点**不存在**）：
+常规模式有 `agent`、`permission`、`tools` 和 `compact_check` 四个节点，装配入口为 [`build_graph`](../packages/runtime/src/ginno_runtime/graph.py)。
 
+```text
+START → agent → END
+          │
+          └→ permission ── Command → tools → compact_check → agent
+                          └ Command → agent
 ```
-START ──► agent ──(conditional: 有 pending_tool_calls?)──┬─► permission ──► tools ──► agent（循环）
-                                                          └─► END
-```
+
+`agent` 在需要执行工具时进入 `permission`。工具执行后，`compact_check` 检查回合内上下文是否达到软限，满足条件时压缩前段并保留尾部工作消息。启用 Code Mode 图接线时还注册 `code_mode_batch` 和 `code_mode_wait`，详见 [Code Mode 实现](design/code-mode-design.md#当前实验实现)。
 
 - **纯 `Command(goto=…)` 路由，无 permission→tools 静态边**（2026-11-03 起）：
   langgraph ≥1.2 在节点返回 `Command(goto=…)` 时**仍会触发其静态出边**——曾经的
@@ -245,6 +245,8 @@ START ──► agent ──(conditional: 有 pending_tool_calls?)──┬─�
 
 聊天主图与 Workflow 引擎共享同一 union 工具集。内置工具**永不抛异常**（返回 `[error] …` 字符串），
 并按 session workspace 绑定（模型看不到 workspace 参数）。
+
+共享目录解析和访问判定由 [`tools/path_policy.py`](../packages/runtime/src/ginno_runtime/tools/path_policy.py) 提供，供内置工具、代码面板、技能加载和代聊使用。Bash 的进程执行、输出采集与溢出落盘位于 [`tools/shell_tool.py`](../packages/runtime/src/ginno_runtime/tools/shell_tool.py)。
 
 **文件类工具的并发契约**（`tools/builtin.py`）：`write_file` / `edit_file` 持**进程级 `_FILE_WRITE_LOCK`**，
 锁覆盖 `edit_file` 的 read → match → replace → write **全程**（分两段拿锁仍会 lost update：B 在 A 的 read 与
@@ -492,6 +494,11 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 子代理 plan / workflow run / goals / delegation）聚合成 `GET /api/tasks/overview`
 + `POST /api/tasks/overview/stop` 纯路由门面；前端右栏「运行」tab 30s 轮询。
 
+### 6.16 Code Mode 与代聊
+
+- **Code Mode** 在新回合开始时应用实验设置。`graph.py` 接入模型和权限节点，`code_mode/` 负责执行、审批等待与记录。详见 [Code Mode 实现](design/code-mode-design.md#当前实验实现)。
+- **代聊** 绑定普通会话，使用独立执行线程生成候选回复。联系人、委托与确认操作由 `api/delegated_chat.py` 暴露，`delegated_chat/` 管理会话绑定、投递和回执。详见 [代聊窗口实现](design/delegated-chat-window.md) 与 [shim 开发手册](delegated-chat-shim.md)。
+
 ---
 
 ## 7. API 表面
@@ -650,6 +657,7 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
   usage/general/notifications/tool-labels）。
   `/` 页面返回 `null`——工作区由 `AppShell` **常驻渲染**，路由切换用 `hidden` 隐藏而非卸载，
   保住 WS 连接与内存消息。
+- **工作区布局**由 [`useWorkspaceLayout`](../apps/web/src/components/shell/useWorkspaceLayout.ts) 计算。宽窗内嵌左右栏，空间不足时按抽屉或单栏呈现。`AppShell` 管理面板开关和专注对话，聊天组件保持挂载。
 - **事件分发注册表**（2026-11 绞杀者重构后）：`engine/handle.ts` 仅 40 行调度壳，全部
   `user.question`/`token.delta`/`worker.*`… 事件处理在 `engine/handlers/` 包按域分文件
   （05-workers.ts 等），`handlers/index.ts` 是唯一注册表（94 用例契约快照钉住；地图见
@@ -698,10 +706,8 @@ KnowledgeSettings 顶部说明段落因此不再产生色块。
 
 ## 13. Desktop 壳（`apps/desktop`）
 
-- **零 `#[tauri::command]`、零 plugin**；前端一切能力走 sidecar HTTP/WS。
-- `lib.rs` 职责：release 拉起 sidecar（先 `kill_stale_sidecar` 仅杀占用 8787 的 `ginno-runtime`）；
-  日志重定向；三种加载路径（dev 直接 devUrl / release 即时就绪 / release 未就绪→data: splash 轮询
-  `/api/health` 就绪后 `navigate`）；唯一 Rust→JS 桥 = 原生拖放 `__ginnoFileDrop`。
+- [`lib.rs`](../apps/desktop/src/lib.rs) 注册桌面原生命令，包括自启、置顶、文件打开与定位、图片保存、开发热切换和代聊窗口。聊天与会话数据通过 sidecar 的 HTTP 和 WebSocket 交换。
+- Release 启动并监督 sidecar 后加载 WebView。运行时冷启动时先显示 splash，待 `/api/health` 就绪后导航。原生拖放也由桌面壳转发给 Web 前端。
 - `tauri.conf.json`：`frontendDist = http://127.0.0.1:8787`；`dragDropEnabled:true`；`visible:false`
   防白屏；**sidecar 以 Tauri resource（`resources/runtime`）打包进 Contents/Resources**，非 externalBin。
 - **macOS 签名**：`signingIdentity` 必须产生真实（非 linker-only）签名，否则 WKWebView 网络助手续
@@ -774,8 +780,11 @@ identity 覆盖为 ad-hoc `"-"`）→ `make smoke` 闸门 → dmg 附到 GitHub 
 pnpm install && (cd packages/runtime && uv sync)   # 装依赖
 pnpm dev            # 一键起 runtime(:8787) + web(:3000) + desktop
 pnpm dev:runtime    # 仅 Python 运行时
-pnpm build:web / build:runtime / build:desktop
-pnpm test[:unit|:e2e]   # 委托 packages/runtime/scripts/test.sh [-m unit|api|e2e]
+pnpm build:web     # Next.js 静态导出
+make runtime       # 静态网页与 PyInstaller onedir sidecar
+make app           # 完整桌面包
+pnpm test:unit     # runtime 单测
+pnpm test:e2e      # runtime 端到端用例
 ```
 
 - **pytest markers**：`unit`（纯单测）/ `api`（FastAPI TestClient）/ `e2e`（完整 LangGraph + WebSocket）。
@@ -787,22 +796,9 @@ pnpm test[:unit|:e2e]   # 委托 packages/runtime/scripts/test.sh [-m unit|api|e
   startup 任务表守卫、stages/EQUIVALENCE.md + handlers/CODEMAP.md 地图、OpenAPI 快照。
 - **测试基数（2026-11-21）**：runtime 4582 passed（全量带 --extra docs）· web vitest
   1783 用例（含 blocks 解析层 / tasksOverview / fireworks 引擎等组件级纯逻辑）。
-- **前端 vitest**（`apps/web`，2026-11-03 起）：`src/lib/*.test.ts`，node 环境纯逻辑单测
-  （token 格式化 / 会话可见性 / classname 合并 / chat 等待态）；`pnpm test` 跑，进 CI。
-- **CI 三栈**（`.github/workflows/ci.yml`，2026-11-03 全绿）：
-  `runtime-tests`（pytest + coverage + **ruff correctness 门禁** → Codecov）· `web`（lint +
-  typecheck + vitest + build）· `rust`（fmt --check + cargo check + **cargo test --lib
-  (mod-broker)**，macos runner）· `mod-runner`（typecheck + vitest，2026-11-05 增设）。
-  release 另有 tag 触发的发布流水线（§15.1）。
-
-**测试欠账清单（issue #22，暂缓：需真机/重基建，本批不做）**：
-
-- **React 组件 / DOM 测试**：`apps/web` 目前只有 `src/lib/*.test.ts` 纯逻辑单测（node 环境
-  无 DOM）。补齐需要 jsdom + @testing-library/react 基建；候选对象：ChatPanel 气泡渲染、
-  widget/ref 卡片（render_widget / attach_ref → stat_list / chart / chip）、会话列表交互。
-- **桌面 E2E（Tauri webview）**：打包 UI 的 playwright e2e（`test_packaged_ui_*`）依赖运行中的
-  dist sidecar（本地 8787 被 Ginno/dev 占用即挂，CI 干净环境自动 skip）；真正的 Tauri 窗口级
-  e2e（tauri-driver / WebDriver）未建。需要：独立端口 + 临时 `~/.ginno` 隔离 + 签名豁免。
+- **前端 Vitest** 使用 Node 环境，收集 `src/**/*.test.{ts,tsx}`。用 `pnpm --filter @ginno/web test` 运行。
+- **CI** 以 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 为准。PR 跑 runtime 测试和 Web 门禁，`ui-e2e-smoke` 按变更选择浏览器用例。macOS 的全量 `ui-e2e` 通过 `workflow_dispatch` 启动，会先 `make runtime` 再用 Chromium 跑打包用例。Rust 检查走手动或计划任务。
+- **本地打包 UI 回归**先在仓库根目录运行 `make runtime`，再从 `packages/runtime` 运行 `uv run --group test --extra docs pytest tests/e2e/test_packaged_ui_*.py -q`。用例会启动测试 sidecar，开发时可以只跑相关测试文件。Tauri 原生窗口走另外的验收路径。
 
 **测试基建红线**（都踩过坑）：
 
@@ -826,7 +822,7 @@ pnpm test[:unit|:e2e]   # 委托 packages/runtime/scripts/test.sh [-m unit|api|e
 7. compaction 摘要消息是 **HumanMessage**（前缀 `[conversation summary]`），非 SystemMessage。
 8. 图片剥离是 **send-only**（落盘保留）；工具中段截断是**持久化的**——两者语义相反。
 9. 没有 `render_chart` 工具，图表是 `render_widget(kind="chart")`；hooks 五事件仅 `PreToolUse` 接线。
-10. 打包后 **sidecar 同源托管 UI/REST/WS**，Tauri 不托管任何前端文件、也无任何 tauri command。
+10. 打包后由 sidecar 同源托管 UI、REST 和 WebSocket。原生文件操作、窗口与系统集成走 Tauri IPC。
 11. 旧工具输出会被 **microcompact 静默清空**（保留窗口外、>500 字符 → `[old tool output cleared]`）；
     模型需要时得重新调用工具——这是设计行为不是 bug。
 12. `web_fetch` / `POST /open-external` 都带**公网守卫**：主机只解析一次、混合应答整体拒绝、

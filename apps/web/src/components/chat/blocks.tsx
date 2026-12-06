@@ -50,7 +50,7 @@ import { useReportAttention } from "./blocks/reportAttention";
 import { cleanAgentText, splitInlineWidgets } from "./blocks/inlineWidgets";
 import { processGroups } from "./blocks/processGroups";
 import { LlmCallLine } from "./blocks/llmCallLine";
-import { TaskCard, TaskEventBand } from "./TaskCard";
+import { TaskEventBand } from "./TaskCard";
 import { chatImageSource, ImageGallery, Lightbox } from "./blocks/media";
 import type { ChatImageSource } from "@/lib/desktopImageSave";
 import { ContextBlocks } from "./blocks/sources";
@@ -515,9 +515,7 @@ export function InnerBlocks({
           <McpAppCard key={`mcpapp-${key++}`} server={mcpUi.server} tool={mcpUi.tool} data={b.content} />,
         );
       }
-      appendRecord(b.backgroundTaskId
-        ? <TaskCard taskId={b.backgroundTaskId} />
-        : <ToolBlock name={b.name} failed={b.failed} content={b.content} pending={b.pending} argsPreview={b.argsPreview} argsStream={b.argsStream} diff={b.diff} detail={b.detail} isLatestTurn={isLatestTurn} />);
+      appendRecord(<ToolBlock name={b.name} sessionId={imageSessionId ?? undefined} callId={b.id} backgroundTaskId={b.backgroundTaskId} failed={b.failed} content={b.content} pending={b.pending} argsPreview={b.argsPreview} argsStream={b.argsStream} diff={b.diff} detail={b.detail} isLatestTurn={isLatestTurn} />);
     } else if (b.kind === "question") {
       appendRecord(<AskUserCard block={b} live={questionLive} onAnswer={onAnswerQuestion} />);
     } else if (b.kind === "reasoning_summary") {

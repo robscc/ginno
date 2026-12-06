@@ -334,7 +334,7 @@ def bash_launches(monkeypatch, ws):
         # foreground supervision exercises its usual subprocess interface.
         return popen(["/bin/sh", "-c", ":"], **kwargs)
 
-    monkeypatch.setattr("ginno_runtime.tools.builtin.subprocess.Popen", capture_launch)
+    monkeypatch.setattr("ginno_runtime.tools.shell_tool.subprocess.Popen", capture_launch)
     bash = build_builtin_tools(Path(ws))[-1]
     return bash, launches
 
