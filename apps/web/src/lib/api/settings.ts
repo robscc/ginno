@@ -232,3 +232,30 @@ export function patchCodeModePreference(enabled: boolean, ifRevision: number) {
     body: JSON.stringify({ enabled, ifRevision }),
   });
 }
+
+export type ShellHandoffCommands = {
+  commands: Record<string, string[]>;
+  revision: number;
+};
+
+const SHELL_HANDOFF_COMMANDS = `${BASE}/settings/background-tasks/shell-handoff-commands`;
+
+export function getShellHandoffCommands() {
+  return jsonStrict<ShellHandoffCommands>(SHELL_HANDOFF_COMMANDS, { cache: "no-store" });
+}
+
+export type ShellHandoffCommandError = { cwd: string; command: string; error: string };
+export type ShellHandoffSaveResult =
+  | { ok: true; value: ShellHandoffCommands }
+  | { ok: false; status: number; errors: ShellHandoffCommandError[] };
+
+/** Returns the rejection instead of throwing: the row-level errors are the UI. */
+export async function putShellHandoffCommands(commands: Record<string, string[]>, ifRevision: number): Promise<ShellHandoffSaveResult> {
+  const r = await fetch(SHELL_HANDOFF_COMMANDS, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-Ginno-Language": currentLocale() },
+    body: JSON.stringify({ commands, ifRevision }),
+  });
+  const data = await r.json().catch(() => ({})) as ShellHandoffCommands & { errors?: ShellHandoffCommandError[] };
+  return r.ok ? { ok: true, value: data } : { ok: false, status: r.status, errors: data.errors ?? [] };
+}

@@ -386,3 +386,53 @@ def test_tool_labels_discover_new_tools_and_save_only_overrides(settings_port):
         expect(manual).to_have_count(0)
         assert harness._api(settings_port, "GET", _SETTINGS)["tool_labels"] == {"read_file": "My file label"}
         browser.close()
+
+
+def test_shell_handoff_commands_are_registered_from_settings(settings_port, tmp_path):
+    """登记即授权：增→改→删都落到 settings.json；不支持的命令被拒且不写盘。"""
+    import json
+    from playwright.sync_api import expect, sync_playwright
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cwd = str(repo.resolve())
+    saved = lambda: json.loads((tmp_path / "settings.json").read_text())  # noqa: E731
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1200, "height": 800}, locale="en-US")
+        page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}#shell-handoff")
+        panel = page.locator("#shell-handoff")
+        expect(panel.get_by_text("No commands registered", exact=False)).to_be_visible()
+
+        def add(directory, command):
+            panel.get_by_role("textbox", name="Working directory", exact=True).fill(directory)
+            panel.get_by_role("textbox", name="Command to register", exact=True).fill(command)
+            panel.get_by_role("button", name="Add", exact=True).click()
+
+        add(cwd, "make test")
+        panel.get_by_role("button", name="Save", exact=True).click()
+        expect(panel.get_by_role("status").filter(has_text="Saved")).to_be_visible()
+        assert saved()["background_tasks"]["shell_handoff_commands"] == {cwd: ["make test"]}
+
+        row = panel.get_by_role("textbox", name="Registered command", exact=True)
+        row.fill("cargo test")
+        panel.get_by_role("button", name="Save", exact=True).click()
+        expect(panel.get_by_role("status")).to_have_text("Saved")
+        assert saved()["background_tasks"]["shell_handoff_commands"] == {cwd: ["cargo test"]}
+
+        row.fill("make deploy")
+        panel.get_by_role("button", name="Save", exact=True).click()
+        expect(panel.get_by_role("alert").filter(has_text="make deploy")).to_be_visible()
+        assert saved()["background_tasks"]["shell_handoff_commands"] == {cwd: ["cargo test"]}
+
+        add("/does/not/exist", "make test")
+        panel.get_by_role("button", name="Save", exact=True).click()
+        expect(panel.get_by_role("alert").filter(has_text="absolute path")).to_be_visible()
+
+        for _ in range(2):
+            panel.get_by_role("button", name="Remove", exact=True).first.click()
+        panel.get_by_role("button", name="Save", exact=True).click()
+        expect(panel.get_by_role("status")).to_have_text("Saved")
+        expect(panel.get_by_text("No commands registered", exact=False)).to_be_visible()
+        assert saved()["background_tasks"]["shell_handoff_commands"] == {}
