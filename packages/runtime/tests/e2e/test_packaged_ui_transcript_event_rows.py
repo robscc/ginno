@@ -1990,3 +1990,49 @@ def test_shell_handoff_runs_one_real_command_and_keeps_original_turn(tmp_path, m
             assert (repo / "launches").read_text().splitlines() == ["started"]
             assert "build-end" in harness._api(port, "GET", f"/api/tasks/{task_id}/logs")["lines"]
             browser.close()
+
+
+def test_mcp_background_receipt_renders_one_task_card_live_and_on_replay(app):
+    page, port, sid = app
+    task_id, call_id, turn_id = "t_0123abcd", "mcp-fixture-call", "mcp-fixture-turn"
+    name = "mcp__reports__export"
+    title = "MCP background report"
+    state = {"id": task_id, "source": "mcp", "title": title, "status": "running"}
+    calls = []
+    endpoint = f"**/api/tasks/{task_id}"
+
+    def stop(route):
+        assert route.request.method == "POST"
+        calls.append(route.request.method)
+        state["cancel_requested"] = True
+        route.fulfill(json={"ok": True, "task": state})
+
+    page.route(endpoint, lambda route: route.fulfill(json=state))
+    page.route(endpoint + "/logs?*", lambda route: route.fulfill(json={"lines": [], "total": 0}))
+    page.route(endpoint + "/stop", stop)
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "turn.start", turn_id=turn_id, agent_id="dev")
+    send_frame(page, sid, "tool.start", turn_id=turn_id, id=call_id, name=name)
+    send_frame(page, sid, "tool.end", turn_id=turn_id, id=call_id, content="Still running",
+               background_task_id=task_id)
+    card = page.get_by_test_id(f"bg-task-{task_id}")
+    expect(card.get_by_text(title, exact=True)).to_be_visible()
+    card.get_by_role("button", name="Stop").click()
+    expect(card.get_by_text("Cancellation requested", exact=True)).to_be_visible()
+    assert calls == ["POST"]
+
+    # A cancellation request is not terminal. The completed result may win.
+    state.update(status="finished", exit_code=0)
+    expect(card.get_by_text("Completed", exact=True)).to_be_visible()
+    save_messages(sid, [
+        HumanMessage(id="mcp-question", content="Run the report"),
+        AIMessage(id="mcp-call", content="", tool_calls=[{"name": name, "args": {}, "id": call_id}]),
+        ToolMessage(id="mcp-receipt", tool_call_id=call_id, name=name, content="Still running",
+                    additional_kwargs={"ginno_background_task": task_id}),
+        AIMessage(id="mcp-next-step", content="The report is running in the background."),
+    ])
+    open_session(page, port, sid)
+    expect(card).to_have_count(1)
+    expect(card.get_by_text("Completed", exact=True)).to_be_visible()

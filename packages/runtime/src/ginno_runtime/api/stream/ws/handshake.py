@@ -116,6 +116,7 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
     graph = session["graph"]
     config = {"configurable": {
         "thread_id": session_id, "project_slug": session["project_slug"],
+        "mcp_background_enabled": not (session.get("parent_session_id") or _del_meta.get("parent_session_id")),
         "shell_handoff_enabled": not (session.get("parent_session_id") or _del_meta.get("parent_session_id")),
     }}
 

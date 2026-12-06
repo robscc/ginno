@@ -993,7 +993,12 @@ def _tools_node_factory(all_tools):
     error ToolMessage the agent can read and recover from. Builtin tools
     already never raise; this is the safety net for MCP/third-party tools.
     """
-    from .tools.shell_handoff import wrap_tool_call
+    from .mcp.background import wrap_tool_call as wrap_mcp
+    from .tools.shell_handoff import wrap_tool_call as wrap_shell
+
+    async def wrap_tool_call(request, execute):
+        wrapper = wrap_shell if request.tool_call.get("name") == "bash" else wrap_mcp
+        return await wrapper(request, execute)
 
     node = ToolNode(all_tools, handle_tool_errors=_tool_error_reply, awrap_tool_call=wrap_tool_call)
 

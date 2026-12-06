@@ -58,7 +58,7 @@ from ..lang import t
 from . import naming as mcp_naming
 
 log = logging.getLogger(__name__)
-DEFAULT_CALL_TIMEOUT = 60.0
+DEFAULT_CALL_TIMEOUT = 600.0
 
 
 def _full_tool_name(server_name: str, tool_name: str) -> str:
@@ -311,6 +311,7 @@ class _LiveServer:
     def __init__(self, config: MCPServerConfig) -> None:
         self.config = config
         self.session = None
+        self.capabilities = None
         self.tools: list[Any] = []
         # 连接成功时刻（epoch 秒），GET /api/mcp 的 connectedAt / 前端 uptime 用
         self.connected_at: float | None = None
@@ -345,14 +346,16 @@ class _LiveServer:
     def _current_connection(self) -> _LiveServer:
         return _resolve_live(self.config.name) or self
 
-    async def _request_tool(self, session: Any, name: str, payload: dict) -> Any:
+    async def _request_tool(self, session: Any, name: str, payload: dict, *, progress_callback=None) -> Any:
         # Bound the whole RPC, including queueing on the transport's write stream.
         # SSE keepalives can keep a connection open without answering the request.
         timeout = self.config.call_timeout
         deadline = asyncio.timeout(timeout)
         try:
             async with deadline:
-                return await session.call_tool(name, payload)
+                if progress_callback is None:
+                    return await session.call_tool(name, payload)
+                return await session.call_tool(name, payload, progress_callback=progress_callback)
         except TimeoutError:
             if not deadline.expired():
                 raise
@@ -379,7 +382,8 @@ class _LiveServer:
             # 顶替真连接，没拦住）。包装 ClientSession 的一步绝不能省。
             read, write = await self._open_transport(stack)
             session = await stack.enter_async_context(ClientSession(read, write))
-            await session.initialize()
+            initialized = await session.initialize()
+            self.capabilities = getattr(initialized, "capabilities", None)
             self.tools = await self._discover_tools(session)
             self.session = session
             self.connected_at = time.time()
@@ -402,6 +406,10 @@ class _LiveServer:
         for tool in self._active_tools():
             out.append(self._wrap_tool(tool))
         return out
+
+    def supports_background(self, tool: Any) -> bool:
+        return (os.environ.get("GINNO_DISABLE_MCP_BACKGROUND_TASKS") != "1"
+                and self.config.name.casefold() != "ide" and _tool_ui(tool) is None)
 
     def _active_tools(self) -> list[Any]:
         """会包装进 graph 的工具 = 服务器上报的全集去掉 disabled_tools。
@@ -453,6 +461,14 @@ class _LiveServer:
                     f"MCP 服务「{server_name}」未连接（已断开或被重新配置）。"
                     "请重试；若持续失败，请让用户在 设置 → MCP 中检查。",
                 )
+            from .background import origin, run
+
+            subject = origin.get()
+            if subject and live.supports_background(mcp_tool):
+                # The current catalog decides task capability after reconnect.
+                active = next((tool for tool in live._active_tools() if tool.name == tool_name), None)
+                if active is not None:
+                    return await run(live, session, active, payload, subject)
             return await live._call_tool(session, tool_name, payload)
 
         def _run(**kwargs: Any) -> str:

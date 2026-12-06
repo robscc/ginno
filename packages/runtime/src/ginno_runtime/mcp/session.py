@@ -494,6 +494,10 @@ class _SessionServer(_LiveServer):
         # A scoped tool never resolves by name through the global registry.
         return self
 
+    def supports_background(self, tool: Any) -> bool:
+        # These connections are scoped to the session's current capability lease.
+        return False
+
     async def _call_tool(self, session: Any, name: str, payload: dict) -> str:
         # Stale wrappers retained by a graph can never route to another scope.
         if not self.connected:

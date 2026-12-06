@@ -12,6 +12,9 @@ export interface TaskRecord {
   command: string;
   title: string;
   cwd: string;
+  source?: "mcp";
+  cancel_requested?: boolean;
+  progress?: string;
   status: "running" | "finished" | "stopped" | "timeout" | "failed_to_start" | "interrupted";
   exit_code: number | null;
   pid: number | null;

@@ -570,7 +570,8 @@ async def test_idle_coalescing_projects_every_event_in_order(isolated_home, monk
     messages = []
     stream_events = []
 
-    async def fake_run_stream(ws, graph, config, text, live_session, agent_id, *, user_extra_kwargs):
+    async def fake_run_stream(ws, graph, config, text, live_session, agent_id, *, user_extra_kwargs, origin):
+        assert origin == "task"
         messages.append(HumanMessage(content=text, additional_kwargs=user_extra_kwargs))
         stream_events.extend(config["configurable"]["task_events"])
 
