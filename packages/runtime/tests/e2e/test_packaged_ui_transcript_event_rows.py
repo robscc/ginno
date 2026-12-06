@@ -1913,8 +1913,8 @@ def test_shell_handoff_card_transfers_once_and_replays(app):
     wait_for_session_socket(page, sid, require_turn_state=True)
     send_frame(page, sid, "turn.start", turn_id=turn_id, agent_id="dev")
     send_frame(page, sid, "tool.start", turn_id=turn_id, id=call_id, name="bash")
-    expect(page.get_by_role("button", name="Run in background", exact=True)).to_be_visible()
-    assert page.get_by_role("button", name=re.compile("Running.*Running command")).count() == 0
+    # A running command opens its process group by itself.
+    expect(page.locator("[data-process-fold] > button").first).to_have_attribute("aria-expanded", "true")
     page.get_by_role("button", name="Run in background", exact=True).click(timeout=5000)
     card = page.get_by_test_id(f"bg-task-{task_id}")
     expect(card.get_by_text(title, exact=True)).to_be_visible()
@@ -1976,8 +1976,8 @@ def test_shell_handoff_runs_one_real_command_and_keeps_original_turn(tmp_path, m
             wait_for_session_socket(page, sid, require_turn_state=True)
             page.locator("[data-chat-composer] textarea").fill("Run the tests")
             page.get_by_role("button", name="Send", exact=True).click()
-            # The running command is not folded into the process group.
-            expect(page.get_by_role("button", name="Run in background", exact=True)).to_be_visible()
+            # A running command opens its process group by itself.
+            expect(page.get_by_role("button", name="Run in background", exact=True)).to_be_visible(timeout=9000)
             page.get_by_role("button", name="Run in background", exact=True).click(timeout=9000)
             expect(page.get_by_text(answer, exact=True)).to_be_visible()
             start = next(frame for frame in frames if frame.get("event") == "tool.start" and frame.get("name") == "bash")

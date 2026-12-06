@@ -5,7 +5,7 @@ import { AlertCircle, ChevronRight, HelpCircle, Loader2, Sparkles } from "lucide
 import { toolLabel } from "@/lib/toolLabels";
 import { useChatT } from "./i18n";
 import type { Block } from "./types";
-import { processFileName, processStatus } from "./processGroups";
+import { processFileName, processStatus, showsRunningCommand } from "./processGroups";
 
 export const REVEAL_PROCESS_BLOCK = "ginno:reveal-process-block";
 
@@ -31,13 +31,15 @@ export function ProcessFold({
   const button = useRef<HTMLButtonElement>(null);
   const anchor = useRef<number | null>(null);
   const [choice, setChoice] = useState<boolean | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
   const { categoryCounts, pending, succeeded, failed, thinking, compact, reports, planUpdates, plan,
     codeModeRuns } = processStatus(blocks, streaming, tail);
   const running = streaming && pending.length > 0;
   const active = running || thinking;
   const state = active ? (offline ? "interrupted" : parked ? "waiting" : "running")
     : failed ? "failed" : "completed";
-  const open = choice === true;
+  // null = follow the default: open while a command runs, closed otherwise.
+  const open = choice ?? showsRunningCommand(blocks);
   // Keep the container and its key stable across deltas and short-group transitions.
   const folded = compact || active || choice !== null;
 
@@ -58,6 +60,11 @@ export function ProcessFold({
     if (scroll) scroll.scrollTop += button.current.getBoundingClientRect().top - anchor.current;
     anchor.current = null;
   }, [open]);
+
+  // The running command is the last row; keep it in view instead of the top of a long group.
+  useLayoutEffect(() => {
+    if (open && choice === null && list.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [open, choice, blocks.length]);
 
   const latest = pending.at(-1);
   const action = latest ? [toolLabel(latest.name), processFileName(latest)].filter(Boolean).join(" ") : "";
@@ -140,9 +147,9 @@ export function ProcessFold({
           )}
         </button>
       )}
-      <div id={id} hidden={folded && !open}
+      <div ref={list} id={id} hidden={folded && !open}
         className={folded ? "max-h-72 min-w-0 overflow-y-auto overscroll-contain border-t border-line px-2 py-1" : undefined}>
-        {(!folded || choice !== null) && children}
+        {(!folded || open) && children}
       </div>
     </section>
   );

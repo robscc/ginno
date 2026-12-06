@@ -28,6 +28,10 @@ def test_pending_tool_shows_streamed_args(app):
     process = page.locator("[data-process-active]")
     toggle = process.locator(":scope > button")
     first = process.get_by_text("· audit argument snapshot one", exact=True)
+    # A running command opens its group by itself; the user can still fold it.
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(first).to_be_visible()
+    toggle.click()
     expect(toggle).to_have_attribute("aria-expanded", "false")
     expect(first).not_to_be_visible()
     toggle.click()
