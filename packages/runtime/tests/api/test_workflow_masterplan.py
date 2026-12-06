@@ -373,7 +373,7 @@ def test_hard_deny_home_protected_but_workspace_exempt(monkeypatch, tmp_path):
 
     fake_home = tmp_path / "fake_home"
     (fake_home / "projects" / "default" / "sessions" / "s1").mkdir(parents=True)
-    monkeypatch.setattr(tools_builtin.paths, "home", lambda: fake_home)
+    monkeypatch.setattr("ginno_runtime.paths.home", lambda: fake_home)
     ws = fake_home / "projects" / "default" / "sessions" / "s1"
 
     tools = {t.name: t for t in tools_builtin.build_builtin_tools(str(ws))}
@@ -410,7 +410,7 @@ def test_hard_deny_cwd_home_fallback_protected(monkeypatch, tmp_path):
 
     fake_home = tmp_path / "fake_home"
     fake_home.mkdir(parents=True)
-    monkeypatch.setattr(tools_builtin.paths, "home", lambda: fake_home)
+    monkeypatch.setattr("ginno_runtime.paths.home", lambda: fake_home)
     (fake_home / "data.txt").write_text("raw", encoding="utf-8")
 
     # workspace == home

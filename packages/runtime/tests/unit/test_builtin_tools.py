@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from ginno_runtime.tools.builtin import build_builtin_tools
+from ginno_runtime.tools.path_policy import _is_user_rc
 
 pytestmark = pytest.mark.unit
 
@@ -241,7 +242,7 @@ def test_skill_dirs_are_not_home_denied(monkeypatch, tmp_path):
     fake_home = tmp_path / "fake_home"
     ws = fake_home / "projects" / "default" / "sessions" / "s1"
     ws.mkdir(parents=True)
-    monkeypatch.setattr(tools_builtin.paths, "home", lambda: fake_home)
+    monkeypatch.setattr("ginno_runtime.paths.home", lambda: fake_home)
 
     skill = fake_home / "skills" / "aliyun-bill" / "aliyun_bill.py"
     skill.parent.mkdir(parents=True)
@@ -264,7 +265,7 @@ def test_bash_allows_source_user_rc_but_still_denies_secrets(monkeypatch, tmp_pa
     fake_home = tmp_path / "fake_home"
     ws = fake_home / "projects" / "default" / "sessions" / "s1"
     ws.mkdir(parents=True)
-    monkeypatch.setattr(tools_builtin.paths, "home", lambda: fake_home)
+    monkeypatch.setattr("ginno_runtime.paths.home", lambda: fake_home)
 
     # bash 工具用 $SHELL -lc 执行，`source ~/.zshrc` 会真的加载 HOME 下的 rc：
     # 这里把 HOME 和 SHELL 一并指到临时目录，不读写跑测试机器的真实配置。
@@ -276,10 +277,10 @@ def test_bash_allows_source_user_rc_but_still_denies_secrets(monkeypatch, tmp_pa
     # 「source: not found」失败后被 `; true` 兜成退出码 0——只有下面的标记断言能抓住。
     monkeypatch.setenv("SHELL", "/bin/bash")
     rc = fake_home / ".zshrc"
-    assert tools_builtin._is_user_rc(Path("~/.zshrc")) is True
-    assert tools_builtin._is_user_rc(rc) is True
-    assert tools_builtin._is_user_rc(Path.home() / ".ssh" / "id_rsa") is False
-    assert tools_builtin._is_user_rc(fake_home / "settings.json") is False
+    assert _is_user_rc(Path("~/.zshrc")) is True
+    assert _is_user_rc(rc) is True
+    assert _is_user_rc(Path.home() / ".ssh" / "id_rsa") is False
+    assert _is_user_rc(fake_home / "settings.json") is False
 
     tools = {t.name: t for t in tools_builtin.build_builtin_tools(str(ws))}
     # Scanner-only: `true` after source short-circuits if the file is
@@ -399,13 +400,13 @@ def test_edit_file_semantics_unchanged_after_find_rewrite(tools, ws):
 
 
 def test_deny_policy_branches_match_legacy_semantics(monkeypatch, tmp_path):
-    from ginno_runtime.tools.builtin import _deny_policy
+    from ginno_runtime.tools.path_policy import _deny_policy
 
     fake_home = tmp_path / "fake_home"
     ws = fake_home / "projects" / "default" / "sessions" / "s1"
     ws.mkdir(parents=True)
     (fake_home / "skills").mkdir()
-    monkeypatch.setattr("ginno_runtime.tools.builtin.paths.home", lambda: fake_home)
+    monkeypatch.setattr("ginno_runtime.paths.home", lambda: fake_home)
 
     pol = _deny_policy(ws, [])
     assert pol.denied(fake_home / "settings.json") is True  # home, no exemption
@@ -598,7 +599,7 @@ def test_bash_timeout_keeps_partial_output(tools, ws):
 # 复刻 2026-10-19 会话 7a9bbb08：backreference 正则 + `| head` → [exit 0] +
 # stderr 报错，模型当轮无法察觉。工具须在输出尾部追加显式 [hint]。
 def test_rg_usage_hint_classifies_known_errors():
-    from ginno_runtime.tools.builtin import _rg_usage_hint
+    from ginno_runtime.tools.shell_tool import _rg_usage_hint
 
     assert _rg_usage_hint("rg: regex parse error:\n    (?:(a)\\1)\nbackreferences are not supported")
     assert _rg_usage_hint("PCRE2: error matching: match limit exceeded")

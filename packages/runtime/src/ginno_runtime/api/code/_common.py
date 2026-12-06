@@ -18,7 +18,7 @@ from ... import context_folders as cf
 from ... import paths
 from ...server_shared import _SESSIONS
 from ...session_meta import _find_meta
-from ...tools.builtin import _path_denied, mount_access, resolve_mounts
+from ...tools.path_policy import _path_denied, mount_access, resolve_mounts
 
 router = APIRouter()
 

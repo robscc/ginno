@@ -183,7 +183,7 @@ def session_access_roots(context: dict) -> tuple[str, ...]:
 
 def validate_skill_paths(values: list[str], access_roots: tuple[str, ...] = ()) -> list[str]:
     """Canonicalize explicit directories using the file tools' permission fence."""
-    from ..tools.builtin import _DenyPolicy
+    from ..tools.path_policy import _DenyPolicy
 
     if len(values) > 20:
         raise ValueError("skill_paths accepts at most 20 directories")
@@ -212,7 +212,7 @@ class SkillLoader:
     access_roots: tuple[str, ...] = ()
 
     def load(self, *, include_body: bool = True) -> list[Skill]:
-        from ..tools.builtin import _DenyPolicy
+        from ..tools.path_policy import _DenyPolicy
 
         skills = {s.name: s for s in load_all_skills(self.project_slug, include_body=include_body)}
         builtins = {}

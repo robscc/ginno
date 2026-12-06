@@ -45,7 +45,7 @@ UPDATE_MSG_PREFIX = "[world state update]"
 REINJECT_MSG_PREFIX = "[world state re-injection]"
 TURN_CONTEXT_PREFIX = "[turn context]"
 SUMMARY_MSG_PREFIX = "[conversation summary]"
-# mid-turn compaction（graph._compact_check_node_factory）写回的摘要消息前缀。
+# mid-turn compaction（compaction.compact_check_node_factory）写回的摘要消息前缀。
 # 登记 ALL_CONTEXT_PREFIXES 后：messages_ui 渲染为居中 context 行（非用户
 # 气泡）、compaction._msg_line 摘录豁免 1500 截断、find_split_index 不计
 # 用户轮（审计 D/E，2026-11-21）。

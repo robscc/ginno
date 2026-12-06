@@ -71,6 +71,7 @@ import { useComposerSend } from "./stream/useComposerSend";
 import { useSuggestions } from "./stream/useSuggestions";
 import { useFirstRun } from "./stream/useFirstRun";
 import { useChatEventBridge } from "./stream/useChatEventBridge";
+import { useTranscriptViewport } from "./stream/useTranscriptViewport";
 import { SessionSuggestions } from "./SessionSuggestions";
 import { DistillMenu, type DistillKind } from "./DistillMenu";
 import { DelegatedGuideDialog, type SessionGuidance } from "./delegated/DelegatedGuideDialog";
@@ -223,8 +224,6 @@ export function ChatStream({
   // compression / document upload). Both paths used to return silently — the
   // user pressed send and NOTHING happened. Auto-clears after a few seconds.
   const [composerHint, setComposerHint] = useState<string | null>(null);
-  // 滚动容器内的阅读列：内容高度变化时用它重新贴底（见下方 ResizeObserver）
-  const innerRef = useRef<HTMLDivElement | null>(null);
   const delegatedClient = delegated?.surface.client;
   const [guidance, setGuidance] = useState<{ client: NonNullable<typeof delegatedClient>; selection: SessionGuidance }>();
   const guidanceTarget = guidance?.client === delegatedClient ? guidance?.selection : undefined;
@@ -232,22 +231,16 @@ export function ChatStream({
     if (guidance && !guidanceTarget) setGuidance(undefined);
   }, [guidance, guidanceTarget]);
   useEffect(() => { onSocketLive?.(wsStatus === "live"); }, [onSocketLive, wsStatus]);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const {
+    scrollRef, innerRef, stickRef, resetTranscriptWindowRef, hasLater, showJumpLatest,
+    onWindowEndChange, trackScrollPosition, pinToBottom, jumpToLatest: jumpViewportToLatest,
+  } = useTranscriptViewport({ messages, sessionId });
   // Cmd+F 会话内搜索（session-find-bar-design）：索引=数据层全量，
   // 高亮=Highlight API painter，跳转复用转录的行键定位。
   const projection = useTranscriptProjection(messages, session?.id);
 
   const transcriptTouchY = useRef<number | null>(null);
   const transcriptScrollInputRef = useRef<((forward?: boolean) => void) | null>(null);
-  const resetTranscriptWindowRef = useRef<(() => void) | null>(null);
-  const hasLaterRef = useRef(false);
-  const [hasLater, setHasLater] = useState(false);
-  const onWindowEndChange = useCallback((later: boolean) => {
-    if (hasLaterRef.current === later) return;
-    hasLaterRef.current = later;
-    setHasLater(later);
-  }, []);
-  const stickRef = useRef(true); // auto-scroll only while the user is near the bottom
   const fileRef = useRef<HTMLInputElement | null>(null);
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -428,78 +421,18 @@ export function ChatStream({
     setResumeDismissed(false);
   }, [session?.id, goal?.status]);
 
-  // Auto-scroll only while the user is parked near the bottom; otherwise a
-  // streaming token (or a history load) yanks them back down mid-read.
-  useEffect(() => {
-    if (stickRef.current) pinToBottom();
-  }, [messages]);
-
-  // 「跳到最新一条信息」:离开底部足够远时在对话区底部浮出。240px(约两条
-  // 消息)以下不亮——停留区(80px)之上轻微上翻不应被打扰;按钮本身不占
-  // 布局(绝对定位悬浮),出现/消失不会顶动输入框。
-  const [showJumpLatest, setShowJumpLatest] = useState(false);
-  const JUMP_AWAY_PX = 240;
-
   function jumpToLatest() {
     sessionFind.close();
-    stickRef.current = true;
-    setShowJumpLatest(false);
-    resetTranscriptWindowRef.current?.();
-    pinToBottom();
+    jumpViewportToLatest();
   }
 
-  // Pin the transcript to the bottom across a few frames instead of once.
-  //
-  // A transcript lays out progressively — markdown tables, collapsible thinking
-  // blocks, code blocks, images — so a single `scrollTop = scrollHeight` pins to
-  // whatever height the first frame happened to have. Opening a session into a
-  // short window then landed MID-TRANSCRIPT or even at the top (measured: the
-  // same session landed at scrollTop 0 in a 900px viewport and ~186 in a 560px
-  // one), and macOS overlay scrollbars give no hint that anything is above.
-  //
-  // stickRef flips false the moment the user scrolls away (:onScroll), which
-  // aborts the loop — so this never fights someone reading back.
-  // A viewport resize reflows the transcript WITHOUT a [messages] change —
-  // the 12-frame pin window has long passed, so a shorter window left the
-  // latest message a few px (measured: 17) or a page above the fold with
-  // stickRef still true. Re-pin on resize while stuck (2026-09-25).
-  //
-  // window 监听、通知跳转、草稿预填、mods 填充、子代理升级、首页聚焦与
-  // composerInsert 消费都在 useChatEventBridge 内（效果/依赖逐字保留）。
   useChatEventBridge({
-    stickRef, curSessionIdRef, draftCacheRef, mentionsRef,
-    busyBySessionRef, textareaRef, session, input, setInput, pinToBottom, jumpToLatest,
+    curSessionIdRef, draftCacheRef, mentionsRef,
+    busyBySessionRef, textareaRef, session, input, setInput, jumpToLatest,
     enqueueSteer, attemptSend,
     composerInsert: g.composerInsert, clearComposerInsert: g.clearComposerInsert,
     recomputeMenu,
   });
-
-  function pinToBottom(frames = 12) {
-    let left = frames;
-    const attempt = () => {
-      const el = scrollRef.current;
-      if (!el || !stickRef.current || hasLaterRef.current) return;
-      el.scrollTop = el.scrollHeight;
-      if (--left > 0) requestAnimationFrame(attempt);
-    };
-    requestAnimationFrame(attempt);
-  }
-
-  // Keep following layout changes from images, collapsed blocks and the composer
-  // after the message render. WKWebView also needs an explicit clamp on shrink.
-  useEffect(() => {
-    const el = scrollRef.current;
-    const inner = innerRef.current;
-    if (!el || !inner || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      const max = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (stickRef.current && !hasLaterRef.current && el.scrollTop !== max) el.scrollTop = max;
-      setShowJumpLatest(max - el.scrollTop >= JUMP_AWAY_PX);
-    });
-    ro.observe(inner);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [sessionId]);
 
   function onSessionMissing(sid: string, socket?: WebSocket, turnId?: string): boolean {
     if (replacingSessions.current.has(sid)) return true;
@@ -1126,11 +1059,8 @@ export function ChatStream({
         ref={scrollRef}
         data-chat-scroll
         tabIndex={-1}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const away = el.scrollHeight - el.scrollTop - el.clientHeight;
-          stickRef.current = !hasLaterRef.current && away < 80;
-          setShowJumpLatest(away >= JUMP_AWAY_PX);
+        onScroll={(event) => {
+          trackScrollPosition(event.currentTarget);
           transcriptScrollInputRef.current?.();
         }}
         onWheel={(event) => {

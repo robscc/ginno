@@ -52,12 +52,12 @@ def test_validation(tmp_path):
 
 
 def test_protected_and_symlink(tmp_path, monkeypatch):
-    from ginno_runtime.tools import builtin
+    from ginno_runtime.tools import path_policy
     secret = tmp_path / "secret"
     secret.mkdir()
     skill(secret)
-    monkeypatch.setattr(builtin, "_always_deny_roots", lambda: [str(secret)])
-    builtin._POLICY_CACHE.clear()
+    monkeypatch.setattr(path_policy, "_always_deny_roots", lambda: [str(secret)])
+    path_policy._POLICY_CACHE.clear()
     link = tmp_path / "link"
     link.symlink_to(secret, target_is_directory=True)
     for path in [secret, link]:

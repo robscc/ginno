@@ -108,7 +108,7 @@ async def _tool_file_effects(
             pp = Path(p).expanduser()
             if not pp.is_absolute():
                 # The builtin tools bind relative paths to the session
-                # workspace (builtin._ws), not the sidecar cwd — resolve
+                # workspace (path_policy._ws), not the sidecar cwd — resolve
                 # identically, or touch never matches the registered entry.
                 pp = Path(str(_session_workspace(slug, session_id) / p)).expanduser()
             touched.append(files_mod.norm_path(str(pp)))

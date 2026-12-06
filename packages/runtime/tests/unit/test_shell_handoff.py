@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
@@ -117,3 +117,33 @@ def test_skill_frontmatter_can_block_handoff(tmp_path, monkeypatch):
     monkeypatch.setattr("ginno_runtime.skills.loader.SkillLoader.get", lambda _loader, name: skill if name == "build" else None)
     assert not shell_handoff._skill_allows({"active_skills": ["build"]})
     assert not shell_handoff._skill_allows({"sticky_skills": ["build"]})
+
+
+@pytest.mark.asyncio
+async def test_shell_wrapper_preserves_foreground_interrupt_and_resume():
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, interrupt
+
+    from ginno_runtime.graph import _tool_error_reply
+
+    @tool
+    def ask_user() -> str:
+        """Wait for a human answer in the foreground."""
+        return interrupt({"kind": "user_question", "id": "ask-call"})
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("tools", ToolNode([ask_user], awrap_tool_call=shell_handoff.wrap_tool_call,
+                                    handle_tool_errors=_tool_error_reply))
+    graph.add_edge(START, "tools")
+    graph.add_edge("tools", END)
+    compiled = graph.compile(checkpointer=InMemorySaver())
+    config = {"configurable": {"shell_handoff_enabled": True, "thread_id": "sid", "turn_id": "turn"}}
+    parked = await compiled.ainvoke({"messages": [AIMessage(content="", tool_calls=[
+        {"name": "ask_user", "args": {}, "id": "ask-call"},
+    ])]}, config)
+    assert len(parked["messages"]) == 1
+    assert parked["__interrupt__"][0].value == {"kind": "user_question", "id": "ask-call"}
+    resumed = await compiled.ainvoke(Command(resume="Answer"), config)
+    reply = resumed["messages"][-1]
+    assert isinstance(reply, ToolMessage) and reply.tool_call_id == "ask-call" and reply.content == "Answer"

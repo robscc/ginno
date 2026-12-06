@@ -13,7 +13,6 @@ import type { SendPayload } from "../streamCore";
 import type { ComposerInsertRequest } from "@/lib/store";
 
 export function useChatEventBridge({
-  stickRef,
   curSessionIdRef,
   draftCacheRef,
   mentionsRef,
@@ -22,7 +21,6 @@ export function useChatEventBridge({
   session,
   input,
   setInput,
-  pinToBottom,
   jumpToLatest,
   enqueueSteer,
   attemptSend,
@@ -30,7 +28,6 @@ export function useChatEventBridge({
   clearComposerInsert,
   recomputeMenu,
 }: {
-  stickRef: { current: boolean };
   curSessionIdRef: { current: string | null };
   draftCacheRef: ReturnType<typeof useChatStreamEngine>["draftCacheRef"];
   mentionsRef: { current: Record<string, ResolvedMention[]> };
@@ -39,7 +36,6 @@ export function useChatEventBridge({
   session: { id: string } | null;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
-  pinToBottom: (frames?: number) => void;
   jumpToLatest: () => void;
   enqueueSteer: ReturnType<typeof useChatStreamEngine>["enqueueSteer"];
   attemptSend: (sid: string, payload: SendPayload, userMsgId?: string) => void;
@@ -47,19 +43,6 @@ export function useChatEventBridge({
   clearComposerInsert: () => void;
   recomputeMenu: (text: string) => void;
 }) {
-  // A viewport resize reflows the transcript WITHOUT a [messages] change —
-  // the 12-frame pin window has long passed, so a shorter window left the
-  // latest message a few px (measured: 17) or a page above the fold with
-  // stickRef still true. Re-pin on resize while stuck (2026-09-25).
-  useEffect(() => {
-    const onResize = () => {
-      if (stickRef.current) pinToBottom();
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // Notification-click jump target (dispatched by AppShell's __ginnoOpenSession
   // and by the HTML5-notification browser fallback in the message.end handler).
   // A newly opened transcript starts at the tail. Handle the already open
