@@ -354,7 +354,7 @@ async def handle_retry_from_checkpoint(conn: WsConn, msg: dict) -> None:
                 # 审计 B：从 checkpoint 重跑也是真正发起 turn——归零
                 # mid-turn 压缩节流（模块级 dict 状态，防跨 turn 泄漏）。
                 try:
-                    from ....graph import reset_mid_compact_state
+                    from ....compaction import reset_mid_compact_state
 
                     reset_mid_compact_state(session_id)
                 except Exception:  # noqa: BLE001 — best-effort
