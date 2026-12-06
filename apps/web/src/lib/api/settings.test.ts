@@ -17,7 +17,11 @@ import {
   backupSettings,
   getEnvSettings,
   getSettingsHealth,
+  getCodeModePreference,
+  getShellHandoffCommands,
+  patchCodeModePreference,
   patchEnvSettings,
+  putShellHandoffCommands,
   repairSettings,
 } from "./settings";
 
@@ -164,5 +168,50 @@ describe("repairSettings", () => {
     expect(await repairSettings({})).toEqual({ ok: false, error: "settings_corrupt", detail: "still corrupt" });
     fetchMock.mockRejectedValue(new Error("offline"));
     expect(await repairSettings({})).toEqual({ ok: false, error: "runtime unreachable" });
+  });
+});
+
+describe("shell handoff commands client", () => {
+  const url = `${API}/settings/background-tasks/shell-handoff-commands`;
+  const reply = (status: number, body: unknown) => fetchMock.mockResolvedValue(
+    new Response(JSON.stringify(body), { status }));
+
+  it("reads with the locale header and never caches", async () => {
+    const value = { commands: { "/repo": ["make test"] }, revision: 3 };
+    reply(200, value);
+    expect(await getShellHandoffCommands()).toEqual(value);
+    const [input, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect([input, init.method, init.cache, (init.headers as Record<string, string>)["X-Ginno-Language"]])
+      .toEqual([url, undefined, "no-store", "zh-CN"]);
+  });
+
+  it("sends the whole list with the revision and returns the saved state", async () => {
+    const value = { commands: { "/repo": ["cargo test"] }, revision: 4 };
+    reply(200, value);
+    expect(await putShellHandoffCommands({ "/repo": ["cargo test"] }, 3)).toEqual({ ok: true, value });
+    const [input, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect([input, init.method, JSON.parse(init.body as string)]).toEqual(
+      [url, "PUT", { commands: { "/repo": ["cargo test"] }, ifRevision: 3 }]);
+  });
+
+  it("returns row errors and non-JSON failures instead of throwing", async () => {
+    const errors = [{ cwd: "/repo", command: "make deploy", error: "unsupported_command" }];
+    reply(422, { ok: false, error: "invalid_commands", errors });
+    expect(await putShellHandoffCommands({}, 0)).toEqual({ ok: false, status: 422, errors });
+    reply(409, "conflict");
+    expect(await putShellHandoffCommands({}, 0)).toEqual({ ok: false, status: 409, errors: [] });
+  });
+});
+
+describe("code mode preference client", () => {
+  it("reads and patches with an optimistic revision check", async () => {
+    const value = { enabled: true, revision: 2, available: true, reason: null, appliesTo: "next_turn" as const };
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(value), { status: 200 }));
+    expect(await getCodeModePreference()).toEqual(value);
+    expect(await patchCodeModePreference(true, 1)).toEqual(value);
+    const [, read] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [url, write] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect([read.cache, url, write.method, JSON.parse(write.body as string)])
+      .toEqual(["no-store", `${API}/settings/experiments/code-mode`, "PATCH", { enabled: true, ifRevision: 1 }]);
   });
 });
