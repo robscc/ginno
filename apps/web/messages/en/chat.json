@@ -414,7 +414,11 @@
     },
     "shellHandoff": {
       "action": "Run in background",
-      "failed": "Could not hand off this command. Check the tool card for its current status."
+      "failed": "Could not hand off this command. Check the tool card for its current status.",
+      "unauthorized": "Run in background (not authorized)",
+      "confirmTitle": "Register this command for background runs?",
+      "confirmBody": "Registers “{command}” for {directory} in Settings → General → Experimental features, then moves this run to the background. The command is not started again.",
+      "confirmAction": "Register and run in background"
     },
     "taskCard": {
       "commandPreview": "Preview command",

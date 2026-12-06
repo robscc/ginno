@@ -1,8 +1,9 @@
 "use client";
 
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Copy, Loader2, Sparkles } from "lucide-react";
-import { getShellHandoff, transferShellHandoff } from "@/lib/api/tasks";
+import { authorizeShellHandoff, getShellHandoff, transferShellHandoff } from "@/lib/api/tasks";
 import { connectorAction } from "@/lib/runtime";
 import { copyText } from "../copyText";
 import { loadHistoryTool } from "./historyTool";
@@ -56,6 +57,8 @@ function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; c
   const [task, setTask] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [candidate, setCandidate] = useState<{ turn: string; command: string; cwd: string } | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -69,6 +72,11 @@ function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; c
           return;
         }
         setTurn(result?.available ? result.turn_id : null);
+        // Offered, not authorized: the server only reports the command once the
+        // registration would make it handoffable. Nothing is written until the
+        // user confirms.
+        setCandidate(!result?.available && result?.turn_id && result.cwd && result.command
+          ? { turn: result.turn_id, command: result.command, cwd: result.cwd } : null);
       } catch { /* Keep the ordinary pending row during reconnect. */ }
       if (active) timer = setTimeout(check, 1200);
     };
@@ -77,7 +85,7 @@ function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; c
   }, [sessionId, callId]);
 
   if (task) return <TaskCard taskId={task} />;
-  if (!turn && !failed) return children;
+  if (!turn && !candidate && !failed) return children;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 py-1 text-xs text-muted">
       <div className="min-w-0 flex-1">{children}</div>
@@ -92,7 +100,28 @@ function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; c
           } catch { setFailed(true); }
           finally { setBusy(false); }
         }}>{tc("shellHandoff.action")}</button>}
+      {!turn && candidate && <button type="button" className="rounded border border-line px-2 py-1 hover:bg-card2 disabled:opacity-50"
+        disabled={busy} onClick={() => setConfirming(true)}>{tc("shellHandoff.unauthorized")}</button>}
       {failed && <span role="status">{tc("shellHandoff.failed")}</span>}
+      {confirming && candidate && (
+        <ConfirmModal
+          title={tc("shellHandoff.confirmTitle")}
+          message={tc("shellHandoff.confirmBody", { command: candidate.command, directory: candidate.cwd })}
+          confirmLabel={tc("shellHandoff.confirmAction")}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => {
+            const target = candidate;
+            setConfirming(false);
+            setBusy(true);
+            setFailed(false);
+            void authorizeShellHandoff(sessionId, callId, target.turn, target.command)
+              .then(() => transferShellHandoff(sessionId, callId, target.turn))
+              .then(result => { if (result?.ok && result.task_id) setTask(result.task_id); else setFailed(true); })
+              .catch(() => setFailed(true))
+              .finally(() => setBusy(false));
+          }}
+        />
+      )}
     </div>
   );
 }

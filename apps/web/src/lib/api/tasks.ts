@@ -76,12 +76,28 @@ function shellHandoffUrl(sessionId: string, callId: string) {
   return `${BASE}/tasks/shell-handoff/${encodeURIComponent(sessionId)}/${encodeURIComponent(callId)}`;
 }
 
+export type ShellHandoffState = {
+  available: boolean;
+  turn_id: string | null;
+  task_id?: string | null;
+  /** Set while a supervised build/test command runs but is not registered yet. */
+  command?: string | null;
+  cwd?: string | null;
+};
+
 export function getShellHandoff(sessionId: string, callId: string) {
-  return json<{ available: boolean; turn_id: string | null; task_id?: string | null }>(shellHandoffUrl(sessionId, callId));
+  return json<ShellHandoffState>(shellHandoffUrl(sessionId, callId));
 }
 
 export function transferShellHandoff(sessionId: string, callId: string, turnId: string) {
   return json<{ ok?: boolean; task_id?: string }>(`${shellHandoffUrl(sessionId, callId)}?turn_id=${encodeURIComponent(turnId)}`, {
     method: "POST", headers: H,
+  });
+}
+
+/** Registers `command` for the running call's directory after the user confirmed it. */
+export function authorizeShellHandoff(sessionId: string, callId: string, turnId: string, command: string) {
+  return json<{ ok: boolean }>(`${shellHandoffUrl(sessionId, callId)}/authorize?turn_id=${encodeURIComponent(turnId)}`, {
+    method: "POST", headers: H, body: JSON.stringify({ command }),
   });
 }

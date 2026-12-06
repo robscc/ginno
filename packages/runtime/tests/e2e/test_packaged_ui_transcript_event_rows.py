@@ -2038,3 +2038,55 @@ def test_mcp_background_receipt_renders_one_task_card_live_and_on_replay(app):
     open_session(page, port, sid)
     expect(card).to_have_count(1)
     expect(card.get_by_text("Completed", exact=True)).to_be_visible()
+
+
+def test_unregistered_command_is_registered_only_after_confirmation(app):
+    """未登记命令：按钮标「未授权」→ 弹确认 → 登记请求 → 转后台，各一次。"""
+    from playwright.sync_api import expect
+
+    page, port, sid = app
+    call_id, task_id, turn_id = "authorize-call", "t_0123abce", "authorize-turn"
+    repo = "/repo"
+    command = "make test"
+    authorizations, transfers = [], []
+    state = {"authorized": False}
+
+    def handoff(route):
+        path, _, query = route.request.url.partition("?")
+        if route.request.method == "GET":
+            body = {"available": state["authorized"] and not transfers, "turn_id": turn_id}
+            if not state["authorized"]:
+                body.update(command=command, cwd=repo)
+        elif path.endswith("/authorize"):
+            authorizations.append((parse_qs(query)["turn_id"], route.request.post_data_json))
+            state["authorized"] = True
+            route.fulfill(json={"ok": True})
+            return
+        else:
+            transfers.append(parse_qs(query)["turn_id"])
+            route.fulfill(json={"ok": True, "task_id": task_id})
+            return
+        route.fulfill(json=body)
+
+    page.route(f"**/shell-handoff/{sid}/{call_id}**", handoff)
+    page.route(f"**/api/tasks/{task_id}", lambda route: route.fulfill(
+        json={"id": task_id, "title": command, "command": command, "status": "running"}))
+    page.route(f"**/api/tasks/{task_id}/logs?*", lambda route: route.fulfill(json={"lines": [], "total": 0}))
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "turn.start", turn_id=turn_id, agent_id="dev")
+    send_frame(page, sid, "tool.start", turn_id=turn_id, id=call_id, name="bash")
+    offered = page.get_by_role("button", name="Run in background (not authorized)", exact=True)
+    expect(offered).to_be_visible()
+    assert page.get_by_role("button", name="Run in background", exact=True).count() == 0
+    assert authorizations == [] and transfers == []
+    offered.click()
+    confirm = page.get_by_role("button", name="Register and run in background", exact=True)
+    expect(confirm).to_be_visible()
+    expect(page.get_by_text(f"“{command}”", exact=False)).to_be_visible()
+    assert authorizations == [] and transfers == []
+    confirm.click()
+    expect(page.get_by_test_id(f"bg-task-{task_id}")).to_be_visible()
+    assert authorizations == [([turn_id], {"command": command})]
+    assert transfers == [[turn_id]]
