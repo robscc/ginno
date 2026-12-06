@@ -7,6 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
+from pathlib import Path
 from threading import Lock
 from typing import Annotated, Literal
 
@@ -396,6 +397,95 @@ def _code_mode_state(settings: dict, available: bool) -> CodeModePreference:
         reason=None if available else "executor_unavailable",
         appliesTo="next_turn",
     )
+
+
+class ShellHandoffCommands(BaseModel):
+    commands: dict[str, list[str]]
+    revision: int
+
+
+class PutShellHandoffCommands(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    commands: dict[str, list[str]] = Field(strict=True)
+    ifRevision: int = Field(strict=True, ge=0)
+
+
+def _handoff_commands(settings: dict) -> tuple[dict[str, list[str]], int]:
+    """Read registered commands, dropping malformed entries instead of failing."""
+    section = settings.get("background_tasks")
+    section = section if isinstance(section, dict) else {}
+    revision = section.get("shell_handoff_revision")
+    commands: dict[str, list[str]] = {}
+    raw = section.get("shell_handoff_commands")
+    for cwd, entries in (raw.items() if isinstance(raw, dict) else ()):
+        clean = sorted({entry for entry in entries if isinstance(entry, str) and entry} ) if isinstance(entries, list) else []
+        if cwd and clean:
+            commands[cwd] = clean
+    return commands, revision if isinstance(revision, int) and revision >= 0 else 0
+
+
+def _validate_handoff_commands(commands: dict[str, list[str]]) -> list[dict[str, str]]:
+    from ..tools.shell_handoff import admissible
+
+    errors: list[dict[str, str]] = []
+    if len(commands) > 32 or sum(len(v) for v in commands.values()) > 256:
+        return [{"cwd": "", "command": "", "error": "too_many"}]
+    for cwd, entries in commands.items():
+        directory = Path(cwd) if cwd.startswith("/") else None
+        if directory is None or not directory.is_dir():
+            errors.append({"cwd": cwd, "command": "", "error": "invalid_directory"})
+            continue
+        for command in entries:
+            if not admissible(str(directory.resolve()), command):
+                errors.append({"cwd": cwd, "command": command, "error": "unsupported_command"})
+    return errors
+
+
+@router.get("/api/settings/background-tasks/shell-handoff-commands", response_model=ShellHandoffCommands)
+def get_shell_handoff_commands() -> ShellHandoffCommands | JSONResponse:
+    doc = settings_store.load_doc()
+    if doc.corrupt:
+        return env_settings_api.corrupt_response(
+            settings_store.SettingsCorruptError(doc.error, error=doc.error, path=str(doc.path))
+        )
+    commands, revision = _handoff_commands(doc.data)
+    return ShellHandoffCommands(commands=commands, revision=revision)
+
+
+@router.put("/api/settings/background-tasks/shell-handoff-commands", response_model=ShellHandoffCommands)
+def put_shell_handoff_commands(body: PutShellHandoffCommands) -> ShellHandoffCommands | JSONResponse:
+    """Replace the whole registration list after validating every entry."""
+    doc = settings_store.load_doc()
+    if doc.corrupt:
+        return env_settings_api.corrupt_response(
+            settings_store.SettingsCorruptError(doc.error, error=doc.error, path=str(doc.path))
+        )
+    current, revision = _handoff_commands(doc.data)
+    if errors := _validate_handoff_commands(body.commands):
+        return JSONResponse(status_code=422, content={"ok": False, "error": "invalid_commands", "errors": errors})
+    if revision != body.ifRevision:
+        return JSONResponse(status_code=409, content={"ok": False, "error": "revision_conflict",
+                                                      "current": {"commands": current, "revision": revision}})
+    # Canonical keys: the runtime looks registrations up by the resolved directory.
+    normalized = {str(Path(cwd).resolve()): sorted(set(entries)) for cwd, entries in sorted(body.commands.items())}
+
+    def mutate(settings: dict) -> dict | None:
+        section = settings.get("background_tasks")
+        section = dict(section) if isinstance(section, dict) else {}
+        if (section.get("shell_handoff_commands") == normalized
+                and section.get("shell_handoff_revision") == revision):
+            return None
+        section.update(shell_handoff_commands=normalized, shell_handoff_revision=revision + 1)
+        settings["background_tasks"] = section
+        return settings
+
+    try:
+        saved = settings_store.update(mutate)
+    except settings_store.SettingsWriteError as e:
+        return JSONResponse(status_code=500, content={"ok": False, "error": "write_failed", "detail": str(e)})
+    _, saved_revision = _handoff_commands(saved)
+    return ShellHandoffCommands(commands=normalized, revision=saved_revision)
 
 
 @router.get("/api/settings/experiments/code-mode", response_model=CodeModePreference)

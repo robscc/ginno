@@ -308,6 +308,6 @@ Other running tasks: t_ef56 (pnpm dev, 3m)
 
 桌面主会话中，在 bash 通过原有权限检查且进程已启动后，符合本机设置的命令可展开「执行过程」，在对应工具卡点击「转到后台」。原进程、输出收集和超时继续生效。原工具调用收到任务 ID，当前回合按正常工具批次边界继续。任务终态从原卡查看，也会作为系统任务结果回到会话。
 
-在 Ginno 的 `settings.json` 中配置 `background_tasks.shell_handoff_commands` 中，键为工作目录的绝对规范路径，值为用户核实过的精确命令列表。例如 `{"background_tasks":{"shell_handoff_commands":{"/path/to/repo":["make test","pnpm -C apps/web build"]}}}`。首版限单条构建或测试命令，拒绝管道、重定向、复合命令和发布等操作。构建脚本与测试可执行仓库自身代码，应只登记已核实的工作目录和命令。前台工具的审批仍然生效。Skill 声明 `background: false` 时禁用交接。
+在设置 → 通用 → 实验功能 →「可转后台的命令」中增删改登记项（接口 `GET/PUT /api/settings/background-tasks/shell-handoff-commands`，整表校验后替换，修订号防并发覆盖；也可以直接手改）。等价地，在 Ginno 的 `settings.json` 中配置 `background_tasks.shell_handoff_commands`，键为工作目录的绝对规范路径，值为用户核实过的精确命令列表。例如 `{"background_tasks":{"shell_handoff_commands":{"/path/to/repo":["make test","pnpm -C apps/web build"]}}}`。首版限单条构建或测试命令，拒绝管道、重定向、复合命令和发布等操作。构建脚本与测试可执行仓库自身代码，应只登记已核实的工作目录和命令。前台工具的审批仍然生效。Skill 声明 `background: false` 时禁用交接。
 
 前台交接任务随 sidecar 结束清理，重启后在原卡标记中断。此类任务的停止入口只停止该进程组，日志继续通过原任务卡读取。

@@ -30,7 +30,10 @@ _DENIED = frozenset({"publish", "deploy", "release", "install", "push", "upload"
 _TAIL_LIMIT = 80_000
 
 
-def allowed(cwd: str | None, command: str) -> bool:
+def admissible(cwd: str | None, command: str) -> bool:
+    """Structure check only: a known build/test entry point in a real directory.
+
+    Registration in settings is the separate approval step, see ``allowed``."""
     if not cwd or not _SIMPLE.fullmatch(command):
         return False
     args = tuple(command.split())
@@ -38,7 +41,11 @@ def allowed(cwd: str | None, command: str) -> bool:
         return False
     if args[:2] == ("pnpm", "-C") and (len(args) != 4 or args[3] not in {"build", "test", "typecheck"}):
         return False
-    if not any(args[:len(prefix)] == prefix for prefix in _ALLOWED):
+    return any(args[:len(prefix)] == prefix for prefix in _ALLOWED)
+
+
+def allowed(cwd: str | None, command: str) -> bool:
+    if not admissible(cwd, command):
         return False
     approved = store.config()["shell_handoff_commands"].get(str(Path(cwd).resolve()))
     return isinstance(approved, list) and command in approved

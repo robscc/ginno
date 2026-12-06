@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { SettingsCard, SettingsGroup, SettingsRow } from "./GeneralSettingsLayout";
 import styles from "./GeneralSettingsLayout.module.css";
+import { ShellHandoffCommandsSettings } from "./ShellHandoffCommandsSettings";
 import { getCodeModePreference, patchCodeModePreference, type CodeModePreference } from "@/lib/api/settings";
 
 type Status = "loading" | "loadFailed" | "saving" | "saveFailed" | "saved" | "conflict" | "unavailable";
@@ -45,6 +46,7 @@ export function ExperimentalSettings() {
   const statusText = !preference || status !== "loading" ? t(status) : null;
   const reloadable = status === "loadFailed" || status === "conflict" || status === "unavailable" || unavailable;
   return (
+    <>
     <SettingsGroup id="experimental" title={t("title")} subsection>
       <SettingsCard>
         <SettingsRow
@@ -64,5 +66,7 @@ export function ExperimentalSettings() {
         </SettingsRow>
       </SettingsCard>
     </SettingsGroup>
+    <ShellHandoffCommandsSettings />
+    </>
   );
 }

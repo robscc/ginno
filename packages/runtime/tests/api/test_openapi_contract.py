@@ -311,6 +311,18 @@ def test_code_mode_preference_openapi_contract_snapshot() -> None:
     _assert_snapshot("code_mode_preference", contract, meta)
 
 
+def test_shell_handoff_commands_openapi_contract_snapshot() -> None:
+    routes = _MergedRoutes()
+    routes.routes = [
+        route for route in config_api.router.routes
+        if getattr(route, "path", None) == "/api/settings/background-tasks/shell-handoff-commands"
+    ]
+    contract = _scoped_contract(routes)
+    meta = _meta("src/ginno_runtime/api/config.py", "ginno_runtime.api.config.router", contract)
+    assert meta["endpoints"] == 2
+    _assert_snapshot("shell_handoff_commands", contract, meta)
+
+
 def test_tasks_openapi_contract_snapshot() -> None:
     """tasks_overview（GET overview + POST stop）+ tasks_counts（GET counts）
     的契约快照。counts 是 2026-11-21 徽标轻量路径新增端点，与 overview 的
