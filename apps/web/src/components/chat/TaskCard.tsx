@@ -46,13 +46,14 @@ function badgeOf(
   if (!t) return { text: "…", color: "var(--st-skipped)", bg: "transparent" };
   switch (t.status) {
     case "running":
+      if (t.cancel_requested) return { text: tc("taskCard.badge.cancelRequested"), color: "var(--st-missed)", bg: "rgb(var(--card2))" };
       return t.watch_muted
         ? { text: tc("taskCard.badge.muted"), color: "var(--st-missed)", bg: "color-mix(in srgb, var(--st-missed) 12%, transparent)" }
         : { text: tc("taskCard.badge.running"), color: "var(--st-running)", bg: "color-mix(in srgb, var(--st-running) 12%, transparent)", spin: true };
     case "finished":
       return t.exit_code === 0
-        ? { text: `EXIT 0`, color: "var(--st-ok)", bg: "color-mix(in srgb, var(--st-ok) 12%, transparent)" }
-        : { text: `EXIT ${t.exit_code ?? "?"}`, color: "var(--st-error)", bg: "color-mix(in srgb, var(--st-error) 12%, transparent)" };
+        ? { text: t.source === "mcp" ? tc("taskCard.badge.completed") : `EXIT 0`, color: "var(--st-ok)", bg: "color-mix(in srgb, var(--st-ok) 12%, transparent)" }
+        : { text: t.source === "mcp" ? tc("taskCard.badge.failed") : `EXIT ${t.exit_code ?? "?"}`, color: "var(--st-error)", bg: "color-mix(in srgb, var(--st-error) 12%, transparent)" };
     case "stopped":
       return { text: tc("taskCard.badge.stopped"), color: "var(--st-skipped)", bg: "rgb(var(--card2))" };
     case "timeout":
@@ -157,6 +158,7 @@ export function TaskCard({ taskId }: { taskId: string }) {
               {b.text}
             </span>
           </div>
+          {task?.progress && <div className="truncate text-[11px] text-muted" title={task.progress}>{task.progress}</div>}
           {task?.command && (
             <CommandPreview command={task.command} cwd={task.cwd} testId="bg-task-cmd-collapsed"
               className="mt-0.5 block w-full truncate rounded-sm text-left font-mono text-[11px] text-muted hover:text-txt">
@@ -170,7 +172,7 @@ export function TaskCard({ taskId }: { taskId: string }) {
         <div className="flex shrink-0 gap-1.5">
           {running ? (
             <button
-              disabled={busy}
+              disabled={busy || task?.cancel_requested}
               onClick={() => onAction(() => stopTask(taskId))}
               className="inline-flex items-center gap-1 rounded-md border border-line2 px-2 py-1 text-[11px] text-muted hover:border-rose-500 hover:text-rose-400 disabled:opacity-50"
             >

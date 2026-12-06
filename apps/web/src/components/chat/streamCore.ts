@@ -416,6 +416,8 @@ switch (ev.event) {
     const id = ev.id as string | undefined;
     const name = ev.name as string | undefined;
     const content = ev.content as string;
+    const background = typeof ev.background_task_id === "string"
+      ? { backgroundTaskId: ev.background_task_id } : {};
     // ask_user: the question card replaced the tool bubble, so the result
     // folds into the card instead. Checked FIRST — the empty-result filter
     // below must never get a chance at a question block (it only drops
@@ -465,6 +467,7 @@ switch (ev.event) {
         ...(next[ti] as Extract<Block, { kind: "tool" }>),
         content,
         pending: false,
+        ...background,
         ...(ev.failed === true ? { failed: true } : {}),
         // 编辑 diff（2026-11-21）：展示字段随终态落块；无 diff 的工具端
         // （旧 sidecar / 非编辑类）字段缺省，渲染退化现状。
@@ -481,6 +484,7 @@ switch (ev.event) {
       ...blocks,
       {
         kind: "tool", id, name: name ?? "tool", content, pending: false,
+        ...background,
         ...(ev.failed === true ? { failed: true } : {}),
         ...(requestId && { requestId }),
         ...(ev.diff ? { diff: ev.diff as ImportDiff } : {}),

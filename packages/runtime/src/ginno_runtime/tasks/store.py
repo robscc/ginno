@@ -185,7 +185,7 @@ def startup_migrate(records: dict[str, dict]) -> list[tuple[str, str]]:
     now = time.time()
     changed: list[tuple[str, str]] = []
     for tid, rec in records.items():
-        if rec.get("status") != STATUS_RUNNING:
+        if rec.get("status") != STATUS_RUNNING or (rec.get("source") == "mcp" and rec.get("remote_task_id")):
             continue
         rec["status"] = STATUS_INTERRUPTED
         rec["ended_at"] = rec.get("ended_at") or now

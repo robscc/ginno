@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import queue
@@ -128,6 +129,8 @@ class TaskRegistry:
     def __init__(self) -> None:
         self._tasks: dict[str, Task] = {}
         self._lock = threading.Lock()
+        self._external_stops: dict[str, asyncio.Event] = {}
+        self._external: dict[str, Any] = {}  # asyncio tasks owned by the registry
         self._reaper: Any = None  # asyncio.Task
         self._running_loop: Any = None
         self.started = False
@@ -138,8 +141,6 @@ class TaskRegistry:
 
     def start(self) -> None:
         """lifespan 启动：载入索引 + detached 认领 + 起 reaper。"""
-        import asyncio
-
         records = store.read_index()
         store.startup_migrate(records)
         self._adopt_detached(records)
@@ -153,6 +154,9 @@ class TaskRegistry:
         self._running_loop = asyncio.get_running_loop()
         self._reaper = asyncio.get_running_loop().create_task(self._reap_loop())
         self.started = True
+        from ..mcp.background import resume_remote_tasks
+
+        resume_remote_tasks(self, records.values())
         _log.info("tasks_registry_started live=%d", len(self._tasks))
 
     def _adopt_detached(self, records: dict[str, dict]) -> None:
@@ -198,8 +202,14 @@ class TaskRegistry:
         """lifespan 关闭：全体 SIGTERM，宽限后 SIGKILL（D4：子进程随 sidecar 死）。"""
         with self._lock:
             tasks = list(self._tasks.values())
+        workers = list(self._external.values())
+        for worker in workers:
+            worker.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
         for t in tasks:
-            self._signal(t, signal.SIGTERM)
+            if t.record.get("source") != "mcp":
+                self._signal(t, signal.SIGTERM)
         deadline = time.time() + STOP_GRACE_S
         for t in tasks:
             remaining = max(0.0, deadline - time.time())
@@ -217,6 +227,60 @@ class TaskRegistry:
     # ------------------------------------------------------------------ #
     # spawn / query
     # ------------------------------------------------------------------ #
+
+    def register_external(self, record: dict) -> dict:
+        """Persist a task whose lifetime is owned by an adapter, not a PID."""
+        now = time.time()
+        entry = {
+            **record, "id": f"t_{uuid.uuid4().hex[:8]}", "source": "mcp",
+            "status": store.STATUS_RUNNING, "started_at": now, "notify": True,
+            "exit_code": None, "command": "", "detached": False, "pid": None,
+            "created_at": now, "cwd": "", "mode": "run", "timeout_s": None, "ended_at": None,
+        }
+        with self._lock:
+            records = store.read_index()
+            records[entry["id"]] = entry
+            store.write_index(records)
+            self._tasks[entry["id"]] = Task(entry)
+        return dict(entry)
+
+    def own_external(self, task_id: str, worker: asyncio.Task) -> None:
+        self._external[task_id] = worker
+
+        def release(finished):
+            self._external.pop(task_id, None)
+            self._external_stops.pop(task_id, None)
+            if not finished.cancelled() and (error := finished.exception()) is not None:
+                _log.error("external_task_failed task=%s", task_id, exc_info=error)
+
+        worker.add_done_callback(release)
+
+    def external_stop_event(self, task_id: str) -> asyncio.Event:
+        return self._external_stops.setdefault(task_id, asyncio.Event())
+
+    def update_external(self, task_id: str, **fields: Any) -> None:
+        task = self._get(task_id)
+        with self._lock:
+            records = store.read_index()
+            updated = {**task.record, **fields}
+            records[task_id] = updated
+            store.write_index(records)
+            task.record = updated
+
+    def finish_external(self, task_id: str, status: str, result: str, *, failed: bool = False) -> None:
+        task = self._get(task_id)
+        if task.removed or task.record["status"] != store.STATUS_RUNNING:
+            return
+        if result:
+            store.append_log(task_id, result + "\n")
+        now = time.time()
+        self.update_external(task_id, status=status, result_summary=result[:12000],
+                             exit_code=1 if failed else 0 if status == store.STATUS_FINISHED else None,
+                             ended_at=now, dur=_fmt_dur(now - task.record["started_at"]))
+        self._emit_event(task, status)
+
+    def external_stop_requested(self, task_id: str) -> bool:
+        return bool(self._get(task_id).record.get("cancel_requested"))
 
     def spawn(
         self,
@@ -410,6 +474,8 @@ class TaskRegistry:
             tasks = list(self._tasks.values())
         for t in tasks:
             rec = t.record
+            if rec.get("source") == "mcp":
+                continue
             if rec.get("status") != store.STATUS_RUNNING:
                 self._drain_watch_events(t, inject=False)
                 continue
@@ -566,6 +632,11 @@ class TaskRegistry:
         t = self._get(task_id)
         if t.record.get("status") != store.STATUS_RUNNING:
             return dict(t.record)
+        if t.record.get("source") == "mcp":
+            self.update_external(task_id, cancel_requested=True)
+            if (event := self._external_stops.get(task_id)) is not None:
+                self._running_loop.call_soon_threadsafe(event.set) if self._running_loop else event.set()
+            return dict(t.record)
         t.pending_stop = "user"
         self._signal_stop(t)
         _log.info("task_stop_requested task=%s", task_id)
@@ -573,6 +644,9 @@ class TaskRegistry:
 
     def remove(self, task_id: str) -> None:
         """停止（如在跑）并删除记录与日志。"""
+        current = self.try_get(task_id)
+        if current and current.get("source") == "mcp" and current.get("status") == store.STATUS_RUNNING:
+            raise ValueError("Stop tracking the MCP task before removing its record")
         with self._lock:
             t = self._tasks.pop(task_id, None)
         if t is not None:

@@ -420,6 +420,9 @@
       "stop": "Stop",
       "copied": "copied",
       "badge": {
+        "failed": "Failed",
+        "completed": "Completed",
+        "cancelRequested": "Cancellation requested",
         "running": "Running",
         "muted": "Muted",
         "stopped": "Stopped",

@@ -914,6 +914,7 @@ def _messages_to_ui(
     results: dict[str, str] = {}
     raw_results: dict[str, str] = {}
     failed_tools: set[str] = set()
+    background_tools: dict[str, str] = {}
     tool_message_ids: dict[str, str] = {}
     # turn-meta（turn 右下角耗时+token）：读 session 的 turns.jsonl，按
     # message_id 对齐 assistant bubble（engine 收尾追加；缺失=老会话/工具轮）。
@@ -942,6 +943,8 @@ def _messages_to_ui(
                 tool_message_ids[tool_id] = m.id
             raw_results[tool_id] = raw if isinstance(raw, str) else ""
             results[tool_id] = _tool_content_str(raw)
+            if isinstance(task_id := m.additional_kwargs.get("ginno_background_task"), str):
+                background_tools[tool_id] = task_id
             if m.status == "error":
                 failed_tools.add(tool_id)
     # Citation ids (web|sN) resolve against the web_search outputs of the SAME
@@ -1295,6 +1298,7 @@ def _messages_to_ui(
                         "kind": "tool", "id": tid, "name": nm, "content": res,
                         "pending": False, "argsPreview": _tool_args_preview(nm, args),
                         **({"failed": True} if tid in failed_tools else {}),
+                        **({"backgroundTaskId": background_tools[tid]} if tid in background_tools else {}),
                         **_replay_edit_diff(nm, args, project_slug, session_id),
                     })
                     # Fallback path for code-generated images: if the turn ended

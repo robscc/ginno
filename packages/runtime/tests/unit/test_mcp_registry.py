@@ -81,7 +81,7 @@ def test_normalized_transport_is_dispatchable():
 
 @pytest.mark.parametrize("raw", [0, -1, True, None, "bad", "NaN", "Infinity"])
 def test_invalid_call_deadline_uses_the_default(raw):
-    assert MCPServerConfig.from_dict("s", {"call_timeout": raw}).call_timeout == 60
+    assert MCPServerConfig.from_dict("s", {"call_timeout": raw}).call_timeout == 600
 
 
 def test_call_deadline_is_separate_from_connect_timeout():

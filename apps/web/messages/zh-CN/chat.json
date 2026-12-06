@@ -420,6 +420,9 @@
       "stop": "停止",
       "copied": "已复制",
       "badge": {
+        "failed": "失败",
+        "completed": "已完成",
+        "cancelRequested": "已请求取消",
         "running": "运行中",
         "muted": "已静音",
         "stopped": "已停止",

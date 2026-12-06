@@ -80,5 +80,8 @@ async def stop_task_endpoint(task_id: str) -> dict:
 @router.delete("/api/tasks/{task_id}")
 async def delete_task_endpoint(task_id: str) -> dict:
     _task_or_404(task_id)
-    get_registry().remove(task_id)
+    try:
+        get_registry().remove(task_id)
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     return {"ok": True}

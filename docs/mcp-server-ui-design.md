@@ -169,7 +169,7 @@
 
 ### 3.4 工具调用超时
 
-全局 MCP 服务器的 `tools/call` 从发起到收到结果默认最多等待 60 秒。可在「设置 → MCP → 高级」的 JSON 中，为对应 `mcpServers` 条目设置 `"call_timeout": 120`。保存并重载 MCP 后生效。数值单位为秒，须为有限正数，缺省或无效配置使用 60 秒。`connect_timeout` 仍用于建连和工具发现。
+全局 MCP 服务器的 `tools/call` 默认总时限为 600 秒。桌面主会话中的适用工具，运行超过 120 秒后转为后台，原回合收到运行中回执并继续。可在「设置 → MCP → 高级」的 JSON 中，为对应 `mcpServers` 条目设置 `"call_timeout": 300`。保存并重载 MCP 后生效。数值单位为秒，须为有限正数，缺省或无效配置使用 600 秒。`connect_timeout` 仍用于建连和工具发现。
 
 超时的调用会显示为工具失败，同批的正常调用仍返回结果。MCP App 的工具回调会收到 HTTP 504 和 `mcp_tool_timeout`。Ginno 到时结束本地等待，远端可能仍在执行，应先核实执行结果再决定是否重试。
 
@@ -511,3 +511,11 @@ Permissions tab 里 deny 的说明写 `visible to the model, calls are blocked`�
 | 前端 | `apps/web/messages/{en,zh-CN}/settings.json` | `settings.mcp.*` 新 key（英文文案以原型为底稿） |
 | 前端 | `apps/web/src/components/settings/settingsGroups.ts` | **不动**（IA 不变，MCP 仍在 connections 组） |
 | 测试 | `packages/runtime` 单测 | CJK/下划线交叠前缀归属、enabled/disabled drift、`?server=` 绕冷却、脱敏函数 |
+
+### MCP 后台任务
+
+主会话的普通 MCP 工具调用超过 120 秒后，原调用以后台任务 ID 收口。总时限仍从首次发起算起。原卡可查看进度、最终结果和停止入口。任务结果按原 `tool_use_id` 返回为系统通知。普通调用退出后无法恢复，停止卡片后也只能确认本地停止等待。
+
+如果连接和工具都声明支持 MCP Tasks，Ginno 用任务增强的 `tools/call` 请求启动并保存服务器返回的任务 ID，通过 `tasks/get` 和 `tasks/result` 获取结果。远端任务仍有效且同一端点和凭据可见时，重启后继续查询。stdio 连接结束后标记结果待核实。取消请求与远端终态分开显示，收到已完成结果仍显示完成。
+
+IDE 服务器、带交互 UI 的工具以及会话级临时 MCP 连接走前台。可用 `GINNO_DISABLE_MCP_BACKGROUND_TASKS=1` 禁用新调用后台化。原生 Task 使用锁定的 Python MCP SDK 1.x 实验性协议。

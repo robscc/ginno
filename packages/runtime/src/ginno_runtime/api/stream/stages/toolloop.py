@@ -494,6 +494,8 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
                 "id": tc_id,
                 "content": eng._truncate_for_ws(eng._tool_content_str(raw)),
             }
+            if background_task := m.additional_kwargs.get("ginno_background_task"):
+                payload["background_task_id"] = background_task
             if getattr(m, "status", None) == "error":
                 payload["failed"] = True
             # 编辑 diff 显示（2026-11-21 P0/P1）：edit_file/write_file 成功
