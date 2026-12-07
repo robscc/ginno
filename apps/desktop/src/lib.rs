@@ -92,6 +92,8 @@ pub fn run() {
     // deciding — guards against re-entrant ExitRequested while its dialog
     // or sidecar probe is in flight.
     let quit_checking = Arc::new(AtomicBool::new(false));
+    #[cfg(not(debug_assertions))]
+    let runtime_quitting = quitting.clone();
 
     let app = tauri::Builder::default()
         .plugin(
@@ -311,7 +313,7 @@ pub fn run() {
                 }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(target_os = "macos")]
             voice_shortcut::install(app.handle().clone());
             // G1 无头热更新 watcher（L3+L4）：企微 y 授权后壳在无 webview 的
@@ -437,10 +439,14 @@ pub fn run() {
                         //     its way out anyway.
                         {
                             let h = app.handle().clone();
+                            let quitting = runtime_quitting.clone();
                             std::thread::spawn(move || {
                                 let mut seen_up = false;
                                 loop {
                                     std::thread::sleep(Duration::from_secs(3));
+                                    if quitting.load(Ordering::SeqCst) {
+                                        return;
+                                    }
                                     if sidecar_listening() {
                                         seen_up = true;
                                         continue;
@@ -454,6 +460,9 @@ pub fn run() {
                                     let Ok(_guard) = lock.0.try_lock() else {
                                         continue; // restart/swap in flight
                                     };
+                                    if quitting.load(Ordering::SeqCst) {
+                                        return;
+                                    }
                                     if sidecar_listening() {
                                         continue; // raced back up
                                     }

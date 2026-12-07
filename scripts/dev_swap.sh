@@ -15,7 +15,6 @@ DIST="$RUNTIME/dist/ginno-runtime"
 OVERRIDE_DIR="${GINNO_HOME:-$HOME/.ginno}/dev-override"
 LINK="$OVERRIDE_DIR/ginno-runtime"
 PORT="${GINNO_RUNTIME_PORT:-8787}"
-PREFLIGHT_PORT=8793
 # 进度上报端口（goal 约定：GINNO_PORT/PORT，默认 8787；回落 GINNO_RUNTIME_PORT）。
 PROGRESS_PORT="${GINNO_PORT:-${PORT:-${GINNO_RUNTIME_PORT:-8787}}}"
 
@@ -230,23 +229,32 @@ log "期望指纹（bundle build-info）：$FINGERPRINT"
 # ---- 4. blue-green 预检：新 bundle 独立端口 + temp home 探活 -------------
 # 起不来/指纹不对 → 直接判失败，绝不进入切换（当前运行不受任何影响）。
 if curl -sf --max-time 2 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-  report preflight running "blue-green 预检（:$PREFLIGHT_PORT 试起）"
-  log "blue-green 预检：在 :$PREFLIGHT_PORT 试起新 bundle …"
+  report preflight running "blue-green 预检（临时数据目录和独立端口）"
   TMPHOME="$(mktemp -d /tmp/ginno-swap-preflight.XXXXXX)"
-  GINNO_HOME="$TMPHOME" GINNO_RUNTIME_PORT="$PREFLIGHT_PORT" \
-    "$DIST/ginno-runtime" >/dev/null 2>&1 &
+  PREFLIGHT_LOG="$TMPHOME/preflight.log"
+  # Port 0 lets the OS reserve a port for this process, including concurrent swaps.
+  # A clean runtime home never loads the desktop's delegated-chat configuration.
+  env -u GINNO_SHELL_PID -u GINNO_MOD_BROKER_SOCK -u GINNO_MOD_BROKER_TOKEN -u GINNO_MOD_RUNNER_PATH \
+    GINNO_HOME="$TMPHOME" GINNO_RUNTIME_PORT=0 "$DIST/ginno-runtime" >"$PREFLIGHT_LOG" 2>&1 &
   BG_PID=$!
-  cleanup_bg() { kill "$BG_PID" 2>/dev/null || true; wait "$BG_PID" 2>/dev/null || true; }
-  trap cleanup_bg EXIT
+  cleanup_bg() { kill "$BG_PID" 2>/dev/null || true; wait "$BG_PID" 2>/dev/null || true; rm -rf "$TMPHOME"; }
+  trap 'cleanup_bg; cleanup_pidfile' EXIT
   OK=0
+  PREFLIGHT_PORT=""
   for _ in $(seq 1 60); do
-    FP="$(curl -sf --max-time 2 "http://127.0.0.1:$PREFLIGHT_PORT/api/health" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build",{}).get("fingerprint",""))' 2>/dev/null || true)"
-    if [ "$FP" = "$FINGERPRINT" ]; then OK=1; break; fi
+    kill -0 "$BG_PID" 2>/dev/null || break
+    if [ -z "$PREFLIGHT_PORT" ]; then
+      PREFLIGHT_PORT="$(sed -nE 's/.*Uvicorn running on http:\/\/127\.0\.0\.1:([0-9]+).*/\1/p' "$PREFLIGHT_LOG" | tail -1)"
+      if [ -n "$PREFLIGHT_PORT" ]; then log "blue-green 预检：新 bundle 监听 :$PREFLIGHT_PORT"; fi
+    fi
+    if [ -n "$PREFLIGHT_PORT" ]; then
+      FP="$(curl -sf --max-time 2 "http://127.0.0.1:$PREFLIGHT_PORT/api/health" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build",{}).get("fingerprint",""))' 2>/dev/null || true)"
+      if [ "$FP" = "$FINGERPRINT" ]; then OK=1; break; fi
+    fi
     sleep 1
   done
-  cleanup_bg; trap - EXIT
-  rm -rf "$TMPHOME"
-  [ "$OK" = "1" ] || die_stage "预检失败：新 bundle 60s 内未在 :$PREFLIGHT_PORT 验证指纹 $FINGERPRINT —— 保持现状，未做任何切换"
+  cleanup_bg; trap cleanup_pidfile EXIT
+  [ "$OK" = "1" ] || die_stage "预检失败：新 bundle 未通过启动和指纹验证（期望 $FINGERPRINT）"
   report preflight ok "新 bundle 指纹 $FINGERPRINT"
   log "预检 OK：新 bundle 指纹 $FINGERPRINT"
 fi

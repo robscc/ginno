@@ -76,13 +76,15 @@ export async function jsonStrict<T>(input: string | URL | Request, init?: Reques
   const r = await fetch(input, { ...init, headers: { "X-Ginno-Language": currentLocale(), ...(init?.headers ?? {}) } });
   // 测试桩可能不带 status；真实 fetch 恒有。仅在明确非 2xx 时抛错。
   if (r.status !== undefined && !r.ok) {
-    let detail = "";
+    let detail: unknown;
     try {
-      detail = ((await r.json()) as { detail?: string })?.detail ?? "";
+      const body = await r.json();
+      detail = body?.detail ?? body;
     } catch {
       /* 非 JSON 错误体 */
     }
-    const err = new Error(detail || `HTTP ${r.status}`);
+    const message = typeof detail === "string" ? detail : (detail as { message?: unknown } | undefined)?.message;
+    const err = new Error(typeof message === "string" && message ? message : `HTTP ${r.status}`, { cause: detail });
     (err as Error & { ginnoStatus?: number }).ginnoStatus = r.status;
     throw err;
   }

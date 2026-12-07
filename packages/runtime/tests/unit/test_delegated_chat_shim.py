@@ -389,6 +389,79 @@ for req in requests:
         await pool.close()
 
 
+def test_uvloop_can_restart_a_shim_that_exits_before_hello(tmp_path, monkeypatch):
+    uvloop = pytest.importorskip("uvloop")
+    marker = tmp_path / "first-attempt"
+    script = tmp_path / "exit_before_hello.py"
+    script.write_text('''
+import json
+import sys
+from pathlib import Path
+
+marker = Path(sys.argv[1])
+if not marker.exists():
+    marker.touch()
+    sys.exit(1)
+for line in sys.stdin:
+    request = json.loads(line)
+    result = ({"version": 1, "capabilities": {"contact_discovery": True}}
+              if request["method"] == "hello" else {"bindings": []})
+    print(json.dumps({"type": "response", "id": request["id"], "ok": True, "result": result}), flush=True)
+''', encoding="utf-8")
+    original_spawn = asyncio.create_subprocess_exec
+    calls = 0
+
+    async def spawn(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        first = calls == 1
+        child = await original_spawn(*args, **kwargs)
+        if first:
+            await child.wait()
+            assert child.stdin.is_closing()
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+
+    async def run():
+        connected = asyncio.Queue()
+        pool = ShimPool(config(tmp_path, ("a", (script, marker))), noop, noop,
+                        on_reconnect=connected.put, retry_delay=0.01)
+        try:
+            await pool.start()
+            assert await receive(connected) == "a"
+            assert pool.contact_sources() == ["a"]
+            assert calls == 2
+        finally:
+            await pool.close()
+
+    asyncio.run(run(), loop_factory=uvloop.new_event_loop)
+
+
+@pytest.mark.asyncio
+async def test_refresh_relaunches_one_supervisor_and_notifies_the_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("GINNO_HOME", str(tmp_path / "outer-home"))
+    path = fixture(tmp_path, '''
+reply(hello, version=1, capabilities={"contact_discovery": True})
+for req in requests:
+    reply(req, bindings=[{"binding_ref": "one", "peer_label": os.environ["GINNO_HOME"], "account_label": "test"}])
+''')
+    connected = asyncio.Queue()
+    pool = ShimPool(config(tmp_path, ("a", (path,))), noop, noop, on_reconnect=connected.put)
+    try:
+        await pool.start()
+        first = pool._instances["a"].supervisor
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        first_read, second_read = await asyncio.gather(pool.list_bindings(), pool.list_bindings())
+        assert first_read == second_read
+        assert [item["peer_label"] for item in first_read] == [str(tmp_path.resolve())]
+        assert await receive(connected) == "a"
+        assert connected.empty()
+    finally:
+        await pool.close()
+
+
 @pytest.mark.asyncio
 async def test_close_releases_pending_and_reaps_child(tmp_path):
     path = fixture(tmp_path, '''

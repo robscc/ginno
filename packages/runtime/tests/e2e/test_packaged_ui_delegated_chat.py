@@ -402,9 +402,33 @@ def test_delegated_chat_discovers_recent_and_searches_contacts(delegated_app):
     panel = open_creation(app.page)
     draft = panel.get_by_role("button", name="Draft first message")
     expect(draft).to_be_disabled()
-    panel.get_by_role("button", name="Recent chats").click()
+    recent_button = panel.get_by_role("button", name="Recent chats")
+    reauth = app.db.with_suffix(".reauth")
+    reauth.touch()
+    with app.page.expect_response(lambda response: response.url.endswith(f"{BASE}/contacts/search")) as denied:
+        recent_button.click()
+    assert denied.value.status == 401
+    expect(panel.get_by_text("This chat account needs reauthorization.", exact=False)).to_be_visible()
+    app.db.with_suffix(".cached-recent").touch()
+    with app.page.expect_response(lambda response: response.url.endswith(f"{BASE}/contacts/authorize")) as authorized:
+        panel.get_by_role("button", name="Reauthorize in browser").click()
+    assert authorized.value.ok and authorized.value.request.post_data_json["instance_id"] == "mock"
+    assert not reauth.exists()
     recent = panel.get_by_role("button", name=re.compile("陈小雨"))
     expect(recent).to_be_visible()
+    expect(panel.get_by_text("Showing the last successful recent chats.", exact=False)).to_be_visible()
+    failure = app.db.with_suffix(".contact-bind-error")
+    for code, message in (
+        ("DWS_NETWORK_UNAVAILABLE", "The chat gateway is unreachable."),
+        ("DWS_TIMEOUT", "Chat verification timed out. Try selecting this chat again."),
+        ("CONTACT_UNVERIFIED", "This chat could not be matched to a verified recipient."),
+    ):
+        failure.write_text(code)
+        recent.click()
+        expect(panel.get_by_role("alert")).to_contain_text(message)
+        expect(recent).to_be_enabled()
+        expect(draft).to_be_disabled()
+    failure.unlink()
     recent.click()
     contact = panel.get_by_label("Contact and sending account")
     expect(contact.locator("option:checked")).to_have_text("陈小雨 · 演示账号 · mock")

@@ -22,6 +22,8 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 
 `instance_id` 在配置中必须唯一，`command` 使用可执行程序的绝对路径，`args` 为字符串数组。宿主逐项传递参数并直接执行程序，不经 shell。只配置自己信任的本机程序。
 
+宿主会向 shim 传入当前 Runtime 解析后的 `GINNO_HOME`。并行运行的后端各用自己的数据目录和端口。每个 shim 的游标与投递台账放在所属数据目录内，也可通过启动参数指定独立的台账路径。同一个数据目录只允许一个 Runtime 启动。dev-swap 预检使用空的临时目录，正式切换与回滚则复用主实例的数据目录和已保存的投递记录。
+
 ```json
 {
   "instances": [
@@ -52,7 +54,7 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 
 需要逐条确认的渠道可声明 `requires_confirmation=true`。Ginno 对这类渠道只允许确认档。宿主核验用户已确认的绑定和正文后，将当时的连续收件游标作为 `send.submit.params.approved_cursor`。支持该能力的 shim 在收到外发请求时复核游标和收件状态。
 
-支持从渠道发现单聊的 shim 可声明 `contact_discovery=true`，并实现下面的 `contacts.list` 和 `contacts.bind`。未声明该能力的 shim 继续使用预配置绑定。
+支持从渠道发现单聊的 shim 可声明 `contact_discovery=true`，并实现下面的 `contacts.list` 和 `contacts.bind`。未声明该能力的 shim 继续使用预配置绑定。需要用户在浏览器重新授权的渠道可声明 `contact_authorization=true`，并实现 `contacts.authorize`。该请求只在用户主动点击授权时发给返回 `AUTH_REQUIRED` 的适配器。
 
 ## 3. v1 命令表
 
@@ -60,8 +62,9 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 |---|---|---|
 | `hello` | `versions` 整数数组 | 选定 `version`，返回 `capabilities`。 |
 | `bindings.list` | `{}` | `bindings[]`，每项有 `binding_ref`、`account_label`、`peer_label`。重名仍是两条不同绑定。 |
-| `contacts.list` | `query` 字符串，最多 80 字符，空串取最近单聊 | `contacts[]`，最多 20 项。每项返回临时 `contact_ref`、`account_label`、`peer_label` 和可选显示字段 `detail`。 |
+| `contacts.list` | `query` 字符串，最多 80 字符，空串取最近单聊 | `contacts[]`，最多 20 项。每项返回临时 `contact_ref`、`account_label`、`peer_label` 和可选显示字段 `detail`。`cached=true` 表示完整查询的缓存候选，绑定时仍需在线核验。 |
 | `contacts.bind` | `contact_ref` | 用户选定后核对单聊并返回 `binding`，字段同 `bindings.list` 的一项。成功后该稳定绑定应出现在 `bindings.list`。 |
+| `contacts.authorize` | `{}` | 打开当前账号的官方授权页。用户完成后确认账号仍相同，再返回 `{ "authorized": true }`。凭据保存在适配器侧。 |
 | `sync.head` | `binding_ref` | `cursor` 为当前持久流的末尾。空流为 `0`。首次交办用此值确定观察起点。 |
 | `sync.open` | `binding_ref, after` | 返回捕获的 `head`，然后重放 `(after, head]`，发送 `sync.ready`，再推送新事件。`after` 是排他游标。 |
 | `sync.ack` | `binding_ref, cursor` | 返回 `acked`。宿主已持久化截至此游标的连续事件。重复 ACK 幂等。 |

@@ -1,13 +1,16 @@
 """Desktop REST API for owner-scoped delegated chat."""
 
 from collections.abc import Awaitable
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from ..delegated_chat import DelegatedChatError
 from ..delegated_chat import runtime
+
+if TYPE_CHECKING:
+    from ..delegated_chat.shim import ShimPool
 
 Text = Annotated[str, StringConstraints(min_length=1)]
 Mode = Literal["review", "auto"]
@@ -146,9 +149,16 @@ class ContactQuery(_Host):
     query: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
 
 
-class ContactSelection(_Host):
+class ContactAccount(_Host):
     instance_id: Text
+
+
+class ContactSelection(ContactAccount):
     contact_ref: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+
+
+class _Authorization(BaseModel):
+    authorized: bool
 
 
 class Contact(BaseModel):
@@ -157,6 +167,7 @@ class Contact(BaseModel):
     account_label: str
     peer_label: str
     detail: str | None = None
+    cached: bool | None = None
 
 
 class _Contacts(BaseModel):
@@ -179,7 +190,7 @@ def _service(detail):
     return instance
 
 
-async def _call(operation: Awaitable):
+async def _call(operation: Awaitable, *, contact_pool: "ShimPool | None" = None):
     from ..delegated_chat.shim import ShimError
     from ..delegated_chat.turns import TurnError
 
@@ -188,6 +199,18 @@ async def _call(operation: Awaitable):
     except DelegatedChatError as error:
         raise HTTPException(error.status_code, str(error)) from error
     except ShimError as error:
+        if contact_pool is not None and error.code == "AUTH_REQUIRED":
+            instance_id = error.instance_id
+            detail = {"code": "CONTACT_AUTH_REQUIRED", "message": "Delegated chat account requires reauthorization"}
+            if instance_id and contact_pool.capabilities(instance_id).get("contact_authorization"):
+                detail["instance_id"] = instance_id
+            raise HTTPException(401, detail) from error
+        if contact_pool is not None and error.code == "DWS_NETWORK_UNAVAILABLE":
+            raise HTTPException(503, {"code": "CONTACT_NETWORK_UNAVAILABLE", "message": "Chat gateway is unreachable"}) from error
+        if contact_pool is not None and error.code in {"DWS_TIMEOUT", "TIMEOUT"}:
+            raise HTTPException(504, "Delegated chat contact request timed out") from error
+        if error.code == "AUTHORIZATION_IN_PROGRESS":
+            raise HTTPException(409, "Chat account authorization is already in progress") from error
         if error.code == "CONTACT_EXPIRED":
             raise HTTPException(409, "Delegated contact selection expired") from error
         if error.code == "CONTACT_UNVERIFIED":
@@ -204,22 +227,42 @@ async def bindings():
     return {"bindings": rows, "contact_discovery": True if instance and instance.shim.contact_sources() else None}
 
 
-@router.post("/contacts/search", response_model=_Contacts, responses={
+@router.post("/contacts/search", response_model=_Contacts, response_model_exclude_unset=True, responses={
+    401: {"description": "Chat account requires reauthorization"},
     404: {"description": "Owner session or shim not found"}, 503: {"description": "Contact search unavailable"},
+    504: {"description": "Contact search timed out"},
 })
 async def search_contacts(body: ContactQuery):
     _owner(body.project_slug, body.session_id)
-    contacts = await _call(_service("Shim not found").shim.discover_contacts(body.query))
+    pool = _service("Shim not found").shim
+    contacts = await _call(pool.discover_contacts(body.query), contact_pool=pool)
     return {"contacts": contacts}
 
 
 @router.post("/contacts/bind", response_model=Binding, responses={
+    401: {"description": "Chat account requires reauthorization"},
     404: {"description": "Owner session or shim not found"}, 409: {"description": "Contact selection expired"},
     503: {"description": "Contact selection unavailable"},
+    504: {"description": "Contact verification timed out"},
 })
 async def bind_contact(body: ContactSelection):
     _owner(body.project_slug, body.session_id)
-    return await _call(_service("Shim not found").shim.bind_contact(body.instance_id, body.contact_ref))
+    pool = _service("Shim not found").shim
+    return await _call(pool.bind_contact(body.instance_id, body.contact_ref), contact_pool=pool)
+
+
+@router.post("/contacts/authorize", response_model=_Authorization, responses={
+    404: {"description": "Owner session or shim not found"},
+    409: {"description": "Authorization already in progress"},
+    503: {"description": "Authorization unavailable or unsuccessful"},
+})
+async def authorize_contacts(body: ContactAccount):
+    _owner(body.project_slug, body.session_id)
+    pool = _service("Shim not found").shim
+    result = await _call(pool.request(body.instance_id, "contacts.authorize", {}))
+    if result.get("authorized") is not True:
+        raise HTTPException(503, "Chat account authorization did not complete")
+    return {"authorized": True}
 
 
 @router.get("", response_model=_Mandates, responses={404: {"description": "Owner session not found"}})

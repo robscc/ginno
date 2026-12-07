@@ -296,13 +296,41 @@ async def test_contact_discovery_requires_an_eligible_owner_and_binds_a_candidat
         query, pick = f"{BASE}/contacts/search", f"{BASE}/contacts/bind"
         assert (await client.post(query, json={**OWNER, "session_id": "remote"})).status_code == 404
         assert (await client.post(query, json=OWNER, headers={"origin": "https://example.net"})).status_code == 403
+        reauth = mock_db.with_suffix(".reauth")
+        reauth.touch()
+        unauthorized = await client.post(query, json=OWNER)
+        assert unauthorized.status_code == 401
+        assert unauthorized.json() == {
+            "code": "CONTACT_AUTH_REQUIRED", "message": "Delegated chat account requires reauthorization", "instance_id": "mock",
+        }
+        assert (await client.post(pick, json={**OWNER, "instance_id": "mock", "contact_ref": "1002"})).status_code == 401
+        authorize = f"{BASE}/contacts/authorize"
+        assert (await client.post(authorize, json={**OWNER, "session_id": "remote", "instance_id": "mock"})).status_code == 404
+        assert (await client.post(authorize, json={**OWNER, "instance_id": "other"})).status_code == 503
+        assert reauth.exists()
+        response = await client.post(authorize, json={**OWNER, "instance_id": "mock"})
+        assert response.status_code == 200 and response.json() == {"authorized": True}
+        assert not reauth.exists()
+        mock_db.with_suffix(".cached-recent").touch()
+        recent = await client.post(query, json=OWNER)
+        assert recent.status_code == 200 and recent.json()["contacts"][0]["cached"] is True
         response = await client.post(query, json={**OWNER, "query": " 1002 "})
         assert response.status_code == 200
         assert response.json()["contacts"] == [{
             "instance_id": "mock", "contact_ref": "1002", "peer_label": "王宁", "account_label": "演示账号", "detail": "1002",
         }]
         assert (await client.post(pick, json={**OWNER, "instance_id": "mock", "contact_ref": "forged"})).status_code == 409
-        selected = await client.post(pick, json={**OWNER, "instance_id": "mock", "contact_ref": "1002"})
+        candidate = {**OWNER, "instance_id": "mock", "contact_ref": "1002"}
+        failure = mock_db.with_suffix(".contact-bind-error")
+        for code, status in (("DWS_TIMEOUT", 504), ("CONTACT_UNVERIFIED", 422), ("DWS_FAILED", 503), ("DWS_NETWORK_UNAVAILABLE", 503)):
+            failure.write_text(code)
+            error = await client.post(pick, json=candidate)
+            assert error.status_code == status
+            if code == "DWS_NETWORK_UNAVAILABLE":
+                assert error.json()["code"] == "CONTACT_NETWORK_UNAVAILABLE"
+        assert (await client.get(f"{BASE}/bindings")).json()["bindings"] == []
+        failure.unlink()
+        selected = await client.post(pick, json=candidate)
         assert selected.status_code == 200
         assert selected.json()["binding_ref"] == BINDING["binding_ref"]
         assert selected.json()["capabilities"]["requires_confirmation"] is True

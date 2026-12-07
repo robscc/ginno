@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 7,
+  "endpoints": 8,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 6,
+  "paths": 7,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -53,6 +53,17 @@
       "title": "Account Label",
       "type": "string"
      },
+     "cached": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cached"
+     },
      "contact_ref": {
       "title": "Contact Ref",
       "type": "string"
@@ -84,6 +95,33 @@
      "peer_label"
     ],
     "title": "Contact",
+    "type": "object"
+   },
+   "ContactAccount": {
+    "additionalProperties": false,
+    "properties": {
+     "instance_id": {
+      "minLength": 1,
+      "title": "Instance Id",
+      "type": "string"
+     },
+     "project_slug": {
+      "minLength": 1,
+      "title": "Project Slug",
+      "type": "string"
+     },
+     "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project_slug",
+     "session_id",
+     "instance_id"
+    ],
+    "title": "ContactAccount",
     "type": "object"
    },
    "ContactQuery": {
@@ -819,6 +857,19 @@
     "title": "ValidationError",
     "type": "object"
    },
+   "_Authorization": {
+    "properties": {
+     "authorized": {
+      "title": "Authorized",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "authorized"
+    ],
+    "title": "_Authorization",
+    "type": "object"
+   },
    "_Bindings": {
     "properties": {
      "bindings": {
@@ -995,6 +1046,44 @@
     }
    }
   },
+  "/api/delegated-chat/contacts/authorize": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ContactAccount"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_Authorization"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {},
+     "409": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     },
+     "503": {}
+    }
+   }
+  },
   "/api/delegated-chat/contacts/bind": {
    "post": {
     "requestBody": {
@@ -1017,6 +1106,7 @@
        }
       }
      },
+     "401": {},
      "403": {},
      "404": {},
      "409": {},
@@ -1029,7 +1119,8 @@
        }
       }
      },
-     "503": {}
+     "503": {},
+     "504": {}
     }
    }
   },
@@ -1055,6 +1146,7 @@
        }
       }
      },
+     "401": {},
      "403": {},
      "404": {},
      "422": {
@@ -1066,7 +1158,8 @@
        }
       }
      },
-     "503": {}
+     "503": {},
+     "504": {}
     }
    }
   },
