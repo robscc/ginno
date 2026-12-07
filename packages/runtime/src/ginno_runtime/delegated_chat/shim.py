@@ -17,8 +17,9 @@ log = logging.getLogger(__name__)
 MAX_FRAME_BYTES = 256 * 1024
 _EXIT_GRACE = 0.5
 _CAPABILITIES = ("typing", "replay", "send_lookup", "send_idempotency", "self_events")
-_OPTIONAL_CAPABILITIES = ("requires_confirmation", "contact_discovery")
+_OPTIONAL_CAPABILITIES = ("requires_confirmation", "contact_discovery", "contact_authorization")
 _CONTACT_TIMEOUT = 30.0
+_CONTACT_AUTHORIZATION_TIMEOUT = 615.0
 _SEND_STATES = ("accepted", "failed_before_accept", "unknown")
 _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
@@ -26,8 +27,9 @@ _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 class ShimError(Exception):
     """A safe protocol or transport error. A lost send response leaves the outcome unknown."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, instance_id: str | None = None):
         self.code = code
+        self.instance_id = instance_id
         super().__init__(code)
 
 
@@ -85,7 +87,10 @@ def _contacts(value, instance_id):
         if entry["contact_ref"] in seen or detail is not None and (not isinstance(detail, str) or len(detail) > 200):
             raise ShimError("INVALID_FRAME")
         seen.add(entry["contact_ref"])
-        contacts.append({**{key: entry[key] for key in required}, "instance_id": instance_id, "detail": detail})
+        contact = {**{key: entry[key] for key in required}, "instance_id": instance_id, "detail": detail}
+        if entry.get("cached") is True:
+            contact["cached"] = True
+        contacts.append(contact)
     return contacts
 
 
@@ -170,6 +175,10 @@ class _Connection:
                 async with self.write_lock:
                     if self.failure:
                         raise ShimError(self.failure)
+                    # uvloop raises RuntimeError on writes after an early subprocess exit.
+                    if self.proc.stdin.is_closing():
+                        self.fail("DISCONNECTED")
+                        raise ShimError("DISCONNECTED")
                     self.pending[rid] = _Pending(method, origin, response)
                     self.proc.stdin.write(wire)
                     sent = True
@@ -247,7 +256,7 @@ class _Connection:
         _origin(frame, self.instance_id, **pending.origin)
         _origin(payload, self.instance_id, **pending.origin)
         if not ok:
-            pending.response.set_exception(ShimError(payload["code"]))
+            pending.response.set_exception(ShimError(payload["code"], instance_id=self.instance_id))
             return
         if pending.method == "sync.open":
             if not _cursor(payload.get("head")):
@@ -375,7 +384,7 @@ class ShimPool:
             if not self._started:
                 self._instances = _load_instances(self._config_path)
                 for instance in self._instances.values():
-                    instance.supervisor = asyncio.create_task(self._supervise(instance))
+                    self._launch(instance)
                 self._started = True
             instances = tuple(self._instances.values())
         await asyncio.gather(*(instance.first_attempt.wait() for instance in instances))
@@ -402,8 +411,17 @@ class ShimPool:
         return dict(connection.capabilities) if connection and not connection.failure else {}
 
     async def list_bindings(self) -> list[dict]:
-        """Return validated bindings from online instances, with host-owned origins."""
-        groups = await asyncio.gather(*(self._bindings(key) for key in self._instances))
+        """Return online bindings and revive a stopped supervisor on refresh."""
+        async with self._lifecycle_lock:
+            instances = tuple(self._instances.values())
+            for instance in instances:
+                supervisor = instance.supervisor
+                if supervisor is not None and supervisor.done():
+                    if not supervisor.cancelled() and (error := supervisor.exception()) is not None:
+                        log.error("Delegated chat shim %r supervisor exited", instance.instance_id, exc_info=error)
+                    self._launch(instance, recovering=True)
+        await asyncio.gather(*(instance.first_attempt.wait() for instance in instances))
+        groups = await asyncio.gather(*(self._bindings(instance.instance_id) for instance in instances))
         return [binding for group in groups for binding in group]
 
     async def _bindings(self, instance_id: str) -> list[dict]:
@@ -438,6 +456,11 @@ class ShimPool:
         groups = await asyncio.gather(*(discover(key) for key in sources), return_exceptions=True)
         available = [group for group in groups if isinstance(group, list)]
         if not available:
+            unauthorized = [error for error in groups if isinstance(error, ShimError) and error.code == "AUTH_REQUIRED"]
+            if len(unauthorized) == 1:
+                raise unauthorized[0]
+            if unauthorized:
+                raise ShimError("AUTH_REQUIRED")
             raise groups[0]
         return [contact for group in available for contact in group]
 
@@ -458,17 +481,26 @@ class ShimPool:
             raise ShimError("NOT_READY")
         connection = instance.connection
         if method.startswith("contacts."):
-            if not connection.capabilities.get("contact_discovery"):
+            authorize = method == "contacts.authorize"
+            capability = "contact_authorization" if authorize else "contact_discovery"
+            if not connection.capabilities.get(capability):
                 raise ShimError("UNSUPPORTED")
+            timeout = _CONTACT_AUTHORIZATION_TIMEOUT if authorize else _CONTACT_TIMEOUT
+            return await connection.request(method, params, timeout)
+        if method == "bindings.list" and connection.capabilities.get("contact_discovery"):
             return await connection.request(method, params, _CONTACT_TIMEOUT)
         if method == "send.lookup" and not connection.capabilities["send_lookup"]:
             raise ShimError("UNSUPPORTED")
         return await connection.request(method, params, self._timeout)
 
-    async def _supervise(self, instance: _Instance) -> None:
+    def _launch(self, instance: _Instance, *, recovering: bool = False) -> None:
+        instance.first_attempt.clear()
+        instance.supervisor = asyncio.create_task(self._supervise(instance, recovering=recovering))
+
+    async def _supervise(self, instance: _Instance, *, recovering: bool) -> None:
         delay = self._retry_delay
         while True:
-            recovered = instance.first_attempt.is_set()
+            recovered = recovering or instance.first_attempt.is_set()
             online = False
             connection = None
             recovery = None
@@ -479,6 +511,7 @@ class ShimPool:
                     *instance.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, limit=MAX_FRAME_BYTES - 1,
                     start_new_session=os.name == "posix",
+                    env={**os.environ, "GINNO_HOME": str(self._config_path.parent.resolve())},
                 ))
                 try:
                     proc = await asyncio.shield(spawn)

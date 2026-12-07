@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, Request
@@ -38,6 +38,34 @@ from .startup_tasks import (  # noqa: F401
 )
 
 
+@contextmanager
+def _claim_runtime_home():
+    """Hold the data directory until the runtime and its shims have shut down."""
+    import errno
+    import os
+
+    home = paths.home()
+    home.mkdir(parents=True, exist_ok=True)
+    fd = os.open(home / "runtime.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise
+            raise RuntimeError("Ginno runtime data directory is already in use. Set a separate GINNO_HOME.") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup/shutdown 任务表驱动（批次 7 表化，见 startup_tasks.py）。
@@ -55,16 +83,17 @@ async def lifespan(app: FastAPI):
     shell watch / lastwords recover）经 :class:`startup_tasks.LifespanHandles`
     跨两阶段传递。
     """
-    handles = startup_tasks.LifespanHandles()
-    await startup_tasks.execute_phase(
-        startup_tasks.STARTUP_TASKS, startup_tasks.PHASE_STARTUP, handles
-    )
-    try:
-        yield
-    finally:
+    with _claim_runtime_home():
+        handles = startup_tasks.LifespanHandles()
         await startup_tasks.execute_phase(
-            startup_tasks.SHUTDOWN_TASKS, startup_tasks.PHASE_SHUTDOWN, handles
+            startup_tasks.STARTUP_TASKS, startup_tasks.PHASE_STARTUP, handles
         )
+        try:
+            yield
+        finally:
+            await startup_tasks.execute_phase(
+                startup_tasks.SHUTDOWN_TASKS, startup_tasks.PHASE_SHUTDOWN, handles
+            )
 
 
 app = FastAPI(title="Ginno Runtime", version=__version__, lifespan=lifespan)

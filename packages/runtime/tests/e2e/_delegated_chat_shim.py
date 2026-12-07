@@ -12,6 +12,9 @@ from mock_shim import BINDING, CAPS, ProtocolError, Shim, wire  # noqa: E402
 
 def main():
     shim = Shim(sys.argv[1])
+    reauthorization = Path(sys.argv[1]).with_suffix(".reauth")
+    contact_bind_error = Path(sys.argv[1]).with_suffix(".contact-bind-error")
+    cached_recent = Path(sys.argv[1]).with_suffix(".cached-recent")
     unknown = sys.argv[2] == "unknown"
     discovery = sys.argv[2] == "contacts"
     selected = None
@@ -55,14 +58,23 @@ def main():
                 with shim.db:
                     shim.db.execute("INSERT INTO submits(send_key,binding_ref,text) VALUES (?,?,?)",
                                     (params["send_key"], params["binding_ref"], params["text"]))
-            if discovery and method == "contacts.list":
+            if discovery and reauthorization.exists() and method in ("contacts.list", "contacts.bind"):
+                raise ProtocolError("AUTH_REQUIRED", "Reauthorize the test account")
+            if discovery and method == "contacts.authorize":
+                if not reauthorization.exists():
+                    raise ProtocolError("UNSUPPORTED", "No authorization pending")
+                reauthorization.unlink()
+                result = {"authorized": True}
+            elif discovery and method == "contacts.list":
                 query = params.get("query")
                 if not query:
-                    matches = [contacts["recent"]]
+                    matches = [{**contacts["recent"], "cached": True}] if cached_recent.exists() else [contacts["recent"]]
                 else:
                     matches = [contacts[key] for key in ("1001", "1002") if query in (key, "王宁")]
                 result = {"contacts": matches}
             elif discovery and method == "contacts.bind":
+                if contact_bind_error.exists():
+                    raise ProtocolError(contact_bind_error.read_text().strip(), "Contact check failed")
                 candidate = contacts.get(params.get("contact_ref"))
                 if not candidate:
                     raise ProtocolError("CONTACT_EXPIRED", "Select a fresh candidate")
@@ -76,7 +88,7 @@ def main():
             else:
                 result, events = shim.request(method, params)
             if discovery and method == "hello":
-                result = {**result, "capabilities": dict(CAPS, contact_discovery=True, requires_confirmation=True)}
+                result = {**result, "capabilities": dict(CAPS, contact_discovery=True, contact_authorization=True, requires_confirmation=True)}
             if unknown and method == "hello":
                 result = {**result, "capabilities": dict(CAPS, send_lookup=False, send_idempotency=False)}
             if method == "sync.ack":

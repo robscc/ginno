@@ -21,6 +21,7 @@ export interface DelegatedContact {
   account_label: string;
   peer_label: string;
   detail?: string | null;
+  cached?: boolean;
 }
 
 export type DelegatedMode = "review" | "auto";
@@ -142,6 +143,13 @@ export async function discoverDelegatedContacts(host: DelegatedHost, nameOrId: s
   const { contacts } = await jsonStrict<{ contacts: DelegatedContact[] }>(
     `${endpoint}/contacts/search`, { ...post({ ...host, query: nameOrId }), signal });
   return contacts.filter((entry) => entry?.instance_id && entry.contact_ref && entry.account_label && entry.peer_label);
+}
+
+export async function authorizeDelegatedContacts(host: DelegatedHost, instanceId: string, signal: AbortSignal) {
+  const result = await jsonStrict<{ authorized: boolean }>(`${endpoint}/contacts/authorize`, {
+    ...post({ ...host, instance_id: instanceId }), signal,
+  });
+  if (result.authorized !== true) throw new Error("Chat account authorization did not complete");
 }
 
 export async function bindDelegatedContact(host: DelegatedHost, contact: DelegatedContact, signal: AbortSignal) {

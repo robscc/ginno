@@ -9,7 +9,7 @@ import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReference
 import { TopBarFuncButton } from "@/components/shell/TopBarFuncButton";
 import { detachDelegation, returnToOwner } from "./delegatedWindows";
 import {
-  bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, trialDelegatedChat,
+  authorizeDelegatedContacts, bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, trialDelegatedChat,
   type DelegatedAction, type DelegatedBinding, type DelegatedContact, type DelegatedHost, type DelegatedMode,
   type DelegatedProfile, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
@@ -155,22 +155,77 @@ function ContactDiscovery({ host, onSelect, disabled }: {
   const [text, setText] = useState("");
   const [results, setResults] = useState<DelegatedContact[] | "loading" | null>(null);
   const [binding, setBinding] = useState(false);
+  const [authorizing, setAuthorizing] = useState(false);
+  const [authorizationTarget, setAuthorizationTarget] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const request = useRef<AbortController | null>(null);
+  const lastQuery = useRef("");
   useEffect(() => () => request.current?.abort(), []);
+  const busy = binding || authorizing || disabled;
+
+  function showContactError(error: unknown, fallback: "contactSearchFailed" | "recentContactsFailed" | "contactBindFailed") {
+    const failure = error as { ginnoStatus?: number; cause?: { code?: string; instance_id?: string } } | undefined;
+    if (failure?.ginnoStatus === 401) {
+      setMessage(t("contactAuthRequired"));
+      if (failure.cause?.code === "CONTACT_AUTH_REQUIRED" && typeof failure.cause.instance_id === "string") {
+        setAuthorizationTarget(failure.cause.instance_id);
+      }
+      return;
+    }
+    if (failure?.cause?.code === "CONTACT_NETWORK_UNAVAILABLE") {
+      setMessage(t("contactNetworkUnavailable"));
+      return;
+    }
+    switch (failure?.ginnoStatus) {
+      case 409:
+        setMessage(t("contactSelectionExpired"));
+        break;
+      case 422:
+        setMessage(t(fallback === "contactBindFailed" ? "contactUnverified" : fallback));
+        break;
+      case 504:
+        setMessage(t(fallback === "contactBindFailed" ? "contactBindTimeout" : "contactSearchTimeout"));
+        break;
+      default:
+        setMessage(t(fallback));
+    }
+  }
 
   async function search(query: string) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    lastQuery.current = query;
     setResults("loading");
     setMessage("");
+    setAuthorizationTarget(null);
     try {
       const contacts = await discoverDelegatedContacts(host, query, controller.signal);
       if (!controller.signal.aborted) setResults(contacts);
-    } catch {
-      if (!controller.signal.aborted) { setResults(null); setMessage(t(query ? "contactSearchFailed" : "recentContactsFailed")); }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setResults(null);
+        showContactError(error, query ? "contactSearchFailed" : "recentContactsFailed");
+      }
     }
+  }
+
+  async function authorize() {
+    if (!authorizationTarget || busy) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setAuthorizing(true);
+    setMessage("");
+    try {
+      await authorizeDelegatedContacts(host, authorizationTarget, controller.signal);
+    } catch {
+      if (!controller.signal.aborted) setMessage(t("contactAuthOpeningFailed"));
+      return;
+    } finally {
+      if (!controller.signal.aborted) setAuthorizing(false);
+    }
+    if (!controller.signal.aborted) await search(lastQuery.current);
   }
 
   async function choose(contact: DelegatedContact) {
@@ -180,13 +235,13 @@ function ContactDiscovery({ host, onSelect, disabled }: {
     onSelect();
     setBinding(true);
     setMessage("");
+    setAuthorizationTarget(null);
     try {
       const verified = await bindDelegatedContact(host, contact, controller.signal);
       if (!controller.signal.aborted) { onSelect(verified); setResults(null); }
     } catch (error) {
       if (!controller.signal.aborted) {
-        const status = (error as { ginnoStatus?: number })?.ginnoStatus;
-        setMessage(t(status === 409 ? "contactSelectionExpired" : "contactBindFailed"));
+        showContactError(error, "contactBindFailed");
       }
     } finally {
       if (!controller.signal.aborted) setBinding(false);
@@ -195,25 +250,28 @@ function ContactDiscovery({ host, onSelect, disabled }: {
 
   return <div className="grid gap-2">
     <div className="flex flex-wrap items-center gap-2">
-      <button type="button" className={button} disabled={binding || disabled}
+      <button type="button" className={button} disabled={busy}
         onClick={() => void search("")}>{t("recentContacts")}</button>
       <input type="search" className={`${field} min-w-32 flex-[1_1_9rem]`} aria-label={t("contactQuery")}
-        placeholder={t("contactQuery")} maxLength={80} value={text} disabled={binding || disabled}
-        onChange={(event) => { request.current?.abort(); setText(event.target.value); setResults(null); setMessage(""); }}
+        placeholder={t("contactQuery")} maxLength={80} value={text} disabled={busy}
+        onChange={(event) => { request.current?.abort(); setText(event.target.value); setResults(null); setMessage(""); setAuthorizationTarget(null); }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
           event.preventDefault();
           if (text.trim()) void search(text.trim());
         }} />
-      <button type="button" className={button} disabled={binding || disabled || !text.trim()}
+      <button type="button" className={button} disabled={busy || !text.trim()}
         onClick={() => void search(text.trim())}>{t("searchContacts")}</button>
     </div>
+    {authorizing && <p role="status" className="text-xs text-muted">{t("contactAuthPending")}</p>}
     {binding && <p role="status" className="text-xs text-muted">{t("verifyingContact")}</p>}
     {results === "loading" && <p role="status" className="text-xs text-muted">{t("bindingsLoading")}</p>}
+    {Array.isArray(results) && results.some((entry) => entry.cached) &&
+      <p role="status" className="text-xs text-muted">{t("cachedRecentContacts")}</p>}
     {Array.isArray(results) && (results.length ?
       <ul aria-label={t("contactResults")} className="grid max-h-56 gap-1 overflow-auto rounded-md border border-line p-1">
         {results.map((contact) => <li key={JSON.stringify([contact.instance_id, contact.contact_ref])}>
-          <button type="button" className={`${button} block w-full text-left`} disabled={binding || disabled}
+          <button type="button" className={`${button} block w-full text-left`} disabled={busy}
             onClick={() => void choose(contact)}>
             <span className={`${plain} block font-medium text-txt`}>{contact.peer_label}</span>
             <span className={`${plain} block text-muted`}>{[contact.account_label, contact.detail].filter(Boolean).join(" · ")}</span>
@@ -221,6 +279,8 @@ function ContactDiscovery({ host, onSelect, disabled }: {
         </li>)}
       </ul> : <p role="status" className="text-xs text-muted">{t("noContactResults")}</p>)}
     {message && <p role="alert" className="text-xs text-red">{message}</p>}
+    {authorizationTarget && !authorizing && <div><button type="button" className={primary} disabled={busy}
+      onClick={() => void authorize()}>{t("contactAuthorize")}</button></div>}
   </div>;
 }
 

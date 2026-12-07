@@ -342,7 +342,7 @@ def test_tasks_openapi_contract_snapshot() -> None:
 def test_delegated_chat_openapi_contract_snapshot() -> None:
     contract = _scoped_contract(delegated_chat_api.router)
     meta = _meta("src/ginno_runtime/api/delegated_chat.py", "ginno_runtime.api.delegated_chat.router", contract)
-    assert meta["endpoints"] == 7
+    assert meta["endpoints"] == 8
     _assert_snapshot("delegated_chat", contract, meta)
 
 

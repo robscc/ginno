@@ -10,11 +10,13 @@ test_reconcile_orphan_subagents_settles_live_metas 存档：收编确实会把
 之前 = 任何共享状态操作之前。
 """
 
+import asyncio
 import socket
 import sys
 
 import pytest
 
+from ginno_runtime import server
 from ginno_runtime.server import ensure_sole_runtime, main
 
 
@@ -98,3 +100,40 @@ def test_main_proceeds_when_port_free(monkeypatch):
     monkeypatch.setattr(uvicorn, "run", _fake_run)
     main()
     assert seen == {"port": port, "app": True}
+
+
+@pytest.mark.asyncio
+async def test_lifespan_holds_data_directory_until_shutdown_finishes(monkeypatch):
+    entered = asyncio.Event()
+    stopping = asyncio.Event()
+    shutdown_started = asyncio.Event()
+    release = asyncio.Event()
+    phases = []
+
+    async def execute_phase(_tasks, phase, _handles):
+        phases.append(phase)
+        if phase == server.startup_tasks.PHASE_SHUTDOWN and not shutdown_started.is_set():
+            shutdown_started.set()
+            await release.wait()
+
+    monkeypatch.setattr(server.startup_tasks, "execute_phase", execute_phase)
+
+    async def serve():
+        async with server.lifespan(server.app):
+            entered.set()
+            await stopping.wait()
+
+    first = asyncio.create_task(serve())
+    try:
+        await entered.wait()
+        stopping.set()
+        await shutdown_started.wait()
+        with pytest.raises(RuntimeError, match="already in use"):
+            async with server.lifespan(server.app):
+                pytest.fail("a second runtime entered the same data directory during shutdown")
+        assert phases == [server.startup_tasks.PHASE_STARTUP, server.startup_tasks.PHASE_SHUTDOWN]
+    finally:
+        release.set()
+        await first
+    async with server.lifespan(server.app):
+        assert phases[-1] == server.startup_tasks.PHASE_STARTUP

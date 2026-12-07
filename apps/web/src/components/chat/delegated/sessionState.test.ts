@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, getDelegatedChat, trialDelegatedChat,
+  authorizeDelegatedContacts, bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, getDelegatedChat, trialDelegatedChat,
   type DelegatedEvent, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { dispatchDelegatedUpdate, subscribeDelegatedUpdates } from "./delegatedEvents";
@@ -176,6 +176,19 @@ describe("delegated chat session and checked commands", () => {
     expect(fetch.mock.calls.slice(0, 2).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
       { ...host, query: "1002" }, { ...host, instance_id: "shim", contact_ref: "temporary" },
     ]);
+  });
+
+  it("preserves the affected adapter and authorizes it under the same owner", async () => {
+    const fetch = fetchMock();
+    const detail = { code: "CONTACT_AUTH_REQUIRED", message: "reauthorize", instance_id: "shim" };
+    fetch.mockResolvedValueOnce(json(detail, 401)).mockResolvedValueOnce(json({ authorized: true }))
+      .mockResolvedValueOnce(json({ authorized: false }));
+    const { signal } = new AbortController();
+    await expect(discoverDelegatedContacts(host, "", signal)).rejects.toMatchObject({ ginnoStatus: 401, cause: detail });
+    await expect(authorizeDelegatedContacts(host, "shim", signal)).resolves.toBeUndefined();
+    expect(new URL(String(fetch.mock.calls[1][0])).pathname).toBe("/api/delegated-chat/contacts/authorize");
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ ...host, instance_id: "shim" });
+    await expect(authorizeDelegatedContacts(host, "shim", signal)).rejects.toThrow("authorization did not complete");
   });
 
   it("routes private guidance, model trials and takeover through separate, scoped actions", async () => {
