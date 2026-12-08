@@ -18,7 +18,7 @@ export interface StudioState {
 type Action =
   | { type: "selectWorkflow"; id: string }
   | { type: "tab"; tab: StudioTab }
-  | { type: "run"; id: string | null }
+  | { type: "run"; wfId: string; id: string; fromRun?: string; openTab?: boolean }
   | { type: "node"; id: string | null }
   | { type: "ctx"; ctx: Record<string, unknown> }
   | { type: "pos"; id: string; pos: Pos }
@@ -35,7 +35,8 @@ function reducer(s: StudioState, a: Action): StudioState {
     case "tab":
       return s.tab === a.tab ? s : { ...s, tab: a.tab, nodeId: a.tab === "design" ? s.nodeId : null };
     case "run":
-      return { ...s, runId: a.id };
+      if (s.wfId !== a.wfId || (a.fromRun !== undefined && s.runId !== a.fromRun)) return s;
+      return { ...s, runId: a.id, tab: a.openTab ? "run" : s.tab, nodeId: a.openTab ? null : s.nodeId };
     case "node":
       return { ...s, nodeId: a.id };
     case "ctx":
@@ -43,7 +44,15 @@ function reducer(s: StudioState, a: Action): StudioState {
     case "pos":
       return { ...s, posOverrides: { ...s.posOverrides, [a.id]: a.pos } };
     case "restore":
-      return { ...s, ...a.state };
+      return {
+        ...s,
+        wfId: null,
+        tab: "design",
+        runId: null,
+        nodeId: null,
+        ...(a.state.wfId === s.wfId ? {} : { ctxOverride: {}, posOverrides: {} }),
+        ...a.state,
+      };
     default:
       return s;
   }
@@ -142,7 +151,8 @@ export function useStudioState() {
   useEffect(() => {
     const onHash = () => {
       const restore = parseHash();
-      if (Object.keys(restore).length) dispatch({ type: "restore", state: restore });
+      deepLinkRef.current = null;
+      dispatch({ type: "restore", state: restore });
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -154,7 +164,8 @@ export function useStudioState() {
     hasDeepLink: useCallback(() => deepLinkRef.current !== null, []),
     selectWorkflow: useCallback((id: string) => dispatch({ type: "selectWorkflow", id }), []),
     setTab: useCallback((tab: StudioTab) => dispatch({ type: "tab", tab }), []),
-    selectRun: useCallback((id: string | null) => dispatch({ type: "run", id }), []),
+    selectRun: useCallback((wfId: string, id: string, options?: { fromRun?: string; openTab?: boolean }) =>
+      dispatch({ type: "run", wfId, id, ...options }), []),
     selectNode: useCallback((id: string | null) => dispatch({ type: "node", id }), []),
     setCtx: useCallback((ctx: Record<string, unknown>) => dispatch({ type: "ctx", ctx }), []),
     moveNode: useCallback((id: string, pos: Pos) => dispatch({ type: "pos", id, pos }), []),

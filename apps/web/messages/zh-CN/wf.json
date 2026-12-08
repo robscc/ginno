@@ -123,6 +123,9 @@
       "rollbackNote": "回滚不会删除历史：它会把 v{from} 的内容写成新的 v{to}"
     },
     "runList": {
+      "loading": "正在加载当前工作流的运行…",
+      "loadError": "无法加载当前工作流的运行。",
+      "retry": "重试",
       "title": "工作流运行",
       "scopeAll": "全部",
       "scopeActive": "进行中",
@@ -200,6 +203,8 @@
       "noMatch": "未命中"
     },
     "studio": {
+      "loadingRun": "正在加载运行详情…",
+      "unavailableRun": "此运行在当前工作流中不可用。",
       "tabDesign": "设计",
       "tabRun": "运行",
       "tabSup": "监督者",

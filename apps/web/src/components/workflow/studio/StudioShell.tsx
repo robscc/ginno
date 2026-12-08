@@ -37,6 +37,8 @@ const TABS: Array<[StudioTab, "tabDesign" | "tabRun" | "tabSup" | "tabVersions"]
   ["versions", "tabVersions"],
 ];
 
+const EMPTY_RUNS: WorkflowRun[] = [];
+
 type DagNode = Record<string, unknown> & { id: string; type: string };
 
 /**
@@ -59,51 +61,69 @@ export function StudioShell() {
   const tInspector = useTranslations("wf.inspector");
 
   const workflows = g.workflows;
-  const wf = workflows.find((w) => w.id === state.wfId) || workflows[0] || null;
+  const wf = workflows.find((w) => w.id === state.wfId) ?? null;
+  const workflowId = wf?.id;
 
   // Default to the first recipe once the store has loaded — but NEVER while
   // a deep link's restore is pending (the dispatch commits a tick later; this
   // fallback ran in the same commit and clobbered it —「每次都跳到 rewrite」).
   useEffect(() => {
-    if (studio.hasDeepLink()) return;
-    if (!state.wfId && workflows[0]) studio.selectWorkflow(workflows[0].id);
+    if (!state.wfId && studio.hasDeepLink()) return;
+    if (!wf && workflows[0]) studio.selectWorkflow(workflows[0].id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workflows, state.wfId]);
+  }, [workflows, state.wfId, wf]);
 
   // Runs of the selected recipe, via the filtered endpoint. Re-fetch whenever
   // the store sees one of them change, so the 运行 tab's run column tracks
   // status without polling the whole collection itself.
-  const [runs, setRuns] = useState<WorkflowRun[]>([]);
-  const [runsLoading, setRunsLoading] = useState(false);
+  const scope = useMemo(() => ({ workflowId }), [workflowId]);
+  const [runList, setRunList] = useState<{
+    scope: typeof scope;
+    runs: WorkflowRun[];
+    status: "loading" | "ready" | "error";
+  } | null>(null);
+  const [listRevision, setListRevision] = useState(0);
   const runSig = useMemo(
     () =>
       g.workflowRuns
-        .filter((r) => r.workflow_id === wf?.id)
+        .filter((r) => r.workflow_id === workflowId)
         .map((r) => `${r.id}:${r.status}:${r.updated}`)
         .join("|"),
-    [g.workflowRuns, wf?.id],
+    [g.workflowRuns, workflowId],
   );
   useEffect(() => {
-    if (!wf?.id) {
-      setRuns([]);
-      return;
-    }
+    if (!workflowId) return;
     let alive = true;
-    setRunsLoading(true);
-    api
-      .listWorkflowRuns({ workflow_id: wf.id })
-      .then((r) => {
+    setRunList((previous) => ({
+      scope,
+      runs: previous?.scope === scope ? previous.runs : EMPTY_RUNS,
+      status: "loading",
+    }));
+    api.listWorkflowRuns({ workflow_id: workflowId })
+      .then((result) => {
         if (!alive) return;
-        setRuns(r);
-        setRunsLoading(false);
+        if (!Array.isArray(result)) throw new Error("Invalid run list");
+        setRunList({ scope, runs: result.filter((r) => r.workflow_id === workflowId), status: "ready" });
       })
-      .catch(() => alive && setRunsLoading(false));
-    return () => {
-      alive = false;
-    };
-  }, [wf?.id, runSig]);
+      .catch(() => {
+        if (alive) setRunList({ scope, runs: EMPTY_RUNS, status: "error" });
+      });
+    return () => { alive = false; };
+  }, [workflowId, scope, runSig, listRevision]);
+  const currentList = runList?.scope === scope ? runList : null;
+  const runs = currentList?.runs ?? EMPTY_RUNS;
+  const runsLoading = !currentList || currentList.status === "loading";
+  const runsError = currentList?.status === "error";
 
-  const { run, events, nodeStatus, nodeStats, refresh, live } = useRunInspector(state.runId);
+  const { run, events, nodeStatus, nodeStats, refresh, live, loading, unavailable } =
+    useRunInspector(workflowId ? state.runId : null, workflowId);
+  const { selectRun } = studio;
+  const selectListRun = (id: string) => {
+    if (workflowId && runs.some((r) => r.id === id)) selectRun(workflowId, id);
+  };
+  const followRun = (next: WorkflowRun) => {
+    if (run && next.workflow_id === run.workflow_id) selectRun(run.workflow_id, next.id, { fromRun: run.id });
+  };
 
   const reloadRuns = () => {
     void g.reloadWorkflowRuns();
@@ -134,9 +154,10 @@ export function StudioShell() {
 
   // Entering the 运行 tab with nothing selected lands on the newest run.
   useEffect(() => {
-    if (state.tab === "run" && !state.runId && runs[0]) studio.selectRun(runs[0].id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.tab, state.runId, runs]);
+    if (workflowId && state.tab === "run" && !state.runId && !runsLoading && runs[0]) {
+      selectRun(workflowId, runs[0].id);
+    }
+  }, [state.tab, state.runId, runs, runsLoading, workflowId, selectRun]);
 
   const fb = useTriggerFeedback();
   const [triggerErr, setTriggerErr] = useState<string | null>(null);
@@ -178,10 +199,9 @@ export function StudioShell() {
         Object.keys(state.ctxOverride).length ? state.ctxOverride : undefined,
       );
       const body = r as { ok?: boolean; run?: WorkflowRun; detail?: string };
-      if (body.ok && body.run) {
+      if (body.ok && body.run?.workflow_id === wf.id) {
         fb.succeed();
-        studio.selectRun(body.run.id);
-        studio.setTab("run");
+        selectRun(wf.id, body.run.id, { openTab: true });
         reloadRuns();
       } else {
         const msg = body.detail || tCommon("triggerFailed");
@@ -228,6 +248,14 @@ export function StudioShell() {
   const wideEnough = () =>
     typeof window === "undefined" || window.matchMedia("(min-width: 1280px)").matches;
 
+  const retryRunList = () => setListRevision((n) => n + 1);
+  const runPlaceholder = loading || unavailable ? (
+    <div role="status" className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-2 text-xs text-muted">
+      {loading && <Loader2 aria-hidden="true" className="h-3 w-3 shrink-0 motion-safe:animate-spin" />}
+      {t(loading ? "loadingRun" : "unavailableRun")}
+    </div>
+  ) : null;
+
   const asideContent = (
     <>
       {state.tab === "design" &&
@@ -251,7 +279,7 @@ export function StudioShell() {
           />
         ))}
       {(state.tab === "run" || state.tab === "sup") && (
-        <RunRightPane run={run} events={events} onChanged={reloadRuns} />
+        (runPlaceholder ?? <RunRightPane key={run?.id} run={run} events={events} onChanged={reloadRuns} />)
       )}
       {state.tab === "versions" && (
         <div className="space-y-2 text-[11px] text-muted">
@@ -281,8 +309,7 @@ export function StudioShell() {
           }}
           onOpenDecision={(wfId, runId) => {
             studio.selectWorkflow(wfId);
-            studio.selectRun(runId);
-            studio.setTab("run");
+            selectRun(wfId, runId, { openTab: true });
           }}
         />
       </div>
@@ -391,8 +418,10 @@ export function StudioShell() {
                   <RunListColumn
                     runs={runs}
                     runsLoading={runsLoading}
+                    runsError={runsError}
+                    onRetry={retryRunList}
                     selRunId={state.runId}
-                    onSelectRun={studio.selectRun}
+                    onSelectRun={selectListRun}
                   />
                 </div>
                 <PanelResizer
@@ -407,42 +436,47 @@ export function StudioShell() {
                       variant="strip"
                       runs={runs}
                       runsLoading={runsLoading}
+                      runsError={runsError}
+                      onRetry={retryRunList}
                       selRunId={state.runId}
-                      onSelectRun={studio.selectRun}
+                      onSelectRun={selectListRun}
                     />
                   </div>
-                  <RunObserver
-                    wf={wf}
-                    run={run}
-                    events={events}
-                    nodeStats={nodeStats}
-                    selNode={state.nodeId}
-                    onSelectNode={studio.selectNode}
-                    onSelectRun={studio.selectRun}
-                    onChanged={reloadRuns}
-                    live={live}
-                    miniDag={
-                      /* DAG panel height is drag-adjustable (handle below):
-                         taller than 120px the strip wraps into rows — the
-                         default single-row cap made bigger graphs unreadable. */
-                      <>
-                        <RunMiniDag
-                          dsl={wf.dsl as never}
-                          run={run}
-                          events={events}
-                          selNode={state.nodeId}
-                          onSelectNode={studio.selectNode}
-                          height={dagH}
-                        />
-                        <PanelResizer
-                          orientation="horizontal"
-                          ariaLabel={t("resizeDagH")}
-                          onDrag={(d) => setDagH((prev) => prev + d)}
-                          onReset={() => setDagH(DEFAULT_DAG_H)}
-                        />
-                      </>
-                    }
-                  />
+                  {runPlaceholder ?? (
+                    <RunObserver
+                      key={run?.id}
+                      wf={wf}
+                      run={run}
+                      events={events}
+                      nodeStats={nodeStats}
+                      selNode={state.nodeId}
+                      onSelectNode={studio.selectNode}
+                      onSelectRun={followRun}
+                      onChanged={reloadRuns}
+                      live={live}
+                      miniDag={
+                        /* DAG panel height is drag-adjustable (handle below):
+                           taller than 120px the strip wraps into rows — the
+                           default single-row cap made bigger graphs unreadable. */
+                        <>
+                          <RunMiniDag
+                            dsl={wf.dsl as never}
+                            run={run}
+                            events={events}
+                            selNode={state.nodeId}
+                            onSelectNode={studio.selectNode}
+                            height={dagH}
+                          />
+                          <PanelResizer
+                            orientation="horizontal"
+                            ariaLabel={t("resizeDagH")}
+                            onDrag={(d) => setDagH((prev) => prev + d)}
+                            onReset={() => setDagH(DEFAULT_DAG_H)}
+                          />
+                        </>
+                      }
+                    />
+                  )}
                 </div>
               </div>
             )}

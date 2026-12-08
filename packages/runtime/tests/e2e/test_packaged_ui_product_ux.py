@@ -293,6 +293,118 @@ def test_workflow_create_and_delete(app):
     assert wid not in {w['id'] for w in smoke._api(port, 'GET', '/api/workflows')}
 
 
+
+@pytest.mark.parametrize('width', [390, 1440])
+def test_workflow_studio_isolates_run_selection(app, width):
+    from time import monotonic
+    from urllib.parse import parse_qs, urlsplit
+
+    from playwright.sync_api import expect
+
+    page, _, base = app
+    page.set_viewport_size({'width': width, 'height': 900})
+    page.add_init_script("""
+    window.studioHistory = [];
+    const replace = history.replaceState.bind(history);
+    history.replaceState = (state, title, url) => {
+      if (typeof url === 'string') window.studioHistory.push(url);
+      return replace(state, title, url);
+    };
+    """)
+    workflows = [
+        {'id': f'audit-{key}', 'name': f'Audit {key.upper()}', 'version': 1,
+         'dsl': {'nodes': [], 'edges': []}}
+        for key in ('a', 'b')
+    ]
+    run_a = {'id': 'audit-run-a', 'workflow_id': 'audit-a', 'status': 'paused', 'steps': [],
+             'context_override': {'audit_source': 'A only'}}
+    run_b = {'id': 'beta-run-b', 'workflow_id': 'audit-b', 'status': 'paused', 'steps': []}
+    list_requests = {'audit-a': [], 'audit-b': []}
+    sockets = {'audit-run-a': [], 'beta-run-b': []}
+    actions = []
+    page.route('**/api/workflows', lambda route: route.fulfill(json=workflows))
+
+    def list_runs(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        wid = query.get('workflow_id', [None])[0]
+        if wid in list_requests:
+            list_requests[wid].append(route)
+        else:
+            route.fulfill(json=[])
+
+    def open_run(ws):
+        run_id = urlsplit(ws.url).path.rsplit('/', 1)[-1]
+        sockets[run_id].append(ws)
+
+    def send_snapshot(ws, run):
+        ws.send(json.dumps({'event': 'run.snapshot', 'run': run, 'events': []}))
+
+    def record_action(route):
+        actions.append(route.request.url)
+        route.fulfill(json={'ok': True})
+
+    page.route(re.compile(r'/api/workflow_runs(?:\?.*)?$'), list_runs)
+    page.route(re.compile(r'/api/workflow_runs/(?:audit-run-a|beta-run-b)/cancel$'), record_action)
+    page.route_web_socket('**/api/ws/runs/*', open_run)
+
+    def take(pending):
+        # The request event can arrive before its route handler. Pump Playwright
+        # until the handler hands the test the actual route, then control delivery.
+        deadline = monotonic() + 5
+        while not pending and monotonic() < deadline:
+            page.wait_for_timeout(10)
+        assert pending, 'Expected intercepted request or WebSocket'
+        return pending.pop(0)
+
+    page.goto(base + '/workflows#wf=audit-a&tab=run&run=audit-run-a')
+    take(list_requests['audit-a']).fulfill(json=[run_a])
+    socket_a = take(sockets['audit-run-a'])
+    send_snapshot(socket_a, run_a)
+    abort = page.get_by_role('button', name='Abort', exact=True)
+    expect(abort).to_be_visible()
+
+    page.get_by_role('button', name='Audit B').click()
+    first_b = take(list_requests['audit-b'])
+    page.get_by_role('button', name='Run', exact=True).first.click()
+    # Give the automatic selection effect a completed React commit while B is pending.
+    page.wait_for_function("new URLSearchParams(location.hash.slice(1)).get('tab') === 'run'")
+    history = page.evaluate('window.studioHistory')
+    assert not any('wf=audit-b' in url and 'run=audit-run-a' in url for url in history), history
+    expect(abort).to_have_count(0)
+    expect(page.get_by_role('status').filter(has_text='Loading workflow runs')).to_be_visible()
+    assert not sockets['audit-run-a']
+
+    # Failed lists never fall back to A. A fresh B request may include a stale row.
+    first_b.fulfill(status=503, json={'detail': 'unavailable'})
+    expect(page.get_by_role('status').filter(has_text='Could not load workflow runs.')).to_be_visible()
+    page.get_by_role('button', name='Retry', exact=True).click()
+    stale_b = take(list_requests['audit-b'])
+    page.get_by_role('button', name='Audit A').click()
+    stale_a = take(list_requests['audit-a'])
+    # A hash with no run resets the prior run. Resolve the newest request first.
+    page.evaluate("location.hash = 'wf=audit-b&tab=run'")
+    take(list_requests['audit-b']).fulfill(json=[run_a, run_b])
+    socket_b = take(sockets['beta-run-b'])
+    stale_a.fulfill(json=[run_a])
+    stale_b.fulfill(json=[])
+    expect(page.get_by_text('#beta', exact=True).filter(visible=True)).to_be_visible()
+    expect(page.get_by_text('#audi', exact=True)).to_have_count(0)
+    expect(abort).to_have_count(0)
+    expect(page.get_by_role('status').filter(has_text='Loading run details').filter(visible=True).first).to_be_visible()
+    # The requested id can match while the payload belongs to another workflow.
+    send_snapshot(socket_b, {**run_a, 'id': 'beta-run-b'})
+    expect(page.get_by_role('status').filter(has_text='This run is unavailable for this workflow.').first).to_be_visible()
+    expect(abort).to_have_count(0)
+    send_snapshot(socket_b, run_b)
+    expect(abort).to_be_visible()
+    assert actions == []
+    with page.expect_response(lambda res: res.url.endswith('/beta-run-b/cancel')):
+        abort.click()
+    assert actions == [base + '/api/workflow_runs/beta-run-b/cancel']
+    history = page.evaluate('window.studioHistory')
+    assert not any('wf=audit-b' in url and 'run=audit-run-a' in url for url in history), history
+
+
 def test_workflow_delete_rejection(app):
     """② 删除被服务端拒绝：行内反馈 + 定义仍在。
 

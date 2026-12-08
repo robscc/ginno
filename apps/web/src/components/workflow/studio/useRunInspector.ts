@@ -26,145 +26,159 @@ type WsFrame = {
  * Returns the same shape the polling version did — RunObserver doesn't care
  * which transport is live.
  */
-export function useRunInspector(runId: string | null) {
-  const [run, setRun] = useState<WorkflowRun | null>(null);
-  const [events, setEvents] = useState<WorkflowRunEvent[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [live, setLive] = useState(false);
-  const lastSeqRef = useRef(0);
+const EMPTY_EVENTS: WorkflowRunEvent[] = [];
 
-  const applyEvents = useCallback((incoming: WorkflowRunEvent[]) => {
-    const fresh = incoming.filter((e) => (e.seq ?? 0) > lastSeqRef.current);
-    if (!fresh.length) return;
-    for (const e of fresh) lastSeqRef.current = Math.max(lastSeqRef.current, e.seq ?? 0);
-    setEvents((prev) => {
-      // A snapshot may interleave with live frames — merge by seq, keep order.
-      const seen = new Set(prev.map((e) => e.seq));
-      return [...prev, ...fresh.filter((e) => !seen.has(e.seq))].sort(
-        (a, b) => (a.seq ?? 0) - (b.seq ?? 0),
-      );
-    });
-  }, []);
-
-  const applyRun = useCallback((r: WorkflowRun | null | undefined) => {
-    if (r) setRun(r);
-  }, []);
+export function useRunInspector(runId: string | null, workflowId?: string) {
+  const selection = useMemo(() => ({ runId, workflowId }), [runId, workflowId]);
+  const [snapshot, setSnapshot] = useState<{
+    selection: typeof selection;
+    run: WorkflowRun | null;
+    events: WorkflowRunEvent[];
+    status: "loading" | "ready" | "missing" | "error";
+    live: boolean;
+  } | null>(null);
+  const refreshRef = useRef<{ selection: typeof selection; read: () => Promise<void> } | null>(null);
 
   useEffect(() => {
-    if (!runId) {
-      setRun(null);
-      setEvents([]);
-      setLive(false);
-      lastSeqRef.current = 0;
-      return;
-    }
+    if (!runId) return;
     let alive = true;
     let ws: WebSocket | null = null;
     let reconnect: ReturnType<typeof setTimeout> | null = null;
     let poll: ReturnType<typeof setInterval> | null = null;
     let fails = 0;
-    setLoading(true);
+    let socketRevision = 0;
+    let pendingRead: Promise<void> | null = null;
+    let lastSeq = 0;
+    let current: NonNullable<typeof snapshot> = {
+      selection, run: null, events: EMPTY_EVENTS, status: "loading", live: false,
+    };
 
+    const update = (patch: Partial<typeof current>) => {
+      current = { ...current, ...patch };
+      setSnapshot(current);
+    };
+    const appendEvents = (incoming: WorkflowRunEvent[]) => {
+      if (!current.run) return;
+      const fresh = incoming.filter((e) => (e.seq ?? 0) > lastSeq);
+      if (!fresh.length) return;
+      for (const e of fresh) lastSeq = Math.max(lastSeq, e.seq ?? 0);
+      const bySeq = new Map([...current.events, ...fresh].map((e) => [e.seq, e]));
+      update({ events: [...bySeq.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)) });
+    };
+    const applySnapshot = (run: WorkflowRun | null, events: WorkflowRunEvent[], replace = false) => {
+      if (!run || run.id !== runId || (workflowId !== undefined && run.workflow_id !== workflowId)) {
+        lastSeq = 0;
+        update({ run: null, events: EMPTY_EVENTS, status: "missing" });
+        return;
+      }
+      if (replace) lastSeq = 0;
+      update({ run, events: replace ? EMPTY_EVENTS : current.events, status: "ready" });
+      appendEvents(events);
+    };
     const stopPolling = () => {
       if (poll) clearInterval(poll);
       poll = null;
     };
+    const read = () => {
+      if (pendingRead) return pendingRead;
+      const revision = socketRevision;
+      pendingRead = Promise.all([api.getWorkflowRunEvents(runId), api.getWorkflowRun(runId)])
+        .then(([ev, one]) => {
+          if (!alive || revision !== socketRevision) return;
+          if (!one.ok) throw new Error("Unable to read run");
+          applySnapshot(one.run, ev.events || []);
+          if (current.status === "missing" || (current.run && !["running", "paused"].includes(current.run.status))) {
+            stopPolling();
+          }
+        })
+        .catch(() => {
+          if (alive && revision === socketRevision && !current.run) update({ status: "error" });
+        })
+        .finally(() => { pendingRead = null; });
+      return pendingRead;
+    };
+    refreshRef.current = { selection, read };
+
     const startPolling = () => {
       if (poll) return;
-      const tick = async () => {
-        try {
-          const [ev, one] = await Promise.all([
-            api.getWorkflowRunEvents(runId),
-            api.getWorkflowRun(runId),
-          ]);
-          if (!alive) return;
-          applyEvents(ev.events || []);
-          applyRun(one.run);
-          setLoading(false);
-          if (one.run && one.run.status !== "running" && one.run.status !== "paused") {
-            stopPolling(); // terminal → stop ticking (last snapshot stays)
-          }
-        } catch {
-          if (alive) setLoading(false); // sidecar down: keep the last snapshot
-        }
-      };
-      void tick();
-      poll = setInterval(tick, 1500);
+      void read();
+      poll = setInterval(read, 1500);
     };
-
     const handle = (f: WsFrame) => {
       switch (f.event) {
-        case "run.snapshot": {
-          if (f.run) setRun(f.run as WorkflowRun);
-          setEvents([]);
-          lastSeqRef.current = 0;
-          applyEvents((f.events as WorkflowRunEvent[]) || []);
-          setLoading(false);
+        case "run.snapshot":
+          socketRevision += 1;
+          applySnapshot((f.run as WorkflowRun | undefined) ?? null, (f.events as WorkflowRunEvent[]) || [], true);
           break;
-        }
+        case "run.missing":
+          socketRevision += 1;
+          applySnapshot(null, []);
+          break;
         case "run.event":
-          applyEvents([f.payload as WorkflowRunEvent]);
+          if (!current.run) break;
+          socketRevision += 1;
+          appendEvents([f.payload as WorkflowRunEvent]);
           break;
         case "run.steps":
-          // mid-run step-status refresh (no status transitions happen while a
-          // step executes — without this the table sticks at the connect-time
-          // snapshot while events flow around it)
-          setRun((prev) => (prev ? { ...prev, steps: f.steps as WorkflowRun["steps"] } : prev));
+          if (!current.run) break;
+          socketRevision += 1;
+          update({ run: { ...current.run, steps: f.steps as WorkflowRun["steps"] } });
           break;
         case "run.status":
-          // the full run JSON follows as run.snapshot; patch the essentials now
-          setRun((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: (f.status as string) ?? prev.status,
-                  error: (f.error as string | undefined) ?? prev.error,
-                  pending_interrupt: (f.pending_interrupt as WorkflowRun["pending_interrupt"]) ?? null,
-                }
-              : prev,
-          );
+          if (!current.run) break;
+          socketRevision += 1;
+          update({
+            run: {
+              ...current.run,
+              status: (f.status as string) ?? current.run.status,
+              error: (f.error as string | undefined) ?? current.run.error,
+              pending_interrupt: (f.pending_interrupt as WorkflowRun["pending_interrupt"]) ?? null,
+            },
+          });
           break;
         default:
-          break; // run.pong / run.missing — nothing to render
+          break;
       }
     };
 
+    const retryConnect = () => {
+      fails += 1;
+      if (fails >= 2) startPolling();
+      else reconnect = setTimeout(connect, 3000);
+    };
     const connect = () => {
-      if (!alive) return;
       try {
         ws = api.openRunSocket(runId);
       } catch {
-        fails += 1;
-        if (fails >= 2) startPolling();
-        else reconnect = setTimeout(connect, 3000);
+        retryConnect();
         return;
       }
       ws.onopen = () => {
         if (!alive) return;
-        fails = 0;
-        setLive(true);
-        stopPolling(); // WS healthy again → polling standby
+        update({ live: true });
+        stopPolling();
       };
       ws.onmessage = (m) => {
         if (!alive) return;
         try {
-          handle(JSON.parse(m.data as string) as WsFrame);
+          const frame = JSON.parse(m.data as string) as WsFrame;
+          if (frame.event === "run.snapshot") fails = 0;
+          handle(frame);
         } catch {
           /* malformed frame — ignore */
         }
       };
       ws.onclose = () => {
         if (!alive) return;
-        setLive(false);
-        fails += 1;
-        if (fails >= 2) startPolling();
-        else reconnect = setTimeout(connect, 3000);
+        update({ live: false });
+        if (current.status !== "missing") retryConnect();
       };
     };
     connect();
 
     return () => {
       alive = false;
+      refreshRef.current = null;
       stopPolling();
       if (reconnect) clearTimeout(reconnect);
       if (ws) {
@@ -172,21 +186,18 @@ export function useRunInspector(runId: string | null) {
         ws.close();
       }
     };
-  }, [runId, applyEvents, applyRun]);
+  }, [selection, runId, workflowId]);
 
   const refresh = useCallback(async () => {
-    if (!runId) return;
-    try {
-      const [ev, one] = await Promise.all([
-        api.getWorkflowRunEvents(runId),
-        api.getWorkflowRun(runId),
-      ]);
-      applyEvents(ev.events || []);
-      applyRun(one.run);
-    } catch {
-      /* keep the last snapshot */
-    }
-  }, [runId, applyEvents, applyRun]);
+    const active = refreshRef.current;
+    if (active?.selection === selection) await active.read();
+  }, [selection]);
+  const selected = snapshot?.selection === selection ? snapshot : null;
+  const run = selected?.run ?? null;
+  const events = selected?.events ?? EMPTY_EVENTS;
+  const loading = !!runId && (!selected || selected.status === "loading");
+  const unavailable = selected?.status === "missing" || selected?.status === "error";
+  const live = !!run && !!selected?.live;
 
   /** Status per node id, for colouring the canvas. */
   const nodeStatus = useMemo(() => {
@@ -214,5 +225,5 @@ export function useRunInspector(runId: string | null) {
     return stats;
   }, [events]);
 
-  return { run, events, loading, live, nodeStatus, nodeStats, refresh };
+  return { run, events, loading, unavailable, live, nodeStatus, nodeStats, refresh };
 }
