@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 8,
+  "endpoints": 13,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 7,
+  "paths": 12,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -45,6 +45,295 @@
      "capabilities"
     ],
     "title": "Binding",
+    "type": "object"
+   },
+   "ConnectionTest": {
+    "additionalProperties": false,
+    "properties": {
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     },
+     "ok": {
+      "title": "Ok",
+      "type": "boolean"
+     },
+     "stages": {
+      "additionalProperties": {
+       "enum": [
+        "waiting",
+        "running",
+        "passed",
+        "failed"
+       ],
+       "type": "string"
+      },
+      "propertyNames": {
+       "enum": [
+        "account_binding",
+        "history_read"
+       ]
+      },
+      "title": "Stages",
+      "type": "object"
+     }
+    },
+    "required": [
+     "ok"
+    ],
+    "title": "ConnectionTest",
+    "type": "object"
+   },
+   "ConnectorConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "mode": {
+      "default": "review",
+      "enum": [
+       "review",
+       "auto"
+      ],
+      "title": "Mode",
+      "type": "string"
+     },
+     "revision": {
+      "minimum": 0.0,
+      "title": "Revision",
+      "type": "integer"
+     },
+     "secrets": {
+      "maxProperties": 24,
+      "patternProperties": {
+       "^[a-z][a-z0-9_]{0,47}$": {
+        "anyOf": [
+         {
+          "format": "password",
+          "type": "string",
+          "writeOnly": true
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "title": "Secrets",
+      "type": "object"
+     },
+     "values": {
+      "maxProperties": 24,
+      "patternProperties": {
+       "^[a-z][a-z0-9_]{0,47}$": {
+        "maxLength": 4096,
+        "type": "string"
+       }
+      },
+      "title": "Values",
+      "type": "object"
+     }
+    },
+    "required": [
+     "revision"
+    ],
+    "title": "ConnectorConfig",
+    "type": "object"
+   },
+   "ConnectorField": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "title": "Id",
+      "type": "string"
+     },
+     "label": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Label",
+      "type": "string"
+     },
+     "required": {
+      "default": true,
+      "title": "Required",
+      "type": "boolean"
+     },
+     "secret": {
+      "default": false,
+      "title": "Secret",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id",
+     "label"
+    ],
+    "title": "ConnectorField",
+    "type": "object"
+   },
+   "ConnectorManifest": {
+    "additionalProperties": false,
+    "properties": {
+     "auto_reply": {
+      "default": false,
+      "title": "Auto Reply",
+      "type": "boolean"
+     },
+     "entry": {
+      "maxLength": 240,
+      "title": "Entry",
+      "type": "string"
+     },
+     "fields": {
+      "items": {
+       "$ref": "#/components/schemas/ConnectorField"
+      },
+      "maxItems": 24,
+      "title": "Fields",
+      "type": "array"
+     },
+     "id": {
+      "pattern": "^[a-z][a-z0-9-]{0,62}$",
+      "title": "Id",
+      "type": "string"
+     },
+     "manifest_version": {
+      "const": 1,
+      "title": "Manifest Version",
+      "type": "integer"
+     },
+     "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+     },
+     "protocol_version": {
+      "const": 1,
+      "title": "Protocol Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "manifest_version",
+     "protocol_version",
+     "id",
+     "name",
+     "entry"
+    ],
+    "title": "ConnectorManifest",
+    "type": "object"
+   },
+   "ConnectorProblem": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "title": "ConnectorProblem",
+    "type": "object"
+   },
+   "ConnectorView": {
+    "additionalProperties": false,
+    "properties": {
+     "commit": {
+      "title": "Commit",
+      "type": "string"
+     },
+     "instance_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Instance Id"
+     },
+     "manifest": {
+      "$ref": "#/components/schemas/ConnectorManifest"
+     },
+     "mode": {
+      "enum": [
+       "review",
+       "auto"
+      ],
+      "title": "Mode",
+      "type": "string"
+     },
+     "revision": {
+      "title": "Revision",
+      "type": "integer"
+     },
+     "secret_fields_set": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Secret Fields Set",
+      "type": "array"
+     },
+     "status": {
+      "enum": [
+       "unconfigured",
+       "online",
+       "offline"
+      ],
+      "title": "Status",
+      "type": "string"
+     },
+     "url": {
+      "title": "Url",
+      "type": "string"
+     },
+     "values": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "title": "Values",
+      "type": "object"
+     }
+    },
+    "required": [
+     "manifest",
+     "url",
+     "commit",
+     "revision",
+     "instance_id",
+     "status",
+     "mode",
+     "values",
+     "secret_fields_set"
+    ],
+    "title": "ConnectorView",
+    "type": "object"
+   },
+   "ConnectorsView": {
+    "additionalProperties": false,
+    "properties": {
+     "plugins": {
+      "items": {
+       "$ref": "#/components/schemas/ConnectorView"
+      },
+      "title": "Plugins",
+      "type": "array"
+     }
+    },
+    "required": [
+     "plugins"
+    ],
+    "title": "ConnectorsView",
     "type": "object"
    },
    "Contact": {
@@ -362,6 +651,93 @@
      }
     },
     "title": "HTTPValidationError",
+    "type": "object"
+   },
+   "InstallConnector": {
+    "additionalProperties": false,
+    "properties": {
+     "url": {
+      "maxLength": 512,
+      "minLength": 1,
+      "title": "Url",
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "title": "InstallConnector",
+    "type": "object"
+   },
+   "InstallView": {
+    "additionalProperties": false,
+    "properties": {
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "plugin_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plugin Id"
+     },
+     "stages": {
+      "additionalProperties": {
+       "enum": [
+        "waiting",
+        "running",
+        "passed",
+        "failed"
+       ],
+       "type": "string"
+      },
+      "propertyNames": {
+       "enum": [
+        "clone",
+        "manifest",
+        "protocol"
+       ]
+      },
+      "title": "Stages",
+      "type": "object"
+     },
+     "state": {
+      "default": "running",
+      "enum": [
+       "running",
+       "succeeded",
+       "failed"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "url": {
+      "title": "Url",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "url"
+    ],
+    "title": "InstallView",
     "type": "object"
    },
    "MandateAction": {
@@ -1160,6 +1536,311 @@
      },
      "503": {},
      "504": {}
+    }
+   }
+  },
+  "/api/delegated-chat/plugins": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorsView"
+        }
+       }
+      }
+     },
+     "403": {},
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/delegated-chat/plugins/installations": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/InstallConnector"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/InstallView"
+        }
+       }
+      }
+     },
+     "403": {},
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "415": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "429": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/delegated-chat/plugins/installations/{job_id}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "job_id",
+      "required": true,
+      "schema": {
+       "title": "Job Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/InstallView"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/delegated-chat/plugins/{plugin_id}/config": {
+   "put": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "plugin_id",
+      "required": true,
+      "schema": {
+       "title": "Plugin Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ConnectorConfig"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorView"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "415": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/delegated-chat/plugins/{plugin_id}/test": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "plugin_id",
+      "required": true,
+      "schema": {
+       "title": "Plugin Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ConnectorConfig"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectionTest"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "415": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     }
     }
    }
   },

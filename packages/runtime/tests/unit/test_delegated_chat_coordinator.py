@@ -262,6 +262,62 @@ async def test_live_confirmation_requirement_surfaces_review_on_an_automatic_man
         assert shim.sent[1]["approved_cursor"] == 1
 
 
+async def test_revoked_auto_opt_in_keeps_saved_mandate_in_review(runtime):
+    running, clock, shim, _, _ = runtime
+    shim.caps.update(requires_confirmation=True, auto_reply_cursor=True)
+    async with running() as service:
+        mandate = await opened(runtime, service, mode="auto")
+        assert shim.sent[0]["approved_cursor"] == 0
+
+    shim.caps.pop("auto_reply_cursor")
+    async with running() as service:
+        await phase(service, mandate, "waiting")
+        await shim.event(message(1, "启用状态撤回后收到"))
+        draft = await phase(service, mandate, "review")
+        assert draft["requires_confirmation"] is True
+        clock.advance(20)
+        assert len(shim.sent) == 1
+        await act(service, draft, "approve", **draft_fields(draft))
+        await phase(service, mandate, "waiting")
+        assert shim.sent[1]["approved_cursor"] == 1 and "auto_reply_cursor" not in shim.sent[1]
+
+
+async def test_cursor_auto_needs_approved_opening_and_never_retries_unknown_reply(runtime):
+    running, clock, shim, _, _ = runtime
+    shim.caps.update(requires_confirmation=True, auto_reply_cursor=True, send_lookup=True, send_idempotency=True)
+    async with running() as service:
+        [binding] = await service.list_bindings()
+        assert binding["capabilities"]["requires_confirmation"] is False
+        opening = await phase(service, await create(service, mode="auto"), "ready")
+        assert shim.sent == []
+        await act(service, opening, "start", **draft_fields(opening))
+        clock.advance(2)
+        await phase(service, opening, "waiting")
+        assert shim.sent[0]["approved_cursor"] == 0
+        assert "auto_reply_cursor" not in shim.sent[0]
+
+        async def unknown(_params):
+            return {"state": "unknown"}
+
+        shim.submit = unknown
+        await shim.event(message(1, "请确认时间"))
+        clock.advance(20)
+        pending = await phase(service, opening, "unknown")
+        assert len(shim.sent) == 2
+        assert shim.sent[1]["auto_reply_cursor"] == 1
+        assert "approved_cursor" not in shim.sent[1]
+        key = pending["pending_delivery"]["send_key"]
+        initial_epoch = service.store.delivery(key).get("lookup_epoch")
+
+    async with running() as service:
+        async def looked_up():
+            return service.store.delivery(key).get("lookup_epoch") not in (None, initial_epoch)
+
+        await until(looked_up)
+        assert len(shim.sent) == 2
+        assert not service.store.delivery(key)["retried"]
+
+
 @pytest.mark.parametrize("mode", ["review", "auto"])
 async def test_steer_then_append_replies_once_to_open_batch(runtime, mode):
     running, clock, shim, driver, _ = runtime

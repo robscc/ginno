@@ -4,10 +4,24 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from ..delegated_chat import DelegatedChatError
 from ..delegated_chat import runtime
+from ..delegated_chat.connector_contract import (
+    ConnectionTest,
+    ConnectorConfig,
+    ConnectorProblem,
+    ConnectorsView,
+    ConnectorView,
+    InstallConnector,
+    InstallView,
+)
+from ..delegated_chat.connector_git import ConnectorError
+from ..delegated_chat.shim import ShimError
 
 if TYPE_CHECKING:
     from ..delegated_chat.shim import ShimPool
@@ -21,8 +35,36 @@ def _desktop_only(request: Request):
         raise HTTPException(403, "Delegated chat requires a local desktop client")
 
 
+class _ConnectorRoute(APIRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+        if not self.path.startswith("/api/delegated-chat/plugins"):
+            return handle
+
+        async def safe_handler(request: Request):
+            headers = {"Cache-Control": "no-store"}
+            try:
+                if request.method in {"POST", "PUT"} and (
+                    request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json"
+                ):
+                    raise ConnectorError("JSON_REQUIRED", 415)
+                response = await handle(request)
+            except RequestValidationError:
+                # Validation failures can otherwise echo the supplied token or embedded URL credentials.
+                return JSONResponse({"code": "INVALID_REQUEST"}, status_code=422, headers=headers)
+            except ConnectorError as exc:
+                return JSONResponse({"code": exc.code}, status_code=exc.status, headers=headers)
+            except (OSError, ShimError):
+                return JSONResponse({"code": "CONNECTOR_UNAVAILABLE"}, status_code=503, headers=headers)
+            response.headers.update(headers)
+            return response
+
+        return safe_handler
+
+
 router = APIRouter(
     prefix="/api/delegated-chat",
+    route_class=_ConnectorRoute,
     dependencies=[Depends(_desktop_only)],
     responses={403: {"description": "Desktop origin required"}},
 )
@@ -191,7 +233,6 @@ def _service(detail):
 
 
 async def _call(operation: Awaitable, *, contact_pool: "ShimPool | None" = None):
-    from ..delegated_chat.shim import ShimError
     from ..delegated_chat.turns import TurnError
 
     try:
@@ -279,6 +320,38 @@ async def list_mandates(host: Annotated[_Host, Query()]):
 async def create_mandate(body: CreateMandate):
     _owner(body.project_slug, body.session_id)
     return await _call(_service("Binding not found").create(**body.model_dump(mode="json")))
+
+
+def _connector_errors(*statuses: int) -> dict:
+    return {status: {"model": ConnectorProblem} for status in statuses}
+
+
+@router.get("/plugins", response_model=ConnectorsView, responses=_connector_errors(503))
+async def list_plugins():
+    return {"plugins": runtime.connectors().list()}
+
+
+@router.post("/plugins/installations", response_model=InstallView, status_code=202,
+             responses=_connector_errors(409, 415, 422, 429, 503))
+async def install_plugin(body: InstallConnector):
+    return runtime.connectors().install(body.url)
+
+
+@router.get("/plugins/installations/{job_id}", response_model=InstallView, responses=_connector_errors(404))
+async def plugin_installation(job_id: str):
+    return runtime.connectors().job(job_id)
+
+
+@router.post("/plugins/{plugin_id}/test", response_model=ConnectionTest,
+             responses=_connector_errors(404, 409, 415, 422, 503))
+async def test_plugin_connection(plugin_id: str, body: ConnectorConfig):
+    return await runtime.connectors().test(plugin_id, body)
+
+
+@router.put("/plugins/{plugin_id}/config", response_model=ConnectorView,
+            responses=_connector_errors(404, 409, 415, 422, 503))
+async def save_plugin_config(plugin_id: str, body: ConnectorConfig):
+    return await runtime.connectors().save(plugin_id, body)
 
 
 @router.get("/{mandate_id}", response_model=Snapshot, responses={404: {"description": "Mandate not found"}})
