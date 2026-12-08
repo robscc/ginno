@@ -310,7 +310,7 @@ def test_workflow_studio_responsive_actions(app, width):
         })['workflow']['id']
     page.goto(f"{base}/workflows#wf={ids['Studio A']}&tab=design")
     main = page.get_by_role('main')
-    run = main.get_by_title('Run this workflow', exact=True)
+    run = main.get_by_role('button', name='Review and run', exact=True)
     expect(run).to_be_visible()
 
     def assert_run_in_viewport():
@@ -364,13 +364,19 @@ def test_workflow_studio_responsive_actions(app, width):
     posts = []
     page.on('request', lambda req: posts.append(req.post_data_json)
             if req.method == 'POST' and req.url == base + '/api/workflow_runs' else None)
+    run.click()
+    confirmation = main.get_by_role('dialog', name='Review workflow run')
+    expect(confirmation.get_by_text(f'{long_name.strip()} · v1')).to_be_visible()
+    confirm = confirmation.get_by_role('button', name='Confirm and run')
+    expect(confirm).to_be_enabled()
+    assert posts == []
     with page.expect_response(lambda res: res.request.method == 'POST' and res.url == base + '/api/workflow_runs') as response:
-        run.click()
+        confirm.click()
     result = response.value.json()
     assert response.value.ok and result['ok']
     run_id = result['run']['id']
     page.wait_for_function("id => new URLSearchParams(location.hash.slice(1)).get('run') === id", arg=run_id)
-    assert posts == [{'workflow_id': ids[long_name]}]
+    assert posts == [{'workflow_id': ids[long_name], 'expected_version': 1, 'context_override': {}}]
     assert smoke._api(port, 'GET', f'/api/workflow_runs/{run_id}')['run']['workflow_id'] == ids[long_name]
 
 
