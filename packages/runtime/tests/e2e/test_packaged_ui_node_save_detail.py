@@ -7,7 +7,7 @@
 契约：
 * PUT /api/workflows/{id} 400 + {"detail": "..."} → 行内错误显示
   「Save failed: <detail>」（detail 原文可见，selectable）；
-* 409（将来 store 加 version CAS 的并发冲突）同样透传——分型依据是
+* 409（version CAS 的并发冲突）同样透传——分型依据是
   jsonStrict 抛错的 ginnoStatus，而不是笼统吞掉；
 * 断连（route.abort → TypeError）→ 仍显示中性的
   「Unable to connect to runtime」，不漏浏览器技术串。
@@ -20,6 +20,8 @@ PUT 用 page.route mock 故障态。
 
 from __future__ import annotations
 
+import re
+
 import pytest
 import test_packaged_ui_tasks_overview as smoke
 
@@ -27,7 +29,7 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, request):
     smoke._require_runtime()
     from playwright.sync_api import sync_playwright
 
@@ -37,6 +39,7 @@ def app(tmp_path):
         smoke._wait_health(port)
         with sync_playwright() as pw:
             browser, page = smoke._new_page(pw)
+            page.set_viewport_size({"width": getattr(request, "param", 1440), "height": 900})
             try:
                 yield page, port, f"http://127.0.0.1:{port}"
             finally:
@@ -45,7 +48,7 @@ def app(tmp_path):
         smoke._stop(proc, log)
 
 
-def _two_llm_workflow(port: int) -> str:
+def _two_llm_workflow(port: int, name: str = "q6 save detail") -> str:
     dsl = {
         "entry": "s1",
         "nodes": [
@@ -54,7 +57,7 @@ def _two_llm_workflow(port: int) -> str:
         ],
         "edges": [{"from": "s1", "to": "s2"}],
     }
-    wf = smoke._api(port, "POST", "/api/workflows", {"name": "q6 save detail", "dsl": dsl})["workflow"]
+    wf = smoke._api(port, "POST", "/api/workflows", {"name": name, "dsl": dsl})["workflow"]
     return wf["id"]
 
 
@@ -112,6 +115,11 @@ def test_node_save_rejection_shows_server_detail(app):
     apply.click()
     expect(page.get_by_text("Unable to connect to runtime", exact=False)).to_be_visible(timeout=10_000)
     expect(page.get_by_text("Failed to fetch", exact=False)).to_have_count(0)
+    page.get_by_role("button", name="Versions", exact=True).click()
+    page.get_by_role("button", name="Design", exact=True).click()
+    page.locator('[data-node-id="s1"]').click()
+    expect(goal).to_have_value("edited goal for q6")
+    expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
 
     # 服务端终态：三次失败的 PUT 都被 mock 拦截，真实 DSL 未被改动。
     wf = smoke._api(port, "GET", f"/api/workflows/{wid}")["workflow"]
@@ -119,9 +127,7 @@ def test_node_save_rejection_shows_server_detail(app):
     assert goals == [None, None], f"mock 拦截期间服务端不得收到写入: {goals}"
 
 
-def re_apply() -> str:
-    import re
-
+def re_apply() -> re.Pattern[str]:
     return re.compile(r"Apply.*v2")
 
 
@@ -141,6 +147,112 @@ def test_node_save_success_path_unmocked(app):
     apply.click()
     # diff 确认卡收起 = commit 成功（失败时卡片保留并显示错误）。
     expect(apply).to_have_count(0, timeout=10_000)
+    expect(page.get_by_text("Unsaved changes", exact=True)).to_have_count(0)
+    expect(page.locator('label:text-is("goal") + textarea')).to_have_value("edited goal for q6 success")
 
     wf = smoke._api(port, "GET", f"/api/workflows/{wid}")["workflow"]
     assert [n.get("goal") for n in wf["dsl"]["nodes"]] == ["edited goal for q6 success", None]
+
+
+@pytest.mark.parametrize("app", [390, 1440], indirect=True)
+def test_node_draft_navigation_and_version_conflict(app):
+    from playwright.sync_api import expect
+
+    page, port, base = app
+    mobile = page.viewport_size["width"] == 390
+    wid = _two_llm_workflow(port, "Draft workflow A")
+    other = _two_llm_workflow(port, "Draft workflow B")
+    path = f"/api/workflows/{wid}"
+    page.goto(f"{base}/workflows#wf={wid}&node=s1&tab=design")
+
+    inspector = page.get_by_role("complementary", name="Inspector")
+    goal = inspector.locator('label:text-is("goal") + textarea')
+    save = inspector.get_by_role("button", name="Save as new version")
+    discard = inspector.get_by_role("button", name="Discard draft")
+    unsaved = inspector.get_by_text("Unsaved changes", exact=True)
+    note = inspector.get_by_role("textbox", name="Version note (optional)")
+    apply = inspector.get_by_role("button", name=re_apply())
+
+    def close_inspector():
+        if mobile:
+            inspector.get_by_role("button", name="Close", exact=True).click()
+
+    def select_node(node_id):
+        page.locator(f'[data-node-id="{node_id}"]').click()
+        expect(inspector.get_by_text(f"Node · {node_id}", exact=True)).to_be_visible()
+
+    def select_workflow(workflow_id, name):
+        if mobile:
+            page.get_by_role("combobox", name="Workflows").select_option(f"workflow:{workflow_id}")
+        else:
+            page.get_by_role("button", name=re.compile(rf"{name}\s+v1")).click()
+        expect(page).to_have_url(re.compile(rf"#wf={workflow_id}(?:&|$)"))
+
+    if mobile:
+        page.get_by_role("button", name="Inspector", exact=True).click()
+    expect(inspector.get_by_text("Node · s1", exact=True)).to_be_visible(timeout=20_000)
+    goal.fill("draft A/s1")
+    expect(unsaved).to_be_visible()
+    save.click()
+    note.fill("retained version note")
+
+    close_inspector()
+    select_node("s2")
+    expect(goal).to_have_value("")
+    goal.fill("draft A/s2")
+    close_inspector()
+    select_node("s1")
+    expect(goal).to_have_value("draft A/s1")
+    expect(apply).to_have_count(0)
+
+    close_inspector()
+    select_workflow(other, "Draft workflow B")
+    select_node("s1")
+    expect(goal).to_have_value("")
+    goal.fill("draft B/s1")
+    discard.click()
+    expect(goal).to_have_value("")
+    expect(unsaved).to_have_count(0)
+
+    close_inspector()
+    select_workflow(wid, "Draft workflow A")
+    select_node("s1")
+    expect(goal).to_have_value("draft A/s1")
+    close_inspector()
+    page.get_by_role("button", name="Versions", exact=True).click()
+    page.get_by_role("button", name="Design", exact=True).click()
+    select_node("s1")
+    expect(goal).to_have_value("draft A/s1")
+    save.click()
+    expect(note).to_have_value("retained version note")
+
+    # Write the external update after the browser has built its request, then
+    # let that exact request reach the real PUT endpoint.
+    sent = []
+
+    def advance_before_apply(route):
+        if route.request.method == "PUT":
+            sent.append(route.request.post_data_json)
+            wf = smoke._api(port, "GET", path)["workflow"]
+            wf["dsl"]["nodes"][0]["goal"] = "external v2"
+            assert smoke._api(port, "PUT", path, {"dsl": wf["dsl"]})["workflow"]["version"] == 2
+        route.continue_()
+
+    page.route(f"**{path}", advance_before_apply)
+    with page.expect_response(lambda r: r.url.endswith(path) and r.request.method == "PUT") as response:
+        apply.click()
+    assert response.value.status == 409
+    assert [item["expected_version"] for item in sent] == [1]
+    expect(inspector.get_by_text("This draft is based on v1.", exact=False)).to_be_visible()
+    expect(goal).to_have_value("draft A/s1")
+    expect(save).to_be_disabled()
+
+    close_inspector()
+    select_node("s2")
+    expect(goal).to_have_value("draft A/s2")
+    close_inspector()
+    select_node("s1")
+    discard.click()
+    expect(goal).to_have_value("external v2")
+    expect(unsaved).to_have_count(0)
+    assert [v["version"] for v in smoke._api(port, "GET", f"{path}/versions")["versions"]] == [1, 2]

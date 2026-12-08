@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import Link from "next/link";
 import { Loader2, Play } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -11,7 +11,7 @@ import { useTriggerFeedback } from "@/lib/useTriggerFeedback";
 import { StudioCanvas } from "./StudioCanvas";
 import { StudioSessionActions, type StudioSessionAction } from "./StudioSessionActions";
 import { StudioLeftRail } from "./StudioLeftRail";
-import { NodeInspector } from "./NodeInspector";
+import { NodeInspector, type NodeDraft } from "./NodeInspector";
 import { WorkflowPane } from "./WorkflowPane";
 import { RunConfirmation } from "./RunConfirmation";
 import { LatestRunSummary } from "./LatestRunSummary";
@@ -209,6 +209,20 @@ export function StudioShell() {
     return nodes.find((n) => n.id === state.nodeId) || null;
   }, [wf?.dsl, state.nodeId]);
 
+  const [nodeDrafts, setNodeDrafts] = useState<Record<string, NodeDraft>>({});
+  const draftKey = JSON.stringify([workflowId, node?.id]);
+  const setNodeDraft = (update: SetStateAction<NodeDraft | undefined>) => {
+    setNodeDrafts((previous) => {
+      const current: NodeDraft | undefined = previous[draftKey];
+      const next = typeof update === "function" ? update(current) : update;
+      if (next === current) return previous;
+      const drafts = { ...previous };
+      if (next) drafts[draftKey] = next;
+      else delete drafts[draftKey];
+      return drafts;
+    });
+  };
+
   const importDialog = activeSessionAction === "import" && (
     <ImportFromSessionModal wf={wf ?? undefined} onClose={closeSessionAction} onDone={setImportNotice} />
   );
@@ -252,14 +266,18 @@ export function StudioShell() {
       {state.tab === "design" &&
         (node ? (
           <NodeInspector
+            key={draftKey}
             wf={wf}
             node={node}
             status={nodeStatus[node.id]}
             stat={nodeStats[node.id]}
-            onSaved={() => {
-              void g.reloadWorkflows();
+            savedDraft={nodeDrafts[draftKey]}
+            setSavedDraft={setNodeDraft}
+            onSaved={async () => {
               void g.reloadWorkflowRuns();
+              await g.reloadWorkflows();
             }}
+            onConflict={() => void g.reloadWorkflows()}
           />
         ) : (
           <WorkflowPane key={`${wf.id}:${wf.version}`} wf={wf} />
