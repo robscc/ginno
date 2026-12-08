@@ -20,6 +20,8 @@ import { ModPaneHost } from "./ModPaneHost";
 import { McpAppPreviewPanel } from "./McpAppPreviewPanel";
 import { TodoPanel } from "./TodoPanel";
 import { TasksOverviewPanel } from "./TasksOverviewPanel";
+import { SessionWorkSection } from "./SessionWorkSection";
+import type { SessionWorkTarget } from "@/components/chat/sessionWork";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { MemoryPanel } from "./MemoryPanel";
@@ -32,7 +34,8 @@ import { NoticeInboxPanel } from "@/components/notice/NoticeInboxPanel";
 // user's order/visibility choice applies to both affordances at once.
 
 export function RightPanel({
-  width, maxWidth, fullWidth, visible, resizable, expanded, focusOnOpen, onExpand, onCollapse,
+  width, maxWidth, fullWidth, visible, resizable, expanded, focusOnOpen,
+  sessionWorkTarget, onSessionWorkReveal, onExpand, onCollapse,
 }: {
   width: number;
   maxWidth: number;
@@ -41,6 +44,8 @@ export function RightPanel({
   resizable: boolean;
   expanded: boolean;
   focusOnOpen: boolean;
+  sessionWorkTarget: SessionWorkTarget | null;
+  onSessionWorkReveal: (target: SessionWorkTarget) => void;
   onExpand?: () => void;
   onCollapse: () => void;
 }) {
@@ -106,7 +111,7 @@ export function RightPanel({
   const moreButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (focusOnOpen) closeButton.current?.focus();
+    if (focusOnOpen) closeButton.current?.focus({ preventScroll: true });
   }, [focusOnOpen]);
 
   // Start dragging from the width on screen. A resize imposed by the window
@@ -300,9 +305,14 @@ export function RightPanel({
             the other panels are plain vertical scrollers. */}
         <div id="right-panel-content" role="tabpanel" aria-labelledby={`right-panel-tab-${tab}`}
           className={tab === "code" || tab === "appPreview"
-            ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
+            ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}
+          style={tab === "running" ? { overflowAnchor: "none" } : undefined}>
           {tab === "todo" && <TodoPanel />}
-          {tab === "running" && <TasksOverviewPanel />}
+          {tab === "running" && <>
+            {g.activeSessionId && <SessionWorkSection key={g.activeSessionId} sessionId={g.activeSessionId}
+              reveal={sessionWorkTarget?.sessionId === g.activeSessionId ? sessionWorkTarget : null} onReveal={onSessionWorkReveal} />}
+            <TasksOverviewPanel />
+          </>}
           {tab === "workflow" && <WorkflowPanel />}
           {tab === "artifacts" && <ArtifactsPanel />}
           {tab === "memory" && <MemoryPanel />}

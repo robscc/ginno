@@ -605,6 +605,12 @@
       "lastwords-dismiss-failed": "Dismiss failed: {error}"
     },
     "planBoard": {
+      "sessionWork": "Session progress",
+      "viewProgress": "View progress",
+      "viewAttention": "View issues",
+      "attentionWaiting": "Waiting",
+      "attentionFailed": "{count} failed",
+      "itemDetails": "Details for {id}",
       "viewList": "List view",
       "viewDag": "Dependency graph view",
       "dagAria": "Task dependency graph: arrows point from upstream tasks to downstream tasks",

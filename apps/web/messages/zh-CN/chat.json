@@ -605,6 +605,12 @@
       "lastwords-dismiss-failed": "忽略失败：{error}"
     },
     "planBoard": {
+      "sessionWork": "会话进度",
+      "viewProgress": "查看进度",
+      "viewAttention": "查看待处理",
+      "attentionWaiting": "待确认",
+      "attentionFailed": "{count} 项失败",
+      "itemDetails": "{id} 的详情",
       "viewList": "清单视图",
       "viewDag": "依赖图视图",
       "dagAria": "任务依赖图：箭头从上游任务指向下游任务",

@@ -27,6 +27,7 @@ import { FileViewer } from "@/components/chat/FileViewer";
 import { NoticeHost, useNoticeNativeFallback } from "@/components/notice/NoticeHost";
 import { DevSwapCard } from "@/components/devswap/DevSwapCard";
 import { RightPanel } from "@/components/right/RightPanel";
+import type { SessionWorkTarget } from "@/components/chat/sessionWork";
 import { PanelResizer } from "@/components/workflow/studio/PanelResizer";
 import { SESSION_WIDTH_DEFAULT, useWorkspaceLayout } from "./useWorkspaceLayout";
 import { McpAppPreviewProvider } from "@/components/chat/mcpApps/McpAppPreviewContext";
@@ -282,6 +283,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const detailsToggleRef = useRef<HTMLButtonElement>(null);
+  const narrowChatRef = useRef<HTMLButtonElement>(null);
+  const [sessionWorkTarget, setSessionWorkTarget] = useState<SessionWorkTarget | null>(null);
+  const sessionWorkOrigin = useRef<{ sessionId: string; trigger: HTMLButtonElement } | null>(null);
   const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string } | null>(null);
   const openSession = useCallback((sid: string, messageId?: string) => {
     if (!sid) return;
@@ -609,13 +613,36 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     if (drawer) setDrawerOpen(true);
   }, [drawer, onWorkspace, rightPanelOpenRequest, single]);
 
+  const openSessionWork = (target: SessionWorkTarget, trigger: HTMLButtonElement) => {
+    sessionWorkOrigin.current = { sessionId: target.sessionId, trigger };
+    setSessionWorkTarget(target);
+    g.setRightTab("running", { manual: true });
+    setRightPanelOpen(true);
+  };
+  const completeSessionWorkReveal = useCallback((target: SessionWorkTarget) => {
+    setSessionWorkTarget((current) => current === target ? null : current);
+  }, []);
+  useEffect(() => {
+    setSessionWorkTarget((current) => current?.sessionId === g.activeSessionId ? current : null);
+    if (sessionWorkOrigin.current?.sessionId !== g.activeSessionId) sessionWorkOrigin.current = null;
+  }, [g.activeSessionId]);
+
   const closeRight = useCallback(() => {
     setDetailsExpanded(false);
+    setSessionWorkTarget(null);
     if (single) setNarrowPane("chat");
     else if (drawer) setDrawerOpen(false);
     else setRightPanelOpen(false);
-    detailsToggleRef.current?.focus();
-  }, [drawer, setRightPanelOpen, single]);
+    const origin = sessionWorkOrigin.current;
+    sessionWorkOrigin.current = null;
+    const restoreFocus = () => {
+      const trigger = origin?.sessionId === g.activeSessionId ? origin?.trigger : null;
+      const fallback = single ? narrowChatRef.current : detailsToggleRef.current;
+      (trigger?.getClientRects().length ? trigger : fallback)?.focus({ preventScroll: true });
+    };
+    // In single-pane and expanded mode the chat trigger is hidden until the commit.
+    requestAnimationFrame(restoreFocus);
+  }, [drawer, g.activeSessionId, setRightPanelOpen, single]);
   const toggleRight = useCallback(() => {
     if (showRight) closeRight();
     else if (single) setNarrowPane("details");
@@ -625,9 +652,12 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!onWorkspace || e.defaultPrevented) return;
-      if (e.key === "Escape" && drawer && showRight && !expanded) {
+      if (e.key === "Escape" && (drawer || single) && showRight && !expanded) {
         const right = document.getElementById("workspace-details");
-        if (e.target instanceof Node && right?.contains(e.target)) closeRight();
+        if (e.target instanceof Node && right?.contains(e.target)) {
+          e.preventDefault();
+          closeRight();
+        }
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === "\\") {
         e.preventDefault();
@@ -637,7 +667,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [closeRight, drawer, expanded, focused, onWorkspace, showRight, toggleRight]);
+  }, [closeRight, drawer, expanded, focused, onWorkspace, showRight, single, toggleRight]);
 
   // ⌘N → home (new session is created lazily on first send); ⌘K → session
   // search. Global on purpose: reachable from settings/kb/workflows too.
@@ -695,7 +725,11 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       {onWorkspace && <nav aria-label={t("workspacePane.label")}
         className="absolute inset-x-0 top-0 flex h-14 items-center gap-2 border-b border-line bg-panel px-2 sm:hidden">
         {(["sessions", "chat", "details"] as const).map((pane) => <button key={pane} type="button"
-          aria-pressed={narrowPane === pane} onClick={() => setNarrowPane(pane)}
+          ref={pane === "chat" ? narrowChatRef : undefined}
+          aria-pressed={narrowPane === pane} onClick={() => {
+            if (pane === "chat" && narrowPane === "details") closeRight();
+            else setNarrowPane(pane);
+          }}
           className="min-h-11 flex-1 rounded-lg px-2 text-sm text-muted aria-pressed:bg-card aria-pressed:text-txt">
           {t(`workspacePane.${pane}`)}
         </button>)}
@@ -892,6 +926,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                     onOpenGoal={() => setGoalSessionModal(true)}
                     delegated={delegated}
                     onSocketLive={setDelegatedConnected}
+                    onOpenSessionWork={openSessionWork}
                   />
                 </div>
                 <DelegatedPanel surface={delegated.surface} ownerTitle={session?.title ?? ""} onQuote={delegated.quote} />
@@ -914,7 +949,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 visible={showRight && onWorkspace}
                 resizable={!single && !drawer && !expanded}
                 expanded={expanded}
-                focusOnOpen={drawer && showRight && !expanded}
+                focusOnOpen={(drawer || single) && showRight && !expanded}
+                sessionWorkTarget={showRight ? sessionWorkTarget : null}
+                onSessionWorkReveal={completeSessionWorkReveal}
                 onExpand={single ? undefined : () => setDetailsExpanded((value) => !value)}
                 onCollapse={closeRight}
               />}

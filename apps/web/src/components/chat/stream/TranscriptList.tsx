@@ -182,7 +182,7 @@ export function TranscriptList({
     (last, m) => (m.role === "assistant" && !m.error ? m.id : last),
     null,
   );
-  // 委派状态 2026-10-13 上收为顶部 SubagentBoard（PlanBoard 同款）：转录流
+  // 委派状态 2026-10-13 由运行页签的 SubagentBoard 展示：转录流
   // 不再渲染 subagent_spawn 卡（组卡/单卡都不出）——清单模式的重复展示由此
   // 消除；结果卡/简报卡保留（职责不同）。
 
@@ -261,7 +261,7 @@ export function TranscriptList({
             />
             {/* 拆分方案卡片（P2）与子代理结果卡：与 context chips 同层——不是
                 任何一方的气泡，是事件驱动的系统行。subagent_spawn 卡已停渲染
-                （顶部 SubagentBoard 接管，见文件头注释）。 */}
+                （运行页签的 SubagentBoard 接管，见文件头注释）。 */}
             <div className="flex w-full max-w-[85%] flex-col gap-2">
               <IndependentEvents blocks={m.blocks} />
               {m.blocks

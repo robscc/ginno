@@ -1,48 +1,36 @@
-"""Packaged-UI e2e: 任务清单 DAG 依赖图视图（CLAUDE.md 红线：前端交互改动
-必须配 packaged UI 用例——vitest 守布局纯函数，这里守渲染层）。
-
-数据面走捷径：plan 快照直写 store 落盘路径（plans/<plan_id>.json，GET /plans
-每次读盘），不依赖 fake LLM 的工具调用行为——本用例验的是 PlanBoard/PlanDag
-的渲染与切换，不是建单链路（建单校验有 runtime 单测覆盖）。
-
-覆盖：
-1. 有 depends_on 的清单默认 DAG 视图：节点数/边数与快照一致（菱形 4 节点 4 边）
-2. 视图切换：DAG ↔ 清单，aria-pressed 与 DOM 形态同步
-3. 无依赖清单默认清单视图（DAG 退化无意义）
-4. hover 节点高亮依赖链（无关节点淡出 opacity < 1）
-5. 图、列表与浮层的状态文字一致，缩窄后仍可见
-"""
+"""Session progress and the existing running panel against static web export."""
 
 import time
 
 import pytest
 import test_packaged_ui_tasks_overview as smoke
+from langchain_core.messages import AIMessage, HumanMessage
+from playwright.sync_api import expect
+from test_packaged_ui_transcript_event_rows import (
+    app as app,
+    capture_socket,
+    open_session,
+    save_messages,
+    send_frame,
+    wait_for_session_socket,
+)
 
 from ginno_runtime import jsonx as json
 
 pytestmark = pytest.mark.e2e
 
-def _item(item_id: str, deps: list[str], status: str = "pending") -> dict:
+
+def _item(item_id: str, deps: list[str], status: str = "pending", **fields) -> dict:
     return {
         "item_id": item_id,
         "goal": f"goal of {item_id}",
-        "constraints": "",
-        "acceptance": "",
-        "agent_type": "",
-        "backend": "ginno",
-        "mode": "read-only",
         "depends_on": deps,
         "status": status,
-        "child_session_id": None,
-        "attempts": 0,
-        "result_summary": "",
-        "error": "",
-        "settled_at": None,
+        **fields,
     }
 
 
-def _plan(plan_id: str, sid: str, title: str, items: list[dict], status: str) -> dict:
-    now = time.time()
+def _plan(sid: str, plan_id: str, title: str, items: list[dict], status: str, created: float) -> dict:
     return {
         "plan_id": plan_id,
         "session_id": sid,
@@ -50,123 +38,217 @@ def _plan(plan_id: str, sid: str, title: str, items: list[dict], status: str) ->
         "title": title,
         "status": status,
         "version": 1,
-        "created": now,
-        "updated": now,
+        "created": created,
+        "updated": created,
         "author": "agent",
         "items": items,
     }
 
 
-def test_packaged_ui_plan_dag_view(tmp_path):
-    smoke._require_runtime()
-    from playwright.sync_api import expect, sync_playwright
+def _save_plan(tmp_path, plan):
+    plans = tmp_path / "projects" / "default" / "sessions" / plan["session_id"] / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    (plans / f'{plan["plan_id"]}.json').write_text(json.dumps(plan), encoding="utf-8")
 
-    port = smoke._free_port()
-    proc, log = smoke._spawn(tmp_path, port)
-    try:
-        smoke._wait_health(port)
-        sess = smoke._api(port, "POST", "/api/sessions", {
-            "project_slug": "default",
-            "workspace": str(tmp_path),
-            "title": "Plan DAG E2E",
-        })
-        sid = sess.get("session_id") or sess.get("id")
-        assert sid, sess
 
-        # 直写 plan 快照（store 落盘格式）：菱形依赖 + 无依赖对照。
-        plans_dir = tmp_path / "projects" / "default" / "sessions" / sid / "plans"
-        plans_dir.mkdir(parents=True, exist_ok=True)
-        diamond = _plan("pl_diamond", sid, "Diamond Plan", [
-            _item("it_a", [], "done"),
-            _item("it_b", ["it_a"], "failed"),
-            _item("it_c", ["it_a"], "running"),
-            _item("it_d", ["it_b", "it_c"]),
-        ], "pending_confirm")
-        flat = _plan("pl_flat", sid, "Flat Plan", [
-            _item("it_x", []),
-            _item("it_y", [], "stopped"),
-        ], "active")
-        (plans_dir / "pl_diamond.json").write_text(json.dumps(diamond), encoding="utf-8")
-        (plans_dir / "pl_flat.json").write_text(json.dumps(flat), encoding="utf-8")
+def _scroll_top(locator):
+    return locator.evaluate("el => el.scrollTop")
 
-        with sync_playwright() as pw:
-            browser, page = smoke._new_page(pw)
-            page.add_init_script(f"localStorage.setItem('ginno-last-session', {json.dumps(sid)})")
-            page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
-            expect(page.get_by_text("Diamond Plan", exact=True)).to_be_visible()
 
-            diamond = page.locator('[data-plan-id="pl_diamond"]')
-            flat = page.locator('[data-plan-id="pl_flat"]')
-            dag_btn = diamond.locator('button[title="Dependency graph view"]')
-            list_btn = diamond.locator('button[title="List view"]')
+@pytest.mark.parametrize("width", [390, 900, 1440], ids=["single-pane", "drawer", "inline"])
+def test_packaged_ui_plan_dag_view(app, tmp_path, width):
+    page, port, sid = app
+    other = smoke._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Other conversation",
+    })["id"]
+    now = time.time()
+    diamond = _plan(sid, "pl_diamond", "Diamond Plan", [
+        _item("it_a", [], "done"),
+        _item("it_b", ["it_a"], "failed", error="Dependency test failure"),
+        _item("it_c", ["it_a"], "running"),
+        _item("it_d", ["it_b", "it_c"]),
+    ], "pending_confirm", now - 1)
+    flat = _plan(sid, "pl_flat", "Flat Plan", [
+        _item(f"flat_{index}", [], "stopped" if index == 1 else "pending") for index in range(15)
+    ], "active", now)
+    other_plan = _plan(other, "pl_other", "Other Plan", [_item("other_item", [])], "active", now)
+    for plan in [diamond, flat, other_plan]:
+        _save_plan(tmp_path, plan)
+    save_messages(sid, [
+        msg
+        for i in range(20)
+        for msg in (HumanMessage(id=f"ask-{i}", content=f"Fixture question {i}"),
+                    AIMessage(id=f"answer-{i}", content=f"Fixture answer {i}\n\nMore transcript text."))
+    ])
 
-            # ── 1. 有依赖 → 默认 DAG：4 节点 4 边 ──
-            assert dag_btn.get_attribute("aria-pressed") == "true", (
-                "plan with depends_on should default to DAG view"
-            )
-            dag = diamond.locator('[role="img"][aria-label*="dependency graph" i]')
-            dag.wait_for(timeout=5000)
-            assert dag.locator("svg path[marker-end]").count() == 4, "diamond = 4 edges"
-            statuses = {"it_a": "Completed", "it_b": "Failed", "it_c": "Running", "it_d": "Blocked"}
-            for iid, status in statuses.items():
-                node = dag.locator(f'g[data-id="{iid}"]')
-                expect(node.get_by_text(iid, exact=True)).to_be_visible()
-                expect(node.get_by_text(status, exact=True)).to_be_visible()
+    page.set_viewport_size({"width": width, "height": 800})
+    page.add_init_script("""localStorage.setItem('ginno-right-panel', JSON.stringify({
+        open: false, hidden: ['running']
+    }))""")
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    transcript = page.locator("[data-chat-scroll]")
+    details_panel = page.locator('[data-workspace-pane="details"]')
+    running = page.locator("#right-panel-tab-running")
+    scroller = page.locator("#right-panel-content")
+    progress = page.get_by_test_id("session-progress")
+    trigger = progress.get_by_role("button", name="View issues")
+    expect(progress).to_contain_text("Diamond Plan")
+    expect(progress).to_contain_text("Waiting")
+    expect(progress).to_contain_text("1 failed")
+    expect(transcript.get_by_text("Fixture answer 19", exact=False)).to_be_visible()
+    assert not progress.evaluate("el => Boolean(el.closest('[data-chat-scroll]'))")
+    bar = progress.bounding_box()
+    chat = transcript.bounding_box()
+    assert bar["y"] + bar["height"] <= chat["y"]
+    expect(transcript.get_by_text("Fixture question 0", exact=True)).to_be_attached()
+    transcript.hover()
+    page.mouse.wheel(0, -380)
+    page.wait_for_function("""() => {
+        const el = document.querySelector('[data-chat-scroll]');
+        return el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop > 100;
+    }""")
 
-            # ── 2. 窄依赖图按容器缩放，状态标签留在节点内 ──
-            graph_selector = '[data-plan-id="pl_diamond"] [role="img"]'
-            narrow_style = page.add_style_tag(content=f"{graph_selector} {{ max-width: 310px; }}")
-            page.wait_for_function(
-                "selector => document.querySelector(`${selector} svg`).getBoundingClientRect().width <= 310",
-                arg=graph_selector,
-            )
-            for iid, status in statuses.items():
-                label = dag.locator(f'g[data-id="{iid}"]').get_by_text(status, exact=True)
-                expect(label).to_be_visible()
-                assert label.evaluate("""el => {
-                    const box = el.getBoundingClientRect();
-                    const node = el.closest('foreignObject').getBoundingClientRect();
-                    return box.left >= node.left && box.right <= node.right + 1;
-                }""")
-            assert dag.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-            narrow_style.evaluate("el => el.remove()")
+    # The hidden preference is handled by the same explicit tab activation as other deep links.
+    trigger.click()
+    expect(running).to_have_attribute("aria-selected", "true")
+    expect(page.locator(f'[data-session-work="{sid}"]')).to_be_visible()
+    card = page.locator('[data-plan-id="pl_diamond"]')
+    expect(card).to_be_in_viewport()
+    expect(card.get_by_role("button", name="Confirm (4 items)")).to_be_visible()
+    expect(page.get_by_test_id("tasks-overview-panel")).to_be_attached()
+    expect(page.locator('[data-plan-id="pl_other"]')).to_have_count(0)
+    expect(page.locator('[data-testid="tasks-overview-item-plan"][data-handle-id="pl_other"]')).to_be_attached()
 
-            # ── 3. hover：依赖链高亮（SVG g opacity）+ 原始字号浮层 ──
-            dag.get_by_text("it_b", exact=True).first.hover()
-            expect(dag.locator('g[data-id="it_c"]')).to_have_attribute("opacity", "0.22")
-            opacities = dag.evaluate(
-                """(el) => Array.from(el.querySelectorAll('g[data-id]'))
-                    .map(g => ({ id: g.getAttribute('data-id'), op: g.getAttribute('opacity') || '1' }))"""
-            )
-            dimmed = [o for o in opacities if float(o["op"]) < 0.9]
-            assert dimmed, f"hover it_b should dim unrelated nodes, got {opacities}"
-            tip = page.locator('[data-testid="plan-dag-tip"]')
-            expect(tip).to_contain_text("goal of it_b")
-            expect(tip.get_by_text("Failed", exact=True)).to_be_visible()
+    dag_btn = card.get_by_role("button", name="Dependency graph view")
+    list_btn = card.get_by_role("button", name="List view")
+    expect(dag_btn).to_have_attribute("aria-pressed", "true")
+    dag = card.get_by_test_id("plan-dag")
+    edges = dag.locator("path[data-from]").evaluate_all("edges => edges.map(e => [e.dataset.from, e.dataset.to])")
+    assert {tuple(edge) for edge in edges} == {("it_a", "it_b"), ("it_a", "it_c"), ("it_b", "it_d"), ("it_c", "it_d")}
+    assert dag.locator('[data-id="it_b"]').get_attribute("data-layer") == dag.locator('[data-id="it_c"]').get_attribute("data-layer")
+    statuses = {"it_a": "Completed", "it_b": "Failed", "it_c": "Running", "it_d": "Blocked"}
+    for item_id, status in statuses.items():
+        node = dag.locator(f'g[data-id="{item_id}"]')
+        label = node.get_by_text(status, exact=True)
+        expect(label).to_be_visible()
+        assert label.evaluate("""el => {
+            const label = el.getBoundingClientRect();
+            const node = el.closest('foreignObject').getBoundingClientRect();
+            return label.left >= node.left && label.right <= node.right + 1;
+        }""")
+    assert dag.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
 
-            # ── 4. 切清单视图：行 + ⇐ 依赖徽标 ──
-            list_btn.click()
-            expect(list_btn).to_have_attribute("aria-pressed", "true")
-            for iid, status in statuses.items():
-                row = diamond.get_by_role("button").filter(has_text=iid)
-                expect(row.get_by_text(status, exact=True)).to_be_visible()
-            assert diamond.locator('[role="img"][aria-label*="dependency graph" i]').count() == 0
-            assert diamond.get_by_text("⇐", exact=False).count() >= 3, "list rows keep ⇐ badges"
+    node = dag.get_by_role("button", name="it_b, goal of it_b, Failed")
+    node.hover()
+    expect(dag.locator('g[data-id="it_c"]')).to_have_attribute("opacity", "0.22")
+    expect(card.get_by_test_id("plan-dag-tip")).to_contain_text("goal of it_b")
+    node.focus()
+    right_before = _scroll_top(scroller)
+    chat_before = _scroll_top(transcript)
+    node.press("Enter")
+    item_details = card.get_by_test_id("plan-item-details")
+    expect(item_details).to_contain_text("Dependency test failure")
+    expect(node).to_be_focused()
+    assert _scroll_top(scroller) == right_before
+    assert _scroll_top(transcript) == chat_before
+    node.press("Space")
+    expect(item_details).to_have_count(0)
+    expect(node).to_be_focused()
+    assert _scroll_top(scroller) == right_before
 
-            # ── 5. 切回 DAG ──
-            dag_btn.click()
-            expect(dag).to_be_visible()
+    list_btn.click()
+    expect(list_btn).to_have_attribute("aria-pressed", "true")
+    expect(dag).to_have_count(0)
+    for item_id, status in statuses.items():
+        expect(card.get_by_role("button", name=f"{item_id} ", exact=False).get_by_text(status, exact=True)).to_be_visible()
+    row = card.get_by_role("button", name="it_d Blocked", exact=False)
+    row.click()
+    expect(item_details).to_contain_text("Depends on: it_b, it_c")
+    right_before = _scroll_top(scroller)
+    chat_before = _scroll_top(transcript)
+    diamond["version"] += 1
+    diamond["updated"] = now + 1
+    diamond["items"][2]["status"] = "done"
+    send_frame(page, sid, "plan.updated", plan=diamond)
+    expect(card.get_by_role("button", name="it_c Completed", exact=False)).to_be_visible()
+    expect(row).to_be_focused()
+    expect(item_details).to_contain_text("Depends on: it_b, it_c")
+    assert _scroll_top(scroller) == right_before
+    assert _scroll_top(transcript) == chat_before
+    dag_btn.click()
+    expect(dag).to_be_visible()
+    expect(page.locator('[data-plan-id="pl_flat"]').get_by_role("button", name="List view")).to_have_attribute("aria-pressed", "true")
 
-            # ── 6. 无依赖清单默认清单视图 ──
-            assert flat.count() >= 1
-            flat_list = flat.locator('button[title="List view"]')
-            assert flat_list.get_attribute("aria-pressed") == "true", (
-                "plan without depends_on should default to list view"
-            )
+    if width < 1440:
+        page.keyboard.press("Escape")
+        expect(details_panel).to_be_hidden()
+        expect(trigger).to_be_focused()
+        trigger.click()
+        if width == 390:
+            page.get_by_role("navigation", name="Workspace panels").get_by_role("button", name="Chat").click()
+        else:
+            details_panel.get_by_role("button", name="Collapse panel", exact=True).click()
+        expect(trigger).to_be_focused()
+        trigger.click()
 
-            expect(flat.get_by_role("button").filter(has_text="it_x").get_by_text("Pending", exact=True)).to_be_visible()
-            expect(flat.get_by_role("button").filter(has_text="it_y").get_by_text("Stopped", exact=True)).to_be_visible()
+    # Switching sessions replaces scoped plans and selection. Global task groups still include both sessions.
+    page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
+    if width == 390:
+        expect(details_panel).to_be_hidden()
+        page.get_by_test_id("session-progress").get_by_role("button", name="View progress").click()
+    expect(page.locator(f'[data-session-work="{other}"]')).to_be_visible()
+    expect(card).to_have_count(0)
+    expect(page.locator('[data-plan-id="pl_other"]')).to_be_visible()
+    expect(page.locator('[data-testid="tasks-overview-item-plan"][data-handle-id="pl_flat"]')).to_be_attached()
+    page.evaluate("sid => window.__ginnoOpenSession(sid)", sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    if width == 390:
+        trigger.click()
+    expect(card).to_be_visible()
 
-            browser.close()
-    finally:
-        smoke._stop(proc, log)
+    # Terminal plans remain in the existing running area and release the chat row.
+    if width < 1440:
+        details_panel.get_by_role("button", name="Collapse panel", exact=True).click()
+    expect(trigger).to_be_visible()
+    active_height = transcript.bounding_box()["height"]
+    progress_space = progress.evaluate("el => el.getBoundingClientRect().height + parseFloat(getComputedStyle(el).marginBottom)")
+    for plan in [diamond, flat]:
+        plan["version"] += 1
+        plan["status"] = "completed"
+        _save_plan(tmp_path, plan)
+        send_frame(page, sid, "plan.updated", plan=plan)
+    expect(progress).to_have_count(0)
+    assert transcript.bounding_box()["height"] == active_height + progress_space
+    if width == 390:
+        page.get_by_role("navigation", name="Workspace panels").get_by_role("button", name="Details").click()
+    elif width == 900:
+        page.get_by_role("button", name="Toggle details panel").click()
+    expect(card).to_contain_text("Completed")
+
+
+def test_packaged_ui_session_progress_opens_independent_delegation(app, tmp_path):
+    page, port, sid = app
+    child = smoke._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Delegation target",
+    })["id"]
+    page.set_viewport_size({"width": 390, "height": 800})
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    progress = page.get_by_test_id("session-progress")
+    expect(progress).to_have_count(0)
+    send_frame(page, sid, "subagent.spawned", session_id=child, parent_session_id=sid,
+               type="delegation", goal="Delegated QA")
+    expect(progress.get_by_role("button", name="View progress")).to_be_visible()
+    send_frame(page, sid, "subagent.status", session_id=child, parent_session_id=sid, status="failed", error="Test")
+    expect(progress).to_contain_text("1 failed")
+    progress.get_by_role("button", name="View issues").click()
+    subagents = page.locator("[data-session-subagents]")
+    child_button = subagents.get_by_role("button", name="Delegated QA")
+    expect(child_button).to_be_in_viewport()
+    child_button.click()
+    expect(page.locator(f'[data-session-work="{sid}"]')).to_have_count(0)
+    page.get_by_role("navigation", name="Workspace panels").get_by_role("button", name="Chat").click()
+    expect(page.get_by_role("heading", name="Delegation target")).to_be_visible()

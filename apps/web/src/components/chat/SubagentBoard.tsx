@@ -1,10 +1,10 @@
 "use client";
 
-// SubagentBoard — 顶部常驻委派板（PlanBoard 同款模式，2026-10-13 用户定稿）。
+// SubagentBoard — 运行页签中的会话委派状态。
 //
 // 原先转录流里的「已委派 N 个子代理」组卡（SubagentGroupCard）是 live-only
 // （不进历史持久化，重载即消失），且在清单模式下与 PlanBoard 重复展示同一
-// 批子代理。处置：委派状态整体上收为本顶部板——
+// 批子代理。处置：委派状态整体上收为本板——
 // * 数据与侧栏子会话行同源（sessions + subagent.spawned/status 事件 upsert），
 //   重载不丢（相对组卡的净收益）；
 // * 清单条目的子代理（child_session_id 被任一 plan item 引用）从本板排除——
@@ -12,7 +12,7 @@
 // * 转录流里的 subagent_spawn 卡片随之停渲染（结果卡/简报卡保留，职责不同）。
 // 三档分节 + 鸭子状态点沿用组卡收纳方案（运行中/失败默认展开，成功默认收起）。
 
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -24,6 +24,7 @@ import {
   subagentStatusMeta,
   useStatusLabel,
 } from "@/components/chat/blocks/types";
+import { sessionSubagents, type SessionWorkTarget } from "./sessionWork";
 import { DuckStatusIcon } from "@/components/chat/blocks/duckStatus";
 
 function subagentElapsed(sinceSec: number): string {
@@ -33,7 +34,7 @@ function subagentElapsed(sinceSec: number): string {
   return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`;
 }
 
-export function SubagentBoard({ sessionId }: { sessionId: string }) {
+export function SubagentBoard({ sessionId, reveal }: { sessionId: string; reveal: SessionWorkTarget | null }) {
   const g = useGinno();
   const router = useRouter();
   const t = useTranslations("chat");
@@ -42,29 +43,13 @@ export function SubagentBoard({ sessionId }: { sessionId: string }) {
   const [collapsed, setCollapsed] = useState<boolean | null>(null);
   const [bucketOpen, setBucketOpen] = useState<Record<string, boolean>>({});
 
-  // 清单条目引用的子会话：PlanBoard 的展示面，本板排除。
-  const planChildren = useMemo(() => {
-    const ids = new Set<string>();
-    for (const p of g.plansBySession[sessionId] ?? []) {
-      for (const it of p.items) {
-        if (it.child_session_id) ids.add(it.child_session_id);
-      }
-    }
-    return ids;
-  }, [g.plansBySession, sessionId]);
-
   const children = useMemo(
-    () =>
-      g.sessions
-        .filter(
-          (s) =>
-            (s.type === "subagent" || s.type === "delegation") &&
-            s.parent_session_id === sessionId &&
-            !planChildren.has(s.id),
-        )
-        .sort((a, b) => (b.created ?? 0) - (a.created ?? 0)),
-    [g.sessions, sessionId, planChildren],
+    () => sessionSubagents(g.sessions, sessionId, g.plansBySession[sessionId] ?? []),
+    [g.sessions, g.plansBySession, sessionId],
   );
+  useLayoutEffect(() => {
+    if (reveal) setCollapsed(false);
+  }, [reveal]);
   if (children.length === 0) return null;
 
   const bucketOf = (s: (typeof children)[number]) => subagentSessionBucket(s);
@@ -83,10 +68,11 @@ export function SubagentBoard({ sessionId }: { sessionId: string }) {
   };
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-line bg-card/60 px-3 py-2 text-xs">
+    <div data-session-subagents className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-line bg-card/60 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         <button
           onClick={() => setCollapsed(!fold)}
+          aria-expanded={!fold}
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           title={fold ? t("planBoard.expand") : t("planBoard.collapse")}
         >
@@ -113,6 +99,7 @@ export function SubagentBoard({ sessionId }: { sessionId: string }) {
               <div key={bucket} className="border-t border-line/40 first:border-t-0">
                 <button
                   onClick={() => setBucketOpen((m) => ({ ...m, [bucket]: !open }))}
+                  aria-expanded={open}
                   className="flex w-full items-center gap-1.5 py-1 text-[10px] text-faint transition-colors hover:text-muted"
                   title={statusLabel(bucket)}
                 >
@@ -131,7 +118,7 @@ export function SubagentBoard({ sessionId }: { sessionId: string }) {
                         c.type === "delegation"
                           ? c.stop_reason === "error" || c.stop_reason === "timeout"
                             ? "failed"
-                            : c.stop_reason
+                            : c.stop_reason && c.stop_reason !== "running"
                               ? "done"
                               : "running"
                           : sub?.status ?? "running";
