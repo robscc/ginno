@@ -296,10 +296,27 @@
     "pane": {
       "dataflowCheck": "数据流检查 {count}",
       "dataflowPassed": "数据流检查通过",
-      "dryRunTitle": "零成本试运行：不保存、不执行、不调用 LLM",
-      "fillFirst": "运行前请先填写：{list}（也可以直接运行；空值是合法输入）",
-      "runParams": "运行参数",
+      "staticCheck": "仅做静态检查",
+      "dryRunTitle": "校验工作流，不创建运行记录，也不执行节点。",
+      "staticPassed": "静态检查通过 · {count} 个节点",
+      "staticFailed": "静态检查未通过",
       "canvasNote": "点击画布上的节点编辑其参数（每次保存 = 一个新版本）。结构性变更请走「开发会话」或「从会话导入」。"
+    },
+    "runConfirm": {
+      "open": "检查并运行",
+      "title": "确认工作流运行",
+      "version": "{name} · v{version}",
+      "checking": "正在检查运行输入…",
+      "missing": "缺少必填输入：{list}",
+      "effective": "有效参数",
+      "invalidJson": "请输入有效的 JSON，才能预览更新后的参数。",
+      "stale": "工作流已更新。请关闭并重新打开确认面板，查看当前版本。",
+      "previewFailed": "无法检查运行输入。",
+      "startFailed": "无法确认运行是否已启动。请先查看运行列表。",
+      "cancel": "取消",
+      "retry": "重新检查",
+      "confirm": "确认运行",
+      "starting": "正在启动…"
     },
     "canvas": {
       "empty": "该工作流还没有节点",

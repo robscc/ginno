@@ -40,6 +40,7 @@ from ..server_shared import (
     _push_run_event,
     _push_session_event,
 )
+from ..schedule_store import missing_required_inputs
 from ..session_meta import _session_slug
 from ..todos import sync_ledger
 from ..workflows import dsl as wf_dsl  # noqa: F401  (kept: _base consumers)
@@ -488,6 +489,31 @@ async def synthesis_replay_endpoint(synthesis_id: str, data: dict | None = None)
     }
 
 
+def _run_confirmation(wf: dict, expected_version: object, override: object) -> dict:
+    if not isinstance(expected_version, int) or isinstance(expected_version, bool):
+        raise HTTPException(status_code=400, detail="expected_version must be an integer")
+    if wf["version"] != expected_version:
+        raise HTTPException(status_code=409, detail="workflow version changed")
+    if not isinstance(override, dict):
+        raise HTTPException(status_code=400, detail="context_override must be an object")
+    context = wf["dsl"].get("context") or {}
+    effective = {**(context.get("initial") or {}), **override}
+    return {
+        "version": wf["version"],
+        "effective_parameters": effective,
+        "missing_inputs": missing_required_inputs(context.get("schema"), effective, None),
+    }
+
+
+@router.post("/api/workflows/{workflow_id}/run-preview")
+async def preview_workflow_run_endpoint(workflow_id: str, data: dict) -> dict:
+    """Resolve a Studio run's version and inputs without creating a run."""
+    wf = wf_store.get_def(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    return _run_confirmation(wf, data.get("expected_version"), data.get("context_override", {}))
+
+
 @router.post("/api/workflow_runs")
 async def create_workflow_run_endpoint(data: dict) -> dict:
     """Trigger a workflow run: creates the run (bound to a session for in-chat
@@ -502,6 +528,11 @@ async def create_workflow_run_endpoint(data: dict) -> dict:
     session_id = data.get("session_id")
     present_in = data.get("present_in_session_id") or session_id
     override = data.get("context_override")
+    if "expected_version" in data:
+        confirmation = _run_confirmation(wf, data["expected_version"], override)
+        if confirmation["missing_inputs"]:
+            raise HTTPException(status_code=422, detail={"ok": False, "missing_inputs": confirmation["missing_inputs"]})
+        override = confirmation["effective_parameters"]
     sup_override = data.get("supervisor_override")
     if sup_override is not None and not isinstance(sup_override, dict):
         raise HTTPException(status_code=400, detail="supervisor_override must be an object")
