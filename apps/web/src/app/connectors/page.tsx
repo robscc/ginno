@@ -15,6 +15,7 @@ import type {
   ConnectorRuntimeStatus,
   PushedPage,
 } from "@/lib/runtime";
+import { DelegatedConnector } from "@/components/connectors/DelegatedConnector";
 import { ConnectorDetail } from "@/components/connectors/ConnectorDetail";
 import {
   connectorDesc,
@@ -464,8 +465,6 @@ export default function ConnectorsPage() {
         <div className="flex items-center gap-2 py-10 text-sm text-faint">
           <Loader2 className="h-4 w-4 animate-spin" /> {tConn("loading")}
         </div>
-      ) : connectors.length === 0 ? (
-        <div className="py-10 text-sm text-faint">{tConn("empty")}</div>
       ) : (
         <div className="space-y-8">
           <section>
@@ -474,15 +473,14 @@ export default function ConnectorsPage() {
                 {tConn("section.integrations")}
               </h2>
               <span className="text-[11px] text-faint">
-                {tConn("section.count", { count: builtin.length })}
+                {tConn("section.count", { count: builtin.length + 1 })}
               </span>
             </div>
             <p className="mb-3 text-[11.5px] text-faint">{tConn("section.integrationsSub")}</p>
-            {builtin.length ? (
-              <div className="space-y-2.5">{builtin.map(renderCard)}</div>
-            ) : (
-              <p className="text-xs text-faint">{tConn("section.builtinEmpty")}</p>
-            )}
+            <div className="space-y-2.5">
+              {builtin.map(renderCard)}
+              <DelegatedConnector />
+            </div>
           </section>
 
           <section>
