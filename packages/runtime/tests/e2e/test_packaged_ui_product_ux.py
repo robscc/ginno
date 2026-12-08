@@ -295,6 +295,86 @@ def test_workflow_create_and_delete(app):
 
 
 @pytest.mark.parametrize('width', [390, 1440])
+def test_workflow_studio_responsive_actions(app, width):
+    from playwright.sync_api import expect
+
+    page, port, base = app
+    page.set_viewport_size({'width': width, 'height': 720})
+    nodes = [{'id': 'step', 'type': 'step', 'agent': 'dev', 'goal': 'Reply with OK'}]
+    dsl = {'entry': 'step', 'nodes': nodes, 'edges': []}
+    ids = {}
+    long_name = 'Studio B ' + 'Long workflow name ' * 8
+    for name in ('Studio A', long_name):
+        ids[name] = smoke._api(port, 'POST', '/api/workflows', {
+            'name': name, 'dsl': dsl,
+        })['workflow']['id']
+    page.goto(f"{base}/workflows#wf={ids['Studio A']}&tab=design")
+    main = page.get_by_role('main')
+    run = main.get_by_title('Run this workflow', exact=True)
+    expect(run).to_be_visible()
+
+    def assert_run_in_viewport():
+        box = run.bounding_box()
+        assert box and 0 <= box['x'] < box['x'] + box['width'] <= width, box
+        assert 0 <= box['y'] < box['y'] + box['height'] <= 720, box
+        assert main.evaluate('el => el.scrollWidth === el.clientWidth')
+
+    assert_run_in_viewport()
+    selector = main.get_by_role('combobox', name='Workflows', exact=True)
+    more = main.get_by_role('button', name='More actions', exact=True)
+    if width == 390:
+        expect(main.get_by_placeholder('Search workflows…')).to_be_hidden()
+        expect(main.get_by_role('separator', name='Resize left rail')).to_be_hidden()
+        expect(selector.get_by_role('option', name='Studio A')).to_be_attached()
+        selector.focus()
+        selector.select_option(label=long_name)
+        expect(selector).to_be_focused()
+        more.press('ArrowDown')
+        expect(main.get_by_role('menuitem', name='Dev session')).to_be_focused()
+        page.keyboard.press('ArrowDown')
+        expect(main.get_by_role('menuitem', name='Import from session')).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(more).to_be_focused()
+        expect(more).to_have_attribute('aria-expanded', 'false')
+    else:
+        expect(selector).to_be_hidden()
+        expect(more).to_be_hidden()
+        expect(main.get_by_role('separator', name='Resize left rail')).to_be_visible()
+        expect(main.get_by_role('separator', name='Resize inspector')).to_be_visible()
+        main.get_by_placeholder('Search workflows…').fill('Studio B')
+        main.get_by_role('button', name=re.compile('Studio B')).click()
+
+    page.wait_for_function("id => new URLSearchParams(location.hash.slice(1)).get('wf') === id", arg=ids[long_name])
+    assert_run_in_viewport()
+    for action in ('Dev session', 'Import from session'):
+        if width == 390:
+            more.click()
+            main.get_by_role('menuitem', name=action, exact=True).click()
+            return_target = more
+        else:
+            return_target = main.get_by_role('button', name=action, exact=True)
+            return_target.press('Enter')
+        dialog = main.get_by_role('dialog', name=re.compile(f'^{action}'))
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_role('button', name=re.compile('^Close'))).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(dialog).to_be_hidden()
+        expect(return_target).to_be_focused()
+
+    posts = []
+    page.on('request', lambda req: posts.append(req.post_data_json)
+            if req.method == 'POST' and req.url == base + '/api/workflow_runs' else None)
+    with page.expect_response(lambda res: res.request.method == 'POST' and res.url == base + '/api/workflow_runs') as response:
+        run.click()
+    result = response.value.json()
+    assert response.value.ok and result['ok']
+    run_id = result['run']['id']
+    page.wait_for_function("id => new URLSearchParams(location.hash.slice(1)).get('run') === id", arg=run_id)
+    assert posts == [{'workflow_id': ids[long_name]}]
+    assert smoke._api(port, 'GET', f'/api/workflow_runs/{run_id}')['run']['workflow_id'] == ids[long_name]
+
+
+@pytest.mark.parametrize('width', [390, 1440])
 def test_workflow_studio_isolates_run_selection(app, width):
     from time import monotonic
     from urllib.parse import parse_qs, urlsplit
@@ -363,7 +443,15 @@ def test_workflow_studio_isolates_run_selection(app, width):
     abort = page.get_by_role('button', name='Abort', exact=True)
     expect(abort).to_be_visible()
 
-    page.get_by_role('button', name='Audit B').click()
+    selector = page.get_by_role('combobox', name='Workflows', exact=True)
+
+    def select_workflow(label):
+        if width == 390:
+            selector.select_option(label=label)
+        else:
+            page.get_by_role('button', name=label).click()
+
+    select_workflow('Audit B')
     first_b = take(list_requests['audit-b'])
     page.get_by_role('button', name='Run', exact=True).first.click()
     # Give the automatic selection effect a completed React commit while B is pending.
@@ -379,7 +467,7 @@ def test_workflow_studio_isolates_run_selection(app, width):
     expect(page.get_by_role('status').filter(has_text='Could not load workflow runs.')).to_be_visible()
     page.get_by_role('button', name='Retry', exact=True).click()
     stale_b = take(list_requests['audit-b'])
-    page.get_by_role('button', name='Audit A').click()
+    select_workflow('Audit A')
     stale_a = take(list_requests['audit-a'])
     # A hash with no run resets the prior run. Resolve the newest request first.
     page.evaluate("location.hash = 'wf=audit-b&tab=run'")

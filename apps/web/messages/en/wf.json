@@ -203,6 +203,7 @@
       "noMatch": "no match"
     },
     "studio": {
+      "moreActions": "More actions",
       "loadingRun": "Loading run details…",
       "unavailableRun": "This run is unavailable for this workflow.",
       "tabDesign": "Design",
@@ -226,6 +227,7 @@
       "close": "Close"
     },
     "rail": {
+      "workflows": "Workflows",
       "title": "Studio",
       "count": "{count} workflows",
       "searchPlaceholder": "Search workflows…",

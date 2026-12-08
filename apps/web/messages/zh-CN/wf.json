@@ -203,6 +203,7 @@
       "noMatch": "未命中"
     },
     "studio": {
+      "moreActions": "更多操作",
       "loadingRun": "正在加载运行详情…",
       "unavailableRun": "此运行在当前工作流中不可用。",
       "tabDesign": "设计",
@@ -226,6 +227,7 @@
       "close": "关闭"
     },
     "rail": {
+      "workflows": "工作流",
       "title": "Studio",
       "count": "{count} 个工作流",
       "searchPlaceholder": "搜索工作流…",
