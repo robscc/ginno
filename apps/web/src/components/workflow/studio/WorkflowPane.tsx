@@ -1,25 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, FlaskConical, Loader2, ShieldAlert, X } from "lucide-react";
+import { Check, FlaskConical, Loader2, ShieldAlert, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
 import type { WorkflowDef } from "@/lib/types";
-import { ContextEditor } from "../ContextEditor";
 
-/** Right pane of the 设计 view when no node is selected: what the recipe is,
- *  what the linter says, and what it will run with. */
-export function WorkflowPane({
-  wf,
-  ctxOverride,
-  onCtxChange,
-  unfilled,
-}: {
-  wf: WorkflowDef;
-  ctxOverride: Record<string, unknown>;
-  onCtxChange: (ctx: Record<string, unknown>) => void;
-  unfilled: string[];
-}) {
+/** Right pane of the design view when no node is selected. */
+export function WorkflowPane({ wf }: { wf: WorkflowDef }) {
   const [doctor, setDoctor] = useState<{
     errors: Array<{ rule: string; node_id?: string; message: string }>;
     warnings: Array<{ rule: string; node_id?: string; message: string }>;
@@ -32,7 +20,6 @@ export function WorkflowPane({
   const t = useTranslations("wf.pane");
   const tCommon = useTranslations("wf.common");
   const tRail = useTranslations("wf.rail");
-  const tInspector = useTranslations("wf.inspector");
 
   useEffect(() => {
     let alive = true;
@@ -114,7 +101,7 @@ export function WorkflowPane({
             className="btn-press flex items-center gap-1 rounded border border-line2 px-1.5 py-0.5 text-[10px] text-muted hover:text-txt disabled:opacity-50"
           >
             {dry.busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <FlaskConical className="h-3 w-3" />}
-            {tInspector("dryRun")}
+            {t("staticCheck")}
           </button>
         )}
       </div>
@@ -149,7 +136,7 @@ export function WorkflowPane({
               <div className="flex items-center gap-1.5">
                 <Check className="h-3.5 w-3.5" />
                 <span>
-                  {tCommon("dryPassed", { count: dry.result.node_count ?? 0 })}
+                  {t("staticPassed", { count: dry.result.node_count ?? 0 })}
                 </span>
                 <button
                   onClick={() => setDry({ busy: false, result: null })}
@@ -176,7 +163,7 @@ export function WorkflowPane({
             <>
               <div className="flex items-center gap-1.5">
                 <X className="h-3.5 w-3.5" />
-                <span>{tCommon("dryFailed")}</span>
+                <span>{t("staticFailed")}</span>
                 <button
                   onClick={() => setDry({ busy: false, result: null })}
                   className="ml-auto text-[10px] opacity-70 hover:opacity-100"
@@ -195,20 +182,6 @@ export function WorkflowPane({
           )}
         </div>
       )}
-
-      {unfilled.length > 0 && (
-        <div className="flex items-start gap-1.5 rounded-md border border-yellow/40 bg-yellow/[0.06] px-2 py-1.5 text-[11px] text-yellow">
-          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-          <span className="selectable">
-            {t("fillFirst", { list: unfilled.join(", ") })}
-          </span>
-        </div>
-      )}
-
-      <div>
-        <div className="mb-1.5 text-[11.5px] font-semibold text-txt">{t("runParams")}</div>
-        <ContextEditor dsl={wf.dsl as never} onChange={onCtxChange} />
-      </div>
 
       <div className="rounded-lg border border-dashed border-line2 px-2.5 py-2 text-[10.5px] text-faint">
         {t("canvasNote")}

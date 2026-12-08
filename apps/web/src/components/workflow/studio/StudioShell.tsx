@@ -12,6 +12,7 @@ import { StudioSessionActions, type StudioSessionAction } from "./StudioSessionA
 import { StudioLeftRail } from "./StudioLeftRail";
 import { NodeInspector } from "./NodeInspector";
 import { WorkflowPane } from "./WorkflowPane";
+import { RunConfirmation } from "./RunConfirmation";
 import { RunObserver } from "./RunObserver";
 import { RunListColumn } from "./RunListColumn";
 import { RunMiniDag } from "./RunMiniDag";
@@ -58,9 +59,8 @@ export function StudioShell() {
   const studio = useStudioState();
   const { state } = studio;
   const t = useTranslations("wf.studio");
-  const tCommon = useTranslations("wf.common");
+  const tConfirm = useTranslations("wf.runConfirm");
   const tRail = useTranslations("wf.rail");
-  const tInspector = useTranslations("wf.inspector");
 
   const workflows = g.workflows;
   const wf = workflows.find((w) => w.id === state.wfId) ?? null;
@@ -162,7 +162,7 @@ export function StudioShell() {
   }, [state.tab, state.runId, runs, runsLoading, workflowId, selectRun]);
 
   const fb = useTriggerFeedback();
-  const [triggerErr, setTriggerErr] = useState<string | null>(null);
+  const [runTarget, setRunTarget] = useState<typeof wf>(null);
   const [asideOpen, setAsideOpen] = useState(false);
   // DAG panel height: persisted, drag to grow. >150px renders the REAL
   // zoomable canvas (设计一致：滚轮缩放/平移/适配)；default 170 opens there;
@@ -176,46 +176,9 @@ export function StudioShell() {
   const [inspW, setInspW] = usePanelWidth("ginno:studio-insp-w", ASIDE.def, ASIDE.min, ASIDE.max);
   const [runListW, setRunListW] = usePanelWidth("ginno:studio-runlist-w", RUNLIST.def, RUNLIST.min, RUNLIST.max);
 
-  const unfilled = useMemo(() => {
-    const keys = new Set<string>();
-    try {
-      for (const m of JSON.stringify(wf?.dsl ?? {}).matchAll(/\{\{\s*context\.([a-zA-Z0-9_]+)\s*\}\}/g)) {
-        keys.add(m[1]);
-      }
-    } catch {
-      return [] as string[];
-    }
-    const initial =
-      ((wf?.dsl as { context?: { initial?: Record<string, unknown> } } | undefined)?.context?.initial) || {};
-    const empty = (v: unknown) => v === undefined || v === null || v === "";
-    return [...keys].filter((k) => empty(state.ctxOverride[k]) && empty(initial[k]));
-  }, [wf?.dsl, state.ctxOverride]);
-
-  const trigger = async () => {
-    if (!wf) return;
-    fb.start();
-    setTriggerErr(null);
-    try {
-      const r = await api.triggerWorkflowRun(
-        wf.id,
-        Object.keys(state.ctxOverride).length ? state.ctxOverride : undefined,
-      );
-      const body = r as { ok?: boolean; run?: WorkflowRun; detail?: string };
-      if (body.ok && body.run?.workflow_id === wf.id) {
-        fb.succeed();
-        selectRun(wf.id, body.run.id, { openTab: true });
-        reloadRuns();
-      } else {
-        const msg = body.detail || tCommon("triggerFailed");
-        setTriggerErr(msg);
-        fb.fail(msg);
-      }
-    } catch {
-      const msg = tCommon("runtimeUnreachable");
-      setTriggerErr(msg);
-      fb.fail(msg);
-    }
-  };
+  useEffect(() => {
+    setRunTarget((target) => target?.id === workflowId ? target : null);
+  }, [workflowId]);
 
   const [sessionAction, setSessionAction] = useState<StudioSessionAction | null>(null);
   const actionTrigger = useRef<HTMLButtonElement | null>(null);
@@ -243,7 +206,6 @@ export function StudioShell() {
     );
   }
 
-  const busy = fb.phase === "busy";
 
   // Below xl the app's own sidebar + rail leave the centre too narrow for a
   // third column, so the inspector becomes an overlay drawer there.
@@ -273,12 +235,7 @@ export function StudioShell() {
             }}
           />
         ) : (
-          <WorkflowPane
-            wf={wf}
-            ctxOverride={state.ctxOverride}
-            onCtxChange={studio.setCtx}
-            unfilled={unfilled}
-          />
+          <WorkflowPane key={`${wf.id}:${wf.version}`} wf={wf} />
         ))}
       {(state.tab === "run" || state.tab === "sup") && (
         (runPlaceholder ?? <RunRightPane key={run?.id} run={run} events={events} onChanged={reloadRuns} />)
@@ -384,30 +341,15 @@ export function StudioShell() {
               setSessionAction(action);
             }} />
             <button
-              onClick={() => void trigger()}
-              disabled={busy}
-              title={
-                unfilled.length
-                  ? tInspector("unfilledTitle", { count: unfilled.length, list: unfilled.join(", ") })
-                  : tInspector("runTitle")
-              }
-              className={`btn-press flex items-center gap-1.5 rounded-md px-3 py-1 text-[11.5px] font-medium disabled:opacity-50 max-lg:min-h-11 ${
-                unfilled.length
-                  ? "border border-yellow/60 bg-yellow/10 text-yellow hover:bg-yellow/20"
-                  : "bg-violet text-white hover:opacity-90"
-              } ${fb.animClass}`}
+              onClick={() => setRunTarget(wf)}
+              className={`btn-press flex items-center gap-1.5 rounded-md bg-violet px-3 py-1 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 max-lg:min-h-11 ${fb.animClass}`}
             >
-              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-              {busy ? tInspector("running") : tInspector("run")}
+              <Play className="h-3 w-3" />
+              {tConfirm("open")}
             </button>
           </div>
         </div>
 
-        {triggerErr && (
-          <div className="selectable border-b border-red/30 bg-red/[0.06] px-3 py-1.5 text-[11px] text-red">
-            {triggerErr}
-          </div>
-        )}
         {importNotice && (
           <div className="border-b border-green/30 bg-green/[0.06] px-3 py-1.5 text-[11px] text-green">
             {importNotice}
@@ -539,6 +481,22 @@ export function StudioShell() {
             </div>
           )}
 
+          {runTarget && runTarget.id === wf.id && (
+            <RunConfirmation
+              workflow={runTarget}
+              onClose={() => setRunTarget(null)}
+              onRefresh={() => {
+                void g.reloadWorkflows();
+                reloadRuns();
+              }}
+              onStarted={(started) => {
+                fb.succeed();
+                selectRun(started.workflow_id, started.id, { openTab: true });
+                setRunTarget(null);
+                reloadRuns();
+              }}
+            />
+          )}
           {sessionAction === "dev" && <DevSessionDrawer wf={wf} onClose={closeSessionAction} />}
           {sessionAction === "import" && (
             <ImportFromSessionModal

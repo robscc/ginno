@@ -10,7 +10,6 @@ export interface StudioState {
   tab: StudioTab;
   runId: string | null;
   nodeId: string | null;
-  ctxOverride: Record<string, unknown>;
   /** Cosmetic node positions — deliberately client-only, never persisted. */
   posOverrides: Record<string, Pos>;
 }
@@ -20,7 +19,6 @@ type Action =
   | { type: "tab"; tab: StudioTab }
   | { type: "run"; wfId: string; id: string; fromRun?: string; openTab?: boolean }
   | { type: "node"; id: string | null }
-  | { type: "ctx"; ctx: Record<string, unknown> }
   | { type: "pos"; id: string; pos: Pos }
   | { type: "restore"; state: Partial<StudioState> };
 
@@ -31,7 +29,7 @@ function reducer(s: StudioState, a: Action): StudioState {
     case "selectWorkflow":
       if (s.wfId === a.id) return s;
       // switching workflow resets everything that pointed at the old one
-      return { ...s, wfId: a.id, runId: null, nodeId: null, ctxOverride: {}, posOverrides: {} };
+      return { ...s, wfId: a.id, runId: null, nodeId: null, posOverrides: {} };
     case "tab":
       return s.tab === a.tab ? s : { ...s, tab: a.tab, nodeId: a.tab === "design" ? s.nodeId : null };
     case "run":
@@ -39,8 +37,6 @@ function reducer(s: StudioState, a: Action): StudioState {
       return { ...s, runId: a.id, tab: a.openTab ? "run" : s.tab, nodeId: a.openTab ? null : s.nodeId };
     case "node":
       return { ...s, nodeId: a.id };
-    case "ctx":
-      return { ...s, ctxOverride: a.ctx };
     case "pos":
       return { ...s, posOverrides: { ...s.posOverrides, [a.id]: a.pos } };
     case "restore":
@@ -50,7 +46,7 @@ function reducer(s: StudioState, a: Action): StudioState {
         tab: "design",
         runId: null,
         nodeId: null,
-        ...(a.state.wfId === s.wfId ? {} : { ctxOverride: {}, posOverrides: {} }),
+        ...(a.state.wfId === s.wfId ? {} : { posOverrides: {} }),
         ...a.state,
       };
     default:
@@ -93,7 +89,6 @@ export function useStudioState() {
     tab: "design",
     runId: null,
     nodeId: null,
-    ctxOverride: {},
     posOverrides: {},
   } as StudioState);
 
@@ -167,7 +162,6 @@ export function useStudioState() {
     selectRun: useCallback((wfId: string, id: string, options?: { fromRun?: string; openTab?: boolean }) =>
       dispatch({ type: "run", wfId, id, ...options }), []),
     selectNode: useCallback((id: string | null) => dispatch({ type: "node", id }), []),
-    setCtx: useCallback((ctx: Record<string, unknown>) => dispatch({ type: "ctx", ctx }), []),
     moveNode: useCallback((id: string, pos: Pos) => dispatch({ type: "pos", id, pos }), []),
   };
 
