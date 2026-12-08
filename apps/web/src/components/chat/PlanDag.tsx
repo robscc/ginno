@@ -13,9 +13,8 @@
 // 布局 = lib/planDagLayout（纯函数，vitest 覆盖）；hover 高亮整条上下游
 // 依赖链（dependencyChain 传递闭包），无关节点/边淡出。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { useGinno } from "@/lib/store";
 import type { PlanItem } from "@/lib/types";
 import {
   DAG_NODE_H,
@@ -28,13 +27,17 @@ import { PLAN_ITEM_STATUS, PlanItemStatusLabel } from "@/components/chat/planIte
 const TIP_W = 248;
 const TIP_H_EST = 96;
 
-export function PlanDag({ items }: { items: PlanItem[] }) {
-  const g = useGinno();
+export function PlanDag({ items, selected, detailsId, onSelect }: {
+  items: PlanItem[];
+  selected?: string;
+  detailsId: string;
+  onSelect: (id: string) => void;
+}) {
   const t = useTranslations("chat");
   const wrapRef = useRef<HTMLDivElement>(null);
   const [wrapW, setWrapW] = useState(720);
   const [hovered, setHovered] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const arrowId = useId();
 
   // 容器实宽 → 等比缩放系数。ResizeObserver 不可用时退回默认 720（仍只缩不放）。
   useEffect(() => {
@@ -50,8 +53,8 @@ export function PlanDag({ items }: { items: PlanItem[] }) {
   const layout = useMemo(() => layoutPlanDag(items), [items]);
   const byId = useMemo(() => new Map(items.map((i) => [i.item_id, i])), [items]);
   const chain = useMemo(
-    () => (hovered ? dependencyChain(layout, hovered) : null),
-    [hovered, layout],
+    () => (hovered && byId.has(hovered) ? dependencyChain(layout, hovered) : null),
+    [byId, hovered, layout],
   );
 
   if (layout.nodes.length === 0) return null;
@@ -75,22 +78,19 @@ export function PlanDag({ items }: { items: PlanItem[] }) {
     <div
       ref={wrapRef}
       className="relative rounded-lg border border-line bg-base/40 p-1"
-      role="img"
-      aria-label={`${t("planBoard.dagAria")}. ${items.map((item) => {
-        const { label } = PLAN_ITEM_STATUS[item.status] ?? PLAN_ITEM_STATUS.pending;
-        return `${item.item_id}: ${t(label)}`;
-      }).join(", ")}`}
+      role="group"
+      aria-label={t("planBoard.dagAria")}
+      data-testid="plan-dag"
     >
       <svg
         width={svgW}
         height={svgH}
         viewBox={`0 0 ${layout.width} ${layout.height}`}
         className="mx-auto block"
-        aria-hidden="true"
       >
         <defs>
           <marker
-            id="plan-dag-arrow"
+            id={arrowId}
             markerWidth="8"
             markerHeight="8"
             refX="7"
@@ -118,7 +118,10 @@ export function PlanDag({ items }: { items: PlanItem[] }) {
               stroke={inChain && chain ? "rgb(var(--violet))" : "rgb(var(--line2))"}
               strokeWidth={inChain && chain ? 1.8 : 1.5}
               strokeOpacity={inChain ? 0.85 : 0.12}
-              markerEnd="url(#plan-dag-arrow)"
+              markerEnd={`url(#${arrowId})`}
+              data-from={e.from}
+              data-to={e.to}
+              aria-hidden="true"
               style={{ transition: "stroke-opacity 150ms, stroke 150ms" }}
             />
           );
@@ -126,23 +129,31 @@ export function PlanDag({ items }: { items: PlanItem[] }) {
         {/* 节点文字随 viewBox 缩放，状态保留完整，较长的任务 ID 和目标可截断。 */}
         {layout.nodes.map((n) => {
           const it = byId.get(n.id)!;
-          const clickable = !!it.child_session_id;
+          const status = PLAN_ITEM_STATUS[it.status] ?? PLAN_ITEM_STATUS.pending;
           const dimmed = chain ? !chain.has(n.id) : false;
           const isSel = selected === n.id;
           return (
             <g
               key={n.id}
               data-id={n.id}
+              data-layer={n.layer}
+              role="button"
+              tabIndex={0}
+              aria-label={`${it.item_id}, ${it.goal}, ${t(status.label)}`}
+              aria-expanded={isSel}
+              aria-controls={isSel ? detailsId : undefined}
+              className="cursor-pointer focus-visible:outline focus-visible:outline-violet"
               opacity={dimmed ? 0.22 : 1}
               style={{
-                cursor: clickable ? "pointer" : "default",
                 transition: "opacity 150ms",
               }}
               onMouseEnter={() => setHovered(n.id)}
               onMouseLeave={() => setHovered(null)}
-              onClick={() => {
-                setSelected(n.id);
-                if (it.child_session_id) g.setActiveSession(it.child_session_id);
+              onClick={() => onSelect(n.id)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                onSelect(n.id);
               }}
             >
               <rect

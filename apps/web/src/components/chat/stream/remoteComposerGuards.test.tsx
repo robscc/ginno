@@ -35,7 +35,7 @@ const CODE = readFileSync(
   "utf8",
 );
 const PLAN = readFileSync(
-  fileURLToPath(new URL("../PlanBoard.tsx", import.meta.url)),
+  fileURLToPath(new URL("../SessionProgress.tsx", import.meta.url)),
   "utf8",
 );
 
@@ -124,12 +124,12 @@ describe("CodePanel：文件面板显示归属说明而非空列表", () => {
   });
 });
 
-describe("PlanBoard：plans 面板显示对端管理说明", () => {
+describe("SessionProgress：会话摘要显示对端管理说明", () => {
   it("空 plans 且 remote 渲染说明卡，本地空 plans 仍返回 null（零影响）", () => {
-    const fn = PLAN.slice(PLAN.indexOf("if (plans.length === 0)"));
-    expect(fn).toContain("if (!remotePeer) return null;");
+    expect(PLAN).toContain("if (plans.length === 0 && isRemoteSession(session))");
+    expect(PLAN).toContain("if (!openPlans.length && !workingChildren.length) return null;");
     expect(PLAN).toContain('data-testid="plan-board-remote-note"');
-    expect(PLAN).toContain('t("planBoard.remoteNote", { name: remotePeerDisplayName(remoteSessionMeta) })');
+    expect(PLAN).toContain('t("planBoard.remoteNote", { name: remotePeerDisplayName(session) })');
   });
 });
 

@@ -9,15 +9,16 @@
 // 确认/取消、active → 取消（增删改/重试是主 agent 的 amend_plan 工具面，
 // UI 不重复）。终态清单默认折叠，收在底部不抢注意力。
 
-import { useMemo, useState } from "react";
+import { Fragment, useId, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronDown, ChevronRight, ClipboardList, List, Loader2, Network, X } from "lucide-react";
 import { useGinno } from "@/lib/store";
-import { isRemoteSession, remotePeerDisplayName } from "@/components/chat/remoteGuard";
 import { cancelSessionPlan, confirmSessionPlan } from "@/lib/runtime";
 import type { Plan, PlanItem } from "@/lib/types";
 import { PlanDag } from "@/components/chat/PlanDag";
 import { PlanItemStatusLabel, resolvePlanItemStatuses } from "@/components/chat/planItemStatus";
+
+import { newestPlansFirst, planIsTerminal, type SessionWorkTarget } from "./sessionWork";
 
 // as const：值是字面量类型，next-intl 的严格消息键检查才接受（动态拼串不行）。
 const PLAN_STATUS_KEY = {
@@ -48,229 +49,217 @@ function saveDismissed(ids: Set<string>) {
   }
 }
 
-export function PlanBoard({ sessionId }: { sessionId: string }) {
+export function PlanBoard({ sessionId, reveal }: { sessionId: string; reveal: SessionWorkTarget | null }) {
   const g = useGinno();
-  const t = useTranslations("chat");
-  // 折叠覆盖以 plan_id 记忆；未记录过的清单按状态取默认（open 展开 / 终态折叠）。
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  // 视图覆盖（per-plan）：未手动切过按依赖自适应——有 depends_on 边默认
-  // DAG（结构即信息），无依赖默认紧凑清单。
-  const [viewOverride, setViewOverride] = useState<Record<string, "list" | "dag">>({});
-  const [busy, setBusy] = useState<Record<string, "confirm" | "cancel" | undefined>>({});
-  // 只 dismiss 终态清单；active/pending_confirm 是在途工作，最多折叠（取消走按钮）。
   const [dismissed, setDismissed] = useState<Set<string>>(loadDismissed);
-
   const plans = useMemo(
-    () =>
-      [...(g.plansBySession[sessionId] ?? [])]
-        .filter((p) => !dismissed.has(p.plan_id))
-        .sort((a, b) => (b.updated ?? b.created ?? 0) - (a.updated ?? a.created ?? 0)),
+    () => newestPlansFirst(g.plansBySession[sessionId] ?? []).filter((plan) => !dismissed.has(plan.plan_id)),
     [g.plansBySession, sessionId, dismissed],
   );
-  // 远端会话（审计 C2）：计划数据在本地 store 恒空（plan 工具在对端节点
-  // 跑，plan.updated 事件不会转发回来）——与其静默不渲染读作「计划丢了」，
-  // 不如一条归属说明卡讲清楚「由对端管理」。
-  const remoteSessionMeta = useMemo(
-    () => g.sessions.find((s) => s.id === sessionId) ?? null,
-    [g.sessions, sessionId],
-  );
-  const remotePeer = isRemoteSession(remoteSessionMeta) ? remoteSessionMeta?.remote_peer : null;
-  if (plans.length === 0) {
-    if (!remotePeer) return null;
-    return (
-      <div className="mx-auto mb-2 w-full max-w-3xl">
-        <div
-          data-testid="plan-board-remote-note"
-          className="flex items-center gap-1.5 rounded-lg border border-violet/30 bg-violet/[0.04] px-3 py-2 text-xs text-violet"
-        >
-          <Network className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          <span>{t("planBoard.remoteNote", { name: remotePeerDisplayName(remoteSessionMeta) })}</span>
-        </div>
-      </div>
-    );
-  }
+  if (!plans.length) return null;
 
-  const dismiss = (plan: Plan) => {
-    // 出错但未终态的清单（失败条目阻塞 pending，永远到不了 completed）在关掉时
-    // 顺手 cancel：watcher 停摆收尾、数据面转 cancelled，不只是本机隐藏。
-    if (plan.status === "active" || plan.status === "pending_confirm") {
-      void act(plan, "cancel");
-    }
-    setDismissed((prev) => {
-      const next = new Set(prev);
-      next.add(plan.plan_id);
-      saveDismissed(next);
-      return next;
-    });
+  const hide = (planId: string) => {
+    const next = new Set(dismissed).add(planId);
+    setDismissed(next);
+    saveDismissed(next);
   };
-
-  const act = async (plan: Plan, action: "confirm" | "cancel") => {
-    if (busy[plan.plan_id]) return;
-    setBusy((b) => ({ ...b, [plan.plan_id]: action }));
-    try {
-      const r =
-        action === "confirm"
-          ? await confirmSessionPlan(sessionId, plan.plan_id)
-          : await cancelSessionPlan(sessionId, plan.plan_id);
-      if (r?.plan) g.notifyPlanUpdated(r.plan);
-      else await g.loadPlans(sessionId);
-    } catch {
-      /* sidecar down：保持原状，plan.updated 会追平 */
-    } finally {
-      setBusy((b) => ({ ...b, [plan.plan_id]: undefined }));
-    }
-  };
-
   return (
-    <div className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-2">
-      {plans.map((plan) => {
-        const terminal = plan.status === "completed" || plan.status === "cancelled";
-        const fold = collapsed[plan.plan_id] ?? terminal;
-        const done = plan.items.filter((i) => i.status === "done").length;
-        const failed = plan.items.filter((i) => i.status === "failed").length;
-        const stopped = plan.items.filter((i) => i.status === "stopped").length;
-        // 可关：终态；或「出错收场」——有失败条目且没有在跑的（失败依赖会卡死
-        // pending 清单，永远到不了 completed）。执行中/纯 pending 不给关。
-        const anyRunning = plan.items.some((i) => i.status === "running");
-        const dismissable = terminal || (failed + stopped > 0 && !anyRunning);
-        const hasDeps = plan.items.some((i) => (i.depends_on?.length ?? 0) > 0);
-        const view = viewOverride[plan.plan_id] ?? (hasDeps ? "dag" : "list");
-        const items = fold ? [] : resolvePlanItemStatuses(plan.items);
-        return (
-          <div
-            key={plan.plan_id}
-            data-plan-id={plan.plan_id}
-            className={`rounded-lg border px-3 py-2 text-xs ${
-              plan.status === "pending_confirm"
-                ? "border-amber/40 bg-amber/[0.05]"
-                : terminal
-                  ? "border-line bg-card/40 opacity-80"
-                  : "border-violet/30 bg-violet/[0.04]"
-            }`}
-          >
-            {/* 窄会话框（2026-11-04 用户反馈）：允许换行，标题 truncate 收缩，
-                状态 chip 不缩不断行，避免挤压重叠。 */}
-            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-              <button
-                onClick={() => setCollapsed((c) => ({ ...c, [plan.plan_id]: !fold }))}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                title={fold ? t("planBoard.expand") : t("planBoard.collapse")}
-              >
-                {fold ? (
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" />
-                )}
-                <ClipboardList className="h-3.5 w-3.5 shrink-0 text-violet" />
-                <span className="min-w-0 flex-1 truncate text-left font-medium text-txt" title={plan.title}>
-                  {plan.title}
-                </span>
-              </button>
-              <div className="flex shrink-0 items-center rounded-md border border-line2 bg-card2/40 p-px">
-                <button
-                  onClick={() => setViewOverride((v) => ({ ...v, [plan.plan_id]: "list" }))}
-                  title={t("planBoard.viewList")}
-                  aria-pressed={view === "list"}
-                  className={`rounded p-0.5 transition-colors ${
-                    view === "list" ? "bg-violet/15 text-violet" : "text-faint hover:text-muted"
-                  }`}
-                >
-                  <List className="h-3 w-3" />
-                </button>
-                <button
-                  onClick={() => setViewOverride((v) => ({ ...v, [plan.plan_id]: "dag" }))}
-                  title={t("planBoard.viewDag")}
-                  aria-pressed={view === "dag"}
-                  className={`rounded p-0.5 transition-colors ${
-                    view === "dag" ? "bg-violet/15 text-violet" : "text-faint hover:text-muted"
-                  }`}
-                >
-                  <Network className="h-3 w-3" />
-                </button>
-              </div>
-              <span className="shrink-0 whitespace-nowrap tabular-nums text-faint">
-                {t("planBoard.progress", { done, total: plan.items.length })}
-                {failed > 0 && t("planBoard.failedCount", { count: failed })}
-                {stopped > 0 && t("planBoard.stoppedCount", { count: stopped })}
-              </span>
-              <span className="shrink-0 whitespace-nowrap rounded-md border border-line2 bg-card2/60 px-1.5 py-0.5 text-[10px] text-muted">
-                {t(PLAN_STATUS_KEY[plan.status ?? "active"])}
-              </span>
-              {dismissable && (
-                <button
-                  onClick={() => dismiss(plan)}
-                  className="shrink-0 rounded p-0.5 text-faint transition-colors hover:bg-card2 hover:text-muted"
-                  title={t("planBoard.dismiss")}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-
-            {!fold &&
-              (view === "dag" ? (
-                <div className="mt-2">
-                  <PlanDag items={items} />
-                </div>
-              ) : (
-                <div className="mt-2 flex flex-col gap-1.5">
-                  {items.map((item) => <PlanItemRow key={item.item_id} item={item} />)}
-                </div>
-              ))}
-
-            {plan.status === "pending_confirm" ? (
-              <div className="mt-2 flex items-center gap-2 border-t border-line/60 pt-1.5">
-                <button
-                  onClick={() => void act(plan, "confirm")}
-                  disabled={!!busy[plan.plan_id]}
-                  className="flex items-center gap-1 rounded-md bg-violet px-2 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-                >
-                  {busy[plan.plan_id] === "confirm" && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {t("planBoard.confirm", { count: plan.items.length })}
-                </button>
-                <button
-                  onClick={() => void act(plan, "cancel")}
-                  disabled={!!busy[plan.plan_id]}
-                  className="rounded-md border border-line2 px-2 py-1 text-[11px] text-muted transition-colors hover:border-red/40 hover:text-red disabled:opacity-50"
-                >
-                  {busy[plan.plan_id] === "cancel" && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {t("planBoard.cancel")}
-                </button>
-                <span className="ml-auto text-[10px] text-faint">{t("planBoard.pendingHint")}</span>
-              </div>
-            ) : plan.status === "active" ? (
-              <div className="mt-2 flex items-center gap-2 border-t border-line/60 pt-1.5">
-                <button
-                  onClick={() => void act(plan, "cancel")}
-                  disabled={!!busy[plan.plan_id]}
-                  className="rounded-md border border-line2 px-2 py-1 text-[11px] text-muted transition-colors hover:border-red/40 hover:text-red disabled:opacity-50"
-                >
-                  {busy[plan.plan_id] === "cancel" && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {t("planBoard.cancel")}
-                </button>
-                <span className="ml-auto text-[10px] text-faint">{t("planBoard.amendHint")}</span>
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
+    <div className="flex flex-col gap-2">
+      {plans.map((plan) => (
+        <PlanCard key={plan.plan_id} plan={plan} reveal={reveal?.planId === plan.plan_id ? reveal : null} onHide={hide} />
+      ))}
     </div>
   );
 }
 
-function PlanItemRow({ item }: { item: PlanItem }) {
+function PlanCard({ plan, reveal, onHide }: { plan: Plan; reveal: SessionWorkTarget | null; onHide: (id: string) => void }) {
   const g = useGinno();
   const t = useTranslations("chat");
-  const clickable = !!item.child_session_id;
-  const detail = item.status === "failed" || item.status === "stopped" ? item.error || item.result_summary : item.result_summary;
+  const terminal = planIsTerminal(plan);
+  const [fold, setFold] = useState(terminal);
+  const [viewOverride, setViewOverride] = useState<"list" | "dag">();
+  const [busy, setBusy] = useState<"confirm" | "cancel">();
+  const [selected, setSelected] = useState<string>();
+  const detailsId = useId();
+  useLayoutEffect(() => {
+    if (reveal) setFold(false);
+  }, [reveal]);
+
+  const done = plan.items.filter((item) => item.status === "done").length;
+  const failed = plan.items.filter((item) => item.status === "failed").length;
+  const stopped = plan.items.filter((item) => item.status === "stopped").length;
+  const anyRunning = plan.items.some((item) => item.status === "running");
+  const dismissable = terminal || ((failed + stopped > 0) && !anyRunning);
+  const hasDeps = plan.items.some((item) => item.depends_on?.length);
+  const view = viewOverride ?? (hasDeps ? "dag" : "list");
+  const items = useMemo(() => resolvePlanItemStatuses(plan.items), [plan.items]);
+  const selectedItem = items.find((item) => item.item_id === selected);
+  const toggleItem = (id: string) => setSelected((previous) => previous === id ? undefined : id);
+  const chooseView = (next: "list" | "dag") => {
+    setViewOverride(next);
+    setFold(false);
+  };
+
+  const act = async (action: "confirm" | "cancel") => {
+    if (busy) return;
+    setBusy(action);
+    try {
+      const reply = action === "confirm"
+        ? await confirmSessionPlan(plan.session_id, plan.plan_id)
+        : await cancelSessionPlan(plan.session_id, plan.plan_id);
+      if (reply?.plan) g.notifyPlanUpdated(reply.plan);
+      else await g.loadPlans(plan.session_id);
+    } catch {
+      /* sidecar down：保持原状，plan.updated 会追平 */
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const dismiss = () => {
+    if (!terminal) void act("cancel");
+    onHide(plan.plan_id);
+  };
+
+  return (
+    <div
+      data-plan-id={plan.plan_id}
+      className={`rounded-lg border px-3 py-2 text-xs ${
+        plan.status === "pending_confirm"
+          ? "border-amber/40 bg-amber/[0.05]"
+          : terminal
+            ? "border-line bg-card/40 opacity-80"
+            : "border-violet/30 bg-violet/[0.04]"
+      }`}
+    >
+      {/* 窄会话框（2026-11-04 用户反馈）：允许换行，标题 truncate 收缩，
+          状态 chip 不缩不断行，避免挤压重叠。 */}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <button
+          onClick={() => setFold(!fold)}
+          aria-expanded={!fold}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          title={fold ? t("planBoard.expand") : t("planBoard.collapse")}
+        >
+          {fold ? (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" />
+          )}
+          <ClipboardList className="h-3.5 w-3.5 shrink-0 text-violet" />
+          <span className="min-w-0 flex-1 truncate text-left font-medium text-txt" title={plan.title}>
+            {plan.title}
+          </span>
+        </button>
+        <div className="flex shrink-0 items-center rounded-md border border-line2 bg-card2/40 p-px">
+          <button
+            onClick={() => chooseView("list")}
+            title={t("planBoard.viewList")}
+            aria-pressed={view === "list"}
+            className={`rounded p-0.5 transition-colors ${
+              view === "list" ? "bg-violet/15 text-violet" : "text-faint hover:text-muted"
+            }`}
+          >
+            <List className="h-3 w-3" />
+          </button>
+          <button
+            onClick={() => chooseView("dag")}
+            title={t("planBoard.viewDag")}
+            aria-pressed={view === "dag"}
+            className={`rounded p-0.5 transition-colors ${
+              view === "dag" ? "bg-violet/15 text-violet" : "text-faint hover:text-muted"
+            }`}
+          >
+            <Network className="h-3 w-3" />
+          </button>
+        </div>
+        <span className="shrink-0 whitespace-nowrap tabular-nums text-faint">
+          {t("planBoard.progress", { done, total: plan.items.length })}
+          {failed > 0 && <span className="text-red">{t("planBoard.failedCount", { count: failed })}</span>}
+          {stopped > 0 && t("planBoard.stoppedCount", { count: stopped })}
+        </span>
+        <span className="shrink-0 whitespace-nowrap rounded-md border border-line2 bg-card2/60 px-1.5 py-0.5 text-[10px] text-muted">
+          {t(PLAN_STATUS_KEY[plan.status ?? "active"])}
+        </span>
+        {dismissable && (
+          <button
+            onClick={dismiss}
+            className="shrink-0 rounded p-0.5 text-faint transition-colors hover:bg-card2 hover:text-muted"
+            title={t("planBoard.dismiss")}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+
+      {!fold && (
+        <div className="mt-2">
+          {view === "dag" ? (
+            <PlanDag items={items} selected={selectedItem?.item_id} detailsId={detailsId} onSelect={toggleItem} />
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              {items.map((item) => (
+                <Fragment key={item.item_id}>
+                <PlanItemRow item={item} selected={selectedItem === item} detailsId={detailsId} onSelect={toggleItem} />
+                {selectedItem === item && <PlanItemDetails id={detailsId} item={item} />}
+              </Fragment>
+              ))}
+            </div>
+          )}
+          {view === "dag" && selectedItem && <PlanItemDetails id={detailsId} item={selectedItem} />}
+        </div>
+      )}
+
+      {plan.status === "pending_confirm" ? (
+        <div className="mt-2 flex items-center gap-2 border-t border-line/60 pt-1.5">
+          <button
+            onClick={() => void act("confirm")}
+            disabled={!!busy}
+            className="flex items-center gap-1 rounded-md bg-violet px-2 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+          >
+            {busy === "confirm" && <Loader2 className="h-3 w-3 animate-spin" />}
+            {t("planBoard.confirm", { count: plan.items.length })}
+          </button>
+          <button
+            onClick={() => void act("cancel")}
+            disabled={!!busy}
+            className="rounded-md border border-line2 px-2 py-1 text-[11px] text-muted transition-colors hover:border-red/40 hover:text-red disabled:opacity-50"
+          >
+            {busy === "cancel" && <Loader2 className="h-3 w-3 animate-spin" />}
+            {t("planBoard.cancel")}
+          </button>
+          <span className="ml-auto text-[10px] text-faint">{t("planBoard.pendingHint")}</span>
+        </div>
+      ) : plan.status === "active" ? (
+        <div className="mt-2 flex items-center gap-2 border-t border-line/60 pt-1.5">
+          <button
+            onClick={() => void act("cancel")}
+            disabled={!!busy}
+            className="rounded-md border border-line2 px-2 py-1 text-[11px] text-muted transition-colors hover:border-red/40 hover:text-red disabled:opacity-50"
+          >
+            {busy === "cancel" && <Loader2 className="h-3 w-3 animate-spin" />}
+            {t("planBoard.cancel")}
+          </button>
+          <span className="ml-auto text-[10px] text-faint">{t("planBoard.amendHint")}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PlanItemRow({ item, selected, detailsId, onSelect }: {
+  item: PlanItem;
+  selected: boolean;
+  detailsId: string;
+  onSelect: (id: string) => void;
+}) {
+  const t = useTranslations("chat");
   return (
     <button
-      disabled={!clickable}
-      onClick={() => item.child_session_id && g.setActiveSession(item.child_session_id)}
-      title={clickable ? t("planBoard.openChild") : undefined}
-      className={`w-full rounded-md border border-line bg-card/70 px-2.5 py-1.5 text-left transition-colors ${
-        clickable ? "cursor-pointer hover:border-violet/40" : "cursor-default"
-      }`}
+      type="button"
+      onClick={() => onSelect(item.item_id)}
+      aria-expanded={selected}
+      aria-controls={selected ? detailsId : undefined}
+      className="w-full rounded-md border border-line bg-card px-2.5 py-1.5 text-left hover:border-violet/40 focus-visible:outline focus-visible:outline-violet aria-expanded:border-violet"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="max-w-full truncate rounded bg-violet/10 px-1 py-px font-medium text-violet">{item.item_id}</span>
@@ -280,7 +269,7 @@ function PlanItemRow({ item }: { item: PlanItem }) {
         </span>
         {(item.depends_on?.length ?? 0) > 0 && (
           <span className="max-w-full truncate text-[10px] text-faint" title={t("planBoard.dependsTitle", { ids: item.depends_on!.join(", ") })}>
-            ⇐ {item.depends_on!.join(" ⇐ ")}
+            ⇐ {item.depends_on!.join(", ")}
           </span>
         )}
         {item.backend && item.backend !== "ginno" && (
@@ -290,11 +279,32 @@ function PlanItemRow({ item }: { item: PlanItem }) {
           <span className="shrink-0 text-[10px] text-faint">{t("planBoard.attempts", { n: item.attempts! })}</span>
         )}
       </div>
-      {detail && (
-        <div className="mt-1 line-clamp-1 break-all text-[11px] leading-relaxed text-faint" title={detail}>
-          {detail}
-        </div>
-      )}
     </button>
+  );
+}
+
+function PlanItemDetails({ id, item }: { id: string; item: PlanItem }) {
+  const g = useGinno();
+  const t = useTranslations("chat");
+  return (
+    <section id={id} data-testid="plan-item-details" aria-label={t("planBoard.itemDetails", { id: item.item_id })}
+      className="mt-2 space-y-1.5 break-words rounded-md border border-line bg-card p-2 text-muted [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-2">
+        <strong className="text-txt">{item.item_id}</strong>
+        <PlanItemStatusLabel status={item.status} />
+      </div>
+      <p className="whitespace-pre-wrap text-txt">{item.goal}</p>
+      {!!item.depends_on?.length && <p>{t("planBoard.dependsTitle", { ids: item.depends_on.join(", ") })}</p>}
+      {item.constraints && <p className="whitespace-pre-wrap">{item.constraints}</p>}
+      {item.acceptance && <p className="whitespace-pre-wrap">{item.acceptance}</p>}
+      {item.error && <p className="whitespace-pre-wrap text-red">{item.error}</p>}
+      {item.result_summary && <p className="whitespace-pre-wrap">{item.result_summary}</p>}
+      {item.child_session_id && (
+        <button type="button" onClick={() => g.setActiveSession(item.child_session_id!)}
+          className="rounded text-violet hover:underline focus-visible:outline focus-visible:outline-violet">
+          {t("planBoard.openChild")}
+        </button>
+      )}
+    </section>
   );
 }
