@@ -153,7 +153,7 @@ describe("TasksOverviewPanel 渲染结构", () => {
 describe("RightPanel / 入口接线", () => {
   it("RightPanel：running tab 挂载面板 + 总徽标（徽标走并行落地的轻量 tasksCounts hub，面板明细仍走 tasksOverview）", () => {
     expect(RIGHT_PANEL).toContain('import { TasksOverviewPanel } from "./TasksOverviewPanel"');
-    expect(RIGHT_PANEL).toContain('{tab === "running" && <TasksOverviewPanel />}');
+    expect(RIGHT_PANEL).toMatch(/tab === "running" && <>[\s\S]*?<SessionWorkSection[\s\S]*?<TasksOverviewPanel \/>[\s\S]*?<\/>/);
     // 2026-11-21 性能项（并行子代理）：徽标改走 lib/tasksCounts 轻量订阅，
     // 本契约只钉「徽标活着 + 面板挂载」两点。
     expect(RIGHT_PANEL).toContain("subscribeTasksCounts");
