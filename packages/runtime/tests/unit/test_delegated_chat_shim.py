@@ -435,7 +435,8 @@ for line in sys.stdin:
         finally:
             await pool.close()
 
-    asyncio.run(run(), loop_factory=uvloop.new_event_loop)
+    with asyncio.Runner(loop_factory=uvloop.new_event_loop) as runner:
+        runner.run(run())
 
 
 @pytest.mark.asyncio

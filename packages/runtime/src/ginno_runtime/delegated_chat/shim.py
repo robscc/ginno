@@ -1,6 +1,7 @@
 """The delegated chat v1 JSON Lines subprocess host."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ log = logging.getLogger(__name__)
 MAX_FRAME_BYTES = 256 * 1024
 _EXIT_GRACE = 0.5
 _CAPABILITIES = ("typing", "replay", "send_lookup", "send_idempotency", "self_events")
-_OPTIONAL_CAPABILITIES = ("requires_confirmation", "contact_discovery", "contact_authorization")
+_OPTIONAL_CAPABILITIES = ("requires_confirmation", "auto_reply_cursor", "contact_discovery", "contact_authorization")
 _CONTACT_TIMEOUT = 30.0
 _CONTACT_AUTHORIZATION_TIMEOUT = 615.0
 _SEND_STATES = ("accepted", "failed_before_accept", "unknown")
@@ -98,6 +99,11 @@ def _contacts(value, instance_id):
 class _Instance:
     instance_id: str
     argv: tuple[str, ...]
+    workdir: Path | None = None
+    entry: Path | None = None
+    entry_digest: str | None = None
+    managed_auto: bool | None = None
+    binding_ref: str | None = None
     first_attempt: asyncio.Event = field(default_factory=asyncio.Event)
     connection: "_Connection | None" = None
     supervisor: asyncio.Task | None = None
@@ -351,6 +357,45 @@ async def _stop_process(proc: asyncio.subprocess.Process) -> None:
     await stopped
 
 
+async def _connect(instance: _Instance, on_event, config_home: Path) -> _Connection:
+    if instance.entry is not None:
+        if (not instance.entry.is_file() or instance.entry.is_symlink()
+                or instance.entry.resolve() != instance.entry
+                or instance.entry.stat().st_size > 2 * 1024 * 1024
+                or hashlib.sha256(instance.entry.read_bytes()).hexdigest() != instance.entry_digest):
+            raise ShimError("ENTRY_CHANGED")
+    # Legacy shims keep their existing environment. Managed processes get a private workspace.
+    env = {**os.environ, "GINNO_HOME": str(config_home.resolve())}
+    if instance.workdir is not None:
+        env = {"HOME": str(instance.workdir), "TMPDIR": str(instance.workdir),
+               "PATH": os.defpath, "LANG": "C.UTF-8"}
+    spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+        *instance.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, limit=MAX_FRAME_BYTES - 1,
+        cwd=instance.workdir, start_new_session=os.name == "posix", env=env,
+    ))
+    try:
+        proc = await asyncio.shield(spawn)
+    except asyncio.CancelledError:
+        with suppress(OSError, ValueError):
+            await _stop_process(await spawn)
+        raise
+    return _Connection(instance.instance_id, proc, on_event)
+
+
+async def _hello(connection: _Connection, timeout: float) -> None:
+    hello = await connection.request("hello", {"versions": [1]}, timeout)
+    if type(hello.get("version")) is not int or hello["version"] != 1:
+        raise ShimError("INCOMPATIBLE_VERSION")
+    caps = hello.get("capabilities")
+    if not isinstance(caps, dict) or any(type(value) is not bool for value in caps.values()):
+        raise ShimError("INVALID_FRAME")
+    if connection.failure:
+        raise ShimError(connection.failure)
+    connection.capabilities = {key: caps.get(key, False) for key in _CAPABILITIES}
+    connection.capabilities.update({key: True for key in _OPTIONAL_CAPABILITIES if caps.get(key)})
+
+
 class ShimPool:
     """Supervise one private stdio connection per configured shim instance."""
 
@@ -363,6 +408,7 @@ class ShimPool:
         on_reconnect: Callable[[str], Awaitable[None]] | None = None,
         request_timeout: float = 10.0,
         retry_delay: float = 0.25,
+        managed: tuple[_Instance, ...] = (),
     ):
         self._config_path = Path(config_path)
         self._on_event = on_event
@@ -370,10 +416,33 @@ class ShimPool:
         self._on_reconnect = on_reconnect
         self._timeout = request_timeout
         self._retry_delay = retry_delay
+        self._managed = managed
         self._instances: dict[str, _Instance] = {}
         self._started = False
         self._lifecycle_lock = asyncio.Lock()
         self._shutdown: asyncio.Future | None = None
+
+    async def replace_managed(self, previous: str | None, instance: _Instance, publish: Callable[[], None]) -> None:
+        async with self._lifecycle_lock:
+            if not self._started or instance.instance_id in self._instances:
+                raise ShimError("NOT_READY")
+            current = self._instances.get(previous) if previous else None
+            if current and current.managed_auto is None:
+                raise ShimError("INSTANCE_CONFLICT")
+            publish()
+            if current:
+                self._instances.pop(current.instance_id)
+                current.first_attempt.set()
+                if current.connection:
+                    current.connection.fail("DISCONNECTED")
+                current.supervisor.cancel()
+                await asyncio.gather(current.supervisor, return_exceptions=True)
+            self._managed = tuple(item for item in self._managed if item.instance_id != previous) + (instance,)
+            self._instances[instance.instance_id] = instance
+            self._launch(instance)
+        if current:
+            await self._on_disconnect(current.instance_id)
+        await instance.first_attempt.wait()
 
     async def start(self) -> None:
         """Load configuration and wait for each first connection attempt."""
@@ -383,6 +452,8 @@ class ShimPool:
                 self._shutdown = None
             if not self._started:
                 self._instances = _load_instances(self._config_path)
+                for instance in self._managed:
+                    self._instances.setdefault(instance.instance_id, instance)
                 for instance in self._instances.values():
                     self._launch(instance)
                 self._started = True
@@ -438,6 +509,9 @@ class ShimPool:
                     raise ShimError("INVALID_FRAME")
                 seen.add(binding["binding_ref"])
                 bindings.append(binding)
+            instance = self._instances.get(instance_id)
+            if not instance or (instance.binding_ref is not None and seen != {instance.binding_ref}):
+                return []
             return bindings
         except ShimError:
             return []
@@ -480,6 +554,9 @@ class ShimPool:
         if instance is None or instance.connection is None:
             raise ShimError("NOT_READY")
         connection = instance.connection
+        if (instance.binding_ref is not None and method.startswith(("sync.", "send."))
+                and params["binding_ref"] != instance.binding_ref):
+            raise ShimError("UNKNOWN_BINDING")
         if method.startswith("contacts."):
             authorize = method == "contacts.authorize"
             capability = "contact_authorization" if authorize else "contact_discovery"
@@ -489,6 +566,14 @@ class ShimPool:
             return await connection.request(method, params, timeout)
         if method == "bindings.list" and connection.capabilities.get("contact_discovery"):
             return await connection.request(method, params, _CONTACT_TIMEOUT)
+        if method == "send.submit":
+            automatic = "auto_reply_cursor" in params
+            if automatic and not connection.capabilities.get("auto_reply_cursor"):
+                raise ShimError("UNSUPPORTED")
+            if instance.managed_auto is not None:
+                cursor = "auto_reply_cursor" if automatic else "approved_cursor"
+                if not _cursor(params.get(cursor)) or (automatic and "approved_cursor" in params):
+                    raise ShimError("INVALID_ARGUMENT")
         if method == "send.lookup" and not connection.capabilities["send_lookup"]:
             raise ShimError("UNSUPPORTED")
         return await connection.request(method, params, self._timeout)
@@ -506,30 +591,14 @@ class ShimPool:
             recovery = None
             reason = "DISCONNECTED"
             try:
-                # Cancellation during spawn must still reap the created process.
-                spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                    *instance.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL, limit=MAX_FRAME_BYTES - 1,
-                    start_new_session=os.name == "posix",
-                    env={**os.environ, "GINNO_HOME": str(self._config_path.parent.resolve())},
-                ))
-                try:
-                    proc = await asyncio.shield(spawn)
-                except asyncio.CancelledError:
-                    with suppress(OSError, ValueError):
-                        await _stop_process(await spawn)
-                    raise
-                connection = _Connection(instance.instance_id, proc, self._on_event)
-                hello = await connection.request("hello", {"versions": [1]}, self._timeout)
-                if type(hello.get("version")) is not int or hello["version"] != 1:
-                    raise ShimError("INCOMPATIBLE_VERSION")
-                caps = hello.get("capabilities")
-                if not isinstance(caps, dict) or any(type(value) is not bool for value in caps.values()):
-                    raise ShimError("INVALID_FRAME")
-                if connection.failure:
-                    raise ShimError(connection.failure)
-                connection.capabilities = {key: caps.get(key, False) for key in _CAPABILITIES}
-                connection.capabilities.update({key: True for key in _OPTIONAL_CAPABILITIES if caps.get(key)})
+                connection = await _connect(instance, self._on_event, self._config_path.parent)
+                await _hello(connection, self._timeout)
+                if instance.managed_auto is not None:
+                    if not instance.managed_auto:
+                        connection.capabilities.pop("auto_reply_cursor", None)
+                    connection.capabilities["requires_confirmation"] = True
+                    connection.capabilities.pop("contact_authorization", None)
+                    connection.capabilities.pop("contact_discovery", None)
                 instance.connection = connection
                 online = True
                 delay = self._retry_delay
@@ -541,7 +610,7 @@ class ShimPool:
             except (OSError, ValueError):
                 reason = "SPAWN_FAILED"
             except ShimError as exc:
-                reason = exc.code if exc.code in ("INCOMPATIBLE_VERSION", "TIMEOUT", "INVALID_FRAME",
+                reason = exc.code if exc.code in ("INCOMPATIBLE_VERSION", "TIMEOUT", "INVALID_FRAME", "ENTRY_CHANGED",
                                                   "FRAME_TOO_LARGE", "DISCONNECTED") else "HELLO_FAILED"
             finally:
                 instance.connection = None

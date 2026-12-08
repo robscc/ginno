@@ -186,7 +186,11 @@ class DelegatedChatService:
         return lock
 
     async def list_bindings(self):
-        return await self.shim.list_bindings()
+        bindings = await self.shim.list_bindings()
+        # Expose the effective mode to the existing UI. Keep the wire capability for sends.
+        return [dict(binding, capabilities=dict(caps, requires_confirmation=False))
+                if (caps := binding.get("capabilities", {})).get("auto_reply_cursor") else binding
+                for binding in bindings]
 
     def _owner_token(self, project_slug, session_id):
         if self.owner_identity is None:
@@ -340,13 +344,15 @@ class DelegatedChatService:
                 raise DelegatedChatConflict("binding already has an active mandate")
             deadline = _expiry(expires_at)
             authorized = await self._resources(project_slug, session_id, resources)
-            bindings = await self.list_bindings()
+            bindings = await self.shim.list_bindings()
             binding = next((item for item in bindings if (item["instance_id"], item["binding_ref"])
                             == (instance_id, binding_ref)), None)
             if not binding:
                 raise DelegatedChatNotFound("binding not found")
-            requires_confirmation = bool(binding.get("capabilities", {}).get("requires_confirmation"))
-            if mode == "auto" and requires_confirmation:
+            capabilities = binding.get("capabilities", {})
+            cursor_auto = capabilities.get("auto_reply_cursor", False)
+            requires_confirmation = bool(capabilities.get("requires_confirmation") or cursor_auto)
+            if mode == "auto" and requires_confirmation and not cursor_auto:
                 raise DelegatedChatError("此渠道需要逐条确认，请选择确认档")
             head = (await self.shim.request(instance_id, "sync.head", {"binding_ref": binding_ref})).get("cursor")
             if type(head) is not int or head < 0:
@@ -1021,19 +1027,27 @@ class DelegatedChatService:
                 or draft["covered_ids"] != self._record_ids(state) or draft["batch_id"] != state["batch_id"]
                 or self.clock.now() < self._quiet_at(state)):
             return False
-        if (state["mode"] == "auto" and state["opened"] and not state.get("require_send_review")
-                and not self._confirmation_required(state)):
-            return True
-        return self._user_approved(state)
+        return self._auto_reply_authorized(state) or self._user_approved(state)
+
+    def _auto_reply_authorized(self, state):
+        return (state["mode"] == "auto" and state["opened"] and not state.get("require_send_review")
+                and not self._confirmation_required(state))
 
     def _confirmation_required(self, state):
-        return (state.get("requires_confirmation", False)
-                or self.shim.capabilities(state["instance_id"]).get("requires_confirmation", False))
+        caps = self.shim.capabilities(state["instance_id"])
+        return not caps.get("auto_reply_cursor") and self._approval_cursor_required(state, caps)
 
     @staticmethod
-    def _user_approved(state):
+    def _approval_cursor_required(state, caps):
+        return bool(state.get("requires_confirmation") or caps.get("requires_confirmation")
+                    or caps.get("auto_reply_cursor"))
+
+    def _user_approved(self, state):
         approval, draft = state["approval"], state["draft"]
-        return bool(approval and draft and approval["draft_id"] == draft["id"]
+        caps = self.shim.capabilities(state["instance_id"])
+        return bool(approval and draft and (not self._approval_cursor_required(state, caps)
+                                           or type(approval.get("cursor")) is int)
+                    and approval["draft_id"] == draft["id"]
                     and approval["session_id"] == state["session_id"]
                     and approval["text_hash"] == _fingerprint(draft["text"]))
 
@@ -1045,8 +1059,11 @@ class DelegatedChatService:
                     "covered_ids": draft["covered_ids"], "revision": state["revision"], "batch_id": state["batch_id"],
                     "state": "dispatching", "retried": False, "remote_id": None,
                     "finish": state["finish_after_send"], "summary": draft.get("summary", state["summary"])}
-        if self._confirmation_required(state) and self._user_approved(state):
-            delivery["approved_cursor"] = state["approval"].get("cursor", state["cursor"])
+        caps = self.shim.capabilities(state["instance_id"])
+        if self._approval_cursor_required(state, caps) and self._user_approved(state):
+            delivery["approved_cursor"] = state["approval"]["cursor"]
+        elif caps.get("auto_reply_cursor") and self._auto_reply_authorized(state):
+            delivery["auto_reply_cursor"] = state["cursor"]
         self.store.add_delivery(delivery)
         state["active_send"] = delivery["send_key"]
         self._event(state, "dispatch", "准备提交发送请求", send_key=delivery["send_key"],
@@ -1061,8 +1078,9 @@ class DelegatedChatService:
 
     async def _submit(self, delivery):
         params = {**self._envelope(delivery), "text": delivery["text"]}
-        if "approved_cursor" in delivery:
-            params["approved_cursor"] = delivery["approved_cursor"]
+        for field in ("approved_cursor", "auto_reply_cursor"):
+            if field in delivery:
+                params[field] = delivery[field]
         try:
             result = await self.shim.request(delivery["instance_id"], "send.submit", params)
         except Exception:
@@ -1094,7 +1112,7 @@ class DelegatedChatService:
                 result = {"state": "unknown"}
             self._complete_delivery(delivery, result)
             return True
-        if not capabilities.get("send_idempotency") or delivery["retried"]:
+        if "auto_reply_cursor" in delivery or not capabilities.get("send_idempotency") or delivery["retried"]:
             return False
         with self.store.transaction():
             state = self.store.get(state["id"])

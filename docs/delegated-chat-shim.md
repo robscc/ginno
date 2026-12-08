@@ -18,7 +18,9 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 
 ## 2. 怎样被 Ginno 启动
 
-首版使用**本地子进程 + 双向标准输入输出**。宿主启动时从 `$GINNO_HOME/delegated-chat-shims.json` 读取配置。默认位置是 `~/.ginno/delegated-chat-shims.json`。配置文件缺失或 `instances` 为空数组时，绑定列表为空。修改配置后需重新启动宿主。
+通过 Git 安装的插件遵循[代聊连接器插件 v1](delegated-connectors.md)。本节中的手配启动方式继续可用。
+
+首版使用**本地子进程 + 双向标准输入输出**。宿主启动时从 `$GINNO_HOME/delegated-chat-shims.json` 读取配置。默认位置是 `~/.ginno/delegated-chat-shims.json`。配置文件缺失或 `instances` 为空数组时，宿主跳过手配绑定。修改此文件后需重新启动宿主。
 
 `instance_id` 在配置中必须唯一，`command` 使用可执行程序的绝对路径，`args` 为字符串数组。宿主逐项传递参数并直接执行程序，不经 shell。只配置自己信任的本机程序。
 
@@ -52,7 +54,7 @@ Ginno 给你一条绑定好的外部会话和一段已获准的正文。你的 s
 
 共同版本为空时回 `INCOMPATIBLE_VERSION`。运行时按能力声明选择路径。`typing` 表示有真实输入提示。`replay` 表示能补齐声明范围内的中断缺口。`send_lookup` 表示能按键核对。`send_idempotency` 表示**上游实际发送效果**支持按键去重。`self_events` 表示能报告本账号发言、至少对可见回声做标记。能力缺失可以明确设为 `false`。上线前头一次联调就要测试这些声明。
 
-需要逐条确认的渠道可声明 `requires_confirmation=true`。Ginno 对这类渠道只允许确认档。宿主核验用户已确认的绑定和正文后，将当时的连续收件游标作为 `send.submit.params.approved_cursor`。支持该能力的 shim 在收到外发请求时复核游标和收件状态。
+需要逐条确认的渠道可声明 `requires_confirmation=true`。宿主核验用户已确认的绑定和正文后，将当时的连续收件游标作为 `send.submit.params.approved_cursor`。支持该能力的 shim 在收到外发请求时复核游标和收件状态。绑定可额外声明 `auto_reply_cursor=true`，允许用户为委托选择「首条确认，后续自动回复」。自动回复使用 `send.submit.params.auto_reply_cursor`，首条和人工确认的发送继续使用 `approved_cursor`。两个字段互斥。支持自动回复的 shim 在写入前复核绑定、最新游标和连续 ACK。自动投递未知时只按 `send_key` 查询结果。
 
 支持从渠道发现单聊的 shim 可声明 `contact_discovery=true`，并实现下面的 `contacts.list` 和 `contacts.bind`。未声明该能力的 shim 继续使用预配置绑定。需要用户在浏览器重新授权的渠道可声明 `contact_authorization=true`，并实现 `contacts.authorize`。该请求只在用户主动点击授权时发给返回 `AUTH_REQUIRED` 的适配器。
 

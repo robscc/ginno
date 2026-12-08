@@ -7,6 +7,8 @@ from ..origin_guard import DEFAULT_ALLOWED_ORIGINS, LOOPBACK_ORIGIN_RE
 from ..session_meta import _session_meta_list
 
 _service = None
+_connectors = None
+_start_lock = asyncio.Lock()
 
 
 def desktop_origin(origin: str | None) -> bool:
@@ -59,25 +61,51 @@ def service():
     return _service
 
 
-async def start():
-    global _service
-    home = paths.home()
-    config = home / "delegated-chat-shims.json"
-    database = home / "delegated-chat.sqlite3"
-    if not config.exists() and not database.exists():
-        return
+def _pool():
+    return _service.shim if _service is not None else None
 
+
+def connectors():
+    global _connectors
+    if _connectors is None:
+        from .connectors import ConnectorManager
+
+        _connectors = ConnectorManager(paths.home() / "delegated-connectors", _pool, _ensure_pool)
+    return _connectors
+
+
+async def _ensure_pool():
+    await start(force=True)
+    return _pool()
+
+
+async def start(*, force=False):
+    async with _start_lock:
+        if _service is None:
+            await _start(force)
+
+
+async def _start(force):
+    global _service
+    from .connector_git import ConnectorError
     from .coordinator import DelegatedChatService
     from .shim import ShimPool, _load_instances
 
-    if not database.exists() and not _load_instances(config):
+    home = paths.home()
+    config = home / "delegated-chat-shims.json"
+    database = home / "delegated-chat.sqlite3"
+    try:
+        managed = connectors().instances()
+    except (ConnectorError, OSError):
+        managed = ()
+    if not (force or managed or database.exists() or _load_instances(config)):
         return
 
     from .turns import LocalTurnDriver
 
     pool = ShimPool(config, lambda *args: instance.on_shim_event(*args),
                     lambda *args: instance.on_shim_disconnect(*args),
-                    on_reconnect=lambda *args: instance.on_shim_reconnect(*args))
+                    on_reconnect=lambda *args: instance.on_shim_reconnect(*args), managed=managed)
     instance = DelegatedChatService(database, pool, LocalTurnDriver(), on_owner_event=_notify,
                                     validate_resources=_validate_resources, owner_identity=owner_identity)
     try:
@@ -89,10 +117,14 @@ async def start():
 
 
 async def stop():
-    global _service
-    instance, _service = _service, None
-    if instance is not None:
-        await instance.close()
+    global _service, _connectors
+    manager, _connectors = _connectors, None
+    if manager is not None:
+        await manager.close()
+    async with _start_lock:
+        instance, _service = _service, None
+        if instance is not None:
+            await instance.close()
 
 
 def retire_owner(project_slug: str, session_id: str, reason: str):
