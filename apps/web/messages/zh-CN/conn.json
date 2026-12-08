@@ -23,6 +23,7 @@
       "pluginCount": "{count} 个",
       "listEmpty": "安装并配置后，可在委托代聊中选择插件提供的联系人。",
       "listFailed": "无法读取代聊插件列表。",
+      "runtimeUpdateRequired": "当前运行时尚未支持代聊插件。更新 Ginno 并重启后可安装。",
       "retryList": "重新加载插件",
       "installedHint": "插件已安装。打开设置，配置账号和单聊。",
       "settingsLabel": "设置 {name}",

@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRightLeft, Circle, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRightLeft, Circle, X } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { listDelegatedPlugins, type DelegatedPlugin } from "@/lib/api/delegatedConnectors";
+import { isLegacyPluginEndpoint, listDelegatedPlugins, type DelegatedPlugin } from "@/lib/api/delegatedConnectors";
 import { DelegatedInstallDialog, useDelegatedErrorText } from "./DelegatedInstallDialog";
 import { DelegatedPluginSettings, type ConnectorActivity } from "./DelegatedPluginSettings";
 import { action, inset, primary } from "./delegatedPresentation";
@@ -13,7 +13,7 @@ type Activity = Map<string, ConnectorActivity[]>;
 
 function PluginStatusBadge({ status }: { status: PluginStatus }) {
   const t = useTranslations("conn.delegated");
-  return <span className={`inline-flex items-center gap-1 text-xs ${status === "online" ? "text-green" : "text-muted"}`}>
+  return <span className={`inline-flex items-center gap-1 text-[11px] ${status === "online" ? "text-green" : "text-muted"}`}>
     <Circle aria-hidden="true" className="h-2 w-2 fill-current" />{t(`status.${status}`)}
   </span>;
 }
@@ -22,7 +22,7 @@ export function DelegatedConnector() {
   const t = useTranslations("conn.delegated");
   const conn = useTranslations("conn");
   const [plugins, setPlugins] = useState<DelegatedPlugin[] | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [listError, setListError] = useState<"listFailed" | "runtimeUpdateRequired" | null>(null);
   const [open, setOpen] = useState(false);
   const [activity, setActivity] = useState<Activity>(() => new Map());
   const request = useRef(0);
@@ -32,11 +32,11 @@ export function DelegatedConnector() {
       const { plugins: latest } = await listDelegatedPlugins(signal);
       if (!signal?.aborted && id === request.current) {
         setPlugins(latest);
-        setLoadFailed(false);
+        setListError(null);
       }
       return latest;
     } catch (error) {
-      if (!signal?.aborted && id === request.current) setLoadFailed(true);
+      if (!signal?.aborted && id === request.current) setListError(isLegacyPluginEndpoint(error) ? "runtimeUpdateRequired" : "listFailed");
       throw error;
     }
   }, []);
@@ -57,7 +57,7 @@ export function DelegatedConnector() {
   const connected = plugins?.filter((plugin) => plugin.status === "online").length ?? 0;
   const status = !plugins?.length ? "empty" : connected ? "online"
     : plugins.some((plugin) => plugin.status === "offline") ? "offline" : "unconfigured";
-  const summary = loadFailed ? t("listFailed") : !plugins ? conn("loading") : plugins.length
+  const summary = listError ? t(listError) : !plugins ? conn("loading") : plugins.length
     ? t("summary", { count: plugins.length, connected }) : t("summaryEmpty");
 
   return <>
@@ -67,23 +67,23 @@ export function DelegatedConnector() {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-medium text-txt">{t("title")}</h3>
-            {!loadFailed && plugins && <PluginStatusBadge status={status} />}
+            {!listError && plugins && <PluginStatusBadge status={status} />}
             <span className="rounded-full border border-line2 px-1.5 py-px text-[10px] text-faint">{conn("kind.builtin")}</span>
           </div>
           <p className="mt-1.5 text-xs leading-relaxed text-faint">{summary}</p>
         </div>
       </div>
-      <button className={`${action} mt-3`} type="button" aria-label={t("manageLabel")} onClick={() => {
+      <button className="mt-3 rounded-lg border border-line px-3 py-1.5 text-xs text-txt hover:bg-hover" type="button" aria-label={t("manageLabel")} onClick={() => {
         setOpen(true);
-        if (loadFailed) refreshList();
+        if (listError) refreshList();
       }}>{t("manage")}</button>
     </article>
-    {open && <DelegatedDrawer plugins={plugins} loadFailed={loadFailed} activity={activity}
+    {open && <DelegatedDrawer plugins={plugins} listError={listError} activity={activity}
       onClose={() => setOpen(false)} refresh={refreshList} reload={reload}
       onSaved={(saved) => {
         ++request.current; // A list request started before this save can carry the old revision.
         setPlugins((current) => current?.map((plugin) => plugin.manifest.id === saved.manifest.id ? saved : plugin) ?? [saved]);
-        setLoadFailed(false);
+        setListError(null);
         refreshList();
       }}
       onActivity={(id, entry) => setActivity((current) => new Map(current).set(id, [entry, ...(current.get(id) ?? [])].slice(0, 30)))} />}
@@ -92,9 +92,9 @@ export function DelegatedConnector() {
 
 const views = ["overview", "settings", "activity"] as const;
 
-function DelegatedDrawer({ plugins, loadFailed, activity, onClose, refresh, reload, onSaved, onActivity }: {
+function DelegatedDrawer({ plugins, listError, activity, onClose, refresh, reload, onSaved, onActivity }: {
   plugins: DelegatedPlugin[] | null;
-  loadFailed: boolean;
+  listError: "listFailed" | "runtimeUpdateRequired" | null;
   activity: Activity;
   onClose: () => void;
   refresh: () => void;
@@ -149,19 +149,19 @@ function DelegatedDrawer({ plugins, loadFailed, activity, onClose, refresh, relo
   const entries = current ? activity.get(current.manifest.id) ?? [] : [];
   return <dialog ref={dialog} aria-labelledby="delegated-drawer-title"
     onCancel={(event) => { event.preventDefault(); close(); }}
-    className="fixed inset-y-0 left-auto right-0 m-0 h-[100dvh] max-h-none w-full max-w-[640px] flex-col border-l border-line2 bg-base p-0 text-txt shadow-2xl backdrop:bg-black/45 open:flex">
-    <header className="flex items-center gap-3 border-b border-line px-4 py-3 sm:px-5">
+    className="fixed inset-y-0 left-auto right-0 m-0 h-[100dvh] max-h-none w-[min(640px,94vw)] flex-col border-l border-line2 bg-base p-0 text-txt shadow-2xl backdrop:bg-black/45 open:flex">
+    <header className="flex items-center gap-3 border-b border-line px-4 pb-3 pt-4 sm:px-5">
       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-violet/30 bg-violet/10 text-violet">
         <ArrowRightLeft aria-hidden="true" className="h-4 w-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <h2 ref={title} id="delegated-drawer-title" tabIndex={-1} className="font-semibold [overflow-wrap:anywhere]">
+        <h2 ref={title} id="delegated-drawer-title" tabIndex={-1} className="text-sm font-semibold [outline:none] [overflow-wrap:anywhere]">
           {current?.manifest.name ?? t("title")}
         </h2>
         {current && <PluginStatusBadge status={current.status} />}
       </div>
-      <button className={action} type="button" aria-label={t("close")} aria-disabled={!!busy} onClick={close}>
-        <X aria-hidden="true" className="h-4 w-4" />
+      <button className="shrink-0 rounded-md p-1.5 text-faint hover:bg-hover hover:text-txt aria-disabled:opacity-50" type="button" aria-label={t("close")} aria-disabled={!!busy} onClick={close}>
+        <X aria-hidden="true" className="h-3.5 w-3.5" />
       </button>
     </header>
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3 sm:p-5">
@@ -176,8 +176,8 @@ function DelegatedDrawer({ plugins, loadFailed, activity, onClose, refresh, relo
             aria-pressed={view === key} onClick={() => setView(key)}>{conn(`detail.tabs.${key}`)}</button>)}
         </nav>
         {view === "overview" && <section className={inset}>
-          <h3 className="font-medium">{t("overview")}</h3>
-          <p className="text-sm text-muted [overflow-wrap:anywhere]">{current.url}</p>
+          <h3 className="text-xs font-medium">{t("overview")}</h3>
+          <p className="text-[11.5px] text-muted [overflow-wrap:anywhere]">{current.url}</p>
           <p className="text-xs text-muted [overflow-wrap:anywhere]">{t("commit", { commit: current.commit })}</p>
           <div><PluginStatusBadge status={current.status} /></div>
           <button className={action} type="button" onClick={() => { setView("settings"); title.current?.focus(); }}>{t("openSettings")}</button>
@@ -186,9 +186,9 @@ function DelegatedDrawer({ plugins, loadFailed, activity, onClose, refresh, relo
           busy={busy} onBusy={setBusy} onSaved={onSaved} reload={reload}
           onActivity={(entry) => onActivity(current.manifest.id, entry)} />
         {view === "activity" && <section className={inset}>
-          <h3 className="font-medium">{t("recentActivity")}</h3>
+          <h3 className="text-xs font-medium">{t("recentActivity")}</h3>
           <p className="text-xs text-muted">{t("activityScope")}</p>
-          <ul className="space-y-2 text-sm">
+          <ul className="space-y-2 text-xs">
             {entries.map((entry, index) => <li key={index}>
               {entry.kind === "saved" && entry.mode ? t("activity.saved", { mode: t(`mode.${entry.mode}`) })
                 : entry.kind === "testFailed" ? t("activity.testFailed", { error: errorText(entry.error ?? null) })
@@ -199,17 +199,20 @@ function DelegatedDrawer({ plugins, loadFailed, activity, onClose, refresh, relo
         </section>}
       </> : <section className={inset}>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h3 className="font-medium" tabIndex={-1} ref={listTitle}>{t("installedPlugins")}</h3>
+          <h3 className="text-[11px] font-semibold tracking-wide text-muted [outline:none]" tabIndex={-1} ref={listTitle}>{t("installedPlugins")}</h3>
           {plugins && <span className="text-xs text-muted">{t("pluginCount", { count: plugins.length })}</span>}
-          <button type="button" className={`${primary} ml-auto`} onClick={() => { setInstalled(false); setInstall(true); }}>{t("installFromGit")}</button>
+          <button type="button" className={`${primary} ml-auto`} disabled={listError === "runtimeUpdateRequired"} onClick={() => { setInstalled(false); setInstall(true); }}>{t("installFromGit")}</button>
         </div>
-        {loadFailed && <div className="flex flex-wrap items-center gap-2 text-sm">
-          <p role="alert" className="text-red">{t("listFailed")}</p>
+        {listError && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card px-3 py-2">
+          <div role="alert" className="flex min-w-0 items-start gap-2 text-[11.5px] text-muted">
+            <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-yellow" />
+            <p>{t(listError)}</p>
+          </div>
           <button type="button" className={action} onClick={refresh}>{t("retryList")}</button>
         </div>}
-        {!loadFailed && <>
-          {!plugins && <p role="status" className="text-sm text-muted">{conn("loading")}</p>}
-          {plugins?.length === 0 && <p className="text-sm text-muted">{t("listEmpty")}</p>}
+        {!listError && <>
+          {!plugins && <p role="status" className="text-[11.5px] text-muted">{conn("loading")}</p>}
+          {plugins?.length === 0 && <p className="text-[11.5px] text-muted">{t("listEmpty")}</p>}
         </>}
         {plugins?.map((plugin) => <article key={plugin.manifest.id} className="space-y-2 rounded-lg border border-line bg-base p-3">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -224,7 +227,7 @@ function DelegatedDrawer({ plugins, loadFailed, activity, onClose, refresh, relo
             aria-label={t("settingsLabel", { name: plugin.manifest.name })}
             onClick={() => { setSelected(plugin); setView("settings"); }}>{conn("detail.tabs.settings")}</button>
         </article>)}
-        {installed && <p role="status" className="text-sm text-muted">{t("installedHint")}</p>}
+        {installed && <p role="status" className="text-[11.5px] text-muted">{t("installedHint")}</p>}
       </section>}
     </div>
     {install && <DelegatedInstallDialog onInstalled={refresh} onClose={(id) => {

@@ -54,6 +54,15 @@ export function delegatedErrorCode(error: unknown): string | null {
   return null;
 }
 
+export function isLegacyPluginEndpoint(error: unknown): boolean {
+  // Older runtimes match /plugins as a mandate ID and require both owner query fields.
+  if (!(error instanceof Error) || (error as Error & { ginnoStatus?: number }).ginnoStatus !== 422 || !Array.isArray(error.cause)) return false;
+  const issues = error.cause;
+  return ["project_slug", "session_id"].every((key) => issues.some(
+    (issue: { type?: string; loc?: string[] } | null) => issue?.type === "missing" && issue.loc?.[0] === "query" && issue.loc?.[1] === key,
+  ));
+}
+
 export function listDelegatedPlugins(signal?: AbortSignal) {
   return jsonStrict<{ plugins: DelegatedPlugin[] }>(PLUGINS, { signal });
 }

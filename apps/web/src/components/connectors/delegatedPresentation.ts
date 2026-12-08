@@ -1,9 +1,9 @@
 import type { DelegatedConfig, DelegatedPlugin, ConnectorMode } from "@/lib/api/delegatedConnectors";
 
-export const action = "min-h-11 rounded-lg border border-line2 px-3 py-2 text-sm text-txt hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet disabled:opacity-50 aria-disabled:opacity-50";
+export const action = "inline-flex min-h-7 items-center justify-center gap-1 rounded-md border border-line px-2.5 py-1 font-sans text-[11px] leading-4 text-txt hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet disabled:opacity-50 aria-disabled:opacity-50";
 export const primary = `${action} border-violet/40 bg-violet/10 text-violet hover:bg-violet/20`;
-export const inputClass = "min-h-11 min-w-0 w-full rounded-md border border-line2 bg-base px-3 py-2 text-sm text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet aria-invalid:border-red";
-export const inset = "min-w-0 space-y-3 rounded-xl border border-line bg-card p-3 sm:p-4";
+export const inputClass = "min-h-8 min-w-0 w-full rounded-md border border-line2 bg-base px-2.5 py-1.5 text-xs text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet aria-invalid:border-red";
+export const inset = "min-w-0 space-y-3";
 
 export interface ConnectorDraft {
   mode: ConnectorMode;
