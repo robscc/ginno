@@ -5,7 +5,7 @@
  */
 
 import { currentLocale } from "../../i18n/provider";
-import { createToolsWithUiStore, type ToolsWithUiMap } from "../mcpApps";
+import { createToolsWithUiStore, type McpAppResult, type ToolsWithUiMap } from "../mcpApps";
 import { BASE, H, json } from "./core";
 
 export type { McpToolUiInfo, ToolsWithUiMap, ToolsWithUiStore } from "../mcpApps";
@@ -13,6 +13,7 @@ export type { McpToolUiInfo, ToolsWithUiMap, ToolsWithUiStore } from "../mcpApps
 /** GET /api/mcp/ui 的 200 载荷（404 时 getMcpToolUi 返回 null）。 */
 export type McpToolUiPayload = {
   html: string;
+  resourceUri?: string;
   csp?: string | null;
   permissions?: string[] | null;
   server: string;
@@ -24,6 +25,8 @@ export type McpAppCallPayload = {
   ok: boolean;
   content: string[];
   structured?: unknown;
+  isError?: boolean;
+  mcpApp?: McpAppResult;
 };
 
 /** 403：被权限策略拒绝（P0 收敛：deny 与 ask 同 403）。 */
@@ -62,16 +65,17 @@ export async function mcpAppCall(
     body: JSON.stringify({ server, tool, arguments: args, origin: "mcp-app" }),
   });
   const data = (await r.json().catch(() => null)) as
-    | (McpAppCallPayload & { error?: string; decision?: string })
+    | (McpAppCallPayload & { error?: string; decision?: string; detail?: { error?: string; decision?: string } })
     | null;
+  const failure = data?.detail ?? data;
   if (r.status === 403) {
     throw new McpAppPermissionError(
-      data?.error ?? "denied by permission policy",
-      data?.decision,
+      failure?.error ?? "denied by permission policy",
+      failure?.decision,
     );
   }
   if (!r.ok || !data?.ok) {
-    throw new Error(data?.error ?? `mcp call failed (${r.status})`);
+    throw new Error(failure?.error ?? `mcp call failed (${r.status})`);
   }
   return data;
 }

@@ -88,6 +88,40 @@ def test_wrap_tool_carries_meta_ui():
     assert wrapped["mcp_s1_plain"].metadata["mcp_server"] == "s1"
 
 
+@pytest.mark.parametrize("error, size, instance, projected", [
+    (False, 10, "release", True),
+    (True, 10, "release", False),
+    (False, 70_000, "release", False),
+    (False, 10, "", False),
+])
+async def test_app_snapshot_is_separate_from_model_result(error, size, instance, projected):
+    from langchain_core.messages import ToolMessage
+    from mcp.types import CallToolResult, TextContent
+
+    from ginno_runtime.mcp.app_results import message_app_result
+
+    result = CallToolResult(
+        content=[TextContent(type="text", text="model text")],
+        structuredContent={"rows": ["a" * size]},
+        isError=error,
+        _meta={"io.ginno/previewInstanceId": instance, "for-app-server": "discard me"},
+    )
+    session = _FakeSession(call_results={"show": result})
+    live = _live_with_tools("s1", [_UiTool("show", ui={"resourceUri": "ui://board/main"})], session=session)
+    [tool] = live.to_langchain_tools()
+    message = await tool.ainvoke({"type": "tool_call", "name": tool.name, "id": "call-1", "args": {}})
+    assert isinstance(message, ToolMessage)
+    assert message.content == "model text"
+    assert session.calls == [("show", {})]
+    snapshot = message_app_result(message)
+    assert bool(snapshot) is projected
+    if projected:
+        assert snapshot == {
+            "server": "s1", "tool": "mcp_s1_show", "resourceUri": "ui://board/main", "instanceId": instance,
+            "result": {"content": [{"type": "text", "text": "model text"}], "structuredContent": result.structuredContent},
+        }
+
+
 def test_wrap_tool_ignores_malformed_meta():
     class _Weird:
         name = "w"

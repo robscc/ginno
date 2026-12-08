@@ -9,6 +9,7 @@ import type { ResolvedMention } from "@/components/chat/commandMenu";
 import type { Block, QuestionBlock } from "@/components/chat/blocks";
 import type { EditDiffPayload as ImportDiff, SourceItem } from "@/components/chat/blocks/types";
 import type { TeamReplyMeta } from "@/lib/types";
+import { readMcpAppResult } from "@/lib/mcpApps";
 
 export interface ChatMsg {
 id: string;
@@ -413,6 +414,7 @@ switch (ev.event) {
     });
   }
   case "tool.end": {
+    const app = ev.failed === true ? undefined : readMcpAppResult(ev.mcpApp);
     const id = ev.id as string | undefined;
     const name = ev.name as string | undefined;
     const content = ev.content as string;
@@ -457,7 +459,7 @@ switch (ev.event) {
     // Hide tool blocks that returned "no results" to reduce noise.
     // 只删**这一个**目标块：旧实现在 name-only 时走 filter 全删，会把一个 turn 里
     // 所有同名工具块一次删光（实测 2 → 0）。
-    if (ev.failed !== true && isEmptyToolResult(content)) {
+    if (ev.failed !== true && !app && isEmptyToolResult(content)) {
       if (ti < 0) return blocks;
       return blocks.filter((_, i) => i !== ti);
     }
@@ -468,6 +470,7 @@ switch (ev.event) {
         content,
         pending: false,
         ...background,
+        ...(app ? { mcpApp: app } : {}),
         ...(ev.failed === true ? { failed: true } : {}),
         // 编辑 diff（2026-11-21）：展示字段随终态落块；无 diff 的工具端
         // （旧 sidecar / 非编辑类）字段缺省，渲染退化现状。
@@ -483,8 +486,9 @@ switch (ev.event) {
     return [
       ...blocks,
       {
-        kind: "tool", id, name: name ?? "tool", content, pending: false,
+        kind: "tool", id, name: name ?? app?.tool ?? "tool", content, pending: false,
         ...background,
+        ...(app ? { mcpApp: app } : {}),
         ...(ev.failed === true ? { failed: true } : {}),
         ...(requestId && { requestId }),
         ...(ev.diff ? { diff: ev.diff as ImportDiff } : {}),

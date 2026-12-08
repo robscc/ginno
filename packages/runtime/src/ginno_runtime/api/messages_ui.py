@@ -14,6 +14,8 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from ..mcp.app_results import message_app_result
+
 from ginno_runtime import jsonx as json
 from ginno_runtime.paths import session_files_dir
 
@@ -933,6 +935,7 @@ def _messages_to_ui(
             pass
 
     code_mode_records = _history_code_mode(messages, project_slug, session_id)
+    app_results = {}
     for m in messages:
         if isinstance(m, ToolMessage):
             if _code_mode_header(m.additional_kwargs.get("ginno_code_mode")):
@@ -943,6 +946,8 @@ def _messages_to_ui(
                 tool_message_ids[tool_id] = m.id
             raw_results[tool_id] = raw if isinstance(raw, str) else ""
             results[tool_id] = _tool_content_str(raw)
+            if app := message_app_result(m):
+                app_results[tool_id] = app
             if isinstance(task_id := m.additional_kwargs.get("ginno_background_task"), str):
                 background_tools[tool_id] = task_id
             if m.status == "error":
@@ -1299,6 +1304,7 @@ def _messages_to_ui(
                         "pending": False, "argsPreview": _tool_args_preview(nm, args),
                         **({"failed": True} if tid in failed_tools else {}),
                         **({"backgroundTaskId": background_tools[tid]} if tid in background_tools else {}),
+                        **({"mcpApp": app_results[tid]} if tid in app_results else {}),
                         **_replay_edit_diff(nm, args, project_slug, session_id),
                     })
                     # Fallback path for code-generated images: if the turn ended

@@ -55,6 +55,7 @@ from ginno_runtime import jsonx as json
 
 from .. import paths, server_shared
 from ..lang import t
+from .app_results import app_result
 from . import naming as mcp_naming
 
 log = logging.getLogger(__name__)
@@ -427,8 +428,11 @@ class _LiveServer:
         full_name = self._tool_name(tool_name)
         description = mcp_tool.description or f"MCP tool {full_name}"
         schema = mcp_tool.inputSchema or {"type": "object", "properties": {}}
+        ui = _tool_ui(mcp_tool)
+        uri = (ui or {}).get("resourceUri")
+        has_app = isinstance(uri, str) and uri.startswith("ui://")
 
-        async def _arun(**kwargs: Any) -> str:
+        async def _arun(**kwargs: Any) -> str | tuple[str, dict | None]:
             payload = {k: v for k, v in kwargs.items() if v is not None}
             # LLMs serialize array/object MCP args inconsistently (some drop the
             # space in '["a","b"]'), and certain gateways string-split on ", " —
@@ -454,13 +458,14 @@ class _LiveServer:
                 # 连接断开/重连中：给模型一个可恢复的双语错误信息而不是裸异常
                 # （原来直接 self.session.call_tool 会炸 AttributeError:
                 # 'NoneType' object has no attribute 'call_tool'）。
-                return t(
+                message = t(
                     f"MCP server '{server_name}' is not connected (it was "
                     "disconnected or reconfigured). Try the call again; if it "
                     "keeps failing, ask the user to check Settings → MCP.",
                     f"MCP 服务「{server_name}」未连接（已断开或被重新配置）。"
                     "请重试；若持续失败，请让用户在 设置 → MCP 中检查。",
                 )
+                return (message, None) if has_app else message
             from .background import origin, run
 
             subject = origin.get()
@@ -468,10 +473,20 @@ class _LiveServer:
                 # The current catalog decides task capability after reconnect.
                 active = next((tool for tool in live._active_tools() if tool.name == tool_name), None)
                 if active is not None:
-                    return await run(live, session, active, payload, subject)
-            return await live._call_tool(session, tool_name, payload)
+                    message = await run(live, session, active, payload, subject)
+                    return (message, None) if has_app else message
+            if not has_app:
+                return await live._call_tool(session, tool_name, payload)
+            result = await live._request_tool(session, tool_name, payload)
+            # A session may still hold the wrapper from before a registry reload.
+            # Resolve the current UI declaration before attaching view data.
+            active = next((tool for tool in live._active_tools() if tool.name == tool_name), None)
+            current_ui = _tool_ui(active)
+            update = app_result(server_name, full_name, current_ui, result)
+            text = "\n".join(_content_texts(getattr(result, "content", None) or [])) or "(empty tool result)"
+            return text, {"ginno_mcp_app": update} if update else None
 
-        def _run(**kwargs: Any) -> str:
+        def _run(**kwargs: Any) -> str | tuple[str, dict | None]:
             return asyncio.run(_arun(**kwargs))
 
         # Build a pydantic schema model for StructuredTool
@@ -481,7 +496,6 @@ class _LiveServer:
         # 到 StructuredTool.metadata —— 前端/UI 侧由此得知「这个工具带交互
         # UI」；无 ui 块的工具 metadata 只带 server 名（消费方按缺失降级）。
         metadata: dict[str, Any] = {"mcp_server": server_name}
-        ui = _tool_ui(mcp_tool)
         if ui is not None:
             metadata["mcp_ui"] = ui
 
@@ -492,6 +506,7 @@ class _LiveServer:
             coroutine=_arun,
             args_schema=model,
             metadata=metadata,
+            response_format="content_and_artifact" if has_app else "content",
         )
 
 
@@ -1064,4 +1079,13 @@ class MCPRegistry:
         result = await live._request_tool(session, tool_name, dict(arguments or {}))
         texts = _content_texts(getattr(result, "content", None) or [])
         structured = getattr(result, "structuredContent", None)
-        return {"content": texts, "structured": structured}
+        response = {"content": texts, "structured": structured}
+        if getattr(result, "isError", False):
+            response["isError"] = True
+        active = next((tool for tool in live._active_tools() if tool.name == tool_name), None)
+        if update := app_result(
+            server_name, _full_tool_name(server_name, tool_name), _tool_ui(active), result,
+            read_only=getattr(getattr(active, "annotations", None), "readOnlyHint", None) is True,
+        ):
+            response["mcpApp"] = update
+        return response

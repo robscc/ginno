@@ -17,6 +17,8 @@
  *   ui/data error 字段）。
  */
 
+import type { McpAppResult } from "./mcpApps";
+
 export type JsonRpcId = number | string;
 
 export type JsonRpcMessage = {
@@ -28,7 +30,12 @@ export type JsonRpcMessage = {
   error?: { code: number; message: string; data?: unknown };
 };
 
-export type McpCallResult = { content: string[]; structured?: unknown };
+export type McpCallResult = {
+  content: unknown[];
+  structured?: unknown;
+  isError?: boolean;
+  mcpApp?: McpAppResult;
+};
 
 export interface McpAppBridgeDeps {
   /** 目标 iframe 的 contentWindow（入站 source 严格比对）。 */
@@ -37,6 +44,9 @@ export interface McpAppBridgeDeps {
   postToApp: (msg: JsonRpcMessage) => void;
   /** POST /api/mcp/call（server 名由组件闭包注入；tool 用 app 上报的原始名）。 */
   callMcp: (tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
+  onInitialized?: () => void;
+  onCallResult?: (app: McpAppResult) => void;
+  theme?: "dark" | "light";
   /** 节流最小间隔，默认 300ms。 */
   minGapMs?: number;
   /** 单次 call 超时，默认 10s。 */
@@ -114,7 +124,7 @@ export class McpAppBridge {
       return;
     }
     if (method === "ui/notifications/initialized") {
-      // 官方握手第二拍：app 完成通知，host 无需动作
+      this.deps.onInitialized?.();
       this.deps.log?.("mcpApp: initialized notification received");
       return;
     }
@@ -148,7 +158,8 @@ export class McpAppBridge {
    * `ui/notifications/tool-result`，params = 标准 MCP CallToolResult
    * （{content: [...], isError?}）。接受调用方 {tool, content} 旧形态，
    * 规整为 content-only（App.ontoolresult 只读 content）。 */
-  pushData(payload: Record<string, unknown>): void {
+  pushData(payload: { content?: unknown; structuredContent?: unknown; structured?: unknown;
+    isError?: boolean; error?: unknown; tool?: string }): void {
     if (this.disposed) return;
     // 规整为官方 CallToolResult content 块数组：裸字符串元素（如
     // McpAppCard 初始推送的 [data]）映射为 {type:"text"} 块——app 侧
@@ -157,7 +168,7 @@ export class McpAppBridge {
     const content = _normalizeContentBlocks(payload.content);
     const params: Record<string, unknown> = { content };
     const structured =
-      payload.structuredContent ?? (payload as { structured?: unknown }).structured;
+      payload.structuredContent ?? payload.structured;
     if (structured != null) params.structuredContent = structured;
     if (payload.isError === true) params.isError = true;
     if (typeof payload.error === "string") {
@@ -203,13 +214,13 @@ export class McpAppBridge {
         hostCapabilities: { serverTools: {} },
         // hostContext 必填（App 类 zod 严格校验，2026-11-07 联调实测）；子字段
         // 全 optional——给主题即可，toolInfo 等按需后续补。
-        hostContext: { theme: "dark" },
+        hostContext: { theme: this.deps.theme ?? "dark" },
       },
     });
   }
 
   private reply(id: JsonRpcId | undefined, result: unknown, error?: { code: number; message: string }): void {
-    if (id === undefined) return;
+    if (id === undefined || this.disposed) return;
     const msg: JsonRpcMessage = { jsonrpc: "2.0", id };
     if (error) msg.error = error;
     else msg.result = result;
@@ -255,12 +266,15 @@ export class McpAppBridge {
       }
       // response 路径同 pushData 规整：reply 原样透传会让 app 侧 zod
       // 校验炸「回调失败」（content[0] expected object, received string）。
+      const { mcpApp, ...callback } = result;
       const normalized = {
-        ...result,
-        content: _normalizeContentBlocks(result.content),
+        ...callback,
+        content: mcpApp?.result.content ?? _normalizeContentBlocks(result.content),
       };
-      this.reply(item.id, normalized);
-      this.pushData({ tool: item.tool, content: normalized.content, structured: result.structured });
+      const display = mcpApp?.result ?? normalized;
+      this.reply(item.id, mcpApp ? { ...normalized, ...display } : normalized);
+      this.pushData(display);
+      if (mcpApp && !result.isError && !this.disposed) this.deps.onCallResult?.(mcpApp);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       // 403 / server 错误：错误文本经 ui/data 推给 app（goal：带 error 字段）

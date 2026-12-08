@@ -510,10 +510,9 @@ export function InnerBlocks({
       // 附加而非替换——无 UI/清单未达/拉取失败都回退现有渲染，见
       // docs/mcp-apps-design.md §2 呈现容器 P0）。
       const mcpUi = mcpUiMap[b.name];
-      if (mcpUi && !b.pending) {
-        out.push(
-          <McpAppCard key={`mcpapp-${key++}`} server={mcpUi.server} tool={mcpUi.tool} data={b.content} />,
-        );
+      if (mcpUi && !b.pending && !b.failed) {
+        out.push(<McpAppCard key={`mcpapp-${imageSessionId ?? ""}-${b.id ?? key++}`}
+          app={mcpUi} sessionId={imageSessionId} callId={b.id} data={b.content} result={b.mcpApp} />);
       }
       appendRecord(<ToolBlock name={b.name} sessionId={imageSessionId ?? undefined} callId={b.id} backgroundTaskId={b.backgroundTaskId} failed={b.failed} content={b.content} pending={b.pending} argsPreview={b.argsPreview} argsStream={b.argsStream} diff={b.diff} detail={b.detail} isLatestTurn={isLatestTurn} />);
     } else if (b.kind === "question") {

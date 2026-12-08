@@ -10,6 +10,7 @@
       "synthesis": "总结",
       "code": "代码",
       "notice": "通知",
+      "appPreview": "应用预览",
       "settingsTitle": "右栏标签页",
       "settingsHint": "拖动手柄，或聚焦一行后按 ↑ 或 ↓ 调整顺序。点击眼睛图标显示或隐藏标签。",
       "settingsListLabel": "右栏标签页顺序",

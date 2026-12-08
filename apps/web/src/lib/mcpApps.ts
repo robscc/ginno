@@ -5,7 +5,7 @@
  *
  * 「工具块要不要渲染 app 卡」的判定数据源：runtime GET /api/mcp/tools-with-ui
  * 给 {graphName: {server, tool, resourceUri, csp, permissions}}，前端启动拉
- * 一次 + 过期后台补拉（决策记录在设计文档 §2 末尾：不动 WS 帧 schema）。
+ * 一次 + 过期后台补拉。活动应用的结果随 tool.end 和聊天历史传输。
  */
 
 export type McpToolUiInfo = {
@@ -18,6 +18,27 @@ export type McpToolUiInfo = {
   csp?: string | null;
   permissions?: string[] | null;
 };
+
+export type McpAppDisplayResult = {
+  content: unknown[];
+  structuredContent?: unknown;
+  isError?: boolean;
+};
+
+export type McpAppResult = Pick<McpToolUiInfo, "server" | "tool" | "resourceUri"> & {
+  instanceId?: string;
+  readOnly?: boolean;
+  result: McpAppDisplayResult;
+};
+
+export function readMcpAppResult(value: unknown): McpAppResult | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const app = value as Partial<McpAppResult>;
+  if (typeof app.server !== "string" || typeof app.tool !== "string"
+      || typeof app.resourceUri !== "string" || !app.resourceUri.startsWith("ui://")) return undefined;
+  if (app.instanceId !== undefined && (typeof app.instanceId !== "string" || !app.instanceId)) return undefined;
+  return Array.isArray(app.result?.content) && !app.result.isError ? app as McpAppResult : undefined;
+}
 
 export type ToolsWithUiMap = Record<string, McpToolUiInfo>;
 

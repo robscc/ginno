@@ -11,7 +11,8 @@ export type RightTab =
   | "memory"
   | "synthesis"
   | "code"
-  | "notice";
+  | "notice"
+  | "appPreview";
 
 // Right panel width bounds (right-panel-redesign.md §3.4). The panel renders
 // at `rightPanelWidth`; dragging clamps into this range, double-click resets.
@@ -34,12 +35,13 @@ export function defaultPanelWidths(): Record<RightTab, number> {
     synthesis: PANEL_WIDTH_DEFAULT,
     code: PANEL_WIDTH_DEFAULT,
     notice: PANEL_WIDTH_DEFAULT,
+    appPreview: 640,
   };
 }
 
 /** Preference ceiling. The workspace limits the rendered width separately. */
 export function panelWidthMax(tab: RightTab): number {
-  return tab === "code" ? PANEL_WIDTH_MAX_CODE : PANEL_WIDTH_MAX;
+  return tab === "code" || tab === "appPreview" ? PANEL_WIDTH_MAX_CODE : PANEL_WIDTH_MAX;
 }
 
 // localStorage key for the persisted right-panel prefs.

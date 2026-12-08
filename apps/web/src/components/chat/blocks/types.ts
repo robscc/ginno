@@ -1,3 +1,5 @@
+import type { McpAppResult } from "@/lib/mcpApps";
+
 "use client";
 
 import type { WorkflowRun } from "@/lib/types";
@@ -61,7 +63,7 @@ export type Block =
   // 历史投影（messages_ui 标签路径）不带该标记，靠 session.remote_peer 兜底。
   | { kind: "ref"; refKind: string; name: string; refId?: string;
       remote?: boolean; peer?: string }
-  | { kind: "tool"; id?: string; requestId?: string; name: string; content: string; pending: boolean; failed?: boolean; argsPreview?: string; argsStream?: string; backgroundTaskId?: string; diff?: EditDiffPayload; detail?: HistoryToolRef; executionMode?: "code_mode"; codeMode?: CodeModeHeader; codeModeSteps?: CodeModeStep[]; codeModeGapRevision?: number }
+  | { kind: "tool"; id?: string; requestId?: string; name: string; content: string; pending: boolean; failed?: boolean; argsPreview?: string; argsStream?: string; backgroundTaskId?: string; diff?: EditDiffPayload; detail?: HistoryToolRef; mcpApp?: McpAppResult; executionMode?: "code_mode"; codeMode?: CodeModeHeader; codeModeSteps?: CodeModeStep[]; codeModeGapRevision?: number }
   // ask_user parked the turn on an ambiguity: the card REPLACES the pending
   // ask_user tool bubble (same tool-call id), and the tool's JSON result folds
   // back into status/answer on tool.end (a stop while parked → "skipped").

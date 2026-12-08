@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>发布看板</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #232039; background: #f8f7fc; font-size: 14px; }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; padding: clamp(12px, 2.6vw, 22px); }
+  h1, h2, p { margin: 0; }
+  button, select { color: inherit; font: inherit; }
+  button { cursor: pointer; }
+  button:disabled, select:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid #6339c7; outline-offset: 2px; }
+  .heading { display: flex; align-items: center; gap: 11px; }
+  .mark { display: grid; grid-template-columns: repeat(3, 4px); gap: 3px; place-content: center; width: 38px; height: 38px; border-radius: 10px; background: #623dde; }
+  .mark i { height: 16px; border-radius: 2px; background: white; }
+  h1 { font-size: clamp(21px, 4.5vw, 28px); letter-spacing: -.025em; }
+  .subtitle, .hint, #summary { color: #5f5b73; font-size: 12px; }
+  .toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 15px 0 12px; padding: 9px 11px; border: 1px solid #e3e0ed; border-radius: 9px; background: #fff; }
+  .columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .lane { min-width: 0; min-height: 260px; padding: 7px; border: 1px solid #e5e2ee; border-top: 2px solid #c9c7db; border-radius: 9px; background: #f0eff7; }
+  .lane[data-status="doing"] { border-top-color: #b69ae5; background: #f1ecfb; }
+  .lane[data-status="done"] { border-top-color: #9fc7ae; background: #edf5f0; }
+  .lane.over { border-color: #623dde; background: #eae1fb; }
+  .lane-head { display: flex; justify-content: space-between; align-items: center; gap: 4px; min-height: 28px; padding: 0 3px; color: #4e3e70; }
+  .lane-head h2, .task-name { font-size: 13px; }
+  .cards { display: grid; align-content: start; gap: 6px; margin-top: 5px; }
+  .task { display: grid; gap: 5px; min-height: 75px; min-width: 0; width: 100%; padding: 8px; text-align: left; border: 1px solid #e2dfeb; border-radius: 8px; background: white; overflow-wrap: anywhere; }
+  .task:hover { border-color: #a987e8; }
+  .task[data-id="LB-28"], .task[data-updated="true"] { border-color: #b69ae5; }
+  .task-code { color: #676078; font: 11px ui-monospace, monospace; }
+  .task-foot { display: flex; align-items: center; justify-content: space-between; color: #5c487f; font-size: 11px; }
+  .task-team { padding: 1px 4px; border-radius: 4px; background: #f1ebf8; }
+  .owner { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; background: #eae0f7; }
+  .hint { margin-top: 10px; }
+  #notice { margin: 8px 0; color: #5b377c; font-size: 12px; }
+  #notice:empty { display: none; }
+  #notice[data-error="true"] { color: #a22943; }
+  dialog { width: min(325px, calc(100% - 26px)); padding: 16px; border: 1px solid #ded9eb; border-radius: 12px; }
+  dialog::backdrop { background: #26183c60; }
+  .field { display: grid; gap: 6px; margin: 12px 0; }
+  .field select { min-height: 40px; border: 1px solid #ccc4dd; border-radius: 7px; background: #fff; }
+  .controls { display: flex; justify-content: flex-end; gap: 8px; }
+  .controls button { min-height: 36px; padding: 0 10px; border: 1px solid #ddd7ec; border-radius: 7px; background: white; }
+  .controls button#save { color: #fff; border-color: #6339c7; background: #6339c7; }
+  @media (max-width: 420px) {
+    .columns { grid-template-columns: 1fr; }
+    .lane { min-height: 62px; }
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (pointer: coarse) { .hint span { display: none; } }
+</style>
+<body>
+  <header class="heading">
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+    <div><h1>发布看板</h1><p class="subtitle">Launchboard</p></div>
+  </header>
+  <div class="toolbar"><strong>任务看板</strong><span id="summary">正在加载任务…</span></div>
+  <div class="columns" id="board">
+    <section class="lane" data-status="todo" aria-labelledby="todo"><div class="lane-head"><h2 id="todo">待办</h2><span></span></div><div class="cards"></div></section>
+    <section class="lane" data-status="doing" aria-labelledby="doing"><div class="lane-head"><h2 id="doing">进行中</h2><span></span></div><div class="cards"></div></section>
+    <section class="lane" data-status="done" aria-labelledby="done"><div class="lane-head"><h2 id="done">已完成</h2><span></span></div><div class="cards"></div></section>
+  </div>
+  <p id="notice" role="status"></p>
+  <p class="hint"><span>拖动卡片，或</span>点击卡片修改状态。</p>
+  <dialog id="task-dialog" aria-labelledby="task-heading">
+    <div>
+      <h2 id="task-heading">任务状态</h2>
+      <div class="field">
+        <label for="status">状态</label>
+        <select id="status" autofocus><option value="todo">待办</option><option value="doing">进行中</option><option value="done">已完成</option></select>
+      </div>
+      <div class="controls"><button id="cancel" type="button">取消</button><button id="save" type="button">保存状态</button></div>
+    </div>
+  </dialog>
+  <template id="card-template"><button class="task" type="button" draggable="true"><span class="task-code"></span><strong class="task-name"></strong><span class="task-foot"><span class="task-team"></span><span class="owner"></span></span></button></template>
+  <script>
+    'use strict';
+    const board = document.querySelector('#board');
+    const notice = document.querySelector('#notice');
+    const dialog = document.querySelector('#task-dialog');
+    const statusField = document.querySelector('#status');
+    const labels = { todo: '待办', doing: '进行中', done: '已完成' };
+    let tasks = [];
+    let revision = -1;
+    let editingId;
+    let dragId;
+    let nextRequest = 1;
+    let pendingMove;
+
+    function send(method, params, id) {
+      parent.postMessage({ jsonrpc: '2.0', method, ...(id === undefined ? {} : { id }), params }, '*');
+    }
+
+    function render(data) {
+      if (!data || !Array.isArray(data.tasks) || data.revision < revision) return;
+      tasks = data.tasks;
+      revision = data.revision;
+      document.querySelector('#summary').textContent = `${tasks.filter((task) => task.status === 'done').length} / ${tasks.length} 已完成`;
+      for (const lane of board.querySelectorAll('.lane')) {
+        const matches = tasks.filter((task) => task.status === lane.dataset.status);
+        lane.querySelector('.lane-head span').textContent = matches.length;
+        lane.querySelector('.cards').replaceChildren(...matches.map((task) => {
+          const card = document.querySelector('#card-template').content.firstElementChild.cloneNode(true);
+          card.dataset.id = task.id;
+          card.dataset.updated = String(data.updatedId === task.id);
+          card.setAttribute('aria-label', `${task.name}，${labels[task.status]}`);
+          card.querySelector('.task-code').textContent = task.id;
+          card.querySelector('.task-name').textContent = task.name;
+          card.querySelector('.task-team').textContent = task.team;
+          card.querySelector('.owner').textContent = task.owner;
+          return card;
+        }));
+      }
+    }
+
+    window.addEventListener('message', ({ source, data }) => {
+      if (source !== parent || data?.jsonrpc !== '2.0') return;
+      if (data.id === 0 && data.result) send('ui/notifications/initialized', {});
+      if (data.method === 'ui/notifications/tool-result') render(data.params?.structuredContent);
+      if (pendingMove === undefined || data.id !== pendingMove) return;
+      pendingMove = undefined;
+      if (data.error || data.result?.isError) {
+        notice.dataset.error = 'true';
+        notice.textContent = data.error?.message ?? data.result.content?.[0]?.text ?? '状态更新失败';
+      } else {
+        render(data.result?.structuredContent);
+        notice.dataset.error = 'false';
+        notice.textContent = '状态已更新';
+      }
+    });
+    send('ui/initialize', { protocolVersion: '2025-11-21', appInfo: { name: 'Launchboard', version: '1.0.0' }, appCapabilities: {} }, 0);
+
+    function move(id, status) {
+      if (!id || pendingMove !== undefined || tasks.find((task) => task.id === id)?.status === status) return;
+      pendingMove = nextRequest++;
+      notice.dataset.error = 'false';
+      notice.textContent = '正在更新状态…';
+      send('tools/call', { name: 'move_task', arguments: { task_id: id, status } }, pendingMove);
+    }
+
+    board.addEventListener('click', (event) => {
+      const card = event.target.closest('.task');
+      if (!card) return;
+      const task = tasks.find((item) => item.id === card.dataset.id);
+      editingId = task.id;
+      document.querySelector('#task-heading').textContent = task.name;
+      statusField.value = task.status;
+      dialog.showModal();
+    });
+    document.querySelector('#cancel').onclick = () => dialog.close();
+    document.querySelector('#save').onclick = () => {
+      move(editingId, statusField.value);
+      dialog.close();
+    };
+    board.addEventListener('dragstart', (event) => {
+      dragId = event.target.closest('.task')?.dataset.id;
+      if (dragId) event.dataTransfer.setData('text/plain', dragId);
+    });
+    function clearTarget() { board.querySelector('.over')?.classList.remove('over'); }
+    board.addEventListener('dragover', (event) => {
+      const lane = event.target.closest('.lane');
+      if (!dragId || !lane) return;
+      event.preventDefault();
+      if (!lane.classList.contains('over')) { clearTarget(); lane.classList.add('over'); }
+    });
+    board.addEventListener('drop', (event) => {
+      const status = event.target.closest('.lane')?.dataset.status;
+      if (!dragId || !status) return;
+      event.preventDefault();
+      move(dragId, status);
+      dragId = undefined;
+      clearTarget();
+    });
+    board.addEventListener('dragend', () => { dragId = undefined; clearTarget(); });
+  </script>
+</body>
+</html>

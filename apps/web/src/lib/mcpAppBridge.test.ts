@@ -159,6 +159,22 @@ describe("McpAppBridge 来源校验与白名单", () => {
 });
 
 describe("McpAppBridge tools/call 数据面", () => {
+  it("disposing a frame drops late replies and preview updates", async () => {
+    let complete: (result: McpCallResult) => void = () => {};
+    const pending = new Promise<McpCallResult>((resolve) => { complete = resolve; });
+    const onCallResult = vi.fn();
+    const h = makeBridge({ callMcp: () => pending, onCallResult });
+    h.msg({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "move" } });
+    await h.flush();
+    h.bridge.dispose();
+    complete({ content: [], mcpApp: {
+      server: "demo", tool: "mcp_demo_move", resourceUri: "ui://demo/board", result: { content: [] },
+    } });
+    await h.flush();
+    expect(h.posted).toEqual([]);
+    expect(onCallResult).not.toHaveBeenCalled();
+  });
+
   it("成功：JSON-RPC result + ui/data 推送 content/structured", async () => {
     const h = makeBridge();
     h.msg({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "draw", arguments: { x: 1 } } });

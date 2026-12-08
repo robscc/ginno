@@ -10,6 +10,7 @@
       "synthesis": "Synthesis",
       "code": "Code",
       "notice": "Notices",
+      "appPreview": "App preview",
       "settingsTitle": "Right-panel tabs",
       "settingsHint": "Drag the handle or focus a row and press ↑ or ↓ to reorder. Use the eye button to show or hide a tab.",
       "settingsListLabel": "Right-panel tab order",
