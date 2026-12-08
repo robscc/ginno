@@ -58,6 +58,29 @@ export async function rollbackWorkflow(id: string, to: number, commit = "") {
     { method: "POST", headers: H, body: JSON.stringify({ to, commit }) },
   );
 }
+export type WorkflowRunPreview = {
+  version: number;
+  effective_parameters: Record<string, unknown>;
+  missing_inputs: string[];
+};
+
+type ConfirmedRunInputs = {
+  expected_version: number;
+  context_override: Record<string, unknown>;
+};
+
+export function previewWorkflowRun(id: string, inputs: ConfirmedRunInputs, signal?: AbortSignal) {
+  return jsonStrict<WorkflowRunPreview>(`${BASE}/workflows/${id}/run-preview`, {
+    method: "POST", headers: H, body: JSON.stringify(inputs), signal,
+  });
+}
+
+export function triggerConfirmedWorkflowRun(id: string, inputs: ConfirmedRunInputs) {
+  return jsonStrict<{ ok: boolean; run: import("../types").WorkflowRun }>(`${BASE}/workflow_runs`, {
+    method: "POST", headers: H, body: JSON.stringify({ workflow_id: id, ...inputs }),
+  });
+}
+
 export async function triggerWorkflowRun(
   workflow_id: string,
   context_override?: Record<string, unknown>,

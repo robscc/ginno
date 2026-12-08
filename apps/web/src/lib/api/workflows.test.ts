@@ -28,6 +28,7 @@ import {
   listWorkflows,
   pauseWorkflowRun,
   presentWorkflowRun,
+  previewWorkflowRun,
   replaySynthesis,
   rerunWorkflowRunFrom,
   resumeWorkflowRun,
@@ -35,6 +36,7 @@ import {
   retryWorkflowRunFromCheckpoint,
   rollbackWorkflow,
   summarizeSessionToDsl,
+  triggerConfirmedWorkflowRun,
   triggerWorkflowRun,
   updateWorkflow,
 } from "./workflows";
@@ -521,5 +523,31 @@ describe("错误路径（json 不检查 HTTP 状态，只解析 body）", () => 
     }));
     vi.stubGlobal("fetch", mock);
     await expect(getWorkflow("wf1")).rejects.toThrow("Unexpected token");
+  });
+});
+
+
+describe("Studio 运行确认", () => {
+  const inputs = { expected_version: 2, context_override: { flag: false, count: 0 } };
+
+  it("预览传递当前版本与草稿参数，并支持取消过时请求", async () => {
+    const signal = new AbortController().signal;
+    const receipt = { version: 2, effective_parameters: inputs.context_override, missing_inputs: ["title"] };
+    const mock = stubFetch(receipt);
+    await expect(previewWorkflowRun("wf1", inputs, signal)).resolves.toEqual(receipt);
+    const { url, init } = onlyRequest(mock);
+    expect(url).toBe(`${BASE}/workflows/wf1/run-preview`);
+    expect(init?.signal).toBe(signal);
+    expect(bodyOf(init)).toEqual(inputs);
+  });
+
+  it("确认提交保留预览版本和有效参数，且透传版本冲突", async () => {
+    const mock = vi.fn().mockResolvedValue({ ok: false, status: 409, json: async () => ({ detail: "workflow version changed" }) });
+    vi.stubGlobal("fetch", mock);
+    await expect(triggerConfirmedWorkflowRun("wf1", inputs)).rejects.toMatchObject({ ginnoStatus: 409 });
+    const { url, init } = onlyRequest(mock);
+    expect(url).toBe(`${BASE}/workflow_runs`);
+    expect(init?.method).toBe("POST");
+    expect(bodyOf(init)).toEqual({ workflow_id: "wf1", ...inputs });
   });
 });

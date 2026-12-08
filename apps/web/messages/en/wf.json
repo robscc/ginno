@@ -296,10 +296,27 @@
     "pane": {
       "dataflowCheck": "Dataflow check {count}",
       "dataflowPassed": "Dataflow check passed",
-      "dryRunTitle": "Zero-cost dry run: no save, no execution, no LLM calls",
-      "fillFirst": "Fill before running: {list} (you can still run directly; empty values are valid input)",
-      "runParams": "Run parameters",
+      "staticCheck": "Static check only",
+      "dryRunTitle": "Validates the workflow without creating a run or executing steps.",
+      "staticPassed": "Static check passed for {count} nodes",
+      "staticFailed": "Static check failed",
       "canvasNote": "Click a node on the canvas to edit its parameters (each save = a new version). Structural changes go through \"Dev session\" or \"Import from session\"."
+    },
+    "runConfirm": {
+      "open": "Review and run",
+      "title": "Review workflow run",
+      "version": "{name} · v{version}",
+      "checking": "Checking run inputs…",
+      "missing": "Required inputs missing: {list}",
+      "effective": "Effective parameters",
+      "invalidJson": "Enter valid JSON to review the updated parameters.",
+      "stale": "The workflow changed. Close this panel and open it again to review the current version.",
+      "previewFailed": "Unable to check run inputs.",
+      "startFailed": "Unable to confirm that the run started. Check the run list before trying again.",
+      "cancel": "Cancel",
+      "retry": "Retry check",
+      "confirm": "Confirm and run",
+      "starting": "Starting…"
     },
     "canvas": {
       "empty": "This workflow has no nodes yet",
