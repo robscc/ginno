@@ -191,16 +191,22 @@ class ConnectorManager:
                     log.warning("Delegated connector interpreter unavailable")
         return tuple(instances)
 
-    def _view(self, record: _Record) -> ConnectorView:
-        pool = self._get_pool()
-        status = "unconfigured"
-        if record.instance_id is not None:
-            status = "online" if pool and pool.capabilities(record.instance_id) else "offline"
+    def _view(self, record: _Record, online: bool) -> ConnectorView:
+        status = "unconfigured" if record.instance_id is None else "online" if online else "offline"
         return ConnectorView(**record.model_dump(exclude={"digest", "generation", "binding_ref"}),
                              instance_id=record.instance_id, status=status)
 
-    def list(self) -> list[ConnectorView]:
-        return [self._view(record) for record in self._records()]
+    async def _online_ids(self, records: list[_Record]) -> set[str]:
+        pool = self._get_pool()
+        ids = {record.instance_id for record in records if record.instance_id is not None}
+        if not pool or not ids:
+            return set()
+        return {binding["instance_id"] for binding in await pool.list_bindings(instance_ids=ids)}
+
+    async def list(self) -> list[ConnectorView]:
+        records = self._records()
+        online = await self._online_ids(records)
+        return [self._view(record, record.instance_id in online) for record in records]
 
     def job(self, job_id: str) -> InstallView:
         job = self._jobs.get(job_id)
@@ -339,7 +345,7 @@ class ConnectorManager:
             same_binding_config = (previous.generation is not None
                                    and config.values == previous.values and secrets == old_secrets)
             if same_binding_config and config.mode == previous.mode:
-                return self._view(previous)
+                return self._view(previous, previous.instance_id in await self._online_ids([previous]))
             record = previous.model_copy(update={
                 "mode": config.mode, "values": config.values, "secret_fields_set": sorted(secrets),
                 "revision": previous.revision + 1, "generation": uuid4().hex,
@@ -377,7 +383,7 @@ class ConnectorManager:
                         (directory / previous.generation / "secrets.json").unlink(missing_ok=True)
                     except OSError:
                         log.warning("Could not remove retired delegated connector credentials")
-            return self._view(record)
+            return self._view(record, record.instance_id in await self._online_ids([record]))
 
     async def close(self) -> None:
         tasks = tuple(self._running.values())

@@ -481,10 +481,11 @@ class ShimPool:
         connection = instance.connection if instance else None
         return dict(connection.capabilities) if connection and not connection.failure else {}
 
-    async def list_bindings(self) -> list[dict]:
+    async def list_bindings(self, *, instance_ids: set[str] | None = None) -> list[dict]:
         """Return online bindings and revive a stopped supervisor on refresh."""
         async with self._lifecycle_lock:
-            instances = tuple(self._instances.values())
+            instances = tuple(instance for instance in self._instances.values()
+                              if instance_ids is None or instance.instance_id in instance_ids)
             for instance in instances:
                 supervisor = instance.supervisor
                 if supervisor is not None and supervisor.done():

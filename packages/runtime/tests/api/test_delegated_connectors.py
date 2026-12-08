@@ -58,6 +58,8 @@ for line in sys.stdin:
     if method == "hello":
         response["result"] = {"version": 1, "capabilities": {"requires_confirmation": True,
             "auto_reply_cursor": operation == "--ginno-probe" or mode == "auto"}}
+    elif method == "bindings.list" and Path(TRACE + ".revoked").exists():
+        response.update(ok=False, error={"code": "REFUSED", "message": "fixture token revoked"})
     elif method == "bindings.list":
         response["result"] = {"bindings": [{"binding_ref": "fixture:" + peer,
             "account_label": "Account", "peer_label": peer}]}
@@ -221,6 +223,13 @@ async def test_managed_configuration_is_read_only_private_and_active_after_resta
         with pytest.raises(ShimError, match="UNSUPPORTED"):
             await pool.request(first["instance_id"], "send.submit", {"binding_ref": "fixture:original", "auto_reply_cursor": 1})
 
+        revoked = trace.with_suffix(".revoked")
+        revoked.touch()
+        assert (await http.get(BASE)).json()["plugins"] == [first | {"status": "offline"}]
+        assert (await http.get("/api/delegated-chat/bindings")).json()["bindings"] == []
+        revoked.unlink()
+        assert (await http.get(BASE)).json()["plugins"] == [first]
+
         unreadable = {"revision": 1, "mode": "auto", "values": {"peer": "unreadable"}}
         result = (await http.post(f"{path}/test", json=unreadable)).json()
         assert result == {"ok": False, "stages": {"account_binding": "passed", "history_read": "failed"},
@@ -270,7 +279,7 @@ async def test_managed_configuration_is_read_only_private_and_active_after_resta
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["traversal", "symlink", "invalid_version", "bad_hello"])
+@pytest.mark.parametrize("fault", ["traversal", "symlink", "invalid_version", "boolean_version", "float_version", "bad_hello"])
 async def test_invalid_repository_leaves_no_installed_code(isolated_home, repository, fault):
     _, trace, _, commit = repository
     if fault == "traversal":
@@ -279,6 +288,10 @@ async def test_invalid_repository_leaves_no_installed_code(isolated_home, reposi
         commit(symlink=True)
     elif fault == "invalid_version":
         commit(MANIFEST | {"protocol_version": 2}, entry="print('must not run')")
+    elif fault == "boolean_version":
+        commit(MANIFEST | {"manifest_version": True}, entry="print('must not run')")
+    elif fault == "float_version":
+        commit(MANIFEST | {"protocol_version": 1.0}, entry="print('must not run')")
     else:
         commit(entry="print('invalid protocol frame', flush=True)")
     async with server.app.router.lifespan_context(server.app), client() as http:

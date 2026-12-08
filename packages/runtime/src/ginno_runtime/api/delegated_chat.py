@@ -328,7 +328,7 @@ def _connector_errors(*statuses: int) -> dict:
 
 @router.get("/plugins", response_model=ConnectorsView, responses=_connector_errors(503))
 async def list_plugins():
-    return {"plugins": runtime.connectors().list()}
+    return {"plugins": await runtime.connectors().list()}
 
 
 @router.post("/plugins/installations", response_model=InstallView, status_code=202,
