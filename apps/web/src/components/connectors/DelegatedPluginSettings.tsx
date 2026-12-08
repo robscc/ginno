@@ -108,9 +108,9 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
   }
 
   return <section hidden={hidden} className={inset}>
-    <h3 className="font-medium">{t("accountAndBinding")}</h3>
-    <form className="space-y-4" noValidate onSubmit={save}>
-      {!!plugin.manifest.fields.length && <p className="text-sm text-muted">{t("fieldsHint")}</p>}
+    <h3 className="text-xs font-medium">{t("accountAndBinding")}</h3>
+    <form className="space-y-3" noValidate onSubmit={save}>
+      {!!plugin.manifest.fields.length && <p className="text-xs text-muted">{t("fieldsHint")}</p>}
       <fieldset className="min-w-0 space-y-3" disabled={!!busy}>
         {plugin.manifest.fields.map((field) => {
           const id = `delegated-field-${field.id}`;
@@ -118,7 +118,7 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
           const cleared = draft.cleared.includes(field.id);
           const missing = invalid.includes(field.id);
           return <div className="min-w-0 space-y-1" key={id}>
-            <label htmlFor={id} className="block text-sm [overflow-wrap:anywhere]">
+            <label htmlFor={id} className="block text-xs [overflow-wrap:anywhere]">
               {field.label}{!field.required && <span className="ml-2 text-xs text-muted">{t("optional")}</span>}
             </label>
             <input id={id} ref={(node) => { fields.current[field.id] = node; }}
@@ -134,7 +134,7 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
                 clearFeedback();
               }} />
             {saved && <p id={`${id}-saved`} className="text-xs text-muted">{t(cleared ? "secretWillClear" : "secretSaved")}</p>}
-            {saved && !field.required && <label className="flex min-h-11 items-center gap-2 text-sm">
+            {saved && !field.required && <label className="flex min-h-7 items-center gap-2 text-xs">
               <input type="checkbox" checked={cleared} onChange={(event) => {
                 const checked = event.target.checked;
                 setDraft((current) => ({ ...current, cleared: checked
@@ -142,13 +142,13 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
                 clearFeedback();
               }} /> {t("clearSecret")}
             </label>}
-            {missing && <p id={`${id}-error`} role="alert" className="text-sm text-red">{t("required")}</p>}
+            {missing && <p id={`${id}-error`} role="alert" className="text-xs text-red">{t("required")}</p>}
           </div>;
         })}
       </fieldset>
       <fieldset className="min-w-0" disabled={!!busy}>
-        <legend className="mb-1 text-sm font-medium">{t("sendMode")}</legend>
-        {modes.map((mode) => <label key={mode} className="flex min-h-11 items-center gap-2 text-sm">
+        <legend className="mb-1 text-xs font-medium">{t("sendMode")}</legend>
+        {modes.map((mode) => <label key={mode} className="flex min-h-7 items-center gap-2 text-xs">
           <input type="radio" name="delegated-send-mode" checked={draft.mode === mode} value={mode}
             onChange={() => { setDraft((current) => ({ ...current, mode })); clearFeedback(); }} />
           {t(`mode.${mode}`)}
@@ -159,12 +159,12 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
         <button className={primary} type="submit" aria-disabled={!!busy || stale}>{t("save")}</button>
       </div>
       {result && <DelegatedStages order={connectionStages} stages={result.stages} label={t("testResults")} />}
-      <p ref={feedback} tabIndex={-1} role="status" className="text-sm text-muted empty:hidden">
+      <p ref={feedback} tabIndex={-1} role="status" className="text-xs text-muted empty:hidden">
         {busy ? t(`busy.${busy}`) : notice ? t(`notice.${notice}`) : result?.ok ? t("activity.testPassed") : ""}
       </p>
-      {(error || (result && !result.ok)) && <p role="alert" className="text-sm text-red">{errorText(error ?? result?.error ?? null)}</p>}
+      {(error || (result && !result.ok)) && <p role="alert" className="text-xs text-red">{errorText(error ?? result?.error ?? null)}</p>}
       {stale && <button className={action} type="button" aria-disabled={!!busy} onClick={() => void apply("reload")}>{t("reload")}</button>}
-      {stale && reloadFailed && <p role="alert" className="text-sm text-red">{t("reloadFailed")}</p>}
+      {stale && reloadFailed && <p role="alert" className="text-xs text-red">{t("reloadFailed")}</p>}
     </form>
   </section>;
 }

@@ -15,7 +15,7 @@ export function DelegatedStages({ order, stages, label }: {
   label: string;
 }) {
   const t = useTranslations("conn.delegated");
-  return <ol aria-label={label} className="divide-y divide-line rounded-lg border border-line text-sm">
+  return <ol aria-label={label} className="divide-y divide-line rounded-lg border border-line text-xs">
     {order.map((key) => {
       const phase = stages[key];
       return <li key={key} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2">
@@ -136,24 +136,24 @@ export function DelegatedInstallDialog({ onClose, onInstalled }: {
   return <dialog ref={dialog} aria-labelledby="delegated-install-title"
     className="m-auto max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto rounded-xl border border-line bg-panel p-4 text-txt shadow-xl backdrop:bg-black/45 sm:p-5"
     onCancel={(event) => { event.preventDefault(); if (!busy) close(succeeded ? job.plugin_id ?? undefined : undefined); }}>
-    <form className="space-y-4" noValidate onSubmit={(event) => void install(event)}>
-      <h2 id="delegated-install-title" className="font-semibold">{t("installFromGit")}</h2>
+    <form className="space-y-3" noValidate onSubmit={(event) => void install(event)}>
+      <h2 id="delegated-install-title" className="text-sm font-semibold">{t("installFromGit")}</h2>
       <div className="space-y-1.5">
-        <label className="block text-sm" htmlFor="delegated-git-url">{t("gitUrl")}</label>
+        <label className="block text-xs" htmlFor="delegated-git-url">{t("gitUrl")}</label>
         <input ref={urlField} id="delegated-git-url" className={inputClass} value={url} type="url" required
           placeholder="https://github.com/owner/repo.git" autoComplete="off" spellCheck={false} maxLength={512}
           readOnly={busy || !!jobId || succeeded} aria-invalid={urlError || undefined}
           aria-describedby={urlError ? "delegated-git-hint delegated-git-error" : "delegated-git-hint"}
           onChange={(event) => { setUrl(event.target.value); setError(null); setJob(null); }} />
         <p id="delegated-git-hint" className="text-xs text-muted">{t("gitHint")}</p>
-        {urlError && <p id="delegated-git-error" role="alert" className="text-sm text-red">{errorText(error)}</p>}
+        {urlError && <p id="delegated-git-error" role="alert" className="text-xs text-red">{errorText(error)}</p>}
       </div>
       {job && <DelegatedStages order={installStages} stages={job.stages} label={t("installProgress")} />}
-      <p role="status" className="text-sm text-muted empty:hidden">
+      <p role="status" className="text-xs text-muted empty:hidden">
         {succeeded ? t("installSucceeded") : starting ? t("installStarting") : busy ? activeStage ? t("installCurrentStage", { stage: t(`stage.${activeStage}`) }) : t("installRunning") : ""}
       </p>
-      {pollError && <p role="alert" className="text-sm text-red">{t("pollInterrupted")}</p>}
-      {shownError && !urlError && <p role="alert" className="text-sm text-red">{errorText(shownError)}</p>}
+      {pollError && <p role="alert" className="text-xs text-red">{t("pollInterrupted")}</p>}
+      {shownError && !urlError && <p role="alert" className="text-xs text-red">{errorText(shownError)}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         {succeeded ? <button ref={done} className={primary} type="button" onClick={() => close(job.plugin_id ?? undefined)}>{t("done")}</button> : <>
           <button className={action} type="button" disabled={busy} onClick={() => close()}>{t("cancel")}</button>

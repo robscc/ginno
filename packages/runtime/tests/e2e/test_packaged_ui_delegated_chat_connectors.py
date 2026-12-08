@@ -243,3 +243,34 @@ def test_delegated_connector_uses_manifest_capabilities_in_chinese(connector_app
     expect(drawer.get_by_role("radio", name="逐条确认")).to_be_checked()
     expect(drawer.get_by_role("radio")).to_have_count(1)
     assert not api.writes
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_delegated_connector_matches_action_density_and_reports_old_runtime(connector_app, width):
+    from playwright.sync_api import expect
+
+    page, _ = connector_app
+    page.set_viewport_size({"width": width, "height": 820})
+    page.route("**/api/delegated-chat/plugins", lambda route: route.fulfill(status=422, json={
+        "detail": [
+            {"type": "missing", "loc": ["query", "project_slug"]},
+            {"type": "missing", "loc": ["query", "session_id"]},
+        ],
+    }))
+    page.reload()
+    manage = page.get_by_role("button", name="Manage Delegated Chat")
+    expect(manage).to_have_css("font-size", "12px")
+    assert manage.bounding_box()["height"] < 40
+    manage.press("Enter")
+    drawer = page.locator("#delegated-drawer-title").locator("xpath=ancestor::dialog")
+    heading = drawer.get_by_role("heading", name="Installed plugins")
+    expect(heading).to_be_focused()
+    expect(heading).to_have_css("outline-style", "none")
+    expect(heading).to_have_css("font-size", "11px")
+    expect(drawer.get_by_role("alert")).to_contain_text("Update Ginno and restart")
+    install = drawer.get_by_role("button", name="Install from Git")
+    expect(install).to_be_disabled()
+    expect(install).to_have_css("font-size", "11px")
+    assert install.bounding_box()["height"] < 36
+    page.keyboard.press("Escape")
+    expect(manage).to_be_focused()

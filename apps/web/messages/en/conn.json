@@ -23,6 +23,7 @@
       "pluginCount": "{count, plural, one {# plugin} other {# plugins}}",
       "listEmpty": "Once installed and configured, the plugin’s contact is available when delegating a chat.",
       "listFailed": "Could not load delegated chat plugins.",
+      "runtimeUpdateRequired": "This runtime does not support delegated chat plugins yet. Update Ginno and restart to install plugins.",
       "retryList": "Reload plugins",
       "installedHint": "Plugin installed. Open Settings to connect an account and direct message.",
       "settingsLabel": "Settings for {name}",
