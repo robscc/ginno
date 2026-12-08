@@ -210,7 +210,8 @@
       "tabRun": "Run",
       "tabSup": "Supervisor",
       "tabVersions": "Versions",
-      "empty": "No workflows yet. Generate one from a session with \"Summarize to workflow\" in chat, or write a DSL in Settings → Workflows.",
+      "empty": "No workflows yet.",
+      "createWorkflow": "New workflow",
       "resizeRail": "Resize left rail",
       "resizeRunList": "Resize run list",
       "resizeInspector": "Resize inspector",
@@ -225,6 +226,15 @@
       "versionsP1b": " version. A run always pins the dsl_version it started with, so old runs stay reproducible.",
       "versionsP2": "Currently v{version}. Rollback never deletes history — it writes the old content as the next new version.",
       "close": "Close"
+    },
+    "latestRun": {
+      "title": "Latest run",
+      "loading": "Loading…",
+      "never": "No runs yet",
+      "unavailable": "Run history unavailable",
+      "approve": "Continue approval",
+      "failure": "View failure",
+      "reuse": "Run with last inputs"
     },
     "rail": {
       "workflows": "Workflows",

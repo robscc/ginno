@@ -52,7 +52,7 @@ export function ImportFromSessionModal({
   onDone,
 }: {
   /** Currently selected Studio recipe — the merge target (v(N+1)). */
-  wf: WorkflowDef;
+  wf?: WorkflowDef;
   onClose: () => void;
   /** Success receipt: the Studio shows it as a green notice bar after close. */
   onDone: (message: string) => void;
@@ -211,19 +211,20 @@ export function ImportFromSessionModal({
   };
 
   const confirm = async (mode: "create" | "merge") => {
-    if (!draft) return;
+    if (!draft || (mode === "merge" && !wf)) return;
+    const mergeTarget = mode === "merge" ? wf : undefined;
     setConfirmBusy(mode);
     setConfirmErr(null);
     try {
       const r =
-        mode === "merge"
-          ? await api.createWorkflow({ dsl: draft, synthesis_id: synthesisId!, workflow_id: wf.id })
+        mergeTarget
+          ? await api.createWorkflow({ dsl: draft, synthesis_id: synthesisId!, workflow_id: mergeTarget.id })
           : await api.createWorkflow({ dsl: draft, synthesis_id: synthesisId! });
       if (r.ok && r.workflow) {
         void g.reloadWorkflows();
         onDone(
-          mode === "merge"
-            ? t("merged", { name: wf.name, version: r.workflow.version ?? (wf.version ?? 1) + 1 })
+          mergeTarget
+            ? t("merged", { name: mergeTarget.name, version: r.workflow.version ?? (mergeTarget.version ?? 1) + 1 })
             : t("created", { name: r.workflow.name }),
         );
         onClose();
@@ -240,7 +241,7 @@ export function ImportFromSessionModal({
   const nodes = (draft?.nodes as DslNode[]) || [];
   const lo = startI !== null && endI !== null ? Math.min(startI, endI) : null;
   const hi = startI !== null && endI !== null ? Math.max(startI, endI) : null;
-  const delta = draft ? nodeDelta(draft, wf.dsl) : null;
+  const delta = draft && wf ? nodeDelta(draft, wf.dsl) : null;
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={onClose} role="dialog" aria-label={t("title")}>
@@ -443,7 +444,7 @@ export function ImportFromSessionModal({
                 </div>
 
                 {/* node-list delta for the merge path (draft vs current recipe) */}
-                {delta && (
+                {delta && wf && (
                   <div className="selectable mt-3 rounded-md border border-line bg-base px-2 py-1.5 text-[11px] text-muted">
                     <span className="font-medium text-txt">
                       {t("mergedInto", { name: wf.name, version: wf.version ?? 1 })}
@@ -501,7 +502,7 @@ export function ImportFromSessionModal({
                   {confirmBusy === "create" && <Loader2 className="h-3 w-3 animate-spin" />}
                   {t("createNew")}
                 </button>
-                <button
+                {wf && <button
                   onClick={() => void confirm("merge")}
                   disabled={!!pendingId || confirmBusy !== null}
                   title={t("mergeTitle", { name: wf.name, version: (wf.version ?? 1) + 1 })}
@@ -509,7 +510,7 @@ export function ImportFromSessionModal({
                 >
                   {confirmBusy === "merge" && <Loader2 className="h-3 w-3 animate-spin" />}
                   {t("mergeInto", { version: (wf.version ?? 1) + 1 })}
-                </button>
+                </button>}
               </div>
             </>
           )}

@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Loader2, Play } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
-import type { WorkflowRun } from "@/lib/types";
+import type { WorkflowDef, WorkflowRun } from "@/lib/types";
 import { useTriggerFeedback } from "@/lib/useTriggerFeedback";
 import { StudioCanvas } from "./StudioCanvas";
 import { StudioSessionActions, type StudioSessionAction } from "./StudioSessionActions";
@@ -13,6 +14,7 @@ import { StudioLeftRail } from "./StudioLeftRail";
 import { NodeInspector } from "./NodeInspector";
 import { WorkflowPane } from "./WorkflowPane";
 import { RunConfirmation } from "./RunConfirmation";
+import { LatestRunSummary } from "./LatestRunSummary";
 import { RunObserver } from "./RunObserver";
 import { RunListColumn } from "./RunListColumn";
 import { RunMiniDag } from "./RunMiniDag";
@@ -61,6 +63,7 @@ export function StudioShell() {
   const t = useTranslations("wf.studio");
   const tConfirm = useTranslations("wf.runConfirm");
   const tRail = useTranslations("wf.rail");
+  const tImport = useTranslations("wf.import");
 
   const workflows = g.workflows;
   const wf = workflows.find((w) => w.id === state.wfId) ?? null;
@@ -89,7 +92,7 @@ export function StudioShell() {
     () =>
       g.workflowRuns
         .filter((r) => r.workflow_id === workflowId)
-        .map((r) => `${r.id}:${r.status}:${r.updated}`)
+        .map((r) => `${r.id}:${r.status}:${r.updated}:${r.pending_interrupt?.kind ?? ""}`)
         .join("|"),
     [g.workflowRuns, workflowId],
   );
@@ -119,6 +122,7 @@ export function StudioShell() {
 
   const { run, events, nodeStatus, nodeStats, refresh, live, loading, unavailable } =
     useRunInspector(workflowId ? state.runId : null, workflowId);
+  const latestRun = run && run.id === runs[0]?.id ? run : runs[0];
   const { selectRun } = studio;
   const selectListRun = (id: string) => {
     if (workflowId && runs.some((r) => r.id === id)) selectRun(workflowId, id);
@@ -162,7 +166,9 @@ export function StudioShell() {
   }, [state.tab, state.runId, runs, runsLoading, workflowId, selectRun]);
 
   const fb = useTriggerFeedback();
-  const [runTarget, setRunTarget] = useState<typeof wf>(null);
+  const [runTarget, setRunTarget] = useState<{
+    scope: typeof scope; workflow: WorkflowDef; initialOverride?: Record<string, unknown>;
+  } | null>(null);
   const [asideOpen, setAsideOpen] = useState(false);
   // DAG panel height: persisted, drag to grow. >150px renders the REAL
   // zoomable canvas (设计一致：滚轮缩放/平移/适配)；default 170 opens there;
@@ -177,11 +183,16 @@ export function StudioShell() {
   const [runListW, setRunListW] = usePanelWidth("ginno:studio-runlist-w", RUNLIST.def, RUNLIST.min, RUNLIST.max);
 
   useEffect(() => {
-    setRunTarget((target) => target?.id === workflowId ? target : null);
-  }, [workflowId]);
+    setRunTarget((target) => target?.scope === scope ? target : null);
+  }, [scope]);
 
-  const [sessionAction, setSessionAction] = useState<StudioSessionAction | null>(null);
+  const [sessionAction, setSessionAction] = useState<{ scope: typeof scope; action: StudioSessionAction } | null>(null);
+  const activeSessionAction = sessionAction?.scope === scope ? sessionAction.action : null;
   const actionTrigger = useRef<HTMLButtonElement | null>(null);
+  const openSessionAction = (action: StudioSessionAction, trigger: HTMLButtonElement) => {
+    actionTrigger.current = trigger;
+    setSessionAction({ scope, action });
+  };
   const closeSessionAction = () => {
     setSessionAction(null);
     actionTrigger.current?.focus();
@@ -198,14 +209,30 @@ export function StudioShell() {
     return nodes.find((n) => n.id === state.nodeId) || null;
   }, [wf?.dsl, state.nodeId]);
 
+  const importDialog = activeSessionAction === "import" && (
+    <ImportFromSessionModal wf={wf ?? undefined} onClose={closeSessionAction} onDone={setImportNotice} />
+  );
+
   if (!wf) {
     return (
-      <div className="flex h-full items-center justify-center px-8 text-center text-sm text-faint">
-        {t("empty")}
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-4 text-center text-sm text-muted">
+        {g.ready && !workflows.length && (
+          <>
+            <p>{t("empty")}</p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Link href="/settings/agents/workflows" className="btn-press flex min-h-11 items-center rounded-md bg-violet px-3 text-xs font-medium text-white hover:opacity-90">
+                {t("createWorkflow")}
+              </Link>
+              <button type="button" onClick={(event) => openSessionAction("import", event.currentTarget)} className="btn-press min-h-11 rounded-md border border-line2 px-3 text-xs text-txt hover:bg-card2">
+                {tImport("title")}
+              </button>
+            </div>
+            {importDialog}
+          </>
+        )}
       </div>
     );
   }
-
 
   // Below xl the app's own sidebar + rail leave the centre too narrow for a
   // third column, so the inspector becomes an overlay drawer there.
@@ -336,12 +363,9 @@ export function StudioShell() {
             >
               {t("inspector")}
             </button>
-            <StudioSessionActions onOpen={(action, trigger) => {
-              actionTrigger.current = trigger;
-              setSessionAction(action);
-            }} />
+            <StudioSessionActions onOpen={openSessionAction} />
             <button
-              onClick={() => setRunTarget(wf)}
+              onClick={() => setRunTarget({ scope, workflow: wf })}
               className={`btn-press flex items-center gap-1.5 rounded-md bg-violet px-3 py-1 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 max-lg:min-h-11 ${fb.animClass}`}
             >
               <Play className="h-3 w-3" />
@@ -349,6 +373,17 @@ export function StudioShell() {
             </button>
           </div>
         </div>
+
+        <LatestRunSummary
+          run={latestRun}
+          loading={runsLoading}
+          unavailable={runsError}
+          onOpen={(latest, approval) => {
+            selectRun(wf.id, latest.id, { openTab: true });
+            setAsideOpen(approval);
+          }}
+          onReuse={(initialOverride) => setRunTarget({ scope, workflow: wf, initialOverride })}
+        />
 
         {importNotice && (
           <div className="border-b border-green/30 bg-green/[0.06] px-3 py-1.5 text-[11px] text-green">
@@ -458,6 +493,7 @@ export function StudioShell() {
             className="hidden xl:block"
           />
           <aside
+            aria-label={t("inspector")}
             className="hidden w-[326px] shrink-0 overflow-y-auto border-l border-line bg-panel p-3 xl:block"
             style={{ width: inspW }}
           >
@@ -466,7 +502,8 @@ export function StudioShell() {
 
           {asideOpen && (
             <div className="fixed inset-0 z-40 xl:hidden" onClick={() => setAsideOpen(false)}>
-              <div
+              <aside
+                aria-label={t("inspector")}
                 className="absolute right-0 top-0 h-full w-[336px] max-w-[92vw] overflow-y-auto border-l border-line bg-panel p-3 shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
               >
@@ -477,13 +514,14 @@ export function StudioShell() {
                   {t("close")}
                 </button>
                 {asideContent}
-              </div>
+              </aside>
             </div>
           )}
 
-          {runTarget && runTarget.id === wf.id && (
+          {runTarget?.scope === scope && (
             <RunConfirmation
-              workflow={runTarget}
+              workflow={runTarget.workflow}
+              initialOverride={runTarget.initialOverride}
               onClose={() => setRunTarget(null)}
               onRefresh={() => {
                 void g.reloadWorkflows();
@@ -492,19 +530,13 @@ export function StudioShell() {
               onStarted={(started) => {
                 fb.succeed();
                 selectRun(started.workflow_id, started.id, { openTab: true });
-                setRunTarget(null);
+                setRunTarget((target) => target === runTarget ? null : target);
                 reloadRuns();
               }}
             />
           )}
-          {sessionAction === "dev" && <DevSessionDrawer wf={wf} onClose={closeSessionAction} />}
-          {sessionAction === "import" && (
-            <ImportFromSessionModal
-              wf={wf}
-              onClose={closeSessionAction}
-              onDone={(msg) => setImportNotice(msg)}
-            />
-          )}
+          {activeSessionAction === "dev" && <DevSessionDrawer wf={wf} onClose={closeSessionAction} />}
+          {importDialog}
         </div>
       </div>
     </div>
