@@ -136,6 +136,8 @@ async def list_python_entries_endpoint() -> dict:
 async def update_workflow_endpoint(wf_id: str, data: dict) -> dict:
     try:
         wf = wf_store.update_def(wf_id, data)
+    except wf_storemod.WorkflowVersionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if wf:

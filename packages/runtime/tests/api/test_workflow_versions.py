@@ -8,11 +8,14 @@ see a `steps` view after the refactor.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 
 from ginno_runtime import jsonx as json
 from ginno_runtime import paths
-from ginno_runtime.workflows import dsl, events, store
+from ginno_runtime.workflows import events, store
 
 pytestmark = pytest.mark.unit
 
@@ -143,6 +146,37 @@ def test_get_workflow_endpoint_returns_dsl_and_steps(client):
 
 def test_get_workflow_endpoint_404(client):
     assert client.get("/api/workflows/does-not-exist").status_code == 404
+
+
+@pytest.mark.parametrize("bad_version", [True, None, "1"])
+def test_update_workflow_rejects_invalid_baseline(client, bad_version):
+    path = "/api/workflows/pr-triage"
+    wf = client.get(path).json()["workflow"]
+    result = client.put(path, json={"dsl": wf["dsl"], "expected_version": bad_version})
+    assert result.status_code == 400
+    assert client.get(path).json()["workflow"] == wf
+
+
+def test_conditional_updates_from_same_baseline_create_one_version(client):
+    path = "/api/workflows/pr-triage"
+    wf = client.get(path).json()["workflow"]
+    assert client.put(path, json={"name": "External metadata edit"}).json()["ok"]
+    ready = Barrier(2)
+
+    def put(goal):
+        nodes = wf["dsl"]["nodes"]
+        dsl = {**wf["dsl"], "nodes": [{**nodes[0], "goal": goal}, *nodes[1:]]}
+        ready.wait(timeout=5)
+        return client.put(path, json={"dsl": dsl, "expected_version": wf["version"]})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(put, ["first editor", "second editor"]))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    winner = next(r.json()["workflow"] for r in responses if r.status_code == 200)
+    assert client.get(path).json()["workflow"] == winner
+    assert winner["name"] == "External metadata edit"
+    assert winner["version"] == 2
+    assert [v["version"] for v in client.get(f"{path}/versions").json()["versions"]] == [1, 2]
 
 
 def test_versions_diff_and_rollback_endpoints(client):

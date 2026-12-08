@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { AlertTriangle, Braces, Check, Loader2, Plus, Save, Undo2, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
@@ -53,6 +53,21 @@ type FieldSpec = {
 };
 
 type DagNode = Record<string, unknown> & { id: string; type: string };
+
+export type NodeDraft = {
+  version: number;
+  node: DagNode;
+  fields: Record<string, string>;
+  jsonMode: Record<string, boolean>;
+  note: string;
+  saving?: boolean;
+};
+
+const EMPTY_JSON_MODE: NodeDraft["jsonMode"] = {};
+
+function hasFieldEdits(draft: NodeDraft): boolean {
+  return Object.entries(draft.fields).some(([key, value]) => value !== initialText(draft.node[key]));
+}
 
 /** Editable fields per node type — the REAL DSL surface (dsl.py validation),
  *  not the aspirational one in the design doc. `tools_allow` lives on the
@@ -144,23 +159,35 @@ export function NodeInspector({
   node,
   status,
   stat,
+  savedDraft,
+  setSavedDraft,
   onSaved,
+  onConflict,
 }: {
   wf: WorkflowDef;
   node: DagNode;
   status?: string;
   stat?: NodeStat;
-  onSaved: () => void;
+  savedDraft?: NodeDraft;
+  setSavedDraft: (update: SetStateAction<NodeDraft | undefined>) => void;
+  onSaved: () => Promise<void>;
+  onConflict: () => void;
 }) {
-  const specs = useMemo(() => fieldsFor(node), [node]);
-  const [draft, setDraft] = useState<Record<string, string>>({});
-  const [editing, setEditing] = useState(false);
-  const [diff, setDiff] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const version = wf.version ?? 1;
+  const fieldEdits = !!savedDraft && hasFieldEdits(savedDraft);
+  const dirty = fieldEdits || !!savedDraft?.note;
+  const stale = !!savedDraft && dirty && savedDraft.version !== version;
+  const current = stale || savedDraft?.version === version ? savedDraft : undefined;
+  const baseNode = current?.node ?? node;
+  const specs = useMemo(() => fieldsFor(baseNode), [baseNode]);
+  const [review, setReview] = useState<{
+    fields: NodeDraft["fields"];
+    jsonMode: NodeDraft["jsonMode"];
+    dsl: Record<string, unknown>;
+    diff: string;
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [note, setNote] = useState("");
-  /** 结构化字段（kv-map/cond-list）的 JSON 高级模式开关——per-field，随节点切换重置。 */
-  const [jsonMode, setJsonMode] = useState<Record<string, boolean>>({});
   /** python entry 白名单（null = 未加载/失败 → 降级手输）。 */
   const [pyEntries, setPyEntries] = useState<string[] | null>(null);
   // wf 域文案；节点/步骤状态经 chat.status.* key 渲染。
@@ -170,19 +197,32 @@ export function NodeInspector({
 
   const baseline = useMemo(() => {
     const out: Record<string, string> = {};
-    for (const f of specs) out[f.key] = initialText(node[f.key]);
+    for (const f of specs) out[f.key] = initialText(baseNode[f.key]);
     return out;
-  }, [specs, node]);
+  }, [specs, baseNode]);
+  const draft = current?.fields ?? baseline;
+  const jsonMode = current?.jsonMode ?? EMPTY_JSON_MODE;
+  const busy = checking || !!savedDraft?.saving;
+  const editing = !stale && !!review && review.fields === draft && review.jsonMode === jsonMode;
 
-  // Re-seed the draft whenever a different node (or a new version) is selected.
-  useEffect(() => {
-    setDraft(baseline);
-    setEditing(false);
-    setDiff(null);
+  const updateDraft = (update: (base: NodeDraft) => NodeDraft) => {
     setErr(null);
-    setNote("");
-    setJsonMode({});
-  }, [baseline]);
+    setSavedDraft((previous) => {
+      if (previous?.saving) return previous;
+      return update(previous && (stale || previous.version === version) ? previous : {
+        version, node, fields: baseline, jsonMode: {}, note: "",
+      });
+    });
+  };
+  const setField = (key: string, value: string) =>
+    updateDraft((base) => ({ ...base, fields: { ...base.fields, [key]: value } }));
+  const toggleJson = (key: string) =>
+    updateDraft((base) => ({ ...base, jsonMode: { ...base.jsonMode, [key]: !base.jsonMode[key] } }));
+  const discard = () => {
+    setSavedDraft(undefined);
+    setReview(null);
+    setErr(null);
+  };
 
   // entry 下拉白名单：只有 python 节点才拉（复用模块缓存，切节点零开销）。
   useEffect(() => {
@@ -208,8 +248,6 @@ export function NodeInspector({
     }
     return locked;
   }, [specs, draft, jsonMode]);
-
-  const dirty = specs.some((f) => (draft[f.key] ?? "") !== baseline[f.key]);
 
   // The confirm card renders at the foot of a long form — bring it into view.
   const confirmRef = useRef<HTMLDivElement | null>(null);
@@ -260,19 +298,19 @@ export function NodeInspector({
   };
 
   const preview = async () => {
+    if (stale || busy) return;
     setErr(null);
     const built = buildDraft();
     if (!built.ok) {
       setErr(built.msg);
       return;
     }
-    setBusy(true);
+    setChecking(true);
     try {
       // Zero-LLM preflight: a draft that doesn't validate/compile never reaches
       // the store (the PUT would 400 anyway — this explains why first).
       const dry = await api.dryRunWorkflow(built.dsl);
       if (!dry.ok) {
-        setBusy(false);
         setErr(
           t("draftFailed", {
             detail: [...dry.errors, ...dry.doctor_errors.map((d) => d.message)]
@@ -282,44 +320,40 @@ export function NodeInspector({
         );
         return;
       }
-      setDiff(lineDiff(pretty(node), pretty(built.node), `${node.id}.json`));
-      setEditing(true);
+      setReview({
+        fields: draft,
+        jsonMode,
+        dsl: built.dsl,
+        diff: lineDiff(pretty(node), pretty(built.node), `${node.id}.json`),
+      });
     } catch {
       setErr(tCommon("runtimeUnreachable"));
     } finally {
-      setBusy(false);
+      setChecking(false);
     }
   };
 
   const commit = async () => {
-    const built = buildDraft();
-    if (!built.ok) {
-      setErr(built.msg);
-      return;
-    }
-    setBusy(true);
+    if (!editing || busy || !review || !savedDraft) return;
+    setSavedDraft({ ...savedDraft, saving: true });
     setErr(null);
+    let committed = false;
     try {
       const r = await api.updateWorkflow(wf.id, {
-        dsl: built.dsl,
-        commit: note.trim() || `studio: edited node ${node.id}`,
+        dsl: review.dsl,
+        expected_version: savedDraft.version,
+        commit: savedDraft.note.trim() || `studio: edited node ${node.id}`,
       });
       if (!r.ok) {
         setErr(t("saveRejected"));
-        setBusy(false);
         return;
       }
-      setEditing(false);
-      setDiff(null);
-      onSaved();
+      committed = true;
+      setReview(null);
+      await onSaved();
     } catch (e) {
-      // Q6：updateWorkflow 走 jsonStrict，非 2xx 抛的 Error 带 ginnoStatus
-      // （HTTP 状态码）且 message=服务端 body.detail。对照设置页/TasksPanel
-      // 的分型范式：服务端明确拒绝（4xx，含将来的 409 并发冲突；5xx 同为
-      // 已送达的明确响应）→ 「保存失败：{服务端原因}」行内透传，不再丢
-      // detail 只显泛型文案；断连/超时（TypeError）→ 中性「无法连接
-      // runtime」，不漏浏览器技术串。
       const st = (e as { ginnoStatus?: number } | null)?.ginnoStatus;
+      if (st === 409) onConflict();
       if (typeof st === "number") {
         const reason = e instanceof Error && e.message ? e.message : `HTTP ${st}`;
         setErr(t("saveRejectedDetail", { reason }));
@@ -329,7 +363,7 @@ export function NodeInspector({
         setErr(t("saveRejected"));
       }
     } finally {
-      setBusy(false);
+      setSavedDraft((previous) => committed || !previous ? undefined : { ...previous, saving: false });
     }
   };
 
@@ -360,7 +394,12 @@ export function NodeInspector({
         </div>
       )}
 
-      <div className="space-y-2.5">
+      <div role="status" className={dirty ? "space-y-1 text-xs text-yellow" : "sr-only"}>
+        {dirty && <p>{t("unsaved")}</p>}
+        {stale && <p>{t("draftConflict", { base: savedDraft.version, current: version })}</p>}
+      </div>
+
+      <fieldset disabled={busy} className="min-w-0 space-y-2.5">
         {specs.map((f) => {
           const val = draft[f.key] ?? "";
           const structured = f.kind === "kv-map" || f.kind === "cond-list";
@@ -380,7 +419,7 @@ export function NodeInspector({
                   </label>
                   <button
                     type="button"
-                    onClick={() => setJsonMode((m) => ({ ...m, [f.key]: !m[f.key] }))}
+                    onClick={() => toggleJson(f.key)}
                     className="ml-auto flex items-center gap-1 rounded border border-line2 px-1.5 py-px font-mono text-[9.5px] text-faint hover:text-txt"
                     title={asJson ? t("useForm") : t("useJson")}
                   >
@@ -398,7 +437,7 @@ export function NodeInspector({
               {f.kind === "select" && entryOpts ? (
                 <select
                   value={val}
-                  onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                  onChange={(e) => setField(f.key, e.target.value)}
                   className="w-full rounded border border-line2 bg-card px-2 py-1 text-[11.5px] text-txt outline-none focus:border-violet/60"
                 >
                   <option value="">{t("entryNone")}</option>
@@ -411,13 +450,13 @@ export function NodeInspector({
               ) : f.kind === "select" && !f.options ? (
                 <input
                   value={val}
-                  onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                  onChange={(e) => setField(f.key, e.target.value)}
                   className="w-full rounded border border-line2 bg-card px-2 py-1 font-mono text-[11.5px] text-txt outline-none placeholder:text-faint focus:border-violet/60"
                 />
               ) : f.kind === "select" ? (
                 <select
                   value={val}
-                  onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                  onChange={(e) => setField(f.key, e.target.value)}
                   className="w-full rounded border border-line2 bg-card px-2 py-1 text-[11.5px] text-txt outline-none focus:border-violet/60"
                 >
                   {(f.options || []).map((o) => (
@@ -430,7 +469,7 @@ export function NodeInspector({
                 <input
                   value={val}
                   list={WF_NODE_DATALIST}
-                  onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                  onChange={(e) => setField(f.key, e.target.value)}
                   placeholder={t("phNode")}
                   className="w-full rounded border border-line2 bg-card px-2 py-1 font-mono text-[11.5px] text-txt outline-none placeholder:text-faint focus:border-violet/60"
                 />
@@ -446,7 +485,7 @@ export function NodeInspector({
                     </pre>
                     <button
                       type="button"
-                      onClick={() => setJsonMode((m) => ({ ...m, [f.key]: true }))}
+                      onClick={() => toggleJson(f.key)}
                       className="flex items-center gap-1 rounded border border-yellow/50 px-1.5 py-0.5 text-[10px] text-yellow hover:bg-yellow/10"
                     >
                       <Braces className="h-2.5 w-2.5" />
@@ -457,18 +496,18 @@ export function NodeInspector({
                   <KvRowsEditor
                     rows={parseRows(val) ?? []}
                     ctxKeys={ctxKeys}
-                    onRows={(rows) => setDraft((d) => ({ ...d, [f.key]: rowsToDraft(rows) }))}
+                    onRows={(rows) => setField(f.key, rowsToDraft(rows))}
                   />
                 ) : (
                   <CondRowsEditor
                     rows={parseCondRows(val) ?? []}
-                    onRows={(rows) => setDraft((d) => ({ ...d, [f.key]: condRowsToDraft(rows) }))}
+                    onRows={(rows) => setField(f.key, condRowsToDraft(rows))}
                   />
                 )
               ) : showJsonUi ? (
                 <textarea
                   value={val}
-                  onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                  onChange={(e) => setField(f.key, e.target.value)}
                   rows={f.kind === "area" ? 2 : 4}
                   placeholder={f.placeholder}
                   className={`w-full resize-y rounded border bg-card px-2 py-1 font-mono text-[11px] text-txt outline-none placeholder:text-faint focus:border-violet/60 ${
@@ -478,7 +517,7 @@ export function NodeInspector({
               ) : (
                 <input
                   value={val}
-                  onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                  onChange={(e) => setField(f.key, e.target.value)}
                   className={`w-full rounded border bg-card px-2 py-1 text-[11.5px] text-txt outline-none placeholder:text-faint focus:border-violet/60 ${
                     bad ? "border-red/60" : "border-line2"
                   }`}
@@ -491,7 +530,7 @@ export function NodeInspector({
             </div>
           );
         })}
-      </div>
+      </fieldset>
 
       <datalist id={WF_NODE_DATALIST}>
         {dagNodeIds.map((id) => (
@@ -504,61 +543,66 @@ export function NodeInspector({
       </div>
 
       {err && (
-        <div className="selectable flex items-start gap-1.5 rounded-md border border-red/30 bg-red/[0.06] px-2 py-1.5 text-[11px] text-red">
+        <div role="alert" className="selectable flex items-start gap-1.5 rounded-md border border-red/30 bg-red/[0.06] px-2 py-1.5 text-[11px] text-red">
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
           <span>{err}</span>
         </div>
       )}
 
-      {!editing ? (
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {!editing && (
           <button
             onClick={() => void preview()}
-            disabled={!dirty || busy}
+            disabled={!fieldEdits || stale || busy}
             className="btn-press flex items-center gap-1.5 rounded-md bg-violet px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
           >
             {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
             {t("save")}
           </button>
+        )}
+        {dirty && (
           <button
-            onClick={() => setDraft(baseline)}
-            disabled={!dirty || busy}
+            type="button"
+            onClick={discard}
+            disabled={busy}
             className="btn-press flex items-center gap-1.5 rounded-md border border-line2 px-2.5 py-1 text-xs text-muted hover:text-txt disabled:opacity-40"
           >
             <Undo2 className="h-3 w-3" />
-            {t("revert")}
+            {t("discardDraft")}
           </button>
-          {dirty && <span className="text-[10.5px] text-yellow">{t("unsaved")}</span>}
-        </div>
-      ) : (
+        )}
+      </div>
+      {editing && (
         <div ref={confirmRef} className="space-y-2 rounded-lg border border-violet/40 bg-violet/[0.04] p-2.5">
           <div className="flex items-center gap-1.5">
             <Check className="h-3.5 w-3.5 text-violet" />
             <span className="text-[11.5px] font-medium text-txt">
-              {t("dryPassed", { version: (wf.version ?? 1) + 1 })}
+              {t("dryPassed", { version: version + 1 })}
             </span>
           </div>
-          <DiffView diff={diff ?? ""} />
+          <DiffView diff={review.diff} />
           <input
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
+            value={savedDraft?.note ?? ""}
+            disabled={busy}
+            aria-label={t("notePlaceholder")}
+            onChange={(e) => {
+              const note = e.target.value;
+              updateDraft((base) => ({ ...base, note }));
+            }}
             placeholder={t("notePlaceholder")}
             className="w-full rounded border border-line2 bg-card px-2 py-1 text-[11.5px] text-txt placeholder:text-faint focus:border-violet/60 focus:outline-none"
           />
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => void commit()}
               disabled={busy}
               className="btn-press flex items-center gap-1.5 rounded-md bg-violet px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
             >
               {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-              {t("apply", { version: (wf.version ?? 1) + 1 })}
+              {t("apply", { version: version + 1 })}
             </button>
             <button
-              onClick={() => {
-                setEditing(false);
-                setDiff(null);
-              }}
+              onClick={() => setReview(null)}
               disabled={busy}
               className="btn-press flex items-center gap-1.5 rounded-md border border-line2 px-2.5 py-1 text-xs text-muted hover:text-txt disabled:opacity-50"
             >

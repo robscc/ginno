@@ -19,8 +19,10 @@ Runs stay global (``~/.ginno/workflow_runs/<run_id>.json``) and now pin the
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,30 @@ from .. import paths
 from ..atomic_json import write_json
 from . import dsl as wf_dsl
 from . import expr as wf_expr
+
+
+_DEF_WRITE_LOCK = threading.Lock()
+
+
+class WorkflowVersionConflict(Exception):
+    """The editor's version no longer matches the current definition."""
+
+
+@contextmanager
+def _definition_write_lock():
+    # The version check and both snapshot/meta writes share the same lock.
+    # The lock file stays outside definition directories so deletion cannot replace it.
+    with _DEF_WRITE_LOCK:
+        try:
+            import fcntl
+        except ImportError:
+            yield
+            return
+        root = paths.workflows_dir()
+        root.mkdir(parents=True, exist_ok=True)
+        with (root / ".definitions.lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield
 
 
 def _new_id() -> str:
@@ -267,40 +293,57 @@ def _write_version(wf_id: str, d: dict, commit: str = "") -> dict[str, Any] | No
 def update_def(wf_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
     """Edit the current DSL. If `data` carries a `dsl`, it becomes a new version;
     else name/description-only edits mutate meta without a new DSL version."""
-    _migrate_if_needed(wf_id)
-    meta = _read_meta(wf_id)
-    if not meta:
-        return None
-    raw = data.get("dsl")
-    if isinstance(raw, dict):
-        # carry over name/description if the payload didn't set them
-        if "name" not in raw and data.get("name"):
-            raw = {**raw, "name": data["name"]}
-        if "description" not in raw and data.get("description") is not None:
-            raw = {**raw, "description": data["description"]}
-        return _write_version(wf_id, raw, commit=data.get("commit", ""))
-    # meta-only edit
-    if data.get("name"):
-        meta["name"] = data["name"]
-    if data.get("description") is not None:
-        meta["description"] = data["description"]
-    _write_json(_meta_path(wf_id), meta)
-    return get_def(wf_id)
+    with _definition_write_lock():
+        _migrate_if_needed(wf_id)
+        meta = _read_meta(wf_id)
+        if not meta:
+            return None
+        expected = data.get("expected_version")
+        if "expected_version" in data:
+            if type(expected) is not int:
+                raise ValueError("expected_version must be an integer")
+            current = meta.get("current", 1)
+            if current != expected:
+                raise WorkflowVersionConflict(f"Workflow version changed from v{expected} to v{current}")
+        raw = data.get("dsl")
+        if isinstance(raw, dict):
+            # carry over name/description if the payload didn't set them
+            if "name" not in raw and data.get("name"):
+                raw = {**raw, "name": data["name"]}
+            if "description" not in raw and data.get("description") is not None:
+                raw = {**raw, "description": data["description"]}
+            if expected is not None:
+                # Metadata-only edits keep the same DSL version. Carry them forward
+                # when the replacement leaves the snapshot's metadata untouched.
+                base = _read_version(wf_id, expected) or {}
+                raw = {**raw}
+                for key in ("name", "description"):
+                    if key not in data and raw.get(key) == base.get(key) and key in meta:
+                        raw[key] = meta[key]
+            return _write_version(wf_id, raw, commit=data.get("commit", ""))
+        # meta-only edit
+        if data.get("name"):
+            meta["name"] = data["name"]
+        if data.get("description") is not None:
+            meta["description"] = data["description"]
+        _write_json(_meta_path(wf_id), meta)
+        return get_def(wf_id)
 
 
 def delete_def(wf_id: str) -> bool:
     import shutil
 
-    if _is_new_layout(wf_id):
-        shutil.rmtree(_def_dir(wf_id), ignore_errors=True)
-        return True
-    if _is_legacy(wf_id):
-        try:
-            _legacy_path(wf_id).unlink()
+    with _definition_write_lock():
+        if _is_new_layout(wf_id):
+            shutil.rmtree(_def_dir(wf_id), ignore_errors=True)
             return True
-        except OSError:
-            return False
-    return False
+        if _is_legacy(wf_id):
+            try:
+                _legacy_path(wf_id).unlink()
+                return True
+            except OSError:
+                return False
+        return False
 
 
 # ---- versions / diff / rollback ----
@@ -343,10 +386,11 @@ def diff_versions(wf_id: str, a: int, b: int) -> str | None:
 
 def rollback(wf_id: str, to: int, commit: str = "") -> dict[str, Any] | None:
     """Create a new version whose DSL is a copy of version `to` (history kept)."""
-    snap = _read_version(wf_id, to)
-    if snap is None:
-        return None
-    return _write_version(wf_id, snap, commit=commit or f"rollback to v{to}")
+    with _definition_write_lock():
+        snap = _read_version(wf_id, to)
+        if snap is None:
+            return None
+        return _write_version(wf_id, snap, commit=commit or f"rollback to v{to}")
 
 
 # ---- runs (global; now version-pinned) ----
@@ -789,17 +833,18 @@ def ensure_seeded() -> None:
         elif wf.get("system") and isinstance(wf.get("dsl"), dict):
             # System seeds track the shipped definition: push a new immutable
             # version when stored nodes drift (e.g. goal wording upgraded).
-            cur = get_def(wf["id"])
-            seed_d = wf_dsl.normalize_dsl(dict(wf["dsl"]))
-            seed_d["name"] = wf.get("name") or seed_d.get("name") or "Untitled workflow"
-            seed_d["description"] = wf.get("description") or seed_d.get("description") or ""
-            if cur and (cur["dsl"].get("nodes") or []) != (seed_d.get("nodes") or []):
-                try:
-                    _write_version(wf["id"], seed_d, commit="system seed update")
-                except Exception:
-                    pass
-            # existing installs: stamp the protection flag onto old metas
-            meta = _read_json(_meta_path(wf["id"]), None)
-            if isinstance(meta, dict) and not meta.get("system"):
-                meta["system"] = True
-                _write_json(_meta_path(wf["id"]), meta)
+            with _definition_write_lock():
+                cur = get_def(wf["id"])
+                seed_d = wf_dsl.normalize_dsl(dict(wf["dsl"]))
+                seed_d["name"] = wf.get("name") or seed_d.get("name") or "Untitled workflow"
+                seed_d["description"] = wf.get("description") or seed_d.get("description") or ""
+                if cur and (cur["dsl"].get("nodes") or []) != (seed_d.get("nodes") or []):
+                    try:
+                        _write_version(wf["id"], seed_d, commit="system seed update")
+                    except Exception:
+                        pass
+                # existing installs: stamp the protection flag onto old metas
+                meta = _read_json(_meta_path(wf["id"]), None)
+                if isinstance(meta, dict) and not meta.get("system"):
+                    meta["system"] = True
+                    _write_json(_meta_path(wf["id"]), meta)

@@ -6,7 +6,7 @@
  * 1. python/branch/loop 节点按 DSL 真实面（dsl.py / python_node.py）生成
  *    select/kv-map/cond-list/node 字段；
  * 2. 锁定字段走 applyDraftFields(…, lockedKeys)——不写不删，绝不静默丢；
- * 3. JSON 高级模式一键切换（setJsonMode）+ entry 离线降级手输；
+ * 3. JSON 高级模式一键切换+ entry 离线降级手输；
  * 4. 非 structured 字段 label 与输入控件保持直接兄弟（e2e 选择器契约）；
  * 5. 新增 i18n 键 en/zh 齐全、占位符一致。 */
 import { readFileSync } from "node:fs";
@@ -50,8 +50,8 @@ describe("渲染接线（源码断言）", () => {
     expect(SRC).toContain("<CondRowsEditor");
     expect(SRC).toMatch(/rows=\{parseRows\(val\) \?\? \[\]\}/);
     expect(SRC).toMatch(/rows=\{parseCondRows\(val\) \?\? \[\]\}/);
-    expect(SRC).toMatch(/\[f.key\]: rowsToDraft\(rows\)/);
-    expect(SRC).toMatch(/\[f.key\]: condRowsToDraft\(rows\)/);
+    expect(SRC).toMatch(/setField\(f\.key, rowsToDraft\(rows\)\)/);
+    expect(SRC).toMatch(/setField\(f\.key, condRowsToDraft\(rows\)\)/);
   });
   it("锁定字段：lockedKeys 判定 + applyDraftFields 原样保留 + lockedHint 提示切 JSON", () => {
     expect(SRC).toMatch(/lockedKeys\.has\(f\.key\)/); // 渲染层锁定分支
@@ -59,8 +59,8 @@ describe("渲染接线（源码断言）", () => {
     expect(SRC).toContain('t("lockedHint", { field: f.label })');
   });
   it("JSON 高级模式一键切换：per-field jsonMode + Braces toggle 双向", () => {
-    expect(SRC).toMatch(/setJsonMode\(\(m\) => \(\{ \.\.\.m, \[f\.key\]: !m\[f\.key\] \}\)\)/);
-    expect(SRC).toMatch(/setJsonMode\(\(m\) => \(\{ \.\.\.m, \[f\.key\]: true \}\)\)/); // locked → 一键进 JSON
+    expect(SRC).toContain("[key]: !base.jsonMode[key]");
+    expect(SRC.match(/onClick=\{\(\) => toggleJson\(f\.key\)\}/g)).toHaveLength(2);
   });
   it("entry 白名单走只读端点；离线（pyEntries=null）降级手输 + entriesFallback 提示", () => {
     expect(SRC).toContain("api.listPythonEntries()");
@@ -98,6 +98,8 @@ describe("i18n catalog —— 新增键 en/zh 齐全、占位符一致", () => {
     "entryNone",
     "entriesFallback",
     "tplIssueTitle",
+    "discardDraft",
+    "draftConflict",
   ];
   const placeholders = (s: string) => [...s.matchAll(/\{[a-z]+\}/g)].map((m) => m[0]).sort().join(",");
 

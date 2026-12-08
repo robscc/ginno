@@ -191,7 +191,7 @@ export async function cleanupWorkflowRuns(statuses?: string[]) {
 }
 export async function updateWorkflow(
   id: string,
-  data: Partial<import("../types").WorkflowDef> & { commit?: string },
+  data: Partial<import("../types").WorkflowDef> & { commit?: string; expected_version?: number },
 ) {
   // jsonStrict（Q6）：PUT 是读改写型调用，非 2xx 必须抛错并保留服务端
   // detail（如 400 的 DSL 校验原因），不能把错误体当业务文档返回——
