@@ -84,6 +84,8 @@ export function DevSessionDrawer({ wf, onClose }: { wf: WorkflowDef; onClose: ()
   return (
     <div className="fixed inset-0 z-50" onClick={onClose}>
       <div
+        role="dialog"
+        aria-label={t("title", { name: wf.name })}
         className="absolute right-0 top-0 flex h-full w-[420px] max-w-[92vw] flex-col border-l border-line bg-panel shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -96,7 +98,9 @@ export function DevSessionDrawer({ wf, onClose }: { wf: WorkflowDef; onClose: ()
             v{wf.version ?? 1}
           </span>
           <button
+            autoFocus
             onClick={onClose}
+            aria-label={t("closeTitle")}
             title={t("closeTitle")}
             className="btn-press rounded border border-line2 px-1.5 py-0.5 text-[11px] text-muted hover:text-txt"
           >

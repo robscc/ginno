@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { FileInput, Loader2, MessagesSquare, Play } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Loader2, Play } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import type { WorkflowRun } from "@/lib/types";
 import { useTriggerFeedback } from "@/lib/useTriggerFeedback";
 import { StudioCanvas } from "./StudioCanvas";
+import { StudioSessionActions, type StudioSessionAction } from "./StudioSessionActions";
 import { StudioLeftRail } from "./StudioLeftRail";
 import { NodeInspector } from "./NodeInspector";
 import { WorkflowPane } from "./WorkflowPane";
@@ -58,6 +59,7 @@ export function StudioShell() {
   const { state } = studio;
   const t = useTranslations("wf.studio");
   const tCommon = useTranslations("wf.common");
+  const tRail = useTranslations("wf.rail");
   const tInspector = useTranslations("wf.inspector");
 
   const workflows = g.workflows;
@@ -215,12 +217,12 @@ export function StudioShell() {
     }
   };
 
-  // 开发会话 now opens the in-Studio drawer (阶段5) instead of navigating away;
-  // the drawer itself reuses the bound workflow-dev session or creates one.
-  const [devDrawerOpen, setDevDrawerOpen] = useState(false);
-  // 从会话导入 (阶段4): picker modal + a transient green success receipt (the
-  // modal closes itself on success and hands the message over).
-  const [importOpen, setImportOpen] = useState(false);
+  const [sessionAction, setSessionAction] = useState<StudioSessionAction | null>(null);
+  const actionTrigger = useRef<HTMLButtonElement | null>(null);
+  const closeSessionAction = () => {
+    setSessionAction(null);
+    actionTrigger.current?.focus();
+  };
   const [importNotice, setImportNotice] = useState<string | null>(null);
   useEffect(() => {
     if (!importNotice) return;
@@ -295,37 +297,68 @@ export function StudioShell() {
     </>
   );
 
+  const selectWorkflow = (id: string) => {
+    studio.selectWorkflow(id);
+    studio.setTab("design");
+  };
+  const openDecision = (wfId: string, runId: string) => {
+    studio.selectWorkflow(wfId);
+    selectRun(wfId, runId, { openTab: true });
+  };
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="w-[196px] shrink-0 xl:w-[236px]" style={{ width: railW }}>
+      <div className="hidden shrink-0 lg:block" style={{ width: railW }}>
         <StudioLeftRail
           workflows={workflows}
           inbox={inbox}
           selWfId={wf.id}
           selRunId={state.runId}
-          onSelectWorkflow={(id) => {
-            studio.selectWorkflow(id);
-            studio.setTab("design");
-          }}
-          onOpenDecision={(wfId, runId) => {
-            studio.selectWorkflow(wfId);
-            selectRun(wfId, runId, { openTab: true });
-          }}
+          onSelectWorkflow={selectWorkflow}
+          onOpenDecision={openDecision}
         />
       </div>
       <PanelResizer
         ariaLabel={t("resizeRail")}
         onDrag={(dx) => setRailW((w) => w + dx)}
         onReset={() => setRailW(RAIL.def)}
+        className="hidden lg:block"
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-2">
-          <span className="truncate text-[13px] font-semibold text-txt">{wf.name}</span>
-          <span className="rounded border border-line2 px-1 font-mono text-[10px] text-faint">
-            v{wf.version ?? 1}
-          </span>
-          <div className="ml-1 flex gap-0.5">
+          <div className="flex min-w-0 max-w-full items-center gap-2 max-lg:w-full">
+            <span className="hidden min-w-0 truncate text-[13px] font-semibold text-txt lg:block">{wf.name}</span>
+            <select
+              aria-label={tRail("workflows")}
+              className="field min-h-11 min-w-0 flex-1 text-sm lg:hidden"
+              value={`workflow:${wf.id}`}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                const decision = inbox.find((item) => value === `decision:${item.id}`);
+                if (decision) openDecision(decision.workflow_id, decision.id);
+                else selectWorkflow(value.slice("workflow:".length));
+              }}
+            >
+              {workflows.map((item) => (
+                <option key={item.id} value={`workflow:${item.id}`}>{item.name}</option>
+              ))}
+              {inbox.length > 0 && (
+                <optgroup label={tRail("inbox")}>
+                  {inbox.map((item) => (
+                    <option key={item.id} value={`decision:${item.id}`}>
+                      {workflows.find((workflow) => workflow.id === item.workflow_id)?.name ?? item.workflow_id}
+                      {` #${item.id.slice(0, 6)}`}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <span className="shrink-0 rounded border border-line2 px-1 font-mono text-[10px] text-faint">
+              v{wf.version ?? 1}
+            </span>
+          </div>
+          <div className="flex max-w-full flex-wrap gap-0.5">
             {TABS.map(([k, key]) => (
               <button
                 key={k}
@@ -339,29 +372,17 @@ export function StudioShell() {
             ))}
           </div>
 
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
             <button
               onClick={() => setAsideOpen((o) => !o)}
               className="btn-press rounded-md border border-line2 px-2 py-1 text-[11px] text-muted hover:text-txt xl:hidden"
             >
               {t("inspector")}
             </button>
-            <button
-              onClick={() => setDevDrawerOpen(true)}
-              title={t("devSessionTitle")}
-              className="btn-press flex items-center gap-1 rounded-md border border-line2 px-2 py-1 text-[11px] text-muted hover:text-txt"
-            >
-              <MessagesSquare className="h-3 w-3" />
-              {tInspector("devSession")}
-            </button>
-            <button
-              onClick={() => setImportOpen(true)}
-              title={t("importSessionTitle")}
-              className="btn-press flex items-center gap-1 rounded-md border border-line2 px-2 py-1 text-[11px] text-muted hover:text-txt"
-            >
-              <FileInput className="h-3 w-3" />
-              {t("importSession")}
-            </button>
+            <StudioSessionActions onOpen={(action, trigger) => {
+              actionTrigger.current = trigger;
+              setSessionAction(action);
+            }} />
             <button
               onClick={() => void trigger()}
               disabled={busy}
@@ -370,7 +391,7 @@ export function StudioShell() {
                   ? tInspector("unfilledTitle", { count: unfilled.length, list: unfilled.join(", ") })
                   : tInspector("runTitle")
               }
-              className={`btn-press flex items-center gap-1.5 rounded-md px-3 py-1 text-[11.5px] font-medium disabled:opacity-50 ${
+              className={`btn-press flex items-center gap-1.5 rounded-md px-3 py-1 text-[11.5px] font-medium disabled:opacity-50 max-lg:min-h-11 ${
                 unfilled.length
                   ? "border border-yellow/60 bg-yellow/10 text-yellow hover:bg-yellow/20"
                   : "bg-violet text-white hover:opacity-90"
@@ -518,11 +539,11 @@ export function StudioShell() {
             </div>
           )}
 
-          {devDrawerOpen && <DevSessionDrawer wf={wf} onClose={() => setDevDrawerOpen(false)} />}
-          {importOpen && (
+          {sessionAction === "dev" && <DevSessionDrawer wf={wf} onClose={closeSessionAction} />}
+          {sessionAction === "import" && (
             <ImportFromSessionModal
               wf={wf}
-              onClose={() => setImportOpen(false)}
+              onClose={closeSessionAction}
               onDone={(msg) => setImportNotice(msg)}
             />
           )}

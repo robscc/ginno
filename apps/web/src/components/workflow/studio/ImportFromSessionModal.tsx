@@ -243,10 +243,15 @@ export function ImportFromSessionModal({
   const delta = draft ? nodeDelta(draft, wf.dsl) : null;
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={onClose} role="dialog">
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={onClose} role="dialog" aria-label={t("title")}>
       <div
         className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-line2 bg-card shadow-2xl"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          e.stopPropagation();
+          onClose();
+        }}
       >
         {/* header */}
         <div className="flex items-center gap-2 border-b border-line px-4 py-3">
@@ -255,7 +260,7 @@ export function ImportFromSessionModal({
           <span className="ml-auto text-xs text-faint">
             {step === "pick" ? t("stepPick") : t("stepDraft")}
           </span>
-          <button onClick={onClose} className="rounded p-1 text-faint hover:bg-card2 hover:text-txt" aria-label={t("close")}>
+          <button autoFocus onClick={onClose} className="rounded p-1 text-faint hover:bg-card2 hover:text-txt" aria-label={t("close")}>
             <X className="h-4 w-4" />
           </button>
         </div>
