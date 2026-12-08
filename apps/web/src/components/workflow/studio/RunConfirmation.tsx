@@ -6,8 +6,9 @@ import * as api from "@/lib/runtime";
 import type { WorkflowDef, WorkflowRun } from "@/lib/types";
 import { ContextEditor } from "../ContextEditor";
 
-export function RunConfirmation({ workflow, onClose, onRefresh, onStarted }: {
+export function RunConfirmation({ workflow, initialOverride, onClose, onRefresh, onStarted }: {
   workflow: WorkflowDef;
+  initialOverride?: Record<string, unknown>;
   onClose: () => void;
   onRefresh: () => void;
   onStarted: (run: WorkflowRun) => void;
@@ -17,7 +18,7 @@ export function RunConfirmation({ workflow, onClose, onRefresh, onStarted }: {
   const heading = useRef<HTMLHeadingElement>(null);
   const submitting = useRef(false);
   const titleId = useId();
-  const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const [draft, setDraft] = useState<Record<string, unknown>>(() => initialOverride ?? {});
   const [invalid, setInvalid] = useState<Set<string>>(() => new Set());
   const [attempt, setAttempt] = useState(0);
   const [receipt, setReceipt] = useState<{
@@ -98,7 +99,7 @@ export function RunConfirmation({ workflow, onClose, onRefresh, onStarted }: {
           <p className="mt-1 break-words text-xs text-muted">{t("version", { name: workflow.name, version })}</p>
         </header>
         <fieldset disabled={busy || error === "stale" || error === "startFailed"} className="min-w-0">
-          <ContextEditor dsl={workflow.dsl} onChange={setDraft} onValidityChange={(field, valid) => {
+          <ContextEditor dsl={workflow.dsl} initialOverride={initialOverride} onChange={setDraft} onValidityChange={(field, valid) => {
             setInvalid((previous) => {
               if (field === null) return new Set();
               const next = new Set(previous);

@@ -210,7 +210,8 @@
       "tabRun": "运行",
       "tabSup": "监督者",
       "tabVersions": "版本",
-      "empty": "还没有工作流。可在对话中用「Summarize to workflow」从会话生成，或在 设置 → 工作流 手写 DSL。",
+      "empty": "暂无工作流。",
+      "createWorkflow": "新建工作流",
       "resizeRail": "调整左栏宽度",
       "resizeRunList": "调整运行列表宽度",
       "resizeInspector": "调整检查器宽度",
@@ -225,6 +226,15 @@
       "versionsP1b": " 版本。运行始终固定它启动时的 dsl_version，旧运行因此可以复现。",
       "versionsP2": "当前 v{version}。回滚从不删除历史——它把旧内容写成下一个新版本。",
       "close": "关闭"
+    },
+    "latestRun": {
+      "title": "最近运行",
+      "loading": "加载中…",
+      "never": "暂无运行记录",
+      "unavailable": "无法读取运行记录",
+      "approve": "继续审批",
+      "failure": "查看失败",
+      "reuse": "用上次输入运行"
     },
     "rail": {
       "workflows": "工作流",

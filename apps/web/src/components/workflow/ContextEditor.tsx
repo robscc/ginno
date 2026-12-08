@@ -113,10 +113,12 @@ function Field({
  *  JSON fallback; the parent ships the result as `context_override` on run. */
 export function ContextEditor({
   dsl,
+  initialOverride,
   onChange,
   onValidityChange,
 }: {
   dsl?: { context?: { schema?: Schema; initial?: Record<string, unknown> } };
+  initialOverride?: Record<string, unknown>;
   onChange: (v: Record<string, unknown>) => void;
   onValidityChange?: ValidityChange;
 }) {
@@ -125,18 +127,18 @@ export function ContextEditor({
   const [invalidJson, setInvalidJson] = useState(false);
   const schema = dsl?.context?.schema;
   const initial = dsl?.context?.initial || {};
+  const startingValues = useMemo(() => ({ ...dsl?.context?.initial, ...initialOverride }), [dsl, initialOverride]);
   const props = schema?.properties || {};
-  const [form, setForm] = useState<Record<string, unknown>>(initial);
+  const [form, setForm] = useState(startingValues);
   // Separate raw-text state for the schema-less JSON editor so the user can type
   // an intermediate (temporarily invalid) value without the input snapping back
   // to the last valid object on every keystroke.
-  const [rawJson, setRawJson] = useState(() => JSON.stringify(initial, null, 2));
+  const [rawJson, setRawJson] = useState(() => JSON.stringify(startingValues, null, 2));
 
   useEffect(() => {
-    setForm(initial);
-    setRawJson(JSON.stringify(initial, null, 2));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dsl]);
+    setForm(startingValues);
+    setRawJson(JSON.stringify(startingValues, null, 2));
+  }, [startingValues]);
 
   const set = (k: string, v: unknown) => {
     const next = { ...form, [k]: v };
