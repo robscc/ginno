@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Ellipsis, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
-import { PANEL_WIDTH_DEFAULT, PANEL_WIDTH_MIN, useGinno, type RightTab } from "@/lib/store";
+import { PANEL_WIDTH_MIN, useGinno, type RightTab } from "@/lib/store";
+import { defaultPanelWidths } from "@/lib/store/useRightPanel";
 import { RIGHT_TAB_BY_ID } from "@/lib/rightTabs";
 import { subscribeUnreadCount } from "@/lib/notice";
 import {
@@ -16,6 +17,7 @@ import {
 import { PanelResizer } from "@/components/workflow/studio/PanelResizer";
 import { CodePanel } from "./code/CodePanel";
 import { ModPaneHost } from "./ModPaneHost";
+import { McpAppPreviewPanel } from "./McpAppPreviewPanel";
 import { TodoPanel } from "./TodoPanel";
 import { TasksOverviewPanel } from "./TasksOverviewPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
@@ -30,11 +32,12 @@ import { NoticeInboxPanel } from "@/components/notice/NoticeInboxPanel";
 // user's order/visibility choice applies to both affordances at once.
 
 export function RightPanel({
-  width, maxWidth, fullWidth, resizable, expanded, focusOnOpen, onExpand, onCollapse,
+  width, maxWidth, fullWidth, visible, resizable, expanded, focusOnOpen, onExpand, onCollapse,
 }: {
   width: number;
   maxWidth: number;
   fullWidth: boolean;
+  visible: boolean;
   resizable: boolean;
   expanded: boolean;
   focusOnOpen: boolean;
@@ -244,7 +247,7 @@ export function RightPanel({
           liveWidthRef.current = next;
           g.setRightPanelWidth(next);
         }}
-        onReset={() => g.setRightPanelWidth(PANEL_WIDTH_DEFAULT)}
+        onReset={() => g.setRightPanelWidth(defaultPanelWidths()[tab])}
       />}
       <aside data-workspace-pane="details" aria-label={tn("name")}
         className={`relative flex min-h-0 min-w-0 max-w-full flex-col border-l border-line bg-panel ${fullWidth ? "flex-1" : "shrink-0"}`}
@@ -296,7 +299,8 @@ export function RightPanel({
         {/* The code panel owns its own internal scrolling and fills the height;
             the other panels are plain vertical scrollers. */}
         <div id="right-panel-content" role="tabpanel" aria-labelledby={`right-panel-tab-${tab}`}
-          className={tab === "code" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
+          className={tab === "code" || tab === "appPreview"
+            ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}>
           {tab === "todo" && <TodoPanel />}
           {tab === "running" && <TasksOverviewPanel />}
           {tab === "workflow" && <WorkflowPanel />}
@@ -304,6 +308,7 @@ export function RightPanel({
           {tab === "memory" && <MemoryPanel />}
           {tab === "synthesis" && <SynthesisPanel />}
           {tab === "code" && <CodePanel panelWidth={width} />}
+          {tab === "appPreview" && visible && <McpAppPreviewPanel />}
           {tab === "notice" && <NoticeInboxPanel />}
         </div>
       </aside>

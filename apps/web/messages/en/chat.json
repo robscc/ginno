@@ -311,9 +311,20 @@
       "openDelegation": "Open delegation replay"
     },
     "mcpApp": {
+      "protocol": "MCP App",
       "app": "App",
       "sandbox": "sandboxed",
-      "permissions": "This app requested extra permissions: {perms}"
+      "permissions": "This app requested extra permissions: {perms}",
+      "openPreview": "Open on the right",
+      "previewActive": "View app preview",
+      "emptyPreview": "Open an MCP App from a card in the conversation.",
+      "loading": "Loading app…",
+      "unavailable": "The app could not load.",
+      "retry": "Retry",
+      "linked": "Linked to this conversation",
+      "syncedByChat": "Updated from chat",
+      "syncedByApp": "Updated from the preview",
+      "chatActivity": "From app preview · {app} updated"
     },
       "process": {
       "interrupted": "Interrupted",

@@ -380,6 +380,7 @@ Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1�
 - 顶部显示“已连接 N server(s)，M tool(s)”；
 - 直接编辑 `mcp.json` 的 JSON（`mcpServers`，支持 stdio / sse / streamable-http），**Save & Reload** 保存并重连。
 - 用途：接入外部工具；Obsidian MCP 也是知识库访问的实时路径之一。
+- MCP 工具提供交互页面时，点击聊天卡片的「在右侧打开」。应用操作和对话工具调用可以更新同一个应用。可用 [Launchboard 示例](../integrations/mcp/launchboard/README.md) 试用。
 
 ### 9.4 Agent 管理 ✅
 见第 6.3 节。

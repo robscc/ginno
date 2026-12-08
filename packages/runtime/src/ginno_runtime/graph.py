@@ -993,6 +993,7 @@ def _tools_node_factory(all_tools):
     error ToolMessage the agent can read and recover from. Builtin tools
     already never raise; this is the safety net for MCP/third-party tools.
     """
+    from .mcp.app_results import message_app_result
     from .mcp.background import wrap_tool_call as wrap_mcp
     from .tools.shell_handoff import wrap_tool_call as wrap_shell
 
@@ -1095,6 +1096,7 @@ def _tools_node_factory(all_tools):
                         name=getattr(m, "name", None),
                         id=getattr(m, "id", None),
                         status=getattr(m, "status", None),
+                        artifact={"ginno_mcp_app": app} if (app := message_app_result(m)) else None,
                         additional_kwargs={"ginno_background_task": task_id}
                         if (task_id := m.additional_kwargs.get("ginno_background_task")) else {},
                     )

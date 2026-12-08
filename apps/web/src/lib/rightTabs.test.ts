@@ -3,7 +3,7 @@
 // ./store 的 RightTab 是 type-only import（构建期擦除，不拉 React 模块图）。
 
 import { describe, expect, it } from "vitest";
-import { Activity, Bell, Brain, Code2, FileBox, ListTodo, Sparkles, Zap } from "lucide-react";
+import { Activity, Bell, Brain, Code2, FileBox, ListTodo, PanelRight, Sparkles, Zap } from "lucide-react";
 import {
   ALL_RIGHT_TAB_IDS,
   RIGHT_TABS,
@@ -22,10 +22,11 @@ const DEFAULT_ORDER: RightTab[] = [
   "synthesis",
   "code",
   "notice",
+  "appPreview",
 ];
 
 describe("注册表", () => {
-  it("八个 tab，顺序即默认顺序（「运行」按方案 §2.2 插在 workflow 前）", () => {
+  it("顺序即默认顺序（「运行」按方案 §2.2 插在 workflow 前）", () => {
     expect(RIGHT_TABS.map((t) => t.id)).toEqual(DEFAULT_ORDER);
     expect(ALL_RIGHT_TAB_IDS).toEqual(DEFAULT_ORDER);
   });
@@ -44,6 +45,7 @@ describe("注册表", () => {
       synthesis: Sparkles,
       code: Code2,
       notice: Bell,
+      appPreview: PanelRight,
     };
     for (const t of RIGHT_TABS) expect(t.icon).toBe(expected[t.id]);
   });
@@ -80,6 +82,7 @@ describe("canonicalTabOrder", () => {
       "memory",
       "synthesis",
       "notice",
+      "appPreview",
     ]);
   });
 
@@ -94,6 +97,7 @@ describe("canonicalTabOrder", () => {
       "memory",
       "synthesis",
       "code",
+      "appPreview",
     ]);
     expect(out).not.toContain("ghost");
     expect(out).not.toContain("legacy_tab");
@@ -109,6 +113,7 @@ describe("canonicalTabOrder", () => {
       "memory",
       "synthesis",
       "notice",
+      "appPreview",
     ]);
   });
 
@@ -122,6 +127,7 @@ describe("canonicalTabOrder", () => {
       "memory",
       "synthesis",
       "code",
+      "appPreview",
     ]);
   });
 
@@ -145,6 +151,7 @@ describe("visibleTabOrder", () => {
       "workflow",
       "memory",
       "synthesis",
+      "appPreview",
     ]);
   });
 

@@ -109,6 +109,7 @@ async def test_ui_endpoint_200(monkeypatch, isolated_home):
     _fake_registry(monkeypatch)
     out = await mcp_apps.mcp_tool_ui(server="s1", tool="mcp_s1_show")
     assert out["html"] == "<html>qr</html>"
+    assert out["resourceUri"] == "ui://s1/show"
     assert out["csp"] == "default-src 'none'"
     assert out["permissions"] == ["microphone"]
     assert out["server"] == "s1"
@@ -186,6 +187,8 @@ async def test_call_allow_rule_executes(monkeypatch, isolated_home):
     assert out["ok"] is True
     assert out["content"] == ["ok"]
     assert out["structured"] == {"done": True}
+    assert out["mcpApp"]["resourceUri"] == "ui://s1/show"
+    assert out["mcpApp"]["result"]["structuredContent"] == {"done": True}
     assert session.calls == [("show", {"text": "hi"})]
 
 

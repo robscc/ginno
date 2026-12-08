@@ -18,6 +18,7 @@ from .permission import handle_interrupt
 from .streamio import code_mode_fields, emit_usage, publish_code_mode_parent
 from ...messages_ui import _code_mode_header, _code_mode_result_for_ui
 from ....editdiff import make_edit_diff
+from ....mcp.app_results import message_app_result
 
 
 def _maybe_edit_diff(
@@ -496,6 +497,8 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
             }
             if background_task := m.additional_kwargs.get("ginno_background_task"):
                 payload["background_task_id"] = background_task
+            if app := message_app_result(m):
+                payload["mcpApp"] = app
             if getattr(m, "status", None) == "error":
                 payload["failed"] = True
             # 编辑 diff 显示（2026-11-21 P0/P1）：edit_file/write_file 成功

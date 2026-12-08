@@ -81,6 +81,7 @@ async def mcp_tool_ui(server: str, tool: str) -> dict:
         ) from e
     return {
         "html": html,
+        "resourceUri": ui["resourceUri"],
         "csp": ui.get("csp"),
         "permissions": ui.get("permissions"),
         "server": server,
@@ -182,4 +183,4 @@ async def mcp_app_call(body: dict) -> dict:
                 ),
             },
         ) from e
-    return {"ok": True, "content": result["content"], "structured": result["structured"]}
+    return {"ok": True, **result}

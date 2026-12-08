@@ -311,9 +311,20 @@
       "openDelegation": "打开委托回放"
     },
     "mcpApp": {
+      "protocol": "MCP App",
       "app": "应用",
       "sandbox": "沙箱",
-      "permissions": "此应用请求了额外权限：{perms}"
+      "permissions": "此应用请求了额外权限：{perms}",
+      "openPreview": "在右侧打开",
+      "previewActive": "查看右侧预览",
+      "emptyPreview": "从对话中的 MCP App 卡片打开应用。",
+      "loading": "正在加载应用…",
+      "unavailable": "应用暂时无法加载。",
+      "retry": "重试",
+      "linked": "与当前会话联动",
+      "syncedByChat": "已同步对话中的操作",
+      "syncedByApp": "已同步预览中的操作",
+      "chatActivity": "来自应用预览 · {app} 已更新"
     },
       "process": {
       "interrupted": "已中断",

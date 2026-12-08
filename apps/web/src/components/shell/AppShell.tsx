@@ -29,6 +29,7 @@ import { DevSwapCard } from "@/components/devswap/DevSwapCard";
 import { RightPanel } from "@/components/right/RightPanel";
 import { PanelResizer } from "@/components/workflow/studio/PanelResizer";
 import { SESSION_WIDTH_DEFAULT, useWorkspaceLayout } from "./useWorkspaceLayout";
+import { McpAppPreviewProvider } from "@/components/chat/mcpApps/McpAppPreviewContext";
 import { RightDock } from "@/components/right/RightDock";
 import { SidebarArchive } from "@/components/shell/SidebarArchive";
 import { SidebarBulkBar } from "@/components/shell/SidebarBulkBar";
@@ -57,7 +58,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   useEffect(watchTheme, []);
   if (pathname === DELEGATED_VIEW) return <>{children}</>;
-  return <GinnoProvider><WorkspaceShell>{children}</WorkspaceShell></GinnoProvider>;
+  return (
+    <GinnoProvider>
+      <McpAppPreviewProvider><WorkspaceShell>{children}</WorkspaceShell></McpAppPreviewProvider>
+    </GinnoProvider>
+  );
 }
 
 function WorkspaceShell({ children }: { children: React.ReactNode }) {
@@ -906,6 +911,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 width={Math.max(0, rightWidth)}
                 maxWidth={rightMax}
                 fullWidth={expanded || single}
+                visible={showRight && onWorkspace}
                 resizable={!single && !drawer && !expanded}
                 expanded={expanded}
                 focusOnOpen={drawer && showRight && !expanded}

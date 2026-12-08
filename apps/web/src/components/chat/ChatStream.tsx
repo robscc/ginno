@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X, Check, ArrowDown } from "lucide-react";
+import { X, Check, ArrowDown, Link2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { useRouter } from "next/navigation";
 import { useSteerQueue } from "@/lib/steerQueue";
@@ -72,6 +72,7 @@ import { useSuggestions } from "./stream/useSuggestions";
 import { useFirstRun } from "./stream/useFirstRun";
 import { useChatEventBridge } from "./stream/useChatEventBridge";
 import { useTranscriptViewport } from "./stream/useTranscriptViewport";
+import { useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
 import { DistillMenu, type DistillKind } from "./DistillMenu";
 import { DelegatedGuideDialog, type SessionGuidance } from "./delegated/DelegatedGuideDialog";
@@ -156,6 +157,7 @@ export function ChatStream({
     return visible;
   }, [dismissed]);
   const messages = useMemo(() => visibleMessages(sourceMessages), [visibleMessages, sourceMessages]);
+  const appActivity = useMcpAppTranscript(sessionId, sourceMessages);
   const dismissContextChip = useCallback(
     (msgId: string, block: Extract<Block, { kind: "context" }>) => {
       const row = sourceMessages.find((m) => m.role === "system" && m.id === msgId);
@@ -1147,6 +1149,12 @@ export function ChatStream({
             } : undefined}
           />
 
+          {appActivity && (
+            <p role="status" className="my-2 flex items-center justify-center gap-1.5 text-xs text-muted">
+              <Link2 className="h-3.5 w-3.5 shrink-0 text-violet" aria-hidden />
+              {tc("mcpApp.chatActivity", { app: appActivity })}
+            </p>
+          )}
           {runs.map((r) => (
             <LiveRunBlock
               key={r.id}

@@ -1,8 +1,16 @@
 # MCP Apps 支持设计：让 MCP server 的交互 UI 渲染进 Ginno
 
 > 来源：2026-11-07 MCP 调研 + 官方规范核实（modelcontextprotocol.io/extensions/apps）。
-> 现状：Ginno 接入 MCP server 完备，但 MCP Apps（工具附带交互 UI）**零支持**——接入后 UI 被静默丢弃。
-> 预估：P0 ~8h · P1 ~4h · P2 挂起（与 workspace 联动）。
+## 使用右栏预览
+
+本地聊天里的 MCP App 卡片提供「在右侧打开」。右栏使用相同的沙箱和 MCP 回调，只读取已声明的 UI 资源，直接以工具调用结果初始化页面。预览收起后可重新打开。右栏记住最近打开的应用及其数据快照，并且只在所属会话里显示。
+
+- 对话里执行带相同 `resourceUri` 的 MCP 工具后，Ginno 将最新结果通过 `ui/notifications/tool-result` 推给已打开的 iframe。应用根据结果渲染自己的状态。
+- 预览里发出的 `tools/call` 仍由原 MCP 服务执行，沿用 MCP 工具权限。成功后页面收到结果，对话里显示本次预览的更新状态。后续聊天可调用工具读取服务器最新数据。
+- 来自模型的结果随 `tool.end` 和聊天历史传输。文本仍交给模型，供视图使用的标准 MCP `content`、`structuredContent` 另外保留，成功结果的视图数据最多 64 KiB。
+- Ginno 在会话内用服务和 `ui://` 资源识别应用。服务在同一 UI 资源下提供多个实例时，可在相关工具的 `CallToolResult._meta["io.ginno/previewInstanceId"]` 返回相同的非空字符串。实例标识只用于 Ginno 的预览匹配，单实例应用可省略。
+
+[Launchboard 示例](../integrations/mcp/launchboard/README.md) 包含本地配置和试用提示词。下面保留原始设计与调研记录。
 
 ## 0. MCP Apps 是什么（官方机制，已核实）
 
