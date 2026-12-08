@@ -36,12 +36,16 @@ const TERMINAL = new Set(["done", "failed", "cancelled", "interrupted"]);
 export function RunListColumn({
   runs,
   runsLoading,
+  runsError,
+  onRetry,
   selRunId,
   onSelectRun,
   variant = "rail",
 }: {
   runs: WorkflowRun[];
-  runsLoading?: boolean;
+  runsLoading: boolean;
+  runsError: boolean;
+  onRetry: () => void;
   selRunId: string | null;
   onSelectRun: (id: string) => void;
   variant?: "rail" | "strip";
@@ -54,8 +58,22 @@ export function RunListColumn({
   const visible =
     scope === "all" ? runs : runs.filter((r) => (scope === "active" ? ACTIVE : TERMINAL).has(r.status));
 
+  const feedback = runsError ? (
+    <div role="status" className="flex flex-wrap items-center gap-x-2 px-2.5 py-2 text-[11px] text-muted">
+      <span>{t("loadError")}</span>
+      <button type="button" onClick={onRetry} className="rounded border border-line2 px-1.5 py-0.5 text-txt">
+        {t("retry")}
+      </button>
+    </div>
+  ) : runsLoading ? (
+    <div role="status" className="flex items-center gap-1.5 px-2.5 py-2 text-[11px] text-muted">
+      <Loader2 aria-hidden="true" className="h-3 w-3 shrink-0 motion-safe:animate-spin" />
+      {t("loading")}
+    </div>
+  ) : null;
+
   if (variant === "strip") {
-    if (!runs.length) return null;
+    if (!runs.length) return feedback;
     return (
       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
         {runs.map((r) => {
@@ -80,7 +98,7 @@ export function RunListColumn({
             </button>
           );
         })}
-        {runsLoading && <Loader2 className="h-3 w-3 shrink-0 animate-spin text-faint" />}
+        {feedback}
       </div>
     );
   }
@@ -90,9 +108,7 @@ export function RunListColumn({
       <div className="border-b border-line px-2.5 py-2">
         <div className="flex items-center gap-1.5">
           <span className="text-[11.5px] font-semibold text-txt">{t("title")}</span>
-          {runsLoading ? (
-            <Loader2 className="h-3 w-3 animate-spin text-faint" />
-          ) : (
+          {!runsLoading && !runsError && (
             <span className="rounded-full bg-card2 px-1.5 text-[10px] text-faint">{runs.length}</span>
           )}
         </div>
@@ -154,7 +170,8 @@ export function RunListColumn({
             </button>
           );
         })}
-        {!visible.length && (
+        {feedback}
+        {!feedback && !visible.length && (
           <div className="px-2.5 py-3 text-[11px] text-faint">
             {runs.length ? t("noRunsFilter") : t("noRuns")}
           </div>

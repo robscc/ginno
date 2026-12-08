@@ -54,7 +54,7 @@ export function RunObserver({
   nodeStats: Record<string, NodeStat>;
   selNode: string | null;
   onSelectNode: (id: string | null) => void;
-  onSelectRun: (id: string) => void;
+  onSelectRun: (run: WorkflowRun) => void;
   onChanged: () => void;
   live?: boolean;
   /** The mini-DAG strip (RunMiniDag), slotted between the header and the body. */
@@ -112,7 +112,7 @@ export function RunObserver({
       const r = await api.rerunWorkflowRunFrom(run!.id, nodeId);
       const body = r as { ok?: boolean; run?: WorkflowRun; detail?: string };
       if (body.ok && body.run) {
-        onSelectRun(body.run.id); // follow the fork
+        onSelectRun(body.run); // follow the fork
         onChanged();
       } else {
         setErr(body.detail || t("rerunFailed"));
@@ -205,7 +205,7 @@ export function RunObserver({
               onClick={() =>
                 void act("retry", async () => {
                   const r = await api.retryWorkflowRun(run.id);
-                  if (r?.ok && r.run) onSelectRun(r.run.id);
+                  if (r?.ok && r.run) onSelectRun(r.run);
                 })
               }
               disabled={!!busy}
@@ -241,7 +241,7 @@ export function RunObserver({
           // The checkpoint retry produces a NEW run — follow it so the observer
           // swaps onto the retry instead of lingering on the dead one.
           const r = await api.retryWorkflowRunFromCheckpoint(run.id);
-          if (r?.ok && r.run) onSelectRun(r.run.id);
+          if (r?.ok && r.run) onSelectRun(r.run);
           else onChanged();
           return r;
         }}

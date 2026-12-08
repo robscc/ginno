@@ -166,7 +166,7 @@ export function RunSubSessionView({ runId }: { runId: string }) {
                 nodeStats={nodeStats}
                 selNode={selNode}
                 onSelectNode={setSelNode}
-                onSelectRun={setSelRunId}
+                onSelectRun={(next) => setSelRunId(next.id)}
                 onChanged={onChanged}
                 live={live}
                 miniDag={

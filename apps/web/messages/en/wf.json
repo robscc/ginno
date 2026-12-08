@@ -123,6 +123,9 @@
       "rollbackNote": "Rollback never deletes history: it writes the content of v{from} as the new v{to}"
     },
     "runList": {
+      "loading": "Loading workflow runs…",
+      "loadError": "Could not load workflow runs.",
+      "retry": "Retry",
       "title": "Workflow runs",
       "scopeAll": "All",
       "scopeActive": "Active",
@@ -200,6 +203,8 @@
       "noMatch": "no match"
     },
     "studio": {
+      "loadingRun": "Loading run details…",
+      "unavailableRun": "This run is unavailable for this workflow.",
       "tabDesign": "Design",
       "tabRun": "Run",
       "tabSup": "Supervisor",
