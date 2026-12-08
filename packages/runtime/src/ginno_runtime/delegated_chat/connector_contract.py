@@ -33,6 +33,13 @@ class ConnectorManifest(Contract):
     auto_reply: bool = False
     fields: list[ConnectorField] = Field(default_factory=list, max_length=24)
 
+    @field_validator("manifest_version", "protocol_version", mode="before")
+    @classmethod
+    def integer_version(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("version must be an integer")
+        return value
+
     @field_validator("entry")
     @classmethod
     def safe_entry(cls, value: str) -> str:

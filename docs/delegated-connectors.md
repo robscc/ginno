@@ -63,7 +63,7 @@ Ginno 以 `python -I -S -B <pinned-entry>` 启动插件，追加以下三种模�
 
 `InstallView` 含 `id`、`url`、`state`、`stages`、`plugin_id`、`error`。轮询到 `state` 为 `succeeded` 或 `failed`；运行态为 `running`。字段 `stages` 包含 `clone`、`manifest`、`protocol` 三项，依次对应 Git 拉取、清单与入口验证、子进程 `hello` 及安装发布。每项状态为 `waiting`、`running`、`passed` 或 `failed`。成功时 `plugin_id` 非空，失败时 `error` 为短错误码。重复提交运行中的同一规范地址返回同一 `id`。失败后重复提交同一 URL 开始新任务。已安装仓库返回 `409 ALREADY_INSTALLED`。任务进度保存在当前 runtime，重启后以持久插件列表为准。近期任务保留上限为 64，同时安装上限为 4，超限返回 `429 TOO_MANY_INSTALLS`。
 
-`ConnectorView` 含 `manifest`、`url`、`commit`、`revision`、`instance_id`、`status`、`mode`、`values`、`secret_fields_set`。`status` 为 `unconfigured`、`online` 或 `offline`，`online` 表示正式进程已完成 `hello`，连接测试结果单独展示。前端用 `manifest.fields` 构建表单，用 `manifest.auto_reply` 控制是否显示「首条确认，后续自动回复」，可用 `secret_fields_set` 标注已保存。已有 `/api/delegated-chat/bindings` 直接返回活动托管插件绑定。`mode=auto` 仅允许用户为具体委托选择自动档。
+`ConnectorView` 含 `manifest`、`url`、`commit`、`revision`、`instance_id`、`status`、`mode`、`values`、`secret_fields_set`。`status` 为 `unconfigured`、`online` 或 `offline`，`online` 表示正式进程已完成 `hello` 并能返回配置的绑定，连接测试结果单独展示。前端用 `manifest.fields` 构建表单，用 `manifest.auto_reply` 控制是否显示「首条确认，后续自动回复」，可用 `secret_fields_set` 标注已保存。已有 `/api/delegated-chat/bindings` 直接返回活动托管插件绑定。`mode=auto` 仅允许用户为具体委托选择自动档。
 
 ```json
 {
