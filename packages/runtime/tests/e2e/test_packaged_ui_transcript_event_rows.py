@@ -18,6 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from ginno_runtime.checkpointer import FileCheckpointer
 from ginno_runtime.compaction import _copy_with_new_id
+from ginno_runtime.goals import store as goal_store
 from ginno_runtime.microcompact import CLEARED_TOOL_OUTPUT
 
 pytestmark = pytest.mark.e2e
@@ -219,6 +220,89 @@ def send_frame(page, sid, event, **payload):
             new URL(ws.url).pathname.endsWith('/' + sid) && ws.readyState === WebSocket.OPEN);
         ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify(frame)}));
     }''', [sid, {"event": event, **payload}])
+
+
+@pytest.fixture
+def blocked_goal_reason(monkeypatch):
+    reason = "The source report is missing. Attach a copy of the report."
+    monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([
+        {"tool_calls": [{"name": "goal_update", "args": {"status": "blocked", "reason": reason}}]},
+        {"content": "The goal is waiting for the report."},
+    ]))
+    return reason
+
+
+@pytest.mark.parametrize("autonomous", [False, True], ids=["interactive", "autonomous"])
+def test_goal_blocked_card_appears_live_and_can_resume(blocked_goal_reason, app, autonomous):
+    page, port, sid = app
+    page.set_viewport_size({"width": 1440 if autonomous else 390, "height": 720})
+    path = f"/api/sessions/{sid}/goal"
+    capture_socket(page)
+    with page.expect_response(lambda response: response.url.endswith(path)) as initial:
+        open_session(page, port, sid)
+    assert initial.value.json()["goal"] is None
+    wait_for_session_socket(page, sid, require_turn_state=True)
+
+    objective = "Reconcile the source report"
+    composer = page.locator("textarea").first
+    if autonomous:
+        goal = harness._api(port, "PUT", path, {"objective": objective})["goal"]
+    else:
+        # Seed after the socket connects so only the interactive turn can
+        # report this blocker. The page relies on its live WebSocket event.
+        goal = goal_store.create_goal("default", sid, objective)
+        composer.fill("Check the report again")
+        composer.press("Enter")
+    expect(page.get_by_text("The goal is waiting for the report.", exact=True)).to_be_visible()
+    saved = harness._api(port, "GET", path)["goal"]
+    assert saved["status"] == "blocked"
+
+    card = page.get_by_test_id("goal-blocked-card")
+    expect(card).to_have_count(1)
+    expect(card.get_by_role("heading", name="Goal blocked")).to_be_in_viewport()
+    expect(card).to_contain_text(blocked_goal_reason)
+    assert saved["blocked_reason"] == blocked_goal_reason
+
+    composer.fill("I will attach a copy")
+    card.get_by_role("button", name="Add details").press("Enter")
+    expect(composer).to_be_focused()
+    expect(composer).to_have_value("I will attach a copy")
+
+    resume = card.get_by_role("button", name="Resume goal")
+    resume_requests = []
+    page.on("request", lambda request: resume_requests.append(request.post_data_json)
+            if request.method == "PUT" and request.url.endswith(path) else None)
+    rejected = []
+    page.route(f"**{path}", lambda route: rejected.append(route), times=1)
+    resume.press("Enter")
+    expect(card.get_by_role("button", name="Resuming…")).to_be_disabled()
+    assert len(rejected) == len(resume_requests) == 1
+    rejected[0].fulfill(json={"ok": False, "error": "Temporary failure"})
+    expect(card.get_by_role("alert").filter(has_text="Temporary failure")).to_be_visible()
+    expect(resume).to_be_enabled()
+
+    with page.expect_response(lambda response: response.request.method == "PUT" and response.url.endswith(path)) as resumed:
+        resume.press("Enter")
+    resumed_goal = resumed.value.json()["goal"]
+    assert resumed_goal["status"] == "active"
+    assert "blocked_reason" not in resumed_goal
+    expect(card).to_have_count(0)
+    expect(composer).to_have_value("I will attach a copy")
+    assert resume_requests == [{"status": "active", "expected_goal_id": goal["goal_id"]}] * 2
+
+
+@pytest.mark.parametrize("app", ["zh-CN"], indirect=True)
+def test_goal_blocked_card_restores_legacy_goal_on_open(app):
+    page, port, sid = app
+    goal_store.create_goal("default", sid, "Review the imported spreadsheet")
+    goal_store.update_status("default", sid, "blocked")
+    open_session(page, port, sid)
+    card = page.get_by_test_id("goal-blocked-card")
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text("Review the imported spreadsheet")
+    expect(card.get_by_role("heading", name="目标受阻")).to_be_visible()
+    expect(card).to_contain_text("请查看最近一轮回复，确认继续目标需要哪些信息或操作。")
+    expect(card.get_by_role("button", name="继续目标")).to_be_enabled()
 
 
 @pytest.mark.parametrize("from_chat", [False, True], ids=["sidebar", "command"])
@@ -649,7 +733,8 @@ def test_independent_event_rows_from_stream(app):
     page, port, sid = app
     capture_socket(page)
     open_session(page, port, sid)
-    wait_for_session_socket(page, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    expect(page.locator("[data-chat-scroll]").get_by_text("Start the conversation", exact=False)).to_be_visible()
     send_frame(page, sid, "steer.absorbed", steer_id="bg-fixture",
                task={"task": "t_live", "kind": "finished", "title": "Live background receipt", "exit": 0})
     send_frame(page, sid, "steer.absorbed", steer_id="plan-fixture",

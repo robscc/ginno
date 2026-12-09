@@ -145,7 +145,7 @@
       "browserHint": "Use the folder chip next to the input to mount a directory."
     },
     "goal": {
-      "stalledLabel": "Goal is {status, select, paused {paused} blocked {blocked} other {out of usage}}",
+      "stalledLabel": "Goal is {status, select, paused {paused} other {out of usage}}",
       "resume": "Resume",
       "dismissAria": "Dismiss notice",
       "pauseTitle": "Pause the goal (stops autonomous continuation after the current turn finishes)",

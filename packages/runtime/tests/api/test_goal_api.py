@@ -35,10 +35,15 @@ def test_goal_lifecycle(create_session, client):
     assert r.json()["goal"]["goal_id"] != first_id  # fresh goal_id
     assert r.json()["goal"]["objective"] == "New objective"
 
-    # pause / resume
+    new_id = r.json()["goal"]["goal_id"]
+
+    # A stale card must not resume a goal that replaced the one it displayed.
     r = client.put(f"/api/sessions/{sid}/goal", json={"status": "paused"})
     assert r.json()["goal"]["status"] == "paused"
-    r = client.put(f"/api/sessions/{sid}/goal", json={"status": "active"})
+    r = client.put(f"/api/sessions/{sid}/goal", json={"status": "active", "expected_goal_id": first_id})
+    assert r.json()["ok"] is False
+    assert client.get(f"/api/sessions/{sid}/goal").json()["goal"]["status"] == "paused"
+    r = client.put(f"/api/sessions/{sid}/goal", json={"status": "active", "expected_goal_id": new_id})
     assert r.json()["goal"]["status"] == "active"
 
     # model-only statuses are rejected via the user API

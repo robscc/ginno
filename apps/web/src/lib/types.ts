@@ -7,6 +7,7 @@ export interface Goal {
   goal_id: string;
   objective: string;
   status: GoalStatus;
+  blocked_reason?: string;
   time_used_seconds: number;
   turns_used: number;
   agent_id?: string | null;

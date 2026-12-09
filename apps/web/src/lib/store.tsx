@@ -244,7 +244,7 @@ interface GinnoState {
     objective: string,
     confirm?: boolean,
   ) => Promise<{ ok: boolean; needs_confirm?: boolean; error?: string }>;
-  setGoalStatus: (sessionId: string, status: GoalStatus) => Promise<{ ok: boolean; error?: string }>;
+  setGoalStatus: (sessionId: string, status: GoalStatus, expectedGoalId?: string) => Promise<{ ok: boolean; error?: string }>;
   clearGoal: (sessionId: string) => Promise<void>;
   // ---- workflow run 视图（侧栏运行伪条目的点击目标）----
   // 中央区当前打开的 run；null = 正常会话视图。每窗口临时状态，不持久化，

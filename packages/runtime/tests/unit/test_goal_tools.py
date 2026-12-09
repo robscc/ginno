@@ -50,6 +50,21 @@ def test_update_complete_and_blocked_only(isolated_home):
     assert "only accepts" in tools["goal_update"].invoke({"status": "active"})
     assert "set to 'blocked'" in tools["goal_update"].invoke({"status": "blocked"})
     assert goal_store.get_goal(SLUG, SID)["status"] == "blocked"
+    assert "blocked_reason" not in goal_store.get_goal(SLUG, SID)
+
+
+def test_blocked_reason_is_bounded_and_cleared_on_resume(isolated_home):
+    tools = _tools(isolated_home)
+    tools["goal_create"].invoke({"objective": "Reconcile the source report"})
+    limit = goal_store.MAX_BLOCKED_REASON_CHARS
+    reason = "Need a copy of the report. " + "x" * limit
+    tools["goal_update"].invoke({"status": "blocked", "reason": f"  {reason}  "})
+    saved = reason[:limit - 1] + "…"
+    assert goal_store.get_goal(SLUG, SID)["blocked_reason"] == saved
+    assert f"blocked_reason: {saved}" in tools["goal_get"].invoke({})
+
+    goal_store.update_status(SLUG, SID, "active")
+    assert "blocked_reason" not in goal_store.get_goal(SLUG, SID)
 
 
 def test_update_no_goal(isolated_home):

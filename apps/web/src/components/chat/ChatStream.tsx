@@ -61,6 +61,7 @@ import { FindBar } from "./stream/FindBar";
 import { ChannelStatusBar } from "./stream/ChannelStatusBar";
 import { ModelChipMenu } from "./stream/ModelChipMenu";
 import { PermissionPromptCard } from "./stream/PermissionPromptCard";
+import { GoalBlockedCard } from "./stream/GoalBlockedCard";
 import { TranscriptList, useTranscriptProjection } from "./stream/TranscriptList";
 import { Composer } from "./stream/Composer";
 import { AgentChips } from "./stream/AgentChips";
@@ -421,8 +422,7 @@ export function ChatStream({
   // paused/blocked resume banner.
   const goal = session ? g.goalBySession[session.id] ?? null : null;
   const goalActive = goal?.status === "active";
-  const goalStalled =
-    goal?.status === "paused" || goal?.status === "blocked" || goal?.status === "usage_limited";
+  const goalCanResume = goal?.status === "paused" || goal?.status === "usage_limited";
   // Dismiss the resume banner per mount; reappears when the session is reopened.
   const [resumeDismissed, setResumeDismissed] = useState(false);
   useEffect(() => {
@@ -1031,7 +1031,7 @@ export function ChatStream({
           <DistillMenu busy={distillBusy} onPick={pickDistill} />
         </div>
       )}
-      {!hideDel && goal && goalStalled && !resumeDismissed && (
+      {!hideDel && goal && goalCanResume && !resumeDismissed && (
         <div className={`${CHAT_COL} mb-2 flex items-center gap-2 rounded-lg border border-line2 bg-card px-3 py-2 text-xs`}>
           <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: "#f97316" }} />
           <span className="selectable flex-1 text-muted">
@@ -1240,6 +1240,14 @@ export function ChatStream({
       {/* composer */}
       <div className="px-6 pb-5 pt-2">
         <div className={CHAT_COL}>
+          {!hideDel && goal?.status === "blocked" && (
+            <GoalBlockedCard
+              key={`${session.id}:${goal.goal_id}`}
+              goal={goal}
+              onAddDetails={isChannel ? undefined : () => textareaRef.current?.focus({ preventScroll: true })}
+              onResume={() => g.setGoalStatus(session.id, "active", goal.goal_id)}
+            />
+          )}
           {/* V2 P2-1: execution-time suggestions sit directly above the
               composer. 2026-11-16：context.pressure（压缩预警卡）在 turn
               运行中也显示——预警的价值恰在长工具 turn 中跨过阈值时，旧的

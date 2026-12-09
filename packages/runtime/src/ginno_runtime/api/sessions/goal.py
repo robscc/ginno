@@ -24,6 +24,7 @@ from ...server_shared import (
     _log,
     _push_session_event,
     _turn_lock,
+    spawn_bg,
 )
 from ...session_meta import _find_meta
 from ...tools.ask_tools import reset_interactive as _reset_interactive_turn
@@ -96,17 +97,22 @@ def _start_goal_driver(session_id: str) -> None:
         pass
 
 
-def _goal_listener(slug: str, session_id: str, goal: dict | None) -> None:
-    """Sync bridge from goal tools: broadcast the change + reconcile driver."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
+async def _publish_goal_change(slug: str, session_id: str, goal: dict | None) -> None:
+    if goal != goal_store.get_goal(slug, session_id):
         return
-    loop.create_task(_emit_goal_event(slug, session_id, goal))
-    if goal and goal.get("status") == goal_store.STATUS_ACTIVE:
+    status = goal.get("status") if goal else None
+    if status == goal_store.STATUS_ACTIVE:
         _start_goal_driver(session_id)
-    else:
+    elif status is None or status == goal_store.STATUS_PAUSED:
         _stop_goal_driver(session_id)
+    # Terminal goal updates stop future turns. Let the current one publish
+    # its final reply and account for its usage before the driver exits.
+    await _emit_goal_event(slug, session_id, goal)
+
+
+def _goal_listener(slug: str, session_id: str, goal: dict | None) -> None:
+    """Goal tools may notify from a worker thread without an event loop."""
+    spawn_bg(_publish_goal_change(slug, session_id, goal))
 
 
 goal_events.register_goal_listener(_goal_listener)
@@ -386,7 +392,7 @@ async def get_session_goal(session_id: str) -> dict:
 async def set_session_goal(session_id: str, req: dict) -> dict:
     """Create / replace the objective and/or change status.
 
-    body: {objective?, status?, confirm?}
+    body: {objective?, status?, confirm?, expected_goal_id?}
     * objective + existing UNFINISHED goal + no confirm → 409 needs_confirm.
     * status accepts only user actions: "active" (resume) | "paused".
     * remote_peer 会话 → 一律拒绝（2026-11-18 远程安全网 C1-P0）：goal 的
@@ -463,6 +469,9 @@ async def set_session_goal(session_id: str, req: dict) -> dict:
             }
         if not existing:
             return {"ok": False, "error": "no goal set"}
+        expected_id = req.get("expected_goal_id")
+        if expected_id is not None and expected_id != existing["goal_id"]:
+            return {"ok": False, "error": t("The goal has changed. Open the session again.", "目标已变更，请重新打开会话。")}
         if status == goal_store.STATUS_ACTIVE and existing["status"] == goal_store.STATUS_COMPLETE:
             return {"ok": False, "error": "completed goal cannot be resumed; set a new objective"}
         goal = goal_store.update_status(

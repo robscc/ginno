@@ -944,14 +944,16 @@ _GOAL_GUIDANCE_ACTIVE_EN = (
     "handle them in the context of the goal first. When the goal is genuinely achieved "
     "with no remaining work, call goal_update(status=\"complete\"); when the same "
     "blocker prevents progress for 3 consecutive goal turns, call "
-    "goal_update(status=\"blocked\"). Pause/resume/clear is user-controlled — never "
+    "goal_update(status=\"blocked\", reason=...) with the condition and what would "
+    "unblock it. Pause/resume/clear is user-controlled — never "
     "pause it on your own.</guidance>"
 )
 _GOAL_GUIDANCE_ACTIVE_ZH = (
     "<guidance>本会话有一个自主推进中的长程目标。普通用户消息是该目标"
     "过程中的临时输入：优先结合目标来理解和处理；目标真正达成且无遗留"
     "工作时调用 goal_update(status=\"complete\")，同一阻塞连续 3 个 goal "
-    "轮无法推进时调用 goal_update(status=\"blocked\")。暂停/恢复/清除由"
+    "轮无法推进时调用 goal_update(status=\"blocked\", reason=...)，写明"
+    "阻碍和解除条件。暂停/恢复/清除由"
     "用户控制，你不要自行暂停。</guidance>"
 )
 _GOAL_GUIDANCE_PAUSED_EN = (

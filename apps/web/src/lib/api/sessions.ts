@@ -470,7 +470,7 @@ export async function getSessionGoal(id: string) {
 
 export async function setSessionGoal(
   id: string,
-  body: { objective?: string; status?: GoalStatus; confirm?: boolean },
+  body: { objective?: string; status?: GoalStatus; confirm?: boolean; expected_goal_id?: string },
 ) {
   return json<{ ok: boolean; goal?: Goal; needs_confirm?: boolean; error?: string }>(
     `${BASE}/sessions/${id}/goal`,
