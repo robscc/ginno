@@ -923,7 +923,7 @@ wheels = [
 
 [[package]]
 name = "ginno-runtime"
-version = "0.5.6"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
