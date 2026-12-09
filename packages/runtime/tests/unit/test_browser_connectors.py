@@ -376,6 +376,43 @@ async def test_relay_invoke_roundtrip_and_response_routing(ginno_home, fresh_rel
 
 
 @pytest.mark.asyncio()
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_relay_cancels_abandoned_extension_request(ginno_home, fresh_relay_state, monkeypatch, timeout):
+    from ginno_runtime.browser import relay as relay_mod
+
+    ws = _FakeExtWS()
+    frames = asyncio.Queue()
+    send = ws.send_text
+
+    async def observe(raw):
+        await send(raw)
+        frame = json.loads(raw)
+        if frame["method"] in {"tools/invoke", "tools/cancel"}:
+            await frames.put(frame)
+
+    monkeypatch.setattr(ws, "send_text", observe)
+    monkeypatch.setattr(relay_mod, "INVOKE_TIMEOUT_S", 0.1 if timeout else 2)
+    endpoint = asyncio.create_task(relay_mod.extension_endpoint(ws))
+    await asyncio.sleep(0)
+    try:
+        invoke = asyncio.create_task(relay_mod.invoke_tool("browser_navigate", {"tabId": 11}))
+        command = await asyncio.wait_for(frames.get(), 2)
+        assert command["method"] == "tools/invoke"
+        if timeout:
+            with pytest.raises(relay_mod.RelayError, match="QUEUE_TIMEOUT"):
+                await invoke
+        else:
+            invoke.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await invoke
+        assert await asyncio.wait_for(frames.get(), 2) == {"method": "tools/cancel", "params": {"id": command["id"]}}
+        assert fresh_relay_state._pending == {}
+    finally:
+        await ws.incoming.put("__EOF__")
+        await asyncio.wait_for(endpoint, 2)
+
+
+@pytest.mark.asyncio()
 async def test_relay_disconnect_fails_pending_and_resets_state(ginno_home, fresh_relay_state):
     from ginno_runtime.browser import relay as relay_mod
 
@@ -419,6 +456,10 @@ async def test_relay_supersede_replaced_frame_and_state_handover(
             break
         await asyncio.sleep(0.02)
     assert fresh_relay_state.browser_client_id == "A"
+    old_call = asyncio.create_task(relay_mod.invoke_tool("browser_navigate", {"tabId": 101}))
+    async with asyncio.timeout(2):
+        while not any(frame.get("method") == "tools/invoke" for frame in ws_a.sent):
+            await asyncio.sleep(0.01)
 
     ws_b = _FakeExtWS()
     await ws_b.incoming.put(json.dumps({
@@ -436,6 +477,9 @@ async def test_relay_supersede_replaced_frame_and_state_handover(
     assert any(f.get("method") == "configChanged" for f in ws_b.sent)
     assert fresh_relay_state.connected is True
     assert fresh_relay_state.ws is ws_b
+    with pytest.raises(relay_mod.RelayError, match="connection lost|断开"):
+        await asyncio.wait_for(old_call, 2)
+    assert not any(frame.get("method") == "tools/invoke" for frame in ws_b.sent)
 
     # A 侧断开收尾(旧版扩展不认识 replaced、静默后被关)——不得复位状态
     await ws_a.incoming.put("__EOF__")

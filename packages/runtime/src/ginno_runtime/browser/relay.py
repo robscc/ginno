@@ -11,8 +11,8 @@ backend (扩展轨). Protocol frames are MCP-flavoured JSON-RPC:
                    {method:"tools/progress", params:{...}}
     ext → ginno:  {method:"stopToolExecution"}  (页内 Stop 按钮)
 
-Tool invocations from the tools layer are serialized through a FIFO queue
-with per-command wait timeout (QUEUE_FULL / QUEUE_TIMEOUT, 设计 §3).
+Tool invocations are buffered with per-command timeouts. The extension runs
+page actions in FIFO order and can answer tab-list requests independently.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ class RelayState:
         self.capabilities: list[str] = []
         self.transport: str = ""        # "websocket" | "native-messaging"
         self.connected_at: float | None = None
-        self._queue: asyncio.Queue[tuple[int, dict, asyncio.Future]] = asyncio.Queue(QUEUE_CAP)
+        self._queue: asyncio.Queue[tuple[WebSocket, int, dict, asyncio.Future]] = asyncio.Queue(QUEUE_CAP)
         self._worker: asyncio.Task | None = None
         self._next_id = 1
         self._pending: dict[int, asyncio.Future] = {}
@@ -95,7 +95,8 @@ def set_progress_listener(fn: Callable[[dict], None]) -> None:
 async def invoke_tool(tool: str, arguments: dict,
                       slow: bool = False) -> dict:
     """Route one tool call to the extension. Raises RelayError on failure."""
-    if not _state.connected:
+    ws = _state.ws
+    if ws is None:
         raise RelayError(t(
             "Browser extension not connected. Open the Connectors page for "
             "installation instructions, or have the user use Ginno's built-in "
@@ -103,23 +104,33 @@ async def invoke_tool(tool: str, arguments: dict,
             "浏览器扩展未连接。请打开 连接器 页面查看安装指引,"
             "或让用户用 Ginno 自带的浏览器实例。"))
     fut: asyncio.Future = asyncio.get_running_loop().create_future()
+    mid = _state._next_id
     try:
-        _state._queue.put_nowait((_state._next_id, {"tool": tool, "arguments": arguments}, fut))
+        _state._queue.put_nowait((ws, mid, {"tool": tool, "arguments": arguments}, fut))
     except asyncio.QueueFull:
         raise RelayError(t("Tool command queue full (QUEUE_FULL), please retry later.",
                            "工具命令队列已满(QUEUE_FULL),请稍后重试。")) from None
-    mid = _state._next_id
     _state._next_id += 1
     timeout = SCREENSHOT_TIMEOUT_S if slow else INVOKE_TIMEOUT_S
     try:
         return await asyncio.wait_for(fut, timeout)
     except TimeoutError:
-        _state._pending.pop(mid, None)
         raise RelayError(t(
             "Extension execution timed out (QUEUE_TIMEOUT). If the page seems "
             "stuck, ask the user to check Chrome.",
             "扩展执行超时(QUEUE_TIMEOUT)。若页面卡住,可让用户检查 Chrome。")
         ) from None
+    finally:
+        if fut.cancelled() and _state._pending.pop(mid, None) is fut:
+            asyncio.create_task(_cancel_on_extension(ws, mid))
+
+
+async def _cancel_on_extension(ws: WebSocket, mid: int) -> None:
+    if _state.ws is ws:
+        try:
+            await ws.send_text(json.dumps({"method": "tools/cancel", "params": {"id": mid}}))
+        except Exception:  # noqa: BLE001 — disconnect drops queued work on the extension
+            pass
 
 
 class RelayError(RuntimeError):
@@ -156,27 +167,41 @@ def _report_status(detail: str = "", status: str | None = None) -> None:
 
 async def _queue_worker() -> None:
     while True:
-        mid, params, fut = await _state._queue.get()
-        if _state.ws is None or fut.done():
-            if not fut.done():
-                fut.set_exception(RelayError(t("Extension connection lost",
-                                               "扩展连接已断开")))
+        ws, mid, params, fut = await _state._queue.get()
+        if fut.done():
             continue
+        if _state.ws is not ws:
+            fut.set_exception(RelayError(t("Extension connection lost", "扩展连接已断开")))
+            continue
+        # A fast reply can arrive before send_text returns.
+        _state._pending[mid] = fut
         try:
-            await _state.ws.send_text(json.dumps(
-                {"id": mid, "method": "tools/invoke", "params": params}))
-            _state._pending[mid] = fut
+            await ws.send_text(json.dumps({"id": mid, "method": "tools/invoke", "params": params}))
         except Exception as e:  # noqa: BLE001
+            _state._pending.pop(mid, None)
             if not fut.done():
                 fut.set_exception(RelayError(t(f"Failed to send to extension: {e}",
                                                f"发送到扩展失败: {e}")))
+        else:
+            if fut.cancelled():
+                # The caller may have cancelled while this frame was still being sent.
+                await _cancel_on_extension(ws, mid)
+
+
+def _fail_pending() -> None:
+    for fut in _state._pending.values():
+        if not fut.done():
+            fut.set_exception(RelayError(t("Extension connection lost", "扩展连接已断开")))
+    _state._pending.clear()
 
 
 async def extension_endpoint(ws: WebSocket) -> None:
     """FastAPI websocket handler mounted at /extension (and /extension/v2)."""
     await ws.accept()
     prev = _state.ws
+    _state.ws = ws
     if prev is not None:
+        _fail_pending()
         # 先打招呼再关:告诉旧连接"你被取代了"。send 失败无妨(多半已半死)。
         try:
             await prev.send_text(json.dumps(REPLACED_FRAME))
@@ -186,7 +211,8 @@ async def extension_endpoint(ws: WebSocket) -> None:
             await prev.close()
         except Exception:  # noqa: BLE001
             pass
-    _state.ws = ws
+    if _state.ws is not ws:
+        return
     _state.transport = "websocket"
     _state.connected_at = time.time()
     _state.capabilities = ["mcp-tools", "fifo-command-queue", "tool-progress"]
@@ -208,6 +234,8 @@ async def extension_endpoint(ws: WebSocket) -> None:
     try:
         while True:
             raw = await ws.receive_text()
+            if _state.ws is not ws:
+                break
             try:
                 msg = json.loads(raw)
             except (TypeError, ValueError):
@@ -266,11 +294,7 @@ async def extension_endpoint(ws: WebSocket) -> None:
         pinger.cancel()
         if _state.ws is ws:
             _state.ws = None
-            for fut in _state._pending.values():
-                if not fut.done():
-                    fut.set_exception(RelayError(t("Extension connection lost",
-                                                   "扩展连接已断开")))
-            _state._pending.clear()
+            _fail_pending()
             _report_status(status=STATUS_DISCONNECTED)
 
 
