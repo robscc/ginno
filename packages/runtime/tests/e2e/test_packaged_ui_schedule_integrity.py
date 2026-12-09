@@ -29,6 +29,7 @@ C. run-now 三分型 + 对账闭环（复核缺口④）：
 """
 
 import json
+import re
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -252,7 +253,7 @@ def test_workflow_version_policy_and_publish_impact(app, width):
     summary.click()
 
     page.get_by_role('button', name='Versions', exact=True).click()
-    page.get_by_role('button').filter(has=page.get_by_text('v1', exact=True)).click()
+    page.get_by_role('button', name=re.compile(r'^v1(?:\s|$)')).click()
     warning = page.get_by_role('status').filter(has_text='will use the new version')
     expect(warning).to_contain_text(latest['name'])
     expect(warning).not_to_contain_text(pinned['name'])
