@@ -12,15 +12,21 @@ _NS = sys.modules[__package__]  # package namespace: all former module globals
 
 
 async def on_turn_settled(
-    session_id: str, stop_evt: asyncio.Event | None = None, turn_id: str = ""
+    session_id: str,
+    stop_evt: asyncio.Event | None = None,
+    turn_id: str = "",
+    *,
+    turn_failed: bool = False,
 ) -> None:
     """The gate: called after ANY turn of a session settles (scheduler runner,
-    WS invoke job, resume job, checkpoint-retry job). No-op unless the session
+    WS invoke job, resume job, checkpoint retry, or lastwords recovery).
+    No-op unless the session
     is a non-terminal subagent with nothing live.
 
     stop_evt is the session's cooperative-stop Event object captured before the
     turn's cleanup popped it — a set event means the USER stopped the turn, and
     a user-killed subagent is "stopped" and injects nothing (design §5.7).
+    ``turn_failed`` covers a failed recovery before it could record a turn error.
     """
     if not session_id or session_id in _NS._PENDING_RESUME:
         return
@@ -71,7 +77,7 @@ async def on_turn_settled(
         from ..api.sessions import _turn_last_error  # lazy: cycle
 
         err = _turn_last_error(session_id, turn_id)
-    if err is not None:
+    if err is not None or turn_failed:
         # A recursion-limited subagent gets ONE wrap-up continuation instead of
         # an empty-handed failure: the child already did the work, it just never
         # got to write the final report. The continuation instructs it to answer
@@ -112,7 +118,10 @@ async def on_turn_stopped(session_id: str) -> None:
     if not found:
         return
     meta, slug = found
-    if not _NS._is_subagent(meta) or _NS._subagent_status(meta) in _NS.TERMINAL_STATUSES:
+    if not _NS._is_subagent(meta):
+        return
+    if _NS._subagent_status(meta) in _NS.TERMINAL_STATUSES:
+        _NS.discard_subagent_restart(meta, slug)
         return
     _NS._TURN_STOP.pop(session_id, None)
     await _finalize_subagent(slug, meta, "stopped")

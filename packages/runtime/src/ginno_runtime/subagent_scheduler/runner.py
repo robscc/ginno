@@ -84,12 +84,16 @@ async def _run_managed_turn(
     # the finally — a parked-at-interrupt turn is resumed by the WS path, and a
     # free-text invoke aimed at a parked child is lock-queued like today.
     _NS._MANAGED_TURNS[session_id] = turn_id
+    cancelled = False
     try:
         async with _turn_lock_of(session_id):
             await _run_stream(
                 None, session["graph"], config, text, session, agent_id,
                 user_extra_kwargs=extra_kwargs, origin="subagent",
             )
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
         if _NS._MANAGED_TURNS.get(session_id) == turn_id:
             _NS._MANAGED_TURNS.pop(session_id, None)
@@ -97,8 +101,9 @@ async def _run_managed_turn(
             _NS._RUNNING_TURNS.pop(session_id, None)
         _NS._TURN_STOP.pop(session_id, None)
         # A turn parked at a permission/ask_user interrupt settles later —
-        # via the resume path or the parked-stop path (stream.py hooks).
-        if session_id not in _NS._PENDING_RESUME:
+        # via the resume path or the parked-stop path (stream.py hooks). Shutdown
+        # cancellation leaves the child eligible for lastwords recovery.
+        if (not cancelled or stop_evt.is_set()) and session_id not in _NS._PENDING_RESUME:
             try:
                 await _NS.on_turn_settled(session_id, stop_evt, turn_id)
             except Exception:
@@ -157,18 +162,22 @@ async def _run_managed_turn_locked(
     if wake_task is not None:
         _NS.server_shared._WAKE_TURN_TASKS[wake_key] = wake_task
     _NS._RUNNING_TURNS[session_id] = turn_id
+    cancelled = False
     try:
         notify_turn_started(session_id)  # 投递 ack（2026-11-18 方案②）
         await _run_stream(
             None, session["graph"], config, text, session, agent_id,
             user_extra_kwargs=extra_kwargs, origin="subagent",
         )
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
         if _NS._RUNNING_TURNS.get(session_id) == turn_id and session_id not in _NS._PENDING_RESUME:
             _NS._RUNNING_TURNS.pop(session_id, None)
         _NS.server_shared._WAKE_TURN_TASKS.pop(wake_key, None)
         _NS._TURN_STOP.pop(session_id, None)
-        if session_id not in _NS._PENDING_RESUME:
+        if (not cancelled or stop_evt.is_set()) and session_id not in _NS._PENDING_RESUME:
             try:
                 await _NS.on_turn_settled(session_id, stop_evt, turn_id)
             except Exception:

@@ -132,8 +132,11 @@ from .meta import (
 )
 from .reconcile import (
     _is_subagent_injection,
+    discard_subagent_restart,
     reconcile_orphan_subagents,
     reconcile_stash_injections,
+    revive_subagent_for_recovery,
+    subagent_recovery_blocked,
 )
 from .runner import (
     _flush_injections,

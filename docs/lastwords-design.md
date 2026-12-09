@@ -166,14 +166,9 @@ MVP 不调 LLM 组装遗言（重启窗口宝贵）；P1 用 turn 内已有的 p
 
 ### 8.5 subagent 会话的 auto 放宽（首跑追加）
 
-app 重启（退出重开）杀掉的 subagent turn 只有 notify（注入 + 通知等
-人工点「继续」）——但子会话本就 headless，无人盯着通知，恢复链路断在
-最后一步。放宽：mode=auto 时 subagent 型会话（判据 = 会话元数据
-`type=="subagent"`，与 parent_session_id/depth 同源，勿凭会话名猜测）
-对 reason∈{dev-swap, signal, running} 都起 headless 续跑 turn
-（origin/usage_source=lastwords 归因，§3 续跑模板不变）；人工会话维持
-仅 dev-swap（有真人在看，自动续跑反而打扰）。mode=notify 下 subagent
-同样只注入——放宽只作用于 auto。
+本地子代理和主会话使用同一个「重启恢复」设置。`auto` 会在原子会话启动续跑回合，适用于 `dev-swap`、`signal` 和符合条件的 `running` 快照。`notify` 在子会话历史里留下遗言提示。已有待答或待审批的回合继续等待原输入。
+
+启动对账将残留的运行状态标为 `stopped`，同时记录重启前的状态。确认快照并开始续跑时，子代理恢复为 `running`。回合结束沿用子代理结算和向父会话回传的流程。仅因等待子代而被启动对账停止的上级子代理，可随子代恢复等待并接收结果。用户显式停止的子代理保留终态。
 
 ### 8.6 验证
 

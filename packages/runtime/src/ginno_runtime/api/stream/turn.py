@@ -886,8 +886,12 @@ async def _run_resume(ws: WebSocket | None, graph, config: dict, resume_value: d
     from ... import lastwords
 
     snap = lastwords.awaiting_recovery_snapshot(_sid) if _sid else None
-    if snap and snap.get("resume_turn_id"):
-        config["configurable"].setdefault("turn_id", snap["resume_turn_id"])
+    if snap:
+        from ...subagent_scheduler import revive_subagent_for_recovery
+
+        await revive_subagent_for_recovery(_sid)
+        if snap.get("resume_turn_id"):
+            config["configurable"].setdefault("turn_id", snap["resume_turn_id"])
     outcome = await _stream_graph(graph, config, command=Command(resume=resume_value))
     if snap and outcome is not None:
         await lastwords.finish_awaiting_recovery(snap, outcome)

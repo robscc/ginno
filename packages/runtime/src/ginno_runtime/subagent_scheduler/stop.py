@@ -45,6 +45,8 @@ async def stop_subagent_tree(session_id: str, include_self: bool = True) -> list
     stopped: list[str] = []
     for sid in _NS._tree_ids(session_id, include_self):
         found = _NS._find_meta(sid)
+        if found:
+            _NS.discard_subagent_restart(*found)
         live_sub = bool(
             found
             and _NS._is_subagent(found[0])
