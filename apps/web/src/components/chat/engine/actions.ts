@@ -279,7 +279,7 @@ export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optio
       JSON.stringify(
         multiAnswers
           ? { type: "user_answer", multi: true, answers: multiAnswers }
-          : { type: "user_answer", answer, option_index: optionIndex, skip },
+          : { type: "user_answer", question_id: id, answer, option_index: optionIndex, skip },
       ),
     );
   } catch {

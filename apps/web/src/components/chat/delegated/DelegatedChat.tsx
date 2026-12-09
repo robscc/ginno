@@ -10,7 +10,8 @@ import { TopBarFuncButton } from "@/components/shell/TopBarFuncButton";
 import { detachDelegation, returnToOwner } from "./delegatedWindows";
 import {
   authorizeDelegatedContacts, bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, trialDelegatedChat,
-  type DelegatedAction, type DelegatedBinding, type DelegatedContact, type DelegatedHost, type DelegatedMode,
+  type CreateDelegatedChat, type DelegatedAction, type DelegatedBinding, type DelegatedBindingConflict,
+  type DelegatedContact, type DelegatedHost, type DelegatedMode,
   type DelegatedProfile, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { delegatedAttention, delegatedEnded, exactDraftAction, type DelegatedSessionState } from "./sessionState";
@@ -25,6 +26,9 @@ const card = "rounded-lg border border-line bg-card p-3";
 const actions = "flex flex-wrap items-center gap-2";
 const plain = "select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]";
 const emptyProfile: DelegatedProfile = { name: "", traits: "", samples: "" };
+const voicePresets = { snippets: 3, direct: 1, warm: 2, formal: 1 } as const;
+const voicePresetIds = Object.keys(voicePresets) as (keyof typeof voicePresets)[];
+const messageCounts = [1, 2, 3, 4, 5];
 
 type Surface = ReturnType<typeof useDelegatedChat>;
 type Submit = (command: DelegatedAction) => Promise<DelegatedSnapshot | undefined> | undefined;
@@ -110,6 +114,22 @@ function DelegatedList({ surface }: { surface: Surface }) {
   </div>;
 }
 
+function VoicePreset({ profile, onChange }: { profile: DelegatedProfile; onChange: (value: DelegatedProfile) => void }) {
+  const t = useTranslations("delegatedChat");
+  const preset = voicePresetIds.find((id) => t(`voicePresets.${id}.name`) === profile.name);
+  return <div className="grid gap-1">
+    <Field label={t("voicePreset")}><select className={field} value={preset ?? ""} onChange={(event) => {
+      const id = voicePresetIds.find((key) => key === event.target.value);
+      onChange(id ? { name: t(`voicePresets.${id}.name`), traits: t(`voicePresets.${id}.traits`),
+        samples: t(`voicePresets.${id}.sample`), message_count: voicePresets[id] } : emptyProfile);
+    }}>
+      <option value="">{t("customVoice")}</option>
+      {voicePresetIds.map((id) => <option key={id} value={id}>{t(`voicePresets.${id}.name`)}</option>)}
+    </select></Field>
+    {preset && <p className={`${plain} text-xs text-muted`}>{t(`voicePresets.${preset}.sample`)}</p>}
+  </div>;
+}
+
 function ProfileFields({ profile, onChange }: { profile: DelegatedProfile; onChange: (value: DelegatedProfile) => void }) {
   const t = useTranslations("delegatedChat");
   return <>
@@ -119,6 +139,10 @@ function ProfileFields({ profile, onChange }: { profile: DelegatedProfile; onCha
       onChange={(event) => onChange({ ...profile, traits: event.target.value })} /></Field>
     <Field label={t("samples")}><textarea className={field} rows={3} value={profile.samples}
       onChange={(event) => onChange({ ...profile, samples: event.target.value })} /></Field>
+    <Field label={t("messageCount")}><select className={field} value={profile.message_count ?? 1}
+      onChange={(event) => onChange({ ...profile, message_count: Number(event.target.value) })}>
+      {messageCounts.map((count) => <option key={count} value={count}>{t("upToMessages", { count })}</option>)}
+    </select></Field>
   </>;
 }
 
@@ -284,8 +308,8 @@ function ContactDiscovery({ host, onSelect, disabled }: {
   </div>;
 }
 
-function CreateForm({ client, pending, onCreated }: {
-  client: DelegatedSessionState; pending: boolean; onCreated: (id: string) => void;
+function CreateForm({ client, pending, bindingConflict, onCreated }: {
+  client: DelegatedSessionState; pending: boolean; bindingConflict?: DelegatedBindingConflict; onCreated: (id: string) => void;
 }) {
   const t = useTranslations("delegatedChat");
   const [directory, setDirectory] = useState<Awaited<ReturnType<typeof getDelegatedBindings>> | "loading" | "error">("loading");
@@ -298,6 +322,9 @@ function CreateForm({ client, pending, onCreated }: {
   const [path, setPath] = useState("");
   const [mode, setMode] = useState<DelegatedMode>("review");
   const [profile, setProfile] = useState(emptyProfile);
+  const [attempted, setAttempted] = useState<CreateDelegatedChat | null>(null);
+  const conflict = attempted ? bindingConflict : undefined;
+  const replaceToken = conflict?.replace_token;
   const [error, setError] = useState("");
   const alive = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -321,18 +348,23 @@ function CreateForm({ client, pending, onCreated }: {
   };
   const addResources = (paths: string[]) => setResources((old) => Array.from(new Set([...old, ...paths])));
 
+  async function submit(data: CreateDelegatedChat) {
+    setAttempted(data);
+    const created = await client.create(data);
+    if (alive.current && created) onCreated(created.id);
+  }
+
   async function create(event: FormEvent) {
     event.preventDefault();
-    if (!binding || !goal.trim() || !scope.trim()) return;
+    if (!binding || !goal.trim() || !scope.trim() || conflict) return;
     const date = deadline ? new Date(deadline) : null;
     if (date && !(date.getTime() > Date.now())) { setError(t("invalidDeadline")); return; }
     setError("");
-    const created = await client.create({
+    await submit({
       instance_id: binding.instance_id, binding_ref: binding.binding_ref, goal: goal.trim(), scope: scope.trim(),
       mode: sendingMode, resources, ...(date ? { expires_at: date.toISOString() } : {}),
-      ...(Object.values(profile).some((part) => part.trim()) ? { profile } : {}),
+      ...(profile.message_count || [profile.name, profile.traits, profile.samples].some((part) => part.trim()) ? { profile } : {}),
     });
-    if (alive.current && created) onCreated(created.id);
   }
 
   if (directory === "loading") return <p role="status" className="text-sm text-muted">{t("bindingsLoading")}</p>;
@@ -342,48 +374,61 @@ function CreateForm({ client, pending, onCreated }: {
   }} />;
 
   return <form className="grid gap-3" onSubmit={(event) => void create(event)}>
-    <Field label={t("binding")}><select className={field} value={selected} onChange={(event) => setSelected(event.target.value)} required>
-      <option value="">{t("chooseBinding")}</option>
-      {bindings.map((entry) => <option key={key(entry)} value={key(entry)}>
-        {t("bindingOption", { peer: entry.peer_label, account: entry.account_label, instance: entry.instance_id })}
-        {bindings.some((other) => other !== entry && other.instance_id === entry.instance_id &&
-          other.peer_label === entry.peer_label && other.account_label === entry.account_label) ? ` · ${entry.binding_ref}` : ""}
-      </option>)}
-    </select></Field>
-    {directory.canDiscover && <ContactDiscovery host={client.host} onSelect={chooseBinding} disabled={pending} />}
-    <Field label={t("goal")}><textarea className={field} rows={2} required value={goal} onChange={(event) => setGoal(event.target.value)} /></Field>
-    <Field label={t("scope")}><textarea className={field} rows={2} required value={scope} onChange={(event) => setScope(event.target.value)} /></Field>
-    <fieldset className={`${card} grid gap-2`}>
-      <legend className="px-1 text-xs text-muted">{t("resources")}</legend>
-      <p className="text-xs text-muted">{t("resourcesHint")}</p>
-      {resources.map((item) => <div key={item} className={`${actions} justify-between`}>
-        <span className={`${plain} text-xs text-txt`}>{item}</span>
-        <button type="button" className={button} aria-label={t("removePath", { path: item })}
-          onClick={() => setResources((old) => old.filter((value) => value !== item))}>{t("remove")}</button>
-      </div>)}
-      <Field label={t("filePath")}><input className={field} value={path} onChange={(event) => setPath(event.target.value)} /></Field>
-      <div className={actions}>
-        <button type="button" className={button} disabled={!path.trim()} onClick={() => {
-          addResources([path.trim()]); setPath("");
-        }}>{t("addPath")}</button>
-        {isDesktop() && <button type="button" className={button} onClick={async () => {
-          try {
-            const { open } = await import("@tauri-apps/plugin-dialog");
-            const files = await open({ multiple: true, directory: false });
-            if (files) addResources(Array.isArray(files) ? files : [files]);
-          } catch { setError(t("filePickerFailed")); }
-        }}>{t("pickFiles")}</button>}
-      </div>
+    <fieldset className="grid min-w-0 gap-3" disabled={pending || !!conflict}>
+      <Field label={t("binding")}><select className={field} value={selected} onChange={(event) => setSelected(event.target.value)} required>
+        <option value="">{t("chooseBinding")}</option>
+        {bindings.map((entry) => <option key={key(entry)} value={key(entry)}>
+          {t("bindingOption", { peer: entry.peer_label, account: entry.account_label, instance: entry.instance_id })}
+          {bindings.some((other) => other !== entry && other.instance_id === entry.instance_id &&
+            other.peer_label === entry.peer_label && other.account_label === entry.account_label) ? ` · ${entry.binding_ref}` : ""}
+        </option>)}
+      </select></Field>
+      {directory.canDiscover && <ContactDiscovery host={client.host} onSelect={chooseBinding} disabled={pending} />}
+      <Field label={t("goal")}><textarea className={field} rows={2} required value={goal} onChange={(event) => setGoal(event.target.value)} /></Field>
+      <Field label={t("scope")}><textarea className={field} rows={2} required value={scope} onChange={(event) => setScope(event.target.value)} /></Field>
+      <fieldset className={`${card} grid gap-2`}>
+        <legend className="px-1 text-xs text-muted">{t("resources")}</legend>
+        <p className="text-xs text-muted">{t("resourcesHint")}</p>
+        {resources.map((item) => <div key={item} className={`${actions} justify-between`}>
+          <span className={`${plain} text-xs text-txt`}>{item}</span>
+          <button type="button" className={button} aria-label={t("removePath", { path: item })}
+            onClick={() => setResources((old) => old.filter((value) => value !== item))}>{t("remove")}</button>
+        </div>)}
+        <Field label={t("filePath")}><input className={field} value={path} onChange={(event) => setPath(event.target.value)} /></Field>
+        <div className={actions}>
+          <button type="button" className={button} disabled={!path.trim()} onClick={() => {
+            addResources([path.trim()]); setPath("");
+          }}>{t("addPath")}</button>
+          {isDesktop() && <button type="button" className={button} onClick={async () => {
+            try {
+              const { open } = await import("@tauri-apps/plugin-dialog");
+              const files = await open({ multiple: true, directory: false });
+              if (files) addResources(Array.isArray(files) ? files : [files]);
+            } catch { setError(t("filePickerFailed")); }
+          }}>{t("pickFiles")}</button>}
+        </div>
+      </fieldset>
+      <Field label={t("deadline")}><input className={field} type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
+      <SendingModeField mode={mode} requiresConfirmation={requiresConfirmation} disabled={pending} onChange={setMode} />
+      <VoicePreset profile={profile} onChange={setProfile} />
+      <details className={card}>
+        <summary className="cursor-pointer text-sm text-txt">{t("voice")}</summary>
+        <div className="mt-3 grid gap-2"><ProfileFields profile={profile} onChange={setProfile} /></div>
+      </details>
+      {error && <p role="alert" className="text-sm text-red">{error}</p>}
+      {!conflict && <div><button className={primary} disabled={pending || !binding || !goal.trim() || !scope.trim() || !!path.trim()}>
+        {t("generateFirst")}</button></div>}
     </fieldset>
-    <Field label={t("deadline")}><input className={field} type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
-    <SendingModeField mode={mode} requiresConfirmation={requiresConfirmation} disabled={pending} onChange={setMode} />
-    <details className={card}>
-      <summary className="cursor-pointer text-sm text-txt">{t("voice")}</summary>
-      <div className="mt-3 grid gap-2"><ProfileFields profile={profile} onChange={setProfile} /></div>
-    </details>
-    {error && <p role="alert" className="text-sm text-red">{error}</p>}
-    <div><button className={primary} disabled={pending || !binding || !goal.trim() || !scope.trim() || !!path.trim()}>
-      {t("generateFirst")}</button></div>
+    {attempted && conflict && <section className={`${card} grid gap-2 text-sm`} aria-label={t("bindingInUse")}>
+      <p className="text-txt" role="alert">{t(conflict.same_session ? "bindingInThisSession" : "bindingInOtherSession",
+        { peer: binding?.peer_label ?? "" })}</p>
+      <p className="text-xs text-muted">{t(replaceToken ? "rebindHelp" : "rebindReceiptPending")}</p>
+      <div className={actions}>
+        {replaceToken && <button type="button" className={primary} disabled={pending}
+          onClick={() => void submit({ ...attempted, replace_token: replaceToken })}>{t("confirmRebind")}</button>}
+        <button type="button" className={button} disabled={pending} onClick={() => client.clearError()}>{t("cancelEdit")}</button>
+      </div>
+    </section>}
   </form>;
 }
 
@@ -422,6 +467,7 @@ function VoiceEditor({ client, snapshot, submit, pending }: {
     <summary className="cursor-pointer text-sm text-txt">{t("voice")}</summary>
     <div className="mt-3 grid gap-2">
       <fieldset className="grid gap-2 disabled:opacity-70" disabled={busy || pending}>
+        <VoicePreset profile={profile} onChange={(value) => { setResult(""); setProfile(value); }} />
         <ProfileFields profile={profile} onChange={(value) => { setResult(""); setProfile(value); }} />
         <div><button type="button" className={button} disabled={!profile.samples.trim()}
           onClick={() => void tryVoice("distill")}>{t("distill")}</button></div>
@@ -447,25 +493,46 @@ function VoiceEditor({ client, snapshot, submit, pending }: {
 function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSnapshot; submit: Submit; pending: boolean }) {
   const t = useTranslations("delegatedChat");
   const draft = snapshot.draft!;
-  const [text, setText] = useState(draft.text);
+  const parts = draft.parts ?? [draft.text];
+  const [messages, setMessages] = useState(parts);
   const [editing, setEditing] = useState(false);
   const command = exactDraftAction(snapshot.phase === "ready" ? "start" : "approve", snapshot);
   const editable = Boolean(command);
   return <div className="grid gap-2">
     <h3 className="text-sm font-medium text-txt">{t(draft.approved ? "approvedDraft" : snapshot.phase === "ready" ? "firstDraft" : "draft")}</h3>
     <p className="text-xs text-muted">{t("to", { peer: snapshot.peer_label, account: snapshot.account_label })}</p>
-    <p className={`${plain} text-sm text-txt`}>{draft.text}</p>
+    {parts.length === 1 ? <p className={`${plain} text-sm text-txt`}>{draft.text}</p> :
+      <ol className="grid gap-1.5" aria-label={t("messagePreview")}>
+        {parts.map((part, index) => <li key={index} className="grid gap-1 rounded-md bg-card2 p-2">
+          <span className="text-xs text-muted">{t(index < (draft.sent_parts ?? 0) ? "messagePartSent" : "messagePart", { number: index + 1 })}</span>
+          <p className={`${plain} text-sm text-txt`}>{part}</p>
+        </li>)}
+      </ol>}
     {draft.reason && !["reply", "finish"].includes(draft.reason) && <p className={`${plain} text-xs text-muted`}>{draft.reason}</p>}
-    {editing && <Field label={t("editDraft")}><textarea className={field} rows={4} value={text}
-      onChange={(event) => setText(event.target.value)} /></Field>}
+    {editing && <div className="grid gap-2">
+      {messages.map((message, index) => <div key={index} className="grid gap-1">
+        <Field label={messages.length === 1 ? t("editDraft") : t("messagePart", { number: index + 1 })}>
+          <textarea className={field} rows={messages.length === 1 ? 4 : 2} value={message}
+            onChange={(event) => setMessages(messages.map((part, i) => index === i ? event.target.value : part))} />
+        </Field>
+        {messages.length > 1 && <div><button type="button" className={button} disabled={pending}
+          aria-label={t("removeMessage", { number: index + 1 })}
+          onClick={() => setMessages(messages.filter((_, i) => i !== index))}>{t("remove")}</button></div>}
+      </div>)}
+      {messages.length < messageCounts.length && <div><button type="button" className={button} disabled={pending}
+        onClick={() => setMessages([...messages, ""])}>{t("addMessage")}</button></div>}
+    </div>}
     {editable && <div className={actions}>
       {editing ? <>
-        <button type="button" className={primary} disabled={pending || !text.trim() || text === draft.text}
-          onClick={() => void submit({ action: "edit", draft_id: draft.id, text })}>{t("saveDraft")}</button>
-        <button type="button" className={button} onClick={() => { setEditing(false); setText(draft.text); }}>{t("cancelEdit")}</button>
+        <button type="button" className={primary} disabled={pending || messages.some((part) => !part.trim())
+          || (messages.length === parts.length && messages.every((part, index) => part === parts[index]))}
+          onClick={() => void submit({ action: "edit", draft_id: draft.id, text: messages.join("\n\n"),
+            ...(messages.length > 1 ? { parts: messages } : {}) })}>{t("saveDraft")}</button>
+        <button type="button" className={button} onClick={() => { setEditing(false); setMessages(parts); }}>{t("cancelEdit")}</button>
       </> : <>
         {command && <button type="button" className={primary} disabled={pending} onClick={() => void submit(command)}>
-          {t(command.action === "start" ? "start" : "approve")}
+          {parts.length > 1 ? t(command.action === "start" ? "startMessages" : "approveMessages", { count: parts.length }) :
+            t(command.action === "start" ? "start" : "approve")}
         </button>}
         <button type="button" className={button} disabled={pending} onClick={() => setEditing(true)}>{t("editDraft")}</button>
         <button type="button" className={button} disabled={pending}
@@ -628,7 +695,8 @@ export function DelegatedPanel({ surface, ownerTitle, onQuote, detached = false 
       {windowFailed && <p role="alert" className="text-xs text-muted">{t("detachFailed")}</p>}
     </div>
     <div ref={body} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
-      {state.error && <div role="alert" className={`${card} grid gap-2 text-xs text-red`}>
+      {state.error && !(target === "create" && state.error.binding) &&
+        <div role="alert" className={`${card} grid gap-2 text-xs text-red`}>
         <p>{t(state.error.conflict ? "conflict" : "requestFailed")}</p>
         {!state.error.conflict && <p className={plain}>{state.error.detail}</p>}
         <div><button type="button" className={button} onClick={async () => {
@@ -636,7 +704,8 @@ export function DelegatedPanel({ surface, ownerTitle, onQuote, detached = false 
         }}>{t("refresh")}</button></div>
       </div>}
       {target === "list" && <DelegatedList surface={surface} />}
-      {target === "create" && <CreateForm key={JSON.stringify(client.host)} client={client} pending={state.pending} onCreated={(id) => surface.open({ id })} />}
+      {target === "create" && <CreateForm key={JSON.stringify(client.host)} client={client} pending={state.pending}
+        bindingConflict={state.error?.binding} onCreated={(id) => surface.open({ id })} />}
       {selected && <MandateView key={selected.id} snapshot={selected} client={client} pending={state.pending}
         invalidated={state.invalidated.has(selected.id)} onQuote={onQuote} />}
       {id && !selected && !state.error && <p role="status" className="text-sm text-muted">{t("loadingMandates")}</p>}

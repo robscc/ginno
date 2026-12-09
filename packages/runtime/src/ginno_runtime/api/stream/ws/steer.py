@@ -187,7 +187,7 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
             and _PENDING_KIND.get(session_id) == "user_question"
         )
         _parked_q = _parked_user_question(session, session_id)
-        if _guard_parked or _parked_q is not None:
+        if (_guard_parked or _parked_q is not None) and not (_parked_q or {}).get("desktop_confirmation"):
             _ANSWERED_STEERS.add(steer_id)
             if len(_ANSWERED_STEERS) > 256:
                 _ANSWERED_STEERS.clear()
@@ -218,7 +218,7 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
                 answer=steer_text,
                 option_index=None,
                 skip=False,
-                base_config=conn.config,
+                base_config=conn.config_for_resume(),
                 arm_from_checkpoint=True,
                 session=session,
             )
@@ -309,7 +309,7 @@ async def handle_permission_response(conn: WsConn, msg: dict) -> None:
         if session.get("remote_peer"):
             return
         try:
-            accepted = await resume_code_mode_approval(session, conn.config, msg)
+            accepted = await resume_code_mode_approval(session, conn.config_for_resume(), msg)
         except Exception:
             _log.exception("code_mode_approval_failed session=%s", session_id)
             accepted = False
@@ -388,5 +388,6 @@ async def handle_user_answer(conn: WsConn, msg: dict) -> None:
         skip=bool(msg.get("skip", False)),
         multi=bool(msg.get("multi")),
         answers=[a for a in (msg.get("answers") or []) if isinstance(a, dict)],
-        base_config=conn.config,
+        base_config=conn.config_for_resume(),
+        question_id=msg.get("question_id"),
     )

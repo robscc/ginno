@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 13,
+  "endpoints": 15,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 12,
+  "paths": 14,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -45,6 +45,42 @@
      "capabilities"
     ],
     "title": "Binding",
+    "type": "object"
+   },
+   "BindingConflict": {
+    "properties": {
+     "code": {
+      "const": "BINDING_IN_USE",
+      "title": "Code",
+      "type": "string"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     },
+     "replace_token": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Replace Token"
+     },
+     "same_session": {
+      "title": "Same Session",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "code",
+     "message",
+     "same_session",
+     "replace_token"
+    ],
+    "title": "BindingConflict",
     "type": "object"
    },
    "ConnectionTest": {
@@ -89,6 +125,30 @@
      "ok"
     ],
     "title": "ConnectionTest",
+    "type": "object"
+   },
+   "ConnectorAuthorization": {
+    "additionalProperties": false,
+    "properties": {
+     "connection": {
+      "$ref": "#/components/schemas/ConnectionTest"
+     },
+     "resolved_values": {
+      "patternProperties": {
+       "^[a-z][a-z0-9_]{0,47}$": {
+        "maxLength": 4096,
+        "type": "string"
+       }
+      },
+      "title": "Resolved Values",
+      "type": "object"
+     }
+    },
+    "required": [
+     "connection",
+     "resolved_values"
+    ],
+    "title": "ConnectorAuthorization",
     "type": "object"
    },
    "ConnectorConfig": {
@@ -148,6 +208,11 @@
    "ConnectorField": {
     "additionalProperties": false,
     "properties": {
+     "auto_fill": {
+      "default": false,
+      "title": "Auto Fill",
+      "type": "boolean"
+     },
      "id": {
       "pattern": "^[a-z][a-z0-9_]{0,47}$",
       "title": "Id",
@@ -183,6 +248,11 @@
      "auto_reply": {
       "default": false,
       "title": "Auto Reply",
+      "type": "boolean"
+     },
+     "contact_discovery": {
+      "default": false,
+      "title": "Contact Discovery",
       "type": "boolean"
      },
      "entry": {
@@ -528,6 +598,18 @@
       "title": "Project Slug",
       "type": "string"
      },
+     "replace_token": {
+      "anyOf": [
+       {
+        "pattern": "^[a-f0-9]{64}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Replace Token"
+     },
      "request_id": {
       "maxLength": 128,
       "minLength": 1,
@@ -581,12 +663,34 @@
       "title": "Id",
       "type": "string"
      },
+     "parts": {
+      "anyOf": [
+       {
+        "items": {
+         "minLength": 1,
+         "type": "string"
+        },
+        "maxItems": 5,
+        "minItems": 1,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parts"
+     },
      "reason": {
       "title": "Reason",
       "type": "string"
      },
      "revision": {
       "title": "Revision",
+      "type": "integer"
+     },
+     "sent_parts": {
+      "default": 0,
+      "title": "Sent Parts",
       "type": "integer"
      },
      "text": {
@@ -802,6 +906,23 @@
       ],
       "title": "Mode"
      },
+     "parts": {
+      "anyOf": [
+       {
+        "items": {
+         "minLength": 1,
+         "type": "string"
+        },
+        "maxItems": 5,
+        "minItems": 1,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parts"
+     },
      "profile": {
       "anyOf": [
        {
@@ -947,6 +1068,19 @@
    "Profile": {
     "additionalProperties": false,
     "properties": {
+     "message_count": {
+      "anyOf": [
+       {
+        "maximum": 5.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Message Count"
+     },
      "name": {
       "title": "Name",
       "type": "string"
@@ -1193,6 +1327,21 @@
     "title": "Snapshot",
     "type": "object"
    },
+   "UpdateConnector": {
+    "additionalProperties": false,
+    "properties": {
+     "revision": {
+      "minimum": 0.0,
+      "title": "Revision",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "revision"
+    ],
+    "title": "UpdateConnector",
+    "type": "object"
+   },
    "ValidationError": {
     "properties": {
      "ctx": {
@@ -1392,7 +1541,15 @@
      "400": {},
      "403": {},
      "404": {},
-     "409": {},
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/BindingConflict"
+        }
+       }
+      }
+     },
      "422": {
       "content": {
        "application/json": {
@@ -1680,6 +1837,88 @@
     }
    }
   },
+  "/api/delegated-chat/plugins/{plugin_id}/authorize": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "plugin_id",
+      "required": true,
+      "schema": {
+       "title": "Plugin Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ConnectorConfig"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorAuthorization"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "415": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/delegated-chat/plugins/{plugin_id}/config": {
    "put": {
     "parameters": [
@@ -1824,6 +2063,97 @@
       }
      },
      "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/delegated-chat/plugins/{plugin_id}/updates": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "plugin_id",
+      "required": true,
+      "schema": {
+       "title": "Plugin Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/UpdateConnector"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/InstallView"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "415": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorProblem"
+        }
+       }
+      }
+     },
+     "429": {
       "content": {
        "application/json": {
         "schema": {

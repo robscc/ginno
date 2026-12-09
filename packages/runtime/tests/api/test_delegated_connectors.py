@@ -33,12 +33,15 @@ import sys
 from pathlib import Path
 
 operation = sys.argv[1]
+if operation == "--ginno-run" and Path(TRACE + ".bad-run").exists() and DISCOVERY:
+    sys.exit(1)
 assert os.environ.get("GINNO_HOST_TEST_SECRET") is None
 assert os.environ.get("GINNO_HOME") is None
 home = Path(os.environ["HOME"])
 assert home == Path.cwd()
 peer = None
 mode = None
+selected = []
 if operation != "--ginno-probe":
     _, _, config_arg, config_file, secret_arg, secret_file, data_arg, workdir = sys.argv
     assert (config_arg, secret_arg, data_arg) == ("--config", "--secrets", "--data-dir")
@@ -47,7 +50,7 @@ if operation != "--ginno-probe":
     assert Path(secret_file).stat().st_mode & 0o777 == 0o600
     assert json.loads(Path(secret_file).read_text())["token"].startswith("fixture-secret-")
     assert "token" not in config["values"]
-    mode, peer = config["mode"], config["values"]["peer"]
+    mode, peer = config["mode"], config["values"].get("peer")
     (home / "ledger").write_text(operation)
 for line in sys.stdin:
     request = json.loads(line)
@@ -57,12 +60,23 @@ for line in sys.stdin:
     response = {"type": "response", "id": request["id"], "ok": True}
     if method == "hello":
         response["result"] = {"version": 1, "capabilities": {"requires_confirmation": True,
-            "auto_reply_cursor": operation == "--ginno-probe" or mode == "auto"}}
+            "auto_reply_cursor": SUPPORTS_AUTO and (operation == "--ginno-probe" or mode == "auto"),
+            "contact_discovery": DISCOVERY}}
     elif method == "bindings.list" and Path(TRACE + ".revoked").exists():
         response.update(ok=False, error={"code": "REFUSED", "message": "fixture token revoked"})
     elif method == "bindings.list":
-        response["result"] = {"bindings": [{"binding_ref": "fixture:" + peer,
-            "account_label": "Account", "peer_label": peer}]}
+        peers = ([peer] if peer else []) + selected
+        response["result"] = {"bindings": [{"binding_ref": "fixture:" + name,
+            "account_label": "Account", "peer_label": name} for name in peers]}
+    elif DISCOVERY and method == "contacts.list":
+        response["result"] = {"contacts": [{"contact_ref": name, "account_label": "Account", "peer_label": name}
+                                           for name in ("second", "third")]}
+    elif DISCOVERY and operation == "--ginno-run" and method == "contacts.bind":
+        name = request["params"]["contact_ref"]
+        if name not in selected:
+            selected.append(name)
+        response["result"] = {"binding": {"binding_ref": "fixture:" + name,
+            "account_label": "Account", "peer_label": name}}
     elif method == "sync.head" and peer != "unreadable":
         assert request["params"] == {"binding_ref": "fixture:" + peer}
         response["result"] = {"cursor": 1}
@@ -81,7 +95,8 @@ for line in sys.stdin:
         if symlink:
             script.symlink_to("/outside.py")
         else:
-            script.write_text(entry)
+            script.write_text(f"DISCOVERY = {manifest.get('contact_discovery', False)!r}\n"
+                              f"SUPPORTS_AUTO = {manifest.get('auto_reply', False)!r}\n" + entry)
         subprocess.run([git, "-C", str(repo), "add", "--", "ginno-connector.json", "src/shim.py"], check=True)
         subprocess.run([git, "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org",
                         "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture"], check=True)
@@ -329,3 +344,89 @@ async def test_git_subprocess_enforces_transport_allowlist(tmp_path, monkeypatch
     with pytest.raises(connector_git.ConnectorError, match="GIT_COMMAND_FAILED"):
         await connector_git._git(tmp_path, "clone", "--bare", "--", repo.as_uri(), "blocked.git")
     assert not (tmp_path / "blocked.git").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [False, True])
+async def test_update_to_discovery_preserves_pinned_identity_and_config(isolated_home, repository, configured):
+    _, trace, base, commit = repository
+    target = f"{BASE}/fixture"
+    directory = isolated_home / "delegated-connectors" / "fixture"
+    async with server.app.router.lifespan_context(server.app), client() as http:
+        job = await start_install(http)
+        assert (await poll_job(http, job["id"]))["state"] == "succeeded"
+        [old] = (await http.get(BASE)).json()["plugins"]
+        if configured:
+            config = {"revision": 0, "values": {"peer": "original"}, "secrets": {"token": SECRET}}
+            old = (await http.put(f"{target}/config", json=config)).json()
+            generation = old["instance_id"].rsplit(":", 1)[1]
+            data = directory / generation / "data" / "previous-ledger"
+            data.write_bytes(b"preserve this ledger")
+        assert old["commit"] == base
+        request = {"revision": old["revision"]}
+        assert (await http.post(f"{target}/updates", json={"revision": request["revision"] + 1})).status_code == 409
+
+        commit(MANIFEST | {"id": "changed"})
+        wrong = await http.post(f"{target}/updates", json=request)
+        assert wrong.status_code == 202
+        assert (await poll_job(http, wrong.json()["id"]))["error"] == "PLUGIN_ID_CHANGED"
+        assert (await http.get(BASE)).json()["plugins"] == [old]
+
+        discovery = MANIFEST | {"contact_discovery": True, "auto_reply": False, "fields": MANIFEST["fields"][1:]}
+        commit(discovery, entry="print('invalid protocol frame', flush=True)")
+        broken = await http.post(f"{target}/updates", json=request)
+        assert (await poll_job(http, broken.json()["id"]))["stages"]["protocol"] == "failed"
+        assert (await http.get(BASE)).json()["plugins"] == [old]
+
+        updated_commit = commit(discovery)
+        if configured:
+            bad_run = trace.with_suffix(".bad-run")
+            bad_run.touch()
+            attempt = await http.post(f"{target}/updates", json=request)
+            assert (await poll_job(http, attempt.json()["id"]))["error"] == "UPDATE_START_FAILED"
+            assert (await http.get(BASE)).json()["plugins"] == [old]
+            assert data.read_bytes() == b"preserve this ledger"
+            bad_run.unlink()
+        result = await http.post(f"{target}/updates", json=request)
+        assert result.status_code == 202
+        assert (await poll_job(http, result.json()["id"]))["state"] == "succeeded"
+        [plugin] = (await http.get(BASE)).json()["plugins"]
+        assert plugin["commit"] == updated_commit and plugin["manifest"]["contact_discovery"]
+        assert plugin["revision"] == old["revision"] + 1 and plugin["instance_id"] == old["instance_id"]
+        assert plugin["values"] == {} and plugin["secret_fields_set"] == old["secret_fields_set"]
+        if configured:
+            assert plugin["status"] == "online"
+            assert data.read_bytes() == b"preserve this ledger"
+            same = await http.put(f"{target}/config", json={"revision": plugin["revision"], "values": {}})
+            assert same.json() == plugin
+        else:
+            assert plugin["status"] == "unconfigured"
+            account = {"revision": plugin["revision"], "values": {}, "secrets": {"token": SECRET}}
+            tested = await http.post(f"{target}/test", json=account)
+            assert tested.json()["stages"] == {"account_binding": "passed", "history_read": "passed"}
+            saved = await http.put(f"{target}/config", json=account)
+            assert saved.status_code == 200 and saved.json()["status"] == "online"
+            plugin = saved.json()
+        instance_id = plugin["instance_id"]
+        pool = runtime.service().shim
+        assert pool.contact_sources() == [instance_id]
+        found = await pool.discover_contacts("")
+        for row in found:
+            bound = await pool.bind_contact(instance_id, row["contact_ref"])
+            assert bound["instance_id"] == instance_id and bound["capabilities"]["requires_confirmation"]
+        rows = (await http.get("/api/delegated-chat/bindings")).json()
+        assert rows["contact_discovery"] is True
+        assert {row["binding_ref"] for row in rows["bindings"]} == (
+            {"fixture:second", "fixture:third", "fixture:original"} if configured else {"fixture:second", "fixture:third"}
+        )
+        assert all(row["instance_id"] == instance_id for row in rows["bindings"])
+        with pytest.raises(ShimError, match="INVALID_ARGUMENT"):
+            await pool.request(instance_id, "send.submit", {"binding_ref": "fixture:second", "text": "draft"})
+        same_tip = await http.post(f"{target}/updates", json={"revision": plugin["revision"]})
+        assert (await poll_job(http, same_tip.json()["id"]))["state"] == "succeeded"
+        assert (await http.get(BASE)).json()["plugins"] == [plugin]
+
+    async with server.app.router.lifespan_context(server.app), client() as http:
+        [restored] = (await http.get(BASE)).json()["plugins"]
+        assert restored == plugin
+        assert (await http.get("/api/delegated-chat/bindings")).json()["contact_discovery"]

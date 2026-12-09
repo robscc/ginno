@@ -1,6 +1,6 @@
 import {
-  createDelegatedChat, getDelegatedChat, listDelegatedChats, updateDelegatedChat,
-  type CreateDelegatedChat, type DelegatedAction, type DelegatedHost, type DelegatedSnapshot,
+  createDelegatedChat, delegatedBindingConflict, getDelegatedChat, listDelegatedChats, updateDelegatedChat,
+  type CreateDelegatedChat, type DelegatedAction, type DelegatedBindingConflict, type DelegatedHost, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 
 import { hasRevokedDraft } from "./timeline";
@@ -11,7 +11,7 @@ type State = {
   mandates: DelegatedSnapshot[];
   invalidated: ReadonlySet<string>;
   pending: boolean;
-  error: { conflict: boolean; detail: string } | null;
+  error: { conflict: boolean; detail: string; binding?: DelegatedBindingConflict } | null;
 };
 
 export const EMPTY_DELEGATED_STATE: State = { loaded: false, mandates: [], invalidated: new Set(), pending: false, error: null };
@@ -37,7 +37,7 @@ export function exactDraftAction(action: "start" | "approve", snapshot: Delegate
   const draft = snapshot.draft;
   if (snapshot.wait_reason === "receipt" || !draft || draft.revision !== snapshot.revision || draft.approved) return;
   if (action === "start" ? snapshot.phase !== "ready" : !["review", "settling"].includes(snapshot.phase)) return;
-  return { action, draft_id: draft.id, text: draft.text };
+  return { action, draft_id: draft.id, text: draft.text, ...(draft.parts ? { parts: draft.parts } : {}) };
 }
 
 export class DelegatedSessionState {
@@ -83,9 +83,11 @@ export class DelegatedSessionState {
   }
 
   private report(error: unknown) {
+    const binding = delegatedBindingConflict(error);
     this.publish({ error: {
       conflict: (error as { ginnoStatus?: number } | null)?.ginnoStatus === 409,
       detail: error instanceof Error ? error.message : String(error),
+      ...(binding ? { binding } : {}),
     } });
   }
 
@@ -159,7 +161,8 @@ export class DelegatedSessionState {
     if (command.action === "verify_delivery" && current.pending_delivery?.send_key !== command.send_key) return;
     if (command.action === "start" || command.action === "approve") {
       const exact = exactDraftAction(command.action, current);
-      if (!exact || exact.text !== command.text || current.draft?.id !== command.draft_id) return;
+      if (!exact || exact.text !== command.text || exact.draft_id !== command.draft_id
+        || JSON.stringify(exact.parts) !== JSON.stringify(command.parts)) return;
     }
     return this.mutate((requestId) => this.api.updateDelegatedChat(this.host, snapshot, command, requestId), snapshot.id);
   }

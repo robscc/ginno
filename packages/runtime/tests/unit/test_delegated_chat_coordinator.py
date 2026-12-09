@@ -192,6 +192,97 @@ async def test_create_opening_draft_requires_explicit_start(runtime):
                                        "mandate_id": opening["id"]} for item in events)
 
 
+@pytest.mark.parametrize("second_result", ["accepted", "unknown", "late_receipt", "failed_before_accept"])
+async def test_multipart_approval_sends_each_exact_message_and_pauses_on_uncertainty(runtime, second_result):
+    from ginno_runtime.delegated_chat.coordinator import DelegatedBindingInUse
+
+    running, clock, shim, driver, _ = runtime
+    shim.caps.update(requires_confirmation=True, send_idempotency=True)
+    parts = ["对了，想确认下", "周五下午四点评审", "你方便吗？"]
+
+    async def draft(context, refresh, emit):
+        return candidate(await refresh(), parts=parts)
+
+    async def submit(params):
+        assert params["approved_cursor"] == shim.head
+        status = second_result if len(shim.sent) == 2 else "accepted"
+        result = {"state": "unknown" if status == "late_receipt" else status}
+        if status == "accepted":
+            result["remote_id"] = f"remote:{len(shim.sent)}"
+            await shim.event({"name": "send.receipt", "cursor": shim.head + 1,
+                              "event_id": f"sent:{len(shim.sent)}", "data": {**result, "send_key": params["send_key"]}})
+        return result
+
+    driver.runner, shim.submit = draft, submit
+    async with running() as service:
+        ready = await phase(service, await create(service), "ready")
+        assert ready["draft"]["parts"] == parts and not shim.sent
+        with pytest.raises(DelegatedChatConflict, match="approved text differs"):
+            await act(service, ready, "start", "wrong-split", **draft_fields(ready), parts=list(reversed(parts)))
+        await act(service, ready, "start", **draft_fields(ready), parts=parts)
+        clock.advance(2)
+
+        async def advanced_to(count):
+            state = await service.get(ready["id"], **OWNER)
+            return state if (state["draft"] or {}).get("sent_parts") == count else None
+
+        await until(lambda: advanced_to(1))
+        assert [item["text"] for item in shim.sent] == parts[:1]
+        clock.advance(2)
+        if second_result == "unknown":
+            current = await phase(service, ready, "unknown")
+            with pytest.raises(DelegatedBindingInUse) as conflict:
+                await create(service, session_id="next-owner", request_id="rebind")
+            assert conflict.value.replace_token is None
+            clock.advance(10)
+            assert [item["text"] for item in shim.sent] == parts[:2]
+            current = await act(service, current, "verify_delivery", expected_revision=current["revision"],
+                                send_key=current["pending_delivery"]["send_key"], verification="sent")
+            assert current["phase"] == "review" and current["draft"]["text"] == parts[2]
+        elif second_result == "failed_before_accept":
+            review = await phase(service, ready, "review")
+            assert review["draft"]["parts"] == parts[1:] and not review["draft"]["approved"]
+            assert [item["text"] for item in shim.sent] == parts[:2]
+        else:
+            if second_result == "late_receipt":
+                await phase(service, ready, "unknown")
+                assert len(shim.sent) == 2
+                await shim.event({"name": "send.receipt", "cursor": shim.head + 1, "event_id": "late:2",
+                                  "data": {"state": "accepted", "send_key": shim.sent[1]["send_key"],
+                                           "remote_id": "remote:2"}})
+            await until(lambda: advanced_to(2))
+            clock.advance(2)
+            finished = await phase(service, ready, "waiting")
+            assert [row["text"] for row in finished["events"] if row["kind"] == "outgoing"] == parts
+            assert [row["text"] for row in shim.sent] == parts
+            assert len({row["send_key"] for row in shim.sent}) == 3
+
+
+async def test_peer_message_revokes_the_rest_of_an_approved_series(runtime):
+    running, clock, shim, driver, _ = runtime
+    parts = ["第一条", "第二条"]
+
+    async def draft(context, refresh, emit):
+        return candidate(await refresh(), parts=parts)
+
+    driver.runner = draft
+    async with running() as service:
+        ready = await phase(service, await create(service, mode="auto"), "ready")
+        await act(service, ready, "start", **draft_fields(ready), parts=parts)
+        clock.advance(2)
+
+        async def first_sent():
+            state = await service.get(ready["id"], **OWNER)
+            return state if (state["draft"] or {}).get("sent_parts") == 1 else None
+
+        await until(first_sent)
+        await shim.event(message(1, "周五我没空。"))
+        review = await phase(service, ready, "review")
+        clock.advance(10)
+        assert review["draft"]["id"] != ready["draft"]["id"] and not review["draft"]["approved"]
+        assert [row["text"] for row in shim.sent] == parts[:1]
+
+
 async def test_approved_draft_submits_when_quiet_period_ends_during_the_check(runtime, monkeypatch):
     running, clock, shim, _, _ = runtime
     async with running() as service:

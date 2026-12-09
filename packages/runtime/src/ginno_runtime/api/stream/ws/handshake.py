@@ -21,6 +21,8 @@ from fastapi import WebSocket
 
 from .... import files as files_mod
 from .... import vibe_island as _vibe_island
+from ....checkpointer import DELEGATED_CHAT_OWNER_TURN
+from ....delegated_chat.runtime import desktop_origin
 from ....server_shared import (
     _PENDING_KIND,
     _PENDING_RESUME,
@@ -56,16 +58,14 @@ class WsConn:
     watch_stop: asyncio.Event
     watcher_task: "asyncio.Task[None]"
 
-    def spawn_resume(self, resume_value: dict) -> None:
-        """Forward to the shared public resume entry (api/stream/resume.py).
+    def config_for_resume(self) -> dict:
+        return {**self.config, "configurable": {
+            **self.config["configurable"],
+            DELEGATED_CHAT_OWNER_TURN: desktop_origin(self.ws.headers.get("origin")),
+        }}
 
-        Refactored (dingtalk-connector-design.md §4 F4): the peek/pop/spawn
-        protocol now lives in one place; the desktop WS passes its captured
-        turn config so behavior is byte-equivalent with the previous inline
-        implementation. External channels call ``resume_pending_interrupt``
-        directly with ``base_config=None``.
-        """
-        resume_pending_interrupt(self.session_id, resume_value, base_config=self.config)
+    def spawn_resume(self, resume_value: dict) -> None:
+        resume_pending_interrupt(self.session_id, resume_value, base_config=self.config_for_resume())
 
 
 def unknown_session_frame(session_id: str, *, turn_id: str | None = None, missing: bool = True) -> str:

@@ -5,8 +5,12 @@ import json
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+from langgraph.types import interrupt
 
-from .coordinator import DelegatedChatError
+from ..checkpointer import DELEGATED_CHAT_OWNER_TURN
+from ..lang import t
+from .coordinator import DelegatedBindingInUse, DelegatedChatError
 from .references import FINISHED_PHASES, PUBLIC_EVENTS, public_source
 from .runtime import owner_identity, service
 from .shim import ShimError
@@ -15,17 +19,20 @@ from .shim import ShimError
 def build_owner_tools(project_slug: str, session_id: str) -> list:
     def local_owner(config):
         turn = config.get("configurable", {})
-        if turn.get("thread_id") == session_id and turn.get("delegated_chat_owner_turn") is True and turn.get("turn_id"):
+        if turn.get("thread_id") == session_id and turn.get(DELEGATED_CHAT_OWNER_TURN) is True and turn.get("turn_id"):
             return owner_identity(project_slug, session_id)
         return None
 
     @tool
     async def prepare_delegated_chat(contact: str, goal: str, scope: str, config: RunnableConfig,
-                                     account: str = "") -> str:
+                                     account: str = "", replace_token: str | None = None,
+                                     runtime: ToolRuntime = None) -> str:
         """Prepare a pending chat delegation when the user asks you to talk to a contact.
 
         Use the user's exact contact name, goal and communication boundaries. Supply the
         account label if the user specified one. Ask the user to clarify ambiguous matches.
+        If the user wants to replace an occupying delegation, use the replace_token returned
+        for this contact. The tool will ask the user to confirm the replacement in this chat.
         The user opens Delegated chats in the session header to review the opening draft and start sending.
         The tool grants no file access and makes no external delivery.
         """
@@ -40,22 +47,52 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
             matches = [binding for binding in await instance.list_bindings()
                        if binding["peer_label"] == contact.strip()
                        and (not account or binding["account_label"] == account.strip())]
+            if not matches:
+                return "没有匹配的已核验单聊。请在会话顶栏打开「代聊委托 → 委托代聊」，按姓名或工号搜索并选择联系人。"
             if len(matches) != 1:
-                return "无法唯一确定收件人。请让用户指定发送账号，或在「委托代聊」中选择具体绑定。"
+                return "有多个匹配的已核验单聊。请指定发送账号，或在「委托代聊」中核对联系人并选择单聊。"
             if owner_identity(project_slug, session_id) != identity:
                 return "宿主会话已变化，请重新交办。"
             binding = matches[0]
-            intent = [turn["turn_id"], binding["instance_id"], binding["binding_ref"], goal, scope]
+            receipt = None
+            if replace_token is not None:
+                if runtime is None or not runtime.tool_call_id:
+                    return "请在当前会话的「委托代聊」里确认换绑。"
+                approved = t("End the previous delegation and rebind", "结束旧委托并换绑")
+                canceled = t("Keep the previous delegation", "保留旧委托")
+                answer = interrupt({
+                    "kind": "user_question", "id": runtime.tool_call_id, "desktop_confirmation": True,
+                    "header": t("Rebind delegated chat", "确认代聊换绑"),
+                    "question": t(
+                        f"End the delegation holding the direct chat with {contact} and draft an opening in this session?",
+                        f"结束占用这条单聊的旧委托，并在本会话为「{contact}」拟写新首句？",
+                    ),
+                    "options": [approved, canceled], "allow_free_text": False,
+                })
+                if not isinstance(answer, dict) or answer.get("skip") or answer.get("option_index") != 0:
+                    return json.dumps({"ok": False, "source": "skipped", "message": "已保留旧委托。"}, ensure_ascii=False)
+                receipt = {"ok": True, "source": "option", "option_index": 0, "answer": approved}
+                if local_owner(config) != identity:
+                    return "宿主会话已变化，请重新交办。"
+            intent = [replace_token or turn["turn_id"], binding["instance_id"], binding["binding_ref"], goal, scope]
             request_id = "agent-" + hashlib.sha256(json.dumps(intent).encode()).hexdigest()
             snapshot = await instance.create(
                 request_id=request_id, project_slug=project_slug, session_id=session_id,
                 instance_id=binding["instance_id"], binding_ref=binding["binding_ref"],
-                goal=goal, scope=scope, mode="review",
+                goal=goal, scope=scope, mode="review", replace_token=replace_token,
             )
+        except DelegatedBindingInUse as error:
+            if error.replace_token is None:
+                return "旧委托有一条消息正在发送或等待核实。请先在旧委托里核对发送结果，再重新交办。"
+            return json.dumps({
+                "code": "BINDING_IN_USE", "replace_token": error.replace_token,
+                "message": "此单聊已有委托。用户要求换绑时，带上 replace_token 再调用本工具，或在当前会话的代聊面板确认换绑。",
+            }, ensure_ascii=False)
         except (DelegatedChatError, ShimError) as error:
             return f"代聊准备失败：{error}"
-        return (f"代聊委托 {snapshot['id']} 已准备，联系人为「{snapshot['peer_label']}」。"
-                "请引导用户打开会话顶栏的「代聊」，核对首句并明确启动。")
+        message = (f"代聊委托 {snapshot['id']} 已准备，联系人为「{snapshot['peer_label']}」。"
+                   "请引导用户打开会话顶栏的「代聊」，核对首句并明确启动。")
+        return json.dumps({**receipt, "message": message}, ensure_ascii=False) if receipt else message
 
     @tool
     async def read_delegated_chat(config: RunnableConfig, contact: str = "", mandate_id: str = "",

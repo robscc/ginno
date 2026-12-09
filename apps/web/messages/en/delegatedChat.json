@@ -42,6 +42,45 @@
     "traits": "Tone and writing habits",
     "samples": "Samples of your own writing",
     "voice": "Voice",
+    "voicePreset": "Voice preset",
+    "customVoice": "Saved or custom voice",
+    "voicePresets": {
+      "snippets": {
+        "name": "Chatty snippets",
+        "traits": "Use short, conversational messages. Open the topic, give the detail, and ask a concrete question. Split at natural pauses and avoid filler.",
+        "sample": "Hey, quick check\nFriday’s review is at 4 pm\nDoes that work for you?"
+      },
+      "direct": {
+        "name": "Short and direct",
+        "traits": "State the essential information and ask the question in one concise message.",
+        "sample": "Can you make Friday’s review at 4 pm?"
+      },
+      "warm": {
+        "name": "Warm and polite",
+        "traits": "Use a friendly tone. Briefly explain why you are reaching out, then ask a separate question.",
+        "sample": "Hi, I’d like to confirm the time for Friday’s review.\nWould 4 pm work for you?"
+      },
+      "formal": {
+        "name": "Clear and formal",
+        "traits": "Use complete, courteous sentences with the subject, time, and action you need from the recipient.",
+        "sample": "I propose holding the review on Friday at 4 pm. Please confirm whether you are available."
+      }
+    },
+    "messageCount": "Number of draft messages",
+    "upToMessages": "{count, plural, one {Up to # message} other {Up to # messages}}",
+    "bindingInUse": "This direct chat is already delegated",
+    "bindingInThisSession": "This session already has a delegation for {peer}.",
+    "bindingInOtherSession": "Another session already has a delegation for this chat with {peer}.",
+    "rebindHelp": "Rebinding ends the previous delegation and keeps its history. This session will prepare a draft for review.",
+    "rebindReceiptPending": "The previous delegation has a message in transit or awaiting verification. Check that delivery before rebinding.",
+    "confirmRebind": "End previous delegation and draft",
+    "messagePreview": "Message sequence preview",
+    "messagePart": "Message {number}",
+    "messagePartSent": "Message {number} · Sent",
+    "addMessage": "Add another message",
+    "removeMessage": "Remove message {number}",
+    "startMessages": "Send {count} messages and start",
+    "approveMessages": "Approve and send {count} messages",
     "binding": "Contact and sending account",
     "chooseBinding": "Choose a connected contact",
     "bindingOption": "{peer} · {account} · {instance}",
