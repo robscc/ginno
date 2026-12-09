@@ -1537,11 +1537,8 @@ def test_jump_to_latest_supersedes_delayed_find(app, phase):
     scroll = page.locator("[data-chat-scroll]")
     latest = scroll.locator('[data-msg-id="reading-answer-639"]')
     expect_transcript_bottom(page, latest)
-    scroll.evaluate('''el => {
-        el.scrollTop -= 500;
-        // Set the reader's position before the initial 12-frame pin can tick.
-        el.dispatchEvent(new Event('scroll'));
-    }''')
+    expect(scroll.locator("[data-find-row]")).to_have_count(80)
+    scroll.press("Home")
     jump = page.get_by_role("button", name="Jump to latest message", exact=True)
     expect(jump).to_be_visible()
     # Return the real response after the user's click, even if the browser
@@ -1630,6 +1627,79 @@ def test_sending_query_returns_to_latest_from_older_history(app, frame_type):
         page.evaluate("window.__releaseQuery()")
         response = scroll.get_by_text(f"你的问题：{query}", exact=True)
         expect_transcript_bottom(page, response)
+
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_following_latest_survives_consecutive_backend_turns(app, width):
+    page, port, sid = app
+    save_long_transcript(sid)
+    capture_socket(page)
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": width, "height": 720})
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    scroll = page.locator("[data-chat-scroll]")
+    expect_transcript_bottom(page, scroll.locator('[data-msg-id="reading-answer-639"]'))
+
+    def start(turn, label):
+        send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev", origin="task",
+                   text=f"{label} request", task_events=[{"task": turn, "kind": "finished", "title": label, "exit": 0}])
+
+    def finish(turn, reply):
+        send_frame(page, sid, "token.delta", turn_id=turn, content=reply)
+        send_frame(page, sid, "message.end", turn_id=turn, text=reply, origin="task")
+
+    first = "First background task answered"
+    start("backend-1", "First background task")
+    finish("backend-1", first)
+    expect_transcript_bottom(page, scroll.get_by_text(first, exact=True))
+
+    start("backend-2", "Second background task")
+    expect_transcript_bottom(page, scroll.get_by_text("Second background task request", exact=True))
+    latest = "Second background task answered"
+    reply = "\n\n".join([*(f"Output paragraph {n}" for n in range(18)), latest])
+    # WKWebView can deliver a pending scroll event after the reply changes the
+    # layout, ahead of ResizeObserver. Replay that ordering in Chromium.
+    scroll.evaluate('''(el, marker) => {
+        const observer = new MutationObserver(() => {
+            if (!el.textContent.includes(marker)) return;
+            const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+            if (gap < 240) return;
+            observer.disconnect();
+            window.backendLayoutScrollGap = gap;
+            el.dispatchEvent(new Event('scroll'));
+        });
+        observer.observe(el, {childList: true, characterData: true, subtree: true});
+    }''', latest)
+    finish("backend-2", reply)
+    page.wait_for_function("window.backendLayoutScrollGap >= 240")
+    expect_transcript_bottom(page, scroll.get_by_text(latest, exact=True))
+    jump = page.get_by_role("button", name="Jump to latest message", exact=True)
+    expect(jump).to_have_count(0)
+
+    # Real keyboard input can still leave the tail. Later tasks leave the
+    # reader's row in place until they choose to follow the latest again.
+    if width == 390:
+        scroll.press("Home")
+    else:
+        scroll.hover(position={"x": 6, "y": 20})
+        page.mouse.wheel(0, -20_000)
+    page.wait_for_function("document.querySelector('[data-chat-scroll]').scrollTop <= 1")
+    expect(jump).to_be_visible()
+    reader = scroll.locator("[data-find-row]").first
+    expect(reader).to_be_in_viewport()
+    row_key = reader.get_attribute("data-find-row")
+    before = reader.bounding_box()["y"]
+    start("backend-3", "Later background task")
+    finish("backend-3", "Later background task answered")
+    expect(scroll.get_by_test_id("load-later")).to_be_visible()
+    expect(reader).to_have_attribute("data-find-row", row_key)
+    assert abs(reader.bounding_box()["y"] - before) <= 2
+    assert scroll.evaluate("el => el.scrollTop") <= 1
+    jump.press("Enter")
+    expect_transcript_bottom(page, scroll.get_by_text("Later background task answered", exact=True))
+    expect(scroll).to_be_focused()
 
 
 def test_following_latest_handles_image_arriving_after_the_stream_frame(app, tmp_path):
