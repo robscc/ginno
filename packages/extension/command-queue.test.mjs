@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { createContext, runInContext } from "node:vm";
+
+// Keep the real frame handler, queue and tab filter. The tests supply their own transport.
+const source = readFileSync(new URL("./src/background.js", import.meta.url), "utf8")
+  .replace(/\nconnectRelay\(\);\s*$/, "\n");
+
+function serviceWorker(runTool, { sendMessage = async () => {} } = {}) {
+  const messages = [];
+  const event = { addListener() {} };
+  let debuggerAttaches = 0;
+  const context = createContext({
+    console, clearTimeout() {}, setTimeout: () => 1, runTool,
+    chrome: {
+      storage: { local: { get: async () => ({}), set: async () => {} } },
+      runtime: { onMessage: event, onInstalled: event, onStartup: event },
+      debugger: { onEvent: event, onDetach: event, attach: async () => { debuggerAttaches++; } },
+      tabs: {
+        onRemoved: event, onUpdated: event, sendMessage,
+        query: async () => [
+          { id: 11, groupId: 10, title: "Ginno test tab", url: "https://example.test/" },
+          { id: 12, groupId: -1, title: "Outside the group", url: "https://outside.test/" },
+        ],
+      },
+      tabGroups: { query: async () => [{ id: 10, title: "Ginno" }] },
+    },
+  });
+  runInContext(source, context);
+  const evaluate = (code) => runInContext(code, context);
+  const connect = (label) => {
+    context.connection = { send(text) { messages.push({ label, ...JSON.parse(text) }); } };
+    evaluate("transport = connection");
+  };
+  evaluate("invoke = runTool");
+  connect("initial");
+  const frame = (message) => {
+    context.frameText = JSON.stringify(message);
+    evaluate("onFrame(frameText, connection)");
+  };
+  return {
+    messages, connect, evaluate, debuggerAttaches: () => debuggerAttaches,
+    call: (id, tool = "browser_navigate") => frame({ id, method: "tools/invoke", params: { tool, arguments: { id } } }),
+    cancel: (id) => frame({ method: "tools/cancel", params: { id } }),
+  };
+}
+
+test("tab listing still respects the group scope when the action queue is full", async () => {
+  let finish;
+  const running = new Promise((resolve) => { finish = resolve; });
+  const seen = [];
+  const worker = serviceWorker(async (_tool, args) => {
+    seen.push(args.id);
+    if (args.id === 1) await running;
+    return [];
+  });
+  for (let id = 1; id <= 33; id++) worker.call(id);
+  worker.call(34);
+  worker.call(35, "browser_tabs_context");
+  await setImmediate();
+  assert.equal(worker.messages.find((entry) => entry.id === 34).error.code, "QUEUE_FULL");
+  const listing = worker.messages.find((entry) => entry.id === 35).result.content[0].text;
+  assert.match(listing, /tabId=11/);
+  assert.doesNotMatch(listing, /tabId=12/);
+  assert.equal(worker.debuggerAttaches(), 0);
+  assert.deepEqual(seen, [1]);
+  worker.cancel(2);
+  worker.call(36);
+  finish();
+  await setImmediate();
+  assert.deepEqual(seen, [1, ...Array.from({ length: 31 }, (_, i) => i + 3), 36]);
+});
+
+test("a disconnect discards waiting actions and keeps old replies off the new connection", async () => {
+  let finish;
+  const running = new Promise((resolve) => { finish = resolve; });
+  const seen = [];
+  const worker = serviceWorker(async (_tool, args) => {
+    seen.push(args.id);
+    if (args.id === 1) await running;
+    return [];
+  });
+  worker.call(1);
+  worker.call(2);
+  worker.evaluate("onTransportClosed()");
+  assert.equal(worker.evaluate("S.stopRequested"), true);
+  worker.connect("new");
+  worker.call(3);
+  finish();
+  await setImmediate();
+  assert.deepEqual(seen, [1, 3]);
+  assert.deepEqual(worker.messages.map(({ label, id }) => ({ label, id })), [{ label: "new", id: 3 }]);
+  assert.equal(worker.evaluate("S.stopRequested"), false);
+});
+
+test("a pending page indicator acknowledgement does not hold the queue", async () => {
+  const notifications = [];
+  const worker = serviceWorker(async () => [{ type: "text", text: "done" }], {
+    sendMessage: (_tab, message) => {
+      notifications.push(message.type);
+      return new Promise(() => {});
+    },
+  });
+  worker.evaluate("mostRecentToolTab = 11");
+  worker.call(1);
+  worker.call(2);
+  await setImmediate();
+  assert.deepEqual(notifications, ["SHOW_BORDER", "SHOW_BORDER"]);
+  assert.deepEqual(worker.messages.map(({ id }) => id), [1, 2]);
+});

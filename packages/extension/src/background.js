@@ -7,6 +7,7 @@
  *   ginno → ext:  {method:"ping"} / {id, method:"tools/invoke", params:{tool,arguments}}
  *   ext → ginno:  {method:"extensionInfo"} / {id, result|error} /
  *                 {method:"tools/progress", params} / {method:"stopToolExecution" ← user}
+ *   ginno → ext:  {method:"tools/cancel", params:{id}}
  *
  * Port discovery order (设计 §7.3): native messaging host "app.ginno.connector"
  * → chrome.storage saved port → default candidates (8787).
@@ -29,7 +30,6 @@ const S = {
   nativePort: null,
   stopRequested: false,
   idleTimer: null,
-  activeToolCount: 0,
   connectedAt: 0,                   // 当前 transport 成功建立的时刻(退避重置依据)
   replacedByServer: false,          // 服务端 replaced 帧已收,断开后进入长退避让位
   attachedTabs: new Set(),          // tabIds with debugger attached
@@ -111,13 +111,14 @@ async function resolvePort() {
 let transport = null;        // {send(str), close()} | null
 let transportKind = "";      // "websocket" | "native"
 
-function send(obj) {
-  if (transport) {
-    try { transport.send(JSON.stringify(obj)); } catch (e) { log("send failed", e); }
+function send(obj, source = transport) {
+  if (source && source === transport) {
+    try { source.send(JSON.stringify(obj)); } catch (e) { log("send failed", e); }
   }
 }
 
-function onFrame(text) {
+function onFrame(text, source) {
+  if (source !== transport) return;
   let msg;
   try { msg = JSON.parse(text); } catch (e) { return; }
   if (msg.method === "ping") return send({ method: "pong" });
@@ -143,8 +144,22 @@ function onFrame(text) {
     S.reconnectAttempt = Math.max(S.reconnectAttempt, 5);
     return;
   }
+  if (msg.method === "tools/cancel") {
+    const id = msg.params?.id;
+    if (typeof id === "number") {
+      const waiting = queue.findIndex((command) => command.id === id);
+      if (waiting !== -1) queue.splice(waiting, 1);
+      else if (activeCommand?.id === id && activeCommand.source === source) S.stopRequested = true;
+    }
+    return;
+  }
   if (typeof msg.id === "number" && msg.method === "tools/invoke") {
-    enqueue(msg.id, msg.params || {});
+    const params = msg.params || {};
+    if (params.tool === "browser_tabs_context") {
+      void readTabList(msg.id, source);
+    } else {
+      enqueue(msg.id, params, source);
+    }
   }
 }
 
@@ -190,7 +205,7 @@ function nativeTransport() {
   port.onMessage.addListener((msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "relayData" && typeof msg.data === "string") {
-      onFrame(msg.data);
+      onFrame(msg.data, t);
     } else if (msg.type === "relayDataChunk") {
       let entry = chunks.get(msg.messageId);
       if (!entry) {
@@ -200,12 +215,12 @@ function nativeTransport() {
       entry.parts[msg.chunkIndex] = msg.data || "";
       if (entry.parts.filter(Boolean).length >= entry.count) {
         chunks.delete(msg.messageId);
-        onFrame(entry.parts.join(""));
+        onFrame(entry.parts.join(""), t);
       }
-    } else if (msg.error) {
+    } else if (msg.error && transport === t) {
       log("native transport error:", msg.error);
       t.close();
-      onTransportClosed();
+      if (transport === t) onTransportClosed();
     }
   });
   port.onDisconnect.addListener(() => {
@@ -214,14 +229,14 @@ function nativeTransport() {
   return t;
 }
 
-function sendResult(id, content) {
-  send({ id, result: { content } });
+function sendResult(id, content, source) {
+  send({ id, result: { content } }, source);
 }
-function sendError(id, code, message) {
-  send({ id, error: { code, message } });
+function sendError(id, code, message, source) {
+  send({ id, error: { code, message } }, source);
 }
 function sendProgress(params) {
-  send({ method: "tools/progress", params });
+  send({ method: "tools/progress", params }, activeCommand?.source);
 }
 
 function textBlock(text) { return { type: "text", text }; }
@@ -245,7 +260,7 @@ async function connectRelay() {
       log("relay connected via websocket on port", port);
       await announce();
     };
-    t.ws.onmessage = (ev) => onFrame(String(ev.data));
+    t.ws.onmessage = (ev) => onFrame(String(ev.data), t);
     t.ws.onclose = () => { if (transport === t) onTransportClosed(); };
     t.ws.onerror = () => {};
     setTimeout(async () => {
@@ -315,6 +330,8 @@ function onTransportClosed() {
     S.reconnectAttempt = 0;
   }
   S.connectedAt = 0;
+  queue.length = 0;
+  if (activeCommand) S.stopRequested = true;
   transport = null;
   transportKind = "";
   S.ws = null;
@@ -356,60 +373,50 @@ async function browserClientId() {
 /* ------------------------------------------------------- FIFO + lifecycle */
 
 const queue = [];
-let queueRunning = false;
+let activeCommand = null;
 
-function enqueue(id, params) {
+function enqueue(id, params, source) {
   if (queue.length >= QUEUE_CAP) {
-    return sendError(id, "QUEUE_FULL", "Tool command queue is full");
+    return sendError(id, "QUEUE_FULL", "Tool command queue is full", source);
   }
-  queue.push({ id, params });
-  processQueue();
+  queue.push({ id, params, source });
+  void processQueue();
 }
 
 async function processQueue() {
-  if (queueRunning) return;
-  queueRunning = true;
-  try {
-    while (queue.length > 0) {
-      const { id, params } = queue.shift();
-      S.stopRequested = false;
-      await withActivity(async () => {
-        try {
-          const content = await invoke(params.tool || "", params.arguments || {});
-          sendResult(id, content);
-        } catch (e) {
-          sendError(id, "TOOL_ERROR", (e && e.message) || String(e));
-        }
-      });
+  if (activeCommand) return;
+  while (queue.length > 0) {
+    activeCommand = queue.shift();
+    const { id, params, source } = activeCommand;
+    S.stopRequested = false;
+    try {
+      const content = await withActivity(() => invoke(params.tool || "", params.arguments || {}));
+      sendResult(id, content, source);
+    } catch (e) {
+      sendError(id, "TOOL_ERROR", (e && e.message) || String(e), source);
+    } finally {
+      activeCommand = null;
     }
-  } finally {
-    queueRunning = false;
   }
 }
 
-function withActivity(fn) {
-  return new Promise(async (resolve) => {
-    S.activeToolCount++;
-    if (S.idleTimer) { clearTimeout(S.idleTimer); S.idleTimer = null; }
-    const tabId = mostRecentToolTab;
-    if (tabId != null) {
-      try { await chrome.tabs.sendMessage(tabId, { type: "SHOW_BORDER" }); } catch (e) {}
-    }
-    try { await fn(); } finally {
-      S.activeToolCount--;
-      if (S.activeToolCount <= 0) {
-        S.activeToolCount = 0;
-        S.idleTimer = setTimeout(async () => {
-          // idle: detach everything + hide overlays(设计 §5.4)
-          if (mostRecentToolTab != null) {
-            try { await chrome.tabs.sendMessage(mostRecentToolTab, { type: "HIDE_BORDER" }); } catch (e) {}
-          }
-          for (const t of [...S.attachedTabs]) await detach(t);
-        }, IDLE_DETACH_MS);
-      }
-      resolve();
-    }
-  });
+async function notifyTab(tabId, message) {
+  try { await chrome.tabs.sendMessage(tabId, message); } catch (e) {}
+}
+
+async function withActivity(fn) {
+  if (S.idleTimer) { clearTimeout(S.idleTimer); S.idleTimer = null; }
+  const tabId = mostRecentToolTab;
+  if (tabId != null) void notifyTab(tabId, { type: "SHOW_BORDER" });
+  try {
+    return await fn();
+  } finally {
+    S.idleTimer = setTimeout(async () => {
+      // idle: detach everything + hide overlays(设计 §5.4)
+      if (mostRecentToolTab != null) void notifyTab(mostRecentToolTab, { type: "HIDE_BORDER" });
+      for (const t of [...S.attachedTabs]) await detach(t);
+    }, IDLE_DETACH_MS);
+  }
 }
 
 /* ----------------------------------------------------------- debugger ops */
@@ -651,8 +658,7 @@ async function ginnoTabs() {
 /* ------------------------------------------------------------ tools (16) */
 
 async function invoke(tool, a) {
-  const needsTab = tool !== "browser_tabs_context" && tool !== "browser_tabs_create" &&
-                   tool !== "browser_stop" && tool !== "browser_handoff";
+  const needsTab = tool !== "browser_tabs_create" && tool !== "browser_stop" && tool !== "browser_handoff";
   let tabId = a.tabId;
   if (needsTab) {
     if (!tabId) throw new Error("tabId is required. Call browser_tabs_context first.");
@@ -672,7 +678,6 @@ async function invoke(tool, a) {
     case "browser_network": return [textBlock(networkTool(tabId, a))];
     case "browser_file_upload": return [textBlock(await fileUpload(tabId, a))];
     case "browser_resize_window": return [textBlock(await resizeWindow(tabId, a))];
-    case "browser_tabs_context": return [textBlock(await tabsContext())];
     case "browser_tabs_create": return [textBlock(await tabsCreate(a))];
     case "browser_tabs_close": return [textBlock(await tabsClose(a))];
     case "browser_handoff": return [textBlock(L(
@@ -706,7 +711,7 @@ async function computer(tabId, a) {
     if (!coord) throw new Error(L(`computer "${action}" requires coordinate or ref`, `computer "${action}" 需要 coordinate 或 ref`));
     const button = action === "right_click" ? "right" : "left";
     const count = action === "double_click" ? 2 : action === "triple_click" ? 3 : 1;
-    try { await chrome.tabs.sendMessage(tabId, { type: "SHOW_HIGHLIGHT", ref: a.ref }); } catch (e) {}
+    void notifyTab(tabId, { type: "SHOW_HIGHLIGHT", ref: a.ref });
     await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: coord[0], y: coord[1], modifiers: mods });
     await sleep(50);
     await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: coord[0], y: coord[1], button, clickCount: count, modifiers: mods });
@@ -1047,6 +1052,15 @@ async function resizeWindow(tabId, a) {
   return `Resized window to ${a.width}x${a.height}`;
 }
 
+async function readTabList(id, source) {
+  // The Chrome tabs API can answer while a page operation is waiting for CDP.
+  try {
+    sendResult(id, [textBlock(await tabsContext())], source);
+  } catch (e) {
+    sendError(id, "TOOL_ERROR", (e && e.message) || String(e), source);
+  }
+}
+
 async function tabsContext() {
   const tabs = await ginnoTabs();
   if (!tabs.length) return L(
@@ -1054,7 +1068,6 @@ async function tabsContext() {
     "当前 Ginno 标签组为空。用 browser_tabs_create 新开一个(它会进组)。");
   const rows = [];
   for (const t of tabs) {
-    try { await ensureAttached(t.id); } catch (e) {}
     rows.push(`- tabId=${t.id}${t.status === "loading" ? " (loading)" : ""} ${t.title || ""}\n  ${t.url || ""}`);
   }
   return "[tabs]\n" + rows.join("\n");
