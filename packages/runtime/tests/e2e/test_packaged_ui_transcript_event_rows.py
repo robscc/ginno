@@ -603,6 +603,48 @@ def test_cold_history_keeps_one_parked_question_during_socket_replay(app):
     expect(question).to_have_count(1)
 
 
+def test_cold_history_adopts_the_subagent_turn_already_streaming(app, tmp_path):
+    page, port, _ = app
+    from playwright.sync_api import expect
+
+    sid = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Subagent reconnect", "type": "subagent",
+    })["id"]
+    turn = "12345678-history-race"
+    save_messages(sid, [
+        HumanMessage(id=turn, content="Subagent task"),
+        AIMessage(id="saved-assistant", content="Saved commentary"),
+    ])
+    path = f"/api/sessions/{sid}/history?turns=40"
+    held = []
+    page.route("**" + path, lambda route: held.append(route), times=1)
+    capture_socket(page)
+    with page.expect_request(lambda req: req.url.endswith(path)):
+        open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "tool.start", turn_id=turn, id="live-tool", name="bash")
+    send_frame(page, sid, "tool.end", turn_id=turn, id="live-tool", name="bash", content="[exit 0] Streamed tool result")
+    transcript = page.locator("[data-chat-scroll]")
+    chip = transcript.locator('[data-find-row]').filter(
+        has=page.locator('[data-message-bubble="assistant"]')
+    ).get_by_role("button", name="#12345678", exact=True)
+    expect(chip).to_have_count(1)
+    held[0].continue_()
+    bubble = transcript.locator('[data-msg-id="saved-assistant"]')
+    expect(bubble.get_by_text("Saved commentary", exact=True)).to_be_visible()
+    expect(chip).to_have_count(1, timeout=2500)
+    send_frame(page, sid, "token.delta", turn_id=turn, content="Later live commentary")
+    expect(bubble.get_by_text("Later live commentary", exact=True)).to_be_visible()
+    fold = bubble.locator("[data-process-fold] > button[aria-expanded=false]")
+    if fold.count():
+        fold.click()
+    tool = bubble.locator('button[title^="bash —"]')
+    expect(tool).to_have_count(1)
+    if tool.get_attribute("aria-expanded") == "false":
+        tool.click()
+    expect(bubble.get_by_text("Streamed tool result", exact=False)).to_be_visible()
+
+
 def test_independent_event_rows_from_stream(app):
     page, port, sid = app
     capture_socket(page)
