@@ -1,5 +1,6 @@
 import { mergeContextActivity } from "@/lib/contextActivity";
 import { getSessionHistoryPage, type HistoryPage, type HistoryResult, type HistoryTarget } from "@/lib/api/sessions";
+import type { Block } from "../blocks/types";
 import type { ChatMsg } from "../streamCore";
 import { mapHistory } from "./connect";
 import type { EngineCtx } from "./ctx";
@@ -130,4 +131,50 @@ export function readHistory(
 export function appendLiveHistory(rows: ChatMsg[], current: ChatMsg[]): ChatMsg[] {
   const ids = new Set(rows.map((row) => row.id));
   return [...rows, ...current.filter((row) => !ids.has(row.id))];
+}
+
+function liveBlockKey(block: Block): string | undefined {
+  switch (block.kind) {
+    case "tool":
+    case "question":
+      return block.id ? `call:${block.id}` : undefined;
+    case "text":
+    case "reasoning_summary":
+      return block.requestId ? `${block.kind}:${block.requestId}` : undefined;
+    case "llm_call":
+      return `llm:${block.reqId}:${block.attempt}`;
+    case "turn_meta":
+      return "turn_meta";
+    default:
+      return undefined;
+  }
+}
+
+/** Join a checkpoint prefix to events received while that checkpoint was loading. */
+export function mergeLiveTurn(saved: ChatMsg, live: ChatMsg): ChatMsg {
+  const blocks = saved.blocks.slice();
+  const positions = new Map<string, number>();
+  blocks.forEach((block, index) => {
+    const key = liveBlockKey(block);
+    if (key) positions.set(key, index);
+  });
+  for (const block of live.blocks) {
+    const key = liveBlockKey(block);
+    const index = key === undefined ? undefined : positions.get(key);
+    const prior = index === undefined ? undefined : blocks[index];
+    if (index === undefined || !prior) {
+      if (key) positions.set(key, blocks.length);
+      blocks.push(block);
+    } else if (block.kind === "tool" && prior.kind === "tool") {
+      if (!block.pending || prior.pending) blocks[index] = { ...prior, ...block };
+    } else if (block.kind === "question") {
+      if (prior.kind !== "question" || prior.status === "pending") blocks[index] = block;
+    } else if (block.kind === "text" && prior.kind === "text") {
+      if (block.text.startsWith(prior.text)) blocks[index] = block;
+      else if (!prior.text.startsWith(block.text)) blocks.push(block);
+    } else if (prior.kind !== "question") {
+      blocks[index] = block;
+    }
+  }
+  return { ...saved, agentId: saved.agentId ?? live.agentId, blocks };
 }

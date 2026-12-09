@@ -69,7 +69,7 @@ import {
   reconcileTurnFromHistory as reconcileTurnFromHistoryImpl,
 } from "./engine/connect";
 import {
-  appendLiveHistory, historyFailure, HISTORY_LOADING, HISTORY_READY, readHistory,
+  appendLiveHistory, mergeLiveTurn, historyFailure, HISTORY_LOADING, HISTORY_READY, readHistory,
   type HistoryLoadStatus, type HistoryReadOptions, type HistoryState,
 } from "./engine/history";
 import {
@@ -716,34 +716,27 @@ export function useChatStreamEngine(deps: EngineDeps) {
       // steer_id is already in history were absorbed (their acks died with
       // the old page), so drop them rather than re-sending (design §3.3).
       dropAbsorbedSteers(sid, mapped);
-      // A live event can land DURING the fetch (the parked-question re-emit
-      // on socket open, or in-flight tokens after a quick reload): keep the
-      // bubble ensureLive created instead of clobbering it — liveBySessionRef
-      // still points at it, and dropping it would silently discard every
-      // later event of the turn. The duplicate section is the known orphan
-      // cosmetic; message.end reconciles it away.
+      // Socket events can arrive before the initial checkpoint. Keep one
+      // assistant bubble per matching turn and adopt its persisted message ID.
       const lid = liveBySessionRef.current[sid];
       const liveMsg = lid ? (storeRef.current[sid] ?? []).find((m) => m.id === lid) : null;
       if (liveMsg) {
-        // The parked-question re-emit on socket open can create a live
-        // bubble for a turn history ALSO rebuilt (same question/tool-call
-        // id in both). Keeping both showed the ask_user card TWICE for as
-        // long as the turn stays parked — message.end never comes to
-        // reconcile. Adopt history's message as the live target instead
-        // (2026-09-25); genuinely in-flight turns (no matching question
-        // id) keep their live bubble as before.
         const qId = (b: Block) => (b.kind === "question" ? b.id : undefined);
         const liveQIds = new Set(
           liveMsg.blocks.map(qId).filter((x): x is string => !!x)
         );
         const dupe = mapped.find(
           (m) =>
-            m.id === liveMsg.id ||
-            m.blocks.some((b) => qId(b) !== undefined && liveQIds.has(qId(b)!))
+            m.role === "assistant" && (m.id === liveMsg.id ||
+            (!!liveMsg.turnId && m.turnId === liveMsg.turnId) ||
+            m.blocks.some((b) => qId(b) !== undefined && liveQIds.has(qId(b)!)))
         );
         if (dupe) {
           liveBySessionRef.current[sid] = dupe.id;
-          storeRef.current[sid] = appendLiveHistory(mapped, ephemeral.filter((row) => row.id !== lid));
+          storeRef.current[sid] = appendLiveHistory(
+            mapped.map((row) => row === dupe ? mergeLiveTurn(row, liveMsg) : row),
+            ephemeral.filter((row) => row.id !== lid),
+          );
         } else {
           storeRef.current[sid] = appendLiveHistory(mapped, ephemeral);
         }
