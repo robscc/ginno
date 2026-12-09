@@ -5,6 +5,11 @@ import type { ChatMsg } from "../streamCore";
 
 const FOLLOW_AWAY_PX = 80;
 const JUMP_AWAY_PX = 240;
+const SCROLL_INTENT_MS = 350;
+
+function measureScroll(el: HTMLDivElement) {
+  return { el, top: el.scrollTop, height: el.scrollHeight, viewport: el.clientHeight };
+}
 
 export function useTranscriptViewport({ messages, sessionId }: {
   messages: readonly ChatMsg[];
@@ -15,6 +20,8 @@ export function useTranscriptViewport({ messages, sessionId }: {
   const stickRef = useRef(true);
   const resetTranscriptWindowRef = useRef<(() => void) | null>(null);
   const hasLaterRef = useRef(false);
+  const lastScroll = useRef<ReturnType<typeof measureScroll>>();
+  const scrollIntent = useRef<{ el: HTMLDivElement; forward: boolean; until: number }>();
   const [hasLater, setHasLater] = useState(false);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
 
@@ -24,6 +31,17 @@ export function useTranscriptViewport({ messages, sessionId }: {
     setHasLater(later);
   }, []);
 
+  const syncLayout = useCallback((el: HTMLDivElement) => {
+    const position = measureScroll(el);
+    const max = Math.max(0, position.height - position.viewport);
+    if (stickRef.current && !hasLaterRef.current && position.top !== max) {
+      el.scrollTop = max;
+      position.top = el.scrollTop;
+    }
+    lastScroll.current = position;
+    return max - position.top;
+  }, []);
+
   // Keep pinning while Markdown and images lay out across frames. Leaving the
   // bottom or reaching the end of an older history window stops the loop.
   const pinToBottom = useCallback((frames = 12) => {
@@ -31,19 +49,35 @@ export function useTranscriptViewport({ messages, sessionId }: {
     const attempt = () => {
       const el = scrollRef.current;
       if (!el || !stickRef.current || hasLaterRef.current) return;
-      el.scrollTop = el.scrollHeight;
+      syncLayout(el);
       if (--left > 0) requestAnimationFrame(attempt);
     };
     requestAnimationFrame(attempt);
-  }, []);
+  }, [syncLayout]);
+
+  function noteScrollInput(el: HTMLDivElement, forward: boolean) {
+    scrollIntent.current = { el, forward, until: performance.now() + SCROLL_INTENT_MS };
+  }
 
   function trackScrollPosition(el: HTMLDivElement) {
-    const away = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickRef.current = !hasLaterRef.current && away < FOLLOW_AWAY_PX;
-    setShowJumpLatest(away >= JUMP_AWAY_PX);
+    const before = lastScroll.current?.el === el ? lastScroll.current : undefined;
+    const now = measureScroll(el);
+    const away = now.height - now.top - now.viewport;
+    lastScroll.current = now;
+
+    // Scroll notifications can be delivered after a later render has moved the
+    // bottom. Only actual scrolling changes the reader's following preference.
+    const movement = before ? now.top - before.top : 0;
+    const sameSize = before?.height === now.height && before.viewport === now.viewport;
+    const input = scrollIntent.current;
+    const matchesInput = input?.el === el && input.until > performance.now() && input.forward === (movement > 0);
+    if (hasLaterRef.current) stickRef.current = false;
+    else if (movement && (sameSize || matchesInput)) stickRef.current = away < FOLLOW_AWAY_PX;
+    setShowJumpLatest(!stickRef.current && away >= JUMP_AWAY_PX);
   }
 
   function jumpToLatest() {
+    scrollIntent.current = undefined;
     stickRef.current = true;
     setShowJumpLatest(false);
     resetTranscriptWindowRef.current?.();
@@ -69,17 +103,20 @@ export function useTranscriptViewport({ messages, sessionId }: {
     const inner = innerRef.current;
     if (!el || !inner || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      const max = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (stickRef.current && !hasLaterRef.current && el.scrollTop !== max) el.scrollTop = max;
-      setShowJumpLatest(max - el.scrollTop >= JUMP_AWAY_PX);
+      const away = syncLayout(el);
+      setShowJumpLatest(!stickRef.current && away >= JUMP_AWAY_PX);
     });
     observer.observe(inner);
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [sessionId]);
+    return () => {
+      observer.disconnect();
+      lastScroll.current = undefined;
+      scrollIntent.current = undefined;
+    };
+  }, [sessionId, syncLayout]);
 
   return {
     scrollRef, innerRef, stickRef, resetTranscriptWindowRef, hasLater, showJumpLatest,
-    onWindowEndChange, trackScrollPosition, pinToBottom, jumpToLatest,
+    onWindowEndChange, noteScrollInput, trackScrollPosition, pinToBottom, jumpToLatest,
   };
 }

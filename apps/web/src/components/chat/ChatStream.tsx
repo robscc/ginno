@@ -237,7 +237,7 @@ export function ChatStream({
   useEffect(() => { onSocketLive?.(wsStatus === "live"); }, [onSocketLive, wsStatus]);
   const {
     scrollRef, innerRef, stickRef, resetTranscriptWindowRef, hasLater, showJumpLatest,
-    onWindowEndChange, trackScrollPosition, pinToBottom, jumpToLatest: jumpViewportToLatest,
+    onWindowEndChange, noteScrollInput, trackScrollPosition, pinToBottom, jumpToLatest: jumpViewportToLatest,
   } = useTranscriptViewport({ messages, sessionId });
   // Cmd+F 会话内搜索（session-find-bar-design）：索引=数据层全量，
   // 高亮=Highlight API painter，跳转复用转录的行键定位。
@@ -245,6 +245,10 @@ export function ChatStream({
 
   const transcriptTouchY = useRef<number | null>(null);
   const transcriptScrollInputRef = useRef<((forward?: boolean) => void) | null>(null);
+  function handleTranscriptScrollInput(el: HTMLDivElement, forward: boolean) {
+    noteScrollInput(el, forward);
+    transcriptScrollInputRef.current?.(forward);
+  }
   const fileRef = useRef<HTMLInputElement | null>(null);
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1060,7 +1064,7 @@ export function ChatStream({
           transcriptScrollInputRef.current?.();
         }}
         onWheel={(event) => {
-          if (event.deltaY && !event.ctrlKey) transcriptScrollInputRef.current?.(event.deltaY > 0);
+          if (event.deltaY && !event.ctrlKey) handleTranscriptScrollInput(event.currentTarget, event.deltaY > 0);
         }}
         onTouchStart={(event) => { transcriptTouchY.current = event.touches[0]?.clientY ?? null; }}
         onTouchMove={(event) => {
@@ -1068,14 +1072,14 @@ export function ChatStream({
           const current = event.touches[0]?.clientY ?? null;
           transcriptTouchY.current = current;
           if (previous !== null && current !== null && previous !== current) {
-            transcriptScrollInputRef.current?.(current < previous);
+            handleTranscriptScrollInput(event.currentTarget, current < previous);
           }
         }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget &&
               !(event.target instanceof HTMLElement && event.target.hasAttribute("data-find-row"))) return;
           if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
-            transcriptScrollInputRef.current?.(["ArrowDown", "PageDown", "End"].includes(event.key) ||
+            handleTranscriptScrollInput(event.currentTarget, ["ArrowDown", "PageDown", "End"].includes(event.key) ||
               (event.key === " " && !event.shiftKey));
           }
         }}
