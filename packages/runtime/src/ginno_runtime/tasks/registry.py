@@ -588,6 +588,12 @@ class TaskRegistry:
 
     def _emit_event(self, t: Task, kind: str, *, line: str = "", label: str = "") -> None:
         """把事件交给 inject 模块（reaper 的 asyncio 上下文里调用）。"""
+        try:
+            from ..delegated_chat.runtime import observe_task
+
+            observe_task(t.record, kind)
+        except Exception:  # noqa: BLE001 — feedback must not interfere with process tracking
+            _log.exception("task_feedback_failed task=%s kind=%s", t.record["id"], kind)
         if not t.record.get("notify"):
             return
         try:

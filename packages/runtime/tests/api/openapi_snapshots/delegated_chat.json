@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 15,
+  "endpoints": 16,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 14,
+  "paths": 15,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -81,6 +81,82 @@
      "replace_token"
     ],
     "title": "BindingConflict",
+    "type": "object"
+   },
+   "CalendarLookup": {
+    "additionalProperties": false,
+    "properties": {
+     "end": {
+      "format": "date-time",
+      "title": "End",
+      "type": "string"
+     },
+     "kind": {
+      "const": "calendar",
+      "title": "Kind",
+      "type": "string"
+     },
+     "start": {
+      "format": "date-time",
+      "title": "Start",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "start",
+     "end"
+    ],
+    "title": "CalendarLookup",
+    "type": "object"
+   },
+   "Command": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "approve",
+       "reject",
+       "answer",
+       "pin",
+       "retry",
+       "verify_done",
+       "verify_not_done"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "ref": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Ref"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     }
+    },
+    "required": [
+     "kind"
+    ],
+    "title": "Command",
     "type": "object"
    },
    "ConnectionTest": {
@@ -248,6 +324,16 @@
      "auto_reply": {
       "default": false,
       "title": "Auto Reply",
+      "type": "boolean"
+     },
+     "auto_start": {
+      "default": false,
+      "title": "Auto Start",
+      "type": "boolean"
+     },
+     "calendar_read": {
+      "default": false,
+      "title": "Calendar Read",
       "type": "boolean"
      },
      "contact_discovery": {
@@ -564,6 +650,16 @@
       ],
       "title": "Expires At"
      },
+     "feedback": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FeedbackPolicy"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "goal": {
       "minLength": 1,
       "title": "Goal",
@@ -578,7 +674,8 @@
       "default": "review",
       "enum": [
        "review",
-       "auto"
+       "auto",
+       "full_auto"
       ],
       "title": "Mode",
       "type": "string"
@@ -744,6 +841,296 @@
     "title": "Event",
     "type": "object"
    },
+   "Fact": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+     },
+     "next_step": {
+      "anyOf": [
+       {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Step"
+     },
+     "refs": {
+      "items": {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 4,
+      "minItems": 1,
+      "title": "Refs",
+      "type": "array"
+     },
+     "responsible": {
+      "anyOf": [
+       {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Responsible"
+     },
+     "status": {
+      "enum": [
+       "proposed",
+       "confirmed",
+       "withdrawn",
+       "delivered",
+       "pending"
+      ],
+      "title": "Status",
+      "type": "string"
+     },
+     "text": {
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "text",
+     "status",
+     "refs"
+    ],
+    "title": "Fact",
+    "type": "object"
+   },
+   "FeedbackAction": {
+    "additionalProperties": false,
+    "properties": {
+     "command": {
+      "$ref": "#/components/schemas/Command"
+     },
+     "project_slug": {
+      "minLength": 1,
+      "title": "Project Slug",
+      "type": "string"
+     },
+     "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+     },
+     "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project_slug",
+     "session_id",
+     "request_id",
+     "command"
+    ],
+    "title": "FeedbackAction",
+    "type": "object"
+   },
+   "FeedbackPolicy": {
+    "additionalProperties": false,
+    "properties": {
+     "adjust_plan": {
+      "default": false,
+      "title": "Adjust Plan",
+      "type": "boolean"
+     },
+     "calendar_read": {
+      "default": false,
+      "title": "Calendar Read",
+      "type": "boolean"
+     },
+     "report": {
+      "default": "all",
+      "enum": [
+       "all",
+       "decisions"
+      ],
+      "title": "Report",
+      "type": "string"
+     }
+    },
+    "title": "FeedbackPolicy",
+    "type": "object"
+   },
+   "FeedbackView": {
+    "additionalProperties": false,
+    "properties": {
+     "facts": {
+      "items": {
+       "$ref": "#/components/schemas/Fact"
+      },
+      "title": "Facts",
+      "type": "array"
+     },
+     "failed": {
+      "title": "Failed",
+      "type": "boolean"
+     },
+     "final": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Report"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "highlights": {
+      "items": {
+       "$ref": "#/components/schemas/Report"
+      },
+      "title": "Highlights",
+      "type": "array"
+     },
+     "latest": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Report"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "operations": {
+      "items": {
+       "$ref": "#/components/schemas/Operation"
+      },
+      "title": "Operations",
+      "type": "array"
+     },
+     "outcome": {
+      "anyOf": [
+       {
+        "enum": [
+         "achieved",
+         "partial",
+         "not_achieved"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Outcome"
+     },
+     "pending": {
+      "title": "Pending",
+      "type": "boolean"
+     },
+     "policy": {
+      "$ref": "#/components/schemas/FeedbackPolicy"
+     },
+     "question": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Report"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "receipts": {
+      "items": {
+       "$ref": "#/components/schemas/Report"
+      },
+      "title": "Receipts",
+      "type": "array"
+     }
+    },
+    "required": [
+     "policy",
+     "facts",
+     "latest",
+     "question",
+     "final",
+     "outcome",
+     "highlights",
+     "receipts",
+     "operations",
+     "pending",
+     "failed"
+    ],
+    "title": "FeedbackView",
+    "type": "object"
+   },
+   "FileLookup": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "const": "read_file",
+      "title": "Kind",
+      "type": "string"
+     },
+     "path": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "title": "Path",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "path"
+    ],
+    "title": "FileLookup",
+    "type": "object"
+   },
+   "GoalChange": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "pause_goal",
+       "resume_goal",
+       "change_goal"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     }
+    },
+    "required": [
+     "kind"
+    ],
+    "title": "GoalChange",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -862,7 +1249,8 @@
        "resume",
        "end",
        "set_mode",
-       "verify_delivery"
+       "verify_delivery",
+       "authorize_automatic"
       ],
       "title": "Action",
       "type": "string"
@@ -896,7 +1284,8 @@
        {
         "enum": [
          "review",
-         "auto"
+         "auto",
+         "full_auto"
         ],
         "type": "string"
        },
@@ -1047,6 +1436,144 @@
     "title": "MandateAction",
     "type": "object"
    },
+   "MandateChange": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "pause_mandate",
+       "resume_mandate",
+       "end_mandate",
+       "guide"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     }
+    },
+    "required": [
+     "kind"
+    ],
+    "title": "MandateChange",
+    "type": "object"
+   },
+   "Operation": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "discriminator": {
+       "mapping": {
+        "calendar": "#/components/schemas/CalendarLookup",
+        "change_goal": "#/components/schemas/GoalChange",
+        "change_item": "#/components/schemas/PlanChange",
+        "end_mandate": "#/components/schemas/MandateChange",
+        "guide": "#/components/schemas/MandateChange",
+        "pause_goal": "#/components/schemas/GoalChange",
+        "pause_item": "#/components/schemas/PlanChange",
+        "pause_mandate": "#/components/schemas/MandateChange",
+        "prioritize_item": "#/components/schemas/PlanChange",
+        "read_file": "#/components/schemas/FileLookup",
+        "resume_goal": "#/components/schemas/GoalChange",
+        "resume_item": "#/components/schemas/PlanChange",
+        "resume_mandate": "#/components/schemas/MandateChange",
+        "stop_task": "#/components/schemas/TaskChange"
+       },
+       "propertyName": "kind"
+      },
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/CalendarLookup"
+       },
+       {
+        "$ref": "#/components/schemas/FileLookup"
+       },
+       {
+        "$ref": "#/components/schemas/MandateChange"
+       },
+       {
+        "$ref": "#/components/schemas/GoalChange"
+       },
+       {
+        "$ref": "#/components/schemas/PlanChange"
+       },
+       {
+        "$ref": "#/components/schemas/TaskChange"
+       }
+      ],
+      "title": "Action"
+     },
+     "before": {
+      "title": "Before",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "observed": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Observed"
+     },
+     "reason": {
+      "title": "Reason",
+      "type": "string"
+     },
+     "result": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Result"
+     },
+     "state": {
+      "enum": [
+       "awaiting_owner",
+       "queued",
+       "running",
+       "done",
+       "failed",
+       "stale",
+       "denied",
+       "unknown"
+      ],
+      "title": "State",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "action",
+     "state",
+     "before",
+     "reason"
+    ],
+    "title": "Operation",
+    "type": "object"
+   },
    "PendingDelivery": {
     "properties": {
      "send_key": {
@@ -1063,6 +1590,53 @@
      "text"
     ],
     "title": "PendingDelivery",
+    "type": "object"
+   },
+   "PlanChange": {
+    "additionalProperties": false,
+    "properties": {
+     "item_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Item Id",
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "pause_item",
+       "resume_item",
+       "prioritize_item",
+       "change_item"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "plan_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Plan Id",
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     }
+    },
+    "required": [
+     "kind",
+     "plan_id",
+     "item_id"
+    ],
+    "title": "PlanChange",
     "type": "object"
    },
    "Profile": {
@@ -1102,6 +1676,37 @@
     "title": "Profile",
     "type": "object"
    },
+   "Report": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "number"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "refs": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Refs",
+      "type": "array"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "text"
+    ],
+    "title": "Report",
+    "type": "object"
+   },
    "Snapshot": {
     "additionalProperties": false,
     "properties": {
@@ -1120,9 +1725,19 @@
       ],
       "title": "Active Turn Id"
      },
+     "automatic_authorized": {
+      "default": false,
+      "title": "Automatic Authorized",
+      "type": "boolean"
+     },
      "binding_ref": {
       "title": "Binding Ref",
       "type": "string"
+     },
+     "can_authorize_automatic": {
+      "default": false,
+      "title": "Can Authorize Automatic",
+      "type": "boolean"
      },
      "draft": {
       "anyOf": [
@@ -1153,6 +1768,16 @@
       ],
       "title": "Expires At"
      },
+     "feedback": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FeedbackView"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "goal": {
       "title": "Goal",
       "type": "string"
@@ -1168,7 +1793,8 @@
      "mode": {
       "enum": [
        "review",
-       "auto"
+       "auto",
+       "full_auto"
       ],
       "title": "Mode",
       "type": "string"
@@ -1325,6 +1951,28 @@
      "pending_delivery"
     ],
     "title": "Snapshot",
+    "type": "object"
+   },
+   "TaskChange": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "const": "stop_task",
+      "title": "Kind",
+      "type": "string"
+     },
+     "task_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "task_id"
+    ],
+    "title": "TaskChange",
     "type": "object"
    },
    "UpdateConnector": {
@@ -2286,6 +2934,55 @@
       }
      },
      "502": {}
+    }
+   }
+  },
+  "/api/delegated-chat/{mandate_id}/feedback": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "mandate_id",
+      "required": true,
+      "schema": {
+       "title": "Mandate Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FeedbackAction"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Snapshot"
+        }
+       }
+      }
+     },
+     "400": {},
+     "403": {},
+     "404": {},
+     "409": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
     }
    }
   }

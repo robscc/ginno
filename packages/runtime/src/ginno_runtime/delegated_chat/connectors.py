@@ -76,6 +76,9 @@ def _private_json(path: Path, value: dict) -> None:
 def _write_record(directory: Path, record: _Record) -> None:
     document = record.model_dump()
     # Keep records for fixed plugins readable by the previous runtime.
+    for name in ("auto_start", "calendar_read"):
+        if not document["manifest"][name]:
+            document["manifest"].pop(name)
     if not record.manifest.contact_discovery:
         document["manifest"].pop("contact_discovery", None)
     for field in document["manifest"]["fields"]:
@@ -108,7 +111,8 @@ def _launch(record: _Record, entry: Path, workdir: Path, action: str) -> _Instan
     return _Instance(record.instance_id or f"probe:{record.manifest.id}", argv,
                      workdir=workdir, entry=entry, entry_digest=record.digest, managed_auto=record.mode == "auto",
                      binding_ref=None if record.manifest.contact_discovery else record.binding_ref,
-                     managed_contact_discovery=record.manifest.contact_discovery)
+                     managed_contact_discovery=record.manifest.contact_discovery,
+                     managed_auto_start=record.manifest.auto_start, managed_calendar_read=record.manifest.calendar_read)
 
 
 async def _no_events(_instance_id: str, _event: dict) -> None:
@@ -121,10 +125,18 @@ async def _protocol_probe(record: _Record, entry: Path, workdir: Path) -> None:
         await _hello(connection, 10.0)
         if bool(connection.capabilities.get("auto_reply_cursor")) != record.manifest.auto_reply:
             raise ConnectorError("INCONSISTENT_AUTO_CAPABILITY")
+        _check_new_capabilities(record, connection.capabilities)
         if record.manifest.contact_discovery and not connection.capabilities.get("contact_discovery"):
             raise ConnectorError("INCONSISTENT_DISCOVERY_CAPABILITY")
     finally:
         await connection.close()
+
+
+def _check_new_capabilities(record: _Record, capabilities: dict) -> None:
+    for capability, enabled in (("auto_start_cursor", record.manifest.auto_start),
+                                ("calendar_read", record.manifest.calendar_read)):
+        if enabled != bool(capabilities.get(capability)):
+            raise ShimError("INCOMPATIBLE_VERSION")
 
 
 def _resolved_values(manifest: ConnectorManifest, values: dict, reported: object) -> dict[str, str]:
@@ -147,6 +159,7 @@ async def _connection_test(record: _Record, entry: Path, workdir: Path,
     try:
         connection = await _connect(_launch(record, entry, workdir, "check"), _no_events, workdir)
         await _hello(connection, 10.0)
+        _check_new_capabilities(record, connection.capabilities)
         if record.mode == "auto" and not connection.capabilities.get("auto_reply_cursor"):
             raise ShimError("UNSUPPORTED")
         payload = await connection.request("bindings.list", {}, _CHECK_TIMEOUT)

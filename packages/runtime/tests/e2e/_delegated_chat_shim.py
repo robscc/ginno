@@ -17,6 +17,7 @@ def main():
     cached_recent = Path(sys.argv[1]).with_suffix(".cached-recent")
     unknown = sys.argv[2] == "unknown"
     discovery = sys.argv[2] == "contacts"
+    full_auto = sys.argv[2] == "full_auto"
     selected = None
     contacts = {
         "recent": {"contact_ref": "recent", "peer_label": "陈小雨", "account_label": "演示账号", "detail": "2026-12-04 10:00:00"},
@@ -55,12 +56,17 @@ def main():
         events = []
         try:
             if method == "send.submit":
+                if full_auto and params.get("auto_start_cursor") != shim.sent_cursor:
+                    raise ProtocolError("STALE_DRAFT", "Automatic delivery requires the current cursor")
                 with shim.db:
                     shim.db.execute("INSERT INTO submits(send_key,binding_ref,text) VALUES (?,?,?)",
                                     (params["send_key"], params["binding_ref"], params["text"]))
             if discovery and reauthorization.exists() and method in ("contacts.list", "contacts.bind"):
                 raise ProtocolError("AUTH_REQUIRED", "Reauthorize the test account")
-            if discovery and method == "contacts.authorize":
+            if full_auto and method == "calendar.self_busy":
+                assert params["binding_ref"] == BINDING and params["start"] < params["end"]
+                result = {"availability": "free"}
+            elif discovery and method == "contacts.authorize":
                 if not reauthorization.exists():
                     raise ProtocolError("UNSUPPORTED", "No authorization pending")
                 reauthorization.unlink()
@@ -91,6 +97,8 @@ def main():
                 result = {**result, "capabilities": dict(CAPS, contact_discovery=True, contact_authorization=True, requires_confirmation=True)}
             if unknown and method == "hello":
                 result = {**result, "capabilities": dict(CAPS, send_lookup=False, send_idempotency=False)}
+            if full_auto and method == "hello":
+                result = {**result, "capabilities": dict(CAPS, requires_confirmation=True, auto_start_cursor=True, calendar_read=True)}
             if method == "sync.ack":
                 with shim.db:
                     shim.db.execute("INSERT OR IGNORE INTO acks VALUES (?)", (result["acked"],))

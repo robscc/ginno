@@ -19,7 +19,8 @@ MAX_FRAME_BYTES = 256 * 1024
 _EXIT_GRACE = 0.5
 _CAPABILITIES = ("typing", "replay", "send_lookup", "send_idempotency", "self_events")
 _OPTIONAL_CAPABILITIES = (
-    "requires_confirmation", "auto_reply_cursor", "contact_discovery", "contact_authorization", "account_login",
+    "requires_confirmation", "auto_reply_cursor", "auto_start_cursor", "calendar_read",
+    "contact_discovery", "contact_authorization", "account_login",
 )
 _CONTACT_TIMEOUT = 30.0
 _CONTACT_AUTHORIZATION_TIMEOUT = 615.0
@@ -107,6 +108,8 @@ class _Instance:
     managed_auto: bool | None = None
     binding_ref: str | None = None
     managed_contact_discovery: bool = False
+    managed_auto_start: bool = False
+    managed_calendar_read: bool = False
     first_attempt: asyncio.Event = field(default_factory=asyncio.Event)
     connection: "_Connection | None" = None
     supervisor: asyncio.Task | None = None
@@ -565,7 +568,7 @@ class ShimPool:
         """Send exactly one request on the current connection. No implicit retry."""
         if not _nonempty(method) or method == "hello" or not isinstance(params, dict):
             raise ShimError("INVALID_ARGUMENT")
-        if (method.startswith(("sync.", "send.")) and not _nonempty(params.get("binding_ref"))) or (
+        if (method.startswith(("sync.", "send.", "calendar.")) and not _nonempty(params.get("binding_ref"))) or (
             "instance_id" in params and params["instance_id"] != instance_id
         ):
             raise ShimError("INVALID_ARGUMENT")
@@ -573,7 +576,7 @@ class ShimPool:
         if instance is None or instance.connection is None:
             raise ShimError("NOT_READY")
         connection = instance.connection
-        if (instance.binding_ref is not None and method.startswith(("sync.", "send."))
+        if (instance.binding_ref is not None and method.startswith(("sync.", "send.", "calendar."))
                 and params["binding_ref"] != instance.binding_ref):
             raise ShimError("UNKNOWN_BINDING")
         if method.startswith("contacts."):
@@ -585,14 +588,22 @@ class ShimPool:
             return await connection.request(method, params, timeout)
         if method == "bindings.list" and connection.capabilities.get("contact_discovery"):
             return await connection.request(method, params, _CONTACT_TIMEOUT)
-        if method == "send.submit":
-            automatic = "auto_reply_cursor" in params
-            if automatic and not connection.capabilities.get("auto_reply_cursor"):
+        if method == "calendar.self_busy":
+            if not connection.capabilities.get("calendar_read"):
                 raise ShimError("UNSUPPORTED")
-            if instance.managed_auto is not None:
-                cursor = "auto_reply_cursor" if automatic else "approved_cursor"
-                if not _cursor(params.get(cursor)) or (automatic and "approved_cursor" in params):
+            return await connection.request(method, params, _CONTACT_TIMEOUT)
+        if method == "send.submit":
+            cursor_fields = [key for key in ("approved_cursor", "auto_reply_cursor", "auto_start_cursor") if key in params]
+            if len(cursor_fields) > 1:
+                raise ShimError("INVALID_ARGUMENT")
+            if cursor_fields:
+                cursor = cursor_fields[0]
+                if cursor != "approved_cursor" and not connection.capabilities.get(cursor):
+                    raise ShimError("UNSUPPORTED")
+                if not _cursor(params[cursor]):
                     raise ShimError("INVALID_ARGUMENT")
+            elif instance.managed_auto is not None:
+                raise ShimError("INVALID_ARGUMENT")
         if method == "send.lookup" and not connection.capabilities["send_lookup"]:
             raise ShimError("UNSUPPORTED")
         return await connection.request(method, params, self._timeout)
@@ -615,6 +626,10 @@ class ShimPool:
                 if instance.managed_auto is not None:
                     if not instance.managed_auto:
                         connection.capabilities.pop("auto_reply_cursor", None)
+                    for capability, enabled in (("auto_start_cursor", instance.managed_auto_start),
+                                                ("calendar_read", instance.managed_calendar_read)):
+                        if enabled != bool(connection.capabilities.get(capability)):
+                            raise ShimError("INCOMPATIBLE_VERSION")
                     connection.capabilities["requires_confirmation"] = True
                     connection.capabilities.pop("contact_authorization", None)
                     if not instance.managed_contact_discovery:

@@ -57,8 +57,9 @@ function Process({ events, byRef, showEmpty = false }: {
   </details>;
 }
 
-export function DelegatedTimeline({ snapshot, candidate, onQuote }: {
+export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending }: {
   snapshot: DelegatedSnapshot; candidate?: ReactNode; onQuote: (address: DelegatedAddress) => void;
+  onPin?: (seq: number) => void; pending?: boolean;
 }) {
   const t = useTranslations("delegatedChat");
   const active = snapshot.phase === "preparing" || snapshot.phase === "running";
@@ -82,10 +83,16 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote }: {
             </p>
             <p className={`${plain} mt-0.5 text-sm text-txt`}>{event.text}</p>
             {ai && <Process events={replies.get(event.seq) ?? []} byRef={byRef} showEmpty />}
-            <button type="button" className="mt-1 text-xs text-violet hover:underline" onClick={() => {
-              const source = delegatedSource(snapshot, event.seq);
-              if (source) onQuote(source);
-            }}>{t("quoteToSession")}</button>
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+              <button type="button" className="text-xs text-violet hover:underline" onClick={() => {
+                const source = delegatedSource(snapshot, event.seq);
+                if (source) onQuote(source);
+              }}>{t("quoteToSession")}</button>
+              {onPin && <button type="button" className="text-xs text-violet hover:underline disabled:text-muted"
+                disabled={pending || snapshot.feedback?.highlights.some((report) => report.refs.includes(String(event.seq)))}
+                onClick={() => onPin(event.seq)}>{t(snapshot.feedback?.highlights.some((report) => report.refs.includes(String(event.seq)))
+                  ? "feedback.pinned" : "feedback.pin")}</button>}
+            </div>
           </li>;
         })}
         {(candidate || active) && <li className={assistant} data-delegated-bubble="candidate">

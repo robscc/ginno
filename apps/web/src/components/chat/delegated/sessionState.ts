@@ -1,6 +1,7 @@
 import {
-  createDelegatedChat, delegatedBindingConflict, getDelegatedChat, listDelegatedChats, updateDelegatedChat,
-  type CreateDelegatedChat, type DelegatedAction, type DelegatedBindingConflict, type DelegatedHost, type DelegatedSnapshot,
+  createDelegatedChat, delegatedBindingConflict, getDelegatedChat, listDelegatedChats, updateDelegatedChat, updateDelegatedFeedback,
+  type CreateDelegatedChat, type DelegatedAction, type DelegatedBindingConflict, type DelegatedFeedbackCommand,
+  type DelegatedHost, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 
 import { hasRevokedDraft } from "./timeline";
@@ -21,7 +22,10 @@ export function delegatedEnded(snapshot: DelegatedSnapshot) {
 }
 
 export function delegatedAttention(snapshot: DelegatedSnapshot) {
-  return !!snapshot.pending_delivery || ["ready", "review", "decision", "unknown", "error"].includes(snapshot.phase);
+  const report = snapshot.feedback;
+  return !!(snapshot.pending_delivery || report?.question || report?.failed
+    || report?.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown"))
+    || ["ready", "review", "decision", "unknown", "error"].includes(snapshot.phase);
 }
 
 export function canGuideFromSession(snapshot: DelegatedSnapshot) {
@@ -36,6 +40,7 @@ function cursor(snapshot: DelegatedSnapshot) {
 export function exactDraftAction(action: "start" | "approve", snapshot: DelegatedSnapshot) {
   const draft = snapshot.draft;
   if (snapshot.wait_reason === "receipt" || !draft || draft.revision !== snapshot.revision || draft.approved) return;
+  if (snapshot.mode === "full_auto" && (action === "start" || snapshot.phase !== "review")) return;
   if (action === "start" ? snapshot.phase !== "ready" : !["review", "settling"].includes(snapshot.phase)) return;
   return { action, draft_id: draft.id, text: draft.text, ...(draft.parts ? { parts: draft.parts } : {}) };
 }
@@ -151,6 +156,11 @@ export class DelegatedSessionState {
   create(data: CreateDelegatedChat) {
     if (this.state.pending) return;
     return this.mutate((requestId) => this.api.createDelegatedChat(this.host, data, requestId));
+  }
+
+  reportAction(snapshot: DelegatedSnapshot, command: DelegatedFeedbackCommand) {
+    if (this.state.pending || !this.entries.has(snapshot.id)) return;
+    return this.mutate((requestId) => updateDelegatedFeedback(this.host, snapshot, command, requestId), snapshot.id);
   }
 
   act(snapshot: DelegatedSnapshot, command: DelegatedAction) {

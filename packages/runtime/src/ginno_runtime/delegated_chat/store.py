@@ -54,6 +54,12 @@ class DelegatedChatStore:
                 send_key TEXT PRIMARY KEY, mandate TEXT NOT NULL, value TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS mandate_outbox ON outbox(mandate);
+            CREATE TABLE IF NOT EXISTS feedback_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE,
+                mandate TEXT NOT NULL, state TEXT NOT NULL, value TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS feedback_mandate ON feedback_events(mandate, seq);
+            CREATE INDEX IF NOT EXISTS feedback_pending ON feedback_events(state, seq);
         """)
 
     @contextmanager
@@ -104,13 +110,37 @@ class DelegatedChatStore:
         return [json.loads(row[0]) for row in rows]
 
     def event(self, mandate, kind, text, **details):
-        self.db.execute("INSERT INTO events(mandate, value) VALUES (?, ?)",
-                        (mandate, _encode({"kind": kind, "text": text, **details})))
+        return self.db.execute("INSERT INTO events(mandate, value) VALUES (?, ?)",
+                               (mandate, _encode({"kind": kind, "text": text, **details}))).lastrowid
 
     def events(self, mandate, after=0):
         rows = self.db.execute("SELECT seq, value FROM events WHERE mandate=? AND seq>? ORDER BY seq",
                                (mandate, after))
         return [{"seq": seq, **json.loads(value)} for seq, value in rows]
+
+    def add_feedback(self, mandate, key, value, state="pending"):
+        return self.db.execute("INSERT OR IGNORE INTO feedback_events(key, mandate, state, value) VALUES (?, ?, ?, ?)",
+                               (key, mandate, state, _encode(value))).rowcount == 1
+
+    def update_feedback(self, key, state, value):
+        self.db.execute("UPDATE feedback_events SET state=?, value=? WHERE key=?", (state, _encode(value), key))
+
+    def feedback(self, mandate, *, states=None, limit=50, reverse=False):
+        condition = " AND state IN (" + ",".join("?" for _ in states) + ")" if states else ""
+        order = "DESC" if reverse else "ASC"
+        rows = self.db.execute(
+            f"SELECT key, state, value FROM feedback_events WHERE mandate=?{condition} ORDER BY seq {order} LIMIT ?",
+            (mandate, *(states or ()), limit),
+        )
+        return [{**json.loads(value), "id": key, "state": state} for key, state, value in rows]
+
+    def feedback_event(self, mandate, key):
+        row = self.db.execute("SELECT state, value FROM feedback_events WHERE mandate=? AND key=?", (mandate, key)).fetchone()
+        return {**json.loads(row[1]), "id": key, "state": row[0]} if row else None
+
+    def pending_feedback(self):
+        return [row[0] for row in self.db.execute(
+            "SELECT DISTINCT mandate FROM feedback_events WHERE state IN ('pending', 'queued', 'running')")]
 
     def record_frame(self, state, frame):
         self.db.execute(

@@ -24,13 +24,15 @@ from ..delegated_chat.connector_contract import (
 )
 from ..delegated_chat.connector_git import ConnectorError
 from ..delegated_chat.coordinator import MAX_DRAFT_PARTS, DelegatedBindingInUse
+from ..delegated_chat.feedback_contract import Command as FeedbackCommand
+from ..delegated_chat.feedback_contract import FeedbackPolicy, FeedbackView
 from ..delegated_chat.shim import ShimError
 
 if TYPE_CHECKING:
     from ..delegated_chat.shim import ShimPool
 
 Text = Annotated[str, StringConstraints(min_length=1)]
-Mode = Literal["review", "auto"]
+Mode = Literal["review", "auto", "full_auto"]
 Parts = Annotated[list[Text], Field(min_length=1, max_length=MAX_DRAFT_PARTS)]
 
 
@@ -106,6 +108,11 @@ class CreateMandate(_Mutation):
     resources: list[Text] = Field(default_factory=list)
     expires_at: AwareDatetime | None = None
     replace_token: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+    feedback: FeedbackPolicy | None = None
+
+
+class FeedbackAction(_Mutation):
+    command: FeedbackCommand
 
 
 class BindingConflict(BaseModel):
@@ -118,7 +125,7 @@ class BindingConflict(BaseModel):
 class MandateAction(_Mutation):
     action: Literal[
         "start", "approve", "guide", "guide_from_session", "edit", "regenerate", "set_profile", "preview",
-        "distill", "take_over", "resume", "end", "set_mode", "verify_delivery",
+        "distill", "take_over", "resume", "end", "set_mode", "verify_delivery", "authorize_automatic",
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
@@ -186,6 +193,9 @@ class Snapshot(_Host):
     pending_delivery: PendingDelivery | None
     active_turn_id: str | None = None
     requires_confirmation: bool = False
+    can_authorize_automatic: bool = False
+    automatic_authorized: bool = False
+    feedback: FeedbackView | None = None
 
 
 class _Mandates(BaseModel):
@@ -404,3 +414,13 @@ async def mandate_action(mandate_id: str, body: MandateAction):
     if body.action in ("start", "approve", "edit") and (body.expected_revision is None or not body.draft_id):
         raise HTTPException(400, "The current revision and draft_id are required")
     return await _call(_service("Mandate not found").action(mandate_id, **body.model_dump(mode="json")))
+
+
+@router.post("/{mandate_id}/feedback", response_model=Snapshot, responses={
+    400: {"description": "Invalid feedback action"}, 404: {"description": "Mandate not found"},
+    409: {"description": "Feedback has changed"},
+})
+async def mandate_feedback(mandate_id: str, body: FeedbackAction):
+    _owner(body.project_slug, body.session_id)
+    return await _call(_service("Mandate not found").feedback_action(mandate_id,
+        project_slug=body.project_slug, session_id=body.session_id, request_id=body.request_id, command=body.command))

@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,10 +47,28 @@ class ControlledModel:
                 link = re.search(r"\[delegated-source\]\(([^)]+)\)", user)
                 return {"content": f"建议改约 15:00。 [查看原话]({link[1]})"}
             return {"content": HISTORY}
+        if isinstance(data, dict) and "new_observations" in data:
+            rows = data["new_observations"]
+            peer = next((row for row in rows if row["kind"] == "incoming"), None)
+            if peer and peer["text"] == "Could we do 5 pm instead?":
+                return {"content": json.dumps({"reason": "Peer proposed a new time", "facts": [{"key": "time", "status": "proposed",
+                    "text": "5 pm proposed by the recipient", "refs": [peer["ref"]]}], "actions": [{"kind": "calendar",
+                    "start": "2026-12-11T17:00:00+08:00", "end": "2026-12-11T17:30:00+08:00"}]})}
+            if any((row.get("observed") or {}).get("availability") == "free" for row in rows):
+                return {"content": json.dumps({"reason": "Calendar is free", "question": "Should we agree to 5 pm?"})}
+            if data["mandate"]["terminal"]:
+                return {"content": json.dumps({"reason": "Time and link were confirmed", "outcome": "achieved"})}
+            return {"content": json.dumps({"reason": "Await the next reply"})}
         if not isinstance(data, dict) or "incoming" not in data:
             return {"content": HISTORY}
         self.inputs.append(data)
         incoming = data["incoming"]
+        if any(record["text"] == "5 pm confirmed, here is the link" for record in incoming):
+            return {"content": json.dumps({"action": "finish", "summary": "5 pm confirmed and meeting link received"})}
+        if any(record["text"] == "Could we do 5 pm instead?" for record in incoming):
+            if "Accept 5 pm" in data.get("private_guidance", []):
+                return {"content": json.dumps({"action": "reply", "text": "5 pm works. Please send the link."})}
+            return {"content": json.dumps({"action": "wait"})}
         if data.get("owner_requested_followup"):
             return {"content": json.dumps({"action": "reply", "text": "方便改到 15:00 吗？"})}
         if data["opening"]:
@@ -590,4 +609,52 @@ def test_session_delegation_quote_and_private_guidance_from_a_separate_window(de
     expect(panel.get_by_text("方便改到 15:00 吗？", exact=True)).to_be_visible()
     expect(reply.get_by_role("button", name="View chat with 王宁")).to_be_visible()
     expect(independent.get_by_role("heading", name="Chat with 王宁")).to_be_visible()
+    assert len(submits(app)) == 2
+
+
+@pytest.mark.parametrize("delegated_app", [(False, "full_auto")], indirect=True)
+def test_automatic_delegation_reassesses_calendar_and_returns_result(delegated_app):
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    page = app.page
+    start_session(app)
+    form = open_creation(page)
+    form.get_by_label("Contact and sending account").select_option(label="王宁 · 演示账号 · mock")
+    form.get_by_label("Goal and completion criteria").fill("Confirm the review time and meeting link")
+    form.get_by_label("What Ginno may discuss or promise").fill("Only scheduling. Ask me for a different time.")
+    form.get_by_label("Sending mode").select_option("full_auto")
+    form.locator('input[type="datetime-local"]').fill((datetime.now() + timedelta(hours=5)).isoformat(timespec="minutes"))
+    form.get_by_role("checkbox", name="Allow a free/busy check for this DingTalk account").check()
+    with page.expect_response(lambda response: response.url.endswith(BASE) and response.request.method == "POST") as created:
+        form.get_by_role("button", name="Review automatic authorization").click()
+    assert created.value.ok, created.value.text()
+    mandate_id = created.value.json()["id"]
+    panel = page.get_by_role("complementary", name="Chat with 王宁")
+    expect(panel.get_by_role("heading", name="Authorize this automatic delegation")).to_be_visible()
+    assert submits(app) == []
+    action(app, panel.get_by_role("button", name="Authorize and start"), "authorize_automatic")
+    wait_state(app, lambda row: row["phase"] == "waiting" and any(event["kind"] == "outgoing" for event in row["events"]), mandate_id)
+    assert [row[2] for row in submits(app)] == [OPENING]
+    _db(app, "INSERT INTO events(event_id,name,data) VALUES (?, 'message', ?)",
+        ("reschedule", json.dumps({"author": "peer", "text": "Could we do 5 pm instead?"})))
+    ready = wait_state(app, lambda row: (row["feedback"] or {}).get("question") is not None, mandate_id)
+    assert ready["feedback"]["question"]["text"] == "Should we agree to 5 pm?"
+    panel.get_by_role("button", name="Return to the session report").click()
+    report = page.get_by_role("region", name="Delegation report · 王宁")
+    expect(report.get_by_text("Should we agree to 5 pm?", exact=True)).to_be_visible(timeout=12000)
+    expect(report.get_by_text("5 pm proposed by the recipient", exact=False)).to_be_visible()
+    assert len(submits(app)) == 1
+    report.get_by_role("textbox", name="Your decision").fill("Accept 5 pm")
+    report.get_by_role("button", name="Send decision for assessment").click()
+    wait_state(app, lambda row: any(event["kind"] == "outgoing" and "5 pm works" in event["text"] for event in row["events"]), mandate_id)
+    _db(app, "INSERT INTO events(event_id,name,data) VALUES (?, 'message', ?)",
+        ("confirmed", json.dumps({"author": "peer", "text": "5 pm confirmed, here is the link"})))
+    expect(report.get_by_text("Goal achieved", exact=True)).to_be_visible(timeout=12000)
+    expect(report.get_by_text("5 pm confirmed and meeting link received", exact=True)).to_be_visible()
+    report.get_by_role("button", name="Source 1 ↗").first.click()
+    expect(panel.locator('[data-delegated-source="result"]')).to_be_focused()
+    page.reload()
+    wait_for_session_socket(page, app.sid, require_turn_state=True)
+    expect(report.get_by_text("Goal achieved", exact=True)).to_be_visible(timeout=12000)
     assert len(submits(app)) == 2

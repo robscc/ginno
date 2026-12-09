@@ -25,7 +25,7 @@ Git 仓库根目录提供 `ginno-connector.json`。提交内的 `entry` 指向�
 }
 ```
 
-`auto_reply`、`contact_discovery` 和字段的 `secret`、`auto_fill` 默认 `false`，`required` 默认 `true`，`fields` 默认 `[]`。字段值为最多 4096 字符的字符串。渠道特有的 ID、凭据和权限校验由插件执行。
+`auto_reply`、`auto_start`、`calendar_read`、`contact_discovery` 和字段的 `secret`、`auto_fill` 默认 `false`，`required` 默认 `true`，`fields` 默认 `[]`。字段值为最多 4096 字符的字符串。渠道特有的 ID、凭据和权限校验由插件执行。
 
 可选的公开账号字段支持 `"auto_fill": true`。当这些字段留空时，检查模式在 `bindings.list` 的结果中用 `resolved_values` 返回已核对的值。这个对象只包含留空的 `auto_fill` 字段，各值都需非空。宿主保存该次核对得到的值，并传给正式运行模式。账号之后按保存的值执行。明确填写的账号字段优先。
 
@@ -37,7 +37,7 @@ Ginno 以 `python -I -S -B <pinned-entry>` 启动插件，追加以下三种模�
 
 | 模式 | 启动参数 | 必须实现的行为 |
 |---|---|---|
-| 安装协议探测 | `--ginno-probe` | 只回复 `hello`。无需凭据或网络，无远端操作。`auto_reply_cursor` 和 `contact_discovery` 按清单声明。 |
+| 安装协议探测 | `--ginno-probe` | 只回复 `hello`。无需凭据或网络，无远端操作。`auto_reply_cursor`、`auto_start_cursor`、`calendar_read` 和 `contact_discovery` 按清单声明。 |
 | 只读连接测试 | `--ginno-check --config <path> --secrets <path> --data-dir <path>` | `hello` 后用 `bindings.list` 核对授权账号。固定模式返回唯一单聊，由 `sync.head` 检查其历史；发现模式用 `contacts.list` 检查最近单聊。检查模式拒绝订阅、ACK、选人绑定、授权跳转和发信。 |
 | 浏览器授权 | `--ginno-authorize --config <path> --secrets <path> --data-dir <path>` | 支持账号登录的插件实现。`hello` 声明 `account_login=true`，之后接受一次 `account.login {}`。只在收到请求时调用渠道的官方登录流程，成功后返回 `authorized=true` 和已核对的 `resolved_values`。 |
 | 正式运行 | `--ginno-run --config <path> --secrets <path> --data-dir <path>` | 实现 v1 协议。固定模式保持配置时的唯一 `binding_ref`。发现模式返回所有已核对并保存在本机的绑定。台账、游标和去重键持久化到 `--data-dir`。 |
@@ -46,7 +46,9 @@ Ginno 以 `python -I -S -B <pinned-entry>` 启动插件，追加以下三种模�
 
 支持浏览器授权的插件在检查模式的 `hello` 中声明 `account_login=true`。检查模式仍只读，`AUTH_REQUIRED` 会由宿主映射为 `LOCAL_LOGIN_REQUIRED`。桌面点击「测试连接」后可进入同一账号的官方登录，登录完成后按核对过的账号自动重测。安装、更新和保存流程沿用独立的只读检查。
 
-在检查和运行模式，`auto_reply_cursor=true` 仅用于已经配置 `mode=auto` 且渠道人机授权有效的绑定。第一条外发始终需要用户确认。常规确认和 auto 模式下由用户确认的发送均带 `approved_cursor`。启用 auto 的后续自动发信带 `auto_reply_cursor`，每次请求只能含一个游标字段。插件在写渠道前重新核对账号、单聊、最新持久游标和连续 ACK。以 `send_key` 查证未知投递，宿主不会重提未知的自动发送。
+在检查和运行模式，`auto_reply_cursor=true` 仅用于已经配置 `mode=auto` 且渠道人机授权有效的绑定。旧的后续自动发送模式需要用户批准首句。常规确认和 auto 模式下由用户确认的发送均带 `approved_cursor`。启用 auto 的后续自动发信带 `auto_reply_cursor`，每次请求只能含一个游标字段。插件在写渠道前重新核对账号、单聊、最新持久游标和连续 ACK。以 `send_key` 查证未知投递，宿主不会重提未知的自动发送。
+
+独立的 `auto_start` 清单项对应 `auto_start_cursor`。新版宿主只在用户于原会话明确授权当前 `full_auto` 委托、接收游标匹配且授权未到期时才提供该字段。`auto_start_cursor`、`auto_reply_cursor`、`approved_cursor` 互斥。回执未知沿用原发送键核实。`calendar_read` 对应同一绑定账号的 `calendar.self_busy {binding_ref,start,end}`，只返回已核对的忙闲状态。
 
 ### 安装与本地存储
 

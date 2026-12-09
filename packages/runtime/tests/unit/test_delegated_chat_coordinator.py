@@ -1241,3 +1241,182 @@ async def test_session_guidance_can_request_a_followup_but_always_needs_review(r
         await phase(service, waiting, "waiting")
         assert [sent["text"] for sent in shim.sent] == ["首句", "方便改约 15:00 吗？"]
         assert not service.store.get(waiting["id"])["owner_requested_followup"]
+
+
+async def test_full_auto_waits_for_grant_then_dispatches_split_opening(runtime):
+    from ginno_runtime.delegated_chat.feedback import Feedback
+
+    running, clock, shim, driver, _ = runtime
+    shim.caps.update(auto_start_cursor=True, requires_confirmation=True)
+
+    async def assess(_):
+        return {"reason": "等待对方确认"}
+
+    async def draft(context, refresh, emit):
+        return candidate(await refresh(), parts=["第一条", "第二条"])
+
+    driver.runner = draft
+    async with running(feedback_factory=lambda service: Feedback(service, assess)) as service:
+        with pytest.raises(DelegatedChatError, match="截止时间"):
+            await create(service, mode="full_auto")
+        ready = await phase(service, await create(service, mode="full_auto", expires_at=1000), "ready")
+        assert not ready["started"] and not shim.sent
+        with pytest.raises(DelegatedChatConflict, match="先授权"):
+            await act(service, ready, "start", **draft_fields(ready), parts=ready["draft"]["parts"])
+        await act(service, ready, "authorize_automatic", expected_revision=ready["revision"])
+        clock.advance(2)
+
+        async def progressed():
+            row = await service.get(ready["id"], **OWNER)
+            if (row["draft"] or {}).get("sent_parts") == 1:
+                return row
+
+        await until(progressed)
+        assert [row["text"] for row in shim.sent] == ["第一条"]
+        clock.advance(2)
+        final = await phase(service, ready, "waiting")
+        assert final["automatic_authorized"]
+        assert [row["text"] for row in shim.sent] == ["第一条", "第二条"]
+        assert all("auto_start_cursor" in row and "approved_cursor" not in row for row in shim.sent)
+
+
+@pytest.mark.parametrize("supersede", [False, True])
+async def test_reply_pauses_plan_queries_calendar_and_reassesses(runtime, monkeypatch, isolated_home, supersede):
+    from ginno_runtime.delegated_chat.feedback import Feedback
+    from ginno_runtime.delegated_chat.feedback_contract import Command
+    from ginno_runtime.plans import store as plans
+
+    running, clock, shim, driver, _ = runtime
+    shim.caps.update(auto_start_cursor=True, calendar_read=True)
+    arriving = asyncio.Event()
+    release = asyncio.Event()
+    original_request = shim.request
+    calls = []
+    plan = plans.create_plan(OWNER["session_id"], slug=OWNER["project_slug"], title="评审准备", items=[
+        {"item_id": "notice", "goal": "起草 16:00 提醒"}, {"item_id": "agenda", "goal": "整理评审议题"},
+    ])
+
+    async def request(instance, method, params):
+        if method == "calendar.self_busy":
+            arriving.set()
+            await release.wait()
+            return {"availability": "free"}
+        return await original_request(instance, method, params)
+
+    async def assess(context):
+        events = context["new_observations"]
+        calls.append(events)
+        drafts = [row for row in events if row["kind"] == "incoming"]
+        if drafts:
+            current = drafts[-1]
+            if current["text"] == "改为书面评审":
+                return {"reason": "改为书面评审待定", "facts": [{"key": "schedule", "text": "旧安排已撤回",
+                    "status": "withdrawn", "refs": [current["ref"]]}], "actions": [{"kind": "change_item",
+                    "plan_id": plan["plan_id"], "item_id": "notice", "text": "收集书面意见"}]}
+            return {"reason": "暂停旧提醒并查询新时间", "actions": [
+                {"kind": "pause_item", "plan_id": plan["plan_id"], "item_id": "notice"},
+                {"kind": "calendar", "start": "2026-12-11T17:00:00+08:00", "end": "2026-12-11T17:30:00+08:00"},
+            ]}
+        if any((row.get("observed") or {}).get("availability") == "free" for row in events):
+            return {"reason": "日历空闲，需要本会话决定", "question": "是否同意这次改期？"}
+        return {"reason": "记录操作结果"}
+
+    monkeypatch.setattr(shim, "request", request)
+    async with running(feedback_factory=lambda service: Feedback(service, assess)) as service:
+        ready = await phase(service, await create(service, mode="full_auto", expires_at=1000,
+                            feedback={"adjust_plan": True, "calendar_read": True}), "ready")
+        await act(service, ready, "authorize_automatic", expected_revision=ready["revision"])
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        for cursor, text in enumerate(("周五四点取消", "能改五点吗"), 1):
+            await shim.event(message(cursor, text))
+        clock.advance(3)
+        async with asyncio.timeout(3):
+            await arriving.wait()
+        current_plan = plans.get_plan(OWNER["project_slug"], OWNER["session_id"], plan["plan_id"])
+        [unaffected] = plans.ready_items(current_plan)
+        assert unaffected["item_id"] == "agenda" and len(shim.sent) == 1
+        assert any(sum(row["kind"] == "incoming" for row in inputs) == 2 for inputs in calls)
+        if supersede:
+            await shim.event(message(3, "改为书面评审"))
+            clock.advance(3)
+        release.set()
+
+        async def decision():
+            row = await service.get(ready["id"], **OWNER)
+            feedback = row["feedback"]
+            return feedback if feedback["question"] or any(op["state"] == "awaiting_owner" for op in feedback["operations"]) else None
+
+        feedback = await until(decision)
+        assert len(shim.sent) == 1
+        if supersede:
+            assert any(op["action"]["kind"] == "calendar" and op["state"] == "stale" for op in feedback["operations"])
+            assert not any((row.get("observed") or {}).get("availability") == "free" for batch in calls for row in batch)
+            [item] = [op for op in feedback["operations"] if op["state"] == "awaiting_owner"]
+            assert item["action"]["text"] == "收集书面意见"
+            await service.feedback_action(ready["id"], **OWNER, request_id="approve-change", command=Command(kind="approve", ref=item["id"]))
+
+            async def new_goal():
+                updated = plans.get_plan(OWNER["project_slug"], OWNER["session_id"], plan["plan_id"])
+                return updated if updated["items"][0]["goal"] == "收集书面意见" else None
+
+            await until(new_goal)
+        else:
+            assert feedback["question"]["text"] == "是否同意这次改期？"
+            assert any(op["action"]["kind"] == "calendar" and op["state"] == "done" for op in feedback["operations"])
+
+
+async def test_independent_session_result_wakes_assessment_and_returns_report(runtime, isolated_home):
+    from ginno_runtime.delegated_chat.feedback import Feedback
+    from ginno_runtime.delegated_chat.feedback_contract import Command
+    from ginno_runtime.plans import store as plans
+
+    running, clock, shim, _, _ = runtime
+    plan = plans.create_plan(OWNER["session_id"], slug=OWNER["project_slug"], title="联调", items=[
+        {"item_id": "integration", "goal": "认证接口联调"},
+    ])
+    calls = []
+
+    async def assessor(context):
+        calls.extend(context["new_observations"])
+        source = next((row for row in context["new_observations"] if row["kind"] == "session_operation"), None)
+        if source:
+            assert source["observed"]["summary"] == "接口文档缺少鉴权字段"
+            return {"reason": "等待补齐鉴权字段", "facts": [{"key": "auth", "text": "文档缺少鉴权字段",
+                    "status": "pending", "refs": [source["ref"]]}], "actions": [{"kind": "pause_item",
+                    "plan_id": plan["plan_id"], "item_id": "integration"}]}
+        return {"reason": "继续等待"}
+
+    async with running(feedback_factory=lambda service: Feedback(service, assessor)) as service:
+        ready = await phase(service, await create(service, feedback={"adjust_plan": True}), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        source = {"summary": "接口文档缺少鉴权字段", "status": "finished"}
+        for _ in range(2):
+            service.observe_operation(*OWNER.values(), "task:doc-read:finished", source)
+        service.observe_operation(OWNER["project_slug"], "different-owner", "task:doc-read:finished", source)
+
+        async def adjusted():
+            snapshot = await service.get(ready["id"], **OWNER)
+            view = snapshot["feedback"]
+            return snapshot if any(op["state"] == "done" for op in view["operations"]) and not view["pending"] else None
+
+        done = await until(adjusted)
+        assert sum(row["kind"] == "session_operation" for row in calls) == 1
+        assert done["feedback"]["facts"][0]["status"] == "pending"
+        assert not plans.ready_items(plans.get_plan(OWNER["project_slug"], OWNER["session_id"], plan["plan_id"]))
+        seq = next(event["seq"] for event in done["events"] if event["kind"] == "outgoing")
+        for key in ("pin-1", "pin-2"):
+            starred = await service.feedback_action(ready["id"], **OWNER, request_id=key, command=Command(kind="pin", ref=str(seq)))
+        assert len(starred["feedback"]["highlights"]) == 1
+        with pytest.raises(DelegatedChatNotFound):
+            await service.feedback_action(ready["id"], **{**OWNER, "session_id": "wrong"},
+                                          request_id="forged", command=Command(kind="pin", ref=str(seq)))
+        ended = await act(service, starred, "end", expected_revision=starred["revision"])
+        assert ended["feedback"]["final"]["refs"] == ["result"]
+    async with running(feedback_factory=lambda service: Feedback(service, assessor)) as service:
+        restored = await service.get(ready["id"], **OWNER)
+        assert restored["feedback"]["final"] == ended["feedback"]["final"]
+        assert restored["feedback"]["facts"] == done["feedback"]["facts"]
+        assert len(restored["feedback"]["highlights"]) == 1

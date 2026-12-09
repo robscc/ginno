@@ -24,7 +24,54 @@ export interface DelegatedContact {
   cached?: boolean;
 }
 
-export type DelegatedMode = "review" | "auto";
+export type DelegatedMode = "review" | "auto" | "full_auto";
+
+export interface DelegatedFeedbackPolicy {
+  report: "all" | "decisions";
+  calendar_read: boolean;
+  adjust_plan: boolean;
+}
+
+interface FeedbackReport {
+  id: string;
+  at: number;
+  text: string;
+  refs: string[];
+}
+
+export interface DelegatedOperation {
+  id: string;
+  action: {
+    kind: "calendar" | "read_file" | "pause_mandate" | "resume_mandate" | "end_mandate" | "guide"
+      | "pause_goal" | "resume_goal" | "change_goal" | "pause_item" | "resume_item" | "prioritize_item" | "change_item" | "stop_task";
+    text?: string | null;
+    start?: string;
+    end?: string;
+  };
+  state: "awaiting_owner" | "queued" | "running" | "done" | "failed" | "stale" | "denied" | "unknown";
+  before: string;
+  reason: string;
+  result?: string | null;
+}
+
+export interface DelegatedFeedback {
+  policy: DelegatedFeedbackPolicy;
+  facts: { key: string; text: string; status: "proposed" | "confirmed" | "withdrawn" | "delivered" | "pending";
+    refs: string[]; responsible?: string | null; next_step?: string | null }[];
+  latest: FeedbackReport | null;
+  question: FeedbackReport | null;
+  final: FeedbackReport | null;
+  outcome: "achieved" | "partial" | "not_achieved" | null;
+  highlights: FeedbackReport[];
+  receipts: FeedbackReport[];
+  operations: DelegatedOperation[];
+  pending: boolean;
+  failed: boolean;
+}
+
+export type DelegatedFeedbackCommand = { kind: "approve" | "reject" | "pin" | "verify_done" | "verify_not_done"; ref: string }
+  | { kind: "answer"; ref: string; text: string } | { kind: "retry" };
+
 export interface DelegatedProfile {
   name: string;
   traits: string;
@@ -86,6 +133,9 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   pause_reason?: string | null;
   active_turn_id?: string | null;
   requires_confirmation?: boolean;
+  can_authorize_automatic?: boolean;
+  automatic_authorized?: boolean;
+  feedback?: DelegatedFeedback | null;
 }
 
 export interface CreateDelegatedChat {
@@ -98,6 +148,7 @@ export interface CreateDelegatedChat {
   resources: string[];
   expires_at?: string;
   replace_token?: string;
+  feedback?: DelegatedFeedbackPolicy;
 }
 
 export interface DelegatedBindingConflict {
@@ -122,7 +173,7 @@ export type DelegatedAction =
   | { action: "regenerate"; draft_id?: string }
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
   | { action: "set_mode"; mode: DelegatedMode }
-  | { action: "take_over" | "resume" | "end" }
+  | { action: "take_over" | "resume" | "end" | "authorize_automatic" }
   | { action: "verify_delivery"; send_key: string; verification: "sent" | "not_sent" };
 
 export type DelegatedTrial =
@@ -211,6 +262,13 @@ export async function updateDelegatedChat(host: DelegatedHost, current: Delegate
     throw new Error("Delegated-chat binding changed");
   }
   return snapshot;
+}
+
+export async function updateDelegatedFeedback(host: DelegatedHost, current: DelegatedSnapshot, command: DelegatedFeedbackCommand, request_id: string) {
+  checkSnapshot(current, host);
+  const snapshot = await jsonStrict<DelegatedSnapshot>(`${endpoint}/${encodeURIComponent(current.id)}/feedback`,
+    post({ ...host, request_id, command }));
+  return checkSnapshot(snapshot, host, current.id);
 }
 
 export async function trialDelegatedChat(host: DelegatedHost, current: DelegatedSnapshot, command: DelegatedTrial, request_id: string) {
