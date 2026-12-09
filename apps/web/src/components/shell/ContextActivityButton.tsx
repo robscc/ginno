@@ -217,6 +217,11 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                         entry.file ? tr("contextActivity.ruleFileDetail", { file: entry.file }) : tr("contextActivity.rulesDetail"),
                       ];
                       case "memory": return [tr("contextActivity.memory"), tr("contextActivity.memoryDetail")];
+                      case "role_tools":
+                      case "mcp_tools": return [
+                        tr(entry.kind === "role_tools" ? "contextActivity.roleTools" : "contextActivity.mcpTools"),
+                        tr("contextActivity.toolCountDetail", { previous: entry.previous_count ?? "—", count }),
+                      ];
                     }
                   })();
                   const at = entry.at === undefined ? null : new Date(entry.at * 1000);

@@ -27,7 +27,7 @@ from ..models import responses_reasoning_parts, responses_request_id
 from ..tools.artifact_tools import ARTIFACT_TOOL_NAMES
 from ..tools.render_tools import RENDER_TOOL_NAMES, split_attach_tags, widget_event
 from ..tools.workflow_tools import RUN_CACHE, WORKFLOW_TOOL_NAMES
-from ..context_activity import partition_update
+from ..context_activity import LEGACY_WS_UPDATE_MARKERS, partition_update
 from ..world_state import (
     ALL_CONTEXT_PREFIXES,
     GOAL_CONTEXT_PREFIX,
@@ -38,15 +38,6 @@ from ..world_state import (
     UPDATE_MSG_PREFIX,
     reinject_row_parts,
     summary_row_parts,
-)
-
-# Bullets a world-state update message can start with when it was checkpointed
-# by a build that dropped the machine prefix — healed into context rows too.
-LEGACY_WS_UPDATE_MARKERS = (
-    "- 你在当前角色下的可用工具数量变化",
-    "- MCP 工具已更新",
-    "- Skills 已更新",
-    "Skills 已更新",
 )
 
 # Slash-skill turns: commands/resolver.substitute_skill replaces the leading
@@ -1122,7 +1113,7 @@ def _messages_to_ui(
                 if content_raw.startswith(TURN_CONTEXT_PREFIX):
                     continue
                 update_display = None
-                if content_raw.startswith(UPDATE_MSG_PREFIX):
+                if content_raw.startswith((UPDATE_MSG_PREFIX, *LEGACY_WS_UPDATE_MARKERS)):
                     update_display, _ = partition_update(content_raw.removeprefix(UPDATE_MSG_PREFIX))
                     if not update_display:
                         continue

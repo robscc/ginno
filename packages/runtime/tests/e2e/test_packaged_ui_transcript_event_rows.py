@@ -934,6 +934,72 @@ def test_compaction_completion_is_activity_only_live_and_after_reload(app, pin):
     expect(entries).to_contain_text("Replaced 639 older messages")
 
 
+@pytest.mark.parametrize(("app", "pin", "role_title", "mcp_title"), [
+    ("zh-CN", False, "可用工具数量变化", "MCP 工具已更新"),
+    ("en", True, "Available tool count changed", "MCP tools updated"),
+], indirect=["app"])
+def test_tool_changes_stay_in_context_activity(app, pin, role_title, mcp_title):
+    from ginno_runtime.context_activity import record
+
+    page, port, sid = app
+    message = "Tool activity fixture"
+    save_messages(sid, [
+        HumanMessage(id="legacy-tools", content="[world state update]\n"
+            "- 你在当前角色下的可用工具数量变化：24 → 51。\n- MCP 工具已更新：0 → 27 个。"),
+        HumanMessage(id="tool-activity-question", content=message),
+    ])
+    capture_socket(page)
+    if pin:
+        page.set_viewport_size({"width": 420, "height": 540})
+        page.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")
+        page.goto(f"http://127.0.0.1:{port}/pin", wait_until="load")
+    else:
+        open_session(page, port, sid)
+    expect(page.get_by_text(message, exact=True)).to_be_visible()
+    wait_for_session_socket(page, sid, require_turn_state=True)
+
+    ring = page.get_by_test_id("context-activity-button")
+    panel = page.get_by_test_id("context-activity-panel")
+    entries = panel.get_by_test_id("context-activity-entry")
+    count_changes = ("24 → 51", "0 → 27", "51 → 154", "0 → 103")
+    expect(page.get_by_test_id("context-activity-unread")).to_be_visible()
+    for change in count_changes[:2]:
+        expect(page.get_by_text(change, exact=False)).to_have_count(0)
+
+    send_frame(page, sid, "context.updated", turn_id="tool-change", activity=[], changes=[
+        {"section": "agent", "summary": "Available tool count in your current role changed: 51 → 154."},
+        {"section": "mcp", "summary": "MCP tools updated: 0 → 103."},
+    ])
+    activity = record("default", sid, [
+        {"id": "world:tool-change:role_tools", "kind": "role_tools", "previous_count": 51, "count": 154},
+        {"id": "world:tool-change:mcp_tools", "kind": "mcp_tools", "previous_count": 0, "count": 103},
+    ])
+    send_frame(page, sid, "context.updated", turn_id="tool-change", activity=activity, changes=[])
+    for change in count_changes[2:]:
+        expect(page.get_by_text(change, exact=False)).to_have_count(0)
+
+    ring.click()
+    expect(entries).to_have_count(4)
+    expect(entries.get_by_role("heading", name=role_title, exact=True)).to_have_count(2)
+    expect(entries.get_by_role("heading", name=mcp_title, exact=True)).to_have_count(2)
+    for change in count_changes:
+        expect(entries.filter(has_text=change)).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
+
+    page.reload()
+    expect(page.get_by_text(message, exact=True)).to_be_visible()
+    expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
+    ring.click()
+    expect(entries).to_have_count(4)
+    for change in count_changes:
+        expect(entries.filter(has_text=change)).to_have_count(1)
+    if not pin:
+        page.keyboard.press("Escape")
+        find_in_session(page, "24 → 51")
+        expect(page.get_by_text("无命中", exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize("from_live", [False, True], ids=["history", "live-to-history"])
 def test_activity_is_read_once_after_history_reconciliation(app, from_live):
     page, port, sid = app

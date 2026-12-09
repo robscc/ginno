@@ -194,28 +194,47 @@ def test_background_changes_replay_and_update_real_model_context(client, patch_b
     assert "context_activity" not in client.get(endpoint, params={"index": "true"}).json()
 
 
-def test_mcp_drift_from_baseline_announced(create_session, ws_conv, client):
-    """Baseline says the session had MCP tools that are gone now (e.g. after a
-    failed reload) → the model/user are told, not left guessing."""
-    from conftest import script
+def test_tool_count_changes_are_activity_only_in_the_ui(create_session, ws_conv, client):
+    from ginno_runtime.testing.fake_model import ScriptedChatModel, script
 
-    sid = create_session([script(text="你好"), script(text="好")], agent_id="dev")
+    requests = []
+
+    class RecordingModel(ScriptedChatModel):
+        def _next(self, messages=None):
+            requests.append(messages)
+            return super()._next(messages)
+
+    sid = create_session(RecordingModel(scripts=[script(text="first"), script(text="second")]), agent_id="dev")
     with ws_conv(sid) as conv:
         conv.invoke("hi")
         conv.recv_until("message.end", "error")
 
     p = world_state_path("default", sid)
     data = json.loads(p.read_text())
+    current = data["snapshot"]["agent"]["tool_count"]
+    data["snapshot"]["agent"]["tool_count"] = current + 3
     data["snapshot"]["mcp"] = {"count": 3, "hash": "stale"}
     p.write_text(json.dumps(data))
 
     with ws_conv(sid) as conv:
         conv.invoke("again")
         events = conv.recv_until("message.end", "error")
-    ups = events_of(events, "context.updated")
-    assert len(ups) == 1
-    assert ups[0]["changes"][0]["section"] == "mcp"
-    assert "3 → 0" in ups[0]["changes"][0]["summary"]
+    update, = events_of(events, "context.updated")
+    assert update["changes"] == []
+    activity = update["activity"]
+    assert [(row["kind"], row["previous_count"], row["count"]) for row in activity] == [
+        ("role_tools", current + 3, current), ("mcp_tools", 3, 0),
+    ]
+    endpoint = f"/api/sessions/{sid}/history"
+    assert client.get(endpoint).json()["context_activity"] == activity
+    assert client.get(endpoint, params={"turns": 10}).json()["context_activity"] == activity
+    assert _history_context_blocks(client, sid) == []
+    with ws_conv(sid) as conv:
+        conv.send({"type": "turn_state", "include_context_activity": True})
+        assert conv.recv_until("turn.state")[-1]["activity"] == activity
+    scaffold, = [m.content for m in requests[-1] if isinstance(m.content, str) and m.content.startswith(UPDATE_MSG_PREFIX)]
+    assert f"Available tool count in your current role changed: {current + 3} → {current}." in scaffold
+    assert "MCP tools updated: 3 → 0." in scaffold
 
 
 def test_usage_events_accumulate(create_session, ws_conv):

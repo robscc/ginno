@@ -461,3 +461,41 @@ def test_memory_budget_override(isolated_home):
             "global": "x" * 500, "agent": ""}
     out = sec.render(snap)
     assert len(out) < 300 and "truncated" in out  # budget + fixed en note (~162 chars)
+
+
+@pytest.mark.parametrize("prefixed", [True, False])
+def test_legacy_tool_changes_keep_other_context_rows(prefixed):
+    from langchain_core.messages import HumanMessage
+
+    from ginno_runtime import context_activity
+    from ginno_runtime.api.messages_ui import _messages_to_ui
+
+    body = ("- Available tool count in your current role changed: 51 → 154.\n"
+            "- MCP 工具已更新：103 → 103 个。\n- Skills 已更新：新增 demo。")
+    content = f"{UPDATE_MSG_PREFIX}\n{body}" if prefixed else body
+    messages = [HumanMessage(id="legacy-tools", content=content)]
+    rows = _messages_to_ui(messages, "dev")
+    assert rows[0]["blocks"] == [{"kind": "context", "text": "- Skills 已更新：新增 demo。"}]
+    activity = context_activity.history("default", "fixture", messages)
+    assert {(row["kind"], row["previous_count"], row["count"]) for row in activity} == {
+        ("role_tools", 51, 154), ("mcp_tools", 103, 103),
+    }
+
+
+def test_tool_change_activity_id_survives_checkpoint_rewrite():
+    from langchain_core.messages import HumanMessage
+
+    from ginno_runtime import context_activity
+    from ginno_runtime.compaction import _copy_with_new_id
+
+    sid = "tool-changes"
+    saved = context_activity.record("default", sid, [
+        {"id": "world:turn-1:mcp_tools", "kind": "mcp_tools", "previous_count": 0, "count": 103},
+    ])
+    message = HumanMessage(id="old-scaffold", content=f"{UPDATE_MSG_PREFIX}\n- MCP tools updated: 0 → 103.",
+                           additional_kwargs={"ginno_context_activity_turn_id": "turn-1"})
+    rewritten = _copy_with_new_id(message)
+    assert context_activity.history("default", sid, [rewritten]) == saved
+    context_activity.clear("default", sid)
+    recovered, = context_activity.history("default", sid, [rewritten])
+    assert recovered == {key: value for key, value in saved[0].items() if key != "at"}

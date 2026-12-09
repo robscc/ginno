@@ -241,7 +241,10 @@
       "rulesDetail": "Rules from mounted folders changed (AGENTS.md, CLAUDE.md or GINNO.md).",
       "memory": "Global memory updated",
       "ruleFileDetail": "Rules in {file} changed.",
-      "memoryDetail": "Long-term memory in MEMORY.md changed."
+      "memoryDetail": "Long-term memory in MEMORY.md changed.",
+      "roleTools": "Available tool count changed",
+      "mcpTools": "MCP tools updated",
+      "toolCountDetail": "{previous} → {count, plural, one {# tool} other {# tools}}"
     },
     "topbar": {
       "newSession": "New Session",

@@ -241,7 +241,10 @@
       "rulesDetail": "挂载目录的规则内容有变化（AGENTS.md、CLAUDE.md 或 GINNO.md）。",
       "memory": "全局记忆已更新",
       "ruleFileDetail": "规则文件 {file} 有变化。",
-      "memoryDetail": "长期记忆文件 MEMORY.md 有更新。"
+      "memoryDetail": "长期记忆文件 MEMORY.md 有更新。",
+      "roleTools": "可用工具数量变化",
+      "mcpTools": "MCP 工具已更新",
+      "toolCountDetail": "{previous} → {count} 个工具"
     },
     "topbar": {
       "newSession": "新会话",

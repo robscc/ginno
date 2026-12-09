@@ -5,9 +5,10 @@ import type { ContextChange } from "./types";
 
 export type ContextActivity = {
   id: string;
-  kind: "tool_cleanup" | "folder_rules" | "memory" | "compaction";
+  kind: "tool_cleanup" | "folder_rules" | "memory" | "compaction" | "role_tools" | "mcp_tools";
   at?: number;
   count?: number;
+  previous_count?: number | null;
   file?: string;
   historical?: boolean;
   outcome?: "saved" | "skipped" | "failed";
@@ -16,6 +17,7 @@ export type ContextActivity = {
 
 type State = { records: ContextActivity[]; seen: string[] };
 const LIMIT = 50;
+const KINDS = new Set<ContextActivity["kind"]>(["tool_cleanup", "folder_rules", "memory", "compaction", "role_tools", "mcp_tools"]);
 const EMPTY: State = { records: [], seen: [] };
 const states = new Map<string, State>();
 const listeners = new Map<string, Set<() => void>>();
@@ -39,7 +41,7 @@ export function mergeContextActivity(sid: string, entries: readonly ContextActiv
   const state = states.get(sid) ?? { ...EMPTY, seen: readSeen(sid) };
   const byId = new Map(state.records.map((r) => [r.id, r]));
   for (const item of entries) {
-    if (!item || typeof item.id !== "string" || !item.id || !["tool_cleanup", "folder_rules", "memory", "compaction"].includes(item.kind)) continue;
+    if (!item || typeof item.id !== "string" || !item.id || !KINDS.has(item.kind)) continue;
     if (item.at !== undefined && (!Number.isFinite(item.at) || Math.abs(item.at) > 8.64e12)) continue;
     const existing = byId.get(item.id);
     // Prefer the durable copy when a historical snapshot shares the live ID.
@@ -92,6 +94,9 @@ type Frame = { event: string; [key: string]: unknown };
 type LocalizedChange = ContextChange & { i18n_key?: string; params?: Record<string, string | number> };
 const LEGACY_GLOBAL = /^(?:Global long-term memory \(MEMORY\.md\) was updated\.|全局长期记忆（MEMORY\.md）已更新。)(?:\s+|$)/;
 
+const LEGACY_ROLE_TOOLS = /^(?:Available tool count in your current role changed: |你在当前角色下的可用工具数量变化：)([0-9]{1,12}|None) → ([0-9]{1,12})[.。]$/;
+const LEGACY_MCP_TOOLS = /^(?:MCP tools updated: |MCP 工具已更新：)([0-9]{1,12}) → ([0-9]{1,12})(?:\.| 个。)$/;
+
 /** Manual compaction receipts from older runtimes carry only the outcome and text. */
 export function recordCompactionReceipt(sid: string, ev: Frame): boolean {
   const outcome = ev.compaction_outcome;
@@ -113,13 +118,12 @@ export function recordCompactionReceipt(sid: string, ev: Frame): boolean {
 export function recordContextFrame(sid: string, ev: Frame): LocalizedChange[] {
   const activity = ev.activity as ContextActivity[] | undefined;
   const incoming = Array.isArray(ev.changes) ? ev.changes as LocalizedChange[] : [];
-  if (Array.isArray(activity)) {
-    mergeContextActivity(sid, activity);
-    return incoming.filter((change) => change && change.section !== "environment");
-  }
+  const hasActivity = Array.isArray(activity);
+  if (hasActivity) mergeContextActivity(sid, activity);
   const at = Date.now() / 1000;
   const turn = typeof ev.turn_id === "string" ? ev.turn_id : `${at}:${Math.random()}`;
   if (ev.event === "context.microcompacted") {
+    if (hasActivity) return [];
     const count = Number(ev.cleared_tool_outputs);
     if (count > 0) mergeContextActivity(sid, [{
       id: typeof ev.notice_id === "string" ? ev.notice_id : `microcompact:${turn}`,
@@ -128,6 +132,7 @@ export function recordContextFrame(sid: string, ev: Frame): LocalizedChange[] {
     return [];
   }
   if (ev.event === "context.compacted") {
+    if (hasActivity) return [];
     const count = Number(ev.compacted_messages);
     if (Number.isSafeInteger(count) && count > 0) mergeContextActivity(sid, [{
       id: `compaction:${turn}`, kind: "compaction", count, at,
@@ -137,11 +142,21 @@ export function recordContextFrame(sid: string, ev: Frame): LocalizedChange[] {
   const visible: LocalizedChange[] = [];
   for (const change of incoming) {
     if (!change || change.section === "environment") continue;
-    if (change.section === "folder_rules") {
+    // Older runtimes put tool deltas in changes, even when activity is present.
+    const kind = change.section === "agent" ? "role_tools" : change.section === "mcp" ? "mcp_tools" : null;
+    const counts = kind && (kind === "role_tools" ? LEGACY_ROLE_TOOLS : LEGACY_MCP_TOOLS).exec(change.summary);
+    if (kind && counts) {
+      mergeContextActivity(sid, [{
+        id: `world:${turn}:${kind}`, kind, at,
+        previous_count: counts[1] === "None" ? null : Number(counts[1]), count: Number(counts[2]),
+      }]);
+      continue;
+    }
+    if (!hasActivity && change.section === "folder_rules") {
       mergeContextActivity(sid, [{ id: `world:${turn}:folder_rules`, kind: "folder_rules", at }]);
       continue;
     }
-    if (change.section === "memory" && LEGACY_GLOBAL.test(change.summary)) {
+    if (!hasActivity && change.section === "memory" && LEGACY_GLOBAL.test(change.summary)) {
       mergeContextActivity(sid, [{ id: `world:${turn}:memory`, kind: "memory", at }]);
       const summary = change.summary.replace(LEGACY_GLOBAL, "");
       if (summary) visible.push({ section: change.section, summary });

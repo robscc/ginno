@@ -729,6 +729,7 @@ async def _run_stream(
     # records the baseline (the initial system prompt already carries the
     # world); later syncs may yield ONE merged update message + chip event.
     update_text = None
+    activity_turn = None
     if context_settings().get("world_state", True):
         try:
             update_text, chip_changes = sync_world_state(_world_ctx())
@@ -740,19 +741,23 @@ async def _run_stream(
             activity_entries = []
             activity_turn = turn_id or uuid4().hex
             for change in chip_changes:
-                summary, kinds = context_activity.partition_update(change["summary"])
+                summary, entries = context_activity.partition_update(change["summary"])
                 if summary:
                     visible_changes.append({**change, "summary": summary})
                 source = {"file": change["file"]} if change.get("file") else {}
-                activity_entries.extend({"id": f"world:{activity_turn}:{kind}", "kind": kind, **source} for kind in kinds)
+                activity_entries.extend(
+                    {"id": f"world:{activity_turn}:{entry['kind']}", **entry, **source} for entry in entries
+                )
             activity = await asyncio.to_thread(context_activity.record, slug, session_id, activity_entries)
             await _push_session_event(
                 session_id, "context.updated", {"changes": visible_changes, "activity": activity}, turn_id
             )
-            # Actual rules and memory are rebuilt in the stable system layer.
-            # Keep only the other, model-facing world-state change messages.
+            # Rules and global memory are rebuilt in the stable system layer.
+            # Tool roster deltas still tell the model what changed this turn.
             if activity_entries and update_text:
-                body, _ = context_activity.partition_update(update_text.removeprefix(UPDATE_MSG_PREFIX))
+                body, _ = context_activity.partition_update(
+                    update_text.removeprefix(UPDATE_MSG_PREFIX), keep_tool_changes=True,
+                )
                 update_text = f"{UPDATE_MSG_PREFIX}\n{body}" if body else None
 
 
@@ -808,7 +813,10 @@ async def _run_stream(
     if compaction_stats and compaction_stats.get("reinject"):
         messages.append(HumanMessage(content=compaction_stats["reinject"]))  # E4
     if update_text:
-        messages.append(HumanMessage(content=update_text))
+        messages.append(HumanMessage(
+            content=update_text,
+            additional_kwargs={context_activity.WORLD_ACTIVITY_TURN: activity_turn} if activity_turn else {},
+        ))
     if turn_ctx_text:
         messages.append(HumanMessage(content=f"{TURN_CONTEXT_PREFIX}\n{turn_ctx_text}"))
     # The actual user message carries the turn id (origin/main retry chain
