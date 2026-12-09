@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 
 _NS = sys.modules[__package__]  # package namespace: all former module globals
+_RESTART_STATUS = "restart_interrupted_status"
 
 
 def reconcile_orphan_subagents() -> int:
@@ -23,6 +24,8 @@ def reconcile_orphan_subagents() -> int:
     and this same walk settles them, so order does not matter and no wake
     turn may be opened at boot). No sockets are connected yet; the sidebar
     reads the settled metas when the UI connects. Returns the count settled.
+    Record the previous status so a verified lastwords recovery can revive
+    this orphan without reviving a subagent that the user explicitly stopped.
     Best-effort like the workflow-run reconciliation it mirrors."""
     from ..session_meta import _session_meta_list
 
@@ -44,8 +47,10 @@ def reconcile_orphan_subagents() -> int:
                 continue
             try:
                 sa = dict(m.get("subagent") or {})
+                sa[_RESTART_STATUS] = sa["status"]
                 sa["status"] = "stopped"
                 _NS._session_meta_patch(slug, m["id"], {"subagent": sa})
+                _NS._touch_in_memory(m["id"], {"subagent": sa})
                 settled += 1
                 _NS._log.info(
                     "subagent_orphan_settled session=%s was=%s",
@@ -58,6 +63,61 @@ def reconcile_orphan_subagents() -> int:
     if settled:
         _NS._log.info("subagent_orphans_settled count=%d", settled)
     return settled
+
+
+def _restart_status(meta: dict) -> str | None:
+    if _NS._is_subagent(meta) and _NS._subagent_status(meta) == "stopped":
+        previous = meta["subagent"].get(_RESTART_STATUS)
+        if previous in _NS.LIVE_STATUSES:
+            return previous
+    return None
+
+
+def subagent_recovery_blocked(session_id: str) -> bool:
+    found = _NS._find_meta(session_id)
+    if not found:
+        return False
+    meta, _ = found
+    return (_NS._is_subagent(meta) and _NS._subagent_status(meta) in _NS.TERMINAL_STATUSES
+            and _restart_status(meta) is None)
+
+
+def discard_subagent_restart(meta: dict, slug: str) -> None:
+    """An explicit stop wins over a recovery that has yet to run."""
+    if _restart_status(meta) is not None:
+        _update_restart_status(meta, slug, "stopped")
+
+
+def _update_restart_status(meta: dict, slug: str, status: str) -> None:
+    sa = {**meta["subagent"], "status": status}
+    sa.pop(_RESTART_STATUS, None)
+    _NS._session_meta_patch(slug, meta["id"], {"subagent": sa})
+    _NS._touch_in_memory(meta["id"], {"subagent": sa})
+
+
+async def revive_subagent_for_recovery(session_id: str) -> None:
+    """Activate a claimed recovery and put waiting ancestors back in the tree."""
+    found = _NS._find_meta(session_id)
+    if not found or _restart_status(found[0]) is None:
+        return
+    meta, slug = found
+    changes = [(meta, "running")]
+    _update_restart_status(meta, slug, "running")
+    # A parent that was only waiting has no active turn to restore. The
+    # recovered descendant's result can now wake it through the normal gate.
+    while parent_id := meta.get("parent_session_id"):
+        found = _NS._find_meta(parent_id)
+        if not found or _restart_status(found[0]) != "waiting":
+            break
+        meta, slug = found
+        _update_restart_status(meta, slug, "waiting")
+        changes.append((meta, "waiting"))
+    for meta, status in changes:
+        child_id = meta["id"]
+        parent_id = meta.get("parent_session_id")
+        await _NS._push_both(parent_id, child_id, "subagent.status", {
+            "session_id": child_id, "parent_session_id": parent_id, "status": status,
+        })
 
 
 def _is_subagent_injection(entry: dict) -> bool:

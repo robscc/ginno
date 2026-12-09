@@ -1071,6 +1071,7 @@ async def _run_recovery_job(snap: dict) -> bool:
     from . import server_shared as shared
     from .api.sessions import _ensure_session
     from .api.stream.remote_turn import remote_peer_of
+    from .subagent_scheduler import subagent_recovery_blocked
 
     sid = snap["session_id"]
     async with shared._turn_lock(sid):
@@ -1080,6 +1081,8 @@ async def _run_recovery_job(snap: dict) -> bool:
         diagnostic = ""
         try:
             if not _same_snapshot(snap) or (session := _ensure_session(sid)) is None:
+                outcome = "stale"
+            elif is_subagent_session(session) and subagent_recovery_blocked(sid):
                 outcome = "stale"
             elif _parked(session):
                 outcome = "awaiting_input"
@@ -1192,6 +1195,7 @@ async def recover_lastwords() -> int:
     from . import server_shared as shared
     from .api.sessions import _ensure_session
     from .api.stream.remote_turn import remote_peer_of
+    from .subagent_scheduler import subagent_recovery_blocked
 
     selected_mode = mode()
     restored = 0
@@ -1218,6 +1222,10 @@ async def recover_lastwords() -> int:
             async with lock:
                 if not _same_snapshot(snap):
                     continue
+                subagent = is_subagent_session(session)
+                if subagent and subagent_recovery_blocked(sid):
+                    await _finish_recovery(snap, "stale")
+                    continue
                 if _parked(session):
                     receipt = _save_receipt(snap, "awaiting_input")
                     _retain_source(snap, receipt)
@@ -1236,7 +1244,7 @@ async def recover_lastwords() -> int:
                 elif manual_claim or (selected_mode == "auto" and not remote):
                     receipt = _save_receipt(snap, "queued", via="manual" if manual_claim else "auto")
                     jobs.append((snap, receipt))
-                elif remote or not is_subagent_session(session):
+                elif remote or not subagent:
                     await _register_pending(session, snap, prior)
                 else:
                     await _inject_lastwords_message(session, {**snap, "recovery_id": _source_id(snap)})
@@ -1314,6 +1322,7 @@ async def _run_lastwords_turn(session: dict, snap: dict) -> str:
     """auto：headless 续跑 turn（镜像 sessions._run_goal_turn / inject wake）。"""
     from . import server_shared as shared
     from .api.stream import _run_stream
+    from .subagent_scheduler import on_turn_settled, revive_subagent_for_recovery
 
     shared.clear_inherited_llm_context()
     sid = session["session_id"]
@@ -1328,7 +1337,9 @@ async def _run_lastwords_turn(session: dict, snap: dict) -> str:
         return "failed"
     from .api.stream.remote_turn import remote_peer_of
 
-    if remote_peer_of(session):
+    remote = bool(remote_peer_of(session))
+    subagent = not remote and is_subagent_session(session)
+    if remote:
         # 远程会话恢复 = **重发最后用户请求原文到远端**（run_remote_turn
         # 经 referenceTaskIds 让对端 resume 停在 input-required 的任务）。
         # 绝不用 lastwords 模板文本：远端没有经历「重启」，模板里的
@@ -1366,10 +1377,16 @@ async def _run_lastwords_turn(session: dict, snap: dict) -> str:
     # 的 turn 大多发生在用户眼前的会话页——ask_user 正常弹卡片等人（parked
     # turn 可恢复），比「自选默认 + 假设声明」更符合「我在看着它重启」的
     # 直觉。真正无人守的通道（schedule 注入 / A2A 入站 / 无头 CLI）不变。
+    outcome = None
     try:
+        if subagent:
+            await revive_subagent_for_recovery(sid)
         if snap.get("status") == "running":
             await _publish_receipt(snap)
-        return await _run_stream(
+        if stop.is_set():
+            outcome = "stopped"
+            return outcome
+        outcome = await _run_stream(
             None,
             session["graph"],
             config,
@@ -1391,9 +1408,14 @@ async def _run_lastwords_turn(session: dict, snap: dict) -> str:
             },
             origin="lastwords",
         )
+        return outcome
     except asyncio.CancelledError:
         if stop.is_set():
-            return "stopped"
+            outcome = "stopped"
+            return outcome
+        raise
+    except Exception:
+        outcome = "failed"
         raise
     finally:
         if shared._TURN_TASKS.get(sid) is task:
@@ -1403,6 +1425,15 @@ async def _run_lastwords_turn(session: dict, snap: dict) -> str:
         if shared._RUNNING_TURNS.get(sid) == turn_id and sid not in shared._PENDING_RESUME:
             shared._RUNNING_TURNS.pop(sid, None)
             shared._RUNNING_TURNS_AT.pop(sid, None)
+        # A parked turn settles when the user answers. Shutdown cancellation
+        # keeps its interruption eligible for the next boot.
+        if subagent and outcome in ("completed", "failed", "stopped"):
+            if outcome == "stopped":
+                stop.set()
+            try:
+                await on_turn_settled(sid, stop, turn_id, turn_failed=outcome == "failed")
+            except Exception:  # noqa: BLE001 — keep the recovery receipt
+                _log.exception("lastwords_subagent_settle_failed session=%s", sid)
 
 
 # --------------------------------------------------------------------------- #
