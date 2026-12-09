@@ -18,7 +18,10 @@ class PluginAPI:
     def __init__(self):
         self.plugins = []
         self.install_requests = []
+        self.update_requests = []
         self.test_requests = []
+        self.authorize_requests = []
+        self.require_login = False
         self.save_requests = []
         self.job_reads = []
         self.writes = []
@@ -51,9 +54,20 @@ class PluginAPI:
             self.install_requests.append(route.request.post_data_json)
             job = "first" if len(self.install_requests) == 1 else "retry"
             return route.fulfill(status=202, json=self.job(job, "running", "running", "waiting", "waiting"))
+        if path == f"{PLUGINS}/fixture/updates" and method == "POST":
+            self.update_requests.append(route.request.post_data_json)
+            return route.fulfill(status=202, json=self.job("update", "running", "running", "waiting", "waiting"))
         if method == "GET" and path.startswith(f"{PLUGINS}/installations/"):
             job = path.rsplit("/", 1)[-1]
             self.job_reads.append(job)
+            if job == "update":
+                self.plugin = {**self.plugin, "revision": 1, "commit": "3" * 40,
+                               "manifest": {**self.plugin["manifest"], "contact_discovery": True,
+                                            "auto_reply": False, "fields": [
+                    {"id": "profile", "label": "DWS profile", "secret": False, "required": False, "auto_fill": True},
+                ]}}
+                self.plugins = [self.plugin]
+                return route.fulfill(json=self.job(job, "succeeded", "passed", "passed", "passed", plugin_id="fixture"))
             if job == "first":
                 return route.fulfill(json=self.job(job, "failed", "passed", "failed", "waiting",
                                                    error="INVALID_MANIFEST_OR_ENTRY"))
@@ -67,9 +81,19 @@ class PluginAPI:
         if path == f"{PLUGINS}/fixture/test" and method == "POST":
             payload = route.request.post_data_json
             self.test_requests.append(payload)
-            ok = payload["values"]["peer"] != "unreadable"
+            if self.require_login:
+                return route.fulfill(json={"ok": False, "error": "LOCAL_LOGIN_REQUIRED",
+                                           "stages": {"account_binding": "failed", "history_read": "waiting"}})
+            ok = payload["values"].get("peer") != "unreadable"
             return route.fulfill(json={"ok": ok, "error": None if ok else "HISTORY_UNREADABLE",
                                        "stages": {"account_binding": "passed", "history_read": "passed" if ok else "failed"}})
+        if path == f"{PLUGINS}/fixture/authorize" and method == "POST":
+            self.authorize_requests.append(route.request.post_data_json)
+            self.require_login = False
+            return route.fulfill(json={"resolved_values": {"profile": "fixture-org:fixture-user"},
+                                       "connection": {"ok": True, "error": None, "stages": {
+                                           "account_binding": "passed", "history_read": "passed",
+                                       }}})
         if path == f"{PLUGINS}/fixture/config" and method == "PUT":
             payload = route.request.post_data_json
             self.save_requests.append(payload)
@@ -79,7 +103,10 @@ class PluginAPI:
                                "secret_fields_set": ["token"], "status": "offline"}
                 self.plugins = [self.plugin]
                 return route.fulfill(status=409, json={"code": "STALE_CONFIG"})
-            self.plugin = {**self.plugin, "revision": 2, "values": payload["values"], "mode": payload["mode"],
+            values = payload["values"]
+            if self.plugin["manifest"].get("contact_discovery") and not values.get("profile"):
+                values = {**values, "profile": "fixture-org:fixture-user"}
+            self.plugin = {**self.plugin, "revision": 2, "values": values, "mode": payload["mode"],
                            "secret_fields_set": ["token"], "status": "online", "instance_id": "local-fixture"}
             self.plugins = [self.plugin]
             return route.fulfill(json=self.plugin)
@@ -274,3 +301,62 @@ def test_delegated_connector_matches_action_density_and_reports_old_runtime(conn
     assert install.bounding_box()["height"] < 36
     page.keyboard.press("Escape")
     expect(manage).to_be_focused()
+
+
+def test_update_replaces_fixed_recipient_fields_with_account_form(connector_app):
+    from playwright.sync_api import expect
+
+    page, api = connector_app
+    api.plugins = [api.plugin]
+    api.stale_once = False
+    page.reload()
+    page.get_by_role("button", name="Manage Delegated Chat").click()
+    settings = page.get_by_role("button", name=f"Settings for {NAME}")
+    page.get_by_role("button", name=f"Update {NAME} from Git").click()
+    drawer = page.get_by_role("dialog", name=NAME)
+    update = page.get_by_role("dialog", name="Update from Git")
+    expect(update.get_by_label("HTTPS Git repository URL")).to_have_value(PLUGIN_URL)
+    assert not api.update_requests
+    update.get_by_role("button", name="Update", exact=True).click()
+    update.get_by_role("button", name="Done").click()
+    expect(settings).to_be_focused()
+    expect(page.get_by_text("Plugin updated. Open settings to review the account.")).to_be_visible()
+    settings.click()
+    expect(drawer.get_by_label("Direct message ID")).to_have_count(0)
+    expect(drawer.get_by_role("heading", name="Account authorization", exact=True)).to_be_visible()
+    profile = drawer.get_by_label("DWS profile")
+    expect(profile).to_have_value("")
+    expect(drawer.get_by_text("Leave blank to use the account logged in on this computer.")).to_be_visible()
+    drawer.get_by_role("button", name="Test connection").click()
+    expect(drawer.get_by_text("Check access to recent chats")).to_be_visible()
+    drawer.get_by_role("button", name="Save settings").click()
+    expect(drawer.get_by_text("Settings saved.")).to_be_visible()
+    expect(profile).to_have_value("fixture-org:fixture-user")
+    account = {"revision": 1, "mode": "review", "values": {"profile": ""}, "secrets": {}}
+    assert api.update_requests == [{"revision": 0}]
+    assert api.test_requests == api.save_requests == [account]
+
+
+def test_connection_test_signs_in_only_when_required_then_keeps_the_verified_account(connector_app):
+    from playwright.sync_api import expect
+
+    page, api = connector_app
+    api.plugin["manifest"] = {**api.plugin["manifest"], "contact_discovery": True, "auto_reply": False, "fields": [
+        {"id": "profile", "label": "DWS profile", "secret": False, "required": False, "auto_fill": True},
+    ]}
+    api.plugins = [api.plugin]
+    page.reload()
+    page.get_by_role("button", name="Manage Delegated Chat").click()
+    page.get_by_role("button", name=f"Settings for {NAME}").click()
+    drawer = page.get_by_role("dialog", name=NAME)
+    profile = drawer.get_by_label("DWS profile")
+    test = drawer.get_by_role("button", name="Test connection")
+    test.click()
+    expect(drawer.get_by_text("Read-only connection test passed.")).to_be_visible()
+    assert not api.authorize_requests
+    api.require_login = True
+    test.click()
+    expect(profile).to_have_value("fixture-org:fixture-user")
+    expect(drawer.get_by_text("Read-only connection test passed.")).to_be_visible()
+    assert len(api.test_requests) == 2 and api.authorize_requests == api.test_requests[1:]
+    assert not api.save_requests

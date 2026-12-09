@@ -17,6 +17,7 @@ from pydantic import Field
 
 from .connector_contract import (
     ConnectionTest,
+    ConnectorAuthorization,
     ConnectorConfig,
     ConnectorManifest,
     ConnectorView,
@@ -25,12 +26,13 @@ from .connector_contract import (
     Mode,
 )
 from .connector_git import ENTRY_LIMIT, MANIFEST_LIMIT, ConnectorError, blob, clone, git_url
-from .shim import ShimError, ShimPool, _binding, _connect, _decode, _hello, _Instance
+from .shim import ShimError, ShimPool, _binding, _connect, _contacts, _decode, _hello, _Instance
 
 log = logging.getLogger(__name__)
 _ID = re.compile(r"[a-z][a-z0-9-]{0,62}")
 _GENERATION = re.compile(r"[a-f0-9]{32}")
 _CHECK_TIMEOUT = 30.0
+_LOGIN_TIMEOUT = 630.0
 _MAX_JOBS = 64
 _MAX_RUNNING = 4
 
@@ -71,6 +73,17 @@ def _private_json(path: Path, value: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _write_record(directory: Path, record: _Record) -> None:
+    document = record.model_dump()
+    # Keep records for fixed plugins readable by the previous runtime.
+    if not record.manifest.contact_discovery:
+        document["manifest"].pop("contact_discovery", None)
+    for field in document["manifest"]["fields"]:
+        if not field["auto_fill"]:
+            field.pop("auto_fill")
+    _private_json(directory / "record.json", document)
+
+
 def _read_json(path: Path, limit: int = 1024 * 1024) -> dict:
     if path.is_symlink() or path.resolve() != path or not path.is_file() or path.stat().st_size > limit:
         raise ConnectorError("INVALID_STORAGE", 503)
@@ -94,7 +107,8 @@ def _launch(record: _Record, entry: Path, workdir: Path, action: str) -> _Instan
                  "--secrets", str(workdir.parent / "secrets.json"), "--data-dir", str(workdir))
     return _Instance(record.instance_id or f"probe:{record.manifest.id}", argv,
                      workdir=workdir, entry=entry, entry_digest=record.digest, managed_auto=record.mode == "auto",
-                     binding_ref=record.binding_ref)
+                     binding_ref=None if record.manifest.contact_discovery else record.binding_ref,
+                     managed_contact_discovery=record.manifest.contact_discovery)
 
 
 async def _no_events(_instance_id: str, _event: dict) -> None:
@@ -107,38 +121,74 @@ async def _protocol_probe(record: _Record, entry: Path, workdir: Path) -> None:
         await _hello(connection, 10.0)
         if bool(connection.capabilities.get("auto_reply_cursor")) != record.manifest.auto_reply:
             raise ConnectorError("INCONSISTENT_AUTO_CAPABILITY")
+        if record.manifest.contact_discovery and not connection.capabilities.get("contact_discovery"):
+            raise ConnectorError("INCONSISTENT_DISCOVERY_CAPABILITY")
     finally:
         await connection.close()
 
 
-async def _connection_test(record: _Record, entry: Path, workdir: Path) -> tuple[ConnectionTest, str | None]:
+def _resolved_values(manifest: ConnectorManifest, values: dict, reported: object) -> dict[str, str]:
+    empty = {field.id for field in manifest.fields if field.auto_fill and not values.get(field.id, "").strip()}
+    if (not isinstance(reported, dict) or reported.keys() != empty
+            or any(not isinstance(value, str) or not value.strip() or not value.isprintable()
+                   or len(value) > 4096 for value in reported.values())):
+        raise ShimError("INVALID_FRAME")
+    return reported
+
+
+async def _connection_test(record: _Record, entry: Path, workdir: Path,
+                           values: dict) -> tuple[ConnectionTest, str | None, dict[str, str]]:
     result = ConnectionTest(ok=False)
     phase = "account_binding"
     connection = None
     binding_ref = None
+    resolved = {}
+    discovery = record.manifest.contact_discovery
     try:
         connection = await _connect(_launch(record, entry, workdir, "check"), _no_events, workdir)
         await _hello(connection, 10.0)
         if record.mode == "auto" and not connection.capabilities.get("auto_reply_cursor"):
             raise ShimError("UNSUPPORTED")
         payload = await connection.request("bindings.list", {}, _CHECK_TIMEOUT)
+        resolved = _resolved_values(record.manifest, values, payload.get("resolved_values", {}))
         rows = payload.get("bindings")
-        if not isinstance(rows, list) or len(rows) != 1:
+        if not isinstance(rows, list):
             raise ShimError("INVALID_FRAME")
-        binding = _binding(rows[0], connection.instance_id, connection.capabilities)
+        bindings = [_binding(row, connection.instance_id, connection.capabilities) for row in rows]
+        refs = {binding["binding_ref"] for binding in bindings}
+        if len(refs) != len(bindings) or (record.binding_ref is not None and record.binding_ref not in refs):
+            raise ShimError("INVALID_FRAME")
+        if discovery:
+            if not connection.capabilities.get("contact_discovery"):
+                raise ShimError("UNSUPPORTED")
+        elif len(bindings) != 1:
+            raise ShimError("INVALID_FRAME")
         result.stages[phase] = "passed"
         phase = "history_read"
-        await connection.request("sync.head", {"binding_ref": binding["binding_ref"]}, _CHECK_TIMEOUT)
+        if discovery:
+            result_rows = await connection.request("contacts.list", {"query": ""}, _CHECK_TIMEOUT)
+            _contacts(result_rows.get("contacts"), connection.instance_id)
+        else:
+            binding_ref = bindings[0]["binding_ref"]
+            await connection.request("sync.head", {"binding_ref": binding_ref}, _CHECK_TIMEOUT)
         result.stages[phase] = "passed"
         result.ok = True
-        binding_ref = binding["binding_ref"]
-    except (ConnectorError, ShimError, OSError, ValueError):
+    except (ConnectorError, ShimError, OSError, ValueError) as error:
+        binding_ref, resolved = None, {}
         result.stages[phase] = "failed"
-        result.error = "ACCOUNT_OR_BINDING_UNREADABLE" if phase == "account_binding" else "HISTORY_UNREADABLE"
+        if (isinstance(error, ShimError) and error.code == "AUTH_REQUIRED"
+                and connection and connection.capabilities.get("account_login")):
+            result.error = "LOCAL_LOGIN_REQUIRED"
+        elif isinstance(error, ShimError) and error.code in ("AUTH_REQUIRED", "ACCOUNT_SELECTION_REQUIRED", "CLIENT_UNAVAILABLE"):
+            result.error = error.code
+        elif discovery:
+            result.error = "ACCOUNT_UNREADABLE" if phase == "account_binding" else "DISCOVERY_UNAVAILABLE"
+        else:
+            result.error = "ACCOUNT_OR_BINDING_UNREADABLE" if phase == "account_binding" else "HISTORY_UNREADABLE"
     finally:
         if connection is not None:
             await connection.close()
-    return result, binding_ref
+    return result, binding_ref, resolved
 
 
 class ConnectorManager:
@@ -149,6 +199,7 @@ class ConnectorManager:
         self._jobs: dict[str, InstallView] = {}
         self._running: dict[str, asyncio.Task] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._authorizing: dict[str, asyncio.Task] = {}
 
     def _load(self, plugin_id: str) -> _Record:
         if not _ID.fullmatch(plugin_id):
@@ -158,9 +209,11 @@ class ConnectorManager:
             raise ConnectorError("PLUGIN_NOT_FOUND", 404)
         try:
             record = _Record.model_validate(_read_json(path))
-            if record.manifest.id != plugin_id or (record.generation and (
-                not _GENERATION.fullmatch(record.generation) or not record.binding_ref
-            )):
+            if (record.manifest.id != plugin_id or not re.fullmatch(r"[a-f0-9]{64}", record.digest)
+                    or (record.generation and (
+                        not _GENERATION.fullmatch(record.generation)
+                        or not (record.binding_ref or record.manifest.contact_discovery)
+                    ))):
                 raise ValueError
             return record
         except (OSError, ValueError, RecursionError):
@@ -186,22 +239,32 @@ class ConnectorManager:
                 try:
                     directory = self.root / record.manifest.id
                     workdir = directory / record.generation / "data"
-                    instances.append(_launch(record, directory / "entry.py", workdir, "run"))
+                    instances.append(_launch(record, self._entry(record), workdir, "run"))
                 except ConnectorError:
                     log.warning("Delegated connector interpreter unavailable")
         return tuple(instances)
 
+    def _entry(self, record: _Record) -> Path:
+        directory = self.root / record.manifest.id
+        pinned = directory / f"entry-{record.digest}.py"
+        return pinned if pinned.exists() or pinned.is_symlink() else directory / "entry.py"
+
+    @staticmethod
+    def _public_values(record: _Record) -> dict:
+        return {field.id: record.values[field.id] for field in record.manifest.fields
+                if not field.secret and field.id in record.values}
+
     def _view(self, record: _Record, online: bool) -> ConnectorView:
         status = "unconfigured" if record.instance_id is None else "online" if online else "offline"
-        return ConnectorView(**record.model_dump(exclude={"digest", "generation", "binding_ref"}),
-                             instance_id=record.instance_id, status=status)
+        return ConnectorView(**record.model_dump(exclude={"digest", "generation", "binding_ref", "values"}),
+                             values=self._public_values(record), instance_id=record.instance_id, status=status)
 
     async def _online_ids(self, records: list[_Record]) -> set[str]:
         pool = self._get_pool()
         ids = {record.instance_id for record in records if record.instance_id is not None}
         if not pool or not ids:
             return set()
-        return {binding["instance_id"] for binding in await pool.list_bindings(instance_ids=ids)}
+        return await pool.online_managed_instances(ids)
 
     async def list(self) -> list[ConnectorView]:
         records = self._records()
@@ -216,11 +279,20 @@ class ConnectorManager:
 
     def install(self, value: str) -> InstallView:
         url = git_url(value)
+        if any(record.url == url for record in self._records()):
+            raise ConnectorError("ALREADY_INSTALLED", 409)
+        return self._start_install(url)
+
+    def update(self, plugin_id: str, revision: int) -> InstallView:
+        record = self._load(plugin_id)
+        if record.revision != revision:
+            raise ConnectorError("STALE_CONFIG", 409)
+        return self._start_install(git_url(record.url), update=record)
+
+    def _start_install(self, url: str, *, update: _Record | None = None) -> InstallView:
         for job in self._jobs.values():
             if job.url == url and job.state == "running":
                 return self.job(job.id)
-        if any(record.url == url for record in self._records()):
-            raise ConnectorError("ALREADY_INSTALLED", 409)
         if len(self._running) >= _MAX_RUNNING:
             raise ConnectorError("TOO_MANY_INSTALLS", 429)
         if len(self._jobs) >= _MAX_JOBS:
@@ -228,10 +300,10 @@ class ConnectorManager:
             del self._jobs[old]
         job = InstallView(id=uuid4().hex, url=url)
         self._jobs[job.id] = job
-        self._running[job.id] = asyncio.create_task(self._install(job))
+        self._running[job.id] = asyncio.create_task(self._install(job, update=update))
         return self.job(job.id)
 
-    async def _install(self, job: InstallView) -> None:
+    async def _install(self, job: InstallView, *, update: _Record | None = None) -> None:
         phase = "clone"
         job.stages[phase] = "running"
         try:
@@ -248,6 +320,8 @@ class ConnectorManager:
                     manifest = ConnectorManifest.model_validate(_decode(
                         (await blob(git_dir, commit, "ginno-connector.json", MANIFEST_LIMIT)).decode("utf-8")
                     ))
+                    if update and manifest.id != update.manifest.id:
+                        raise ConnectorError("PLUGIN_ID_CHANGED")
                     content = await blob(git_dir, commit, manifest.entry, ENTRY_LIMIT)
                     # Compile for syntax only. No checkout, import, hook or dependency installer.
                     compile(content, manifest.entry, "exec")
@@ -257,17 +331,29 @@ class ConnectorManager:
                 target = self.root / manifest.id
                 lock = self._locks.setdefault(manifest.id, asyncio.Lock())
                 async with lock:
-                    if target.exists() or target.is_symlink():
-                        raise ConnectorError("PLUGIN_ID_CONFLICT", 409)
-                    record = _Record(manifest=manifest, url=job.url, commit=commit,
-                                     digest=hashlib.sha256(content).hexdigest())
+                    if update is None:
+                        if target.exists() or target.is_symlink():
+                            raise ConnectorError("PLUGIN_ID_CONFLICT", 409)
+                        record = _Record(manifest=manifest, url=job.url, commit=commit,
+                                         digest=hashlib.sha256(content).hexdigest())
+                    else:
+                        previous = self._load(manifest.id)
+                        if previous.revision != update.revision or previous.url != job.url:
+                            raise ConnectorError("STALE_CONFIG", 409)
+                        record = previous.model_copy(update={"manifest": manifest, "commit": commit,
+                            "digest": hashlib.sha256(content).hexdigest(), "revision": previous.revision + 1})
                     job.stages[phase] = "passed"
                     phase = "protocol"
                     job.stages[phase] = "running"
-                    with tempfile.TemporaryDirectory(dir=temp, prefix="probe-") as probe:
-                        await _protocol_probe(record, entry, Path(probe))
-                    _private_json(staging / "record.json", record.model_dump())
-                    staging.rename(target)
+                    if update is None:
+                        with tempfile.TemporaryDirectory(dir=temp, prefix="probe-") as probe:
+                            await _protocol_probe(record, entry, Path(probe))
+                        _write_record(staging, record)
+                        staging.rename(target)
+                    elif record.commit != previous.commit:
+                        with tempfile.TemporaryDirectory(dir=temp, prefix="probe-") as probe:
+                            await _protocol_probe(record, entry, Path(probe))
+                        await self._activate_update(previous, record, entry)
                     job.stages[phase] = "passed"
                     job.state = "succeeded"
                     job.plugin_id = manifest.id
@@ -285,6 +371,64 @@ class ConnectorManager:
                 job.state = "failed"
                 job.error = job.error or "INSTALL_FAILED"
             self._running.pop(job.id, None)
+
+    async def _activate_update(self, previous: _Record, record: _Record, entry: Path) -> None:
+        directory = self.root / record.manifest.id
+        _private_dir(directory)
+        pinned = directory / f"entry-{record.digest}.py"
+
+        published = False
+
+        def publish() -> None:
+            nonlocal published
+            _write_record(directory, record)
+            published = True
+
+        if not previous.generation:
+            os.replace(entry, pinned)
+            publish()
+            return
+        generation = directory / previous.generation
+        settings = _read_json(generation / "config.json")
+        values = settings.get("values")
+        secrets = _read_json(generation / "secrets.json")
+        if (settings.get("mode") != previous.mode or not isinstance(values, dict)
+                or not all(isinstance(value, str) for value in (*values.values(), *secrets.values()))):
+            raise ConnectorError("INVALID_STORAGE", 503)
+        secret_ids = {field.id for field in record.manifest.fields if field.secret}
+        if ((previous.manifest.contact_discovery and not record.manifest.contact_discovery)
+                or (record.mode == "auto" and not record.manifest.auto_reply)
+                or secret_ids & values.keys() or secrets.keys() - secret_ids
+                or any(field.required and not (secrets if field.secret else values).get(field.id, "").strip()
+                       for field in record.manifest.fields)):
+            raise ConnectorError("UPDATE_CONFIG_INCOMPATIBLE", 409)
+        result, _, resolved = await self._test(record, values, secrets, entry=entry)
+        if not result.ok:
+            raise ConnectorError(result.error or "CONNECTION_TEST_FAILED")
+        if resolved:
+            raise ConnectorError("UPDATE_CONFIG_INCOMPATIBLE", 409)
+        pool = await self._ensure_pool()
+        workdir = generation / "data"
+        rollback = _launch(previous, self._entry(previous), workdir, "run")
+        os.replace(entry, pinned)
+        instance = _launch(record, pinned, workdir, "run")
+        try:
+            await self._activate(pool, previous.instance_id, instance, publish)
+            if instance.instance_id not in await pool.online_managed_instances({instance.instance_id}):
+                raise ConnectorError("UPDATE_START_FAILED")
+        except BaseException:
+            if published:
+                await self._activate(pool, instance.instance_id, rollback, lambda: _write_record(directory, previous))
+            raise
+
+    @staticmethod
+    async def _activate(pool: ShimPool, previous: str | None, instance: _Instance, publish: Callable[[], None]) -> None:
+        activation = asyncio.create_task(pool.replace_managed(previous, instance, publish))
+        try:
+            await asyncio.shield(activation)
+        except asyncio.CancelledError:
+            await activation
+            raise
 
     def _prepare(self, plugin_id: str, config: ConnectorConfig) -> tuple[_Record, dict, dict]:
         record = self._load(plugin_id)
@@ -316,15 +460,52 @@ class ConnectorManager:
                 raise ConnectorError("INVALID_CONFIG_FIELD")
         return record, secrets, old_secrets
 
-    async def _test(self, record: _Record, values: dict, secrets: dict) -> tuple[ConnectionTest, str | None]:
+    async def _test(self, record: _Record, values: dict, secrets: dict, *,
+                    entry: Path | None = None) -> tuple[ConnectionTest, str | None, dict[str, str]]:
         with tempfile.TemporaryDirectory(dir=self.root, prefix=".check-") as temp:
             workdir = self._write_config(Path(temp), record, values, secrets)
-            return await _connection_test(record, self.root / record.manifest.id / "entry.py", workdir)
+            return await _connection_test(record, entry or self._entry(record), workdir, values)
 
     async def test(self, plugin_id: str, config: ConnectorConfig) -> ConnectionTest:
         record, secrets, _ = self._prepare(plugin_id, config)
-        result, _ = await self._test(record.model_copy(update={"mode": config.mode}), config.values, secrets)
+        result, _, _ = await self._test(record.model_copy(update={"mode": config.mode, "binding_ref": None}),
+                                        config.values, secrets)
         return result
+
+    async def authorize(self, plugin_id: str, config: ConnectorConfig) -> ConnectorAuthorization:
+        if plugin_id in self._authorizing:
+            raise ConnectorError("AUTHORIZATION_IN_PROGRESS", 409)
+        record, secrets, _ = self._prepare(plugin_id, config)
+        record = record.model_copy(update={"mode": config.mode, "binding_ref": None})
+        task = asyncio.current_task()
+        assert task is not None
+        self._authorizing[plugin_id] = task
+        try:
+            with tempfile.TemporaryDirectory(dir=self.root, prefix=".authorize-") as temp:
+                workdir = self._write_config(Path(temp), record, config.values, secrets)
+                connection = await _connect(_launch(record, self._entry(record), workdir, "authorize"), _no_events, workdir)
+                try:
+                    await _hello(connection, 10.0)
+                    if not connection.capabilities.get("account_login"):
+                        raise ConnectorError("LOGIN_UNSUPPORTED")
+                    payload = await connection.request("account.login", {}, _LOGIN_TIMEOUT)
+                    if payload.get("authorized") is not True:
+                        raise ShimError("INVALID_FRAME")
+                    resolved = _resolved_values(record.manifest, config.values, payload.get("resolved_values", {}))
+                except ShimError as error:
+                    if error.code in ("AUTH_REQUIRED", "ACCOUNT_SELECTION_REQUIRED", "CLIENT_UNAVAILABLE",
+                                      "AUTHORIZATION_ACCOUNT_MISMATCH", "AUTHORIZATION_TIMEOUT"):
+                        raise ConnectorError(error.code) from None
+                    code = "AUTHORIZATION_TIMEOUT" if error.code == "TIMEOUT" else "AUTHORIZATION_FAILED"
+                    raise ConnectorError(code) from None
+                finally:
+                    await connection.close()
+            if self._load(plugin_id).revision != record.revision:
+                raise ConnectorError("STALE_CONFIG", 409)
+            result, _, _ = await self._test(record, config.values | resolved, secrets)
+            return ConnectorAuthorization(connection=result, resolved_values=resolved)
+        finally:
+            self._authorizing.pop(plugin_id, None)
 
     @staticmethod
     def _write_config(directory: Path, record: _Record, values: dict, secrets: dict) -> Path:
@@ -342,8 +523,12 @@ class ConnectorManager:
         lock = self._locks.setdefault(plugin_id, asyncio.Lock())
         async with lock:
             previous, secrets, old_secrets = self._prepare(plugin_id, config)
-            same_binding_config = (previous.generation is not None
-                                   and config.values == previous.values and secrets == old_secrets)
+            previous_values = self._public_values(previous)
+            values_match = config.values == previous_values
+            if previous.manifest.contact_discovery:
+                values_match = all(config.values.get(field.id, "") == previous_values.get(field.id, "")
+                                   for field in previous.manifest.fields if not field.secret)
+            same_binding_config = previous.generation is not None and values_match and secrets == old_secrets
             if same_binding_config and config.mode == previous.mode:
                 return self._view(previous, previous.instance_id in await self._online_ids([previous]))
             record = previous.model_copy(update={
@@ -351,10 +536,16 @@ class ConnectorManager:
                 "revision": previous.revision + 1, "generation": uuid4().hex,
             })
             if not (same_binding_config and config.mode == "review"):
-                result, binding_ref = await self._test(record, config.values, secrets)
+                result, binding_ref, resolved = await self._test(record.model_copy(update={"binding_ref": None}),
+                                                                 config.values, secrets)
                 if not result.ok:
                     raise ConnectorError(result.error or "CONNECTION_TEST_FAILED")
                 record.binding_ref = binding_ref
+                record.values = config.values | resolved
+                if (resolved and previous.generation and secrets == old_secrets and config.mode == previous.mode
+                        and all(record.values.get(key, "") == previous_values.get(key, "")
+                                for key in record.values.keys() | previous_values.keys())):
+                    return self._view(previous, previous.instance_id in await self._online_ids([previous]))
             pool = await self._ensure_pool()
             directory = self.root / plugin_id
             generation = directory / record.generation
@@ -362,18 +553,13 @@ class ConnectorManager:
 
             def publish() -> None:
                 nonlocal committed
-                _private_json(directory / "record.json", record.model_dump())
+                _write_record(directory, record)
                 committed = True
 
             try:
-                workdir = self._write_config(generation, record, config.values, secrets)
-                instance = _launch(record, directory / "entry.py", workdir, "run")
-                activation = asyncio.create_task(pool.replace_managed(previous.instance_id, instance, publish))
-                try:
-                    await asyncio.shield(activation)
-                except asyncio.CancelledError:
-                    await activation
-                    raise
+                workdir = self._write_config(generation, record, record.values, secrets)
+                instance = _launch(record, self._entry(record), workdir, "run")
+                await self._activate(pool, previous.instance_id, instance, publish)
             finally:
                 if not committed:
                     shutil.rmtree(generation, ignore_errors=True)
@@ -386,7 +572,7 @@ class ConnectorManager:
             return self._view(record, record.instance_id in await self._online_ids([record]))
 
     async def close(self) -> None:
-        tasks = tuple(self._running.values())
+        tasks = (*self._running.values(), *self._authorizing.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

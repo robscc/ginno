@@ -3,7 +3,7 @@
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
 
 PluginId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,62}$")]
 FieldId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
@@ -22,6 +22,13 @@ class ConnectorField(Contract):
     label: Label
     secret: bool = False
     required: bool = True
+    auto_fill: bool = False
+
+    @model_validator(mode="after")
+    def public_optional_default(self) -> "ConnectorField":
+        if self.auto_fill and (self.secret or self.required):
+            raise ValueError("only optional public fields can be filled by the connector")
+        return self
 
 
 class ConnectorManifest(Contract):
@@ -31,6 +38,7 @@ class ConnectorManifest(Contract):
     name: Label
     entry: Annotated[str, StringConstraints(max_length=240)]
     auto_reply: bool = False
+    contact_discovery: bool = False
     fields: list[ConnectorField] = Field(default_factory=list, max_length=24)
 
     @field_validator("manifest_version", "protocol_version", mode="before")
@@ -59,6 +67,10 @@ class ConnectorManifest(Contract):
 
 class InstallConnector(Contract):
     url: Annotated[str, StringConstraints(min_length=1, max_length=512)]
+
+
+class UpdateConnector(Contract):
+    revision: Annotated[int, Field(ge=0)]
 
 
 class ConnectorConfig(Contract):
@@ -105,3 +117,8 @@ class ConnectionTest(Contract):
         default_factory=lambda: dict.fromkeys(("account_binding", "history_read"), "waiting")
     )
     error: str | None = None
+
+
+class ConnectorAuthorization(Contract):
+    connection: ConnectionTest
+    resolved_values: dict[FieldId, Value]

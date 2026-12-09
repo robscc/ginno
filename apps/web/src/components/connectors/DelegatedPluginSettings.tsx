@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import {
-  connectionStages, delegatedErrorCode, saveDelegatedPlugin, testDelegatedPlugin,
+  authorizeDelegatedPlugin, connectionStages, delegatedErrorCode, saveDelegatedPlugin, testDelegatedPlugin,
   type ConnectorMode, type DelegatedConnectionTest, type DelegatedPlugin,
 } from "@/lib/api/delegatedConnectors";
 import { DelegatedStages, useDelegatedErrorText } from "./DelegatedInstallDialog";
@@ -16,12 +16,13 @@ export type ConnectorActivity = {
 };
 
 type Operation = "test" | "save" | "reload";
+export type ConnectorOperation = Operation | "authorize";
 
 export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved, onActivity, reload }: {
   initial: DelegatedPlugin;
   hidden: boolean;
-  busy: Operation | null;
-  onBusy: (operation: Operation | null) => void;
+  busy: ConnectorOperation | null;
+  onBusy: (operation: ConnectorOperation | null) => void;
   onSaved: (plugin: DelegatedPlugin) => void;
   onActivity: (entry: ConnectorActivity) => void;
   reload: () => Promise<DelegatedPlugin[]>;
@@ -38,6 +39,7 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
   const stale = error === "STALE_CONFIG";
   const [reloadFailed, setReloadFailed] = useState(false);
   const modes: ConnectorMode[] = plugin.manifest.auto_reply ? ["review", "auto"] : ["review"];
+  const discovery = plugin.manifest.contact_discovery;
 
   const feedback = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
@@ -82,7 +84,13 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
     onBusy(operation);
     try {
       if (operation === "test") {
-        const tested = await testDelegatedPlugin(id, payload);
+        let tested = await testDelegatedPlugin(id, payload);
+        if (tested.error === "LOCAL_LOGIN_REQUIRED") {
+          onBusy("authorize");
+          const authorized = await authorizeDelegatedPlugin(id, payload);
+          setDraft((current) => ({ ...current, inputs: { ...current.inputs, ...authorized.resolved_values } }));
+          tested = authorized.connection;
+        }
         setResult(tested);
         onActivity({ kind: tested.ok ? "testPassed" : "testFailed", error: tested.error });
       } else {
@@ -108,9 +116,9 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
   }
 
   return <section hidden={hidden} className={inset}>
-    <h3 className="text-xs font-medium">{t("accountAndBinding")}</h3>
+    <h3 className="text-xs font-medium">{t(discovery ? "accountSettings" : "accountAndBinding")}</h3>
     <form className="space-y-3" noValidate onSubmit={save}>
-      {!!plugin.manifest.fields.length && <p className="text-xs text-muted">{t("fieldsHint")}</p>}
+      {!!plugin.manifest.fields.length && <p className="text-xs text-muted">{t(discovery ? "discoveryFieldsHint" : "fieldsHint")}</p>}
       <fieldset className="min-w-0 space-y-3" disabled={!!busy}>
         {plugin.manifest.fields.map((field) => {
           const id = `delegated-field-${field.id}`;
@@ -126,13 +134,15 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
               autoComplete={field.secret ? "new-password" : "off"} spellCheck={false} maxLength={4096}
               required={field.required && !saved} aria-required={field.required || undefined}
               aria-invalid={missing || undefined} disabled={cleared}
-              aria-describedby={[saved ? `${id}-saved` : "", missing ? `${id}-error` : ""].filter(Boolean).join(" ") || undefined}
+              aria-describedby={[saved ? `${id}-saved` : "", missing ? `${id}-error` : "",
+                field.auto_fill ? `${id}-auto` : ""].filter(Boolean).join(" ") || undefined}
               value={draft.inputs[field.id] ?? ""} onChange={(event) => {
                 const value = event.target.value;
                 setDraft((current) => ({ ...current, inputs: { ...current.inputs, [field.id]: value } }));
                 setInvalid((current) => current.filter((key) => key !== field.id));
                 clearFeedback();
               }} />
+            {field.auto_fill && <p id={`${id}-auto`} className="text-xs text-muted">{t("autoFillAccount")}</p>}
             {saved && <p id={`${id}-saved`} className="text-xs text-muted">{t(cleared ? "secretWillClear" : "secretSaved")}</p>}
             {saved && !field.required && <label className="flex min-h-7 items-center gap-2 text-xs">
               <input type="checkbox" checked={cleared} onChange={(event) => {
@@ -158,7 +168,8 @@ export function DelegatedPluginSettings({ initial, hidden, busy, onBusy, onSaved
         <button className={action} type="button" aria-disabled={!!busy || stale} onClick={() => void apply("test")}>{t("test")}</button>
         <button className={primary} type="submit" aria-disabled={!!busy || stale}>{t("save")}</button>
       </div>
-      {result && <DelegatedStages order={connectionStages} stages={result.stages} label={t("testResults")} />}
+      {result && <DelegatedStages order={connectionStages} stages={result.stages} label={t("testResults")}
+        stageLabels={discovery ? { account_binding: t("stage.account"), history_read: t("stage.recent_contacts") } : undefined} />}
       <p ref={feedback} tabIndex={-1} role="status" className="text-xs text-muted empty:hidden">
         {busy ? t(`busy.${busy}`) : notice ? t(`notice.${notice}`) : result?.ok ? t("activity.testPassed") : ""}
       </p>

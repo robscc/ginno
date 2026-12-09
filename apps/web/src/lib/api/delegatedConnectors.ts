@@ -11,10 +11,11 @@ export interface DelegatedField {
   label: string;
   secret: boolean;
   required: boolean;
+  auto_fill?: boolean;
 }
 
 export interface DelegatedPlugin {
-  manifest: { id: string; name: string; auto_reply: boolean; fields: DelegatedField[] };
+  manifest: { id: string; name: string; auto_reply: boolean; contact_discovery?: boolean; fields: DelegatedField[] };
   url: string;
   commit: string;
   revision: number;
@@ -46,6 +47,11 @@ export interface DelegatedConnectionTest {
   error: string | null;
 }
 
+interface DelegatedAuthorization {
+  connection: DelegatedConnectionTest;
+  resolved_values: Record<string, string>;
+}
+
 export function delegatedErrorCode(error: unknown): string | null {
   const cause: unknown = error instanceof Error ? error.cause : null;
   if (cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string") {
@@ -73,12 +79,24 @@ export function startDelegatedInstall(url: string) {
   });
 }
 
+export function startDelegatedUpdate(id: string, revision: number) {
+  return jsonStrict<DelegatedInstall>(`${PLUGINS}/${encodeURIComponent(id)}/updates`, {
+    method: "POST", headers: H, body: JSON.stringify({ revision }),
+  });
+}
+
 export function getDelegatedInstall(id: string, signal: AbortSignal) {
   return jsonStrict<DelegatedInstall>(`${PLUGINS}/installations/${encodeURIComponent(id)}`, { signal });
 }
 
 export function testDelegatedPlugin(id: string, config: DelegatedConfig) {
   return jsonStrict<DelegatedConnectionTest>(`${PLUGINS}/${encodeURIComponent(id)}/test`, {
+    method: "POST", headers: H, body: JSON.stringify(config),
+  });
+}
+
+export function authorizeDelegatedPlugin(id: string, config: DelegatedConfig) {
+  return jsonStrict<DelegatedAuthorization>(`${PLUGINS}/${encodeURIComponent(id)}/authorize`, {
     method: "POST", headers: H, body: JSON.stringify(config),
   });
 }

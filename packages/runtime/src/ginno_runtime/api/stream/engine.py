@@ -32,7 +32,13 @@ from ... import paths, usage_store
 from ... import server_shared as shared
 from ... import vibe_island as _vibe_island
 from ... import workflows as wf_store
-from ...checkpointer import ABANDONED_TURNS, CODE_MODE_TURN_KEY, FileCheckpointer, checkpoint_code_mode
+from ...checkpointer import (
+    ABANDONED_TURNS,
+    CODE_MODE_TURN_KEY,
+    DELEGATED_CHAT_OWNER_TURN,
+    FileCheckpointer,
+    checkpoint_code_mode,
+)
 from ...graph import BLOCK_PREFIX
 from ...knowledge import citations as cit
 from ...lang import t
@@ -142,13 +148,20 @@ async def _stream_graph(
         from ...mcp.session import META_KEY, prepare_scope, scope_of
         from .turn import _maybe_refresh_session_graph
 
-        configurable = config.get("configurable") or {}
+        configurable = dict(config.get("configurable") or {})
         sid = configurable.get("thread_id", "")
         session = _SESSIONS.get(sid)
+        saver = getattr(graph, "checkpointer", None)
+        saved = await saver.aget_tuple(config) if session and isinstance(saver, FileCheckpointer) else None
+        if configurable.get(DELEGATED_CHAT_OWNER_TURN) is True:
+            # Require both an explicit desktop response and a checkpoint from
+            # that same session's local desktop turn.
+            configurable[DELEGATED_CHAT_OWNER_TURN] = (
+                command is not None and command.resume is not None
+                and saved is not None and saved.metadata.get(DELEGATED_CHAT_OWNER_TURN) == sid
+            )
         if session:
-            saver = getattr(graph, "checkpointer", None)
             current_mode = session.get("code_mode_enabled") is True
-            saved = await saver.aget_tuple(config) if isinstance(saver, FileCheckpointer) else None
             mode = checkpoint_code_mode(saved, session.get("code_mode_initial", current_mode) is True)
             refresh_mcp = bool(session.get(META_KEY) or scope_of(sid))
             if refresh_mcp:
@@ -156,7 +169,8 @@ async def _stream_graph(
             if refresh_mcp or mode != current_mode:
                 _maybe_refresh_session_graph(session, code_mode_enabled=mode)
                 graph = session["graph"]
-            config = {**config, "configurable": {**configurable, CODE_MODE_TURN_KEY: mode}}
+            configurable[CODE_MODE_TURN_KEY] = mode
+        config = {**config, "configurable": configurable}
 
     return await stream_graph_staged(
         graph, config, input_state=input_state, command=command

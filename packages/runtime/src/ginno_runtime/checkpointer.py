@@ -95,6 +95,7 @@ _APP_PENDING_CHANNELS = {"parallel_progress"}
 _INTERRUPT_CHANNEL = "__interrupt__"
 STOP_HEAL_KEY = "ginno_stop_heal"
 CODE_MODE_TURN_KEY = "code_mode_turn_enabled"
+DELEGATED_CHAT_OWNER_TURN = "delegated_chat_owner_turn"
 
 
 def _dump_typed(typed: tuple[str, bytes]) -> dict:
@@ -826,6 +827,10 @@ class FileCheckpointer(BaseCheckpointSaver):
         # The first input checkpoint can still carry the previous turn's state.
         if metadata.get("source") == "input" and type(mode) is bool:
             metadata = {**metadata, CODE_MODE_TURN_KEY: mode}
+        # Bind the desktop provenance to this session so a copied checkpoint
+        # cannot give a fork the original session's delegated-chat access.
+        if config["configurable"].get(DELEGATED_CHAT_OWNER_TURN) is True:
+            metadata = {**metadata, DELEGATED_CHAT_OWNER_TURN: session_id}
         with self._write_lock:
             # 尾窗读：put 只需要链尾做 delta 指纹/parent 推断（2026-11-08
             # 写路径放大治理——全量读曾让每 turn 提交都 O(日志)）。

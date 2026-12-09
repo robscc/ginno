@@ -53,6 +53,8 @@ class ControlledModel:
         if data.get("owner_requested_followup"):
             return {"content": json.dumps({"action": "reply", "text": "方便改到 15:00 吗？"})}
         if data["opening"]:
+            if data.get("message_count") == 3:
+                return {"content": json.dumps({"action": "reply", "parts": ["Quick check", "Friday at 4 pm", "Does that work?"]})}
             text = OPENING
         elif not data["local_reads"]:
             if len(incoming) == 1:
@@ -261,6 +263,57 @@ def action(app, button, name, *, touch=False):
             button.click()
     assert result.value.ok, result.value.text()
     return result.value.request.post_data_json, result.value.json()
+
+
+def test_session_rebind_with_chatty_voice_previews_and_sends_each_edited_message(delegated_app):
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    old_owner = {"project_slug": "default", "session_id": app.sid}
+    old = harness._api(app.port, "POST", BASE, {
+        **old_owner, "request_id": "old", "instance_id": "mock", "binding_ref": BINDING,
+        "goal": "Previous scheduling", "scope": "Only scheduling",
+    })
+    wait_state(app, lambda state: state["phase"] == "ready", old["id"])
+    app.sid = harness._api(app.port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(app.workspace), "title": "New review conversation",
+    })["id"]
+    start_session(app, with_history=False)
+    panel = open_creation(app.page)
+    panel.get_by_label("Contact and sending account").select_option(label="王宁 · 演示账号 · mock")
+    panel.get_by_label("Goal and completion criteria").fill("Confirm Friday’s review")
+    panel.get_by_label("What Ginno may discuss or promise").fill("Only scheduling")
+    preset = panel.get_by_label("Voice preset")
+    assert preset.locator("option").all_text_contents()[1:] == [
+        "Chatty snippets", "Short and direct", "Warm and polite", "Clear and formal",
+    ]
+    preset.select_option(label="Chatty snippets")
+    panel.get_by_role("button", name="Draft first message").click()
+    collision = panel.get_by_role("region", name="This direct chat is already delegated")
+    expect(collision).to_be_visible()
+    old_path = f"{BASE}/{old['id']}?{urlencode(old_owner)}"
+    assert harness._api(app.port, "GET", old_path)["phase"] == "ready"
+    collision.get_by_role("button", name="Cancel", exact=True).click()
+    expect(panel.get_by_label("Goal and completion criteria")).to_have_value("Confirm Friday’s review")
+    panel.get_by_role("button", name="Draft first message").click()
+    with app.page.expect_response(lambda response: response.url.endswith(BASE) and response.request.method == "POST"
+                                  and response.request.post_data_json.get("replace_token")) as accepted:
+        collision.get_by_role("button", name="End previous delegation and draft").click()
+    assert accepted.value.ok, accepted.value.text()
+    new_id = accepted.value.json()["id"]
+    assert harness._api(app.port, "GET", old_path)["phase"] == "finished"
+    panel = app.page.get_by_role("complementary", name="Chat with 王宁")
+    expect(panel.get_by_role("list", name="Message sequence preview").get_by_role("listitem")).to_have_count(3)
+    assert submits(app) == []
+    panel.get_by_role("button", name="Edit draft").click()
+    panel.get_by_role("textbox", name="Message 3", exact=True).fill("Are you free then?")
+    action(app, panel.get_by_role("button", name="Save draft"), "edit")
+    posted, _ = action(app, panel.get_by_role("button", name="Send 3 messages and start"), "start")
+    expected = ["Quick check", "Friday at 4 pm", "Are you free then?"]
+    assert posted["parts"] == expected
+    final = wait_state(app, lambda state: state["phase"] == "waiting", new_id)
+    assert [row[2] for row in submits(app)] == expected
+    assert [event["text"] for event in final["events"] if event["kind"] == "outgoing"] == expected
 
 
 @pytest.mark.parametrize("mode", ["review", "auto"])

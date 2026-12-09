@@ -29,6 +29,7 @@ export interface DelegatedProfile {
   name: string;
   traits: string;
   samples: string;
+  message_count?: number | null;
 }
 
 export interface DelegatedDraft {
@@ -39,6 +40,8 @@ export interface DelegatedDraft {
   reason: string;
   evidence: string[];
   approved: boolean;
+  parts?: string[] | null;
+  sent_parts?: number;
 }
 
 export interface DelegatedEvent {
@@ -94,11 +97,26 @@ export interface CreateDelegatedChat {
   profile?: DelegatedProfile;
   resources: string[];
   expires_at?: string;
+  replace_token?: string;
+}
+
+export interface DelegatedBindingConflict {
+  code: "BINDING_IN_USE";
+  same_session: boolean;
+  replace_token: string | null;
+}
+
+export function delegatedBindingConflict(error: unknown): DelegatedBindingConflict | undefined {
+  const failure = error as { ginnoStatus?: number; cause?: Partial<DelegatedBindingConflict> } | null;
+  const detail = failure?.cause;
+  if (failure?.ginnoStatus === 409 && detail?.code === "BINDING_IN_USE" && typeof detail.same_session === "boolean"
+    && (detail.replace_token === null || typeof detail.replace_token === "string" && /^[a-f0-9]{64}$/.test(detail.replace_token))) {
+    return { code: detail.code, same_session: detail.same_session, replace_token: detail.replace_token };
+  }
 }
 
 export type DelegatedAction =
-  | { action: "start" | "approve"; draft_id: string; text: string }
-  | { action: "edit"; draft_id: string; text: string }
+  | { action: "start" | "approve" | "edit"; draft_id: string; text: string; parts?: string[] }
   | { action: "guide"; text: string }
   | { action: "guide_from_session"; text: string; source_message_id: string }
   | { action: "regenerate"; draft_id?: string }

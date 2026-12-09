@@ -42,6 +42,45 @@
     "traits": "口吻与表达习惯",
     "samples": "你自己的表达样例",
     "voice": "口吻",
+    "voicePreset": "口吻预设",
+    "customVoice": "使用已保存口吻或自定义",
+    "voicePresets": {
+      "snippets": {
+        "name": "碎碎念",
+        "traits": "像熟人聊天，用短句依次引出话题、说清安排、问一个具体问题。按自然停顿拆开，不重复称呼或刻意使用语气词。",
+        "sample": "对了，想跟你确认下\n周五评审定下午 4 点\n你那会儿方便不？"
+      },
+      "direct": {
+        "name": "简短直接",
+        "traits": "一句话把要确认的事和必要信息讲清楚，直接提出问题。",
+        "sample": "周五下午 4 点评审，你方便吗？"
+      },
+      "warm": {
+        "name": "自然礼貌",
+        "traits": "语气友好自然。先简单说明来意，再把要问的事单独说清楚。",
+        "sample": "你好，想确认一下周五的评审时间。\n下午 4 点方便吗？"
+      },
+      "formal": {
+        "name": "正式清楚",
+        "traits": "使用得体完整的句子，明确事项、时间和需要对方确认的内容。",
+        "sample": "拟安排周五下午 4 点进行评审，请确认该时段是否方便。"
+      }
+    },
+    "messageCount": "拟稿消息条数",
+    "upToMessages": "最多 {count} 条",
+    "bindingInUse": "单聊已被占用",
+    "bindingInThisSession": "本会话中已有与「{peer}」的代聊委托。",
+    "bindingInOtherSession": "另一个会话已委托与「{peer}」的这条单聊。",
+    "rebindHelp": "换绑会结束旧委托并保留其记录。当前会话会生成待审核首句。",
+    "rebindReceiptPending": "旧委托有消息正在发送或等待核实。请先在旧委托里核对发送结果。",
+    "confirmRebind": "结束旧委托并拟写首句",
+    "messagePreview": "分条消息预览",
+    "messagePart": "第 {number} 条",
+    "messagePartSent": "第 {number} 条 · 已发送",
+    "addMessage": "添加一条消息",
+    "removeMessage": "移除第 {number} 条消息",
+    "startMessages": "确认发送 {count} 条并启动",
+    "approveMessages": "确认发送 {count} 条",
     "binding": "联系人与发送账号",
     "chooseBinding": "选择已连接的联系人",
     "bindingOption": "{peer} · {account} · {instance}",

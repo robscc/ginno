@@ -13,14 +13,17 @@ from ..delegated_chat import DelegatedChatError
 from ..delegated_chat import runtime
 from ..delegated_chat.connector_contract import (
     ConnectionTest,
+    ConnectorAuthorization,
     ConnectorConfig,
     ConnectorProblem,
     ConnectorsView,
     ConnectorView,
     InstallConnector,
+    UpdateConnector,
     InstallView,
 )
 from ..delegated_chat.connector_git import ConnectorError
+from ..delegated_chat.coordinator import MAX_DRAFT_PARTS, DelegatedBindingInUse
 from ..delegated_chat.shim import ShimError
 
 if TYPE_CHECKING:
@@ -28,6 +31,7 @@ if TYPE_CHECKING:
 
 Text = Annotated[str, StringConstraints(min_length=1)]
 Mode = Literal["review", "auto"]
+Parts = Annotated[list[Text], Field(min_length=1, max_length=MAX_DRAFT_PARTS)]
 
 
 def _desktop_only(request: Request):
@@ -87,6 +91,9 @@ class Profile(BaseModel):
     name: str
     traits: str
     samples: str
+    message_count: Annotated[int, Field(strict=True, ge=1, le=MAX_DRAFT_PARTS)] | None = Field(
+        None, exclude_if=lambda value: value is None,
+    )
 
 
 class CreateMandate(_Mutation):
@@ -98,6 +105,14 @@ class CreateMandate(_Mutation):
     profile: Profile | None = None
     resources: list[Text] = Field(default_factory=list)
     expires_at: AwareDatetime | None = None
+    replace_token: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+
+
+class BindingConflict(BaseModel):
+    code: Literal["BINDING_IN_USE"]
+    message: str
+    same_session: bool
+    replace_token: str | None
 
 
 class MandateAction(_Mutation):
@@ -109,6 +124,7 @@ class MandateAction(_Mutation):
     draft_id: Text | None = None
     source_message_id: Annotated[str, StringConstraints(min_length=1, max_length=256)] | None = None
     text: str | None = None
+    parts: Parts | None = None
     profile: Profile | None = None
     mode: Mode | None = None
     save_as: Literal["contact", "default"] | None = None
@@ -126,6 +142,8 @@ class Draft(BaseModel):
     reason: str
     evidence: list[str]
     approved: bool
+    parts: Parts | None = None
+    sent_parts: int = 0
 
 
 class Event(BaseModel):
@@ -237,6 +255,11 @@ async def _call(operation: Awaitable, *, contact_pool: "ShimPool | None" = None)
 
     try:
         return await operation
+    except DelegatedBindingInUse as error:
+        raise HTTPException(409, BindingConflict(
+            code="BINDING_IN_USE", message=str(error), same_session=error.same_session,
+            replace_token=error.replace_token,
+        ).model_dump()) from error
     except DelegatedChatError as error:
         raise HTTPException(error.status_code, str(error)) from error
     except ShimError as error:
@@ -315,7 +338,7 @@ async def list_mandates(host: Annotated[_Host, Query()]):
 
 @router.post("", response_model=Snapshot, responses={
     400: {"description": "Invalid mandate"}, 404: {"description": "Owner or binding not found"},
-    409: {"description": "Request or binding conflict"}, 503: {"description": "Shim unavailable"},
+    409: {"description": "Request or binding conflict", "model": BindingConflict}, 503: {"description": "Shim unavailable"},
 })
 async def create_mandate(body: CreateMandate):
     _owner(body.project_slug, body.session_id)
@@ -342,10 +365,22 @@ async def plugin_installation(job_id: str):
     return runtime.connectors().job(job_id)
 
 
+@router.post("/plugins/{plugin_id}/updates", response_model=InstallView, status_code=202,
+             responses=_connector_errors(404, 409, 415, 422, 429, 503))
+async def update_plugin(plugin_id: str, body: UpdateConnector):
+    return runtime.connectors().update(plugin_id, body.revision)
+
+
 @router.post("/plugins/{plugin_id}/test", response_model=ConnectionTest,
              responses=_connector_errors(404, 409, 415, 422, 503))
 async def test_plugin_connection(plugin_id: str, body: ConnectorConfig):
     return await runtime.connectors().test(plugin_id, body)
+
+
+@router.post("/plugins/{plugin_id}/authorize", response_model=ConnectorAuthorization,
+             responses=_connector_errors(404, 409, 415, 422, 503))
+async def authorize_plugin_account(plugin_id: str, body: ConnectorConfig):
+    return await runtime.connectors().authorize(plugin_id, body)
 
 
 @router.put("/plugins/{plugin_id}/config", response_model=ConnectorView,

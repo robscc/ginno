@@ -282,6 +282,139 @@ def test_local_websocket_intent_prepares_without_sending(isolated_home, monkeypa
         assert not mandates[0]["started"] and _remote_texts(mock_db) == []
 
 
+@pytest.mark.parametrize(("initial_origin", "resume_origin", "can_prepare"), [
+    ("tauri://localhost", "tauri://localhost", True),
+    ("https://external.example", "tauri://localhost", False),
+    ("tauri://localhost", "https://external.example", False),
+])
+def test_delegation_after_answer_respects_both_turn_origins(
+    isolated_home, monkeypatch, patch_build_model, initial_origin, resume_origin, can_prepare,
+):
+    mock_db = _configure_mock(isolated_home)
+    monkeypatch.setenv("GINNO_ALLOWED_ORIGINS", "https://external.example")
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(_Model(), "controlled"))
+    patch_build_model(ScriptedChatModel(scripts=[
+        script(tool_calls=[script_tool_call("ask_user", {
+            "question": "确认委托范围？", "options": ["只问时间", "暂不委托"],
+        })]),
+        script(tool_calls=[script_tool_call("prepare_delegated_chat", {
+            "contact": "王宁", "goal": "约评审", "scope": "只问时间",
+        })]),
+        script(text="已处理。"),
+    ]))
+
+    def receive_until(ws, expected):
+        while True:
+            event = ws.receive_json()
+            if event["event"] == "permission.request":
+                ws.send_json({"type": "permission_response", "decision": "allow"})
+            elif event["event"] in {expected, "message.end", "error"}:
+                assert event["event"] == expected, event
+                return
+
+    with TestClient(server.app) as client:
+        response = client.post("/api/sessions", json={"project_slug": "default", "workspace": str(isolated_home)})
+        sid = response.json()["id"]
+        url = f"/api/ws/sessions/{sid}"
+        with client.websocket_connect(url, headers={"Origin": initial_origin}) as ws:
+            ws.send_json({"type": "invoke", "message": "帮我联系王宁约评审。"})
+            receive_until(ws, "user.question")
+        with client.websocket_connect(url, headers={"Origin": resume_origin}) as ws:
+            receive_until(ws, "user.question")
+            ws.send_json({"type": "user_answer", "answer": "只问时间", "option_index": 0})
+            receive_until(ws, "message.end")
+        mandates = client.get(BASE, params={"project_slug": "default", "session_id": sid}).json()["mandates"]
+        if can_prepare:
+            [mandate] = mandates
+            assert mandate["goal"] == "约评审" and mandate["scope"] == "只问时间"
+            assert not mandate["started"]
+        else:
+            assert mandates == []
+        assert _remote_texts(mock_db) == []
+
+
+@pytest.mark.asyncio
+async def test_confirmed_rebind_is_atomic_and_keeps_the_previous_sessions_history(isolated_home, monkeypatch):
+    from ginno_runtime.delegated_chat import DelegatedChatError
+
+    mock_db = _configure_mock(isolated_home)
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(_Model(), "controlled"))
+    target = {**OWNER, "session_id": "new-owner"}
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        _seed_owner(target["session_id"])
+        created = await client.post(BASE, json={**INTENT, "request_id": "old"})
+        old = await _observed(client, created.json()["id"], lambda row: row["phase"] == "ready")
+        attempt = {**INTENT, **target, "goal": "改约下周", "request_id": "new"}
+        blocked = await client.post(BASE, json=attempt)
+        assert blocked.status_code == 409
+        info = blocked.json()
+        assert set(info) == {"code", "message", "same_session", "replace_token"}
+        assert info["code"] == "BINDING_IN_USE" and info["same_session"] is False
+        stale = {**attempt, "replace_token": info["replace_token"]}
+        assert (await _action(client, old, "take_over", "take")).status_code == 200
+        changed = await client.post(BASE, json=stale)
+        assert changed.status_code == 409 and changed.json()["replace_token"] != info["replace_token"]
+        confirmed = {**attempt, "replace_token": changed.json()["replace_token"]}
+
+        def fail_insert(_):
+            raise DelegatedChatError("test insert failure")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(runtime.service().store, "insert", fail_insert)
+            assert (await client.post(BASE, json=confirmed)).status_code == 400
+        unchanged = (await client.get(f"{BASE}/{old['id']}", params=OWNER)).json()
+        assert unchanged["phase"] == "taken" and not any(event["kind"] == "result" for event in unchanged["events"])
+        assert (await client.get(BASE, params=target)).json() == {"mandates": []}
+        response, repeat = await asyncio.gather(client.post(BASE, json=confirmed), client.post(BASE, json=confirmed))
+        assert response.status_code == repeat.status_code == 200
+        created = response.json()
+        assert created["id"] == repeat.json()["id"] and created["id"] != old["id"]
+        assert created["goal"] == "改约下周" and not created["started"]
+        [saved] = (await client.get(BASE, params=target)).json()["mandates"]
+        assert saved["id"] == created["id"]
+        assert (await client.get(f"{BASE}/{old['id']}", params=target)).status_code == 404
+        ended = (await client.get(f"{BASE}/{old['id']}", params=OWNER)).json()
+        assert ended["phase"] == "finished" and ended["goal"] == old["goal"]
+        assert _remote_texts(mock_db) == []
+
+
+def test_chat_rebind_requires_the_current_local_confirmation_card(isolated_home, monkeypatch, patch_build_model):
+    mock_db = _configure_mock(isolated_home)
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(_Model(), "controlled"))
+    model = patch_build_model(ScriptedChatModel())
+    with TestClient(server.app) as client:
+        _seed_owner(OWNER["session_id"])
+        old = client.post(BASE, json={**INTENT, "request_id": "old"}).json()
+        response = client.post("/api/sessions", json={"project_slug": "default", "workspace": str(isolated_home)})
+        response.raise_for_status()
+        target = {"project_slug": "default", "session_id": response.json()["id"]}
+        conflict = client.post(BASE, json={**INTENT, **target, "request_id": "try"}).json()
+        model.scripts = [
+            script(tool_calls=[script_tool_call("prepare_delegated_chat", {
+                "contact": "王宁", "goal": "约下周评审", "scope": "只问时间", "replace_token": conflict["replace_token"],
+            })]),
+            script(text="请审核新首句。"),
+        ]
+        with WSConversation(client, target["session_id"]) as conv:
+            conv.invoke("结束旧委托，在这个会话里重新委托。")
+            events = conv.recv_until("user.question", "permission.request", "message.end", "error")
+            if events[-1]["event"] == "permission.request":
+                conv.respond_permission("allow")
+                events = conv.recv_until("user.question", "message.end", "error")
+            question = events[-1]
+            assert question["event"] == "user.question", question
+            assert client.get(f"{BASE}/{old['id']}", params=OWNER).json()["phase"] != "finished"
+            assert client.get(BASE, params=target).json() == {"mandates": []}
+            conv.send({"type": "user_answer", "question_id": "stale", "option_index": 1})
+            conv.send({"type": "user_answer", "question_id": question["id"], "option_index": 0})
+            assert conv.recv_until("message.end", "error")[-1]["event"] == "message.end"
+        [new] = client.get(BASE, params=target).json()["mandates"]
+        assert new["goal"] == "约下周评审" and not new["started"]
+        assert client.get(f"{BASE}/{old['id']}", params=OWNER).json()["phase"] == "finished"
+        assert _remote_texts(mock_db) == []
+
+
 @pytest.mark.asyncio
 async def test_contact_discovery_requires_an_eligible_owner_and_binds_a_candidate(isolated_home):
     adapter = Path(__file__).resolve().parents[1] / "e2e/_delegated_chat_shim.py"

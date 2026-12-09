@@ -5,7 +5,7 @@ import { AlertCircle, ArrowLeft, ArrowRightLeft, Circle, X } from "lucide-react"
 import { useTranslations } from "next-intl";
 import { isLegacyPluginEndpoint, listDelegatedPlugins, type DelegatedPlugin } from "@/lib/api/delegatedConnectors";
 import { DelegatedInstallDialog, useDelegatedErrorText } from "./DelegatedInstallDialog";
-import { DelegatedPluginSettings, type ConnectorActivity } from "./DelegatedPluginSettings";
+import { DelegatedPluginSettings, type ConnectorActivity, type ConnectorOperation } from "./DelegatedPluginSettings";
 import { action, inset, primary } from "./delegatedPresentation";
 
 type PluginStatus = DelegatedPlugin["status"] | "empty";
@@ -111,10 +111,10 @@ function DelegatedDrawer({ plugins, listError, activity, onClose, refresh, reloa
   const settingsButtons = useRef(new Map<string, HTMLButtonElement>());
   const [selected, setSelected] = useState<DelegatedPlugin | null>(null);
   const [view, setView] = useState<(typeof views)[number]>("settings");
-  const [install, setInstall] = useState(false);
-  const [installed, setInstalled] = useState(false);
+  const [install, setInstall] = useState<{ update?: DelegatedPlugin } | null>(null);
+  const [installed, setInstalled] = useState<"installedHint" | "updatedHint" | null>(null);
   const [returnFocus, setReturnFocus] = useState<{ id: string; waiting: boolean } | null>(null);
-  const [busy, setBusy] = useState<"test" | "save" | "reload" | null>(null);
+  const [busy, setBusy] = useState<ConnectorOperation | null>(null);
   const current = selected && (plugins?.find(({ manifest }) => manifest.id === selected.manifest.id) ?? selected);
 
   useEffect(() => {
@@ -180,7 +180,10 @@ function DelegatedDrawer({ plugins, listError, activity, onClose, refresh, reloa
           <p className="text-[11.5px] text-muted [overflow-wrap:anywhere]">{current.url}</p>
           <p className="text-xs text-muted [overflow-wrap:anywhere]">{t("commit", { commit: current.commit })}</p>
           <div><PluginStatusBadge status={current.status} /></div>
-          <button className={action} type="button" onClick={() => { setView("settings"); title.current?.focus(); }}>{t("openSettings")}</button>
+          <div className="flex flex-wrap gap-2">
+            <button className={action} type="button" onClick={() => { setView("settings"); title.current?.focus(); }}>{t("openSettings")}</button>
+            <button className={action} type="button" disabled={!!busy} onClick={() => { setInstalled(null); setInstall({ update: current }); }}>{t("updateFromGit")}</button>
+          </div>
         </section>}
         <DelegatedPluginSettings key={current.manifest.id} initial={selected ?? current} hidden={view !== "settings"}
           busy={busy} onBusy={setBusy} onSaved={onSaved} reload={reload}
@@ -201,7 +204,7 @@ function DelegatedDrawer({ plugins, listError, activity, onClose, refresh, reloa
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h3 className="text-[11px] font-semibold tracking-wide text-muted [outline:none]" tabIndex={-1} ref={listTitle}>{t("installedPlugins")}</h3>
           {plugins && <span className="text-xs text-muted">{t("pluginCount", { count: plugins.length })}</span>}
-          <button type="button" className={`${primary} ml-auto`} disabled={listError === "runtimeUpdateRequired"} onClick={() => { setInstalled(false); setInstall(true); }}>{t("installFromGit")}</button>
+          <button type="button" className={`${primary} ml-auto`} disabled={listError === "runtimeUpdateRequired"} onClick={() => { setInstalled(null); setInstall({}); }}>{t("installFromGit")}</button>
         </div>
         {listError && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card px-3 py-2">
           <div role="alert" className="flex min-w-0 items-start gap-2 text-[11.5px] text-muted">
@@ -220,19 +223,28 @@ function DelegatedDrawer({ plugins, listError, activity, onClose, refresh, reloa
             <PluginStatusBadge status={plugin.status} />
           </div>
           <p className="font-mono text-xs text-muted [overflow-wrap:anywhere]">{plugin.url}</p>
-          <button ref={(node) => {
-              if (node) settingsButtons.current.set(plugin.manifest.id, node);
-              else settingsButtons.current.delete(plugin.manifest.id);
-            }} type="button" className={action}
-            aria-label={t("settingsLabel", { name: plugin.manifest.name })}
-            onClick={() => { setSelected(plugin); setView("settings"); }}>{conn("detail.tabs.settings")}</button>
+          <div className="flex flex-wrap gap-2">
+            <button ref={(node) => {
+                if (node) settingsButtons.current.set(plugin.manifest.id, node);
+                else settingsButtons.current.delete(plugin.manifest.id);
+              }} type="button" className={action}
+              aria-label={t("settingsLabel", { name: plugin.manifest.name })}
+              onClick={() => { setSelected(plugin); setView("settings"); }}>{conn("detail.tabs.settings")}</button>
+            <button type="button" className={action}
+              aria-label={t("updateLabel", { name: plugin.manifest.name })}
+              onClick={() => { setInstalled(null); setInstall({ update: plugin }); }}>{t("updateFromGit")}</button>
+          </div>
         </article>)}
-        {installed && <p role="status" className="text-[11.5px] text-muted">{t("installedHint")}</p>}
+        {installed && <p role="status" className="text-[11.5px] text-muted">{t(installed)}</p>}
       </section>}
     </div>
-    {install && <DelegatedInstallDialog onInstalled={refresh} onClose={(id) => {
-      setInstall(false);
-      if (id) { setInstalled(true); setReturnFocus({ id, waiting: false }); }
+    {install && <DelegatedInstallDialog update={install.update} onInstalled={refresh} onClose={(id) => {
+      setInstall(null);
+      if (id) {
+        setSelected(null);
+        setInstalled(install.update ? "updatedHint" : "installedHint");
+        setReturnFocus({ id, waiting: false });
+      }
     }} />}
   </dialog>;
 }

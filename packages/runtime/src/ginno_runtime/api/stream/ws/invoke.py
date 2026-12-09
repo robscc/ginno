@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from .... import commands as _commands
+from ....checkpointer import DELEGATED_CHAT_OWNER_TURN
 from ....server_shared import (
     _COMPACTING,
     _MANAGED_TURNS,
@@ -417,7 +418,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                         # The transcript deduplicates this echo by turn ID.
                         "echo_user": True,
                         "turn_service_tier": _tier,
-                        "delegated_chat_owner_turn": desktop_origin(ws.headers.get("origin")),
+                        DELEGATED_CHAT_OWNER_TURN: desktop_origin(ws.headers.get("origin")),
                     },
                 }
                 async with _turn_lock(session_id):

@@ -22,6 +22,7 @@ from collections import OrderedDict
 from contextvars import Context
 
 from ... import server_shared as shared
+from ...checkpointer import DELEGATED_CHAT_OWNER_TURN
 from ...server_shared import (
     _PENDING_KIND,
     _PENDING_RESUME,
@@ -238,6 +239,7 @@ async def resume_question(
     answered_by: str = "user",
     relayed_by: str | None = None,
     expected_qid: str = "",
+    question_id: str | None = None,
 ) -> bool:
     """user_question 的统一 resume 段（relay-question 设计 ⑤，零复制抽取）。
 
@@ -254,14 +256,17 @@ async def resume_question(
     """
     from ...worker_bus import relay
 
-    parked = None
+    sess = session if session is not None else shared._SESSIONS.get(session_id)
+    parked = _parked_user_question(sess, session_id) if sess is not None else None
     needs_arm = arm_from_checkpoint and session_id not in _PENDING_RESUME
-    if expected_qid or needs_arm or relay.has_pending_for_worker(session_id):
-        sess = session if session is not None else shared._SESSIONS.get(session_id)
-        if sess is not None:
-            parked = _parked_user_question(sess, session_id)
     if expected_qid and (not parked or parked.get("qid") != expected_qid):
         return False
+    if parked and parked.get("desktop_confirmation"):
+        local = ((base_config or {}).get("configurable") or {}).get(DELEGATED_CHAT_OWNER_TURN) is True
+        if not local or not question_id or question_id != parked.get("id") or multi:
+            return False
+        if not skip and (type(option_index) is not int or option_index not in (0, 1)):
+            return False
     if needs_arm and parked is not None:
         if expected_qid:
             # An accepted resume can still be draining the old checkpoint.

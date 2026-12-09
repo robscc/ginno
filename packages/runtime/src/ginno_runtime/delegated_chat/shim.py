@@ -18,7 +18,9 @@ log = logging.getLogger(__name__)
 MAX_FRAME_BYTES = 256 * 1024
 _EXIT_GRACE = 0.5
 _CAPABILITIES = ("typing", "replay", "send_lookup", "send_idempotency", "self_events")
-_OPTIONAL_CAPABILITIES = ("requires_confirmation", "auto_reply_cursor", "contact_discovery", "contact_authorization")
+_OPTIONAL_CAPABILITIES = (
+    "requires_confirmation", "auto_reply_cursor", "contact_discovery", "contact_authorization", "account_login",
+)
 _CONTACT_TIMEOUT = 30.0
 _CONTACT_AUTHORIZATION_TIMEOUT = 615.0
 _SEND_STATES = ("accepted", "failed_before_accept", "unknown")
@@ -104,6 +106,7 @@ class _Instance:
     entry_digest: str | None = None
     managed_auto: bool | None = None
     binding_ref: str | None = None
+    managed_contact_discovery: bool = False
     first_attempt: asyncio.Event = field(default_factory=asyncio.Event)
     connection: "_Connection | None" = None
     supervisor: asyncio.Task | None = None
@@ -424,7 +427,8 @@ class ShimPool:
 
     async def replace_managed(self, previous: str | None, instance: _Instance, publish: Callable[[], None]) -> None:
         async with self._lifecycle_lock:
-            if not self._started or instance.instance_id in self._instances:
+            restart = previous == instance.instance_id
+            if not self._started or (instance.instance_id in self._instances and not restart):
                 raise ShimError("NOT_READY")
             current = self._instances.get(previous) if previous else None
             if current and current.managed_auto is None:
@@ -437,11 +441,13 @@ class ShimPool:
                     current.connection.fail("DISCONNECTED")
                 current.supervisor.cancel()
                 await asyncio.gather(current.supervisor, return_exceptions=True)
+                try:
+                    await self._on_disconnect(current.instance_id)
+                except Exception:
+                    log.warning("Retired delegated connector disconnect callback failed")
             self._managed = tuple(item for item in self._managed if item.instance_id != previous) + (instance,)
             self._instances[instance.instance_id] = instance
-            self._launch(instance)
-        if current:
-            await self._on_disconnect(current.instance_id)
+            self._launch(instance, recovering=restart)
         await instance.first_attempt.wait()
 
     async def start(self) -> None:
@@ -483,6 +489,14 @@ class ShimPool:
 
     async def list_bindings(self, *, instance_ids: set[str] | None = None) -> list[dict]:
         """Return online bindings and revive a stopped supervisor on refresh."""
+        groups = await self._binding_lists(instance_ids)
+        return [binding for group in groups.values() for binding in group]
+
+    async def online_managed_instances(self, instance_ids: set[str]) -> set[str]:
+        # An authorized discovery account is online before its first contact is selected.
+        return set(await self._binding_lists(instance_ids))
+
+    async def _binding_lists(self, instance_ids: set[str] | None) -> dict[str, list[dict]]:
         async with self._lifecycle_lock:
             instances = tuple(instance for instance in self._instances.values()
                               if instance_ids is None or instance.instance_id in instance_ids)
@@ -493,10 +507,11 @@ class ShimPool:
                         log.error("Delegated chat shim %r supervisor exited", instance.instance_id, exc_info=error)
                     self._launch(instance, recovering=True)
         await asyncio.gather(*(instance.first_attempt.wait() for instance in instances))
-        groups = await asyncio.gather(*(self._bindings(instance.instance_id) for instance in instances))
-        return [binding for group in groups for binding in group]
+        groups = await asyncio.gather(*(self._bindings(instance) for instance in instances))
+        return {instance.instance_id: rows for instance, rows in zip(instances, groups) if rows is not None}
 
-    async def _bindings(self, instance_id: str) -> list[dict]:
+    async def _bindings(self, instance: _Instance) -> list[dict] | None:
+        instance_id = instance.instance_id
         try:
             capabilities = self.capabilities(instance_id)
             result = await self.request(instance_id, "bindings.list", {})
@@ -510,12 +525,15 @@ class ShimPool:
                     raise ShimError("INVALID_FRAME")
                 seen.add(binding["binding_ref"])
                 bindings.append(binding)
-            instance = self._instances.get(instance_id)
-            if not instance or (instance.binding_ref is not None and seen != {instance.binding_ref}):
-                return []
+            if (self._instances.get(instance_id) is not instance or (
+                instance.binding_ref is not None and seen != {instance.binding_ref}
+            )):
+                return None
+            if not bindings and instance.managed_contact_discovery and not capabilities.get("contact_discovery"):
+                return None
             return bindings
         except ShimError:
-            return []
+            return None
 
     def contact_sources(self) -> list[str]:
         return [key for key in self._instances if self.capabilities(key).get("contact_discovery")]
@@ -599,7 +617,10 @@ class ShimPool:
                         connection.capabilities.pop("auto_reply_cursor", None)
                     connection.capabilities["requires_confirmation"] = True
                     connection.capabilities.pop("contact_authorization", None)
-                    connection.capabilities.pop("contact_discovery", None)
+                    if not instance.managed_contact_discovery:
+                        connection.capabilities.pop("contact_discovery", None)
+                    elif not connection.capabilities.get("contact_discovery"):
+                        raise ShimError("INCOMPATIBLE_VERSION")
                 instance.connection = connection
                 online = True
                 delay = self._retry_delay
