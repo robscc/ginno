@@ -1,0 +1,1059 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>全自动代聊与会话回报 · Ginno 交互原型</title>
+<style>
+:root {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #262438; background: #f8f8fb; line-height: 1.55; font-size: 14px;
+  --ink: #262438; --muted: #646375; --faint: #777584; --border: #dedde6; --soft: #f5f4f9;
+  --purple: #6244a0; --purple-dark: #4c3186; --lavender: #eee9fa;
+  --teal: #246855; --mint: #e3f2eb; --amber: #85520a; --butter: #fff2d8;
+  --sidebar: #29263a; --line-dark: #4b465b; --shadow: 0 8px 26px rgba(48,39,66,.055);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, select { font: inherit; }
+button { cursor: pointer; }
+button, a, select, summary { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, select:focus-visible, summary:focus-visible, [tabindex="-1"]:focus-visible { outline: 3px solid #9c85ce; outline-offset: 3px; }
+button:disabled, select:disabled { cursor: default; opacity: .52; }
+[hidden] { display: none !important; }
+h1, h2, h3, h4, p, ol, ul, dl, dd { margin: 0; }
+ol, ul { padding: 0; list-style: none; }
+time, .digits { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+button { border: 0; background: transparent; color: inherit; }
+button, .card, .bubble, .auth-grid dd { overflow-wrap: anywhere; }
+button, select { touch-action: manipulation; }
+.app { height: 100vh; height: 100dvh; min-height: 370px; display: grid; grid-template-columns: 192px minmax(0,1fr); }
+.rail { min-width: 0; padding: 24px 12px 15px; color: #efedf7; background: var(--sidebar); display: flex; flex-direction: column; gap: 28px; }
+.brand { display: flex; align-items: center; gap: 10px; padding-left: 9px; font-family: "Bricolage Grotesque", Inter, sans-serif; font-size: 23px; font-weight: 750; letter-spacing: -.75px; }
+.logo { width: 30px; height: 30px; flex: none; display: inline-grid; place-items: center; border-radius: 9px; background: #c8b7ed; color: #312247; transform: rotate(-5deg); }
+.logo i { width: 16px; height: 16px; border-radius: 50%; border: 3px solid currentColor; position: relative; }
+.logo i::after { content: ""; position: absolute; top: 4px; right: -4px; width: 8px; height: 3px; background: currentColor; box-shadow: 1px -3px #c8b7ed; }
+.rail-label { margin: 3px 10px 9px; font-size: 11px; color: #c1bbd0; font-weight: 560; letter-spacing: .08em; }
+.session-nav { display: grid; gap: 4px; }
+.nav-item { display: flex; align-items: center; gap: 10px; text-align: left; border: 1px solid transparent; padding: 10px; border-radius: 8px; color: #d5d1e1; font-size: 13px; }
+.nav-item:hover { background: #373347; }
+.nav-item[aria-current="page"] { color: #fff; background: #454054; border-color: #565066; }
+.nav-icon { display: inline-block; width: 15px; height: 12px; border: 1.5px solid currentColor; border-radius: 4px; position: relative; opacity: .8; flex: none; }
+.nav-icon::after { content: ""; position: absolute; left: 3px; bottom: -3px; height: 3px; border-left: 2px solid currentColor; transform: skew(-20deg); }
+.nav-alert { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: #f5c164; }
+.rail-foot { margin-top: auto; padding: 13px 8px 1px; border-top: 1px solid var(--line-dark); display: flex; align-items: center; gap: 10px; color: #cec8dc; font-size: 12px; }
+.device { position: relative; width: 18px; height: 13px; border: 1.5px solid currentColor; border-radius: 3px; }
+.device::after { content: ""; position: absolute; bottom: -4px; left: 5px; width: 6px; border-bottom: 1.5px solid currentColor; }
+.workspace { display: grid; grid-template-rows: 56px minmax(0,1fr) auto; min-height: 0; min-width: 0; }
+.bar { padding: 0 clamp(16px,2.7vw,44px); background: #fff; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+.breadcrumb { font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+.breadcrumb strong { font-weight: 580; color: var(--ink); }
+.entry { margin-left: auto; }
+.small-picker, .mobile-switch { display: none; }
+.columns { display: grid; grid-template-columns: minmax(0,1fr) minmax(302px, min(32%, 425px)); min-height: 0; }
+.columns.panel-closed { grid-template-columns: minmax(0,1fr); }
+.columns.panel-closed .panel { display: none; }
+.session { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: #faf9fc; }
+.session-head { padding: 24px clamp(18px,2.8vw,45px) 18px; border-bottom: 1px solid #e8e6ee; }
+.head-inner, .feed-inner, .ask-inner { width: min(100%, 775px); margin: 0 auto; }
+.eyebrow { color: var(--purple); font-size: 11px; font-weight: 690; letter-spacing: .14em; }
+.session-head h1 { font-size: clamp(23px,2.25vw,34px); font-weight: 680; letter-spacing: -.035em; line-height: 1.32; margin-top: 4px; }
+.feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 18px clamp(18px,2.8vw,45px) 22px; scrollbar-width: thin; scrollbar-color: #d4d1dd transparent; }
+.feed-inner { display: grid; gap: 15px; }
+.day { display: flex; align-items: center; gap: 11px; font-size: 11px; color: var(--faint); }
+.day::after { content: ""; flex: 1; height: 1px; background: #e2e0e8; }
+.person-tag { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; font-weight: 650; color: #535064; }
+.person-tag time { font-size: 10px; font-weight: 450; color: var(--muted); }
+.user-note { width: fit-content; max-width: 95%; justify-self: end; text-align: right; }
+.user-note .person-tag { justify-content: flex-end; }
+.user-note p { text-align: left; padding: 11px 15px; background: #eeeaf5; border-radius: 13px 4px 13px 13px; line-height: 1.7; }
+.card { background: #fff; border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--shadow); overflow: hidden; }
+.card-core { padding: 15px clamp(14px,1.65vw,24px); }
+.card.progress { border-top: 3px solid #917bb5; }
+.card.decision { border-color: #dfcc9d; border-top: 3px solid #c38228; background: #fffcf6; }
+.card.final { border-color: #bed8ca; border-top: 3px solid #578d76; }
+.card-head, .flex { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.card-head { justify-content: space-between; font-size: 12px; font-weight: 630; color: #585268; }
+.card-head time { font-size: 11px; color: var(--muted); font-weight: 450; }
+.tag-icon { height: 15px; width: 15px; flex: none; border-radius: 4px; box-shadow: inset 0 0 0 4px #b5a2d1; background: #6d568d; transform: rotate(6deg); }
+.decision .tag-icon { box-shadow: inset 0 0 0 4px #ddc291; background: #856025; }
+.final .tag-icon { box-shadow: inset 0 0 0 4px #a7c7b5; background: #4c7864; }
+.card h3 { font-size: clamp(18px,1.55vw,23px); line-height: 1.4; letter-spacing: -.025em; margin: 12px 0 3px; font-weight: 680; }
+.sub { color: var(--muted); font-size: 13px; line-height: 1.65; }
+.report-lead { display: flex; gap: 8px 14px; align-items: baseline; flex-wrap: wrap; margin: 11px 0 5px; }
+.report-lead h3 { margin: 0; }
+.milestone { margin: 14px 0 2px; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 12px; background: #f4f6f5; border-radius: 8px; }
+.milestone strong { display: block; font-size: 14px; font-weight: 640; }
+.milestone .meta { display: block; margin-top: 1px; }
+.fact-table { display: grid; margin-top: 10px; }
+.fact { display: grid; grid-template-columns: 70px minmax(0,1fr) auto; align-items: baseline; gap: 9px; padding: 10px 0; border-top: 1px solid #edeaf1; }
+.fact dt, .auth-grid dt { color: var(--muted); font-size: 12px; }
+.fact dd { min-width: 0; font-size: 13px; }
+.fact strong { color: var(--ink); font-weight: 650; }
+.fact .sources { justify-self: end; }
+.sources { display: inline-flex; flex-wrap: wrap; gap: 2px 8px; }
+.source-btn, .text-btn { color: var(--purple); padding: 3px 0; font-size: 12px; font-weight: 600; background: transparent; }
+.source-btn:hover, .text-btn:hover { text-decoration: underline; }
+.history { background: #faf9fc; border-top: 1px solid #e8e5ee; padding: 8px clamp(14px,1.65vw,24px); font-size: 12px; color: var(--muted); }
+.history summary, .preview summary { width: fit-content; padding: 3px 0; cursor: pointer; }
+.history ul { margin: 3px 0 4px 10px; padding-left: 13px; border-left: 1px solid #d9d1e4; }
+.history li { padding: 3px 0; }
+.history time { margin-right: 7px; font-size: 10px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 20px; font-size: 11px; font-weight: 640; padding: 3px 8px; white-space: nowrap; }
+.chip::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.chip.green { color: var(--teal); background: var(--mint); }
+.chip.amber { color: var(--amber); background: var(--butter); }
+.chip.purple { color: var(--purple); background: var(--lavender); }
+.chip.gray { color: #595969; background: #eeedf2; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; font-weight: 620; padding: 7px 12px; min-height: 34px; border-radius: 7px; border: 1px solid #d6d3df; background: #fff; line-height: 1.4; }
+.btn:not(:disabled):hover { border-color: #aa9cbf; background: #f8f6fc; }
+.btn.accent { background: var(--purple); color: #fff; border-color: var(--purple); }
+.btn.accent:not(:disabled):hover { background: var(--purple-dark); }
+.btn.dark { background: #353043; border-color: #353043; color: #fff; }
+.btn.dark:not(:disabled):hover { background: #4e455f; }
+.btn.ghost { background: transparent; }
+.actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+.ask { padding: 9px clamp(18px,2.8vw,45px); background: #faf9fc; border-top: 1px solid #e8e6ee; }
+.ask-inner { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ask-inner span { color: var(--muted); font-size: 11px; }
+.short-note { padding: 12px 15px; border: 1px solid var(--border); background: #fff; border-radius: 10px; }
+.short-note h4 { font-size: 13px; margin-bottom: 4px; }
+.short-note p { font-size: 13px; }
+.short-note .sources { margin-top: 4px; }
+.panel { border-left: 1px solid var(--border); background: #fff; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.panel-head { padding: 19px clamp(14px,1.55vw,24px) 0; }
+.panel-title, .panel-person { display: flex; gap: 9px; align-items: center; }
+.panel-title { justify-content: space-between; }
+.panel-title h2 { font-size: 13px; font-weight: 650; }
+.panel-person { margin: 15px 0; }
+.avatar { flex: none; display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; font-weight: 660; background: #dcece5; color: #326555; }
+.panel-person strong { display: block; font-size: 17px; font-weight: 670; }
+.meta { color: var(--muted); font-size: 11px; }
+.tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--border); }
+.tab { border-bottom: 2px solid transparent; padding: 5px 2px 9px; color: var(--muted); font-size: 12px; }
+.tab[aria-pressed="true"] { color: var(--purple-dark); border-bottom-color: #8461ba; font-weight: 650; }
+.panel-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 13px clamp(14px,1.55vw,24px) 15px; scrollbar-width: thin; scrollbar-color: #d4d1dd transparent; }
+.panel-foot { border-top: 1px solid var(--border); padding: 11px clamp(14px,1.55vw,24px); display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.timeline { display: grid; gap: 5px; }
+.msg { display: grid; justify-items: start; padding: 3px 5px; border-radius: 9px; scroll-margin: 15px; }
+.msg.own { justify-items: end; }
+.msg-meta { display: flex; gap: 7px; align-items: baseline; color: var(--muted); font-size: 10px; margin: 4px 0; }
+.msg-meta strong { font-size: 11px; font-weight: 630; }
+.bubble { max-width: 94%; padding: 7px 11px; font-size: 13px; line-height: 1.65; border-radius: 4px 11px 11px 11px; background: #f1f1f3; }
+.own .bubble { background: #efebf6; border-radius: 11px 4px 11px 11px; }
+.msg .mark { opacity: 0; margin-left: 1px; padding: 2px 4px; font-size: 10px; color: var(--purple); }
+.msg:hover .mark, .msg:focus-within .mark, .msg .mark.marked { opacity: 1; }
+.msg.highlight { outline: 2px solid #a894c6; background: #f5f1fb; }
+.msg.highlight .mark { opacity: 1; }
+.event-line { padding: 4px 6px; text-align: center; font-size: 11px; color: var(--muted); }
+.delivery { color: var(--amber); }
+.auth-grid { display: grid; grid-template-columns: minmax(62px,auto) minmax(0,1fr); gap: 9px 13px; align-items: baseline; font-size: 13px; }
+.panel-body .auth-grid { margin: 7px 0 12px; }
+.impact { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 3px 12px; font-size: 12px; }
+.flow-title { font-size: 13px; font-weight: 670; margin: 4px 0; }
+.flow-goals { display: grid; gap: 0; margin: 4px 0 18px; }
+.flow-goals > div { padding: 7px 0; border-bottom: 1px solid var(--border); }
+.flow-goals dt { font-size: 12px; font-weight: 630; }
+.flow-goals dd, .flow-log p { font-size: 12px; color: var(--muted); }
+.flow-log { display: grid; gap: 8px; margin-top: 10px; }
+.flow-log details { background: var(--soft); border-radius: 8px; padding: 8px 10px; }
+.flow-log summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.flow-log time { color: var(--muted); font-size: 10px; }
+.flow-log p, .goal-diff { margin-top: 6px; }
+.goal-diff li { display: grid; padding: 4px 0 4px 8px; margin-top: 4px; border-left: 2px solid #9cb8a8; font-size: 12px; }
+.goal-diff span { color: var(--muted); }
+.panel-note { padding: 11px 13px; font-size: 12px; line-height: 1.65; border-radius: 9px; background: var(--soft); color: var(--muted); }
+.demo { padding: 9px clamp(12px,2.4vw,34px); display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); background: #f3f2f6; }
+.demo-title { margin-right: auto; font-size: 12px; font-weight: 640; white-space: nowrap; color: #555066; }
+.demo-title small { font-weight: 450; color: var(--muted); margin-left: 6px; }
+.select { border: 1px solid #d6d3df; border-radius: 7px; background: #fff; color: var(--ink); padding: 6px 8px; min-height: 34px; font-size: 12px; }
+.toast { position: fixed; z-index: 5; right: 16px; bottom: 68px; max-width: min(350px,90vw); padding: 9px 13px; border-radius: 8px; background: #322d40; color: #fff; box-shadow: var(--shadow); font-size: 12px; }
+dialog { width: min(460px, calc(100% - 26px)); max-height: 90dvh; margin: auto; padding: 0; border: 1px solid #d1cbdc; border-radius: 15px; background: #fff; color: var(--ink); box-shadow: 0 24px 80px rgba(35,28,48,.25); }
+dialog::backdrop { background: rgb(35 30 49 / .42); }
+.dialog-inner { padding: 21px; }
+dialog h2 { font-size: 21px; font-weight: 665; margin-bottom: 12px; }
+dialog .auth-grid { padding: 13px 0; margin: 3px 0; border-block: 1px solid var(--border); }
+.form-row { margin-top: 12px; font-size: 12px; display: grid; gap: 4px; color: var(--muted); }
+.form-row select { width: 100%; }
+.preview { margin: 12px 0; border-radius: 7px; padding: 7px 10px; background: var(--soft); font-size: 12px; }
+.preview li { padding: 3px 2px; }
+.modal-actions { justify-content: flex-end; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width:1190px) { .app { grid-template-columns: 160px minmax(0,1fr); } .rail { padding-inline: 8px; } .rail .nav-item { font-size: 12px; } .head-inner,.feed-inner,.ask-inner { max-width: 680px; } }
+@media (max-width:1000px) { .app { grid-template-columns: minmax(0,1fr); } .rail { display: none; } .small-picker { display: inline-flex; min-width: 0; } .columns { grid-template-columns: minmax(0,1fr) minmax(270px,34%); } .bar { padding-inline: 16px; } .breadcrumb { display: none; } }
+@media (max-width:740px) {
+  .workspace { grid-template-rows: 48px auto minmax(0,1fr) auto; } .bar { padding-inline: 12px; }
+  .mobile-switch { display: flex; gap: 4px; padding: 5px 12px; background: #f3f1f7; border-bottom: 1px solid var(--border); }
+  .mobile-switch button { padding: 5px 12px; font-size: 12px; border-radius: 6px; color: var(--muted); }
+  .mobile-switch [aria-pressed="true"] { background: #fff; color: var(--purple-dark); font-weight: 640; box-shadow: 0 1px 4px #dcd7e5; }
+  .columns, .columns.panel-closed { grid-template-columns: minmax(0,1fr); }
+  .columns[data-mobile="main"] .panel, .columns[data-mobile="panel"] .session { display: none; }
+  .columns[data-mobile="panel"] .panel { display: flex; border-left: 0; }
+  .session-head { padding: 12px 15px 10px; } .session-head h1 { font-size: 23px; }
+  .feed { padding: 12px 13px; } .feed-inner { gap: 11px; } .card-core { padding: 13px; }
+  .ask { padding: 7px 13px; } .panel-head { padding: 12px 15px 0; } .panel-person { margin: 8px 0; }
+  .fact { grid-template-columns: 62px minmax(0,1fr); gap: 3px 8px; } .fact .sources { grid-column: 2; justify-self: start; }
+  .msg .mark { opacity: 1; } .demo { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 7px; padding: 6px 10px; }
+  .demo-title { grid-column: 1 / 3; font-size: 10px; } .demo .restart { grid-column: 3; justify-self: end; min-height: 22px; padding: 2px 5px; }
+  .demo .select { grid-column: 1 / 3; width: 100%; min-width: 0; } .demo .btn.dark { grid-column: 3; }
+  .toast { bottom: 87px; } .user-note { max-width: 97%; } .head-inner,.feed-inner,.ask-inner { max-width: 630px; }
+}
+@media (pointer:coarse) { .msg .mark { opacity: 1; min-height: 24px; } .source-btn { min-height: 27px; } }
+@media (prefers-reduced-motion:no-preference) { .btn, .nav-item { transition: background-color .15s,border-color .15s; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail" aria-label="会话导航">
+    <div class="brand"><span class="logo" aria-hidden="true"><i></i></span>Ginno</div>
+    <div><p class="rail-label">最近会话</p><nav class="session-nav" id="session-nav"></nav></div>
+    <div class="rail-foot"><span class="device" aria-hidden="true"></span>本地工作区</div>
+  </aside>
+  <div class="workspace">
+    <header class="bar">
+      <div class="breadcrumb"><span>工作区</span><span aria-hidden="true">/</span><strong>项目协作</strong></div>
+      <select id="session-picker" class="small-picker select" aria-label="切换会话"></select>
+      <button type="button" class="entry btn" data-act="entry">代聊委托</button>
+    </header>
+    <nav class="mobile-switch" aria-label="会话视图"><button type="button" data-act="main">原会话</button><button type="button" data-act="panel">代聊旁听</button></nav>
+    <div class="columns" id="columns" data-mobile="main">
+      <main class="session" aria-labelledby="session-title">
+        <header class="session-head"><div class="head-inner"><p class="eyebrow">主会话</p><h1 id="session-title">周五评审协调</h1></div></header>
+        <div class="feed" id="feed" tabindex="-1"><div class="feed-inner" id="feed-inner"></div></div>
+        <div class="ask" id="ask"></div>
+      </main>
+      <aside class="panel" id="panel" aria-label="代聊旁听与授权">
+        <header class="panel-head"><div class="panel-title"><h2>代聊委托</h2><div id="phase"></div></div>
+          <div class="panel-person"><span class="avatar" aria-hidden="true">林</span><div><strong>林遥</strong><div class="meta">钉钉单聊 · 演示工作账号</div></div></div>
+          <nav class="tabs" aria-label="委托内容"><button type="button" class="tab" data-act="tab" data-tab="chat">旁听记录</button><button type="button" class="tab" data-act="tab" data-tab="scope">授权范围</button><button type="button" class="tab" data-act="tab" data-tab="flow">执行判断</button></nav>
+        </header>
+        <div class="panel-body" id="panel-body" tabindex="-1"></div><div class="panel-foot" id="panel-foot"></div>
+      </aside>
+    </div>
+    <footer class="demo" aria-label="原型演示控制">
+      <span class="demo-title">交互演示<small>示例数据 · 本机保存</small></span>
+      <button type="button" class="restart text-btn" data-act="restart">从授权开始</button>
+      <select class="select" id="demo-events" aria-label="更多模拟事件"></select>
+      <button type="button" class="btn dark" id="next" data-act="next">模拟改期来信</button>
+    </footer>
+  </div>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-inner" id="dialog-content"></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<noscript>请开启 JavaScript 以操作这个离线原型。</noscript>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const STORE = 'ginno.example.autopilot-reports.v1';
+const sessions = { review: '周五评审协调', release: '版本发布准备' };
+const voices = {
+  snippets: { name: '碎碎念', lines: ['对了，想跟你确认下', '周五评审想约下午 4 点', '你那会儿方便不？'] },
+  direct: { name: '简短直接', lines: ['周五下午 4 点评审，你方便吗？'] },
+  warm: { name: '自然礼貌', lines: ['你好，想跟你确认周五的评审时间。', '下午 4 点方便吗？'] },
+  formal: { name: '正式清楚', lines: ['拟安排周五下午 4 点进行评审，请确认该时段是否方便。'] }
+};
+const policies = { all: '关键进展、决策和结案', final: '仅决策和结案' };
+const linkText = 'https://meet.example/review-fri';
+const objective = '确认周五评审时间，并取得会议链接。';
+const scope = '可约周五 16:00，可索取会议链接。改期需先问我。';
+const userRequest = '帮我和林遥敲定周五评审时间，拿到会议链接。周五下午四点可以直接约，其他时间先问我。';
+const view = { session: 'review', mobile: 'main', open: true, tab: 'chat', source: '', dialog: '', history: false };
+const narrow = window.matchMedia('(max-width:740px)');
+const dialog = $('dialog');
+const readingPosition = { review: 0, release: 0 };
+let toastTimer;
+let persistent = true;
+const copy = (value) => JSON.parse(JSON.stringify(value));
+const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
+function clock(minute) {
+  const total = 14 * 60 + minute;
+  return `${String(Math.floor(total / 60)).padStart(2,'0')}:${String(total % 60).padStart(2,'0')}`;
+}
+// The standalone demo supplies deterministic model proposals and tool receipts.
+// All three plan items belong to the review session. No live task or calendar is used.
+function emptyFlow() {
+  return { judgments: [], calendar: null, pending: null, obsolete: null, operationNumber: 0,
+    goals: {
+      meeting: { name: '约时间并取链接', status: '等待授权' },
+      reminder: { name: '准备会前提醒', status: '等待确认时间' },
+      agenda: { name: '整理评审议题', status: '进行中' }
+    } };
+}
+function recordJudgment(d, id, input, { title, reason, refs = [], patches = {}, operations = [], receipt = null }) {
+  const flow = d.flow;
+  if (flow.judgments.some(row => row.id === id)) return;
+  const changes = [];
+  for (const [key, patch] of Object.entries(patches)) {
+    if (key === 'agenda' && flow.agendaDone && patch !== agendaComplete) continue;
+    const old = flow.goals[key];
+    const next = typeof patch === 'string' ? { ...old, status: patch } : { ...old, ...patch };
+    if (old.name === next.name && old.status === next.status) continue;
+    changes.push({ name: next.name, before: old.name === next.name ? old.status : `${old.name} · ${old.status}`,
+      after: next.status });
+    flow.goals[key] = next;
+  }
+  flow.judgments.push({ id, at: d.minute, input, title, reason, refs, changes, operations, receipt });
+}
+function calendarLookup(d) {
+  const flow = d.flow;
+  const request = { id: `calendar-${++flow.operationNumber}`, proposalAt: d.decision.at, slot: '周五 17:00' };
+  flow.pending = request; flow.calendar = null;
+  return request;
+}
+function invalidateLookup(d) {
+  if (d.flow.pending) { d.flow.obsolete = d.flow.pending; d.flow.pending = null; }
+}
+const agendaComplete = '已完成 · 议题清单就绪';
+function agendaResult(d) {
+  if (d.flow.agendaDone) return;
+  d.minute++; d.flow.agendaDone = true;
+  recordJudgment(d,'result-agenda-1','已安排的议题整理任务交回《评审议题清单》', {
+    title: '议题目标已完成，保留时间依赖', reason: '可复用现成的议题清单。时间和链接仍按代聊中的最新事实判断。',
+    patches: { agenda: agendaComplete }, receipt: { kind: 'agenda', id: 'agenda-1', outcome: 'complete' } });
+}
+function calendarResult(d, request, outcome) {
+  if (!request || !['free','busy','failed'].includes(outcome)) return;
+  const id = `result-${request.id}`;
+  if (d.flow.judgments.some(row => row.id === id)) return;
+  const current = d.flow.pending?.id === request.id && d.stage === 'decision' && !d.decision.answer && d.decision.at === request.proposalAt;
+  const receipt = { id: request.id, slot: request.slot, outcome, at: d.minute };
+  if (!current) {
+    if (d.flow.obsolete?.id === request.id) d.flow.obsolete = null;
+    recordJudgment(d,id,'先前查询的日历回执已到达', { title: '保留回执，沿用最新计划',
+      reason: '对应的改期提议已经失效。这个结果只供回看。', receipt });
+    return;
+  }
+  d.flow.pending = null; d.flow.calendar = receipt;
+  const outcomes = {
+    free: ['17:00 空闲，建议接受本次改期','日历已有依据，承诺新时段仍需要用户决定。'],
+    busy: ['17:00 已占用，建议继续协调','旧提醒保持暂停，可以保留原时段，或由用户协调冲突后同意改期。'],
+    failed: ['可用性未知，等待重试或人工决定','查询失败不能证明空闲。旧安排已被撤回，暂缓准备提醒。']
+  };
+  const [title,reason] = outcomes[outcome];
+  recordJudgment(d,id,`收到 ${request.slot} 的日历操作结果`, { title, reason, refs: ['propose-five'], receipt,
+    patches: { meeting: '等待用户决定改期' } });
+}
+function reviewStep(d, firstMessage, previousStage) {
+  const batch = d.messages.slice(firstMessage).filter(row => row.who === 'peer' || row.who === 'agent');
+  const has = id => batch.some(row => row.id === id);
+  const refs = batch.filter(row => row.who === 'peer').map(row => row.id);
+  const id = `${d.stage}/${firstMessage}/${d.messages.length}`;
+  const put = (input, judgment) => recordJudgment(d,id,input,{ refs, ...judgment });
+  if (d.planChange?.answer === 'adopt' && previousStage !== 'closed' && d.final) {
+    invalidateLookup(d);
+    put('用户在原会话批准改收书面意见', { title: '已结束约会委托，并替换提醒目标',
+      reason: '用户选择结束同步约会。已记录原目标的完成情况，原会话开始准备书面反馈清单。', refs: ['written-proposal',d.planChange.source],
+      patches: { meeting: '已终止 · 改为书面评审', reminder: { name: '汇总书面意见', status: '准备反馈清单' }, agenda: '继续整理，供书面评审使用' } });
+  } else if (d.final && previousStage !== 'closed') {
+    invalidateLookup(d);
+    const met = d.facts.timeState === 'fixed' && d.facts.delivered;
+    put(met ? '林遥最终确认时间并交付会议链接' : d.final.cause, {
+      title: met ? '约会目标已达成，更新并恢复提醒草稿' : '委托结案，按完成条件交回剩余工作',
+      reason: met ? '准备提醒所需的时间和链接均已有依据。提醒仍是本地草稿。' : '相关工作保留已核实事实，下一步由原会话接手。',
+      patches: { meeting: `已结案 · ${d.final.outcome}`, reminder: met ? `可继续起草周五 ${d.facts.slot} 提醒` : '暂缓，等待用户后续安排', agenda: '继续整理' } });
+  } else if (has('written-proposal')) {
+    invalidateLookup(d); d.flow.calendar = null;
+    put('林遥提出停开同步会，改收书面意见', { title: '中断约会外发，建议调整另一个目标',
+      reason: '团队无法参加原会议。换成书面评审会改变交付物，需要由原会话用户决定。',
+      patches: { meeting: '已暂停自动约会', reminder: '已中断 · 时段依据失效', agenda: '优先整理议题' } });
+  } else if (has('withdraw')) {
+    const op = calendarLookup(d);
+    put('林遥撤回 16:00，并提议 17:00', { title: '先中断旧提醒，查日历后再判断',
+      reason: '旧草稿引用了失效时间。整理议题可以继续，改期还缺日历忙闲依据。',
+      patches: { meeting: '等待日历回执', reminder: '已中断 · 16:00 草稿失效', agenda: '优先整理议题' },
+      operations: [`已提交忙闲查询 · ${op.slot}`] });
+  } else if (has('promise')) {
+    put('时间、提供人和链接承诺在一批来信中确认', { title: '转为跟进链接，启动提醒草稿',
+      reason: '16:00 已确认，可以先起草提醒，取得链接后再补全。',
+      patches: { meeting: '只跟进会议链接', reminder: '正在起草 16:00 提醒' } });
+  } else if (has('maybe-time')) {
+    put('林遥还要核对排期', { title: '等对方确认，议题整理继续', reason: '对方给出的是候选时间，提醒草稿的开始条件尚未满足。', patches: { meeting: '等待明确答复' } });
+  } else if (previousStage === 'decision' && ['await16','await17'].includes(d.stage)) {
+    put('用户决定了本次改期的处理方式', { title: '调整委托策略，提醒等待对方确认', reason: '我方决定已生效。双方确认后才恢复对应时段的提醒草稿。',
+      refs: ['owner-choice'], patches: { meeting: `重新确认 ${d.facts.slot}`, reminder: `暂缓 · 等待确认 ${d.facts.slot}` } });
+  } else if (previousStage === 'plan-decision' && d.stage === 'manual-plan') {
+    put('用户保留原目标并接管', { title: '保留两个原目标，由用户接手', reason: '本次没有批准更换交付物。提醒草稿继续等待有效时段。', refs: [d.planChange.source],
+      patches: { meeting: '用户已接管', reminder: '暂缓 · 等待新的时段依据' } });
+  } else if (previousStage === 'manual-plan' && d.stage === 'plan-decision') {
+    put('用户恢复评审方案选择', { title: '再次请用户决定是否更换交付物', reason: '书面评审仍超出原授权。', refs: ['written-proposal'], patches: { meeting: '等待用户选择评审方式' } });
+  } else if (previousStage === 'draft' && d.stage === 'sent') {
+    put('授权生效，首组外发已登记', { title: d.unknown ? '等待核实首句回执' : '继续等待对方回复',
+      reason: '外发记录说明目前的沟通进度，时间仍需对方确认。', patches: { meeting: d.unknown ? '等待投递核实' : '等待对方回复' } });
+  } else if (d.messages.slice(firstMessage).some(m => m.who === 'note' && m.text === '原发送记录已核实为已发送')) {
+    put('原发送记录已取得回执', { title: '确认本方投递，继续按最新事实跟进', reason: '渠道接受已经核实。对方意见仍以其来信为据。', patches: { meeting: d.stage === 'sent' ? '等待对方回复' : d.flow.goals.meeting.status } });
+  } else if (batch.length) {
+    put(refs.length ? '收到新的代聊回复' : '本方外发记录更新', { title: '继续原计划', reason: '本轮没有带来新的时间、交付物或授权变化。' });
+  }
+}
+function restoreFlow(d) {
+  if (d.flow) return d;
+  d.flow = emptyFlow();
+  if (d.stage === 'draft') return d;
+  if (d.final) reviewStep(d,d.messages.length,'restoring');
+  else if (d.stage === 'decision') {
+    const op = calendarLookup(d);
+    recordJudgment(d,'restored','恢复了先前待决定的改期提议',{ title: '中断旧提醒，等待日历查询',
+      reason: '继续按当前有效的提议评估。', refs: ['withdraw','propose-five'],
+      patches: { meeting: '等待日历回执', reminder: '已中断 · 16:00 草稿失效', agenda: '优先整理议题' }, operations: [`查询 ${op.slot} 忙闲`] });
+  } else {
+    const reminder = d.facts.timeState === 'fixed' ? `正在起草 ${d.facts.slot} 提醒` : '等待确认时间';
+    recordJudgment(d,'restored','载入已有代聊进展',{ title: '从当前事实继续评估', reason: '先前的消息和用户决定已保留。',
+      refs: d.facts.timeRefs, patches: { meeting: d.facts.timeState === 'fixed' ? '只跟进会议链接' : '等待明确答复', reminder } });
+  }
+  return d;
+}
+function fresh() {
+  return { schema: 1, run: `${Date.now()}-${Math.random()}`, rev: 0, minute: 0, seq: 0, incoming: 0,
+    stage: 'draft', voice: 'snippets', policy: 'all', paused: false, failNext: false, unknown: null,
+    facts: { timeState: 'unknown', slot: '', timeRefs: [], sender: false, delivered: false, linkRefs: [] },
+    messages: [], versions: [], pins: [], questions: [], decision: null, planChange: null, final: null, flow: emptyFlow() };
+}
+function message(d, who, text, id = '', delivery = '') {
+  const seq = ++d.seq;
+  const row = { id: id || `event-${seq}`, who, text, at: d.minute, delivery };
+  if (who === 'peer') d.incoming++;
+  d.messages.push(row);
+  return row;
+}
+function send(d, lines) {
+  if (d.paused || d.final || d.unknown || d.minute >= 240 || !lines.length) return;
+  for (let index = 0; index < lines.length; index++) {
+    if (d.failNext) {
+      d.failNext = false;
+      const held = message(d, 'agent', lines[index], '', 'unknown');
+      d.unknown = { id: held.id, tail: lines.slice(index + 1), cursor: d.incoming, at: d.minute };
+      return;
+    }
+    message(d, 'agent', lines[index], '', 'accepted');
+  }
+}
+function grouped(d, shortLines) { return d.voice === 'snippets' || d.voice === 'warm' ? shortLines : [shortLines.join('')]; }
+function timeFact(f, closed = false) {
+  switch (f.timeState) {
+    case 'tentative': return { title: '周五 16:00 待确认', detail: '林遥还要核对排期。' };
+    case 'fixed': return { title: `周五 ${f.slot} 已约定`, detail: '双方已确认同一时间。' };
+    case 'withdrawn': return closed ? { title: '原时段已撤回', detail: '改期提议尚未取得双方确认。' } : { title: '16:00 已撤回，17:00 待决定', detail: '林遥提出改期。' };
+    case 'canceled': return { title: '林遥无法参加本次同步评审', detail: '对方提出改收书面意见。' };
+    case 'owner': return { title: '我方同意 17:00', detail: '等待林遥最终确认。' };
+    case 'recheck': return { title: '重新询问周五 16:00', detail: '先前安排已失效，等待林遥重新确认。' };
+    default: return { title: '评审时间待确认', detail: '已授权时段为周五 16:00。' };
+  }
+}
+function linkFact(f) {
+  if (f.timeState === 'canceled') return { title: '会议链接暂缓', detail: '原会议安排已失效。' };
+  if (f.delivered) return { title: '会议链接已收到', detail: '林遥已提供评审入口。' };
+  if (f.sender) return { title: '林遥负责发链接', detail: '已承诺，链接待提供。' };
+  return { title: '会议链接待取得', detail: '等待明确提供人和会议入口。' };
+}
+function rememberFacts(d) {
+  const last = d.versions[d.versions.length - 1];
+  if (last && JSON.stringify(last.facts) === JSON.stringify(d.facts)) return;
+  d.versions.push({ at: d.minute, facts: copy(d.facts) });
+}
+function authorize(d, voice, policy) {
+  if (d.stage !== 'draft' || !(voice in voices) || !(policy in policies)) return;
+  d.voice = voice; d.policy = policy; d.stage = 'sent'; d.minute++;
+  message(d, 'note', '已授权本次全自动代聊');
+  send(d, voices[voice].lines);
+}
+function tentative(d) {
+  if (d.stage !== 'sent') return;
+  d.stage = 'tentative'; d.minute++;
+  message(d, 'peer', '四点应该可以，我还得看一下排期。', 'maybe-time');
+  Object.assign(d.facts, { timeState: 'tentative', slot: '16:00', timeRefs: ['maybe-time'] });
+  rememberFacts(d);
+  send(d, ['好，等你确认。']);
+}
+function confirmTime(d) {
+  if (d.stage !== 'tentative') return;
+  d.stage = 'confirmed'; d.minute++;
+  message(d, 'peer', '四点可以。', 'yes-four');
+  message(d, 'peer', '我来拉会。', 'host');
+  message(d, 'peer', '链接晚点发。', 'promise');
+  Object.assign(d.facts, { timeState: 'fixed', slot: '16:00', timeRefs: ['yes-four'], sender: true, linkRefs: ['host','promise'] });
+  rememberFacts(d);
+}
+function proposeChange(d) {
+  if (d.stage !== 'confirmed') return;
+  d.stage = 'decision'; d.minute++;
+  message(d, 'peer', '刚发现撞会了，四点赶不回来了。', 'withdraw');
+  message(d, 'peer', '能不能改到周五下午五点？', 'propose-five');
+  Object.assign(d.facts, { timeState: 'withdrawn', slot: '17:00', timeRefs: ['withdraw','propose-five'] });
+  d.decision = { at: d.minute, answer: null };
+  rememberFacts(d);
+}
+function chooseTime(d, accept) {
+  if (d.stage !== 'decision' || d.flow.pending || d.paused || d.unknown || d.final || d.decision.answer) return;
+  d.minute++; d.stage = accept ? 'await17' : 'await16';
+  d.decision.answer = accept ? 'accept' : 'keep'; d.decision.answeredAt = d.minute;
+  Object.assign(d.facts, { timeState: accept ? 'owner' : 'recheck', slot: accept ? '17:00' : '16:00', timeRefs: ['propose-five','owner-choice'] });
+  rememberFacts(d);
+  send(d, grouped(d, accept ? ['这次五点可以。','定好了麻烦把会议链接发我一下。'] : ['这次还是想约四点。','麻烦再确认一下，可以的话把链接发我。']));
+}
+function proposeWrittenReview(d) {
+  if (!['confirmed','decision','await16','await17'].includes(d.stage) || d.unknown || d.final) return;
+  d.minute++; d.stage = 'plan-decision';
+  message(d,'peer','我们组这周参加不了同步评审。','no-meeting');
+  message(d,'peer','能改成收书面意见吗？我可以整理反馈。','written-proposal');
+  Object.assign(d.facts, { timeState: 'canceled', slot: '', timeRefs: ['no-meeting','written-proposal'], sender: false, linkRefs: ['no-meeting'] });
+  d.planChange = { at: d.minute, answer: null, choices: [] };
+  rememberFacts(d);
+}
+function choosePlan(d, adopt) {
+  if (d.stage !== 'plan-decision' || d.final || d.unknown || d.paused || d.planChange.answer) return;
+  d.minute++; d.planChange.answer = adopt ? 'adopt' : 'manual'; d.planChange.answeredAt = d.minute;
+  d.planChange.source = `plan-choice-${d.minute}-${d.planChange.choices.length + 1}`;
+  d.planChange.choices.push({ id: d.planChange.source, at: d.minute, text: adopt ?
+    '用户同意结束约会委托，将本会话的会前提醒调整为汇总书面意见。' : '用户决定保留原约会目标并亲自接管。' });
+  if (adopt) closeMandate(d,'用户改为书面评审');
+  else { d.stage = 'manual-plan'; d.paused = true; message(d,'note','用户选择保留原目标并接管'); }
+}
+function closeMandate(d, cause) {
+  if (d.stage === 'draft' || d.final) return;
+  const met = Number(d.facts.timeState === 'fixed') + Number(d.facts.delivered);
+  d.final = { at: d.minute, outcome: ['未达成','部分达成','已达成'][met], cause };
+  d.stage = 'closed'; d.paused = false; d.failNext = false;
+  message(d, 'note', `委托已结束 · ${cause}`);
+}
+function receiveLink(d) {
+  if (!['confirmed','await16','await17'].includes(d.stage)) return;
+  const slot = d.stage === 'await17' ? '17:00' : '16:00';
+  d.minute++;
+  message(d, 'peer', slot === '17:00' ? '五点定了，周五见。' : '周五四点定了，周五见。', 'confirmed-final');
+  message(d, 'peer', `会议链接在这里 ${linkText}`, 'meeting-url');
+  Object.assign(d.facts, { timeState: 'fixed', slot, timeRefs: ['confirmed-final'], sender: true, delivered: true, linkRefs: ['meeting-url'] });
+  rememberFacts(d);
+  closeMandate(d, '完成全部目标');
+}
+function step(d, edit) {
+  const count = d.messages.length, stage = d.stage;
+  edit(d);
+  if (d.minute >= 240 && d.stage !== 'draft' && !d.final) closeMandate(d,'授权到期');
+  reviewStep(d,count,stage);
+}
+function seeded() { const d = fresh(); step(d,x => authorize(x,'snippets','all')); step(d,tentative); step(d,confirmTime); return d; }
+function readStored() {
+  try {
+    const raw = localStorage.getItem(STORE);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (d?.schema === 1 && Object.hasOwn(voices, d.voice) && Object.hasOwn(policies, d.policy) &&
+        Array.isArray(d.messages) && Array.isArray(d.versions) && Array.isArray(d.pins) && Array.isArray(d.questions) && d.facts) return restoreFlow(d);
+  } catch { persistent = false; }
+  return null;
+}
+let state = readStored() || seeded();
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify(state)); }
+  catch { persistent = false; }
+}
+function change(edit) {
+  const disk = persistent && readStored();
+  if (disk && (disk.run !== state.run || disk.rev !== state.rev)) {
+    state = disk; render(); notice('另一窗口刚更新了这项委托，请核对当前状态。'); return false;
+  }
+  step(state,edit);
+  state.rev++; save(); render(); return true;
+}
+function notice(text) {
+  const el = $('toast'); el.textContent = text; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 2700);
+}
+function waitingForOwner() { return state.stage === 'plan-decision' || (state.stage === 'decision' && !state.flow.pending); }
+function needsAttention() { return !state.final && (waitingForOwner() || !!state.unknown); }
+function chip(text, color) { return `<span class="chip ${color}">${escape(text)}</span>`; }
+function status() {
+  if (state.final) return chip(state.final.outcome,'gray');
+  if (state.unknown) return chip('投递待核实','amber');
+  if (state.paused) return chip('人工接管','gray');
+  if (state.flow.pending) return chip('正在查日历','purple');
+  if (waitingForOwner()) return chip('待你决定','amber');
+  return state.stage === 'draft' ? chip('待授权','purple') : chip('全自动进行中','green');
+}
+function localDecision(id) {
+  if (id === 'owner-choice' && state.decision?.answer) return { at: state.decision.answeredAt, text: state.decision.answer === 'accept' ?
+    '用户同意本次评审改为周五 17:00。' : '用户要求继续询问原时段 16:00。' };
+  return state.planChange?.choices?.find(row => row.id === id);
+}
+function evidence(ids, subject = '') {
+  const usable = [...new Set(ids)].filter(id => localDecision(id) || state.messages.some(row => row.id === id));
+  const spoken = usable.filter(id => !localDecision(id));
+  return `<span class="sources">${usable.map(id => {
+    const label = localDecision(id) ? '我方决定' : `原话${spoken.length > 1 ? ' '+(spoken.indexOf(id)+1) : ''}`;
+    return `<button type="button" class="source-btn" data-act="source" data-id="${escape(id)}" aria-label="${escape(subject+'的'+label)}">${escape(label)} ↗</button>`;
+  }).join('')}</span>`;
+}
+function factTable(f) {
+  const time = timeFact(f, !!state.final), link = linkFact(f);
+  function row(label, fact, ids) {
+    return `<div class="fact"><dt>${label}</dt><dd><strong>${escape(fact.title)}</strong><div class="meta">${escape(fact.detail)}</div></dd>${evidence(ids,label)}</div>`;
+  }
+  return `<dl class="fact-table">${row('评审时间',time,f.timeRefs)}${row('会议链接',link,f.linkRefs)}</dl>`;
+}
+function cardHead(label, at) {
+  return `<div class="card-head"><span class="flex"><span class="tag-icon" aria-hidden="true"></span>${escape(label)}</span><time>${clock(at)}</time></div>`;
+}
+function historyHtml() {
+  const prior = state.versions.slice(0,-1);
+  if (!prior.length) return '';
+  return `<details id="versions" class="history" ${view.history ? 'open' : ''}><summary>查看之前的进展（${prior.length}）</summary><ul>${[...prior].reverse().map(v =>
+    `<li><time>${clock(v.at)}</time>${escape(timeFact(v.facts).title)} ${evidence(v.facts.timeRefs,'当时进展')}</li>`).join('')}</ul></details>`;
+}
+function progressCard() {
+  const latest = state.versions[state.versions.length - 1];
+  if (!latest || state.policy !== 'all') return '';
+  const f = state.facts;
+  const lead = { fixed: '林遥已确认，时间与本次授权一致。', tentative: '林遥还要核对排期。',
+    owner: '等待林遥最终确认改期。', recheck: '先前安排已失效，等林遥重新确认。' }[f.timeState];
+  return `<section class="card progress" aria-label="最新关键进展"><div class="card-core">${cardHead('代聊回报 · 关键进展',latest.at)}
+    <div class="report-lead"><h3>${escape(timeFact(f).title)}</h3>${evidence(f.timeRefs,'评审时间')}</div>
+    ${lead ? `<p class="sub">${escape(lead)}</p>` : ''}
+    <div class="milestone"><div><strong>会议链接待提供</strong><span class="meta">${f.sender ? '下一步由林遥发链接。' : '等待明确提供人。'}</span></div>
+      ${evidence(f.linkRefs,'会议链接')}</div>${impactLink()}</div>${historyHtml()}</section>`;
+}
+function impactLink() {
+  const recent = [...state.flow.judgments].reverse().find(row => row.changes.length);
+  const effect = recent?.changes.find(item => item.name === state.flow.goals.reminder.name) ?? recent?.changes[0];
+  return `<div class="impact"><div>${effect ? `<span class="meta">已应用的计划变化</span><p>${escape(effect.name)} · ${escape(effect.after)}</p>` : ''}</div>
+    <button type="button" class="text-btn" data-act="tab" data-tab="flow">查看执行判断与关联目标 ↗</button></div>`;
+}
+function resultText(receipt) {
+  if (receipt.kind === 'agenda') return '议题清单已整理完成';
+  return { free: '日历显示空闲', busy: '日历显示已占用', failed: '查询失败，可用性未知' }[receipt.outcome];
+}
+function receiptLink(receipt) {
+  return `<button type="button" class="source-btn" data-act="result-source" data-id="${escape(receipt.id)}">查看操作回执 ↗</button>`;
+}
+function flowPanel() {
+  const flow = state.flow;
+  const goals = Object.values(flow.goals).map(goal => `<div><dt>${escape(goal.name)}</dt><dd>${escape(goal.status)}</dd></div>`).join('');
+  const rows = [...flow.judgments].reverse().map((j,index) => {
+    const updates = j.changes.map(v => `<li><strong>${escape(v.name)}</strong><span>${escape(v.before)} → ${escape(v.after)}</span></li>`).join('');
+    return `<li><details ${index === 0 ? 'open' : ''}><summary><time>${clock(j.at)}</time> ${escape(j.title)}</summary>
+      <p><strong>本轮输入</strong> ${escape(j.input)}</p><p><strong>判断依据</strong> ${escape(j.reason)}</p>
+      ${j.refs.length ? evidence(j.refs,'执行判断') : ''}
+      ${updates ? `<ul class="goal-diff" aria-label="已应用的目标变化">${updates}</ul>` : ''}
+      ${j.operations.map(op => `<p>${escape(op)}</p>`).join('')}
+      ${j.receipt ? `<p>${escape(resultText(j.receipt))} · ${receiptLink(j.receipt)}</p>` : ''}</details></li>`;
+  }).join('');
+  return `<section aria-label="原会话执行判断"><h3 class="flow-title">本会话的关联目标</h3><dl class="flow-goals">${goals}</dl>
+    <h3 class="flow-title">判断记录</h3><p class="meta">本地模拟模型输出与操作回执</p>
+    ${rows ? `<ol class="flow-log">${rows}</ol>` : '<p class="panel-note">下一轮代聊回复或关联操作完成后，在这里查看判断。</p>'}</section>`;
+}
+function planDecisionCard() {
+  return `<section id="decision" class="card decision" tabindex="-1" aria-label="目标调整待决定"><div class="card-core">
+    ${cardHead('原会话 · 目标调整待决定',state.planChange.at)}<h3>改为收集书面意见吗？</h3>
+    <p class="sub">林遥提出停开同步会。约会外发和会前提醒已暂停，现有议题可用于书面评审。</p>
+    ${evidence(['no-meeting','written-proposal'],'更换目标的提议')}
+    <div class="milestone"><div><strong>准备会前提醒 → 汇总书面意见</strong><span class="meta">确认后结束旧委托，在原会话准备反馈清单。</span></div></div>
+    <div class="actions"><button class="btn accent" data-act="adopt-plan" ${state.paused ? 'disabled' : ''}>结束约会并调整目标</button>
+    <button class="btn" data-act="keep-plan" ${state.paused ? 'disabled' : ''}>保留原目标并接管</button></div>${state.paused ? '<p class="meta">恢复代聊后可在这里决定。</p>' : ''}${impactLink()}</div></section>`;
+}
+function lookupCard() {
+  return `<section class="card progress" aria-label="正在查证改期影响"><div class="card-core">
+    ${cardHead('原会话 · 执行调整',state.decision.at)}<h3>已中断旧提醒，正在查 17:00 的日历</h3>
+    <p class="sub">16:00 已被撤回。${state.flow.agendaDone ? '已有议题清单可继续使用。' : '先整理议题。'}收到忙闲结果后再判断新的时段。</p>
+    ${evidence(['withdraw','propose-five'],'改期提议')}<div class="actions">${impactLink()}</div></div></section>`;
+}
+function decisionCard() {
+  if (state.flow.pending) return state.policy === 'final' ? pendingStatus() : lookupCard();
+  const d = state.decision;
+  const receipt = state.flow.calendar;
+  return `<section id="decision" class="card decision" tabindex="-1" aria-label="需要你决定"><div class="card-core">
+    ${cardHead('代聊回报 · 需要你决定',receipt?.at ?? d.at)}<h3>同意改为周五 17:00 吗？</h3>
+    <p class="sub">林遥已撤回 16:00，提出 17:00。你授权的时段是 16:00，Ginno 正在等你的决定。</p>
+    <div class="flex">${evidence(['withdraw','propose-five'],'改期提议')}</div>
+    ${receipt ? `<div class="panel-note">${escape(resultText(receipt))}。${receipt.outcome === 'free' ? '模型建议同意本次改期。' : receipt.outcome === 'busy' ? '模型建议优先协调原时段。' : '可以重试查询，或根据你掌握的信息作决定。'} ${receiptLink(receipt)}</div>` : ''}
+    <div class="actions"><button class="btn accent" data-act="agree" ${state.paused || state.unknown ? 'disabled' : ''}>${receipt?.outcome === 'busy' ? '我已协调，同意本次 17:00' : '同意本次 17:00'}</button>
+    <button class="btn" data-act="keep" ${state.paused || state.unknown ? 'disabled' : ''}>继续约 16:00</button>
+    ${receipt?.outcome === 'failed' ? '<button class="btn" data-act="retry-calendar">重新查日历</button>' : ''}</div>
+    ${state.paused ? '<p class="meta">当前由你接管，恢复代聊后可在此作决定。</p>' : ''}
+    <div class="milestone"><div><strong>会议链接待发</strong><span class="meta">仍由林遥提供。</span></div>${evidence(state.facts.linkRefs,'会议链接')}</div>${impactLink()}
+    </div>${state.policy === 'all' ? historyHtml() : ''}</section>`;
+}
+function nextOwnerAction(f) {
+  if (state.planChange?.answer === 'adopt') return '原会话转为汇总书面意见，下一步准备反馈清单。';
+  if (f.timeState === 'canceled') return '评审方式有变，下一步由你重新安排。';
+  if (f.delivered && f.timeState === 'fixed') return '时间和链接都已确认，可以按约参会。';
+  if (f.timeState === 'fixed') return '下一步由你向林遥取得会议链接。';
+  return '下一步由你与林遥重新确认时段，并取得会议链接。';
+}
+function finalCard() {
+  const f = state.final;
+  return `<section class="card final" aria-label="代聊最终结果"><div class="card-core">${cardHead('代聊回报 · 最终结果',f.at)}
+    <h3>目标${escape(f.outcome)}</h3><p class="sub">${escape(f.cause)}。${escape(nextOwnerAction(state.facts))}</p>
+    ${factTable(state.facts)}${impactLink()}</div>${state.policy === 'all' ? historyHtml() : ''}</section>`;
+}
+function pendingStatus() {
+  if (state.stage === 'draft') return `<section class="card"><div class="card-core">${cardHead('代聊委托 · 待授权',0)}
+    <h3>交给 Ginno 联系林遥</h3><p class="sub">确认授权后，Ginno 会发出首句，并在你指定的范围内自动跟进。</p>
+    <div class="actions"><button class="btn accent" data-act="auth">审阅本次授权</button></div></div></section>`;
+  if (state.policy === 'final' && state.versions.length) return '<div class="short-note"><p>代聊正在跟进。本次仅自动回传需要你决定的事和最终结果。</p></div>';
+  return '<div class="short-note"><p>委托已启动，等待林遥确认时间和会议链接。</p></div>';
+}
+function deliveryCard() {
+  if (!state.unknown) return '';
+  return `<section class="card decision" aria-label="待核实投递"><div class="card-core">${cardHead('代聊提醒 · 投递待核实',state.unknown.at)}
+    <h3>需要核实一条消息的发送结果</h3><p class="sub">后续发送已暂停。Ginno 会按这条消息原有的发送记录核对回执。</p>
+    <div class="actions"><button class="btn" data-act="receipt">核对发送结果</button></div></div></section>`;
+}
+function selectedCard(id) {
+  const m = state.messages.find(row => row.id === id);
+  if (!m) return '';
+  return `<article class="short-note"><h4>我选的重点 <span class="meta">· 林遥原话 · ${clock(m.at)}</span></h4>
+    <p>“${escape(m.text)}”</p>${evidence([id],'手动选中的重点')}</article>`;
+}
+function answerToQuestion() {
+  if (state.stage === 'draft') return '本次委托待授权，评审安排还没有对方回复。';
+  const f = state.facts;
+  if (state.flow.pending) return '林遥撤回了 16:00，17:00 还只是提议。旧提醒已暂停，正在查日历。';
+  if (state.stage === 'decision' && state.flow.calendar) return `原时段已撤回。17:00 的${resultText(state.flow.calendar)}，改期仍由你决定。`;
+  const time = timeFact(f, !!state.final).title;
+  if (f.timeState === 'canceled') {
+    if (state.planChange?.answer === 'adopt') return '约会委托已结束。原会话已将会前提醒改为汇总书面意见，议题整理继续。';
+    return state.stage === 'plan-decision' ? '林遥提出改收书面意见。约会外发和旧提醒已暂停，等你决定是否更换目标。' : '林遥无法参加同步评审，旧提醒已暂停。原目标留给你继续处理。';
+  }
+  const link = f.delivered ? '林遥已发来会议链接。' : f.sender ? '林遥答应发会议链接，链接还没到。' : '会议链接和提供人都有待确认。';
+  const waiting = !state.final && ['owner','recheck'].includes(f.timeState) ? ' 等林遥再次确认后，才能定下时间。' : '';
+  return `${time}。${waiting} ${link}${state.final ? ` 委托已结束，目标${state.final.outcome}。` : ''}`;
+}
+function mainContent() {
+  if (view.session === 'release') return `<div class="day">12 月 10 日 · 周四</div><article class="user-note"><div class="person-tag">我 <time>13:40</time></div><p>这个会话用来整理下次版本的发布计划。</p></article>`;
+  const report = state.final ? finalCard() : state.stage === 'plan-decision' ? planDecisionCard() :
+    state.stage === 'manual-plan' ? `<article class="short-note"><h4>你已接管，原约会目标保留</h4><p>会前提醒暂停，议题整理继续由原会话管理。</p>${impactLink()}</article>` :
+    state.stage === 'decision' ? decisionCard() : progressCard() || pendingStatus();
+  const latest = state.versions[state.versions.length - 1];
+  const reportedAt = state.final?.at ?? (state.stage === 'decision' ? (state.flow.calendar?.at ?? state.decision.at) : state.stage === 'plan-decision' ? state.planChange.at : latest?.at) ?? 0;
+  const events = [{ at: reportedAt, rank: 0, html: report }];
+  if (state.unknown) events.push({ at: state.unknown.at, rank: 1, html: deliveryCard() });
+  state.pins.forEach(id => {
+    const row = state.messages.find(m => m.id === id);
+    if (row) events.push({ at: state.pinTimes?.[id] ?? row.at, rank: 2, html: selectedCard(id) });
+  });
+  state.questions.forEach((answer, index) => {
+    const anchor = index === state.questions.length - 1 ? 'id="answer"' : '';
+    events.push({ at: answer.at, rank: 3, html: `<article class="short-note" ${anchor} tabindex="-1"><div class="person-tag">我问 <time>${clock(answer.at)}</time></div><p>评审安排怎么样了？</p>
+      <div class="person-tag" style="margin-top:8px">Ginno <span class="meta">当时答复</span></div><p>${escape(answer.text)}</p>${evidence(answer.refs,'这次答复')}${answer.receipt ? receiptLink(answer.receipt) : ''}</article>` });
+  });
+  events.sort((a,b) => a.at - b.at || a.rank - b.rank);
+  return `<div class="day">12 月 10 日 · 周四</div>
+    <article class="user-note"><div class="person-tag">我 <time>14:00</time></div><p>${userRequest}</p></article>
+    ${events.map(event => event.html).join('')}`;
+}
+function timeline() {
+  if (!state.messages.length) return '<p class="panel-note">等待你在原会话授权。授权后，首句和对方来信会出现在这里。</p>';
+  return `<ol class="timeline" aria-label="代聊时间线">${state.messages.map((m, index) => {
+    if (m.who === 'note') return `<li class="event-line">${escape(m.text)} · ${clock(m.at)}</li>`;
+    const peer = m.who === 'peer';
+    const prev = state.messages[index - 1];
+    const first = !prev || prev.at !== m.at || prev.who !== m.who;
+    const pinned = state.pins.includes(m.id);
+    return `<li id="msg-${escape(m.id)}" tabindex="-1" class="msg ${peer ? 'peer' : 'own'} ${view.source === m.id ? 'highlight' : ''}">
+      ${first ? `<div class="msg-meta"><strong>${peer ? '林遥' : 'Ginno 代我'}</strong><time>${clock(m.at)}</time></div>` : ''}
+      <div class="bubble">${escape(m.text)}</div>
+      ${m.delivery === 'unknown' ? '<span class="meta delivery">发送结果待核实</span>' : ''}
+      ${peer ? `<button class="mark ${pinned ? 'marked' : ''}" data-act="pin" data-id="${escape(m.id)}" aria-label="${pinned ? '该原话已带回原会话' : '标为重点并带回原会话'}" ${pinned ? 'disabled' : ''}>${pinned ? '已带回原会话' : '标为重点 ↗'}</button>` : ''}
+    </li>`;
+  }).join('')}</ol>`;
+}
+function baseScopeRows() {
+  return `<dt>收件人</dt><dd>林遥 · 钉钉单聊</dd><dt>发送账号</dt><dd>演示工作账号</dd><dt>委托目标</dt><dd>${objective}</dd>
+    <dt>允许事项</dt><dd>${scope}</dd><dt>本地操作</dt><dd>可查本人评审时段的日历忙闲，调整本会话提醒与议题草稿的先后。</dd><dt>授权截止</dt><dd>12 月 10 日（周四）18:00</dd>`;
+}
+function settings() {
+  return `<dl class="auth-grid">${baseScopeRows()}<dt>发送方式</dt><dd>全自动代聊</dd>
+    <dt>对外口吻</dt><dd>${escape(voices[state.voice].name)}</dd><dt>回到会话</dt><dd>${escape(policies[state.policy])}</dd>
+    ${state.decision?.answer === 'accept' ? '<dt>本次补充</dt><dd>用户同意本次改到周五 17:00。</dd>' : ''}</dl>
+    ${state.stage === 'draft' ? '<button class="btn accent" data-act="auth">审阅本次授权</button>' : ''}`;
+}
+function nextLabel() {
+  if (state.unknown) return '核对发送结果';
+  if (state.flow.pending) return '模拟日历空闲回执';
+  if (state.stage === 'plan-decision') return '查看目标调整';
+  if (state.stage === 'manual-plan') return '查看已接管的委托';
+  return { draft:'审阅授权', sent:'模拟初次回复', tentative:'模拟明确答复', confirmed:'模拟改期来信', decision:'回原会话决定',
+    await17:'模拟确认并发链接', await16:'模拟确认并发链接', closed:'重新演示' }[state.stage];
+}
+function renderMenu() {
+  const items = [['','更多模拟事件']];
+  if (state.stage !== 'draft' && !state.final) items.push(['casual','收到一句寒暄']);
+  if (state.stage === 'confirmed' && !state.unknown) items.push(['normal','按原计划发来链接']);
+  if (state.flow.pending) items.push(['calendar-busy','日历返回已占用'], ['calendar-failed','日历查询失败']);
+  if (state.flow.obsolete) items.push(['late-result','旧日历查询延迟返回']);
+  if (['confirmed','decision','await16','await17'].includes(state.stage) && !state.unknown) items.push(['written','对方提议改收书面意见']);
+  if (!state.flow.agendaDone) items.push(['agenda-result','议题整理任务先交回结果']);
+  if (['draft','decision'].includes(state.stage) && !state.unknown && !state.paused) items.push(['fault',state.failNext ? '撤销下一条回执异常' : '下一条外发回执待核实']);
+  if (state.stage !== 'draft' && !state.final && !state.unknown) items.push(['expire','模拟授权到期']);
+  $('demo-events').innerHTML = items.map(([id,label])=>`<option value="${id}">${label}</option>`).join('');
+  $('demo-events').disabled = items.length === 1;
+  $('next').textContent = view.session === 'review' ? nextLabel() :
+    waitingForOwner() || ['draft','manual-plan'].includes(state.stage) || state.unknown || state.final ? '回到评审会话' : '推进评审演示';
+  if (view.session !== 'review') { $('demo-events').innerHTML = '<option>更多模拟事件</option>'; $('demo-events').disabled = true; }
+}
+function render() {
+  const owner = view.session === 'review';
+  $('session-title').textContent = sessions[view.session];
+  $('session-nav').innerHTML = Object.entries(sessions).map(([key,name]) => `<button class="nav-item" data-act="session" data-key="${key}" ${key === view.session ? 'aria-current="page"' : ''}>
+    <span class="nav-icon" aria-hidden="true"></span>${name}${key === 'review' && needsAttention() ? '<span class="nav-alert" role="img" aria-label="有待处理事项"></span>' : ''}</button>`).join('');
+  $('session-picker').innerHTML = Object.entries(sessions).map(([key,name])=>`<option value="${key}" ${key === view.session ? 'selected' : ''}>${name}${key === 'review' && needsAttention() ? ' · 待处理' : ''}</option>`).join('');
+  const entry = document.querySelector('.entry'); entry.hidden = !owner;
+  entry.setAttribute('aria-controls','panel'); entry.setAttribute('aria-expanded', String(owner && (narrow.matches ? view.mobile === 'panel' : view.open)));
+  document.querySelector('.mobile-switch').style.visibility = owner ? '' : 'hidden';
+  document.querySelectorAll('.mobile-switch button').forEach(btn => { btn.setAttribute('aria-pressed', String(btn.dataset.act === view.mobile)); btn.disabled = !owner; });
+  $('columns').classList.toggle('panel-closed', !owner || !view.open); $('columns').dataset.mobile = owner ? view.mobile : 'main';
+  $('panel').hidden = !owner;
+  $('feed-inner').innerHTML = mainContent();
+  const versions = $('versions'); if (versions) versions.ontoggle = () => { view.history = versions.open; };
+  $('ask').hidden = !owner;
+  $('ask').innerHTML = '<div class="ask-inner"><button class="btn ghost" data-act="ask">追问最新安排</button><button class="text-btn" data-act="tab" data-tab="flow">执行判断 ↗</button></div>';
+  $('phase').innerHTML = owner ? status() : '';
+  document.querySelectorAll('.tab').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.tab === view.tab)));
+  $('panel-body').innerHTML = !owner ? '' : view.tab === 'chat' ? timeline() : view.tab === 'flow' ? flowPanel() : settings();
+  $('panel-foot').innerHTML = !owner ? '' : state.stage === 'draft' ? '<span class="meta">等待本次授权</span><button class="btn" data-act="auth">审阅授权</button>' : state.final ?
+    `<span class="meta">${escape(state.final.cause)}</span><button class="text-btn" data-act="main">查看会话结果 ↗</button>` :
+    `<button class="btn" data-act="${state.paused ? 'resume' : 'pause'}">${state.paused ? '恢复代聊' : '人工接管'}</button><button class="text-btn" data-act="end" ${state.unknown ? 'disabled' : ''}>结束委托</button>`;
+  document.querySelector('.demo-title small').textContent = persistent ? '示例数据 · 本机保存' : '示例数据 · 本次打开有效';
+  renderMenu();
+}
+function jump(id, container) {
+  requestAnimationFrame(() => {
+    const el = $(id);
+    if (!el) return;
+    const box = container.getBoundingClientRect(), target = el.getBoundingClientRect();
+    if (target.top < box.top || target.bottom > box.bottom) container.scrollTop += target.top - box.top - 10;
+    el.focus({ preventScroll: true });
+  });
+}
+function followChat() { requestAnimationFrame(() => { if (view.tab === 'chat') $('panel-body').scrollTop = $('panel-body').scrollHeight; }); }
+function goMain(focusId) {
+  view.session = 'review'; view.mobile = 'main'; render();
+  if (focusId) jump(focusId, $('feed'));
+}
+function goPanel(tab = 'chat', source = '') {
+  view.session = 'review'; view.mobile = 'panel'; view.open = true; view.tab = tab; view.source = source; render();
+  if (source) jump(`msg-${source}`, $('panel-body'));
+  else if (tab === 'chat') followChat();
+  else $('panel-body').scrollTop = 0;
+}
+function switchSession(key) {
+  if (!(key in sessions)) return;
+  readingPosition[view.session] = $('feed').scrollTop;
+  view.session = key; view.mobile = 'main'; view.source = ''; render(); $('feed').scrollTop = readingPosition[key] || 0;
+}
+function dialogButton(action, label, primary = false) {
+  return `<button type="button" class="btn ${primary ? 'accent' : ''}" data-act="${action}">${label}</button>`;
+}
+function showDialog(kind, title, content, actions) {
+  if (dialog.open) dialog.close();
+  view.dialog = kind;
+  $('dialog-content').innerHTML = `<h2 id="dialog-title">${escape(title)}</h2>${content}<div class="actions modal-actions">${actions}</div>`;
+  dialog.showModal();
+  const heading = $('dialog-title'); heading.tabIndex = -1; heading.focus({ preventScroll: true });
+}
+function closeDialog() { if (dialog.open) dialog.close(); view.dialog = ''; }
+function previewVoice(name) {
+  const slot = $('opening-lines');
+  if (slot && Object.hasOwn(voices, name)) slot.innerHTML = voices[name].lines.map(line => `<li>${escape(line)}</li>`).join('');
+}
+function showAuthorization() {
+  if (state.stage !== 'draft') return;
+  showDialog('auth','授权本次全自动代聊', `<p class="sub">Ginno 将以你的名义联系林遥，从首句开始自动发送。</p>
+    <dl class="auth-grid"><dt>发送方式</dt><dd>全自动代聊</dd>${baseScopeRows()}</dl>
+    <label class="form-row" for="voice">对外口吻<select class="select" id="voice">${Object.entries(voices).map(([v,x]) =>
+      `<option value="${v}" ${state.voice === v ? 'selected' : ''}>${escape(x.name)} · ${x.lines.length} 条首句</option>`).join('')}</select></label>
+    <label class="form-row" for="policy">带回原会话的内容<select class="select" id="policy">${Object.entries(policies).map(([key,name]) =>
+      `<option value="${key}" ${state.policy === key ? 'selected' : ''}>${name}</option>`).join('')}</select></label>
+    <details class="preview"><summary>预览这次的开场方式</summary><ol id="opening-lines"></ol></details>`,
+    dialogButton('dismiss','稍后') + dialogButton('start','授权并启动',true));
+  previewVoice(state.voice);
+}
+function restartDialog() {
+  if (state.stage === 'draft' && !state.messages.length) { goMain(); showAuthorization(); return; }
+  showDialog('restart','从授权开始演示？','<p class="sub">会重置本页的模拟消息、结论和决策，回到授权卡。</p>',
+    dialogButton('dismiss','保留当前进度') + dialogButton('reset','从授权开始',true));
+}
+function showReceipt() {
+  if (!state.unknown) return;
+  const line = state.messages.find(m => m.id === state.unknown.id);
+  showDialog('receipt','核对这次投递',`<p class="sub">这条外发的回执尚未明确。演示可以补回原发送记录的渠道回执。</p>
+    <div class="panel-note" style="margin-top:12px">${escape(line?.text)}</div>`,
+    dialogButton('dismiss','继续等待') + dialogButton('verified','模拟查得已发送',true));
+}
+function showEnd() {
+  if (state.stage === 'draft' || state.final || state.unknown) return;
+  showDialog('end','结束本次委托？',`<p class="sub">Ginno 将按当前已确认的事实写回最终结果，后续联系由你处理。</p>${factTable(state.facts)}`,
+    dialogButton('dismiss','继续跟进') + dialogButton('end-now','结束并回传结果',true));
+}
+function showTakeover(resume) {
+  if (state.stage === 'draft' || state.final) return;
+  showDialog(resume ? 'resume' : 'pause', resume ? '恢复本次全自动代聊？' : '由你接管这条单聊？',
+    resume ? `<p class="sub">${escape(answerToQuestion())} Ginno 将按最新来信和本次授权继续。</p>` :
+      '<p class="sub">接管后，旁听继续记录来信。自动外发暂停，直到你明确恢复。</p>',
+    dialogButton('dismiss','取消') + dialogButton(resume ? 'resume-now' : 'pause-now', resume ? '按当前授权恢复' : '确认接管',true));
+}
+function source(id) {
+  if (dialog.open && view.dialog !== 'decision-info') closeDialog();
+  const decision = localDecision(id);
+  if (decision) {
+    showDialog('decision-info','我方决定', `<p class="sub">周四 ${clock(decision.at)} · 原会话</p>
+      <p style="margin:10px 0">${escape(decision.text)}</p>`, dialogButton('dismiss','返回'));
+  } else if (state.messages.some(m => m.id === id)) goPanel('chat',id);
+}
+function advance() {
+  if (view.session !== 'review' && (['draft','manual-plan'].includes(state.stage) || waitingForOwner() || state.unknown || state.final)) { goMain(); return; }
+  if (state.unknown) { showReceipt(); return; }
+  if (state.stage === 'draft') { goMain(); showAuthorization(); return; }
+  if (state.flow.pending) {
+    const request = state.flow.pending;
+    change(d => { d.minute++; calendarResult(d,request,'free'); }); return;
+  }
+  if (state.stage === 'manual-plan') { goPanel('flow'); return; }
+  if (['decision','plan-decision'].includes(state.stage)) { goMain('decision'); return; }
+  if (state.final) { restartDialog(); return; }
+  const step = { sent:tentative, tentative:confirmTime, confirmed:proposeChange, await16:receiveLink, await17:receiveLink }[state.stage];
+  if (!step) return;
+  const atEnd = $('panel-body').scrollHeight - $('panel-body').scrollTop - $('panel-body').clientHeight < 55;
+  view.source = '';
+  if (change(step) && atEnd) followChat();
+}
+function demoEvent(value) {
+  if (value === 'written') {
+    if (change(proposeWrittenReview)) followChat();
+  } else if (value === 'agenda-result') {
+    change(agendaResult);
+  } else if (value === 'calendar-busy' || value === 'calendar-failed' || value === 'late-result') {
+    const request = value === 'late-result' ? state.flow.obsolete : state.flow.pending;
+    if (request) change(d => { d.minute++; calendarResult(d,request,value === 'calendar-busy' ? 'busy' : value === 'calendar-failed' ? 'failed' : 'free'); });
+  } else if (value === 'casual' && state.stage !== 'draft' && !state.final) {
+    view.source = ''; if (change(d => { d.minute++; message(d,'peer','嗯嗯，收到。'); })) followChat();
+  } else if (value === 'normal' && state.stage === 'confirmed' && !state.unknown) {
+    view.source = ''; if (change(receiveLink)) followChat();
+  } else if (value === 'expire' && state.stage !== 'draft' && !state.final && !state.unknown) {
+    change(d => { d.minute = 240; closeMandate(d,'授权到期'); });
+  } else if (value === 'fault' && ['draft','decision'].includes(state.stage) && !state.unknown && !state.paused) {
+    if (change(d => { d.failNext = !d.failNext; })) notice(state.failNext ? '下一条外发将模拟回执待核实。' : '已恢复正常回执。');
+  }
+}
+function askLatest() {
+  if (view.session !== 'review') return;
+  const txt = answerToQuestion();
+  if (!state.questions.length || state.questions[state.questions.length - 1].text !== txt) {
+    change(d => { d.questions.push({ at: d.minute, text: txt, receipt: d.stage === 'decision' && d.flow.calendar ? { ...d.flow.calendar } : null, refs: [...new Set([...d.facts.timeRefs, ...d.facts.linkRefs, ...(d.planChange?.source ? [d.planChange.source] : [])])] }); });
+  }
+  jump('answer',$('feed'));
+}
+document.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-act]');
+  if (!btn || btn.disabled) return;
+  const act = btn.dataset.act;
+  if (act === 'session') { switchSession(btn.dataset.key); return; }
+  if (act === 'main') { goMain(); return; }
+  if (act === 'panel') { goPanel(view.tab); return; }
+  if (act === 'entry') {
+    if (state.stage === 'draft') showAuthorization();
+    else if (window.matchMedia('(min-width:741px)').matches && view.open) { view.open = false; render(); }
+    else goPanel('chat');
+    return;
+  }
+  if (act === 'tab') { goPanel(btn.dataset.tab); return; }
+  if (act === 'source') { source(btn.dataset.id); return; }
+  if (act === 'result-source') {
+    const receipt = state.flow.judgments.find(row => row.receipt?.id === btn.dataset.id)?.receipt;
+    if (receipt && view.session === 'review') showDialog('operation','模拟操作回执',
+      `<dl class="auth-grid"><dt>操作</dt><dd>${receipt.kind === 'agenda' ? '整理本次评审议题' : '查询本人评审时段的日历忙闲'}</dd>
+      <dt>对象</dt><dd>${escape(receipt.slot || '本会话的评审议题清单')}</dd><dt>结果</dt><dd>${escape(resultText(receipt))}</dd>
+      <dt>操作 ID</dt><dd>${escape(receipt.id)}</dd></dl>`,dialogButton('dismiss','返回'));
+    return;
+  }
+  if (act === 'retry-calendar') {
+    if (view.session === 'review' && state.stage === 'decision' && !state.paused && !state.flow.pending && state.flow.calendar?.outcome === 'failed') {
+      change(d => { d.minute++; const op = calendarLookup(d);
+        recordJudgment(d,`retry-${op.id}`,'用户要求再次查询忙闲', { title: '已重新提交查询', reason: '先前查询失败，等待新的操作回执。',
+          refs: ['propose-five'], operations: [`查询 ${op.slot} 忙闲`], patches: { meeting: '等待日历回执' } }); });
+    } return;
+  }
+  if (act === 'adopt-plan' || act === 'keep-plan') {
+    if (view.session === 'review' && state.stage === 'plan-decision' && !state.unknown && !state.paused) {
+      if (change(d => choosePlan(d,act === 'adopt-plan'))) notice(act === 'adopt-plan' ? '旧委托已结束，原会话已调整关联目标。' : '已保留原目标，由你接管。');
+    } return;
+  }
+  if (act === 'ask') { askLatest(); return; }
+  if (act === 'next') { advance(); return; }
+  if (act === 'restart') { restartDialog(); return; }
+  if (act === 'dismiss') { closeDialog(); return; }
+  if (act === 'reset' && view.dialog === 'restart') {
+    closeDialog(); state = fresh(); save(); view.source = ''; view.history = false; view.tab = 'chat'; view.open = true;
+    goMain(); showAuthorization(); return;
+  }
+  if (act === 'auth') { showAuthorization(); return; }
+  if (act === 'start' && view.dialog === 'auth' && state.stage === 'draft') {
+    const voice = $('voice').value, policy = $('policy').value;
+    closeDialog(); if (change(d => authorize(d,voice,policy))) { followChat(); notice('本次授权已生效，查看旁听可见首句。'); } return;
+  }
+  if (act === 'pin' && view.session === 'review') {
+    const id = btn.dataset.id;
+    if (!state.pins.includes(id) && state.messages.some(m => m.id === id && m.who === 'peer')) {
+      if (change(d => { d.pins.push(id); (d.pinTimes ??= {})[id] = d.minute; })) notice('这条原话已作为重点写入原会话。');
+    }
+    return;
+  }
+  if (act === 'agree' || act === 'keep') {
+    if (view.session === 'review' && state.stage === 'decision' && !state.flow.pending && !state.paused && !state.unknown) {
+      if (change(d => chooseTime(d,act === 'agree'))) { followChat(); notice('已记录你的决定，等待对方最终确认。'); }
+    }
+    return;
+  }
+  if (act === 'pause' || act === 'resume') { showTakeover(act === 'resume'); return; }
+  if ((act === 'pause-now' && view.dialog === 'pause') || (act === 'resume-now' && view.dialog === 'resume')) {
+    closeDialog();
+    if (state.stage !== 'draft' && !state.final) change(d => {
+      d.paused = act === 'pause-now'; d.minute++;
+      if (d.paused && d.flow.pending) {
+        invalidateLookup(d);
+        recordJudgment(d,`takeover-${d.minute}`,'用户接管正在评估的委托', { title: '暂停委托，旧查询结果仅供回看', reason: '查询发起后用户接管，恢复前以最新决定为准。', patches: { meeting: '用户已接管' } });
+      } else if (!d.paused && d.stage === 'manual-plan') {
+        d.stage = 'plan-decision'; d.planChange.answer = null;
+      } else if (!d.paused && d.stage === 'decision' && !d.flow.pending && !d.flow.calendar) {
+        const op = calendarLookup(d);
+        recordJudgment(d,`resume-${op.id}`,'用户恢复本次授权', { title: '按当前改期提议重新查证', reason: '先核对日历忙闲，再决定下一步。',
+          patches: { meeting: '等待日历回执' }, operations: [`查询 ${op.slot} 忙闲`] });
+      }
+      message(d,'note', d.paused ? '你已接管，自动发送暂停' : d.stage === 'decision' ? '已恢复，等待你的改期决定' : '已恢复本次代聊');
+    });
+    followChat(); return;
+  }
+  if (act === 'end') { showEnd(); return; }
+  if (act === 'end-now' && view.dialog === 'end') {
+    closeDialog(); if (!state.unknown) change(d => { d.minute++; closeMandate(d,'用户提前结束'); }); goMain(); return;
+  }
+  if (act === 'receipt') { showReceipt(); return; }
+  if (act === 'verified' && view.dialog === 'receipt' && state.unknown) {
+    closeDialog(); change(d => {
+      const held = d.unknown, line = d.messages.find(m => m.id === held.id);
+      d.unknown = null; d.minute++; line.delivery = 'accepted'; message(d,'note','原发送记录已核实为已发送');
+      if (held.cursor === d.incoming && !d.paused && !d.final) send(d,held.tail);
+      else if (held.tail.length) message(d,'note','来信或接管状态已变化，原组剩余内容已撤回');
+    }); followChat();
+  }
+});
+document.addEventListener('change', event => {
+  if (event.target.id === 'voice') previewVoice(event.target.value);
+  else if (event.target.id === 'session-picker') switchSession(event.target.value);
+  else if (event.target.id === 'demo-events') { const value = event.target.value; event.target.selectedIndex = 0; demoEvent(value); }
+});
+dialog.addEventListener('cancel', () => { view.dialog = ''; });
+window.addEventListener('storage', event => {
+  if (event.key !== STORE) return;
+  const newer = readStored();
+  if (newer && (newer.run !== state.run || newer.rev !== state.rev)) {
+    if (dialog.open) closeDialog();
+    state = newer; view.source = ''; render();
+  }
+});
+narrow.addEventListener('change', render);
+save(); render();
+if (window.location.hash === '#flow') goPanel('flow'); else followChat();
+</script>
+</body>
+</html>

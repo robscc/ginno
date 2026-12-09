@@ -121,6 +121,12 @@ async def _reconcile(slug: str, session_id: str, plan: dict) -> bool:
             )
             if updated:
                 changed = True
+                try:
+                    from ..delegated_chat.runtime import observe_plan_item
+
+                    observe_plan_item(slug, session_id, updated, it["item_id"])
+                except Exception:  # noqa: BLE001 — keep the plan scheduler running
+                    _log.exception("plan_feedback_failed plan=%s item=%s", plan["plan_id"], it["item_id"])
                 _note(session_id, plan, it["item_id"], st, summary or err)
                 _push(slug, session_id, updated)
                 if updated.get("status") == store.PLAN_COMPLETED:
@@ -132,7 +138,18 @@ async def _reconcile(slug: str, session_id: str, plan: dict) -> bool:
     if plan.get("status") != store.PLAN_ACTIVE:
         return changed
     for it in store.ready_items(plan):
-        ok = await _launch_item(slug, session_id, plan, it)
+        current = store.get_plan(slug, session_id, plan["plan_id"])
+        if not current or current["status"] != store.PLAN_ACTIVE:
+            break
+        item = next((row for row in store.ready_items(current) if row["item_id"] == it["item_id"]), None)
+        if item is None:
+            continue
+        key = (slug, session_id, plan["plan_id"], it["item_id"])
+        store.LAUNCHING_ITEMS.add(key)
+        try:
+            ok = await _launch_item(slug, session_id, current, item)
+        finally:
+            store.LAUNCHING_ITEMS.discard(key)
         if ok is None:  # 并发帽满：本 tick 到此为止
             break
         if ok:

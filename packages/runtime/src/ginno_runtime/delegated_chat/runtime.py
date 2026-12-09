@@ -101,13 +101,16 @@ async def _start(force):
     if not (force or managed or database.exists() or _load_instances(config)):
         return
 
+    from ..server_shared import running_turn_alive
+    from .feedback import Feedback
     from .turns import LocalTurnDriver
 
     pool = ShimPool(config, lambda *args: instance.on_shim_event(*args),
                     lambda *args: instance.on_shim_disconnect(*args),
                     on_reconnect=lambda *args: instance.on_shim_reconnect(*args), managed=managed)
     instance = DelegatedChatService(database, pool, LocalTurnDriver(), on_owner_event=_notify,
-                                    validate_resources=_validate_resources, owner_identity=owner_identity)
+                                    validate_resources=_validate_resources, owner_identity=owner_identity,
+                                    feedback_factory=lambda owner: Feedback(owner, owner_busy=running_turn_alive))
     try:
         await instance.start()
     except BaseException:
@@ -125,6 +128,28 @@ async def stop():
         instance, _service = _service, None
         if instance is not None:
             await instance.close()
+
+
+def observe_task(record, kind):
+    if _service is None or kind not in {"finished", "stopped", "timeout", "interrupted", "failed_to_start"}:
+        return
+    sid = record.get("origin_session")
+    if not sid:
+        return
+    from ..session_meta import _find_meta
+    from .feedback_actions import task_view
+
+    owner = _find_meta(sid)
+    if owner:
+        _service.observe_operation(owner[1], sid, f"task:{record['id']}:{kind}", task_view(record))
+
+
+def observe_plan_item(slug, sid, plan, item_id):
+    if _service is None:
+        return
+    item = next(row for row in plan["items"] if row["item_id"] == item_id)
+    value = {key: item.get(key) for key in ("item_id", "goal", "status", "result_summary", "error")}
+    _service.observe_operation(slug, sid, f"plan:{plan['plan_id']}:{item_id}:{item.get('settled_at')}", value)
 
 
 def retire_owner(project_slug: str, session_id: str, reason: str):

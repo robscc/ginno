@@ -11,7 +11,7 @@ import { detachDelegation, returnToOwner } from "./delegatedWindows";
 import {
   authorizeDelegatedContacts, bindDelegatedContact, discoverDelegatedContacts, getDelegatedBindings, trialDelegatedChat,
   type CreateDelegatedChat, type DelegatedAction, type DelegatedBinding, type DelegatedBindingConflict,
-  type DelegatedContact, type DelegatedHost, type DelegatedMode,
+  type DelegatedContact, type DelegatedFeedbackPolicy, type DelegatedHost, type DelegatedMode,
   type DelegatedProfile, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { delegatedAttention, delegatedEnded, exactDraftAction, type DelegatedSessionState } from "./sessionState";
@@ -37,21 +37,23 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="grid gap-1 text-xs text-muted"><span>{label}</span>{children}</label>;
 }
 
-function SendingModeField({ mode, requiresConfirmation, disabled, onChange }: {
-  mode: DelegatedMode; requiresConfirmation: boolean; disabled?: boolean; onChange: (mode: DelegatedMode) => void;
+function SendingModeField({ mode, requiresConfirmation, supportsFullAuto, disabled, onChange }: {
+  mode: DelegatedMode; requiresConfirmation: boolean; supportsFullAuto?: boolean; disabled?: boolean; onChange: (mode: DelegatedMode) => void;
 }) {
   const t = useTranslations("delegatedChat");
   const explanation = useId();
+  const reviewOnly = requiresConfirmation && !supportsFullAuto;
   return <div className="grid gap-1">
     <Field label={t("mode")}>
-      <select className={field} value={requiresConfirmation ? "review" : mode} disabled={disabled || requiresConfirmation}
-        aria-describedby={requiresConfirmation ? explanation : undefined}
+      <select className={field} value={reviewOnly ? "review" : mode} disabled={disabled || reviewOnly}
+        aria-describedby={reviewOnly ? explanation : undefined}
         onChange={(event) => onChange(event.target.value as DelegatedMode)}>
         <option value="review">{t("review")}</option>
         {!requiresConfirmation && <option value="auto">{t("auto")}</option>}
+        {supportsFullAuto && <option value="full_auto">{t("fullAuto")}</option>}
       </select>
     </Field>
-    {requiresConfirmation && <p id={explanation} className="text-xs text-muted">{t("confirmationRequired")}</p>}
+    {reviewOnly && <p id={explanation} className="text-xs text-muted">{t("confirmationRequired")}</p>}
   </div>;
 }
 
@@ -321,6 +323,8 @@ function CreateForm({ client, pending, bindingConflict, onCreated }: {
   const [resources, setResources] = useState<string[]>([]);
   const [path, setPath] = useState("");
   const [mode, setMode] = useState<DelegatedMode>("review");
+  const [enableFeedback, setEnableFeedback] = useState(false);
+  const [feedback, setFeedback] = useState<DelegatedFeedbackPolicy>({ report: "all", adjust_plan: false, calendar_read: false });
   const [profile, setProfile] = useState(emptyProfile);
   const [attempted, setAttempted] = useState<CreateDelegatedChat | null>(null);
   const conflict = attempted ? bindingConflict : undefined;
@@ -339,7 +343,10 @@ function CreateForm({ client, pending, bindingConflict, onCreated }: {
   const bindings = typeof directory === "string" ? [] : directory.bindings;
   const binding = bindings.find((entry) => key(entry) === selected);
   const requiresConfirmation = binding?.capabilities?.requires_confirmation === true;
-  const sendingMode = requiresConfirmation ? "review" : mode;
+  const canReadCalendar = binding?.capabilities?.calendar_read === true;
+  const supportsFullAuto = binding?.capabilities?.auto_start_cursor === true;
+  const fullAuto = mode === "full_auto" && supportsFullAuto;
+  const sendingMode = fullAuto ? "full_auto" : mode === "auto" && !requiresConfirmation ? "auto" : "review";
   const chooseBinding = (entry?: DelegatedBinding) => {
     setSelected(entry ? key(entry) : "");
     if (entry) setDirectory((current) => typeof current === "string" ? current : {
@@ -358,11 +365,13 @@ function CreateForm({ client, pending, bindingConflict, onCreated }: {
     event.preventDefault();
     if (!binding || !goal.trim() || !scope.trim() || conflict) return;
     const date = deadline ? new Date(deadline) : null;
+    if (fullAuto && !date) { setError(t("automaticDeadlineRequired")); return; }
     if (date && !(date.getTime() > Date.now())) { setError(t("invalidDeadline")); return; }
     setError("");
     await submit({
       instance_id: binding.instance_id, binding_ref: binding.binding_ref, goal: goal.trim(), scope: scope.trim(),
       mode: sendingMode, resources, ...(date ? { expires_at: date.toISOString() } : {}),
+      ...(fullAuto || enableFeedback ? { feedback: { ...feedback, calendar_read: canReadCalendar && feedback.calendar_read } } : {}),
       ...(profile.message_count || [profile.name, profile.traits, profile.samples].some((part) => part.trim()) ? { profile } : {}),
     });
   }
@@ -408,8 +417,25 @@ function CreateForm({ client, pending, bindingConflict, onCreated }: {
           }}>{t("pickFiles")}</button>}
         </div>
       </fieldset>
-      <Field label={t("deadline")}><input className={field} type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
-      <SendingModeField mode={mode} requiresConfirmation={requiresConfirmation} disabled={pending} onChange={setMode} />
+      <Field label={t("deadline")}><input className={field} type="datetime-local" required={fullAuto} value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
+      <SendingModeField mode={sendingMode} requiresConfirmation={requiresConfirmation} supportsFullAuto={supportsFullAuto}
+        disabled={pending} onChange={setMode} />
+      {fullAuto && <p className="text-xs text-muted">{t("automaticHelp")}</p>}
+      <fieldset className={`${card} grid gap-2 text-xs text-txt`}>
+        <legend className="px-1 text-xs text-muted">{t("feedback.title")}</legend>
+        {!fullAuto && <label className="flex items-center gap-2"><input type="checkbox" checked={enableFeedback}
+          onChange={(event) => setEnableFeedback(event.target.checked)} />{t("feedback.enable")}</label>}
+        {(fullAuto || enableFeedback) && <>
+          <Field label={t("feedback.policy")}><select className={field} value={feedback.report}
+            onChange={(event) => setFeedback({ ...feedback, report: event.target.value === "decisions" ? "decisions" : "all" })}>
+            <option value="all">{t("feedback.all")}</option><option value="decisions">{t("feedback.decisions")}</option>
+          </select></Field>
+          {canReadCalendar && <label className="flex items-center gap-2"><input type="checkbox" checked={feedback.calendar_read}
+            onChange={(event) => setFeedback({ ...feedback, calendar_read: event.target.checked })} />{t("feedback.allowCalendar")}</label>}
+          <label className="flex items-center gap-2"><input type="checkbox" checked={feedback.adjust_plan}
+            onChange={(event) => setFeedback({ ...feedback, adjust_plan: event.target.checked })} />{t("feedback.allowPlan")}</label>
+        </>}
+      </fieldset>
       <VoicePreset profile={profile} onChange={setProfile} />
       <details className={card}>
         <summary className="cursor-pointer text-sm text-txt">{t("voice")}</summary>
@@ -417,7 +443,7 @@ function CreateForm({ client, pending, bindingConflict, onCreated }: {
       </details>
       {error && <p role="alert" className="text-sm text-red">{error}</p>}
       {!conflict && <div><button className={primary} disabled={pending || !binding || !goal.trim() || !scope.trim() || !!path.trim()}>
-        {t("generateFirst")}</button></div>}
+        {t(fullAuto ? "reviewAutomatic" : "generateFirst")}</button></div>}
     </fieldset>
     {attempted && conflict && <section className={`${card} grid gap-2 text-sm`} aria-label={t("bindingInUse")}>
       <p className="text-txt" role="alert">{t(conflict.same_session ? "bindingInThisSession" : "bindingInOtherSession",
@@ -542,9 +568,10 @@ function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSnapshot;
   </div>;
 }
 
-function MandateView({ snapshot, client, pending, invalidated, onQuote }: {
+function MandateView({ snapshot, client, pending, invalidated, onQuote, onReview }: {
   snapshot: DelegatedSnapshot; client: DelegatedSessionState; pending: boolean; invalidated: boolean;
   onQuote: (address: DelegatedAddress) => void;
+  onReview?: () => void;
 }) {
   const t = useTranslations("delegatedChat");
   const [guidance, setGuidance] = useState("");
@@ -574,6 +601,17 @@ function MandateView({ snapshot, client, pending, invalidated, onQuote }: {
         <p>{t("resources")}</p><ul className="mt-1 grid gap-0.5">{snapshot.resources.map((resource) => <li key={resource} className={plain}>{resource}</li>)}</ul>
       </div>}
       {date && !Number.isNaN(date.getTime()) && <p className="text-xs text-muted">{t("deadline")} · {date.toLocaleString()}</p>}
+      {snapshot.mode === "full_auto" && !snapshot.started && !ended && <section className="grid gap-2 rounded-md border border-violet/40 p-2" aria-label={t("automaticAuthorization")}>
+        <h3 className="text-sm font-medium text-txt">{t("automaticAuthorization")}</h3>
+        <p className="text-xs text-muted">{t("automaticHelp")}</p>
+        {snapshot.feedback?.policy.calendar_read && <p className="text-xs text-muted">{t("feedback.allowCalendar")}</p>}
+        {snapshot.feedback?.policy.adjust_plan && <p className="text-xs text-muted">{t("feedback.allowPlan")}</p>}
+        <div><button type="button" className={primary} disabled={pending || !snapshot.can_authorize_automatic || phase === "taken"}
+          onClick={() => void submit({ action: "authorize_automatic" })}>{t("startAutomatic")}</button></div>
+      </section>}
+      {onReview && snapshot.feedback && (snapshot.feedback.question || snapshot.feedback.final || snapshot.feedback.failed
+        || snapshot.feedback.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown")) &&
+        <div><button type="button" className={primary} onClick={onReview}>{t("feedback.backToReports")}</button></div>}
       {snapshot.summary && <div className="grid gap-1 rounded bg-card2 p-2" data-delegated-source={ended ? "result" : undefined} tabIndex={ended ? -1 : undefined}>
         <p className={`${plain} text-sm text-txt`}>{snapshot.summary}</p>
         {ended && <div><button type="button" className="text-xs text-violet hover:underline"
@@ -591,7 +629,9 @@ function MandateView({ snapshot, client, pending, invalidated, onQuote }: {
       </div>}
     </section>
     {invalidated && !ended && <p role="status" className="text-xs text-muted">{t("previousDraftInvalidated")}</p>}
-    <DelegatedTimeline snapshot={snapshot} onQuote={onQuote} candidate={delivery ? <section className="grid gap-2" aria-label={t("verifyDelivery")}>
+    <DelegatedTimeline snapshot={snapshot} onQuote={onQuote}
+      onPin={snapshot.feedback ? (seq) => void client.reportAction(snapshot, { kind: "pin", ref: String(seq) }) : undefined}
+      pending={pending} candidate={delivery ? <section className="grid gap-2" aria-label={t("verifyDelivery")}>
       <h3 className="text-sm font-medium text-txt">{t("verifyDelivery")}</h3>
       <p className="text-xs text-muted">{t("verifyDeliveryHelp")}</p>
       <p className={`${plain} text-sm text-txt`}>{delivery.text}</p>
@@ -613,9 +653,13 @@ function MandateView({ snapshot, client, pending, invalidated, onQuote }: {
     {!ended && <>
       <VoiceEditor key={JSON.stringify(snapshot.profile)} client={client} snapshot={snapshot} submit={submit} pending={pending} />
       <div className={`${card} grid gap-2`}>
-        <SendingModeField mode={snapshot.mode} requiresConfirmation={snapshot.requires_confirmation === true}
+        {snapshot.mode === "full_auto" ? <div className={actions}>
+          <span className="text-xs text-txt">{t("fullAuto")}</span>
+          <button type="button" className={button} disabled={pending || phase === "unknown"}
+            onClick={() => void submit({ action: "set_mode", mode: "review" })}>{t("useReview")}</button>
+        </div> : <SendingModeField mode={snapshot.mode} requiresConfirmation={snapshot.requires_confirmation === true}
           disabled={pending || phase === "unknown"}
-          onChange={(mode) => void submit({ action: "set_mode", mode })} />
+          onChange={(mode) => void submit({ action: "set_mode", mode })} />}
         <div className={actions}>
           {(phase === "taken" || phase === "error" || phase === "unknown") && <button type="button" className={primary} disabled={pending}
             onClick={() => void submit({ action: "resume" })}>{t(phase === "unknown" ? "checkAndResume" : "resume")}</button>}
@@ -707,7 +751,14 @@ export function DelegatedPanel({ surface, ownerTitle, onQuote, detached = false 
       {target === "create" && <CreateForm key={JSON.stringify(client.host)} client={client} pending={state.pending}
         bindingConflict={state.error?.binding} onCreated={(id) => surface.open({ id })} />}
       {selected && <MandateView key={selected.id} snapshot={selected} client={client} pending={state.pending}
-        invalidated={state.invalidated.has(selected.id)} onQuote={onQuote} />}
+        invalidated={state.invalidated.has(selected.id)} onQuote={onQuote} onReview={detached ? undefined : () => {
+          surface.close(false);
+          requestAnimationFrame(() => {
+            const report = document.getElementById(`delegated-feedback-${selected.id}`);
+            report?.focus({ preventScroll: true });
+            report?.scrollIntoView({ block: "center" });
+          });
+        }} />}
       {id && !selected && !state.error && <p role="status" className="text-sm text-muted">{t("loadingMandates")}</p>}
     </div>
   </aside>;

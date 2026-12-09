@@ -38,6 +38,8 @@ class ConnectorManifest(Contract):
     name: Label
     entry: Annotated[str, StringConstraints(max_length=240)]
     auto_reply: bool = False
+    auto_start: bool = False
+    calendar_read: bool = False
     contact_discovery: bool = False
     fields: list[ConnectorField] = Field(default_factory=list, max_length=24)
 

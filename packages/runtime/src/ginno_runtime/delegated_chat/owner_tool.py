@@ -26,14 +26,17 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
     @tool
     async def prepare_delegated_chat(contact: str, goal: str, scope: str, config: RunnableConfig,
                                      account: str = "", replace_token: str | None = None,
-                                     runtime: ToolRuntime = None) -> str:
+                                     runtime: ToolRuntime = None, full_auto: bool = False,
+                                     expires_at: str | None = None) -> str:
         """Prepare a pending chat delegation when the user asks you to talk to a contact.
 
         Use the user's exact contact name, goal and communication boundaries. Supply the
         account label if the user specified one. Ask the user to clarify ambiguous matches.
         If the user wants to replace an occupying delegation, use the replace_token returned
         for this contact. The tool will ask the user to confirm the replacement in this chat.
-        The user opens Delegated chats in the session header to review the opening draft and start sending.
+        For fully automatic outreach requested by the user, set full_auto and supply the user's
+        timezone-aware ISO deadline. The owner reviews and authorizes the exact mandate in the session panel.
+        For other mandates, the owner reviews the opening draft and starts it there.
         The tool grants no file access and makes no external delivery.
         """
         instance = service()
@@ -75,11 +78,14 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
                 if local_owner(config) != identity:
                     return "宿主会话已变化，请重新交办。"
             intent = [replace_token or turn["turn_id"], binding["instance_id"], binding["binding_ref"], goal, scope]
+            if full_auto:
+                intent.extend((full_auto, expires_at))
             request_id = "agent-" + hashlib.sha256(json.dumps(intent).encode()).hexdigest()
             snapshot = await instance.create(
                 request_id=request_id, project_slug=project_slug, session_id=session_id,
                 instance_id=binding["instance_id"], binding_ref=binding["binding_ref"],
-                goal=goal, scope=scope, mode="review", replace_token=replace_token,
+                goal=goal, scope=scope, mode="full_auto" if full_auto else "review", expires_at=expires_at,
+                replace_token=replace_token,
             )
         except DelegatedBindingInUse as error:
             if error.replace_token is None:
@@ -90,8 +96,10 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
             }, ensure_ascii=False)
         except (DelegatedChatError, ShimError) as error:
             return f"代聊准备失败：{error}"
-        message = (f"代聊委托 {snapshot['id']} 已准备，联系人为「{snapshot['peer_label']}」。"
-                   "请引导用户打开会话顶栏的「代聊」，核对首句并明确启动。")
+        instruction = "请在会话顶栏的「代聊」核对授权范围和截止时间，再点「授权并启动」。" if full_auto else (
+            "请引导用户打开会话顶栏的「代聊」，核对首句并明确启动。"
+        )
+        message = f"代聊委托 {snapshot['id']} 已准备，联系人为「{snapshot['peer_label']}」。{instruction}"
         return json.dumps({**receipt, "message": message}, ensure_ascii=False) if receipt else message
 
     @tool

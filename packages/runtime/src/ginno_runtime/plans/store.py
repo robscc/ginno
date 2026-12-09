@@ -45,6 +45,7 @@ BACKEND_GINNO = "ginno"
 
 MAX_ITEMS = 50
 MAX_TEXT_CHARS = 4000
+LAUNCHING_ITEMS: set[tuple[str, str, str, str]] = set()
 
 # RLock（可重入）：_mutate/amend 等持锁路径会再调 _load（内含加锁）——
 # 非 2026-10-12 实测卡死过整条 pytest（threading.Lock 不可重入）。
@@ -363,6 +364,35 @@ def amend_plan(
         return plan, ""
 
 
+def adjust_pending_item(slug: str, session_id: str, plan_id: str, item_id: str, *, version: int,
+                        change: str, text: str | None = None) -> dict[str, Any] | None:
+    """Apply a versioned adjustment without discarding the item or its dependencies."""
+    with _lock:
+        saved = _load(slug, session_id, plan_id)
+        if (not saved or saved.get("version") != version or saved.get("status") not in PLAN_OPEN
+                or (slug, session_id, plan_id, item_id) in LAUNCHING_ITEMS):
+            return None
+        items = [dict(row) for row in saved["items"]]
+        item = next((row for row in items if row["item_id"] == item_id and row["status"] == ITEM_PENDING), None)
+        if item is None:
+            return None
+        if change == "pause_item":
+            item["held"] = True
+        elif change == "resume_item":
+            item.pop("held", None)
+        elif change == "prioritize_item":
+            items.remove(item)
+            items.insert(0, item)
+        elif change == "change_item":
+            item["goal"] = _text(text, required=True, what="goal")
+        else:
+            raise ValueError("unknown plan item adjustment")
+        plan = {**saved, "items": items}
+        _bump(plan)
+        _save(slug, session_id, plan)
+        return dict(item)
+
+
 # ---- watcher 用：调度与回写 ------------------------------------------------
 
 def ready_items(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -371,7 +401,7 @@ def ready_items(plan: dict[str, Any]) -> list[dict[str, Any]]:
     by_id = {it["item_id"]: it for it in plan.get("items") or []}
     out = []
     for it in plan.get("items") or []:
-        if it.get("status") != ITEM_PENDING:
+        if it.get("status") != ITEM_PENDING or it.get("held"):
             continue
         deps = it.get("depends_on") or []
         if all(by_id.get(d, {}).get("status") == ITEM_DONE for d in deps):
