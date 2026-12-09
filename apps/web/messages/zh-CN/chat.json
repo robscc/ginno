@@ -145,7 +145,7 @@
       "browserHint": "用输入框旁的目录 chip 挂载一个目录。"
     },
     "goal": {
-      "stalledLabel": "目标{status, select, paused {已暂停} blocked {被阻塞} other {额度用尽}}",
+      "stalledLabel": "目标{status, select, paused {已暂停} other {额度用尽}}",
       "resume": "继续",
       "dismissAria": "关闭提示",
       "pauseTitle": "暂停目标（当前回合结束后不再自动继续）",

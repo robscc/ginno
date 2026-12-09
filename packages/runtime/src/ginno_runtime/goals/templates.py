@@ -88,8 +88,9 @@ Do not call goal_update with status "blocked" the first time a blocker appears. 
 Only use "blocked" when the same blocking condition has repeated for at least \
 three consecutive goal turns and you cannot make meaningful progress without \
 user input or an external change. Do not mark blocked just because the work is \
-hard, slow, or incomplete. If genuinely blocked at that threshold, ask the user \
-what to do."""
+hard, slow, or incomplete. If genuinely blocked at that threshold, call \
+goal_update with status "blocked" and a short reason that explains what the user \
+can provide or change to unblock the goal."""
     return f"{GOAL_CONTEXT_PREFIX}\n{header}\n{_wrap(_KIND_CONTINUATION, body)}"
 
 

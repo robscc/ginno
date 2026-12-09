@@ -139,10 +139,10 @@ Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话
 
 **E. 结束形态**
 - `complete`：chip 变 `🎯 已达成 · 2m`，最后一条回复含模型对达成情况的总结；
-- `blocked`：chip `🎯 受阻`，模型说明阻塞原因，等用户介入（用户回复后按"恢复"续跑，blocked 计数重置——Codex fresh-audit 规则）。
+- `blocked`：顶部 chip 标记受阻，输入框上方持续显示受阻卡片。卡片显示已保存的原因和解除条件，用户可补充信息，再按「继续目标」恢复自动推进。
 
 **F. 跨重启**
-- 关闭 App 再打开：goal 持久化，打开会话时 chip 恢复；active goal 在会话加载后自动续跑；paused/blocked 出现恢复横幅（"目标已暂停，是否恢复？"）。
+- 关闭 App 再打开：goal 持久化，打开会话时 chip 恢复；active goal 在会话加载后自动续跑；暂停目标显示恢复横幅，受阻目标恢复原卡片。
 
 ### 3.3 显示与文案
 
@@ -164,6 +164,7 @@ Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话
     "goal_id": "a1b2c3…",          # uuid hex，乐观并发令牌
     "objective": "…",              # ≤4000 字
     "status": "active",            # active|paused|blocked|usage_limited|complete
+    # "blocked_reason": "…",       # 仅受阻时可选，≤600 字，恢复时清除
     "time_used_seconds": 0,        # 各 goal 轮时长累加（展示用）
     "turns_used": 0,               # goal 轮计数（含续轮，展示"自主推进 #N"）
     "agent_id": "research",        # 设定时快照（goal 不跟 agent：driver 校验 + 展示用）
@@ -184,7 +185,7 @@ Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话
 |---|---|---|
 | `goal_get` | — | 读 goal（objective/状态/时长/轮数） |
 | `goal_create` | objective | 仅当用户明确要求时创建；已有未完成 goal 报错 |
-| `goal_update` | status ∈ {complete, blocked} | 只许这两个值；complete 时要求模型简要总结达成了什么；**blocked 走"同一阻塞连续 3 个 goal 轮"纪律——纯提示词约束，服务端不计数（评审已定）** |
+| `goal_update` | status ∈ {complete, blocked}，可选 reason | 只许这两个值；complete 时要求模型简要总结达成了什么；**blocked 走"同一阻塞连续 3 个 goal 轮"纪律——纯提示词约束，服务端不计数（评审已定）** |
 
 - session_id 从图 state 注入（`agent_id` 同源），模型不可见也不可改；
 - 注册进 ToolNode，tools_allow：dev（`*`）天然有；research/writer 加 `goal_*`（幂等迁移 `ensure_goal_tools()`，仿 `ensure_todo_tools`）；workflow-dev 不给。

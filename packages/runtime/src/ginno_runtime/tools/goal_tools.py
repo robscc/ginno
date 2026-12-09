@@ -29,18 +29,19 @@ def build_goal_tools(project_slug: str, session_id: str):
     slug, sid = project_slug, session_id
 
     def goal_get() -> str:
-        """Get the current goal for this session: objective, status, elapsed
-        time and goal-turn count. Returns '(no goal)' when none is set."""
+        """Get the current goal for this session: objective, status, blocked reason,
+        elapsed time and goal-turn count. Returns '(no goal)' when none is set."""
         g = goal_store.get_goal(slug, sid)
         if not g:
             return "(no goal)"
         mins = int(g.get("time_used_seconds", 0)) // 60
-        return (
+        summary = (
             f"objective: {g['objective']}\n"
             f"status: {g['status']}\n"
             f"goal_turns: {g.get('turns_used', 0)}\n"
             f"time_used: {mins}m"
         )
+        return f"{summary}\nblocked_reason: {g['blocked_reason']}" if g.get("blocked_reason") else summary
 
     def goal_create(objective: str) -> str:
         """Create a goal ONLY when the user (or system instructions) explicitly
@@ -56,7 +57,7 @@ def build_goal_tools(project_slug: str, session_id: str):
         notify_goal_changed(slug, sid, g)
         return f"created goal ({g['status']}): {g['objective']}"
 
-    def goal_update(status: str) -> str:
+    def goal_update(status: str, reason: str = "") -> str:
         """Update the existing goal's status. `status` must be exactly one of:
         'complete' | 'blocked'. You cannot pause, resume or clear a goal — those
         are user actions.
@@ -70,14 +71,18 @@ def build_goal_tools(project_slug: str, session_id: str):
         repeated for at least three consecutive goal turns and you cannot make
         meaningful progress without user input or an external change. Do NOT
         mark blocked just because the work is hard, slow, or incomplete. If you
-        resume a previously blocked goal, treat it as a fresh blocked audit."""
+        resume a previously blocked goal, treat it as a fresh blocked audit.
+
+        For a blocked goal, pass `reason` with a short user-facing description
+        of the blocker and what would unblock it. It is shown in the session.
+        Keep credentials and full diagnostic logs out of the reason."""
         s = (status or "").strip().lower()
         if s not in ("complete", "blocked"):
             return (
                 "goal_update only accepts 'complete' or 'blocked'; pause/resume/"
                 "clear are controlled by the user."
             )
-        g = goal_store.update_status(slug, sid, s)
+        g = goal_store.update_status(slug, sid, s, blocked_reason=reason)
         if not g:
             return "no goal to update"
         notify_goal_changed(slug, sid, g)

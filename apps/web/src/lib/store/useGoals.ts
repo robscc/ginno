@@ -38,9 +38,9 @@ export function useGoals() {
     [],
   );
 
-  const setGoalStatus = useCallback(async (sessionId: string, status: GoalStatus) => {
+  const setGoalStatus = useCallback(async (sessionId: string, status: GoalStatus, expectedGoalId?: string) => {
     try {
-      const r = await api.setSessionGoal(sessionId, { status });
+      const r = await api.setSessionGoal(sessionId, { status, expected_goal_id: expectedGoalId });
       if (r?.ok && r.goal) setGoalBySession((prev) => ({ ...prev, [sessionId]: r.goal! }));
       return { ok: !!r?.ok, error: r?.error };
     } catch {

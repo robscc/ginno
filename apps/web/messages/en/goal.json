@@ -33,6 +33,14 @@
       "archiveTitle": "Archive the achieved goal as a completed TODO",
       "clear": "Clear"
     },
+    "blockedCard": {
+      "title": "Goal blocked",
+      "fallback": "Review the latest reply for what is needed to continue.",
+      "addDetails": "Add details",
+      "resume": "Resume goal",
+      "resuming": "Resuming…",
+      "resumeFailed": "Could not resume the goal. Try again."
+    },
     "confirm": {
       "title": "Replace goal?",
       "message": "You have an unfinished goal:\n\"{objective}\"\nReplacing it will clear the old goal's progress.",

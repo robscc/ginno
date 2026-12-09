@@ -156,9 +156,10 @@ def test_erroring_turn_stops_driver_blocked(create_session, client):
 
 
 def test_continuation_blocked_stops_loop(create_session, client):
+    reason = "Todoist is disconnected. Reconnect it in connection settings."
     model = [
-        script(tool_calls=[script_tool_call("goal_update", {"status": "blocked"})]),
-        script(text="I am blocked: need API key from the user."),
+        script(tool_calls=[script_tool_call("goal_update", {"status": "blocked", "reason": reason})]),
+        script(text="Waiting for the user to reconnect Todoist."),
     ]
     sid = create_session(model)
     client.put(f"/api/sessions/{sid}/goal", json={"objective": "Sync Todoist"})
@@ -169,6 +170,12 @@ def test_continuation_blocked_stops_loop(create_session, client):
         # 同上：等 blocked 与 turns_used 记账齐备（写序窗口里 blocked+0 会让
         # 「不再增加」的对比基线错位 → 慢机上 1 != 0 的假阳性）。
         lambda g: g and g["status"] == "blocked" and g["turns_used"] >= 1,
+    )
+    assert goal["blocked_reason"] == reason
+    assert any(
+        block.get("text") == "Waiting for the user to reconnect Todoist."
+        for message in client.get(f"/api/sessions/{sid}/history").json()["messages"]
+        for block in message.get("blocks", [])
     )
     turns_at_blocked = goal["turns_used"]
     # The loop must stop: no further turns accrue once blocked.

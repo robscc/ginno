@@ -5,7 +5,7 @@ usage (time/turns). No token budget (removed in review). Persisted per project
 at ``~/.ginno/projects/<slug>/goals.json``:
 
     { "<session_id>": { goal_id, objective, status, time_used_seconds,
-                        turns_used, agent_id, created_at, updated_at } }
+                        turns_used, agent_id, created_at, updated_at, blocked_reason? } }
 
 ``goal_id`` is an optimistic-concurrency token: it changes on every goal
 replacement, and mutating helpers accept ``expected_goal_id`` so a stale async
@@ -37,6 +37,7 @@ ALL_STATUSES = {STATUS_ACTIVE, STATUS_PAUSED, STATUS_BLOCKED, STATUS_USAGE_LIMIT
 STOPPED_STATUSES = {STATUS_PAUSED, STATUS_BLOCKED, STATUS_USAGE_LIMITED}
 
 MAX_OBJECTIVE_CHARS = 4000
+MAX_BLOCKED_REASON_CHARS = 600
 
 
 class GoalConflictError(ValueError):
@@ -156,13 +157,22 @@ def _mutate(
 
 
 def update_status(
-    slug: str, session_id: str, status: str, expected_goal_id: str | None = None
+    slug: str, session_id: str, status: str, expected_goal_id: str | None = None,
+    *, blocked_reason: str = "",
 ) -> dict[str, Any] | None:
     if status not in ALL_STATUSES:
         raise ValueError(f"unknown goal status: {status}")
 
     def apply(g: dict[str, Any]) -> None:
         g["status"] = status
+        if status == STATUS_BLOCKED:
+            reason = blocked_reason.strip()
+            if len(reason) > MAX_BLOCKED_REASON_CHARS:
+                reason = reason[:MAX_BLOCKED_REASON_CHARS - 1].rstrip() + "…"
+            if reason:
+                g["blocked_reason"] = reason
+        else:
+            g.pop("blocked_reason", None)
 
     return _mutate(slug, session_id, apply, expected_goal_id)
 

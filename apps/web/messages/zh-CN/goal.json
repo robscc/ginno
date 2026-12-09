@@ -33,6 +33,14 @@
       "archiveTitle": "把已达成的目标归档为一条已完成 TODO",
       "clear": "清除"
     },
+    "blockedCard": {
+      "title": "目标受阻",
+      "fallback": "请查看最近一轮回复，确认继续目标需要哪些信息或操作。",
+      "addDetails": "补充信息",
+      "resume": "继续目标",
+      "resuming": "正在继续…",
+      "resumeFailed": "暂时无法继续目标，请重试。"
+    },
     "confirm": {
       "title": "替换当前目标？",
       "message": "当前目标尚未完成：\n「{objective}」\n替换后将清空原目标的进度。",
