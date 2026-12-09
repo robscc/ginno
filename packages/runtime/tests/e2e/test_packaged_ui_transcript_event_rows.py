@@ -214,12 +214,18 @@ def wait_for_session_socket(page, sid, *, require_turn_state=False):
     )
 
 
-def send_frame(page, sid, event, **payload):
-    page.evaluate('''([sid, frame]) => {
+def send_frames(page, sid, *frames):
+    page.evaluate('''([sid, frames]) => {
         const ws = window.__transcriptTestSockets.find(ws =>
             new URL(ws.url).pathname.endsWith('/' + sid) && ws.readyState === WebSocket.OPEN);
-        ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify(frame)}));
-    }''', [sid, {"event": event, **payload}])
+        for (const frame of frames) {
+            ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify(frame)}));
+        }
+    }''', [sid, frames])
+
+
+def send_frame(page, sid, event, **payload):
+    send_frames(page, sid, {"event": event, **payload})
 
 
 @pytest.fixture
@@ -1732,8 +1738,13 @@ def test_following_latest_survives_consecutive_backend_turns(app, width):
                    text=f"{label} request", task_events=[{"task": turn, "kind": "finished", "title": label, "exit": 0}])
 
     def finish(turn, reply):
-        send_frame(page, sid, "token.delta", turn_id=turn, content=reply)
-        send_frame(page, sid, "message.end", turn_id=turn, text=reply, origin="task")
+        # Commit the complete reply in one paint. Separate browser evaluations
+        # can paint the token update early and leave the ending frame no layout change.
+        send_frames(
+            page, sid,
+            {"event": "token.delta", "turn_id": turn, "content": reply},
+            {"event": "message.end", "turn_id": turn, "text": reply, "origin": "task"},
+        )
 
     first = "First background task answered"
     start("backend-1", "First background task")
