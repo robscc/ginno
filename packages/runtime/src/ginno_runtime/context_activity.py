@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import re
 import time
 from pathlib import Path
 from threading import Lock
@@ -12,6 +13,7 @@ from . import jsonx, paths
 from .atomic_json import write_json
 
 LIMIT = 50
+WORLD_ACTIVITY_TURN = "ginno_context_activity_turn_id"
 GLOBAL_MEMORY = (
     "Global long-term memory (MEMORY.md) was updated.",
     "全局长期记忆（MEMORY.md）已更新。",
@@ -26,25 +28,50 @@ _MARKERS = {
     **{summary: "folder_rules" for pair in FOLDER_RULES for summary in pair},
     **dict.fromkeys(GLOBAL_MEMORY, "memory"),
 }
+_TOOL_UPDATES = {
+    "Available tool count in your current role changed: ": ("role_tools", "."),
+    "你在当前角色下的可用工具数量变化：": ("role_tools", "。"),
+    "MCP tools updated: ": ("mcp_tools", "."),
+    "MCP 工具已更新：": ("mcp_tools", " 个。"),
+}
+_TOOL_COUNTS = re.compile(r"([0-9]{1,12}|None) → ([0-9]{1,12})")
+# Older builds sometimes stored this scaffolding without the machine prefix.
+LEGACY_WS_UPDATE_MARKERS = (
+    *(f"- {prefix.rstrip('：: ')}" for prefix in _TOOL_UPDATES),
+    "- Skills 已更新", "Skills 已更新", "- Skills updated: ",
+)
 _lock = Lock()
 _log = logging.getLogger(__name__)
 
 
-def partition_update(body: str) -> tuple[str, list[str]]:
-    """Extract the known generated sentences while preserving other world-state text."""
+def _tool_update(text: str) -> dict | None:
+    for prefix, (kind, suffix) in _TOOL_UPDATES.items():
+        if text.startswith(prefix) and text.endswith(suffix):
+            if counts := _TOOL_COUNTS.fullmatch(text[len(prefix):-len(suffix)]):
+                previous, current = counts.groups()
+                return {"kind": kind, "previous_count": None if previous == "None" else int(previous),
+                        "count": int(current)}
+    return None
+
+
+def partition_update(body: str, *, keep_tool_changes: bool = False) -> tuple[str, list[dict]]:
+    """Extract generated activity. Keep tool deltas when preparing model input."""
     kept = []
-    kinds = []
+    entries = {}
     for line in body.splitlines():
         bullet = "- " if line.startswith("- ") else ""
         text = line.removeprefix(bullet)
         marker = next((m for m in _MARKERS if text == m or text.startswith(m + " ")), None)
         if marker:
-            kinds.append(_MARKERS[marker])
+            kind = _MARKERS[marker]
+            entries.setdefault(kind, {"kind": kind})
             if remainder := text[len(marker):].lstrip():
                 kept.append(bullet + remainder)
+        elif not keep_tool_changes and (entry := _tool_update(text)):
+            entries.setdefault(entry["kind"], entry)
         else:
             kept.append(line)
-    return "\n".join(kept).strip(), list(dict.fromkeys(kinds))
+    return "\n".join(kept).strip(), list(entries.values())
 
 
 def _file(project_slug: str, session_id: str) -> Path:
@@ -59,7 +86,7 @@ def _read(file: Path) -> list[dict]:
         return [
             row for row in rows[-LIMIT:]
             if isinstance(row, dict) and isinstance(row.get("id"), str)
-            and row.get("kind") in ("tool_cleanup", "folder_rules", "memory", "compaction")
+            and row.get("kind") in ("tool_cleanup", "folder_rules", "memory", "compaction", "role_tools", "mcp_tools")
         ]
     except (OSError, ValueError):
         return []
@@ -101,19 +128,31 @@ def history(project_slug: str, session_id: str, messages: list) -> list[dict]:
     if len(rows) >= LIMIT:
         return rows
     legacy = []
+    recorded_ids = {row["id"] for row in rows}
+    update_prefixes = (UPDATE_MSG_PREFIX, *LEGACY_WS_UPDATE_MARKERS)
     # Older checkpoints stored the synthetic update message. Recover its UI
     # summary without moving the message or showing it in the transcript.
     for m in reversed(messages):
         if not isinstance(m, HumanMessage) or not isinstance(m.content, str):
             continue
-        if not m.content.startswith(UPDATE_MSG_PREFIX):
+        if not m.content.startswith(update_prefixes):
             continue
-        _, kinds = partition_update(m.content.removeprefix(UPDATE_MSG_PREFIX).lstrip("\n"))
-        if kinds:
-            message_key = getattr(m, "id", None) or hashlib.sha256(m.content.encode()).hexdigest()
-            legacy.extend({"id": f"legacy:{message_key}:{k}", "kind": k} for k in kinds)
-            if len(legacy) >= LIMIT:
-                break
+        _, entries = partition_update(m.content.removeprefix(UPDATE_MSG_PREFIX))
+        if not entries:
+            continue
+        turn = m.additional_kwargs.get(WORLD_ACTIVITY_TURN)
+        if isinstance(turn, str) and turn:
+            key = f"world:{turn}"
+        else:
+            message_key = m.id or hashlib.sha256(m.content.encode()).hexdigest()
+            key = f"legacy:{message_key}"
+        for entry in reversed(entries):
+            activity_id = f"{key}:{entry['kind']}"
+            if activity_id not in recorded_ids:
+                legacy.append({"id": activity_id, **entry})
+                recorded_ids.add(activity_id)
+        if len(legacy) >= LIMIT:
+            break
     # The placeholder count in old checkpoints is cumulative. Display a single
     # historical snapshot only when there are no recorded per-cleanup events.
     if not any(r["kind"] == "tool_cleanup" for r in rows):

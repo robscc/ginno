@@ -142,7 +142,7 @@
 
 | 事件 | 处理语义 | 状态副作用 |
 |---|---|---|
-| context.updated | 挂载规则与全局记忆进入上下文动态。其余可见变化保留 context 行 | 活动记录。正文变更时 syncDisplay |
+| context.updated | 挂载规则、全局记忆、可用工具数量和 MCP 工具变更进入上下文动态。其余可见变化保留 context 行 | 活动记录。正文变更时 syncDisplay |
 | context.microcompacted | 旧工具输出清理进入上下文动态 | 活动记录 |
 | context.compacting | 双段光轨使用运行时阶段和开始时间。done 清除状态，turn.state 恢复阶段与已等时长 | compactionRef |
 | context.compacted | 自动压缩完成记录进入上下文动态，清除压缩进度 | 活动记录 / compactionRef |
