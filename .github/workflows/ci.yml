@@ -314,7 +314,8 @@ jobs:
     if: github.event_name == 'pull_request'
     needs: web
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Product UX, workspace, and transcript suites run serially in this job.
+    timeout-minutes: 32
     steps:
       - name: Check smoke path decision
         env:
