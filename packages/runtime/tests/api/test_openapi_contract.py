@@ -124,7 +124,7 @@ def _schema_closure(refs: set[str], all_schemas: dict[str, Any]) -> dict[str, An
 def _strip_operation(op: dict[str, Any]) -> dict[str, Any]:
     """保留契约字段，剥掉散文（summary/description/operationId/resp description）。"""
     kept: dict[str, Any] = {}
-    for field in ("parameters", "requestBody", "x-ginno-session-env-passthrough"):
+    for field in ("parameters", "requestBody", "x-ginno-session-env-passthrough", "x-ginno-multica-turn-env"):
         if field in op:
             kept[field] = op[field]
     responses: dict[str, Any] = {}

@@ -210,6 +210,7 @@ def _validate_env_keys(values: dict[str, str], *, error_code: str = "env_key_not
         "x-ginno-session-mcp-trust-dir": 1,
         "x-ginno-session-mcp-request-headers": 1,
         "x-ginno-session-env-passthrough": 2,
+        "x-ginno-multica-turn-env": 1,
     },
 )
 async def create_session(req: CreateSessionRequest) -> dict:

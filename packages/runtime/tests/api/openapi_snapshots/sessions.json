@@ -1084,6 +1084,7 @@
       }
      }
     },
+    "x-ginno-multica-turn-env": 1,
     "x-ginno-session-env-passthrough": 2
    }
   },

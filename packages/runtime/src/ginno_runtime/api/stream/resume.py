@@ -22,6 +22,7 @@ from collections import OrderedDict
 from contextvars import Context
 
 from ... import server_shared as shared
+from ... import session_env
 from ...checkpointer import DELEGATED_CHAT_OWNER_TURN
 from ...server_shared import (
     _PENDING_KIND,
@@ -177,6 +178,8 @@ async def recover_code_mode_approval(session: dict, config: dict, pending: dict)
 def spawn_stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None:
     """Revoke a targeted gate while the existing stop-heal retires its checkpoint."""
     from . import _stop_parked_turn
+
+    session_env.end_turn_env(session_env.active_turn_env(session_id))
 
     config = {"configurable": {"thread_id": session_id}}
     try:
@@ -388,6 +391,7 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
         resume_config["configurable"]["_ui_turn_id"] = ui_turn_id
     _TURN_STOP.setdefault(session_id, asyncio.Event())
     _resume_stop_evt = _TURN_STOP.get(session_id)
+    private_env = session_env.active_turn_env(session_id)
 
     async def _resume_job(_cfg=resume_config, _val=resume_value) -> None:
         stopping = False
@@ -414,7 +418,8 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
                     _PENDING_RESUME.add(session_id)
                     _PENDING_KIND[session_id] = _CODE_MODE_PENDING
                     return
-                await _run_resume(None, session["graph"], _cfg, _val)
+                with session_env.use_turn_env(private_env):
+                    await _run_resume(None, session["graph"], _cfg, _val)
             _start_goal_driver(session_id)  # success path only
         except Exception as e:
             _log.exception("resume_error session=%s", session_id)
@@ -423,6 +428,8 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
             await _push_session_event(session_id, "error", turn_error_fields(e))
         finally:
             if _TURN_TASKS.get(session_id) is asyncio.current_task():
+                if session_id not in _PENDING_RESUME:
+                    session_env.end_turn_env(private_env)
                 _TURN_TASKS.pop(session_id, None)
                 if _TURN_STOP.get(session_id) is _resume_stop_evt:
                     _TURN_STOP.pop(session_id, None)

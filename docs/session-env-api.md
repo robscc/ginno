@@ -1,8 +1,23 @@
 # 会话级 Multica 环境变量
 
-`ginno-pi` 可以在创建 Ginno 会话时，把当前 Multica 任务上下文交给该会话的 bash 工具。`multica chat upload` 等从 bash 启动的命令由此拿到当前任务身份。
+`ginno-pi` 把当前 Multica 任务环境交给 Ginno 的 bash 工具。`multica chat upload` 等命令从当前任务取得执行身份。
 
-## 创建会话
+## 当前回合的环境
+
+`GET /openapi.json` 中 `paths["/api/sessions"].post["x-ginno-multica-turn-env"]` 为 `1` 时，本机 CLI 可在会话 WebSocket 的 `invoke` 消息里附带 `multica_env`。新建和续接使用相同的消息格式。每次传当前任务的完整快照，值的上限为 4,096 UTF-8 字节，支持中文名称和路径。Runtime 拒绝控制字符，只接受下列变量。
+
+| 变量 | 用途 |
+| --- | --- |
+| 下文的七个变量 | 任务、会话、Agent 和工作区身份 |
+| `MULTICA_CLI_PATH`、`MULTICA_TASK_CONFIG_ROOT`、`MULTICA_TASK_WORKSPACES_ROOT` | daemon 对应的 CLI、私有任务配置及工作区根目录 |
+| `MULTICA_AUTOPILOT_ID`、`MULTICA_AUTOPILOT_RUN_ID` | 自动驾驶及本次执行标识 |
+| `MULTICA_QUICK_CREATE_TASK_ID`、`MULTICA_QUICK_CREATE_ATTACHMENT_IDS`、`MULTICA_QUICK_CREATE_DEFAULT_ASSIGNEE_TYPE`、`MULTICA_QUICK_CREATE_DEFAULT_ASSIGNEE_ID` | 快捷建单的来源、附件与指派参数 |
+| `TMPDIR`、`TMP`、`TEMP` | daemon 为当前任务提供的临时路径 |
+| `MULTICA_TOKEN` | 当前任务的 `mat_` 凭据，须同时有 `MULTICA_TASK_ID` |
+
+只有无浏览器 Origin 的直接环回连接可以发送此字段。快照保存在当前回合的内存中，审批后继续使用同一份快照，回合结束或发起连接断开后释放。普通会话和其他会话各用自己的环境。快照经过已有的 bash 输出脱敏，REST、会话文件、模型输入和日志均省略快照。Runtime 重启后，新的 Multica 请求携带新的快照。
+
+## 旧版创建会话
 
 先读 `GET /openapi.json`。`paths["/api/sessions"].post["x-ginno-session-env-passthrough"]` 的值为 `2` 时支持续接更新。值为 `1` 的 Runtime 使用旧版整字典相等校验。需要续接更新时，shim 应在标记缺失或值不为 `2` 的情况下停止派发。
 
@@ -32,7 +47,7 @@
 
 创建响应和 `GET /api/sessions/{id}` 可以返回 `env_passthrough_keys`，按名称排序。省略字段或传 `{}` 时沿用原有子进程环境。`env_passthrough` 可以与 `skill_paths`、`mcp_servers` 和 `mcp_trust_dir` 一同使用。
 
-## 续接更新
+## 旧版续接更新
 
 同一 Multica chat 的下一条消息可以复用 Ginno 会话 ID。ginno-pi 负责确认会话绑定，然后在打开 WebSocket 前将当前任务的完整环境传给 `POST /api/sessions/{id}/env/verify`。
 
@@ -55,7 +70,7 @@ Runtime 对字典使用与创建时相同的键名、格式和长度校验。通
 | 422 | `invalid_configuration` | 字典格式、项数或值不合规。续接包含白名单外键也返回此码，此时 `issues[].code` 为 `env_key_not_allowed`，`issues[].field` 为具体键名。非法请求不会改写会话记录 |
 | 404 | `session_not_found` | 续接引用的会话已不存在 |
 
-## 生效范围
+## 旧版生效范围
 
 每次 bash 启动时读取本机会话记录，并按 `os.environ` → `settings.env` → `env_passthrough` 的顺序合并，同名项取会话值。续接请求成功后，下一次 bash 调用会读到新配置，已启动的子进程仍使用启动时收到的环境。全局 `PATH` 仍按原规则追加。经由 bash 启动的 skill 命令继承同一环境。
 

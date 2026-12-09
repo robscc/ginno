@@ -235,7 +235,9 @@ def public_session_meta(meta: dict) -> dict:
 
 
 def load_session_env(slug: str, session_id: str) -> dict[str, str]:
-    """Read the current environment for one bash launch from session metadata."""
+    """Read the turn's private environment, or the legacy session snapshot."""
+    if (overlay := session_env.current_turn_env(session_id)) is not None:
+        return overlay
     for meta in _session_meta_list(slug):
         if meta.get("id") == session_id:
             return session_env.allowed_env(meta.get(session_env.META_KEY))

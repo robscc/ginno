@@ -12,12 +12,14 @@ from __future__ import annotations
 
 from fastapi import WebSocket
 
+from .... import session_env
 from ....server_shared import _SESSION_WS, _log
 from .handshake import WsConn
 
 
 def close_connection(ws: WebSocket, session_id: str, conn: WsConn) -> None:
     _log.info("ws_close session=%s", session_id)
+    session_env.disconnect_turn_env(session_id, ws)
     conn.watch_stop.set()
     conn.watcher_task.cancel()
     # Drop this socket from the broadcast registry (a dead entry would

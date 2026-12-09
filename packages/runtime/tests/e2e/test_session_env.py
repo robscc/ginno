@@ -132,6 +132,79 @@ def test_session_env_bash_isolation_and_rebuild(client, patch_build_model, monke
     assert paths.settings_path().read_bytes() == settings_before
 
 
+
+def test_multica_turn_env_survives_approval_and_refreshes_without_persisting(client, patch_build_model, monkeypatch, caplog):
+    monkeypatch.setattr(client._transport, "client", ("127.0.0.1", 42000))
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    monkeypatch.delenv("MULTICA_TOKEN", raising=False)
+    token1, token2 = "mat_fixture_first_token", "mat_fixture_second_token"
+    first = {
+        "MULTICA_TASK_ID": "fixture-turn-one",
+        "MULTICA_TOKEN": token1,
+        "MULTICA_CLI_PATH": "/tmp/test-multica",
+        "MULTICA_AGENT_NAME": "回归代理",
+        "MULTICA_QUICK_CREATE_TASK_ID": "fixture-quick-create",
+        "MULTICA_TASK_CONFIG_ROOT": "/tmp/任务一-private",
+    }
+    second = {
+        "MULTICA_TASK_ID": "fixture-turn-two",
+        "MULTICA_TOKEN": token2,
+        "MULTICA_AUTOPILOT_RUN_ID": "fixture-autopilot",
+        "MULTICA_AGENT_NAME": "回归代理",
+        "MULTICA_TASK_CONFIG_ROOT": "/tmp/任务二-private",
+    }
+    keys = (*first, "MULTICA_AUTOPILOT_RUN_ID")
+    vars_read = " ".join('"${' + key + '-}"' for key in keys)
+    command = f"printf '%s\\n' {vars_read} > .multica-probe; printf '%s' \"$MULTICA_TOKEN\""
+    model = patch_build_model(RecordingModel(scripts=[
+        step for _ in range(3)
+        for step in (script(tool_calls=[script_tool_call("bash", {"command": command})]), script("done"))
+    ]))
+    sid = client.post("/api/sessions", json=BODY).json()["id"]
+    ws_path = f"/api/ws/sessions/{sid}"
+    probe = paths.session_files_dir("default", sid) / ".multica-probe"
+    screens = []
+    for values in (first, second, None):
+        with WSConversation(client, sid) as conv:
+            conv.send({"type": "invoke", "message": "Read fixture environment", **(
+                {"multica_env": values} if values is not None else {}
+            )})
+            events = conv.recv_until("permission.request", "message.end", "error")
+            if events[-1]["event"] == "permission.request":
+                # A desktop collaborator can approve the active task without knowing the environment.
+                with client.websocket_connect(ws_path, headers={"Origin": "http://127.0.0.1:3000"}) as desktop:
+                    while desktop.receive_json().get("event") != "permission.request":
+                        pass
+                    desktop.send_json({"type": "permission_response", "decision": "allow"})
+                    events += conv.recv_until("message.end", "error")
+            assert events[-1]["event"] == "message.end", events[-1]
+            events += conv.recv_until("session.activity.changed")
+            assert probe.read_text().splitlines() == [(values or {}).get(key, "") for key in keys]
+            probe.unlink()
+            screens.extend(events)
+    assert any("[redacted]" in str(event) for event in screens if event["event"] == "tool.end")
+    visible = json.dumps(screens + model._inputs) + caplog.text + paths.session_index_path("default").read_text()
+    visible += client.get(f"/api/sessions/{sid}/history").text
+    assert token1 not in visible and token2 not in visible and first["MULTICA_TASK_CONFIG_ROOT"] not in visible
+
+
+def test_multica_turn_env_rejects_browser_and_non_task_token(client, patch_build_model, monkeypatch):
+    monkeypatch.setattr(client._transport, "client", ("127.0.0.1", 42000))
+    patch_build_model(RecordingModel(scripts=[script("should not run")]))
+    sid = client.post("/api/sessions", json=BODY).json()["id"]
+    for headers, credential in (({}, "member-fixture-token"), ({"Origin": "http://127.0.0.1:3000"}, "mat_fixture_token")):
+        with client.websocket_connect(f"/api/ws/sessions/{sid}", headers=headers) as ws:
+            ws.send_json({"type": "invoke", "message": "Rejected fixture", "multica_env": {
+                "MULTICA_TASK_ID": "fixture-task", "MULTICA_TOKEN": credential,
+            }})
+            while (event := ws.receive_json())["event"] != "error":
+                pass
+            assert event["code"] == "invalid_multica_turn_env"
+            assert credential not in json.dumps(event)
+            assert ws.receive_json()["event"] == "message.end"
+    assert not shared.running_turn_alive(sid)
+
+
 def test_env_http_validation_and_resume_replacement(client, patch_build_model):
     patch_build_model(ScriptedChatModel(scripts=[script("done")]))
     operation = client.get("/openapi.json").json()["paths"]["/api/sessions"]["post"]
