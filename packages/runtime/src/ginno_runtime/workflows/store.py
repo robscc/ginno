@@ -373,6 +373,16 @@ def get_version(wf_id: str, n: int) -> dict[str, Any] | None:
     return _read_version(wf_id, n)
 
 
+def get_published_def(wf_id: str, version: int) -> dict[str, Any] | None:
+    """Resolve a published snapshot as a run-ready definition."""
+    _migrate_if_needed(wf_id)
+    meta = _read_meta(wf_id)
+    if not meta or version not in (meta.get("versions") or []):
+        return None
+    snapshot = _read_version(wf_id, version)
+    return _build_view(wf_id, snapshot, version, meta) if snapshot else None
+
+
 def diff_versions(wf_id: str, a: int, b: int) -> str | None:
     va, vb = _read_version(wf_id, a), _read_version(wf_id, b)
     if va is None or vb is None:

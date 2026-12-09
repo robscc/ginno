@@ -1,5 +1,6 @@
 "use client";
 
+import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
 import { useEffect, useState } from "react";
 import { ChevronRight, History, Loader2, RotateCcw, X } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -145,22 +146,24 @@ export function VersionHistoryDrawer({
                             {t("diffRange", { from: v.version, to: currentVersion })}
                           </div>
                           <DiffView diff={diff ?? ""} />
-                          <button
-                            onClick={() => (confirmRoll ? void rollback() : setConfirmRoll(true))}
-                            disabled={rolling}
-                            className={`btn-press flex w-full items-center justify-center gap-1 rounded-md border px-2 py-1 text-[11px] ${
-                              confirmRoll
-                                ? "border-orange bg-orange/10 text-orange"
-                                : "border-orange/40 text-orange hover:bg-orange/10"
-                            } disabled:opacity-50`}
-                          >
-                            {rolling ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
-                            {rolling
-                              ? t("rollingBack")
-                              : confirmRoll
-                                ? t("confirmRollbackNew")
-                                : t("rollbackTo", { version: v.version })}
-                          </button>
+                          <PublishScheduleImpact workflowId={workflowId}>
+                            <button
+                              onClick={() => (confirmRoll ? void rollback() : setConfirmRoll(true))}
+                              disabled={rolling}
+                              className={`btn-press flex w-full items-center justify-center gap-1 rounded-md border px-2 py-1 text-[11px] ${
+                                confirmRoll
+                                  ? "border-orange bg-orange/10 text-orange"
+                                  : "border-orange/40 text-orange hover:bg-orange/10"
+                              } disabled:opacity-50`}
+                            >
+                              {rolling ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                              {rolling
+                                ? t("rollingBack")
+                                : confirmRoll
+                                  ? t("confirmRollbackNew")
+                                  : t("rollbackTo", { version: v.version })}
+                            </button>
+                          </PublishScheduleImpact>
                         </>
                       )}
                     </div>

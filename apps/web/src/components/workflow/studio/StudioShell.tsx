@@ -8,6 +8,7 @@ import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import type { WorkflowDef, WorkflowRun } from "@/lib/types";
 import { useTriggerFeedback } from "@/lib/useTriggerFeedback";
+import { WorkflowScheduleSummary } from "../WorkflowSchedule";
 import { StudioCanvas } from "./StudioCanvas";
 import { StudioSessionActions, type StudioSessionAction } from "./StudioSessionActions";
 import { StudioLeftRail } from "./StudioLeftRail";
@@ -391,6 +392,8 @@ export function StudioShell() {
             </button>
           </div>
         </div>
+
+        <WorkflowScheduleSummary key={wf.id} workflowId={wf.id} />
 
         <LatestRunSummary
           run={latestRun}

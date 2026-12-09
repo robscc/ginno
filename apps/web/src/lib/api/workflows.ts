@@ -47,6 +47,11 @@ export async function listWorkflowVersions(id: string) {
     versions: Array<{ version: number; current: boolean; ts?: number }>;
   }>(`${BASE}/workflows/${id}/versions`);
 }
+export async function getWorkflowVersion(id: string, version: number) {
+  return jsonStrict<{ ok: boolean; version: number; dsl: Record<string, unknown> }>(
+    `${BASE}/workflows/${id}/versions/${version}`,
+  );
+}
 export async function diffWorkflowVersions(id: string, a: number, b: number) {
   return json<{ ok: boolean; a: number; b: number; diff: string }>(
     `${BASE}/workflows/${id}/versions/diff?a=${a}&b=${b}`,

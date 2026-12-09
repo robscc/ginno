@@ -209,3 +209,78 @@ def test_run_now_unknown_opens_task_runs(app):
     assert unfiltered_response is not None and unfiltered_response.ok
     expect(chip).to_have_count(0)
     smoke._api(port, 'DELETE', f'/api/schedule/tasks/{tid}')
+
+
+@pytest.mark.parametrize('width', [390, 1440])
+def test_workflow_version_policy_and_publish_impact(app, width):
+    from playwright.sync_api import expect
+
+    page, port, base = app
+    page.set_viewport_size({'width': width, 'height': 900})
+    dsl = {
+        'entry': 's1', 'nodes': [{'id': 's1', 'type': 'step', 'agent': 'dev', 'goal': 'Check repo'}],
+        'edges': [],
+    }
+
+    def context_for(key):
+        return {'schema': {'type': 'object', 'properties': {key: {'type': 'string'}}, 'required': [key]}}
+
+    wf = smoke._api(port, 'POST', '/api/workflows', {
+        'name': 'Repository check', 'dsl': {**dsl, 'context': context_for('repo')},
+    })['workflow']
+    workflow_path = f'/api/workflows/{wf["id"]}'
+    target = {'type': 'workflow', 'workflow_id': wf['id'], 'context_override': {'repo': 'ginno'}}
+    body = {'schedule': {'kind': 'interval', 'minutes': 45}, 'target': target}
+    latest = smoke._api(port, 'POST', '/api/schedule/tasks', {**body, 'name': 'Follow repository check'})
+    pinned = smoke._api(port, 'POST', '/api/schedule/tasks', {
+        **body, 'name': 'Pin repository check', 'target': {**target, 'workflow_version': 1},
+    })
+    changed = smoke._api(port, 'PUT', workflow_path, {'dsl': {**dsl, 'context': context_for('path')}})
+    assert changed['workflow']['version'] == 2
+
+    page.goto(f'{base}/workflows#wf={wf["id"]}')
+    related = page.locator('details').filter(has_text='Related scheduled tasks (2)')
+    summary = related.locator('summary')
+    scheduled_time = page.evaluate('''at => new Date(at * 1000).toLocaleString('en', {
+        dateStyle: 'medium', timeStyle: 'short',
+    })''', latest['next_run_at'])
+    expect(summary).to_contain_text(f'Next run {scheduled_time}', timeout=15_000)
+    summary.click()
+    expect(related.get_by_text(latest['name'], exact=True)).to_be_visible()
+    expect(related.get_by_text(pinned['name'], exact=True)).to_be_visible()
+    expect(related.get_by_text('Pinned to v1', exact=True)).to_be_visible()
+    summary.click()
+
+    page.get_by_role('button', name='Versions', exact=True).click()
+    page.get_by_role('button').filter(has=page.get_by_text('v1', exact=True)).click()
+    warning = page.get_by_role('status').filter(has_text='will use the new version')
+    expect(warning).to_contain_text(latest['name'])
+    expect(warning).not_to_contain_text(pinned['name'])
+    page.get_by_role('button', name='Roll back to v1').click()
+    expect(page.get_by_role('button', name='Confirm rollback?')).to_be_visible()
+    assert smoke._api(port, 'GET', workflow_path)['workflow']['version'] == 2
+
+    page.goto(f'{base}/scheduled')
+    page.locator(f'[data-task-id="{pinned["id"]}"]').get_by_title('Edit task').click()
+    dialog = page.get_by_role('dialog')
+    policy = dialog.get_by_label('Version policy')
+    expect(dialog.get_by_label('Workflow', exact=True)).to_have_value(wf['id'])
+    expect(policy).to_have_value('1')
+    expect(dialog.get_by_label('repo')).to_have_value('ginno')
+    policy.select_option('latest')
+    expect(dialog.get_by_label('path')).to_be_visible()
+    expect(dialog.get_by_label('repo')).to_have_count(0)
+    policy.select_option('1')
+    dialog.get_by_label('repo').fill('updated-repo')
+    task_path = f'/api/schedule/tasks/{pinned["id"]}'
+    patches = []
+    page.on('request', lambda req: patches.append(req.post_data_json)
+            if req.method == 'PATCH' and req.url.endswith(task_path) else None)
+    with page.expect_response(lambda resp: resp.request.method == 'PATCH' and resp.url.endswith(task_path)) as saved:
+        dialog.get_by_role('button', name='Save', exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert saved.value.ok
+    expected = {**target, 'workflow_version': 1, 'context_override': {'repo': 'updated-repo'}}
+    assert [patch['target'] for patch in patches] == [expected]
+    assert saved.value.json()['target'] == expected
+    assert page.evaluate('document.documentElement.scrollWidth') <= width

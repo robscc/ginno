@@ -20,7 +20,6 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 
 from .. import schedule_store as store
 from .. import scheduler
-from .. import workflows as wf_store
 from ..model_tags import EXTENDED_EFFORTS, LEGACY_EFFORTS
 
 router = APIRouter()
@@ -79,22 +78,22 @@ async def put_schedule(data: dict) -> dict:
 
 
 def _validate_inputs_check(data: dict) -> None:
-    """workflow 目标保存时校验（§3.2）：配方存在则必填输入缺失 → 400；
-    配方已删除允许保存（触发时报 workflow_missing）。"""
     target = data.get("target") or {}
     if target.get("type") != "workflow":
         return
-    wf = wf_store.get_def(str(target.get("workflow_id") or ""))
-    if not wf:
+    wf, error = scheduler.resolve_workflow_target(target)
+    if wf is None:
+        if target.get("workflow_version") is not None:
+            raise HTTPException(status_code=400, detail=error)
+        # Preserve legacy saves for deleted workflows that follow latest.
         return
-    ctx = (wf.get("dsl") or {}).get("context") or {}
-    missing = store.missing_required_inputs(
-        ctx.get("schema"), ctx.get("initial"), target.get("context_override")
-    )
+    missing, invalid = scheduler.workflow_target_input_errors(wf, target)
     if missing:
         raise HTTPException(
             status_code=400, detail=f"Missing required workflow inputs: {', '.join(missing)}"
         )
+    if invalid:
+        raise HTTPException(status_code=400, detail=f"Invalid workflow inputs: {'; '.join(invalid)}")
 
 
 def _validated_task(data: dict, *, partial: bool, current: dict | None = None) -> dict:
@@ -110,7 +109,9 @@ def _validated_task(data: dict, *, partial: bool, current: dict | None = None) -
     errs = store.validate_task(merged)
     if errs:
         raise HTTPException(status_code=400, detail="; ".join(errs))
-    _validate_inputs_check(merged)
+    # Allow pausing a fixed task even if its published snapshot has disappeared.
+    if "target" in data or (merged.get("target") or {}).get("workflow_version") is None:
+        _validate_inputs_check(merged)
     return merged
 
 

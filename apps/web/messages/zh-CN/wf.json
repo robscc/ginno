@@ -1,5 +1,17 @@
 {
   "wf": {
+    "schedule": {
+      "related": "关联定时任务（{count}）",
+      "nextRun": "下次执行 {time}",
+      "noNextRun": "暂无下次执行时间",
+      "followLatest": "跟随最新版",
+      "fixedVersion": "固定 v{version}",
+      "openSchedules": "打开定时任务",
+      "unavailable": "无法加载关联定时任务。",
+      "checking": "正在检查关联定时任务…",
+      "impactUnavailable": "无法检查本次发布对定时任务的影响。",
+      "publishImpact": "发布后，以下 {count} 个定时任务将在下一次触发时使用新版本。"
+    },
     "common": {
       "runtimeUnreachable": "无法连接 runtime",
       "triggerFailed": "触发失败",

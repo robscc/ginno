@@ -843,22 +843,49 @@ async def _run_team_target(task: dict, row: dict) -> dict:
     return {"ok": True, "error": None, "text": last, "input_tokens": inp, "output_tokens": out}
 
 
+def resolve_workflow_target(target: dict) -> tuple[dict | None, str | None]:
+    from .workflows.store import get_published_def
+
+    workflow_id = str(target.get("workflow_id") or "")
+    version = target.get("workflow_version")
+    if version is None:
+        wf = wf_store.get_def(workflow_id)
+        return wf, None if wf else "workflow_missing"
+    if type(version) is not int or version < 1:
+        return None, "invalid_workflow_version: expected a positive integer"
+    wf = get_published_def(workflow_id, version)
+    return wf, None if wf else f"workflow_version_unavailable: v{version} ({workflow_id})"
+
+
+def workflow_target_input_errors(wf: dict, target: dict) -> tuple[list[str], list[str]]:
+    ctx = (wf.get("dsl") or {}).get("context") or {}
+    schema = ctx.get("schema")
+    initial = ctx.get("initial")
+    override = target.get("context_override")
+    missing = store.missing_required_inputs(schema, initial, override)
+    if missing or target.get("workflow_version") is None:
+        return missing, []
+    if override is not None and not isinstance(override, dict):
+        return [], ["context_override must be an object"]
+    from .workflows.nodes.base import validate_against
+
+    # Older workflow schemas may omit the top-level type.
+    return [], validate_against({"type": "object", **(schema or {})}, {**(initial or {}), **(override or {})})
+
+
 async def _run_workflow_target(task: dict, row: dict) -> dict:
     """workflow 目标：headless run（POST /api/workflow_runs 的内联版 + origin 标记）。"""
     from .api.workflows import _run_workflow_bg, _spawn_run_task
 
     target = task.get("target") or {}
-    workflow_id = str(target.get("workflow_id") or "")
-    wf = wf_store.get_def(workflow_id)
-    if not wf:
-        return {"ok": False, "error": "workflow_missing", "text": ""}
-    dsl = wf.get("dsl") or {}
-    ctx = dsl.get("context") or {}
-    missing = store.missing_required_inputs(
-        ctx.get("schema"), ctx.get("initial"), target.get("context_override")
-    )
+    wf, error = resolve_workflow_target(target)
+    if wf is None:
+        return {"ok": False, "error": error, "text": ""}
+    missing, invalid = workflow_target_input_errors(wf, target)
     if missing:
         return {"ok": False, "error": f"missing_input: {', '.join(missing)}", "text": ""}
+    if invalid:
+        return {"ok": False, "error": f"invalid_input: {'; '.join(invalid)}", "text": ""}
     override = target.get("context_override")
     if not isinstance(override, dict):
         override = None
@@ -874,7 +901,11 @@ async def _run_workflow_target(task: dict, row: dict) -> dict:
         "schedule_run_start run=%s task=%s wf_run=%s type=workflow",
         row["run_id"], task.get("id"), run["id"],
     )
-    _spawn_run_task(run["id"], _run_workflow_bg(run["id"], workflow_id, override, None))
+    # Fixed tasks execute the exact snapshot already checked above.
+    snapshot = wf if target.get("workflow_version") is not None else None
+    _spawn_run_task(
+        run["id"], _run_workflow_bg(run["id"], wf["id"], override, workflow_snapshot=snapshot),
+    )
     # 5s 步进轮询 run 终态（§3.7）
     while True:
         cur = wf_store.get_run(run["id"])

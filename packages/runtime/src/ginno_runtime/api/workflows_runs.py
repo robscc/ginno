@@ -85,7 +85,9 @@ def _wf_resolve_provider(fork) -> str:
     return provider
 
 
-def _wf_build_deps(run_id: str, workflow_id: str, pinned_version: int | None = None):
+def _wf_build_deps(
+    run_id: str, workflow_id: str, pinned_version: int | None = None, *, workflow_snapshot: dict | None = None,
+):
     """Resolve (wf, dsl, model, tools, fork_id, usage_attr) for a run by forking
     its source agent. Returns a 6-tuple of None when the workflow def is missing.
 
@@ -104,10 +106,10 @@ def _wf_build_deps(run_id: str, workflow_id: str, pinned_version: int | None = N
     provider) — callers must invoke this inside a try/except that marks the run
     failed, or the run is stranded in "running" forever.
     """
-    wf = _base.wf_store.get_def(workflow_id)
+    wf = workflow_snapshot if workflow_snapshot is not None else _base.wf_store.get_def(workflow_id)
     if not wf:
         return None, None, None, None, None, None
-    if pinned_version is not None:
+    if pinned_version is not None and workflow_snapshot is None:
         dsl = _base.wf_storemod.get_version(workflow_id, int(pinned_version))
         if not dsl:
             raise ValueError(
@@ -479,7 +481,10 @@ def _apply_supervisor_override(run: dict | None, dsl: dict) -> dict:
     return d
 
 
-async def _run_workflow_bg(run_id: str, workflow_id: str, context_override: dict | None, present_in: str | None = None) -> None:
+async def _run_workflow_bg(
+    run_id: str, workflow_id: str, context_override: dict | None, present_in: str | None = None,
+    *, workflow_snapshot: dict | None = None,
+) -> None:
     """Background driver: fork agent, stream the engine, persist + push events.
 
     Invariant: the run NEVER ends this coroutine still marked "running" — every
@@ -494,10 +499,15 @@ async def _run_workflow_bg(run_id: str, workflow_id: str, context_override: dict
     # run 创建/事件推送在闸外,排队只阻塞执行本身;排队期间取消照常生效
     # (await 信号量时可被 cancel)。
     async with _global_run_slot(run_id):
-        await _run_workflow_bg_inner(run_id, workflow_id, context_override, present_in)
+        await _run_workflow_bg_inner(
+            run_id, workflow_id, context_override, present_in, workflow_snapshot=workflow_snapshot,
+        )
 
 
-async def _run_workflow_bg_inner(run_id: str, workflow_id: str, context_override: dict | None, present_in: str | None = None) -> None:
+async def _run_workflow_bg_inner(
+    run_id: str, workflow_id: str, context_override: dict | None, present_in: str | None = None,
+    *, workflow_snapshot: dict | None = None,
+) -> None:
     from ..workflows import engine as wf_engine
 
     fork_id = None
@@ -513,7 +523,10 @@ async def _run_workflow_bg_inner(run_id: str, workflow_id: str, context_override
                 run_id, run0.get("status"),
             )
             return
-        wf, dsl, model, tools, fork_id, usage_attr = _wf_build_deps(run_id, workflow_id, pinned_version=run0.get("dsl_version"))
+        wf, dsl, model, tools, fork_id, usage_attr = _wf_build_deps(
+            run_id, workflow_id, pinned_version=run0.get("dsl_version"),
+            workflow_snapshot=workflow_snapshot,
+        )
         if not wf:
             raise ValueError(f"workflow '{workflow_id}' not found")
         dsl = _apply_supervisor_override(run0, dsl)

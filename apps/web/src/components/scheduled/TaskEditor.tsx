@@ -6,7 +6,7 @@
 // initial 预填），保存值落 target.context_override；必填缺失不可保存。
 // 间隔下限 5 分钟（§10 决议 2，前端侧校验；API 侧再校）。
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
@@ -51,11 +51,20 @@ export function TaskEditor({
   const [workflowId, setWorkflowId] = useState(
     initial?.target.type === "workflow" ? initial.target.workflow_id : "",
   );
+  const [version, setVersion] = useState(
+    initial?.target.type === "workflow" ? initial.target.workflow_version ?? null : null,
+  );
+  const [history, setHistory] = useState<{ id: string; versions: number[] | null }>();
+  const [snapshot, setSnapshot] = useState<{
+    id: string; version: number; dsl: Record<string, unknown> | null;
+  }>();
+  const [invalidInputs, setInvalidInputs] = useState<string[]>([]);
   const [contextOverride, setContextOverride] = useState<Record<string, unknown>>(
     initial?.target.type === "workflow" ? initial.target.context_override ?? {} : {},
   );
 
   // ---- 计划 ----
+  const [inputSeed, setInputSeed] = useState(contextOverride);
   const [kind, setKind] = useState<ScheduleKind>(initial?.schedule.kind ?? "daily");
   const [intervalMinutes, setIntervalMinutes] = useState(
     initial?.schedule.kind === "interval" ? initial.schedule.minutes : 30,
@@ -116,19 +125,38 @@ export function TaskEditor({
   const wf = g.workflows.find((w) => w.id === workflowId) ?? null;
   // 编辑中的任务原指向的配方 id（判别联合先拆开，回调里要用）。
   const initialWfId = initial?.target.type === "workflow" ? initial.target.workflow_id : null;
-  // 有 context.schema 定义的配方才出表单（§3.2：无 context 定义的折叠隐藏）。
-  const schemaProps = useMemo(
-    () =>
-      (wf?.dsl as { context?: { schema?: { properties?: Record<string, unknown>; required?: string[] } } } | undefined)
-        ?.context?.schema?.properties ?? null,
-    [wf],
-  );
-  const requiredKeys = useMemo(
-    () =>
-      ((wf?.dsl as { context?: { schema?: { required?: string[] } } } | undefined)?.context?.schema
-        ?.required ?? []) as string[],
-    [wf],
-  );
+  useEffect(() => {
+    if (targetType !== "workflow" || !workflowId) return;
+    const id = workflowId;
+    let active = true;
+    api.listWorkflowVersions(id).then(
+      (result) => {
+        if (active) setHistory({ id, versions: result.ok ? result.versions.map((item) => item.version).reverse() : null });
+      },
+      () => { if (active) setHistory({ id, versions: null }); },
+    );
+    return () => { active = false; };
+  }, [targetType, workflowId, wf?.version]);
+
+  useEffect(() => {
+    if (targetType !== "workflow" || !workflowId || version === null) return;
+    let active = true;
+    api.getWorkflowVersion(workflowId, version).then(
+      ({ dsl }) => { if (active) setSnapshot({ id: workflowId, version, dsl }); },
+      () => { if (active) setSnapshot({ id: workflowId, version, dsl: null }); },
+    );
+    return () => { active = false; };
+  }, [targetType, workflowId, version]);
+
+  const selectedSnapshot = snapshot?.id === workflowId && snapshot.version === version ? snapshot : undefined;
+  const selectedHistory = history?.id === workflowId ? history : undefined;
+  const versions = selectedHistory?.versions ?? [];
+  const dsl = (version === null ? wf?.dsl : selectedSnapshot?.dsl) as
+    | Parameters<typeof ContextEditor>[0]["dsl"]
+    | undefined;
+  const initialInputs = dsl?.context?.initial;
+  const requiredKeys = dsl?.context?.schema?.required ?? [];
+  const schemaProps = dsl?.context?.schema?.properties;
 
   const buildSchedule = (): SchedulePlan | { error: string } => {
     switch (kind) {
@@ -166,15 +194,18 @@ export function TaskEditor({
       };
     } else {
       if (!workflowId) return setError(tr("editor.errPickWorkflow"));
+      if (version !== null && !dsl) return setError(tr("editor.versionUnavailable", { version }));
+      if (invalidInputs.length) return setError(tr("editor.invalidWorkflowInput"));
       // 必填输入缺失 → 不可保存（§3.2；配方后续被改出必填项时到点由 runtime 记
       // error("missing_input")，这里只拦编辑当下的缺失）。
       for (const k of requiredKeys) {
-        const v = contextOverride[k];
-        if (v === undefined || v === null || v === "") {
+        const v = Object.hasOwn(contextOverride, k) ? contextOverride[k] : initialInputs?.[k];
+        if (v == null || (typeof v === "string" && !v.trim())) {
           return setError(tr("editor.errInputRequired", { key: k }));
         }
       }
       target = { type: "workflow", workflow_id: workflowId, context_override: contextOverride };
+      if (version !== null) target.workflow_version = version;
     }
     const plan = buildSchedule();
     if ("error" in plan) return setError(plan.error);
@@ -244,7 +275,15 @@ export function TaskEditor({
             <button className={segBtn(targetType === "prompt")} onClick={() => setTargetType("prompt")}>
               {tr("editor.targetPrompt")}
             </button>
-            <button className={segBtn(targetType === "workflow")} onClick={() => setTargetType("workflow")}>
+            <button
+              className={segBtn(targetType === "workflow")}
+              onClick={() => {
+                if (targetType === "workflow") return;
+                setTargetType("workflow");
+                setInputSeed(contextOverride);
+                setInvalidInputs([]);
+              }}
+            >
               {tr("editor.targetWorkflow")}
             </button>
           </div>
@@ -329,16 +368,22 @@ export function TaskEditor({
         ) : (
           <>
             <div className="mt-3">
-              <div className="field-label">{tr("editor.workflow")}</div>
+              <label className="field-label" htmlFor="schedule-workflow">{tr("editor.workflow")}</label>
               <select
                 className="field"
+                id="schedule-workflow"
                 value={workflowId}
                 onChange={(e) => {
                   setWorkflowId(e.target.value);
+                  setVersion(null);
+                  setSnapshot(undefined);
+                  setInvalidInputs([]);
                   setContextOverride({}); // 换配方清掉旧输入，表单按新 initial 预填
+                  setInputSeed({});
                 }}
               >
                 <option value="">{tr("editor.workflowPlaceholder")}</option>
+                {workflowId && !wf && <option value={workflowId}>{workflowId}</option>}
                 {g.workflows.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name}
@@ -354,24 +399,51 @@ export function TaskEditor({
                   </div>
                 )}
             </div>
-            {wf && schemaProps && Object.keys(schemaProps).length > 0 && (
+            {workflowId && (
+              <div className="mt-3">
+                <label className="field-label" htmlFor="schedule-workflow-version">{tr("editor.versionPolicy")}</label>
+                <select
+                  id="schedule-workflow-version"
+                  className="field"
+                  value={version ?? "latest"}
+                  onChange={(e) => {
+                    setVersion(e.target.value === "latest" ? null : Number(e.target.value));
+                    setInputSeed(contextOverride);
+                    setSnapshot(undefined);
+                    setInvalidInputs([]);
+                    setError(null);
+                  }}
+                >
+                  <option value="latest">{tr("editor.followLatest")}</option>
+                  {version !== null && !versions.includes(version) && (
+                    <option value={version}>{tr("editor.fixedVersion", { version })}</option>
+                  )}
+                  {versions.map((item) => (
+                    <option key={item} value={item}>{tr("editor.fixedVersion", { version: item })}</option>
+                  ))}
+                </select>
+                {version !== null && !selectedSnapshot ? (
+                  <p role="status" className="mt-1 text-xs text-muted">{tr("editor.loadingVersions")}</p>
+                ) : version !== null && !dsl ? (
+                  <p role="alert" className="mt-1 text-xs text-red">{tr("editor.versionUnavailable", { version })}</p>
+                ) : wf && !selectedHistory ? (
+                  <p role="status" className="mt-1 text-xs text-muted">{tr("editor.loadingVersions")}</p>
+                ) : selectedHistory?.versions === null ? (
+                  <p role="alert" className="mt-1 text-xs text-red">{tr("editor.versionListUnavailable")}</p>
+                ) : null}
+              </div>
+            )}
+            {dsl && (version !== null || (schemaProps && Object.keys(schemaProps).length > 0)) && (
               <div className="mt-3 rounded-lg border border-line bg-base/30 p-2.5">
-                {/* 复用 ContextEditor：按 schema 渲染、initial（叠加任务已存的
-                    context_override）预填。key 保证换配方/进编辑时重置内部状态。 */}
                 <ContextEditor
-                  key={wf.id}
-                  dsl={{
-                    ...wf.dsl,
-                    context: {
-                      ...(wf.dsl as { context?: object })?.context,
-                      initial: {
-                        ...((wf.dsl as { context?: { initial?: Record<string, unknown> } })?.context
-                          ?.initial ?? {}),
-                        ...contextOverride,
-                      },
-                    },
-                  } as never}
+                  key={`${workflowId}:${version ?? wf?.version}`}
+                  dsl={dsl}
+                  initialOverride={inputSeed}
                   onChange={setContextOverride}
+                  onValidityChange={version === null ? undefined : (field, valid) => {
+                    setInvalidInputs((keys) => field === null ? [] : valid
+                      ? keys.filter((key) => key !== field) : [...new Set([...keys, field])]);
+                  }}
                 />
                 <div className="mt-1 text-[10px] text-faint">{tr("editor.inputNote")}</div>
               </div>
@@ -493,7 +565,7 @@ export function TaskEditor({
             {tr("editor.cancel")}
           </button>
           <button
-            disabled={busy}
+            disabled={busy || (targetType === "workflow" && version !== null && !dsl)}
             onClick={save}
             className="rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
           >
