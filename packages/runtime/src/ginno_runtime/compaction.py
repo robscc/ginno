@@ -59,9 +59,10 @@ from .server_shared import _log as log
 # Ginno adaptations: machine-marker guard + first-line UI preview contract +
 # "Work Completed"/"Context for Continuing Work" tail for the kept-turns
 # layout). The bracketed marker list below must stay in sync with
-# world_state.ALL_CONTEXT_PREFIXES.
+# world_state.ALL_CONTEXT_PREFIXES. The opening sentence is recognized by
+# Magpie as a compaction request across the supported model protocols.
 _SUMMARY_SYSTEM = (
-    "You are the conversation summarizer for an AI agent. Your output REPLACES "
+    "You are a context summarization agent. Your output REPLACES "
     "the original messages in the agent's context — everything after your "
     "summary continues the session, so the summary must let the agent keep "
     "working without re-reading anything.\n\n"

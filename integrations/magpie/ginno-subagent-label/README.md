@@ -22,4 +22,4 @@ macOS 桌面版可用 `/Applications/magpie.app/Contents/MacOS/magpie` 调用 CL
 
 ## 标签行为
 
-子代理请求的用途记为 `collab_spawn`，Magpie 会将其归为辅助调用。路由组的 `subagent` 条件仍使用 Magpie 的原生子代理判定。
+子代理的普通请求用途记为 `collab_spawn`，Magpie 会将其归为辅助调用。压缩请求保留 Magpie 自己识别的 `compact` 用途，可命中路由组的「压缩上下文时」规则。路由组的 `subagent` 条件仍使用 Magpie 的原生子代理判定。

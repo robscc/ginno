@@ -24,7 +24,8 @@ def held_summary():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             summary = any(
-                message["role"] == "system" and "You are the conversation summarizer" in message["content"]
+                message["role"] == "system"
+                and message["content"].startswith("You are a context summarization agent.")
                 for message in request["messages"]
             )
             if summary:
