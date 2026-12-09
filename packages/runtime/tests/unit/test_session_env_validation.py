@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from ginno_runtime import paths, session_meta
+from ginno_runtime import paths, session_env, session_meta
 from ginno_runtime.api.sessions.crud import (
     CreateSessionRequest,
     VerifySessionEnvRequest,
@@ -57,6 +57,26 @@ def test_shell_redaction_masks_complete_values_across_pipe_reads():
     assert "".join(_output_chunks(StringIO(text), (value, "a"))) == (
         prefix + "[redacted]\n[redacted]\n[redacted]"
     )
+
+
+def test_disconnected_turn_revokes_its_environment_before_a_parked_resume():
+    owner, observer = object(), object()
+    values = {"MULTICA_TASK_ID": "fixture", "MULTICA_TOKEN": "mat_fixture_token"}
+    env = session_env.begin_turn_env("multica-test", owner, values.copy())
+    try:
+        session_env.disconnect_turn_env("multica-test", observer)
+        with session_env.use_turn_env(env):
+            assert session_env.current_turn_env("multica-test") == values
+            assert session_env.current_turn_env("ordinary") is None
+        session_env.disconnect_turn_env("multica-test", owner)
+        assert session_env.active_turn_env("multica-test") is env
+        assert env.values == {}
+        with session_env.use_turn_env(env):
+            with pytest.raises(PermissionError, match="shell environment has expired"):
+                session_env.current_turn_env("multica-test")
+    finally:
+        session_env.end_turn_env(env)
+    assert session_env.active_turn_env("multica-test") is None
 
 
 async def test_env_resume_can_change_every_allowlisted_variable():

@@ -44,7 +44,7 @@ curl -fsS http://127.0.0.1:8787/openapi.json | jq -e '
 
 ### 非凭据请求头
 
-在对应服务器的 grant 中，以 `passthrough_headers` 列出允许由任务提供的非凭据头名称。名称比较忽略大小写。省略或留空此列表时，请求中的任何透传头都会被拒绝。`Knowledge-Token`、`Authorization` 等凭据头永远通过本机 `header_refs` 引用读取。shim 从任务扩展中提取已配置的非凭据头，如 `X-Multica-Task-Id`，并放入 `request_headers`。
+在对应服务器的 grant 中，以 `passthrough_headers` 列出允许由任务提供的非凭据头名称。名称比较忽略大小写。省略或留空此列表时，请求中的任何透传头都会被拒绝。`Knowledge-Token`、`Authorization` 等凭据头由本机 `header_refs` 引用读取。shim 从任务扩展中提取已配置的非凭据头，如 `X-Multica-Task-Id`，并放入 `request_headers`。shim 使用 `GINNO_PI_MCP_TRUST_DIR` 指向的信任文件。未配置此目录，或覆盖目录里缺少 `session-trust.json` 时，使用 `$GINNO_HOME/mcp/session-trust.json`（默认 `~/.ginno/mcp/`）。若 shim 与 Runtime 使用独立数据目录，应让 shim 的 `GINNO_HOME` 指向所连 Runtime 的数据目录。未获授权的扩展头只记录名称，便于定位配置遗漏。
 
 `request_headers` 中与 `header_refs` 重名的头一律拒绝。`Authorization` 以及以下保留头也一律拒绝，即使它们出现在 `passthrough_headers` 中。
 

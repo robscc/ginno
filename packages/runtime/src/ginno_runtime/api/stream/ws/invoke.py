@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from ipaddress import ip_address
 from pathlib import Path
 
 from .... import commands as _commands
+from .... import session_env
 from ....checkpointer import DELEGATED_CHAT_OWNER_TURN
 from ....server_shared import (
     _COMPACTING,
@@ -131,6 +133,23 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
             return
         if await reject_compacting_invoke(conn, turn_id):
             return
+        turn_env = None
+        if session_env.TURN_ENV_FIELD in msg:
+            raw_env = msg.pop(session_env.TURN_ENV_FIELD)
+            try:
+                if (ws.client is None or not ip_address(ws.client.host).is_loopback
+                        or "origin" in ws.headers or session.get("remote_peer")):
+                    raise ValueError("Multica turn environment requires a local CLI connection")
+                turn_env = session_env.parse_turn_env(raw_env)
+            except ValueError:
+                await ws.send_text(_ev("error", {
+                    "code": "invalid_multica_turn_env", "message": "Invalid Multica turn environment or connection",
+                    "frame_session": session_id,
+                }, turn_id))
+                await ws.send_text(_ev("message.end", {}, turn_id))
+                return
+            finally:
+                del raw_env
         _imgs = msg.get("images") or []
         _log.info(
             "invoke session=%s turn=%s agent=%s imgs=%d text=%r",
@@ -376,6 +395,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # overwriting it would orphan that waiter AND leave our
         # queued turn holding a pre-set event (instant suicide).
         _TURN_STOP.setdefault(session_id, asyncio.Event())
+        private_env = session_env.begin_turn_env(session_id, ws, turn_env)
         from ....service_tier import snapshot as service_tier_snapshot
 
         turn_service_tier = service_tier_snapshot(session)
@@ -422,19 +442,20 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                     },
                 }
                 async with _turn_lock(session_id):
-                    await _run_stream(
-                        None,  # events broadcast via _SESSION_WS
-                        session["graph"],
-                        turn_config,
-                        _text,
-                        session,
-                        turn_agent,
-                        images=_msg.get("images"),
-                        files=(_msg.get("files") or []) + _plan.files_extra,
-                        mention_context=_plan.mention_ctx,
-                        skill_name=_plan.skill_name,
-                        use_code_mode_preference=True,
-                    )
+                    with session_env.use_turn_env(private_env):
+                        await _run_stream(
+                            None,  # events broadcast via _SESSION_WS
+                            session["graph"],
+                            turn_config,
+                            _text,
+                            session,
+                            turn_agent,
+                            images=_msg.get("images"),
+                            files=(_msg.get("files") or []) + _plan.files_extra,
+                            mention_context=_plan.mention_ctx,
+                            skill_name=_plan.skill_name,
+                            use_code_mode_preference=True,
+                        )
                 # The turn may have created/resumed a goal (goal
                 # tools) — (re)arm the continuation driver now that
                 # we're idle. Success path only (a failed turn must
@@ -459,6 +480,8 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                 # message.end must not hit a stale "busy". Keep this
                 # cleanup synchronous after releasing the turn lock.
                 if _TURN_TASKS.get(session_id) is asyncio.current_task():
+                    if session_id not in _PENDING_RESUME:
+                        session_env.end_turn_env(private_env)
                     _TURN_TASKS.pop(session_id, None)
                 _TURN_STOP.pop(session_id, None)
                 # (The steer stash is cleared by _stream_graph itself,
@@ -508,6 +531,8 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # later invoke stored under the same session id.
         def _turn_done(t, _sid=session_id) -> None:
             if _TURN_TASKS.get(_sid) is t:
+                if _sid not in _PENDING_RESUME:
+                    session_env.end_turn_env(private_env)
                 _TURN_TASKS.pop(_sid, None)
             if not t.cancelled():
                 exc = t.exception()  # 取回：未取回的异常可被彻底静默
