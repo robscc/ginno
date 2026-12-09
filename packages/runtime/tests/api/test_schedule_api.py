@@ -176,6 +176,41 @@ def test_create_task_workflow_missing_required_input_400(client):
     assert client.post("/api/schedule/tasks", json=body).status_code == 200
 
 
+
+def test_fixed_workflow_task_validates_the_published_schema(client):
+    from ginno_runtime.workflows import store as wf_store
+
+    wf = _wf_def(wf_store, required=True)
+    wf_id = wf["id"]
+    new_dsl = {**wf["dsl"], "context": {"schema": {
+        "type": "object", "properties": {"repo": {"type": "integer"}}, "required": ["repo"],
+    }}}
+    assert wf_store.update_def(wf_id, {"dsl": new_dsl})["version"] == 2
+    target = {"type": "workflow", "workflow_id": wf_id, "workflow_version": 1}
+    body = _prompt_task(target=target)
+    response = client.post("/api/schedule/tasks", json=body)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Missing required workflow inputs: repo"
+
+    target["context_override"] = {"repo": 17}
+    response = client.post("/api/schedule/tasks", json=body)
+    assert response.status_code == 400
+    assert "repo: expected string" in response.json()["detail"]
+
+    target["context_override"] = {"repo": "ginno"}
+    response = client.post("/api/schedule/tasks", json=body)
+    assert response.status_code == 200
+    task = response.json()
+    assert task["target"] == target
+    path = f"/api/schedule/tasks/{task['id']}"
+    for version in (2, 99, True, "1", 0):
+        response = client.patch(path, json={"target": {**target, "workflow_version": version}})
+        assert response.status_code == 400
+        assert store.get_task(task["id"])["target"] == target
+
+    latest = {**target, "workflow_version": None}
+    assert client.patch(path, json={"target": latest}).json()["target"] == latest
+
 def test_create_task_workflow_def_deleted_is_savable(client):
     """配方已删除的任务可保存（触发时报 workflow_missing，§3.2）。"""
     body = _prompt_task(target={"type": "workflow", "workflow_id": "ghost-wf"})
@@ -339,7 +374,9 @@ def test_ws_snapshot_and_events(client):
 
 
 # ---- workflow 目标 e2e（headless run + origin 徽标 + 摘要）----------------------
-def test_workflow_target_end_to_end(client, monkeypatch):
+@pytest.mark.parametrize("pinned,broken_latest", [(False, False), (True, False), (True, True)],
+                         ids=["legacy-follows-latest", "pinned-to-v1", "pinned-with-missing-latest"])
+def test_workflow_target_end_to_end(client, monkeypatch, pinned, broken_latest):
     """验收 §8/§11/§12/§13：定时触发生成无父会话 run（origin=schedule）、执行记录
     running→ok、LLM 摘要成功后以同 run_id 末行替位、摘要调用计入 usage
     source=schedule。"""
@@ -368,7 +405,15 @@ def test_workflow_target_end_to_end(client, monkeypatch):
         "target": {"type": "workflow", "workflow_id": wf["id"], "context_override": {}},
         "schedule": {"kind": "daily", "at": "02:00"},
     }
+    if pinned:
+        body["target"]["workflow_version"] = 1
     task = client.post("/api/schedule/tasks", json=body).json()
+    assert ("workflow_version" in task["target"]) == pinned
+    new_dsl = {**wf["dsl"], "entry": "s2", "nodes": [{**wf["dsl"]["nodes"][0], "id": "s2"}]}
+    assert wf_store.update_def(wf["id"], {"dsl": new_dsl})["version"] == 2
+
+    if broken_latest:
+        wf_store._version_path(wf["id"], 2).unlink()
 
     # 手动触发走同一执行路径（_execute_run → _run_workflow_target）
     run_id = client.post(f"/api/schedule/tasks/{task['id']}/run").json()["run_id"]
@@ -391,6 +436,9 @@ def test_workflow_target_end_to_end(client, monkeypatch):
     wf_run = wf_store.get_run(row["workflow_run_id"])
     assert wf_run["origin"] == "schedule"
     assert wf_run["session_id"] is None
+    assert wf_run["status"] == "done"
+    assert wf_run["dsl_version"] == (1 if pinned else 2)
+    assert [(step["id"], step["status"]) for step in wf_run["steps"]] == [("s1" if pinned else "s2", "done")]
 
     # 摘要：LLM 末行替位（≤160 字）
     deadline = time.time() + 10
@@ -429,6 +477,44 @@ def test_workflow_target_missing_def_records_error(client):
     assert rows[0]["status"] == "error"
     assert rows[0]["error"] == "workflow_missing"
 
+
+
+@pytest.mark.parametrize("unavailable", ["snapshot", "workflow", "unpublished"])
+def test_unavailable_fixed_workflow_records_error_without_workflow_run(client, unavailable):
+    from ginno_runtime.workflows import store as wf_store
+
+    wf = _wf_def(wf_store)
+    wf_id = wf["id"]
+    target = {"type": "workflow", "workflow_id": wf_id, "workflow_version": 1}
+    task = client.post("/api/schedule/tasks", json=_prompt_task(target=target)).json()
+    assert wf_store.update_def(wf_id, {"dsl": wf["dsl"]})["version"] == 2
+    if unavailable == "snapshot":
+        wf_store._version_path(wf_id, 1).unlink()
+    elif unavailable == "workflow":
+        assert wf_store.delete_def(wf_id)
+    else:
+        # A snapshot can exist before the publication metadata commits.
+        wf_store._write_json(wf_store._version_path(wf_id, 3), wf["dsl"])
+        target["workflow_version"] = 3
+        response = client.patch(f"/api/schedule/tasks/{task['id']}", json={"target": target})
+        assert response.status_code == 400
+        store.patch_task(task["id"], {"target": target})
+
+    path = f"/api/schedule/tasks/{task['id']}"
+    run_id = client.post(f"{path}/run").json()["run_id"]
+    deadline = time.monotonic() + 10
+    row = None
+    while time.monotonic() < deadline:
+        row = next((r for r in store.dedupe_runs(store.load_day(store._today()))
+                    if r["run_id"] == run_id and r["status"] != "running"), None)
+        if row:
+            break
+        time.sleep(0.05)
+    assert row and row["status"] == "error"
+    assert row["error"] == f"workflow_version_unavailable: v{target['workflow_version']} ({wf_id})"
+    assert not row.get("workflow_run_id")
+    assert wf_store.list_runs(workflow_id=wf_id) == []
+    assert client.patch(path, json={"enabled": False}).json()["enabled"] is False
 
 def test_schedule_keeps_extended_effort_for_runtime_validation(client):
     task = client.post("/api/schedule/tasks", json=_prompt_task(

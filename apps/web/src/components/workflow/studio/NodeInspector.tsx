@@ -1,5 +1,6 @@
 "use client";
 
+import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
 import { useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { AlertTriangle, Braces, Check, Loader2, Plus, Save, Undo2, X } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -593,14 +594,16 @@ export function NodeInspector({
             className="w-full rounded border border-line2 bg-card px-2 py-1 text-[11.5px] text-txt placeholder:text-faint focus:border-violet/60 focus:outline-none"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => void commit()}
-              disabled={busy}
-              className="btn-press flex items-center gap-1.5 rounded-md bg-violet px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-            >
-              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-              {t("apply", { version: version + 1 })}
-            </button>
+            <PublishScheduleImpact workflowId={wf.id}>
+              <button
+                onClick={() => void commit()}
+                disabled={busy}
+                className="btn-press flex items-center gap-1.5 rounded-md bg-violet px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                {t("apply", { version: version + 1 })}
+              </button>
+            </PublishScheduleImpact>
             <button
               onClick={() => setReview(null)}
               disabled={busy}

@@ -968,6 +968,8 @@ export interface ScheduleTargetPrompt {
 export interface ScheduleTargetWorkflow {
   type: "workflow";
   workflow_id: string;
+  /** Missing or null follows the latest published workflow. */
+  workflow_version?: number | null;
   context_override?: Record<string, unknown> | null;
 }
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { PublishScheduleImpact } from "../WorkflowSchedule";
 import { useEffect, useRef, useState } from "react";
 import { Bot, Check, FileInput, FlaskConical, Loader2, Wrench, X } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -473,7 +474,7 @@ export function ImportFromSessionModal({
         )}
 
         {/* footer actions */}
-        <div className="flex items-center gap-2 border-t border-line px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
           {step === "pick" ? (
             <button onClick={onClose} className="btn-press rounded-md border border-line px-3 py-1.5 text-xs text-muted hover:bg-card2">
               {t("cancel")}
@@ -493,7 +494,7 @@ export function ImportFromSessionModal({
               >
                 {t("reselect")}
               </button>
-              <div className="ml-auto flex gap-2">
+              <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
                 <button
                   onClick={() => void confirm("create")}
                   disabled={!!pendingId || confirmBusy !== null}
@@ -502,15 +503,19 @@ export function ImportFromSessionModal({
                   {confirmBusy === "create" && <Loader2 className="h-3 w-3 animate-spin" />}
                   {t("createNew")}
                 </button>
-                {wf && <button
-                  onClick={() => void confirm("merge")}
-                  disabled={!!pendingId || confirmBusy !== null}
-                  title={t("mergeTitle", { name: wf.name, version: (wf.version ?? 1) + 1 })}
-                  className="btn-press flex items-center gap-1 rounded-md bg-gradient-to-r from-violet to-fuchsia px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
-                >
-                  {confirmBusy === "merge" && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {t("mergeInto", { version: (wf.version ?? 1) + 1 })}
-                </button>}
+                {wf && (
+                  <PublishScheduleImpact workflowId={wf.id}>
+                    <button
+                      onClick={() => void confirm("merge")}
+                      disabled={!!pendingId || confirmBusy !== null}
+                      title={t("mergeTitle", { name: wf.name, version: (wf.version ?? 1) + 1 })}
+                      className="btn-press flex items-center gap-1 rounded-md bg-gradient-to-r from-violet to-fuchsia px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                    >
+                      {confirmBusy === "merge" && <Loader2 className="h-3 w-3 animate-spin" />}
+                      {t("mergeInto", { version: (wf.version ?? 1) + 1 })}
+                    </button>
+                  </PublishScheduleImpact>
+                )}
               </div>
             </>
           )}

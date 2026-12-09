@@ -4,6 +4,7 @@
 // 行为零变化）：turnId chip、子会话顶栏、DSL 提案卡、错误卡、接手分隔线、
 // 助手气泡与加载动画点。全部通过 props 取数，不依赖 ChatStream 内部状态。
 
+import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, ChevronDown, FileEdit, Loader2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
@@ -170,15 +171,17 @@ return (
         {diffOpen ? tc("propose.collapseDiff") : tc("propose.viewDiff", { count: hunks })}
       </button>
       {diffOpen && <DiffView diff={propose.diff} />}
-      <div className="mt-3 flex gap-2">
-        <button
-          onClick={() => decide("allow")}
-          disabled={!!busy}
-          className="btn-press flex items-center gap-1 rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-        >
-          {busy === "allow" && <Loader2 className="h-3 w-3 animate-spin" />}
-          {busy === "allow" ? tc("propose.applying") : tc("propose.apply")}
-        </button>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <PublishScheduleImpact workflowId={propose.workflow_id}>
+          <button
+            onClick={() => decide("allow")}
+            disabled={!!busy}
+            className="btn-press flex items-center gap-1 rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {busy === "allow" && <Loader2 className="h-3 w-3 animate-spin" />}
+            {busy === "allow" ? tc("propose.applying") : tc("propose.apply")}
+          </button>
+        </PublishScheduleImpact>
         <button
           onClick={() => decide("deny")}
           disabled={!!busy}

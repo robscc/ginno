@@ -1,5 +1,17 @@
 {
   "wf": {
+    "schedule": {
+      "related": "Related scheduled tasks ({count})",
+      "nextRun": "Next run {time}",
+      "noNextRun": "No upcoming run",
+      "followLatest": "Follow latest",
+      "fixedVersion": "Pinned to v{version}",
+      "openSchedules": "Open scheduled tasks",
+      "unavailable": "Could not load related scheduled tasks.",
+      "checking": "Checking related scheduled tasks…",
+      "impactUnavailable": "Could not check how this release affects scheduled tasks.",
+      "publishImpact": "{count, plural, one {This scheduled task will} other {These # scheduled tasks will}} use the new version on their next trigger."
+    },
     "common": {
       "runtimeUnreachable": "Unable to connect to runtime",
       "triggerFailed": "Trigger failed",

@@ -467,7 +467,13 @@ async def test_workflow_missing_records_error(isolated_home):
     assert rows[0]["error"] == "workflow_missing"
 
 
-async def test_workflow_missing_input_records_error(isolated_home):
+@pytest.mark.parametrize(
+    "target_fields,error",
+    [({}, "missing_input: repo"),
+     ({"workflow_version": 1, "context_override": {"repo": 1}}, "invalid_input: repo: expected string")],
+    ids=["legacy-missing-input", "fixed-invalid-input"],
+)
+async def test_workflow_input_error_creates_no_workflow_run(isolated_home, target_fields, error):
     from ginno_runtime.workflows import store as wf_store
 
     wf = wf_store.create_def({
@@ -486,13 +492,14 @@ async def test_workflow_missing_input_records_error(isolated_home):
             "edges": [],
         },
     })
-    task = _task(target={"type": "workflow", "workflow_id": wf["id"]})
+    task = _task(target={"type": "workflow", "workflow_id": wf["id"], **target_fields})
     rid = scheduler.trigger_task(task, trigger="manual")
     await scheduler._RUN_TASKS[rid]
     rows = store.dedupe_runs(store.load_day(store._today()))
     assert rows[0]["status"] == "error"
-    assert rows[0]["error"].startswith("missing_input")
-    assert "repo" in rows[0]["error"]
+    assert rows[0]["error"].startswith(error)
+    assert not rows[0].get("workflow_run_id")
+    assert wf_store.list_runs(workflow_id=wf["id"]) == []
 
 
 # ---- 触发后 next_run_at 必须越过已触发点（三个 run 根因回归钉）----------------

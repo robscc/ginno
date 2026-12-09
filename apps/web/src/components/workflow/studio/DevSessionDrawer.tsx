@@ -17,6 +17,7 @@
  * run 活动条、抽屉 chrome 与 composer。
  */
 
+import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowUp, FileEdit, Loader2, MessagesSquare, Square, X } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -447,15 +448,17 @@ function DrawerProposeCard({
         {diffOpen ? t("collapseDiff") : t("viewDiff", { count: hunks })}
       </button>
       {diffOpen && <DiffView diff={propose.diff} />}
-      <div className="mt-2.5 flex gap-2">
-        <button
-          onClick={() => decide("allow")}
-          disabled={!!deciding}
-          className="btn-press flex items-center gap-1 rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-        >
-          {deciding === "allow" && <Loader2 className="h-3 w-3 animate-spin" />}
-          {deciding === "allow" ? t("applying") : t("apply")}
-        </button>
+      <div className="mt-2.5 flex flex-wrap gap-2">
+        <PublishScheduleImpact workflowId={propose.workflow_id}>
+          <button
+            onClick={() => decide("allow")}
+            disabled={!!deciding}
+            className="btn-press flex items-center gap-1 rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {deciding === "allow" && <Loader2 className="h-3 w-3 animate-spin" />}
+            {deciding === "allow" ? t("applying") : t("apply")}
+          </button>
+        </PublishScheduleImpact>
         <button
           onClick={() => decide("deny")}
           disabled={!!deciding}
