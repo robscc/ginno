@@ -1106,13 +1106,14 @@ describe("成员多会话", () => {
 // ---- running ----
 
 describe("listRunning", () => {
-  it("GET /running：sessions/tasks/waiting/count 透传", async () => {
+  it("GET /running：运行及受阻状态随快照透传", async () => {
     const payload = {
       ok: true,
       sessions: [{ id: "s1", title: "跑着" }],
       tasks: [{ id: "t1", title: "后台", command: "sleep 1" }],
       count: 2,
       waiting: [{ id: "s2", kind: "ask_user" }],
+      blocked_goals: ["s3"],
     };
     const mock = stubFetch(payload);
     await expect(listRunning()).resolves.toEqual(payload);

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ginno_runtime import server_shared
+from ginno_runtime import paths, server_shared
+from ginno_runtime.goals import store as goal_store
 from ginno_runtime.running_work import running_work_report
 from ginno_runtime.session_meta import _session_meta_upsert
 from ginno_runtime.tasks import store as task_store
@@ -32,6 +33,30 @@ def test_report_empty_when_idle(seeded_home, monkeypatch):
     assert rep["count"] == 0
     assert rep["sessions"] == []
     assert rep["tasks"] == []
+
+
+def test_report_lists_only_blocked_goal_ids_without_counting_them_as_work(seeded_home, monkeypatch):
+    _use_records(monkeypatch, [])
+    for slug, sid, status in [
+        ("default", "sess-active", "active"),
+        ("default", "sess-blocked", "blocked"),
+        ("default", "sess-limited", "usage_limited"),
+        ("other", "sess-other-blocked", "blocked"),
+        ("other", "sess-paused", "paused"),
+    ]:
+        goal_store.create_goal(slug, sid, "Private objective")
+        goal_store.update_status(slug, sid, status, blocked_reason="Private details")
+    bad_goals = paths.project_goals_path("damaged")
+    bad_goals.parent.mkdir()
+    bad_goals.write_text('{"damaged": null}')
+
+    report = running_work_report()
+    assert report["blocked_goals"] == ["sess-blocked", "sess-other-blocked"]
+    assert report["count"] == 0
+    assert report["waiting"] == []
+    goal_store.update_status("default", "sess-blocked", "active")
+    goal_store.clear_goal("other", "sess-other-blocked")
+    assert running_work_report()["blocked_goals"] == []
 
 
 def test_report_counts_running_turns_with_titles(seeded_home, monkeypatch):

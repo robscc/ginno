@@ -323,7 +323,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const {
-    connectorDot, runningIds, compactingIds, waitingMap, scheduleDot, scheduleRunning, scheduleUnseen,
+    connectorDot, runningIds, compactingIds, blockedGoalIds, waitingMap, scheduleDot, scheduleRunning, scheduleUnseen,
   } = useShellActivity(g, router, pathname, openSession);
 
   const onWorkspace = pathname === "/";
@@ -545,6 +545,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       unreadSessions={g.unreadSessions}
       runningIds={runningIds}
       compactingIds={compactingIds}
+      blockedGoalIds={blockedGoalIds}
       waitingMap={waitingMap}
       treeCollapsed={g.treeCollapsed}
       editingId={editingId}

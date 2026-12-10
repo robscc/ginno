@@ -93,6 +93,25 @@ def list_goals(slug: str) -> dict[str, dict[str, Any]]:
     return {sid: _normalize(g) for sid, g in _read(slug).items()}
 
 
+def list_blocked_session_ids() -> list[str]:
+    """Collect sidebar status from persisted goals across projects."""
+    try:
+        files = list(paths.home().glob("projects/*/goals.json"))
+    except OSError:
+        return []
+    blocked: set[str] = set()
+    for file in files:
+        try:
+            goals = _read(file.parent.name)
+        except (OSError, UnicodeError):
+            continue
+        blocked.update(
+            sid for sid, goal in goals.items()
+            if isinstance(goal, dict) and goal.get("status") == STATUS_BLOCKED
+        )
+    return sorted(blocked)
+
+
 def _new_goal(slug: str, session_id: str, objective: str, agent_id: str | None) -> dict[str, Any]:
     now = time.time()
     return {
