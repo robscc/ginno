@@ -56,6 +56,7 @@ from ginno_runtime import jsonx as json
 from .. import paths, server_shared
 from ..lang import t
 from .app_results import app_result
+from .process_path import stdio_path
 from . import naming as mcp_naming
 
 log = logging.getLogger(__name__)
@@ -239,10 +240,9 @@ async def _connect_session(stack: AsyncExitStack, cfg: "MCPServerConfig") -> tup
     if cfg.transport == "stdio":
         if not cfg.command:
             raise ValueError(f"mcp server {cfg.name}: stdio requires command")
-        # Inherit parent env (esp. PATH) so bundled binaries can find node/npx.
-        env = dict(os.environ)
-        if cfg.env:
-            env.update(cfg.env)
+        env = {**os.environ, **(cfg.env or {})}
+        if (path := stdio_path(cfg.env)) is not None:
+            env["PATH"] = path
         params = StdioServerParameters(command=cfg.command, args=cfg.args or [], env=env)
         ctx_res = await stack.enter_async_context(stdio_client(params))
         read, write = _unpack_rw(ctx_res)

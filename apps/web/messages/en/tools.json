@@ -185,7 +185,7 @@
       "cfgCommand": "Command",
       "cfgArgs": "Arguments — one per line",
       "cfgEnv": "Environment",
-      "cfgEnvNote": "Merged over the parent env (PATH inherited — bundled node/npx resolve).",
+      "cfgEnvNote": "Inherits the runtime environment. On macOS, the default PATH includes Homebrew and ~/.local/bin. Setting PATH here overrides the default.",
       "cfgAddVar": "+ Add variable",
       "cfgTimeout": "connect_timeout (seconds)",
       "cfgCancel": "Cancel",

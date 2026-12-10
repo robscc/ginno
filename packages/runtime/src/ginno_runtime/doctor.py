@@ -59,6 +59,7 @@ from typing import Callable
 from ginno_runtime import jsonx as json
 
 from . import paths
+from .mcp.process_path import stdio_path
 
 log = logging.getLogger("ginno.doctor")
 
@@ -293,26 +294,6 @@ def _check_mcp_json_parse(ctx: DoctorContext) -> list[Finding]:
     return findings
 
 
-def _which_for(cfg: dict) -> str | None:
-    """shutil.which under the server's own PATH when it overrides one —
-    that override is exactly how the GUI-sidecar PATH gap gets patched, so
-    it must also be how we probe."""
-    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
-    override = env.get("PATH")
-    if override and str(override).strip():
-        # Scoped probe: build a mini-PATH just for this lookup.
-        old = os.environ.get("PATH")
-        try:
-            os.environ["PATH"] = str(override)
-            return shutil.which(str(cfg.get("command") or ""))
-        finally:
-            if old is None:
-                os.environ.pop("PATH", None)
-            else:
-                os.environ["PATH"] = old
-    return shutil.which(str(cfg.get("command") or ""))
-
-
 def _check_mcp_command_missing(ctx: DoctorContext) -> list[Finding]:
     findings: list[Finding] = []
     for name, cfg in _enabled_stdio_servers(ctx):
@@ -326,16 +307,12 @@ def _check_mcp_command_missing(ctx: DoctorContext) -> list[Finding]:
                     Finding(name=f"server:{name}", detail=f"command path not found: {command}")
                 )
             continue
-        if _which_for(cfg) is None:
-            probe_path = None
-            env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
-            if env.get("PATH"):
-                probe_path = str(env["PATH"])
-            detail = f"'{command}' not found in PATH"
-            if probe_path:
-                detail += f" (server PATH override: {probe_path})"
-            else:
-                detail += f" (sidecar PATH: {os.environ.get('PATH', '')})"
+        env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+        override = env.get("PATH")
+        probe_path = stdio_path(env if isinstance(override, str) else None)
+        if shutil.which(command, path=probe_path) is None:
+            path_source = "server PATH override" if isinstance(override, str) else "MCP launcher PATH"
+            detail = f"'{command}' not found in PATH ({path_source}: {probe_path or ''})"
             findings.append(Finding(name=f"server:{name}", detail=detail))
     return findings
 
@@ -671,26 +648,21 @@ def _check_settings_permission_ignored(ctx: DoctorContext) -> list[Finding]:
 def _check_runtime_homebrew_path(ctx: DoctorContext) -> list[Finding]:
     if sys.platform != "darwin":
         return []
-    needs_nodeish = any(
-        Path(str(cfg.get("command") or "")).name in _NODEISH_COMMANDS
-        for _name, cfg in _enabled_stdio_servers(ctx)
-    )
-    if not needs_nodeish:
-        return []
-    path = os.environ.get("PATH") or ""
-    if "/opt/homebrew/bin" in path.split(os.pathsep):
-        return []
-    return [
-        Finding(
-            name="PATH",
-            detail=(
-                "/opt/homebrew/bin is not in the sidecar PATH and mcp.json "
-                f"uses a node/uv-family command (sidecar PATH: {path}). Fix: "
-                "set a PATH override in the server's env block, e.g. "
-                '"env": {"PATH": "/opt/homebrew/bin:/usr/bin:/bin"}'
-            ),
-        )
-    ]
+    findings = []
+    for name, cfg in _enabled_stdio_servers(ctx):
+        env = cfg.get("env")
+        path = env.get("PATH") if isinstance(env, dict) else None
+        command = str(cfg.get("command") or "").strip()
+        launcher = Path(command).name
+        if not isinstance(path, str) or launcher not in _NODEISH_COMMANDS:
+            continue
+        interpreter_missing = launcher in ("npm", "npx") and shutil.which("node", path=path) is None
+        if interpreter_missing or shutil.which(command, path=path) is None:
+            findings.append(Finding(name=f"server:{name}", detail=(
+                f"The server's env.PATH cannot find '{launcher}' or its interpreter. "
+                "Remove the override to use the desktop PATH defaults or include the executable's directory."
+            )))
+    return findings
 
 
 def _check_runtime_disk_space(ctx: DoctorContext) -> list[Finding]:

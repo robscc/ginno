@@ -185,7 +185,7 @@
       "cfgCommand": "命令",
       "cfgArgs": "参数 — 每行一个",
       "cfgEnv": "环境变量",
-      "cfgEnvNote": "合并到父环境之上（继承 PATH — 打包版 node/npx 可直接解析）。",
+      "cfgEnvNote": "继承运行时环境。macOS 默认补充 Homebrew 和 ~/.local/bin。在这里设置 PATH 会覆盖默认值。",
       "cfgAddVar": "+ 添加变量",
       "cfgTimeout": "connect_timeout（秒）",
       "cfgCancel": "取消",

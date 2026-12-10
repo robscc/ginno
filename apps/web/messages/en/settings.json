@@ -204,7 +204,7 @@
         },
         "fixes": {
           "mcp_json_parse": "MCP config is not valid JSON: fix stray commas/quotes, then reload.",
-          "mcp_command_missing": "Command not on PATH: set env.PATH=/opt/homebrew/bin:… for the server, or use an absolute path.",
+          "mcp_command_missing": "Check where the executable is installed. You can also use its absolute path or add its directory to env.PATH.",
           "mcp_empty_config": "MCP config is empty or missing the servers field: fill it in or ignore.",
           "skills_frontmatter": "Complete the SKILL.md frontmatter (name + description).",
           "skills_name_collision": "Multiple SKILL.md share a name: rename or remove the old one.",
@@ -214,7 +214,7 @@
           "hooks_policy_shadowed": "This hook is shadowed by a Tool Policy rule: adjust policy precedence or remove the duplicate.",
           "settings_unknown_keys": "Unknown keys in config: remove or rename them (likely stale from an older version).",
           "settings_permission_ignored": "Permission rule never matches: check tool name spelling and rule order.",
-          "runtime_homebrew_path": "GUI runtime lacks homebrew PATH: use absolute paths or extend env.PATH.",
+          "runtime_homebrew_path": "This server’s env.PATH cannot find its command or interpreter. Add the missing directory or remove the override to use the desktop defaults.",
           "runtime_disk_space": "Clean up disk space or delete old backups.",
           "runtime_writable": "Data directory is not writable: check permissions and free space.",
           "runtime_dev_override": "Dev override is active: make sure it is cleaned up before release."
