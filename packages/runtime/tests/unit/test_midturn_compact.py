@@ -87,6 +87,8 @@ async def test_over_soft_limit_compacts_with_tail_kept(isolated_home, monkeypatc
     monkeypatch.setattr(ws, "context_settings", fake_settings)
 
     msgs = _msgs(10, 6)
+    msgs[0] = HumanMessage(content="[compact] earlier user quote")
+    msgs[1] = HumanMessage(content="two tasks completed", additional_kwargs={"ginno_task_events": [{"task": "t1"}]})
     for m in msgs:  # 消息 id（RemoveMessage 需要）
         m.id = f"m-{id(m)}"
     out = await node(
@@ -105,7 +107,10 @@ async def test_over_soft_limit_compacts_with_tail_kept(isolated_home, monkeypatc
     assert "compact" in summaries[0].content
     import json
 
+    model.ainvoke.assert_awaited_once()
     sent_input = model.ainvoke.await_args.args[0]
+    records = [json.loads(line) for line in sent_input[1].content.split("\n\n", 1)[1].splitlines()]
+    assert [record["source"] for record in records] == ["prior_summary", "background_task", "human", "human"]
     sample = json.loads((isolated_home / "compaction_history.jsonl").read_text())
     assert sample["n"] == 4
     assert sample["input_chars"] == sum(len(message.content) for message in sent_input)

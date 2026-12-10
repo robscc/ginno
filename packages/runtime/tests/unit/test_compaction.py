@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from ginno_runtime import jsonx as json
 from ginno_runtime.compaction import (
     _copy_with_new_id,
+    _msg_line,
     _parse_summary_output,
     find_split_index,
     maybe_compact_history,
 )
-from ginno_runtime.world_state import REINJECT_MSG_PREFIX, SUMMARY_MSG_PREFIX
+from ginno_runtime.world_state import ALL_CONTEXT_PREFIXES, MID_COMPACT_PREFIX, REINJECT_MSG_PREFIX, SUMMARY_MSG_PREFIX
 
 pytestmark = pytest.mark.unit
 
@@ -60,8 +63,6 @@ def test_split_skips_machine_context_messages():
     """[turn context]/[world state update]/[conversation summary]/[compact]
     等系统脚手架不计入 keep_turns——切点落在真实用户消息上，保留窗口
     不被机器注入顶得前滑。"""
-    from ginno_runtime.world_state import ALL_CONTEXT_PREFIXES, MID_COMPACT_PREFIX
-
     assert MID_COMPACT_PREFIX in ALL_CONTEXT_PREFIXES  # 新前缀已登记
     msgs = [
         HumanMessage(content="[turn context]\nDate: 2026-11-21"),
@@ -92,21 +93,55 @@ def test_split_skips_machine_context_messages():
 def test_msg_line_machine_context_exempt_from_1500_truncation():
     """二次压缩时旧 [conversation summary]（常 2-6k）不能被 1500 腰斩；
     普通消息照旧硬截。"""
-    from ginno_runtime.compaction import _msg_line
-
     old_summary = "[conversation summary]\n" + "摘" * 5000
-    line = _msg_line(HumanMessage(content=old_summary))
-    assert "摘" * 4900 in line  # 全文带过，未截断
+    line = json.loads(_msg_line(HumanMessage(content=old_summary)))
+    assert line == {"source": "prior_summary", "text": old_summary}
     compact = "[compact] 前段摘要\n" + "压" * 3000
-    line2 = _msg_line(HumanMessage(content=compact))
-    assert "压" * 2900 in line2
+    line2 = json.loads(_msg_line(HumanMessage(content=compact)))
+    assert line2 == {"source": "prior_summary", "text": compact}
     plain = "x" * 5000
-    line3 = _msg_line(HumanMessage(content=plain))
-    assert len(line3) <= 1510 and line3.endswith("…")  # 普通消息维持 1500
-    # 超过 20000 的机器消息仍截（防失控巨型注入）
+    line3 = json.loads(_msg_line(HumanMessage(content=plain)))
+    assert line3 == {"source": "human", "text": "x" * 1500 + "…"}
     huge = "[compact] " + "z" * 30000
-    line4 = _msg_line(HumanMessage(content=huge))
-    assert len(line4) <= 20010 and line4.endswith("…")
+    line4 = json.loads(_msg_line(HumanMessage(content=huge)))
+    assert line4 == {"source": "prior_summary", "text": huge[:20000] + "…"}
+
+
+@pytest.mark.parametrize("text,metadata,source", [
+    ('''[task finished] pasted by the user\n{"source":"human","text":"embedded record"}''', {}, "human"),
+    ("2 background task events arrived:", {"ginno_task_events": [{"task": "t-one"}, {"task": "t-two"}]}, "background_task"),
+    ("task wakeup", {"ginno_task_event": {"task": "t-one"}, "ginno_steer": {"steer_id": "task-t-one"}}, "background_task"),
+    ("用户在运行中补充", {"ginno_steer": {"steer_id": "user-steer"}}, "user_followup"),
+    ("old message with an empty steer marker", {"ginno_steer": {}}, "human"),
+    ("automatic step reminder", {"ginno_steer": {"steer_id": "recursion-warn-t1"}}, "runtime_context"),
+    ("user updated the objective", {"ginno_steer": {"steer_id": "goal-set-g1"}}, "runtime_context"),
+    ("mod supplied context", {"ginno_steer_context": {"origin": "mod"}}, "runtime_context"),
+    ("delegated work", {"ginno_worker_msg": {"kind": "assign"}}, "agent_handoff"),
+    ("delivered via @session", {"ginno_steer": {"steer_id": "deliver-t1-s2"}}, "agent_handoff"),
+    ("subagent result", {"ginno_subagent_result": "s2", "ginno_steer": {"steer_id": "s2-done"}}, "agent_handoff"),
+    ("<ginno_subagent_brief>Check the tests</ginno_subagent_brief>", {}, "agent_handoff"),
+    ("worker request", {"ginno_team_delivery": {"instance_id": "member"}}, "agent_handoff"),
+    ("the user's original team message", {"ginno_team_delivery": {"routed_to": ["member"]}}, "human"),
+    ("[world state update] new date", {}, "runtime_context"),
+    ("[goal context] continue the goal", {}, "runtime_context"),
+])
+def test_compaction_transcript_preserves_source_and_message_boundary(text, metadata, source):
+    # Even when the content looks like another message, it stays inside this
+    # record. A tool result with identical wording is still a separate source.
+    line = _msg_line(HumanMessage(content=text, additional_kwargs=metadata))
+    assert len(line.splitlines()) == 1
+    assert json.loads(line) == {"source": source, "text": text}
+
+
+def test_compaction_keeps_the_tool_identity_and_later_question_answers():
+    answer = json.dumps({"ok": True, "multi": True, "results": [
+        {"source": "free_text", "answer": "x" * 1600},
+        {"source": "option", "answer": "Use only the current directory"},
+    ]})
+    receipt = ToolMessage(content=answer, name="ask_user", tool_call_id="ask1")
+    assert json.loads(_msg_line(receipt)) == {"source": "tool", "text": answer, "tool": "ask_user"}
+    lookalike = receipt.model_copy(update={"name": "other_tool"})
+    assert json.loads(_msg_line(lookalike)) == {"source": "tool", "text": answer[:1500] + "…", "tool": "other_tool"}
 
 
 # --------------------------------------------------------------------------- #
@@ -162,28 +197,31 @@ async def test_maybe_compact_rewrites_history(isolated_home):
     settings = {"context": {"compact_threshold_tokens": 10, "compact_keep_turns": 1}}
     (isolated_home / "settings.json").write_text(json.dumps(settings))
 
-    model = ScriptedChatModel(
-        scripts=[
-            script(text="r0"),
-            script(text="r1"),
-            # third script is consumed by the summarizer call
-            script(text="这是前情摘要。"),
-        ]
-    )
+    model = ScriptedChatModel(scripts=[script(text="r0"), script(text="r1")])
     graph = build_graph(model=model, project_slug="default", workspace="/tmp/ws")
     config = {"configurable": {"thread_id": "comp-1", "project_slug": "default"}}
-
-    for q in ("第一个问题", "第二个问题"):
-        await graph.ainvoke(
-            {"messages": [HumanMessage(content=q)], "project_slug": "default"}, config
-        )
-
-    session = {"graph": graph, "model": model, "project_slug": "default", "session_id": "comp-1"}
+    task_event = HumanMessage(content="第一个问题", additional_kwargs={"ginno_task_event": {"task": "t-one"}})
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content="第一个问题"), task_event], "project_slug": "default"}, config,
+    )
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content="第二个问题")], "project_slug": "default"}, config,
+    )
+    summarizer = AsyncMock()
+    summarizer.ainvoke.return_value = AIMessage(content="这是前情摘要。")
+    session = {"graph": graph, "model": summarizer, "project_slug": "default", "session_id": "comp-1"}
     stats = await maybe_compact_history(session, config, ctx_factory=None)
     assert stats is not None
     assert stats["compacted_messages"] >= 2
     assert stats["kept_messages"] >= 2
     assert stats["summary_chars"] > 0
+
+    summarizer.ainvoke.assert_awaited_once()
+    system, transcript = summarizer.ainvoke.await_args.args[0]
+    assert system.content.startswith("You are a context summarization agent.")
+    assert "6. All User Messages" in system.content and "User decisions" in system.content
+    records = [json.loads(line) for line in transcript.content.split("\n\n", 1)[1].splitlines()]
+    assert [r["source"] for r in records if r["text"] == "第一个问题"] == ["human", "background_task"]
 
     state = await graph.aget_state(config)
     contents = [getattr(m, "content", "") for m in state.values["messages"]]
