@@ -399,20 +399,34 @@ def test_settings_permission_ignored_silent_when_bypass_off():
 # ---------------------------------------------------------------- runtime ----
 
 
-def test_runtime_homebrew_path_missing_with_nodeish_mcp(monkeypatch, tmp_path):
+def test_runtime_homebrew_path_checks_explicit_override(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    write_mcp({"mcpServers": {"s": {"transport": "stdio", "command": "npx"}}})
+    write_mcp({"mcpServers": {"s": {"transport": "stdio", "command": "npx", "env": {"PATH": str(tmp_path)}}}})
     findings = doctor._check_runtime_homebrew_path(ctx())
     assert len(findings) == 1
-    assert "/opt/homebrew/bin" in findings[0].detail
-    assert "env" in findings[0].detail  # carries the fix suggestion
+    assert findings[0].name == "server:s"
+    assert "env.PATH" in findings[0].detail
 
 
-def test_runtime_homebrew_path_present_no_finding(monkeypatch):
+def test_runtime_mcp_doctor_uses_same_finder_path_as_launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
-    write_mcp({"mcpServers": {"s": {"transport": "stdio", "command": "npx"}}})
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    launcher = local_bin / "ginno-test-launcher"
+    launcher.touch(mode=0o755)
+    write_mcp({"mcpServers": {"s": {"command": launcher.name}}})
+    assert doctor._check_mcp_command_missing(ctx()) == []
+    write_mcp({"mcpServers": {"s": {"command": "npx"}}})
+    assert doctor._check_runtime_homebrew_path(ctx()) == []
+
+
+def test_runtime_homebrew_path_accepts_a_working_custom_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    for command in ("npx", "node"):
+        (tmp_path / command).touch(mode=0o755)
+    write_mcp({"mcpServers": {"s": {"transport": "stdio", "command": "npx", "env": {"PATH": str(tmp_path)}}}})
     assert doctor._check_runtime_homebrew_path(ctx()) == []
 
 

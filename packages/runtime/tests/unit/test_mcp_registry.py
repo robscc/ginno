@@ -11,6 +11,8 @@ pin the normalization so no spelling silently fails.
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 
 import pytest
 
@@ -19,6 +21,41 @@ from ginno_runtime.mcp import registry as reg_mod
 from ginno_runtime.mcp.registry import MCPRegistry, MCPServerConfig
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Finder environment")
+@pytest.mark.parametrize("absolute_command", [False, True])
+async def test_global_stdio_can_start_a_launcher_and_its_interpreter_with_finder_path(tmp_path, monkeypatch, absolute_command):
+    home = tmp_path / "home"
+    local_bin = home / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "ginno-mcp-test-python").symlink_to(sys.executable)
+    launcher = local_bin / "ginno-mcp-path-fixture"
+    launcher.write_text('''#!/usr/bin/env ginno-mcp-test-python
+import json
+import sys
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    if request["method"] == "initialize":
+        result = {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "gui-path-fixture", "version": "1"}}
+    else:
+        result = {"tools": [{"name": "path_check", "inputSchema": {"type": "object"}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+''')
+    launcher.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    finder_path = "/usr/bin:/bin:/usr/sbin:/sbin"
+    monkeypatch.setenv("PATH", finder_path)
+    config = {"command": str(launcher) if absolute_command else launcher.name}
+    result = await reg_mod.probe_mcp_entry(config, timeout=5)
+    assert result == {"ok": True, "tools": ["path_check"], "count": 1}
+    assert os.environ["PATH"] == finder_path
+    restricted = await reg_mod.probe_mcp_entry({**config, "env": {"PATH": finder_path}}, timeout=5)
+    assert not restricted["ok"]
 
 
 def test_streamable_http_underscore_normalized():
