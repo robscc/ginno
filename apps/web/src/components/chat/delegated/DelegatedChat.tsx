@@ -14,7 +14,7 @@ import {
   type DelegatedContact, type DelegatedFeedbackPolicy, type DelegatedHost, type DelegatedMode,
   type DelegatedProfile, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
-import { delegatedAttention, delegatedEnded, exactDraftAction, type DelegatedSessionState } from "./sessionState";
+import { delegatedAttention, delegatedEnded, delegatedFinalReport, exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import type { useDelegatedChat } from "./useDelegatedChat";
 import { DelegatedTimeline } from "./DelegatedTimeline";
 import styles from "./delegated.module.css";
@@ -423,6 +423,7 @@ function CreateForm({ client, pending, bindingConflict, onCreated }: {
       {fullAuto && <p className="text-xs text-muted">{t("automaticHelp")}</p>}
       <fieldset className={`${card} grid gap-2 text-xs text-txt`}>
         <legend className="px-1 text-xs text-muted">{t("feedback.title")}</legend>
+        <p className="text-muted">{t("feedback.finalIncluded")}</p>
         {!fullAuto && <label className="flex items-center gap-2"><input type="checkbox" checked={enableFeedback}
           onChange={(event) => setEnableFeedback(event.target.checked)} />{t("feedback.enable")}</label>}
         {(fullAuto || enableFeedback) && <>
@@ -524,8 +525,10 @@ function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSnapshot;
   const [editing, setEditing] = useState(false);
   const command = exactDraftAction(snapshot.phase === "ready" ? "start" : "approve", snapshot);
   const editable = Boolean(command);
+  const title = draft.approved ? "approvedDraft" : snapshot.phase === "ready" ? "firstDraft" :
+    draft.reason === "finish" ? "closingDraft" : "draft";
   return <div className="grid gap-2">
-    <h3 className="text-sm font-medium text-txt">{t(draft.approved ? "approvedDraft" : snapshot.phase === "ready" ? "firstDraft" : "draft")}</h3>
+    <h3 className="text-sm font-medium text-txt">{t(title)}</h3>
     <p className="text-xs text-muted">{t("to", { peer: snapshot.peer_label, account: snapshot.account_label })}</p>
     {parts.length === 1 ? <p className={`${plain} text-sm text-txt`}>{draft.text}</p> :
       <ol className="grid gap-1.5" aria-label={t("messagePreview")}>
@@ -609,8 +612,9 @@ function MandateView({ snapshot, client, pending, invalidated, onQuote, onReview
         <div><button type="button" className={primary} disabled={pending || !snapshot.can_authorize_automatic || phase === "taken"}
           onClick={() => void submit({ action: "authorize_automatic" })}>{t("startAutomatic")}</button></div>
       </section>}
-      {onReview && snapshot.feedback && (snapshot.feedback.question || snapshot.feedback.final || snapshot.feedback.failed
-        || snapshot.feedback.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown")) &&
+      {phase === "closing" && <p className="text-xs text-muted">{t("closingHelp")}</p>}
+      {onReview && (delegatedFinalReport(snapshot) || snapshot.feedback && (snapshot.feedback.question || snapshot.feedback.failed
+        || snapshot.feedback.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown"))) &&
         <div><button type="button" className={primary} onClick={onReview}>{t("feedback.backToReports")}</button></div>}
       {snapshot.summary && <div className="grid gap-1 rounded bg-card2 p-2" data-delegated-source={ended ? "result" : undefined} tabIndex={ended ? -1 : undefined}>
         <p className={`${plain} text-sm text-txt`}>{snapshot.summary}</p>

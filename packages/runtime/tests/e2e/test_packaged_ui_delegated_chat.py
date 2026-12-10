@@ -63,6 +63,10 @@ class ControlledModel:
             return {"content": HISTORY}
         self.inputs.append(data)
         incoming = data["incoming"]
+        if any(record["text"] == "One more thing: bring an ID" for record in incoming):
+            return {"content": json.dumps({"action": "finish", "summary": "Review confirmed. Bring an ID."})}
+        if any(record["text"] == "Friday confirmed" for record in incoming):
+            return {"content": json.dumps({"action": "finish", "text": "Got it, thanks for confirming!", "summary": "Friday confirmed."})}
         if any(record["text"] == "5 pm confirmed, here is the link" for record in incoming):
             return {"content": json.dumps({"action": "finish", "summary": "5 pm confirmed and meeting link received"})}
         if any(record["text"] == "Could we do 5 pm instead?" for record in incoming):
@@ -143,14 +147,14 @@ def delegated_app(tmp_path, monkeypatch, request):
         "instance_id": "mock", "command": sys.executable,
         "args": [str(Path(__file__).with_name("_delegated_chat_shim.py")), str(shim_db), outcome],
     }]}), encoding="utf-8")
-    port = harness._free_port()
     try:
-        with monkeypatch.context() as child_env:
-            child_env.setenv("HOME", str(desktop_home))
-            child_env.setenv("NO_PROXY", "127.0.0.1,localhost")
-            proc, log = harness._spawn(ginno_home, port, fake_llm=False)
+        sidecar = harness._spawn_isolated(ginno_home, fake_llm=False, extra_env={
+            "HOME": str(desktop_home), "NO_PROXY": "127.0.0.1,localhost",
+            "GINNO_DELEGATED_FINISH_GRACE_SECONDS": "5",
+        })
+        port = sidecar.port
         try:
-            harness._wait_health(port)
+            sidecar.wait_health()
             sid = harness._api(port, "POST", "/api/sessions", {
                 "project_slug": "default", "workspace": str(workspace), "title": "Existing review conversation",
             })["id"]
@@ -170,7 +174,7 @@ def delegated_app(tmp_path, monkeypatch, request):
                 browser.close()
         finally:
             model.allow_first_reply.set()
-            harness._stop(proc, log)
+            harness._stop(sidecar)
     finally:
         model_server.shutdown()
         model_server.server_close()
@@ -658,3 +662,41 @@ def test_automatic_delegation_reassesses_calendar_and_returns_result(delegated_a
     wait_for_session_socket(page, app.sid, require_turn_state=True)
     expect(report.get_by_text("Goal achieved", exact=True)).to_be_visible(timeout=12000)
     assert len(submits(app)) == 2
+
+
+def test_review_closing_reply_and_late_message_return_one_result_to_the_session(delegated_app):
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    page = app.page
+    start_session(app)
+    panel, mid = prepare(app, "review")
+    action(app, panel.get_by_role("button", name="Start with this exact message"), "start")
+    wait_state(app, lambda row: row["phase"] == "waiting", mid)
+
+    def peer_message(key, text):
+        _db(app, "INSERT INTO events(event_id,name,data) VALUES (?, 'message', ?)",
+            (key, json.dumps({"author": "peer", "text": text})))
+
+    peer_message("agreed", "Friday confirmed")
+    draft = wait_state(app, lambda row: row["phase"] == "review", mid)
+    assert draft["draft"]["reason"] == "finish" and draft["feedback"] is None
+    expect(panel.get_by_role("heading", name="Closing reply draft")).to_be_visible()
+    expect(panel.get_by_text("Got it, thanks for confirming!", exact=True)).to_be_visible()
+    assert [row[2] for row in submits(app)] == [OPENING]
+    action(app, panel.get_by_role("button", name="Approve this exact draft"), "approve")
+    wait_state(app, lambda row: row["phase"] == "closing", mid)
+    expect(panel.get_by_text("Waiting for any final messages", exact=True)).to_be_visible()
+    report = page.get_by_role("region", name="Delegation report · 王宁")
+    expect(report).to_have_count(0)
+    peer_message("late-detail", "One more thing: bring an ID")
+    done = wait_state(app, lambda row: row["phase"] == "finished", mid)
+    assert done["summary"] == "Review confirmed. Bring an ID."
+    assert done["feedback"] is None
+    expect(panel.get_by_label("External conversation").get_by_text("One more thing: bring an ID", exact=True)).to_be_visible()
+    panel.get_by_role("button", name="Return to the session report").click()
+    expect(report.get_by_text("Review confirmed. Bring an ID.", exact=True)).to_be_visible()
+    assert [row[2] for row in submits(app)] == [OPENING, "Got it, thanks for confirming!"]
+    page.reload()
+    wait_for_session_socket(page, app.sid, require_turn_state=True)
+    expect(report.get_by_text("Review confirmed. Bring an ID.", exact=True)).to_have_count(1)

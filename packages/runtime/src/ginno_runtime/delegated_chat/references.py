@@ -59,17 +59,21 @@ def _quoted_keys(text: str, project_slug: str, session_id: str):
 
 def feedback_context(project_slug: str, session_id: str) -> str:
     instance = service()
-    if instance is None or instance.feedback is None or owner_identity(project_slug, session_id) is None:
+    if instance is None or owner_identity(project_slug, session_id) is None:
         return ""
     reports = []
     for state in reversed(instance.store.list(project_slug, session_id)):
-        if not state.get("feedback_policy") or not instance._owner_visible_for_send(state):
+        if not instance._owner_visible_for_send(state):
             continue
-        view = instance.feedback.view(state)
-        details = {"facts": view["facts"][:8], "question": view["question"], "final": view["final"], "outcome": view["outcome"],
-                   "highlights": view["highlights"][-4:], "operations": [
-                       {key: op[key] for key in ("action", "state", "result")} for op in view["operations"][:5]
-                   ]}
+        details = {}
+        view = instance.feedback.view(state) if instance.feedback and state.get("feedback_policy") else None
+        if view:
+            details = {"facts": view["facts"][:8], "question": view["question"], "final": view["final"], "outcome": view["outcome"],
+                       "highlights": view["highlights"][-4:], "operations": [
+                           {key: op[key] for key in ("action", "state", "result")} for op in view["operations"][:5]
+                       ]}
+        if not details.get("final") and state["terminal"] in FINISHED_PHASES and state.get("summary"):
+            details["final"] = {"text": state["summary"][:2400], "refs": ["result"]}
         if not any(details.values()):
             continue
         link = VIEW_PATH + "?" + urlencode({"project_slug": project_slug, "session_id": session_id, "mandate_id": state["id"]})

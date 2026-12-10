@@ -865,6 +865,9 @@ async def test_late_message_lifts_owner_question_then_finish_waits_for_receipt(r
 
     async def turn(context, refresh, emit):
         context = await refresh()
+        if context["records"][-1]["event_id"] == "in:3":
+            assert context["public_history"][-1]["text"] == "时间地点已确认"
+            return candidate(context, action="finish", summary="周五竹厅，另需带工牌") | {"text": ""}
         if len(context["records"]) == 1:
             return candidate(context, action="ask_owner", question="可以确认房间吗？")
         return candidate(context, "时间地点已确认", action="finish", summary="约好周五在竹厅评审")
@@ -895,9 +898,97 @@ async def test_late_message_lifts_owner_question_then_finish_waits_for_receipt(r
         assert settling["wait_reason"] == "receipt"
         assert [item["text"] for item in settling["events"] if item["kind"] == "outgoing"] == ["首句"]
         receipt.set()
+        closing = await phase(service, mandate, "closing")
+        assert closing["summary"] is None
+        assert closing["events"][-1]["kind"] == "outgoing"
+        clock.advance(50)
+        await shim.event(message(3, "进竹厅需要工牌"))
+        await phase(service, mandate, "closing")
+        clock.advance(service.finish_grace_seconds)
         finished = await phase(service, mandate, "finished")
-        assert finished["summary"] == "约好周五在竹厅评审"
-        assert [item["kind"] for item in finished["events"][-2:]] == ["outgoing", "result"]
+        assert finished["summary"] == "周五竹厅，另需带工牌"
+        assert [row["text"] for row in finished["events"] if row["kind"] == "outgoing"] == ["首句", "时间地点已确认"]
+
+
+async def test_new_peer_message_within_closing_window_refreshes_conclusion(runtime):
+    running, clock, shim, driver, _ = runtime
+
+    async def turn(_context, refresh, _emit):
+        context = await refresh()
+        summary = "初次约定时间" if len(context["records"]) == 1 else "时间与补充地点均已确认"
+        return candidate(context, action="finish", summary=summary) | {"text": ""}
+
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        driver.runner = turn
+        await shim.event(message(1, "确认时间"))
+        pending = await phase(service, mandate, "closing")
+        assert pending["summary"] is None
+        assert not any(row["kind"] == "result" for row in pending["events"])
+
+        clock.advance(110)
+        await shim.event(message(2, "补充地点"))
+        updated = await phase(service, mandate, "closing")
+        assert updated["revision"] > pending["revision"]
+        assert [row["text"] for row in updated["events"] if row["kind"] == "incoming"] == ["确认时间", "补充地点"]
+        clock.advance(10)  # original deadline passes; the renewed window stays open
+        assert (await service.get(mandate["id"], **OWNER))["phase"] == "closing"
+        clock.advance(110)
+        finished = await phase(service, mandate, "finished")
+        assert finished["summary"] == "时间与补充地点均已确认"
+        assert [row["text"] for row in finished["events"] if row["kind"] == "result"] == [finished["summary"]]
+        assert len(shim.sent) == 1  # observing and reassessing don't send a new message
+
+
+async def test_typing_extends_closing_window_but_cannot_extend_authorization(runtime):
+    running, clock, shim, driver, _ = runtime
+
+    async def finish(_context, refresh, _emit):
+        return candidate(await refresh(), action="finish", summary="已确认") | {"text": ""}
+
+    async with running() as service:
+        deadline = clock.now() + 130
+        mandate = await opened(runtime, service, expires_at=deadline)
+        driver.runner = finish
+        await shim.event(message(1, "知道了"))
+        await phase(service, mandate, "closing")
+        clock.advance(119)
+        await shim.event({"name": "typing", "data": {"active": True}})
+        clock.advance(2)
+        await phase(service, mandate, "closing")
+        clock.advance(deadline - clock.now())
+        ended = await phase(service, mandate, "expired")
+        assert ended["summary"] == "授权期限已到"
+        assert len(shim.sent) == 1
+
+
+async def test_closing_window_reconciles_late_messages_after_service_restart(runtime):
+    running, clock, shim, driver, _ = runtime
+
+    async def finish(_context, refresh, _emit):
+        context = await refresh()
+        summary = "旧结论" if len(context["records"]) == 1 else "已纳入离线补充"
+        return candidate(context, action="finish", summary=summary) | {"text": ""}
+
+    async with running() as service:
+        mandate = await opened(runtime, service)
+        driver.runner = finish
+        await shim.event(message(1, "第一句"))
+        await phase(service, mandate, "closing")
+    clock.advance(150)  # more than the original quiet period, while offline
+    shim.replay = [message(2, "离线期间的补充")]
+    shim.head = 2
+    async with running() as service:
+        async def closing_after_replay():
+            current = await service.get(mandate["id"], **OWNER)
+            if current["phase"] == "closing" and any(row.get("external_id") == "in:2" for row in current["events"]):
+                return current
+
+        await until(closing_after_replay)
+        clock.advance(service.finish_grace_seconds)
+        finished = await phase(service, mandate, "finished")
+        assert finished["summary"] == "已纳入离线补充"
+        assert len(shim.sent) == 1
 
 
 async def test_service_with_real_jsonl_pool_and_local_turn_driver(tmp_path):

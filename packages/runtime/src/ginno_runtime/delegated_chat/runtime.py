@@ -1,6 +1,7 @@
 """Assembly and owner policy for the desktop runtime's delegated chat service."""
 
 import asyncio
+import os
 
 from .. import paths
 from ..origin_guard import DEFAULT_ALLOWED_ORIGINS, LOOPBACK_ORIGIN_RE
@@ -88,7 +89,7 @@ async def start(*, force=False):
 async def _start(force):
     global _service
     from .connector_git import ConnectorError
-    from .coordinator import DelegatedChatService
+    from .coordinator import DEFAULT_FINISH_GRACE_SECONDS, DelegatedChatService
     from .shim import ShimPool, _load_instances
 
     home = paths.home()
@@ -108,8 +109,13 @@ async def _start(force):
     pool = ShimPool(config, lambda *args: instance.on_shim_event(*args),
                     lambda *args: instance.on_shim_disconnect(*args),
                     on_reconnect=lambda *args: instance.on_shim_reconnect(*args), managed=managed)
+    try:
+        grace = int(os.environ.get("GINNO_DELEGATED_FINISH_GRACE_SECONDS", ""))
+    except ValueError:
+        grace = DEFAULT_FINISH_GRACE_SECONDS
     instance = DelegatedChatService(database, pool, LocalTurnDriver(), on_owner_event=_notify,
                                     validate_resources=_validate_resources, owner_identity=owner_identity,
+                                    finish_grace_seconds=grace if 1 <= grace <= 3600 else DEFAULT_FINISH_GRACE_SECONDS,
                                     feedback_factory=lambda owner: Feedback(owner, owner_busy=running_turn_alive))
     try:
         await instance.start()

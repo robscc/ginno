@@ -475,7 +475,7 @@ async def test_contact_discovery_requires_an_eligible_owner_and_binds_a_candidat
 @pytest.mark.asyncio
 async def test_main_session_can_read_public_sources_without_opening_another_sessions_delegation(isolated_home, monkeypatch):
     from ginno_runtime.delegated_chat.owner_tool import build_owner_tools
-    from ginno_runtime.delegated_chat.references import public_source, referenced_context
+    from ginno_runtime.delegated_chat.references import feedback_context, public_source, referenced_context
 
     _configure_mock(isolated_home)
     model = _Model()
@@ -513,3 +513,9 @@ async def test_main_session_can_read_public_sources_without_opening_another_sess
         wrong = {"configurable": {**config["configurable"], "thread_id": other["session_id"]}}
         assert source["text"] not in await read_other.ainvoke({"mandate_id": mandate}, config=wrong)
         assert source["text"] not in await read.ainvoke({"mandate_id": mandate}, config={})
+        assert not feedback_context(**OWNER)
+        ended = (await _action(client, snapshot, "end", "finish-without-assessment")).json()
+        assert ended["phase"] == "finished" and ended["feedback"] is None
+        context = feedback_context(**OWNER)
+        assert ended["summary"] in context and '"refs": ["result"]' in context
+        assert "内部备注" not in context and not feedback_context(**other)
