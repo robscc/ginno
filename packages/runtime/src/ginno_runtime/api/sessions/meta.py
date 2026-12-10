@@ -21,7 +21,9 @@ from ..messages_ui import _code_mode_child_details, _code_mode_header, _code_mod
 from ...model_tags import inherit_model_effort, resolve_model_effort
 from ...models import build_model
 from ...server_shared import _SESSIONS, _log
+from ...service_tier import ServiceTier, local_chat, model_service_tiers, normalize_session_tier
 from ...session_meta import (
+    _IDX_LOCK,
     _find_meta,
     _session_meta_list,
     _session_meta_patch,
@@ -145,14 +147,44 @@ class PatchSessionRequest(BaseModel):
     # 思考档位换档(设计 §2):非 None 即换,走与 provider/model 同一条热切
     # 路径(重建 model 对象原地换入,运行中 turn 下一 superstep 生效)。
     thinking_effort: str | None = None
+    service_tier: ServiceTier | None = None
+    expected_provider: str | None = None
+    expected_model: str | None = None
 
 
-@router.patch("/api/sessions/{session_id}")
+async def _patch_service_tier(session_id: str, req: PatchSessionRequest, tier: ServiceTier) -> dict:
+    if any(req.model_dump(exclude={"service_tier", "expected_provider", "expected_model"}, exclude_none=True)):
+        raise HTTPException(422, detail={"ok": False, "code": "service_tier_requires_separate_patch"})
+    providers = prov_mod.load_providers()
+    with _IDX_LOCK:
+        found = _find_meta(session_id)
+        if not found:
+            raise HTTPException(404, detail={"ok": False, "code": "session_not_found"})
+        meta, slug = found
+        provider = meta.get("provider") or prov_mod.get_default_provider()
+        model = meta.get("model") or prov_mod.model_for_provider(providers, provider)
+        if (provider, model) != (req.expected_provider, req.expected_model):
+            raise HTTPException(409, detail={"ok": False, "code": "session_model_changed"})
+        if not local_chat(meta) or tier not in model_service_tiers(providers.get(provider), model):
+            raise HTTPException(422, detail={"ok": False, "code": "service_tier_not_supported"})
+        updated = _session_meta_patch(slug, session_id, {"service_tier": tier}, touch=False)
+        if session := _SESSIONS.get(session_id):
+            session["service_tier"] = tier
+    await shared._push_session_event(session_id, "session.model_changed", {
+        "session_id": session_id, "provider": provider, "model": model,
+        "service_tier": tier, "effective": "next_turn",
+    })
+    return {"ok": True, "session": public_session_meta(updated)}
+
+
+@router.patch("/api/sessions/{session_id}", responses={409: {"description": "Session model changed"}})
 async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
+    if req.service_tier is not None:
+        return await _patch_service_tier(session_id, req, req.service_tier)
     s = _SESSIONS.get(session_id)
     stored = _find_meta(session_id) if s is None else None
     slug = s["project_slug"] if s else stored[1] if stored else "default"
-    patch = req.model_dump()
+    patch = req.model_dump(exclude={"expected_provider", "expected_model"})
 
     # Per-session model switch (composer model chip): validate before touching
     # meta. NON-structural switches are IN-PLACE (model-assignment-design.md
@@ -193,6 +225,10 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
             model = cur_model
         patch["model"] = model
         target_cfg = providers.get(provider)
+        patch["service_tier"] = (
+            normalize_session_tier(cur_meta, target_cfg, model)
+            if (provider, model) == (cur_provider, cur_model) else "follow"
+        )
         saved_effort = (s or {}).get("thinking_effort") or cur_meta.get("thinking_effort")
         try:
             if eff_changed:
@@ -263,6 +299,7 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
                 # 思考档位随事件同步(设计 §6):其它已打开同会话的客户端据此
                 # 更新 chip 角标;auto 也显式给,缺字段时前端保持旧值。
                 "thinking_effort": patch["thinking_effort"],
+                "service_tier": patch["service_tier"],
                 "effective": "next_step",
                 "effort_reset": effort_reset,
             },

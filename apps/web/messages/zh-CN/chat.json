@@ -87,6 +87,21 @@
       "removeTitle": "移除这条待注入消息",
       "removeAria": "移除待注入消息"
     },
+    "serviceTier": {
+      "label": "响应速度",
+      "tooltip": "响应速度 · {speed}",
+      "follow": "跟随连接",
+      "priority": "Fast",
+      "ultrafast": "Ultrafast",
+      "followHint": "使用连接或网关的默认档位",
+      "priorityHint": "请求优先处理",
+      "ultrafastHint": "请求更快的服务档位",
+      "responsesRequired": "此档位需要 OpenAI Responses",
+      "nextTurn": "下条消息生效",
+      "providerHint": "可用性和费用由连接的服务商决定。",
+      "saveFailed": "响应速度保存失败。",
+      "saving": "正在保存模型设置…"
+    },
     "model": {
       "switchTitle": "切换本会话的模型 · 下一回合生效并一直保留",
       "switchToast": "模型已切换为 {model} — 下一回合生效",

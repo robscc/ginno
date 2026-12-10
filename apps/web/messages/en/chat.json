@@ -87,6 +87,21 @@
       "removeTitle": "Remove this pending message",
       "removeAria": "Remove pending message"
     },
+    "serviceTier": {
+      "label": "Response speed",
+      "tooltip": "Response speed · {speed}",
+      "follow": "Follow connection",
+      "priority": "Fast",
+      "ultrafast": "Ultrafast",
+      "followHint": "Use the connection or gateway default",
+      "priorityHint": "Request priority processing",
+      "ultrafastHint": "Request a higher speed tier",
+      "responsesRequired": "Use OpenAI Responses for this tier",
+      "nextTurn": "Applies to the next message",
+      "providerHint": "Availability and cost depend on the provider.",
+      "saveFailed": "Could not save response speed.",
+      "saving": "Saving model settings…"
+    },
     "model": {
       "switchTitle": "Switch this session's model · takes effect next turn and persists",
       "switchToast": "Model switched to {model} — takes effect next step",

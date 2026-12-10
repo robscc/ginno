@@ -410,6 +410,7 @@ export function ChatStream({
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
     isReplacingSession: (sid) => replacingSessions.current.has(sid),
+    pendingModelSave: modelPick.pendingModelSave,
     onSubmit: jumpToLatest,
     storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
@@ -989,6 +990,7 @@ export function ChatStream({
       homeEffective={homeEffective}
       enabledProviders={enabledProviders}
       thinkingEffort={thinkingEffort}
+      saving={modelPick.modelSaving}
       open={modelOpen}
       onToggle={() => setModelOpen((v) => !v)}
       onClose={() => setModelOpen(false)}

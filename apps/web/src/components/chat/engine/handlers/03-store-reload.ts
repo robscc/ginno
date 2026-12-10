@@ -54,6 +54,14 @@ export function onSessionModelChanged(ctx: EngineCtx, sid: string, ev: ServerEve
   // 兜底其它视图（回放页/另一窗口）并给一条轻提示。applySessionPatch
   // 是裸 spread，未携带的键不能以 undefined 进 patch（会清字段）。
   const patch: Partial<SessionMeta> = {};
+  const tier = ev.service_tier;
+  if (tier === "follow" || tier === "priority" || tier === "ultrafast") patch.service_tier = tier;
+  if (ev.effective === "next_turn" && patch.service_tier) {
+    if (typeof ev.provider === "string" && typeof ev.model === "string") {
+      ctx.g.applySessionPatch(sid, patch, { provider: ev.provider, model: ev.model });
+    }
+    return;
+  }
   if (typeof ev.provider === "string") patch.provider = ev.provider;
   if (typeof ev.model === "string") patch.model = ev.model;
   // 思考档位随事件同步（thinking-effort-design §6）。
@@ -61,7 +69,7 @@ export function onSessionModelChanged(ctx: EngineCtx, sid: string, ev: ServerEve
   if (typeof evEffort === "string") {
     patch.thinking_effort = evEffort as SessionMeta["thinking_effort"];
   }
-  if (patch.provider || patch.model || patch.thinking_effort) {
+  if (patch.provider || patch.model || patch.thinking_effort || patch.service_tier) {
     ctx.g.applySessionPatch(sid, patch);
   }
   // 轻提示走**公共通知层**（notice-center-design.md）：旧实现借用

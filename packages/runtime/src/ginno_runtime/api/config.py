@@ -30,7 +30,9 @@ from ..api import env_settings as env_settings_api
 from ..agents.registry import AgentModelBindingError
 from ..lang import t
 from ..mcp.registry import MCPRegistry
+from ..model_history import model_endpoint
 from ..model_tags import codex_efforts, inherit_model_effort, resolve_model_effort
+from ..service_tier import model_service_tiers, normalize_session_tier
 from ..server_shared import _SESSIONS, _push_global_event
 from ..session_meta import _session_meta_list
 from ..skills.loader import SkillLoader
@@ -915,6 +917,9 @@ def get_providers() -> dict:
         }
         if efforts:
             c["model_thinking_efforts"] = efforts
+        tiers = {model: levels for model in models if (levels := model_service_tiers(c, model))}
+        if tiers:
+            c["model_service_tiers"] = tiers
         if c.get("api_key"):
             c["api_key"] = prov_mod.mask_secret(c["api_key"])
     return {
@@ -975,15 +980,24 @@ def _refresh_session_metas(previous: dict[str, dict] | None = None) -> dict[str,
             eff = inherit_model_effort(source_cfg, cur_model, target_cfg, model, saved_effort)
         effort = eff or "auto"
         binding_changed = (provider, model) != (cur_pid, cur_model)
+        prev_cfg = (previous or {}).get(cur_pid)
+        connection_changed = prev_cfg is not None and (
+            prev_cfg.get("protocol") != (target_cfg or {}).get("protocol")
+            or model_endpoint(prev_cfg) != model_endpoint(target_cfg or {})
+        )
+        tier = ("follow" if binding_changed or connection_changed
+                else normalize_session_tier(m, target_cfg, model))
+        tier_changed = m.get("service_tier", "follow") != tier
         effort_changed = saved_effort is not None and effort != saved_effort
         if m.get("id") in _SESSIONS:
             refreshed[m["id"]] = {
                 "provider": provider, "model": model, "thinking_effort": effort,
                 "binding_changed": binding_changed, "effort_changed": effort_changed,
+                "service_tier": tier, "tier_changed": tier_changed,
                 "effort_reset": effort_changed and effort == "auto",
             }
-        if binding_changed or effort_changed:
-            return {"provider": provider, "model": model, "thinking_effort": effort}
+        if binding_changed or effort_changed or tier_changed:
+            return {"provider": provider, "model": model, "thinking_effort": effort, "service_tier": tier}
         return {}
 
     projects_root = paths.home() / "projects"
@@ -1017,11 +1031,12 @@ async def _apply_model_config_changes(previous: dict[str, dict]) -> None:
             continue
         # Keep the registered entry for the running turn and connected clients.
         # A model call already in flight keeps the client it acquired earlier.
-        session.update(model=built, model_provider=provider, model_name=model, thinking_effort=effort)
-        if binding["binding_changed"] or binding["effort_changed"]:
+        session.update(model=built, model_provider=provider, model_name=model,
+                       thinking_effort=effort, service_tier=binding["service_tier"])
+        if binding["binding_changed"] or binding["effort_changed"] or binding["tier_changed"]:
             events.append((sid, {
                 "session_id": sid, "provider": provider, "model": model,
-                "thinking_effort": effort, "effective": "next_step",
+                "thinking_effort": effort, "service_tier": binding["service_tier"], "effective": "next_step",
                 "effort_reset": binding["effort_reset"],
             }))
     await _push_global_event("providers.changed", {})

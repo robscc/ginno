@@ -5,7 +5,7 @@
 // steering 排队、首页懒建会话后的首发。attemptSend 仍留在 ChatStream（它与
 // engine 的 refs 互相依赖），这里只调用它。
 
-import { useRef, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { useTranslations } from "next-intl";
 import type { useGinno } from "@/lib/store";
 import type { SessionMeta } from "@/lib/types";
@@ -31,10 +31,12 @@ import {
 import { parsePeerTarget } from "./peerTarget";
 import { appendDelegatedQuotes, splitDelegatedQuotes, type DelegatedQuote } from "@/lib/delegatedReferences";
 
+const NO_QUOTES: readonly DelegatedQuote[] = [];
+
 export function useComposerSend({
   g,
   session,
-  delegatedQuotes = [],
+  delegatedQuotes = NO_QUOTES,
   clearDelegatedQuotes,
   input,
   setInput,
@@ -52,6 +54,7 @@ export function useComposerSend({
   showComposerHint,
   attemptSend,
   isReplacingSession,
+  pendingModelSave,
   onSubmit,
   storeRef,
   busyBySessionRef,
@@ -93,6 +96,7 @@ export function useComposerSend({
   showComposerHint: (msg: string) => void;
   attemptSend: (sid: string, payload: SendPayload, userMsgId?: string, fromComposer?: boolean) => void;
   isReplacingSession: (sid: string) => boolean;
+  pendingModelSave: (sid: string) => Promise<boolean> | undefined;
   onSubmit: () => void;
   storeRef: { current: Record<string, ChatMsg[]> };
   busyBySessionRef: { current: Record<string, boolean> };
@@ -121,6 +125,10 @@ export function useComposerSend({
   // comes from the session's already-loaded user messages, so a reload or
   // device switch still recalls the full history). See inputHistory.ts.
   const inputHistoryRef = useRef<Record<string, HistoryState>>({});
+  const queuedSave = useRef<Promise<boolean> | null>(null);
+  const latestDraft = useRef({ sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send });
+  latestDraft.current = { sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send };
+  useEffect(() => () => { queuedSave.current = null; }, [session?.id]);
 
   /** The pending ask_user card of the displayed session, if any. */
   function pendingQuestionBlock(): QuestionBlock | null {
@@ -239,6 +247,23 @@ export function useComposerSend({
       return;
     }
     if (!text && attachments.length === 0 && readyFiles.length === 0 && !delegatedQuotes.length) return;
+    const saving = !busyBySessionRef.current[sid] ? pendingModelSave(sid) : undefined;
+    if (saving) {
+      if (queuedSave.current === saving) return;
+      queuedSave.current = saving;
+      showComposerHint(tc("serviceTier.saving"));
+      void saving.then((saved) => {
+        if (queuedSave.current !== saving) return;
+        queuedSave.current = null;
+        const draft = latestDraft.current;
+        if (saved && draft.sid === sid && curSessionIdRef.current === sid && draft.input === input
+            && draft.attachments === attachments && draft.fileAttachments === fileAttachments
+            && draft.target === target && draft.delegatedQuotes === delegatedQuotes) {
+          draft.send();
+        }
+      });
+      return;
+    }
     onSubmit();
     if (busyBySessionRef.current[sid]) {
       // A turn is running → this is steering, not a

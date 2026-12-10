@@ -853,6 +853,9 @@ async def _run_stream(
                                        session.get("skill_dirs"), session),
         "pending_tool_calls": [],
         CODE_MODE_TURN_KEY: selected_mode,
+        # Only the accepted interactive invoke carries a snapshot. Every new
+        # turn clears the previous one. Resume and retry keep the checkpoint.
+        "turn_service_tier": _conf.get("turn_service_tier"),
         "attached_files": attached,
         # Always present (even []) so the channel resets per turn — mentions
         # must not leak into the next turn (same last-value-wins semantics as

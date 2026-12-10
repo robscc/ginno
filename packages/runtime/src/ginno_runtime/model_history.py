@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from hashlib import sha256
 from typing import Any
 
@@ -22,6 +23,18 @@ _CALL_FIELDS = {
     "tool_use": ("id", "input"),
 }
 _SERVER_CALLS = {"custom_tool_call", "computer_call", "server_tool_call", "server_tool_use"}
+
+
+def model_endpoint(cfg: dict) -> str:
+    protocol = cfg.get("protocol")
+    if endpoint := cfg.get("base_url"):
+        return endpoint
+    if protocol == "anthropic":
+        return os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
+    official = "https://api.openai.com/v1"
+    if protocol in ("openai", "openai-responses"):
+        return official
+    return os.environ.get("OPENAI_API_BASE") or os.environ.get("OPENAI_BASE_URL") or official
 
 
 def model_origin(provider_id: str, model: str, endpoint: str, protocol: str, tag: str) -> str:

@@ -184,6 +184,7 @@ interface GinnoState {
       provider?: string;
       model?: string;
       thinking_effort?: string;
+      service_tier?: SessionMeta["service_tier"];
       workflow_id?: string;
       /** 出生即挂载(home-mount-picker-design.md §3)——首页 composer 的 pending 目录 */
       context_folders?: string[];
@@ -213,7 +214,7 @@ interface GinnoState {
   setSessionTags: (id: string, icon: string | null, labels: string[]) => Promise<void>;
   // Merge a server-pushed or optimistic partial into one session's meta
   // (session_title WS events, model-switch reconcile).
-  applySessionPatch: (id: string, patch: Partial<SessionMeta>) => void;
+  applySessionPatch: (id: string, patch: Partial<SessionMeta>, expected?: Pick<SessionMeta, "provider" | "model">) => void;
   // ---- subagent (subagent-design.md §4.1/§6.1；由 ChatStream 的 WS 分发调用) ----
   // subagent.spawned：upsert 子会话行（列表里还没有时合成一行占位，meta 由
   // 事件字段拼出；随后的 reloadSessions 会以服务端权威数据覆盖）。

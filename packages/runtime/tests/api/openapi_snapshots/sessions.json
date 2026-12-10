@@ -207,6 +207,22 @@
       "title": "Restrict Tools",
       "type": "array"
      },
+     "service_tier": {
+      "anyOf": [
+       {
+        "enum": [
+         "follow",
+         "priority",
+         "ultrafast"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Service Tier"
+     },
      "skill_paths": {
       "default": [],
       "items": {
@@ -435,6 +451,28 @@
       ],
       "title": "Agent Id"
      },
+     "expected_model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Model"
+     },
+     "expected_provider": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Provider"
+     },
      "icon": {
       "anyOf": [
        {
@@ -478,6 +516,22 @@
        }
       ],
       "title": "Provider"
+     },
+     "service_tier": {
+      "anyOf": [
+       {
+        "enum": [
+         "follow",
+         "priority",
+         "ultrafast"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Service Tier"
      },
      "thinking_effort": {
       "anyOf": [
@@ -1342,6 +1396,7 @@
        }
       }
      },
+     "409": {},
      "422": {
       "content": {
        "application/json": {

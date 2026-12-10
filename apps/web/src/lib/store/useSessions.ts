@@ -207,6 +207,7 @@ export function useSessions({
         model?: string;
         /** 思考档位（thinking-effort-design §2）；"auto"/缺省走 agent 默认链 */
         thinking_effort?: string;
+        service_tier?: SessionMeta["service_tier"];
         workflow_id?: string;
         /** 出生即挂载(home-mount-picker-design.md §3)——首页 composer 的 pending 目录 */
         context_folders?: string[];
@@ -230,6 +231,7 @@ export function useSessions({
           provider: opts?.provider,
           model: opts?.model,
           thinking_effort: opts?.thinking_effort,
+          service_tier: opts?.service_tier,
           workflow_id: opts?.workflow_id,
           context_folders: opts?.context_folders,
           primary_folder: opts?.primary_folder ?? undefined,
@@ -419,8 +421,10 @@ export function useSessions({
     [],
   );
 
-  const applySessionPatch = useCallback((id: string, patch: Partial<SessionMeta>) => {
-    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  const applySessionPatch = useCallback((id: string, patch: Partial<SessionMeta>, expected?: Pick<SessionMeta, "provider" | "model">) => {
+    setSessions((prev) => prev.map((s) => (
+      s.id === id && (!expected || (s.provider === expected.provider && s.model === expected.model)) ? { ...s, ...patch } : s
+    )));
   }, []);
 
   return {
