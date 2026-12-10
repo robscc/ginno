@@ -37,6 +37,10 @@ def test_report_empty_when_idle(seeded_home, monkeypatch):
 
 def test_report_lists_only_blocked_goal_ids_without_counting_them_as_work(seeded_home, monkeypatch):
     _use_records(monkeypatch, [])
+    server_shared._PENDING_RESUME.add("sess-wait")
+    monkeypatch.setitem(server_shared._PENDING_KIND, "sess-wait", "permission_request")
+    waiting_before = running_work_report()["waiting"]
+    assert {"id": "sess-wait", "kind": "permission_request"} in waiting_before
     for slug, sid, status in [
         ("default", "sess-active", "active"),
         ("default", "sess-blocked", "blocked"),
@@ -53,7 +57,7 @@ def test_report_lists_only_blocked_goal_ids_without_counting_them_as_work(seeded
     report = running_work_report()
     assert report["blocked_goals"] == ["sess-blocked", "sess-other-blocked"]
     assert report["count"] == 0
-    assert report["waiting"] == []
+    assert report["waiting"] == waiting_before
     goal_store.update_status("default", "sess-blocked", "active")
     goal_store.clear_goal("other", "sess-other-blocked")
     assert running_work_report()["blocked_goals"] == []
