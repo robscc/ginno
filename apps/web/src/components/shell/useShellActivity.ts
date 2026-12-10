@@ -108,6 +108,7 @@ export function useShellActivity(
   // polling also picks up work in sessions without an open socket.
   const [runningIds, setRunningIds] = useState<ReadonlySet<string>>(new Set());
   const [compactingIds, setCompactingIds] = useState<ReadonlySet<string>>(new Set());
+  const [blockedGoalIds, setBlockedGoalIds] = useState<ReadonlySet<string>>(new Set());
   const [waitingMap, setWaitingMap] = useState<Record<string, string>>({});
   useEffect(() => {
     let alive = true;
@@ -125,6 +126,7 @@ export function useShellActivity(
         if (!alive || refreshQueued) return;
         setRunningIds(prev => updateSet(prev, (r.sessions ?? []).map(x => x.id)));
         setCompactingIds(prev => updateSet(prev, r.compacting ?? []));
+        setBlockedGoalIds(prev => updateSet(prev, r.blocked_goals ?? []));
         const waiting = Object.fromEntries((r.waiting ?? []).map(w => [w.id, w.kind ?? "unknown"]));
         setWaitingMap(prev => JSON.stringify(prev) === JSON.stringify(waiting) ? prev : waiting);
       } catch { /* sidecar 未起时静默 */ }
@@ -296,5 +298,5 @@ export function useShellActivity(
       });
   }, [g.ready]);
 
-  return { connectorDot, runningIds, compactingIds, waitingMap, scheduleDot, scheduleRunning, scheduleUnseen };
+  return { connectorDot, runningIds, compactingIds, blockedGoalIds, waitingMap, scheduleDot, scheduleRunning, scheduleUnseen };
 }

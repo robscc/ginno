@@ -109,6 +109,7 @@ import {
 const SESSION_ACTIVITY_EVENTS = new Set([
   "turn.state", "turn.start", "turn.stopped", "message.end", "error",
   "user.question", "permission.request", "version.propose",
+  "goal.updated", "goal.cleared", "goal.archived",
 ]);
 
 export interface EngineDeps {

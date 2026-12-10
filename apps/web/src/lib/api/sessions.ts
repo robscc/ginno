@@ -755,7 +755,7 @@ export async function deleteTeamMemberSession(
 // ---- running work (running-indicator-design §1) ----
 
 /** `/api/running` 响应：运行中 turn 的会话 + 非 detached 后台命令。侧栏
- *  会话活动提示读取 sessions、waiting 和 compacting。 */
+ *  会话活动提示读取 sessions、waiting、compacting 和 blocked_goals。 */
 export interface RunningWork {
   ok: boolean;
   sessions: Array<{ id: string; title: string }>;
@@ -765,6 +765,8 @@ export interface RunningWork {
   waiting?: Array<{ id: string; kind: string }>;
   /** 正在摘要或写回上下文的会话 ID。 */
   compacting?: string[];
+  /** 目标受阻的会话 ID。 */
+  blocked_goals?: string[];
 }
 
 export async function listRunning(): Promise<RunningWork> {

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from .goals.store import list_blocked_session_ids
 from .server_shared import (
     _COMPACTING,
     _PENDING_KIND,
@@ -71,6 +72,8 @@ def running_work_report() -> dict:
         "count": len(sessions) + len(tasks),
         # UI-only: manual compaction is outside the quit-confirmation count.
         "compacting": list(_COMPACTING),
+        # Persisted goal status is for the sidebar, outside the quit gate.
+        "blocked_goals": list_blocked_session_ids(),
         # 停在 interrupt 等用户应答的会话（2026-11-05：侧栏 ask_user 图标）。
         # kind ∈ user_question | *_decision（见 server_shared._PENDING_KIND），
         # 侧栏按 kind 选图标与提示文案。

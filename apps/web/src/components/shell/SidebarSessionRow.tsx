@@ -40,6 +40,7 @@ export interface SidebarSessionRowProps {
    *  5s 轮询，AppShell 持有）。子会话行不叠加（已有状态 emoji 强标识）。 */
   runningIds?: ReadonlySet<string>;
   compactingIds?: ReadonlySet<string>;
+  blockedGoalIds?: ReadonlySet<string>;
   /** 停在 ask_user/权限 interrupt 等应答的会话（sid → kind）。侧栏行按 kind
    *  渲染琥珀「等待回答」图标——运行指示之外的最高优先级提示。 */
   waitingMap?: Record<string, string>;
@@ -97,6 +98,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
     unreadSessions,
     runningIds,
     compactingIds,
+    blockedGoalIds,
     waitingMap,
     treeCollapsed,
     editingId,
@@ -362,6 +364,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                   打开该会话即清除（会话行选中态本身意味着已读）。内存乐观层
                   或服务端装饰（s.unread，session_unread 单一事实源）任一命中。 */}
               <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                {blockedGoalIds?.has(s.id) && <SessionActivityIndicator activity="goal-blocked" />}
                 {running && (
                   <span
                     className="h-1.5 w-1.5 animate-pulse rounded-full"
