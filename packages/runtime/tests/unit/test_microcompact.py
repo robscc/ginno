@@ -83,7 +83,7 @@ def test_cleared_content_keeps_head_and_strips_trailing_whitespace():
 # --------------------------------------------------------------------------- #
 # selection
 # --------------------------------------------------------------------------- #
-def test_clearable_positions_skip_small_and_cleared():
+def test_clearable_positions_skip_small_cleared_and_user_answers():
     call = {"name": "echo", "args": {}, "id": "c0", "type": "tool_call"}
     msgs = [
         HumanMessage(content="q0", id="h0"),
@@ -93,11 +93,12 @@ def test_clearable_positions_skip_small_and_cleared():
         # already cleared (head-kept marker, 1232 chars > min_chars) — the
         # prefix check, not the length check, is what keeps it idempotent
         ToolMessage(content=HEAD_PREFIX + BIG, tool_call_id="c0", id="t2"),
+        ToolMessage(content=BIG, name="ask_user", tool_call_id="ask1", id="question-receipt"),
         HumanMessage(content="q1", id="h1"),  # split (keep_turns=1)
         AIMessage(content="", tool_calls=[dict(call, id="c1")], id="a1"),
         ToolMessage(content=BIG, tool_call_id="c1", id="t3"),  # kept window
     ]
-    assert _clearable_positions(msgs, split=5, min_chars=500) == {2}
+    assert _clearable_positions(msgs, split=6, min_chars=500) == {2}
 
 
 def test_rewrite_preserves_order_and_pairs():

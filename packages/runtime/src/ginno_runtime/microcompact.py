@@ -10,7 +10,8 @@ lighter rung below E3 in the ladder (Codex/Claude-Code style microcompact):
 * Selection: ``ToolMessage`` s before the compaction split point, i.e. outside
   the most recent ``compact_keep_turns`` user turns. Outputs that were never
   large (≤ ``microcompact_min_chars``) are cheap to keep and often carry state
-  ("ok", todo confirmations) — they are skipped, as are already-cleared ones.
+  ("ok", todo confirmations) — they are skipped, as are already-cleared ones
+  and ``ask_user`` receipts that carry recorded decisions.
 * Rewrite: delete-all + re-add in original order, every message re-added with
   a NEW id (same pattern as E3's ``_copy_with_new_id``). New ids are required
   for TWO reasons: (1) add_messages cancels a RemoveMessage when the same id
@@ -49,6 +50,7 @@ from langchain_core.messages import (
 
 from . import jsonx
 from .compaction import _copy_with_new_id, find_split_index
+from .tools.ask_tools import ASK_TOOL_NAMES
 from .world_state import context_settings
 
 CLEARED_TOOL_OUTPUT = "[old tool output cleared]"  # legacy full-clear marker
@@ -80,7 +82,7 @@ def _clearable_positions(messages: list[BaseMessage], split: int, min_chars: int
     """Indices (within ``messages[:split]``) of ToolMessages worth clearing."""
     out: set[int] = set()
     for i, m in enumerate(messages[:split]):
-        if not isinstance(m, ToolMessage):
+        if not isinstance(m, ToolMessage) or m.name in ASK_TOOL_NAMES:
             continue
         content = getattr(m, "content", "")
         if not isinstance(content, str):
