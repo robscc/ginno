@@ -133,7 +133,8 @@
     "feedback": {
       "title": "原会话回报",
       "reportFor": "代聊回报 · {peer}",
-      "enable": "启用结论回传与执行判断",
+      "enable": "启用进展回报与执行判断",
+      "finalIncluded": "结案结果会回到原会话。",
       "policy": "回到原会话的内容",
       "all": "关键进展、决策和结案",
       "decisions": "仅决策和结案",
@@ -216,6 +217,7 @@
     "approvedDraft": "已批准草稿",
     "firstDraft": "首句草稿",
     "draft": "回复草稿",
+    "closingDraft": "收尾回复草稿",
     "refs": "来源 · {refs}",
     "sources": "查看来源",
     "editDraft": "编辑草稿",
@@ -247,6 +249,7 @@
     "verifyDeliveryHelp": "请在外部会话中核对这条正文。如需补发，须重新拟稿并经你确认。",
     "verifiedSent": "我已核实发送",
     "verifiedNotSent": "我已核实未发送",
+    "closingHelp": "仍会接收补充来信。收到新消息后会重新判断。",
     "phase": {
       "preparing": "正在拟写首句",
       "ready": "待启动",
@@ -257,6 +260,7 @@
       "decision": "待你决定",
       "taken": "已接管",
       "unknown": "投递状态待核实",
+      "closing": "结案前等待补充",
       "finished": "已完成",
       "expired": "已截止",
       "error": "需要处理"

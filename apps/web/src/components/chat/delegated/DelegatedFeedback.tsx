@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslations } from "next-intl";
 import type { DelegatedSnapshot, DelegatedOperation, DelegatedFeedbackCommand } from "@/lib/api/delegatedChat";
 import { delegatedSource, openDelegatedLink } from "@/lib/delegatedReferences";
-import type { DelegatedSessionState } from "./sessionState";
+import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
 
 const button = "rounded-md border border-line2 px-2 py-1 text-xs text-txt hover:bg-hover disabled:opacity-50";
 const primary = `${button} border-violet text-violet`;
@@ -73,16 +73,20 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
   snapshots: DelegatedSnapshot[]; client: DelegatedSessionState; pending: boolean; error?: boolean;
 }) {
   const t = useTranslations("delegatedChat.feedback");
-  const visible = snapshots.filter(({ feedback: report }) => report && (report.final || report.question || report.highlights.length
-    || report.failed || report.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown")
-    || report.policy.report === "all" && (report.facts.length || report.operations.length || report.receipts?.length)));
+  const visible = snapshots.filter((snapshot) => {
+    const report = snapshot.feedback;
+    return delegatedFinalReport(snapshot) || report && (report.question || report.highlights.length
+      || report.failed || report.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown")
+      || report.policy.report === "all" && (report.facts.length || report.operations.length || report.receipts?.length));
+  });
   return visible.length ? <div className="grid gap-3" aria-label={t("title")}>
     {visible.map((snapshot) => {
-      const report = snapshot.feedback!;
+      const report = snapshot.feedback;
+      const final = delegatedFinalReport(snapshot);
       const send: Send = (command) => client.reportAction(snapshot, command);
-      const facts = report.policy.report === "all" || report.final ? report.facts : [];
-      const needsDecision = report.operations.filter((op) => op.state === "awaiting_owner" || op.state === "unknown");
-      const history = report.operations.filter((op) => !needsDecision.includes(op));
+      const facts = report && (report.policy.report === "all" || final) ? report.facts : [];
+      const needsDecision = report?.operations.filter((op) => op.state === "awaiting_owner" || op.state === "unknown") ?? [];
+      const history = report?.operations.filter((op) => !needsDecision.includes(op)) ?? [];
       return <section key={snapshot.id} id={`delegated-feedback-${snapshot.id}`} tabIndex={-1}
         className="grid gap-2 rounded-xl border border-line bg-card p-3"
         aria-label={t("reportFor", { peer: snapshot.peer_label })}>
@@ -92,10 +96,10 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
             project_slug: snapshot.project_slug, session_id: snapshot.session_id, mandate_id: snapshot.id,
           })}>{t("openConversation")}</button>
         </div>
-        {report.final && <div className="grid gap-1 border-b border-line pb-2">
-          <h4 className="text-xs font-semibold text-txt">{report.outcome ? t(`outcome.${report.outcome}`) : t("final")}</h4>
-          <p className={`${plain} text-sm text-txt`}>{report.final.text}</p>
-          <Evidence snapshot={snapshot} refs={report.final.refs} />
+        {final && <div className="grid gap-1 border-b border-line pb-2">
+          <h4 className="text-xs font-semibold text-txt">{report?.outcome ? t(`outcome.${report.outcome}`) : t("final")}</h4>
+          <p className={`${plain} text-sm text-txt`}>{final.text}</p>
+          <Evidence snapshot={snapshot} refs={final.refs} />
         </div>}
         {facts.length > 0 && <ul className="grid gap-2">
           {facts.map((fact) => <li key={fact.key} className="grid gap-0.5">
@@ -105,16 +109,16 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
             <Evidence snapshot={snapshot} refs={fact.refs} />
           </li>)}
         </ul>}
-        {report.question && <Decision key={report.question.id} snapshot={snapshot} disabled={pending} send={send} />}
+        {report?.question && <Decision key={report.question.id} snapshot={snapshot} disabled={pending} send={send} />}
         {needsDecision.length > 0 && <ul className="grid gap-2">
           {needsDecision.map((op) => <Operation key={op.id} op={op} mandateId={snapshot.id} disabled={pending} send={send} />)}
         </ul>}
-        {report.highlights.map((item) => <blockquote key={item.id} className="grid gap-1 border-l-2 border-violet/40 pl-2">
+        {report?.highlights.map((item) => <blockquote key={item.id} className="grid gap-1 border-l-2 border-violet/40 pl-2">
           <p className="text-xs font-medium text-muted">{t("highlight")}</p>
           <p className={`${plain} text-sm text-txt`}>{item.text}</p>
           <Evidence snapshot={snapshot} refs={item.refs} />
         </blockquote>)}
-        {(report.latest || history.length > 0 || report.receipts?.length || report.pending) && <details className="text-xs text-muted">
+        {report && (report.latest || history.length > 0 || report.receipts?.length || report.pending) && <details className="text-xs text-muted">
           <summary className="cursor-pointer">{t("assessment")}</summary>
           {report.pending && <p className="py-1" role="status">{t("working")}</p>}
           {report.latest && <div className="grid gap-1 py-1"><p className={plain}>{report.latest.text}</p>
@@ -125,11 +129,11 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
               id={`delegated-receipt-${snapshot.id}-${receipt.id}`} className={`${plain} rounded-md bg-card2 p-2`}>{receipt.text}</li>)}
           </ul>}
         </details>}
-        {report.failed && <div className="flex flex-wrap items-center gap-2 text-xs text-muted" role="status">
+        {report?.failed && <div className="flex flex-wrap items-center gap-2 text-xs text-muted" role="status">
           {t("assessmentFailed")}<button type="button" className={button} disabled={pending}
             onClick={() => void send({ kind: "retry" })}>{t("retry")}</button>
         </div>}
-        {error && <p role="alert" className="text-xs text-red">{t("actionFailed")}</p>}
+        {report && error && <p role="alert" className="text-xs text-red">{t("actionFailed")}</p>}
       </section>;
     })}
   </div> : null;

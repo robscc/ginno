@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import messages from "../../../../messages/zh-CN/delegatedChat.json";
 import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { DelegatedLauncher, DelegatedPanel } from "./DelegatedChat";
+import { DelegatedFeedbackCards } from "./DelegatedFeedback";
 import type { DelegatedTarget } from "./useDelegatedChat";
 import { DelegatedSessionState } from "./sessionState";
 
@@ -77,4 +78,18 @@ it("groups finished history separately from a finished mandate whose delivery is
   expect(html).toContain("2 项待处理");
   expect(html).toMatch(/<details[^>]*><summary[^>]*>已结束（1）<\/summary>/);
   expect(html).not.toContain(snapshot.draft!.text);
+});
+
+
+it("shows a saved result in the owning session without turning on assessment", () => {
+  const result = { ...snapshot, phase: "finished" as const, summary: "周五的评审已确认", draft: null, feedback: null };
+  const pending = { ...result, id: "pending", phase: "closing" as const, summary: "候选结论" };
+  const html = renderToStaticMarkup(<NextIntlClientProvider locale="zh-CN" messages={messages} timeZone="Asia/Shanghai">
+    <DelegatedFeedbackCards snapshots={[result, pending]} client={new DelegatedSessionState(host)} pending={false} />
+  </NextIntlClientProvider>);
+  expect(html).toContain("周五的评审已确认");
+  expect(html).toContain("依据 1");
+  expect(html).not.toContain("候选结论");
+  expect(render(result)).toContain("回原会话查看回报");
+  expect(render(pending)).toContain("结案前等待补充");
 });

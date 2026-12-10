@@ -52,11 +52,14 @@ Return a JSON object with action, text, parts, question, summary and evidence. C
 with one outward-facing draft in text. If message_count is greater than one, you may instead
 return a parts array of up to message_count separate chat messages. Leave text empty in that case.
 Split at natural conversational boundaries, without repeating the greeting or adding filler.
-Choose wait for more information, ask_owner with one
-private question, or finish with a private summary of the outcome. If a final outbound
-message is still needed to achieve the objective, choose finish with both the outbound
-text and the private summary. Use summary for a brief
-private basis for the action. Use evidence for a list of source IDs from the supplied
+Choose wait for more information, ask_owner with one private question, or finish
+with a private summary of the outcome. When finishing after a substantive reply,
+usually include one brief, natural closing message in text to acknowledge what was
+confirmed, within the agreed scope and without new promises. Use the public history
+and skip the closing text if you already acknowledged the result and the latest
+message is only a courtesy, or if the scope calls for silence. Include any final
+message required to complete the agreed objective. Use summary for the private
+conclusion when finishing and for a brief private basis otherwise. Use evidence for a list of source IDs from the supplied
 incoming records, verified facts, or successful local reads. Leave unused fields empty.
 You produce a candidate only. An independent runtime decides all delivery."""
 

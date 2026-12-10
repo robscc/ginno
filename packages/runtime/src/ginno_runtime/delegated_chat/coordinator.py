@@ -17,6 +17,7 @@ from .store import DelegatedChatStore
 
 logger = logging.getLogger(__name__)
 MAX_DRAFT_PARTS = 5
+DEFAULT_FINISH_GRACE_SECONDS = 120
 
 
 class DelegatedChatError(ValueError):
@@ -135,7 +136,8 @@ class DelegatedChatService:
 
     def __init__(self, db_path, shim, turn_driver, *, clock=None, on_owner_event=None,
                  validate_resources=None, quiet_seconds=2.0, typing_ttl=6.0,
-                 reconnect_seconds=2.0, owner_identity=None, feedback_factory=None):
+                 reconnect_seconds=2.0, owner_identity=None, feedback_factory=None,
+                 finish_grace_seconds=DEFAULT_FINISH_GRACE_SECONDS):
         self.store = db_path if isinstance(db_path, DelegatedChatStore) else DelegatedChatStore(db_path)
         self.shim = shim
         self.turn_driver = turn_driver
@@ -146,6 +148,7 @@ class DelegatedChatService:
         self.quiet_seconds = quiet_seconds
         self.typing_ttl = typing_ttl
         self.reconnect_seconds = reconnect_seconds
+        self.finish_grace_seconds = finish_grace_seconds
         self._started = False
         self._closed = False
         self._run_id = _id()
@@ -301,8 +304,9 @@ class DelegatedChatService:
         snapshot["can_authorize_automatic"] = self._full_auto_supported(state) and bool(state["deadline"])
         snapshot["automatic_authorized"] = bool(state.get("automatic_authorized"))
         snapshot["phase"] = self._phase(state, requires_confirmation)
-        if (state["mode"] == "full_auto" and self.feedback and snapshot["phase"] in ("settling", "running", "waiting") and not state["active_send"]
-                and self.feedback.blocks(state)):
+        if (state["mode"] == "full_auto" and self.feedback
+                and snapshot["phase"] in ("closing", "settling", "running", "waiting")
+                and not state["active_send"] and self.feedback.blocks(state)):
             feedback = snapshot["feedback"]
             snapshot["phase"] = "decision" if feedback["question"] or feedback["failed"] or any(
                 row["state"] in ("awaiting_owner", "unknown") for row in feedback["operations"]
@@ -334,7 +338,7 @@ class DelegatedChatService:
         if state["error"]:
             return "error"
         if state.get("completion_pending"):
-            return "running"
+            return "closing"
         if state["draft"]:
             if not state["started"]:
                 return "ready"
@@ -681,6 +685,7 @@ class DelegatedChatService:
         if not state["terminal"]:
             state["summary"] = None
         state.pop("completion_pending", None)
+        state.pop("completion_started_at", None)
         state.update(draft=None, approval=None, question=None, finish_after_send=False,
                      needs_turn=rerun and not (state["paused"] or state["terminal"]))
 
@@ -694,6 +699,9 @@ class DelegatedChatService:
         state.update(paused=True, pause_reason=reason, turn_interrupted=True)
         self._invalidate(state, policy=True)
         self._event(state, "decision", reason)
+
+    def _propose_completion(self, state, summary):
+        state.update(completion_pending=summary, completion_started_at=self.clock.now())
 
     def _finish(self, state, phase, summary):
         state.update(terminal=phase, summary=summary, turn_interrupted=True)
@@ -749,6 +757,12 @@ class DelegatedChatService:
             last_activity = max(last_activity, state["typing_until"])
         return last_activity + self.quiet_seconds
 
+    def _completion_at(self, state):
+        # Keep accepting messages for a full quiet period after a proposed
+        # conclusion, a final sending receipt, or resumed channel observation.
+        last_activity = max(state.get("completion_started_at", 0), state["activity"], state["typing_until"] or 0)
+        return last_activity + self.finish_grace_seconds
+
     def _arm_timer(self, state, *, checked_at=None):
         mandate_id = state["id"]
         old = self._timers.pop(mandate_id, None)
@@ -758,12 +772,17 @@ class DelegatedChatService:
             return
         now = self.clock.now() if checked_at is None else checked_at
         deadlines = [state["deadline"]] if state["deadline"] is not None else []
-        if state["sync"] == "ready" and not state["paused"] and (state["draft"] or state["send_unknown"]):
-            if state["typing_until"] is not None and state["typing_until"] > now:
-                deadlines.append(state["typing_until"])
-            quiet = self._quiet_at(state)
-            if quiet > now:
-                deadlines.append(quiet)
+        if state["sync"] == "ready" and not state["paused"]:
+            if state.get("completion_pending"):
+                finish_at = self._completion_at(state)
+                if finish_at > now:
+                    deadlines.append(finish_at)
+            if state["draft"] or state["send_unknown"]:
+                if state["typing_until"] is not None and state["typing_until"] > now:
+                    deadlines.append(state["typing_until"])
+                quiet = self._quiet_at(state)
+                if quiet > now:
+                    deadlines.append(quiet)
         if deadlines:
             self._timers[mandate_id] = asyncio.create_task(self._timer(mandate_id, min(deadlines)))
 
@@ -874,6 +893,8 @@ class DelegatedChatService:
         else:
             state["sync"] = "ready"
             state["sync_generation"] = state.get("sync_generation", 0) + 1
+            if state.get("completion_pending"):
+                state["activity"] = self.clock.now()
             if state["sync_origin"] == "offline" and not self.shim.capabilities(state["instance_id"]).get("replay"):
                 if not (state["terminal"] or state["paused"]):
                     self._pause(state, "离线来信无法核对，继续前请检查外部会话")
@@ -990,7 +1011,7 @@ class DelegatedChatService:
             reason = "检测到本人手动发言" if author == "self_manual" else "检测到来源未确认的本人发言"
             self._pause(state, reason)
         elif author == "peer":
-            append = bool(state["draft"] or state["question"] or state["records"])
+            append = bool(state["draft"] or state["question"] or state["records"] or state.get("completion_pending"))
             self._event(state, "incoming", text, external_id=external_id, author=author)
             state["in_seq"] += 1
             state["records"].append({"event_id": external_id, "text": text, "author": author, "in_seq": state["in_seq"]})
@@ -1018,9 +1039,10 @@ class DelegatedChatService:
                         operation = "recover" if state["send_unknown"] else None
                     elif state["terminal"] or state["paused"]:
                         return
-                    elif state.get("completion_pending"):
-                        if not self.feedback.blocks(state):
-                            self._finish(state, "finished", state["completion_pending"])
+                    elif conclusion := state.get("completion_pending"):
+                        if (self._completion_at(state) <= checked_at
+                                and not (state["mode"] == "full_auto" and self.feedback and self.feedback.blocks(state))):
+                            self._finish(state, "finished", conclusion)
                             self.store.save(state)
                             self._changed(state)
                         return
@@ -1161,10 +1183,7 @@ class DelegatedChatService:
             self.store.add_draft(state["id"], state["draft"])
         elif action == "finish":
             conclusion = summary if isinstance(summary, str) and summary.strip() else "代聊完成"
-            if state["mode"] == "full_auto" and self.feedback and self.feedback.blocks(state):
-                state["completion_pending"] = conclusion
-            else:
-                self._finish(state, "finished", conclusion)
+            self._propose_completion(state, conclusion)
         elif action == "ask_owner" and isinstance(result.get("question"), str) and result["question"].strip():
             state["question"] = result["question"]
             seq = self._event(state, "decision", state["question"], ref_ids=evidence or list(ids), turn_id=turn_id)
@@ -1390,7 +1409,7 @@ class DelegatedChatService:
                         external_id=remote_id, status=delivery["state"], draft_id=delivery["draft_id"],
                         turn_id=delivery.get("turn_id"))
             if not more and delivery["finish"] and current:
-                self._finish(state, "finished", delivery["summary"])
+                self._propose_completion(state, delivery["summary"])
         elif status == "failed_before_accept":
             delivery["state"] = "owner_verified_not_sent" if owner_verified else status
             state.update(active_send=None, send_unknown=False)

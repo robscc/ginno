@@ -109,6 +109,7 @@ def _api(port: int, method: str, path: str, body: dict | None = None):
 
 def _spawn_isolated(
     tmp_path: Path, *, port: int | None = None, fake_llm: bool = True,
+    extra_env: dict[str, str] | None = None,
 ) -> iso.IsolatedSidecar:
     """起隔离 sidecar（packaged bundle 或源码），端口缺省向内核要空闲口。
 
@@ -118,7 +119,7 @@ def _spawn_isolated(
     iso.wait_health——子进程早退立即失败并附 stderr 末尾。
     """
     (tmp_path / "settings.json").write_text(json.dumps(_settings()), encoding="utf-8")
-    extra = {"GINNO_FAKE_LLM": "1"} if fake_llm else {}
+    extra = {**(extra_env or {}), **({"GINNO_FAKE_LLM": "1"} if fake_llm else {})}
     if RUNTIME_MODE == "source":
         return iso.spawn_isolated(
             tmp_path, ["uv", "run", "--no-sync", "ginno-runtime"], port=port,

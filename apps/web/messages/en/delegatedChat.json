@@ -133,7 +133,8 @@
     "feedback": {
       "title": "Reports to this session",
       "reportFor": "Delegation report · {peer}",
-      "enable": "Report conclusions and assess next actions",
+      "enable": "Enable progress reports and plan assessment",
+      "finalIncluded": "The final result will appear in the owning session.",
       "policy": "What to report here",
       "all": "Progress, decisions, and result",
       "decisions": "Decisions and result only",
@@ -216,6 +217,7 @@
     "approvedDraft": "Approved draft",
     "firstDraft": "First message",
     "draft": "Reply draft",
+    "closingDraft": "Closing reply draft",
     "refs": "Sources · {refs}",
     "sources": "View sources",
     "editDraft": "Edit draft",
@@ -247,6 +249,7 @@
     "verifyDeliveryHelp": "Check the external conversation against this exact message. A new draft needs your approval before any resend.",
     "verifiedSent": "I verified it was sent",
     "verifiedNotSent": "I verified it was not sent",
+    "closingHelp": "New messages still arrive here and will be considered before this chat ends.",
     "phase": {
       "preparing": "Drafting first message",
       "ready": "Ready to start",
@@ -257,6 +260,7 @@
       "decision": "Awaiting your decision",
       "taken": "You took over",
       "unknown": "Sending status unknown",
+      "closing": "Waiting for any final messages",
       "finished": "Completed",
       "expired": "Expired",
       "error": "Needs attention"

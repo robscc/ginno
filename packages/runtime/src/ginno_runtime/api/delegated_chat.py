@@ -180,7 +180,7 @@ class Snapshot(_Host):
     expires_at: AwareDatetime | None
     phase: Literal[
         "preparing", "ready", "running", "waiting", "settling", "review", "decision", "taken",
-        "unknown", "finished", "expired", "error",
+        "unknown", "closing", "finished", "expired", "error",
     ]
     revision: int
     draft: Draft | None

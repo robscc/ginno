@@ -110,7 +110,7 @@ export interface DelegatedEvent {
 
 export const delegatedPhases = [
   "preparing", "ready", "running", "waiting", "settling", "review", "decision", "taken",
-  "unknown", "finished", "expired", "error",
+  "unknown", "closing", "finished", "expired", "error",
 ] as const;
 
 export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {

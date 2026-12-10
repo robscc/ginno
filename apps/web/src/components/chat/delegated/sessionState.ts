@@ -21,6 +21,11 @@ export function delegatedEnded(snapshot: DelegatedSnapshot) {
   return snapshot.phase === "finished" || snapshot.phase === "expired";
 }
 
+export function delegatedFinalReport(snapshot: DelegatedSnapshot) {
+  if (!delegatedEnded(snapshot)) return;
+  return snapshot.feedback?.final ?? (snapshot.summary ? { text: snapshot.summary, refs: ["result"] } : undefined);
+}
+
 export function delegatedAttention(snapshot: DelegatedSnapshot) {
   const report = snapshot.feedback;
   return !!(snapshot.pending_delivery || report?.question || report?.failed
