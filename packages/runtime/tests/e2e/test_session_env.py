@@ -1,5 +1,6 @@
 """Session environment from HTTP creation and resume through the real bash child."""
 
+import asyncio
 import io
 import json
 import os
@@ -10,6 +11,7 @@ from conftest import WSConversation, script, script_tool_call
 from pydantic import PrivateAttr
 
 from ginno_runtime import paths, server_shared as shared
+from ginno_runtime.checkpointer import FileCheckpointer
 from ginno_runtime.session_env import ALLOWED_KEYS
 from ginno_runtime.session_meta import _IDX_CACHE
 from ginno_runtime.testing.fake_model import ScriptedChatModel
@@ -133,7 +135,17 @@ def test_session_env_bash_isolation_and_rebuild(client, patch_build_model, monke
 
 
 
+@pytest.mark.timeout(18, method="signal")
 def test_multica_turn_env_survives_approval_and_refreshes_without_persisting(client, patch_build_model, monkeypatch, caplog):
+    # A new socket can receive the approval card before checkpoint writes finish.
+    write_pending = FileCheckpointer.aput_writes
+
+    async def delay_approval(self, config, writes, task_id):
+        if any(channel == "__interrupt__" for channel, _ in writes):
+            await asyncio.sleep(0.25)
+        await write_pending(self, config, writes, task_id)
+
+    monkeypatch.setattr(FileCheckpointer, "aput_writes", delay_approval)
     monkeypatch.setattr(client._transport, "client", ("127.0.0.1", 42000))
     monkeypatch.setenv("SHELL", "/bin/sh")
     monkeypatch.delenv("MULTICA_TOKEN", raising=False)

@@ -30,6 +30,7 @@ from ....server_shared import (
     _SESSION_WS,
     _ev,
     _log,
+    _turn_lock,
 )
 from ...sessions import _ensure_session, _start_goal_driver
 from ..resume import (
@@ -178,7 +179,17 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
         # inside the tools node (ask_user, workflow_propose_edit) because
         # langgraph commits one extra write-less checkpoint on top of it. See
         # FileCheckpointer.get_pending_interrupt.
-        _pending = graph.checkpointer.get_pending_interrupt(config)
+        if _PENDING_KIND.get(session_id) == "permission_request":
+            # The live approval card can precede its checkpoint. The active
+            # turn releases this lock after the graph finishes parking.
+            async with _turn_lock(session_id):
+                _pending = (
+                    graph.checkpointer.get_pending_interrupt(config)
+                    if _PENDING_KIND.get(session_id) == "permission_request"
+                    else None  # Another socket already answered while we waited.
+                )
+        else:
+            _pending = graph.checkpointer.get_pending_interrupt(config)
         for intr in _pending or []:
             value = getattr(intr, "value", None) or intr
             if not isinstance(value, dict):
