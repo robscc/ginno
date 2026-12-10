@@ -30,6 +30,7 @@ from ...graph import build_all_tools, build_graph
 from ...lang import t
 from ...mcp import session as session_mcp
 from ...model_tags import resolve_model_effort
+from ...service_tier import ServiceTier, local_chat, model_service_tiers
 from ...server_shared import _SESSIONS, _log
 from ...session_meta import (
     _find_meta,
@@ -108,6 +109,7 @@ class CreateSessionRequest(BaseModel):
     # None/"auto" = 跟随 provider 配置(现状行为)。解析链:req > agent 默认
     # > auto(见 _resolve_thinking_effort)。
     thinking_effort: str | None = None
+    service_tier: ServiceTier | None = None
 
 
 def _validate_skill_paths(paths: list[str], context: dict | None = None) -> list[str]:
@@ -229,10 +231,17 @@ async def _create_session(
     provider, model_name, agent_id = _resolve_provider_model(req)
     # 思考档位(设计 §2):解析链显式 > agent 默认;落盘值恒 "auto"|档位,
     # build 时 "auto" 归 None(跟随 provider 配置)。
+    cfg = prov_mod.load_providers().get(provider)
+    if req.service_tier is not None and (
+        not local_chat(req.model_dump(include={"type", "channel", "remote_peer"}))
+        or req.parent_session_id or exec_mount is not None
+        or (req.provider or req.model_provider or provider) != provider
+        or req.service_tier not in model_service_tiers(cfg, model_name)
+    ):
+        raise HTTPException(422, detail={"ok": False, "code": "service_tier_not_supported"})
+    tier = req.service_tier or "follow"
     try:
-        effort_stored = _resolve_thinking_effort(
-            req, model_name, cfg=prov_mod.load_providers().get(provider),
-        )
+        effort_stored = _resolve_thinking_effort(req, model_name, cfg=cfg)
     except ValueError as e:
         return {"error": str(e), "ok": False}
     effort = None if effort_stored == "auto" else effort_stored
@@ -361,6 +370,7 @@ async def _create_session(
             "provider": provider,
             "model": model_name,
             "thinking_effort": effort_stored,
+            "service_tier": tier,
             "code_mode_enabled": code_mode_enabled,
             "workspace": workspace,
             "context_folders": folder_ids,
@@ -436,6 +446,7 @@ async def _create_session(
             # 思考档位(设计 §2):条目里存落盘值("auto"|档位),PATCH 换档时
             # 重建 model 对象并同步此键。
             "thinking_effort": effort_stored,
+            "service_tier": tier,
             "code_mode_enabled": code_mode_enabled,
             "code_mode_initial": code_mode_enabled,
             "graph": graph,

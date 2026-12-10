@@ -75,6 +75,7 @@ from .mcp.registry import MCPToolTimeoutError
 from .model_history import stamp_model_origin
 from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .server_shared import _SESSIONS, _TURN_IMAGE_BASELINE, steer_drain, steer_messages
+from .service_tier import request_options
 from .state import AgentState
 from .tools.artifact_tools import ALL_ARTIFACT_TOOLS
 from .tools.ask_tools import build_ask_tools
@@ -227,7 +228,7 @@ def _emit_llm_event(kind, req_id, attempt, meta, *, t0=None, result=None, exc=No
         pass
 
 
-async def _ainvoke_rate_limited(bound, msgs):
+async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None):
     waited = 0
     stalled = 0
     _instinct_retry: dict | None = None  # instincts L1：记录退避形态，成功后捕获
@@ -248,7 +249,7 @@ async def _ainvoke_rate_limited(bound, msgs):
         _obs_t0 = time.monotonic()
         _emit_llm_event("request", _obs_req_id, _obs_attempt, _obs_meta)
         try:
-            result = await bound.ainvoke(msgs)
+            result = await bound.ainvoke(msgs, **request_options(bound, turn_service_tier))
             stamp_model_origin(bound, result)
             _emit_llm_event(
                 "response", _obs_req_id, _obs_attempt, _obs_meta,
@@ -517,7 +518,8 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         # semantics match the strip_* steps above (persisted state untouched).
         if _is_anthropic_model(model) and context_settings().get("cache_control", True):
             history = _mark_cache_tail(history)
-        response = await _ainvoke_rate_limited(bound, [sys_msg] + history)
+        tier = state.get("turn_service_tier")
+        response = await _ainvoke_rate_limited(bound, [sys_msg] + history, turn_service_tier=tier)
         # Degenerate-final-reply recovery (2026-10-16, office-bench 根因):
         # thinking 模型偶尔以「reasoning-only」消息收尾——content 为空、无
         # tool_calls、finish=stop。对图来说这就是正常 END,turn 静默结束、零
@@ -533,7 +535,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
             ) >= 2:
                 break
             empty_tail += [response, HumanMessage(content=_EMPTY_REPLY_NUDGE)]
-            response = await _ainvoke_rate_limited(bound, [sys_msg] + history + empty_tail)
+            response = await _ainvoke_rate_limited(bound, [sys_msg] + history + empty_tail, turn_service_tier=tier)
         # Attribution tag for history replay (C+ plan): messages_ui reads this
         # to label each bubble with the agent that actually answered. Lives in
         # additional_kwargs because langchain-core 1.x BaseMessage has no

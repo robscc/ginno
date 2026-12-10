@@ -37,6 +37,7 @@ export function ModelChipMenu({
   onClose,
   onPick,
   onPickModelEffort,
+  saving = false,
 }: {
   session: SessionMeta | null;
   label: string;
@@ -47,6 +48,7 @@ export function ModelChipMenu({
   /** 当前思考档位（"auto" = 跟随 provider 配置）。 */
   thinkingEffort: string;
   open: boolean;
+  saving?: boolean;
   onToggle: () => void;
   onClose: () => void;
   onPick: (pid: string, model: string) => void;
@@ -97,7 +99,7 @@ export function ModelChipMenu({
       <button
         type="button"
         onClick={onToggle}
-        disabled={!!remotePeer}
+        disabled={!!remotePeer || saving}
         data-testid={remotePeer ? "model-chip-remote" : undefined}
         title={
           remotePeer

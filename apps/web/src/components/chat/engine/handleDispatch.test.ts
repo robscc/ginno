@@ -991,6 +991,20 @@ it("retires an unanswered approval only when its own native parent finishes", ()
 });
 
 describe("session.model_changed effort reset", () => {
+  it("updates only speed on the matching model binding", () => {
+    const bag = makeBag();
+    vi.mocked(pushNotice).mockClear();
+    handle(bag.ctx, SID, {
+      event: "session.model_changed", effective: "next_turn", provider: "p1", model: "model-b",
+      service_tier: "ultrafast",
+    });
+    expect(bag.g.applySessionPatch).toHaveBeenCalledTimes(1);
+    expect(bag.g.applySessionPatch).toHaveBeenCalledWith(SID, { service_tier: "ultrafast" }, {
+      provider: "p1", model: "model-b",
+    });
+    expect(pushNotice).not.toHaveBeenCalled();
+  });
+
   it("uses the authoritative Auto and replaces the ordinary model toast", () => {
     const bag = makeBag();
     vi.mocked(pushNotice).mockClear();

@@ -25,9 +25,10 @@ const PICK = readFileSync(
 );
 
 describe("ModelChipMenu：远端会话整 chip 禁用", () => {
-  it("禁用判据只来自 session.remote_peer（本地会话零影响）", () => {
+  it("远端会话一直禁用，本地会话保存时暂时禁用", () => {
     expect(CHIP).toMatch(/const remotePeer = session\?\.remote_peer \|\| null/);
-    expect(CHIP).toContain("disabled={!!remotePeer}");
+    expect(CHIP).toContain("saving = false");
+    expect(CHIP).toContain("disabled={!!remotePeer || saving}");
   });
 
   it("tooltip 明确告知「模型由远端节点决定」（model-remote-title，带 peer 名）", () => {

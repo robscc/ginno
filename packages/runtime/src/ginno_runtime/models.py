@@ -16,6 +16,7 @@ from uuid import uuid4
 from . import providers as prov_mod
 from ._version import ginno_user_agent
 from .model_tags import LEGACY_EFFORTS, codex_efforts, codex_tag, resolve_model_effort
+from .service_tier import model_service_tiers
 
 # Per-request timeout (seconds) for chat calls. Without this the SDK falls back
 # to its ~600s default and a stalled gateway makes a turn hang for minutes (the
@@ -75,6 +76,7 @@ def _reasoning_chat_openai() -> type:
         # overrides either way.
         reasoning_passthrough: bool = True
         history_origin: str = ""
+        service_tier_provider: str = ""
 
         def _history_origin(self, kwargs: dict) -> str:
             if not self.history_origin:
@@ -738,19 +740,13 @@ def build_model(
     tag = codex_tag(cfg, model)
     codex = tag is not None
 
-    from .model_history import model_origin
+    from .model_history import model_endpoint, model_origin
 
-    if proto == "anthropic":
-        default_model = "claude-3-7-sonnet-20250219"
-        endpoint = base_url or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
-    else:
-        default_model = "gpt-4o"
-        endpoint = base_url or "https://api.openai.com/v1"
-        if proto not in ("openai", "openai-responses") and not base_url:
-            endpoint = os.environ.get("OPENAI_API_BASE") or os.environ.get("OPENAI_BASE_URL") or endpoint
+    default_model = "claude-3-7-sonnet-20250219" if proto == "anthropic" else "gpt-4o"
     history_origin = model_origin(
-        provider_id, model or default_model, endpoint, proto or "", "codex" if codex else "",
+        provider_id, model or default_model, model_endpoint(cfg), proto or "", "codex" if codex else "",
     )
+    tier_provider = provider_id if model_service_tiers(cfg, model) else ""
 
     if proto == "anthropic":
         key = cfg.get("api_key")
@@ -828,6 +824,7 @@ def build_model(
         chat_kw: dict[str, Any] = dict(
             model=model or default_model,
             history_origin=history_origin,
+            service_tier_provider=tier_provider,
             api_key=cfg.get("api_key") or "not-needed",
             base_url=base_url or "https://api.openai.com/v1",
             temperature=None if codex else (temperature if temperature is not None else 0.7),
@@ -864,6 +861,7 @@ def build_model(
     chat_kw: dict[str, Any] = dict(
         model=model or default_model,
         history_origin=history_origin,
+        service_tier_provider=tier_provider,
         api_key=key or "not-needed",
         base_url=base_url,
         temperature=None if codex else (temperature if temperature is not None else 0.7),

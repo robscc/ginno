@@ -375,6 +375,9 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # overwriting it would orphan that waiter AND leave our
         # queued turn holding a pre-set event (instant suicide).
         _TURN_STOP.setdefault(session_id, asyncio.Event())
+        from ....service_tier import snapshot as service_tier_snapshot
+
+        turn_service_tier = service_tier_snapshot(session)
 
         # The turn runs as a background task so this receive loop
         # stays free to accept `stop` mid-turn (it used to await
@@ -382,7 +385,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # loop vars (msg/plan/turn_id/user_text) are rebound by
         # later iterations, so bind them as defaults NOW.
         async def _turn_job(
-            _msg=msg, _text=user_text, _tid=turn_id, _plan=plan
+            _msg=msg, _text=user_text, _tid=turn_id, _plan=plan, _tier=turn_service_tier
         ) -> None:
             # Captured BEFORE the finally pops the registry entry:
             # the completion gate needs the object to read is_set()
@@ -413,6 +416,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                         # Other session sockets have no local composer bubble.
                         # The transcript deduplicates this echo by turn ID.
                         "echo_user": True,
+                        "turn_service_tier": _tier,
                         "delegated_chat_owner_turn": desktop_origin(ws.headers.get("origin")),
                     },
                 }

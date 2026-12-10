@@ -10,8 +10,9 @@ import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import { pushNotice } from "@/lib/notice";
-import type { SessionMeta, ThinkingEffort } from "@/lib/types";
+import type { ServiceTier, SessionMeta, ThinkingEffort } from "@/lib/types";
 import { inheritHomeEffort, modelEffortLevels, normalizeHomeEffort } from "./modelEfforts";
+import { parsePeerTarget } from "./stream/peerTarget";
 
 interface ModelPickDeps {
   g: ReturnType<typeof useGinno>;
@@ -27,7 +28,7 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
   // thinking_effort 混在同一个对象里(thinking-effort-design §5):随
   // createAndSend 的 ...(homeModel ?? {}) 一并下发。
   const [homeChoice, setHomeChoice] = useState<
-    { provider: string; model: string; thinking_effort?: ThinkingEffort } | undefined
+    { provider: string; model: string; thinking_effort?: ThinkingEffort; service_tier?: ServiceTier } | undefined
   >(undefined);
   const homeCreatingRef = useRef(false);
 
@@ -60,6 +61,33 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
   // per LLM call, so switching mid-turn takes effect at the next step — no
   // socket cycle, no stream interruption.
   const [modelOpen, setModelOpen] = useState(false);
+  const pendingSessions = useRef(new Map<string, Promise<boolean>>());
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const pendingModelSave = (id: string) => pendingSessions.current.get(id);
+
+  async function saveForSession(id: string, action: () => Promise<boolean>) {
+    const pending = pendingSessions.current;
+    if (pending.has(id)) return;
+    const completion = action().finally(() => {
+      pending.delete(id);
+      setPendingIds([...pending.keys()]);
+    });
+    pending.set(id, completion);
+    setPendingIds([...pending.keys()]);
+    await completion;
+  }
+
+  function modelSwitchFailed(model: string) {
+    pushNotice("error", tc("notice.modelSwitchFailed", { model }), {
+      source: "model",
+      duration: 0,
+      action: {
+        label: tc("notice.openModelSettings"),
+        onClick: () => router.push("/settings/connections/model-api"),
+      },
+    });
+  }
+
   async function pickModel(pid: string, model: string) {
     setModelOpen(false);
     // 远端会话 fail-closed（remote_turn.py 不读 model/provider，模型由远端
@@ -81,6 +109,7 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
         thinking_effort: homeChoice?.thinking_effort !== undefined || inherited !== destinationDefault
           ? inherited
           : undefined,
+        service_tier: pid === homeEffective.provider && model === homeEffective.model ? homeChoice?.service_tier : undefined,
       });
       const message = homeEffort !== "auto" && inherited === "auto"
         ? tc("model.thinkingReset")
@@ -91,20 +120,17 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
       });
       return;
     }
-    try {
-      const r = await api.patchSession(session.id, { provider: pid, model });
-      if (!r?.ok || !r.session) throw new Error(r?.error ?? "switch failed");
-      g.applySessionPatch(session.id, r.session);
-    } catch {
-      pushNotice("error", tc("notice.modelSwitchFailed", { model }), {
-        source: "model",
-        duration: 0,
-        action: {
-          label: tc("notice.openModelSettings"),
-          onClick: () => router.push("/settings/connections/model-api"),
-        },
-      });
-    }
+    await saveForSession(session.id, async () => {
+      try {
+        const r = await api.patchSession(session.id, { provider: pid, model });
+        if (!r?.ok || !r.session) throw new Error(r?.error ?? "switch failed");
+        g.applySessionPatch(session.id, r.session);
+        return true;
+      } catch {
+        modelSwitchFailed(model);
+        return false;
+      }
+    });
   }
   const enabledProviders = Object.entries(g.providers).filter(([, p]) => p.enabled);
 
@@ -148,10 +174,53 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
   const homeLevels = modelEffortLevels(g.providers[homeEffective.provider], homeEffective.model);
   const homeEffort = normalizeHomeEffort(homeChoice?.thinking_effort ?? targetAgent?.thinking_effort, homeLevels);
   // 两个建会话入口共用这个草稿。能力列表更新后，提交值与首页角标保持一致。
-  const homeModel = homeChoice?.thinking_effort !== undefined
-    ? { ...homeChoice, thinking_effort: homeEffort }
-    : homeChoice;
+  const provider = session ? session.provider : homeEffective.provider;
+  const model = session ? session.model : homeEffective.model;
+  const config = g.providers[provider];
+  const localChat = session
+    ? !session.remote_peer && !session.channel && (!session.type || session.type === "main" || session.type === "quick")
+    : !parsePeerTarget(target);
+  const serviceTiers = localChat && config?.enabled && config.model_tags?.[model]?.tag === "codex"
+    ? config.model_service_tiers?.[model] ?? [] : [];
+  const savedTier = session ? session.service_tier : homeChoice?.service_tier;
+  const serviceTier = savedTier && serviceTiers.includes(savedTier) ? savedTier : "follow";
+  const homeModel = homeChoice ? {
+    ...homeChoice,
+    thinking_effort: homeChoice.thinking_effort === undefined ? undefined : homeEffort,
+    service_tier: !session && serviceTier !== "follow" ? serviceTier : undefined,
+  } : undefined;
   const thinkingEffort = session ? session.thinking_effort || "auto" : homeEffort;
+  const modelSaving = !!session && pendingIds.includes(session.id);
+
+  useEffect(() => {
+    if (!session && homeChoice?.service_tier && serviceTier === "follow") {
+      setHomeChoice((choice) => choice ? { ...choice, service_tier: undefined } : choice);
+    }
+  }, [session, homeChoice?.service_tier, serviceTier]);
+
+  async function pickServiceTier(tier: ServiceTier) {
+    if (tier === serviceTier || !serviceTiers.includes(tier)) return;
+    if (!session) {
+      setHomeChoice({ ...homeModel, provider, model, service_tier: tier === "follow" ? undefined : tier });
+      return;
+    }
+    await saveForSession(session.id, async () => {
+      try {
+        const result = await api.patchSession(session.id, {
+          service_tier: tier, expected_provider: provider, expected_model: model,
+        });
+        if (!result?.ok || !result.session) {
+          if (result?.code === "session_model_changed") await g.reloadSessions();
+          throw new Error("service tier update rejected");
+        }
+        g.applySessionPatch(session.id, { service_tier: result.session.service_tier }, { provider, model });
+        return true;
+      } catch {
+        pushNotice("error", tc("serviceTier.saveFailed"), { source: "model", inbox: false });
+        return false;
+      }
+    });
+  }
 
   // 选模型 + 设思考档位的**原子**操作（2026-11-14 用户反馈「难度要点两次才到位」）。
   // 旧实现里 ModelChipMenu 的难度档 onClick 分别调 pickModel + pickThinking，两条
@@ -167,44 +236,36 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
     if (!model) return;
     if (!session) {
       // 首页态：会话未建，三字段一并写进 homeModel，随懒创建下发。
-      setHomeChoice({ provider: pid, model, thinking_effort: value });
+      setHomeChoice({
+        provider: pid, model, thinking_effort: value,
+        service_tier: pid === homeEffective.provider && model === homeEffective.model ? homeChoice?.service_tier : undefined,
+      });
       pushNotice("info", tc("notice.homeModelPicked", { model }), {
         source: "model",
         dedupeKey: "model:__home__",
       });
       return;
     }
-    const prevProvider = session.provider;
-    const prevModel = session.model;
-    const prevEffort = session.thinking_effort || "auto";
-    g.applySessionPatch(session.id, {
-      provider: pid,
-      model,
-      thinking_effort: value,
-    });
-    try {
-      const r = await api.patchSession(session.id, {
-        provider: pid,
-        model,
-        thinking_effort: value,
-      });
-      if (!r?.ok || !r.session) throw new Error(r?.error ?? "switch failed");
-      g.applySessionPatch(session.id, r.session);
-    } catch {
+    await saveForSession(session.id, async () => {
+      const previous = {
+        provider: session.provider, model: session.model,
+        thinking_effort: session.thinking_effort || "auto", service_tier: session.service_tier,
+      };
       g.applySessionPatch(session.id, {
-        provider: prevProvider,
-        model: prevModel,
-        thinking_effort: prevEffort,
+        provider: pid, model, thinking_effort: value,
+        service_tier: pid === session.provider && model === session.model ? session.service_tier : "follow",
       });
-      pushNotice("error", tc("notice.modelSwitchFailed", { model }), {
-        source: "model",
-        duration: 0,
-        action: {
-          label: tc("notice.openModelSettings"),
-          onClick: () => router.push("/settings/connections/model-api"),
-        },
-      });
-    }
+      try {
+        const r = await api.patchSession(session.id, { provider: pid, model, thinking_effort: value });
+        if (!r?.ok || !r.session) throw new Error(r?.error ?? "switch failed");
+        g.applySessionPatch(session.id, r.session);
+        return true;
+      } catch {
+        g.applySessionPatch(session.id, previous, { provider: pid, model });
+        modelSwitchFailed(model);
+        return false;
+      }
+    });
   }
 
   return {
@@ -212,5 +273,7 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
     modelOpen, setModelOpen, pickModel, enabledProviders, defaultProviderCfg,
     targetAgent, agentBindingPid, homeEffective, homeModelSource, modelChipLabel,
     thinkingEffort, pickModelAndThinking,
+    serviceTier, serviceTiers, pickServiceTier, modelSaving, pendingModelSave,
+    serviceTierBinding: JSON.stringify([session?.id, provider, model]),
   };
 }

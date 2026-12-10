@@ -29,6 +29,7 @@ import type { Attachment, FileAttachment } from "../streamCore";
 import type { SteerItem } from "@/lib/steerQueue";
 import { QueueBar } from "./QueueBar";
 import { ModelChipMenu } from "./ModelChipMenu";
+import { ServiceTierButton } from "./ServiceTierButton";
 import { ToolPolicyPopover } from "./ToolPolicyPopover";
 import { ConnStatusChip } from "./ConnStatusChip";
 import { ComposerAttachmentRows, ImagesReadingRow } from "./ComposerAttachmentRows";
@@ -165,6 +166,7 @@ export function Composer({
     pendingMounts, setPendingMounts, modelOpen, setModelOpen, pickModel,
     enabledProviders, targetAgent, homeEffective, homeModelSource, modelChipLabel,
     thinkingEffort, pickModelAndThinking,
+    serviceTiers, serviceTier, serviceTierBinding, pickServiceTier, modelSaving,
   } = model;
 
   return (
@@ -553,12 +555,17 @@ export function Composer({
           homeEffective={homeEffective}
           enabledProviders={enabledProviders}
           thinkingEffort={thinkingEffort}
+          saving={modelSaving}
           open={modelOpen}
           onToggle={() => setModelOpen((v) => !v)}
           onClose={() => setModelOpen(false)}
           onPick={(pid, m) => void pickModel(pid, m)}
           onPickModelEffort={(pid, m, e) => void pickModelAndThinking(pid, m, e)}
         />
+        {serviceTiers.length > 0 && (
+          <ServiceTierButton key={serviceTierBinding} tiers={serviceTiers} value={serviceTier}
+            saving={modelSaving} fallbackFocus={textareaRef} onPick={(tier) => void pickServiceTier(tier)} />
+        )}
         <button type="button" aria-label={tv("start")} title={tv("start")}
           disabled={voiceBusy} onClick={() => { if (voice.phase === "failed") voice.cancel(); void voice.start(); }}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-card hover:text-violet disabled:opacity-50">
@@ -579,6 +586,7 @@ export function Composer({
           aria-label={tc("composer.sendAria")}
           disabled={
             voiceBusy ||
+            modelSaving ||
             parked ||
             running ||
             compacting ||

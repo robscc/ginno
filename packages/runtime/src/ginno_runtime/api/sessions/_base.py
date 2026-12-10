@@ -34,6 +34,7 @@ from ...checkpointer import FileCheckpointer, checkpoint_code_mode
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
 from ...mcp import session as session_mcp
+from ...service_tier import normalize_session_tier
 from ...model_tags import inherit_model_effort, resolve_model_effort
 from ...models import build_model, normalize_effort
 from ...server_shared import _SESSIONS
@@ -223,6 +224,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         "model_provider": provider,
         "model_name": model_name,
         "thinking_effort": stored_eff,
+        "service_tier": normalize_session_tier(meta, providers.get(provider), model_name),
         "code_mode_enabled": code_mode_enabled,
         "code_mode_initial": code_mode_initial,
         "graph": graph,

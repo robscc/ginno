@@ -7,7 +7,7 @@
 import { BASE, H, json, jsonStrict } from "./core";
 import { currentLocale } from "../../i18n/provider";
 import { isDoctorReport, type DoctorReport } from "../doctor";
-import type { Goal, GoalStatus, SessionMeta, SessionUsage } from "../types";
+import type { Goal, GoalStatus, ServiceTier, SessionMeta, SessionUsage } from "../types";
 
 // ---- sessions ----
 export async function listSessions(project_slug = "default") {
@@ -248,6 +248,7 @@ export async function createSession(req: {
   model?: string;
   /** 思考档位（thinking-effort-design §2）："auto"/缺省走 agent 默认链。 */
   thinking_effort?: string;
+  service_tier?: ServiceTier;
   workflow_id?: string;
   // 出生即挂载(home-mount-picker-design.md §3)——后端 CreateSessionRequest 原生支持
   context_folders?: string[];
@@ -265,8 +266,8 @@ export async function createSession(req: {
   });
 }
 
-export async function patchSession(id: string, patch: Partial<SessionMeta>) {
-  return json<{ ok: boolean; session: SessionMeta | null; error?: string }>(`${BASE}/sessions/${id}`, {
+export async function patchSession(id: string, patch: Partial<SessionMeta> & { expected_provider?: string; expected_model?: string }) {
+  return json<{ ok: boolean; session: SessionMeta | null; error?: string; code?: string }>(`${BASE}/sessions/${id}`, {
     method: "PATCH",
     headers: H,
     body: JSON.stringify(patch),

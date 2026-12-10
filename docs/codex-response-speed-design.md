@@ -1,6 +1,6 @@
 # Codex 模型的会话响应速度技术方案
 
-> 状态：待评审 · 2026-12-10 · 基线 `a304df14`（Ginno v0.6.0 主线）
+> 状态：已实现 · 2026-12-10 · 基线 `a304df14`（Ginno v0.6.0 主线）
 
 在本地聊天的模型按钮旁放一个闪电图标按钮。当前模型必须在所用连接上**明确保存了 Codex 标签**，才有资格显示这个入口。用户选择的速度作用于本会话下一条新消息，由运行时写入 `service_tier`。思考强度继续沿用 `thinking_effort` 和原来的模型菜单。
 
@@ -40,7 +40,7 @@
 - `POST /api/sessions` 接受可选 `service_tier`。首页选速度后，建会话请求携带解析出的目标 `provider` 和完整 `model`，与首页模型菜单使用同一绑定。服务器根据实际的会话种类和目标绑定校验，通过后与会话元数据同次落盘。
 - `PATCH /api/sessions/{id}` 单独保存速度时，携带 `expected_provider` 和 `expected_model` 用于核对用户当时看到的模型。在现有会话元数据写入锁内核对当前绑定并落盘。绑定发生变化时返回 `409` 和 `session_model_changed`，发起端刷新会话。非法值、非 Codex 模型或当前不具备该档能力的请求返回 `422`，原值保留。`follow` 是显式清空加速的值。
 - 单独换速度时，PATCH 的业务更新只有 `service_tier`，复用 `_session_meta_patch(..., touch=False)`，保留会话排序与当前模型实例。换模型时，在同一条模型 PATCH 内将速度恢复为 `follow`。复用连接配置更新后的会话归一化处理，在连接改绑、端点或协议变化及标签撤销时清除加速档位。已有历史会话和缺字段的旧客户端按 `follow` 读取。
-- REST 返回服务端已保存的会话值。其他窗口复用 `session.model_changed` 的可选 `service_tier` 字段同步，速度单改用 `effective: "next_turn"`，以速度变更提示替代模型切换提示。旧事件没有这个字段时保留本地原值。新增字段进入 OpenAPI 和分发契约测试。
+- REST 返回服务端已保存的会话值。其他窗口复用 `session.model_changed` 的可选 `service_tier` 字段同步，速度单改用 `effective: "next_turn"`，通过图标与悬停提示同步档位。旧事件没有这个字段时保留本地原值。新增字段进入 OpenAPI 和分发契约测试。
 
 速度单改示例
 

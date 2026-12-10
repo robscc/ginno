@@ -89,6 +89,8 @@ export interface AgentConfig {
   status: string;
 }
 
+export type ServiceTier = "follow" | "priority" | "ultrafast";
+
 export type ThinkingEffort = "auto" | "off" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 
 export type CodexMaxEffort = Extract<ThinkingEffort, "xhigh" | "max" | "ultra">;
@@ -101,6 +103,7 @@ export interface ProviderConfig {
   model_tags?: Record<string, ModelTag>;
   /** Model-specific options advertised by the runtime, excluding auto. */
   model_thinking_efforts?: Record<string, Exclude<ThinkingEffort, "auto">[]>;
+  model_service_tiers?: Record<string, ServiceTier[]>;
   enabled: boolean;
   protocol: "anthropic" | "openai" | "openai-compatible" | string;
   api_key: string;
@@ -215,6 +218,7 @@ export interface SessionMeta {
   /** 思考档位（thinking-effort-design §2）："auto"（缺省，跟随 provider 配置）
    *  或显式档位。运行中换档 = PATCH 热切（下一 superstep 生效）。 */
   thinking_effort?: ThinkingEffort;
+  service_tier?: ServiceTier;
   created: number;
   updated: number;
   // Context folder mounts (docs/context-folders-design.md): library ids +
