@@ -159,10 +159,11 @@ def _resolve_provider_model(req: CreateSessionRequest) -> tuple[str, str, str | 
 
 def _resolve_thinking_effort(
     req: CreateSessionRequest, model: str | None = None, *, cfg: dict | None = None,
+    strict: bool = True,
 ) -> str:
     """创建时档位解析链(§9 P1):显式请求 > agent 默认 > auto。"""
     if req.thinking_effort is not None:
-        return resolve_model_effort(cfg, model, req.thinking_effort, strict=True) or "auto"
+        return resolve_model_effort(cfg, model, req.thinking_effort, strict=strict) or "auto"
     agent = _agent_lookup(req.agent_id)
     return resolve_model_effort(cfg, model, agent.thinking_effort if agent else None) or "auto"
 
@@ -219,6 +220,7 @@ async def create_session(req: CreateSessionRequest) -> dict:
 
 async def _create_session(
     req: CreateSessionRequest, *, exec_mount: dict | None = None, exec_session_id: str | None = None,
+    inherit_thinking_effort: bool = False,
 ) -> dict:
     _validate_env_keys(req.env_passthrough)
     refs = session_mcp.validate_servers(req.mcp_servers)
@@ -241,7 +243,7 @@ async def _create_session(
         raise HTTPException(422, detail={"ok": False, "code": "service_tier_not_supported"})
     tier = req.service_tier or "follow"
     try:
-        effort_stored = _resolve_thinking_effort(req, model_name, cfg=cfg)
+        effort_stored = _resolve_thinking_effort(req, model_name, cfg=cfg, strict=not inherit_thinking_effort)
     except ValueError as e:
         return {"error": str(e), "ok": False}
     effort = None if effort_stored == "auto" else effort_stored
