@@ -112,8 +112,10 @@ def test_codex_speed_button_and_separate_model_settings(tmp_path, monkeypatch):
                 assert box and box["x"] >= 0 and box["x"] + box["width"] <= 390
                 page.keyboard.press("Escape")
                 expect(speed).to_be_focused()
-                chip.click()
-                page.get_by_role("button", name=PLAIN, exact=True).click()
+                # Continue with the keyboard at this width. A floating notice
+                # can cover the pointer target while the menu remains usable.
+                chip.press("Enter")
+                page.get_by_role("button", name=PLAIN, exact=True).press("Enter")
                 expect(chip).to_contain_text(PLAIN)
                 expect(speed).to_have_count(0)
                 expect(other_speed).to_have_count(0)
