@@ -114,3 +114,25 @@ describe("handle() usage：turn-meta 按事件 sid 累加（不受 active 守卫
     expect(ctx.onUsageChange).toHaveBeenCalledTimes(1);
   });
 });
+describe("turn-meta 主指标是回合末上下文", () => {
+  it("同一回合两次调用：↑ 取最近一次调用的输入（替换），累计输入与调用次数才叠加", () => {
+    const ctx = makeCtx();
+    seedLive(ctx, "s-ctx", "live-ctx");
+    const frame = (input: number, output: number) => ({
+      event: "usage",
+      sid: "s-ctx",
+      turn: { input_tokens: input, output_tokens: output, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      session: {},
+    });
+    handle(ctx, "s-ctx", frame(200_000, 100) as never);
+    handle(ctx, "s-ctx", frame(210_000, 50) as never);
+    const block = (ctx.storeRef.current as Record<string, Row[]>)["s-ctx"][0].blocks[0] as MetaBlock & {
+      contextTokens?: number;
+      calls?: number;
+    };
+    expect(block.contextTokens).toBe(210_000); // 不是 410_000
+    expect(block.inputTokens).toBe(410_000);
+    expect(block.calls).toBe(2);
+    expect(block.outputTokens).toBe(150);
+  });
+});

@@ -337,6 +337,8 @@ async def emit_usage(ctx: StreamTurnCtx, usage: dict, *, context: dict | None = 
     session = eng._USAGE_BY_SESSION.setdefault(ctx.session_id, eng.empty_usage())
     eng.add_usage(session, usage)
     eng.add_usage(ctx._turn_usage, usage)
+    # 回合末上下文大小（turn-meta 主指标）：最近一次调用的完整提示词。
+    ctx._turn_usage["last_input_tokens"] = int(usage.get("input_tokens") or 0)
     await ctx.safe_send(ctx.emit("usage", {
         "turn": usage,
         "session": dict(session),

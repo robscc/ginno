@@ -106,3 +106,81 @@ def test_context_ring_monotonic_within_turn(client, create_session, ws_conv):
     assert len(ctx_tokens) >= 2, f"usage={len(ctx_tokens)} err={errs[:1]!r} evs={event_names(events)}"
     assert ctx_tokens == sorted(ctx_tokens), f"context tokens not monotonic: {ctx_tokens}"
     assert ctx_tokens[-1] > 0, "final context must be positive"
+
+
+def test_turn_meta_context_is_not_the_cumulative_input(client, create_session, ws_conv):
+    """「↑」主指标 = 回合末上下文（末次调用的完整提示词），不是各次调用输入的
+    累加。2026-12-12 用户反馈：21 万上下文调 5 次的回合显示「输入 107 万」——
+    算术没错但语义不是上下文，也不反映 92% 是缓存命中。"""
+    from ginno_runtime.testing.fake_model import script, script_tool_call
+
+    calls = [
+        {"input_tokens": 211_593, "output_tokens": 1_304, "total_tokens": 212_897,
+         "input_token_details": {"cache_read": 131_072}},
+        {"input_tokens": 214_070, "output_tokens": 274, "total_tokens": 214_344,
+         "input_token_details": {"cache_read": 211_584}, "output_token_details": {"reasoning": 55}},
+        {"input_tokens": 215_951, "output_tokens": 695, "total_tokens": 216_646,
+         "input_token_details": {"cache_read": 214_528}, "output_token_details": {"reasoning": 694}},
+    ]
+    sid = create_session(
+        [
+            script(tool_calls=[script_tool_call("glob_files", {"pattern": "zzz-none-*.zzz"}, "c1")], usage=calls[0]),
+            script(tool_calls=[script_tool_call("glob_files", {"pattern": "zzz-none-*.zzz"}, "c2")], usage=calls[1]),
+            script(text="done", usage=calls[2]),
+        ]
+    )
+    with ws_conv(sid) as conv:
+        conv.invoke("three calls please")
+        events = conv.recv_until("message.end", "error")
+    assert not [e for e in events if e.get("event") == "error"]
+
+    meta = [e for e in events if e.get("event") == "message.end"][0]["meta"]
+    assert meta["input_tokens"] == sum(c["input_tokens"] for c in calls)  # 累计输入不变
+    assert meta["context_tokens"] == 215_951  # 末次调用的输入
+    assert meta["calls"] == 3
+    assert meta["cache_read_tokens"] == 131_072 + 211_584 + 214_528
+    assert meta["reasoning_tokens"] == 55 + 694
+
+    rec = json.loads((paths.session_files_dir("default", sid) / "turns.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    for key in ("context_tokens", "calls", "cache_read_tokens", "reasoning_tokens"):
+        assert rec[key] == meta[key]
+
+    (blocks,) = [
+        b
+        for m in client.get(f"/api/sessions/{sid}/history").json()["messages"]
+        for b in (m.get("blocks") or [])
+        if isinstance(b, dict) and b.get("kind") == "turn_meta"
+    ]
+    assert blocks["contextTokens"] == 215_951 and blocks["inputTokens"] == meta["input_tokens"]
+    assert blocks["calls"] == 3 and blocks["cacheReadTokens"] == meta["cache_read_tokens"]
+    assert blocks["reasoningTokens"] == meta["reasoning_tokens"]
+
+
+def test_turn_meta_single_call_context_equals_input(client, create_session, ws_conv):
+    sid = create_session([script(text="one shot", usage={"input_tokens": 120, "output_tokens": 35, "total_tokens": 155})])
+    with ws_conv(sid) as conv:
+        conv.invoke("go")
+        conv.recv_until("message.end", "error")
+    meta = json.loads((paths.session_files_dir("default", sid) / "turns.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert meta["context_tokens"] == 120 and meta["input_tokens"] == 120 and meta["calls"] == 1
+
+
+def test_turn_meta_old_record_without_context_projects_without_context(client, create_session, ws_conv):
+    """本次改动之前写的 turns.jsonl 只有累计输入：投影不伪造上下文大小
+    （contextTokens 缺席，前端按「只有累计值」显示）。"""
+    sid = create_session([script(text="ok", usage={"input_tokens": 300, "output_tokens": 10, "total_tokens": 310})])
+    with ws_conv(sid) as conv:
+        conv.invoke("go")
+        conv.recv_until("message.end", "error")
+    tf = paths.session_files_dir("default", sid) / "turns.jsonl"
+    rec = json.loads(tf.read_text(encoding="utf-8").splitlines()[-1])
+    old = {k: v for k, v in rec.items() if k not in ("context_tokens", "calls", "cache_read_tokens", "reasoning_tokens")}
+    tf.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    (block,) = [
+        b
+        for m in client.get(f"/api/sessions/{sid}/history").json()["messages"]
+        for b in (m.get("blocks") or [])
+        if isinstance(b, dict) and b.get("kind") == "turn_meta"
+    ]
+    assert block["inputTokens"] == 300
+    assert "contextTokens" not in block and "calls" not in block, block

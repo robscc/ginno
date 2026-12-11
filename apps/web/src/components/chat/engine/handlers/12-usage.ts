@@ -6,6 +6,7 @@ import type { ServerEvent } from "./types";
 import type { Block } from "@/components/chat/blocks";
 import type { ContextState, SessionUsage } from "@/lib/types";
 import { upsertTurnMeta } from "../liveBubble";
+import { usagePatch } from "@/components/chat/turnMetaStats";
 
 export function onUsage(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // Per-call usage (D2) → TopBar via callback. We forward the TURN
@@ -36,10 +37,9 @@ export function onUsage(ctx: EngineCtx, sid: string, ev: ServerEvent) {
         .find((m) => m.id === _lid)
         ?.blocks.find((b) => b.kind === "turn_meta")
     ) as Extract<Block, { kind: "turn_meta" }> | undefined;
-    upsertTurnMeta(ctx, sid, {
-      inputTokens: (_cur?.inputTokens ?? 0) + (t.input_tokens ?? 0),
-      outputTokens: (_cur?.outputTokens ?? 0) + (t.output_tokens ?? 0),
-    });
+    // 主指标 contextTokens 取最近一次调用的完整提示词（= 当时的上下文）；
+    // inputTokens 仍按调用累加（累计输入，进点开明细）。换算见 turnMetaStats。
+    upsertTurnMeta(ctx, sid, usagePatch(_cur, t));
     // TopBar 全局圆环/增量是全局单值，只给当前活跃会话（防多会话混用，
     // P0 2026-11-07）——这一路才需要 active 守卫。
     if (sid === active) {

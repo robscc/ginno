@@ -1012,12 +1012,25 @@ def _messages_to_ui(
                 if isinstance(resolved, list) and resolved:
                     acc = [block for block in acc if block.get("kind") != "sources"]
                     acc.append({"kind": "sources", "items": _resolve_source_items(resolved, ref_map)})
+                # 2026-12-12 起新增：contextTokens 是回合末上下文（主指标），
+                # inputTokens 保持为累计输入。老 turns.jsonl 没有这些键——
+                # 缺席的键不下发（不发 null），前端按「只有累计值」显示。
                 acc.append(
                     {
                         "kind": "turn_meta",
-                        "elapsedS": _tm.get("elapsed_s"),
-                        "inputTokens": _tm.get("input_tokens"),
-                        "outputTokens": _tm.get("output_tokens"),
+                        **{
+                            k: v
+                            for k, v in (
+                                ("elapsedS", _tm.get("elapsed_s")),
+                                ("inputTokens", _tm.get("input_tokens")),
+                                ("outputTokens", _tm.get("output_tokens")),
+                                ("contextTokens", _tm.get("context_tokens")),
+                                ("calls", _tm.get("calls")),
+                                ("cacheReadTokens", _tm.get("cache_read_tokens")),
+                                ("reasoningTokens", _tm.get("reasoning_tokens")),
+                            )
+                            if v is not None
+                        },
                     }
                 )
             bubble = {"id": acc_id, "role": "assistant", "agentId": acc_agent or agent_id, "blocks": acc}
