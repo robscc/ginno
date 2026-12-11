@@ -401,6 +401,7 @@ async def _run_stream(
     origin: str = "interactive",
     *,
     use_code_mode_preference: bool = False,
+    use_tool_disclosure: bool = False,
 ) -> TurnOutcome:
     """Append a HumanMessage and stream the agent loop until end or interrupt.
 
@@ -864,6 +865,9 @@ async def _run_stream(
         # Only the accepted interactive invoke carries a snapshot. Every new
         # turn clears the previous one. Resume and retry keep the checkpoint.
         "turn_service_tier": _conf.get("turn_service_tier"),
+        # Loaded names stay in the session checkpoint for the shared cache prefix.
+        # The interactive entry controls whether this turn may use them.
+        "tool_disclosure_enabled": use_tool_disclosure and context_settings().get("tool_disclosure") == "auto",
         "attached_files": attached,
         # Always present (even []) so the channel resets per turn — mentions
         # must not leak into the next turn (same last-value-wins semantics as

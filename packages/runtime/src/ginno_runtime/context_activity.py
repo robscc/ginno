@@ -86,7 +86,7 @@ def _read(file: Path) -> list[dict]:
         return [
             row for row in rows[-LIMIT:]
             if isinstance(row, dict) and isinstance(row.get("id"), str)
-            and row.get("kind") in ("tool_cleanup", "folder_rules", "memory", "compaction", "role_tools", "mcp_tools")
+            and row.get("kind") in ("tool_cleanup", "folder_rules", "memory", "compaction", "role_tools", "mcp_tools", "tool_disclosure")
         ]
     except (OSError, ValueError):
         return []

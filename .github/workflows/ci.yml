@@ -393,6 +393,7 @@ jobs:
           tests/e2e/test_packaged_ui_workflow_run_confirmation.py
           tests/e2e/test_packaged_ui_mcp_app_preview.py
           tests/e2e/test_packaged_ui_service_tier.py
+          tests/e2e/test_packaged_ui_tool_disclosure.py
           tests/e2e/test_packaged_ui_delegated_chat*.py -q
 
       - name: Run file preview playback regression (source sidecar)

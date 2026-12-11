@@ -309,6 +309,7 @@ class GeneralSettingsPatch(TypedDict, total=False):
     subagent_max_concurrent: Annotated[int, Field(ge=1, le=16)]
     log_retention_days: Annotated[int, Field(ge=0, le=90)]
     rtk_enabled: bool
+    tool_disclosure: Literal["full", "auto"]
     restart_recovery: Literal["notify", "auto", "off"]
     notifications: dict
     floating: dict
@@ -321,6 +322,7 @@ _GENERAL_PREFERENCE_PATHS = {
     "subagent_max_concurrent": ("subagent", "max_concurrent"),
     "log_retention_days": ("context", "log_retention_days"),
     "rtk_enabled": ("rtk", "enabled"),
+    "tool_disclosure": ("context", "tool_disclosure"),
     "restart_recovery": ("devswap", "lastwords", "mode"),
 }
 

@@ -61,6 +61,8 @@
       "mermaidHelp": "开启后，回答里的 mermaid 代码块（流程图 / 时序图 / 状态机 / ER 图等）直接渲染为图形，可复制为图片、下载 SVG、放大查看；关闭则始终显示源码。图形只影响显示，会话数据里保存的始终是原始源码。",
       "privileged": "特权模式（跳过全部权限确认，允许任意命令）",
       "privilegedHelp": "开启后 Agent 调用任何工具都无需询问，权限策略也无法拦截（包括 Bash/Write 等危险操作）。默认开启；关闭后按权限策略询问/拦截。注意：你的 PreToolUse 钩子仍会执行（钩子是自定义规则，始终生效）。",
+      "toolDisclosureLabel": "按需加载工具定义",
+      "toolDisclosureHelp": "本地聊天的工具目录较大时先检索所需定义。从下一条消息生效。",
       "rtkLabel": "压缩终端输出（rtk）",
       "rtkHelp": "安装 rtk CLI 后，可压缩 git status、pytest 等受支持命令的输出。",
       "subLabel": "子代理并发上限",

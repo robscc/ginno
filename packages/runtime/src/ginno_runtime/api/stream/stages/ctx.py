@@ -88,6 +88,7 @@ class StreamTurnCtx:
     _emitted_tool_args: set[str]
     _emitted_tool_inputs: set[str]
     turn_text: list[str]
+    tool_disclosure_at: float = 0
 
     # ---- io plumbing (streamio 工厂创建) ---------------------------------- #
     emit: Callable[..., str]

@@ -9,6 +9,7 @@ from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
 from .service_tier import TurnServiceTier
+from .tool_disclosure import DisclosureState
 
 
 class AgentState(TypedDict):
@@ -30,6 +31,8 @@ class AgentState(TypedDict):
     code_mode_batch: dict | None
     code_mode_turn_enabled: NotRequired[bool]
     turn_service_tier: NotRequired[TurnServiceTier | None]
+    tool_disclosure_enabled: NotRequired[bool]
+    tool_disclosure: NotRequired[DisclosureState]
     # Files attached to the current turn (uploaded or path-referenced). Each
     # item: {id, name, path, kind, schema?}. Injected into the system prompt
     # and surfaced as file blocks in the UI history.

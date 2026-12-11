@@ -1,4 +1,4 @@
-import { mergeContextActivity } from "@/lib/contextActivity";
+import { mergeContextActivity, updateToolDisclosure } from "@/lib/contextActivity";
 import { getSessionHistoryPage, type HistoryPage, type HistoryResult, type HistoryTarget } from "@/lib/api/sessions";
 import type { Block } from "../blocks/types";
 import type { ChatMsg } from "../streamCore";
@@ -86,6 +86,7 @@ export function readHistory(
     if (signal?.aborted || ctx.historyRef.current.get(sid) !== state) return null;
     validateHistory(response, action, prior);
     mergeContextActivity(sid, response.context_activity);
+    updateToolDisclosure(sid, response.tool_disclosure);
     const page = response.page;
     if (page.mode === "locate") return page.target;
     const existing = ctx.storeRef.current[sid] ?? [];

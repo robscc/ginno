@@ -455,6 +455,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                             mention_context=_plan.mention_ctx,
                             skill_name=_plan.skill_name,
                             use_code_mode_preference=True,
+                            use_tool_disclosure=True,
                         )
                 # The turn may have created/resumed a goal (goal
                 # tools) — (re)arm the continuation driver now that

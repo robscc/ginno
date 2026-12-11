@@ -496,6 +496,8 @@ class _LiveServer:
         # 到 StructuredTool.metadata —— 前端/UI 侧由此得知「这个工具带交互
         # UI」；无 ui 块的工具 metadata 只带 server 名（消费方按缺失降级）。
         metadata: dict[str, Any] = {"mcp_server": server_name}
+        if hasattr(mcp_tool, "model_dump"):
+            metadata.update(mcp_tool_name=tool_name, mcp_catalog_version=_catalog_version(self, mcp_tool))
         if ui is not None:
             metadata["mcp_ui"] = ui
 
@@ -508,6 +510,45 @@ class _LiveServer:
             metadata=metadata,
             response_format="content_and_artifact" if has_app else "content",
         )
+
+
+def _catalog_version(live: _LiveServer, tool: Any) -> str:
+    from hashlib import sha256
+
+    from .background import _identity
+
+    descriptor = json.dumps(tool.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+    return sha256((_identity(live.config) + descriptor).encode()).hexdigest()
+
+
+def current_disclosed_tools(tools: list[StructuredTool], session_id: str) -> list[StructuredTool]:
+    """Resolve graph-owned wrappers against current MCP catalogs without new RPCs."""
+    from .session import scope_of
+
+    raw_catalogs: dict[tuple[str, bool], tuple[_LiveServer | None, dict]] = {}
+    available = []
+    for tool in tools:
+        metadata = tool.metadata or {}
+        version = metadata.get("mcp_catalog_version")
+        if not version:
+            available.append(tool)
+            continue
+        server = metadata["mcp_server"]
+        scoped = tool.name.startswith(mcp_naming.SESSION_TOOL_PREFIX)
+        key = (server, scoped)
+        if key not in raw_catalogs:
+            if scoped:
+                scope = scope_of(session_id)
+                live = scope.live.get(server) if scope else None
+            else:
+                live = _resolve_live(server)
+            active = {item.name: item for item in live._active_tools()} if live and live.session is not None else {}
+            raw_catalogs[key] = live, active
+        live, active = raw_catalogs[key]
+        raw = active.get(metadata["mcp_tool_name"])
+        if raw is not None and live is not None and live._tool_name(raw.name) == tool.name:
+            available.append(tool if _catalog_version(live, raw) == version else live._wrap_tool(raw))
+    return available
 
 
 def _tool_detail(mcp_tool: Any, server_name: str = "") -> dict[str, Any]:

@@ -243,7 +243,8 @@ def _setup_stream(ctx: StreamTurnCtx) -> None:
             stream_mode=["messages", "updates", "custom"],
         )
     else:
-        durability = {"durability": "sync"} if ctx._cfg_conf.get("_code_mode_switch") else {}
+        durable = ctx._cfg_conf.get("_code_mode_switch") or (ctx.input_state or {}).get("tool_disclosure_enabled")
+        durability = {"durability": "sync"} if durable else {}
         ctx.stream = ctx.graph.astream(
             ctx.input_state, config=ctx.config,
             stream_mode=["messages", "updates", "custom"],

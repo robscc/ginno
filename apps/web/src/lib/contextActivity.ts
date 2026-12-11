@@ -5,7 +5,8 @@ import type { ContextChange } from "./types";
 
 export type ContextActivity = {
   id: string;
-  kind: "tool_cleanup" | "folder_rules" | "memory" | "compaction" | "role_tools" | "mcp_tools";
+  kind: "tool_cleanup" | "folder_rules" | "memory" | "compaction" | "role_tools" | "mcp_tools" | "tool_disclosure";
+  mode?: ToolDisclosureStatus["mode"];
   at?: number;
   count?: number;
   previous_count?: number | null;
@@ -15,9 +16,18 @@ export type ContextActivity = {
   detail?: string;
 };
 
-type State = { records: ContextActivity[]; seen: string[] };
+export type ToolDisclosureStatus = {
+  mode: "full" | "deferred";
+  available: number;
+  bound: number;
+  loaded: { name: string; source: string }[];
+  turn_id: string;
+  updated_at: number;
+};
+
+type State = { records: ContextActivity[]; seen: string[]; toolDisclosure?: ToolDisclosureStatus };
 const LIMIT = 50;
-const KINDS = new Set<ContextActivity["kind"]>(["tool_cleanup", "folder_rules", "memory", "compaction", "role_tools", "mcp_tools"]);
+const KINDS = new Set<ContextActivity["kind"]>(["tool_cleanup", "folder_rules", "memory", "compaction", "role_tools", "mcp_tools", "tool_disclosure"]);
 const EMPTY: State = { records: [], seen: [] };
 const states = new Map<string, State>();
 const listeners = new Map<string, Set<() => void>>();
@@ -54,6 +64,16 @@ export function mergeContextActivity(sid: string, entries: readonly ContextActiv
   if (next.length !== state.records.length || next.some((row, i) => row !== state.records[i])) {
     update(sid, { ...state, records: next });
   }
+}
+
+export function updateToolDisclosure(sid: string, status: ToolDisclosureStatus | undefined) {
+  if (!status || !["full", "deferred"].includes(status.mode) || !Number.isFinite(status.updated_at)
+      || !Number.isSafeInteger(status.available) || !Number.isSafeInteger(status.bound)
+      || status.available < 0 || status.bound < 0 || status.bound > status.available
+      || !Array.isArray(status.loaded)) return;
+  const state = states.get(sid) ?? { ...EMPTY, seen: readSeen(sid) };
+  if (state.toolDisclosure && state.toolDisclosure.updated_at >= status.updated_at) return;
+  update(sid, { ...state, toolDisclosure: status });
 }
 
 export function markContextActivityRead(sid: string, records: readonly ContextActivity[]) {
@@ -116,6 +136,7 @@ export function recordCompactionReceipt(sid: string, ev: Frame): boolean {
 
 /** Route the new side channel and tolerate frames sent before it existed. */
 export function recordContextFrame(sid: string, ev: Frame): LocalizedChange[] {
+  updateToolDisclosure(sid, ev.tool_disclosure as ToolDisclosureStatus | undefined);
   const activity = ev.activity as ContextActivity[] | undefined;
   const incoming = Array.isArray(ev.changes) ? ev.changes as LocalizedChange[] : [];
   const hasActivity = Array.isArray(activity);

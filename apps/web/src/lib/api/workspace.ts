@@ -530,6 +530,7 @@ export interface GeneralSettingsPatch {
   subagent_max_concurrent?: number;
   log_retention_days?: number;
   rtk_enabled?: boolean;
+  tool_disclosure?: "full" | "auto";
   restart_recovery?: RestartRecovery;
   notifications?: Record<string, unknown>;
   floating?: Record<string, unknown>;
