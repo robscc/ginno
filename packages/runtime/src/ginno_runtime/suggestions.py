@@ -108,6 +108,23 @@ def _context_suggestion(meta: dict) -> dict | None:
     }
 
 
+def _apply_breaker(session_id: str, found: list[dict]) -> list[dict]:
+    """When auto-compaction is paused, say so next to the context-overflow hint."""
+    from .compaction import breaker_state
+
+    state = breaker_state(session_id) if any(s.get("id") == "failure.context_length" for s in found) else None
+    if state is None:
+        return found
+    reason = "摘要连续失败" if state["reason"] in ("failed", "empty") else "压缩后上下文仍高于阈值"
+    for s in found:
+        if s.get("id") == "failure.context_length":
+            s["detail"] = (
+                f"上下文超限，且自动压缩已暂停（{state['failures']} 次{reason}）。"
+                "可手动压缩一次，或新建会话继续。"
+            )
+    return found
+
+
 def suggestions_for(session_id: str) -> dict:
     found = _find_meta(session_id)
     if not found:
@@ -124,4 +141,5 @@ def suggestions_for(session_id: str) -> dict:
         )
         if s
     ]
+    out = _apply_breaker(session_id, out)
     return {"ok": True, "suggestions": out[:_MAX_SUGGESTIONS]}

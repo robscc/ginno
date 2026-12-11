@@ -5,7 +5,9 @@ import type { ContextChange } from "./types";
 
 export type ContextActivity = {
   id: string;
-  kind: "tool_cleanup" | "folder_rules" | "memory" | "compaction" | "role_tools" | "mcp_tools" | "tool_disclosure";
+  kind: "tool_cleanup" | "folder_rules" | "memory" | "compaction" | "compaction_paused" | "role_tools" | "mcp_tools" | "tool_disclosure";
+  /** compaction_paused 的原因：failed/empty（摘要失败）或 ineffective（压不下来）。 */
+  reason?: "failed" | "empty" | "ineffective";
   mode?: ToolDisclosureStatus["mode"];
   at?: number;
   count?: number;
@@ -27,7 +29,7 @@ export type ToolDisclosureStatus = {
 
 type State = { records: ContextActivity[]; seen: string[]; toolDisclosure?: ToolDisclosureStatus };
 const LIMIT = 50;
-const KINDS = new Set<ContextActivity["kind"]>(["tool_cleanup", "folder_rules", "memory", "compaction", "role_tools", "mcp_tools", "tool_disclosure"]);
+const KINDS = new Set<ContextActivity["kind"]>(["tool_cleanup", "folder_rules", "memory", "compaction", "compaction_paused", "role_tools", "mcp_tools", "tool_disclosure"]);
 const EMPTY: State = { records: [], seen: [] };
 const states = new Map<string, State>();
 const listeners = new Map<string, Set<() => void>>();
