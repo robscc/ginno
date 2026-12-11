@@ -5,6 +5,7 @@
 
 import { applyBlock, mid, newTurnId, type ChatMsg } from "../streamCore";
 import type { EngineCtx } from "./ctx";
+import type { TurnMetaTokens } from "@/components/chat/turnMetaStats";
 import { decideTurnAdoption, mismatchReportBudget } from "@/lib/streamTurnGuard";
 
 // Delivery confirmed (the server started or finished the turn) → clear the
@@ -72,7 +73,7 @@ export function ensureLive(ctx: EngineCtx, sid: string, evTurn?: string): string
 export function upsertTurnMeta(
   ctx: EngineCtx,
   sid: string,
-  patch: Partial<{ elapsedS: number; t0Ms: number; inputTokens: number; outputTokens: number }>,
+  patch: Partial<{ elapsedS: number; t0Ms: number }> & TurnMetaTokens,
   opts: { finalize?: boolean } = {},
 ) {
   const id = ctx.liveBySessionRef.current[sid];
@@ -83,7 +84,7 @@ export function upsertTurnMeta(
     const i = blocks.findIndex((b) => b.kind === "turn_meta");
     const base =
       i >= 0
-        ? (blocks[i] as { kind: "turn_meta"; elapsedS?: number; t0Ms?: number; inputTokens?: number; outputTokens?: number })
+        ? (blocks[i] as { kind: "turn_meta"; elapsedS?: number; t0Ms?: number } & TurnMetaTokens)
         : { kind: "turn_meta" as const, t0Ms: Date.now() };
     const next = { ...base, ...patch };
     if (opts.finalize) delete next.t0Ms;

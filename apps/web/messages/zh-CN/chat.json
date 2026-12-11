@@ -976,6 +976,12 @@
       "close": "关闭 (Esc)"
     },
     "turnMeta": {
+      "detailContext": "上下文",
+      "detailCalls": "调用 {n} 次",
+      "detailTotalIn": "累计输入",
+      "detailCacheHit": "缓存命中 {p}%",
+      "detailFreshIn": "新增处理",
+      "detailReasoning": "推理 {p}%",
       "detailIn": "输入",
       "detailOut": "输出",
       "detailElapsed": "耗时"

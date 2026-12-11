@@ -25,7 +25,7 @@ todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"elapsed_s":"<n>","input_tokens":"<n>","message_id":"repl-ai","output_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":""}
+message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"repl-ai","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":""}
 
 === scenario: multi_chunk ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
@@ -36,7 +36,7 @@ todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"elapsed_s":"<n>","input_tokens":"<n>","message_id":"fake_golden_stream","output_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"Golden chunk stream!"}
+message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"fake_golden_stream","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"Golden chunk stream!"}
 
 === scenario: plain_text ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
@@ -45,7 +45,7 @@ todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id1>","output_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"你好,Ginno!这是一条纯文本回复。"}
+message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id1>","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"你好,Ginno!这是一条纯文本回复。"}
 
 === scenario: tool_call_bash ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
@@ -59,4 +59,4 @@ todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id2>","output_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"命令已执行,输出如上。"}
+message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id2>","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"命令已执行,输出如上。"}

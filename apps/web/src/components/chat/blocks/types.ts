@@ -92,7 +92,8 @@ export type Block =
   // usage 聚合，message.end 的 payload.meta 定格后转成同款 block。
   // t0Ms 仅 live 阶段存在（组件据此每秒自跳）；定格/投影版带 elapsedS。
   | { kind: "turn_meta"; elapsedS?: number; t0Ms?: number;
-      inputTokens?: number; outputTokens?: number }
+      inputTokens?: number; outputTokens?: number; contextTokens?: number; calls?: number;
+      cacheReadTokens?: number; cacheCreationTokens?: number; reasoningTokens?: number }
   // Successful dev-swap receipt in the initiating session (live only).
   | { kind: "devswap_result"; runId: string; elapsedS?: number | null }
   // ---- LLM 请求级可观测（T3：llm.request / llm.response 事件对）----

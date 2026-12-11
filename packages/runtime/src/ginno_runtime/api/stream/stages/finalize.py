@@ -223,6 +223,13 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             "elapsed_s": round(eng.time.monotonic() - ctx._mods_t0, 1),
             "input_tokens": ctx._turn_usage["input_tokens"],
             "output_tokens": ctx._turn_usage["output_tokens"],
+            # 明细（2026-12-12）：input_tokens 是各次调用完整提示词的累计
+            # （上下文 × 调用次数），不是上下文大小——主指标另记
+            # context_tokens。老记录没有这四个键，前端按「只有累计值」显示。
+            "context_tokens": ctx._turn_usage.get("last_input_tokens", 0),
+            "calls": int(ctx._turn_usage.get("calls", 0)),
+            "cache_read_tokens": ctx._turn_usage["cache_read_tokens"],
+            "reasoning_tokens": ctx._turn_usage["reasoning_tokens"],
             "ts": int(eng.time.time()),
         }
         if _sources:

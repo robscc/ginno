@@ -18,6 +18,7 @@ import { isWatching, replyMerge } from "../notifyOut";
 import { notifyNative } from "@/lib/desktop";
 import { shouldNotify } from "@/lib/notifyHub";
 import { recordContextFrame } from "@/lib/contextActivity";
+import { endMetaPatch } from "@/components/chat/turnMetaStats";
 import { onContextCompacting } from "./11-context";
 
 export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
@@ -132,8 +133,7 @@ export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
           sid,
           {
             elapsedS: meta.elapsed_s,
-            ...(typeof meta.input_tokens === "number" ? { inputTokens: meta.input_tokens } : {}),
-            ...(typeof meta.output_tokens === "number" ? { outputTokens: meta.output_tokens } : {}),
+            ...endMetaPatch(meta as Record<string, unknown>),
           },
           { finalize: true },
         );

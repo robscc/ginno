@@ -976,6 +976,12 @@
       "close": "Close (Esc)"
     },
     "turnMeta": {
+      "detailContext": "Context",
+      "detailCalls": "{n} calls",
+      "detailTotalIn": "Total input",
+      "detailCacheHit": "{p}% cache hits",
+      "detailFreshIn": "Newly processed",
+      "detailReasoning": "{p}% reasoning",
       "detailIn": "Input",
       "detailOut": "Output",
       "detailElapsed": "Elapsed"
