@@ -524,6 +524,55 @@ def test_fork_endpoint_copies_session(client, patch_build_model):
     assert client.post("/api/sessions/nosuch/fork").json()["error"] == "not_found"
 
 
+@pytest.mark.parametrize("source_state", ["live", "cold", "disabled", "lower_cap"])
+def test_fork_copies_history_with_a_compatible_model_and_effort(client, patch_build_model, source_state):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from ginno_runtime import providers
+    from ginno_runtime.session_meta import _find_meta
+
+    ordinary = {"id": "ordinary", "enabled": True, "protocol": "anthropic", "models": ["fixture/flash"],
+                "default_model": "fixture/flash"}
+    model = "codex/fixture-sol"
+    tagged = {"id": "tagged", "enabled": True, "protocol": "openai-responses", "models": [model],
+              "default_model": model, "model_tags": {model: {"tag": "codex", "max_effort": "ultra"}}}
+    providers.save_configs([ordinary, tagged], "ordinary")
+    patch_build_model(script(text="Unused: copy uses the stored conversation"))
+    assert "Unsupported thinking effort" in _post_session(client, thinking_effort="ultra").json()["error"]
+    source = _post_session(client, provider="tagged", model=model, thinking_effort="ultra").json()
+    assert source["ok"], source
+    assert source["thinking_effort"] == "ultra"
+    sid = source["id"]
+    graph = server._SESSIONS[sid]["graph"]
+    client.portal.call(graph.aupdate_state, {"configurable": {"thread_id": sid}}, {"messages": [
+        HumanMessage(content="Keep this question in the copy", id="fork-source-question"),
+        AIMessage(content="Keep this answer in the copy", id="fork-source-answer"),
+    ]}, "agent")
+    expected = ("tagged", model, "ultra")
+    if source_state == "cold":
+        server._SESSIONS.pop(sid)
+    elif source_state == "disabled":
+        providers.save_configs([ordinary, {**tagged, "enabled": False}], "ordinary")
+        expected = ("ordinary", "fixture/flash", "auto")
+    elif source_state == "lower_cap":
+        providers.save_configs([ordinary, {**tagged, "model_tags": {model: {"tag": "codex", "max_effort": "max"}}}], "ordinary")
+        expected = ("tagged", model, "auto")
+
+    result = client.post(f"/api/sessions/{sid}/fork").json()
+    assert result["ok"], result
+    assert result["copied"] == 2
+    child = result["new_id"]
+    copied = client.get(f"/api/sessions/{child}").json()
+    assert (copied["provider"], copied["model"], copied["thinking_effort"]) == expected
+    history = client.get(f"/api/sessions/{child}/history").json()["messages"]
+    blocks = [block.get("text") for row in history for block in row["blocks"] if block["kind"] == "text"]
+    assert "Keep this question in the copy" in blocks
+    assert "Keep this answer in the copy" in blocks
+    meta, _ = _find_meta(sid)
+    assert (meta["provider"], meta["model"], meta["thinking_effort"]) == ("tagged", model, "ultra")
+    assert client.post(f"/api/sessions/{sid}/fork").json() == {"ok": True, "new_id": child, "existing": True}
+
+
 def test_saved_codex_effort_by_config_and_switch_reset(client, monkeypatch):
     from ginno_runtime import providers, server_shared as shared
     from ginno_runtime.api import sessions

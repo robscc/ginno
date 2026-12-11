@@ -50,6 +50,8 @@ def _session(sid: str, graph) -> dict:
         "project_slug": SLUG,
         "workspace": "/tmp",
         "agent_id": "dev",
+        # The capture graph represents a session already built with the default.
+        "code_mode_enabled": True,
         "graph": graph,
         "context_dirs": [],
         "primary_path": "",

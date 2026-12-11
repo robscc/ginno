@@ -303,6 +303,17 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
             return {"ok": True, "new_id": str(existing), "existing": True}
 
     from ..api.sessions.crud import CreateSessionRequest, _create_session
+    from ..providers import load_providers
+    from ..service_tier import local_chat
+    from ..session_meta import resolve_session_model
+
+    # A local chat's model and connection form one binding. If the source
+    # connection is gone, let the destination choose its own default model.
+    provider = model = None
+    if local_chat(meta):
+        source_provider, source_model = resolve_session_model(sid, session)
+        if source_model and (load_providers().get(source_provider) or {}).get("enabled"):
+            provider, model = source_provider, source_model
 
     channel = str(meta.get("channel") or "")
     is_channel = meta.get("type") == "channel"
@@ -319,12 +330,11 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
             workspace="",
             agent_id=meta.get("agent_id") or session.get("agent_id") or None,
             title=fork_title,
-            # 思考档位随副本(thinking-effort-design §8):源会话显式选过档位
-            # 就带过去;auto 走 agent 默认链(provider/model 的 fork 语义不变,
-            # 仍由 agent 绑定解析)。
+            provider=provider,
+            model=model,
             thinking_effort=str(meta.get("thinking_effort") or "") or None,
         ),
-        fork_source=meta,
+        inherit_thinking_effort=True,
     )
     if new_meta.get("ok") is False or not new_meta.get("id"):
         return {"ok": False, "error": "create_failed"}

@@ -57,13 +57,14 @@ def test_tool_disclosure_in_context_activity_without_search_unread(tmp_path, mon
     }}}), encoding="utf-8")
     settings = harness._settings()
     monkeypatch.setattr(harness, "_settings", lambda: {**settings, "bypass_permissions": False, "permissions": {
-        "allow": [], "deny": [], "ask": [f"{TARGET}(*)"],
+        "allow": ["repl"], "deny": [], "ask": [f"{TARGET}(*)"],
     }})
     monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([
         {"tool_calls": [{"name": "tool_search", "args": {"query": TARGET}}]},
         {"tool_calls": [{"name": TARGET, "args": {"project": "fixture"}}]},
         {"content": "Fixture report ready."},
         {"tool_calls": [{"name": "tool_search", "args": {"query": "unmatched"}}]},
+        {"tool_calls": [{"name": "repl", "args": {"code": "6 * 7"}}]},
         {"content": "No matching fixture tool."},
     ]))
     port = harness._free_port()
@@ -111,9 +112,16 @@ def test_tool_disclosure_in_context_activity_without_search_unread(tmp_path, mon
                 composer.press("Enter")
                 expect(page.get_by_text("No matching fixture tool.", exact=True)).to_be_visible(timeout=15000)
                 expect(page.get_by_test_id("context-activity-unread")).to_have_count(0)
-                history = harness._api(port, "GET", f"/api/sessions/{sid}/history")
+                history_url = f"/api/sessions/{sid}/history"
+                page.wait_for_function("""async (url) => {
+                    const history = await fetch(url).then(response => response.json());
+                    return history.messages?.some(row => row.blocks.some(block => block.text === 'No matching fixture tool.'));
+                }""", arg=history_url)
+                history = harness._api(port, "GET", history_url)
                 assert [entry for entry in history["context_activity"] if entry["kind"] == "tool_disclosure"][0]["mode"] == "deferred"
                 assert history["tool_disclosure"]["loaded"] == [{"name": TARGET, "source": "catalog"}]
+                repl, = (block for row in history["messages"] for block in row["blocks"] if block.get("name") == "repl")
+                assert (repl["executionMode"], repl["content"]) == ("code_mode", "42")
                 page.reload()
                 expect(activity).to_be_visible()
                 activity.click()

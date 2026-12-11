@@ -22,10 +22,10 @@ from ... import paths
 from ... import providers as prov_mod
 from ... import server_shared as shared
 from ... import session_env
-from ... import settings_store
 from ...agents.memory import ensure_agent_memory
-from ...checkpointer import FileCheckpointer, checkpoint_code_mode, existing_checkpoint_path
+from ...checkpointer import FileCheckpointer
 from ...classifier.middlewares import build_middlewares
+from ...code_mode import contract as code_mode_contract
 from ...graph import build_all_tools, build_graph
 from ...lang import t
 from ...mcp import session as session_mcp
@@ -159,10 +159,11 @@ def _resolve_provider_model(req: CreateSessionRequest) -> tuple[str, str, str | 
 
 def _resolve_thinking_effort(
     req: CreateSessionRequest, model: str | None = None, *, cfg: dict | None = None,
+    strict: bool = True,
 ) -> str:
     """创建时档位解析链(§9 P1):显式请求 > agent 默认 > auto。"""
     if req.thinking_effort is not None:
-        return resolve_model_effort(cfg, model, req.thinking_effort, strict=True) or "auto"
+        return resolve_model_effort(cfg, model, req.thinking_effort, strict=strict) or "auto"
     agent = _agent_lookup(req.agent_id)
     return resolve_model_effort(cfg, model, agent.thinking_effort if agent else None) or "auto"
 
@@ -218,8 +219,8 @@ async def create_session(req: CreateSessionRequest) -> dict:
 
 
 async def _create_session(
-    req: CreateSessionRequest, *, fork_source: dict | None = None,
-    exec_mount: dict | None = None, exec_session_id: str | None = None,
+    req: CreateSessionRequest, *, exec_mount: dict | None = None, exec_session_id: str | None = None,
+    inherit_thinking_effort: bool = False,
 ) -> dict:
     _validate_env_keys(req.env_passthrough)
     refs = session_mcp.validate_servers(req.mcp_servers)
@@ -242,7 +243,7 @@ async def _create_session(
         raise HTTPException(422, detail={"ok": False, "code": "service_tier_not_supported"})
     tier = req.service_tier or "follow"
     try:
-        effort_stored = _resolve_thinking_effort(req, model_name, cfg=cfg)
+        effort_stored = _resolve_thinking_effort(req, model_name, cfg=cfg, strict=not inherit_thinking_effort)
     except ValueError as e:
         return {"error": str(e), "ok": False}
     effort = None if effort_stored == "auto" else effort_stored
@@ -258,27 +259,15 @@ async def _create_session(
     # 继承父会话（子不宽于父）；普通会话缺省 all（现状零变化）。
     from ...tool_policy import filter_mcp_tools, inherit
 
-    parent_meta, parent_slug = None, None
+    parent_meta = None
     if req.parent_session_id:
-        parent_meta, parent_slug = _find_meta(req.parent_session_id) or ({}, None)
+        parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
     if parent_meta is not None and not _tp_src:
         _tp_src = inherit(parent_meta)
-    source = fork_source if fork_source is not None else parent_meta
-    code_mode_enabled = False
-    external_session = (req.remote_peer or "").strip() or req.channel or req.type in {
-        "channel", "delegation", "a2a",
-    }
-    if not external_session and exec_mount is None:
-        if source is not None:
-            code_mode_enabled = source.get("code_mode_enabled") is True
-            if source_id := source.get("id"):
-                source_slug = source.get("project_slug") or parent_slug or req.project_slug
-                if existing_checkpoint_path(source_slug, source_id) is not None:
-                    saved = await FileCheckpointer(source_slug).aget_tuple({"configurable": {"thread_id": source_id}})
-                    code_mode_enabled = checkpoint_code_mode(saved, code_mode_enabled)
-        else:
-            code_mode_enabled, _ = settings_store.code_mode_preference(settings_store.read_settings())
+    code_mode_enabled = code_mode_contract.native_session_enabled(
+        req.type, remote_peer=req.remote_peer, channel=req.channel, restricted_exec=exec_mount is not None,
+    )
     # Subagent depth (subagent-design.md §4.2): one above the parent's; the
     # depth caps the toolset STRUCTURALLY (a depth-2 child never gets
     # spawn_subagent) and is rejected outright beyond it.

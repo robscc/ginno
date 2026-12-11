@@ -25,6 +25,22 @@ INNER_RETURNS = {
 }
 
 
+def native_session_enabled(
+    session_type: str | None,
+    *,
+    remote_peer: str | None = None,
+    channel: str | None = None,
+    restricted_exec: bool = False,
+) -> bool:
+    """Use the native graph for local sessions with the standard execution surface."""
+    if restricted_exec or (remote_peer or "").strip() or channel or session_type in {"channel", "delegation", "a2a"}:
+        return False
+    # The isolated CLI prototype has its own tool with the same name.
+    from ..tools.code_mode_tools import code_mode_enabled as legacy_enabled
+
+    return not legacy_enabled()
+
+
 class ReplArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     code: str = Field(description="Python cell, with the result as the last expression.")

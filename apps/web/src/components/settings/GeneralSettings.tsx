@@ -16,9 +16,9 @@ import { readThemePreference, setThemePreference, subscribeThemePreference, THEM
 import { NumberPreference, PreferenceFeedback, usePreferenceSave, useStoredPreference } from "./PreferenceField";
 import { SettingsCard, SettingsGroup, SettingsRow, SettingsSwitchRow } from "./GeneralSettingsLayout";
 import styles from "./GeneralSettingsLayout.module.css";
-import { ExperimentalSettings } from "./ExperimentalSettings";
 import { FloatingSettings } from "./FloatingSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
+import { ShellHandoffCommandsSettings } from "./ShellHandoffCommandsSettings";
 import { ToolLabelsSettings } from "./ToolLabelsSettings";
 import { applyOperationMotion, readOperationMotion } from "@/lib/operationMotion";
 import {
@@ -612,6 +612,9 @@ function GeneralSettingsHeader({ scrollPanel }: { scrollPanel: RefObject<HTMLDiv
       updateActiveSection();
     };
     const readAnchor = () => {
+      if (window.location.hash === "#experimental") {
+        window.history.replaceState(window.history.state, "", "#advanced");
+      }
       pendingAnchor = window.location.hash;
       alignAnchor();
     };
@@ -703,7 +706,7 @@ export function GeneralSettings({ scrollPanel }: { scrollPanel: RefObject<HTMLDi
             <ChevronRight aria-hidden size={16} className="text-muted" />
           </Link>
         </SettingsCard>
-        <ExperimentalSettings />
+        <ShellHandoffCommandsSettings />
         <ToolLabelsSettings />
       </SettingsGroup>
     </div>

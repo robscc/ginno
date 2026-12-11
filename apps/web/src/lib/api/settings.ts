@@ -211,28 +211,6 @@ export async function repairSettings(doc: Record<string, unknown>): Promise<Repa
   }
 }
 
-export type CodeModePreference = {
-  enabled: boolean;
-  revision: number;
-  available: boolean;
-  reason: string | null;
-  appliesTo: "new_sessions" | "next_turn";
-};
-
-const CODE_MODE_SETTINGS = `${BASE}/settings/experiments/code-mode`;
-
-export function getCodeModePreference() {
-  return jsonStrict<CodeModePreference>(CODE_MODE_SETTINGS, { cache: "no-store" });
-}
-
-export function patchCodeModePreference(enabled: boolean, ifRevision: number) {
-  return jsonStrict<CodeModePreference>(CODE_MODE_SETTINGS, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled, ifRevision }),
-  });
-}
-
 export type ShellHandoffCommands = {
   commands: Record<string, string[]>;
   revision: number;

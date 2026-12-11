@@ -287,7 +287,6 @@ async def fork_run(run_id: str) -> dict:
     agent_id = target.get("agent_id")
     base_name = (run.get("task_name") or "").lstrip("⏰").strip() or "Scheduled run"
 
-    source, _ = _find_meta(src) or ({}, None)
     meta = await _create_session(
         CreateSessionRequest(
             project_slug=slug,
@@ -295,7 +294,6 @@ async def fork_run(run_id: str) -> dict:
             agent_id=agent_id,
             title=base_name,
         ),
-        fork_source=source,
     )
     if meta.get("ok") is False or not meta.get("id"):
         return {"ok": False, "error": str(meta.get("error") or "session creation failed")}

@@ -246,8 +246,10 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height, 
         assert [link.casefold() for link in quick_nav.get_by_role("link").all_text_contents()] == [
             name.casefold() for name, _ in sections
         ]
-        assert page.locator('[id="advanced"] [id="experimental"]').count() == 1
-        assert page.locator('[id="advanced"] [id="tool-labels"]').count() == 1
+        advanced = page.locator("#advanced")
+        expect(advanced.locator("#experimental")).to_have_count(0)
+        expect(advanced.locator("#shell-handoff")).to_have_count(1)
+        expect(advanced.locator("#tool-labels")).to_have_count(1)
         fixed_top = quick_nav.bounding_box()["y"]
         for name, anchor in sections[1:]:
             link = quick_nav.get_by_role("link", name=name, exact=True)
@@ -289,7 +291,7 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height, 
     ("/settings/notifications", "notifications"),
     ("/settings/floating", "floating"),
     ("/settings/tool-labels", "tool-labels"),
-    ("/settings/general#experimental", "experimental"),
+    ("/settings/general#experimental", "advanced"),
 ])
 def test_settings_bookmark_stays_aligned_after_preferences_load(settings_port, path, anchor):
     from playwright.sync_api import expect, sync_playwright
@@ -324,7 +326,7 @@ def test_settings_bookmark_stays_aligned_after_preferences_load(settings_port, p
         title = page.locator(f"#{anchor}-title")
         expect(title).to_be_in_viewport(ratio=1)
         assert title.bounding_box()["y"] >= nav.bounding_box()["y"] + nav.bounding_box()["height"]
-        section = "advanced" if anchor in {"experimental", "tool-labels"} else anchor
+        section = "advanced" if anchor == "tool-labels" else anchor
         expect(nav.locator(f'a[href="#{section}"]')).to_have_attribute("aria-current", "location")
         browser.close()
 
@@ -410,29 +412,37 @@ def test_shell_handoff_commands_are_registered_from_settings(settings_port, tmp_
             panel.get_by_role("textbox", name="Command to register", exact=True).fill(command)
             panel.get_by_role("button", name="Add", exact=True).click()
 
+        def save(expected_status):
+            with page.expect_response(lambda response: (
+                urlsplit(response.url).path == "/api/settings/background-tasks/shell-handoff-commands"
+                and response.request.method == "PUT"
+            )) as response:
+                panel.get_by_role("button", name="Save", exact=True).click()
+            assert response.value.status == expected_status
+
         add(cwd, "make test")
-        panel.get_by_role("button", name="Save", exact=True).click()
-        expect(panel.get_by_role("status").filter(has_text="Saved")).to_be_visible()
+        save(200)
+        expect(panel.get_by_role("status")).to_have_text("Saved")
         assert saved()["background_tasks"]["shell_handoff_commands"] == {cwd: ["make test"]}
 
         row = panel.get_by_role("textbox", name="Registered command", exact=True)
         row.fill("cargo test")
-        panel.get_by_role("button", name="Save", exact=True).click()
+        save(200)
         expect(panel.get_by_role("status")).to_have_text("Saved")
         assert saved()["background_tasks"]["shell_handoff_commands"] == {cwd: ["cargo test"]}
 
         row.fill("make deploy")
-        panel.get_by_role("button", name="Save", exact=True).click()
+        save(422)
         expect(panel.get_by_role("alert").filter(has_text="make deploy")).to_be_visible()
         assert saved()["background_tasks"]["shell_handoff_commands"] == {cwd: ["cargo test"]}
 
         add("/does/not/exist", "make test")
-        panel.get_by_role("button", name="Save", exact=True).click()
+        save(422)
         expect(panel.get_by_role("alert").filter(has_text="absolute path")).to_be_visible()
 
         for _ in range(2):
             panel.get_by_role("button", name="Remove", exact=True).first.click()
-        panel.get_by_role("button", name="Save", exact=True).click()
+        save(200)
         expect(panel.get_by_role("status")).to_have_text("Saved")
         expect(panel.get_by_text("No commands registered", exact=False)).to_be_visible()
         assert saved()["background_tasks"]["shell_handoff_commands"] == {}

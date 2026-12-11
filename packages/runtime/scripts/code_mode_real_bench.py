@@ -112,15 +112,20 @@ def run_case(name: str, enabled: bool) -> dict:
         home = base / "runtime"
         home.mkdir(mode=0o700)
         make_fixture(workspace)
-        (home / "settings.json").write_text(
-            json.dumps({"code_mode": {"enabled": enabled, "revision": 1}}),
-            encoding="utf-8",
-        )
+        invoke = ["-m", "ginno_runtime"]
+        if not enabled:
+            # Keep the ordinary graph for this isolated benchmark control.
+            invoke = ["-c", (
+                "from unittest.mock import patch\n"
+                "from ginno_runtime.cli import main\n"
+                "with patch('ginno_runtime.code_mode.contract.native_session_enabled', return_value=False):\n"
+                "    main()\n"
+            )]
         env = {**os.environ}
         for key in ("GINNO_FAKE_LLM", "GINNO_CODE_MODE"):
             env.pop(key, None)
         cmd = [
-            sys.executable, "-m", "ginno_runtime", "exec", "--no-attach",
+            sys.executable, *invoke, "exec", "--no-attach",
             "--no-world-state", "--home", str(home), "--cwd", str(workspace),
             "--settle-timeout", "120", "--", PROMPT,
         ]

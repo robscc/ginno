@@ -1,10 +1,11 @@
 # Code Mode（工具调用代码化）Ginno 切入方案
 
-> 2026-12-01 起，Code Mode 作为默认关闭的实验功能交付。本文后半部分保留 2026-11-14 的原型设计与历史基准，计数口径见[复核说明](./code-mode-real-bench-report.md)。
+本文后半部分保留早期原型设计与历史基准，计数口径见[复核说明](./code-mode-real-bench-report.md)。
 
-## 当前实验实现
+## 当前实现
 
-- **回合与图接线**。通用设置的偏好在下一条本地用户消息开始时应用。审批恢复和检查点重试沿用原轮模式。[`graph.py`](../../packages/runtime/src/ginno_runtime/graph.py) 装配可选的 `code_mode_batch`、`code_mode_wait` 节点。
+- **回合与图接线**。支持的本地会话从新回合开始自动使用 Code Mode。普通工具仍可直接调用。当前模型、执行器和工具权限共同决定是否提供 `repl`。[`graph.py`](../../packages/runtime/src/ginno_runtime/graph.py) 装配 `code_mode_batch` 和 `code_mode_wait` 节点。审批恢复、检查点重试和热切换续跑读取原回合模式。
+- **适用范围**。本地聊天、子代理、团队成员和本地定时会话自动使用原生图。远端会话、外部渠道、代聊、A2A 入站和受限执行会话沿用各自的执行链路。旧的 `code_mode.enabled` 设置已停止参与模式选择。
 - **执行与恢复**。[`code_mode/`](../../packages/runtime/src/ginno_runtime/code_mode) 管理 Python Monty 执行、记录和恢复。内层文件操作或 Bash 复用原生工具和权限，审批可以从持久化等待点恢复。写入或命令结果无法确认时进入待核实状态。父 `repl` 调用按原 ID 返回一条结果。
 - **历史与详情**。[`messages_ui.py`](../../packages/runtime/src/ginno_runtime/api/messages_ui.py) 将 Code Mode 记录转换成聊天历史块，`GET /api/sessions/{session_id}/code-mode/runs/{run_id}` 提供展开所需的执行详情。
 
