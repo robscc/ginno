@@ -84,6 +84,17 @@ async def _run_managed_turn(
     # the finally — a parked-at-interrupt turn is resumed by the WS path, and a
     # free-text invoke aimed at a parked child is lock-queued like today.
     _NS._MANAGED_TURNS[session_id] = turn_id
+    # Liveness for the read paths (sidebar running state, /api/running, busy
+    # gates): they trust live tasks, not registrations. This first managed
+    # turn has no _TURN_TASKS entry, so past RUNNING_TURN_STALE_S it was healed
+    # away as a leak while still streaming (2026-12-11: a 20-minute implementer
+    # turn dropped from "running"; the composer then sent the user's follow-up
+    # as a new turn and hit busy_wait three times). Same signal the wake path
+    # records in _run_managed_turn_locked.
+    wake_key = (session_id, turn_id)
+    wake_task = _NS.asyncio.current_task()
+    if wake_task is not None:
+        _NS.server_shared._WAKE_TURN_TASKS[wake_key] = wake_task
     cancelled = False
     try:
         async with _turn_lock_of(session_id):
@@ -95,6 +106,7 @@ async def _run_managed_turn(
         cancelled = True
         raise
     finally:
+        _NS.server_shared._WAKE_TURN_TASKS.pop(wake_key, None)
         if _NS._MANAGED_TURNS.get(session_id) == turn_id:
             _NS._MANAGED_TURNS.pop(session_id, None)
         if _NS._RUNNING_TURNS.get(session_id) == turn_id and session_id not in _NS._PENDING_RESUME:
