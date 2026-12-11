@@ -310,6 +310,7 @@ class GeneralSettingsPatch(TypedDict, total=False):
     log_retention_days: Annotated[int, Field(ge=0, le=90)]
     rtk_enabled: bool
     tool_disclosure: Literal["full", "auto"]
+    tool_output_offload: Literal["off", "spill"]
     restart_recovery: Literal["notify", "auto", "off"]
     notifications: dict
     floating: dict
@@ -323,6 +324,7 @@ _GENERAL_PREFERENCE_PATHS = {
     "log_retention_days": ("context", "log_retention_days"),
     "rtk_enabled": ("rtk", "enabled"),
     "tool_disclosure": ("context", "tool_disclosure"),
+    "tool_output_offload": ("context", "tool_output_offload"),
     "restart_recovery": ("devswap", "lastwords", "mode"),
 }
 

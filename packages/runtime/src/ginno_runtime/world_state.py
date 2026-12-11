@@ -107,6 +107,7 @@ _CONTEXT_DEFAULTS = {
     "cache_control": True,
     "tool_disclosure": "full",  # pilot: set to "auto" to enable local chat discovery
     "tool_output_max_chars": 20000,
+    "tool_output_offload": "off",  # experimental: set to "spill" to save oversized output
     "microcompact_enabled": True,
     "microcompact_min_chars": 500,
     "microcompact_head_chars": 1200,

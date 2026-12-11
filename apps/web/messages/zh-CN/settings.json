@@ -63,6 +63,8 @@
       "privilegedHelp": "开启后 Agent 调用任何工具都无需询问，权限策略也无法拦截（包括 Bash/Write 等危险操作）。默认开启；关闭后按权限策略询问/拦截。注意：你的 PreToolUse 钩子仍会执行（钩子是自定义规则，始终生效）。",
       "toolDisclosureLabel": "按需加载工具定义",
       "toolDisclosureHelp": "本地聊天的工具目录较大时先检索所需定义。从下一条消息生效。",
+      "toolOutputOffloadLabel": "超长工具输出落盘（实验）",
+      "toolOutputOffloadHelp": "工具结果因过长被截断时，把完整输出保存到工作区并告知模型读取位置。从下一次工具调用生效。",
       "rtkLabel": "压缩终端输出（rtk）",
       "rtkHelp": "安装 rtk CLI 后，可压缩 git status、pytest 等受支持命令的输出。",
       "subLabel": "子代理并发上限",

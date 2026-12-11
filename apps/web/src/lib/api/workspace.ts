@@ -531,6 +531,7 @@ export interface GeneralSettingsPatch {
   log_retention_days?: number;
   rtk_enabled?: boolean;
   tool_disclosure?: "full" | "auto";
+  tool_output_offload?: "off" | "spill";
   restart_recovery?: RestartRecovery;
   notifications?: Record<string, unknown>;
   floating?: Record<string, unknown>;

@@ -446,3 +446,23 @@ def test_shell_handoff_commands_are_registered_from_settings(settings_port, tmp_
         expect(panel.get_by_role("status")).to_have_text("Saved")
         expect(panel.get_by_text("No commands registered", exact=False)).to_be_visible()
         assert saved()["background_tasks"]["shell_handoff_commands"] == {}
+
+
+def test_oversized_tool_output_switch_is_off_by_default_and_persists(settings_port):
+    harness._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    name = "Save oversized tool output to disk (experimental)"
+    with sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(viewport={"width": 1280, "height": 900})
+        page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}#advanced")
+        switch = page.get_by_role("switch", name=name)
+        expect(switch).not_to_be_checked()
+        switch.check()
+        expect(page.locator("#general-tool-output-offload-status")).to_have_text("Saved")
+        assert harness._api(settings_port, "GET", _SETTINGS)["context"]["tool_output_offload"] == "spill"
+        page.reload()
+        expect(page.get_by_role("switch", name=name)).to_be_checked()
+        page.get_by_role("switch", name=name).uncheck()
+        expect(page.locator("#general-tool-output-offload-status")).to_have_text("Saved")
+        assert harness._api(settings_port, "GET", _SETTINGS)["context"]["tool_output_offload"] == "off"

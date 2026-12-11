@@ -63,6 +63,8 @@
       "privilegedHelp": "When on, the Agent can call any tool without asking and the permission policy cannot block it (including Bash/Write and other dangerous operations). On by default; when off, asks / blocks per the permission policy. Note: your PreToolUse hooks still run (hooks are custom rules and always apply).",
       "toolDisclosureLabel": "Load tool definitions on demand",
       "toolDisclosureHelp": "In local chat, search for tool definitions when the catalog is large. Applies to new messages.",
+      "toolOutputOffloadLabel": "Save oversized tool output to disk (experimental)",
+      "toolOutputOffloadHelp": "When a tool result is cut for length, keep the full output in the workspace and tell the model where to read it. Applies to the next tool call.",
       "rtkLabel": "Compress terminal output (rtk)",
       "rtkHelp": "Compresses supported commands such as git status and pytest when the rtk CLI is installed.",
       "subLabel": "Subagent concurrency cap",

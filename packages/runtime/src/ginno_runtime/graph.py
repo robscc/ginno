@@ -91,6 +91,8 @@ from .tools.workflow_tools import (
     ALL_WORKFLOW_DEV_TOOLS,
     ALL_WORKFLOW_TOOLS,
 )
+from .tool_offload import base_dir as offload_base_dir
+from .tool_offload import truncate as offload_truncate
 from .truncation import truncate_tool_content
 from .world_state import SessionCtx, WorldState, context_settings
 
@@ -1122,7 +1124,7 @@ def _tool_error_reply(exc: Exception) -> str:
     )
 
 
-def _tools_node_factory(all_tools, catalog=None):
+def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
     """Wrap the prebuilt ToolNode with output truncation (plan E2).
 
     Oversized tool results are middle-truncated (head+tail kept) BEFORE they
@@ -1245,7 +1247,16 @@ def _tools_node_factory(all_tools, catalog=None):
         pending_by_id = {tc.get("id"): tc for tc in pending if tc.get("id")}
         for m in (out or {}).get("messages", []):
             if isinstance(m, ToolMessage):
-                content = truncate_tool_content(getattr(m, "content", ""), max_chars)
+                raw = getattr(m, "content", "")
+                # Experimental (context.tool_output_offload="spill"): save the full
+                # output before the cut so the model can page it back. bash already
+                # spills its own middle and keeps its existing contract.
+                name = getattr(m, "name", None)
+                if (offload_dir is not None and name != "bash" and isinstance(raw, str)
+                        and context_settings().get("tool_output_offload") == "spill"):
+                    content = offload_truncate(raw, max_chars, base_dir=offload_dir, label=name or "tool")
+                else:
+                    content = truncate_tool_content(raw, max_chars)
                 msgs.append(
                     ToolMessage(
                         content=content,
@@ -1633,7 +1644,7 @@ def build_graph(
     resolve_model = model_getter or (lambda: model)
     authority = _CodeModeAuthority(all_tools, project_slug, workspace, context_dirs, primary_path, hook_dispatcher) if code_mode_enabled else None
     catalog = disclosure.Catalog()
-    run_tools = _tools_node_factory(all_tools, catalog)
+    run_tools = _tools_node_factory(all_tools, catalog, offload_dir=offload_base_dir(workspace, primary_path))
     g = StateGraph(AgentState)
     g.add_node(
         "agent",

@@ -62,6 +62,8 @@ def test_explicit_zero_disables_log_cleanup_and_duplicate_patch_does_not_write(c
     {"subagent_max_concurrent": 0},
     {"bypass_permissions": "false"},
     {"restart_recovery": "incorrect"},
+    {"tool_output_offload": "yes"},
+    {"tool_output_offload": True},
     {"code_mode": {"enabled": True}},
     {"env": {"KEY": "value"}},
 ])
@@ -138,3 +140,12 @@ def test_tool_label_changes_keep_other_overrides_and_reset_one_key(client):
             assert future.result(timeout=10) == {"ok": True}
     assert settings_store.load_doc().data["tool_labels"] == {"read_file": "Read it", "future_tool": "My tool"}
     assert client.patch(_URL, json={"tool_label_changes": {"future_tool": 42}}).status_code == 422
+
+
+def test_tool_output_offload_switch_persists_under_context(client):
+    settings_store.update(lambda _: {"context": {"log_retention_days": 7, "tool_output_offload": "off"}})
+    assert client.patch(_URL, json={"tool_output_offload": "spill"}).status_code == 200
+    saved = settings_store.read_settings()
+    assert saved["context"] == {"log_retention_days": 7, "tool_output_offload": "spill"}
+    assert client.patch(_URL, json={"tool_output_offload": "off"}).status_code == 200
+    assert settings_store.read_settings()["context"]["tool_output_offload"] == "off"

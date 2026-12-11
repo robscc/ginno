@@ -500,12 +500,15 @@ interface RuntimePreferences {
   logDays: number;
   rtk: boolean;
   toolDisclosure: boolean;
+  toolOutputOffload: boolean;
   recovery: api.RestartRecovery;
 }
 
 function readRuntimePreferences(settings: Record<string, unknown>): RuntimePreferences {
   const concurrency = (settings.subagent as { max_concurrent?: unknown })?.max_concurrent;
-  const context = settings.context as { log_retention_days?: unknown; tool_disclosure?: unknown } | undefined;
+  const context = settings.context as {
+    log_retention_days?: unknown; tool_disclosure?: unknown; tool_output_offload?: unknown;
+  } | undefined;
   const logDays = context?.log_retention_days;
   const rtk = (settings.rtk as { enabled?: unknown })?.enabled;
   const recovery = (settings.devswap as { lastwords?: { mode?: unknown } })?.lastwords?.mode;
@@ -514,6 +517,7 @@ function readRuntimePreferences(settings: Record<string, unknown>): RuntimePrefe
     logDays: typeof logDays === "number" ? logDays : 7,
     rtk: rtk !== false,
     toolDisclosure: context?.tool_disclosure === "auto",
+    toolOutputOffload: context?.tool_output_offload === "spill",
     recovery: recovery === "off" || recovery === "auto" ? recovery : "notify",
   };
 }
@@ -525,6 +529,8 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
   const rtk = useStoredPreference(initial.rtk, (next) => api.patchSettings({ rtk_enabled: next }));
   const toolDisclosure = useStoredPreference(initial.toolDisclosure,
     (next) => api.patchSettings({ tool_disclosure: next ? "auto" : "full" }));
+  const toolOutputOffload = useStoredPreference(initial.toolOutputOffload,
+    (next) => api.patchSettings({ tool_output_offload: next ? "spill" : "off" }));
   const cleanupEnabled = logs.value > 0;
   return (
     <>
@@ -572,6 +578,12 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
         disabled={toolDisclosure.status === "saving"} statusId="general-tool-disclosure-status"
         onChange={(checked) => void toolDisclosure.save(checked)}>
         <PreferenceFeedback id="general-tool-disclosure-status" status={toolDisclosure.status} retry={toolDisclosure.retry} />
+      </SettingsSwitchRow>
+      <SettingsSwitchRow id="general-tool-output-offload" label={t("toolOutputOffloadLabel")}
+        description={t("toolOutputOffloadHelp")} checked={toolOutputOffload.value}
+        disabled={toolOutputOffload.status === "saving"} statusId="general-tool-output-offload-status"
+        onChange={(checked) => void toolOutputOffload.save(checked)}>
+        <PreferenceFeedback id="general-tool-output-offload-status" status={toolOutputOffload.status} retry={toolOutputOffload.retry} />
       </SettingsSwitchRow>
     </>
   );
