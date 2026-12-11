@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from ginno_runtime.server_shared import _push_global_event
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script
 from ginno_runtime.workflows import store
 
@@ -23,7 +24,7 @@ def _dsl():
     }
 
 
-def test_present_binds_run_and_pushes_run_bind(client, monkeypatch):
+def test_present_binds_run_and_pushes_run_bind(client, monkeypatch, ws_conv):
     monkeypatch.setattr(
         "ginno_runtime.api.workflows.build_model",
         lambda *a, **k: ScriptedChatModel(scripts=[script(text="one")]),
@@ -38,10 +39,13 @@ def test_present_binds_run_and_pushes_run_bind(client, monkeypatch):
         "project_slug": "default", "workspace": "/tmp/gw", "agent_id": "dev",
     }).json()["id"]
 
-    with client.websocket_connect(f"/api/ws/sessions/{sid}") as ws:
+    with ws_conv(sid) as ws:
+        # A headless workflow can queue a global refresh before the binding event.
+        client.portal.call(_push_global_event, "workflows.changed", {})
         r = client.post(f"/api/workflow_runs/{rid}/present", json={"session_id": sid})
         assert r.status_code == 200
-        f = ws.receive_json()
+        client.portal.call(_push_global_event, "test.present_flushed", {})
+        f = ws.recv_until("run.bind", "test.present_flushed")[-1]
         assert f["event"] == "run.bind"
         assert f["run_id"] == rid and f["present_in_session_id"] == sid
 
