@@ -24,6 +24,7 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 
 import {
   attachFilePath,
+  completeMcpOAuth,
   contextBreakdown,
   createFolder,
   createSkill,
@@ -59,6 +60,8 @@ import {
   putSessionContext,
   putSettings,
   reconnectMcp,
+  resetMcpOAuth,
+  startMcpOAuth,
   reloadMcp,
   revealFileInFileManager,
   saveFileToDownloads,
@@ -1134,5 +1137,33 @@ describe("错误传播", () => {
   it("fetch reject → 写操作原样抛出", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     await expect(putSettings({ a: 1 })).rejects.toThrow("Failed to fetch");
+  });
+});
+
+describe("MCP OAuth 接口", () => {
+  it("start 只带 server，且显式带 JSON 头（无 content-type 时 FastAPI 解不出 body）", async () => {
+    reply({ ok: true, state: "pending" });
+    await expect(startMcpOAuth("remote")).resolves.toEqual({ ok: true, state: "pending" });
+    expectWrite("POST", "/mcp/oauth/start", { server: "remote" });
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({ "Content-Type": "application/json" });
+  });
+
+  it("reset 只带 server，返回新的授权状态", async () => {
+    reply({ ok: true, oauth: { state: "required" } });
+    await expect(resetMcpOAuth("remote")).resolves.toEqual({ ok: true, oauth: { state: "required" } });
+    expectWrite("POST", "/mcp/oauth/reset", { server: "remote" });
+  });
+
+  it("callback 带上粘贴的回跳链接；ok:false 信封原样透传", async () => {
+    reply({ ok: false, error: "no authorization is waiting for this link" });
+    const r = await completeMcpOAuth("remote", "http://localhost:1/callback?code=c&state=s");
+    expect(r).toEqual({ ok: false, error: "no authorization is waiting for this link" });
+    expectWrite("POST", "/mcp/oauth/callback", { server: "remote", url: "http://localhost:1/callback?code=c&state=s" });
+  });
+
+  it("空链接仍走 callback 并带 url 空串（服务端判定拒绝）", async () => {
+    reply({ ok: false, error: "x" });
+    await completeMcpOAuth("remote", "");
+    expectWrite("POST", "/mcp/oauth/callback", { server: "remote", url: "" });
   });
 });
