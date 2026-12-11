@@ -1869,3 +1869,41 @@ async def test_managed_turn_registers_and_clears_managed_registry(
     # …and cleared after the turn settled (both registries).
     assert "MX" not in server_shared._MANAGED_TURNS
     assert "MX" not in server_shared._RUNNING_TURNS
+
+
+async def test_first_managed_turn_stays_live_past_the_stale_window(isolated_home, monkeypatch):
+    """托管的首个回合没有 _TURN_TASKS 条目。它跑过 RUNNING_TURN_STALE_S 后，
+    活性读取路径（侧栏运行态、/api/running、忙碌闸）必须仍认它在跑。
+
+    2026-12-11 真机：implementer 子代理的首回合 20 分钟后被当成泄漏登记清掉，
+    输入框随即把用户的补充当作新回合发送，每次都收到「已有回合正在运行」。"""
+    server_shared._SESSIONS["M-LONG"] = _sess("M-LONG", type_="subagent")
+    entered, release = asyncio.Event(), asyncio.Event()
+    seen: dict = {}
+
+    async def long_run_stream(ws, graph, config, text, session, agent_id,
+                              user_extra_kwargs=None, origin="interactive"):
+        seen["turn_id"] = config["configurable"]["turn_id"]
+        # The engine stamps the registration at turn entry; make it old.
+        server_shared._RUNNING_TURNS_AT["M-LONG"] = (
+            time.time() - server_shared.RUNNING_TURN_STALE_S - 5)
+        entered.set()
+        await release.wait()
+
+    async def fake_settled(session_id, stop_evt=None, turn_id=""):
+        return None
+
+    monkeypatch.setattr(stream_mod, "_run_stream", long_run_stream)
+    monkeypatch.setattr(sched, "on_turn_settled", fake_settled)
+    task = asyncio.create_task(sched._run_managed_turn("M-LONG", "子任务", None, asyncio.Event()))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        assert server_shared.running_turn_alive("M-LONG", via="report") is True
+        assert "M-LONG" in server_shared._RUNNING_TURNS, "a live turn was healed away as a leak"
+        assert server_shared.turn_gate_busy("M-LONG") is True
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 3)
+    assert ("M-LONG", seen["turn_id"]) not in server_shared._WAKE_TURN_TASKS
+    assert "M-LONG" not in server_shared._MANAGED_TURNS
+    assert "M-LONG" not in server_shared._RUNNING_TURNS
