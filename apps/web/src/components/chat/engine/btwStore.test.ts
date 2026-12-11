@@ -33,7 +33,11 @@ function makeCtx(sock: { send: ReturnType<typeof vi.fn>; readyState: number } | 
 
 const OPEN = 1; // WebSocket.OPEN
 
-beforeEach(() => resetBtwStore());
+// CI 的 Node 没有全局 WebSocket（本地新版 Node 自带）：与 actions.test.ts 同一桩。
+beforeEach(() => {
+  vi.stubGlobal("WebSocket", { OPEN: 1 });
+  resetBtwStore();
+});
 afterEach(() => resetBtwStore());
 
 describe("btwStore reducer", () => {
