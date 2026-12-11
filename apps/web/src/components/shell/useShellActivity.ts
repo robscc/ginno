@@ -110,6 +110,7 @@ export function useShellActivity(
   const [compactingIds, setCompactingIds] = useState<ReadonlySet<string>>(new Set());
   const [blockedGoalIds, setBlockedGoalIds] = useState<ReadonlySet<string>>(new Set());
   const [waitingMap, setWaitingMap] = useState<Record<string, string>>({});
+  const [activityStatus, setActivityStatus] = useState<"loading" | "ready" | "stale">("loading");
   useEffect(() => {
     let alive = true;
     let inFlight = false;
@@ -124,13 +125,19 @@ export function useShellActivity(
         const r = await api.listRunning();
         // A frame that arrived during the read invalidates this response.
         if (!alive || refreshQueued) return;
+        if (r.ok === false || !Array.isArray(r.sessions)) {
+          setActivityStatus("stale");
+          return;
+        }
+        setActivityStatus("ready");
         setRunningIds(prev => updateSet(prev, (r.sessions ?? []).map(x => x.id)));
         setCompactingIds(prev => updateSet(prev, r.compacting ?? []));
         setBlockedGoalIds(prev => updateSet(prev, r.blocked_goals ?? []));
         const waiting = Object.fromEntries((r.waiting ?? []).map(w => [w.id, w.kind ?? "unknown"]));
         setWaitingMap(prev => JSON.stringify(prev) === JSON.stringify(waiting) ? prev : waiting);
-      } catch { /* sidecar 未起时静默 */ }
-      finally {
+      } catch {
+        if (alive) setActivityStatus("stale");
+      } finally {
         inFlight = false;
         if (alive && refreshQueued) {
           refreshQueued = false;
@@ -298,5 +305,5 @@ export function useShellActivity(
       });
   }, [g.ready]);
 
-  return { connectorDot, runningIds, compactingIds, blockedGoalIds, waitingMap, scheduleDot, scheduleRunning, scheduleUnseen };
+  return { connectorDot, runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus, scheduleDot, scheduleRunning, scheduleUnseen };
 }

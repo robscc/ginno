@@ -98,6 +98,10 @@ export async function listScheduleRuns(
   return json(`${BASE}/schedule/runs${s ? `?${s}` : ""}`);
 }
 
+export async function getScheduleRun(runId: string, signal?: AbortSignal): Promise<import("../types").ScheduleRun> {
+  return jsonStrict(`${BASE}/schedule/runs/${encodeURIComponent(runId)}`, { signal });
+}
+
 /** 影子会话 fork 为普通会话（schedule-followup）：新会话复制该轮全部历史
  *  （id 重铸），返回新会话 id；影子会话与后续定时轮次不受影响。 */
 export async function forkScheduleRun(runId: string) {

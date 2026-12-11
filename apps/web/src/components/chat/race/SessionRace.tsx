@@ -1,0 +1,303 @@
+"use client";
+
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { useLocale, useTranslations } from "next-intl";
+import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play, X } from "lucide-react";
+import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
+import type { SessionMeta } from "@/lib/types";
+import { RaceStage } from "./RaceStage";
+import { drawFlatTrack, resizeFlatCanvas } from "./raceFlat";
+import { lineUp, RIDERS_PER_PAGE, TRACK_COLORS } from "./raceTrack";
+import {
+  allocateRaceNumbers, localRaceDay, numberRaceRiders, projectRace, raceStates,
+  type RaceActivity, type RaceNumbers, type RaceRider, type RaceState,
+} from "./raceRoster";
+import styles from "./session-race.module.css";
+
+const BIBS_KEY = "ginno-today-race-bibs";
+const MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+type OpenSession = (session: SessionMeta, signal: AbortSignal) => Promise<void> | void;
+
+function useRaceDay() {
+  const [day, setDay] = useState(() => localRaceDay(new Date()));
+  useEffect(() => {
+    let timer = 0;
+    const sync = () => {
+      const day = localRaceDay(new Date());
+      setDay(previous => previous.key === day.key && previous.start === day.start ? previous : day);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(sync, day.end * 1000 - Date.now() + 100);
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+  return day;
+}
+
+function readNumbers(): RaceNumbers {
+  try {
+    const value: RaceNumbers = JSON.parse(localStorage.getItem(BIBS_KEY) ?? "null");
+    if (typeof value?.day === "string" && Array.isArray(value.ids) && value.ids.every(id => typeof id === "string")) {
+      return { day: value.day, ids: [...new Set(value.ids)] };
+    }
+  } catch { /* storage unavailable */ }
+  return { day: "", ids: [] };
+}
+
+function useRefreshRaceSessions(reloadSessions: () => Promise<void>) {
+  useEffect(() => {
+    let alive = true;
+    let pending = false;
+    let queued = false;
+    function refresh() {
+      if (!alive || document.visibilityState === "hidden") return;
+      if (pending) { queued = true; return; }
+      pending = true;
+      void reloadSessions().finally(() => {
+        pending = false;
+        if (!queued) return;
+        queued = false;
+        refresh();
+      });
+    }
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    window.addEventListener(SESSION_ACTIVITY_CHANGED, refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener(SESSION_ACTIVITY_CHANGED, refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [reloadSessions]);
+}
+
+function RaceThumbnail({ riders }: { riders: readonly RaceRider[] }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const el = canvas.current!;
+    const context = el.getContext("2d");
+    if (!context) return;
+    const bikes = lineUp(riders.slice(0, RIDERS_PER_PAGE).map(({ session, state }) => ({ id: session.id, state })));
+    const draw = () => {
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      if (!width || !height) return;
+      resizeFlatCanvas(el, width, height);
+      drawFlatTrack(context, width, height, bikes);
+    };
+    const observer = new ResizeObserver(draw);
+    observer.observe(el);
+    draw();
+    return () => observer.disconnect();
+  }, [riders]);
+  return <canvas ref={canvas} className={styles.thumbnail} aria-hidden="true" />;
+}
+
+export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
+  sessions: readonly SessionMeta[];
+  activity: RaceActivity;
+  reloadSessions: () => Promise<void>;
+  onOpen: OpenSession;
+}) {
+  const t = useTranslations("chat.race");
+  const locale = useLocale();
+  const day = useRaceDay();
+  const [remembered, setRemembered] = useState(readNumbers);
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const { runningIds, waitingMap, compactingIds, blockedGoalIds, activityStatus } = activity;
+  const rows = useMemo(() => projectRace(sessions, { runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus }, day),
+    [sessions, runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus, day]);
+  const numbers = useMemo(() => allocateRaceNumbers(remembered, day.key, rows), [remembered, day.key, rows]);
+  const riders = useMemo(() => numberRaceRiders(rows, numbers), [rows, numbers]);
+  useRefreshRaceSessions(reloadSessions);
+  useEffect(() => {
+    if (numbers === remembered) return;
+    setRemembered(numbers);
+    try { localStorage.setItem(BIBS_KEY, JSON.stringify(numbers)); } catch { /* storage unavailable */ }
+  }, [numbers, remembered]);
+
+  const counts: Partial<Record<RaceState, number>> = {};
+  for (const rider of riders) counts[rider.state] = (counts[rider.state] ?? 0) + 1;
+  const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(day.start * 1000);
+
+  return (
+    <>
+      <button
+        type="button" ref={trigger} className={styles.cover} aria-haspopup="dialog" aria-expanded={expanded}
+        data-testid="session-race-cover" onClick={() => setExpanded(true)}
+      >
+        <span className={styles.coverCopy}>
+          <span className={styles.coverDate}>{date}</span>
+          <span className={styles.coverTitle}>{t("title")}</span>
+          <span className={styles.coverStats}>
+            <span data-testid="session-race-total">{t("total", { count: riders.length })}</span>
+            {raceStates.map(state => counts[state] ? (
+              <span key={state} className={styles.coverCount} style={{ "--rider-color": TRACK_COLORS[state] } as CSSProperties}>
+                {t("statusCount", { count: counts[state], status: t(`state.${state}`) })}
+              </span>
+            ) : null)}
+          </span>
+          {activityStatus === "stale" && <span className={styles.stale}>{t("stale")}</span>}
+        </span>
+        <RaceThumbnail riders={riders} />
+        <span className={styles.coverAction} aria-hidden="true"><ArrowUpRight size={16} /></span>
+      </button>
+      {expanded && trigger.current && (
+        <RaceDialog riders={riders} date={date} activityStatus={activityStatus} trigger={trigger.current}
+          onClose={() => setExpanded(false)} onOpen={onOpen} />
+      )}
+    </>
+  );
+}
+
+function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: {
+  riders: readonly RaceRider[];
+  date: string;
+  activityStatus: RaceActivity["activityStatus"];
+  trigger: HTMLButtonElement;
+  onClose: () => void;
+  onOpen: OpenSession;
+}) {
+  const t = useTranslations("chat.race");
+  const locale = useLocale();
+  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  }), [locale]);
+  const titleId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const request = useRef<AbortController>();
+  const [filter, setFilter] = useState<RaceState | "all">("all");
+  const [page, setPage] = useState(0);
+  const [selection, select] = useState<string>();
+  const [paused, setPaused] = useState(() => matchMedia(MOTION_QUERY).matches);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState(false);
+  const filtered = useMemo(() => riders.filter(rider => filter === "all" || rider.state === filter), [riders, filter]);
+  const pages = Math.max(1, Math.ceil(filtered.length / RIDERS_PER_PAGE));
+  const currentPage = Math.min(page, pages - 1);
+  const visible = useMemo(() => filtered.slice(currentPage * RIDERS_PER_PAGE, (currentPage + 1) * RIDERS_PER_PAGE), [filtered, currentPage]);
+  const selected = visible.find(rider => rider.session.id === selection) ?? visible[0];
+  const hasMotion = visible.some(rider => rider.state === "running") && activityStatus === "ready";
+
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    close.current?.focus();
+    const media = matchMedia(MOTION_QUERY);
+    const change = (event: MediaQueryListEvent) => { if (event.matches) setPaused(true); };
+    media.addEventListener("change", change);
+    return () => {
+      request.current?.abort();
+      media.removeEventListener("change", change);
+      el.close();
+      if (trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [trigger]);
+
+  function selectRider(id: string) {
+    if (opening) return;
+    setError(false);
+    select(id);
+    const target = list.current;
+    const row = target && Array.from(target.children).find(node => (node as HTMLElement).dataset.sessionId === id);
+    if (!target || !row) return;
+    const outer = target.getBoundingClientRect();
+    const inner = row.getBoundingClientRect();
+    if (inner.top < outer.top) target.scrollTop += inner.top - outer.top;
+    if (inner.bottom > outer.bottom) target.scrollTop += inner.bottom - outer.bottom;
+  }
+
+  async function openSelected() {
+    if (!selected || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setOpening(true);
+    setError(false);
+    try {
+      await onOpen(selected.session, controller.signal);
+      if (!controller.signal.aborted) onClose();
+    } catch {
+      if (!controller.signal.aborted) setError(true);
+    } finally {
+      request.current = undefined;
+      if (!controller.signal.aborted) setOpening(false);
+    }
+  }
+
+  return createPortal(
+    <dialog ref={dialog} aria-labelledby={titleId} className={styles.dialog} data-testid="session-race-dialog"
+      onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
+      onCancel={event => { event.preventDefault(); onClose(); }}>
+      <div className={styles.dialogHeader}>
+        <div><h2 id={titleId}>{t("title")}</h2><p>{date} · {t("total", { count: riders.length })}</p></div>
+        <button ref={close} type="button" className={styles.iconButton} aria-label={t("close")} onClick={onClose}><X size={20} /></button>
+      </div>
+      {activityStatus === "stale" && <p className={styles.dialogStale} role="status">{t("stale")}</p>}
+      <div className={styles.dialogGrid}>
+        <section className={styles.trackPane} aria-label={t("track")}>
+          <RaceStage riders={visible} selected={selected?.session.id} animate={!paused && hasMotion} onSelect={selectRider} />
+          {hasMotion && (
+            <button type="button" className={styles.motionButton} onClick={() => setPaused(value => !value)}>
+              {paused ? <Play size={13} /> : <Pause size={13} />}{t(paused ? "play" : "pause")}
+            </button>
+          )}
+        </section>
+        <section className={styles.roster} aria-label={t("sessions")}>
+          <header className={styles.rosterHeader}>
+            <h3>{t("sessions")}</h3>
+            <select aria-label={t("filter")} value={filter} disabled={opening} onChange={event => {
+              setFilter(event.target.value as RaceState | "all"); setPage(0); select(undefined); setError(false);
+            }}>
+              <option value="all">{t("all")}</option>
+              {raceStates.map(state => <option key={state} value={state}>{t(`state.${state}`)}</option>)}
+            </select>
+          </header>
+          <ul ref={list} className={styles.list}>
+            {visible.map(({ session, state, number }) => (
+              <li key={session.id} data-session-id={session.id}>
+                <button type="button" className={styles.listRow} disabled={opening} onClick={() => selectRider(session.id)}
+                  data-testid="session-race-row" data-state={state} aria-pressed={selected?.session.id === session.id}
+                  style={{ "--rider-color": TRACK_COLORS[state] } as CSSProperties}>
+                  <span className={styles.number}>{String(number).padStart(2, "0")}</span>
+                  <span className={styles.rowText}><strong title={session.title}>{session.title || t("untitled")}</strong>
+                    <small>{t(`state.${state}`)}{session.type === "scheduled" ? ` · ${t("scheduled")}` : ""}</small></span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {!selected && <p className={styles.empty}>{t(activityStatus === "loading" ? "loading" : filter === "all" ? "empty" : "noMatches")}</p>}
+          {pages > 1 && (
+            <div className={styles.pagination}>
+              <button type="button" className={styles.iconButton} disabled={currentPage === 0 || opening} aria-label={t("previous")}
+                onClick={() => setPage(currentPage - 1)}><ChevronLeft size={16} /></button>
+              <span>{t("page", { current: currentPage + 1, total: pages })}</span>
+              <button type="button" className={styles.iconButton} disabled={currentPage + 1 === pages || opening} aria-label={t("next")}
+                onClick={() => setPage(currentPage + 1)}><ChevronRight size={16} /></button>
+            </div>
+          )}
+          {selected && <div className={styles.selection}>
+            <strong>{selected.session.title || t("untitled")}</strong>
+            <small>{t("lastActivity", { time: timeFormat.format(selected.at * 1000) })}</small>
+            {error && <p role="alert">{t("openFailed")}</p>}
+            <button type="button" className={styles.openSession} disabled={opening} onClick={() => void openSelected()}>
+              {t(opening ? "opening" : selected.session.type === "scheduled" ? "openSchedule" : "openSession")}
+              <ArrowUpRight size={15} aria-hidden="true" />
+            </button>
+          </div>}
+        </section>
+      </div>
+    </dialog>, document.body,
+  );
+}

@@ -17,6 +17,8 @@ import { watchTheme } from "@/lib/themeInit";
 import { TopBar } from "@/components/shell/TopBar";
 import { SessionSearchModal } from "@/components/shell/SessionSearchModal";
 import { ChatStream } from "@/components/chat/ChatStream";
+import { SessionRace } from "@/components/chat/race/SessionRace";
+import { runReplayable } from "@/components/scheduled/shared";
 import { DelegatedLauncher, DelegatedPanel } from "@/components/chat/delegated/DelegatedChat";
 import { useDelegatedWorkspace } from "@/components/chat/delegated/useDelegatedWorkspace";
 import delegatedStyles from "@/components/chat/delegated/delegated.module.css";
@@ -310,6 +312,28 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   };
   const onNewSession = goHome;
 
+  const openRaceSession = async (source: SessionMeta, signal: AbortSignal) => {
+    if (source.type !== "scheduled") {
+      openSession(source.id);
+      return;
+    }
+    if (source.schedule_run_id) {
+      try {
+        const run = await api.getScheduleRun(source.schedule_run_id, signal);
+        if (signal.aborted) return;
+        if (run.session_id === source.id && runReplayable(run)) {
+          void api.markScheduleRunsSeen({ run_id: run.run_id }).catch(() => {});
+          g.openScheduleRun(run);
+          return;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if ((error as { ginnoStatus?: number }).ginnoStatus !== 404) throw error;
+      }
+    }
+    router.push("/scheduled");
+  };
+
   useEffect(() => {
     applyFontPrefs(readFontPrefs());
     const syncOperationMotion = (event?: StorageEvent) => {
@@ -323,7 +347,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const {
-    connectorDot, runningIds, compactingIds, blockedGoalIds, waitingMap, scheduleDot, scheduleRunning, scheduleUnseen,
+    connectorDot, runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus, scheduleDot, scheduleRunning, scheduleUnseen,
   } = useShellActivity(g, router, pathname, openSession);
 
   const onWorkspace = pathname === "/";
@@ -332,6 +356,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const drawer = layout.mode === "drawer";
   const focused = focusMode && !single;
   const expanded = detailsExpanded && !focused && !single;
+  const homeVisible = g.ready && onWorkspace && !g.activeSessionId && !g.activeRunId && !g.activeScheduleRunId
+    && !expanded && (!single || narrowPane === "chat");
   const showSidebar = !single && !focused && !expanded && !sidebarCollapsed;
   const showRight = !focused && (single ? narrowPane === "details" : expanded || (drawer ? drawerOpen : g.rightPanelOpen));
   const rightMax = Math.min(layout.rightMax, panelWidthMax(g.rightTab));
@@ -928,6 +954,10 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                     delegated={delegated}
                     onSocketLive={setDelegatedConnected}
                     onOpenSessionWork={openSessionWork}
+                    homeCover={homeVisible ? (
+                      <SessionRace sessions={g.sessions} reloadSessions={reloadSessions} onOpen={openRaceSession}
+                        activity={{ runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus }} />
+                    ) : undefined}
                   />
                 </div>
                 <DelegatedPanel surface={delegated.surface} ownerTitle={session?.title ?? ""} onQuote={delegated.quote} />

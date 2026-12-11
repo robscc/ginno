@@ -219,6 +219,14 @@ async def run_remote_turn(
     store, ctx_id = _context_for(sid, slug)
     client = _client(rec)
 
+    from ...session_meta import _session_meta_patch as patch_session
+
+    project = str(session.get("project_slug") or "default")
+    try:
+        patch_session(project, sid, {"last_run_at": t0, "last_error": {}}, touch=False)
+    except OSError:
+        _log.exception("remote_turn_activity_write_failed session=%s", sid)
+
     await _push_session_event(
         sid, "turn.start",
         {"turn_id": tid, "agent_id": agent_id or "", "name": rec.name,
@@ -656,6 +664,10 @@ async def run_remote_turn(
             from ...server_shared import _TURN_STOP
 
             if _RUNNING_TURNS.get(sid) == tid:
+                try:
+                    patch_session(project, sid, {"last_run_at": time.time()}, touch=False)
+                except OSError:
+                    _log.exception("remote_turn_activity_write_failed session=%s", sid)
                 _RUNNING_TURNS.pop(sid, None)
                 _RUNNING_TURNS_AT.pop(sid, None)
                 notify_turn_settled(sid)

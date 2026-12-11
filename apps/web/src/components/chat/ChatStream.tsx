@@ -103,6 +103,7 @@ export function ChatStream({
   delegated,
   onSocketLive,
   onOpenSessionWork,
+  homeCover,
 }: {
   session: SessionMeta | null;
   onUsageChange?: (u: SessionUsage) => void;
@@ -111,6 +112,7 @@ export function ChatStream({
   delegated?: ReturnType<typeof useDelegatedWorkspace>;
   onSocketLive?: (live: boolean) => void;
   onOpenSessionWork?: (target: SessionWorkTarget, trigger: HTMLButtonElement) => void;
+  homeCover?: React.ReactNode;
 }) {
   const g = useGinno();
   const router = useRouter();
@@ -1004,6 +1006,7 @@ export function ChatStream({
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {isHome ? (
         <HomeView
+          cover={homeCover}
           agents={g.agents}
           target={target}
           agentChips={agentChipsEl}
