@@ -379,6 +379,7 @@ async def _release_turn_registration(ctx: StreamTurnCtx) -> None:
     if not ctx.saw_interrupt:
         eng._RUNNING_TURNS.pop(ctx.session_id, None)
         eng._RUNNING_TURNS_AT.pop(ctx.session_id, None)
+        eng._EXEC_TURN_TASKS.pop((ctx.session_id, ctx.ui_turn_id), None)
         # AgentTeam：error / 用户 stop 收尾也走这里（显式 completed 分支
         # 之外的那条腿）。同样触发终态钩子——否则成员出错时主会话永远
         # 等不到回帖。与 completed 分支的重复触发由 turn_id 去重兜住。

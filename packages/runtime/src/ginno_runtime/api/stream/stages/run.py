@@ -121,6 +121,14 @@ def _setup_identity(ctx: StreamTurnCtx, stack: AsyncExitStack) -> None:
     # Heartbeat stamp for turn_gate_busy's staleness self-heal (see
     # server_shared): every turn execution re-arms here.
     eng._RUNNING_TURNS_AT[ctx.session_id] = eng.time.time()
+    # The task executing this turn — the live-task signal for every entry
+    # point, not just the WS invoke (_TURN_TASKS). This chokepoint is always
+    # awaited inline by the turn's own task (no wait_for/create_task wrapper
+    # on the way in), so current_task() IS the turn task. See
+    # server_shared._EXEC_TURN_TASKS.
+    _exec_task = asyncio.current_task()
+    if _exec_task is not None:
+        eng._EXEC_TURN_TASKS[(ctx.session_id, ctx.ui_turn_id)] = _exec_task
     # 【栈条目 E2】条件收尾组（RUNNING/AT pop + PENDING_* 清 + 终态钩子），
     # 压栈后由 LIFO 在 E3(_TURN_STOP pop) 之后弹出——与 legacy finally 的
     # 段序逐行一致。登记即配对：此后本函数抛异常，注册表也必然回滚。

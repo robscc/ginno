@@ -66,6 +66,12 @@ E1→E6、弹出序 = legacy finally 逐行清理序（见第六节）。
 | ③ `_PENDING_RESUME.add`×3 + `_PENDING_KIND[...]=`×3 | 3+3 | 3+3（permission.py 三 interrupt 分支） | 同上 |
 | ④ finally：`_RUNNING_TURNS.pop`/`_RUNNING_TURNS_AT.pop`/`_PENDING_RESUME.discard`/`_PENDING_KIND.pop` | 1+1+1+1 | 1+1+1+1（finalize.py） | 同上 |
 
+**legacy 之后的增量（不在 legacy↔staged 对照内）**：
+
+| 写入点 | staged | 说明 |
+|---|---|---|
+| ⑤ `_EXEC_TURN_TASKS[(sid, ui_turn_id)]=` / `.pop` | 1+1（run.py `_setup_identity` / finalize.py `_release_turn_registration`） | 2026-12-12：执行回合的任务对象，`running_turn_alive` 的第四个活性信号。无人值守入口（后台任务唤醒/目标续跑/定时任务/渠道/CLI/A2A）此前只写 ①、没有 live task，回合跑满 20 分钟即被读路径当作泄漏清除（一周 13 次）。与 ① 同点写入、与 ④ 同点清除；`asyncio.current_task()` 在该点必为回合任务本身（入口链路上无 `wait_for`/`create_task` 包裹）。回归：`tests/unit/test_headless_turn_liveness.py`。 |
+
 时序注释：② 在 `_user_stopped` 捕获**之后**（major-B 顺序）；④ 与 steer
 keep/clear、team settled、lastwords note_turn_end 的相对顺序逐行对应
 （finalize.py `_release_turn_registration` 内行序 = legacy finally 行序；

@@ -269,6 +269,22 @@ _RUNNING_TURNS: dict[str, str] = {}
 # separate from _TURN_TASKS, whose entries the WS stop watchdog can cancel.
 _WAKE_TURN_TASKS: dict[tuple[str, str], asyncio.Task[Any]] = {}
 
+# Task executing a turn, keyed by (session_id, ui_turn_id) — stamped by the
+# engine at the same chokepoint as _RUNNING_TURNS_AT (stages/run.py
+# _setup_identity), so EVERY entry point that runs a real turn (background
+# task wake, goal continuation, schedule, channel, cli, a2a inbound…) has a
+# live-task signal, not only the WS invoke path (_TURN_TASKS) and the
+# scheduler's wake turns (_WAKE_TURN_TASKS).
+#
+# Why a table of its own (2026-12-12 log audit): headless entries only armed
+# _RUNNING_TURNS, so `running_turn_alive` saw "no live task" and healed a
+# turn that was still running once it passed RUNNING_TURN_STALE_S — 13 times
+# in a week (side bar went idle, a follow-up was rejected as "a turn is
+# already running", a goal continuation raced its still-running predecessor).
+# Cleared with the registration in stages/finalize.py; a parked turn's task
+# is already done, so a leftover entry never reads as live.
+_EXEC_TURN_TASKS: dict[tuple[str, str], asyncio.Task[Any]] = {}
+
 # When each _RUNNING_TURNS entry was (re)armed — stamped by engine._stream_graph,
 # the chokepoint every real turn execution passes through (WS/channel/goal/cli
 # all re-register there). Feeds turn_gate_busy's staleness self-heal: a turn
@@ -316,7 +332,8 @@ def running_turn_alive(
     """Check turn liveness for busy gates, the badge and /api/running.
 
     A live desktop task, a pending interrupt, or a live task matching the
-    registered wake turn keeps the session busy. For a registration alone,
+    registered turn (wake turn or the executing task of any entry point)
+    keeps the session busy. For a registration alone,
     keep an untimestamped preamble or a recent entry. Heal a timestamped
     entry once it passes RUNNING_TURN_STALE_S without any live task.
 
@@ -336,6 +353,14 @@ def running_turn_alive(
     wake_task = _WAKE_TURN_TASKS.get((session_id, turn_id))
     if wake_task is not None and not wake_task.done():
         return True
+    # Signal ①b: the task executing this turn (any entry point). Keyed by
+    # the registered turn id, so a finished predecessor's leftover entry
+    # cannot keep a successor's registration busy.
+    exec_task = _EXEC_TURN_TASKS.get((session_id, turn_id))
+    if exec_task is not None:
+        if not exec_task.done():
+            return True
+        _EXEC_TURN_TASKS.pop((session_id, turn_id), None)  # finished: prune
     since = _RUNNING_TURNS_AT.get(session_id)
     if since is None:
         return True  # armed but not yet in the engine — can't date it
