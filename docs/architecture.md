@@ -496,7 +496,7 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 
 ### 6.16 Code Mode 与代聊
 
-- **Code Mode** 在新回合开始时应用实验设置。`graph.py` 接入模型和权限节点，`code_mode/` 负责执行、审批等待与记录。详见 [Code Mode 实现](design/code-mode-design.md#当前实验实现)。
+- **Code Mode** 在支持的本地会话开始新回合时自动可用。`graph.py` 接入模型和权限节点，`code_mode/` 负责执行、审批等待与记录。详见 [Code Mode 实现](design/code-mode-design.md#当前实现)。
 - **代聊** 绑定普通会话，使用独立执行线程生成候选回复。联系人、委托与确认操作由 `api/delegated_chat.py` 暴露，`delegated_chat/` 管理会话绑定、投递和回执。详见 [代聊窗口实现](design/delegated-chat-window.md) 与 [shim 开发手册](delegated-chat-shim.md)。
 
 ---

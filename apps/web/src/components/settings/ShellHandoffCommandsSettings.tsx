@@ -16,7 +16,7 @@ const SAME = (a: Entry[], b: Entry[]) => a.length === b.length && [...a].sort(SO
 /** Registered commands are the approval step for "Run in background" on a
  *  running command; nothing can be handed off until it is listed here. */
 export function ShellHandoffCommandsSettings() {
-  const t = useTranslations("settings.experimental.shellHandoff");
+  const t = useTranslations("settings.shellHandoff");
   const [saved, setSaved] = useState<Entry[]>([]);
   const [draft, setDraft] = useState<Entry[]>([]);
   const [revision, setRevision] = useState(0);

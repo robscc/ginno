@@ -22,11 +22,12 @@ from ... import context_activity
 from ... import files as files_mod
 from ... import projects as projects_mod
 from ... import server_shared as shared
-from ... import settings_store
 from ...checkpointer import CODE_MODE_TURN_KEY, FileCheckpointer, checkpoint_code_mode
 from ... import vibe_island as _vibe_island
 from ... import workflows as wf_store
 from ...classifier.middlewares import build_middlewares
+from ...code_mode import contract as code_mode_contract
+from ...exec_access import MOUNT_KEY
 from ...graph import build_all_tools, build_graph, build_turn_context
 from ...lang import t
 from ...server_shared import _log, _push_session_event, spawn_bg
@@ -399,8 +400,6 @@ async def _run_stream(
     skill_name: str | None = None,
     user_extra_kwargs: dict | None = None,
     origin: str = "interactive",
-    *,
-    use_code_mode_preference: bool = False,
 ) -> TurnOutcome:
     """Append a HumanMessage and stream the agent loop until end or interrupt.
 
@@ -508,16 +507,17 @@ async def _run_stream(
     slug = session["project_slug"]
     turn_id = ((config or {}).get("configurable") or {}).get("turn_id")
     effective_agent = agent_id or session.get("agent_id") or ""
-    use_code_mode_preference = (
-        use_code_mode_preference and session.get("type") in (None, "main", "quick")
-        and not session.get("channel")
+    native_session = code_mode_contract.native_session_enabled(
+        session.get("type"), remote_peer=session.get("remote_peer"), channel=session.get("channel"),
+        restricted_exec=session.get(MOUNT_KEY) is not None,
     )
+    recovering = origin == "lastwords"
     graph = session["graph"]
     saver = getattr(graph, "checkpointer", None)
     saved = await saver.aget_tuple(config) if isinstance(saver, FileCheckpointer) else None
     initial_mode = session.get("code_mode_initial", session.get("code_mode_enabled")) is True
     previous_mode = checkpoint_code_mode(saved, initial_mode)
-    if (use_code_mode_preference and saved is not None
+    if (native_session and not recovering and saved is not None
             and await asyncio.to_thread(saver.get_pending_interrupt, config)):
         await _push_session_event(session_id, "notice", {
             "message": "A turn is already running; please wait for it to finish",
@@ -583,8 +583,7 @@ async def _run_stream(
     # 用 mods 重写后的文本——与实际进 graph 的一致。开关关闭时 no-op,绝不抛。
     _vibe_island.user_prompt(session_id, user_text)
 
-    recovery_mode = _conf.get(CODE_MODE_TURN_KEY) if origin == "lastwords" else None
-    if (use_code_mode_preference or origin == "lastwords") and saved is not None:
+    if (native_session or recovering) and saved is not None:
         values = saved.checkpoint.get("channel_values", {})
         if values.get("pending_tool_calls") or values.get("code_mode_batch"):
             if previous_mode != (session.get("code_mode_enabled") is True):
@@ -602,13 +601,12 @@ async def _run_stream(
     from ...tool_policy import filter_mcp_tools
 
     await prepare_scope(session)
-    selected_mode = previous_mode
-    if use_code_mode_preference:
-        settings = settings_store.load_doc()
-        if not settings.corrupt:
-            selected_mode, _ = settings_store.code_mode_preference(settings.data)
-    elif type(recovery_mode) is bool:
-        selected_mode = recovery_mode
+    selected_mode = native_session
+    if recovering:
+        # Lastwords starts a replacement turn for unfinished work. Prefer its
+        # recorded mode, even if it predates the first input checkpoint.
+        recovery_mode = _conf.get(CODE_MODE_TURN_KEY)
+        selected_mode = recovery_mode if type(recovery_mode) is bool else previous_mode
     try:
         if shared._mcp and shared._mcp.has_pending_failures():
             spawn_bg(shared._mcp.retry_failed())

@@ -299,18 +299,6 @@ class _MergedRoutes:
     routes: list[Any] = []
 
 
-def test_code_mode_preference_openapi_contract_snapshot() -> None:
-    routes = _MergedRoutes()
-    routes.routes = [
-        route for route in config_api.router.routes
-        if getattr(route, "path", None) == "/api/settings/experiments/code-mode"
-    ]
-    contract = _scoped_contract(routes)
-    meta = _meta("src/ginno_runtime/api/config.py", "ginno_runtime.api.config.router", contract)
-    assert meta["endpoints"] == 2
-    _assert_snapshot("code_mode_preference", contract, meta)
-
-
 def test_shell_handoff_commands_openapi_contract_snapshot() -> None:
     routes = _MergedRoutes()
     routes.routes = [

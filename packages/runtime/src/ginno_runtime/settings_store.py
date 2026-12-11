@@ -149,17 +149,6 @@ def read_settings() -> dict:
     return dict(load_doc().data)
 
 
-def code_mode_preference(settings: dict) -> tuple[bool, int]:
-    """Read the saved Code Mode preference and CAS revision from a snapshot."""
-    experiment = settings.get(CODE_MODE_KEY)
-    if not isinstance(experiment, dict):
-        return False, 0
-    revision = experiment.get("revision")
-    if type(revision) is not int or revision < 0:
-        revision = 0
-    return experiment.get("enabled") is True, revision
-
-
 def is_corrupt() -> bool:
     return load_doc().corrupt
 

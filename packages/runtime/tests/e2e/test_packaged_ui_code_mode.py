@@ -14,7 +14,7 @@ SETTINGS = "/api/settings/experiments/code-mode"
 TARGET = ("runId", "parentToolCallId", "innerCallId", "approvalId")
 DONE = "Code Mode fixture finished."
 BEFORE = "This is an existing conversation."
-AFTER = "The same conversation is using ordinary tools."
+AFTER = "The same conversation can still use ordinary tools."
 
 
 def _call(name, **args):
@@ -26,7 +26,7 @@ def _parents(history):
 
 
 @pytest.mark.parametrize("locale", ["en", "zh-CN"])
-def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory, monkeypatch, locale):
+def test_code_mode_default_approval_and_lazy_history(tmp_path, tmp_path_factory, monkeypatch, locale):
     harness._require_runtime()
     from playwright.sync_api import expect, sync_playwright
 
@@ -56,12 +56,8 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
     proc, log = harness._spawn(tmp_path, port)
     try:
         harness._wait_health(port)
-        settings = harness._api(port, "GET", SETTINGS)
-        assert settings == {
-            "enabled": False, "available": True, "reason": None, "revision": 0, "appliesTo": "next_turn",
-        }
         sid = harness._api(port, "POST", "/api/sessions", {
-            "project_slug": "default", "workspace": str(workspace), "title": "Before Code Mode",
+            "project_slug": "default", "workspace": str(workspace), "title": "Code Mode by default",
         })["id"]
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
@@ -79,52 +75,23 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
 
                 page.on("websocket", monitor)
                 page.on("request", lambda req: detail_requests.append(req.url) if "/code-mode/runs/" in req.url else None)
+                experiments_requests = []
+                page.on("request", lambda req: experiments_requests.append(req.method) if req.url.endswith(SETTINGS) else None)
+                page.goto(f"http://127.0.0.1:{port}/settings/general", wait_until="load")
+                handoff = page.locator("#shell-handoff")
+                heading = "可转后台的命令" if locale == "zh-CN" else "Run in background commands"
+                expect(handoff.get_by_role("heading", name=heading, exact=True)).to_be_attached()
+                expect(page.locator("#experimental")).to_have_count(0)
+                expect(page.get_by_role("switch", name="Code Mode", exact=True)).to_have_count(0)
+                assert experiments_requests == []
+
+                assert harness._api(port, "GET", f"/api/sessions/{sid}")["code_mode_enabled"] is True
                 open_session(page, port, sid)
                 wait_for_session_socket(page, sid, require_turn_state=True)
                 composer = page.locator("textarea")
-                composer.fill("Start before Code Mode is enabled.")
+                composer.fill("Keep this conversation in the history.")
                 composer.press("Enter")
                 expect(page.get_by_text(BEFORE, exact=True)).to_be_visible()
-                page.goto(f"http://127.0.0.1:{port}/settings/general", wait_until="load")
-                section = page.locator("#experimental")
-                title = "实验特性" if locale == "zh-CN" else "Experimental features"
-                expect(section.get_by_role("heading", name=title)).to_be_visible()
-                toggle = section.get_by_role("switch", name="Code Mode")
-                expect(toggle).to_be_enabled()
-                expect(toggle).not_to_be_checked()
-                scope = (
-                    "从本地聊天会话的下一条新消息开始生效。当前回合和审批沿用原模式。"
-                    if locale == "zh-CN"
-                    else "Applies to the next new message in a local chat. Current turns and approvals keep their original mode."
-                )
-                expect(section.get_by_text(scope, exact=True)).to_be_visible()
-
-                attempted = []
-
-                def fail_patch(route):
-                    if route.request.method == "PATCH":
-                        attempted.append(route.request.post_data_json)
-                        route.fulfill(status=500, json={"detail": "fixture write failure"})
-                    else:
-                        route.continue_()
-
-                page.route(f"**{SETTINGS}", fail_patch)
-                toggle.click()
-                failure = "无法保存 Code Mode 设置。" if locale == "zh-CN" else "Could not save the Code Mode preference."
-                expect(section.get_by_role("status")).to_have_text(failure)
-                expect(toggle).not_to_be_checked()
-                assert attempted == [{"enabled": True, "ifRevision": 0}]
-                page.unroute(f"**{SETTINGS}", fail_patch)
-                with page.expect_response(lambda r: r.url.endswith(SETTINGS) and r.request.method == "PATCH") as patch:
-                    toggle.click()
-                assert patch.value.ok
-                assert patch.value.request.post_data_json == {"enabled": True, "ifRevision": 0}
-                expect(toggle).to_be_checked()
-
-                assert harness._api(port, "GET", f"/api/sessions/{sid}")["code_mode_enabled"] is False
-                open_session(page, port, sid)
-                wait_for_session_socket(page, sid, require_turn_state=True)
-                composer = page.locator("textarea")
                 composer.fill("Run the isolated Code Mode fixture.")
                 composer.press("Enter")
                 permission = page.locator("[data-code-mode-approval]")
@@ -136,19 +103,10 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 assert not report.exists()
                 assert detail_requests == []
 
-                # Another tab changes the preference while the real graph is parked.
-                settings_page = page.context.new_page()
-                settings_page.goto(f"http://127.0.0.1:{port}/settings/general", wait_until="load")
-                switch = settings_page.locator("#experimental").get_by_role("switch", name="Code Mode")
-                expect(switch).to_be_checked()
-                with settings_page.expect_response(lambda r: r.url.endswith(SETTINGS) and r.request.method == "PATCH") as patch:
-                    switch.click()
-                assert patch.value.ok and patch.value.request.post_data_json == {"enabled": False, "ifRevision": 1}
-                expect(switch).not_to_be_checked()
-                settings_page.close()
-
-                # Restart the sidecar with the current settings and reload the same conversation.
+                # Restart while approval is pending with the old preference still
+                # present on disk. The checkpoint determines the in-flight mode.
                 stored = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+                stored["code_mode"] = {"enabled": False, "revision": 1}
                 monkeypatch.setattr(harness, "_settings", lambda: stored)
                 monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([
                     {"content": DONE},
@@ -272,9 +230,9 @@ def test_code_mode_settings_approval_and_lazy_history(tmp_path, tmp_path_factory
                 expect(steps.nth(1)).to_contain_text("first")
                 expect(page.get_by_text(BEFORE, exact=True)).to_be_visible()
 
-                # A genuinely new turn uses the disabled graph in the very same session.
+                # A fresh turn can still use a direct tool in the same session.
                 composer = page.locator("textarea")
-                composer.fill("Continue after disabling Code Mode.")
+                composer.fill("Continue with a direct read.")
                 composer.press("Enter")
                 expect(page.get_by_text(AFTER, exact=True)).to_be_visible()
                 page.wait_for_function("""async ({ url, done }) => {
@@ -302,7 +260,7 @@ def test_reconnect_after_expiry_closes_original_tab_approval(tmp_path, monkeypat
     ]))
     defaults = harness._settings()
     monkeypatch.setattr(harness, "_settings", lambda: {
-        **defaults, "code_mode": {"enabled": True, "revision": 1}, "bypass_permissions": False,
+        **defaults, "bypass_permissions": False,
         "permissions": {"allow": ["repl"], "ask": ["write_file"]},
     })
     port = harness._free_port()
