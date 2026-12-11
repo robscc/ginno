@@ -477,3 +477,24 @@ def test_side_question_frame_is_never_parked_for_a_later_turn(create_session, ws
     assert not events_of(rest, "btw.start"), rest
     assert all(SIDE_MARK not in _texts(c) for c in model.seen)
     assert server_shared.steer_drain(sid) == []
+
+
+def test_side_question_answers_after_every_tool_call_is_blocked(client, create_session, ws_conv, bypass_on):
+    """All calls refused (nothing allowed left): the refusals go back to the
+    model, which then answers in plain text — the card must not end empty."""
+    model = _model([
+        {"tool_calls": [script_tool_call("write_file", {"path": "x.txt", "content": "nope"}, "c-w"),
+                        script_tool_call("bash", {"command": "echo nope"}, "c-b")]},
+        {"text": "I can't modify files from a side question."},
+    ])
+    sid = create_session(model, agent_id="dev")
+    with ws_conv(sid) as conv:
+        conv.invoke(f"{MAIN_MARK} please work")
+        conv.recv_until("tool.start", "error")
+        _btw(conv, f"{SIDE_MARK} write x.txt for me", "btw-allblocked")
+        rest = conv.recv_until("message.end", "error")
+    end = events_of(rest, "btw.end")[-1]
+    assert (end["btw_id"], end["status"]) == ("btw-allblocked", "completed"), rest
+    assert "can't modify files" in json.dumps(events_of(rest, "btw.delta"), ensure_ascii=False)
+    assert len(_side_calls(model)) == 2
+    assert "[blocked:write_file]" in _texts(_side_calls(model)[1])

@@ -29,6 +29,8 @@
 | handlers/13-turn-end.ts | 4 | turn 正常收口/停止/失败/清空（组内事件最多） |
 | handlers/14-team-replies.ts | 2 | AgentTeam 回执/回帖 |
 | handlers/15-mods.ts | 9 | mods 兼容层事件 |
+| handlers/16-delegated-chat.ts | 1 | 代聊更新（仅标记宿主未读） |
+| handlers/17-btw.ts | 4 | 运行中侧问：只落 btwStore，不进 transcript/busy/steer |
 
 ## 01-stream（12）— handlers/01-stream.ts
 
@@ -184,3 +186,16 @@
 | mod.pane.update | pane 更新 | pushModPane |
 | mod.pane.close | pane 关 | pushModPane |
 
+
+## 17-btw（4）— handlers/17-btw.ts
+
+| 事件 | 处理语义 | 状态副作用 |
+|---|---|---|
+| btw.start | 起卡（同 btw_id 幂等：合并本地乐观起始） | btwStore（按会话的卡片列表） |
+| btw.delta | 答案增量追加到对应卡片（rAF 合帧档） | btwStore |
+| btw.tool | 只读工具行按调用 id 更新（running/done/blocked/error） | btwStore |
+| btw.end | 终态定格；rejected = 撤卡 + 输入框上方提示原因 | btwStore；rejected 时 ctx.setComposerHint |
+
+与 06-steer 的边界：steer.* 是「注入主回合」的输入协议，btw.* 是「不进主对话」
+的旁路问答——两套事件互不读写对方的状态，侧问帧（`btw` / `btw.cancel`）由
+`engine/btwActions.ts` 直发，不经过 useComposerSend / enqueueSteer。

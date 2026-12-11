@@ -1,0 +1,123 @@
+"use client";
+
+// BtwDock — 运行中侧问卡片（docs/design/side-question-design.md §6）。挂在输入框
+// 上方、transcript 之外：卡片只活在 btwStore 的内存里，不是消息、不进 history。
+
+import { Square, X } from "lucide-react";
+import { useTranslations } from "next-intl";
+import { Markdown } from "@/components/chat/Markdown";
+import { btwDismiss, useBtwCards, type BtwCard } from "@/components/chat/btwStore";
+
+export function BtwDock({
+  sessionId,
+  onCancel,
+}: {
+  sessionId: string;
+  /** 只取消侧问自身（独立 `btw.cancel` 帧，不触碰主回合的 stop）。 */
+  onCancel: (sid: string, btwId: string) => void;
+}) {
+  const cards = useBtwCards(sessionId);
+  if (cards.length === 0) return null;
+  return (
+    <div data-testid="btw-dock" className="mb-2 flex flex-col gap-2">
+      {cards.map((card) => (
+        <BtwCardView
+          key={card.btwId}
+          card={card}
+          onCancel={() => onCancel(sessionId, card.btwId)}
+          onDismiss={() => btwDismiss(sessionId, card.btwId)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function BtwCardView({
+  card,
+  onCancel,
+  onDismiss,
+}: {
+  card: BtwCard;
+  onCancel: () => void;
+  onDismiss: () => void;
+}) {
+  const t = useTranslations("chat.btw");
+  const running = card.status === "running";
+  return (
+    <section
+      data-testid="btw-card"
+      data-btw-id={card.btwId}
+      data-btw-status={card.status}
+      aria-label={t("cardTitle")}
+      className="rounded-xl border border-violet/30 bg-card/80 px-3 py-2 text-sm"
+    >
+      <header className="mb-1 flex items-center gap-1.5">
+        <span className="shrink-0 text-xs font-medium text-violet">{t("cardTitle")}</span>
+        <span className="min-w-0 flex-1 truncate text-[11px] text-faint">{t("cardHint")}</span>
+        {running ? (
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label={t("cancel")}
+            title={t("cancel")}
+            data-testid="btw-cancel"
+            className="shrink-0 rounded p-1 text-muted hover:bg-card2 hover:text-txt"
+          >
+            <Square className="h-3 w-3" fill="currentColor" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={t("dismiss")}
+            title={t("dismiss")}
+            data-testid="btw-dismiss"
+            className="shrink-0 rounded p-1 text-muted hover:bg-card2 hover:text-txt"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </header>
+      <p data-testid="btw-question" className="whitespace-pre-wrap break-words text-xs text-muted">
+        {card.question}
+      </p>
+      {card.tools.length > 0 && (
+        <ul className="mt-1 flex flex-col gap-0.5" data-testid="btw-tools">
+          {card.tools.map((tool) => (
+            <li
+              key={tool.id}
+              data-btw-tool={tool.name}
+              data-btw-tool-status={tool.status}
+              className="text-[11px] text-faint"
+            >
+              <span className={tool.status === "blocked" ? "text-yellow" : undefined}>
+                {tool.name}
+              </span>
+              {" · "}
+              {tool.status === "running"
+                ? t("toolRunning")
+                : tool.status === "blocked"
+                  ? t("toolBlocked")
+                  : tool.status}
+            </li>
+          ))}
+        </ul>
+      )}
+      {card.answer && (
+        <div data-testid="btw-answer" className="mt-1.5">
+          <Markdown text={card.answer} />
+        </div>
+      )}
+      {running && !card.answer && (
+        <p className="mt-1 text-[11px] text-faint" aria-live="polite">
+          {t("thinking")}
+        </p>
+      )}
+      {!running && card.note?.message && card.status === "error" && (
+        <p data-testid="btw-note" className="mt-1 break-words text-xs text-red">
+          {card.note.message}
+        </p>
+      )}
+    </section>
+  );
+}

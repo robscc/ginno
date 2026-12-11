@@ -105,6 +105,7 @@ import {
   sendModUiPress as sendModUiPressImpl,
   sendModUiAnswer as sendModUiAnswerImpl,
 } from "./engine/actions";
+import { cancelBtw as cancelBtwImpl, sendBtw as sendBtwImpl } from "./engine/btwActions";
 
 const SESSION_ACTIVITY_EVENTS = new Set([
   "turn.state", "turn.start", "turn.stopped", "message.end", "error",
@@ -995,6 +996,12 @@ export function useChatStreamEngine(deps: EngineDeps) {
   ) {
     decideSubagentPlanImpl(ctx, planId, decision, subtasks);
   }
+  function sendBtw(sid: string, text: string): string | null {
+    return sendBtwImpl(ctx, sid, text);
+  }
+  function cancelBtw(sid: string, btwId: string) {
+    cancelBtwImpl(ctx, sid, btwId);
+  }
   function sendModUiPress(sid: string, generation: number, actionId: string, value?: string) {
     sendModUiPressImpl(ctx, sid, generation, actionId, value);
   }
@@ -1032,7 +1039,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     recallSteers, flushSteerQueue, dropAbsorbedSteers,
     respond, stopTurn, respondPropose, answerQuestion, decideSubagentPlan,
     retryFailed, editResend, dismissFailed, retryError, retryFromCheckpoint,
-    sendModUiPress, sendModUiAnswer,
+    sendModUiPress, sendModUiAnswer, sendBtw, cancelBtw,
     loadHistory, retryInitialHistory, hasOlderHistory, historyRevision,
   };
 }

@@ -5,8 +5,8 @@
 // 状态必须留在父级），这里只接收状态 + 回调并渲染。
 
 import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
-import { useState } from "react";
-import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Server, Square, RotateCcw, Mic } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Server, Square, RotateCcw, Mic, MessageCircleQuestion, X } from "lucide-react";
 import Link from "next/link";
 import { useVoiceDictation, VOICE_SETTINGS_PATH } from "./useVoiceDictation";
 import { useTranslations } from "next-intl";
@@ -35,6 +35,7 @@ import { ConnStatusChip } from "./ConnStatusChip";
 import { ComposerAttachmentRows, ImagesReadingRow } from "./ComposerAttachmentRows";
 import { ModBand, type ModBandGroup } from "../mod/ModBand";
 import type { useModelPick } from "../useModelPick";
+import { btwActive as btwActiveCard, useBtwCards } from "../btwStore";
 
 type MenuState = { items: MenuItem[]; active: number; trigger: Trigger } | null;
 
@@ -77,6 +78,7 @@ export function Composer({
   inputHistoryRef,
   send,
   stopTurn,
+  sendBtw,
   goalActive,
   modBands,
   onModUiPress,
@@ -122,6 +124,9 @@ export function Composer({
   inputHistoryRef: { current: Record<string, HistoryState> };
   send: () => void;
   stopTurn: () => void;
+  /** 运行中侧问（side-question-design.md §1）：发独立 `btw` 帧，不走
+   *  steering 队列。 */
+  sendBtw: (text: string) => void;
   goalActive: boolean;
   modBands: ModBandGroup[] | undefined;
   onModUiPress: (sessionId: string, generation: number, actionId: string) => void;
@@ -155,6 +160,15 @@ export function Composer({
   const sendDraft = () => {
     if (voice.blocked()) return;
     if (voice.phase === "failed") voice.cancel();
+    if (btwMode) {
+      // 侧问：只发纯文本的独立帧——不是 steer、不建消息气泡、不动附件。
+      const text = input.trim();
+      if (!text || btwActive || !btwAvailable) return;
+      setInput("");
+      setBtwMode(false);
+      sendBtw(text);
+      return;
+    }
     send();
   };
 
@@ -162,6 +176,18 @@ export function Composer({
   // skill 都到不了对端——入口全部禁用并说明原因（发送纯文本不受影响；
   // 后端 fail-loud 由 C1 补）。范式同 ModelChipMenu：disabled + tooltip。
   const remoteSession = isRemoteSession(session);
+  // 侧问模式（side-question-design.md §1 入口）：只在主回合运行中可开；回合
+  // 结束 / 停车 / 切会话即自动退出，避免把下一条普通消息误发成侧问。
+  const [btwMode, setBtwMode] = useState(false);
+  const tb = useTranslations("chat.btw");
+  // 本会话已有侧问在进行（每会话同时只允许一个）——订阅 store，实时更新。
+  useBtwCards(session?.id);
+  const btwActive = !!btwActiveCard(session?.id);
+  const btwAvailable = !!session && !isHome && running && !parked && !remoteSession && !compacting;
+  useEffect(() => {
+    if (!btwAvailable) setBtwMode(false);
+  }, [btwAvailable, session?.id]);
+  const exitBtwMode = () => setBtwMode(false);
   const {
     pendingMounts, setPendingMounts, modelOpen, setModelOpen, pickModel,
     enabledProviders, targetAgent, homeEffective, homeModelSource, modelChipLabel,
@@ -252,6 +278,24 @@ export function Composer({
         </div>
       )}
       {imagesReading > 0 && <ImagesReadingRow />}
+      {btwMode && (
+        <div
+          data-testid="composer-btw-badge"
+          className="mb-1 flex items-center gap-1.5 rounded-md border border-violet/30 bg-violet/10 px-2 py-1 text-[11px] text-violet"
+        >
+          <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">{tb("badge")}</span>
+          <button
+            type="button"
+            onClick={exitBtwMode}
+            aria-label={tb("exitMode")}
+            data-testid="composer-btw-exit"
+            className="shrink-0 rounded p-0.5 hover:bg-violet/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       <ComposerAttachmentRows
         attachments={attachments}
         fileAttachments={fileAttachments}
@@ -418,6 +462,12 @@ export function Composer({
               return;
             }
           }
+          if (e.key === "Escape" && !composing && btwMode) {
+            // 侧问模式下的 Esc 只退出侧问模式——绝不能顺势停掉主回合。
+            e.preventDefault();
+            exitBtwMode();
+            return;
+          }
           if (e.key === "Escape" && !composing && running && !parked) {
             e.preventDefault();
             stopTurn();
@@ -429,7 +479,14 @@ export function Composer({
           }
         }}
         rows={2}
-        placeholder={compacting ? tc("composer.compactingPlaceholder") : tc("composer.placeholder")}
+        placeholder={
+          btwMode
+            ? tb("placeholder")
+            : compacting
+              ? tc("composer.compactingPlaceholder")
+              : tc("composer.placeholder")
+        }
+        data-btw-mode={btwMode ? "1" : undefined}
         style={
           composerH != null
             ? { height: composerH - 56, minHeight: 44, overflowY: "auto" }
@@ -437,7 +494,18 @@ export function Composer({
         }
         className="w-full resize-none bg-transparent px-1.5 py-1 text-sm text-txt outline-none placeholder:text-faint"
       />
-      <div className="flex flex-wrap items-center justify-between gap-1 px-1 pt-1">
+      <div
+        onKeyDown={(e) => {
+          // 侧问模式的 Esc 兜底：焦点可能还停在切换按钮 / 徽标上（textarea 的
+          // onKeyDown 收不到）。只退出侧问模式，绝不冒泡成「停止主回合」。
+          if (e.key === "Escape" && btwMode && !e.defaultPrevented) {
+            e.preventDefault();
+            e.stopPropagation();
+            exitBtwMode();
+          }
+        }}
+        className="flex flex-wrap items-center justify-between gap-1 px-1 pt-1"
+      >
         <div className="flex min-w-0 flex-wrap items-center gap-1 text-faint">
           <input
             ref={fileRef}
@@ -571,6 +639,45 @@ export function Composer({
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-card hover:text-violet disabled:opacity-50">
           <Mic className="h-4 w-4" />
         </button>
+        {btwAvailable && (
+          <button
+            type="button"
+            onClick={() => {
+              const next = !btwMode;
+              setBtwMode(next);
+              if (next) {
+                // 焦点回到输入框：Esc（退出侧问模式）与 Enter（发送）都挂在
+                // textarea 上，留在按钮上会让两个键都没反应。
+                requestAnimationFrame(() => textareaRef.current?.focus());
+              }
+            }}
+            aria-pressed={btwMode}
+            aria-label={tb("toggleAria")}
+            title={tb("toggleTitle")}
+            data-testid="composer-btw-toggle"
+            className={
+              "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40 " +
+              (btwMode
+                ? "border-violet bg-violet text-white"
+                : "border-line2 text-muted hover:text-txt")
+            }
+          >
+            <MessageCircleQuestion className="h-4 w-4" />
+          </button>
+        )}
+        {btwMode && (
+          <button
+            type="button"
+            onClick={sendDraft}
+            aria-label={tb("sendAria")}
+            title={btwActive ? tb("activeTitle") : tb("sendAria")}
+            data-testid="composer-btw-send"
+            disabled={voiceBusy || btwActive || !input.trim()}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+          >
+            <ArrowUp className="h-4 w-4" />
+          </button>
+        )}
         {running && session && !parked ? (
           <button
             onClick={stopTurn}

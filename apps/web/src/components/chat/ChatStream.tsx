@@ -64,6 +64,7 @@ import { PermissionPromptCard } from "./stream/PermissionPromptCard";
 import { GoalBlockedCard } from "./stream/GoalBlockedCard";
 import { TranscriptList, useTranscriptProjection } from "./stream/TranscriptList";
 import { Composer } from "./stream/Composer";
+import { BtwDock } from "./stream/BtwDock";
 import { AgentChips } from "./stream/AgentChips";
 import { parsePeerTarget } from "./stream/peerTarget";
 import { HomeView } from "./stream/HomeView";
@@ -307,7 +308,7 @@ export function ChatStream({
     dropSteer, showComposerHint, enqueueSteer, recallSteers,
     respond, stopTurn, respondPropose, answerQuestion, decideSubagentPlan,
     retryFailed, editResend, dismissFailed, retryError, retryFromCheckpoint,
-    sendModUiPress, sendModUiAnswer,
+    sendModUiPress, sendModUiAnswer, sendBtw, cancelBtw,
     mapHistory, loadHistory, retryInitialHistory, hasOlderHistory, historyRevision,
   } = useChatStreamEngine({
     g, steerQ, session, onUsageChange, onContextChange, propose,
@@ -928,6 +929,7 @@ export function ChatStream({
       inputHistoryRef={inputHistoryRef}
       send={send}
       stopTurn={stopTurn}
+      sendBtw={(text) => { if (session) sendBtw(session.id, text); }}
       goalActive={goalActive}
       modBands={session ? modBands[session.id] : undefined}
       onModUiPress={sendModUiPress}
@@ -1310,6 +1312,11 @@ export function ChatStream({
               activity={compaction} connected={wsStatus === "live"} />
           )}
           <div key="composer-session">
+              {/* 运行中侧问卡片（side-question-design.md §6）：独立于 transcript，
+                  刷新即消失；渠道/委托回放会话不渲染。 */}
+              {session && session.type !== "delegation" && session.type !== "channel" && (
+                <BtwDock sessionId={session.id} onCancel={cancelBtw} />
+              )}
               {session?.type === "delegation" ? (
                 <DelegationStatusBar session={session} />
               ) : isChannel && session ? (
