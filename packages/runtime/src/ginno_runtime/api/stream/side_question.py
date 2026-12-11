@@ -235,8 +235,16 @@ def _build_btw_graph(
                 "btw_id": btw_id, "id": call_id, "name": name, "status": "blocked",
             })
         if not blocked:
+            decision["next"] = "tools" if kept else END
             return {}
-        return {"messages": [last.model_copy(update={"tool_calls": kept})], "blocked": blocked}
+        # 全部调用被拒：跳过 tools，把拒绝回执交回模型让它改口作答。
+        ai = last.model_copy(update={"tool_calls": kept})
+        if kept:
+            decision["next"] = "tools"
+            return {"messages": [ai], "blocked": blocked}
+        # tools 节点被跳过：拒绝回执在这里直接交给模型。
+        decision["next"] = "agent"
+        return {"messages": [ai, *blocked], "blocked": []}
 
     async def tools(state: _BtwState) -> dict:
         out = await runner.ainvoke(state)
@@ -258,9 +266,13 @@ def _build_btw_graph(
                 })
         return {"messages": [*msgs, *state.get("blocked", [])], "blocked": []}
 
-    def after_guard(state: _BtwState) -> str:
-        last = state["messages"][-1]
-        return "tools" if (getattr(last, "tool_calls", None) or []) else END
+    # 路由决定写在闭包里而不是 state：条件边的路由函数读到的是 guard **之前**
+    # 的通道值（实测：guard 把被拒调用剔掉后路由仍看见原 tool_calls），
+    # 而 guard 与路由在同一条线性图上顺序执行，闭包即本次调用的真值。
+    decision = {"next": END}
+
+    def after_guard(_state: _BtwState) -> str:
+        return decision["next"]
 
     g = StateGraph(_BtwState)
     g.add_node("agent", agent)
@@ -268,7 +280,7 @@ def _build_btw_graph(
     g.add_node("tools", tools)
     g.add_edge(START, "agent")
     g.add_edge("agent", "guard")
-    g.add_conditional_edges("guard", after_guard, {"tools": "tools", END: END})
+    g.add_conditional_edges("guard", after_guard, {"tools": "tools", "agent": "agent", END: END})
     g.add_edge("tools", "agent")
     return g.compile(checkpointer=InMemorySaver())
 

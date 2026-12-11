@@ -237,6 +237,8 @@ const winDispatch = vi.fn();
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal("window", { dispatchEvent: winDispatch });
+  // 侧问卡片是模块级 store：每个用例从干净状态起步。
+  return import("@/components/chat/btwStore").then((m) => m.resetBtwStore());
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -295,6 +297,7 @@ const EXPECTED_CASES = [
   "mod.prompt.fill", "mod.prompt.suggest", "mod.ask",
   "mod.pane.open", "mod.pane.update", "mod.pane.close",
   "delegated_chat.updated",
+  "btw.start", "btw.delta", "btw.tool", "btw.end",
 ];
 
 describe("① handle() 事件类型全集枚举快照（防拆分丢 case）", () => {
@@ -915,6 +918,47 @@ const DISPATCH_TABLE: CaseSpec[] = [
     probe: (b) => {
       expect(b.g.markSessionUnread).toHaveBeenCalledTimes(1);
       expect(b.g.markSessionUnread).toHaveBeenCalledWith(SID);
+    },
+  },
+  {
+    event: "btw.start", desc: "侧问起始只落 btwStore，不建消息气泡、不动 busy",
+    ev: { btw_id: "b1", question: "q1" },
+    probe: async (b) => {
+      const { btwCards } = await import("@/components/chat/btwStore");
+      expect(btwCards(SID).map((c) => [c.btwId, c.status, c.question])).toEqual([["b1", "running", "q1"]]);
+      expect(rows(b)).toHaveLength(0);
+      expect(b.ctx.busyBySessionRef.current[SID]).toBeUndefined();
+      expect(b.ctx.liveBySessionRef.current[SID]).toBeUndefined();
+    },
+  },
+  {
+    event: "btw.delta", desc: "侧问增量只追加到对应卡片",
+    ev: { btw_id: "b1", content: "hello " },
+    pre: [{ event: "btw.start", btw_id: "b1", question: "q1" }],
+    probe: async (b) => {
+      const { btwCards } = await import("@/components/chat/btwStore");
+      expect(btwCards(SID)[0].answer).toBe("hello ");
+      expect(rows(b)).toHaveLength(0);
+    },
+  },
+  {
+    event: "btw.tool", desc: "侧问工具行按调用 id 更新状态",
+    ev: { btw_id: "b1", id: "c1", name: "read_file", status: "done" },
+    pre: [{ event: "btw.start", btw_id: "b1", question: "q1" }],
+    probe: async (b) => {
+      const { btwCards } = await import("@/components/chat/btwStore");
+      expect(btwCards(SID)[0].tools).toEqual([{ id: "c1", name: "read_file", status: "done" }]);
+    },
+  },
+  {
+    event: "btw.end", desc: "侧问终态定格卡片，不触发 history 对账",
+    ev: { btw_id: "b1", status: "completed" },
+    pre: [{ event: "btw.start", btw_id: "b1", question: "q1" }],
+    probe: async (b) => {
+      const { btwCards } = await import("@/components/chat/btwStore");
+      expect(btwCards(SID)[0].status).toBe("completed");
+      expect(reconcileTurnFromHistory).not.toHaveBeenCalled();
+      expect(rows(b)).toHaveLength(0);
     },
   },
 ];

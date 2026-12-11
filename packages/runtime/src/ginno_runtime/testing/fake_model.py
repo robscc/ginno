@@ -334,13 +334,16 @@ def _scripts_from_env() -> list[AIMessage]:
             script_tool_call(tc.get("name", ""), tc.get("args") or {})
             for tc in (item.get("tool_calls") or [])
         ]
-        turns.append(
-            script(
-                text=item.get("content", ""),
-                tool_calls=calls,
-                usage=item.get("usage"),  # optional per-turn token counters
-            )
+        msg = script(
+            text=item.get("content", ""),
+            tool_calls=calls,
+            usage=item.get("usage"),  # optional per-turn token counters
         )
+        # Optional router: consumed only by requests whose user text contains
+        # ``when`` (see _ScriptedRouted) — lets one script serve a main turn and
+        # a concurrent side question deterministically, independent of call order.
+        when = item.get("when")
+        turns.append(_ScriptedRouted(str(when), msg) if when else msg)
     return turns
 
 

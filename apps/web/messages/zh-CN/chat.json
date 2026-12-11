@@ -1,6 +1,14 @@
 {
   "chat": {
     "btw": {
+      "badge": "侧问模式——单独作答，主回合继续运行",
+      "exitMode": "退出侧问模式",
+      "placeholder": "顺便问一下…不会打断主回合",
+      "toggleAria": "侧问",
+      "toggleTitle": "主回合运行时顺便问一句（不打断、不进入主对话）",
+      "sendAria": "发送侧问",
+      "activeTitle": "已有一个侧问在进行——请等它结束或先取消",
+      "thinking": "思考中…",
       "toolBlocked": "侧问为只读，该操作未执行",
       "toolRunning": "读取中…",
       "cardTitle": "侧问",

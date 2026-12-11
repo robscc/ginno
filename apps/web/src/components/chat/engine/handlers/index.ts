@@ -24,6 +24,7 @@ import * as usage from "./12-usage";
 import * as turnEnd from "./13-turn-end";
 import * as teamReplies from "./14-team-replies";
 import * as mods from "./15-mods";
+import * as btw from "./17-btw";
 
 export const EVENT_HANDLERS: ReadonlyMap<string, EventHandler> = new Map<string, EventHandler>([
   // ── 01 stream 帧（token/thinking 前置撤行 + tool 共享体；问卡独立通知）──
@@ -129,4 +130,9 @@ export const EVENT_HANDLERS: ReadonlyMap<string, EventHandler> = new Map<string,
   ["mod.pane.update", mods.onModPane],
   ["mod.pane.close", mods.onModPane],
   ["delegated_chat.updated", delegated.onUpdated],
+  // ── 17 运行中侧问（只读旁路，落 btwStore，不进 transcript）──
+  ["btw.start", btw.onStart],
+  ["btw.delta", btw.onDelta],
+  ["btw.tool", btw.onTool],
+  ["btw.end", btw.onEnd],
 ]);

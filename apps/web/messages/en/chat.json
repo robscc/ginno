@@ -1,6 +1,14 @@
 {
   "chat": {
     "btw": {
+      "badge": "Side-question mode — answered separately, the main turn keeps running",
+      "exitMode": "Exit side-question mode",
+      "placeholder": "Ask a side question… it won't interrupt the main turn",
+      "toggleAria": "Ask a side question",
+      "toggleTitle": "Ask a side question while the turn runs (doesn't interrupt or enter the main conversation)",
+      "sendAria": "Send side question",
+      "activeTitle": "A side question is already running — wait for it or cancel it first",
+      "thinking": "Thinking…",
       "toolBlocked": "Not allowed in a side question (read-only)",
       "toolRunning": "Reading…",
       "cardTitle": "Side question",
