@@ -43,7 +43,22 @@
   color: rgb(var(--txt));
   box-shadow: 0 18px 74px #10101866;
 }
+/* Enter and exit share one easing so the track appears to grow out of the cover.
+   Skipped for reduced motion and when the user pauses operation motion. */
+.dialog[open]:not([data-closing]) { animation: race-dialog-in 280ms cubic-bezier(.2, .8, .25, 1) both; }
+.dialog[open][data-closing] { animation: race-dialog-out 170ms cubic-bezier(.4, 0, .7, .3) both; pointer-events: none; }
 .dialog::backdrop { background: #090f0eaa; }
+.dialog[open]:not([data-closing])::backdrop { animation: race-backdrop-in 280ms ease-out both; }
+.dialog[open][data-closing]::backdrop { animation: race-backdrop-out 170ms ease-in both; }
+@keyframes race-dialog-in { from { opacity: 0; transform: translateY(14px) scale(.93); } to { opacity: 1; transform: none; } }
+@keyframes race-dialog-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px) scale(.965); } }
+@keyframes race-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes race-backdrop-out { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .dialog[open], .dialog[open]::backdrop { animation: none; }
+}
+:global(html[data-operation-motion-paused]) .dialog[open],
+:global(html[data-operation-motion-paused]) .dialog[open]::backdrop { animation: none; }
 .dialogHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 17px; }
 .dialogHeader h2 { margin: 0; font-size: 21px; font-weight: 720; letter-spacing: -.045em; }
 .dialogHeader p { margin: 3px 0 0; font-size: 12px; color: rgb(var(--muted)); }
@@ -65,7 +80,7 @@
 .roster { display: flex; flex-direction: column; height: clamp(335px, 61vh, 650px); min-width: 0; border: 1px solid rgb(var(--line)); border-radius: 12px; overflow: hidden; background: rgb(var(--card)); }
 .rosterHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; padding: 8px 10px; border-bottom: 1px solid rgb(var(--line)); }
 .rosterHeader h3 { font-size: 13px; font-weight: 650; margin: 0; }
-.rosterHeader select { max-width: 58%; min-height: 28px; border: 1px solid rgb(var(--line2)); border-radius: 6px; padding: 0 4px; background: rgb(var(--card2)); color: rgb(var(--txt)); font-size: 11px; }
+.rosterHeader select { max-width: 58%; min-height: 28px; border: 1px solid rgb(var(--line2)); border-radius: 6px; padding: 0 4px; background-color: rgb(var(--card2)); color: rgb(var(--txt)); font-size: 11px; }
 .list { min-height: 0; flex: 1; margin: 0; padding: 4px 5px; overflow: auto; overscroll-behavior: contain; list-style: none; scrollbar-width: thin; }
 .listRow { display: flex; align-items: center; width: 100%; gap: 8px; padding: 6px 4px; text-align: start; border: 1px solid transparent; border-radius: 7px; }
 .listRow:hover { background: rgb(var(--card2)); }
