@@ -142,6 +142,9 @@ def test_packaged_race_narrow_fallback_opens_the_scheduled_replay(tmp_path):
             cover.click()
             dialog = page.get_by_test_id("session-race-dialog")
             expect(dialog.get_by_test_id("session-race-stage")).to_have_attribute("data-renderer", "2d")
+            # The status filter reuses the site-wide select arrow: exactly one, not tiled.
+            assert dialog.get_by_role("combobox").evaluate(
+                "el => getComputedStyle(el).backgroundRepeat") == "no-repeat"
             row = dialog.get_by_test_id("session-race-row").filter(has_text="Nightly build result")
             expect(row).to_have_attribute("data-state", "finished")
             row.click()
@@ -151,6 +154,10 @@ def test_packaged_race_narrow_fallback_opens_the_scheduled_replay(tmp_path):
             expect(dialog).to_have_count(0)
             expect(page.get_by_text("Nightly build", exact=True)).to_be_visible()
             expect(cover).to_have_count(0)
+            # Opened from the workspace: the replay owns the pane instead of splitting it.
+            bar = page.get_by_text("Nightly build", exact=True)
+            bar.scroll_into_view_if_needed()
+            assert bar.bounding_box()["y"] < 120, bar.bounding_box()
             browser.close()
     finally:
         runtime.stop()

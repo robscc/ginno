@@ -887,7 +887,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             survive navigating to /settings or /kb and back. Hidden off-route.
             打开 run 视图时同样用 hidden（不卸载）——会话流的 WS/草稿等 ref 状态
             在回看运行期间保持存活。 */}
-        <div className={`min-h-0 min-w-0 flex-1 flex-col ${onWorkspace ? "flex" : "hidden"}`}>
+        <div className={`min-h-0 min-w-0 flex-1 flex-col ${onWorkspace && !g.activeScheduleRunId ? "flex" : "hidden"}`}>
           {!single && <div role="toolbar" aria-label={t("layout.label")} className="flex shrink-0 items-center gap-1 border-b border-line bg-panel px-2 py-0.5 max-sm:hidden">
             <button type="button" className="rounded p-1.5 text-muted hover:bg-card2 aria-pressed:bg-card2 disabled:opacity-40"
               aria-label={t("layout.sessions")} title={t("layout.sessions")} aria-controls="workspace-sessions" aria-pressed={showSidebar}

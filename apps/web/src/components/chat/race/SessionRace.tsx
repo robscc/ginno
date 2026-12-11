@@ -184,6 +184,9 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: 
   const [paused, setPaused] = useState(() => matchMedia(MOTION_QUERY).matches);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState(false);
+  // The exit transition plays before the parent unmounts the dialog.
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef<{ timer: number; el: HTMLDialogElement; done: () => void } | null>(null);
   const filtered = useMemo(() => riders.filter(rider => filter === "all" || rider.state === filter), [riders, filter]);
   const pages = Math.max(1, Math.ceil(filtered.length / RIDERS_PER_PAGE));
   const currentPage = Math.min(page, pages - 1);
@@ -206,6 +209,42 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: 
     };
   }, [trigger]);
 
+  useEffect(() => {
+    if (!closing) return;
+    const el = dialog.current;
+    const name = el ? getComputedStyle(el).animationName : "";
+    if (!el || !name || name === "none") {
+      onClose();
+      return;
+    }
+    const pending = closingRef.current!;
+    // animationend bubbles from children; only the dialog's own exit counts.
+    const finish = (event?: Event) => {
+      if (event && event.target !== el) return;
+      window.clearTimeout(pending.timer);
+      pending.el.removeEventListener("animationend", finish);
+      if (closingRef.current === pending) onClose();
+    };
+    pending.done = finish;
+    el.addEventListener("animationend", finish);
+    pending.timer = window.setTimeout(finish, 450);
+    return () => {
+      // Unmounted or re-rendered by a data refresh: never leave a stray timer.
+      if (closingRef.current?.done === finish) {
+        window.clearTimeout(pending.timer);
+        el.removeEventListener("animationend", finish);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closing]);
+
+  function closeWithMotion() {
+    if (closingRef.current) return;
+    const pending = { timer: 0, el: dialog.current!, done: () => {} };
+    closingRef.current = pending;
+    setClosing(true);
+  }
+
   function selectRider(id: string) {
     if (opening) return;
     setError(false);
@@ -227,7 +266,7 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: 
     setError(false);
     try {
       await onOpen(selected.session, controller.signal);
-      if (!controller.signal.aborted) onClose();
+      if (!controller.signal.aborted) closeWithMotion();
     } catch {
       if (!controller.signal.aborted) setError(true);
     } finally {
@@ -238,11 +277,12 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: 
 
   return createPortal(
     <dialog ref={dialog} aria-labelledby={titleId} className={styles.dialog} data-testid="session-race-dialog"
-      onKeyDown={event => { if (event.key === "Escape") event.stopPropagation(); }}
-      onCancel={event => { event.preventDefault(); onClose(); }}>
+      data-closing={closing ? "" : undefined}
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); closeWithMotion(); } }}
+      onCancel={event => { event.preventDefault(); closeWithMotion(); }}>
       <div className={styles.dialogHeader}>
         <div><h2 id={titleId}>{t("title")}</h2><p>{date} · {t("total", { count: riders.length })}</p></div>
-        <button ref={close} type="button" className={styles.iconButton} aria-label={t("close")} onClick={onClose}><X size={20} /></button>
+        <button ref={close} type="button" className={styles.iconButton} aria-label={t("close")} onClick={closeWithMotion}><X size={20} /></button>
       </div>
       {activityStatus === "stale" && <p className={styles.dialogStale} role="status">{t("stale")}</p>}
       <div className={styles.dialogGrid}>
