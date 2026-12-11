@@ -205,9 +205,6 @@ def test_reconnect_reconciles_committed_approval(client, create_session, ws_conv
         **settings, "bypass_permissions": False,
         "permissions": {"allow": ["repl(*)"], "ask": ["write_file(*)"]},
     })
-    assert client.patch("/api/settings/experiments/code-mode", json={
-        "enabled": True, "ifRevision": 0,
-    }).status_code == 200
     sid = create_session([
         script(tool_calls=[script_tool_call("repl", {
             "code": 'tool("write_file", {"path": "recovered.txt", "content": "recovered"})["bytes_written"]',

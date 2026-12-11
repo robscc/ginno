@@ -17,9 +17,7 @@ import {
   backupSettings,
   getEnvSettings,
   getSettingsHealth,
-  getCodeModePreference,
   getShellHandoffCommands,
-  patchCodeModePreference,
   patchEnvSettings,
   putShellHandoffCommands,
   repairSettings,
@@ -200,18 +198,5 @@ describe("shell handoff commands client", () => {
     expect(await putShellHandoffCommands({}, 0)).toEqual({ ok: false, status: 422, errors });
     reply(409, "conflict");
     expect(await putShellHandoffCommands({}, 0)).toEqual({ ok: false, status: 409, errors: [] });
-  });
-});
-
-describe("code mode preference client", () => {
-  it("reads and patches with an optimistic revision check", async () => {
-    const value = { enabled: true, revision: 2, available: true, reason: null, appliesTo: "next_turn" as const };
-    fetchMock.mockImplementation(async () => new Response(JSON.stringify(value), { status: 200 }));
-    expect(await getCodeModePreference()).toEqual(value);
-    expect(await patchCodeModePreference(true, 1)).toEqual(value);
-    const [, read] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    const [url, write] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
-    expect([read.cache, url, write.method, JSON.parse(write.body as string)])
-      .toEqual(["no-store", `${API}/settings/experiments/code-mode`, "PATCH", { enabled: true, ifRevision: 1 }]);
   });
 });

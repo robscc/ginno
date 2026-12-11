@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, with_config
+from pydantic import BaseModel, ConfigDict, Field, with_config
 from starlette.concurrency import run_in_threadpool
 from typing_extensions import TypedDict
 
@@ -370,38 +370,6 @@ def patch_general_settings(body: GeneralSettingsPatch) -> dict | JSONResponse:
     return {"ok": True}
 
 
-class CodeModePreference(BaseModel):
-    enabled: bool
-    revision: int
-    available: bool
-    reason: str | None
-    appliesTo: Literal["next_turn"]
-
-
-class PatchCodeModePreference(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    enabled: StrictBool
-    ifRevision: int = Field(strict=True, ge=0)
-
-
-def _code_mode_executor_available() -> bool:
-    from ..code_mode.runner import executor_available
-
-    return executor_available()
-
-
-def _code_mode_state(settings: dict, available: bool) -> CodeModePreference:
-    enabled, revision = settings_store.code_mode_preference(settings)
-    return CodeModePreference(
-        enabled=enabled,
-        revision=revision,
-        available=available,
-        reason=None if available else "executor_unavailable",
-        appliesTo="next_turn",
-    )
-
-
 class ShellHandoffCommands(BaseModel):
     commands: dict[str, list[str]]
     revision: int
@@ -524,57 +492,6 @@ def _handoff_write_failed() -> JSONResponse:
     return JSONResponse(status_code=500, content={"ok": False, "error": "write_failed"})
 
 
-@router.get("/api/settings/experiments/code-mode", response_model=CodeModePreference)
-def get_code_mode_preference() -> CodeModePreference | JSONResponse:
-    doc = settings_store.load_doc()
-    if doc.corrupt:
-        return env_settings_api.corrupt_response(
-            settings_store.SettingsCorruptError(doc.error, error=doc.error, path=str(doc.path))
-        )
-    return _code_mode_state(doc.data, _code_mode_executor_available())
-
-
-@router.patch("/api/settings/experiments/code-mode", response_model=CodeModePreference)
-def patch_code_mode_preference(body: PatchCodeModePreference) -> CodeModePreference | JSONResponse:
-    available = _code_mode_executor_available()
-    rejection: tuple[int, str] | None = None
-
-    def mutate(settings: dict) -> dict | None:
-        nonlocal rejection
-        enabled, revision = settings_store.code_mode_preference(settings)
-        if enabled == body.enabled:
-            return None
-        if revision != body.ifRevision:
-            rejection = (409, "revision_conflict")
-            return None
-        if body.enabled and not available:
-            rejection = (503, "executor_unavailable")
-            return None
-        section = settings.get(settings_store.CODE_MODE_KEY)
-        experiment = dict(section) if isinstance(section, dict) else {}
-        experiment.update(enabled=body.enabled, revision=revision + 1)
-        settings[settings_store.CODE_MODE_KEY] = experiment
-        return settings
-
-    try:
-        settings = settings_store.update(mutate)
-    except settings_store.SettingsCorruptError as e:
-        return env_settings_api.corrupt_response(e)
-    except settings_store.SettingsWriteError as e:
-        return JSONResponse(
-            status_code=500,
-            content={"ok": False, "error": "write_failed", "detail": str(e)},
-        )
-    state = _code_mode_state(settings, available)
-    if rejection is not None:
-        status, error = rejection
-        return JSONResponse(
-            status_code=status,
-            content={"ok": False, "error": error, "current": state.model_dump()},
-        )
-    return state
-
-
 @router.put("/api/settings")
 async def put_settings(data: dict) -> dict:
     prev_use_proxy = True
@@ -589,8 +506,8 @@ async def put_settings(data: dict) -> dict:
         cleared = prov_mod.clear_masked_leaves(updated)
         if cleared:
             log.warning("settings_put_mask_placeholder_ignored fields=%s", ",".join(cleared[:10]))
-        # The experiment belongs to its CAS endpoint. Preserve the latest disk
-        # value even when a whole-document client omits it or echoes a stale copy.
+        # Preserve the retired preference for older builds. New sessions no
+        # longer read it, and whole-document writes cannot change it.
         key = settings_store.CODE_MODE_KEY
         if key in previous:
             updated[key] = previous[key]

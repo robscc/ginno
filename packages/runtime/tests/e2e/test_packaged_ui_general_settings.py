@@ -289,7 +289,7 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height, 
     ("/settings/notifications", "notifications"),
     ("/settings/floating", "floating"),
     ("/settings/tool-labels", "tool-labels"),
-    ("/settings/general#experimental", "experimental"),
+    ("/settings/general#experimental", "advanced"),
 ])
 def test_settings_bookmark_stays_aligned_after_preferences_load(settings_port, path, anchor):
     from playwright.sync_api import expect, sync_playwright
@@ -324,7 +324,7 @@ def test_settings_bookmark_stays_aligned_after_preferences_load(settings_port, p
         title = page.locator(f"#{anchor}-title")
         expect(title).to_be_in_viewport(ratio=1)
         assert title.bounding_box()["y"] >= nav.bounding_box()["y"] + nav.bounding_box()["height"]
-        section = "advanced" if anchor in {"experimental", "tool-labels"} else anchor
+        section = "advanced" if anchor == "tool-labels" else anchor
         expect(nav.locator(f'a[href="#{section}"]')).to_have_attribute("aria-current", "location")
         browser.close()
 

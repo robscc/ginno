@@ -324,7 +324,6 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
             # 仍由 agent 绑定解析)。
             thinking_effort=str(meta.get("thinking_effort") or "") or None,
         ),
-        fork_source=meta,
     )
     if new_meta.get("ok") is False or not new_meta.get("id"):
         return {"ok": False, "error": "create_failed"}
