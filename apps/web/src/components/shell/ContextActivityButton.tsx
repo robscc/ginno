@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useLocale, useTranslations } from "next-intl";
 import { X } from "lucide-react";
 import { FloatingPane } from "@/components/FloatingPane";
-import { markContextActivityRead, useContextActivity, type ContextActivity } from "@/lib/contextActivity";
+import { markContextActivityRead, useContextActivity, type ContextActivity, type ToolDisclosureStatus } from "@/lib/contextActivity";
 import { fmtTokens } from "@/lib/format";
 import type { ContextState } from "@/lib/types";
 
@@ -118,6 +118,42 @@ function OccupancyRing({ ctx, tr }: { ctx: ContextState; tr: ReturnType<typeof u
   );
 }
 
+function ToolDefinitionStatus({ status }: { status: ToolDisclosureStatus }) {
+  const tr = useTranslations("shell.contextActivity");
+  const grouped = new Map<string, string[]>();
+  for (const item of status.loaded) {
+    if (!item || typeof item.name !== "string" || typeof item.source !== "string") continue;
+    const names = grouped.get(item.source) ?? [];
+    names.push(item.name);
+    grouped.set(item.source, names);
+  }
+  return (
+    <section aria-label={tr("toolDefinitions")} className="border-b border-line py-2.5" data-testid="tool-disclosure-status">
+      <div aria-live="polite" aria-atomic="true">
+        <h3 className="text-xs font-semibold">{tr("toolDefinitions")} · {tr(status.mode === "deferred" ? "toolDefinitionsDeferred" : "toolDefinitionsFull")}</h3>
+        <p className="mt-0.5 text-xs text-muted">
+          {tr(status.mode === "deferred" ? "toolDefinitionsCount" : "toolDefinitionsAttached", {
+            count: status.bound, remaining: status.available - status.bound,
+          })}
+        </p>
+      </div>
+      {grouped.size > 0 && (
+        <details className="mt-1 text-xs">
+          <summary className="cursor-pointer rounded py-1 text-muted focus-visible:outline focus-visible:outline-violet">{tr("toolDefinitionsFound")}</summary>
+          <ul className="space-y-1 border-l border-line pl-3">
+            {[...grouped].map(([source, names]) => (
+              <li key={source} className="break-words">
+                <span>{source === "Built-in" ? tr("toolDefinitionsBuiltIn") : source}</span>
+                <ul className="mt-0.5 text-muted">{names.map((name) => <li key={name}><code>{name}</code></li>)}</ul>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
 export function ContextActivityButton({ sessionId, context }: { sessionId: string; context?: ContextState | null }) {
   const tr = useTranslations("shell");
   const locale = useLocale();
@@ -199,6 +235,7 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
           </header>
           <div ref={list} className="min-h-0 overflow-auto overscroll-contain px-3" tabIndex={snapshot.length ? 0 : undefined}
             role="region" aria-label={tr("contextActivity.entries")}>
+            {activity.toolDisclosure && <ToolDefinitionStatus status={activity.toolDisclosure} />}
             {snapshot.length ? (
               <ol className="divide-y divide-line">
                 {[...snapshot].reverse().map((entry) => {
@@ -217,6 +254,8 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                         entry.file ? tr("contextActivity.ruleFileDetail", { file: entry.file }) : tr("contextActivity.rulesDetail"),
                       ];
                       case "memory": return [tr("contextActivity.memory"), tr("contextActivity.memoryDetail")];
+                      case "tool_disclosure": return [tr("contextActivity.toolDefinitionsChanged"),
+                        tr(entry.mode === "deferred" ? "contextActivity.toolDefinitionsDeferred" : "contextActivity.toolDefinitionsFull")];
                       case "role_tools":
                       case "mcp_tools": return [
                         tr(entry.kind === "role_tools" ? "contextActivity.roleTools" : "contextActivity.mcpTools"),
@@ -238,7 +277,7 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                   );
                 })}
               </ol>
-            ) : <p className="py-5 text-xs text-muted">{tr("contextActivity.empty")}</p>}
+            ) : !activity.toolDisclosure && <p className="py-5 text-xs text-muted">{tr("contextActivity.empty")}</p>}
           </div>
           {unread > 0 && (
             <div className="flex shrink-0 justify-end border-t border-line px-3 py-1">

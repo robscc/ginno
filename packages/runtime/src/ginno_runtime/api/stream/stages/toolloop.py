@@ -196,7 +196,19 @@ async def handle_updates(ctx: StreamTurnCtx, payload) -> None:
 
 async def _updates_agent(ctx: StreamTurnCtx, delta) -> None:
     """legacy engine.py:766-995 的 updates/agent 节点段。"""
-    from .... import server_shared as shared
+    from .... import context_activity, server_shared as shared
+
+    summary = (delta.get("tool_disclosure") or {}).get("summary")
+    if summary and summary["updated_at"] != ctx.tool_disclosure_at:
+        ctx.tool_disclosure_at = summary["updated_at"]
+        activity = []
+        if summary.get("mode_changed"):
+            slug = ctx._cfg_conf.get("project_slug") or "default"
+            activity = context_activity.record(slug, ctx.session_id, [{
+                "id": f"tool-disclosure:{summary['turn_id']}:{summary['mode']}",
+                "kind": "tool_disclosure", "mode": summary["mode"],
+            }])
+        await ctx.safe_send(ctx.emit("context.updated", {"tool_disclosure": summary, "activity": activity}))
 
     # Recursion pre-warn: agent supersteps ≈ half the
     # budget (each round is agent + tools), warn once when

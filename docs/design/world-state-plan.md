@@ -278,11 +278,19 @@ workspace 语义已随 artifacts/per-session files dir 稳定,冻结理由不复
 
 | # | 条目 | 触发条件 |
 |---|---|---|
-| G1 | Deferred 工具 + tool_search(BM25 检索、命中经增量消息注入) | MCP 工具 > 20~30 个 |
+| G1 | [工具定义缓存优化](#g1-工具定义缓存优化) | 按需加载试用期间 |
 | G2 | hooks 接线(SessionStart/UserPromptSubmit 派发 + `inject` 消费) | 出现"用户自定义上下文注入"需求 |
 | G3 | "模型当前所知"检查器(右栏展示各 section 快照) | D3 落地后 |
 | G4 | 多项目支持(slug 实化 + workspace 选择器) | 产品排期;section 已按 slug keyed,零返工 |
 | G5 | load_skill 工具(模型自主按需读 skill 正文) | skill 数量增长、纯 /skill 调用不够时 |
+
+### G1 工具定义缓存优化
+
+[按需加载工具定义](tool-disclosure.md)以默认关闭的试用版交付。
+
+- [ ] 批量预加载。对同一任务明确点名的多项工具，在当前权限和定义预算内一次追加。
+- [ ] 合并加载轮次。将同一步发现的多个检索目标合并加载，减少工具数组变化和额外模型请求。
+- [ ] 复测净收益。全量与按需各跑 10 轮，覆盖冷缓存、首次绑定和已加载复用。比较缓存占比、未命中 tokens、整轮输入量及任务完成率。
 
 **仍生效的防护项**:F3——GINNO.md 取消后,新注入面只剩用户自己的 agent prompt/记忆,注入防护沿用现有 `_INJECTION_PATTERNS` sanitize + "视为数据"包裹纪律,无新增工作。
 

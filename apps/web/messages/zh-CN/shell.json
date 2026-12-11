@@ -223,6 +223,14 @@
       }
     },
     "contextActivity": {
+      "toolDefinitions": "工具定义",
+      "toolDefinitionsDeferred": "按需加载",
+      "toolDefinitionsFull": "全量加载",
+      "toolDefinitionsCount": "最近一次请求附带 {count} 项定义，{remaining} 项可检索",
+      "toolDefinitionsAttached": "最近一次请求附带 {count} 项定义",
+      "toolDefinitionsFound": "通过检索加载",
+      "toolDefinitionsBuiltIn": "内置工具",
+      "toolDefinitionsChanged": "工具定义加载方式已变化",
       "title": "上下文动态",
       "button": "上下文动态，{count, plural, =0 {无未读} other {# 条未读}}",
       "unknown": "暂无上下文占用数据",

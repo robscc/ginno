@@ -451,6 +451,8 @@ async def get_session_history(
         args = (channel.get("messages") or [], agent_id, channel.get("attached_files") or [])
         records = [] if index else context_activity.history(slug, session_id, args[0])
         activity = {"context_activity": records} if records else {}
+        if not index and (summary := (channel.get("tool_disclosure") or {}).get("summary")):
+            activity["tool_disclosure"] = summary
         scope = {"project_slug": slug, "session_id": session_id}
         if turns is None:
             rows = _messages_to_ui(*args, **scope)

@@ -61,6 +61,8 @@
       "mermaidHelp": "When on, mermaid code fences (flowchart / sequence / state / ER …) in answers render as diagrams you can copy as an image, download as SVG or open full size. When off, the source is always shown. Rendering is display-only — the session always stores the original source.",
       "privileged": "Privileged Mode (skip all permission confirmations, allow any command)",
       "privilegedHelp": "When on, the Agent can call any tool without asking and the permission policy cannot block it (including Bash/Write and other dangerous operations). On by default; when off, asks / blocks per the permission policy. Note: your PreToolUse hooks still run (hooks are custom rules and always apply).",
+      "toolDisclosureLabel": "Load tool definitions on demand",
+      "toolDisclosureHelp": "In local chat, search for tool definitions when the catalog is large. Applies to new messages.",
       "rtkLabel": "Compress terminal output (rtk)",
       "rtkHelp": "Compresses supported commands such as git status and pytest when the rtk CLI is installed.",
       "subLabel": "Subagent concurrency cap",

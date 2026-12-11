@@ -296,7 +296,7 @@ def _wrap_steered_for_model(history: list) -> list:
     return out
 
 
-def _annotate_turn_tools(history: list, allowed: list) -> list:
+def _annotate_turn_tools(history: list, allowed: list, *, note: str | None = None, at: int = -1) -> list:
     """Copy-only: tell the model which tools are ACTUALLY bound this turn.
 
     Classifier tool-selection (classifier/middlewares.py) may narrow the
@@ -308,17 +308,19 @@ def _annotate_turn_tools(history: list, allowed: list) -> list:
     """
     if not history:
         return history
-    names = [t.name for t in allowed]
-    shown = ", ".join(names[:40]) + (", …" if len(names) > 40 else "")
-    note = f"[Bound tools this turn: {shown}. Calls to other tools will fail.]"
-    tail = history[-1]
+    if note is None:
+        names = [t.name for t in allowed]
+        shown = ", ".join(names[:40]) + (", …" if len(names) > 40 else "")
+        note = f"[Bound tools this turn: {shown}. Calls to other tools will fail.]"
+    index = at % len(history)
+    tail = history[index]
     if not isinstance(tail, HumanMessage):
         return history
     content = tail.content
     if isinstance(content, str):
-        return history[:-1] + [tail.model_copy(update={"content": f"{content}\n\n{note}"})]
-    if isinstance(content, list):
-        return history[:-1] + [
-            tail.model_copy(update={"content": [*content, {"type": "text", "text": note}]})
-        ]
-    return history
+        content = f"{content}\n\n{note}"
+    elif isinstance(content, list):
+        content = [*content, {"type": "text", "text": note}]
+    else:
+        return history
+    return [*history[:index], tail.model_copy(update={"content": content}), *history[index + 1:]]

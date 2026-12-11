@@ -76,6 +76,7 @@ def _reasoning_chat_openai() -> type:
         # overrides either way.
         reasoning_passthrough: bool = True
         history_origin: str = ""
+        ginno_context_window: int = 0
         service_tier_provider: str = ""
 
         def _history_origin(self, kwargs: dict) -> str:
@@ -421,6 +422,7 @@ def _healing_chat_anthropic() -> type:
 
     class HealingChatAnthropic(ChatAnthropic):
         history_origin: str = ""
+        ginno_context_window: int = 0
 
         def _history_origin(self, kwargs: dict) -> str:
             return self.history_origin
@@ -774,6 +776,7 @@ def build_model(
         chat_kwargs: dict[str, Any] = dict(
             model=model or default_model,
             history_origin=history_origin,
+            ginno_context_window=prov_mod.context_window_for(cfg, model),
             api_key=key,
             base_url=base_url,
             temperature=temperature if temperature is not None else 0.7,
@@ -824,6 +827,7 @@ def build_model(
         chat_kw: dict[str, Any] = dict(
             model=model or default_model,
             history_origin=history_origin,
+            ginno_context_window=prov_mod.context_window_for(cfg, model),
             service_tier_provider=tier_provider,
             api_key=cfg.get("api_key") or "not-needed",
             base_url=base_url or "https://api.openai.com/v1",
@@ -861,6 +865,7 @@ def build_model(
     chat_kw: dict[str, Any] = dict(
         model=model or default_model,
         history_origin=history_origin,
+        ginno_context_window=prov_mod.context_window_for(cfg, model),
         service_tier_provider=tier_provider,
         api_key=key or "not-needed",
         base_url=base_url,

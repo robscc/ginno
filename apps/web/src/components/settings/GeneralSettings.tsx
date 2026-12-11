@@ -499,18 +499,21 @@ interface RuntimePreferences {
   concurrency: number;
   logDays: number;
   rtk: boolean;
+  toolDisclosure: boolean;
   recovery: api.RestartRecovery;
 }
 
 function readRuntimePreferences(settings: Record<string, unknown>): RuntimePreferences {
   const concurrency = (settings.subagent as { max_concurrent?: unknown })?.max_concurrent;
-  const logDays = (settings.context as { log_retention_days?: unknown })?.log_retention_days;
+  const context = settings.context as { log_retention_days?: unknown; tool_disclosure?: unknown } | undefined;
+  const logDays = context?.log_retention_days;
   const rtk = (settings.rtk as { enabled?: unknown })?.enabled;
   const recovery = (settings.devswap as { lastwords?: { mode?: unknown } })?.lastwords?.mode;
   return {
     concurrency: typeof concurrency === "number" ? concurrency : 5,
     logDays: typeof logDays === "number" ? logDays : 7,
     rtk: rtk !== false,
+    toolDisclosure: context?.tool_disclosure === "auto",
     recovery: recovery === "off" || recovery === "auto" ? recovery : "notify",
   };
 }
@@ -520,6 +523,8 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
   const concurrency = useStoredPreference(initial.concurrency, (next) => api.patchSettings({ subagent_max_concurrent: next }));
   const logs = useStoredPreference(initial.logDays, (next) => api.patchSettings({ log_retention_days: next }));
   const rtk = useStoredPreference(initial.rtk, (next) => api.patchSettings({ rtk_enabled: next }));
+  const toolDisclosure = useStoredPreference(initial.toolDisclosure,
+    (next) => api.patchSettings({ tool_disclosure: next ? "auto" : "full" }));
   const cleanupEnabled = logs.value > 0;
   return (
     <>
@@ -561,6 +566,12 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
         onChange={(checked) => void rtk.save(checked)}
       >
         <PreferenceFeedback id="general-rtk-status" status={rtk.status} retry={rtk.retry} />
+      </SettingsSwitchRow>
+      <SettingsSwitchRow id="general-tool-disclosure" label={t("toolDisclosureLabel")}
+        description={t("toolDisclosureHelp")} checked={toolDisclosure.value}
+        disabled={toolDisclosure.status === "saving"} statusId="general-tool-disclosure-status"
+        onChange={(checked) => void toolDisclosure.save(checked)}>
+        <PreferenceFeedback id="general-tool-disclosure-status" status={toolDisclosure.status} retry={toolDisclosure.retry} />
       </SettingsSwitchRow>
     </>
   );

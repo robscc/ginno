@@ -223,6 +223,14 @@
       }
     },
     "contextActivity": {
+      "toolDefinitions": "Tool definitions",
+      "toolDefinitionsDeferred": "On demand",
+      "toolDefinitionsFull": "Full",
+      "toolDefinitionsCount": "Last request attached {count} definitions, {remaining} searchable",
+      "toolDefinitionsAttached": "Last request attached {count} definitions",
+      "toolDefinitionsFound": "Loaded through search",
+      "toolDefinitionsBuiltIn": "Built-in",
+      "toolDefinitionsChanged": "Tool definition loading changed",
       "title": "Context activity",
       "button": "Context activity, {count, plural, =0 {no unread updates} one {# unread update} other {# unread updates}}",
       "unknown": "Context usage unavailable",

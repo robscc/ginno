@@ -105,6 +105,7 @@ _CONTEXT_DEFAULTS = {
     "delegation_mode": "",
     "world_state": True,
     "cache_control": True,
+    "tool_disclosure": "full",  # pilot: set to "auto" to enable local chat discovery
     "tool_output_max_chars": 20000,
     "microcompact_enabled": True,
     "microcompact_min_chars": 500,

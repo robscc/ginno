@@ -28,7 +28,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
 
 from . import agents as agents_reg
-from . import jsonx, settings_store
+from . import jsonx, settings_store, tool_disclosure as disclosure
 from .permission.evaluate import evaluate_tool_call
 from .checkpointer import FileCheckpointer
 from .code_mode import contract as cm
@@ -77,6 +77,7 @@ from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .server_shared import _SESSIONS, _TURN_IMAGE_BASELINE, steer_drain, steer_messages
 from .service_tier import request_options
 from .state import AgentState
+from .tokens import estimate_messages_tokens
 from .tools.artifact_tools import ALL_ARTIFACT_TOOLS
 from .tools.ask_tools import build_ask_tools
 from .tools.builtin import build_builtin_tools
@@ -347,7 +348,7 @@ def _turn_agent_id(state: AgentState, config) -> str | None:
     return cfg.get("agent_id") or state.get("agent_id")
 
 
-def _relay_tool_for_session(session_id: str):
+def _relay_tool_for_session(session_id: str, *, execution: bool = False):
     """relay-answer 条件注入的 bind 点 helper（relay-question 设计 ⑥）。
 
     pending_relay 非空（本会话被登记为待代答订阅者）才产出工具；惰性
@@ -356,14 +357,53 @@ def _relay_tool_for_session(session_id: str):
     if not session_id:
         return None
     try:
-        from .worker_bus.relay import build_relay_tool
+        from .worker_bus.relay import build_relay_tool, build_relay_tool_loose
 
-        return build_relay_tool(session_id)
+        tool = build_relay_tool(session_id)
+        return build_relay_tool_loose(session_id) if execution and tool is None else tool
     except Exception:
         return None
 
 
-def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None, code_mode=None):
+def _disclosed_state(state, config):
+    if not state.get("tool_disclosure_enabled"):
+        return None
+    thread_id = ((config or {}).get("configurable") or {}).get("thread_id")
+    current = state.get("tool_disclosure")
+    return current if current and current.get("session_id") == thread_id else None
+
+
+def _disclosure_catalog(catalog, tools, state, config, *, agent=None, extra=None):
+    from .mcp.registry import current_disclosed_tools
+    from .tool_policy import filter_mcp_tools
+
+    thread_id = ((config or {}).get("configurable") or {}).get("thread_id", "")
+    if extra is None:
+        agent = _resolve_agent(_turn_agent_id(state, config))
+        extra = _skill_extra_allow(state)
+    policy = PermissionPolicy.from_settings()
+    denied = [] if is_bypass_permissions() else [rule for rule in policy.deny if rule.arg_pattern == "*"]
+    available = [tool for tool in filter_mcp_tools(tools, _SESSIONS.get(thread_id))
+                 if tool_allowed(agent, tool.name, extra) and not any(rule.matches(tool.name, "") for rule in denied)]
+    return catalog.describe(current_disclosed_tools(available, thread_id))
+
+
+def _disclosure_call_error(name, entries, snapshot):
+    if name == disclosure.SEARCH:
+        return ""
+    entry = entries.get(name)
+    binding = next((item for item in snapshot["bindings"] if item["name"] == name), None)
+    # The relay's live qid schema can change while approval is parked. Its
+    # runtime verifies the original credential and returns the tombstone for
+    # an already answered question. Only a previously bound relay gets here.
+    if entry is None or (binding and name != "relay_answer" and binding["version"] != entry.version):
+        return "Tool is no longer available or its definition changed. Search the current catalog."
+    if not binding:
+        return "This tool's definition has not been loaded. Use tool_search first."
+    return ""
+
+
+def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None, code_mode=None, catalog=None):
     """``model_getter``：无参可调用，返回当前模型对象。本节点在每个
     superstep 入口（即每次 LLM 调用前）解析一次真实实例——模型热切
     （model-assignment-design.md §3.2）靠它生效：PATCH 原地换掉会话条目
@@ -405,26 +445,40 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
             if inner and callable(getattr(model, "bind_tools", None)):
                 allowed = [tool for tool in allowed if tool.name != cm.REPL_NAME]
                 allowed.append(code_mode.repl)
+        cfg = ((config or {}).get("configurable") or {})
+        thread_id = cfg.get("thread_id", "")
+        bind_tools = getattr(model, "bind_tools", None)
+        pilot = bool(thread_id and catalog is not None and state.get("tool_disclosure_enabled") and callable(bind_tools))
+        snapshot = _disclosed_state(state, config) if pilot else None
+        if pilot and snapshot is None:
+            snapshot = {"session_id": thread_id, "mode": "full", "bindings": [], "budget": 0}
+        if pilot and inner:
+            schemas = {name: code_mode.native_schemas[name] for name in inner}
+            allowed = [cm.bind_contract(tool, schemas) if tool is code_mode.repl else tool for tool in allowed]
+        entries = _disclosure_catalog(catalog, allowed, state, config, agent=agent, extra=extra) if pilot else {}
+        if pilot:
+            allowed = [entry.tool for entry in entries.values()]
+        window = (getattr(model, "ginno_context_window", 0) or 0) if pilot else 0
+        deferred = pilot and (snapshot["mode"] == "deferred" or disclosure.should_defer(entries, disclosure.definition_budget(window)))
         tools_filtered = False
-        if tool_selector is not None:
+        if tool_selector is not None and not deferred:
             selected = await tool_selector.select(state, allowed)
             tools_filtered = len(selected) != len(allowed)
             allowed = selected
-        native_bound = code_mode is not None and any(tool is code_mode.repl for tool in allowed)
-        prompt_tools = available_tools
-        if native_bound:
+        native_bound = code_mode is not None and any(isinstance(tool, cm.NativeRepl) for tool in allowed)
+        prompt_tools = [entry.tool for name, entry in entries.items() if name != "relay_answer"] if pilot else available_tools
+        if native_bound and not pilot:
             schemas = {name: code_mode.native_schemas[name] for name in inner}
             allowed = [cm.bind_contract(tool, schemas) if tool is code_mode.repl else tool for tool in allowed]
-        bind_tools = getattr(model, "bind_tools", None)
         try:
-            bound = bind_tools(allowed) if allowed and callable(bind_tools) else model
+            bound = bind_tools(allowed) if not pilot and allowed and callable(bind_tools) else model
         except NotImplementedError:
             if code_mode is None:
                 raise
             allowed = []
             bound = model
             native_bound = False
-        if code_mode is not None:
+        if code_mode is not None and not pilot:
             # Keep the ordinary stable catalog. Its REPL entry must reflect this specific binding.
             prompt_tools = [tool for tool in available_tools if tool.name != cm.REPL_NAME]
             prompt_tools += [tool for tool in allowed if tool.name == cm.REPL_NAME]
@@ -449,7 +503,8 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
                 skill_dirs=state.get("skill_dirs") or [],
                 code_mode_bound=native_bound,
                 relay_tool_names=(
-                    [_relay_tool.name] if _relay_tool is not None else None
+                    [_relay_tool.name]
+                    if _relay_tool is not None and (not pilot or _relay_tool.name in entries) else None
                 ),
             ),
             model,
@@ -511,15 +566,76 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         # Classifier tool-selection narrowed the set below the stable system
         # prompt's declaration — the per-turn truth rides on the tail message
         # (copy-only) so the stable layer stays byte-identical for the cache.
-        if tools_filtered:
-            history = _annotate_turn_tools(history, allowed)
         # B3-tail — rolling cache breakpoints so the growing history caches too
         # (not just system+tools). Same gate as _system_message; the copy
         # semantics match the strip_* steps above (persisted state untouched).
-        if _is_anthropic_model(model) and context_settings().get("cache_control", True):
-            history = _mark_cache_tail(history)
+        cache_tail = _is_anthropic_model(model) and context_settings().get("cache_control", True)
         tier = state.get("turn_service_tier")
-        response = await _ainvoke_rate_limited(bound, [sys_msg] + history, turn_service_tier=tier)
+        remaining = None
+        if window:
+            reserved = min(4096, getattr(model, "max_tokens", None) or 4096, window // 4)
+            remaining = window - reserved - estimate_messages_tokens([sys_msg, *history])
+        budget = disclosure.definition_budget(window, remaining)
+        if pilot:
+            deferred = deferred or disclosure.should_defer(entries, budget)
+        roster = _allowed_tool_names(agent, prompt_tools, extra) if pilot else []
+        # Keep the directory on this turn's existing user message, so the body
+        # stays in the same position between search and follow-up requests.
+        turn_id = str(cfg.get("_ui_turn_id") or cfg.get("turn_id") or "")
+        user_at = next((i for i, msg in enumerate(history) if turn_id and msg.id == turn_id), None)
+        if user_at is None:
+            user_at = next((i for i in range(len(history) - 1, -1, -1) if isinstance(history[i], HumanMessage)), -1)
+        rendered_history = history
+
+        def prepare_request():
+            nonlocal snapshot, bound, rendered_history, native_bound
+            rendered_history = history
+            if pilot:
+                if deferred:
+                    bindings = disclosure.bound_entries(entries, snapshot)
+                    concrete = [entries[item["name"]].tool for item in bindings]
+                    bound = bind_tools([disclosure.SEARCH_DEFINITION, *concrete])
+                    directory_budget = disclosure.MAX_DIRECTORY_TOKENS if remaining is None else (
+                        remaining - sum(entries[item["name"]].tokens for item in bindings) - disclosure.SEARCH_TOKENS
+                    )
+                    note = disclosure.request_note(entries, roster, directory_budget)
+                    rendered_history = _annotate_turn_tools(history, [], note=note, at=user_at)
+                    mode = "deferred"
+                else:
+                    concrete = allowed
+                    bound = bind_tools(allowed) if allowed else model
+                    bindings = [{"name": tool.name, "version": entries[tool.name].version,
+                                 "tokens": entries[tool.name].tokens, "discovered": False} for tool in allowed if tool.name in entries]
+                    mode = "full"
+                native_bound = any(isinstance(tool, cm.NativeRepl) for tool in concrete)
+                summary = disclosure.visible_summary(entries, bindings, mode, turn_id)
+                previous_summary = snapshot.get("summary") or {}
+                unchanged = all(previous_summary.get(key) == value for key, value in summary.items())
+                summary["updated_at"] = previous_summary["updated_at"] if unchanged else time.time()
+                if previous_summary.get("mode", "full") != mode:
+                    summary["mode_changed"] = True
+                snapshot = {**snapshot, "mode": mode, "budget": budget, "summary": summary,
+                            "bindings": bindings if deferred else [], "discoverable": list(entries)}
+            if tools_filtered and not deferred:
+                rendered_history = _annotate_turn_tools(rendered_history, allowed)
+            if cache_tail:
+                rendered_history = _mark_cache_tail(rendered_history)
+
+        async def invoke(tail):
+            nonlocal deferred
+            try:
+                return await _ainvoke_rate_limited(bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier)
+            except Exception as exc:
+                if not pilot or deferred or not entries or not disclosure.explicit_context_limit(exc):
+                    raise
+                # The provider rejected this request. Retry only this model step,
+                # never the earlier tools or the entire turn.
+                deferred = True
+                prepare_request()
+                return await _ainvoke_rate_limited(bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier)
+
+        prepare_request()
+        response = await invoke([])
         # Degenerate-final-reply recovery (2026-10-16, office-bench 根因):
         # thinking 模型偶尔以「reasoning-only」消息收尾——content 为空、无
         # tool_calls、finish=stop。对图来说这就是正常 END,turn 静默结束、零
@@ -535,7 +651,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
             ) >= 2:
                 break
             empty_tail += [response, HumanMessage(content=_EMPTY_REPLY_NUDGE)]
-            response = await _ainvoke_rate_limited(bound, [sys_msg] + history + empty_tail, turn_service_tier=tier)
+            response = await invoke(empty_tail)
         # Attribution tag for history replay (C+ plan): messages_ui reads this
         # to label each bubble with the agent that actually answered. Lives in
         # additional_kwargs because langchain-core 1.x BaseMessage has no
@@ -602,6 +718,8 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         }
         if code_mode is not None:
             update["code_mode_batch"] = None
+        if pilot:
+            update["tool_disclosure"] = snapshot
         return update
 
     return agent_node
@@ -650,11 +768,26 @@ def _takeover_content(value):
     return value if isinstance(value, str) else jsonx.dumps(value, ensure_ascii=False, default=str)
 
 
-def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools):
+def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools, catalog=None):
     async def permission_node(state: AgentState, config=None) -> Command:
-        context = _permission_context(state, config, policy, hook_dispatcher)
+        snapshot = _disclosed_state(state, config)
+        deferred = catalog is not None and snapshot is not None and snapshot["mode"] == "deferred"
+        context = _permission_context(state, config, PermissionPolicy.from_settings() if deferred else policy, hook_dispatcher)
         aid = _turn_agent_id(state, config)
         pending = list(state.get("pending_tool_calls") or [])
+        if deferred:
+            names = {tc.get("name", "") for tc in pending}
+            if len(pending) > 1 and names & {disclosure.SEARCH, "ask_user", "workflow_propose_edit", "prepare_delegated_chat"}:
+                return _disclosure_blocked_batch(pending, "Call search or an interactive tool separately.", aid)
+            candidates = [tool for tool in all_tools if tool.name in names]
+            if "relay_answer" in names and (relay := _relay_tool_for_session(context["thread_id"], execution=True)) is not None:
+                candidates.append(relay)
+            entries = _disclosure_catalog(catalog, candidates, state, config, agent=context["agent"], extra=context["extra"])
+            for tc in pending:
+                if reason := _disclosure_call_error(tc.get("name", ""), entries, snapshot):
+                    return _disclosure_blocked_batch(pending, reason, aid)
+            if names == {disclosure.SEARCH}:
+                return Command(goto="tools")
         ai_msg = _calling_message(state)
         changed = False
         extra_msgs = []
@@ -671,6 +804,8 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
                     _observe_permission_denial(config, name, result.args)
                     reason = "user denied"
             if reason is not None:
+                if deferred:
+                    return _disclosure_blocked_batch(pending, reason, aid)
                 return Command(goto="agent", update={"messages": [
                     _blocked_tool_msg(tc, name, f"{BLOCK_PREFIX}{name}] {reason}", aid)
                 ]})
@@ -700,6 +835,13 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
         return Command(goto="tools")
 
     return permission_node
+
+
+def _disclosure_blocked_batch(pending, reason, aid):
+    return Command(goto="agent", update={"pending_tool_calls": [], "messages": [
+        _blocked_tool_msg(tc, tc.get("name", ""), f"{BLOCK_PREFIX}{tc.get('name', '')}] {reason}", aid)
+        for tc in pending
+    ]})
 
 
 def _calling_message(state, message_id=None):
@@ -980,7 +1122,7 @@ def _tool_error_reply(exc: Exception) -> str:
     )
 
 
-def _tools_node_factory(all_tools):
+def _tools_node_factory(all_tools, catalog=None):
     """Wrap the prebuilt ToolNode with output truncation (plan E2).
 
     Oversized tool results are middle-truncated (head+tail kept) BEFORE they
@@ -1062,24 +1204,37 @@ def _tools_node_factory(all_tools):
             #     晚到的代答走墓碑回执，不是 invalid tool name 死胡同）。
             # 两条都不命中时不注册——静态工具集与会话行为零变化。
             _relay_sid = str(((config or {}).get("configurable") or {}).get("thread_id") or "")
-            if _relay_sid:
-                try:
-                    from .worker_bus.relay import (
-                        build_relay_tool,
-                        build_relay_tool_loose,
-                    )
-
-                    _relay_tool = build_relay_tool(_relay_sid)
-                    if _relay_tool is None and any(
-                        tc.get("name") == "relay_answer"
-                        for tc in (state.get("pending_tool_calls") or [])
-                    ):
-                        _relay_tool = build_relay_tool_loose(_relay_sid)
-                    if _relay_tool is not None:
-                        node.tools_by_name[_relay_tool.name] = _relay_tool
-                except Exception:  # noqa: BLE001
-                    pass
-            out = await node.ainvoke(state, config)
+            pending = state.get("pending_tool_calls") or []
+            _relay_tool = _relay_tool_for_session(
+                _relay_sid, execution=any(tc.get("name") == "relay_answer" for tc in pending),
+            )
+            snapshot = _disclosed_state(state, config)
+            if catalog is not None and snapshot is not None and snapshot["mode"] == "deferred":
+                if len(pending) == 1 and pending[0].get("name") == disclosure.SEARCH:
+                    names = set(snapshot.get("discoverable", []))
+                    entries = _disclosure_catalog(catalog, [tool for tool in all_tools if tool.name in names], state, config)
+                    message, updated = disclosure.search(entries, snapshot, pending[0])
+                    return {"messages": [message], "tool_disclosure": updated}
+                wanted = {tc.get("name", "") for tc in pending}
+                candidates = [tool for tool in all_tools if tool.name in wanted]
+                if _relay_tool is not None:
+                    candidates.append(_relay_tool)
+                entries = _disclosure_catalog(catalog, candidates, state, config)
+                if any(_disclosure_call_error(name, entries, snapshot) for name in wanted):
+                    aid = _turn_agent_id(state, config)
+                    return {"messages": [_blocked_tool_msg(
+                        tc, tc["name"], f"{BLOCK_PREFIX}{tc['name']}] Tool binding changed before execution.", aid,
+                    ) for tc in pending]}
+                # Register the original tool objects in a node private to this
+                # invocation. MCP and Bash wrappers receive the same metadata
+                # and injected args as on the full-catalog path.
+                runner = ToolNode([entry.tool for entry in entries.values()], handle_tool_errors=_tool_error_reply,
+                                  awrap_tool_call=wrap_tool_call)
+            elif _relay_tool is not None:
+                runner = ToolNode([*all_tools, _relay_tool], handle_tool_errors=_tool_error_reply, awrap_tool_call=wrap_tool_call)
+            else:
+                runner = node
+            out = await runner.ainvoke(state, config)
         finally:
             if heartbeat is not None:
                 heartbeat.cancel()
@@ -1338,7 +1493,7 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
     return result
 
 
-def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, project_slug):
+def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, project_slug, catalog, all_tools):
     def wait(batch, approval, *, targeted):
         return Command(goto="code_mode_wait", update={"code_mode_batch": {
             **batch, "approval": approval, "targeted": targeted,
@@ -1379,8 +1534,22 @@ def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, projec
         batch = {**batch, "assistant_id": ai.id, "injections": list(batch.get("injections", []))}
         name, args = tc["name"], tc["args"]
         if tc.get("id") not in cm.native_call_ids(ai):
+            snapshot = _disclosed_state(state, config)
+            deferred = snapshot is not None and snapshot["mode"] == "deferred"
+            if deferred:
+                sid = config["configurable"]["thread_id"]
+                candidates = [tool for tool in all_tools if tool.name == name]
+                if name == "relay_answer" and (relay := _relay_tool_for_session(sid, execution=True)) is not None:
+                    candidates.append(relay)
+                entries = _disclosure_catalog(catalog, candidates, state, config)
+                reason = ("Call tool_search on its own." if name == disclosure.SEARCH
+                          else _disclosure_call_error(name, entries, snapshot))
+                if reason:
+                    msg = _blocked_tool_msg(tc, name, f"{BLOCK_PREFIX}{name}] {reason}", _turn_agent_id(state, config))
+                    return commit(batch, ai, {"messages": [msg]})
             if "ordinary_args" not in batch:
-                result = await evaluate_tool_call(name, args, **_permission_context(state, config, policy, hook_dispatcher))
+                active_policy = PermissionPolicy.from_settings() if deferred else policy
+                result = await evaluate_tool_call(name, args, **_permission_context(state, config, active_policy, hook_dispatcher))
                 if result.injection is not None:
                     batch["injections"].append(result.injection)
                 if result.decision == "deny":
@@ -1463,20 +1632,21 @@ def build_graph(
 
     resolve_model = model_getter or (lambda: model)
     authority = _CodeModeAuthority(all_tools, project_slug, workspace, context_dirs, primary_path, hook_dispatcher) if code_mode_enabled else None
-    run_tools = _tools_node_factory(all_tools)
+    catalog = disclosure.Catalog()
+    run_tools = _tools_node_factory(all_tools, catalog)
     g = StateGraph(AgentState)
     g.add_node(
         "agent",
-        agent_node_factory(resolve_model, all_tools, router, tool_selector, authority),
+        agent_node_factory(resolve_model, all_tools, router, tool_selector, authority, catalog),
     )
-    g.add_node("permission", permission_node_factory(policy, hook_dispatcher, all_tools))
+    g.add_node("permission", permission_node_factory(policy, hook_dispatcher, all_tools, catalog))
     g.add_node("tools", run_tools)
 
     g.add_edge(START, "agent")
     routes = {"permission": "permission", END: END}
     if authority is not None:
         batch_node, wait_node = _code_mode_batch_nodes(
-            authority, policy, hook_dispatcher, run_tools, project_slug,
+            authority, policy, hook_dispatcher, run_tools, project_slug, catalog, all_tools,
         )
         g.add_node("code_mode_batch", batch_node)
         g.add_node("code_mode_wait", wait_node)
