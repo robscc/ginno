@@ -58,6 +58,7 @@ from ..lang import t
 from .app_results import app_result
 from .process_path import stdio_path
 from . import naming as mcp_naming
+from . import oauth as mcp_oauth
 
 log = logging.getLogger(__name__)
 DEFAULT_CALL_TIMEOUT = 600.0
@@ -163,6 +164,12 @@ class MCPServerConfig:
     # 解析不发送——zhishui 的 Knowledge-Token 配了但从未上线，服务端报
     # missing JWT（session 450c6d15）。值为非字符串时 str() 归一。
     headers: dict[str, str] | None = field(default=None, repr=False)
+    # 远程服务器的 OAuth 登录（实验）：auth="oauth" 时经授权码 + PKCE 取令牌；
+    # 未配置 client id 则走动态注册。令牌存 ~/.ginno/mcp/oauth/<name>.json。
+    auth: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = field(default=None, repr=False)
+    oauth_scope: str | None = None
     connect_timeout: float = 15.0
     # 服务器级开关：False 时不建立连接、不注册任何工具（status 里仍可见）。
     enabled: bool = True
@@ -213,6 +220,10 @@ class MCPServerConfig:
             env=cfg.get("env"),
             url=cfg.get("url"),
             headers=headers,
+            auth=str(cfg.get("auth") or "").strip().lower() or None,
+            oauth_client_id=(str(cfg.get("oauth_client_id")).strip() or None) if cfg.get("oauth_client_id") else None,
+            oauth_client_secret=(str(cfg.get("oauth_client_secret")) or None) if cfg.get("oauth_client_secret") is not None else None,
+            oauth_scope=(str(cfg.get("oauth_scope")).strip() or None) if cfg.get("oauth_scope") else None,
             connect_timeout=float(cfg.get("connect_timeout", 15.0)),
             enabled=bool(cfg.get("enabled", True)),
             disabled_tools=disabled_tools,
@@ -220,12 +231,13 @@ class MCPServerConfig:
         )
 
 
-async def _connect_session(stack: AsyncExitStack, cfg: "MCPServerConfig") -> tuple[Any, Any]:
+async def _connect_session(stack: AsyncExitStack, cfg: "MCPServerConfig", auth: Any = None) -> tuple[Any, Any]:
     """按 transport 建立底层连接并在 stack 上注册清理。返回 **(read, write)
     流对**（不是 ClientSession——调用方负责 `ClientSession(read, write)`
     包装与 initialize）。_LiveServer._run_inner（常驻连接）与
     probe_mcp_entry（一次性试连，2026-10-27 向导真测试）共用——headers
-    等鉴权行为只此一处，不会再出现「常驻带 token、试连不带」的分叉。"""
+    等鉴权行为只此一处，不会再出现「常驻带 token、试连不带」的分叉。
+``auth`` 是 httpx.Auth（OAuth 提供方），交互式授权流程传入自己的实例。"""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     try:
@@ -250,19 +262,27 @@ async def _connect_session(stack: AsyncExitStack, cfg: "MCPServerConfig") -> tup
         if not sse_client:
             raise RuntimeError("mcp SSE client not installed")
         ctx_res = await stack.enter_async_context(
-            sse_client(cfg.url, headers=cfg.headers)
+            sse_client(cfg.url, headers=cfg.headers, auth=auth)
         )
         read, write = _unpack_rw(ctx_res)
     elif cfg.transport in ("streamable-http", "streamablehttp", "http"):
         if not streamablehttp_client:
             raise RuntimeError("mcp streamable_http client not installed")
         ctx_res = await stack.enter_async_context(
-            streamablehttp_client(cfg.url, headers=cfg.headers)
+            streamablehttp_client(cfg.url, headers=cfg.headers, auth=auth)
         )
         read, write = _unpack_rw(ctx_res)
     else:
         raise ValueError(f"unknown transport: {cfg.transport}")
     return read, write
+
+
+async def _connect_authed(stack: AsyncExitStack, cfg: "MCPServerConfig", auth: Any) -> tuple[Any, Any]:
+    """``_connect_session`` with an optional httpx auth; the plain call stays
+    keyword-free so existing seams (tests patching ``_connect_session``) hold."""
+    if auth is None:
+        return await _connect_session(stack, cfg)
+    return await _connect_session(stack, cfg, auth=auth)
 
 
 async def _probe_run(cfg: "MCPServerConfig") -> dict:
@@ -271,7 +291,8 @@ async def _probe_run(cfg: "MCPServerConfig") -> dict:
     task（见 _LiveServer 注释）。本协程整体被 wait_for 包裹，超时取消时
     CancelledError 在本 task 内传播，scope 退出仍同 task。"""
     async with AsyncExitStack() as stack:
-        read, write = await _connect_session(stack, cfg)
+        auth = mcp_oauth.provider_for("probe", cfg) if mcp_oauth.is_oauth(cfg) else None
+        read, write = await _connect_authed(stack, cfg, auth)
         from mcp import ClientSession as _CS
 
         session = await stack.enter_async_context(_CS(read, write))
@@ -297,7 +318,18 @@ async def probe_mcp_entry(entry: dict[str, Any], timeout: float | None = None) -
     try:
         return await asyncio.wait_for(_probe_run(cfg), timeout=budget + 2)
     except Exception as e:  # noqa: BLE001 — 试连的任何失败都是结果而非事故
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        leaf = e
+        while isinstance(leaf, BaseExceptionGroup):
+            leaf = leaf.exceptions[0]
+        # 非交互试连不开浏览器：告诉向导「保存后去服务器卡片上登录」。
+        if mcp_oauth.is_oauth(cfg) and isinstance(leaf, mcp_oauth.OAuthAuthorizationRequired):
+            result["needsOAuth"] = True
+            result["error"] = t(
+                "This server needs you to sign in with OAuth. Save it, then open it from Settings → MCP and choose Authorize.",
+                "此服务器需要 OAuth 登录。请先保存，再到 设置 → MCP 打开它并点击「授权」。",
+            )
+        return result
 
 
 class _LiveServer:
@@ -336,7 +368,9 @@ class _LiveServer:
             raise
 
     async def _open_transport(self, stack: AsyncExitStack) -> tuple[Any, Any]:
-        return await _connect_session(stack, self.config)
+        # 常驻连接不带交互：缺授权/授权过期时立即以明确原因失败，不阻塞启动。
+        auth = mcp_oauth.provider_for(self.config.name, self.config) if mcp_oauth.is_oauth(self.config) else None
+        return await _connect_authed(stack, self.config, auth)
 
     async def _discover_tools(self, session: Any) -> list[Any]:
         return list((await session.list_tools()).tools)
@@ -748,7 +782,9 @@ class MCPRegistry:
                 self._last_error.pop(name, None)
             except Exception as e:
                 self._failed[name] = time.monotonic()
-                self._last_error[name] = _compact_connect_error(e)
+                # OAuth 服务器缺授权/授权过期时给出可操作的说明，而不是 SDK 的异常组。
+                reason = mcp_oauth.connect_error(name, cfg) if mcp_oauth.is_oauth(cfg) else None
+                self._last_error[name] = reason or _compact_connect_error(e)
                 log.exception("mcp[%s] failed to connect (skipped)", name)
                 try:
                     await live.close()
@@ -898,6 +934,8 @@ class MCPRegistry:
                 "enabled": cfg.enabled,
                 "connectedAt": int(connected_at) if connected_at else None,
             }
+            if (view := mcp_oauth.describe(name, cfg)) is not None:
+                item["oauth"] = view
             if include_tools:
                 item["disabledTools"] = list(cfg.disabled_tools)
                 item["toolDetails"] = [

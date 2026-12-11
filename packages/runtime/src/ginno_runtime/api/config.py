@@ -258,6 +258,67 @@ async def reconnect_mcp_endpoint(server: str | None = None) -> dict:
     return {"ok": True, "status": shared._mcp.status()}
 
 
+def _oauth_target(server: object) -> tuple[dict, object] | None:
+    """Validate an OAuth request body → (error response, server config)."""
+    from ..mcp import oauth as mcp_oauth
+
+    if not shared._mcp or not isinstance(server, str) or not server:
+        return {"ok": False, "error": "body must carry {server: <name>}"}, None
+    cfg = shared._mcp.ensure_loaded().get(server)
+    if cfg is None or not mcp_oauth.is_oauth(cfg):
+        return {"ok": False, "error": f"unknown OAuth server: {server}"}, None
+    return None, cfg
+
+
+@router.post("/api/mcp/oauth/start")
+async def mcp_oauth_start(body: dict) -> dict:
+    """开始交互式授权（后台任务，立即返回）。授权链接经 GET /api/mcp 的
+    status[].oauth.authUrl 下发，由前端打开；结果同样经 oauth.state 收敛。"""
+    from ..mcp import oauth as mcp_oauth
+
+    reg = shared._mcp
+    error, cfg = _oauth_target((body or {}).get("server"))
+    name = (body or {}).get("server")
+    if error is not None or cfg is None:
+        return error
+    if not cfg.enabled:
+        return {"ok": False, "error": "enable the server before authorizing"}
+    if reg is None:
+        return {"ok": False, "error": "MCP registry is not running"}
+
+    async def reconnect(server: str) -> None:
+        await reg.connect_all(only={server})
+
+    return mcp_oauth.start(name, cfg, reconnect=reconnect)
+
+
+@router.post("/api/mcp/oauth/callback")
+async def mcp_oauth_callback(body: dict) -> dict:
+    """粘贴回跳链接（浏览器无法回到本机回调时的兜底）：只取 code 与 state。"""
+    from ..mcp import oauth as mcp_oauth
+
+    name = (body or {}).get("server")
+    error, cfg = _oauth_target(name)
+    if error is not None or cfg is None:
+        return error
+    if mcp_oauth.complete(name, (body or {}).get("url")):
+        return {"ok": True}
+    return {"ok": False, "error": "no authorization is waiting for this link"}
+
+
+@router.post("/api/mcp/oauth/reset")
+async def mcp_oauth_reset(body: dict) -> dict:
+    """忘记已保存的令牌与客户端登记；已建立的连接随下次重连失效。"""
+    from ..mcp import oauth as mcp_oauth
+
+    name = (body or {}).get("server")
+    error, cfg = _oauth_target(name)
+    if error is not None or cfg is None:
+        return error
+    mcp_oauth.clear_tokens(name)
+    return {"ok": True, "oauth": mcp_oauth.describe(name, cfg)}
+
+
 # ---- settings (general) ----
 
 

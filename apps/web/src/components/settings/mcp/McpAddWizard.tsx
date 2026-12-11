@@ -41,6 +41,7 @@ export function McpAddWizard({
   // step 2 表单
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [oauth, setOauth] = useState(false);
   const [hKey, setHKey] = useState("");
   const [hVal, setHVal] = useState("");
   // 粘贴解析带来的额外 headers（表单只有一个键值位）：保存时原样带回。
@@ -56,7 +57,7 @@ export function McpAddWizard({
   const [passed, setPassed] = useState(false);
   // 真试连结果：ok 带 count/tools；失败带 provider 原始错误全文
   const [testResult, setTestResult] = useState<
-    { ok: true; count: number; tools: string[] } | { ok: false; error: string } | null
+    { ok: true; count: number; tools: string[] } | { ok: false; error: string; needsOAuth?: boolean } | null
   >(null);
 
   const isStdio = transport === "stdio";
@@ -97,6 +98,7 @@ export function McpAddWizard({
         setEnvVal(k ? String(env[k] ?? "") : "");
       } else {
         setUrl(String(e.url ?? ""));
+        setOauth(e.auth === "oauth");
       }
       // headers 与 env 同样处理：首对进表单（单键编辑位），其余原样保留、
       // 保存时原样带回——此前解析直接丢 headers（2026-10-27 zhishui 的
@@ -129,6 +131,7 @@ export function McpAddWizard({
         : {
             transport: transport === "sse" ? "sse" : "streamable-http",
             url: url.trim(),
+            ...(oauth ? { auth: "oauth" } : {}),
           };
     // headers：表单键值位 + 粘贴解析保留的额外 headers 一起带上
     if (!isStdio) {
@@ -336,6 +339,13 @@ export function McpAddWizard({
                       onChange={(e) => setUrl(e.target.value)}
                       placeholder="https://mcp-gw.dingtalk.com/server/...?key=..."
                     />
+                    <label className="mt-2.5 flex items-start gap-2 text-xs text-muted">
+                      <input type="checkbox" className="mt-0.5" checked={oauth} onChange={(e) => setOauth(e.target.checked)} />
+                      <span>
+                        {t("oauthUse")}
+                        <span className="block text-faint">{t("oauthUseHelp")}</span>
+                      </span>
+                    </label>
                     <label className="field-label mt-3.5">{t("cfgHeaders")}</label>
                     <div className="flex items-center gap-2">
                       <input
@@ -408,7 +418,12 @@ export function McpAddWizard({
                   <div className="text-faint">{t("wzTestOptional")}</div>
                 )}
               </div>
-              {testResult && !testResult.ok && (
+              {testResult && !testResult.ok && testResult.needsOAuth && (
+                <p className="mb-3 text-xs text-muted" data-oauth-needed="">
+                  {t("oauthNeededHint")}
+                </p>
+              )}
+              {testResult && !testResult.ok && !testResult.needsOAuth && (
                 <div className="mb-3 flex items-start gap-2.5 rounded-lg border border-[rgb(var(--st-error))]/30 bg-[rgb(var(--st-error))]/[0.06] px-3.5 py-3">
                   <X className="mt-0.5 h-4 w-4 shrink-0 text-[rgb(var(--st-error))]" />
                   <div className="min-w-0 flex-1">

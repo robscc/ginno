@@ -528,6 +528,22 @@ export function McpSettings() {
                     else removeServer(s.name);
                   }}
                   onToggle={(on) => void toggleServer(s.name, on)}
+                  oauthDisabled={!s.enabled}
+                  onOAuthAuthorize={async () => {
+                    const r = await api.startMcpOAuth(s.name);
+                    await load();
+                    return r.ok ? r : { ok: false, error: r.error ?? t("oauthAnotherWaiting") };
+                  }}
+                  onOAuthComplete={async (url) => {
+                    const r = await api.completeMcpOAuth(s.name, url);
+                    await load();
+                    return r;
+                  }}
+                  onOAuthReset={async () => {
+                    const r = await api.resetMcpOAuth(s.name);
+                    await load();
+                    return r;
+                  }}
                 />
               ))}
             {/* 配置里有但 status 尚未上报的（后端未就绪/刚导入）：渲染降级卡片行 */}
