@@ -107,6 +107,9 @@ _CONTEXT_DEFAULTS = {
     "cache_control": True,
     "tool_disclosure": "full",  # pilot: set to "auto" to enable local chat discovery
     "tool_output_max_chars": 20000,
+    # 压缩熔断：连续失败/无效多少次后暂停自动压缩，暂停多久。
+    "compact_breaker_failures": 3,
+    "compact_breaker_cooldown_s": 900,
     "tool_output_offload": "off",  # experimental: set to "spill" to save oversized output
     "microcompact_enabled": True,
     "microcompact_min_chars": 500,

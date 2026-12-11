@@ -359,6 +359,12 @@ async def maybe_compact_history(
         return None  # nothing stored, or paused at an interrupt — leave alone
     messages = list((state.values or {}).get("messages", []))
     session_id = str(session.get("session_id") or "")
+    if not force and breaker_open(session_id, settings):
+        log.info(
+            "compaction_skipped_breaker session=%s state=%s",
+            session_id, breaker_state(session_id),
+        )
+        return None
     threshold = _effective_compact_threshold(settings, session)
     # 分子与 TopBar 圆环同口径（2026-11-07，会话 1a0c1d77：真实 491k 显示
     # 81% 却零触发）：优先取最近一次**对话调用**的全量 prompt（usage log 的
@@ -451,8 +457,17 @@ async def maybe_compact_history(
         provider = session.get("model_provider") or ""
         model_name = session.get("model_name") or ""
         agent_id = session.get("agent_id") or None
+        def _summarizer_failed(e: Exception) -> None:
+            opened = note_compaction(session_id, "failed", settings, f"{type(e).__name__}: {e}")
+            if opened:
+                _announce_breaker((config.get("configurable") or {}).get("project_slug"), session_id, opened)
+
         if abort_event is None:
-            summary_resp = await model.ainvoke(summary_input)
+            try:
+                summary_resp = await model.ainvoke(summary_input)
+            except Exception as e:  # noqa: BLE001 — recorded, then reported as before
+                _summarizer_failed(e)
+                raise
         else:
             summary_task = asyncio.ensure_future(model.ainvoke(summary_input))
             stop_task = asyncio.ensure_future(abort_event.wait())
@@ -461,7 +476,11 @@ async def maybe_compact_history(
                 if not summary_task.done():
                     log.info("compaction aborted by stop session=%s", session_id)
                     return None
-                summary_resp = await summary_task
+                try:
+                    summary_resp = await summary_task
+                except Exception as e:  # noqa: BLE001 — recorded, then reported as before
+                    _summarizer_failed(e)
+                    raise
             finally:
                 stop_task.cancel()
                 if not summary_task.done():
@@ -470,6 +489,10 @@ async def maybe_compact_history(
         summary = _parse_summary_output(str(getattr(summary_resp, "content", "") or "")).strip()
         if summary:
             summarized()
+        else:
+            opened = note_compaction(session_id, "empty", settings)
+            if opened:
+                _announce_breaker((config.get("configurable") or {}).get("project_slug"), session_id, opened)
         # 压缩摘要也是真金白银的模型调用：记入用量流水（source="compaction"，
         # 会话归属）。此前完全没记账——记账点挂在 _stream_graph 的消息流上，
         # 这里直连 model.ainvoke 绕过了它（2026-10-12 用户指出「压缩的也要
@@ -574,6 +597,17 @@ async def maybe_compact_history(
             estimate_messages_tokens(new_messages),
         )
 
+        # 熔断口径：压完仍不低于阈值 = 本次无效（保留窗口本身过大，再压也
+        # 降不下来）。连续无效与失败同样计数，避免每轮重复一次昂贵摘要。
+        opened = note_compaction(
+            session_id,
+            "ok" if estimate_messages_tokens(new_messages) < threshold else "ineffective",
+            settings,
+            f"est_after={estimate_messages_tokens(new_messages)} threshold={threshold}",
+        )
+        if opened:
+            _announce_breaker((config.get("configurable") or {}).get("project_slug"), session_id, opened)
+
         # P0（2026-11-21，会话 7978b…）：压缩成功后立即落一条上下文基线，堵
         # 「压完立即再压」——E3 阈值判定的 usage 口径（last_chat_input_tokens）
         # 取最近一条非 sideband 记录，压缩后到下个真实对话记录之间它仍是压缩
@@ -646,6 +680,106 @@ def _summary_system_message():
 # 同 key），由真正发起 turn 的入口（api/stream/turn.py 的 _run_stream /
 # _run_resume、ws/control.py 的 checkpoint retry）best-effort 调
 # reset_mid_compact_state 归零，防上一 turn 的计数跨 turn 泄漏。
+# --------------------------------------------------------------------------- #
+# Thrash breaker: stop re-running a compaction that keeps failing or that
+# cannot bring the context back under the threshold.
+# --------------------------------------------------------------------------- #
+# 每个会话连续记录压缩结果：ok 清零；failed（摘要调用抛错）/ empty（摘要为空）/
+# ineffective（压完仍在阈值上）累加。连续失败达到 compact_breaker_failures
+# 次即「跳闸」：compact_breaker_cooldown_s 内不再自动压缩（turn 外 E3 与
+# turn 中压缩都跳过），省掉每轮注定白跑的摘要调用。手动 /compact 不受限制，
+# 成功即复位。冷却期满后放行一次尝试，再失败立即重新跳闸。
+BREAKER_KIND = "compaction_paused"
+_BREAKER: dict[str, dict[str, Any]] = {}
+_BREAKER_MAX_SESSIONS = 500
+
+
+def _breaker_limits(settings: dict) -> tuple[int, float]:
+    try:
+        failures = max(1, int(settings.get("compact_breaker_failures", 3)))
+    except (TypeError, ValueError):
+        failures = 3
+    try:
+        cooldown = max(0.0, float(settings.get("compact_breaker_cooldown_s", 900)))
+    except (TypeError, ValueError):
+        cooldown = 900.0
+    return failures, cooldown
+
+
+def note_compaction(session_id: str, outcome: str, settings: dict | None = None, detail: str = "") -> dict | None:
+    """Record one compaction outcome. Returns the breaker state when it just opened."""
+    from .world_state import context_settings
+
+    sid = str(session_id or "")
+    if not sid or outcome not in ("ok", "failed", "empty", "ineffective"):
+        return None
+    if outcome == "ok":
+        _BREAKER.pop(sid, None)
+        return None
+    if len(_BREAKER) >= _BREAKER_MAX_SESSIONS and sid not in _BREAKER:
+        # Bound the table: drop the oldest closed entry, never an open breaker.
+        closed = [k for k, v in _BREAKER.items() if v.get("opened_at") is None]
+        if not closed:
+            return None
+        _BREAKER.pop(min(closed, key=lambda k: _BREAKER[k]["since"]), None)
+    state = _BREAKER.setdefault(sid, {"failures": 0, "opened_at": None, "reason": None, "detail": "", "since": time.time()})
+    state["failures"] += 1
+    state["reason"] = outcome
+    state["detail"] = detail[:200]
+    limit, _ = _breaker_limits(settings or context_settings())
+    if state["failures"] >= limit and state["opened_at"] is None:
+        state["opened_at"] = time.time()
+        log.warning(
+            "compaction_breaker_open session=%s failures=%d reason=%s detail=%s",
+            sid, state["failures"], outcome, state["detail"],
+        )
+        return dict(state)
+    return None
+
+
+def breaker_open(session_id: str, settings: dict | None = None) -> bool:
+    """True while automatic compaction is paused for this session."""
+    from .world_state import context_settings
+
+    state = _BREAKER.get(str(session_id or ""))
+    if state is None or state.get("opened_at") is None:
+        return False
+    limit, cooldown = _breaker_limits(settings or context_settings())
+    # cooldown 0 = never resume by itself: only a successful manual compaction closes it.
+    if cooldown > 0 and time.time() - state["opened_at"] >= cooldown:
+        state["opened_at"] = None  # half-open: one attempt; its failure reopens at once
+        state["failures"] = limit - 1
+        log.info("compaction_breaker_half_open session=%s", session_id)
+        return False
+    return True
+
+
+def breaker_state(session_id: str) -> dict | None:
+    """Settings/suggestion view of an open breaker (None when closed)."""
+    state = _BREAKER.get(str(session_id or ""))
+    if state is None or state.get("opened_at") is None:
+        return None
+    return {"failures": state["failures"], "reason": state["reason"], "since": state["since"]}
+
+
+def reset_breaker(session_id: str) -> None:
+    _BREAKER.pop(str(session_id or ""), None)
+
+
+def _announce_breaker(project_slug: str, session_id: str, state: dict) -> None:
+    """Show the pause in the context panel; best-effort."""
+    try:
+        from . import context_activity
+
+        context_activity.record(str(project_slug or "default"), session_id, [{
+            "id": f"compaction-paused:{uuid.uuid4().hex[:8]}", "kind": BREAKER_KIND,
+            "count": state["failures"], "reason": state["reason"],
+        }])
+    except Exception:  # noqa: BLE001
+        log.debug("compaction_breaker_activity_failed session=%s", session_id, exc_info=True)
+
+
+
 _MID_STATE: dict[str, tuple[int, float]] = {}
 
 
@@ -700,6 +834,8 @@ def compact_check_node_factory(model_getter):
         # 复用同一个 id。
         _cfg = (config or {}).get("configurable") or {}
         session_id = str(_cfg.get("thread_id") or _cfg.get("session_id") or "")
+        if breaker_open(session_id, settings):
+            return {}  # 自动压缩已跳闸：本 turn 不再尝试（手动 /compact 仍可）
         # 审计 G①（P3）：软限阈值按本会话模型窗口收紧（与 turn 外
         # maybe_compact_history 同口径）——惰性取 server_shared 注册表，
         # 取不到回退 None（全局默认模型，原行为）。
@@ -757,8 +893,11 @@ def compact_check_node_factory(model_getter):
                 summary = await model.ainvoke(summary_input)
                 if str(getattr(summary, "content", "") or "").strip():
                     summarized()
-        except Exception:  # noqa: BLE001 — 摘要失败：放行（不破坏 turn）
+        except Exception as e:  # noqa: BLE001 — 摘要失败：放行（不破坏 turn）
             _mclog.warning("mid_compact_summary_failed session=%s", session_id or "?")
+            opened = note_compaction(session_id, "failed", settings, f"{type(e).__name__}: {e}")
+            if opened:
+                _announce_breaker(_cfg.get("project_slug"), session_id, opened)
             return {}
         drop = [
             RemoveMessage(id=m.id)
@@ -776,6 +915,14 @@ def compact_check_node_factory(model_getter):
                 + str(getattr(summary, "content", "") or "")
             )
         )
+        # 熔断口径：压完几乎没降 = 无效（与 turn 外压缩同一计数）。
+        after = estimate_messages_tokens(protected + tail + [summary_msg])
+        opened = note_compaction(
+            session_id, "ok" if after < est * 0.95 else "ineffective", settings,
+            f"est_before={est} est_after={after}",
+        )
+        if opened:
+            _announce_breaker(_cfg.get("project_slug"), session_id, opened)
         # 审计 G②（P3）：mid 压缩的摘要调用同样真金白银——usage 记账
         # （source="compaction"，同 maybe_compact_history 的 extract_usage
         # 路径）+ 压后落一条 context_baseline 基线（input=压缩后

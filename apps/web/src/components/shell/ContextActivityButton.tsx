@@ -254,6 +254,9 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                         entry.file ? tr("contextActivity.ruleFileDetail", { file: entry.file }) : tr("contextActivity.rulesDetail"),
                       ];
                       case "memory": return [tr("contextActivity.memory"), tr("contextActivity.memoryDetail")];
+                      case "compaction_paused": return [tr("contextActivity.compactionPaused"),
+                        tr(entry.reason === "ineffective" ? "contextActivity.compactionPausedIneffective"
+                          : "contextActivity.compactionPausedFailed", { count })];
                       case "tool_disclosure": return [tr("contextActivity.toolDefinitionsChanged"),
                         tr(entry.mode === "deferred" ? "contextActivity.toolDefinitionsDeferred" : "contextActivity.toolDefinitionsFull")];
                       case "role_tools":
