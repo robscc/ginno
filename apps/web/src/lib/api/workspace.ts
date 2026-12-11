@@ -581,6 +581,8 @@ export type McpServerStatus = {
   /** 连接成功/最近失败的 wall-clock 时间戳（ms）——「connected for 3d」类 meta 的来源 */
   connectedAt?: number;
   lastErrorAt?: number;
+  /** 仅 auth=oauth 的远程服务器下发（McpOAuthRow）；authUrl 只在等待登录期间有值。 */
+  oauth?: { state: 'required' | 'pending' | 'authorized' | 'error'; authUrl?: string | null; error?: string | null };
 };
 // tools=true → ?tools=1（详情页 Tools tab / 工具明细）；5s 轮询保持无参轻查询。
 // 后端未支持该参数时忽略之，前端按字段缺失降级。
@@ -600,6 +602,19 @@ export async function putMcp(data: unknown) {
 export async function reloadMcp() {
   return json<{ ok: boolean; servers: string[] }>(`${BASE}/mcp/reload`, { method: "POST" });
 }
+// 远程 MCP 的 OAuth 登录：开始（后台跑，授权链接经 status[].oauth.authUrl 下发）、
+// 粘贴回跳链接、忘记令牌。三个接口都恒 200，ok:false 带 error。
+async function oauthCall(action: 'start' | 'callback' | 'reset', server: string, url?: string) {
+  return json<{ ok: boolean; state?: string; error?: string }>(`${BASE}/mcp/oauth/${action}`, {
+    method: 'POST',
+    headers: H,
+    body: JSON.stringify(url === undefined ? { server } : { server, url }),
+  });
+}
+export const startMcpOAuth = (server: string) => oauthCall('start', server);
+export const completeMcpOAuth = (server: string, url: string) => oauthCall('callback', server, url);
+export const resetMcpOAuth = (server: string) => oauthCall('reset', server);
+
 // server 可选：带 ?server=<name> 时只重连该 server（绕过 120s 冷却）。
 // 已连接/已禁用名幂等 no-op；未配置名返回 {ok:false, error}。
 export async function reconnectMcp(server?: string) {
@@ -613,7 +628,7 @@ export async function reconnectMcp(server?: string) {
 // 即拆，不落盘不碰 registry）。HTTP 200 恒定，ok:false 带 provider 原始
 // 错误全文——接口错误永远亮给前端（2026-10-27）。
 export async function testMcp(entry: unknown, timeout?: number) {
-  return json<{ ok: boolean; tools?: string[]; count?: number; error?: string }>(
+  return json<{ ok: boolean; tools?: string[]; count?: number; error?: string; needsOAuth?: boolean }>(
     `${BASE}/mcp/test`,
     {
       method: "POST",

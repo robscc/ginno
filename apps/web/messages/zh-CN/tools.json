@@ -294,7 +294,21 @@
       "disabledLabel": "已禁用",
       "wzTestOptional": "测试为真实试连（保存前 initialize + tools/list 一次性验证）——可选，跳过也可保存。",
       "cfgUrlRequired": "URL 不能为空",
-      "wzTestRetry": "重新测试"
+      "wzTestRetry": "重新测试",
+      "oauthUse": "使用 OAuth 登录",
+      "oauthUseHelp": "用于需要登录的远程服务。保存后请在服务器卡片上点击「授权」。",
+      "oauthNeededHint": "此服务器需要 OAuth 登录。请先保存，再在服务器卡片上点击「授权」。",
+      "oauthRequiredHint": "尚未登录。",
+      "oauthAuthorize": "授权",
+      "oauthPending": "等待登录…",
+      "oauthOpen": "打开登录页",
+      "oauthPaste": "粘贴跳转后的链接",
+      "oauthSubmit": "提交",
+      "oauthAuthorized": "已登录",
+      "oauthReset": "取消授权",
+      "oauthReauthorize": "重新授权",
+      "oauthGenericError": "授权请求没有完成，请重试。",
+      "oauthAnotherWaiting": "另一个授权仍在等待登录。"
     },
     "skills": {
       "title": "技能",

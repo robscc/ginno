@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useTranslations } from "next-intl";
 import type { McpServerStatus } from "@/lib/runtime";
 import { Toggle as McpToggle } from "@/components/ui/Toggle";
+import { McpOAuthRow, type McpOAuthResult } from "./McpOAuthRow";
 import { serverLine, transportBadgeClass, transportOf, type McpServerEntry } from "./mcpShared";
 
 export type McpCardAction = "tools" | "perms" | "reconnect" | "remove";
@@ -21,6 +22,10 @@ export function McpServerCard({
   onOpen,
   onAction,
   onToggle,
+  oauthDisabled,
+  onOAuthAuthorize,
+  onOAuthComplete,
+  onOAuthReset,
 }: {
   s: McpServerStatus;
   entry: McpServerEntry;
@@ -30,6 +35,10 @@ export function McpServerCard({
   onOpen: () => void;
   onAction: (kind: McpCardAction) => void;
   onToggle: (on: boolean) => void;
+  oauthDisabled?: boolean;
+  onOAuthAuthorize: () => Promise<McpOAuthResult>;
+  onOAuthComplete: (url: string) => Promise<McpOAuthResult>;
+  onOAuthReset: () => Promise<McpOAuthResult>;
 }) {
   const t = useTranslations("settings.mcp");
   const [menu, setMenu] = useState(false);
@@ -39,7 +48,8 @@ export function McpServerCard({
   const err = enabled && !s.connected ? (s.error || t("notConnected")) : null;
   const onCount = Math.max(0, s.tools - (s.disabledTools?.length ?? 0));
   return (
-    <div className="relative flex items-center gap-3 rounded-lg border border-line bg-card px-3.5 py-3 transition-colors hover:border-line2">
+    <div className="relative rounded-lg border border-line bg-card transition-colors hover:border-line2">
+     <div className="flex items-center gap-3 px-3.5 py-3">
       {/* 左侧主体：点击进详情 */}
       <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
         {/* 状态点：绿=已连接 红=失败（仅启用态）灰=已禁用 黄=重连中（脉冲）。
@@ -110,6 +120,10 @@ export function McpServerCard({
           </>
         )}
       </div>
+     </div>
+      {s.oauth && (
+        <McpOAuthRow s={s} disabled={oauthDisabled} onAuthorize={onOAuthAuthorize} onComplete={onOAuthComplete} onReset={onOAuthReset} />
+      )}
     </div>
   );
 }

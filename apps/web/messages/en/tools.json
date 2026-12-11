@@ -294,7 +294,21 @@
       "disabledLabel": "Disabled",
       "wzTestOptional": "Test is a real one-shot connection (initialize + tools/list) before saving — optional, you can save anyway.",
       "cfgUrlRequired": "URL is required",
-      "wzTestRetry": "Retry test"
+      "wzTestRetry": "Retry test",
+      "oauthUse": "Sign in with OAuth",
+      "oauthUseHelp": "For servers that ask you to log in. After saving, choose Authorize on the server card.",
+      "oauthNeededHint": "This server needs OAuth. Save it, then choose Authorize on its card to sign in.",
+      "oauthRequiredHint": "Not signed in yet.",
+      "oauthAuthorize": "Authorize",
+      "oauthPending": "Waiting for you to sign in…",
+      "oauthOpen": "Open sign-in page",
+      "oauthPaste": "Paste the link you were redirected to",
+      "oauthSubmit": "Submit",
+      "oauthAuthorized": "Signed in",
+      "oauthReset": "Sign out",
+      "oauthReauthorize": "Authorize again",
+      "oauthGenericError": "The authorization request did not complete. Try again.",
+      "oauthAnotherWaiting": "Another authorization is still waiting for its sign-in."
     },
     "skills": {
       "title": "Skills",
