@@ -79,9 +79,53 @@ class _ScriptedRaise:
         self.exc = exc
 
 
+def _request_mentions(messages: Any, needle: str) -> bool:
+    """True when some HumanMessage of ``messages`` contains ``needle``."""
+    return any(
+        getattr(m, "type", "") == "human" and needle in _content_text(getattr(m, "content", ""))
+        for m in (messages or [])
+    )
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return ""
+
+
 def script_raise(exc: BaseException) -> _ScriptedRaise:
     """Script a provider failure: the next model call raises ``exc``."""
     return _ScriptedRaise(exc)
+
+
+class _ScriptedRouted:
+    """Marker: a scripted turn that is consumed ONLY when ``needle`` appears in
+    some HumanMessage of the request; otherwise the pointer skips past it.
+
+    Lets ONE scripted model serve two interleaved callers deterministically
+    (the main turn and a concurrent side question — ``tests/e2e/
+    test_side_question_flow.py``): each side's turns are guarded by a needle
+    only that side's requests contain, so call ORDER no longer decides which
+    script entry a caller pops. Plain (unrouted) entries keep FIFO semantics.
+    """
+
+    def __init__(self, needle: str, msg: AIMessage):
+        self.needle = needle
+        self.msg = msg
+
+
+def script_when(
+    needle: str,
+    text: str | list[str | dict] = "",
+    tool_calls: list[dict] | None = None,
+    usage: dict | None = None,
+) -> _ScriptedRouted:
+    """Build a routed scripted turn: consumed only by requests containing ``needle``."""
+    return _ScriptedRouted(needle, script(text, tool_calls, usage=usage))
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -93,6 +137,7 @@ class ScriptedChatModel(BaseChatModel):
 
     scripts: list[Any] = []
     _i: int = PrivateAttr(default=0)
+    _used: list = PrivateAttr(default_factory=list)  # routed 条目的消费标记
 
     @property
     def _llm_type(self) -> str:
@@ -119,7 +164,36 @@ class ScriptedChatModel(BaseChatModel):
         if self._i >= len(self.scripts):
             return AIMessage(content="")
         msg = self.scripts[self._i]
-        self._i += 1
+        if isinstance(msg, _ScriptedRouted):
+            # 混排语义：plain 条目仍按 FIFO 指针消费（指针跳过 routed 条目）；
+            # plain 用尽后按 needle 取「该 needle 最早一条未消费的」routed 条目，
+            # 所以两个并发调用方各走各的队列，与调用顺序无关。
+            n = len(self.scripts)
+            used = self._used
+            used.extend([False] * (n - len(used)))
+            j = self._i
+            while j < n and isinstance(self.scripts[j], _ScriptedRouted):
+                j += 1
+            if j < n:
+                self._i = j + 1
+                msg = self.scripts[j]
+            else:
+                hit = next(
+                    (
+                        k
+                        for k in range(n)
+                        if isinstance(self.scripts[k], _ScriptedRouted)
+                        and not used[k]
+                        and _request_mentions(messages, self.scripts[k].needle)
+                    ),
+                    None,
+                )
+                if hit is None:
+                    return AIMessage(content="")
+                used[hit] = True
+                msg = self.scripts[hit].msg
+        else:
+            self._i += 1
         if isinstance(msg, _ScriptedRaise):  # script_raise() seam (P2 tests)
             raise msg.exc
         return msg

@@ -1,5 +1,13 @@
 {
   "chat": {
+    "btw": {
+      "toolBlocked": "Not allowed in a side question (read-only)",
+      "toolRunning": "Reading…",
+      "cardTitle": "Side question",
+      "cardHint": "Answered from the conversation as it stood when the turn began; not added to the main conversation",
+      "cancel": "Cancel side question",
+      "dismiss": "Dismiss"
+    },
     "remote-peer-chip-ask": "Run on {name}",
     "remote-peer-chip-title": "Remote node {name} · {endpoint} — the whole session runs on that machine",
     "model-remote-title": "Model is decided by the remote node ({name}) — switching here has no effect",
