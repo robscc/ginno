@@ -1,5 +1,13 @@
 {
   "chat": {
+    "btw": {
+      "toolBlocked": "侧问为只读，该操作未执行",
+      "toolRunning": "读取中…",
+      "cardTitle": "侧问",
+      "cardHint": "基于回合开始时的对话作答，不进入主对话",
+      "cancel": "取消侧问",
+      "dismiss": "关闭"
+    },
     "remote-peer-chip-ask": "在 {name} 上运行",
     "remote-peer-chip-title": "远端节点 {name} · {endpoint}——整个会话都在那台机器上执行",
     "model-remote-title": "模型由远端节点（{name}）决定，此处切换无效",

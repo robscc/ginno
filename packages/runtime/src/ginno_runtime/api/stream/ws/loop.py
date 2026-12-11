@@ -26,6 +26,7 @@ from .control import (
 )
 from .closing import close_connection
 from .handshake import WsConn, open_connection
+from .btw import handle_btw, handle_btw_cancel
 from .invoke import handle_invoke
 from .steer import (
     handle_permission_response,
@@ -93,6 +94,11 @@ async def run_receive_loop(conn: WsConn) -> None:
         kind = msg.get("type")
         if kind == "invoke":
             await handle_invoke(conn, msg)
+        elif kind == "btw":
+            # 运行中侧问（side-question-design.md）：只读旁路回合，不是 turn。
+            await handle_btw(conn, msg)
+        elif kind == "btw.cancel":
+            await handle_btw_cancel(conn, msg)
         elif kind == "steer.recall":
             await handle_steer_recall(conn, msg)
         elif kind == "steer":

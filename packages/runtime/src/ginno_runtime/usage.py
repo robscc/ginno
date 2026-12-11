@@ -123,6 +123,8 @@ IMAGE_GENERATION_SOURCE = "image_generation"
 NON_CONTEXT_SOURCES = frozenset({
     "compaction", "external", "memory", "title", "probe", "classifier",
     "mods", "subagent_gate", "subagent_plan", "workflow", IMAGE_GENERATION_SOURCE,
+    # 运行中侧问（side-question-design.md）：独立 prompt，不是本会话上下文。
+    "btw",
 })
 
 # sideband 记录跨过的扫描窗口：足够跨过「手动 /compact 后 + 一串 sideband 调用」
