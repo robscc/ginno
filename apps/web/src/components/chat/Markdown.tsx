@@ -182,10 +182,14 @@ export const Markdown = memo(function Markdown({
   streaming,
   typing,
   onFileLink,
+  fileLinkMode = "code",
 }: {
   text: string;
   onWikilink?: (target: string) => void;
   onFileLink?: (target: MarkdownFileTarget) => void;
+  /** Where the handler opens the file: the code panel (default) or the
+   *  preview modal (read-only surfaces without a panel). Tooltip only. */
+  fileLinkMode?: "code" | "preview";
   /** 本轮回答仍在生成。高亮就绪后立即用于流式文本，Mermaid 等文本落定再出图。 */
   streaming?: boolean;
   /** Only live assistant prose opts in. A mounted snapshot is already readable. */
@@ -264,7 +268,7 @@ export const Markdown = memo(function Markdown({
           <button
             type="button"
             onClick={() => onFileLink(file)}
-            title={t("markdown.openFileLink", { target: location })}
+            title={t(fileLinkMode === "preview" ? "markdown.openFilePreview" : "markdown.openFileLink", { target: location })}
             className="inline rounded bg-card2/80 px-1 py-px text-left text-txt underline decoration-line2 underline-offset-2 transition-colors hover:text-violet hover:decoration-violet"
           >
             <FileText aria-hidden className="mr-1 inline h-3 w-3 align-[-2px] text-muted" />
@@ -381,7 +385,7 @@ export const Markdown = memo(function Markdown({
     del({ children }) {
       return <del className="text-muted">{children}</del>;
     },
-  }), [onFileLink, onWikilink, t]);
+  }), [onFileLink, onWikilink, fileLinkMode, t]);
   // Frontmatter（Obsidian 属性块）：剥离正文交给属性条渲染——预览窗/知识库
   // 页阅读视图里的 .md 原文以 `---\ntitle: …` 开头时，YAML 不再被当正文裸奔。
   const { body: fmBody, entries: fmEntries } = splitFrontmatter(text);

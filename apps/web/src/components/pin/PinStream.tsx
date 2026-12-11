@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CompactionProgress } from "@/components/chat/stream/CompactionProgress";
+import { useFileLinkPreview } from "@/components/chat/stream/useMarkdownFileLinks";
 import { useEventI18nText } from "@/components/chat/blocks";
 import { WorkerAssignBubbles } from "@/components/chat/blocks/subagentCards";
 import { foldWorkerAssignment, isWorkerAssignment } from "@/components/chat/blocks/subagentParse";
@@ -96,6 +97,9 @@ export function PinStream({
   // 悬浮窗会话视图的 UI 文案 catalog（i18n Wave2）
   const t = useTranslations("pin.stream");
   const evText = useEventI18nText();
+  // The floating window has no code panel: file links open in the preview
+  // modal. Team replies register under the followed session (same machine).
+  const onFileLink = useFileLinkPreview(sessionId);
   // P2-24：follow 团队广场时的团队上卷态。广场主会话自己不跑 turn（消息都
   // 路由给成员），成员活动经 team.changed 的 rollup 聚合到这里驱动徽标。
   const [teamRollup, setTeamRollup] = useState<{ working: number; blocked: number } | null>(null);
@@ -780,7 +784,8 @@ export function PinStream({
                   )}
                 </div>
                 <div className="pin-compact">
-                  <InnerBlocks blocks={m.blocks} imageSessionId={m.teamReply.member_session_id} streaming={false} />
+                  <InnerBlocks blocks={m.blocks} imageSessionId={m.teamReply.member_session_id} streaming={false}
+                    onFileLink={onFileLink} fileLinkMode="preview" />
                 </div>
                 <button
                   type="button"
@@ -798,7 +803,8 @@ export function PinStream({
           return (
             <div key={m.id} className="max-w-[94%] rounded-2xl rounded-bl-md border border-line bg-card px-3 py-2 text-[13px] leading-relaxed text-txt">
               <div className="pin-compact">
-                <InnerBlocks blocks={m.blocks} imageSessionId={sessionId} streaming={streaming} offline={wsStatus !== "live"} parked={!!permission} />
+                <InnerBlocks blocks={m.blocks} imageSessionId={sessionId} streaming={streaming} offline={wsStatus !== "live"} parked={!!permission}
+                  onFileLink={onFileLink} fileLinkMode="preview" />
               </div>
               {streaming && !compaction && m.blocks.length === 0 && (
                 <span className="flex items-center gap-1.5 text-faint">

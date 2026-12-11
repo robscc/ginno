@@ -70,25 +70,28 @@ def _sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def _child_env(home: Path, port: int) -> dict:
+def _child_env(home: Path, port: int, scripts: str | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GINNO_")}
     env.update(GINNO_HOME=str(home), GINNO_RUNTIME_PORT=str(port), GINNO_FAKE_LLM="1")
+    if scripts is not None:
+        env["GINNO_FAKE_LLM_SCRIPTS"] = scripts
     return env
 
 
-def _spawn(home: Path, port: int, err_log):
+def _spawn(home: Path, port: int, err_log, scripts: str | None = None):
     if smoke.RUNTIME_MODE == "source":
         return subprocess.Popen(
             ["uv", "run", "--no-sync", "ginno-runtime"],
-            cwd=str(_REPO_RT), env=_child_env(home, port),
+            cwd=str(_REPO_RT), env=_child_env(home, port, scripts),
             stdout=subprocess.DEVNULL, stderr=err_log, start_new_session=True,
         )
-    return sc.spawn_sidecar(str(smoke.RUNTIME_BIN), _child_env(home, port), err=err_log)
+    return sc.spawn_sidecar(str(smoke.RUNTIME_BIN), _child_env(home, port, scripts), err=err_log)
 
 
 @contextlib.contextmanager
 def _runtime(home: Path, *, settings_text: str | None = None,
-             schedules: dict | None = None, run_rows: list | None = None):
+             schedules: dict | None = None, run_rows: list | None = None,
+             scripts: str | None = None):
     """带预置数据的隔离 sidecar（数据在 spawn 前落盘，服务端首次读取即生效）。"""
     smoke._require_runtime()
     home.mkdir(parents=True, exist_ok=True)
@@ -105,7 +108,7 @@ def _runtime(home: Path, *, settings_text: str | None = None,
         (d / f"runs-{today}.jsonl").write_text(
             "\n".join(json.dumps(r) for r in run_rows) + "\n", encoding="utf-8")
     err_log = (home / "sidecar-stderr.log").open("wb")
-    proc = _spawn(home, port, err_log)
+    proc = _spawn(home, port, err_log, scripts)
     try:
         smoke._wait_health(port)
         yield port
@@ -848,3 +851,63 @@ def _pw():
 
     with sync_playwright() as p:
         yield p
+
+
+# --------------------------------------------------------------------------- #
+# 回放里的文件链接                                                             #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.timeout(300)
+def test_schedule_replay_opens_report_links_in_preview(tmp_path):
+    """定时回放旁边没有代码面板：报告里的本地文件链接在预览弹层打开。
+
+    修复前它是一个指向根路径的普通链接——桌面壳里点了没有任何反应，也不向
+    运行时发请求。登记必须归属回放的那个会话，而不是工作区当前会话。
+    """
+    from playwright.sync_api import expect
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    report = vault / "daily-report.md"
+    report.write_text(
+        "REPLAY-PREVIEW-SENTINEL\n\n今日没有可核验的榜单变化。\n", encoding="utf-8")
+    label = "每日报告"
+    reply = {"content": f"报告已写入 [{label}]({report})。"}
+    # Title generation and other model calls may consume scripts first.
+    with _runtime(tmp_path, scripts=json.dumps([reply, reply, reply])) as port:
+        task = _schedule_task(
+            port, "e2e replay link", at=_iso_in(5),
+            target={"type": "prompt", "prompt": "Write the daily report"})
+        tid = task["id"]
+        _wait_task(port, tid,
+                   lambda t: (t.get("last_scheduled") or {}).get("status") == "ok",
+                   what="scheduled success")
+        [run] = _wait_runs(port, tid, finished=True)
+        assert run.get("session_id"), run
+
+        base = f"http://127.0.0.1:{port}"
+        registered: list[dict] = []
+        with _pw() as pw:
+            browser, page = smoke._new_page(pw)
+            try:
+                def note_register(request):
+                    if request.url.endswith("/api/files/ensure-registered"):
+                        registered.append(request.post_data_json)
+
+                page.on("request", note_register)
+                page.goto(base + "/scheduled", wait_until="load")
+                page.get_by_role("button", name=re.compile(r"^Runs")).click()
+                row = page.get_by_role("row").filter(has_text="e2e replay link").first
+                expect(row).to_be_visible(timeout=15_000)
+                row.click()
+                link = page.get_by_role("button", name=label, exact=True)
+                expect(link).to_be_visible(timeout=15_000)
+                assert "in the preview window" in (link.get_attribute("title") or "")
+                link.click()
+                expect(page.get_by_text("REPLAY-PREVIEW-SENTINEL", exact=False)).to_be_visible(
+                    timeout=15_000)
+            finally:
+                browser.close()
+        assert registered == [{
+            "session_id": run["session_id"], "path": str(report), "name": "daily-report.md",
+        }]

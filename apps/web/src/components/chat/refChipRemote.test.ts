@@ -45,15 +45,15 @@ describe("RefChip 远端降级", () => {
     );
   });
 
-  it("远端 chip 点击 → pushNotice 提示，绝不走 ensureFileRegistered", () => {
-    // isRemote 分支先 return，ensureFileRegistered 只服务本会话路径
+  it("远端 chip 点击 → pushNotice 提示，绝不走文件登记", () => {
+    // isRemote 分支先 return，登记（registerFileForPreview）只服务本会话路径
     const onOpen = BLOCKS.slice(
       BLOCKS.indexOf("const onOpen = async () => {"),
       BLOCKS.indexOf("return (", BLOCKS.indexOf("const onOpen = async () => {")),
     );
     const ir = onOpen.indexOf("if (isRemote) {");
     const push = onOpen.indexOf('pushNotice("info"');
-    const ensure = onOpen.indexOf("await ensureFileRegistered");
+    const ensure = onOpen.indexOf("await registerFileForPreview");
     expect(ir).toBeGreaterThan(-1);
     expect(push).toBeGreaterThan(ir);
     expect(onOpen.indexOf("return;", push)).toBeLessThan(ensure);
