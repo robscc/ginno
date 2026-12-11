@@ -27,6 +27,7 @@ import { loadToolLabels, toolLabel } from "@/lib/toolLabels";
 import { useRunStatusLabel } from "@/components/chat/RunBlocks";
 import { DiffView } from "@/components/workflow/DiffView";
 import { ContextBlocks, InnerBlocks, UserBlocks, type Block } from "@/components/chat/blocks";
+import { useFileLinkPreview } from "@/components/chat/stream/useMarkdownFileLinks";
 import { mapHistoryToMsgs, type SessionMsg } from "@/components/session/sessionBlocks";
 import { useSessionTurn } from "@/components/session/useSessionTurn";
 
@@ -146,6 +147,8 @@ function DrawerStream({
   const [input, setInput] = useState("");
   const t = useTranslations("wf.dev");
   const statusLabel = useRunStatusLabel();
+  // The drawer has no code panel: file links open in the preview modal.
+  const onFileLink = useFileLinkPreview(sessionId);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -316,7 +319,8 @@ function DrawerStream({
           const streaming = m.id === liveId;
           return (
             <div key={m.id} className="rounded-2xl rounded-bl-md border border-line bg-card px-3 py-2 text-[13px] leading-relaxed text-txt">
-              <InnerBlocks blocks={m.blocks} imageSessionId={sessionId} streaming={streaming} offline={wsStatus !== "live"} parked={!!permission} />
+              <InnerBlocks blocks={m.blocks} imageSessionId={sessionId} streaming={streaming} offline={wsStatus !== "live"} parked={!!permission}
+                        onFileLink={onFileLink} fileLinkMode="preview" />
               {streaming && m.blocks.length === 0 && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-faint" />
               )}

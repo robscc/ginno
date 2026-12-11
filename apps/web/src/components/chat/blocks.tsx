@@ -12,7 +12,7 @@ import type { MarkdownFileTarget } from "@/lib/codePaths";
 import { fmtTokens } from "@/lib/format";
 import { AskUserCard } from "./AskUserCard";
 import { useGinno } from "@/lib/store";
-import { ensureFileRegistered } from "@/lib/api/workspace";
+import { registerFileForPreview } from "@/lib/fileRefOpen";
 import { toolsWithUi, type McpToolUiInfo } from "@/lib/runtime";
 import { openLinkExternal } from "@/lib/api/knowledge";
 import { delegatedHref, openDelegatedLink, splitDelegatedQuotes } from "@/lib/delegatedReferences";
@@ -170,29 +170,9 @@ function RefChip({
       reportFailure("sessionUnavailable");
       return;
     }
-    try {
-      const r = await ensureFileRegistered(sid, refId, name);
-      if (r?.ok && r.file) {
-        g.openPreview({
-          id: r.file.id,
-          name: r.file.name ?? name,
-          path: r.file.path ?? refId,
-          kind: r.file.kind,
-        });
-        return;
-      }
-      // Older runtimes return the same error text without a code.
-      const message = typeof r?.error === "string" ? r.error : "";
-      if (r?.code === "file_not_found" || message.startsWith("File not found:")) {
-        reportFailure("fileMissing");
-      } else if (r?.code === "session_not_found" || message.startsWith("session not found:")) {
-        reportFailure("sessionUnavailable");
-      } else {
-        reportFailure("openFailed");
-      }
-    } catch (error) {
-      reportFailure(error instanceof TypeError ? "connectionFailed" : "openFailed");
-    }
+    const opened = await registerFileForPreview(sid, refId, name);
+    if (opened.ok) g.openPreview(opened.file);
+    else reportFailure(opened.reason);
   };
   return (
     <button
@@ -356,6 +336,7 @@ export function InnerBlocks({
   streaming,
   imageSessionId,
   onFileLink,
+  fileLinkMode = "code",
   offline = false,
   parked = false,
   isLatestTurn,
@@ -368,6 +349,7 @@ export function InnerBlocks({
   streaming?: boolean;
   imageSessionId?: string | null;
   onFileLink?: (target: MarkdownFileTarget) => void;
+  fileLinkMode?: "code" | "preview";
   offline?: boolean;
   parked?: boolean;
   /** 本 turn 是否为列表最新（决定历史编辑 diff 的默认收起，2026-11-21） */
@@ -482,14 +464,14 @@ export function InnerBlocks({
             <React.Fragment key={index}>
               <WidgetBlock kind={part.widget.kind} data={part.widget.data} />
               {part.widget.summary && !prose.includes(part.widget.summary) && (
-                <Markdown text={part.widget.summary} onFileLink={onFileLink} />
+                <Markdown text={part.widget.summary} onFileLink={onFileLink} fileLinkMode={fileLinkMode} />
               )}
             </React.Fragment>
           ) : (!hasWidgets || part.text.trim()) && (
             <Markdown key={index} text={part.text} streaming={live && index === parts.length - 1}
               typing={live && index === parts.length - 1 && !parked && !offline && !cited.length
                 ? (mounted.current ? "fresh" : "snapshot") : undefined}
-              onFileLink={onFileLink} />
+              onFileLink={onFileLink} fileLinkMode={fileLinkMode} />
           ))}
           {!streaming && cited.length > 0 && !blocks.some(block => block.kind === "sources")
             && <SourcesBlock sessionId={imageSessionId} items={resolveSourceRefs(cited, refMap)} />}
@@ -541,7 +523,7 @@ export function InnerBlocks({
     } else if (b.kind === "subagent_spawn") {
       out.push(<SubagentSpawnCard key={`sa-spawn-${b.sessionId}-${key++}`} block={b} />);
     } else if (b.kind === "subagent_result") {
-      out.push(<SubagentResultCard key={`sa-result-${b.sessionId}-${key++}`} block={b} onFileLink={onFileLink} blockIndex={i} />);
+      out.push(<SubagentResultCard key={`sa-result-${b.sessionId}-${key++}`} block={b} onFileLink={onFileLink} fileLinkMode={fileLinkMode} blockIndex={i} />);
     } else if (b.kind === "plan_update") {
       out.push(<PlanUpdateCard key={`plan-upd-${b.planId}-${key++}`} block={b} row={grouped.has(i)} blockIndex={i} />);
     } else if (b.kind === "subagent_brief") {

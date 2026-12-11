@@ -310,12 +310,14 @@ export function searchableReportText(
 export function SubagentResultCard({
   block,
   onFileLink,
+  fileLinkMode = "code",
   blockIndex,
 }: {
   block: Extract<Block, { kind: "subagent_result" }>;
   blockIndex?: number;
-  /** 汇报里的本地文件引用走聊天同一条打开路径（代码面板）。 */
+  /** 汇报里的本地文件引用走聊天同一条打开路径（代码面板或预览弹层）。 */
   onFileLink?: (target: MarkdownFileTarget) => void;
+  fileLinkMode?: "code" | "preview";
 }) {
   const g = useGinno();
   const router = useRouter();
@@ -455,7 +457,7 @@ export function SubagentResultCard({
       {bodyText &&
         (open ? (
           <div data-report-body className="selectable mt-1.5 leading-relaxed text-muted">
-            <Markdown text={bodyText} onFileLink={onFileLink} />
+            <Markdown text={bodyText} onFileLink={onFileLink} fileLinkMode={fileLinkMode} />
           </div>
         ) : (
           <div className="selectable mt-1.5 line-clamp-2 break-words leading-relaxed text-muted">

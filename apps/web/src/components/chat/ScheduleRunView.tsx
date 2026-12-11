@@ -18,6 +18,7 @@ import type { ScheduleRun, SessionMeta } from "@/lib/types";
 import { ContextBlocks, UserBlocks, type Block } from "@/components/chat/blocks";
 import { AssistantBubble } from "@/components/chat/streamCards";
 import { CHAT_COL } from "@/components/chat/columnWidth";
+import { useFileLinkPreview } from "@/components/chat/stream/useMarkdownFileLinks";
 import { SubagentOpenOverride } from "@/components/chat/blocks/subagentCards";
 import {
   SUBAGENT_STATUS_META,
@@ -41,6 +42,9 @@ export function ScheduleRunView({ run: snapshot }: { run: ScheduleRun }) {
   const [run, setRun] = useState<ScheduleRun>(snapshot);
   const [messages, setMessages] = useState<HistoryMessage[] | null>(null); // null = 加载中
   const [historyError, setHistoryError] = useState(false);
+  // The replay has no code panel beside it, and its session is not the one
+  // active in the workspace: open report links in the app-wide preview modal.
+  const onFileLink = useFileLinkPreview(run.session_id);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -361,6 +365,8 @@ export function ScheduleRunView({ run: snapshot }: { run: ScheduleRun }) {
                     blocks={m.blocks}
                     turnId={m.turnId}
                     sessionKey={viewSessionId}
+                    onFileLink={onFileLink}
+                    fileLinkMode="preview"
                     // 只读回放：问题卡固定渲染为禁用态，不提供作答通道。
                     questionLive={false}
                   />

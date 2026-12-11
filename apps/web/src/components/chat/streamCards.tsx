@@ -295,6 +295,7 @@ isTail,
   isLatestTurn,
 sessionKey,
 onFileLink,
+fileLinkMode = "code",
 onInspectProcess,
 }: {
 agent: AgentConfig | null;
@@ -330,6 +331,8 @@ isTail?: boolean;
 /** 消息归属的会话，用于正文图片解析和 dev-swap 进度展示。 */
 sessionKey?: string | null;
 onFileLink?: (target: import("@/lib/codePaths").MarkdownFileTarget) => void;
+/** 文件链接的打开去处：代码面板，或只读视图里的预览弹层。 */
+fileLinkMode?: "code" | "preview";
 onInspectProcess?: () => void;
 }) {
 const { tc } = useChatT();
@@ -500,6 +503,7 @@ return (
             onInspectProcess={onInspectProcess}
             streaming={streaming}
             onFileLink={onFileLink}
+            fileLinkMode={fileLinkMode}
             offline={connLost}
             parked={parkedTurn}
             isLatestTurn={isLatestTurn}
