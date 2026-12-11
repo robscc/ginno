@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -267,6 +268,27 @@ async def _push_run_status(present_in: str | None, run_id: str, data: dict) -> N
     await _base._push_run_event(run_id, "run.snapshot", {"run": _base.wf_store.get_run(run_id)})
 
 
+def _failure_traceback(exc: BaseException, max_chars: int = 4000) -> str:
+    """``exc``'s traceback, tail-trimmed — same shape as the engine's
+    ``_trimmed_traceback``, which is used when reachable.
+
+    The traceback is supplementary: it must never keep a run from being
+    marked failed. When the engine module cannot be imported the standard
+    library formats it instead (2026-12-09 真机: the app bundle was replaced
+    while running, the lazy import raised ``zlib.error`` and the whole
+    failure write-up was skipped — the run sat on 「运行中」 for 18 hours
+    until the next restart reconciled it)."""
+    try:
+        from ..workflows.engine import _trimmed_traceback
+
+        return _trimmed_traceback(exc)
+    except Exception:  # noqa: BLE001 — supplementary info only, never fatal
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        if len(tb) <= max_chars:
+            return tb
+        return "…[traceback trimmed — showing tail]…\n" + tb[-max_chars:]
+
+
 async def _mark_run_failed(run_id: str, exc: BaseException, present_in: str | None = None) -> None:
     """The one place a run failure is persisted: error event + run.error +
     ledger + run.status push (so chat/panel show the reason immediately).
@@ -274,10 +296,8 @@ async def _mark_run_failed(run_id: str, exc: BaseException, present_in: str | No
     Driver-level failures (agent fork / model+tool build) have no engine
     events, so the traceback is captured here; node_id stays None because no
     node ever started."""
-    from ..workflows.engine import _trimmed_traceback
-
     err = f"{type(exc).__name__}: {exc}"
-    tb = _trimmed_traceback(exc)
+    tb = _failure_traceback(exc)
     ev = _base.wf_events.append_event(run_id, "error", error=err, traceback=tb)
     _set_run_status(
         run_id, "failed", error=err, error_detail={"node_id": None, "traceback": tb}
@@ -636,6 +656,38 @@ async def _resume_workflow_bg(run_id: str, workflow_id: str, resume_value: dict,
                 pass
 
 
+def _fail_run_last_resort(run_id: str, exc: BaseException | None) -> None:
+    """Mark a still-``running`` run failed with the fewest moving parts.
+
+    The net under the safety net (2026-12-09 真机): the regular done-callback
+    gave up on its first exception and the run stayed 「运行中」 until the
+    next restart. Nothing here is lazy-imported, nothing is pushed, no step
+    depends on the previous one, and the status write is guarded by
+    ``only_from`` so a run that already reached a terminal state (done /
+    paused / failed) is never overwritten. Never raises.
+    """
+    if exc is not None:
+        err = f"{type(exc).__name__}: {exc}"
+    else:
+        err = "run task ended without emitting a terminal event"
+    try:
+        _set_run_status(run_id, "failed", error=err, only_from=("running",))
+    except Exception:  # noqa: BLE001 — nothing left to try
+        _base._log.exception("workflow_run_last_resort_failed run=%s", run_id)
+        return
+    _base._log.error("workflow_run_last_resort run=%s err=%s", run_id, err)
+    for label, write in (
+        ("ledger", lambda: _base.sync_ledger.set_status(run_id, "failed", err)),
+        ("event", lambda: _base.wf_events.append_event(run_id, "error", error=err)),
+    ):
+        try:
+            write()
+        except Exception:  # noqa: BLE001 — the status is what matters
+            _base._log.exception(
+                "workflow_run_last_resort_partial run=%s part=%s", run_id, label
+            )
+
+
 def _spawn_run_task(run_id: str, coro) -> asyncio.Task:
     """Register a run's background task and attach the permanent safety net.
 
@@ -651,27 +703,27 @@ def _spawn_run_task(run_id: str, coro) -> asyncio.Task:
         _base._WF_RUN_TASKS.pop(run_id, None)
         if t.cancelled():
             return
+        exc = t.exception()  # 取回：未取回的异常可被彻底静默
         try:
             run = _base.wf_store.get_run(run_id)
-            if run and run.get("status") == "running":
-                exc = t.exception()
-                if exc is not None:
-                    from ..workflows.engine import _trimmed_traceback
-
-                    err = f"{type(exc).__name__}: {exc}"
-                    detail = {"node_id": None, "traceback": _trimmed_traceback(exc)}
-                else:
-                    err = "run task ended without emitting a terminal event"
-                    detail = None
-                _base.wf_events.append_event(
-                    run_id, "error", error=err,
-                    traceback=(detail or {}).get("traceback"),
-                )
-                _set_run_status(run_id, "failed", error=err, error_detail=detail)
-                _base.sync_ledger.set_status(run_id, "failed", err)
-                _base._log.error("workflow_run_guard_healed run=%s err=%s", run_id, err)
+            if not (run and run.get("status") == "running"):
+                return
+            if exc is not None:
+                err = f"{type(exc).__name__}: {exc}"
+                detail = {"node_id": None, "traceback": _failure_traceback(exc)}
+            else:
+                err = "run task ended without emitting a terminal event"
+                detail = None
+            _base.wf_events.append_event(
+                run_id, "error", error=err,
+                traceback=(detail or {}).get("traceback"),
+            )
+            _set_run_status(run_id, "failed", error=err, error_detail=detail)
+            _base.sync_ledger.set_status(run_id, "failed", err)
+            _base._log.error("workflow_run_guard_healed run=%s err=%s", run_id, err)
         except Exception:
             _base._log.exception("workflow_run_guard_failed run=%s", run_id)
+            _fail_run_last_resort(run_id, exc)
 
     task.add_done_callback(_on_done)
     return task
