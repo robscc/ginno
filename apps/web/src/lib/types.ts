@@ -221,6 +221,10 @@ export interface SessionMeta {
   service_tier?: ServiceTier;
   created: number;
   updated: number;
+  /** Latest execution and terminal timestamps (seconds since the epoch). */
+  last_run_at?: number;
+  last_finished?: number;
+  last_error?: { at?: number; turn_id?: string; message?: string } | null;
   // Context folder mounts (docs/context-folders-design.md): library ids +
   // the one mount whose dir is the bash cwd / relative-path base.
   context_folders?: string[];

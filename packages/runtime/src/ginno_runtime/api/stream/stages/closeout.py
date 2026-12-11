@@ -27,6 +27,10 @@ async def handle_turn_stopped(ctx: StreamTurnCtx) -> None:
         "turn_stopped session=%s turn=%s seg_len=%d",
         ctx.session_id, ctx.turn_id, len("".join(ctx.seg_text)),
     )
+    try:
+        eng._session_meta_patch(ctx.slug, ctx.session_id, {"last_run_at": eng.time.time()}, touch=False)
+    except OSError:
+        eng._log.exception("turn_activity_write_failed session=%s", ctx.session_id)
     await ctx.safe_send(ctx.emit("turn.stopped", {}))
     # Mods turn.complete for the aborted close-out (§5.3: all three
     # engine close-outs dispatch; detached, observe-only in P0).

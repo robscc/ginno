@@ -250,6 +250,15 @@ async def list_runs(
     )
 
 
+@router.get("/api/schedule/runs/{run_id}")
+def get_schedule_run(run_id: str) -> dict:
+    """Look up a replay from its shadow session, including across midnight."""
+    run = store.get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="run not found")
+    return run
+
+
 @router.post("/api/schedule/runs/{run_id}/fork")
 async def fork_run(run_id: str) -> dict:
     """把一次执行的影子会话 fork 成普通会话（schedule-followup-design §1/§2）。

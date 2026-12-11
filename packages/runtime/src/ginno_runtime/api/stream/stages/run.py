@@ -316,12 +316,12 @@ async def _emit_turn_start(ctx: StreamTurnCtx) -> None:
     # Fresh turn (not a permission resume): announce the resolved agent so the
     # UI can label the assistant bubble authoritatively (never the generic
     # "Agent" fallback).
+    activity = {"last_run_at": eng.time.time()}
     if ctx.command is None:
-        # A new attempt supersedes any persisted last_error (empty dict =
-        # cleared; _session_meta_patch skips None values).
-        eng._session_meta_patch(
-            ctx.slug, ctx.session_id, {"last_error": {}, "archived": False}
-        )
+        # A new attempt supersedes the previous failure.
+        activity.update(last_error={}, archived=False)
+    eng._session_meta_patch(ctx.slug, ctx.session_id, activity, touch=ctx.command is None)
+    if ctx.command is None:
         _aid = (ctx.config.get("configurable") or {}).get("agent_id")
         _ag = eng.agents_reg.get_agent(_aid) if _aid else None
         eng._log.info(
