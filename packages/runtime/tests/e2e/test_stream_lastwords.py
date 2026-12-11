@@ -389,6 +389,13 @@ def test_startup_recovery_respects_existing_question(
         conv.invoke("Ask the question")
         question = conv.recv_until("user.question", "error")[-1]
     assert question["event"] == "user.question"
+
+    # Startup recovery skips sessions whose previous turn still owns its lock.
+    async def finish_parking():
+        async with server_shared._turn_lock(sid):
+            assert graph.checkpointer.get_pending_interrupt(config)
+
+    client.portal.call(finish_parking)
     snap = json.loads(lastwords._path(sid).read_text())
     snap["reason"] = "dev-swap"
     snap["effort"]["tool_calls"] = 1
