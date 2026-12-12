@@ -80,8 +80,13 @@ def test_switching_on_off_and_the_regression_that_off_really_off(client, seeded_
     assert auto.config_of({"sync_auto": "junk"}) is None and auto.config_of(None) is None
 
 
-def test_settling_a_synced_session_starts_the_send_and_flush_waits_for_it(client, seeded_session, _thread, monkeypatch):
-    slug, sid = seeded_session
+def test_settling_a_synced_session_starts_the_send_and_flush_waits_for_it(create_session, _thread, monkeypatch):
+    # A session that never ran a turn. `seeded_session` runs one, and its
+    # "turn settled" notice can arrive AFTER this test switched auto-sync on —
+    # on a slow CI runner that started a second send and broke the count.
+    from ginno_runtime.testing.fake_model import script
+
+    sid = create_session([script(text="unused")])
     ran = []
     monkeypatch.setattr(auto, "send_follow", lambda s: (ran.append(s), {"sent": True, "why": "accepted", "name": "linux"})[1])
     auto.set_auto(sid, to_device_id="d1", to_device="linux", access="follow")
