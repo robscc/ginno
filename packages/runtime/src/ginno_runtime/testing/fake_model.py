@@ -232,7 +232,28 @@ class ScriptedChatModel(BaseChatModel):
             },
         )
 
+    @staticmethod
+    def _record_requests(messages: Any) -> None:
+        """Test seam: GINNO_FAKE_LLM_LOG=<file> appends one JSON line per model
+        request with every message's type and text. Lets a subprocess-based test
+        assert WHAT THE MODEL WAS SHOWN (e.g. that imported history reached the
+        request), which the scripted reply alone cannot prove — side calls such
+        as title generation consume replies too. Best-effort: never raises."""
+        path = os.environ.get("GINNO_FAKE_LLM_LOG")
+        if not path:
+            return
+        try:
+            row = {"pid": os.getpid(), "messages": [
+                {"type": getattr(m, "type", ""), "content": _content_text(getattr(m, "content", ""))[:2000]}
+                for m in (messages or [])
+            ]}
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except (OSError, TypeError, ValueError):
+            pass
+
     def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+        self._record_requests(messages)
         # Test seam: GINNO_FAKE_LLM_DELAY=<seconds> sleeps per turn so a step
         # can be observed MID-execution (long model call) instead of finishing
         # in milliseconds. Sync path only — the async path sleeps without
@@ -257,7 +278,8 @@ class ScriptedChatModel(BaseChatModel):
     def _stream(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any):
         yield from self._iter_chunks(self._next(messages))
 
-    async def _astream(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any):
+    async def _astream(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
+        self._record_requests(messages)
         for chunk in self._iter_chunks(self._next(messages)):
             yield chunk
 
