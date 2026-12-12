@@ -23,6 +23,9 @@ function label(p?: { provider?: string; model?: string }): string {
   return provider && name ? `${provider}/${name}` : name || provider;
 }
 
+/** 发送/导入回执之上附加的展示状态：对方那份是只读镜像。 */
+export type WithMirror = { mirror?: boolean };
+
 /** 一条导入回执该怎么说。模型回退永远要说出来，连接没启用要追加提醒。 */
 export function importNotice(result?: SyncImportResult | null): SyncNotice {
   if (!result) return { key: "none" };

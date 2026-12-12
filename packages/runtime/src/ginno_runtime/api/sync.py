@@ -180,6 +180,7 @@ class SendRequest(BaseModel):
     session_id: str
     to: str  # peer name or device id
     follow: bool = False
+    mirror: bool = False  # like follow, but the receiver's copy is read-only
 
 
 class PullRequest(BaseModel):
@@ -222,7 +223,10 @@ async def send(req: Annotated[SendRequest, Body()]) -> dict:
     state = _state()
     peer = _peer(state.store, req.to)
     payload = await _snapshot_anywhere(req.session_id)
-    if req.follow:
+    if req.mirror:
+        payload["mode"] = "follow"
+        payload["access"] = "readonly"
+    elif req.follow:
         payload["mode"] = "follow"
     client = _client(peer, state)
     try:
@@ -268,6 +272,7 @@ async def auto_accept(req: Annotated[FlagRequest, Body()]) -> dict:
 class ExportRequest(BaseModel):
     session_id: str
     follow: bool = False
+    mirror: bool = False
 
 
 class ImportRequest(BaseModel):
@@ -279,7 +284,10 @@ class ImportRequest(BaseModel):
 @router.post("/export")
 async def export(req: Annotated[ExportRequest, Body()]) -> dict:
     payload = await _snapshot_anywhere(req.session_id)
-    if req.follow:
+    if req.mirror:
+        payload["mode"] = "follow"
+        payload["access"] = "readonly"
+    elif req.follow:
         payload["mode"] = "follow"
     return {"ok": True, "payload": payload}
 

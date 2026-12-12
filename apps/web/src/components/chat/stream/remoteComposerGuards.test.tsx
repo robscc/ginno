@@ -41,7 +41,7 @@ const PLAN = readFileSync(
 
 describe("Composer：附件 / slash 入口禁用（发送纯文本不受影响）", () => {
   it("判定来自 remoteGuard 单一源（isRemoteSession）", () => {
-    expect(COMPOSER).toContain('import { isRemoteSession } from "@/components/chat/remoteGuard"');
+    expect(COMPOSER).toContain('import { isRemoteSession, isSyncReadonly } from "@/components/chat/remoteGuard"');
     expect(COMPOSER).toContain("const remoteSession = isRemoteSession(session);");
   });
 
@@ -179,5 +179,31 @@ describe("i18n：双语齐全、嵌套 key、带 {name} 占位", () => {
     expect(zhS["remote-badge-title-noendpoint"]).toContain("记忆体系");
     expect(enS["remote-badge-title"]).toContain("memory");
     expect(enS["remote-badge-title-noendpoint"]).toContain("memory");
+  });
+});
+
+// 只读镜像（跨设备会话同步）：与远端会话正交——那边是「在别处执行、这里能发起」，
+// 这边是「在别处执行、这里不能发起」。服务端会拒；这里钉住入口确实关了、原因确实说了。
+describe("Composer：只读镜像禁用发送并说明原因", () => {
+  it("判定同样来自 remoteGuard 单一源（isSyncReadonly），不内联读字段", () => {
+    expect(COMPOSER).toContain("const readonlyMirror = isSyncReadonly(session);");
+    expect(COMPOSER).not.toMatch(/session\??\.sync_readonly/);
+  });
+
+  it("发送入口全部拦下：草稿发送在真正 send() 之前返回", () => {
+    const start = COMPOSER.indexOf("const sendDraft = () => {");
+    const body = COMPOSER.slice(start, COMPOSER.indexOf("\n  };", start));
+    const guard = body.indexOf("if (readonlyMirror) return;");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(body.indexOf("    send();"));
+    const button = COMPOSER.slice(
+      COMPOSER.indexOf('data-testid={readonlyMirror ? "composer-send-readonly"'),
+    );
+    expect(button.slice(0, 260)).toMatch(/readonlyMirror \|\|/);
+  });
+
+  it("原因写在输入区上方，并指向 /fork", () => {
+    expect(COMPOSER).toContain('data-testid="composer-readonly-hint"');
+    expect(COMPOSER).toContain('tc("composer.readonlyMirrorHint")');
   });
 });

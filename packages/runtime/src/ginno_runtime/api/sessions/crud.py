@@ -701,8 +701,28 @@ def _remote_peer_name(slug: str | None) -> str | None:
         return slug
 
 
+def _sync_copy_readonly(session_id: str) -> bool:
+    try:
+        from ...session_sync.authority import readonly_reason
+
+        return readonly_reason(str(session_id)) is not None
+    except Exception:  # noqa: BLE001 — the payload must never fail on this
+        return False
+
+
 def _with_remote_peer_name(m: dict) -> dict:
-    """session 载荷出口统一补 remote_peer_name（非远端会话零成本短路）。"""
+    """session 载荷出口统一补 remote_peer_name（非远端会话零成本短路）。
+
+    同时补 ``sync_readonly``：跨设备同步来的只读副本。界面据此把输入区置灰并
+    说明原因；真正的拦截在服务端（回合与改写历史的命令都会拒）。
+    """
+    # Judged from the INDEX (the same lookup the turn guard does), not from
+    # this dict: for a session loaded in memory the dict is the creation-time
+    # entry and never sees fields patched into the index afterwards — so the
+    # page would be told "editable" about a copy the server refuses to write.
+    _sid = m.get("id")
+    if _sid and not m.get("sync_readonly") and _sync_copy_readonly(_sid):
+        m = {**m, "sync_readonly": True}
     slug = m.get("remote_peer")
     if not slug:
         return m

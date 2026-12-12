@@ -3,7 +3,26 @@
 
 import { describe, expect, it } from "vitest";
 
-import { isRemoteSession, remotePeerDisplayName } from "./remoteGuard";
+import { isRemoteSession, isSyncReadonly, remotePeerDisplayName } from "./remoteGuard";
+
+describe("isSyncReadonly", () => {
+  it("is strictly true — a corrupted payload never locks a session", () => {
+    expect(isSyncReadonly({ sync_readonly: true })).toBe(true);
+    for (const bad of [false, null, undefined, "true", 1, "yes", 0]) {
+      expect(isSyncReadonly({ sync_readonly: bad as never })).toBe(false);
+    }
+    expect(isSyncReadonly(null)).toBe(false);
+    expect(isSyncReadonly(undefined)).toBe(false);
+    expect(isSyncReadonly({})).toBe(false);
+  });
+
+  it("is orthogonal to the remote-session judgement", () => {
+    expect(isSyncReadonly({ remote_peer: "node" })).toBe(false);
+    expect(isRemoteSession({ sync_readonly: true })).toBe(false);
+    expect(isRemoteSession({ remote_peer: "node", sync_readonly: true })).toBe(true);
+    expect(isSyncReadonly({ remote_peer: "node", sync_readonly: true })).toBe(true);
+  });
+});
 
 describe("isRemoteSession", () => {
   it("remote_peer 非空字符串 → true", () => {

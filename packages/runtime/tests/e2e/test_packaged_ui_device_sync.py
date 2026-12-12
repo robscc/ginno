@@ -5,6 +5,9 @@
 没有 Tailscale 时给出明确提示并禁用依赖它的操作、切换语言后文案跟着变。
 """
 
+import time
+import urllib.error
+
 import pytest
 
 import test_packaged_ui_tasks_overview as smoke
@@ -90,6 +93,79 @@ def test_packaged_device_sync_panel_renders_and_follows_the_runtime(tmp_path, mo
             zh, _ = _open(browser, base, "zh-CN")
             expect(zh.get_by_role("heading", name="设备与同步", level=2)).to_be_visible()
             expect(zh.get_by_role("switch", name="允许其他设备连接")).to_be_visible()
+            browser.close()
+    finally:
+        runtime.stop()
+
+
+def test_packaged_readonly_mirror_disables_the_composer_and_says_why(tmp_path, monkeypatch):
+    """A read-only copy of a session on another device: the page must not offer
+    to send into it, and must say why — the server refuses anyway, but a
+    message that only bounces reads as a bug. The source session is untouched."""
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("GINNO_HOME", str(home))
+    runtime = smoke._spawn_isolated(home)
+    try:
+        runtime.wait_health()
+        port = runtime.port
+        base = f"http://127.0.0.1:{port}"
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        src = smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(workspace), "title": "RO source",
+        })["id"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+            page = browser.new_page(viewport={"width": 1280, "height": 900}, reduced_motion="reduce")
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base)
+
+            # 1. The source is an ordinary conversation: a turn really runs here.
+            page.get_by_text("RO source", exact=True).first.click()
+            page.locator("[data-chat-composer] textarea").fill("源会话的第一句话")
+            page.get_by_role("button", name="Send", exact=True).click()
+            page.get_by_text("源会话的第一句话", exact=True).first.wait_for(state="visible", timeout=30000)
+
+            # 2. A mirror of it is imported while the page is open.
+            deadline = time.time() + 60
+            while True:
+                try:
+                    payload = smoke._api(port, "POST", "/api/sync/export",
+                                         {"session_id": src, "mirror": True})["payload"]
+                    break
+                except urllib.error.HTTPError as exc:  # turn still committing
+                    if exc.code not in (409, 422) or time.time() > deadline:
+                        raise
+                    time.sleep(0.3)
+            mirror = smoke._api(port, "POST", "/api/sync/import", {"payload": payload})["result"]
+            mid = mirror["session_id"]
+            assert mirror["readonly"] is True
+            assert smoke._api(port, "GET", f"/api/sessions/{mid}")["sync_readonly"] is True
+            assert "sync_readonly" not in smoke._api(port, "GET", f"/api/sessions/{src}")
+            # Tell the two apart in the sidebar (the copy carries the source title).
+            smoke._api(port, "PATCH", f"/api/sessions/{src}", {"title": "RO source original"})
+
+            # 3. The copy: no sending, and the reason is on screen.
+            page.reload()
+            page.get_by_text("RO source", exact=True).first.click()
+            hint = page.get_by_test_id("composer-readonly-hint")
+            expect(hint).to_be_visible()
+            expect(hint).to_contain_text("/fork")
+            page.locator("[data-chat-composer] textarea").fill("在镜像上发一句")
+            expect(page.get_by_test_id("composer-send-readonly")).to_be_disabled()
+
+            # 4. The source session, in the same app, is unaffected.
+            page.get_by_text("RO source original", exact=True).first.click()
+            expect(page.get_by_test_id("composer-readonly-hint")).to_have_count(0)
+            expect(page.get_by_test_id("composer-send-readonly")).to_have_count(0)
+            page.locator("[data-chat-composer] textarea").fill("源会话照常可以发")
+            expect(page.get_by_role("button", name="Send", exact=True)).to_be_enabled()
+            assert errors == [], errors
             browser.close()
     finally:
         runtime.stop()

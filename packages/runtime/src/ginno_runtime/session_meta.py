@@ -216,6 +216,14 @@ def _find_meta(session_id: str) -> tuple[dict, str] | None:
     return None
 
 
+def is_readonly_sync_copy(meta: dict) -> bool:
+    """跨设备同步来的只读副本（执行权在另一台设备）。判定只有这一处实现
+    （session_sync.authority）；这里包一层，避免投影函数依赖同步包的导入时机。"""
+    from .session_sync.authority import is_readonly_meta
+
+    return is_readonly_meta(meta)
+
+
 def public_session_meta(meta: dict) -> dict:
     """Project a session to a client or hook payload without private values."""
     from .mcp.session import public_meta as public_mcp_meta
@@ -225,6 +233,11 @@ def public_session_meta(meta: dict) -> dict:
     visible = public_mcp_meta(meta)
     if MOUNT_KEY in visible:
         visible = {key: value for key, value in visible.items() if key != MOUNT_KEY}
+    # Derived from the RAW meta: the whitelist above drops sync_import, but the
+    # page needs to know that this is a read-only copy of a session on another
+    # device (enforcement is server-side; this only lets the UI explain it).
+    if is_readonly_sync_copy(meta):
+        visible = {**visible, "sync_readonly": True}
     if session_env.META_KEY not in visible:
         return visible
     visible = visible.copy()

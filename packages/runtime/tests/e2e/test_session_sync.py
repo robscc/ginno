@@ -192,6 +192,14 @@ class Device:
         assert rows, "the turn made no model request"
         return [row["messages"] for row in rows]
 
+    def try_turn(self, session_id: str, prompt: str):
+        """Like continue_turn but never asserts: the caller decides whether the
+        turn was supposed to run."""
+        env = self.env(json.dumps([{"content": "好的。"}]))
+        return subprocess.run(
+            [*LAUNCH, "sync", "--json", "_continue", "--session", session_id, "--prompt", prompt],
+            capture_output=True, text=True, env=env, timeout=180, cwd=self.cwd)
+
     def meta(self, session_id: str) -> dict:
         code = (
             "import json,sys\n"
@@ -358,6 +366,67 @@ def test_follow_brings_the_existing_copy_up_to_date(devices):
     assert len(b.data("inbox")["offers"]) == 2  # the original copy + the one follow
     assert b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"] == sid_b
     assert len(b.history(sid_b)) == len(before) + 6  # + B's turn, + A's two, + B's turn after the follow
+
+
+def test_mirror_is_read_only_on_the_receiver_and_stays_so_when_it_follows(devices):
+    """--mirror: the receiver gets a copy it can read but not continue — the
+    conversation is executed on the source device. Every path into a turn is
+    refused on the receiver, and a later follow keeps it read-only."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_b = b.data("status")["device"]["name"]
+    a.data("send", "--session", sid_a, "--mirror", "--to", name_b)
+    first = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    sid_b = first["session_id"]
+    assert first["readonly"] is True and first["updated"] is False
+    assert b.meta(sid_b)["import"]["readonly"] is True
+    before = b.history(sid_b)
+    assert len(before) == 2
+
+    refused = b.try_turn(sid_b, "我想在镜像上继续说话")
+    assert refused.returncode != 0, refused.stdout[-400:]
+    assert "READONLY" in refused.stdout + refused.stderr
+    assert b.history(sid_b) == before  # nothing was appended, not even the user's line
+
+    # The source goes on; the mirror follows (same session) and stays read-only.
+    a.continue_turn(sid_a, "再记一个暗号 M2-MARKER-4477")
+    a.data("send", "--session", sid_a, "--follow", "--to", name_b)
+    again = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    assert again["session_id"] == sid_b and again["updated"] is True and again["readonly"] is True
+    assert again["messages"] == 2 and len(b.history(sid_b)) == len(before) + 2
+    assert any("M2-MARKER-4477" in m["text"] for m in b.history(sid_b))
+    assert b.try_turn(sid_b, "现在可以了吗").returncode != 0
+    # The source device itself is untouched by any of this.
+    assert a.continue_turn(sid_a, "源设备照常继续")
+
+
+def test_a_sender_cannot_make_a_copy_the_receiver_already_works_in_read_only(devices):
+    """Read-only is the sender saying "this runs on my side". That is fine for
+    a new copy; a copy the receiver is already using is only demoted when the
+    receiver accepts it by hand — never silently."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_b = b.data("status")["device"]["name"]
+    a.data("send", "--session", sid_a, "--to", name_b)
+    sid_b = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"]
+    assert len(b.continue_turn(sid_b, "接收方先在这个副本上聊两句。")) == 1  # an ordinary, editable copy
+
+    # (New content on the source: an unchanged resend is the SAME delivery and
+    # would just return the first outcome.)
+    a.continue_turn(sid_a, "源设备又聊了一轮。")
+    a.data("send", "--session", sid_a, "--mirror", "--to", name_b)
+    demoted = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    assert demoted["session_id"] == sid_b and demoted["updated"] is True and demoted["readonly"] is True
+    # From the hand accept on, the copy is read-only.
+    assert b.meta(sid_b)["import"]["readonly"] is True
+    assert b.try_turn(sid_b, "再试一次").returncode != 0
+    assert a.try_turn(sid_a, "源设备不受影响").returncode == 0
 
 
 def test_follow_falls_back_to_a_new_copy_when_the_receiver_never_had_one(devices):

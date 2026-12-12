@@ -11,6 +11,7 @@
     ginno sync send --session <id> --to <设备>  发送副本到已配对设备
     ginno sync pull --peer <设备> --session <id>  从已配对设备拉取并导入
     ginno sync send … --follow               对方已有副本时只追加新消息（跟上最新进展）
+    ginno sync send … --mirror               同上，但对方那份是只读镜像（要改就 /fork）
     ginno sync inbox / accept <id> / reject <id>  收件箱
     ginno sync auto-accept on|off             是否自动接收发来的副本
 
@@ -266,15 +267,19 @@ def _model_note(result: dict) -> str:
     return note
 
 
-def _export(session_id: str, *, follow: bool = False) -> dict:
+def _export(session_id: str, *, follow: bool = False, mirror: bool = False) -> dict:
     """Build a snapshot: through the running listener if there is one (it owns
     the data dir), else in this process."""
-    data = service.control("POST", "/control/export", {"session_id": session_id, "follow": follow})
+    data = service.control("POST", "/control/export",
+                           {"session_id": session_id, "follow": follow, "mirror": mirror})
     if data is not None:
         return data["payload"]
     state = _inline_state()
     payload = asyncio.run(service._snapshot_for(state, session_id))
-    if follow:
+    if mirror:
+        payload["mode"] = "follow"
+        payload["access"] = "readonly"
+    elif follow:
         payload["mode"] = "follow"
     return payload
 
@@ -319,7 +324,7 @@ def cmd_send(args) -> int:
 
     state = _inline_state()
     peer = _resolve_peer(state.store, args.to)
-    payload = _export(args.session, follow=args.follow)
+    payload = _export(args.session, follow=args.follow, mirror=args.mirror)
     client = service.PeerClient(peer, state.identity)
     try:
         result = client.send_offer(payload)
@@ -330,6 +335,8 @@ def cmd_send(args) -> int:
         if result["result"].get("updated"):
             text = (f"已同步最新进展：对方会话 {result['result']['session_id']} 新增 "
                     f"{result['result'].get('messages', 0)} 条消息")
+        if result["result"].get("readonly"):
+            text += "（对方那份是只读镜像）"
     elif result["state"] == "pending":
         text = "已发送。对方需要在收件箱里接受（ginno sync inbox）。"
     else:
@@ -413,6 +420,12 @@ def cmd_continue(args) -> int:
         session = _ensure_session(args.session)
         if not session:
             raise SyncError(404, "NOT_FOUND", "会话不存在或无法加载")
+        # Say it here too (the turn itself already refuses): a bare "FAILED"
+        # would read as a broken session instead of a read-only one.
+        from .authority import READONLY_ZH, readonly_reason
+
+        if readonly_reason(args.session):
+            raise SyncError(423, "READONLY", READONLY_ZH)
         turn_id = uuid.uuid4().hex
         config = {"configurable": {
             "thread_id": args.session, "project_slug": session["project_slug"],
@@ -476,6 +489,8 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--to", required=True, help="设备名称")
     send.add_argument("--follow", action="store_true",
                       help="对方已有这份副本时，只追加这边新增的消息，不再新建会话")
+    send.add_argument("--mirror", action="store_true",
+                      help="像 --follow 一样跟上进展，但对方的副本是只读的（对话在这台设备上执行）")
     send.set_defaults(fn=cmd_send)
     pull = sub.add_parser("pull", help="从已配对设备拉取并导入")
     pull.add_argument("--peer", required=True)

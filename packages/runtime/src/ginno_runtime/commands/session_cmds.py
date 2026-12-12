@@ -71,6 +71,16 @@ async def run_manual_compaction(
 async def _compact_session_history(session, config) -> tuple[Literal["saved", "skipped", "failed"], str]:
     sid = session["session_id"]
     graph = session["graph"]
+    # Read-only mirror (session sync): first, before ANY state is read or
+    # rewritten — every caller (UI /compact, IM, subagent plan) lands here.
+    from ..session_sync.authority import readonly_reason
+
+    if readonly_reason(sid):
+        return "skipped", t(
+            "This session is a read-only copy of one on another device, so its history can't be compacted here. "
+            "Use /fork to get an editable copy.",
+            "这是另一台设备上会话的只读副本，不能在这里压缩历史。用 /fork 分叉出一份可编辑的副本。",
+        )
     from ..compaction import maybe_compact_history
     from ..microcompact import maybe_microcompact_history
     from ..tokens import estimate_messages_tokens
@@ -197,6 +207,15 @@ async def _clear_async_handler(
     if not session:
         return t("(/clear must be used inside a session)", "（/clear 必须在会话内使用）")
     sid = session.get("session_id") or ""
+    # Read-only mirror (session sync): refuse before touching the checkpoint.
+    from ..session_sync.authority import readonly_reason
+
+    if readonly_reason(sid):
+        return t(
+            "This session is a read-only copy of one on another device, so its history can't be cleared here. "
+            "Use /fork to get an editable copy.",
+            "这是另一台设备上会话的只读副本，不能在这里清空历史。用 /fork 分叉出一份可编辑的副本。",
+        )
     graph = session.get("graph")
     if graph is None or not sid:
         return t("Session is not ready yet; try again shortly", "会话尚未就绪；请稍后再试")
