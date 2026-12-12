@@ -125,7 +125,8 @@ export function rejectSyncOffer(offerId: string) {
 }
 
 export function unpairSyncDevice(deviceId: string) {
-  return post<{ ok: boolean }>(`/sync/unpair`, { device_id: deviceId });
+  /** removed=false：本机本来就没有这台设备（不是错误）。 */
+  return post<{ ok: boolean; removed: boolean }>(`/sync/unpair`, { device_id: deviceId });
 }
 
 export function startSyncPairInvite() {
@@ -133,7 +134,7 @@ export function startSyncPairInvite() {
 }
 
 export function joinSyncPair(code: string) {
-  return post<{ ok: boolean; peer: SyncPeer }>(`/sync/pair/join`, { code });
+  return post<{ ok: boolean; peer: SyncPeer }>(`/sync/pair/join`, { code: code.trim() });
 }
 
 export interface SyncSendResult {

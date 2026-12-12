@@ -83,7 +83,7 @@ def test_send_and_pull_need_a_paired_peer_and_inbox_errors_are_structured(client
     assert client.post("/api/sync/inbox/ffff/reject").status_code == 404
     assert client.post("/api/sync/auto-accept", json={"enabled": True}).json()["auto_accept"] is True
     assert client.get("/api/sync/status").json()["auto_accept"] is True
-    assert client.post("/api/sync/unpair", json={"device_id": "nope"}).json()["ok"] is False
+    assert client.post("/api/sync/unpair", json={"device_id": "nope"}).json() == {"ok": True, "removed": False}
 
 
 def test_listener_and_pairing_need_tailscale_and_the_loop_is_not_blocked(client, isolated_home, monkeypatch):
