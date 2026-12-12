@@ -127,3 +127,17 @@ benchmark 的 diff 捕获不会把 home 当改动。显式 `--home DIR`（或
   `result.session_id` 保持不变（Multica 对任务的追加评论传这个）。
 - `ginno exec --list-models`：查配置端点 `/v1/models`，打印 JSON 数组。
 - ACP（Agent Client Protocol）stdio adapter：仅在需要交互式多轮时再做。
+
+## 跨设备会话同步（`ginno sync`，实验）
+
+两台机器通过 Tailscale 配对后，可把会话作为独立副本发到对方并继续对话，
+macOS 与无桌面 Linux 通用。用法、安全边界与当前限制见
+[docs/design/session-sync-p0.md](design/session-sync-p0.md)。快速开始：
+
+```bash
+ginno sync doctor && ginno sync serve            # 两端都运行
+ginno sync pair invite        # A：打印邀请码并等待
+ginno sync pair join          # B：粘贴邀请码
+ginno sync send --session <id> --to <设备名>   # A 发送
+ginno sync inbox && ginno sync accept <编号>    # B 接受
+```
