@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ginno 场景开发预览</title>
+<style>
+body{margin:5vw auto;padding:0 4vw;max-width:960px;background:#10192c;color:#dae5ff;font:16px system-ui}
+button,select,input{font:inherit;padding:6px;color:inherit;background:#243350;border:1px solid #8495bd;border-radius:6px}
+main{position:relative;height:clamp(260px,48vh,550px);margin:20px 0}canvas{width:100%;height:100%}
+main button{position:absolute;transform:translate(-50%,-50%);background:#142743cc;border-radius:50%;width:34px;height:34px;padding:0}
+[aria-pressed=true]{outline:2px solid #fff}output{display:block;margin:12px 0}
+</style>
+<h1>场景预览</h1>
+<p>仅用于本机可信代码，使用模拟数据。状态依次为运行、等待、失败、完成、空闲。</p>
+<label>数量 <input id="count" type="number" min="0" value="5"></label>
+<button id="pause">暂停</button> <button id="cycle">切换选中角色状态</button>
+<main><canvas></canvas></main><output>正在检查插件…</output>
+<script type="module">
+import { load, check, states } from './spec.mjs'
+const $ = s => document.querySelector(s)
+const stage = $('main'), canvas = $('canvas'), ctx = canvas.getContext('2d')
+const count = $('#count'), pause = $('#pause'), status = $('output')
+try {
+  const { manifest, create } = await load(new URLSearchParams(location.search).get('scene') ?? 'orbit')
+  check(manifest, create)
+  $('h1').textContent = manifest.name
+  count.max = manifest.maxActors
+  count.value = Math.min(5, manifest.maxActors)
+  const scene = create(), buttons = new Map(), overrides = new Map()
+  let selected = 0, actors, frame, last, paused = matchMedia('(prefers-reduced-motion: reduce)').matches
+  scene.mount({ ctx, place(id, x, y) {
+    const button = buttons.get(id)
+    button.style.left = x + 'px'
+    button.style.top = y + 'px'
+  } })
+  function resize() {
+    const w = stage.clientWidth, h = stage.clientHeight, dpr = Math.min(2, devicePixelRatio)
+    if (!w || !h) return
+    canvas.width = Math.round(w*dpr)
+    canvas.height = Math.round(h*dpr)
+    ctx.setTransform(dpr,0,0,dpr,0,0)
+    scene.resize(w,h)
+    if (actors) scene.render(0)
+  }
+  function tick(now) {
+    if (last === undefined || now-last >= 32) {
+      scene.render(last === undefined ? 0 : Math.min(0.1,(now-last)/1000))
+      last = now
+    }
+    frame = requestAnimationFrame(tick)
+  }
+  function sync() {
+    cancelAnimationFrame(frame)
+    last = undefined
+    pause.textContent = paused ? '播放' : '暂停'
+    if (!paused && !document.hidden && actors.some(a => a.state === 'running')) frame = requestAnimationFrame(tick)
+  }
+  function update() {
+    const n = Math.max(0, Math.min(manifest.maxActors, Math.floor(Number(count.value))))
+    count.value = n
+    selected = Math.max(0, Math.min(selected,n-1))
+    for (const [id,b] of buttons) if (Number(id) >= n) { b.remove(); buttons.delete(id) }
+    actors = Object.freeze(Array.from({length:n}, (_,i) => {
+      const id = String(i), state = overrides.get(i) ?? states[i%5]
+      if (!buttons.has(id)) {
+        const b = document.createElement('button')
+        b.textContent = i+1
+        b.onclick = () => { selected = i; update() }
+        stage.append(b)
+        buttons.set(id,b)
+      }
+      buttons.get(id).setAttribute('aria-pressed', String(selected === i))
+      buttons.get(id).setAttribute('aria-label', `${i+1} ${state}`)
+      return Object.freeze({id,number:i+1,state,selected:selected===i})
+    }))
+    scene.update(actors)
+    scene.render(0)
+    status.textContent = `契约检查通过 · ${n} 个角色 · ${n ? `选中 ${selected+1} ${actors[selected].state}` : '空场景'}`
+    sync()
+  }
+  resize()
+  update()
+  const observer = new ResizeObserver(resize)
+  observer.observe(stage)
+  count.onchange = update
+  pause.onclick = () => { paused = !paused; sync() }
+  $('#cycle').onclick = () => {
+    if (!actors.length) return
+    overrides.set(selected, states[(states.indexOf(actors[selected].state)+1)%5])
+    update()
+  }
+  document.addEventListener('visibilitychange', sync)
+  window.addEventListener('pagehide', e => {
+    if (e.persisted) return
+    observer.disconnect()
+    cancelAnimationFrame(frame)
+    document.removeEventListener('visibilitychange',sync)
+    scene.destroy()
+  }, {once:false})
+} catch (error) { status.textContent = String(error); throw error }
+</script>
+</html>
