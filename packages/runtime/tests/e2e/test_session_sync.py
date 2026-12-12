@@ -143,22 +143,31 @@ class Device:
 
     def serve(self):
         self.log = ""
-        self.proc = subprocess.Popen(
-            [ *LAUNCH, "sync", "serve", "--ip", "127.0.0.1", "--port", str(self.port)],
-            env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.cwd,
-        )
-        deadline = time.time() + 60
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                raise AssertionError("serve exited: " + (self.proc.stderr.read()[-1500:]))
-            try:
-                status = self.data("status")
-                if status.get("ip"):
-                    return
-            except (AssertionError, OSError):
-                pass
-            time.sleep(0.3)
-        raise AssertionError("serve did not come up")
+        for attempt in range(4):
+            self.proc = subprocess.Popen(
+                [*LAUNCH, "sync", "serve", "--ip", "127.0.0.1", "--port", str(self.port)],
+                env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.cwd,
+            )
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                if self.proc.poll() is not None:
+                    out, err = self.proc.communicate()
+                    if "PORT_IN_USE" in out and attempt < 3:
+                        # Taken between "found free" and "bind": on Linux the OS
+                        # hands ephemeral ports out of the same range.
+                        self.port = _free_port()
+                        break
+                    raise AssertionError("serve exited: " + out[-600:] + err[-1500:])
+                try:
+                    status = self.data("status")
+                    if status.get("ip"):
+                        return
+                except (AssertionError, OSError):
+                    pass
+                time.sleep(0.3)
+            else:
+                raise AssertionError("serve did not come up")
+        raise AssertionError("serve: no free port after 4 attempts")
 
     def stop(self):
         if self.proc and self.proc.poll() is None:

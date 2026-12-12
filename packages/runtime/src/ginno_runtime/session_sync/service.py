@@ -17,6 +17,7 @@ import re
 import logging
 import os
 import signal
+import socket
 import ssl
 import sys
 import tempfile
@@ -457,6 +458,27 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def bind_listener(ip: str, port: int) -> socket.socket:
+    """Bind and listen RIGHT NOW, and hand the bound socket to the server.
+
+    "Find a free port, then bind it" is a race: on Linux the ephemeral range
+    overlaps what ``free_port()`` hands out, so an unrelated outgoing
+    connection can take the port in between and the server dies at startup
+    with uvicorn's STARTUP_FAILURE. Binding first removes the gap, and a port
+    that really is taken becomes a clear error instead of a traceback."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((ip, int(port)))
+        sock.listen(128)
+    except OSError as exc:
+        sock.close()
+        raise SyncError(400, "PORT_IN_USE",
+                        f"端口 {port} 已被占用（{exc.strerror or exc}）") from exc
+    sock.setblocking(False)
+    return sock
+
+
 async def _wait_port(ip: str, port: int, timeout_s: float = 10.0) -> bool:
     """True once something accepts on ip:port (used before we tell the other
     side where to connect)."""
@@ -493,6 +515,8 @@ class Listener:
         state.ip, state.port = ip, port
 
     async def run(self, stop: asyncio.Event) -> None:
+        # Fail fast on a taken port, before anything else is started.
+        listen = bind_listener(self.ip, self.port)
         sock = control_socket_path()
         if sock.exists():
             sock.unlink()
@@ -505,7 +529,9 @@ class Listener:
                 bundle = self.state.refresh_trust()
                 stamp = bundle.stat().st_mtime_ns
                 server = _tls_server(build_sync_app(self.state), self.state, self.ip, self.port, bundle)
-                sync_task = asyncio.create_task(server.serve())
+                # uvicorn closes a socket it was handed when that server stops,
+                # so every (re)start binds a fresh one.
+                sync_task = asyncio.create_task(server.serve(sockets=[listen]))
                 while not stop.is_set():
                     await asyncio.sleep(0.5)
                     try:
@@ -515,6 +541,8 @@ class Listener:
                         break
                 server.should_exit = True
                 await sync_task
+                if not stop.is_set():
+                    listen = bind_listener(self.ip, self.port)
             control.should_exit = True
             await control_task
         finally:
@@ -546,10 +574,9 @@ async def serve_pairing(state: State, ip: str, port: int, invite: dict, *, timeo
         if request.url.path == "/sync/v1/pair" and response.status_code == 200:
             done.set()  # the handler stored the peer; run() returns once the listener stops
         return response
+    listen = bind_listener(ip, port)  # before the code is shared with anyone
     server = _tls_server(app, state, ip, port, state.refresh_trust(), mutual=False)
-    task = asyncio.create_task(server.serve())
-    if not await _wait_port(ip, port):
-        raise SyncError(400, "BIND_FAILED", f"无法监听 {ip}:{port}")
+    task = asyncio.create_task(server.serve(sockets=[listen]))
     if on_listening:
         on_listening()
     try:
