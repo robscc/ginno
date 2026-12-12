@@ -84,7 +84,8 @@
       "remoteAttachTitle": "Attachments are not available for remote sessions — files never reach the remote node",
       "remoteSlashTitle": "Slash commands and @ mentions are not available for remote sessions",
       "remoteSteerHint": "Remote session running · input is delivered to the remote node as a new message when this turn ends",
-      "readonlyMirrorHint": "Read-only mirror · This conversation runs on another device, so messages can't be sent and history can't be changed here. To continue, type /fork to make a copy of your own on this device."
+      "readonlyMirrorHint": "Read-only mirror · This conversation runs on another device, so messages can't be sent and history can't be changed here. To continue, type /fork to make a copy of your own on this device.",
+      "readonlyHandoffHint": "Handed off to {name} · This conversation now runs on that device, so messages can\u2019t be sent and history can\u2019t be changed here. To continue on this device, ask for it back, or type /fork to make a copy of your own."
     },
     "mods": {
       "promptBlocked": "This prompt was blocked by a mod.",

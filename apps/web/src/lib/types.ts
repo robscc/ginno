@@ -274,6 +274,10 @@ export interface SessionMeta {
    *  找不到时后端回 slug）。前端模型 chip/远端徽标优先用它，避免各自
    *  useA2aPeers 异步拉取落定前 {name} 占位符闪 slug（i18n 错位竞态）。 */
   remote_peer_name?: string | null;
+  /** 跨设备同步：另一台设备上会话的只读副本（执行权在对方）。判定见 remoteGuard.isSyncReadonly。 */
+  sync_readonly?: boolean | null;
+  /** 交接后的持有方；只读镜像没有这一项。 */
+  sync_readonly_holder?: string | null;
   // 影子会话所属的执行记录 run_id（§4.3）；普通会话缺省。
   schedule_run_id?: string;
   // ---- subagent (subagent-design.md §4.1；与共享契约 1 同形) ----

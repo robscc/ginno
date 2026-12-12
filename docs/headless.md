@@ -154,5 +154,14 @@ ginno sync send --session <id> --follow --to <设备名>
 ginno sync send --session <id> --mirror --to <设备名>
 ```
 
+要换一台设备接着做（比如出门前把 Mac 上的会话交给 Linux 机器）：
+
+```bash
+ginno sync send --session <id> --handoff --to <设备名>   # 对方接受后由对方执行，这边变为只读
+ginno sync send --session <id> --handoff --to <原设备>   # 在对方机器上执行：交回，落回原会话
+ginno sync reclaim --session <id>                       # 对方联系不上时单方面接回（对方下次通信时自动让出）
+```
+
+
 装了桌面版的机器直接用 **设置 › 数据 › 设备与同步**；命令行检测到桌面版在管理同一个数据目录时
 会自动改为通过它操作。无桌面 Linux 常驻：`ginno node --sync-only`（systemd 示例见上面的设计文档）。

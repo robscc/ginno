@@ -181,6 +181,7 @@ class SendRequest(BaseModel):
     to: str  # peer name or device id
     follow: bool = False
     mirror: bool = False  # like follow, but the receiver's copy is read-only
+    handoff: bool = False  # … and from now on the RECEIVER executes it (we go read-only)
 
 
 class PullRequest(BaseModel):
@@ -222,17 +223,20 @@ def _client(peer: dict, state: service.State) -> service.PeerClient:
 async def send(req: Annotated[SendRequest, Body()]) -> dict:
     state = _state()
     peer = _peer(state.store, req.to)
-    payload = await _snapshot_anywhere(req.session_id)
-    if req.mirror:
-        payload["mode"] = "follow"
-        payload["access"] = "readonly"
-    elif req.follow:
-        payload["mode"] = "follow"
+    located = locate_session(req.session_id)
+    if not located:
+        raise SyncError(404, "NOT_FOUND", "没有这个会话，或它不能被共享")
+    state.slug = located[0]
+    # One builder for every kind of send: plain copy, follow, mirror, handoff.
+    payload = await service.export_payload(
+        state, req.session_id, follow=req.follow, mirror=req.mirror, handoff=req.handoff)
     client = _client(peer, state)
     try:
-        return {"ok": True, "peer": _public_peer(peer), **client.send_offer(payload)}
+        sent = client.send_offer(payload)
     finally:
         client.close()
+    rights = service.after_send(state, req.session_id, peer, sent)
+    return {"ok": True, "peer": _public_peer(peer), **sent, **rights}
 
 
 @router.post("/pull")
@@ -273,6 +277,15 @@ class ExportRequest(BaseModel):
     session_id: str
     follow: bool = False
     mirror: bool = False
+    handoff: bool = False
+
+
+class AuthorityRequest(BaseModel):
+    session_id: str
+    writable: bool
+    epoch: int = 1
+    holder: str = ""
+    holder_id: str = ""
 
 
 class ImportRequest(BaseModel):
@@ -283,12 +296,13 @@ class ImportRequest(BaseModel):
 
 @router.post("/export")
 async def export(req: Annotated[ExportRequest, Body()]) -> dict:
-    payload = await _snapshot_anywhere(req.session_id)
-    if req.mirror:
-        payload["mode"] = "follow"
-        payload["access"] = "readonly"
-    elif req.follow:
-        payload["mode"] = "follow"
+    located = locate_session(req.session_id)
+    if not located:
+        raise SyncError(404, "NOT_FOUND", "没有这个会话，或它不能被共享")
+    st = _state()
+    st.slug = located[0]
+    payload = await service.export_payload(st, req.session_id, follow=req.follow, mirror=req.mirror,
+                                           handoff=req.handoff)
     return {"ok": True, "payload": payload}
 
 
@@ -300,6 +314,28 @@ async def do_import(req: Annotated[ImportRequest, Body()]) -> dict:
             _state(), req.payload, req.from_device, mode=None if req.mode == "copy" else req.mode)}
     except SyncError as exc:
         raise HTTPException(exc.status, {"ok": False, "error": exc.code, "detail": exc.detail}) from exc
+
+
+@router.post("/authority")
+async def authority(req: Annotated[AuthorityRequest, Body()]) -> dict:
+    """Record who executes a conversation on this device. Taking it back
+    (writable=true) also tells the device that held it, when reachable."""
+    try:
+        state = _state()
+        before = service.authority_of_session(req.session_id) or {}
+        data = service.set_local_authority(
+            req.session_id, writable=req.writable, epoch=req.epoch, holder=req.holder,
+            holder_id=req.holder_id, my_device_id=state.identity.device_id)
+    except SyncError as exc:
+        raise HTTPException(exc.status, {"ok": False, "error": exc.code, "detail": exc.detail}) from exc
+    notified = False
+    previous = str(req.holder_id or before.get("holder_id") or "")
+    if req.writable and previous:
+        peer = state.store.peer(previous)
+        if peer:
+            await asyncio.to_thread(service.push_authority, state, peer)
+            notified = True
+    return {**data, "notified": notified}
 
 
 @router.post("/unpair")

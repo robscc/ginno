@@ -35,6 +35,8 @@ export function DeviceSyncSettings() {
   const [sessionId, setSessionId] = useState("");
   const [peerId, setPeerId] = useState("");
   const [copied, setCopied] = useState(false);
+  /** 一句话的交接结果（「已交给 X」/「等对方接受」）：与导入回执是两种话。 */
+  const [handoffNote, setHandoffNote] = useState<string | null>(null);
   const joinId = useId();
   const sessionSelId = useId();
   const peerSelId = useId();
@@ -114,6 +116,7 @@ export function DeviceSyncSettings() {
     setBusy(id);
     setError(null);
     setNotice(null);
+    setHandoffNote(null);
     try {
       await fn();
     } catch (e) {
@@ -164,9 +167,16 @@ export function DeviceSyncSettings() {
       if (window.confirm(t("unpairConfirm", { name: peer.name }))) await api.unpairSyncDevice(peer.device_id);
     });
 
-  const send = (mode: "copy" | "follow" | "mirror") =>
+  const send = (mode: "copy" | "follow" | "mirror" | "handoff") =>
     run(mode, async () => {
-      const r = await api.sendSyncSession(sessionId, peerId, mode !== "copy", mode === "mirror");
+      const r = await api.sendSyncSession(sessionId, peerId, mode !== "copy", mode === "mirror", mode === "handoff");
+      // A handoff means something for THIS device: say it instead of "N messages".
+      if (r.handed_off) {
+        setHandoffNote(t("noticeHandedOff", { name: r.holder || peerId }));
+        setNotice(null);
+        return;
+      }
+      setHandoffNote(mode === "handoff" && r.state === "pending" ? t("noticeHandoffPending") : null);
       const n = sendNotice(r);
       setNotice(n.key === "imported" || n.key === "updated" ? { ...importNotice(r.result), mirror: !!r.result?.readonly } : n);
     });
@@ -199,6 +209,11 @@ export function DeviceSyncSettings() {
       {notice && notice.key !== "none" && (
         <div className="mb-4 rounded-md border border-line bg-line2/30 px-3 py-2 text-sm">
           {text(notice)}
+        </div>
+      )}
+      {handoffNote && (
+        <div role="status" className="mb-4 rounded-md border border-line bg-line2/30 px-3 py-2 text-sm">
+          {handoffNote}
         </div>
       )}
       {errorText && (
@@ -404,7 +419,7 @@ export function DeviceSyncSettings() {
                 ))}
               </select>
             </SettingsRow>
-            <SettingsRow label={<span className="text-sm">{t("action")}</span>} description={t("followHint")}>
+            <SettingsRow label={<span className="text-sm">{t("action")}</span>} description={t("followHint") + " " + t("handoffHint")}>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -429,6 +444,14 @@ export function DeviceSyncSettings() {
                   onClick={() => send("mirror")}
                 >
                   {t("sendMirror")}
+                </button>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  disabled={!sessionId || !peerId || !!busy}
+                  onClick={() => send("handoff")}
+                >
+                  {t("sendHandoff")}
                 </button>
               </div>
             </SettingsRow>

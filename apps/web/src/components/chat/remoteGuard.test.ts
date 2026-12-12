@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { isRemoteSession, isSyncReadonly, remotePeerDisplayName } from "./remoteGuard";
+import { isRemoteSession, isSyncReadonly, syncReadonlyHolder, remotePeerDisplayName } from "./remoteGuard";
 
 describe("isSyncReadonly", () => {
   it("is strictly true — a corrupted payload never locks a session", () => {
@@ -21,6 +21,12 @@ describe("isSyncReadonly", () => {
     expect(isRemoteSession({ sync_readonly: true })).toBe(false);
     expect(isRemoteSession({ remote_peer: "node", sync_readonly: true })).toBe(true);
     expect(isSyncReadonly({ remote_peer: "node", sync_readonly: true })).toBe(true);
+  });
+
+  it("names the holder only for a read-only session that has one", () => {
+    expect(syncReadonlyHolder({ sync_readonly: true, sync_readonly_holder: "linux" })).toBe("linux");
+    expect(syncReadonlyHolder({ sync_readonly: true })).toBe("");  // a plain mirror
+    expect(syncReadonlyHolder({ sync_readonly: false, sync_readonly_holder: "linux" })).toBe("");
   });
 });
 

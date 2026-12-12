@@ -362,6 +362,13 @@ async def _append_to_copy(slug: str, sid: str, manifest: dict, synced: int) -> d
     _heal_dangling(healing)
     session = _session_of(sid)
     if (session or {}).get("graph") is None:
+        # Not loaded in THIS process (a session the user chats with day to day
+        # lives in the desktop runtime; a handover coming back to it lands in
+        # the sync listener, or in a CLI). Load it the way a turn would.
+        from ..api.sessions import _ensure_session
+
+        session = _ensure_session(sid)
+    if (session or {}).get("graph") is None:
         return None
     await session["graph"].aupdate_state(
         {"configurable": {"thread_id": sid, "project_slug": slug,
@@ -389,7 +396,8 @@ def find_copy(slug: str, source_device_id: str, source_session: str) -> dict | N
 
 async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
                           from_device_id: str = "", mode: str = "copy", content_id: str = "",
-                          readonly: bool = False) -> dict:
+                          readonly: bool = False, lineage: str = "", exclusive: bool = False,
+                          epoch: int = 0) -> dict:
     """Create a NEW local session from a verified snapshot and seed its history.
 
     ``mode="follow"`` first looks for an earlier copy of the same source
@@ -402,14 +410,32 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
     the source device, so this one refuses to write to it (see authority.py).
     On an existing copy it can only be added, never removed, and the caller
     decides whether the user agreed to it.
+
+    ``exclusive`` is a handoff: from now on THIS device executes the
+    conversation. The session it lands on gets (or raises) its authority record
+    with ``writable=True`` at ``epoch`` — never lower than its own last epoch,
+    so a delayed or replayed transfer cannot roll the right back. A mirror that
+    is handed the conversation stops being read-only. ``lineage`` names the
+    conversation across devices; with it, the copy is looked up in ANY project.
     """
     from ..api.sessions.crud import CreateSessionRequest, _create_session
     from ..session_meta import _session_meta_patch
 
+    from . import authority as auth
+
     src, info = manifest["source"], manifest["session"]
-    existing = find_copy(slug, from_device_id, str(src.get("session") or "")) if mode == "follow" else None
+    existing = None
+    if mode == "follow":
+        hit = auth.find_by_lineage(lineage) if lineage else None
+        if hit:
+            slug, existing = hit
+        else:
+            existing = find_copy(slug, from_device_id, str(src.get("session") or ""))
     if existing:
         synced = int(((existing.get("sync_import") or {}).get("messages")) or 0)
+        if synced < 1:
+            # The ORIGINAL session (never imported here): what it handed over.
+            synced = int((auth.authority_of(existing) or {}).get("synced") or 0)
         applied = await _append_to_copy(slug, str(existing["id"]), manifest, synced)
         if applied is not None:
             _session_meta_patch(slug, str(existing["id"]), {
@@ -419,9 +445,11 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
                                 "messages": len(manifest["messages"]), "updated_at": int(time.time())},
             })
             ro = bool((existing.get("sync_import") or {}).get("readonly") or readonly)
+            handoff = _take_authority(slug, str(existing["id"]), lineage, exclusive, epoch, clear_readonly=ro)
             return {"ok": True, "session_id": existing["id"], "title": existing.get("title"),
-                    "readonly": ro, "updated": True, "messages": applied["messages"], "turns": applied["turns"],
-                    "dropped": {}, "model": {"matched": None, "unchanged": True}}
+                    "readonly": False if handoff else ro, "updated": True,
+                    "messages": applied["messages"], "turns": applied["turns"],
+                    "dropped": {}, "model": {"matched": None, "unchanged": True}, **handoff}
 
     provider, model, model_report = resolve_model(manifest)
     meta = await _create_session(CreateSessionRequest(
@@ -458,17 +486,42 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
             "exported_at": src.get("exported_at"),
             "messages": len(messages),
             "readonly": bool(readonly),
+            # The conversation's id across devices (first device / first session).
+            "lineage": lineage or f"{from_device_id or from_device}/{src.get('session')}",
             # The first device's binding, carried onward by every re-export.
             "origin_model": manifest.get("origin_model") or manifest.get("model") or {},
         },
     })
+    handoff = _take_authority(slug, sid, lineage, exclusive, epoch, clear_readonly=bool(readonly))
     return {
         "ok": True, "session_id": sid, "title": meta.get("title"), "updated": False,
-        "readonly": bool(readonly),
+        "readonly": False if handoff else bool(readonly),
         "messages": len(messages), "turns": len(manifest.get("turns") or []),
         "dropped": dict(manifest.get("dropped") or {}),
-        "model": model_report,
+        "model": model_report, **handoff,
     }
+
+
+def _take_authority(slug: str, sid: str, lineage: str, exclusive: bool, epoch: int,
+                    *, clear_readonly: bool) -> dict:
+    """Handoff bookkeeping at import time. ``{}`` when this is not a handoff."""
+    if not exclusive or not lineage:
+        return {}
+    from ..session_meta import _find_meta, _session_meta_patch
+
+    from . import authority as auth
+
+    found = _find_meta(sid)
+    mine = auth.authority_of(found[0]) if found else None
+    # Never backwards: a transfer that is older than what this session already
+    # went through (replayed, delayed) cannot hand it a stale right.
+    effective = max(int(epoch or 1), int((mine or {}).get("epoch") or 0) + 1, 1)
+    auth.set_authority(slug, sid, lineage=lineage, writable=True, epoch=effective, holder="", holder_id="")
+    if clear_readonly:
+        imp = dict((found or [{}])[0].get("sync_import") or {})
+        imp["readonly"] = False  # a mirror that is handed the conversation may now write
+        _session_meta_patch(slug, sid, {"sync_import": imp})
+    return {"handoff": {"writable": True, "epoch": effective, "lineage": lineage}}
 
 
 @_lru_cache(maxsize=8)

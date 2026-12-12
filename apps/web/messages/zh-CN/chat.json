@@ -84,7 +84,8 @@
       "remoteAttachTitle": "远端会话暂不支持附件——文件不会送达远端节点",
       "remoteSlashTitle": "远端会话暂不支持 / 命令与 @ 提及",
       "remoteSteerHint": "远端会话运行中 · 输入将在本轮结束后作为新消息送达远端节点",
-      "readonlyMirrorHint": "只读镜像 · 这段对话在另一台设备上执行，这里不能发送消息或改动历史。想接着做，输入 /fork 分叉出一份属于这台设备的副本。"
+      "readonlyMirrorHint": "只读镜像 · 这段对话在另一台设备上执行，这里不能发送消息或改动历史。想接着做，输入 /fork 分叉出一份属于这台设备的副本。",
+      "readonlyHandoffHint": "已交接给 {name} · 这段对话现在在那台设备上执行，这里不能发送消息或改动历史。想在这台设备上继续，请对方交回，或输入 /fork 分叉出一份自己的副本。"
     },
     "mods": {
       "promptBlocked": "本轮输入已被 mod 拦截。",

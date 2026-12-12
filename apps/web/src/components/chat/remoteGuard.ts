@@ -23,6 +23,8 @@ export interface RemoteGuardSessionLike {
   /** 跨设备同步来的只读副本（执行权在另一台设备）。由运行时在会话载荷里
    *  派生；旧运行时不下发时恒 false（等同现状）。 */
   sync_readonly?: boolean | null;
+  /** 交接后的持有方：这段对话现在在那台设备上执行（只读镜像没有这一项）。 */
+  sync_readonly_holder?: string | null;
 }
 
 /**
@@ -35,6 +37,13 @@ export interface RemoteGuardSessionLike {
  */
 export function isSyncReadonly(session: RemoteGuardSessionLike | null | undefined): boolean {
   return session?.sync_readonly === true;
+}
+
+/** 交接后的持有方名称；只读镜像（没有交接）返回空串。 */
+export function syncReadonlyHolder(session: RemoteGuardSessionLike | null | undefined): string {
+  return isSyncReadonly(session) && typeof session?.sync_readonly_holder === "string"
+    ? session.sync_readonly_holder
+    : "";
 }
 
 /**

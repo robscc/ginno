@@ -438,7 +438,9 @@ async def _run_stream(
         await _push_session_event(
             _rsid, "notice",
             {"message": t(_sync_authority.READONLY_EN, _sync_authority.READONLY_ZH),
-             "i18n_key": "stream.sync_readonly_rejected", "kind": "error"},
+             "i18n_key": "stream.sync_readonly_rejected", "kind": "error",
+             # Who holds it, when it was handed off (the page can name them).
+             "holder": _sync_holder_name(_rsid)},
             _rtid,
         )
         # notice 不解锁 composer，必须补 message.end（否则输入框锁死）。
@@ -906,6 +908,13 @@ async def _run_stream(
     }
     _reset_mid_compact(config)  # 审计 B：新 turn 归零 mid 压缩节流
     return await _stream_graph(graph, config, input_state=input_state)
+
+
+def _sync_holder_name(session_id: str) -> str:
+    try:
+        return _sync_authority.holder_name(session_id)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _sync_authority_readonly(session_id: str) -> bool:
