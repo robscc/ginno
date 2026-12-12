@@ -10,7 +10,7 @@
 python3 -m http.server 8765 --bind 127.0.0.1
 ```
 
-打开 [星环预览](http://127.0.0.1:8765/preview.html?scene=orbit)。页面加载时先执行 `spec.mjs`，通过后出现可操作的模拟场景。不要直接双击 HTML，文件协议可能阻止模块加载。终端按 Ctrl+C 停止服务。
+打开 [脉冲预览](http://127.0.0.1:8765/preview.html?scene=pulse)。页面加载时先执行 `spec.mjs`，通过后出现可操作的模拟场景。不要直接双击 HTML，文件协议可能阻止模块加载。终端按 Ctrl+C 停止服务。
 
 预览器在浏览器页面内直接执行模块，**只运行已审查的可信代码**，不提供隔离。AI 生成的代码也要先检查，尤其是网络请求、动态执行和第三方依赖。测试只使用合成数据。
 
@@ -18,14 +18,14 @@ python3 -m http.server 8765 --bind 127.0.0.1
 
 | 用途 | 路径 | 现状 |
 | --- | --- | --- |
-| 仓库开发包 | `examples/session-scenes/` | 本指南、`preview.html`、`spec.mjs`、`orbit/` |
+| 仓库开发包 | `examples/session-scenes/` | 本指南、`preview.html`、`spec.mjs`、`pulse/` |
 | 自行车实现 | `apps/web/src/components/chat/race/` | 当前线上组件源码所在位置 |
-| 内置插件 | `apps/web/src/components/chat/race/scenes/` | 已接入：`registry.ts` 登记场景（舞台组件、单页容量、状态颜色、缩略图），现有自行车赛道与星环 `orbit` 为前两个；新增内置场景只需在此登记一项 |
+| 内置插件 | `apps/web/src/components/chat/race/scenes/` | 已接入：`registry.ts` 登记场景（舞台组件、单页容量、状态颜色、缩略图组件或绘制函数），现有自行车赛道与星环 `orbit` 为前两个；新增内置场景只需在此登记一项 |
 | Runtime 扫描与接口 | `packages/runtime/src/ginno_runtime/scenes.py`、`api/scenes.py` | 只读：`GET /api/scenes` 列表、`GET /api/scenes/<id>/code` 代码文本 |
 | 沙箱宿主 | `apps/web/src/components/chat/race/scenes/external/` | `protocol.ts`（纯函数：代码变换、帧校验、Worker 与 iframe 启动代码）、`ExternalStage.tsx`（时钟、画布、超时与回退） |
 | 用户安装目录 | `$GINNO_HOME/scenes/<id>/` | 已实现：`paths.home() / "scenes"`，默认 `~/.ginno/scenes/<id>/`，跨项目共享 |
 
-开发时只复制 `orbit/`。分发时一个目录就是一个插件，顶层只有 `manifest.json` 和 `scene.mjs`。预览工具和测试文件留在开发目录。v1 外部插件限自包含 Canvas 2D 模块，使用程序绘图，第三方库须提前打成单文件并核对授权。独立资源包、外部 WebGL 和在线下载留待后续协议。内置场景可使用可信适配器接入同一份角色数据。
+开发时只复制 `pulse/`。分发时一个目录就是一个插件，顶层只有 `manifest.json` 和 `scene.mjs`。预览工具和测试文件留在开发目录。v1 外部插件限自包含 Canvas 2D 模块，使用程序绘图，第三方库须提前打成单文件并核对授权。独立资源包、外部 WebGL 和在线下载留待后续协议。内置场景可使用可信适配器接入同一份角色数据。
 
 安装：把插件目录放进 `~/.ginno/scenes/`，打开赛道弹窗，下拉框里立即出现（每次打开弹窗都会重新扫描）。只记住场景 ID；场景被删后回退自行车赛道。
 
@@ -36,7 +36,7 @@ python3 -m http.server 8765 --bind 127.0.0.1
 在开发包根目录另开终端执行一次，确保目标目录尚不存在。
 
 ```sh
-test ! -e aquarium && cp -R orbit aquarium
+test ! -e aquarium && cp -R pulse aquarium
 ```
 
 将 `aquarium/manifest.json` 改为下列内容，再改 `aquarium/scene.mjs` 的绘图逻辑。打开 [新插件预览](http://127.0.0.1:8765/preview.html?scene=aquarium)，保存后刷新页面即可。
@@ -57,7 +57,7 @@ test ! -e aquarium && cp -R orbit aquarium
 
 ## 接口与生命周期
 
-入口默认导出同步工厂函数，每次调用产生独立实例。以下 TypeScript 类型用于说明，交付文件使用浏览器可执行的 ES 模块。完整实现见 [星环源码](./orbit/scene.mjs)。
+入口默认导出同步工厂函数，每次调用产生独立实例。以下 TypeScript 类型用于说明，交付文件使用浏览器可执行的 ES 模块。完整实现见 [脉冲源码](./pulse/scene.mjs)。
 
 ```ts
 type Actor = Readonly<{
@@ -106,7 +106,7 @@ export default createScene
 
 宿主对每一帧的约束：序号必须等于最新请求，同一时间只有一帧在途；坐标必须恰好覆盖当前页的每个角色一次，有限且在画布内；必须带位图。就绪超过 5 秒或单帧超过 2 秒未回（例如死循环）即卸载 iframe，Worker 随之终止，回退自行车赛道并提示。传给场景的 `id` 是宿主生成的不透明代号（`a0`、`a1`…），不含会话 ID、标题或路径。
 
-与预览器的差异：预览器直接在页面里执行模块，画布上下文是真实的；沙箱里画布是 Worker 内的离屏画布，上下文是一个转发对象（方法照常调用，属性读写作用于当前画布）。通过预览器检查的插件无需修改即可在沙箱运行，星环示例已这样验证。
+与预览器的差异：预览器直接在页面里执行模块，画布上下文是真实的；沙箱里画布是 Worker 内的离屏画布，上下文是一个转发对象（方法照常调用，属性读写作用于当前画布）。请在沙箱中复核预览效果。内置星环使用 Three.js 和 WebGL 2，不能作为 v1 外部插件安装。
 
 桌面端注意：`apps/desktop/tauri.conf.json` 的策略需要含 `worker-src blob:`，否则沙箱无法创建 Worker，外部场景会提示无法运行并回退（不会出错）。沙箱自述中的 `tauri=false` 目前只在 Chromium 验证过，见下面的验证现状。
 
@@ -120,7 +120,7 @@ export default createScene
 
 ```js
 const { check, load } = await import('./spec.mjs')
-const { manifest, create } = await load('orbit')
+const { manifest, create } = await load('pulse')
 check(manifest, () => ({ ...create(), render() {} }))
 ```
 
@@ -164,4 +164,4 @@ cd ../../packages/runtime && GINNO_E2E_RUNTIME=source GINNO_E2E_STRICT=1 \
 
 ### 给 AI 的开发任务模板
 
-> 复制 orbit 为一个新目录，按本 README 的 v1 协议制作原创场景。仅提交 manifest.json 和 scene.mjs。使用原生 Canvas 2D，模拟时间只来自 dt，按 id 保存角色位置，每帧上报所有角色。支持五种状态、空列表、选中、缩放和暂停。运行预览契约检查并逐项报告手测结果，标明未验证项。不要改宿主或自动安装。
+> 复制 pulse 为一个新目录，按本 README 的 v1 协议制作原创场景。仅提交 manifest.json 和 scene.mjs。使用原生 Canvas 2D，模拟时间只来自 dt，按 id 保存角色位置，每帧上报所有角色。支持五种状态、空列表、选中、缩放和暂停。运行预览契约检查并逐项报告手测结果，标明未验证项。不要改宿主或自动安装。

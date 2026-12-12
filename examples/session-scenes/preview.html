@@ -21,7 +21,7 @@ const $ = s => document.querySelector(s)
 const stage = $('main'), canvas = $('canvas'), ctx = canvas.getContext('2d')
 const count = $('#count'), pause = $('#pause'), status = $('output')
 try {
-  const { manifest, create } = await load(new URLSearchParams(location.search).get('scene') ?? 'orbit')
+  const { manifest, create } = await load(new URLSearchParams(location.search).get('scene') ?? 'pulse')
   check(manifest, create)
   $('h1').textContent = manifest.name
   count.max = manifest.maxActors

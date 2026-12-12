@@ -184,6 +184,7 @@
       "untitled": "未命名会话",
       "stale": "暂时无法更新会话状态",
       "scene": "动画场景",
+      "orbitUnavailable": "星环需要 WebGL 2。你仍可从列表打开会话。",
       "externalTrack": "外部场景",
       "sceneFailed": "这个场景无法运行，已切回自行车赛道。",
       "scenes": {

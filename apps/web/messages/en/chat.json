@@ -184,6 +184,7 @@
       "untitled": "Untitled session",
       "stale": "Live status unavailable",
       "scene": "Animation scene",
+      "orbitUnavailable": "Orbit requires WebGL 2. You can still open sessions from the list.",
       "externalTrack": "External scene",
       "sceneFailed": "This scene could not run, so we switched back to the cycling track.",
       "scenes": {
