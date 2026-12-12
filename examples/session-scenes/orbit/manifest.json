@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "orbit",
+  "name": "星环",
+  "version": "1.0.0",
+  "renderer": "canvas2d",
+  "entry": "scene.mjs",
+  "maxActors": 18
+}
