@@ -59,6 +59,7 @@ from contextlib import AsyncExitStack
 
 from ....tools.ask_tools import reset_ask_budget
 from .. import engine as eng
+from .... import model_timing
 from ....checkpointer import CODE_MODE_TURN_KEY
 from ..outcome import TurnOutcome
 from . import closeout
@@ -465,6 +466,9 @@ async def stream_graph_staged(
                     # non-streamed AIMessage reports "ai" — allow both.
                     if getattr(chunk, "type", None) not in ("ai", "AIMessageChunk"):
                         continue
+                    model_timing.note_first_chunk(
+                        ctx.session_id, has_payload=model_timing.chunk_has_payload(chunk),
+                    )
                     await handle_messages_text(ctx, chunk)
                     await handle_messages_tool_chunks(ctx, chunk)
                 elif mode == "custom":

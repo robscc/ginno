@@ -33,6 +33,11 @@ from .usage import cache_hit_ratio
 _log = logging.getLogger("ginno.usage")
 
 RETENTION_DAYS = 90
+
+# Latency-breakdown keys a record may carry (see model_timing for semantics).
+TIMING_FIELDS = (
+    "attempts", "wait_ms", "total_ms", "ttfb_ms", "first_token_ms", "stream_ms", "gap_ms", "tool_ms",
+)
 _GRID_BINS = 12          # 24h / 2h 一桶，点格图的固定行数（设计 §2）
 _GRID_DEFAULT_DAYS = 30  # 与 /api/usage/overview 的默认窗口一致
 _FILE_PREFIX = "requests-"
@@ -110,9 +115,17 @@ def record(
     ok: bool = True,
     error: str | None = None,
     ts: float | None = None,
+    timing: dict | None = None,
 ) -> None:
     """Append one LLM-call record. Token fields must already be normalized
-    (whole-prompt input; see usage.py). Never raises."""
+    (whole-prompt input; see usage.py). Never raises.
+
+    ``timing`` is the optional latency breakdown of a chat-path call
+    (``model_timing.TIMING_FIELDS``); only integer values of those keys are
+    copied, so a stray or malformed entry cannot grow the record schema.
+    ``cache_hit`` is derived from the cache counters so the log can be
+    filtered without token arithmetic.
+    """
     try:
         ts = float(ts if ts is not None else time.time())
         entry = {
@@ -132,7 +145,12 @@ def record(
             "latency_ms": latency_ms,
             "ok": bool(ok),
             "error": (error or None) if not ok else None,
+            "cache_hit": bool(ok) and cache_read_tokens > 0,
         }
+        for field in TIMING_FIELDS:
+            value = (timing or {}).get(field)
+            if type(value) is int:
+                entry[field] = value
         day = _date_str(ts)
         paths.usage_dir().mkdir(parents=True, exist_ok=True)
         with open(_day_path(day), "a", encoding="utf-8") as f:

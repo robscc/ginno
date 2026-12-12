@@ -27,6 +27,7 @@ E1 ask_budget token reset（编排器内联登记，run.py）            121-126
 from __future__ import annotations
 
 from .. import engine as eng
+from .... import model_timing
 from ..outcome import TurnOutcome
 from .ctx import StreamTurnCtx
 
@@ -383,6 +384,10 @@ async def _release_turn_registration(ctx: StreamTurnCtx) -> None:
     # reconcile below must not spawn result-redelivery wakes ahead of the
     # stopped finalize on such a turn.
     _user_stopped = ctx.stop_evt.is_set()
+    # Latency side channel (observation only, not a registry write): a turn
+    # segment ends here whether it completed or parked, and the next segment
+    # must not bill the time in between as inter-step overhead.
+    model_timing.clear(ctx.session_id)
     if not ctx.saw_interrupt:
         eng._RUNNING_TURNS.pop(ctx.session_id, None)
         eng._RUNNING_TURNS_AT.pop(ctx.session_id, None)

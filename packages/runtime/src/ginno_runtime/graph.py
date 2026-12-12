@@ -29,6 +29,7 @@ from langgraph.types import Command, interrupt
 
 from . import agents as agents_reg
 from . import jsonx, settings_store, tool_disclosure as disclosure
+from . import model_timing
 from .permission.evaluate import evaluate_tool_call
 from .checkpointer import FileCheckpointer
 from .code_mode import contract as cm
@@ -231,7 +232,27 @@ def _emit_llm_event(kind, req_id, attempt, meta, *, t0=None, result=None, exc=No
         pass
 
 
-async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None):
+async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None, timing_key=None):
+    """Invoke with rate-limit / stream-stall back-off (see the inner function).
+
+    ``timing_key`` (a session id) turns on the latency side channel
+    (``model_timing``): one entry per logical request, dropped when the whole
+    request fails because no AIMessage will pair with it. Without a key the
+    call is passed straight through — no state, no cost.
+    """
+    if not timing_key:
+        return await _ainvoke_rate_limited_inner(bound, msgs, turn_service_tier=turn_service_tier)
+    model_timing.begin(timing_key)
+    try:
+        return await _ainvoke_rate_limited_inner(
+            bound, msgs, turn_service_tier=turn_service_tier, timing_key=timing_key,
+        )
+    except BaseException:
+        model_timing.abandon(timing_key)
+        raise
+
+
+async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, timing_key=None):
     waited = 0
     stalled = 0
     _instinct_retry: dict | None = None  # instincts L1：记录退避形态，成功后捕获
@@ -250,9 +271,13 @@ async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None):
     while True:
         _obs_attempt += 1
         _obs_t0 = time.monotonic()
+        if timing_key:
+            model_timing.attempt_start(timing_key)
         _emit_llm_event("request", _obs_req_id, _obs_attempt, _obs_meta)
         try:
             result = await bound.ainvoke(msgs, **request_options(bound, turn_service_tier))
+            if timing_key:
+                model_timing.attempt_end(timing_key)
             stamp_model_origin(bound, result)
             _emit_llm_event(
                 "response", _obs_req_id, _obs_attempt, _obs_meta,
@@ -303,6 +328,8 @@ async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None):
                     "stream_stall_retry wait=%.0fs attempt=%d/%d err=%.200s",
                     delay, stalled, _STREAM_STALL_MAX_RETRIES, exc,
                 )
+                if timing_key:
+                    model_timing.add_wait(timing_key, delay)
                 await asyncio.sleep(delay)
                 continue
             if waited >= _RATE_LIMIT_MAX_WAITS or not _is_rate_limit_error(exc):
@@ -334,6 +361,8 @@ async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None):
                     )
             except Exception:  # noqa: BLE001 — 透传失败不影响退避本身
                 pass
+            if timing_key:
+                model_timing.add_wait(timing_key, delay)
             await asyncio.sleep(delay)
 _EMPTY_REPLY_NUDGE = (
     "[system] Your last reply was degenerate — it carried reasoning but no "
@@ -626,7 +655,9 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         async def invoke(tail):
             nonlocal deferred
             try:
-                return await _ainvoke_rate_limited(bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier)
+                return await _ainvoke_rate_limited(
+                    bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier, timing_key=sid,
+                )
             except Exception as exc:
                 if not pilot or deferred or not entries or not disclosure.explicit_context_limit(exc):
                     raise
@@ -634,7 +665,9 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
                 # never the earlier tools or the entire turn.
                 deferred = True
                 prepare_request()
-                return await _ainvoke_rate_limited(bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier)
+                return await _ainvoke_rate_limited(
+                    bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier, timing_key=sid,
+                )
 
         prepare_request()
         response = await invoke([])
