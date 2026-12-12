@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 import time
 
@@ -279,6 +280,22 @@ class TestRealSockets:
         assert "error" not in out, out.get("error")
         assert not sock.exists()
         assert service.control("GET", "/control/status") is None  # no listener: callers fall back to inline
+
+    def test_binding_hands_over_a_live_socket_and_a_taken_port_is_a_clear_error(self):
+        listen = service.bind_listener("127.0.0.1", 0)
+        try:
+            host, port = listen.getsockname()
+            assert host == "127.0.0.1" and port > 0
+            with socket.create_connection(("127.0.0.1", port), timeout=2):  # it is already listening
+                pass
+            with pytest.raises(SyncError, match="PORT_IN_USE"):
+                service.bind_listener("127.0.0.1", port)  # nobody has to "find" it: it is simply taken
+        finally:
+            listen.close()
+        # An address this machine does not own is reported the same clear way
+        # (every bind failure is PORT_IN_USE with the OS reason in the detail).
+        with pytest.raises(SyncError, match="PORT_IN_USE"):
+            service.bind_listener("203.0.113.250", 0)
 
     def test_unsafe_bind_is_refused_before_any_socket(self, world, monkeypatch):
         for ip in ("0.0.0.0", "::", ""):
