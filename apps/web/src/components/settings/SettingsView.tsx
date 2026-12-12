@@ -23,6 +23,7 @@ import { PermissionsSettings } from "./PermissionsSettings";
 import { HooksSettings } from "./HooksSettings";
 import { EnvVarsSettings } from "./EnvVarsSettings";
 import { SessionFilesSettings } from "./SessionFilesSettings";
+import { DeviceSyncSettings } from "./DeviceSyncSettings";
 import { UsageSettings } from "./UsageSettings";
 import { SynthesisQualitySettings } from "./SynthesisQualitySettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
@@ -65,6 +66,8 @@ function TabPanel({ tab }: { tab: string }) {
       return <UsageSettings />;
     case "session-files":
       return <SessionFilesSettings />;
+    case "devices":
+      return <DeviceSyncSettings />;
     case "synthesis-quality":
       return <SynthesisQualitySettings />;
     default:

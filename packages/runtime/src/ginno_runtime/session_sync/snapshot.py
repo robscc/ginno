@@ -15,6 +15,7 @@ import hashlib
 import json
 import time
 import uuid
+from functools import lru_cache as _lru_cache
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -127,7 +128,8 @@ async def build_snapshot(slug: str, session_id: str, *, source_device: str) -> d
         "format": FORMAT,
         "sync_id": str(uuid.uuid4()),
         "source": {"device": source_device, "session": session_id, "project": slug,
-                   "exported_at": int(time.time()), "revision": len(turn_records)},
+                   "exported_at": int(time.time()), "revision": len(turn_records),
+                   "device_id": _device_id(str(paths.home()))},
         "session": {
             "title": _title(slug, session_id),
             "agent_id": _meta_field(slug, session_id, "agent_id"),
@@ -313,16 +315,106 @@ def resolve_model(manifest: dict) -> tuple[str | None, str | None, dict]:
     }
 
 
-async def import_snapshot(slug: str, manifest: dict, *, from_device: str) -> dict:
+def _fingerprint(rec: dict) -> tuple:
+    """What makes two messages "the same" across devices: type, text and the
+    tool calls by name/args. Ids and tool_call ids are re-minted per export."""
+    text = "".join(p["text"] for p in rec.get("content") or [])
+    if rec.get("type") == "ai":
+        calls = tuple((tc["name"], canonical(tc["args"])) for tc in rec.get("tool_calls") or [])
+        return ("ai", text, calls)
+    return (rec.get("type"), text)
+
+
+def _local_fingerprint(m: Any) -> tuple:
+    text = _text_parts(getattr(m, "content", None))[0]
+    joined = "".join(p["text"] for p in text)
+    if getattr(m, "type", "") == "ai":
+        calls = tuple((str(tc.get("name") or ""), canonical(tc.get("args") or {}))
+                      for tc in getattr(m, "tool_calls", None) or [])
+        return ("ai", joined, calls)
+    return (getattr(m, "type", ""), joined)
+
+
+async def _append_to_copy(slug: str, sid: str, manifest: dict, synced: int) -> dict | None:
+    """Bring an existing copy up to date with a newer snapshot of its source.
+
+    Only appends. The snapshot must START with the ``synced`` messages the
+    copy received last time; what either side said after that is not compared
+    (a copy is an independent conversation, so the two histories legitimately
+    diverge). When that common part no longer matches — compaction, an edit, a
+    rewritten history — nothing is touched and the caller makes a new copy
+    rather than guessing how two diverged histories relate.
+    """
+    from ..checkpointer import FileCheckpointer
+
+    tup = await FileCheckpointer(slug).aget_tuple({"configurable": {"thread_id": sid}})
+    local = (tup.checkpoint.get("channel_values") or {}).get("messages") or [] if tup else []
+    local_fp = [_local_fingerprint(m) for m in local if getattr(m, "type", "") in ("human", "ai", "tool")]
+    incoming = [_fingerprint(r) for r in manifest["messages"]]
+    if synced < 1 or len(local_fp) < synced or len(incoming) < synced or incoming[:synced] != local_fp[:synced]:
+        return None
+    new_records = manifest["messages"][synced:]
+    if not new_records:
+        return {"messages": 0, "turns": 0}
+    # Never land on a dangling tool call: the tail of the incoming history may
+    # belong to a turn still running on the source device.
+    healing = [dict(r) for r in new_records]
+    _heal_dangling(healing)
+    session = _session_of(sid)
+    if (session or {}).get("graph") is None:
+        return None
+    await session["graph"].aupdate_state(
+        {"configurable": {"thread_id": sid, "project_slug": slug,
+                          "agent_id": session.get("agent_id")}},
+        {"messages": [_to_message(r) for r in healing]},
+        as_node="agent",
+    )
+    _write_turns(slug, sid, manifest.get("turns") or [])
+    return {"messages": len(healing), "turns": len(manifest.get("turns") or [])}
+
+
+def find_copy(slug: str, source_device_id: str, source_session: str) -> dict | None:
+    """The local session that is a copy of (device, session), if this device
+    imported one. Latest import wins when there are several."""
+    from ..session_meta import _session_meta_list
+
+    hits = []
+    for m in _session_meta_list(slug):
+        imp = m.get("sync_import")
+        if (isinstance(imp, dict) and imp.get("from_device_id") == source_device_id
+                and imp.get("source_session") == source_session):
+            hits.append(m)
+    return max(hits, key=lambda m: m.get("created_at") or 0) if hits else None
+
+
+async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
+                          from_device_id: str = "", mode: str = "copy", content_id: str = "") -> dict:
     """Create a NEW local session from a verified snapshot and seed its history.
 
-    Returns the public result: the new session id, what was imported, and how
-    the model was resolved on this device.
+    ``mode="follow"`` first looks for an earlier copy of the same source
+    session on this device and brings THAT up to date instead of adding another
+    one; it falls back to a new copy when there is none or the histories no
+    longer line up. Returns the public result: the session id, what changed,
+    and how the model was resolved on this device.
     """
     from ..api.sessions.crud import CreateSessionRequest, _create_session
     from ..session_meta import _session_meta_patch
 
     src, info = manifest["source"], manifest["session"]
+    existing = find_copy(slug, from_device_id, str(src.get("session") or "")) if mode == "follow" else None
+    if existing:
+        synced = int(((existing.get("sync_import") or {}).get("messages")) or 0)
+        applied = await _append_to_copy(slug, str(existing["id"]), manifest, synced)
+        if applied is not None:
+            _session_meta_patch(slug, str(existing["id"]), {
+                "sync_import": {**(existing.get("sync_import") or {}),
+                                "content_id": content_id,
+                                "messages": len(manifest["messages"]), "updated_at": int(time.time())},
+            })
+            return {"ok": True, "session_id": existing["id"], "title": existing.get("title"),
+                    "updated": True, "messages": applied["messages"], "turns": applied["turns"],
+                    "dropped": {}, "model": {"matched": None, "unchanged": True}}
+
     provider, model, model_report = resolve_model(manifest)
     meta = await _create_session(CreateSessionRequest(
         project_slug=slug,
@@ -351,8 +443,10 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str) -> dic
     _session_meta_patch(slug, sid, {
         "sync_import": {
             "from_device": from_device,
+            "from_device_id": from_device_id,
             "sync_id": str(src.get("sync_id") or ""),
             "source_session": str(src.get("session") or ""),
+            "content_id": content_id,
             "exported_at": src.get("exported_at"),
             "messages": len(messages),
             # The first device's binding, carried onward by every re-export.
@@ -360,11 +454,19 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str) -> dic
         },
     })
     return {
-        "ok": True, "session_id": sid, "title": meta.get("title"),
+        "ok": True, "session_id": sid, "title": meta.get("title"), "updated": False,
         "messages": len(messages), "turns": len(manifest.get("turns") or []),
         "dropped": dict(manifest.get("dropped") or {}),
         "model": model_report,
     }
+
+
+@_lru_cache(maxsize=8)
+def _device_id(home: str = "") -> str:
+    """This device's id for the home in effect right now (cached per home)."""
+    from .identity import load_identity
+
+    return load_identity().device_id
 
 
 def _session_of(sid: str):

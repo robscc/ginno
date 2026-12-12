@@ -13,9 +13,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import re
 import logging
 import os
+import signal
 import ssl
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -29,7 +32,8 @@ from pydantic import BaseModel
 
 from . import snapshot as snap
 from .identity import (Identity, body_hash, device_id_of, fingerprint_of, make_invite,
-                       parse_invite, signed_text, ssl_pair, verify_signature, write_trust_bundle)
+                       parse_invite, signed_text, ssl_pair, tailscale_ipv4, verify_signature,
+                       write_trust_bundle)
 from .store import Store
 
 _log = logging.getLogger("ginno.session_sync")
@@ -58,10 +62,12 @@ class PairRequest(BaseModel):
 class ImportRequest(BaseModel):
     payload: dict
     from_device: str = "unknown"
+    mode: str = "copy"
 
 
 class ExportRequest(BaseModel):
     session_id: str
+    follow: bool = False  # the receiver updates its earlier copy instead of adding one
 
 
 class SyncError(Exception):
@@ -193,13 +199,20 @@ def _project_for(manifest: dict) -> str:
     return slug if (paths.home() / "projects" / slug).is_dir() else "default"
 
 
-async def _import(state: State, payload: dict, from_device: str) -> dict:
+async def _import(state: State, payload: dict, from_device: str, *, from_device_id: str = "",
+                  mode: str | None = None) -> dict:
     try:
         manifest = snap.verify(payload)
     except snap.SnapshotError as exc:
         raise SyncError(422, "BAD_SNAPSHOT", str(exc)) from exc
+    mode = mode or ("follow" if payload.get("mode") == "follow" else "copy")
+    # A file import names no sender: the snapshot's own source device identifies
+    # which earlier copy (if any) a follow should update.
+    from_device_id = from_device_id or str((manifest.get("source") or {}).get("device_id") or "")
     try:
-        return await snap.import_snapshot(_project_for(manifest), manifest, from_device=from_device)
+        return await snap.import_snapshot(
+            _project_for(manifest), manifest, from_device=from_device,
+            from_device_id=from_device_id, mode=mode, content_id=str(payload.get("content_id") or ""))
     except snap.SnapshotError as exc:
         raise SyncError(422, "IMPORT_FAILED", str(exc)) from exc
 
@@ -250,7 +263,7 @@ def build_sync_app(state: State) -> FastAPI:
             title=str(manifest["session"].get("title") or "同步的会话"), payload=payload)
         if row["state"] == "pending" and state.store.get("auto_accept", False):
             try:
-                result = await _import(state, payload, peer["name"])
+                result = await _import(state, payload, peer["name"], from_device_id=peer["device_id"])
                 row = state.store.set_offer_state(offer_id, "accepted", result) or row
             except SyncError as exc:
                 row = state.store.set_offer_state(offer_id, "rejected", {"error": exc.code, "detail": exc.detail}) or row
@@ -306,7 +319,8 @@ async def accept_offer(state: State, offer_id: str) -> dict:
         return {"ok": True, "state": row["state"],
                 "result": json_loads(row["result"]) if row["result"] else None}
     try:
-        result = await _import(state, json_loads(row["payload"]), row["from_name"])
+        result = await _import(state, json_loads(row["payload"]), row["from_name"],
+                               from_device_id=row["from_device"])
     except SyncError as exc:
         state.store.set_offer_state(offer_id, "rejected", {"error": exc.code, "detail": exc.detail})
         raise
@@ -349,11 +363,13 @@ def build_control_app(state: State) -> FastAPI:
 
     @app.post("/control/import")
     async def do_import(req: Annotated[ImportRequest, Body()]):
-        return {"ok": True, "result": await _import(state, req.payload, req.from_device)}
+        return {"ok": True, "result": await _import(state, req.payload, req.from_device, mode=req.mode)}
 
     @app.post("/control/export")
     async def do_export(req: Annotated[ExportRequest, Body()]):
         payload = await _snapshot_for(state, req.session_id)
+        if req.follow:
+            payload["mode"] = "follow"
         return {"ok": True, "payload": payload}
 
     @app.post("/control/auto-accept")
@@ -376,6 +392,30 @@ def json_loads(text: str | bytes):
     import json
 
     return json.loads(text)
+
+
+async def run_sync_node(ip: str | None = None, port: int = PORT) -> int:
+    """``ginno node --sync-only``: run the listener in THIS process until
+    SIGTERM/SIGINT. Returns a process exit code."""
+    ip = ip or os.environ.get("GINNO_SYNC_BIND_IP") or tailscale_ipv4()
+    if not ip:
+        print("ginno sync: 没有找到 Tailscale 地址（确认已登录，或设置 GINNO_SYNC_BIND_IP）", file=sys.stderr)
+        return 2
+    try:
+        listener = Listener(State(), ip, int(os.environ.get("GINNO_SYNC_PORT") or port))
+    except SyncError as exc:
+        print(f"ginno sync: {exc.code} {exc.detail}".strip(), file=sys.stderr)
+        return 2
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:  # pragma: no cover
+            pass
+    print(f"ginno sync: 监听 {ip}:{listener.port}", flush=True)
+    await listener.run(stop)
+    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -652,11 +692,84 @@ def create_invite(state: State, ip: str, *, port: int = PAIR_PORT, ttl_s: int = 
     return make_invite(state.identity, ip, port, ttl_s=ttl_s, main_port=main_port)
 
 
+SIDECAR = "http://127.0.0.1:8787"
+
+
+def sidecar_alive(timeout: float = 1.0) -> bool:
+    """Is the desktop app's runtime up on this machine (owning the same data)?"""
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout) as c:
+            return c.get(f"{SIDECAR}/api/health").status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def home_tag() -> str:
+    """Short, non-reversible id of the data dir this process manages."""
+    from .. import paths
+
+    return hashlib.sha256(os.fsencode(paths.home())).hexdigest()[:16]
+
+
+def _sidecar_owns_this_home() -> bool:
+    """True only when a desktop runtime is up, speaks /api/sync, AND manages
+    the same data dir as this process. Anything else — an older build without
+    the endpoint, another Ginno home, a connection error — is a plain "no":
+    local operations then run in-process rather than touching a runtime that
+    may hold somebody else's data."""
+    try:
+        with httpx.Client(base_url=SIDECAR, trust_env=False, timeout=1.5) as c:
+            resp = c.get("/api/sync/status")
+    except httpx.HTTPError:
+        return False
+    data = _safe_json(resp)
+    return resp.status_code == 200 and data.get("home_tag") == home_tag()
+
+
+def _control_via_sidecar(method: str, path: str, payload: dict | None) -> dict | None:
+    """The desktop runtime embeds the sync service: the same local operations
+    are served on /api/sync, so the CLI never becomes a second writer."""
+    if not _sidecar_owns_this_home():
+        return None
+    table = {
+        ("GET", "/control/status"): ("GET", "/api/sync/status", False),
+        ("GET", "/control/inbox"): ("GET", "/api/sync/inbox", False),
+        ("POST", "/control/auto-accept"): ("POST", "/api/sync/auto-accept", True),
+        ("POST", "/control/unpair"): ("POST", "/api/sync/unpair", True),
+        ("POST", "/control/import"): ("POST", "/api/sync/import", True),
+        ("POST", "/control/export"): ("POST", "/api/sync/export", True),
+    }
+    target = table.get((method, path))
+    if target is None:
+        m = re.fullmatch(r"/control/inbox/([A-Za-z0-9]+)/(accept|reject)", path)
+        if not m:
+            return None
+        target = ("POST", f"/api/sync/inbox/{m.group(1)}/{m.group(2)}", False)
+    verb, route, takes_body = target
+    try:
+        with httpx.Client(base_url=SIDECAR, trust_env=False, timeout=900.0) as c:
+            resp = c.request(verb, route, json=payload if takes_body else None)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code >= 400:
+        data = _safe_json(resp)
+        detail = data.get("detail") if isinstance(data.get("detail"), dict) else data
+        raise SyncError(resp.status_code,
+                        str((detail or {}).get("code") or (detail or {}).get("error") or "CONTROL_ERROR"),
+                        str((detail or {}).get("detail") or ""))
+    data = resp.json()
+    if route == "/api/sync/status":
+        data["via_sidecar"] = True
+    return data
+
+
 def control(method: str, path: str, payload: dict | None = None, timeout: float = 600.0) -> dict | None:
-    """Talk to a running listener's local control socket; None when there is none."""
+    """Local operations of the sync service, wherever it runs: the standalone
+    listener's control socket, else the desktop runtime's /api/sync. None when
+    neither is there (the caller then runs in-process)."""
     sock = control_socket_path()
     if not sock.exists():
-        return None
+        return _control_via_sidecar(method, path, payload)
     try:
         # A Unix socket has no host: any base_url works, the transport ignores it.
         with httpx.Client(transport=httpx.HTTPTransport(uds=str(sock)), base_url="http://ginno-sync",
@@ -668,4 +781,4 @@ def control(method: str, path: str, payload: dict | None = None, timeout: float 
                                 str(data.get("detail") or ""))
             return data
     except httpx.HTTPError:
-        return None
+        return _control_via_sidecar(method, path, payload)

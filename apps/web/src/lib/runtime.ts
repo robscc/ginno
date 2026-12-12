@@ -26,3 +26,4 @@ export * from "./api/tasksOverview";
 export * from "./api/misc";
 export * from "./api/mcpApps";
 export * from "./api/settings";
+export * from "./api/sync";

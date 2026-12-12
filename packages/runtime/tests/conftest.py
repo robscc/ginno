@@ -473,3 +473,20 @@ __all__ = [
 def harvest_leaked_sidecars():
     yield
     _sidecar.stop_spawned_sidecars()
+
+
+@pytest.fixture
+def seeded_session(client, create_session, ws_conv, isolated_home, capsys):
+    """(slug, session_id) of a session with ONE completed turn, living in a
+    project that is NOT the default one (so project lookups are exercised)."""
+    from ginno_runtime.testing.fake_model import script
+
+    slug = "sync-api-project"
+    (isolated_home / "projects" / slug).mkdir(parents=True, exist_ok=True)
+
+    sid = create_session([script(text="记下了 API-MARKER-77")], slug=slug)
+    with ws_conv(sid) as conv:
+        conv.invoke("请记住 API-MARKER-77")
+        conv.recv_until("message.end", "error")
+    capsys.readouterr()
+    return slug, sid

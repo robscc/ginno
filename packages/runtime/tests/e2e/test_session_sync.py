@@ -183,6 +183,18 @@ class Device:
         assert rows, "the turn made no model request"
         return [row["messages"] for row in rows]
 
+    def meta(self, session_id: str) -> dict:
+        code = (
+            "import json,sys\n"
+            "from ginno_runtime.session_meta import _find_meta\n"
+            "f=_find_meta(sys.argv[1])\n"
+            "print(json.dumps({'slug':f[1],'import':f[0].get('sync_import')} if f else None,ensure_ascii=False))\n"
+        )
+        out = subprocess.run([sys.executable, "-c", code, session_id], capture_output=True, text=True,
+                             env=self.env(), timeout=120, cwd=self.cwd)
+        assert out.returncode == 0, out.stderr[-1500:]
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
     def history(self, session_id: str) -> dict:
         code = (
             "import asyncio,json,sys\n"
@@ -289,6 +301,65 @@ def test_pair_send_accept_continue_and_send_back(devices):
     assert len({sid_a, sid_b, sid_a2}) == 3
     _assert_context_reached_model(a.continue_turn(sid_a2, "暗号是什么？只回答暗号。"))
     assert len(a.data("sessions")["sessions"]) == 2
+
+
+def test_follow_brings_the_existing_copy_up_to_date(devices):
+    """The source went on after the copy was made. A follow send updates THAT
+    copy — same session on B, only the new messages appended — whether or not
+    B has said something in the meantime, and the copy then continues with
+    both sides' context."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    a.data("send", "--session", sid_a, "--to", b.data("status")["device"]["name"])
+    sid_b = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"]
+    before = b.history(sid_b)
+    first_import = b.meta(sid_b)
+    assert first_import["import"]["from_device_id"] == a.data("status")["device"]["device_id"], first_import
+
+    # A adds a turn; B has not seen it.
+    a.continue_turn(sid_a, "再记一个暗号 A2-MARKER-9931")
+    assert a.history(sid_a)[:2] == before[:2] and len(a.history(sid_a)) == len(before) + 2
+
+    # B talks in its own copy first (independent copy, so its history grows).
+    b.continue_turn(sid_b, "我在 B 这边先说一句。")
+    assert len(b.history(sid_b)) == len(before) + 2
+
+    a.data("send", "--session", sid_a, "--follow", "--to", b.data("status")["device"]["name"])
+    offer = b.data("inbox")["offers"][0]
+    assert offer["state"] == "pending"
+    result = b.data("accept", offer["offer_id"][:12])["result"]
+    assert result["updated"] is True and result["session_id"] == sid_b, result
+    assert result["messages"] == 2 and len(b.data("sessions")["sessions"]) == 1  # no second copy
+    texts = [m["text"] for m in b.history(sid_b)]
+    assert any("A2-MARKER-9931" in x for x in texts)
+    assert len(b.history(sid_b)) == len(before) + 4
+
+    # The copy now carries A's later turn into its own next request.
+    requests = b.continue_turn(sid_b, "刚才第二个暗号是什么？")
+    assert any("A2-MARKER-9931" in m["content"] for m in requests[0] if m["type"] == "human")
+
+    synced_now = b.meta(sid_b)["import"]["messages"]
+    # Nothing new on A: sending again is recognised as the SAME delivery
+    # (same content) and returns the first outcome — nothing is appended twice.
+    assert b.meta(sid_b)["import"]["messages"] == 4
+    a.data("send", "--session", sid_a, "--follow", "--to", b.data("status")["device"]["name"])
+    assert len(b.data("inbox")["offers"]) == 2  # the original copy + the one follow
+    assert b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"] == sid_b
+    assert len(b.history(sid_b)) == len(before) + 6  # + B's turn, + A's two, + B's turn after the follow
+
+
+def test_follow_falls_back_to_a_new_copy_when_the_receiver_never_had_one(devices):
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    a.data("send", "--session", sid_a, "--follow", "--to", b.data("status")["device"]["name"])
+    result = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    assert result["updated"] is False and result["messages"] == 2 and len(b.data("sessions")["sessions"]) == 1
 
 
 def test_pull_and_rejected_payloads(devices):

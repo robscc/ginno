@@ -141,3 +141,12 @@ ginno sync pair join          # B：粘贴邀请码
 ginno sync send --session <id> --to <设备名>   # A 发送
 ginno sync inbox && ginno sync accept <编号>    # B 接受
 ```
+
+源会话之后又聊了几轮，想让对方的副本跟上（不新建会话）：
+
+```bash
+ginno sync send --session <id> --follow --to <设备名>
+```
+
+装了桌面版的机器直接用 **设置 › 数据 › 设备与同步**；命令行检测到桌面版在管理同一个数据目录时
+会自动改为通过它操作。无桌面 Linux 常驻：`ginno node --sync-only`（systemd 示例见上面的设计文档）。

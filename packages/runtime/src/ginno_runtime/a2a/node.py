@@ -135,6 +135,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--tls-cert", default=None, metavar="P", help="TLS certificate PEM (with --tls-key)")
     p.add_argument("--tls-key", default=None, metavar="P", help="TLS private key PEM (with --tls-cert)")
+    p.add_argument(
+        "--sync-only",
+        action="store_true",
+        help="only run the cross-device session-sync listener (ginno sync), no A2A server",
+    )
     return p
 
 
@@ -419,6 +424,11 @@ async def run_node(cfg: NodeConfig, *, stop_event: asyncio.Event | None = None) 
 def cli_main(argv: list[str]) -> int:
     """``ginno node`` 入口（照 checkpoint_segment.cli_main 范式，由 cli.main 分流）。"""
     args = build_parser().parse_args(argv)
+    if args.sync_only:
+        from ..session_sync.service import run_sync_node
+
+        bind = args.listen.split(":")[0] if args.listen and ":" in args.listen else None
+        return asyncio.run(run_sync_node(bind))
     try:
         cfg = resolve_config(args)
     except ValueError as exc:

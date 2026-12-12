@@ -1,0 +1,148 @@
+/**
+ * 跨设备会话同步的客户端（/api/sync，桌面 runtime 内置；命令行 `ginno sync` 共用）。
+ *
+ * 契约见 packages/runtime/src/ginno_runtime/api/sync.py。对远端暴露的是另一套
+ * mTLS 监听，这里全部是本机 8787 上的接口。
+ */
+
+import { BASE, H, json } from "./core";
+
+export interface SyncDevice {
+  name: string;
+  device_id: string;
+  fingerprint?: string;
+}
+
+export interface SyncPeer {
+  device_id: string;
+  name: string;
+  ip: string;
+  port: number;
+}
+
+export interface SyncOffer {
+  offer_id: string;
+  from_device: string;
+  from_name: string;
+  title: string;
+  received_at: number;
+  state: "pending" | "accepted" | "rejected";
+  result?: SyncImportResult | null;
+}
+
+/** 导入时本机怎么定模型的。matched=null 表示沿用了已有会话的模型（跟进）。 */
+export interface SyncModelReport {
+  matched: boolean | null;
+  via?: "origin" | "last";
+  unchanged?: boolean;
+  source?: { provider?: string; model?: string };
+  local_default?: { provider?: string; model?: string; enabled?: boolean };
+}
+
+export interface SyncImportResult {
+  session_id: string;
+  messages: number;
+  updated: boolean;
+  model?: SyncModelReport;
+}
+
+export interface SyncPairing {
+  active: boolean;
+  code: string;
+  result?: SyncDevice | null;
+  error?: string | null;
+  expires_in_s: number;
+}
+
+export interface SyncStatus {
+  ok: boolean;
+  home_tag: string;
+  device: SyncDevice;
+  listening: boolean;
+  ip: string | null;
+  port: number | null;
+  tailscale_ip: string | null;
+  auto_start: boolean;
+  auto_accept: boolean;
+  peers: SyncPeer[];
+  inbox: { pending: number; total: number };
+  pairing: SyncPairing;
+  error?: string | null;
+}
+
+export interface SyncSessionRow {
+  id: string;
+  title: string;
+  project?: string;
+  updated_at?: number | null;
+}
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const r = await fetch(`${BASE}${path}`, { method: "POST", headers: H, body: JSON.stringify(body) });
+  const data = (await r.json()) as T & { ok?: boolean; error?: string; detail?: string };
+  if (!r.ok || data.ok === false) {
+    // 后端的错误统一成 {ok:false, error:<码>, detail:<说明>}；码给文案选 key，说明兜底。
+    const err = new Error(data.detail || data.error || `HTTP ${r.status}`) as Error & {
+      code?: string;
+    };
+    err.code = data.error || `HTTP_${r.status}`;
+    throw err;
+  }
+  return data;
+}
+
+export async function getSyncStatus(): Promise<SyncStatus> {
+  return json<SyncStatus>(`${BASE}/sync/status`, { headers: H });
+}
+
+export async function listSyncSessions(): Promise<SyncSessionRow[]> {
+  const r = await json<{ sessions?: SyncSessionRow[] }>(`${BASE}/sync/sessions`, { headers: H });
+  return r.sessions ?? [];
+}
+
+export async function listSyncInbox(): Promise<SyncOffer[]> {
+  const r = await json<{ offers?: SyncOffer[] }>(`${BASE}/sync/inbox`, { headers: H });
+  return r.offers ?? [];
+}
+
+export function setSyncListener(enabled: boolean) {
+  return post<{ ok: boolean; ip?: string; port?: number }>(`/sync/listener`, { enabled });
+}
+
+export function setSyncAutoAccept(enabled: boolean) {
+  return post<{ ok: boolean; auto_accept: boolean }>(`/sync/auto-accept`, { enabled });
+}
+
+export function acceptSyncOffer(offerId: string) {
+  return post<{ ok: boolean; state: string; result?: SyncImportResult | null }>(
+    `/sync/inbox/${encodeURIComponent(offerId)}/accept`,
+    {},
+  );
+}
+
+export function rejectSyncOffer(offerId: string) {
+  return post<{ ok: boolean; state: string }>(`/sync/inbox/${encodeURIComponent(offerId)}/reject`, {});
+}
+
+export function unpairSyncDevice(deviceId: string) {
+  return post<{ ok: boolean }>(`/sync/unpair`, { device_id: deviceId });
+}
+
+export function startSyncPairInvite() {
+  return post<{ ok: boolean; pairing: SyncPairing }>(`/sync/pair/invite`, {});
+}
+
+export function joinSyncPair(code: string) {
+  return post<{ ok: boolean; peer: SyncPeer }>(`/sync/pair/join`, { code });
+}
+
+export interface SyncSendResult {
+  ok: boolean;
+  offer_id: string;
+  state: "pending" | "accepted" | "rejected";
+  result?: SyncImportResult | null;
+}
+
+export function sendSyncSession(sessionId: string, to: string, follow: boolean) {
+  return post<SyncSendResult>(`/sync/send`, { session_id: sessionId, to, follow });
+}
