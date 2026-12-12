@@ -19,7 +19,12 @@
 .cover[data-scene="orbit"] :is(.coverStats, .coverDate) { color: #c2d1e5; }
 .cover[data-scene="orbit"] .thumbnail { right: 0; mask-image: linear-gradient(90deg, transparent, black 25%); }
 .stage[data-scene="orbit"] .marker { background: #09152ad9; border-color: #91b4d454; color: #eff6ff; border-radius: 14px; }
-.stage[data-scene="orbit"] .marker[aria-pressed="true"] { border-color: #abf7ff; box-shadow: 0 0 12px #53dbff77; }
+.stage[data-scene="orbit"] .marker[aria-pressed="true"] { border-color: #ffdda6; box-shadow: 0 0 12px #da984533; }
+.orbitView, .shipHint { position: absolute; left: 10px; border-radius: 16px; font-size: 12px; padding: 6px 10px; color: #ffe1b2; background: #0a1225de; }
+.orbitView { top: 10px; z-index: 100; border: 1px solid #aa8e63; }
+.shipHint { bottom: 10px; pointer-events: none; }
+.stage[data-view="ship"] canvas { cursor: grab; }
+.stage[data-view="ship"] canvas:active { cursor: grabbing; }
 .orbitNotice { position: absolute; inset: 25%; display: grid; place-content: center; text-align: center; }
 .cover:hover { border-color: #779373; }
 .cover:focus-visible, .dialog button:focus-visible, .dialog select:focus-visible {
