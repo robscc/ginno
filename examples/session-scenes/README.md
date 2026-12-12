@@ -1,6 +1,6 @@
 # Ginno 今日会话动画插件开发规范 v1 草案
 
-本目录是可独立运行的参考实现。当前桌面版只加载内置自行车赛道。外部目录发现、隔离加载、切换和回退属于待实现的宿主功能。本文中“必须”表示兼容 v1 的要求。
+本目录是可独立运行的参考实现。当前桌面版只加载内置场景（自行车赛道、星环），可在赛道弹窗右上角切换。外部目录发现、隔离加载、切换和回退属于待实现的宿主功能。本文中“必须”表示兼容 v1 的要求。
 
 ## 五分钟跑通
 
@@ -20,7 +20,7 @@ python3 -m http.server 8765 --bind 127.0.0.1
 | --- | --- | --- |
 | 仓库开发包 | `examples/session-scenes/` | 本指南、`preview.html`、`spec.mjs`、`orbit/` |
 | 自行车实现 | `apps/web/src/components/chat/race/` | 当前线上组件源码所在位置 |
-| 内置插件 | `apps/web/src/components/chat/session-scenes/plugins/<id>/` | 计划随前端构建注册，保留自行车 WebGL 与 2D 降级 |
+| 内置插件 | `apps/web/src/components/chat/race/scenes/` | 已接入：`registry.ts` 登记场景（舞台组件、单页容量、状态颜色、缩略图），现有自行车赛道与星环 `orbit` 为前两个；新增内置场景只需在此登记一项 |
 | 用户安装目录 | `$GINNO_HOME/scenes/<id>/` | 计划由 Runtime 使用 `paths.home() / "scenes"`，默认 `~/.ginno/scenes/<id>/`，跨项目共享 |
 
 开发时只复制 `orbit/`。分发时一个目录就是一个插件，顶层只有 `manifest.json` 和 `scene.mjs`。预览工具和测试文件留在开发目录。v1 外部插件限自包含 Canvas 2D 模块，使用程序绘图，第三方库须提前打成单文件并核对授权。独立资源包、外部 WebGL 和在线下载留待后续协议。内置场景可使用可信适配器接入同一份角色数据。

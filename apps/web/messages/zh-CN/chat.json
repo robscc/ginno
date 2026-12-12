@@ -180,6 +180,16 @@
       "rider": "{number} 号骑手，{title}，{status}",
       "untitled": "未命名会话",
       "stale": "暂时无法更新会话状态",
+      "scene": "动画场景",
+      "scenes": {
+        "cycling": {
+          "name": "自行车赛道"
+        },
+        "orbit": {
+          "name": "星环",
+          "track": "星环轨道"
+        }
+      },
       "close": "关闭会话赛道",
       "play": "继续动画",
       "pause": "暂停动画",
