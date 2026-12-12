@@ -6,9 +6,8 @@ import { useLocale, useTranslations } from "next-intl";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play, X } from "lucide-react";
 import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
 import type { SessionMeta } from "@/lib/types";
-import { RaceStage } from "./RaceStage";
-import { drawFlatTrack, resizeFlatCanvas } from "./raceFlat";
-import { lineUp, RIDERS_PER_PAGE, TRACK_COLORS } from "./raceTrack";
+import { resizeFlatCanvas } from "./raceFlat";
+import { BUILTIN_SCENES as scenes, DEFAULT_SCENE_ID, pageFor, readSceneId, rememberScene, resolveScene, type RaceSceneDef } from "./scenes/registry";
 import {
   allocateRaceNumbers, localRaceDay, numberRaceRiders, projectRace, raceStates,
   type RaceActivity, type RaceNumbers, type RaceRider, type RaceState,
@@ -80,25 +79,25 @@ function useRefreshRaceSessions(reloadSessions: () => Promise<void>) {
   }, [reloadSessions]);
 }
 
-function RaceThumbnail({ riders }: { riders: readonly RaceRider[] }) {
+function SceneThumbnail({ scene, riders }: { scene: RaceSceneDef; riders: readonly RaceRider[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const el = canvas.current!;
     const context = el.getContext("2d");
     if (!context) return;
-    const bikes = lineUp(riders.slice(0, RIDERS_PER_PAGE).map(({ session, state }) => ({ id: session.id, state })));
+    const entries = riders.slice(0, scene.maxActors).map(({ session, state }) => ({ id: session.id, state }));
     const draw = () => {
       const width = el.clientWidth;
       const height = el.clientHeight;
       if (!width || !height) return;
       resizeFlatCanvas(el, width, height);
-      drawFlatTrack(context, width, height, bikes);
+      scene.drawThumbnail(context, width, height, entries);
     };
     const observer = new ResizeObserver(draw);
     observer.observe(el);
     draw();
     return () => observer.disconnect();
-  }, [riders]);
+  }, [scene, riders]);
   return <canvas ref={canvas} className={styles.thumbnail} aria-hidden="true" />;
 }
 
@@ -113,6 +112,8 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
   const day = useRaceDay();
   const [remembered, setRemembered] = useState(readNumbers);
   const [expanded, setExpanded] = useState(false);
+  const [sceneId, setSceneId] = useState(readSceneId);
+  const scene = resolveScene(sceneId);
   const trigger = useRef<HTMLButtonElement>(null);
   const { runningIds, waitingMap, compactingIds, blockedGoalIds, activityStatus } = activity;
   const rows = useMemo(() => projectRace(sessions, { runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus }, day),
@@ -142,31 +143,34 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
           <span className={styles.coverStats}>
             <span data-testid="session-race-total">{t("total", { count: riders.length })}</span>
             {raceStates.map(state => counts[state] ? (
-              <span key={state} className={styles.coverCount} style={{ "--rider-color": TRACK_COLORS[state] } as CSSProperties}>
+              <span key={state} className={styles.coverCount} style={{ "--rider-color": scene.colors[state] } as CSSProperties}>
                 {t("statusCount", { count: counts[state], status: t(`state.${state}`) })}
               </span>
             ) : null)}
           </span>
           {activityStatus === "stale" && <span className={styles.stale}>{t("stale")}</span>}
         </span>
-        <RaceThumbnail riders={riders} />
+        <SceneThumbnail scene={scene} riders={riders} />
         <span className={styles.coverAction} aria-hidden="true"><ArrowUpRight size={16} /></span>
       </button>
       {expanded && trigger.current && (
         <RaceDialog riders={riders} date={date} activityStatus={activityStatus} trigger={trigger.current}
-          onClose={() => setExpanded(false)} onOpen={onOpen} />
+          onClose={() => setExpanded(false)} onOpen={onOpen} scene={scene}
+          onSceneChange={id => { setSceneId(id); rememberScene(id); }} />
       )}
     </>
   );
 }
 
-function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: {
+function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, scene, onSceneChange }: {
   riders: readonly RaceRider[];
   date: string;
   activityStatus: RaceActivity["activityStatus"];
   trigger: HTMLButtonElement;
   onClose: () => void;
   onOpen: OpenSession;
+  scene: RaceSceneDef;
+  onSceneChange: (id: string) => void;
 }) {
   const t = useTranslations("chat.race");
   const locale = useLocale();
@@ -188,9 +192,9 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: 
   const [closing, setClosing] = useState(false);
   const closingRef = useRef<{ timer: number; el: HTMLDialogElement; done: () => void } | null>(null);
   const filtered = useMemo(() => riders.filter(rider => filter === "all" || rider.state === filter), [riders, filter]);
-  const pages = Math.max(1, Math.ceil(filtered.length / RIDERS_PER_PAGE));
+  const pages = Math.max(1, Math.ceil(filtered.length / scene.maxActors));
   const currentPage = Math.min(page, pages - 1);
-  const visible = useMemo(() => filtered.slice(currentPage * RIDERS_PER_PAGE, (currentPage + 1) * RIDERS_PER_PAGE), [filtered, currentPage]);
+  const visible = useMemo(() => filtered.slice(currentPage * scene.maxActors, (currentPage + 1) * scene.maxActors), [filtered, currentPage, scene.maxActors]);
   const selected = visible.find(rider => rider.session.id === selection) ?? visible[0];
   const hasMotion = visible.some(rider => rider.state === "running") && activityStatus === "ready";
 
@@ -282,12 +286,21 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: 
       onCancel={event => { event.preventDefault(); closeWithMotion(); }}>
       <div className={styles.dialogHeader}>
         <div><h2 id={titleId}>{t("title")}</h2><p>{date} · {t("total", { count: riders.length })}</p></div>
+        {/* The scene switch keeps the filter, pause state and selection; the page follows the selection. */}
+        <select className={styles.scenePicker} aria-label={t("scene")} data-testid="session-race-scene" value={scene.id} disabled={opening}
+          onChange={event => {
+            const next = resolveScene(event.target.value);
+            onSceneChange(next.id);
+            setPage(pageFor(filtered, next.maxActors, selection ?? selected?.session.id, currentPage));
+          }}>
+          {scenes.map(option => <option key={option.id} value={option.id}>{t(option.nameKey)}</option>)}
+        </select>
         <button ref={close} type="button" className={styles.iconButton} aria-label={t("close")} onClick={closeWithMotion}><X size={20} /></button>
       </div>
       {activityStatus === "stale" && <p className={styles.dialogStale} role="status">{t("stale")}</p>}
       <div className={styles.dialogGrid}>
-        <section className={styles.trackPane} aria-label={t("track")}>
-          <RaceStage riders={visible} selected={selected?.session.id} animate={!paused && hasMotion} onSelect={selectRider} />
+        <section className={styles.trackPane} aria-label={t(scene.trackKey)}>
+          <scene.Stage key={scene.id} riders={visible} selected={selected?.session.id} animate={!paused && hasMotion} onSelect={selectRider} />
           {hasMotion && (
             <button type="button" className={styles.motionButton} onClick={() => setPaused(value => !value)}>
               {paused ? <Play size={13} /> : <Pause size={13} />}{t(paused ? "play" : "pause")}
@@ -309,7 +322,7 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen }: 
               <li key={session.id} data-session-id={session.id}>
                 <button type="button" className={styles.listRow} disabled={opening} onClick={() => selectRider(session.id)}
                   data-testid="session-race-row" data-state={state} aria-pressed={selected?.session.id === session.id}
-                  style={{ "--rider-color": TRACK_COLORS[state] } as CSSProperties}>
+                  style={{ "--rider-color": scene.colors[state] } as CSSProperties}>
                   <span className={styles.number}>{String(number).padStart(2, "0")}</span>
                   <span className={styles.rowText}><strong title={session.title}>{session.title || t("untitled")}</strong>
                     <small>{t(`state.${state}`)}{session.type === "scheduled" ? ` · ${t("scheduled")}` : ""}</small></span>

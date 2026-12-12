@@ -77,6 +77,7 @@
 .marker[aria-pressed="true"]::before { background: #bbd5a3; }
 .motionButton { display: flex; align-items: center; gap: 5px; z-index: 100; position: absolute; top: 10px; right: 10px; padding: 5px 9px; border-radius: 16px; border: 1px solid #9cab8c; background: #f5f2de; color: #314637; font-size: 11px; }
 .motionButton:hover { background: #fffbed; }
+.scenePicker { max-width: 150px; min-height: 32px; padding: 4px 6px; border-radius: 8px; background: rgb(var(--card2)); color: inherit; font-size: 12px; }
 .roster { display: flex; flex-direction: column; height: clamp(335px, 61vh, 650px); min-width: 0; border: 1px solid rgb(var(--line)); border-radius: 12px; overflow: hidden; background: rgb(var(--card)); }
 .rosterHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; padding: 8px 10px; border-bottom: 1px solid rgb(var(--line)); }
 .rosterHeader h3 { font-size: 13px; font-weight: 650; margin: 0; }

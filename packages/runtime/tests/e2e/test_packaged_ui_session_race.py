@@ -83,10 +83,28 @@ def test_packaged_race_follows_turn_and_opens_its_session(tmp_path, monkeypatch)
             page.wait_for_function("""before => document.querySelector('[data-testid="session-race-rider"]').style.left !== before""", arg=before)
             dialog.get_by_role("button", name="Pause animation").click()
 
+            # Switching the scene keeps the selection, its number and the playing state, and the
+            # orbit scene animates the running session on its own clock.
+            stage = dialog.get_by_test_id("session-race-stage")
+            scene = dialog.get_by_role("combobox", name="Animation scene")
+            scene.select_option("orbit")
+            expect(stage).to_have_attribute("data-scene", "orbit")
+            expect(stage).to_have_attribute("data-renderer", "2d")
+            expect(dialog.get_by_test_id("session-race-rider")).to_have_count(1)
+            expect(dialog.get_by_role("button", name="Pause animation")).to_be_visible()
+            before = marker.evaluate("button => button.style.left")
+            page.wait_for_function("""before => document.querySelector('[data-testid="session-race-rider"]').style.left !== before""", arg=before)
+            assert page.evaluate("localStorage.getItem('ginno-today-race-scene')") == '"orbit"'
+            scene.select_option("cycling")
+            expect(stage).to_have_attribute("data-scene", "cycling")
+            expect(stage).to_have_attribute("data-renderer", "webgl", timeout=12_000)
+            expect(row).to_have_attribute("data-state", "running")
+            expect(dialog.get_by_role("button", name="Pause animation")).to_be_visible()
+
             gate.touch()
             expect(row).to_have_attribute("data-state", "waiting", timeout=12_000)
             expect(marker).to_have_text(number)
-            dialog.get_by_role("combobox").select_option("waiting")
+            dialog.get_by_role("combobox", name="Filter by session status").select_option("waiting")
             marker.click()
             expect(row).to_have_attribute("aria-pressed", "true")
             dialog.get_by_role("button", name="Open session", exact=True).click()
@@ -143,7 +161,7 @@ def test_packaged_race_narrow_fallback_opens_the_scheduled_replay(tmp_path):
             dialog = page.get_by_test_id("session-race-dialog")
             expect(dialog.get_by_test_id("session-race-stage")).to_have_attribute("data-renderer", "2d")
             # The status filter reuses the site-wide select arrow: exactly one, not tiled.
-            assert dialog.get_by_role("combobox").evaluate(
+            assert dialog.get_by_role("combobox", name="Filter by session status").evaluate(
                 "el => getComputedStyle(el).backgroundRepeat") == "no-repeat"
             row = dialog.get_by_test_id("session-race-row").filter(has_text="Nightly build result")
             expect(row).to_have_attribute("data-state", "finished")

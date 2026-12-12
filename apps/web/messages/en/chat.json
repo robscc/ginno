@@ -180,6 +180,16 @@
       "rider": "Rider {number}: {title}, {status}",
       "untitled": "Untitled session",
       "stale": "Live status unavailable",
+      "scene": "Animation scene",
+      "scenes": {
+        "cycling": {
+          "name": "Cycling track"
+        },
+        "orbit": {
+          "name": "Orbit",
+          "track": "Orbit rings"
+        }
+      },
       "close": "Close session track",
       "play": "Play animation",
       "pause": "Pause animation",

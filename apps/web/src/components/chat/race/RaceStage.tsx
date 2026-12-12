@@ -125,7 +125,7 @@ export function RaceStage({ riders, selected, animate, onSelect }: Props) {
   useEffect(() => { update.current?.(riders, selected, animate); }, [riders, selected, animate]);
 
   return (
-    <div ref={stage} className={styles.stage} data-testid="session-race-stage" data-renderer={webgl ? "webgl" : "2d"}>
+    <div ref={stage} className={styles.stage} data-testid="session-race-stage" data-renderer={webgl ? "webgl" : "2d"} data-scene="cycling">
       <canvas ref={flatCanvas} hidden={webgl} aria-hidden="true" />
       <canvas ref={glCanvas} hidden={!webgl} aria-hidden="true" />
       <div className={styles.markers} role="group" aria-label={t("track")}>
