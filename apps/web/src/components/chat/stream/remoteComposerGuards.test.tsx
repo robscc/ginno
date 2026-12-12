@@ -42,7 +42,7 @@ const PLAN = readFileSync(
 describe("Composer：附件 / slash 入口禁用（发送纯文本不受影响）", () => {
   it("判定来自 remoteGuard 单一源（isRemoteSession）", () => {
     expect(COMPOSER).toContain('import { isRemoteSession, isSyncReadonly, syncReadonlyHolder } from "@/components/chat/remoteGuard"');
-    expect(COMPOSER).toContain("const remoteSession = isRemoteSession(session);");
+    expect(COMPOSER).toContain("const remoteSession = isRemoteSession(session) || handedOff;");
   });
 
   it("附件按钮 disabled + 原因 tooltip + e2e 定位点", () => {
@@ -193,17 +193,39 @@ describe("Composer：只读镜像禁用发送并说明原因", () => {
   it("发送入口全部拦下：草稿发送在真正 send() 之前返回", () => {
     const start = COMPOSER.indexOf("const sendDraft = () => {");
     const body = COMPOSER.slice(start, COMPOSER.indexOf("\n  };", start));
-    const guard = body.indexOf("if (readonlyMirror) return;");
+    const guard = body.indexOf("if (lockedMirror) return;");
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(body.indexOf("    send();"));
     const button = COMPOSER.slice(
-      COMPOSER.indexOf('data-testid={readonlyMirror ? "composer-send-readonly"'),
+      COMPOSER.indexOf('data-testid={lockedMirror ? "composer-send-readonly"'),
     );
-    expect(button.slice(0, 260)).toMatch(/readonlyMirror \|\|/);
+    expect(button.slice(0, 260)).toMatch(/lockedMirror \|\|/);
   });
 
   it("原因写在输入区上方，并指向 /fork", () => {
-    expect(COMPOSER).toContain('data-testid="composer-readonly-hint"');
+    expect(COMPOSER).toContain('"composer-readonly-hint"');
     expect(COMPOSER).toContain('tc("composer.readonlyMirrorHint")');
   });
 });
+
+// 已交接：可以打字，由持有方执行。与只读镜像（锁死）是两种状态，钉住不会串。
+describe("Composer：已交接的会话可发，由持有方执行", () => {
+  it("有持有方才算交接；只读镜像仍然锁死", () => {
+    expect(COMPOSER).toContain('const handedOff = readonlyMirror && !!readonlyHolder;');
+    expect(COMPOSER).toContain('const lockedMirror = readonlyMirror && !handedOff;');
+    // 发送按钮与草稿发送只看 lockedMirror
+    expect(COMPOSER).not.toContain("if (readonlyMirror) return;");
+    expect(COMPOSER).not.toContain("data-testid={readonlyMirror ?");
+  });
+
+  it("附件 / @提及 / 斜杠入口与远端会话共用一套禁用", () => {
+    expect(COMPOSER).toContain("const remoteSession = isRemoteSession(session) || handedOff;");
+    expect(COMPOSER.match(/disabled=\{remoteSession\}/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+  });
+
+  it("提示点名持有方，并说明要接回才能在本机做", () => {
+    expect(COMPOSER).toContain('"composer-handoff-hint"');
+    expect(COMPOSER).toContain('tc("composer.handoffHint", { name: readonlyHolder })');
+  });
+});
+

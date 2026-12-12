@@ -74,6 +74,12 @@ class ExportRequest(BaseModel):
     handoff: bool = False  # … and from now on it RUNS on the receiver (we go read-only)
 
 
+class RemoteTurnRequest(BaseModel):
+    session_id: str
+    prompt: str
+    turn_id: str = ""
+
+
 class AuthorityRequest(BaseModel):
     session_id: str
     writable: bool
@@ -409,6 +415,20 @@ def build_sync_app(state: State) -> FastAPI:
                 "authority": authority_entries(state)}
 
 
+    @app.post("/sync/v1/turns")
+    async def run_turn(request: Request):
+        """Run one turn here for a paired device that handed the conversation
+        to us. Text only; whether we hold the right is checked on OUR side."""
+        body = await _body(request)
+        await _authenticate(state, request, body)
+        try:
+            data = json_loads(body)
+        except ValueError:
+            data = {}
+        from . import remote
+
+        return await remote.run_turn_for_peer(state, data if isinstance(data, dict) else {})
+
     @app.post("/sync/v1/offers")
     async def offer(request: Request):
         body = await _body(request)
@@ -569,6 +589,17 @@ def build_control_app(state: State) -> FastAPI:
         payload = await export_payload(state, req.session_id, follow=req.follow, mirror=req.mirror,
                                       handoff=req.handoff)
         return {"ok": True, "payload": payload}
+
+    @app.post("/control/remote-turn")
+    async def remote_turn(req: Annotated[RemoteTurnRequest, Body()]):
+        """`ginno sync run` when a listener owns this data dir: it runs the
+        turn (the CLI must not become a second writer)."""
+        from . import remote
+
+        reply = await asyncio.to_thread(remote.continue_on_holder, state, req.session_id, req.prompt,
+                                        turn_id=req.turn_id)
+        reply.pop("events", None)
+        return {"ok": bool(reply.get("ok")), **reply}
 
     @app.post("/control/authority")
     async def authority(req: Annotated[AuthorityRequest, Body()]):
@@ -861,6 +892,11 @@ class PeerClient:
     def push_authority(self, entries: list) -> dict:
         return self.call("POST", "/sync/v1/authority", {"entries": entries})
 
+    def run_turn(self, lineage: str, prompt: str, turn_id: str = "") -> dict:
+        """Ask the holder of a conversation to run one turn on its copy."""
+        return self.call("POST", "/sync/v1/turns",
+                         {"lineage": lineage, "prompt": prompt, "turn_id": turn_id})
+
 
 def _safe_json(resp: httpx.Response) -> dict:
     try:
@@ -970,6 +1006,7 @@ def _control_via_sidecar(method: str, path: str, payload: dict | None) -> dict |
         ("POST", "/control/auto-accept"): ("POST", "/api/sync/auto-accept", True),
         ("POST", "/control/unpair"): ("POST", "/api/sync/unpair", True),
         ("POST", "/control/authority"): ("POST", "/api/sync/authority", True),
+        ("POST", "/control/remote-turn"): ("POST", "/api/sync/remote-turn", True),
         ("POST", "/control/import"): ("POST", "/api/sync/import", True),
         ("POST", "/control/export"): ("POST", "/api/sync/export", True),
     }

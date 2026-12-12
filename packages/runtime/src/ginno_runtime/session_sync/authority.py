@@ -178,6 +178,12 @@ def reconcile(entries, my_device_id: str) -> list[dict]:
     return demoted
 
 
+def reason(session_id: str) -> str | None:
+    """Alias kept explicit for callers that branch on WHY a session is
+    read-only (mirror vs handed off); same result as readonly_reason."""
+    return readonly_reason(session_id)
+
+
 def readonly_reason(session_id: str) -> str | None:
     """``"sync_readonly"`` (mirror), ``"sync_handoff"`` (rights moved to another
     device) or None when this device may write the session.

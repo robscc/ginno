@@ -280,6 +280,12 @@ class ExportRequest(BaseModel):
     handoff: bool = False
 
 
+class RemoteTurnRequest(BaseModel):
+    session_id: str
+    prompt: str
+    turn_id: str = ""
+
+
 class AuthorityRequest(BaseModel):
     session_id: str
     writable: bool
@@ -314,6 +320,21 @@ async def do_import(req: Annotated[ImportRequest, Body()]) -> dict:
             _state(), req.payload, req.from_device, mode=None if req.mode == "copy" else req.mode)}
     except SyncError as exc:
         raise HTTPException(exc.status, {"ok": False, "error": exc.code, "detail": exc.detail}) from exc
+
+
+@router.post("/remote-turn")
+async def remote_turn(req: Annotated[RemoteTurnRequest, Body()]) -> dict:
+    """Run one turn on the device that holds this conversation (no replay:
+    the interactive path replays events itself; this serves the CLI)."""
+    from ..session_sync import remote
+
+    try:
+        reply = await asyncio.to_thread(remote.continue_on_holder, _state(), req.session_id,
+                                        req.prompt, turn_id=req.turn_id)
+    except SyncError as exc:
+        raise HTTPException(exc.status, {"ok": False, "error": exc.code, "detail": exc.detail}) from exc
+    reply.pop("events", None)
+    return {"ok": bool(reply.get("ok")), **reply}
 
 
 @router.post("/authority")
