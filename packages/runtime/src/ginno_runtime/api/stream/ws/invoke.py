@@ -455,6 +455,9 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                             mention_context=_plan.mention_ctx,
                             skill_name=_plan.skill_name,
                             use_tool_disclosure=True,
+                            # The user typing in the page: a conversation handed
+                            # to another device is run over there, not refused.
+                            allow_remote=True,
                         )
                 # The turn may have created/resumed a goal (goal
                 # tools) — (re)arm the continuation driver now that

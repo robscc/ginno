@@ -162,6 +162,12 @@ ginno sync send --session <id> --handoff --to <原设备>   # 在对方机器上
 ginno sync reclaim --session <id>                       # 对方联系不上时单方面接回（对方下次通信时自动让出）
 ```
 
+人回到了这台设备、但想让对方继续执行（文件都在那边）：
+
+```bash
+ginno sync run --session <id> --prompt "继续把测试补完"      # 在这里打字，由持有方执行；这里的副本跟进到最新
+```
+
 
 装了桌面版的机器直接用 **设置 › 数据 › 设备与同步**；命令行检测到桌面版在管理同一个数据目录时
 会自动改为通过它操作。无桌面 Linux 常驻：`ginno node --sync-only`（systemd 示例见上面的设计文档）。

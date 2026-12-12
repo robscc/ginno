@@ -159,9 +159,10 @@ export function Composer({
   const voiceBusy = voice.phase !== "idle" && voice.phase !== "failed";
   const sendDraft = () => {
     if (voice.blocked()) return;
-    // Read-only mirror: the server refuses the turn anyway; not sending at all
-    // avoids a message bubble that only draws an error.
-    if (readonlyMirror) return;
+    // A plain mirror: the server refuses the turn anyway; not sending at all
+    // avoids a message bubble that only draws an error. (A handed-off
+    // conversation DOES send — the holder runs it.)
+    if (lockedMirror) return;
     if (voice.phase === "failed") voice.cancel();
     if (btwMode) {
       // 侧问：只发纯文本的独立帧——不是 steer、不建消息气泡、不动附件。
@@ -178,12 +179,16 @@ export function Composer({
   // 远端会话（审计 C2）：remote turn 只转发 user_text，附件/@mention/slash
   // skill 都到不了对端——入口全部禁用并说明原因（发送纯文本不受影响；
   // 后端 fail-loud 由 C1 补）。范式同 ModelChipMenu：disabled + tooltip。
-  const remoteSession = isRemoteSession(session);
-  // 只读镜像（跨设备会话同步）：对话在另一台设备上执行。服务端会拒，这里先把
-  // 发送入口关掉并说明原因；要接着做就 /fork。
+  // 跨设备会话同步——两种「在别的设备上执行」：
+  // · 已交接（有持有方）：这里可以打字，由持有方执行，事件回放回来；
+  // · 只读镜像（没有持有方）：没人替我们跑，服务端会拒，这里先关掉发送并说明原因。
   const readonlyMirror = isSyncReadonly(session);
-  // Handed off (name a holder) and mirror (no holder) explain themselves differently.
   const readonlyHolder = readonlyMirror ? syncReadonlyHolder(session) : "";
+  const handedOff = readonlyMirror && !!readonlyHolder;
+  const lockedMirror = readonlyMirror && !handedOff;
+  // 交接与会话级远端归属一样：附件、@提及、斜杠技能都在本地解析，带不到对方，
+  // 入口整体禁用（与远端会话共用同一套守卫）。
+  const remoteSession = isRemoteSession(session) || handedOff;
   // 侧问模式（side-question-design.md §1 入口）：只在主回合运行中可开；回合
   // 结束 / 停车 / 切会话即自动退出，避免把下一条普通消息误发成侧问。
   const [btwMode, setBtwMode] = useState(false);
@@ -322,13 +327,13 @@ export function Composer({
       {readonlyMirror && (
         <div
           role="note"
-          data-testid="composer-readonly-hint"
+          data-testid={handedOff ? "composer-handoff-hint" : "composer-readonly-hint"}
           className="mb-1 flex items-start gap-1.5 px-0.5 text-[11px] leading-snug text-amber"
         >
           <AlertCircle className="mt-px h-3 w-3 shrink-0" aria-hidden />
           <span>
-            {readonlyHolder
-              ? tc("composer.readonlyHandoffHint", { name: readonlyHolder })
+            {handedOff
+              ? tc("composer.handoffHint", { name: readonlyHolder })
               : tc("composer.readonlyMirrorHint")}
           </span>
         </div>
@@ -713,10 +718,10 @@ export function Composer({
         <button
           onClick={sendDraft}
           aria-label={tc("composer.sendAria")}
-          data-testid={readonlyMirror ? "composer-send-readonly" : undefined}
-          title={readonlyMirror ? tc("composer.readonlyMirrorHint") : undefined}
+          data-testid={lockedMirror ? "composer-send-readonly" : undefined}
+          title={lockedMirror ? tc("composer.readonlyMirrorHint") : undefined}
           disabled={
-            readonlyMirror ||
+            lockedMirror ||
             voiceBusy ||
             modelSaving ||
             parked ||

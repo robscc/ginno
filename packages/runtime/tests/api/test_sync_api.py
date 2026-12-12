@@ -377,8 +377,12 @@ def test_a_handed_off_session_is_read_only_here_and_names_its_holder(client, see
         conv.invoke("这里还想说话")
         events = conv.recv_until("message.end", "error")
     notices = [e for e in events if e.get("event") == "notice"]
-    assert notices and "sync_readonly_rejected" in _dump(notices)
-    assert any((n.get("data") or n).get("holder") == "linux-box" for n in notices)
+    # Typing here now means "run it over there". The holder on record is not a
+    # paired device in this test, so the attempt stops with the reason — and
+    # tells the user how to take the conversation back.
+    assert notices and notices[0]["kind"] == "error" and notices[0]["i18n_key"] == "stream.sync_remote_failed"
+    assert "linux-box" in client.get(f"/api/sessions/{sid}").json()["sync_readonly_holder"]
+    assert "ginno sync reclaim" in notices[0]["message"]
     assert events[-1]["event"] == "message.end"
     assert _texts(slug, sid) == before
 
@@ -425,4 +429,91 @@ def test_after_send_folds_the_peers_table_and_yields_on_an_accepted_handoff(clie
     assert service.after_send(state, sid, peer, {"state": "rejected", "authority": "garbage"})["demoted"] == []
     assert authority.reconcile([None, 3, {"lineage": lineage, "writable": True, "epoch": "9"},
                                 {"writable": True, "epoch": True}], "me") == []
+
+
+# --------------------------------------------------------------------------- #
+# remote continue: typing on the device that handed the conversation off
+# --------------------------------------------------------------------------- #
+def _mark(slug, sid, *, writable, holder_id=""):
+    from ginno_runtime.session_sync import authority
+
+    authority.set_authority(slug, sid, lineage=f"peer/{sid}", writable=writable, epoch=3, holder="linux-box",
+                            holder_id=holder_id, synced=2)
+
+
+def test_typing_on_a_handed_off_session_reaches_the_holder_and_replays_its_events(
+        client, seeded_session, ws_conv, monkeypatch, capsys):
+    slug, sid = seeded_session
+    _mark(slug, sid, writable=False, holder_id="d-peer")
+    seen = {}
+
+    def fake_continue(state, session_id, prompt, *, turn_id=""):
+        seen.update(state=session_id, prompt=prompt, turn_id=turn_id)
+        return {"ok": True, "outcome": "completed", "session_id": "B-SID", "events": [
+            {"event": "turn.start", "frame_session": "B-SID", "turn_id": "B-TURN", "agent_id": "dev"},
+            {"event": "token.delta", "frame_session": "B-SID", "turn_id": "B-TURN", "text": "对方执行的回答"},
+            {"event": "message.end", "frame_session": "B-SID", "turn_id": "B-TURN"},
+        ], "interrupted": [], "text": "对方执行的回答", "holder": "linux-box", "synced": "ok"}
+
+    from ginno_runtime.session_sync import remote
+
+    monkeypatch.setattr(remote, "continue_on_holder", fake_continue)
+
+    with ws_conv(sid) as conv:
+        conv.invoke("从交出方发一句")
+        events = conv.recv_until("message.end", "error")
+    assert seen["prompt"] == "从交出方发一句" and seen["turn_id"] == events[0]["turn_id"]
+    kinds = [e["event"] for e in events]
+    assert kinds[0] == "turn.start" and kinds[-1] == "message.end" and "token.delta" in kinds
+    # Every frame is OURS: the page drops frames naming another session.
+    assert {e["frame_session"] for e in events} == {sid}
+    assert {e["turn_id"] for e in events} == {events[0]["turn_id"]}
+    assert not [e for e in events if e["event"] == "notice"], events  # no refusal mixed in
+
+
+def test_remote_continue_failures_always_end_the_turn_and_never_run_here(client, seeded_session, ws_conv,
+                                                                         monkeypatch, capsys):
+    from ginno_runtime.session_sync import remote
+    from ginno_runtime.session_sync.service import SyncError
+
+    slug, sid = seeded_session
+    _mark(slug, sid, writable=False, holder_id="d-peer")
+    before = _texts(slug, sid)
+
+    def offline(*a, **k):
+        raise SyncError(502, "PEER_UNREACHABLE", "对方设备没有响应")
+
+    monkeypatch.setattr(remote, "continue_on_holder", offline)
+    with ws_conv(sid) as conv:
+        conv.invoke("对方不在时发一句")
+        events = conv.recv_until("message.end", "error")
+    notices = [e for e in events if e["event"] == "notice"]
+    assert notices and notices[0]["kind"] == "error" and "没有响应" in notices[0]["message"]
+    assert events[-1]["event"] == "message.end"  # the composer unlocks
+    assert _texts(slug, sid) == before  # nothing ran here
+
+    # A turn waiting for a confirmation over there says so instead of leaving
+    # a question card nobody can answer here.
+    monkeypatch.setattr(remote, "continue_on_holder", lambda *a, **k: {
+        "ok": True, "events": [{"event": "user.question", "frame_session": "B", "turn_id": "T"},
+                               {"event": "message.end", "frame_session": "B", "turn_id": "T"}],
+        "interrupted": ["user.question"], "text": ""})
+    with ws_conv(sid) as conv:
+        conv.invoke("会停在确认步骤的一句")
+        events = conv.recv_until("message.end", "error")
+    assert any(e["event"] == "notice" and "sync_remote_interrupt" in _dump([e]) for e in events)
+    assert _texts(slug, sid) == before
+
+
+def test_attachments_on_a_handed_off_session_are_refused_not_stripped(client, seeded_session, ws_conv, capsys):
+    slug, sid = seeded_session
+    _mark(slug, sid, writable=False, holder_id="d-peer")
+    before = _texts(slug, sid)
+    with ws_conv(sid) as conv:
+        conv.invoke("带着附件发", images=[{"data": "aGk=", "media_type": "image/png"}])
+        events = conv.recv_until("message.end", "error")
+    notices = [e for e in events if e["event"] == "notice"]
+    assert notices and "sync_remote_attachments_rejected" in _dump(notices)
+    assert events[-1]["event"] == "message.end"
+    assert _texts(slug, sid) == before
 

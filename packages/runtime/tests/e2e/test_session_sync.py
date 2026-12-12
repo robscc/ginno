@@ -767,3 +767,83 @@ def test_the_same_content_sent_as_another_kind_is_another_delivery(devices):
     assert again["offer_id"][:12] == offers[0]["offer_id"][:12] and again["state"] == "accepted"
     assert len(b.data("inbox")["offers"]) == 2
     assert len(b.data("sessions")["sessions"]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# remote continue: type here, the holder runs it
+# --------------------------------------------------------------------------- #
+def _handed_off(devices):
+    """Hand A's conversation to B and wait until A has recorded that it yielded."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_a, name_b = (d.data("status")["device"]["name"] for d in (a, b))
+    a.data("send", "--session", sid_a, "--handoff", "--to", name_b)
+    sid_b = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"]
+    _until(lambda: a.meta(sid_a)["authority"].get("writable") is False, what="A yields")
+    return sid_a, sid_b, name_a, name_b
+
+
+def test_remote_continue_runs_on_the_holder_and_the_copy_here_follows(devices):
+    """Back on A, the user types. B (the holder) runs the turn; A's own copy
+    stays read-only but now carries the exchange. Twice, to prove the copy's
+    "synced up to here" marker moves with it."""
+    a, b = devices
+    sid_a, sid_b, name_a, name_b = _handed_off(devices)
+    before = len(a.history(sid_a))
+
+    first = a.data("run", "--session", sid_a, "--prompt", "帮我记一下 REMOTE-MARKER-8891")
+    assert first["ok"] is True and first["outcome"] == "completed"
+    assert first["holder"] == name_b and first["synced"] == "ok"
+    assert "events" not in first  # the CLI reports, the page replays
+    # B executed it: the user's line is in B's history, and B answered.
+    assert [m["text"] for m in b.history(sid_b)][-2] == "帮我记一下 REMOTE-MARKER-8891"
+    assert len(b.history(sid_b)) == before + 2
+    # A's copy followed, and A is still the side without the right.
+    assert [m["text"] for m in a.history(sid_a)][-2:] == [m["text"] for m in b.history(sid_b)][-2:]
+    assert a.meta(sid_a)["authority"]["writable"] is False
+    assert a.try_turn(sid_a, "本地直接发应当被拒").returncode != 0
+
+    second = a.data("run", "--session", sid_a, "--prompt", "再记一个 REMOTE-MARKER-8892")
+    assert second["ok"] is True
+    texts = [m["text"] for m in a.history(sid_a)]
+    assert len(texts) == before + 4 and texts[-2] == "再记一个 REMOTE-MARKER-8892"
+    assert len(a.data("sessions")["sessions"]) == 1  # the copy was updated, never duplicated
+    assert texts[-4] == "帮我记一下 REMOTE-MARKER-8891"  # appended in order, nothing duplicated
+    assert len(b.history(sid_b)) == before + 4
+
+
+def test_remote_continue_fails_loud_and_writes_nothing_when_the_holder_is_offline(devices):
+    a, b = devices
+    sid_a, sid_b, name_a, name_b = _handed_off(devices)
+    before = a.history(sid_a)
+    b.stop()  # the holder goes away
+
+    out = a.run("run", "--session", sid_a, "--prompt", "对方已经不在了")
+    assert out.returncode != 0, out.stdout[-300:]
+    body = json.loads(out.stdout)
+    assert body["ok"] is False and body["error"]  # a reason, not a hang or a local run
+    assert a.history(sid_a) == before  # nothing ran here either
+
+
+def test_remote_continue_is_only_for_handed_off_conversations(devices):
+    """A mirror is read-only too, but nobody holds it to run a turn for us;
+    and a conversation we still hold needs no detour."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_b = b.data("status")["device"]["name"]
+    out = a.run("run", "--session", sid_a, "--prompt", "没交接过的会话")
+    assert out.returncode != 0 and json.loads(out.stdout)["error"] == "NOT_HANDED_OFF"
+
+    a.data("send", "--session", sid_a, "--mirror", "--to", name_b)
+    a.stop()  # keep A's listener from answering its own question below
+    mirror = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    assert mirror["readonly"] is True
+    refused = b.run("run", "--session", mirror["session_id"], "--prompt", "镜像上想远程继续")
+    assert refused.returncode != 0 and json.loads(refused.stdout)["error"] == "NOT_HANDED_OFF"
+    a.serve()

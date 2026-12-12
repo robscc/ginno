@@ -403,6 +403,11 @@ async def _run_stream(
     origin: str = "interactive",
     *,
     use_tool_disclosure: bool = False,
+    # Only the interactive WS entry sets this. A handed-off conversation may be
+    # typed into from the device that gave it up; every other caller (schedule,
+    # subagent, inject, channels, the headless diagnostic…) is refused like any
+    # read-only session. Off by default, so a new caller can't opt in by accident.
+    allow_remote: bool = False,
 ) -> TurnOutcome:
     """Append a HumanMessage and stream the agent loop until end or interrupt.
 
@@ -433,7 +438,37 @@ async def _run_stream(
     # 让全部调用方自动生效——不只是界面发消息，定时任务、子代理、任务注入
     # 等后台入口同样拦住。普通会话是一次命中缓存的索引读，零副作用。
     _rsid = session.get("session_id") or session.get("id") or ""
-    if _rsid and _sync_authority_readonly(_rsid):
+    _rs_reason = _sync_authority.reason(_rsid) if _rsid else None
+    if (_rs_reason == "sync_handoff" and allow_remote
+            and (images or files or mention_context or skill_name)):
+        # Fail loud rather than forward a stripped turn (same rule as the
+        # remote-session path below): the user would believe the attachment
+        # reached the other device when only the text did.
+        _rtid = ((config or {}).get("configurable") or {}).get("turn_id")
+        await _push_session_event(
+            _rsid, "notice",
+            {"message": t("Attachments, @mentions and skills can't be sent to the other device that "
+                          "runs this conversation, so nothing was sent. Send plain text, or take the "
+                          "conversation back first (ginno sync reclaim).",
+                          "附件、@提及和技能带不到执行这段对话的对方设备，这一轮没有发出。只发纯文本，"
+                          "或先把对话接回这台设备（ginno sync reclaim）。"),
+             "i18n_key": "stream.sync_remote_attachments_rejected", "kind": "error"},
+            _rtid,
+        )
+        await _push_session_event(_rsid, "message.end", {}, _rtid)
+        return TurnOutcome.FAILED
+    if _rs_reason == "sync_handoff" and allow_remote:
+        # Handed off to another device, and the user is typing HERE. The turn
+        # runs over there (the right to write is) and its events come back.
+        # Only the interactive path opts in (``allow_remote``); background
+        # origins are refused below like any read-only session. Attachments
+        # are refused above — they are resolved into the turn by the LOCAL
+        # runtime, so forwarding text alone would silently drop them.
+        from .sync_remote_turn import run_sync_remote_turn
+
+        return await run_sync_remote_turn(session, user_text, ((config or {}).get("configurable") or {}).get("turn_id"),
+                                          agent_id=agent_id, origin=origin)
+    if _rs_reason:
         _rtid = ((config or {}).get("configurable") or {}).get("turn_id")
         await _push_session_event(
             _rsid, "notice",

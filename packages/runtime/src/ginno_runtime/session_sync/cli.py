@@ -13,6 +13,7 @@
     ginno sync send … --follow               对方已有副本时只追加新消息（跟上最新进展）
     ginno sync send … --mirror               同上，但对方那份是只读镜像（要改就 /fork）
     ginno sync send … --handoff              交接：对方从此执行这段对话，这边变为只读
+    ginno sync run --session <会话> --prompt <话>   远程继续：由持有执行权的对方执行这一回合
     ginno sync reclaim <会话>                 接回：在这台设备上重新执行（代次加一，对方下次通信时自动转为只读）
     ginno sync inbox / accept <id> / reject <id>  收件箱
     ginno sync auto-accept on|off             是否自动接收发来的副本
@@ -395,6 +396,25 @@ def cmd_reclaim(args) -> int:
     return 0
 
 
+def cmd_run(args) -> int:
+    """Continue a handed-off conversation from HERE: the holder runs the turn."""
+    from . import remote
+
+    body = {"session_id": args.session, "prompt": args.prompt}
+    data = service.control("POST", "/control/remote-turn", body)
+    if data is None:
+        data = {"ok": False, **remote.continue_on_holder(_inline_state(), args.session, args.prompt)}
+    data.pop("events", None)
+    if data.get("ok"):
+        text = data.get("text") or "对方执行完了这一回合，但没有返回文字。"
+        if data.get("interrupted"):
+            text += "（这一回合停在对方设备上的一个确认步骤，请去那边处理）"
+    else:
+        text = f"对方执行失败：{data.get('outcome') or '没有完成'}"
+    _out(args.json, data, text)
+    return 0 if data.get("ok") else 1
+
+
 def cmd_pull(args) -> int:
     from .identity import load_identity
 
@@ -558,6 +578,11 @@ def build_parser() -> argparse.ArgumentParser:
     auto = sub.add_parser("auto-accept", help="自动接收发来的副本")
     auto.add_argument("state", choices=["on", "off"])
     auto.set_defaults(fn=cmd_auto_accept)
+    run = sub.add_parser("run", help="在已交接的会话上发一句话：由持有执行权的对方设备执行")
+    run.add_argument("--session", required=True, help="会话编号")
+    run.add_argument("--prompt", required=True, help="要发送的话（纯文本）")
+    run.set_defaults(fn=cmd_run)
+
     reclaim = sub.add_parser("reclaim", help="接回已交接的会话：在这台设备上重新执行")
     reclaim.add_argument("--session", required=True, help="会话编号")
     reclaim.set_defaults(fn=cmd_reclaim)

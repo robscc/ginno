@@ -445,6 +445,10 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
                                 "messages": len(manifest["messages"]), "updated_at": int(time.time())},
             })
             ro = bool((existing.get("sync_import") or {}).get("readonly") or readonly)
+            if auth.authority_of(existing) and not exclusive:
+                # A handed-off conversation catching up: next time it comes
+                # back, append after THIS many messages.
+                auth.set_authority(slug, str(existing["id"]), synced=len(manifest["messages"]))
             handoff = _take_authority(slug, str(existing["id"]), lineage, exclusive, epoch, clear_readonly=ro)
             return {"ok": True, "session_id": existing["id"], "title": existing.get("title"),
                     "readonly": False if handoff else ro, "updated": True,
