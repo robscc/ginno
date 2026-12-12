@@ -12,6 +12,7 @@ from langchain_core.messages import ToolMessage
 from pathlib import Path
 
 from .. import engine as eng
+from .... import model_timing
 from ..engine import _session_workspace  # noqa: TC001 — re-exported helper
 from .ctx import StreamTurnCtx
 from .permission import handle_interrupt
@@ -337,6 +338,7 @@ async def _updates_agent(ctx: StreamTurnCtx, delta) -> None:
             _prov, _model = eng.resolve_session_model(
                 ctx.session_id, eng._SESSIONS.get(ctx.session_id)
             )
+            _timing = model_timing.collect(ctx.session_id)
             eng.usage_store.record(
                 input_tokens=u["input_tokens"],
                 output_tokens=u["output_tokens"],
@@ -350,7 +352,20 @@ async def _updates_agent(ctx: StreamTurnCtx, delta) -> None:
                 project_slug=ctx.slug or None,
                 agent_id=ctx.agent_id or None,
                 turn_id=ctx.turn_id,
+                latency_ms=(_timing or {}).get("total_ms"),
+                timing=_timing,
             )
+            if _timing:
+                # One line per model request — greppable from sidecar.log for
+                # latency audits (the usage log carries the same numbers).
+                eng._log.info(
+                    "model_latency session=%s turn=%s source=%s model=%s input=%d output=%d "
+                    "cache_read=%d cache_hit=%s %s",
+                    ctx.session_id, ctx.turn_id, ctx.usage_source, _model,
+                    u["input_tokens"], u["output_tokens"], u["cache_read_tokens"],
+                    u["cache_read_tokens"] > 0,
+                    " ".join(f"{k}={v}" for k, v in _timing.items()),
+                )
             await emit_usage(ctx, u, context=eng.context_state(ctx._turn_ctx_tokens, _prov, _model))
         code_mode = getattr(m, "additional_kwargs", {}).get("ginno_code_mode")
         for tc in getattr(m, "tool_calls", []) or []:
@@ -432,6 +447,8 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
     import re
 
     msgs = (delta or {}).get("messages", [])
+    if msgs:
+        model_timing.note_tool_done(ctx.session_id)
     for m in msgs:
         tc_id = getattr(m, "tool_call_id", None)
         raw = getattr(m, "content", "") or ""

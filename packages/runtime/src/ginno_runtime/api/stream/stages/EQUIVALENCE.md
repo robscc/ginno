@@ -72,6 +72,8 @@ E1→E6、弹出序 = legacy finally 逐行清理序（见第六节）。
 |---|---|---|
 | ⑤ `_EXEC_TURN_TASKS[(sid, ui_turn_id)]=` / `.pop` | 1+1（run.py `_setup_identity` / finalize.py `_release_turn_registration`） | 2026-12-12：执行回合的任务对象，`running_turn_alive` 的第四个活性信号。无人值守入口（后台任务唤醒/目标续跑/定时任务/渠道/CLI/A2A）此前只写 ①、没有 live task，回合跑满 20 分钟即被读路径当作泄漏清除（一周 13 次）。与 ① 同点写入、与 ④ 同点清除；`asyncio.current_task()` 在该点必为回合任务本身（入口链路上无 `wait_for`/`create_task` 包裹）。回归：`tests/unit/test_headless_turn_liveness.py`。 |
 
+| 观测旁路 `model_timing.note_first_chunk` / `note_tool_done` / `collect` / `clear` | 1+1+1+1（run.py messages 分支 / toolloop.py 工具分支与落盘处 / finalize.py E2 开头） | 2026-12-12：模型请求延迟分解（`docs/design/model-latency-observability.md`）。进程内按会话键控的旁路表，不是全局注册表、不发事件、不进检查点，不参与 legacy↔staged 的代码点数对照；E2 开头那句在条件分支之外无条件执行（停在审批时也要清，否则恢复后的间隔会把等人的时间算成开销）。 |
+
 时序注释：② 在 `_user_stopped` 捕获**之后**（major-B 顺序）；④ 与 steer
 keep/clear、team settled、lastwords note_turn_end 的相对顺序逐行对应
 （finalize.py `_release_turn_registration` 内行序 = legacy finally 行序；
