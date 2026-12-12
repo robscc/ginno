@@ -41,7 +41,7 @@ const PLAN = readFileSync(
 
 describe("Composer：附件 / slash 入口禁用（发送纯文本不受影响）", () => {
   it("判定来自 remoteGuard 单一源（isRemoteSession）", () => {
-    expect(COMPOSER).toContain('import { isRemoteSession, isSyncReadonly } from "@/components/chat/remoteGuard"');
+    expect(COMPOSER).toContain('import { isRemoteSession, isSyncReadonly, syncReadonlyHolder } from "@/components/chat/remoteGuard"');
     expect(COMPOSER).toContain("const remoteSession = isRemoteSession(session);");
   });
 

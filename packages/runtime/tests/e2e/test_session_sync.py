@@ -192,6 +192,19 @@ class Device:
         assert rows, "the turn made no model request"
         return [row["messages"] for row in rows]
 
+    def set_authority(self, session_id: str, **fields):
+        """Fault injection for reconcile tests: write an authority record."""
+        code = (
+            "import sys\n"
+            "from ginno_runtime.session_sync import authority\n"
+            "f = authority.find_by_lineage(sys.argv[2])\n"
+            "print('ok' if authority.set_authority(f[0], f[1]['id'], **__import__('json').loads(sys.argv[3])) else 'no')\n"
+        )
+        lineage = self.meta(session_id)["authority"]["lineage"]
+        out = subprocess.run([sys.executable, "-c", code, session_id, lineage, json.dumps(fields)],
+                             capture_output=True, text=True, env=self.env(), timeout=120, cwd=self.cwd)
+        assert out.returncode == 0 and "ok" in out.stdout, out.stderr[-1200:]
+
     def try_turn(self, session_id: str, prompt: str):
         """Like continue_turn but never asserts: the caller decides whether the
         turn was supposed to run."""
@@ -205,7 +218,7 @@ class Device:
             "import json,sys\n"
             "from ginno_runtime.session_meta import _find_meta\n"
             "f=_find_meta(sys.argv[1])\n"
-            "print(json.dumps({'slug':f[1],'import':f[0].get('sync_import')} if f else None,ensure_ascii=False))\n"
+            "print(json.dumps({'slug':f[1],'import':f[0].get('sync_import'),'authority':f[0].get('sync_authority')} if f else None,ensure_ascii=False))\n"
         )
         out = subprocess.run([sys.executable, "-c", code, session_id], capture_output=True, text=True,
                              env=self.env(), timeout=120, cwd=self.cwd)
@@ -577,3 +590,148 @@ def test_unpaired_and_replayed_requests_are_refused(devices):
                              capture_output=True, text=True, env=env2, timeout=60, cwd=a.cwd)
         assert "UNSAFE_BIND" in out.stdout, (
             "stdout=" + out.stdout + " stderr=" + out.stderr)
+
+
+# --------------------------------------------------------------------------- #
+# execution rights: handoff / hand back / take back / reconcile
+# --------------------------------------------------------------------------- #
+def _until(fn, timeout: float = 15.0, what: str = "condition"):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = fn()
+        if last:
+            return last
+        time.sleep(0.4)
+    raise AssertionError(f"timed out waiting for {what}; last={last!r}")
+
+
+def test_handoff_moves_execution_to_the_peer_and_handing_back_restores_it(devices):
+    """A hands the conversation to B: from the accept on, only B may write.
+    Handing it back lands on A's ORIGINAL session (found by lineage, not by
+    "a copy of B's session"), and A writes again."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_a, name_b = (d.data("status")["device"]["name"] for d in (a, b))
+
+    # Pending: nothing has changed for A — it may still talk.
+    offered = a.data("send", "--session", sid_a, "--handoff", "--to", name_b)
+    assert offered["state"] == "pending" and offered["handed_off"] is False
+    assert a.meta(sid_a)["authority"]["lineage"].endswith("/" + sid_a)  # findable from now on
+    assert len(a.continue_turn(sid_a, "被接受之前，这边照常可以说话。")) == 1
+
+    accepted = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    sid_b = accepted["session_id"]
+    assert accepted["handoff"] == {"writable": True, "epoch": 1, "lineage": a.meta(sid_a)["authority"]["lineage"]}
+    assert accepted["readonly"] is False
+    assert len(b.continue_turn(sid_b, "现在是 B 在执行这段对话。")) == 1  # B really runs turns
+
+    # A is told right away (it is online) and stops writing.
+    _until(lambda: a.meta(sid_a)["authority"].get("writable") is False, what="A yields")
+    assert a.meta(sid_a)["authority"]["holder"] == name_b
+    refused = a.try_turn(sid_a, "A 还想说话")
+    assert refused.returncode != 0 and "READONLY" in refused.stdout + refused.stderr
+    assert a.history(sid_a)[-2:] != []  # history intact, just not writable
+
+    # B hands it back: the offer lands on A's original session.
+    back_out = b.data("send", "--session", sid_b, "--handoff", "--to", name_a)
+    assert back_out["state"] == "pending"
+    back = a.data("accept", a.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    assert back["session_id"] == sid_a, back  # not a third session
+    assert back["handoff"]["writable"] is True and back["handoff"]["epoch"] == 2
+    _until(lambda: b.meta(sid_b)["authority"].get("writable") is False, what="B yields")
+    assert b.try_turn(sid_b, "B 还想说话").returncode != 0
+    assert len(a.continue_turn(sid_a, "接回之后 A 又可以说话了。")) == 1
+    # What B said while it held the conversation is here too.
+    assert any("现在是 B 在执行" in m["text"] for m in a.history(sid_a))
+
+
+def test_a_crash_before_recording_the_handover_still_ends_with_one_writer(devices):
+    """The dangerous window: B accepted, A never recorded that it yielded (it
+    was offline or crashed). A still believes it may write. The next exchange
+    between the two ends it — the higher epoch wins, A demotes itself."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_b = b.data("status")["device"]["name"]
+    a.data("send", "--session", sid_a, "--handoff", "--to", name_b)
+    # Deliver to B without A hearing the accept: stop A's listener first.
+    a.stop()
+    accepted = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    sid_b = accepted["session_id"]
+    b.continue_turn(sid_b, "B 接手后继续。")
+    # A comes back, still writable (epoch 0, stamped at offer time).
+    a.serve()
+    assert a.meta(sid_a)["authority"].get("writable") is True
+
+    # Any exchange reconciles: A sends something, B answers with its table.
+    name_a = a.data("status")["device"]["name"]
+    a.data("send", "--session", sid_a, "--follow", "--to", name_b)
+    assert a.meta(sid_a)["authority"]["writable"] is False  # demoted locally, by the reply
+    assert b.meta(sid_b)["authority"]["writable"] is True
+    assert b.continue_turn(sid_b, "B 仍然是执行方。")
+
+
+def test_reclaim_takes_the_conversation_back_and_the_holder_yields(devices):
+    """The holder is unreachable, so A takes the conversation back on its own:
+    the epoch rises, and B yields as soon as the two exchange anything."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_a, name_b = (d.data("status")["device"]["name"] for d in (a, b))
+    a.data("send", "--session", sid_a, "--handoff", "--to", name_b)
+    sid_b = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"]
+    _until(lambda: a.meta(sid_a)["authority"].get("writable") is False, what="A yields")
+
+    # B goes away; A takes it back.
+    b.stop()
+    reclaimed = a.data("reclaim", "--session", sid_a)
+    assert reclaimed["ok"] is True and reclaimed["writable"] is True
+    assert reclaimed["epoch"] == 2 and reclaimed["notified"] is False
+    assert len(a.continue_turn(sid_a, "A 单方面接回之后继续。")) == 1
+
+    # B returns, still believing it holds the conversation. One exchange, and
+    # exactly one writer is left: A (epoch 2) over B (epoch 1).
+    b.serve()
+    assert b.meta(sid_b)["authority"]["writable"] is True
+    b.data("send", "--session", sid_b, "--follow", "--to", name_a)
+    assert b.meta(sid_b)["authority"]["writable"] is False
+    assert a.meta(sid_a)["authority"]["writable"] is True
+    assert b.try_turn(sid_b, "B 不该再写了").returncode != 0
+    assert len(a.continue_turn(sid_a, "A 继续没问题。")) == 1
+
+
+
+def test_reconcile_is_deterministic_when_both_sides_claim_the_same_epoch(devices):
+    """Equal epochs can only mean a fault (a transfer always raises it). Then
+    both sides must pick the SAME winner without talking it over: the higher
+    device id. Checked from both ends."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_a, name_b = (d.data("status")["device"]["name"] for d in (a, b))
+    a.data("send", "--session", sid_a, "--handoff", "--to", name_b)
+    sid_b = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"]
+    _until(lambda: a.meta(sid_a)["authority"].get("writable") is False, what="A yields")
+    # Fault injection: A's record is flipped back to writable at B's epoch.
+    a.set_authority(sid_a, writable=True, epoch=1, holder="", holder_id="")
+    assert a.meta(sid_a)["authority"]["writable"] is True
+
+    a.data("send", "--session", sid_a, "--follow", "--to", name_b)
+    b.data("send", "--session", sid_b, "--follow", "--to", name_a)
+    a_writes = a.meta(sid_a)["authority"]["writable"]
+    b_writes = b.meta(sid_b)["authority"]["writable"]
+    id_a = a.data("status")["device"]["device_id"]
+    id_b = b.data("status")["device"]["device_id"]
+    assert a_writes is (id_a > id_b), (a_writes, id_a, id_b)
+    assert b_writes is (id_b > id_a)
+    assert a_writes != b_writes  # never two writers, never none

@@ -31,6 +31,7 @@ from typing import Annotated
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from . import authority
 from . import snapshot as snap
 from .identity import (Identity, body_hash, device_id_of, fingerprint_of, make_invite,
                        parse_invite, signed_text, ssl_pair, tailscale_ipv4, verify_signature,
@@ -70,6 +71,15 @@ class ExportRequest(BaseModel):
     session_id: str
     follow: bool = False  # the receiver updates its earlier copy instead of adding one
     mirror: bool = False  # … and that copy is read-only here (it runs on the sender)
+    handoff: bool = False  # … and from now on it RUNS on the receiver (we go read-only)
+
+
+class AuthorityRequest(BaseModel):
+    session_id: str
+    writable: bool
+    epoch: int = 1
+    holder: str = ""
+    holder_id: str = ""
 
 
 class SyncError(Exception):
@@ -216,6 +226,10 @@ async def _import(state: State, payload: dict, from_device: str, *, from_device_
     # works in into a read-only one needs the user's own hand: it only happens
     # on an explicit accept, never through auto-accept.
     readonly = payload.get("access") == "readonly"
+    exclusive = payload.get("access") == "exclusive"  # handoff: we take over from here
+    lineage = str(payload.get("lineage") or "")
+    if exclusive and not lineage:
+        raise SyncError(422, "BAD_REQUEST", "交接缺少会话谱系标识")
     project = _project_for(manifest)
     if readonly and not explicit and snap.find_copy(
             project, from_device_id, str((manifest.get("source") or {}).get("session") or "")):
@@ -224,9 +238,137 @@ async def _import(state: State, payload: dict, from_device: str, *, from_device_
         return await snap.import_snapshot(
             project, manifest, from_device=from_device,
             from_device_id=from_device_id, mode=mode, content_id=str(payload.get("content_id") or ""),
-            readonly=readonly)
+            readonly=readonly, lineage=lineage, exclusive=exclusive,
+            epoch=int(payload.get("epoch") or 0))
     except snap.SnapshotError as exc:
         raise SyncError(422, "IMPORT_FAILED", str(exc)) from exc
+
+
+# --------------------------------------------------------------------------- #
+# execution rights (handoff): decorate, reconcile, yield
+# --------------------------------------------------------------------------- #
+def _own_session(session_id: str) -> tuple[dict, str] | None:
+    from ..session_meta import _find_meta
+
+    found = _find_meta(session_id)
+    return (found[0], found[1]) if found else None  # (meta, slug), like every other caller below
+
+
+async def export_payload(state: State, session_id: str, *, follow: bool = False, mirror: bool = False,
+                         handoff: bool = False) -> dict:
+    """A snapshot ready to send, carrying how the receiver may treat it and
+    this device's authority table (so every exchange also reconciles rights)."""
+    from . import authority as auth
+
+    payload = await _snapshot_for(state, session_id)
+    if handoff or mirror:
+        payload["mode"] = "follow"
+    elif follow:
+        payload["mode"] = "follow"
+    if mirror:
+        payload["access"] = "readonly"
+    own = _own_session(session_id)
+    meta = own[0] if own else {}
+    mine = auth.authority_of(meta) or {}
+    # Every payload names the conversation, so the receiver can always find
+    # its own session of that lineage — including the ORIGINAL one.
+    payload["lineage"] = auth.lineage_of(meta) or f"{state.identity.device_id}/{session_id}"
+    if handoff:
+        lineage = payload["lineage"]
+        payload["access"] = "exclusive"
+        payload["lineage"] = lineage
+        payload["epoch"] = int(mine.get("epoch") or 0) + 1
+        # Stamp the lineage on OUR session before the request leaves. Until it
+        # is accepted we keep the right (writable, current epoch), but from now
+        # on the conversation is findable on this device — so if we crash
+        # before recording the handover, the peer's "I hold it now" still
+        # reaches us and demotes us instead of leaving two writers.
+        # ``synced`` is what we hand over: when the conversation comes back it
+        # is appended after exactly this many messages, whatever we went on to
+        # say here in the meantime.
+        if own:
+            auth.set_authority(own[1], session_id, lineage=lineage, writable=True,
+                               epoch=int(mine.get("epoch") or 0),
+                               synced=len((payload.get("manifest") or {}).get("messages") or []))
+    payload["authority"] = auth.authority_entries(state.identity.device_id, state.identity.name)
+    return payload
+
+
+def authority_of_session(session_id: str) -> dict | None:
+    from . import authority as auth
+
+    own = _own_session(session_id)
+    return auth.authority_of(own[0]) if own else None
+
+
+def authority_entries(state: State) -> list[dict]:
+    return authority.authority_entries(state.identity.device_id, state.identity.name)
+
+
+def set_local_authority(session_id: str, *, writable: bool, epoch: int, holder: str = "",
+                        holder_id: str = "", my_device_id: str = "") -> dict:
+    """Record on THIS device who executes a conversation: when we hand it away
+    (writable=False) and when we take it back (reclaim)."""
+    from .. import server_shared
+    from . import authority as auth
+
+    own = _own_session(session_id)
+    if not own:
+        raise SyncError(404, "NOT_FOUND", "会话不存在或无法加载")
+    meta, slug = own
+    mine = auth.authority_of(meta) or {}
+    lineage = auth.lineage_of(meta) or f"{my_device_id}/{session_id}"
+    # Never backwards in either direction: taking over raises the epoch by one,
+    # and yielding records at least the epoch the peer reported — so a replayed,
+    # older transfer can neither resurrect our right nor erase a newer one.
+    effective = max(int(epoch or 1), int(mine.get("epoch") or 0) + (1 if writable else 0), 1)
+    if server_shared.turn_gate_busy(session_id):
+        raise SyncError(409, "BUSY", "这个会话正在执行，等这一回合结束后再交接")
+    auth.set_authority(slug, session_id, lineage=lineage, writable=writable, epoch=effective,
+                       holder=holder, holder_id=holder_id)
+    return {"ok": True, "session_id": session_id, "lineage": lineage, "writable": writable,
+            "epoch": effective}
+
+def after_send(state: State, session_id: str, peer: dict, response: dict,
+               yield_right=None) -> dict:
+    """What a send means for OUR rights. Fold the peer's authority table in;
+    if the peer accepted a handoff, we yield the conversation right now.
+
+    ``yield_right(epoch)`` records the yield; by default it is written here, a
+    CLI that found a running listener passes a function that writes through the
+    listener instead (it owns the data dir)."""
+    from . import authority as auth
+
+    out = {"handed_off": False, "demoted": []}
+    out["demoted"] = auth.reconcile(response.get("authority"), state.identity.device_id)
+    result = response.get("result") or {}
+    hand = result.get("handoff") if response.get("state") == "accepted" else None
+    if hand and hand.get("writable"):
+        own = _own_session(session_id)
+        mine = auth.authority_of(own[0]) if own else {}
+        epoch = max(int(hand.get("epoch") or 1), int(mine.get("epoch") or 0) + 1)
+        if yield_right is not None:
+            yield_right(epoch)
+        else:
+            auth.set_authority(
+                own[1], session_id, lineage=str(hand.get("lineage") or ""), writable=False, epoch=epoch,
+                holder=str(peer.get("name") or ""), holder_id=str(peer.get("device_id") or ""))
+        out.update({"handed_off": True, "holder": str(peer.get("name") or ""), "epoch": epoch})
+    return out
+
+
+def push_authority(state: State, peer: dict) -> None:
+    """Tell a peer our authority table (best effort): after a handoff accept
+    the side that yielded may not have heard yet."""
+    from . import authority as auth
+
+    client = PeerClient(peer, state.identity, timeout=20.0)
+    try:
+        client.push_authority(auth.authority_entries(state.identity.device_id, state.identity.name))
+    except SyncError:
+        pass  # offline: it reconciles on the next exchange
+    finally:
+        client.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -252,6 +394,21 @@ def build_sync_app(state: State) -> FastAPI:
         await _authenticate(state, request, await _body(request))
         return {"ok": True, "payload": await _snapshot_for(state, sid)}
 
+    @app.post("/sync/v1/authority")
+    async def sync_authority(request: Request):
+        body = await _body(request)
+        await _authenticate(state, request, body)
+        try:
+            data = json_loads(body)
+        except ValueError:
+            data = {}
+        return {"ok": True, "demoted": authority.reconcile((data or {}).get("authority_entries")
+                                                           if "authority_entries" in (data or {})
+                                                           else (data or {}).get("entries"),
+                                                           state.identity.device_id),
+                "authority": authority_entries(state)}
+
+
     @app.post("/sync/v1/offers")
     async def offer(request: Request):
         body = await _body(request)
@@ -270,6 +427,11 @@ def build_sync_app(state: State) -> FastAPI:
         # One offer per (sender, content): a retried send never creates twins.
         content = payload.get("content_id") or payload["checksum"]  # older senders: checksum
         offer_id = hashlib.sha256(f"{peer['device_id']}:{content}".encode()).hexdigest()[:24]
+        # Every exchange doubles as an authority check (see authority.py): if
+        # both sides believe they may write one conversation, the lower epoch
+        # yields here and now.
+        demoted = authority.reconcile((data if isinstance(data, dict) else {}).get("authority"),
+                                      state.identity.device_id)
         row = state.store.put_offer(
             offer_id=offer_id, from_device=peer["device_id"], from_name=peer["name"],
             title=str(manifest["session"].get("title") or "同步的会话"), payload=payload)
@@ -278,9 +440,13 @@ def build_sync_app(state: State) -> FastAPI:
                 result = await _import(state, payload, peer["name"], from_device_id=peer["device_id"],
                                        explicit=False)
                 row = state.store.set_offer_state(offer_id, "accepted", result) or row
+                if (result or {}).get("handoff"):
+                    asyncio.create_task(_notify_yielded(state, peer["device_id"]))
             except SyncError as exc:
                 row = state.store.set_offer_state(offer_id, "rejected", {"error": exc.code, "detail": exc.detail}) or row
-        return {"ok": True, "offer_id": offer_id, "state": row["state"], "result": json_loads(row["result"]) if row["result"] else None}
+        return {"ok": True, "offer_id": offer_id, "state": row["state"], "demoted": demoted,
+                "authority": authority_entries(state),
+                "result": json_loads(row["result"]) if row["result"] else None}
 
     return app
 
@@ -338,7 +504,21 @@ async def accept_offer(state: State, offer_id: str) -> dict:
         state.store.set_offer_state(offer_id, "rejected", {"error": exc.code, "detail": exc.detail})
         raise
     row = state.store.set_offer_state(offer_id, "accepted", result)
+    if (result or {}).get("handoff"):
+        await _notify_yielded(state, row["from_device"])
     return {"ok": True, "state": row["state"], "result": result}
+
+
+async def _notify_yielded(state: State, device_id: str) -> None:
+    """We just took a conversation over: let the device that gave it up know,
+    so it stops writing without waiting for the next exchange."""
+    peer = None
+    try:
+        peer = state.store.peer(device_id)
+    except Exception:  # noqa: BLE001 — notification is best effort
+        peer = None
+    if peer:
+        await asyncio.to_thread(push_authority, state, peer)
 
 
 def build_control_app(state: State) -> FastAPI:
@@ -380,13 +560,15 @@ def build_control_app(state: State) -> FastAPI:
 
     @app.post("/control/export")
     async def do_export(req: Annotated[ExportRequest, Body()]):
-        payload = await _snapshot_for(state, req.session_id)
-        if req.mirror:
-            payload["mode"] = "follow"  # a mirror is always a follow: one copy that keeps up
-            payload["access"] = "readonly"
-        elif req.follow:
-            payload["mode"] = "follow"
+        payload = await export_payload(state, req.session_id, follow=req.follow, mirror=req.mirror,
+                                      handoff=req.handoff)
         return {"ok": True, "payload": payload}
+
+    @app.post("/control/authority")
+    async def authority(req: Annotated[AuthorityRequest, Body()]):
+        return set_local_authority(req.session_id, writable=req.writable, epoch=req.epoch,
+                                   holder=req.holder, holder_id=req.holder_id,
+                                   my_device_id=state.identity.device_id)
 
     @app.post("/control/auto-accept")
     async def auto_accept(request: Request):
@@ -670,6 +852,9 @@ class PeerClient:
     def send_offer(self, payload: dict) -> dict:
         return self.call("POST", "/sync/v1/offers", {"payload": payload})
 
+    def push_authority(self, entries: list) -> dict:
+        return self.call("POST", "/sync/v1/authority", {"entries": entries})
+
 
 def _safe_json(resp: httpx.Response) -> dict:
     try:
@@ -778,6 +963,7 @@ def _control_via_sidecar(method: str, path: str, payload: dict | None) -> dict |
         ("GET", "/control/inbox"): ("GET", "/api/sync/inbox", False),
         ("POST", "/control/auto-accept"): ("POST", "/api/sync/auto-accept", True),
         ("POST", "/control/unpair"): ("POST", "/api/sync/unpair", True),
+        ("POST", "/control/authority"): ("POST", "/api/sync/authority", True),
         ("POST", "/control/import"): ("POST", "/api/sync/import", True),
         ("POST", "/control/export"): ("POST", "/api/sync/export", True),
     }

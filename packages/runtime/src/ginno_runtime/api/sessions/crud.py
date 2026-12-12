@@ -710,6 +710,16 @@ def _sync_copy_readonly(session_id: str) -> bool:
         return False
 
 
+def _sync_holder(session_id: str) -> str:
+    """Who executes a conversation we handed off ("" for a plain mirror)."""
+    try:
+        from ...session_sync.authority import holder_name
+
+        return holder_name(str(session_id))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _with_remote_peer_name(m: dict) -> dict:
     """session 载荷出口统一补 remote_peer_name（非远端会话零成本短路）。
 
@@ -722,7 +732,7 @@ def _with_remote_peer_name(m: dict) -> dict:
     # page would be told "editable" about a copy the server refuses to write.
     _sid = m.get("id")
     if _sid and not m.get("sync_readonly") and _sync_copy_readonly(_sid):
-        m = {**m, "sync_readonly": True}
+        m = {**m, "sync_readonly": True, "sync_readonly_holder": _sync_holder(_sid) or None}
     slug = m.get("remote_peer")
     if not slug:
         return m

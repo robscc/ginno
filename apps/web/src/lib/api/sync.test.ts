@@ -135,9 +135,16 @@ describe("writes", () => {
     reply({ ok: true, offer_id: "o", state: "accepted", result: { session_id: "s", messages: 2, updated: false, readonly: true } });
     const r = await sendSyncSession("s1", "linux", false, true);
     expect(r.result?.readonly).toBe(true);
-    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: true });
+    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: true, handoff: false });
     await sendSyncSession("s1", "linux", true, false);
     expect((lastCall().body as { mirror: boolean }).mirror).toBe(false);
+  });
+
+  it("a handoff is a follow that hands the conversation over, and reports what it meant for us", async () => {
+    reply({ ok: true, offer_id: "o", state: "accepted", handed_off: true, holder: "linux", demoted: [] });
+    const r = await sendSyncSession("s1", "linux", false, false, true);
+    expect(r.handed_off).toBe(true);
+    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: false, handoff: true });
   });
 });
 

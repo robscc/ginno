@@ -165,6 +165,27 @@ def test_packaged_readonly_mirror_disables_the_composer_and_says_why(tmp_path, m
             expect(page.get_by_test_id("composer-send-readonly")).to_have_count(0)
             page.locator("[data-chat-composer] textarea").fill("源会话照常可以发")
             expect(page.get_by_role("button", name="Send", exact=True)).to_be_enabled()
+
+            # 5. Handed off: read-only again, but now the page says TO WHOM.
+            done = smoke._api(port, "POST", "/api/sync/authority", {
+                "session_id": src, "writable": False, "epoch": 4, "holder": "linux-box", "holder_id": "d1"})
+            assert done["writable"] is False and done["epoch"] == 4
+            page.reload()
+            page.get_by_text("RO source original", exact=True).first.click()
+            handed = page.get_by_test_id("composer-readonly-hint")
+            expect(handed).to_be_visible()
+            expect(handed).to_contain_text("linux-box")
+            expect(page.get_by_test_id("composer-send-readonly")).to_be_disabled()
+
+            # 6. Taken back: the lock lifts in the same page after a reload.
+            back = smoke._api(port, "POST", "/api/sync/authority", {
+                "session_id": src, "writable": True, "epoch": 1})
+            assert back["writable"] is True and back["epoch"] == 5
+            page.reload()
+            page.get_by_text("RO source original", exact=True).first.click()
+            expect(page.get_by_test_id("composer-readonly-hint")).to_have_count(0)
+            page.locator("[data-chat-composer] textarea").fill("接回之后又可以发了")
+            expect(page.get_by_role("button", name="Send", exact=True)).to_be_enabled()
             assert errors == [], errors
             browser.close()
     finally:

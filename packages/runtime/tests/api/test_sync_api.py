@@ -353,3 +353,76 @@ def test_authority_lookup_is_a_pure_index_read(client, isolated_home):
         assert authority.readonly_reason(sid) is None
     assert authority.is_readonly_meta(None) is False and authority.is_readonly_meta({"sync_import": "x"}) is False
     assert "/fork" in authority.READONLY_EN and "/fork" in authority.READONLY_ZH
+
+
+# --------------------------------------------------------------------------- #
+# execution rights: handoff record, guard, reconcile
+# --------------------------------------------------------------------------- #
+def test_a_handed_off_session_is_read_only_here_and_names_its_holder(client, seeded_session, ws_conv, capsys):
+    slug, sid = seeded_session
+    before = _texts(slug, sid)
+
+    # Refuse while a turn is running: rights never move under a live turn.
+    r = client.post("/api/sync/authority", json={"session_id": sid, "writable": False, "epoch": 7})
+    assert r.status_code == 200 and r.json()["epoch"] == 7 and r.json()["writable"] is False
+    got = client.get(f"/api/sessions/{sid}").json()
+    assert got["sync_readonly"] is True and not got.get("sync_readonly_holder")  # no holder named yet
+    r = client.post("/api/sync/authority", json={"session_id": sid, "writable": False, "epoch": 2,
+                                                 "holder": "linux-box", "holder_id": "d1"})
+    # Yielding never goes backwards: the epoch stays at 7, the holder is named.
+    assert r.json()["epoch"] == 7
+    assert client.get(f"/api/sessions/{sid}").json()["sync_readonly_holder"] == "linux-box"
+
+    with ws_conv(sid) as conv:
+        conv.invoke("这里还想说话")
+        events = conv.recv_until("message.end", "error")
+    notices = [e for e in events if e.get("event") == "notice"]
+    assert notices and "sync_readonly_rejected" in _dump(notices)
+    assert any((n.get("data") or n).get("holder") == "linux-box" for n in notices)
+    assert events[-1]["event"] == "message.end"
+    assert _texts(slug, sid) == before
+
+    # Taking it back raises the epoch and lifts the lock.
+    r = client.post("/api/sync/authority", json={"session_id": sid, "writable": True, "epoch": 1})
+    assert r.json()["epoch"] == 8 and r.json()["writable"] is True
+    assert "sync_readonly" not in client.get(f"/api/sessions/{sid}").json()
+    assert client.post("/api/sync/authority", json={"session_id": "nope", "writable": True}).status_code == 404
+
+
+def test_after_send_folds_the_peers_table_and_yields_on_an_accepted_handoff(client, seeded_session, capsys):
+    from ginno_runtime.session_sync import authority
+
+    slug, sid = seeded_session
+    state = service.State()
+    lineage = f"{state.identity.device_id}/{sid}"
+    peer = {"name": "linux-box", "device_id": "d-peer"}
+
+    # Pending: nothing changes for us, whatever the peer's table says.
+    service.after_send(state, sid, peer, {"state": "pending", "result": None, "authority": []})
+    assert authority.readonly_reason(sid) is None
+
+    # A peer that claims a NEWER epoch than ours demotes us even without a handoff.
+    service.set_local_authority(sid, writable=True, epoch=1, my_device_id=state.identity.device_id)
+    demoted = service.after_send(state, sid, peer, {
+        "state": "pending", "result": None,
+        "authority": [{"lineage": lineage, "writable": True, "epoch": 5, "device_id": "d-peer",
+                       "device": "linux-box"}]})
+    assert [d["lineage"] for d in demoted["demoted"]] == [lineage]
+    assert authority.readonly_reason(sid) == "sync_handoff"
+
+    # An accepted handoff is recorded through the writer we were given (the
+    # listener owns the data dir when one is running).
+    service.set_local_authority(sid, writable=True, epoch=9, my_device_id=state.identity.device_id)
+    seen = []
+    out = service.after_send(state, sid, peer, {
+        "state": "accepted", "authority": [],
+        "result": {"session_id": "x", "handoff": {"writable": True, "epoch": 10, "lineage": lineage}}},
+        yield_right=seen.append)
+    assert out["handed_off"] is True and out["holder"] == "linux-box" and seen == [10]
+    assert authority.readonly_reason(sid) is None  # the writer decides, after_send did not touch it
+
+    # Junk in a table is ignored, never a crash.
+    assert service.after_send(state, sid, peer, {"state": "rejected", "authority": "garbage"})["demoted"] == []
+    assert authority.reconcile([None, 3, {"lineage": lineage, "writable": True, "epoch": "9"},
+                                {"writable": True, "epoch": True}], "me") == []
+

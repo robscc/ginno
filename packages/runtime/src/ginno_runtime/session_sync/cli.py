@@ -12,6 +12,8 @@
     ginno sync pull --peer <设备> --session <id>  从已配对设备拉取并导入
     ginno sync send … --follow               对方已有副本时只追加新消息（跟上最新进展）
     ginno sync send … --mirror               同上，但对方那份是只读镜像（要改就 /fork）
+    ginno sync send … --handoff              交接：对方从此执行这段对话，这边变为只读
+    ginno sync reclaim <会话>                 接回：在这台设备上重新执行（代次加一，对方下次通信时自动转为只读）
     ginno sync inbox / accept <id> / reject <id>  收件箱
     ginno sync auto-accept on|off             是否自动接收发来的副本
 
@@ -267,21 +269,16 @@ def _model_note(result: dict) -> str:
     return note
 
 
-def _export(session_id: str, *, follow: bool = False, mirror: bool = False) -> dict:
+def _export(session_id: str, *, follow: bool = False, mirror: bool = False, handoff: bool = False) -> dict:
     """Build a snapshot: through the running listener if there is one (it owns
     the data dir), else in this process."""
     data = service.control("POST", "/control/export",
-                           {"session_id": session_id, "follow": follow, "mirror": mirror})
+                           {"session_id": session_id, "follow": follow, "mirror": mirror,
+                            "handoff": handoff})
     if data is not None:
         return data["payload"]
-    state = _inline_state()
-    payload = asyncio.run(service._snapshot_for(state, session_id))
-    if mirror:
-        payload["mode"] = "follow"
-        payload["access"] = "readonly"
-    elif follow:
-        payload["mode"] = "follow"
-    return payload
+    return asyncio.run(service.export_payload(
+        _inline_state(), session_id, follow=follow, mirror=mirror, handoff=handoff))
 
 
 def _import(payload: dict, from_device: str) -> dict:
@@ -324,12 +321,26 @@ def cmd_send(args) -> int:
 
     state = _inline_state()
     peer = _resolve_peer(state.store, args.to)
-    payload = _export(args.session, follow=args.follow, mirror=args.mirror)
+    payload = _export(args.session, follow=args.follow, mirror=args.mirror, handoff=args.handoff)
     client = service.PeerClient(peer, state.identity)
     try:
         result = client.send_offer(payload)
     finally:
         client.close()
+
+    def yield_right(epoch: int) -> None:
+        body = {"session_id": args.session, "writable": False, "epoch": epoch,
+                "holder": peer["name"], "holder_id": peer["device_id"]}
+        if service.control("POST", "/control/authority", body) is None:
+            service.set_local_authority(args.session, writable=False, epoch=epoch, holder=peer["name"],
+                                        holder_id=peer["device_id"], my_device_id=state.identity.device_id)
+
+    rights = service.after_send(state, args.session, peer, result, yield_right=yield_right)
+    if rights.get("handed_off"):
+        text = (f"已交接：这段对话现在由「{rights['holder']}」执行，这台设备上的会话变为只读。"
+                "对方把它交回后恢复。")
+        _out(args.json, {"ok": True, **result, **rights}, text)
+        return 0
     if result["state"] == "accepted" and (result.get("result") or {}).get("session_id"):
         text = f"已发送，对方已导入为会话 {result['result']['session_id']}"
         if result["result"].get("updated"):
@@ -339,9 +350,48 @@ def cmd_send(args) -> int:
             text += "（对方那份是只读镜像）"
     elif result["state"] == "pending":
         text = "已发送。对方需要在收件箱里接受（ginno sync inbox）。"
+        if args.handoff:
+            text = "已发出交接请求。对方接受之前，这台设备上仍可继续对话；接受之后这里变为只读。"
     else:
         text = f"对方状态：{result['state']}"
-    _out(args.json, {"ok": True, **result}, text)
+    _out(args.json, {"ok": True, **result, **rights}, text)
+    return 0
+
+
+def cmd_reclaim(args) -> int:
+    """Take a handed-off conversation back on THIS device. Raises the epoch by
+    one, so the device that held it yields as soon as the two exchange
+    anything; if it is reachable right now it is told immediately."""
+    from .identity import load_identity
+
+    state = _inline_state()
+    mine = service.authority_of_session(args.session)
+    if not mine:
+        raise SyncError(409, "NOT_HANDED_OFF", "这个会话没有交接过，不需要接回")
+    epoch = int(mine.get("epoch") or 0) + 1
+    body = {"session_id": args.session, "writable": True, "epoch": epoch, "holder": "", "holder_id": ""}
+    data = service.control("POST", "/control/authority", body)
+    if data is None:
+        data = service.set_local_authority(args.session, writable=True, epoch=epoch,
+                                           my_device_id=state.identity.device_id)
+    previous = str(mine.get("holder_id") or "")
+    notified = False
+    if previous:
+        peer = state.store.peer(previous)
+        if peer:
+            client = service.PeerClient(peer, state.identity, timeout=10.0)
+            try:
+                client.push_authority(service.authority_entries(state))
+                notified = True
+            except SyncError:
+                pass  # offline: it yields on the next exchange
+            finally:
+                client.close()
+    holder = mine.get("holder") or "对方"
+    text = (f"已接回：这段对话重新由这台设备执行（代次 {data['epoch']}）。"
+            + (f"已通知「{holder}」，它那边随之变为只读。" if notified else
+               f"没能连上「{holder}」：它下次与这台设备通信时会自动转为只读；在那之前请别让它继续这段对话。"))
+    _out(args.json, {"ok": True, **data, "notified": notified}, text)
     return 0
 
 
@@ -491,6 +541,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="对方已有这份副本时，只追加这边新增的消息，不再新建会话")
     send.add_argument("--mirror", action="store_true",
                       help="像 --follow 一样跟上进展，但对方的副本是只读的（对话在这台设备上执行）")
+    send.add_argument("--handoff", action="store_true",
+                      help="把执行权交给对方：对方的副本从此可写，这台设备上的会话变为只读")
     send.set_defaults(fn=cmd_send)
     pull = sub.add_parser("pull", help="从已配对设备拉取并导入")
     pull.add_argument("--peer", required=True)
@@ -506,6 +558,10 @@ def build_parser() -> argparse.ArgumentParser:
     auto = sub.add_parser("auto-accept", help="自动接收发来的副本")
     auto.add_argument("state", choices=["on", "off"])
     auto.set_defaults(fn=cmd_auto_accept)
+    reclaim = sub.add_parser("reclaim", help="接回已交接的会话：在这台设备上重新执行")
+    reclaim.add_argument("--session", required=True, help="会话编号")
+    reclaim.set_defaults(fn=cmd_reclaim)
+
     cont = sub.add_parser("_continue", help="诊断：在已有会话上无界面跑一个回合")
     cont.add_argument("--session", required=True)
     cont.add_argument("--prompt", required=True)

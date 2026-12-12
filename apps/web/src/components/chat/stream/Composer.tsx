@@ -15,7 +15,7 @@ import type { useGinno } from "@/lib/store";
 import { ContextFoldersChip } from "@/components/shell/ContextFoldersChip";
 import { ComposerMenu } from "@/components/chat/ComposerMenu";
 import { pruneMentions, mentionAtomicDeleteStart, nextEnabledIndex } from "@/components/chat/commandMenu";
-import { isRemoteSession, isSyncReadonly } from "@/components/chat/remoteGuard";
+import { isRemoteSession, isSyncReadonly, syncReadonlyHolder } from "@/components/chat/remoteGuard";
 import type { MenuItem, ResolvedMention, Trigger } from "@/components/chat/commandMenu";
 import type { SessionMeta } from "@/lib/types";
 import {
@@ -182,6 +182,8 @@ export function Composer({
   // 只读镜像（跨设备会话同步）：对话在另一台设备上执行。服务端会拒，这里先把
   // 发送入口关掉并说明原因；要接着做就 /fork。
   const readonlyMirror = isSyncReadonly(session);
+  // Handed off (name a holder) and mirror (no holder) explain themselves differently.
+  const readonlyHolder = readonlyMirror ? syncReadonlyHolder(session) : "";
   // 侧问模式（side-question-design.md §1 入口）：只在主回合运行中可开；回合
   // 结束 / 停车 / 切会话即自动退出，避免把下一条普通消息误发成侧问。
   const [btwMode, setBtwMode] = useState(false);
@@ -324,7 +326,11 @@ export function Composer({
           className="mb-1 flex items-start gap-1.5 px-0.5 text-[11px] leading-snug text-amber"
         >
           <AlertCircle className="mt-px h-3 w-3 shrink-0" aria-hidden />
-          <span>{tc("composer.readonlyMirrorHint")}</span>
+          <span>
+            {readonlyHolder
+              ? tc("composer.readonlyHandoffHint", { name: readonlyHolder })
+              : tc("composer.readonlyMirrorHint")}
+          </span>
         </div>
       )}
       {remoteSession && running && (

@@ -145,3 +145,44 @@ def test_serve_refuses_unsafe_bind_in_process(client, isolated_home, capsys, mon
     assert _json(capsys)["error"] == "UNSAFE_BIND"
     assert _run(capsys, "pair", "invite", "--ip", "0.0.0.0") == 1
     assert _json(capsys)["error"] == "UNSAFE_BIND"
+
+
+def test_reclaim_needs_a_handoff_and_then_raises_the_epoch(client, seeded, capsys):
+    from ginno_runtime.session_sync import authority
+
+    refused = _run(capsys, "reclaim", "--session", seeded)
+    assert refused != 0 and _json(capsys)["error"] == "NOT_HANDED_OFF"
+    assert authority.readonly_reason(seeded) is None  # nothing was written
+
+    found = __import__("ginno_runtime.session_meta", fromlist=["_find_meta"])._find_meta(seeded)
+    authority.set_authority(found[1], seeded, lineage=f"peer/{seeded}", writable=False, epoch=3,
+                            holder="linux-box", holder_id="peer")
+    assert authority.readonly_reason(seeded) == "sync_handoff"
+
+    assert _run(capsys, "reclaim", "--session", seeded) == 0
+    out = _json(capsys)
+    assert out["ok"] and out["writable"] is True and out["epoch"] == 4 and out["notified"] is False
+    assert authority.readonly_reason(seeded) is None  # we write again
+
+
+def test_handoff_export_stamps_the_lineage_before_the_request_leaves(client, seeded, capsys):
+    """Offering a handoff must make OUR session findable by lineage at once:
+    if we never record the accept (crash, offline), the peer's "I hold it now"
+    still has to reach us. Until then we keep the right."""
+    import asyncio
+
+    from ginno_runtime.session_sync import authority, service
+
+    assert authority.readonly_reason(seeded) is None
+    payload = asyncio.run(service.export_payload(service.State(), seeded, handoff=True))
+    assert payload["access"] == "exclusive" and payload["epoch"] == 1
+    found = __import__("ginno_runtime.session_meta", fromlist=["_find_meta"])._find_meta(seeded)
+    mine = authority.authority_of(found[0])
+    assert mine["writable"] is True and mine["epoch"] == 0
+    assert mine["lineage"] == payload["lineage"] and mine["synced"] == len(payload["manifest"]["messages"])
+    assert authority.readonly_reason(seeded) is None  # still ours until the peer accepts
+    # A plain send names the conversation too, so the receiver can always find its own copy.
+    plain = asyncio.run(service.export_payload(service.State(), seeded))
+    assert plain["lineage"] == mine["lineage"] and "access" not in plain
+    assert [e["lineage"] for e in plain["authority"]] == [mine["lineage"]]
+

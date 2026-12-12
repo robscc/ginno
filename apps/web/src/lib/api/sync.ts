@@ -144,14 +144,30 @@ export interface SyncSendResult {
   offer_id: string;
   state: "pending" | "accepted" | "rejected";
   result?: SyncImportResult | null;
+  /** 交接被对方接受：从现在起对方执行这段对话，这台设备上的会话变为只读。 */
+  handed_off?: boolean;
+  holder?: string;
+  /** 本次通信中在本机被降为只读的会话（对账结果）。 */
+  demoted?: { lineage: string; session: string; holder: string }[];
 }
 
-/** mirror=true 隐含 follow：对方得到（或更新）一份只读副本。 */
-export function sendSyncSession(sessionId: string, to: string, follow: boolean, mirror = false) {
+/**
+ * mirror=true：对方得到（或更新）一份只读副本。
+ * handoff=true：对方接受后由对方执行，这台设备上的会话变为只读。
+ * 两者都隐含 follow（同一份副本跟着走，不新建）。
+ */
+export function sendSyncSession(
+  sessionId: string,
+  to: string,
+  follow: boolean,
+  mirror = false,
+  handoff = false,
+) {
   return post<SyncSendResult>(`/sync/send`, {
     session_id: sessionId,
     to,
-    follow: mirror ? true : follow,
+    follow: mirror || handoff ? true : follow,
     mirror,
+    handoff,
   });
 }
