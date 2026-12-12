@@ -38,6 +38,10 @@ export function localRaceDay(now: Date): RaceDay {
 export function projectRace(sessions: readonly SessionMeta[], activity: RaceActivity, day: RaceDay): RaceSession[] {
   const rows: RaceSession[] = [];
   for (const session of sessions) {
+    // Spawned child sessions ride with their parent (the sidebar nests them the
+    // same way): their execution already moves the parent's row, and listing
+    // them separately filled the course with task titles.
+    if (session.type === "subagent") continue;
     const id = session.id;
     const subagent = session.subagent?.status;
     const waiting = Object.hasOwn(activity.waitingMap, id) || activity.blockedGoalIds.has(id) || subagent === "waiting";

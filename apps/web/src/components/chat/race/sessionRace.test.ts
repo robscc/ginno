@@ -30,6 +30,32 @@ describe("today’s local session race", () => {
     });
   });
 
+  it("keeps spawned child sessions off the course without touching other session types", () => {
+    const parent = session("parent", { last_run_at: day.start + 5 });
+    const child = session("child", {
+      type: "subagent", parent_session_id: "parent", created: day.start,
+      subagent: { goal: "ship it", constraints: "", acceptance: "", origin: "agent", status: "running", result_summary: "" },
+    });
+    const orphan = session("orphan child", { type: "subagent", parent_session_id: "gone", last_run_at: day.start + 1 });
+    const delegated = session("delegated", { type: "delegation", parent_session_id: "parent", last_run_at: day.start + 6 });
+    const shadow = session("shadow", { type: "scheduled", last_run_at: day.start + 7 });
+    const rows = projectRace([child, parent, orphan, delegated, shadow], { ...activity, runningIds: new Set(["child", "orphan child"]) }, day);
+    expect(rows.map(({ session: { id } }) => id)).toEqual(["parent", "delegated", "shadow"]);
+    // Filtered before numbers are handed out, so children never take a bib.
+    const numbers = allocateRaceNumbers({ day: "", ids: [] }, day.key, rows);
+    expect(numberRaceRiders(rows, numbers).map(rider => [rider.session.id, rider.number])).toEqual([
+      ["parent", 1], ["delegated", 2], ["shadow", 3],
+    ]);
+  });
+
+  it("leaves bibs stable when a child session was numbered before the filter", () => {
+    const parent = session("parent", { last_run_at: day.start + 5 });
+    const rows = projectRace([session("child", { type: "subagent", last_run_at: day.start }), parent], activity, day);
+    const remembered = { day: day.key, ids: ["child", "parent"] };
+    expect(numberRaceRiders(rows, allocateRaceNumbers(remembered, day.key, rows)).map(rider => [rider.session.id, rider.number]))
+      .toEqual([["parent", 2]]);
+  });
+
   it("preserves a rider’s number through state changes and new entries, and starts a new set on the next day", () => {
     const row = session("existing", { last_run_at: day.start + 600 });
     const running = projectRace([row], { ...activity, runningIds: new Set([row.id]) }, day);
