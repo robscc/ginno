@@ -424,9 +424,15 @@ def build_sync_app(state: State) -> FastAPI:
             manifest = snap.verify(payload)
         except snap.SnapshotError as exc:
             raise SyncError(422, "BAD_SNAPSHOT", str(exc)) from exc
-        # One offer per (sender, content): a retried send never creates twins.
+        # One offer per (sender, content, KIND of send): a retried send never
+        # creates twins. The kind matters: the same content sent again as a
+        # mirror or a handoff is a different delivery, not a retry. Keying on
+        # content alone returned the EARLIER offer's receipt — e.g. a plain
+        # follow answered with a stale "handoff accepted" and the sender
+        # yielded a conversation nobody had taken.
         content = payload.get("content_id") or payload["checksum"]  # older senders: checksum
-        offer_id = hashlib.sha256(f"{peer['device_id']}:{content}".encode()).hexdigest()[:24]
+        kind = f"{payload.get('mode') or 'copy'}:{payload.get('access') or ''}:{payload.get('epoch') or 0}"
+        offer_id = hashlib.sha256(f"{peer['device_id']}:{content}:{kind}".encode()).hexdigest()[:24]
         # Every exchange doubles as an authority check (see authority.py): if
         # both sides believe they may write one conversation, the lower epoch
         # yields here and now.
