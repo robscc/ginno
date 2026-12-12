@@ -430,8 +430,7 @@ def test_a_sender_cannot_make_a_copy_the_receiver_already_works_in_read_only(dev
     sid_b = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]["session_id"]
     assert len(b.continue_turn(sid_b, "接收方先在这个副本上聊两句。")) == 1  # an ordinary, editable copy
 
-    # (New content on the source: an unchanged resend is the SAME delivery and
-    # would just return the first outcome.)
+    # (The source moved on in the meantime, as it would in real use.)
     a.continue_turn(sid_a, "源设备又聊了一轮。")
     a.data("send", "--session", sid_a, "--mirror", "--to", name_b)
     demoted = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
@@ -726,7 +725,8 @@ def test_reconcile_is_deterministic_when_both_sides_claim_the_same_epoch(devices
     a.set_authority(sid_a, writable=True, epoch=1, holder="", holder_id="")
     assert a.meta(sid_a)["authority"]["writable"] is True
 
-    a.data("send", "--session", sid_a, "--follow", "--to", name_b)
+    plain = a.data("send", "--session", sid_a, "--follow", "--to", name_b)
+    assert plain["handed_off"] is False  # a follow is not answered as the earlier handoff
     b.data("send", "--session", sid_b, "--follow", "--to", name_a)
     a_writes = a.meta(sid_a)["authority"]["writable"]
     b_writes = b.meta(sid_b)["authority"]["writable"]
@@ -735,3 +735,35 @@ def test_reconcile_is_deterministic_when_both_sides_claim_the_same_epoch(devices
     assert a_writes is (id_a > id_b), (a_writes, id_a, id_b)
     assert b_writes is (id_b > id_a)
     assert a_writes != b_writes  # never two writers, never none
+
+
+def test_the_same_content_sent_as_another_kind_is_another_delivery(devices):
+    """Regression. A delivery used to be identified by (sender, content) only.
+    Resending UNCHANGED content as a mirror therefore collided with the earlier
+    plain copy and came back with that copy's receipt — "not read-only" — and a
+    plain follow collided with an earlier handoff and came back "handoff
+    accepted", making the sender yield. The kind of send is part of the id."""
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_b = b.data("status")["device"]["name"]
+    a.data("send", "--session", sid_a, "--to", name_b)
+    first = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    assert first["readonly"] is False and first["updated"] is False
+    sid_b = first["session_id"]
+    assert len(a.history(sid_a)) == 2  # the source did not change in between
+
+    a.data("send", "--session", sid_a, "--mirror", "--to", name_b)
+    offers = b.data("inbox")["offers"]
+    assert len(offers) == 2 and offers[0]["offer_id"] != offers[1]["offer_id"]
+    second = b.data("accept", offers[0]["offer_id"][:12])["result"]
+    assert second["session_id"] == sid_b and second["readonly"] is True  # not the stale receipt
+    assert b.try_turn(sid_b, "现在应该是只读的").returncode != 0
+
+    # A retry of the SAME kind is still one delivery: no third offer, no twin.
+    again = a.data("send", "--session", sid_a, "--mirror", "--to", name_b)
+    assert again["offer_id"][:12] == offers[0]["offer_id"][:12] and again["state"] == "accepted"
+    assert len(b.data("inbox")["offers"]) == 2
+    assert len(b.data("sessions")["sessions"]) == 1
