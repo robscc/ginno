@@ -87,20 +87,33 @@ def test_settling_a_synced_session_starts_the_send_and_flush_waits_for_it(create
     from ginno_runtime.testing.fake_model import script
 
     sid = create_session([script(text="unused")])
+    # The fake send BLOCKS until released, so "the first send is still
+    # running" is a fact of the test, not a race against a fast machine.
+    gate = threading.Event()
     ran = []
-    monkeypatch.setattr(auto, "send_follow", lambda s: (ran.append(s), {"sent": True, "why": "accepted", "name": "linux"})[1])
+
+    def slow_send(session_id):
+        gate.wait(10)
+        ran.append(session_id)
+        return {"sent": True, "why": "accepted", "name": "linux"}
+
+    monkeypatch.setattr(auto, "send_follow", slow_send)
     auto.set_auto(sid, to_device_id="d1", to_device="linux", access="follow")
 
     auto.on_turn_settled(sid)
     assert len(_thread.started) == 1
     auto.on_turn_settled(sid)  # still running: no second send for the same turn
     assert len(_thread.started) == 1
-    auto.flush(sid, timeout=5)  # what a short-lived CLI process does before exiting
+
+    gate.set()
+    auto.flush(sid, timeout=10)  # what a short-lived CLI process does before exiting
     assert ran == [sid]
     assert sid not in auto.ACTIVE
-    time.sleep(0.05)
     auto.on_turn_settled(sid)  # the NEXT turn starts a new one
     assert len(_thread.started) == 2
+    gate.set()
+    auto.flush(sid, timeout=10)
+    assert ran == [sid, sid]
 
 
 def test_the_hook_sits_before_the_anybody_watching_check(client, seeded_session, monkeypatch):
