@@ -88,12 +88,32 @@ async def lifespan(app: FastAPI):
         await startup_tasks.execute_phase(
             startup_tasks.STARTUP_TASKS, startup_tasks.PHASE_STARTUP, handles
         )
+        # 设备同步监听（用户在设置里打开过才启动）不进启动任务表：它是可选
+        # 的附加能力，失败只体现在 /api/sync/status 里，绝不拖累启动。
+        _sync_autostart()
         try:
             yield
         finally:
+            _sync_api.stop_listener()
             await startup_tasks.execute_phase(
                 startup_tasks.SHUTDOWN_TASKS, startup_tasks.PHASE_SHUTDOWN, handles
             )
+
+
+def _sync_autostart() -> None:
+    try:
+        if not service_store.Store().get("auto_start", False):
+            return
+    except Exception:  # noqa: BLE001 — a broken sync store must not touch startup
+        return
+
+    async def go() -> None:
+        try:
+            await _sync_api.start_listener()
+        except Exception as exc:  # noqa: BLE001 — surfaced via /api/sync/status
+            _log.warning("session_sync autostart failed: %s", exc)
+
+    asyncio.get_running_loop().create_task(go())
 
 
 app = FastAPI(title="Ginno Runtime", version=__version__, lifespan=lifespan)
@@ -322,6 +342,8 @@ from .api import connectors as _connectors_api  # noqa: E402
 from .api import delegated_chat as _delegated_chat_api  # noqa: E402
 from .api import devswap as _devswap_api  # noqa: E402
 from .api import doctor as _doctor_api  # noqa: E402
+from .api import sync as _sync_api  # noqa: E402
+from .session_sync import store as service_store  # noqa: E402
 from .api import diagnostics as _diagnostics_api  # noqa: E402
 from .api import distill as _distill_api  # noqa: E402
 from .api import exec_dispatch as _exec_dispatch_api  # noqa: E402
@@ -352,6 +374,14 @@ from .mods import api as _mods_api  # noqa: E402
 app.include_router(_code_api.router)
 app.include_router(_diagnostics_api.router)
 app.include_router(_doctor_api.router)
+app.include_router(_sync_api.router)
+
+@app.exception_handler(_sync_api.SyncError)
+async def _sync_error(_request: Request, exc: _sync_api.SyncError):
+    """设备同步的错误统一成 {ok:false, error:<码>, detail:<说明>}（与命令行同一套码）。"""
+    return JSONResponse(status_code=exc.status, content={"ok": False, "error": exc.code, "detail": exc.detail})
+
+
 app.include_router(_devswap_api.router)
 app.include_router(_delegated_chat_api.router)
 app.include_router(_search_api.router)

@@ -11,6 +11,7 @@ import base64
 import datetime
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -72,44 +73,83 @@ def _write_private(path: Path, data: bytes, mode: int) -> None:
         os.close(fd)
 
 
+def _key_matches(cert_pem: bytes, key_pem: bytes) -> bool:
+    try:
+        cert = _cert(cert_pem)
+        key = serialization.load_pem_private_key(key_pem, password=None)
+        return cert.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        ) == key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    except Exception:  # noqa: BLE001 — unreadable means "does not match"
+        return False
+
+
+def _generate(name: str) -> tuple[bytes, bytes]:
+    """A fresh key and self-signed certificate for ``name``."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    # The display name may be non-ASCII (hostnames often are); the certificate
+    # only needs a stable, case-insensitive-unique ASCII label.
+    cn = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in name).strip("-") or "ginno"
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    now = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject).issuer_name(issuer)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=CERT_DAYS))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH,
+                                              x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    return (cert.public_bytes(serialization.Encoding.PEM),
+            key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                              serialization.NoEncryption()))
+
+
 def load_identity() -> Identity:
-    """Load (creating on first use) this device's key and self-signed cert."""
+    """Load (creating on first use) this device's key and self-signed cert.
+
+    Creation runs under a process-wide lock file: two processes touching a
+    brand-new home at once (a listener starting while a CLI runs) used to each
+    generate a pair and interleave their writes, leaving a key that did not
+    match the certificate. A mismatching pair that already exists is replaced
+    as a whole — the device then has a new identity and must be re-paired.
+    """
+    import fcntl
+
     directory = sync_dir()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     cert_path, key_path = directory / "device.crt", directory / "device.key"
     name_path = directory / "device.name"
-    if key_path.exists() and cert_path.exists():
-        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
-        key_pem, cert_pem = key_path.read_bytes(), cert_path.read_bytes()
-        name = name_path.read_text(encoding="utf-8").strip() if name_path.exists() else default_device_name()
-    else:
-        name = default_device_name()
-        key = ec.generate_private_key(ec.SECP256R1())
-        # The display name may be non-ASCII (hostnames often are); the
-        # certificate only needs a stable, case-insensitive-unique ASCII label.
-        cn = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in name).strip("-") or "ginno"
-        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
-        now = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(subject).issuer_name(issuer)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=CERT_DAYS))
-            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH,
-                                                  x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
-            .sign(key, hashes.SHA256())
-        )
-        key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                    serialization.NoEncryption())
-        cert_pem = cert.public_bytes(serialization.Encoding.PEM)
-        _write_private(key_path, key_pem, 0o600)
-        _write_private(cert_path, cert_pem, 0o600)
-        _write_private(name_path, name.encode("utf-8"), 0o600)
+    fd = os.open(directory / "device.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        name = (name_path.read_text(encoding="utf-8").strip()
+                if name_path.exists() else default_device_name()) or default_device_name()
+        pair = (cert_path.read_bytes(), key_path.read_bytes()) if cert_path.exists() and key_path.exists() else None
+        if pair is None or not _key_matches(*pair):
+            if pair is not None:
+                _log().warning("session_sync identity key/cert mismatch: regenerating (re-pair this device)")
+            pair = _generate(name)
+            _write_private(key_path, pair[1], 0o600)
+            _write_private(cert_path, pair[0], 0o600)
+            _write_private(name_path, name.encode("utf-8"), 0o600)
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    cert_pem, key_pem = pair
     return Identity(
         name=name, cert_pem=cert_pem, key_pem=key_pem,
         device_id=device_id_of(cert_pem), fingerprint=fingerprint_of(cert_pem), directory=directory,
     )
+
+
+def _log():
+    return logging.getLogger("ginno.session_sync")
 
 
 def _cert(cert_pem: bytes) -> x509.Certificate:

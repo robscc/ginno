@@ -143,6 +143,54 @@ class TestResolveModel:
         assert report["matched"] is False
 
 
+class TestFollowMatching:
+    """A follow only appends when the snapshot STARTS with exactly what the
+    copy already has. These are the two fingerprints it compares."""
+
+    @pytest.mark.parametrize("kind", ["human", "ai_text", "ai_tool_call", "tool"])
+    def test_snapshot_and_local_fingerprints_agree(self, kind):
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+        rec, local = {
+            "human": (_msg(), HumanMessage(content="hi", id="x")),
+            "ai_text": (_msg("ai", "answer"), AIMessage(content="answer", id="x")),
+            "ai_tool_call": (
+                _msg("ai", "", tool_calls=[{"id": "c1", "name": "glob_files", "args": {"pattern": "x"}}]),
+                AIMessage(content="", id="y", tool_calls=[
+                    {"id": "c9", "name": "glob_files", "args": {"pattern": "x"}, "type": "tool_call"}])),
+            "tool": (_msg("tool", "ok", tool_call_id="c1", name="glob_files"),
+                     ToolMessage(content="ok", tool_call_id="c7", name="glob_files", id="z")),
+        }[kind]
+        assert snap._fingerprint(rec) == snap._local_fingerprint(local)
+
+    def test_fingerprints_tell_content_apart_but_not_ids(self, kind=None):
+        assert snap._fingerprint(_msg()) != snap._fingerprint(_msg("human", "hi!"))
+        assert snap._fingerprint(_msg("ai", "a")) != snap._fingerprint(_msg("human", "a"))
+        same_args = {"id": "i", "name": "n", "args": {"b": 1, "a": 2}}
+        reordered = {"id": "j", "name": "n", "args": {"a": 2, "b": 1}}
+        one = _msg("ai", "", tool_calls=[same_args])
+        two = _msg("ai", "", tool_calls=[reordered])
+        two["id"] = "other-id"
+        assert snap._fingerprint(one) == snap._fingerprint(two)  # ids and key order do not matter
+
+    def test_find_copy_matches_the_same_source_device_and_session(self, isolated_home):
+        from ginno_runtime.session_meta import _session_meta_upsert
+
+        for sid, imp in (
+            ("old", {"from_device_id": "A", "source_session": "s1", "messages": 2}),
+            ("new", {"from_device_id": "A", "source_session": "s1", "messages": 4}),
+            ("other-src", {"from_device_id": "A", "source_session": "s2"}),
+            ("other-dev", {"from_device_id": "Z", "source_session": "s1"}),
+            ("not-a-copy", None),
+        ):
+            _session_meta_upsert("default", {"id": sid, "title": sid, "project_slug": "default",
+                                             "created_at": {"old": 1, "new": 5}.get(sid, 9),  # newest copy wins
+                                             **({"sync_import": imp} if imp else {})})
+        assert snap.find_copy("default", "A", "s1")["id"] == "new"
+        assert snap.find_copy("default", "Q", "s1") is None
+        assert snap.find_copy("default", "A", "nope") is None
+
+
 class TestHealDangling:
     def test_unanswered_tail_tool_call_gets_an_interrupted_result_in_the_copy_only(self):
         call = {"id": "call-1", "name": "glob_files", "args": {"pattern": "x"}}
@@ -225,3 +273,37 @@ class TestStore:
         with pytest.raises(LookupError, match="都叫"):
             store.peer_by_name("A2")  # ambiguous: use the device id instead
         assert store.remove_peer("d1") is True and store.remove_peer("d1") is False
+
+
+class TestIdentityCreation:
+    def test_many_processes_creating_at_once_get_one_consistent_pair(self, tmp_path):
+        import os
+        import subprocess
+        import sys
+
+        from ginno_runtime.session_sync.identity import _key_matches, load_identity
+
+        home = tmp_path / "race"
+        home.mkdir()
+        env = {**os.environ, "GINNO_HOME": str(home)}
+        code = ("from ginno_runtime.session_sync.identity import load_identity;"
+                " print(load_identity().device_id)")
+        procs = [subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=env) for _ in range(10)]
+        outs = [p.communicate() for p in procs]
+        assert all(p.returncode == 0 for p in procs), outs
+        ids = {out.strip() for out, _ in outs}
+        assert len(ids) == 1, ids  # one identity, not ten racing halves
+
+        monkey = pytest.MonkeyPatch()
+        monkey.setenv("GINNO_HOME", str(home))
+        try:
+            identity = load_identity()
+            assert identity.device_id in ids and _key_matches(identity.cert_pem, identity.key_pem)
+            assert (home / "sync" / "v1" / "device.key").stat().st_mode & 0o777 == 0o600
+            # A damaged pair (two old writers interleaving) is replaced as a whole.
+            (home / "sync" / "v1" / "device.key").write_bytes(b"not a key")
+            healed = load_identity()
+            assert healed.device_id != identity.device_id and _key_matches(healed.cert_pem, healed.key_pem)
+        finally:
+            monkey.undo()

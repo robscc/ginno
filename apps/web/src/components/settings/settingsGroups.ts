@@ -39,7 +39,8 @@ export type SettingsTabKey =
   | "env"
   | "usage"
   | "sessionFiles"
-  | "synthesis";
+  | "synthesis"
+  | "devices";
 
 export type SettingsTab = { id: string; label: SettingsTabKey };
 export type SettingsGroup = {
@@ -108,6 +109,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     tabs: [
       { id: "usage", label: "usage" },
       { id: "session-files", label: "sessionFiles" },
+      { id: "devices", label: "devices" },
       { id: "synthesis-quality", label: "synthesis" },
     ],
   },
@@ -158,6 +160,7 @@ export const LEGACY_REDIRECT: Record<string, string> = {
   env: "/settings/security/env",
   usage: "/settings/data/usage",
   "session-files": "/settings/data/session-files",
+  devices: "/settings/data/devices",
   "synthesis-quality": "/settings/data/synthesis-quality",
   notifications: "/settings/general#notifications",
   floating: "/settings/general#floating",

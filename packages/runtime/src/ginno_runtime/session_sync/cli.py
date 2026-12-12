@@ -10,6 +10,7 @@
     ginno sync import <文件>                  从快照文件导入
     ginno sync send --session <id> --to <设备>  发送副本到已配对设备
     ginno sync pull --peer <设备> --session <id>  从已配对设备拉取并导入
+    ginno sync send … --follow               对方已有副本时只追加新消息（跟上最新进展）
     ginno sync inbox / accept <id> / reject <id>  收件箱
     ginno sync auto-accept on|off             是否自动接收发来的副本
 
@@ -160,15 +161,39 @@ def cmd_unpair(args) -> int:
     return 0
 
 
+def _sidecar_listener(enabled: bool) -> dict:
+    """Turn the desktop runtime's embedded listener on or off."""
+    import httpx
+
+    try:
+        with httpx.Client(base_url=service.SIDECAR, trust_env=False, timeout=60.0) as c:
+            resp = c.post("/api/sync/listener", json={"enabled": enabled})
+    except httpx.HTTPError as exc:
+        raise SyncError(502, "SIDECAR_UNREACHABLE", "桌面版运行时没有响应") from exc
+    data = resp.json()
+    if resp.status_code >= 400:
+        detail = data.get("detail") if isinstance(data.get("detail"), dict) else data
+        raise SyncError(resp.status_code, str((detail or {}).get("code") or "LISTENER_FAILED"),
+                        str((detail or {}).get("detail") or ""))
+    return data
+
+
 def cmd_serve(args) -> int:
     from .identity import load_identity
 
-    state = service.State()
     ip = _my_ip(args.ip)
-    state.identity = load_identity()
+    service._check_bind_ip(ip)  # unsafe bind is refused before anything else
     existing = service.control("GET", "/control/status")
     if existing and not args.replace:
+        if existing.get("via_sidecar") and not existing.get("listening"):
+            # The desktop runtime owns this data dir: let IT start the listener
+            # instead of becoming a second writer next to it.
+            started = _sidecar_listener(True)
+            _out(args.json, started, f"桌面版已启动同步监听：{started.get('ip')}:{started.get('port')}。"
+                                     "关闭桌面版后它随之停止。")
+            return 0 if started.get("ok") else 1
         raise SyncError(409, "ALREADY_RUNNING", "同步监听已经在运行")
+    state = service.State()
     loop = asyncio.new_event_loop()
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -241,14 +266,17 @@ def _model_note(result: dict) -> str:
     return note
 
 
-def _export(session_id: str) -> dict:
+def _export(session_id: str, *, follow: bool = False) -> dict:
     """Build a snapshot: through the running listener if there is one (it owns
     the data dir), else in this process."""
-    data = service.control("POST", "/control/export", {"session_id": session_id})
+    data = service.control("POST", "/control/export", {"session_id": session_id, "follow": follow})
     if data is not None:
         return data["payload"]
     state = _inline_state()
-    return asyncio.run(service._snapshot_for(state, session_id))
+    payload = asyncio.run(service._snapshot_for(state, session_id))
+    if follow:
+        payload["mode"] = "follow"
+    return payload
 
 
 def _import(payload: dict, from_device: str) -> dict:
@@ -291,7 +319,7 @@ def cmd_send(args) -> int:
 
     state = _inline_state()
     peer = _resolve_peer(state.store, args.to)
-    payload = _export(args.session)
+    payload = _export(args.session, follow=args.follow)
     client = service.PeerClient(peer, state.identity)
     try:
         result = client.send_offer(payload)
@@ -299,6 +327,9 @@ def cmd_send(args) -> int:
         client.close()
     if result["state"] == "accepted" and (result.get("result") or {}).get("session_id"):
         text = f"已发送，对方已导入为会话 {result['result']['session_id']}"
+        if result["result"].get("updated"):
+            text = (f"已同步最新进展：对方会话 {result['result']['session_id']} 新增 "
+                    f"{result['result'].get('messages', 0)} 条消息")
     elif result["state"] == "pending":
         text = "已发送。对方需要在收件箱里接受（ginno sync inbox）。"
     else:
@@ -443,6 +474,8 @@ def build_parser() -> argparse.ArgumentParser:
     send = sub.add_parser("send", help="发送副本到已配对设备")
     send.add_argument("--session", required=True)
     send.add_argument("--to", required=True, help="设备名称")
+    send.add_argument("--follow", action="store_true",
+                      help="对方已有这份副本时，只追加这边新增的消息，不再新建会话")
     send.set_defaults(fn=cmd_send)
     pull = sub.add_parser("pull", help="从已配对设备拉取并导入")
     pull.add_argument("--peer", required=True)

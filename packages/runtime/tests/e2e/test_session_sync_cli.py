@@ -37,6 +37,14 @@ def _json(capsys) -> dict:
     return found[-1]
 
 
+@pytest.fixture(autouse=True)
+def _no_real_sidecar(monkeypatch):
+    """A developer machine may have the real desktop app running. These tests
+    must never route anything to it (they use an isolated data dir)."""
+    monkeypatch.setattr(service, "sidecar_alive", lambda timeout=1.0: False)
+    monkeypatch.setattr(service, "_sidecar_owns_this_home", lambda: False)
+
+
 @pytest.fixture
 def seeded(client, create_session, ws_conv, capsys):
     sid = create_session([script(text="记下了 CLI-MARKER-51")])
