@@ -211,12 +211,13 @@ def parse_invite(text: str) -> dict:
 
 def tailscale_ipv4(binary: str | None = None, timeout: float = 6.0) -> str | None:
     """This node's Tailscale IPv4 from ``tailscale status --json`` (no shell)."""
-    candidates = [binary] if binary else []
-    if not binary:
-        env = os.environ.get("GINNO_TS_BINARY")
-        candidates += [env] if env else []
-        candidates += ["/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-                       "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "tailscale"]
+    env = os.environ.get("GINNO_TS_BINARY")
+    # An explicitly named binary is the ONLY one consulted: a deliberate
+    # override must not silently fall back to whatever else is on the machine.
+    candidates = [binary or env] if (binary or env) else [
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "tailscale",
+    ]
     for cand in candidates:
         if not cand:
             continue
