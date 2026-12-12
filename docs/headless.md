@@ -154,6 +154,15 @@ ginno sync send --session <id> --follow --to <设备名>
 ginno sync send --session <id> --mirror --to <设备名>
 ```
 
+不想每聊完一轮手动发一次：
+
+```bash
+ginno sync send --session <id> --mirror --auto --to <设备名>   # 之后每回合结束自动同步
+ginno sync auto-send --session <id> --off                      # 关闭
+```
+
+对方需要开启自动接收（`ginno sync auto-accept on`），否则会停在它的收件箱里。
+
 要换一台设备接着做（比如出门前把 Mac 上的会话交给 Linux 机器）：
 
 ```bash

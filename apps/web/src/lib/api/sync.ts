@@ -77,6 +77,9 @@ export interface SyncSessionRow {
   title: string;
   project?: string;
   updated_at?: number | null;
+  /** 这个会话每回合结束后自动同步给哪台设备（没开则没有）。 */
+  auto_to?: string | null;
+  auto_access?: string | null;
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
@@ -149,6 +152,8 @@ export interface SyncSendResult {
   holder?: string;
   /** 本次通信中在本机被降为只读的会话（对账结果）。 */
   demoted?: { lineage: string; session: string; holder: string }[];
+  /** 这次发送同时打开了「回合结束后自动同步」。 */
+  auto?: boolean;
 }
 
 /**
@@ -162,6 +167,7 @@ export function sendSyncSession(
   follow: boolean,
   mirror = false,
   handoff = false,
+  auto = false,
 ) {
   return post<SyncSendResult>(`/sync/send`, {
     session_id: sessionId,
@@ -169,5 +175,22 @@ export function sendSyncSession(
     follow: mirror || handoff ? true : follow,
     mirror,
     handoff,
+    auto,
   });
+}
+
+/**
+ * 「回合结束后自动同步」的开关。off=true 只需 session_id。
+ * 返回 removed=false 表示本来就没开。
+ */
+export function setSyncAutoSend(
+  sessionId: string,
+  toDeviceId: string,
+  access: "follow" | "mirror",
+  off = false,
+) {
+  return post<{ ok: boolean; session_id: string; auto: boolean; removed?: boolean; to?: string }>(
+    `/sync/auto-send`,
+    off ? { session_id: sessionId, off: true } : { session_id: sessionId, to_device_id: toDeviceId, access },
+  );
 }

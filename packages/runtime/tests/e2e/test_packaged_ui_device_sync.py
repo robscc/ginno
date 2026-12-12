@@ -195,3 +195,64 @@ def test_packaged_readonly_mirror_disables_the_composer_and_says_why(tmp_path, m
             browser.close()
     finally:
         runtime.stop()
+
+
+def test_packaged_auto_sync_shows_its_state_and_turning_it_off_really_turns_it_off(tmp_path, monkeypatch):
+    """The switch's state comes from the runtime. "Off" must reach the index:
+    an earlier version patched the key to None, which the index patch drops,
+    so the page said off while every turn kept syncing."""
+    import os
+    import subprocess
+    import sys
+
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    home = tmp_path / "home"
+    home.mkdir()
+    fake_user = tmp_path / "user"
+    fake_user.mkdir()
+    monkeypatch.setenv("GINNO_HOME", str(home))
+    runtime = smoke._spawn_isolated(home)
+    try:
+        runtime.wait_health()
+        port = runtime.port
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        src = smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(workspace), "title": "Auto source"})["id"]
+        # No device can be paired in an isolated runtime, so the switch is set
+        # the way a CLI would set it: a second process writing the same data dir.
+        # HOME is isolated too (a stray process must never touch the user's own files).
+        code = (
+            "from ginno_runtime.session_sync import auto\n"
+            f"assert auto.set_auto({src!r}, to_device_id='d-linux', to_device='linux-box', access='mirror')\n"
+        )
+        env = {**os.environ, "GINNO_HOME": str(home), "HOME": str(fake_user), "GINNO_FAKE_LLM": "1"}
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+        assert out.returncode == 0, out.stderr[-1200:]
+        row = {s["id"]: s for s in smoke._api(port, "GET", "/api/sync/sessions")["sessions"]}[src]
+        assert row["auto_to"] == "linux-box"
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+            page, errors = _open(browser, f"http://127.0.0.1:{port}", "en")
+            page.locator("select", has_text="Auto source").select_option(label="Auto source")
+            status = page.get_by_test_id("sync-auto-status")
+            expect(status).to_be_visible()
+            expect(status).to_contain_text("linux-box")
+            toggle = page.get_by_test_id("sync-auto-toggle")
+            expect(toggle).to_be_visible()
+            expect(toggle.get_by_role("checkbox")).to_be_disabled()  # nothing paired to send to
+
+            page.get_by_role("button", name="Turn off automatic sync").click()
+            expect(status).to_have_count(0)
+            row = {s["id"]: s for s in smoke._api(port, "GET", "/api/sync/sessions")["sessions"]}[src]
+            assert row["auto_to"] is None and row["auto_access"] is None  # gone from the runtime, not just the page
+            page.reload()
+            page.locator("select", has_text="Auto source").select_option(label="Auto source")
+            expect(page.get_by_test_id("sync-auto-status")).to_have_count(0)  # and it stays off
+            assert errors == [], errors
+            browser.close()
+    finally:
+        runtime.stop()
