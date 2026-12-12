@@ -299,7 +299,9 @@ async def unpair(req: Annotated[TargetRequest, Body()]) -> dict:
     state = _state()
     removed = state.store.remove_peer(req.device_id)
     state.refresh_trust()
-    return {"ok": bool(removed)}
+    # Not "ok:false": an unknown device is not a failed request, and ok:false
+    # is the runtime's error-document shape (the client would raise on it).
+    return {"ok": True, "removed": bool(removed)}
 
 
 def _pair_status() -> dict:
