@@ -20,6 +20,21 @@ export interface RemoteGuardSessionLike {
   remote_peer_name?: string | null;
   /** 会话类型；仅用于防混淆的负例，判定本身不看它。 */
   type?: string | null;
+  /** 跨设备同步来的只读副本（执行权在另一台设备）。由运行时在会话载荷里
+   *  派生；旧运行时不下发时恒 false（等同现状）。 */
+  sync_readonly?: boolean | null;
+}
+
+/**
+ * 会话是否为另一台设备上会话的只读副本（session sync）。
+ *
+ * 与 isRemoteSession 正交：远端会话是「在别处执行、这里能发起」，只读镜像是
+ * 「在别处执行、这里不能发起」。真正的拦截在服务端（回合与 /compact、/clear
+ * 都会拒）；这里只负责在用户打字之前就把输入区置灰并说明原因。严格 true：
+ * 损坏的载荷不得把普通会话锁住。
+ */
+export function isSyncReadonly(session: RemoteGuardSessionLike | null | undefined): boolean {
+  return session?.sync_readonly === true;
 }
 
 /**

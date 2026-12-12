@@ -148,5 +148,11 @@ ginno sync inbox && ginno sync accept <编号>    # B 接受
 ginno sync send --session <id> --follow --to <设备名>
 ```
 
+只想让对方看、由这台设备继续推进——对方那份是只读的，要接手就自己 `/fork`：
+
+```bash
+ginno sync send --session <id> --mirror --to <设备名>
+```
+
 装了桌面版的机器直接用 **设置 › 数据 › 设备与同步**；命令行检测到桌面版在管理同一个数据目录时
 会自动改为通过它操作。无桌面 Linux 常驻：`ginno node --sync-only`（systemd 示例见上面的设计文档）。

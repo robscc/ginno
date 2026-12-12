@@ -19,7 +19,7 @@ import {
   SettingsRow,
   SettingsSwitchRow,
 } from "./GeneralSettingsLayout";
-import { errorKey, importNotice, sendNotice, type SyncNotice } from "./syncNotice";
+import { errorKey, importNotice, sendNotice, type SyncNotice, type WithMirror } from "./syncNotice";
 
 const PAIR_POLL_MS = 2000;
 
@@ -28,7 +28,7 @@ export function DeviceSyncSettings() {
   const [status, setStatus] = useState<api.SyncStatus | null>(null);
   const [sessions, setSessions] = useState<api.SyncSessionRow[]>([]);
   const [inbox, setInbox] = useState<api.SyncOffer[]>([]);
-  const [notice, setNotice] = useState<SyncNotice | null>(null);
+  const [notice, setNotice] = useState<(SyncNotice & WithMirror) | null>(null);
   const [error, setError] = useState<{ key: ReturnType<typeof errorKey>; detail: string } | null>(null);
   const [busy, setBusy] = useState<string>("");
   const [joinCode, setJoinCode] = useState("");
@@ -79,7 +79,13 @@ export function DeviceSyncSettings() {
     if (notice && noticeRef.current) noticeRef.current.textContent = text(notice);
   }); // eslint-disable-line react-hooks/exhaustive-deps -- 读的是渲染后的同一句话
 
-  function text(n: SyncNotice): string {
+  function text(n: SyncNotice & WithMirror): string {
+    const base = baseText(n);
+    // "mirror" is extra presentation state on top of a notice, not a new outcome.
+    return "mirror" in n && n.mirror ? `${base}${t("noticeMirrorSuffix")}` : base;
+  }
+
+  function baseText(n: SyncNotice): string {
     switch (n.key) {
       case "sent":
         return t("noticeSent");
@@ -158,11 +164,11 @@ export function DeviceSyncSettings() {
       if (window.confirm(t("unpairConfirm", { name: peer.name }))) await api.unpairSyncDevice(peer.device_id);
     });
 
-  const send = (follow: boolean) =>
-    run(follow ? "follow" : "send", async () => {
-      const r = await api.sendSyncSession(sessionId, peerId, follow);
+  const send = (mode: "copy" | "follow" | "mirror") =>
+    run(mode, async () => {
+      const r = await api.sendSyncSession(sessionId, peerId, mode !== "copy", mode === "mirror");
       const n = sendNotice(r);
-      setNotice(n.key === "imported" ? importNotice(r.result) : n);
+      setNotice(n.key === "imported" || n.key === "updated" ? { ...importNotice(r.result), mirror: !!r.result?.readonly } : n);
     });
 
   const peers = status?.peers ?? [];
@@ -404,7 +410,7 @@ export function DeviceSyncSettings() {
                   type="button"
                   className="btn-sm"
                   disabled={!sessionId || !peerId || !!busy}
-                  onClick={() => send(false)}
+                  onClick={() => send("copy")}
                 >
                   {t("sendCopy")}
                 </button>
@@ -412,9 +418,17 @@ export function DeviceSyncSettings() {
                   type="button"
                   className="btn-sm"
                   disabled={!sessionId || !peerId || !!busy}
-                  onClick={() => send(true)}
+                  onClick={() => send("follow")}
                 >
                   {t("sendFollow")}
+                </button>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  disabled={!sessionId || !peerId || !!busy}
+                  onClick={() => send("mirror")}
+                >
+                  {t("sendMirror")}
                 </button>
               </div>
             </SettingsRow>

@@ -43,6 +43,8 @@ export interface SyncImportResult {
   session_id: string;
   messages: number;
   updated: boolean;
+  /** 只读镜像：对话在来源设备上执行，这台设备不能在里面发起回合。 */
+  readonly?: boolean;
   model?: SyncModelReport;
 }
 
@@ -144,6 +146,12 @@ export interface SyncSendResult {
   result?: SyncImportResult | null;
 }
 
-export function sendSyncSession(sessionId: string, to: string, follow: boolean) {
-  return post<SyncSendResult>(`/sync/send`, { session_id: sessionId, to, follow });
+/** mirror=true 隐含 follow：对方得到（或更新）一份只读副本。 */
+export function sendSyncSession(sessionId: string, to: string, follow: boolean, mirror = false) {
+  return post<SyncSendResult>(`/sync/send`, {
+    session_id: sessionId,
+    to,
+    follow: mirror ? true : follow,
+    mirror,
+  });
 }

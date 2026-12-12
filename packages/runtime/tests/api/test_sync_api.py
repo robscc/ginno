@@ -235,3 +235,121 @@ def test_pairing_from_the_panel_returns_the_code_at_once_and_completes(client, i
     assert final["pairing"]["result"]["name"] == other.name
     assert "cert_pem" not in final["pairing"]["result"]  # never hand the peer's certificate to the page
     assert "cert_pem" not in client.get("/api/sync/status").json()["peers"][0]
+
+
+# --------------------------------------------------------------------------- #
+# read-only mirrors: enforced on the server, at the choke points
+# --------------------------------------------------------------------------- #
+def _texts(slug: str, session_id: str) -> list[str]:
+    from ginno_runtime.checkpointer import FileCheckpointer
+
+    async def go():
+        tup = await FileCheckpointer(slug).aget_tuple({"configurable": {"thread_id": session_id}})
+        return [str(m.content) for m in (tup.checkpoint.get("channel_values") or {}).get("messages") or []]
+
+    return asyncio.run(go())
+
+
+def _dump(events: list[dict]) -> str:
+    return json.dumps(events, ensure_ascii=False)
+
+
+def test_readonly_mirror_refuses_turns_and_history_rewrites_but_forks_are_editable(
+        client, seeded_session, ws_conv, patch_build_model, capsys):
+    from conftest import as_fake_model
+
+    from ginno_runtime.testing.fake_model import script
+
+    slug, sid = seeded_session
+    payload = client.post("/api/sync/export", json={"session_id": sid, "mirror": True}).json()["payload"]
+    assert payload["mode"] == "follow" and payload["access"] == "readonly"
+    mirror = client.post("/api/sync/import", json={"payload": payload}).json()["result"]
+    mid = mirror["session_id"]
+    assert mirror["readonly"] is True
+    assert client.get(f"/api/sessions/{mid}").json()["sync_readonly"] is True
+    assert "sync_readonly" not in client.get(f"/api/sessions/{sid}").json()  # the source is untouched
+    before = _texts(slug, mid)
+
+    # A turn from the UI: refused with a visible reason, and the composer is
+    # unlocked again (message.end follows the notice).
+    with ws_conv(mid) as conv:
+        conv.invoke("我想在镜像上继续")
+        events = conv.recv_until("message.end", "error")
+    notices = [e for e in events if e.get("event") == "notice"]
+    assert notices and "sync_readonly_rejected" in _dump(notices), _dump(events)[:600]
+    assert any("/fork" in str((n.get("data") or n).get("message", "")) for n in notices)
+    assert events[-1]["event"] == "message.end"
+    assert _texts(slug, mid) == before
+
+    # History-rewriting commands are refused through the same real path.
+    for command in ("/compact", "/clear"):
+        with ws_conv(mid) as conv:
+            conv.invoke(command)
+            # /compact answers in two steps ("started", then the outcome); keep
+            # reading until the outcome names the reason.
+            events = []
+            for _ in range(40):
+                events.append(conv.recv())
+                if "只读副本" in _dump(events) or "read-only copy" in _dump(events):
+                    break
+        assert "只读副本" in _dump(events) or "read-only copy" in _dump(events), (command, _dump(events)[:600])
+        assert not any(e.get("event") == "context.compacted" for e in events), command  # nothing ran
+        assert _texts(slug, mid) == before, command
+
+    # Working on it = fork: a new session with no sync marker, where a turn runs.
+    fork = client.post(f"/api/sessions/{mid}/fork").json()
+    fid = fork["new_id"]
+    assert "sync_readonly" not in client.get(f"/api/sessions/{fid}").json()
+    fork_before = _texts(slug, fid)  # the fork carries the mirror's history…
+    # …and here a turn really runs: one user line and one assistant reply land.
+    # (Several scripted replies: auxiliary calls such as title generation may
+    # consume some of them first.)
+    patch_build_model(as_fake_model([script(text="分叉之后可以继续")] * 8))
+    with ws_conv(fid) as conv:
+        conv.invoke("接着做")
+        events = conv.recv_until("message.end", "error")
+        assert not [e for e in events if e.get("event") == "notice" and "sync_readonly" in _dump([e])]
+    after = _texts(slug, fid)
+    assert len(after) >= len(fork_before) + 2 and "接着做" in after[len(fork_before)]
+    assert _texts(slug, mid) == before  # the mirror itself never changed
+
+
+def test_readonly_is_never_forced_onto_a_copy_the_receiver_already_uses(client, seeded_session, capsys):
+    """The rule behind the flag: a mirror is fine for a NEW copy; demoting an
+    existing copy needs the receiver's own accept. Auto-accept (explicit=False)
+    imports the new messages and leaves the copy editable."""
+    slug, sid = seeded_session
+    plain = client.post("/api/sync/export", json={"session_id": sid}).json()["payload"]
+    copy = client.post("/api/sync/import", json={"payload": plain}).json()["result"]
+    assert copy["readonly"] is False
+
+    state = service.State()
+    mirror = client.post("/api/sync/export", json={"session_id": sid, "mirror": True}).json()["payload"]
+    silent = asyncio.run(service._import(state, mirror, "peer", explicit=False))
+    assert silent["session_id"] == copy["session_id"] and silent["readonly"] is False
+    by_hand = asyncio.run(service._import(state, mirror, "peer", explicit=True))
+    assert by_hand["session_id"] == copy["session_id"] and by_hand["readonly"] is True
+    assert client.get(f"/api/sessions/{copy['session_id']}").json()["sync_readonly"] is True
+
+    # A brand-new copy under auto-accept IS a mirror from the start.
+    other = client.post(f"/api/sessions/{sid}/fork").json()["new_id"]
+    mirror2 = client.post("/api/sync/export", json={"session_id": other, "mirror": True}).json()["payload"]
+    fresh = asyncio.run(service._import(state, mirror2, "peer", explicit=False))
+    assert fresh["session_id"] not in (copy["session_id"], other) and fresh["readonly"] is True
+
+
+def test_authority_lookup_is_a_pure_index_read(client, isolated_home):
+    from ginno_runtime.session_meta import _session_meta_upsert
+    from ginno_runtime.session_sync import authority
+
+    assert authority.readonly_reason("") is None
+    assert authority.readonly_reason("no-such-session") is None
+    for sid, imp in (("plain", None), ("ro", {"readonly": True, "source_session": "x"}),
+                     ("off", {"readonly": False}), ("junk", {"readonly": "no"})):
+        _session_meta_upsert("default", {"id": sid, "title": sid, "project_slug": "default",
+                                         **({"sync_import": imp} if imp else {})})
+    assert authority.readonly_reason("ro") == "sync_readonly"
+    for sid in ("plain", "off", "junk"):
+        assert authority.readonly_reason(sid) is None
+    assert authority.is_readonly_meta(None) is False and authority.is_readonly_meta({"sync_import": "x"}) is False
+    assert "/fork" in authority.READONLY_EN and "/fork" in authority.READONLY_ZH

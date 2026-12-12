@@ -69,6 +69,7 @@ class ImportRequest(BaseModel):
 class ExportRequest(BaseModel):
     session_id: str
     follow: bool = False  # the receiver updates its earlier copy instead of adding one
+    mirror: bool = False  # … and that copy is read-only here (it runs on the sender)
 
 
 class SyncError(Exception):
@@ -201,7 +202,7 @@ def _project_for(manifest: dict) -> str:
 
 
 async def _import(state: State, payload: dict, from_device: str, *, from_device_id: str = "",
-                  mode: str | None = None) -> dict:
+                  mode: str | None = None, explicit: bool = True) -> dict:
     try:
         manifest = snap.verify(payload)
     except snap.SnapshotError as exc:
@@ -210,10 +211,20 @@ async def _import(state: State, payload: dict, from_device: str, *, from_device_
     # A file import names no sender: the snapshot's own source device identifies
     # which earlier copy (if any) a follow should update.
     from_device_id = from_device_id or str((manifest.get("source") or {}).get("device_id") or "")
+    # A mirror (read-only copy) is the sender saying "this conversation runs
+    # on my side". That is fine for a NEW copy. Turning a copy the user already
+    # works in into a read-only one needs the user's own hand: it only happens
+    # on an explicit accept, never through auto-accept.
+    readonly = payload.get("access") == "readonly"
+    project = _project_for(manifest)
+    if readonly and not explicit and snap.find_copy(
+            project, from_device_id, str((manifest.get("source") or {}).get("session") or "")):
+        readonly = False
     try:
         return await snap.import_snapshot(
-            _project_for(manifest), manifest, from_device=from_device,
-            from_device_id=from_device_id, mode=mode, content_id=str(payload.get("content_id") or ""))
+            project, manifest, from_device=from_device,
+            from_device_id=from_device_id, mode=mode, content_id=str(payload.get("content_id") or ""),
+            readonly=readonly)
     except snap.SnapshotError as exc:
         raise SyncError(422, "IMPORT_FAILED", str(exc)) from exc
 
@@ -264,7 +275,8 @@ def build_sync_app(state: State) -> FastAPI:
             title=str(manifest["session"].get("title") or "同步的会话"), payload=payload)
         if row["state"] == "pending" and state.store.get("auto_accept", False):
             try:
-                result = await _import(state, payload, peer["name"], from_device_id=peer["device_id"])
+                result = await _import(state, payload, peer["name"], from_device_id=peer["device_id"],
+                                       explicit=False)
                 row = state.store.set_offer_state(offer_id, "accepted", result) or row
             except SyncError as exc:
                 row = state.store.set_offer_state(offer_id, "rejected", {"error": exc.code, "detail": exc.detail}) or row
@@ -369,7 +381,10 @@ def build_control_app(state: State) -> FastAPI:
     @app.post("/control/export")
     async def do_export(req: Annotated[ExportRequest, Body()]):
         payload = await _snapshot_for(state, req.session_id)
-        if req.follow:
+        if req.mirror:
+            payload["mode"] = "follow"  # a mirror is always a follow: one copy that keeps up
+            payload["access"] = "readonly"
+        elif req.follow:
             payload["mode"] = "follow"
         return {"ok": True, "payload": payload}
 

@@ -130,6 +130,15 @@ describe("writes", () => {
     await sendSyncSession("s1", "linux", false);
     expect((lastCall().body as { follow: boolean }).follow).toBe(false);
   });
+
+  it("a mirror is always a follow, and says so in its own field", async () => {
+    reply({ ok: true, offer_id: "o", state: "accepted", result: { session_id: "s", messages: 2, updated: false, readonly: true } });
+    const r = await sendSyncSession("s1", "linux", false, true);
+    expect(r.result?.readonly).toBe(true);
+    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: true });
+    await sendSyncSession("s1", "linux", true, false);
+    expect((lastCall().body as { mirror: boolean }).mirror).toBe(false);
+  });
 });
 
 describe("errors", () => {

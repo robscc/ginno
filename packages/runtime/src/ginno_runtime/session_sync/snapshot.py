@@ -388,7 +388,8 @@ def find_copy(slug: str, source_device_id: str, source_session: str) -> dict | N
 
 
 async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
-                          from_device_id: str = "", mode: str = "copy", content_id: str = "") -> dict:
+                          from_device_id: str = "", mode: str = "copy", content_id: str = "",
+                          readonly: bool = False) -> dict:
     """Create a NEW local session from a verified snapshot and seed its history.
 
     ``mode="follow"`` first looks for an earlier copy of the same source
@@ -396,6 +397,11 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
     one; it falls back to a new copy when there is none or the histories no
     longer line up. Returns the public result: the session id, what changed,
     and how the model was resolved on this device.
+
+    ``readonly`` marks the copy as a mirror: the conversation is executed on
+    the source device, so this one refuses to write to it (see authority.py).
+    On an existing copy it can only be added, never removed, and the caller
+    decides whether the user agreed to it.
     """
     from ..api.sessions.crud import CreateSessionRequest, _create_session
     from ..session_meta import _session_meta_patch
@@ -408,11 +414,13 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
         if applied is not None:
             _session_meta_patch(slug, str(existing["id"]), {
                 "sync_import": {**(existing.get("sync_import") or {}),
+                                "readonly": bool((existing.get("sync_import") or {}).get("readonly") or readonly),
                                 "content_id": content_id,
                                 "messages": len(manifest["messages"]), "updated_at": int(time.time())},
             })
+            ro = bool((existing.get("sync_import") or {}).get("readonly") or readonly)
             return {"ok": True, "session_id": existing["id"], "title": existing.get("title"),
-                    "updated": True, "messages": applied["messages"], "turns": applied["turns"],
+                    "readonly": ro, "updated": True, "messages": applied["messages"], "turns": applied["turns"],
                     "dropped": {}, "model": {"matched": None, "unchanged": True}}
 
     provider, model, model_report = resolve_model(manifest)
@@ -449,12 +457,14 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
             "content_id": content_id,
             "exported_at": src.get("exported_at"),
             "messages": len(messages),
+            "readonly": bool(readonly),
             # The first device's binding, carried onward by every re-export.
             "origin_model": manifest.get("origin_model") or manifest.get("model") or {},
         },
     })
     return {
         "ok": True, "session_id": sid, "title": meta.get("title"), "updated": False,
+        "readonly": bool(readonly),
         "messages": len(messages), "turns": len(manifest.get("turns") or []),
         "dropped": dict(manifest.get("dropped") or {}),
         "model": model_report,

@@ -83,7 +83,8 @@
       "sendAria": "Send",
       "remoteAttachTitle": "Attachments are not available for remote sessions — files never reach the remote node",
       "remoteSlashTitle": "Slash commands and @ mentions are not available for remote sessions",
-      "remoteSteerHint": "Remote session running · input is delivered to the remote node as a new message when this turn ends"
+      "remoteSteerHint": "Remote session running · input is delivered to the remote node as a new message when this turn ends",
+      "readonlyMirrorHint": "Read-only mirror · This conversation runs on another device, so messages can't be sent and history can't be changed here. To continue, type /fork to make a copy of your own on this device."
     },
     "mods": {
       "promptBlocked": "This prompt was blocked by a mod.",

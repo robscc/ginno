@@ -30,6 +30,7 @@ from ...code_mode import contract as code_mode_contract
 from ...exec_access import MOUNT_KEY
 from ...graph import build_all_tools, build_graph, build_turn_context
 from ...lang import t
+from ...session_sync import authority as _sync_authority
 from ...server_shared import _log, _push_session_event, spawn_bg
 from ...world_state import (
     TURN_CONTEXT_PREFIX,
@@ -426,6 +427,24 @@ async def _run_stream(
     are already reported by their own channels (schedule-run / workflow-run
     notices), avoiding double notifications (2026-11-05 盘点).
     """
+    # ── 只读镜像（跨设备会话同步：执行权在另一台设备）──────────────────────
+    # 本会话是别的设备发来的只读副本时，这里不跑图：发一条明确提示并补
+    # message.end 解锁 composer（同下方远端附件拒绝的契约）。放在最顶部，
+    # 让全部调用方自动生效——不只是界面发消息，定时任务、子代理、任务注入
+    # 等后台入口同样拦住。普通会话是一次命中缓存的索引读，零副作用。
+    _rsid = session.get("session_id") or session.get("id") or ""
+    if _rsid and _sync_authority_readonly(_rsid):
+        _rtid = ((config or {}).get("configurable") or {}).get("turn_id")
+        await _push_session_event(
+            _rsid, "notice",
+            {"message": t(_sync_authority.READONLY_EN, _sync_authority.READONLY_ZH),
+             "i18n_key": "stream.sync_readonly_rejected", "kind": "error"},
+            _rtid,
+        )
+        # notice 不解锁 composer，必须补 message.end（否则输入框锁死）。
+        await _push_session_event(_rsid, "message.end", {}, _rtid)
+        return TurnOutcome.FAILED
+
     # ── 远端会话路由（remote-session-design.md R1，定案 #2 单点收口）────────
     # 会话挂 remote_peer 时，本轮在远端 peer 执行，本地不跑图。放在函数最顶部，
     # 使全部 6 个调用方（ws 交互/deliver、subagent runner、tasks inject、
@@ -889,8 +908,31 @@ async def _run_stream(
     return await _stream_graph(graph, config, input_state=input_state)
 
 
+def _sync_authority_readonly(session_id: str) -> bool:
+    """Guarded lookup: the sync package must never be able to break a turn."""
+    try:
+        from ...session_sync import authority
+
+        return authority.readonly_reason(session_id) is not None
+    except Exception:  # noqa: BLE001 — fail open: an unreadable index is not a veto
+        return False
+
+
 async def _run_resume(ws: WebSocket | None, graph, config: dict, resume_value: dict) -> TurnOutcome:
     """Resume the graph from a pending interrupt (e.g. permission ask)."""
+    _ro_sid = ((config or {}).get("configurable") or {}).get("thread_id", "")
+    if _ro_sid and _sync_authority_readonly(_ro_sid):
+        # Nothing can be pending on a read-only copy (no turn ever started
+        # here); a resume that arrives anyway is refused like a turn would be.
+        _ro_tid = ((config or {}).get("configurable") or {}).get("turn_id")
+        await _push_session_event(
+            _ro_sid, "notice",
+            {"message": t(_sync_authority.READONLY_EN, _sync_authority.READONLY_ZH),
+             "i18n_key": "stream.sync_readonly_rejected", "kind": "error"},
+            _ro_tid,
+        )
+        await _push_session_event(_ro_sid, "message.end", {}, _ro_tid)
+        return TurnOutcome.FAILED
     # Vibe Island notch:用户已回答/批准,立刻清掉「待批准」提醒(后续 tool
     # 事件/Stop 也会清,这里只是清得更早)。开关关闭时 no-op,绝不抛。
     _sid = ((config or {}).get("configurable") or {}).get("thread_id", "")
