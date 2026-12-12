@@ -1,6 +1,6 @@
 # Ginno 今日会话动画插件开发规范 v1 草案
 
-本目录是可独立运行的参考实现。当前桌面版只加载内置场景（自行车赛道、星环），可在赛道弹窗右上角切换。外部目录发现、隔离加载、切换和回退属于待实现的宿主功能。本文中“必须”表示兼容 v1 的要求。
+本目录是可独立运行的参考实现。Ginno 已支持两类场景：随应用发布的内置场景（自行车赛道、星环）和放在 `~/.ginno/scenes/` 的外部场景，都在赛道弹窗右上角的下拉框里切换。外部场景的代码只在沙箱里运行，见「隔离模型」。本文中“必须”表示兼容 v1 的要求。
 
 ## 五分钟跑通
 
@@ -21,11 +21,15 @@ python3 -m http.server 8765 --bind 127.0.0.1
 | 仓库开发包 | `examples/session-scenes/` | 本指南、`preview.html`、`spec.mjs`、`orbit/` |
 | 自行车实现 | `apps/web/src/components/chat/race/` | 当前线上组件源码所在位置 |
 | 内置插件 | `apps/web/src/components/chat/race/scenes/` | 已接入：`registry.ts` 登记场景（舞台组件、单页容量、状态颜色、缩略图），现有自行车赛道与星环 `orbit` 为前两个；新增内置场景只需在此登记一项 |
-| 用户安装目录 | `$GINNO_HOME/scenes/<id>/` | 计划由 Runtime 使用 `paths.home() / "scenes"`，默认 `~/.ginno/scenes/<id>/`，跨项目共享 |
+| Runtime 扫描与接口 | `packages/runtime/src/ginno_runtime/scenes.py`、`api/scenes.py` | 只读：`GET /api/scenes` 列表、`GET /api/scenes/<id>/code` 代码文本 |
+| 沙箱宿主 | `apps/web/src/components/chat/race/scenes/external/` | `protocol.ts`（纯函数：代码变换、帧校验、Worker 与 iframe 启动代码）、`ExternalStage.tsx`（时钟、画布、超时与回退） |
+| 用户安装目录 | `$GINNO_HOME/scenes/<id>/` | 已实现：`paths.home() / "scenes"`，默认 `~/.ginno/scenes/<id>/`，跨项目共享 |
 
 开发时只复制 `orbit/`。分发时一个目录就是一个插件，顶层只有 `manifest.json` 和 `scene.mjs`。预览工具和测试文件留在开发目录。v1 外部插件限自包含 Canvas 2D 模块，使用程序绘图，第三方库须提前打成单文件并核对授权。独立资源包、外部 WebGL 和在线下载留待后续协议。内置场景可使用可信适配器接入同一份角色数据。
 
-计划在启动和用户点击刷新时扫描一级子目录。禁止软链接、路径跳转、覆盖内置 ID 和重复 ID，读取前验证真实路径、普通文件及大小上限（清单 16 KiB，模块 2 MiB）。一项无效仅跳过该项，显示原因。安装先在临时目录校验，成功后才切换，保留上一份可用版本。按清单和模块的内容摘要记录用户启用决定，更新后重新确认。只记住场景 ID，找不到时回退内置自行车。当前将文件放进安装目录不会生效。
+安装：把插件目录放进 `~/.ginno/scenes/`，打开赛道弹窗，下拉框里立即出现（每次打开弹窗都会重新扫描）。只记住场景 ID；场景被删后回退自行车赛道。
+
+扫描规则（`scenes.py`，`tests/api/test_scenes_api.py` 逐条钉住）：只看一级子目录，目录名即 ID。清单和代码两个文件都必须是普通文件、不是软链接，大小不超过 16 KiB 与 2 MiB，代码须为合法 UTF-8；清单须通过 v1 校验且 `id` 与目录名一致；ID 不得与内置场景重名。一项不合规只跳过这一项，不影响其它场景。只提供这两个文件，不提供目录里的其它内容。清单可选元数据（如 `author`）只是说明，不授予任何能力。
 
 ## 开发一个新插件
 
@@ -88,9 +92,23 @@ export default createScene
 
 `raceRoster.ts` 继续负责本地自然日、排除子会话、编号和状态优先级。等待输入或目标受阻为 `waiting`，执行或压缩中为 `running`，随后依次为 `failed`、`finished`、`idle`。跨日仍在运行或等待的会话保留。角色 `number` 为当天稳定的正整数。`id` 由宿主生成，在当前场景实例内稳定，不包含真实会话 ID、标题、路径、正文或调用参数。最多一个角色选中。筛选、跳转、定时任务回放和五秒刷新留在宿主。切换时保留筛选、暂停和有效选中项，根据新容量定位其所在页。
 
-外部插件接入前必须验证隔离。建议使用隔离执行环境和受限消息通道，画布与 `place` 在隔离侧构建，禁止将可调用的应用对象传入。每实例独立通道，宿主发送初始化、尺寸、快照、帧和销毁消息，隔离侧只回传就绪、每帧坐标数组和错误。每帧带实例代号和递增帧号，最多一个未完成帧，校验来源、数量、ID 集合、坐标及次序，丢弃过期回复。禁止插件请求打开会话。异常或超时终止执行环境，恢复内置场景并保留会话列表。
+## 隔离模型（外部场景）
 
-当前 Tauri 的 `apps/desktop/tauri.conf.json` 允许宿主访问本地 sidecar。外部代码不得继承此权限。需要在目标 WebView 验证网络、导航、存储、文件、Tauri IPC 和本地 API 均不可用，并验证死循环可终止。仅有 iframe sandbox 或清单校验不足以证明这些条件。未通过前保持外部加载关闭。
+场景代码永远不在应用自己的执行环境里运行。链路是：宿主 → `sandbox="allow-scripts"` 的 iframe（不透明来源）→ 该 iframe 创建的 Worker，场景只在这个 Worker 里执行。三道边界各自独立成立：
+
+| 边界 | 作用 | 失效时的后果 |
+| --- | --- | --- |
+| iframe 内的内容安全策略 `default-src 'none'; script-src 'unsafe-inline'; worker-src blob:` | frame 及其 Worker 的网络请求在引擎层被拦，根本不会发出 | 请求会发出，但落到下一道 |
+| Worker 环境 | 没有 DOM、`localStorage`、`window`，也没有宿主桥接；启动场景前把 `fetch`、`XMLHttpRequest`、`WebSocket`、`importScripts`、`Worker`、`indexedDB` 等全局在原型链各层锁死 | 单独失效不漏，因为上一道仍在 |
+| sidecar 的来源防护 | 浏览器从不透明来源发出的请求带 `Origin: null`，服务端一律 403 | 前两道都失效时才会到达 API |
+
+宿主与沙箱之间只有一种方向：宿主发 `boot`、`mount`、`resize`、`update`、`frame`、`destroy`，沙箱只回 `hello`、`ready`、`cap`（自述）、`frame`（序号、坐标、位图）和 `error`。场景拿不到这条通道，也不能请求打开会话。
+
+宿主对每一帧的约束：序号必须等于最新请求，同一时间只有一帧在途；坐标必须恰好覆盖当前页的每个角色一次，有限且在画布内；必须带位图。就绪超过 5 秒或单帧超过 2 秒未回（例如死循环）即卸载 iframe，Worker 随之终止，回退自行车赛道并提示。传给场景的 `id` 是宿主生成的不透明代号（`a0`、`a1`…），不含会话 ID、标题或路径。
+
+与预览器的差异：预览器直接在页面里执行模块，画布上下文是真实的；沙箱里画布是 Worker 内的离屏画布，上下文是一个转发对象（方法照常调用，属性读写作用于当前画布）。通过预览器检查的插件无需修改即可在沙箱运行，星环示例已这样验证。
+
+桌面端注意：`apps/desktop/tauri.conf.json` 的策略需要含 `worker-src blob:`，否则沙箱无法创建 Worker，外部场景会提示无法运行并回退（不会出错）。沙箱自述中的 `tauri=false` 目前只在 Chromium 验证过，见下面的验证现状。
 
 ## 如何测试
 
@@ -115,12 +133,34 @@ check(manifest, () => ({ ...create(), render() {} }))
 | 暂停后改变尺寸、切换状态再播放 | 暂停时仍可重绘，时间不前进，恢复无跳帧追赶 |
 | 开启系统减少动态效果后刷新 | 默认静止，可手动播放 |
 | 缩到窄窗并满载 | 角色与按钮对齐，选中仍可辨认，重叠时降低清单容量或调整布局 |
+| 装进 `~/.ginno/scenes/` 后在 Ginno 里选中它 | 与预览一致；运行中的会话会动，点击角色打开对应会话 |
+| 故意让 `render` 死循环或抛异常后再装进去 | 2 秒左右提示无法运行并回到自行车赛道，弹窗仍可正常使用 |
 
-### Ginno 集成后必须补齐的回归
+### Ginno 集成回归
 
-- `apps/web` 下运行 `pnpm exec tsc --noEmit` 和 `pnpm exec vitest run`。保留 `sessionRace.test.ts`，新增宿主测试，断言切换十次只有一个活动时钟，旧实例各销毁一次，不新增会话刷新请求，失效 ID 不触发跳转。
-- 在仓库根执行 `make runtime`，再到 `packages/runtime` 执行 `uv run --group test --extra docs pytest -q tests/e2e/test_packaged_ui_session_race.py -rs`。确认用例真实执行。扩展现有用例覆盖切换前后打开同一会话、定时回放、缩略图、分页和窄窗。现有用例只覆盖原赛道。
-- 用临时 `HOME` 和 `GINNO_HOME` 在隔离环境验证目录扫描、软链接、重复 ID、坏版本、异常、超时、旧帧和回退，再在打包的 macOS WebView 复核隔离。Chromium 结果不能代替桌面验证。
+```sh
+# 前端协议与宿主单测
+cd apps/web && pnpm exec tsc --noEmit && pnpm exec vitest run && pnpm exec next lint
+# Runtime 扫描与接口（36 项：各类非法清单、软链接、大小上限、内置 ID、UTF-8）
+cd packages/runtime && uv run --group test --extra docs pytest -q tests/api/test_scenes_api.py
+# 真实构建的界面回归：源码 sidecar + 前端静态导出，HOME 与 GINNO_HOME 隔离到临时目录
+cd apps/web && pnpm build
+cd ../../packages/runtime && GINNO_E2E_RUNTIME=source GINNO_E2E_STRICT=1 \
+    uv run --group test --extra docs pytest -q tests/e2e/test_packaged_ui_session_race.py -rs
+```
+
+界面回归的第三个用例覆盖外部场景：真实目录扫描与接口拒绝（非法清单、软链接、越界 ID）、沙箱自述、画面到达宿主画布、死循环被丢弃后界面仍可用。隔离用**服务端日志**断言：沙箱运行期间不得出现 `GET /api/health ... 403`（空来源请求被拒的记录），并用测试进程自己发一条 `Origin: null` 请求证明该断言是活的。不要用沙箱自述的“联网被拒”当证据，它只说明请求没能读到响应。
+
+验证现状：
+
+| 证据 | 环境 | 结果 |
+| --- | --- | --- |
+| 开发包契约检查与交互 | 浏览器预览页 | 48 帧检查通过；移除位置回调后按预期报错 |
+| 真实宿主组件 + 外部场景 43 项交互检查 | Chromium，无页面 CSP 与 Tauri 式 CSP 各一遍 | 均通过；策略不含 `worker-src blob:` 时优雅降级 |
+| 泄漏探测（`fetch`、原型链取回 `fetch`、XHR、WebSocket、`importScripts`、`sendBeacon`、动态 `import`、嵌套 Worker） | Chromium | 8 种全部被拦，服务端零命中 |
+| 反向验证 | Chromium | 放开策略后沙箱 iframe 的请求到达服务端（被来源防护拒为 403）；去掉 Worker 锁后 8 种仍全被拦 |
+| 打包界面回归 | Chromium + 真实 sidecar | 三条用例通过；放开策略后“沙箱未触达 sidecar”断言变红 |
+| 真实 macOS 桌面 WebView | — | **未验证**：需在打包应用里复核 Worker 可创建、Tauri 桥对子 frame 不可见 |
 
 ### 给 AI 的开发任务模板
 

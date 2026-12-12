@@ -369,6 +369,7 @@ from .api import todos as _todos_api  # noqa: E402
 from .api import usage as _usage_api  # noqa: E402
 from .api import voice as _voice_api  # noqa: E402
 from .api import workflows as _workflows_api  # noqa: E402
+from .api import scenes as _scenes_api  # noqa: E402
 from .mods import api as _mods_api  # noqa: E402
 
 app.include_router(_code_api.router)
@@ -389,6 +390,7 @@ app.include_router(_export_api.router)
 app.include_router(_distill_api.router)
 app.include_router(_exec_dispatch_api.router)
 app.include_router(_badge_api.router)
+app.include_router(_scenes_api.router)
 app.include_router(_connectors_api.router)
 app.include_router(_code_fsops_api.router)
 app.include_router(_config_api.router)

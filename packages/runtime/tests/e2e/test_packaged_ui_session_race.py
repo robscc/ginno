@@ -3,6 +3,8 @@
 import json
 import shlex
 import time
+import urllib.error
+import urllib.request
 
 import pytest
 import test_packaged_ui_tasks_overview as smoke
@@ -180,6 +182,155 @@ def test_packaged_race_narrow_fallback_opens_the_scheduled_replay(tmp_path):
             bar = page.get_by_text("Nightly build", exact=True)
             bar.scroll_into_view_if_needed()
             assert bar.bounding_box()["y"] < 120, bar.bounding_box()
+            browser.close()
+    finally:
+        runtime.stop()
+
+
+DOTS_SCENE = """const COLORS = { running: "#1fa5b0", waiting: "#d0921c", failed: "#d64550", finished: "#5b7fd6", idle: "#8a8fa3" };
+export default function createScene() {
+  let ctx, place, width = 0, height = 0, actors = [];
+  return {
+    mount(context) { ctx = context.ctx; place = context.place; },
+    resize(w, h) { width = w; height = h; },
+    update(next) { actors = next; },
+    render() {
+      ctx.fillStyle = "#18223c";
+      ctx.fillRect(0, 0, width, height);
+      actors.forEach((actor, index) => {
+        const x = 40 + index * 50, y = height / 2;
+        ctx.beginPath();
+        ctx.arc(x, y, 9, 0, Math.PI * 2);
+        ctx.fillStyle = COLORS[actor.state];
+        ctx.fill();
+        place(actor.id, x, y);
+      });
+    },
+    destroy() { actors = []; ctx = place = null; },
+  };
+}
+"""
+HANG_SCENE = ("export default () => ({ mount() {}, resize() {}, update() {}, "
+              "render() { while (true) {} }, destroy() {} })")
+
+
+def _install_scene(home, scene_id: str, code: str, **patch) -> None:
+    manifest = {
+        "apiVersion": 1, "id": scene_id, "name": f"Scene {scene_id}", "version": "1.0.0",
+        "renderer": "canvas2d", "entry": "scene.mjs", "maxActors": 12,
+    }
+    manifest.update(patch)
+    directory = home / "scenes" / scene_id
+    directory.mkdir(parents=True)
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (directory / "scene.mjs").write_text(code, encoding="utf-8")
+
+
+def _refused_probe_count(home) -> int:
+    """Requests a browser in the sandboxed frame would make: they carry ``Origin: null``, which the sidecar's
+    origin guard refuses, and refusals stay in the access log. This is the server-side proof that the
+    sandbox sent nothing — the frame's own "blocked" report only means it could not read a response."""
+    path = home / "logs" / "sidecar.log"
+    if not path.exists():
+        return 0
+    # The app's own same-origin health polls carry no Origin and return 200; only a browser request
+    # from an opaque origin (the sandboxed frame or its worker) is refused with 403.
+    return sum('GET /api/health HTTP/1.1" 403' in line for line in path.read_text().splitlines())
+
+
+def test_packaged_race_runs_an_external_scene_in_its_sandbox(tmp_path):
+    """A scene under $GINNO_HOME/scenes renders through the sandbox and nothing it does reaches the sidecar
+    (asserted from the server's own log); a scene that never answers is dropped for the built-in track and
+    the dialog stays usable. The runtime refuses broken or symlinked scenes before the webview hears of them."""
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    runtime = smoke._spawn_isolated(tmp_path)
+    try:
+        runtime.wait_health()
+        port = runtime.port
+        base = f"http://127.0.0.1:{port}"
+        sid = _create(port, "Sandboxed scene")
+        _install_scene(tmp_path, "dots", DOTS_SCENE)
+        _install_scene(tmp_path, "hang", HANG_SCENE)
+        _install_scene(tmp_path, "future", DOTS_SCENE, apiVersion=2)
+        (tmp_path / "scenes" / "linked").symlink_to(tmp_path / "scenes" / "dots", target_is_directory=True)
+        assert [scene["id"] for scene in smoke._api(port, "GET", "/api/scenes")["scenes"]] == ["dots", "hang"]
+        for refused_id in ("future", "linked", "orbit", ".."):
+            with pytest.raises(urllib.error.HTTPError) as refused:
+                smoke._api(port, "GET", f"/api/scenes/{refused_id}/code")
+            assert refused.value.code in (404, 422)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--disable-webgl"])
+            page = browser.new_page(viewport={"width": 1320, "height": 840}, reduced_motion="reduce")
+            # Init scripts run in every frame, the sandboxed one included, where storage is off limits.
+            page.add_init_script("try { localStorage.setItem('ginno.language', 'en') } catch {}")
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base)
+            cover = page.get_by_test_id("session-race-cover")
+            expect(cover).to_be_visible()
+            cover.click()
+            dialog = page.get_by_test_id("session-race-dialog")
+            scene = dialog.get_by_role("combobox", name="Animation scene")
+            stage = dialog.get_by_test_id("session-race-stage")
+            # Two built-ins plus the two installable external scenes; nothing else leaked through.
+            expect(scene.locator("option")).to_have_count(4)
+            expect(scene.locator("option", has_text="Scene dots")).to_have_attribute("data-source", "external")
+
+            probes_before = _refused_probe_count(tmp_path)
+            scene.select_option("dots")
+            expect(stage).to_have_attribute("data-scene", "dots")
+            expect(stage).to_have_attribute("data-source", "external")
+            # What the sandbox says about itself (diagnostic, not proof): opaque origin, no host bridge,
+            # and its own fetch could not complete.
+            expect(stage).to_have_attribute("data-sandbox-origin", "null", timeout=15_000)
+            expect(stage).to_have_attribute("data-sandbox-tauri", "false")
+            expect(stage).to_have_attribute("data-sandbox-net", "blocked")
+            marker = dialog.get_by_test_id("session-race-rider")
+            expect(marker).to_have_count(1)
+            page.wait_for_function("document.querySelector('[data-testid=\"session-race-rider\"]').style.left !== ''")
+            # The sandbox's picture reached the host canvas, not only the coordinates.
+            painted = stage.locator("canvas").evaluate(
+                """c => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                    let n = 0; for (let i = 3; i < d.length; i += 4 * 97) if (d[i]) n++; return n; }""")
+            assert painted > 50, painted
+            page.wait_for_timeout(500)
+            probes_after = _refused_probe_count(tmp_path)
+            assert probes_after == probes_before, "the sandboxed scene reached the sidecar"
+            # Control 1: the same URL is reachable from the app page itself, so "nothing arrived" is not
+            # because the address is dead.
+            assert page.evaluate("fetch('/api/health').then(r => r.status)") == 200
+            # Control 2: a null-origin request is both refused and visible in this log, so the count above
+            # would have caught one. The test client can set Origin; a browser page cannot forge it.
+            request = urllib.request.Request(f"{base}/api/health", headers={"Origin": "null"})
+            with pytest.raises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(request, timeout=10)
+            assert refused.value.code == 403
+            deadline = time.time() + 10
+            while _refused_probe_count(tmp_path) <= probes_after and time.time() < deadline:
+                time.sleep(0.2)
+            assert _refused_probe_count(tmp_path) == probes_after + 1, "refusals are not in the access log"
+
+            marker.click()
+            expect(dialog.get_by_test_id("session-race-row")).to_have_attribute("aria-pressed", "true")
+            dialog.get_by_role("button", name="Open session", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(page.get_by_text("Sandboxed scene", exact=True).first).to_be_visible()
+
+            page.get_by_text("New session", exact=True).click()
+            cover.click()
+            # The choice was remembered across the dialog.
+            expect(scene).to_have_value("dots")
+            scene.select_option("hang")
+            expect(dialog.get_by_test_id("session-race-scene-failed")).to_be_visible(timeout=15_000)
+            expect(stage).to_have_attribute("data-scene", "cycling")
+            # Dropped, not fatal: the same dialog goes on to run another external scene.
+            scene.select_option("dots")
+            expect(stage).to_have_attribute("data-scene", "dots")
+            expect(dialog.get_by_test_id("session-race-scene-failed")).to_have_count(0)
+            assert sid and not errors, errors
             browser.close()
     finally:
         runtime.stop()
