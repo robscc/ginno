@@ -847,3 +847,72 @@ def test_remote_continue_is_only_for_handed_off_conversations(devices):
     refused = b.run("run", "--session", mirror["session_id"], "--prompt", "镜像上想远程继续")
     assert refused.returncode != 0 and json.loads(refused.stdout)["error"] == "NOT_HANDED_OFF"
     a.serve()
+
+
+# --------------------------------------------------------------------------- #
+# automatic sync after every turn
+# --------------------------------------------------------------------------- #
+def _auto_setup(devices, *send_flags):
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    b.data("auto-accept", "on")  # automatic sync needs an automatic receiver
+    name_b = b.data("status")["device"]["name"]
+    sent = a.data("send", "--session", sid_a, "--auto", "--to", name_b, *send_flags)
+    assert sent["auto"] is True and sent["state"] == "accepted"
+    sid_b = b.data("sessions")["sessions"][0]["id"]
+    return a, b, sid_a, sid_b, name_b
+
+
+def test_auto_send_keeps_the_other_device_up_to_date_after_every_turn(devices):
+    """No "send latest progress" after each turn: it goes by itself, in order,
+    and stops when switched off."""
+    a, b, sid_a, sid_b, name_b = _auto_setup(devices, "--mirror")
+    listed = {s["id"]: s for s in a.data("sessions")["sessions"]}[sid_a]
+    assert listed["auto_to"] == name_b and listed["auto_access"] == "mirror"
+    n0 = len(b.history(sid_b))
+
+    a.continue_turn(sid_a, "自动同步第一轮 AUTO-MARKER-5501")
+    _until(lambda: len(b.history(sid_b)) == n0 + 2, what="first automatic sync")
+    a.continue_turn(sid_a, "自动同步第二轮 AUTO-MARKER-5502")
+    _until(lambda: len(b.history(sid_b)) == n0 + 4, what="second automatic sync")
+    texts = [m["text"] for m in b.history(sid_b)]
+    assert texts[-4] == "自动同步第一轮 AUTO-MARKER-5501" and texts[-2] == "自动同步第二轮 AUTO-MARKER-5502"
+    assert len(a.data("sessions")["sessions"]) == 1 and len(b.data("sessions")["sessions"]) == 1  # no twins
+    assert b.meta(sid_b)["import"]["readonly"] is True  # still the read-only form it was sent as
+    assert b.data("inbox")["offers"] and all(o["state"] == "accepted" for o in b.data("inbox")["offers"])
+
+    off = a.data("auto-send", "--session", sid_a, "--off")
+    assert off["auto"] is False and off["removed"] is True
+    a.continue_turn(sid_a, "关掉之后 AUTO-MARKER-5503")
+    time.sleep(4)
+    assert len(b.history(sid_b)) == n0 + 4  # nothing came by itself
+    assert any("关掉之后" in m["text"] for m in a.history(sid_a))  # and the turn itself ran
+
+    on = a.data("auto-send", "--session", sid_a, "--to", name_b, "--mirror")
+    assert on["auto"] is True and on["to"] == name_b
+    a.continue_turn(sid_a, "重新打开 AUTO-MARKER-5504")
+    _until(lambda: len(b.history(sid_b)) == n0 + 8, what="catches up with everything missed")
+    assert [m["text"] for m in b.history(sid_b)][-4].startswith("关掉之后")
+
+    refused = a.run("auto-send", "--session", sid_a, "--to", "没配对过的设备")
+    assert refused.returncode != 0 and json.loads(refused.stdout)["error"] == "UNKNOWN_DEVICE"
+
+
+def test_auto_send_never_breaks_the_turn_when_the_other_device_is_away(devices):
+    a, b, sid_a, sid_b, name_b = _auto_setup(devices)
+    n0 = len(b.history(sid_b))
+    b.stop()  # the receiver goes away
+
+    # The turn runs exactly as it would without automatic sync.
+    assert len(a.continue_turn(sid_a, "对方不在时 AUTO-MARKER-5601")) == 1
+    assert any("对方不在时" in m["text"] for m in a.history(sid_a))
+    assert len(a.continue_turn(sid_a, "还是不在 AUTO-MARKER-5602")) == 1
+
+    b.serve()
+    a.continue_turn(sid_a, "对方回来了 AUTO-MARKER-5603")
+    _until(lambda: len(b.history(sid_b)) == n0 + 6, what="catches up once the receiver is back")
+    texts = [m["text"] for m in b.history(sid_b)]
+    assert texts[-6].startswith("对方不在时") and texts[-2].startswith("对方回来了")

@@ -13,6 +13,7 @@
     ginno sync send … --follow               对方已有副本时只追加新消息（跟上最新进展）
     ginno sync send … --mirror               同上，但对方那份是只读镜像（要改就 /fork）
     ginno sync send … --handoff              交接：对方从此执行这段对话，这边变为只读
+    ginno sync auto-send --session <会话> --to <设备> [--off]   每回合结束后自动同步（或关闭）
     ginno sync run --session <会话> --prompt <话>   远程继续：由持有执行权的对方执行这一回合
     ginno sync reclaim <会话>                 接回：在这台设备上重新执行（代次加一，对方下次通信时自动转为只读）
     ginno sync inbox / accept <id> / reject <id>  收件箱
@@ -336,7 +337,16 @@ def cmd_send(args) -> int:
             service.set_local_authority(args.session, writable=False, epoch=epoch, holder=peer["name"],
                                         holder_id=peer["device_id"], my_device_id=state.identity.device_id)
 
-    rights = service.after_send(state, args.session, peer, result, yield_right=yield_right)
+    # Remember "--auto" where the data dir is owned: through the listener when
+    # there is one, else in this process (after_send does it).
+    auto_kind = ("mirror" if args.mirror else "follow") if args.auto else ""
+    remembered = bool(auto_kind) and service.control(
+        "POST", "/control/auto-send",
+        {"session_id": args.session, "to_device_id": peer["device_id"], "to_device": peer["name"],
+         "access": auto_kind}) is not None
+    rights = service.after_send(state, args.session, peer, result, yield_right=yield_right,
+                                auto="" if remembered else auto_kind)
+    rights["auto"] = bool(rights.get("auto")) or remembered
     if rights.get("handed_off"):
         text = (f"已交接：这段对话现在由「{rights['holder']}」执行，这台设备上的会话变为只读。"
                 "对方把它交回后恢复。")
@@ -356,6 +366,29 @@ def cmd_send(args) -> int:
     else:
         text = f"对方状态：{result['state']}"
     _out(args.json, {"ok": True, **result, **rights}, text)
+    return 0
+
+
+def cmd_auto_send(args) -> int:
+    """Switch automatic after-turn sync for a session on (to one device) or off."""
+    if args.off:
+        data = service.control("POST", "/control/auto-send", {"session_id": args.session, "off": True})
+        if data is None:
+            data = {"ok": True, "auto": False, "removed": service.auto.clear_auto(args.session)}
+        _out(args.json, data, "已关闭：这个会话的回合结束后不再自动同步。" if data.get("removed")
+             else "这个会话本来就没有开自动同步。")
+        return 0
+    state = _inline_state()
+    peer = state.store.peer_by_name(args.to) or state.store.peer(args.to)
+    if not peer:
+        raise SyncError(404, "UNKNOWN_DEVICE", f"没有配对过的设备：{args.to}")
+    body = {"session_id": args.session, "to_device_id": peer["device_id"], "to_device": peer["name"],
+            "access": "mirror" if args.mirror else "follow"}
+    data = service.control("POST", "/control/auto-send", body)
+    if data is None:
+        data = {"ok": True, "auto": service.auto.set_auto(args.session, to_device_id=peer["device_id"],
+                                                           to_device=peer["name"], access=body["access"])}
+    _out(args.json, data, f"已开启：每回合结束后自动同步给「{peer['name']}」。")
     return 0
 
 
@@ -509,6 +542,11 @@ def cmd_continue(args) -> int:
         finally:
             if shared._RUNNING_TURNS.get(args.session) == turn_id:
                 shared._RUNNING_TURNS.pop(args.session, None)
+        # This process is about to exit: let the automatic sync it may have
+        # started finish first (it cannot outlive the interpreter).
+        from . import auto
+
+        await asyncio.to_thread(auto.flush, args.session)
         return await _last_assistant_text(args.session, session["project_slug"])
 
     reply = asyncio.run(run())
@@ -563,6 +601,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="像 --follow 一样跟上进展，但对方的副本是只读的（对话在这台设备上执行）")
     send.add_argument("--handoff", action="store_true",
                       help="把执行权交给对方：对方的副本从此可写，这台设备上的会话变为只读")
+    send.add_argument("--auto", action="store_true",
+                      help="以后每回合结束都自动把新消息同步给对方（对方需开启自动接收）")
     send.set_defaults(fn=cmd_send)
     pull = sub.add_parser("pull", help="从已配对设备拉取并导入")
     pull.add_argument("--peer", required=True)
@@ -578,6 +618,13 @@ def build_parser() -> argparse.ArgumentParser:
     auto = sub.add_parser("auto-accept", help="自动接收发来的副本")
     auto.add_argument("state", choices=["on", "off"])
     auto.set_defaults(fn=cmd_auto_accept)
+    autosend = sub.add_parser("auto-send", help="回合结束后自动同步：开启（指定设备）或关闭")
+    autosend.add_argument("--session", required=True, help="会话编号")
+    autosend.add_argument("--to", help="目标设备（名称或编号）；省略时须与 --off 同用")
+    autosend.add_argument("--mirror", action="store_true", help="对方那份保持只读")
+    autosend.add_argument("--off", action="store_true", help="关闭这个会话的自动同步")
+    autosend.set_defaults(fn=cmd_auto_send)
+
     run = sub.add_parser("run", help="在已交接的会话上发一句话：由持有执行权的对方设备执行")
     run.add_argument("--session", required=True, help="会话编号")
     run.add_argument("--prompt", required=True, help="要发送的话（纯文本）")

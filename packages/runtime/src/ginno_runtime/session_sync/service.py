@@ -80,6 +80,14 @@ class RemoteTurnRequest(BaseModel):
     turn_id: str = ""
 
 
+class AutoSendRequest(BaseModel):
+    session_id: str
+    to_device_id: str = ""
+    to_device: str = ""
+    access: str = "follow"
+    off: bool = False
+
+
 class AuthorityRequest(BaseModel):
     session_id: str
     writable: bool
@@ -191,8 +199,14 @@ def shareable_sessions(slug: str) -> list[dict]:
     for m in _session_meta_list(slug):
         if m.get("type") not in (None, "main", "quick") or m.get("remote_peer") or m.get("channel"):
             continue
+        from .auto import config_of
+
+        conf = config_of(m)
         out.append({"id": m.get("id"), "title": m.get("title") or "", "agent_id": m.get("agent_id"),
-                    "updated_at": m.get("updated_at"), "provider": m.get("provider"), "model": m.get("model")})
+                    "updated_at": m.get("updated_at"), "provider": m.get("provider"), "model": m.get("model"),
+                    # Who this session is automatically kept in sync with, if anyone.
+                    "auto_to": conf.get("to_device") if conf else None,
+                    "auto_access": conf.get("access") if conf else None})
     out.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
     return out
 
@@ -336,7 +350,7 @@ def set_local_authority(session_id: str, *, writable: bool, epoch: int, holder: 
             "epoch": effective}
 
 def after_send(state: State, session_id: str, peer: dict, response: dict,
-               yield_right=None) -> dict:
+               yield_right=None, auto: str = "") -> dict:
     """What a send means for OUR rights. Fold the peer's authority table in;
     if the peer accepted a handoff, we yield the conversation right now.
 
@@ -345,7 +359,15 @@ def after_send(state: State, session_id: str, peer: dict, response: dict,
     listener instead (it owns the data dir)."""
     from . import authority as auth
 
-    out = {"handed_off": False, "demoted": []}
+    out = {"handed_off": False, "demoted": [], "auto": False}
+    if auto and response.get("state") in ("accepted", "pending"):
+        # Remember it in the process that owns the data: the caller's writer
+        # when there is one, else here.
+        from . import auto as auto_mod
+
+        done = auto_mod.set_auto(session_id, to_device_id=str(peer.get("device_id") or ""),
+                                 to_device=str(peer.get("name") or ""), access=auto)
+        out["auto"] = bool(done)
     out["demoted"] = auth.reconcile(response.get("authority"), state.identity.device_id)
     result = response.get("result") or {}
     hand = result.get("handoff") if response.get("state") == "accepted" else None
@@ -600,6 +622,21 @@ def build_control_app(state: State) -> FastAPI:
                                         turn_id=req.turn_id)
         reply.pop("events", None)
         return {"ok": bool(reply.get("ok")), **reply}
+
+    @app.post("/control/auto-send")
+    async def auto_send(req: Annotated[AutoSendRequest, Body()]):
+        """Turn automatic after-turn sync for a session on or off."""
+        from . import auto
+
+        if req.off:
+            return {"ok": True, "session_id": req.session_id, "auto": False, "removed": auto.clear_auto(req.session_id)}
+        if not req.to_device_id:
+            raise SyncError(422, "BAD_REQUEST", "缺少目标设备")
+        done = auto.set_auto(req.session_id, to_device_id=req.to_device_id, to_device=req.to_device,
+                             access=req.access)
+        if not done:
+            raise SyncError(404, "NOT_FOUND", "会话不存在或无法加载")
+        return {"ok": True, "session_id": req.session_id, "auto": True, "to": req.to_device}
 
     @app.post("/control/authority")
     async def authority(req: Annotated[AuthorityRequest, Body()]):
@@ -1007,6 +1044,7 @@ def _control_via_sidecar(method: str, path: str, payload: dict | None) -> dict |
         ("POST", "/control/unpair"): ("POST", "/api/sync/unpair", True),
         ("POST", "/control/authority"): ("POST", "/api/sync/authority", True),
         ("POST", "/control/remote-turn"): ("POST", "/api/sync/remote-turn", True),
+        ("POST", "/control/auto-send"): ("POST", "/api/sync/auto-send", True),
         ("POST", "/control/import"): ("POST", "/api/sync/import", True),
         ("POST", "/control/export"): ("POST", "/api/sync/export", True),
     }

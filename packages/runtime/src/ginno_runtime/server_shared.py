@@ -974,6 +974,16 @@ def _turn_lock(session_id: str) -> asyncio.Lock:
 
 def notify_turn_settled(session_id: str) -> None:
     """Invalidate the shell's activity snapshot after the turn releases its lock."""
+    # Automatic session sync hooks in BEFORE the "anybody watching?" check
+    # below: a turn run headless (CLI, or for another device) has no socket,
+    # and it is exactly the turn whose result another device is waiting for.
+    # No-op for a session nobody asked to keep in sync; never raises.
+    try:
+        from .session_sync import auto
+
+        auto.on_turn_settled(session_id)
+    except Exception:  # noqa: BLE001
+        _log.exception("auto_sync_schedule_failed session=%s", session_id)
     if not _SESSION_WS.get(session_id):
         return
 

@@ -37,6 +37,8 @@ export function DeviceSyncSettings() {
   const [copied, setCopied] = useState(false);
   /** 一句话的交接结果（「已交给 X」/「等对方接受」）：与导入回执是两种话。 */
   const [handoffNote, setHandoffNote] = useState<string | null>(null);
+  /** 这次（以及之后的每次）发送之后，每回合结束都自动同步给对方。 */
+  const [autoOn, setAutoOn] = useState(false);
   const joinId = useId();
   const sessionSelId = useId();
   const peerSelId = useId();
@@ -167,9 +169,13 @@ export function DeviceSyncSettings() {
       if (window.confirm(t("unpairConfirm", { name: peer.name }))) await api.unpairSyncDevice(peer.device_id);
     });
 
+  const autoTarget = sessions.find((s) => s.id === sessionId) || null;
+  const autoName = autoTarget?.auto_to || "";
   const send = (mode: "copy" | "follow" | "mirror" | "handoff") =>
     run(mode, async () => {
-      const r = await api.sendSyncSession(sessionId, peerId, mode !== "copy", mode === "mirror", mode === "handoff");
+      const r = await api.sendSyncSession(
+        sessionId, peerId, mode !== "copy", mode === "mirror", mode === "handoff", autoOn && mode !== "handoff");
+      void load(); // the session may now have an automatic target
       // A handoff means something for THIS device: say it instead of "N messages".
       if (r.handed_off) {
         setHandoffNote(t("noticeHandedOff", { name: r.holder || peerId }));
@@ -454,6 +460,34 @@ export function DeviceSyncSettings() {
                   {t("sendHandoff")}
                 </button>
               </div>
+              <label className="flex items-start gap-2 text-xs text-muted-foreground" data-testid="sync-auto-toggle">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={autoOn}
+                  disabled={!sessionId || !peerId || !!busy}
+                  onChange={(e) => setAutoOn(e.target.checked)}
+                />
+                <span>{t("autoToggle")}</span>
+              </label>
+              {autoName && (
+                <div role="status" className="flex flex-wrap items-center gap-2 text-xs" data-testid="sync-auto-status">
+                  <span>{t("autoStatus", { name: autoName })}</span>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    disabled={!!busy}
+                    onClick={() => run("auto-off", async () => {
+                      await api.setSyncAutoSend(sessionId, "", "follow", true);
+                      setHandoffNote(null);
+                      setNotice(null);
+                      await load();
+                    })}
+                  >
+                    {t("autoOff")}
+                  </button>
+                </div>
+              )}
             </SettingsRow>
           </SettingsCard>
         </SettingsGroup>

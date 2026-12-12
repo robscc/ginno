@@ -559,6 +559,12 @@ async def _run(
         sockets = server_shared._SESSION_WS.get(session_id) or []
         server_shared._SESSION_WS[session_id] = [s for s in sockets if s is not tap]
 
+    # This process exits when the turn is reported: let the automatic session
+    # sync the turn may have started finish first (no-op unless configured).
+    from .session_sync import auto as _sync_auto
+
+    await asyncio.to_thread(_sync_auto.flush, session_id)
+
     err = None
     found = _find_meta(session_id)
     if found:

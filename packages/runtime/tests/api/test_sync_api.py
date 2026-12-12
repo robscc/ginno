@@ -517,3 +517,41 @@ def test_attachments_on_a_handed_off_session_are_refused_not_stripped(client, se
     assert events[-1]["event"] == "message.end"
     assert _texts(slug, sid) == before
 
+
+
+# --------------------------------------------------------------------------- #
+# automatic sync after every turn
+# --------------------------------------------------------------------------- #
+def test_auto_send_switch_is_visible_in_the_session_list_and_really_switches_off(client, seeded_session, capsys):
+    slug, sid = seeded_session
+    state = service.State()
+    state.store.upsert_peer(device_id="d-linux", name="linux-box", cert_pem="-----BEGIN CERT-----",
+                            ip="100.64.0.2", port=1)
+
+    on = client.post("/api/sync/auto-send", json={"session_id": sid, "to_device_id": "d-linux", "access": "mirror"})
+    assert on.status_code == 200 and on.json() == {"ok": True, "session_id": sid, "auto": True, "to": "linux-box"}
+    row = {s["id"]: s for s in client.get("/api/sync/sessions").json()["sessions"]}[sid]
+    assert row["auto_to"] == "linux-box" and row["auto_access"] == "mirror"
+
+    off = client.post("/api/sync/auto-send", json={"session_id": sid, "off": True})
+    assert off.json()["removed"] is True
+    row = {s["id"]: s for s in client.get("/api/sync/sessions").json()["sessions"]}[sid]
+    assert row["auto_to"] is None and row["auto_access"] is None  # not left behind as a stale target
+    assert client.post("/api/sync/auto-send", json={"session_id": sid, "off": True}).json()["removed"] is False
+
+    assert client.post("/api/sync/auto-send", json={"session_id": sid}).status_code == 422
+    assert client.post("/api/sync/auto-send", json={"session_id": "nope", "to_device_id": "d-linux"}).status_code == 404
+
+
+def test_auto_cannot_be_combined_with_a_handoff(client, seeded_session, capsys):
+    """After a handoff this device no longer runs the conversation, so there is
+    no "our next turn" to sync. Refused up front, nothing sent, nothing set."""
+    slug, sid = seeded_session
+    service.State().store.upsert_peer(device_id="d-linux", name="linux-box", cert_pem="-----BEGIN CERT-----",
+                                      ip="100.64.0.2", port=1)
+    r = client.post("/api/sync/send", json={"session_id": sid, "to": "linux-box", "handoff": True, "auto": True})
+    assert r.status_code == 422 and "自动同步" in r.json()["detail"]
+    from ginno_runtime.session_meta import _find_meta
+    from ginno_runtime.session_sync import auto
+
+    assert auto.config_of(_find_meta(sid)[0]) is None

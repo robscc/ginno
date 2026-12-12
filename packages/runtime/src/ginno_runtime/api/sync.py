@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel
 
 from .. import paths
-from ..session_sync import service
+from ..session_sync import auto, service
 from ..session_sync.identity import tailscale_ipv4
 from ..session_sync.service import PORT, SyncError
 from ..session_meta import _find_meta, _session_meta_list
@@ -182,6 +182,9 @@ class SendRequest(BaseModel):
     follow: bool = False
     mirror: bool = False  # like follow, but the receiver's copy is read-only
     handoff: bool = False  # … and from now on the RECEIVER executes it (we go read-only)
+    # … and keep doing this after every turn, until switched off. Not with a
+    # handoff: we go read-only, so there is no "our next turn" to sync.
+    auto: bool = False
 
 
 class PullRequest(BaseModel):
@@ -223,6 +226,9 @@ def _client(peer: dict, state: service.State) -> service.PeerClient:
 async def send(req: Annotated[SendRequest, Body()]) -> dict:
     state = _state()
     peer = _peer(state.store, req.to)
+    if req.auto and req.handoff:
+        # Refused before anything is built or sent.
+        raise SyncError(422, "BAD_REQUEST", "交接之后这台设备不再执行这段对话，没有「每回合自动同步」可设")
     located = locate_session(req.session_id)
     if not located:
         raise SyncError(404, "NOT_FOUND", "没有这个会话，或它不能被共享")
@@ -235,7 +241,9 @@ async def send(req: Annotated[SendRequest, Body()]) -> dict:
         sent = client.send_offer(payload)
     finally:
         client.close()
-    rights = service.after_send(state, req.session_id, peer, sent)
+    rights = service.after_send(
+        state, req.session_id, peer, sent,
+        auto=("mirror" if req.mirror else "follow") if req.auto else "")
     return {"ok": True, "peer": _public_peer(peer), **sent, **rights}
 
 
@@ -278,6 +286,28 @@ class ExportRequest(BaseModel):
     follow: bool = False
     mirror: bool = False
     handoff: bool = False
+
+
+class AutoSendRequest(service.AutoSendRequest):
+    pass
+
+
+@router.post("/auto-send")
+async def auto_send(req: Annotated[AutoSendRequest, Body()]) -> dict:
+    """After every turn, send this session's new messages to one device."""
+    try:
+        if req.off:
+            return {"ok": True, "session_id": req.session_id, "auto": False,
+                    "removed": auto.clear_auto(req.session_id)}
+        if not req.to_device_id:
+            raise SyncError(422, "BAD_REQUEST", "缺少目标设备")
+        peer = _peer(_state().store, req.to_device_id)
+        if not auto.set_auto(req.session_id, to_device_id=peer["device_id"], to_device=peer["name"],
+                             access=req.access):
+            raise SyncError(404, "NOT_FOUND", "会话不存在或无法加载")
+    except SyncError as exc:
+        raise HTTPException(exc.status, {"ok": False, "error": exc.code, "detail": exc.detail}) from exc
+    return {"ok": True, "session_id": req.session_id, "auto": True, "to": peer["name"]}
 
 
 class RemoteTurnRequest(BaseModel):
