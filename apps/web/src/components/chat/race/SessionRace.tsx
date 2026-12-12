@@ -1,13 +1,18 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play, X } from "lucide-react";
 import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
+import { getExternalSceneCode, listExternalScenes, type ExternalSceneInfo } from "@/lib/api/scenes";
 import type { SessionMeta } from "@/lib/types";
 import { resizeFlatCanvas } from "./raceFlat";
-import { BUILTIN_SCENES as scenes, DEFAULT_SCENE_ID, pageFor, readSceneId, rememberScene, resolveScene, type RaceSceneDef } from "./scenes/registry";
+import {
+  BUILTIN_SCENES as builtinScenes, DEFAULT_SCENE_ID, pageFor, readSceneId, rememberScene, resolveScene, sceneLabel,
+  type RaceSceneDef,
+} from "./scenes/registry";
+import { externalSceneDef } from "./scenes/types";
 import {
   allocateRaceNumbers, localRaceDay, numberRaceRiders, projectRace, raceStates,
   type RaceActivity, type RaceNumbers, type RaceRider, type RaceState,
@@ -113,7 +118,32 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
   const [remembered, setRemembered] = useState(readNumbers);
   const [expanded, setExpanded] = useState(false);
   const [sceneId, setSceneId] = useState(readSceneId);
-  const scene = resolveScene(sceneId);
+  // External scenes: the list comes from the runtime, each scene's code is fetched when it is chosen.
+  const [external, setExternal] = useState<ExternalSceneInfo[]>([]);
+  const [codes, setCodes] = useState<Readonly<Record<string, string>>>({});
+  const [sceneNotice, setSceneNotice] = useState(false);
+  const externalScenes = useMemo(() => external.map(info => externalSceneDef(info, codes[info.id])), [external, codes]);
+  // A remembered external id resolves to the default until its list has loaded.
+  const scene = resolveScene(sceneId, externalScenes);
+  const scenes = useMemo(() => [...builtinScenes, ...externalScenes], [externalScenes]);
+  const changeScene = useCallback((id: string) => { setSceneNotice(false); setSceneId(id); rememberScene(id); }, []);
+  const sceneFailed = useCallback(() => { changeScene(DEFAULT_SCENE_ID); setSceneNotice(true); }, [changeScene]);
+  // Re-read on every open so a scene installed meanwhile shows up; a failure keeps the built-ins.
+  useEffect(() => {
+    let live = true;
+    listExternalScenes().then(list => { if (live) setExternal(list); }, () => { /* runtime without the endpoint */ });
+    return () => { live = false; };
+  }, [expanded]);
+  useEffect(() => {
+    const info = external.find(entry => entry.id === sceneId);
+    if (!expanded || !info || codes[info.id] !== undefined) return;
+    let live = true;
+    getExternalSceneCode(info.id).then(
+      code => { if (live) setCodes(current => ({ ...current, [info.id]: code })); },
+      () => { if (live) setCodes(current => ({ ...current, [info.id]: "" })); },
+    );
+    return () => { live = false; };
+  }, [expanded, external, sceneId, codes]);
   const trigger = useRef<HTMLButtonElement>(null);
   const { runningIds, waitingMap, compactingIds, blockedGoalIds, activityStatus } = activity;
   const rows = useMemo(() => projectRace(sessions, { runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus }, day),
@@ -155,14 +185,14 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
       </button>
       {expanded && trigger.current && (
         <RaceDialog riders={riders} date={date} activityStatus={activityStatus} trigger={trigger.current}
-          onClose={() => setExpanded(false)} onOpen={onOpen} scene={scene}
-          onSceneChange={id => { setSceneId(id); rememberScene(id); }} />
+          onClose={() => setExpanded(false)} onOpen={onOpen} scene={scene} scenes={scenes}
+          onSceneChange={changeScene} onSceneFailure={sceneFailed} sceneNotice={sceneNotice} />
       )}
     </>
   );
 }
 
-function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, scene, onSceneChange }: {
+function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, scene, scenes, onSceneChange, onSceneFailure, sceneNotice }: {
   riders: readonly RaceRider[];
   date: string;
   activityStatus: RaceActivity["activityStatus"];
@@ -170,7 +200,10 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, sc
   onClose: () => void;
   onOpen: OpenSession;
   scene: RaceSceneDef;
+  scenes: readonly RaceSceneDef[];
   onSceneChange: (id: string) => void;
+  onSceneFailure: () => void;
+  sceneNotice: boolean;
 }) {
   const t = useTranslations("chat.race");
   const locale = useLocale();
@@ -289,18 +322,19 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, sc
         {/* The scene switch keeps the filter, pause state and selection; the page follows the selection. */}
         <select className={styles.scenePicker} aria-label={t("scene")} data-testid="session-race-scene" value={scene.id} disabled={opening}
           onChange={event => {
-            const next = resolveScene(event.target.value);
+            const next = scenes.find(option => option.id === event.target.value) ?? scenes[0];
             onSceneChange(next.id);
             setPage(pageFor(filtered, next.maxActors, selection ?? selected?.session.id, currentPage));
           }}>
-          {scenes.map(option => <option key={option.id} value={option.id}>{t(option.nameKey)}</option>)}
+          {scenes.map(option => <option key={option.id} value={option.id} data-source={option.source}>{sceneLabel(option, t)}</option>)}
         </select>
         <button ref={close} type="button" className={styles.iconButton} aria-label={t("close")} onClick={closeWithMotion}><X size={20} /></button>
       </div>
       {activityStatus === "stale" && <p className={styles.dialogStale} role="status">{t("stale")}</p>}
+      {sceneNotice && <p className={styles.dialogStale} role="status" data-testid="session-race-scene-failed">{t("sceneFailed")}</p>}
       <div className={styles.dialogGrid}>
         <section className={styles.trackPane} aria-label={t(scene.trackKey)}>
-          <scene.Stage key={scene.id} riders={visible} selected={selected?.session.id} animate={!paused && hasMotion} onSelect={selectRider} />
+          <scene.Stage key={scene.id} riders={visible} selected={selected?.session.id} animate={!paused && hasMotion} onSelect={selectRider} onFailure={onSceneFailure} />
           {hasMotion && (
             <button type="button" className={styles.motionButton} onClick={() => setPaused(value => !value)}>
               {paused ? <Play size={13} /> : <Pause size={13} />}{t(paused ? "play" : "pause")}

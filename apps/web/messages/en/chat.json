@@ -181,6 +181,8 @@
       "untitled": "Untitled session",
       "stale": "Live status unavailable",
       "scene": "Animation scene",
+      "externalTrack": "External scene",
+      "sceneFailed": "This scene could not run, so we switched back to the cycling track.",
       "scenes": {
         "cycling": {
           "name": "Cycling track"
