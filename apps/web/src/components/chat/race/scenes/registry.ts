@@ -1,8 +1,8 @@
 import { RaceStage } from "../RaceStage";
 import { drawFlatTrack } from "../raceFlat";
 import { lineUp, RIDERS_PER_PAGE, TRACK_COLORS } from "../raceTrack";
-import { OrbitStage } from "./OrbitStage";
-import { createOrbitScene, orbitColors } from "./orbitScene";
+import { OrbitStage, OrbitThumbnail } from "./OrbitStage";
+import { orbitColors } from "./orbitScene";
 import { ExternalStage } from "./external/ExternalStage";
 import type { BuiltinNameKey, BuiltinSceneDef, RaceSceneDef, SceneEntry } from "./types";
 
@@ -31,14 +31,7 @@ export const BUILTIN_SCENES: readonly BuiltinSceneDef[] = [cycling, {
   maxActors: ORBIT_MAX_ACTORS,
   colors: orbitColors,
   Stage: OrbitStage,
-  drawThumbnail(context, width, height, entries) {
-    const scene = createOrbitScene();
-    scene.mount({ ctx: context, place: () => {} });
-    scene.resize(width, height);
-    scene.update(entries.map(({ id, state }, index) => ({ id, state, number: index + 1, selected: false })));
-    scene.render(0);
-    scene.destroy();
-  },
+  Thumbnail: OrbitThumbnail,
 }];
 
 export const DEFAULT_SCENE_ID = cycling.id;

@@ -91,7 +91,9 @@ def test_packaged_race_follows_turn_and_opens_its_session(tmp_path, monkeypatch)
             scene = dialog.get_by_role("combobox", name="Animation scene")
             scene.select_option("orbit")
             expect(stage).to_have_attribute("data-scene", "orbit")
-            expect(stage).to_have_attribute("data-renderer", "2d")
+            expect(stage).to_have_attribute("data-renderer", "webgl", timeout=12_000)
+            expect(cover.locator("canvas")).to_have_attribute("data-orbit-preview", "webgl", timeout=12_000)
+            assert stage.locator("canvas").evaluate("c => !!c.getContext('webgl2') && !c.getContext('2d')")
             expect(dialog.get_by_test_id("session-race-rider")).to_have_count(1)
             # Still paused after the switch, so the control on offer is "play".
             expect(dialog.get_by_role("button", name="Play animation")).to_be_visible()
@@ -166,6 +168,10 @@ def test_packaged_race_narrow_fallback_opens_the_scheduled_replay(tmp_path):
             cover.click()
             dialog = page.get_by_test_id("session-race-dialog")
             expect(dialog.get_by_test_id("session-race-stage")).to_have_attribute("data-renderer", "2d")
+            dialog.get_by_role("combobox", name="Animation scene").select_option("orbit")
+            stage = dialog.get_by_test_id("session-race-stage")
+            expect(stage).to_have_attribute("data-renderer", "unavailable", timeout=12_000)
+            expect(stage.get_by_text("Orbit requires WebGL 2.", exact=False)).to_be_visible()
             # The status filter reuses the site-wide select arrow: exactly one, not tiled.
             assert dialog.get_by_role("combobox", name="Filter by session status").evaluate(
                 "el => getComputedStyle(el).backgroundRepeat") == "no-repeat"

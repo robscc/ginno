@@ -87,7 +87,9 @@ function useRefreshRaceSessions(reloadSessions: () => Promise<void>) {
 function SceneThumbnail({ scene, riders }: { scene: RaceSceneDef; riders: readonly RaceRider[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    const el = canvas.current!;
+    const el = canvas.current;
+    const drawThumbnail = scene.drawThumbnail;
+    if (!el || !drawThumbnail) return;
     const context = el.getContext("2d");
     if (!context) return;
     const entries = riders.slice(0, scene.maxActors).map(({ session, state }) => ({ id: session.id, state }));
@@ -96,13 +98,14 @@ function SceneThumbnail({ scene, riders }: { scene: RaceSceneDef; riders: readon
       const height = el.clientHeight;
       if (!width || !height) return;
       resizeFlatCanvas(el, width, height);
-      scene.drawThumbnail(context, width, height, entries);
+      drawThumbnail(context, width, height, entries);
     };
     const observer = new ResizeObserver(draw);
     observer.observe(el);
     draw();
     return () => observer.disconnect();
   }, [scene, riders]);
+  if (scene.Thumbnail) return <scene.Thumbnail riders={riders.slice(0, scene.maxActors)} />;
   return <canvas ref={canvas} className={styles.thumbnail} aria-hidden="true" />;
 }
 
@@ -164,7 +167,7 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
   return (
     <>
       <button
-        type="button" ref={trigger} className={styles.cover} aria-haspopup="dialog" aria-expanded={expanded}
+        type="button" ref={trigger} className={styles.cover} data-scene={scene.id} aria-haspopup="dialog" aria-expanded={expanded}
         data-testid="session-race-cover" onClick={() => setExpanded(true)}
       >
         <span className={styles.coverCopy}>

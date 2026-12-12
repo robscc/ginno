@@ -32,7 +32,8 @@ interface SceneBase {
   maxActors: number;
   colors: Record<RaceState, string>;
   Stage: ComponentType<SceneStageProps>;
-  drawThumbnail: SceneThumbnail;
+  drawThumbnail?: SceneThumbnail;
+  Thumbnail?: ComponentType<Pick<SceneStageProps, "riders">>;
 }
 
 export type BuiltinNameKey = "scenes.cycling.name" | "scenes.orbit.name";
@@ -49,6 +50,7 @@ export interface BuiltinSceneDef extends SceneBase {
 /** An animation from `$GINNO_HOME/scenes`; its code only ever runs inside the sandbox. */
 export interface ExternalSceneDef extends SceneBase {
   source: "external";
+  drawThumbnail: SceneThumbnail;
   name: string;
   trackKey: "externalTrack";
 }

@@ -1,99 +1,119 @@
 "use client";
 
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslations } from "next-intl";
-import { resizeFlatCanvas } from "../raceFlat";
-import { createOrbitScene, orbitColors } from "./orbitScene";
-import type { RaceRider } from "../raceRoster";
+import { orbitColors, type OrbitActor } from "./orbitScene";
 import type { SceneStageProps } from "./types";
 import styles from "../session-race.module.css";
 
-/** Hosts the orbit scene: own clock, own canvas, markers in the DOM for keyboard and screen readers. */
-export function OrbitStage({ riders, selected, animate, onSelect }: SceneStageProps) {
+type Props = Pick<SceneStageProps, "riders"> & Partial<Omit<SceneStageProps, "riders">> & { compact?: boolean };
+type Renderer = ReturnType<typeof import("./orbitThree").createOrbitRenderer>;
+
+export function OrbitThumbnail({ riders }: Pick<Props, "riders">) {
+  return <OrbitStage riders={riders} compact />;
+}
+
+export function OrbitStage({ riders, selected, animate = false, onSelect, compact = false }: Props) {
   const t = useTranslations("chat.race");
-  const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const markers = useRef(new Map<string, HTMLButtonElement>());
-  const update = useRef<(riders: readonly RaceRider[], selected: string | undefined, animate: boolean) => void>();
-
+  const update = useRef<(actors: OrbitActor[], moving: boolean) => void>();
+  const [mode, setMode] = useState<"loading" | "webgl" | "unavailable">("loading");
   useEffect(() => {
-    const element = host.current!;
-    const surface = canvas.current!;
-    const context = surface.getContext("2d");
-    let moving = false;
-    let running = false;
-    let width = 0;
-    let frame = 0;
-    let previous: number | undefined;
+    const el = canvas.current!;
+    let view: Renderer | undefined, previous: number | undefined;
+    let disposed = false, moving = false, frame = 0, width = 0, height = 0;
+    let actors: OrbitActor[] = [];
     const place = (id: string, x: number, y: number) => {
-      const marker = markers.current.get(id);
-      if (!marker) return;
-      marker.style.left = `${x}px`;
-      marker.style.top = `${y}px`;
-      marker.style.zIndex = String(Math.max(1, Math.round(y / 100)));
+      const node = markers.current.get(id);
+      if (!node) return;
+      node.style.left = `${Math.max(18, Math.min(width - 18, x))}px`;
+      node.style.top = `${Math.max(24, y - Math.min(22, height * .042))}px`;
     };
-    // Without a 2D context the numbered markers still work; only the picture is missing.
-    const scene = context ? createOrbitScene() : undefined;
-    scene?.mount({ ctx: context!, place });
-
-    const tick = (now: number) => {
-      frame = 0;
-      const elapsed = previous === undefined ? 0 : now - previous;
-      // The first frame has no predecessor: start the clock instead of waiting forever for 32ms.
-      if (previous === undefined || elapsed >= 32) {
-        previous = now;
-        scene?.render(Math.min(0.1, elapsed / 1000));
-      }
-      frame = requestAnimationFrame(tick);
-    };
-    const syncClock = () => {
-      const active = moving && scene && document.visibilityState === "visible";
-      if (!active) {
-        running = false;
-        cancelAnimationFrame(frame);
-        frame = 0;
-        previous = undefined;
-      } else if (!running) {
-        running = true;
-        frame = requestAnimationFrame(tick);
-      }
-    };
-    const resize = () => {
-      width = element.clientWidth;
-      const height = element.clientHeight;
-      if (!width || !height) return;
-      resizeFlatCanvas(surface, width, height);
-      scene?.resize(width, height);
-      scene?.render(0);
-    };
-    const observer = new ResizeObserver(resize);
-    observer.observe(element);
-    resize();
-    document.addEventListener("visibilitychange", syncClock);
-
-    update.current = (next, selection, enabled) => {
-      scene?.update(next.map(({ session, state, number }) => ({
-        id: session.id, state, number, selected: session.id === selection,
-      })));
-      scene?.render(0);
-      moving = enabled;
-      syncClock();
-    };
-    return () => {
-      update.current = undefined;
-      observer.disconnect();
+    const stop = () => {
       cancelAnimationFrame(frame);
-      document.removeEventListener("visibilitychange", syncClock);
-      scene?.destroy();
+      frame = 0;
+      previous = undefined;
     };
-  }, []);
+    const release = () => {
+      stop();
+      const old = view;
+      view = undefined;
+      old?.destroy();
+    };
+    const unavailable = () => {
+      release();
+      if (!disposed) setMode("unavailable");
+    };
+    function draw(dt: number) {
+      if (!view || !width || !height) return;
+      try { view.draw(dt, place); setMode("webgl"); } catch { unavailable(); }
+    }
+    function tick(now: number) {
+      frame = 0;
+      if (previous === undefined || now - previous >= 32) {
+        draw(previous === undefined ? 0 : Math.min(.1, (now - previous) / 1000));
+        previous = now;
+      }
+      sync();
+    }
+    function sync() {
+      if (!view || !moving || document.hidden || !width || !height) stop();
+      else if (!frame) frame = requestAnimationFrame(tick);
+    }
+    function resize() {
+      width = el.clientWidth;
+      height = el.clientHeight;
+      if (width && height) {
+        view?.resize(width, height);
+        draw(0);
+      }
+      sync();
+    }
+    function lost(event: Event) { event.preventDefault(); unavailable(); }
+    function start() {
+      void import("./orbitThree").then(({ createOrbitRenderer }) => {
+        if (disposed || view) return;
+        view = createOrbitRenderer(el, compact);
+        view.update(actors);
+        resize();
+      }).catch(unavailable);
+    }
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    document.addEventListener("visibilitychange", sync);
+    el.addEventListener("webglcontextlost", lost);
+    el.addEventListener("webglcontextrestored", start);
+    update.current = (next, enabled) => {
+      actors = next;
+      moving = enabled;
+      view?.update(next);
+      draw(0);
+      sync();
+    };
+    start();
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      el.removeEventListener("webglcontextlost", lost);
+      el.removeEventListener("webglcontextrestored", start);
+      update.current = undefined;
+      release();
+    };
+  }, [compact]);
+  useEffect(() => {
+    update.current?.(riders.map(({ session, state, number }) => ({
+      id: session.id, state, number, selected: session.id === selected,
+    })), animate);
+  }, [riders, selected, animate]);
 
-  useEffect(() => { update.current?.(riders, selected, animate); }, [riders, selected, animate]);
-
+  if (compact) return <canvas ref={canvas} className={styles.thumbnail} data-orbit-preview={mode} aria-hidden="true" />;
   return (
-    <div ref={host} className={styles.stage} data-testid="session-race-stage" data-renderer="2d" data-scene="orbit">
+    <div className={styles.stage} data-testid="session-race-stage" data-renderer={mode} data-scene="orbit">
       <canvas ref={canvas} aria-hidden="true" />
-      <div className={styles.markers} role="group" aria-label={t("scenes.orbit.track")}>
+      {mode === "unavailable" && <span role="status" className={styles.orbitNotice}>{t("orbitUnavailable")}</span>}
+      <div hidden={mode !== "webgl"} className={styles.markers} role="group" aria-label={t("scenes.orbit.track")}>
         {riders.map(({ session, state, number }) => (
           <button
             key={session.id}
@@ -105,7 +125,7 @@ export function OrbitStage({ riders, selected, animate, onSelect }: SceneStagePr
             style={{ "--rider-color": orbitColors[state] } as CSSProperties}
             aria-label={t("rider", { number, title: session.title || t("untitled"), status: t(`state.${state}`) })}
             aria-pressed={session.id === selected}
-            onClick={() => onSelect(session.id)}
+            onClick={() => onSelect?.(session.id)}
           >
             {String(number).padStart(2, "0")}
           </button>

@@ -5,30 +5,14 @@ import {
 import { externalSceneDef, type RaceSceneDef } from "./scenes/types";
 import { FRAME_DOCUMENT, WORKER_PRELUDE, WORKER_RUNTIME, capOf, errorTextOf, positionsOf, transformSceneCode } from "./scenes/external/protocol";
 import { parseSceneList } from "@/lib/api/scenes";
-import { createOrbitScene, orbitGrid, type OrbitActor } from "./scenes/orbitScene";
+import { fleet, type OrbitActor } from "./scenes/orbitScene";
+import { createSystem } from "./scenes/orbitThree";
 import type { SceneEntry } from "./scenes/types";
 
 const states = ["running", "waiting", "failed", "finished", "idle"] as const;
 const actors = (count: number): OrbitActor[] => Array.from({ length: count }, (_, index) => ({
   id: `a${index}`, number: index + 1, state: states[index % 5], selected: index === count - 1,
 }));
-
-function harness(width: number, height: number) {
-  const calls: { id: string; x: number; y: number }[] = [];
-  let last: { id: string; x: number; y: number }[] = [];
-  const points = () => last.map(({ x, y }) => [x, y]);
-  const context = { fillStyle: "", lineWidth: 0, fillRect: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), stroke: vi.fn(), fill: vi.fn() };
-  const scene = createOrbitScene();
-  scene.mount({ ctx: context as unknown as CanvasRenderingContext2D, place: (id, x, y) => calls.push({ id, x, y }) });
-  scene.resize(width, height);
-  const placed = () => {
-    last = calls.splice(0);
-    const ids = last.map(call => call.id);
-    expect(new Set(ids).size).toBe(ids.length);
-    return ids;
-  };
-  return { scene, calls, context, placed, points };
-}
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -86,81 +70,61 @@ describe("today's session scenes", () => {
     expect(pageFor([], 12, undefined, 0)).toBe(0);
   });
 
-  it("places every actor exactly once inside the canvas, at any size and count", () => {
-    for (const [width, height] of [[320, 260], [960, 480], [1400, 300]]) {
-      for (const count of [0, 1, 5, 18]) {
-        const { scene, calls, context, placed } = harness(width, height);
-        scene.update(actors(count));
-        for (const dt of [0, 0.033, 0.1, 0]) {
-          scene.render(dt);
-          expect(placed()).toEqual(actors(count).map(actor => actor.id));
-          for (const { x, y } of calls) {
-            expect(Number.isFinite(x) && Number.isFinite(y)).toBe(true);
-            expect(x).toBeGreaterThanOrEqual(0);
-            expect(x).toBeLessThanOrEqual(width);
-            expect(y).toBeGreaterThanOrEqual(0);
-            expect(y).toBeLessThanOrEqual(height);
-          }
+  it("projects every spacecraft exactly once inside every viewport", () => {
+    const system = createSystem(false);
+    for (const [w, h] of [[320, 205], [960, 480], [1400, 300]]) {
+      system.resize(w, h);
+      for (const n of [0, 1, 5, 12]) {
+        system.update(actors(n));
+        for (const dt of [0, .033, .1]) {
+          const ids: string[] = [];
+          system.advance(dt, (id, x, y) => {
+            ids.push(id);
+            expect(x).toBeGreaterThan(0);
+            expect(x).toBeLessThan(w);
+            expect(y).toBeGreaterThan(0);
+            expect(y).toBeLessThan(h);
+          });
+          expect(ids.sort()).toEqual(actors(n).map(a => a.id).sort());
         }
-        // Three circles per actor (ring, core, satellite) over four frames, plus one background fill per frame.
-        expect(context.fillRect).toHaveBeenCalledTimes(4);
-        expect(context.arc).toHaveBeenCalledTimes(count * 12);
-        scene.destroy();
       }
     }
-    for (let count = 1; count <= 18; count++) {
-      const { dx, dy } = orbitGrid(count, 960, 480);
-      expect(Math.abs(dx - dy)).toBeLessThanOrEqual(960);
-    }
+    system.dispose();
+    expect(system.world.children).toHaveLength(0);
   });
 
-  it("only advances time through dt, so pause and resize redraw do not move satellites", () => {
-    const { scene, placed, points } = harness(800, 400);
-    scene.update(actors(3));
-    scene.render(0);
-    placed();
-    const still = points();
-    for (let frame = 0; frame < 3; frame++) {
-      scene.render(0);
-      expect(placed()).toHaveLength(3);
-      expect(points()).toEqual(still);
-    }
-    scene.render(0.05);
-    placed();
-    const moved = points();
-    // Running satellites travel; finished ones (index 3 mod 5 is not in this set) hold still.
-    expect(moved[0]).not.toEqual(still[0]);
-    expect(moved[2]).toEqual(still[2]);
+  it("keeps parked ships still and pauses at the last simulated position", () => {
+    const system = createSystem(false);
+    system.resize(800, 400);
+    system.update(actors(5));
+    const sample = (dt: number) => {
+      const points = new Map<string, number[]>();
+      system.advance(dt, (id, x, y) => points.set(id, [x, y]));
+      return points;
+    };
+    const start = sample(0), moved = sample(.1);
+    expect(moved.get("a0")).not.toEqual(start.get("a0"));
+    expect(moved.get("a1")).not.toEqual(start.get("a1"));
+    for (const id of ["a2", "a3", "a4"]) expect(moved.get(id)).toEqual(start.get(id));
+    expect(sample(0)).toEqual(moved);
+    system.update([]);
+    expect(sample(0).size).toBe(0);
+    system.dispose();
   });
 
-  it("forgets actors that leave the page and stays silent after destroy", () => {
-    const { scene, placed } = harness(640, 320);
-    scene.update(actors(4));
-    scene.render(0);
-    expect(placed()).toHaveLength(4);
-    scene.update(actors(2));
-    scene.render(0.016);
-    expect(placed()).toEqual(["a0", "a1"]);
-    scene.update([]);
-    scene.render(0.016);
-    expect(placed()).toEqual([]);
-    scene.destroy();
-    scene.update(actors(3));
-    scene.render(0.016);
-    expect(placed()).toEqual([]);
+  it("separates flying and parked craft, preserving uniform spacing within a lane", () => {
+    const ships = fleet(actors(12));
+    const moving = ships.filter(s => s.speed > 0);
+    expect(moving).toHaveLength(3);
+    expect(moving[1].phase - moving[0].phase).toBeCloseTo(Math.PI * 2 / 3);
+    expect(ships.filter(s => !s.speed).every(s => s.radius !== moving[0].radius)).toBe(true);
   });
 
-  it("draws a static thumbnail through the same scene without reporting positions", () => {
-    const orbit = resolveScene("orbit");
-    const context = { fillStyle: "", lineWidth: 0, fillRect: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), stroke: vi.fn(), fill: vi.fn() };
-    const entries: SceneEntry[] = actors(12).map(({ id, state }) => ({ id, state }));
-    orbit.drawThumbnail(context as unknown as CanvasRenderingContext2D, 260, 140, entries);
-    expect(context.arc).toHaveBeenCalledTimes(36);
-    expect(context.fillRect).toHaveBeenCalledTimes(1);
-    context.arc.mockClear();
-    orbit.drawThumbnail(context as unknown as CanvasRenderingContext2D, 260, 140, []);
-    expect(context.arc).not.toHaveBeenCalled();
+  it("uses an independent WebGL cover with no 2D drawing callback", () => {
+    expect(resolveScene("orbit").Thumbnail).toBeDefined();
+    expect(resolveScene("orbit").drawThumbnail).toBeUndefined();
   });
+
   it("labels built-ins by message key and external scenes by their manifest name", () => {
     const key = (name: string) => `t:${name}`;
     expect(sceneLabel(resolveScene("orbit"), key)).toBe("t:scenes.orbit.name");
