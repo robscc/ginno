@@ -72,6 +72,7 @@ class ExportRequest(BaseModel):
     follow: bool = False  # the receiver updates its earlier copy instead of adding one
     mirror: bool = False  # … and that copy is read-only here (it runs on the sender)
     handoff: bool = False  # … and from now on it RUNS on the receiver (we go read-only)
+    files: bool = False  # … and bring the session's uploaded attachments along
 
 
 class RemoteTurnRequest(BaseModel):
@@ -86,6 +87,7 @@ class AutoSendRequest(BaseModel):
     to_device: str = ""
     access: str = "follow"
     off: bool = False
+    files: bool = False  # also bring the session's uploaded attachments
 
 
 class AuthorityRequest(BaseModel):
@@ -94,6 +96,11 @@ class AuthorityRequest(BaseModel):
     epoch: int = 1
     holder: str = ""
     holder_id: str = ""
+
+
+# Attachment pushes can take minutes for the allowed 50 MB; this only bounds a
+# dead connection (each request is signed, the content is verified).
+TURN_TIMEOUT_S = 900.0
 
 
 class SyncError(Exception):
@@ -206,7 +213,8 @@ def shareable_sessions(slug: str) -> list[dict]:
                     "updated_at": m.get("updated_at"), "provider": m.get("provider"), "model": m.get("model"),
                     # Who this session is automatically kept in sync with, if anyone.
                     "auto_to": conf.get("to_device") if conf else None,
-                    "auto_access": conf.get("access") if conf else None})
+                    "auto_access": conf.get("access") if conf else None,
+                    "auto_files": conf.get("files") is True if conf else None})
     out.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
     return out
 
@@ -255,13 +263,22 @@ async def _import(state: State, payload: dict, from_device: str, *, from_device_
             project, from_device_id, str((manifest.get("source") or {}).get("session") or "")):
         readonly = False
     try:
-        return await snap.import_snapshot(
+        result = await snap.import_snapshot(
             project, manifest, from_device=from_device,
             from_device_id=from_device_id, mode=mode, content_id=str(payload.get("content_id") or ""),
             readonly=readonly, lineage=lineage, exclusive=exclusive,
             epoch=int(payload.get("epoch") or 0))
     except snap.SnapshotError as exc:
         raise SyncError(422, "IMPORT_FAILED", str(exc)) from exc
+    if lineage:
+        # Attachments sent ahead of this import (or with it) now have a home.
+        from . import files as files_mod
+
+        manifest_files = payload.get("files") if isinstance(payload.get("files"), dict) else {}
+        result["files"] = files_mod.apply_staged(str(result.get("project") or project),
+                                                 str(result["session_id"]), lineage,
+                                                 manifest_files.get("skipped") or [])
+    return result
 
 
 # --------------------------------------------------------------------------- #
@@ -275,7 +292,7 @@ def _own_session(session_id: str) -> tuple[dict, str] | None:
 
 
 async def export_payload(state: State, session_id: str, *, follow: bool = False, mirror: bool = False,
-                         handoff: bool = False) -> dict:
+                         handoff: bool = False, files: bool = False) -> dict:
     """A snapshot ready to send, carrying how the receiver may treat it and
     this device's authority table (so every exchange also reconciles rights)."""
     from . import authority as auth
@@ -311,6 +328,12 @@ async def export_payload(state: State, session_id: str, *, follow: bool = False,
                                epoch=int(mine.get("epoch") or 0),
                                synced=len((payload.get("manifest") or {}).get("messages") or []))
     payload["authority"] = auth.authority_entries(state.identity.device_id, state.identity.name)
+    if files:
+        # Only what the user attached (the session's uploads/), never the
+        # session's working directory. Off unless asked for.
+        from . import files as files_mod
+
+        payload["files"] = files_mod.build_manifest(own[1] if own else "", session_id)
     return payload
 
 
@@ -350,7 +373,7 @@ def set_local_authority(session_id: str, *, writable: bool, epoch: int, holder: 
             "epoch": effective}
 
 def after_send(state: State, session_id: str, peer: dict, response: dict,
-               yield_right=None, auto: str = "") -> dict:
+               yield_right=None, auto: str = "", client=None, payload: dict | None = None) -> dict:
     """What a send means for OUR rights. Fold the peer's authority table in;
     if the peer accepted a handoff, we yield the conversation right now.
 
@@ -360,6 +383,15 @@ def after_send(state: State, session_id: str, peer: dict, response: dict,
     from . import authority as auth
 
     out = {"handed_off": False, "demoted": [], "auto": False}
+    if client is not None and payload is not None and response.get("state") in ("accepted", "pending"):
+        # Attachments travel on their own channel after the offer. Staged on
+        # the receiver if its session does not exist yet (a pending offer).
+        from . import files as files_mod
+
+        try:
+            out["files"] = files_mod.deliver(client, state, payload)
+        except SyncError as exc:  # never fails the send it belongs to
+            out["files"] = {"pushed": 0, "failed": [{"path": "*", "reason": exc.code}]}
     if auto and response.get("state") in ("accepted", "pending"):
         # Remember it in the process that owns the data: the caller's writer
         # when there is one, else here.
@@ -437,6 +469,23 @@ def build_sync_app(state: State) -> FastAPI:
                 "authority": authority_entries(state)}
 
 
+    @app.post("/sync/v1/files")
+    async def put_file(request: Request):
+        """One attachment of a conversation, verified and staged; applied at
+        once if this device already holds the conversation."""
+        body = await _body(request)
+        await _authenticate(state, request, body)
+        try:
+            data = json_loads(body)
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            raise SyncError(422, "BAD_FILE", "请求不合法")
+        from . import files as files_mod
+
+        return files_mod.stage(str(data.get("lineage") or ""), str(data.get("path") or ""),
+                               data.get("size"), str(data.get("sha256") or ""), data.get("data") or "")
+
     @app.post("/sync/v1/turns")
     async def run_turn(request: Request):
         """Run one turn here for a paired device that handed the conversation
@@ -473,7 +522,8 @@ def build_sync_app(state: State) -> FastAPI:
         # follow answered with a stale "handoff accepted" and the sender
         # yielded a conversation nobody had taken.
         content = payload.get("content_id") or payload["checksum"]  # older senders: checksum
-        kind = f"{payload.get('mode') or 'copy'}:{payload.get('access') or ''}:{payload.get('epoch') or 0}"
+        kind = (f"{payload.get('mode') or 'copy'}:{payload.get('access') or ''}:{payload.get('epoch') or 0}"
+                f":{int(bool(payload.get('files')))}")
         offer_id = hashlib.sha256(f"{peer['device_id']}:{content}:{kind}".encode()).hexdigest()[:24]
         # Every exchange doubles as an authority check (see authority.py): if
         # both sides believe they may write one conversation, the lower epoch
@@ -609,7 +659,7 @@ def build_control_app(state: State) -> FastAPI:
     @app.post("/control/export")
     async def do_export(req: Annotated[ExportRequest, Body()]):
         payload = await export_payload(state, req.session_id, follow=req.follow, mirror=req.mirror,
-                                      handoff=req.handoff)
+                                      handoff=req.handoff, files=req.files)
         return {"ok": True, "payload": payload}
 
     @app.post("/control/remote-turn")
@@ -633,10 +683,10 @@ def build_control_app(state: State) -> FastAPI:
         if not req.to_device_id:
             raise SyncError(422, "BAD_REQUEST", "缺少目标设备")
         done = auto.set_auto(req.session_id, to_device_id=req.to_device_id, to_device=req.to_device,
-                             access=req.access)
+                             access=req.access, files=req.files)
         if not done:
             raise SyncError(404, "NOT_FOUND", "会话不存在或无法加载")
-        return {"ok": True, "session_id": req.session_id, "auto": True, "to": req.to_device}
+        return {"ok": True, "session_id": req.session_id, "auto": True, "to": req.to_device, "files": req.files}
 
     @app.post("/control/authority")
     async def authority(req: Annotated[AuthorityRequest, Body()]):
@@ -928,6 +978,10 @@ class PeerClient:
 
     def push_authority(self, entries: list) -> dict:
         return self.call("POST", "/sync/v1/authority", {"entries": entries})
+
+    def put_file(self, body: dict) -> dict:
+        """One attachment (already base64); see session_sync/files.py."""
+        return self.call("POST", "/sync/v1/files", body)
 
     def run_turn(self, lineage: str, prompt: str, turn_id: str = "") -> dict:
         """Ask the holder of a conversation to run one turn on its copy."""

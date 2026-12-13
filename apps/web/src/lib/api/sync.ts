@@ -80,6 +80,8 @@ export interface SyncSessionRow {
   /** 这个会话每回合结束后自动同步给哪台设备（没开则没有）。 */
   auto_to?: string | null;
   auto_access?: string | null;
+  /** 自动同步时是否连同上传附件。 */
+  auto_files?: boolean | null;
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
@@ -154,6 +156,8 @@ export interface SyncSendResult {
   demoted?: { lineage: string; session: string; holder: string }[];
   /** 这次发送同时打开了「回合结束后自动同步」。 */
   auto?: boolean;
+  /** 上传附件的传输结果；skipped 是因超限或不是普通文件而没带的。 */
+  files?: { pushed: number; failed: { path: string; reason: string }[]; skipped?: { path: string; reason: string }[] };
 }
 
 /**
@@ -168,6 +172,7 @@ export function sendSyncSession(
   mirror = false,
   handoff = false,
   auto = false,
+  files = false,
 ) {
   return post<SyncSendResult>(`/sync/send`, {
     session_id: sessionId,
@@ -176,6 +181,7 @@ export function sendSyncSession(
     mirror,
     handoff,
     auto,
+    files,
   });
 }
 
@@ -188,9 +194,12 @@ export function setSyncAutoSend(
   toDeviceId: string,
   access: "follow" | "mirror",
   off = false,
+  files = false,
 ) {
-  return post<{ ok: boolean; session_id: string; auto: boolean; removed?: boolean; to?: string }>(
+  return post<{ ok: boolean; session_id: string; auto: boolean; removed?: boolean; to?: string; files?: boolean }>(
     `/sync/auto-send`,
-    off ? { session_id: sessionId, off: true } : { session_id: sessionId, to_device_id: toDeviceId, access },
+    off
+      ? { session_id: sessionId, off: true }
+      : { session_id: sessionId, to_device_id: toDeviceId, access, files },
   );
 }

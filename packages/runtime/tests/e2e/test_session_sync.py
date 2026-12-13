@@ -916,3 +916,95 @@ def test_auto_send_never_breaks_the_turn_when_the_other_device_is_away(devices):
     _until(lambda: len(b.history(sid_b)) == n0 + 6, what="catches up once the receiver is back")
     texts = [m["text"] for m in b.history(sid_b)]
     assert texts[-6].startswith("对方不在时") and texts[-2].startswith("对方回来了")
+
+
+# --------------------------------------------------------------------------- #
+# attachments: the session's uploads/ and nothing else
+# --------------------------------------------------------------------------- #
+def _put(dev, sid: str, rel: str, data: bytes):
+    p = dev.home / "projects" / "default" / "sessions" / sid / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    return p
+
+
+def _listing(dev, sid: str, sub: str = "uploads") -> list:
+    root = dev.home / "projects" / "default" / "sessions" / sid / sub
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) if root.is_dir() else []
+
+
+def test_attachments_travel_only_uploads_and_only_when_asked(devices):
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    b.data("auto-accept", "on")
+    name_b = b.data("status")["device"]["name"]
+    _put(a, sid_a, "uploads/notes.txt", b"hello attachment")
+    _put(a, sid_a, "uploads/sub/data.csv", b"a,b\n1,2\n")
+    _put(a, sid_a, "uploads/big.bin", b"\0" * (10 * 1024 * 1024 + 1))  # just over the per-file limit
+    _put(a, sid_a, ".env", b"TOKEN=do-not-ship")        # the agent's workspace, not an attachment
+    _put(a, sid_a, "work.txt", b"agent output")
+
+    # Not asked for: nothing travels.
+    plain = a.data("send", "--session", sid_a, "--to", name_b)
+    sid_b = plain["result"]["session_id"]
+    assert _listing(b, sid_b) == [] and not (b.home / "projects/default/sessions" / sid_b / ".env").exists()
+
+    sent = a.data("send", "--session", sid_a, "--follow", "--files", "--to", name_b)
+    assert sent["state"] == "accepted"
+    assert sent["files"]["pushed"] == 2 and sent["files"]["failed"] == []
+    assert [s["path"] for s in sent["files"]["skipped"]] == ["big.bin"]
+    assert [s["reason"] for s in sent["files"]["skipped"]] == ["too_large"]
+    assert _listing(b, sid_b) == ["notes.txt", "sub/data.csv"]
+    root_b = b.home / "projects/default/sessions" / sid_b
+    assert (root_b / "uploads/notes.txt").read_bytes() == b"hello attachment"
+    assert (root_b / "uploads/sub/data.csv").read_bytes() == b"a,b\n1,2\n"
+    assert not (root_b / ".env").exists() and not (root_b / "work.txt").exists()
+    assert not (root_b / "uploads/big.bin").exists()
+    assert not (b.home / "sync/files").exists() or not any((b.home / "sync/files").iterdir())  # staging drained
+
+    # Sending again brings nothing new and duplicates nothing…
+    again = a.data("send", "--session", sid_a, "--follow", "--files", "--to", name_b)
+    assert again["files"]["pushed"] == 2 and _listing(b, sid_b) == ["notes.txt", "sub/data.csv"]
+    # …and a later upload does.
+    _put(a, sid_a, "uploads/later.md", b"# later")
+    third = a.data("send", "--session", sid_a, "--follow", "--files", "--to", name_b)
+    assert third["files"]["pushed"] == 3 and _listing(b, sid_b) == ["later.md", "notes.txt", "sub/data.csv"]
+
+
+def test_attachments_wait_for_a_receiver_that_accepts_later(devices):
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    name_b = b.data("status")["device"]["name"]
+    _put(a, sid_a, "uploads/waiting.txt", b"patient")
+    sent = a.data("send", "--session", sid_a, "--files", "--to", name_b)
+    assert sent["state"] == "pending" and sent["files"]["pushed"] == 1  # staged, no session yet
+
+    accepted = b.data("accept", b.data("inbox")["offers"][0]["offer_id"][:12])["result"]
+    assert accepted["files"]["applied"] == 1
+    assert _listing(b, accepted["session_id"]) == ["waiting.txt"]
+
+
+def test_auto_sync_carries_attachments_too(devices):
+    a, b = devices
+    sid_a = a.seed()
+    a.serve()
+    b.serve()
+    _pair(a, b)
+    b.data("auto-accept", "on")
+    name_b = b.data("status")["device"]["name"]
+    _put(a, sid_a, "uploads/before.txt", b"1")
+    first = a.data("send", "--session", sid_a, "--auto", "--files", "--mirror", "--to", name_b)
+    assert first["auto"] is True and first["files"]["pushed"] == 1
+    sid_b = b.data("sessions")["sessions"][0]["id"]
+    assert _listing(b, sid_b) == ["before.txt"]
+
+    _put(a, sid_a, "uploads/after-turn.txt", b"2")
+    a.continue_turn(sid_a, "又上传了一个文件")
+    _until(lambda: _listing(b, sid_b) == ["after-turn.txt", "before.txt"], what="attachment after a turn")
+    assert b.meta(sid_b)["import"]["readonly"] is True  # still the mirror it was sent as
