@@ -55,8 +55,8 @@ def test_lists_installable_scenes_sorted_and_serves_their_code_verbatim(client):
     _install(_root(), "aquarium")
     response = client.get("/api/scenes")
     assert response.json() == {"scenes": [
-        {"id": "aquarium", "name": "Scene aquarium", "version": "1.0.0", "maxActors": 18},
-        {"id": "town", "name": "像素小镇", "version": "0.2.1", "maxActors": 30},
+        {"id": "aquarium", "name": "Scene aquarium", "version": "1.0.0", "maxActors": 18, "renderer": "canvas2d"},
+        {"id": "town", "name": "像素小镇", "version": "0.2.1", "maxActors": 30, "renderer": "canvas2d"},
     ]}
     code = client.get("/api/scenes/aquarium/code")
     assert code.status_code == 200
@@ -73,7 +73,8 @@ def test_lists_installable_scenes_sorted_and_serves_their_code_verbatim(client):
     ("future", _manifest("future", apiVersion=2), CODE, "unsupported apiVersion"),
     ("boolver", _manifest("boolver", apiVersion=True), CODE, "unsupported apiVersion"),
     ("renamed", _manifest("other"), CODE, "manifest id does not match the directory"),
-    ("webgl", _manifest("webgl", renderer="webgl"), CODE, "unsupported renderer or entry"),
+    ("raytrace", _manifest("raytrace", renderer="raytracer"), CODE, "unsupported renderer or entry"),
+    ("boolrenderer", _manifest("boolrenderer", renderer=True), CODE, "unsupported renderer or entry"),
     ("entry", _manifest("entry", entry="main.js"), CODE, "unsupported renderer or entry"),
     ("untitled", _manifest("untitled", name="   "), CODE, "invalid name"),
     ("longname", _manifest("longname", name="x" * 81), CODE, "invalid name"),
@@ -92,7 +93,7 @@ def test_skips_a_scene_that_fails_validation_without_breaking_the_rest(
     _install(_root(), scene_id, manifest=manifest, code=code)
     _install(_root(), "fine")
     assert client.get("/api/scenes").json() == {"scenes": [
-        {"id": "fine", "name": "Scene fine", "version": "1.0.0", "maxActors": 18}]}
+        {"id": "fine", "name": "Scene fine", "version": "1.0.0", "maxActors": 18, "renderer": "canvas2d"}]}
     assert client.get(f"/api/scenes/{scene_id}/code").status_code == 404
     # The reason comes from the scanner, which the API keeps out of its payload.
     found, skipped = scenes.scan_scenes()
@@ -135,9 +136,19 @@ def test_never_serves_a_symlink_or_anything_outside_the_scenes_dir(client, tmp_p
     assert "export default 1;" not in client.get("/api/scenes/linked/code").text
 
 
-@pytest.mark.parametrize("scene_id", ["orbit", "cycling", "Orbit", "a b", "", "a/b", "..", "scenes", "a" * 49, "-lead", "1abc"])
+@pytest.mark.parametrize("scene_id", ["orbit", "Orbit", "a b", "", "a/b", "..", "scenes", "a" * 49, "-lead", "1abc"])
 def test_rejects_ids_that_are_malformed_or_belong_to_builtins(client, scene_id):
     assert client.get(f"/api/scenes/{scene_id}/code").status_code in (404, 422)
+
+
+def test_lists_a_webgl_scene_so_a_three_js_plugin_can_install(client):
+    # Protocol v2: the scene owns a WebGL context inside the sandbox worker.
+    _install(_root(), "cycling", code="import * as T from 'three'; export default T;")
+    expected = {"id": "cycling", "name": "Scene cycling", "version": "1.0.0", "maxActors": 18}
+    assert client.get("/api/scenes").json() == {"scenes": [dict(expected, renderer="canvas2d")]}
+    (_root() / "cycling" / "manifest.json").write_text(_manifest("cycling", renderer="webgl", name="自行车赛道"))
+    assert client.get("/api/scenes").json() == {"scenes": [dict(expected, name="自行车赛道", renderer="webgl")]}
+    assert client.get("/api/scenes/cycling/code").status_code == 200
 
 
 def test_an_external_directory_cannot_shadow_a_builtin_scene(client):

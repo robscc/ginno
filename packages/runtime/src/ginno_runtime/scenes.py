@@ -27,7 +27,8 @@ CODE_MAX_BYTES = 2 * 1024 * 1024
 MAX_ACTORS_MIN = 1
 MAX_ACTORS_MAX = 60
 #: Names a built-in scene already owns; an external one may not shadow it.
-RESERVED_IDS = frozenset({"cycling", "orbit"})
+RESERVED_IDS = frozenset({"orbit"})
+RENDERERS = ("canvas2d", "webgl")
 
 
 class SceneError(Exception):
@@ -58,7 +59,8 @@ def parse_manifest(text: str, scene_id: str) -> dict:
         raise SceneError("unsupported apiVersion")
     if data.get("id") != scene_id:
         raise SceneError("manifest id does not match the directory")
-    if data.get("renderer") != "canvas2d" or data.get("entry") != CODE_NAME:
+    renderer = data.get("renderer")
+    if renderer not in RENDERERS or isinstance(renderer, bool) or data.get("entry") != CODE_NAME:
         raise SceneError("unsupported renderer or entry")
     name = data.get("name")
     if not isinstance(name, str) or not name.strip() or len(name) > 80:
@@ -69,7 +71,7 @@ def parse_manifest(text: str, scene_id: str) -> dict:
     actors = data.get("maxActors")
     if isinstance(actors, bool) or not isinstance(actors, int) or not MAX_ACTORS_MIN <= actors <= MAX_ACTORS_MAX:
         raise SceneError("invalid maxActors")
-    return {"id": scene_id, "name": name.strip(), "version": version, "maxActors": actors}
+    return {"id": scene_id, "name": name.strip(), "version": version, "maxActors": actors, "renderer": renderer}
 
 
 def _check_file(path: Path, limit: int, label: str) -> None:

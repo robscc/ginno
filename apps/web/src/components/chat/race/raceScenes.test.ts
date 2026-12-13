@@ -18,43 +18,43 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("today's session scenes", () => {
   it("registers unique built-in scenes with a usable default and bounded pages", () => {
-    expect(BUILTIN_SCENES.map(scene => scene.id)).toEqual(["cycling", "orbit"]);
+    expect(BUILTIN_SCENES.map(scene => scene.id)).toEqual(["orbit"]);
     expect(new Set(BUILTIN_SCENES.map(scene => scene.nameKey)).size).toBe(BUILTIN_SCENES.length);
     expect(ORBIT_MAX_ACTORS).toBe(12);
     for (const scene of BUILTIN_SCENES) {
       expect(Number.isInteger(scene.maxActors) && scene.maxActors >= 1 && scene.maxActors <= 60).toBe(true);
       expect(Object.keys(scene.colors).sort()).toEqual([...states].sort());
     }
-    expect(resolveScene(DEFAULT_SCENE_ID).id).toBe("cycling");
+    expect(resolveScene(DEFAULT_SCENE_ID).id).toBe("orbit");
   });
 
-  it("falls back to the cycling scene for an unknown, removed or unreadable choice", () => {
+  it("falls back to the built-in scene for an unknown, removed or unreadable choice", () => {
     const store = new Map<string, string>();
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => { store.set(key, value); },
     });
-    expect(readSceneId()).toBe("cycling");
+    expect(readSceneId()).toBe("orbit");
     rememberScene("orbit");
     expect(readSceneId()).toBe("orbit");
     expect(resolveScene(readSceneId()).id).toBe("orbit");
     // A well-formed external id stays remembered; it resolves to the default until its list arrives.
     store.set("ginno-today-race-scene", JSON.stringify("pixel-town"));
     expect(readSceneId()).toBe("pixel-town");
-    expect(resolveScene(readSceneId()).id).toBe("cycling");
-    expect(resolveScene(undefined).id).toBe("cycling");
-    const pixel = externalSceneDef({ id: "pixel-town", name: "像素小镇", version: "1.0.0", maxActors: 9 }, "");
+    expect(resolveScene(readSceneId()).id).toBe("orbit");
+    expect(resolveScene(undefined).id).toBe("orbit");
+    const pixel = externalSceneDef({ id: "pixel-town", name: "像素小镇", version: "1.0.0", maxActors: 9, renderer: "canvas2d" as const }, "");
     expect(resolveScene("pixel-town", [pixel])).toBe(pixel);
     expect(resolveScene("orbit", [pixel]).id).toBe("orbit");
     for (const broken of ["{", "null", "42", '"orbit', '"ORBIT"', '"../x"', '"a b"']) {
       store.set("ginno-today-race-scene", broken);
-      expect(readSceneId()).toBe("cycling");
+      expect(readSceneId()).toBe("orbit");
     }
     vi.stubGlobal("localStorage", { getItem() { throw new Error("denied"); } });
-    expect(readSceneId()).toBe("cycling");
+    expect(readSceneId()).toBe("orbit");
     expect(() => rememberScene("orbit")).not.toThrow();
     vi.stubGlobal("localStorage", undefined);
-    expect(readSceneId()).toBe("cycling");
+    expect(readSceneId()).toBe("orbit");
   });
 
   it("keeps the selected session on the page it moves to when the scene's page size changes", () => {
@@ -128,8 +128,9 @@ describe("today's session scenes", () => {
   it("labels built-ins by message key and external scenes by their manifest name", () => {
     const key = (name: string) => `t:${name}`;
     expect(sceneLabel(resolveScene("orbit"), key)).toBe("t:scenes.orbit.name");
-    expect(sceneLabel(resolveScene("cycling"), key)).toBe("t:scenes.cycling.name");
-    const pixel = externalSceneDef({ id: "pixel-town", name: "像素小镇", version: "1.0.0", maxActors: 9 }, "");
+    // The cycling scene is no longer built in, so the name belongs to an installed plugin.
+    expect(resolveScene("cycling").id).toBe("orbit");
+    const pixel = externalSceneDef({ id: "pixel-town", name: "像素小镇", version: "1.0.0", maxActors: 9, renderer: "canvas2d" as const }, "");
     expect(sceneLabel(pixel, key)).toBe("像素小镇");
     expect(pixel.source).toBe("external");
     expect(pixel.trackKey).toBe("externalTrack");
@@ -137,7 +138,7 @@ describe("today's session scenes", () => {
   });
 
   it("draws an external scene's cover from the roster without running its code", () => {
-    const pixel = externalSceneDef({ id: "pixel-town", name: "像素小镇", version: "1.0.0", maxActors: 9 }, "throw new Error('must not run')");
+    const pixel = externalSceneDef({ id: "pixel-town", name: "像素小镇", version: "1.0.0", maxActors: 9, renderer: "canvas2d" as const }, "throw new Error('must not run')");
     const context = { fillStyle: "", fillRect: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), stroke: vi.fn(), fill: vi.fn(), lineWidth: 0 };
     const entries: SceneEntry[] = actors(14).map(({ id, state }) => ({ id, state }));
     pixel.drawThumbnail(context as unknown as CanvasRenderingContext2D, 260, 140, entries);
@@ -160,17 +161,20 @@ describe("external scene code download", () => {
     expect(parseSceneList({ scenes: "x" })).toEqual([]);
     const valid = { id: "aquarium", name: "  生态鱼缸  ", version: "0.2.1", maxActors: 30 };
     const scene = parseSceneList({ scenes: [null, 7, valid] })[0];
-    expect(scene).toEqual({ id: "aquarium", name: "生态鱼缸", version: "0.2.1", maxActors: 30 });
+    expect(scene).toEqual({ id: "aquarium", name: "生态鱼缸", version: "0.2.1", maxActors: 30, renderer: "canvas2d" });
     expect(Object.isFrozen(scene)).toBe(true);
     const dropped = [
       { ...valid, id: "Aquarium" }, { ...valid, id: "" }, { ...valid, id: "a b" }, { ...valid, id: "a".repeat(49) },
-      { ...valid, id: "orbit" }, { ...valid, id: "cycling" }, { ...valid, id: 3 },
+      { ...valid, id: "orbit" }, { ...valid, id: 3 },
       { ...valid, name: "   " }, { ...valid, name: "" }, { ...valid, name: "x".repeat(81) }, { ...valid, name: 1 },
       { ...valid, version: "1.0" }, { ...valid, version: "v1.0.0" }, { ...valid, version: 1 },
       { ...valid, maxActors: 0 }, { ...valid, maxActors: 61 }, { ...valid, maxActors: 12.5 }, { ...valid, maxActors: "3" },
     ];
     expect(parseSceneList({ scenes: dropped })).toEqual([]);
     expect(parseSceneList({ scenes: [valid, valid, { ...valid, id: "town" }] }).map(entry => entry.id)).toEqual(["aquarium", "town"]);
+    // Protocol v2: a WebGL scene is accepted, an unknown renderer is not.
+    expect(parseSceneList({ scenes: [{ ...valid, renderer: "webgl" }] })).toMatchObject([{ id: "aquarium", renderer: "webgl" }]);
+    expect(parseSceneList({ scenes: [{ ...valid, renderer: "raytracer" }] })).toEqual([]);
   });
 });
 
@@ -178,18 +182,23 @@ describe("external scene sandbox protocol", () => {
   const bitmap = () => ({ width: 10, close: vi.fn() });
   const frame = (positions: unknown, extra: Record<string, unknown> = {}) => ({ type: "frame", seq: 3, positions, bitmap: bitmap(), ...extra });
 
-  it("rewrites exactly one default export into a classic worker binding", () => {
+  it("rewrites exactly one default export, and leaves bundled v2 scenes to self.ginnoScene", () => {
     const code = "const a = 1;\nexport default function create() { return a }\n";
     expect(transformSceneCode(code)).toBe("const a = 1;\nconst __ginno_scene__ = function create() { return a }\n");
     expect(transformSceneCode("export default { render() {} }")).toBe("const __ginno_scene__ = { render() {} }");
     expect(transformSceneCode("\texport\tdefault\tcreate;")).toBe("\tconst __ginno_scene__ = create;");
-    for (const bad of ["", "const create = () => ({})", "export default a; export default b;", "export const a = 1;\nexport default a;\nexport default b;"]) {
-      expect(() => transformSceneCode(bad)).toThrow(/exactly one default export/);
-    }
+    // Two default exports on one line cannot hide: both are counted.
+    expect(() => transformSceneCode("export default a; export default b;")).toThrow(/more than one default export/);
+    // A minifier rewrites `export default` to `export{x as default}`, so a v2 bundle carries none
+    // and assigns the factory itself; the worker runtime then checks for self.ginnoScene.
+    const bundled = "var createScene=()=>({render(){}});self.ginnoScene=createScene;";
+    expect(transformSceneCode(bundled)).toBe(bundled);
+    expect(transformSceneCode("")).toBe("");
     // Module syntax the transform does not understand is left in place: it is a
     // syntax error in a classic worker, which fails to load instead of running.
     const imported = transformSceneCode("import x from 'y';\nexport default x;");
     expect(imported).toContain("import x from 'y';");
+    expect(WORKER_RUNTIME).toMatch(/typeof self\.ginnoScene === "function"/);
   });
 
   it("accepts only a frame that places every expected actor once, on the canvas, with a bitmap", () => {

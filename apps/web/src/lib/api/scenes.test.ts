@@ -18,9 +18,14 @@ describe("api/scenes", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ scenes: [
       { id: "aquarium", name: "生态鱼缸", version: "1.0.0", maxActors: 12 },
       { id: "orbit", name: "shadow", version: "1.0.0", maxActors: 12 },
+      // The cycling scene ships as a WebGL plugin, so its name is free to install.
+      { id: "cycling", name: "自行车赛道", version: "1.0.0", maxActors: 18, renderer: "webgl" },
     ] })));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await listExternalScenes()).toEqual([{ id: "aquarium", name: "生态鱼缸", version: "1.0.0", maxActors: 12 }]);
+    expect(await listExternalScenes()).toEqual([
+      { id: "aquarium", name: "生态鱼缸", version: "1.0.0", maxActors: 12, renderer: "canvas2d" },
+      { id: "cycling", name: "自行车赛道", version: "1.0.0", maxActors: 18, renderer: "webgl" },
+    ]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe(`${BASE}/scenes`);
   });

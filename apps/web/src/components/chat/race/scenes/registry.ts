@@ -1,29 +1,17 @@
-import { RaceStage } from "../RaceStage";
-import { drawFlatTrack } from "../raceFlat";
-import { lineUp, RIDERS_PER_PAGE, TRACK_COLORS } from "../raceTrack";
 import { OrbitStage, OrbitThumbnail } from "./OrbitStage";
 import { orbitColors } from "./orbitScene";
-import { ExternalStage } from "./external/ExternalStage";
-import type { BuiltinNameKey, BuiltinSceneDef, RaceSceneDef, SceneEntry } from "./types";
+import type { BuiltinNameKey, BuiltinSceneDef, RaceSceneDef } from "./types";
 
 export { externalSceneDef } from "./types";
 export type { BuiltinSceneDef, ExternalSceneDef, RaceSceneDef } from "./types";
 
-const cycling: BuiltinSceneDef = {
-  id: "cycling",
-  source: "builtin",
-  nameKey: "scenes.cycling.name",
-  trackKey: "track",
-  maxActors: RIDERS_PER_PAGE,
-  colors: TRACK_COLORS,
-  Stage: RaceStage,
-  drawThumbnail: (context, width, height, entries: readonly SceneEntry[]) => drawFlatTrack(context, width, height, lineUp(entries)),
-};
-
 export const ORBIT_MAX_ACTORS = 12;
 
-/** Built-in scenes. The first one is the fallback for anything unknown or broken. */
-export const BUILTIN_SCENES: readonly BuiltinSceneDef[] = [cycling, {
+/**
+ * Built-in scenes. Every other scene is a plugin under $GINNO_HOME/scenes; the only
+ * built-in one is the fallback an unknown or failing scene hands back to.
+ */
+export const BUILTIN_SCENES: readonly BuiltinSceneDef[] = [{
   id: "orbit",
   source: "builtin",
   nameKey: "scenes.orbit.name",
@@ -34,13 +22,13 @@ export const BUILTIN_SCENES: readonly BuiltinSceneDef[] = [cycling, {
   Thumbnail: OrbitThumbnail,
 }];
 
-export const DEFAULT_SCENE_ID = cycling.id;
+export const DEFAULT_SCENE_ID = BUILTIN_SCENES[0].id;
 const SCENE_KEY = "ginno-today-race-scene";
 const ID = /^[a-z][a-z0-9-]{0,47}$/;
 
 /** The named scene, searching built-ins first, then the given external scenes; the default when unknown. */
 export function resolveScene(id: string | undefined, external: readonly RaceSceneDef[] = []): RaceSceneDef {
-  return BUILTIN_SCENES.find(scene => scene.id === id) ?? external.find(scene => scene.id === id) ?? cycling;
+  return BUILTIN_SCENES.find(scene => scene.id === id) ?? external.find(scene => scene.id === id) ?? BUILTIN_SCENES[0];
 }
 
 /** Display name: a message key for built-ins, the manifest name for external scenes. */
@@ -49,9 +37,8 @@ export function sceneLabel<Key extends BuiltinNameKey>(scene: RaceSceneDef, t: (
 }
 
 /**
- * The remembered scene id. An external id is returned as remembered even
- * before the list has loaded (resolveScene falls back until it does); anything
- * malformed or unreadable yields the default.
+ * The remembered scene id. An external id is returned as remembered even before the list has
+ * loaded (resolveScene falls back until it does); anything malformed or unreadable yields the default.
  */
 export function readSceneId(): string {
   try {

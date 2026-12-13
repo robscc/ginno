@@ -16,15 +16,30 @@ export interface Placed {
 
 export const READY_TIMEOUT_MS = 5000;
 export const FRAME_TIMEOUT_MS = 2000;
+/** A WebGL scene compiles shaders before its first frame, so the first answer gets far longer. */
+export const FIRST_FRAME_TIMEOUT_MS = 20000;
 const DEFAULT_EXPORT = /\bexport[ \t]+default[ \t]+/g;
 
-/** Turns the ES module into a classic worker script. Throws when the contract is not met. */
+/**
+ * Turns the scene into a classic worker script.
+ *
+ * Protocol v1 scenes are ES modules with one `export default`. Bundled WebGL scenes (v2)
+ * cannot rely on that spelling — a minifier rewrites it to `export{x as default}` — so
+ * they assign the factory to `self.ginnoScene` instead and carry no default export here.
+ * Throws only when a scene has more than one default export.
+ */
 export function transformSceneCode(code: string): string {
   // Counted anywhere in the file, so two exports on one line cannot slip through.
-  if ((code.match(DEFAULT_EXPORT) ?? []).length !== 1) throw new Error("the scene needs exactly one default export");
+  const exports = code.match(DEFAULT_EXPORT) ?? [];
+  if (exports.length > 1) throw new Error("the scene has more than one default export");
   // Any other module syntax (named export, static import) is a syntax error in a
   // classic worker script, so the worker fails to load instead of running half a scene.
-  return code.replace(DEFAULT_EXPORT, "const __ginno_scene__ = ");
+  return exports.length === 1 ? code.replace(DEFAULT_EXPORT, "const __ginno_scene__ = ") : code;
+}
+
+/** Tells the worker runtime which kind of scene it is hosting (protocol v1: canvas2d, v2: webgl). */
+export function workerPrelude(renderer: "canvas2d" | "webgl"): string {
+  return `self.__ginno_renderer__ = ${JSON.stringify(renderer)};\n` + WORKER_PRELUDE;
 }
 
 /** Runs before the scene code in the worker. */
@@ -48,17 +63,23 @@ export const WORKER_PRELUDE = String.raw`'use strict';
 export const WORKER_RUNTIME = String.raw`
 ;(() => {
   const post = (message, transfer) => self.postMessage(message, transfer);
-  if (typeof __ginno_scene__ !== "function") {
-    post({ type: "error", message: "the default export is not a function" });
+  // v1: 'export default' (rewritten above). v2 bundles: a factory on self.ginnoScene.
+  const factory = typeof __ginno_scene__ === "function" ? __ginno_scene__
+    : typeof self.ginnoScene === "function" ? self.ginnoScene : undefined;
+  if (!factory) {
+    post({ type: "error", message: "the scene provides no factory (export default or self.ginnoScene)" });
     return;
   }
+  const webgl = self.__ginno_renderer__ === "webgl";
   let scene;
   let canvas;
   let context;
   let placed = [];
   let width = 0;
   let height = 0;
-  // The scene keeps one context object while the bitmap moves on every resize.
+  // A WebGL scene owns its own context: it only ever sees the offscreen canvas.
+  // A 2D scene keeps one context object while the bitmap moves on every resize.
+  if (webgl) canvas = new OffscreenCanvas(1, 1);
   const ctx = new Proxy({}, {
     get: (_target, key) => {
       const value = context[key];
@@ -75,18 +96,30 @@ export const WORKER_RUNTIME = String.raw`
     try {
       switch (message.type) {
         case "mount": {
-          scene = __ginno_scene__();
-          scene.mount({ ctx, place: (id, x, y) => { placed.push([id, x, y]); } });
+          scene = factory();
+          const place = (id, x, y) => { placed.push([id, x, y]); };
+          scene.mount(webgl ? { canvas, place } : { ctx, place });
           post({ type: "ready" });
           break;
         }
         case "resize": {
           width = message.width;
           height = message.height;
-          canvas = new OffscreenCanvas(Math.max(1, Math.round(width * message.dpr)), Math.max(1, Math.round(height * message.dpr)));
-          context = canvas.getContext("2d");
-          context.setTransform(message.dpr, 0, 0, message.dpr, 0, 0);
-          scene.resize(width, height);
+          if (webgl) {
+            // Resizing resets the GL drawing buffer, so only do it when the size really changes.
+            const w = Math.max(1, Math.round(width * message.dpr));
+            const h = Math.max(1, Math.round(height * message.dpr));
+            if (canvas.width !== w || canvas.height !== h) {
+              canvas.width = w;
+              canvas.height = h;
+            }
+            scene.resize(width, height, message.dpr);
+          } else {
+            canvas = new OffscreenCanvas(Math.max(1, Math.round(width * message.dpr)), Math.max(1, Math.round(height * message.dpr)));
+            context = canvas.getContext("2d");
+            context.setTransform(message.dpr, 0, 0, message.dpr, 0, 0);
+            scene.resize(width, height);
+          }
           break;
         }
         case "update":

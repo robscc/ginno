@@ -6,10 +6,13 @@ export interface ExternalSceneInfo {
   name: string;
   version: string;
   maxActors: number;
+  /** canvas2d (protocol v1) draws with a 2D context; webgl (v2) owns an offscreen canvas, e.g. through Three.js. */
+  renderer: "canvas2d" | "webgl";
 }
 
 const ID = /^[a-z][a-z0-9-]{0,47}$/;
-const BUILT_IN = new Set(["cycling", "orbit"]);
+const BUILT_IN = new Set(["orbit"]);
+const RENDERERS = ["canvas2d", "webgl"];
 
 /** Keeps only well-formed, unique, non-shadowing entries; anything else is dropped. */
 export function parseSceneList(value: unknown): ExternalSceneInfo[] {
@@ -24,8 +27,12 @@ export function parseSceneList(value: unknown): ExternalSceneInfo[] {
     if (typeof name !== "string" || !name.trim() || name.length > 80) continue;
     if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) continue;
     if (!Number.isInteger(maxActors) || (maxActors as number) < 1 || (maxActors as number) > 60) continue;
+    const renderer = (item as Record<string, unknown>).renderer ?? "canvas2d";
+    if (!RENDERERS.includes(renderer as string)) continue;
     seen.add(id);
-    scenes.push(Object.freeze({ id, name: name.trim(), version, maxActors: maxActors as number }));
+    scenes.push(Object.freeze({
+      id, name: name.trim(), version, maxActors: maxActors as number, renderer: renderer as ExternalSceneInfo["renderer"],
+    }));
   }
   return scenes;
 }
