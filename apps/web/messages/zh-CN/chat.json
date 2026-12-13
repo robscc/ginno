@@ -166,11 +166,10 @@
       "hintLine": "拖入 Excel / Word / PPT / PDF · / 命令 · @ 提及 工件 / 代理 / 工作流 / 记忆"
     },
     "race": {
-      "title": "今日会话赛道",
+      "title": "今日会话",
       "total": "{count} 个会话",
       "statusCount": "{count} {status}",
-      "track": "三车道赛道",
-      "sessions": "会话",
+            "sessions": "会话",
       "filter": "按会话状态筛选",
       "all": "全部状态",
       "state": {
@@ -180,7 +179,7 @@
         "finished": "已结束",
         "idle": "未运行"
       },
-      "rider": "{number} 号骑手，{title}，{status}",
+      "rider": "{number} 号，{title}，{status}",
       "untitled": "未命名会话",
       "stale": "暂时无法更新会话状态",
       "scene": "动画场景",
@@ -189,21 +188,18 @@
       "orbitHint": "Kestrel · 拖动旋转，滚轮缩放",
       "orbitUnavailable": "星环需要 WebGL 2。你仍可从列表打开会话。",
       "externalTrack": "外部场景",
-      "sceneFailed": "这个场景无法运行，已切回自行车赛道。",
+      "sceneFailed": "这个场景无法运行，已切回星环。",
       "scenes": {
-        "cycling": {
-          "name": "自行车赛道"
-        },
         "orbit": {
           "name": "星环",
           "track": "星环轨道"
         }
       },
-      "close": "关闭会话赛道",
+      "close": "关闭今日会话",
       "play": "继续动画",
       "pause": "暂停动画",
-      "previous": "上一组骑手",
-      "next": "下一组骑手",
+      "previous": "上一组",
+      "next": "下一组",
       "page": "{current} / {total}",
       "empty": "今天有活动的会话会出现在这里。",
       "noMatches": "没有这个状态的会话。",

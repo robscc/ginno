@@ -9,11 +9,12 @@ import type { RaceRider } from "../../raceRoster";
 import type { SceneStageProps } from "../types";
 import styles from "../../session-race.module.css";
 import {
-  FRAME_DOCUMENT, FRAME_TIMEOUT_MS, READY_TIMEOUT_MS, WORKER_PRELUDE, WORKER_RUNTIME,
-  capOf, errorTextOf, positionsOf, transformSceneCode,
+  FRAME_DOCUMENT, FIRST_FRAME_TIMEOUT_MS, FRAME_TIMEOUT_MS, READY_TIMEOUT_MS, WORKER_PRELUDE, WORKER_RUNTIME,
+  capOf, errorTextOf, positionsOf, transformSceneCode, workerPrelude,
 } from "./protocol";
 
-export type ExternalStageProps = SceneStageProps & { sceneId: string; code?: string };
+/** `renderer` selects the protocol variant: canvas2d (v1) gets a 2D context, webgl (v2) an offscreen canvas. */
+export type ExternalStageProps = SceneStageProps & { sceneId: string; renderer: "canvas2d" | "webgl"; code?: string };
 
 type Incoming = Record<string, unknown>;
 
@@ -22,7 +23,7 @@ type Incoming = Record<string, unknown>;
  * the clock, the canvas and the markers; the sandbox only answers with frames.
  * Any contract breach or timeout unmounts the sandbox and reports onFailure.
  */
-export function ExternalStage({ riders, selected, animate, onSelect, onFailure, sceneId, code }: ExternalStageProps) {
+export function ExternalStage({ riders, selected, animate, onSelect, onFailure, sceneId, renderer, code }: ExternalStageProps) {
   const loading = code === undefined;
   const t = useTranslations("chat.race");
   const host = useRef<HTMLDivElement>(null);
@@ -46,7 +47,7 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
     let workerSource: string;
     try {
       if (!context || !frameWindow) throw new Error("no canvas");
-      workerSource = WORKER_PRELUDE + transformSceneCode(code) + WORKER_RUNTIME;
+      workerSource = workerPrelude(renderer) + transformSceneCode(code) + WORKER_RUNTIME;
     } catch {
       reportFailure.current?.("the scene cannot start here");
       setAlive(false);
@@ -57,12 +58,17 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
     let booted = false;
     let ready = false;
     let inflight = false;
+    let frames = 0;
     let owed = false;
     let seq = 0;
     let moving = false;
     let running = false;
     let width = 0;
     let height = 0;
+    let drawnWidth = 0;
+    let drawnHeight = 0;
+    let drawnDpr = 0;
+    let announced = false;
     let ids: readonly string[] = [];
     let actors: object[] | undefined;
     // The scene only ever sees these handles (a0, a1, …), never a session id or title.
@@ -108,7 +114,11 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
       inflight = true;
       seq += 1;
       send({ type: "frame", seq, dt });
-      frameTimer = window.setTimeout(() => fail("the scene stopped answering"), FRAME_TIMEOUT_MS);
+      // Later frames must be prompt (a busy loop is cut off quickly). The first frame is a cold
+      // start: a WebGL scene still has to compile shaders, a 2D scene only has to draw once.
+      const first = renderer === "webgl" ? FIRST_FRAME_TIMEOUT_MS : READY_TIMEOUT_MS;
+      frameTimer = window.setTimeout(() => fail("the scene stopped answering"),
+        frames === 0 ? first : FRAME_TIMEOUT_MS);
     };
 
     const onMessage = (event: MessageEvent) => {
@@ -152,6 +162,7 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
       }
       if (!ready || type !== "frame" || (message as Incoming).seq !== seq || !inflight) return;
       inflight = false;
+      frames += 1;
       window.clearTimeout(frameTimer);
       const bitmap = (message as { bitmap?: ImageBitmap }).bitmap;
       const positions = positionsOf(message, ids, width, height);
@@ -202,8 +213,20 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
       height = element.clientHeight;
       if (!width || !height) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      resizeFlatCanvas(surface, width, height);
-      if (booted) send({ type: "resize", width, height, dpr });
+      // Resizing a canvas wipes it. The observer fires again for an unchanged size (for
+      // example when the dialog settles), so only reset it when the size really changed.
+      const changed = width !== drawnWidth || height !== drawnHeight || dpr !== drawnDpr;
+      if (changed) {
+        resizeFlatCanvas(surface, width, height);
+        drawnWidth = width;
+        drawnHeight = height;
+        drawnDpr = dpr;
+      }
+      // The sandbox still has to be told at least once, and it only exists after the handshake.
+      if (booted && (changed || !announced)) {
+        send({ type: "resize", width, height, dpr });
+        announced = true;
+      }
       request(0);
     };
 

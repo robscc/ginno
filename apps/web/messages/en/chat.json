@@ -166,11 +166,10 @@
       "hintLine": "Drop in Excel / Word / PPT / PDF · / commands · @ mention Artifacts / Agents / Workflows / Memory"
     },
     "race": {
-      "title": "Today’s session track",
+      "title": "Today’s sessions",
       "total": "{count, plural, one {# session} other {# sessions}}",
       "statusCount": "{count} {status}",
-      "track": "Three-lane track",
-      "sessions": "Sessions",
+            "sessions": "Sessions",
       "filter": "Filter by session status",
       "all": "All statuses",
       "state": {
@@ -180,7 +179,7 @@
         "finished": "Ended",
         "idle": "Idle"
       },
-      "rider": "Rider {number}: {title}, {status}",
+      "rider": "No. {number}: {title}, {status}",
       "untitled": "Untitled session",
       "stale": "Live status unavailable",
       "scene": "Animation scene",
@@ -189,21 +188,18 @@
       "orbitHint": "Kestrel · Drag to rotate, scroll to zoom",
       "orbitUnavailable": "Orbit requires WebGL 2. You can still open sessions from the list.",
       "externalTrack": "External scene",
-      "sceneFailed": "This scene could not run, so we switched back to the cycling track.",
+      "sceneFailed": "This scene could not run, so we switched back to Orbit.",
       "scenes": {
-        "cycling": {
-          "name": "Cycling track"
-        },
         "orbit": {
           "name": "Orbit",
           "track": "Orbit rings"
         }
       },
-      "close": "Close session track",
+      "close": "Close today’s sessions",
       "play": "Play animation",
       "pause": "Pause animation",
-      "previous": "Previous riders",
-      "next": "Next riders",
+      "previous": "Previous",
+      "next": "Next",
       "page": "{current} of {total}",
       "empty": "Today’s sessions will appear here.",
       "noMatches": "No sessions with this status.",

@@ -36,7 +36,7 @@ interface SceneBase {
   Thumbnail?: ComponentType<Pick<SceneStageProps, "riders">>;
 }
 
-export type BuiltinNameKey = "scenes.cycling.name" | "scenes.orbit.name";
+export type BuiltinNameKey = "scenes.orbit.name";
 
 /** An animation that ships with the app and runs in the app's realm (trusted code). */
 export interface BuiltinSceneDef extends SceneBase {
@@ -44,7 +44,7 @@ export interface BuiltinSceneDef extends SceneBase {
   /** Message key under `chat.race`. */
   nameKey: BuiltinNameKey;
   /** Message key under `chat.race` naming the stage for assistive technology. */
-  trackKey: "track" | "scenes.orbit.track";
+  trackKey: "scenes.orbit.track";
 }
 
 /** An animation from `$GINNO_HOME/scenes`; its code only ever runs inside the sandbox. */
@@ -53,6 +53,9 @@ export interface ExternalSceneDef extends SceneBase {
   drawThumbnail: SceneThumbnail;
   name: string;
   trackKey: "externalTrack";
+  /** Which sandbox variant hosts this scene's code. */
+  /** Which sandbox variant hosts this scene's code. */
+  renderer: "canvas2d" | "webgl";
 }
 
 export type RaceSceneDef = BuiltinSceneDef | ExternalSceneDef;
@@ -61,16 +64,16 @@ export type RaceSceneDef = BuiltinSceneDef | ExternalSceneDef;
 export function externalSceneDef(
   info: ExternalSceneInfo,
   code: string | undefined,
-  Stage: ComponentType<SceneStageProps & { sceneId: string; code?: string }> = ExternalStage,
+  Stage: ComponentType<SceneStageProps & { sceneId: string; renderer: "canvas2d" | "webgl"; code?: string }> = ExternalStage,
 ): ExternalSceneDef {
   return {
     id: info.id, source: "external", name: info.name, trackKey: "externalTrack",
-    maxActors: info.maxActors,
+    renderer: info.renderer, maxActors: info.maxActors,
     // One shared state palette keeps the meaning of a colour the same in every scene.
     colors: {
       running: "#1fa5b0", waiting: "#d0921c", failed: "#d64550", finished: "#5b7fd6", idle: "#8a8fa3",
     },
-    Stage: (props: SceneStageProps) => createElement(Stage, { ...props, sceneId: info.id, code }),
+    Stage: (props: SceneStageProps) => createElement(Stage, { ...props, sceneId: info.id, renderer: info.renderer, code }),
     // External code never runs in the app realm, so the cover shows the roster abstractly.
     drawThumbnail(context, width, height, entries) {
       context.fillStyle = "#18223c";

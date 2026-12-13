@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionMeta } from "@/lib/types";
 import { allocateRaceNumbers, localRaceDay, numberRaceRiders, projectRace, type RaceActivity } from "./raceRoster";
-import { bikesOverlap, lineUp, RIDERS_PER_PAGE, stepRace, trackPoint } from "./raceTrack";
 
 const day = localRaceDay(new Date(2026, 11, 11, 23, 59));
 const activity: RaceActivity = {
@@ -67,33 +66,5 @@ describe("today’s local session race", () => {
     ]);
     expect(allocateRaceNumbers(next, day.key, settled)).toBe(next);
     expect(allocateRaceNumbers(next, "2026-12-12", [])).toEqual({ day: "2026-12-12", ids: [] });
-  });
-});
-
-describe("three-lane course", () => {
-  it("starts each full page with independent space for moving and parked riders", () => {
-    for (let running = 0; running <= RIDERS_PER_PAGE; running += 1) {
-      for (let waiting = 0; waiting <= RIDERS_PER_PAGE - running; waiting += 1) {
-        const bikes = lineUp(Array.from({ length: RIDERS_PER_PAGE }, (_, index) => ({
-          id: String(index), state: index < running ? "running" : index < running + waiting ? "waiting" : "finished",
-        })));
-        const collision = bikes.some((a, i) => bikes.slice(i + 1).some(b => bikesOverlap(a.pose, b.pose, a.scale)));
-        expect(collision, `${running} running, ${waiting} waiting`).toBe(false);
-      }
-    }
-  });
-
-  it("lets a faster rider take an open lane while parked riders stay still", () => {
-    const bikes = lineUp([{ id: "faster", state: "running" }, { id: "slower", state: "running" }, { id: "parked", state: "waiting" }]);
-    const [fast, slow, parked] = bikes;
-    const parkedPosition = parked.pose;
-    Object.assign(fast, { angle: .25, lane: 1, target: 1, pose: trackPoint(.25, 1), speed: .38 });
-    Object.assign(slow, { angle: .80, lane: 1, target: 1, pose: trackPoint(.80, 1), speed: .19 });
-    for (let i = 0; i < 1200; i += 1) {
-      stepRace(bikes, 1 / 120);
-      expect(bikesOverlap(fast.pose, slow.pose, fast.scale)).toBe(false);
-    }
-    expect(fast.lane).not.toBe(1);
-    expect(parked.pose).toBe(parkedPosition);
   });
 });

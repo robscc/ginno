@@ -1,6 +1,6 @@
 # Ginno 今日会话动画插件开发规范 v1 草案
 
-本目录是可独立运行的参考实现。Ginno 已支持两类场景：随应用发布的内置场景（自行车赛道、星环）和放在 `~/.ginno/scenes/` 的外部场景，都在赛道弹窗右上角的下拉框里切换。外部场景的代码只在沙箱里运行，见「隔离模型」。本文中“必须”表示兼容 v1 的要求。
+本目录是可独立运行的参考实现。Ginno 只内置一个场景（星环 `orbit`，它是其它场景失效时的兜底）；其余场景都是插件，放在 `~/.ginno/scenes/` 下，在今日会话弹窗右上角的下拉框里切换。自行车赛道已是插件，源码与构建产物在 [Ginno Animation Gallery](https://github.com/robscc/ginno-animation-gallery) 的 `plugins/cycling/`。插件代码只在沙箱里运行，见「隔离模型」。本文中“必须”表示兼容协议的要求。
 
 ## 五分钟跑通
 
@@ -20,7 +20,8 @@ python3 -m http.server 8765 --bind 127.0.0.1
 | --- | --- | --- |
 | 仓库开发包 | `examples/session-scenes/` | 本指南、`preview.html`、`spec.mjs`、`pulse/` |
 | 自行车实现 | `apps/web/src/components/chat/race/` | 当前线上组件源码所在位置 |
-| 内置插件 | `apps/web/src/components/chat/race/scenes/` | 已接入：`registry.ts` 登记场景（舞台组件、单页容量、状态颜色、缩略图组件或绘制函数），现有自行车赛道与星环 `orbit` 为前两个；新增内置场景只需在此登记一项 |
+| 内置插件 | `apps/web/src/components/chat/race/scenes/` | 只剩星环 `orbit`（Three.js），在 `registry.ts` 登记；它是默认场景和失效兜底 |
+| 插件仓库 | [Ginno Animation Gallery](https://github.com/robscc/ginno-animation-gallery) | 每个动画一个目录；`plugins/<id>/` 内含可直接安装的 `manifest.json` 与 `scene.mjs`。自行车赛道是首个 WebGL 插件 |
 | Runtime 扫描与接口 | `packages/runtime/src/ginno_runtime/scenes.py`、`api/scenes.py` | 只读：`GET /api/scenes` 列表、`GET /api/scenes/<id>/code` 代码文本 |
 | 沙箱宿主 | `apps/web/src/components/chat/race/scenes/external/` | `protocol.ts`（纯函数：代码变换、帧校验、Worker 与 iframe 启动代码）、`ExternalStage.tsx`（时钟、画布、超时与回退） |
 | 用户安装目录 | `$GINNO_HOME/scenes/<id>/` | 已实现：`paths.home() / "scenes"`，默认 `~/.ginno/scenes/<id>/`，跨项目共享 |
@@ -53,7 +54,7 @@ test ! -e aquarium && cp -R pulse aquarium
 }
 ```
 
-所有字段必填。`id` 与目录同名，匹配 `^[a-z][a-z0-9-]{0,47}$`，发布后保持不变。`name` 是非空显示文本。`version` 为三段十进制数字，修改实现时递增。`apiVersion` 是整数，宿主拒绝不支持的主版本。`renderer` 和 `entry` 固定如上。`maxActors` 为 1 至 60 的整数，决定每页上限，宿主处理分页。未知可选元数据不授予任何能力。
+所有字段必填。`id` 与目录同名，匹配 `^[a-z][a-z0-9-]{0,47}$`，发布后保持不变。`name` 是非空显示文本。`version` 为三段十进制数字，修改实现时递增。`apiVersion` 是整数 1。`renderer` 选择运行方式：`canvas2d` 获得 2D 上下文（上面的写法），`webgl` 获得一块离屏画布并自建 WebGL 上下文（见「Three.js / WebGL 插件」）。`entry` 固定为 `scene.mjs`。`maxActors` 为 1 至 60 的整数，决定每页上限，宿主处理分页。未知可选元数据不授予任何能力。
 
 ## 接口与生命周期
 
@@ -87,6 +88,37 @@ export default createScene
 5. `destroy` 卸载时一次，释放所有引用及资源。不得跨实例共享可变状态。宿主先停帧，再销毁，销毁后不再调用实例。方法均同步返回，异常导致实例退出。
 
 宿主按约 30 帧每秒调度。页面隐藏、用户暂停或没有运行角色时停止连续帧。遵循系统减少动态效果偏好，恢复首帧 `dt=0`。缩略图使用独立实例绘制静态帧。状态需有文字或形状辅助区分，不能只靠颜色。
+
+## Three.js / WebGL 插件
+
+`renderer` 为 `webgl` 时，同一套沙箱把一块 `OffscreenCanvas` 交给插件，插件自己创建渲染器。接口只有三处不同：
+
+```js
+export default function createScene() {
+  return {
+    mount({ canvas, place }) { scene = createRenderer(canvas) },   // canvas 是 OffscreenCanvas
+    resize(width, height, pixelRatio) {},                           // 宿主已把画布设为 width × pixelRatio
+    update(actors) {}, render(dt) {}, destroy() {},                 // 与 2D 插件一致
+  }
+}
+```
+
+- 画布的像素尺寸由宿主按 `pixelRatio` 设定，插件应使用这个比例（`renderer.setPixelRatio(pixelRatio)`），不要自己读写 `window.devicePixelRatio`。
+- Worker 里没有 `window` 和 `document`。需要贴图时用 `new OffscreenCanvas()` 代替 `document.createElement("canvas")`。
+- 每帧 `render(dt)` 返回后宿主立即把画布转成位图，所以绘制必须在 `render` 内同步完成，不能依赖 `requestAnimationFrame`。
+- 把库一起打包进 `scene.mjs`（自包含单文件，上限 2 MiB；Three.js 压缩后约 550 KB）。打包产物里的默认导出会被压缩器改写，所以改为把工厂函数赋给 `self.ginnoScene`：
+
+```js
+// source.ts
+import { createScene } from "./scene";
+(self as unknown as { ginnoScene: unknown }).ginnoScene = createScene;   // 字段名必须是 ginnoScene
+```
+
+```sh
+esbuild source.ts --bundle --minify --format=iife --legal-comments=none --outfile=scene.mjs
+```
+
+宿主先找 `export default`，没有再找 `self.ginnoScene`；两者都没有时场景被判为无法运行并回退。开发包里的预览器只支持 2D 插件，WebGL 插件请装进 Ginno 后在下拉框里验证。
 
 ## 数据边界和接入设计
 
@@ -149,7 +181,7 @@ cd ../../packages/runtime && GINNO_E2E_RUNTIME=source GINNO_E2E_STRICT=1 \
     uv run --group test --extra docs pytest -q tests/e2e/test_packaged_ui_session_race.py -rs
 ```
 
-界面回归的第三个用例覆盖外部场景：真实目录扫描与接口拒绝（非法清单、软链接、越界 ID）、沙箱自述、画面到达宿主画布、死循环被丢弃后界面仍可用。隔离用**服务端日志**断言：沙箱运行期间不得出现 `GET /api/health ... 403`（空来源请求被拒的记录），并用测试进程自己发一条 `Origin: null` 请求证明该断言是活的。不要用沙箱自述的“联网被拒”当证据，它只说明请求没能读到响应。
+界面回归的第一条用例安装一个原生 WebGL 插件（协议 `webgl`），断言它的画面经沙箱到达宿主画布；第三条用例覆盖外部 2D 场景：真实目录扫描与接口拒绝（非法清单、软链接、越界 ID）、沙箱自述、画面到达宿主画布、死循环被丢弃后界面仍可用。隔离用**服务端日志**断言：沙箱运行期间不得出现 `GET /api/health ... 403`（空来源请求被拒的记录），并用测试进程自己发一条 `Origin: null` 请求证明该断言是活的。不要用沙箱自述的“联网被拒”当证据，它只说明请求没能读到响应。
 
 验证现状：
 
@@ -160,7 +192,8 @@ cd ../../packages/runtime && GINNO_E2E_RUNTIME=source GINNO_E2E_STRICT=1 \
 | 泄漏探测（`fetch`、原型链取回 `fetch`、XHR、WebSocket、`importScripts`、`sendBeacon`、动态 `import`、嵌套 Worker） | Chromium | 8 种全部被拦，服务端零命中 |
 | 反向验证 | Chromium | 放开策略后沙箱 iframe 的请求到达服务端（被来源防护拒为 403）；去掉 Worker 锁后 8 种仍全被拦 |
 | 打包界面回归 | Chromium + 真实 sidecar | 三条用例通过；放开策略后“沙箱未触达 sidecar”断言变红 |
-| 真实 macOS 桌面 WebView | — | **未验证**：需在打包应用里复核 Worker 可创建、Tauri 桥对子 frame 不可见 |
+| 真实 macOS WebView（WKWebView，独立探针） | 本机 | 隔离 iframe → Worker → 位图回传的完整链路通过；沙箱内 WebGL 2 可用；**Three.js 自行车插件在沙箱 Worker 中出图**（启动约 31 毫秒，首帧约 0.6 秒，运行中的角色移动） |
+| 真实 macOS 桌面应用 | — | **未验证**：需在打包应用里复核 Tauri 桥对子 frame 不可见、Worker 可创建（探针不等同于应用内） |
 
 ### 给 AI 的开发任务模板
 
