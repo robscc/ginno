@@ -245,6 +245,13 @@ def test_packaged_auto_sync_shows_its_state_and_turning_it_off_really_turns_it_o
             expect(toggle).to_be_visible()
             expect(toggle.get_by_role("checkbox")).to_be_disabled()  # nothing paired to send to
 
+            # Attachments are opt-in and the page says exactly what "attach"
+            # means here (uploads only, with limits, no agent output).
+            files_toggle = page.get_by_test_id("sync-files-toggle")
+            expect(files_toggle).to_be_visible()
+            expect(files_toggle).to_contain_text("10 MB")
+            expect(files_toggle.get_by_role("checkbox")).to_be_disabled()  # nothing paired to send to
+
             page.get_by_role("button", name="Turn off automatic sync").click()
             expect(status).to_have_count(0)
             row = {s["id"]: s for s in smoke._api(port, "GET", "/api/sync/sessions")["sessions"]}[src]

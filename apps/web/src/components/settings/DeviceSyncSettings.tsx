@@ -39,6 +39,9 @@ export function DeviceSyncSettings() {
   const [handoffNote, setHandoffNote] = useState<string | null>(null);
   /** 这次（以及之后的每次）发送之后，每回合结束都自动同步给对方。 */
   const [autoOn, setAutoOn] = useState(false);
+  /** 连同这个会话的上传附件（只有 uploads 目录，有大小上限）。 */
+  const [filesOn, setFilesOn] = useState(false);
+  const [filesNote, setFilesNote] = useState<string | null>(null);
   const joinId = useId();
   const sessionSelId = useId();
   const peerSelId = useId();
@@ -119,6 +122,7 @@ export function DeviceSyncSettings() {
     setError(null);
     setNotice(null);
     setHandoffNote(null);
+    setFilesNote(null);
     try {
       await fn();
     } catch (e) {
@@ -174,7 +178,16 @@ export function DeviceSyncSettings() {
   const send = (mode: "copy" | "follow" | "mirror" | "handoff") =>
     run(mode, async () => {
       const r = await api.sendSyncSession(
-        sessionId, peerId, mode !== "copy", mode === "mirror", mode === "handoff", autoOn && mode !== "handoff");
+        sessionId, peerId, mode !== "copy", mode === "mirror", mode === "handoff",
+        autoOn && mode !== "handoff", filesOn);
+      // Attachments have their own outcome: what came across, what was left behind.
+      setFilesNote(
+        r.files
+          ? r.files.skipped?.length
+            ? t("filesNoteSkipped", { pushed: r.files.pushed, skipped: r.files.skipped.length })
+            : t("filesNote", { pushed: r.files.pushed })
+          : null,
+      );
       void load(); // the session may now have an automatic target
       // A handoff means something for THIS device: say it instead of "N messages".
       if (r.handed_off) {
@@ -470,9 +483,24 @@ export function DeviceSyncSettings() {
                 />
                 <span>{t("autoToggle")}</span>
               </label>
+              <label className="flex items-start gap-2 text-xs text-muted-foreground" data-testid="sync-files-toggle">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={filesOn}
+                  disabled={!sessionId || !peerId || !!busy}
+                  onChange={(e) => setFilesOn(e.target.checked)}
+                />
+                <span>{t("filesToggle")}</span>
+              </label>
+              {filesNote && (
+                <div role="status" className="text-xs" data-testid="sync-files-note">
+                  {filesNote}
+                </div>
+              )}
               {autoName && (
                 <div role="status" className="flex flex-wrap items-center gap-2 text-xs" data-testid="sync-auto-status">
-                  <span>{t("autoStatus", { name: autoName })}</span>
+                  <span>{t("autoStatus", { name: autoName })}{autoTarget?.auto_files ? ` ${t("autoStatusFiles")}` : ""}</span>
                   <button
                     type="button"
                     className="btn-sm"

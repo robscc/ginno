@@ -171,6 +171,12 @@ ginno sync send --session <id> --handoff --to <原设备>   # 在对方机器上
 ginno sync reclaim --session <id>                       # 对方联系不上时单方面接回（对方下次通信时自动让出）
 ```
 
+要连同用户上传的附件一起带过去（只带 `uploads/`，单个 ≤10 MB，总量 ≤50 MB；默认不带）：
+
+```bash
+ginno sync send --session <id> --follow --files --to <设备名>
+```
+
 人回到了这台设备、但想让对方继续执行（文件都在那边）：
 
 ```bash

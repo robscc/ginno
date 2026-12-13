@@ -451,6 +451,7 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
                 auth.set_authority(slug, str(existing["id"]), synced=len(manifest["messages"]))
             handoff = _take_authority(slug, str(existing["id"]), lineage, exclusive, epoch, clear_readonly=ro)
             return {"ok": True, "session_id": existing["id"], "title": existing.get("title"),
+                    "project": slug,  # where it REALLY landed: a lineage lookup may cross projects
                     "readonly": False if handoff else ro, "updated": True,
                     "messages": applied["messages"], "turns": applied["turns"],
                     "dropped": {}, "model": {"matched": None, "unchanged": True}, **handoff}
@@ -499,6 +500,7 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
     handoff = _take_authority(slug, sid, lineage, exclusive, epoch, clear_readonly=bool(readonly))
     return {
         "ok": True, "session_id": sid, "title": meta.get("title"), "updated": False,
+        "project": slug,
         "readonly": False if handoff else bool(readonly),
         "messages": len(messages), "turns": len(manifest.get("turns") or []),
         "dropped": dict(manifest.get("dropped") or {}),

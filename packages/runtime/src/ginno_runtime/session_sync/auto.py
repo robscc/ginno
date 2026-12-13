@@ -43,14 +43,16 @@ def config_of(meta: dict | None) -> dict | None:
     return None
 
 
-def set_auto(session_id: str, *, to_device_id: str, to_device: str, access: str) -> bool:
+def set_auto(session_id: str, *, to_device_id: str, to_device: str, access: str,
+             files: bool = False) -> bool:
     from ..session_meta import _session_meta_patch
 
     own = _own_session(session_id)
     if not own:
         return False
     return _session_meta_patch(own[1], session_id, {KEY: {
-        "to_device_id": to_device_id, "to_device": to_device, "access": access}}) is not None
+        "to_device_id": to_device_id, "to_device": to_device, "access": access,
+        "files": bool(files)}}) is not None
 
 
 def clear_auto(session_id: str) -> bool:
@@ -89,7 +91,8 @@ def send_follow(session_id: str) -> dict:
         return {"sent": False, "why": "unpaired", "name": str(conf.get("to_device") or "")}
     mirror = conf.get("access") == "mirror"
     try:
-        payload = asyncio.run(export_payload(state, session_id, follow=True, mirror=mirror))
+        payload = asyncio.run(export_payload(state, session_id, follow=True, mirror=mirror,
+                                             files=conf.get("files") is True))
     except SyncError as exc:
         return {"sent": False, "why": exc.code, "name": peer["name"], "reason": exc.detail}
     from .service import PeerClient
@@ -97,12 +100,16 @@ def send_follow(session_id: str) -> dict:
     client = PeerClient(peer, state.identity, timeout=30.0)
     try:
         response = client.send_offer(payload)
+        # Still on the open connection: the attachments (if any) follow it.
+        rights = after_send(state, session_id, peer, response, client=client, payload=payload)
     except SyncError as exc:
         return {"sent": False, "why": exc.code, "name": peer["name"], "reason": exc.detail or "对方没有响应"}
     finally:
         client.close()
-    after_send(state, session_id, peer, response)
-    return {"sent": True, "why": response.get("state"), "name": peer["name"]}
+    out = {"sent": True, "why": response.get("state"), "name": peer["name"]}
+    if conf.get("files") is True:
+        out["files"] = rights.get("files") or {"pushed": 0, "failed": []}
+    return out
 
 
 def on_turn_settled(session_id: str) -> None:

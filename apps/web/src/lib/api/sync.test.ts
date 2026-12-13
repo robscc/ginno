@@ -136,7 +136,7 @@ describe("writes", () => {
     reply({ ok: true, offer_id: "o", state: "accepted", result: { session_id: "s", messages: 2, updated: false, readonly: true } });
     const r = await sendSyncSession("s1", "linux", false, true);
     expect(r.result?.readonly).toBe(true);
-    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: true, handoff: false, auto: false });
+    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: true, handoff: false, auto: false, files: false });
     await sendSyncSession("s1", "linux", true, false);
     expect((lastCall().body as { mirror: boolean; handoff?: boolean; auto?: boolean }).auto).toBe(false);
   });
@@ -144,22 +144,34 @@ describe("writes", () => {
   it("an automatic send carries the switch, and the switch can be turned on and off on its own", async () => {
     reply({ ok: true, offer_id: "o", state: "accepted", auto: true });
     expect((await sendSyncSession("s1", "linux", false, true, false, true)).auto).toBe(true);
-    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: true, handoff: false, auto: true });
+    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: true, handoff: false, auto: true, files: false });
 
     reply({ ok: true, session_id: "s1", auto: true, to: "linux" });
     expect((await setSyncAutoSend("s1", "d-linux", "mirror")).to).toBe("linux");
-    expect(lastCall().body).toEqual({ session_id: "s1", to_device_id: "d-linux", access: "mirror" });
+    expect(lastCall().body).toEqual({ session_id: "s1", to_device_id: "d-linux", access: "mirror", files: false });
 
     reply({ ok: true, session_id: "s1", auto: false, removed: false });
     expect((await setSyncAutoSend("s1", "", "follow", true)).removed).toBe(false);
     expect(lastCall().body).toEqual({ session_id: "s1", off: true });
   });
 
+  it("attachments travel only when asked for, and say what was skipped", async () => {
+    reply({ ok: true, offer_id: "o", state: "accepted",
+           files: { pushed: 2, failed: [], skipped: [{ path: "big.bin", reason: "too_large" }] } });
+    const r = await sendSyncSession("s1", "linux", true, true, false, false, true);
+    expect(r.files?.pushed).toBe(2);
+    expect(lastCall().body).toMatchObject({ files: true });
+
+    reply({ ok: true, session_id: "s1", auto: true, to: "linux", files: true });
+    expect((await setSyncAutoSend("s1", "d-linux", "follow", false, true)).files).toBe(true);
+    expect(lastCall().body).toEqual({ session_id: "s1", to_device_id: "d-linux", access: "follow", files: true });
+  });
+
   it("a handoff is a follow that hands the conversation over, and reports what it meant for us", async () => {
     reply({ ok: true, offer_id: "o", state: "accepted", handed_off: true, holder: "linux", demoted: [] });
     const r = await sendSyncSession("s1", "linux", false, false, true);
     expect(r.handed_off).toBe(true);
-    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: false, handoff: true, auto: false });
+    expect(lastCall().body).toEqual({ session_id: "s1", to: "linux", follow: true, mirror: false, handoff: true, auto: false, files: false });
   });
 });
 

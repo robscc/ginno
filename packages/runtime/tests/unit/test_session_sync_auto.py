@@ -69,7 +69,8 @@ def test_switching_on_off_and_the_regression_that_off_really_off(client, seeded_
     slug, sid = seeded_session
     assert auto.clear_auto(sid) is False  # nothing to switch off
     assert auto.set_auto(sid, to_device_id="d1", to_device="linux", access="mirror") is True
-    assert auto.config_of(_find_meta(sid)[0]) == {"to_device_id": "d1", "to_device": "linux", "access": "mirror"}
+    assert auto.config_of(_find_meta(sid)[0]) == {"to_device_id": "d1", "to_device": "linux",
+                                                 "access": "mirror", "files": False}
     assert auto.clear_auto(sid) is True
     # The key is gone from the index — not left behind as None. (It used to be
     # patched to None, which the index patch silently drops: "off" kept syncing.)

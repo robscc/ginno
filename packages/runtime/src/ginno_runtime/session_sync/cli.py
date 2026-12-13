@@ -13,6 +13,7 @@
     ginno sync send … --follow               对方已有副本时只追加新消息（跟上最新进展）
     ginno sync send … --mirror               同上，但对方那份是只读镜像（要改就 /fork）
     ginno sync send … --handoff              交接：对方从此执行这段对话，这边变为只读
+    ginno sync send … --files               连同这个会话的上传附件（仅 uploads；单文件 ≤10MB，总量 ≤50MB）
     ginno sync auto-send --session <会话> --to <设备> [--off]   每回合结束后自动同步（或关闭）
     ginno sync run --session <会话> --prompt <话>   远程继续：由持有执行权的对方执行这一回合
     ginno sync reclaim <会话>                 接回：在这台设备上重新执行（代次加一，对方下次通信时自动转为只读）
@@ -271,16 +272,17 @@ def _model_note(result: dict) -> str:
     return note
 
 
-def _export(session_id: str, *, follow: bool = False, mirror: bool = False, handoff: bool = False) -> dict:
+def _export(session_id: str, *, follow: bool = False, mirror: bool = False, handoff: bool = False,
+            files: bool = False) -> dict:
     """Build a snapshot: through the running listener if there is one (it owns
     the data dir), else in this process."""
     data = service.control("POST", "/control/export",
                            {"session_id": session_id, "follow": follow, "mirror": mirror,
-                            "handoff": handoff})
+                            "handoff": handoff, "files": files})
     if data is not None:
         return data["payload"]
     return asyncio.run(service.export_payload(
-        _inline_state(), session_id, follow=follow, mirror=mirror, handoff=handoff))
+        _inline_state(), session_id, follow=follow, mirror=mirror, handoff=handoff, files=files))
 
 
 def _import(payload: dict, from_device: str) -> dict:
@@ -323,12 +325,10 @@ def cmd_send(args) -> int:
 
     state = _inline_state()
     peer = _resolve_peer(state.store, args.to)
-    payload = _export(args.session, follow=args.follow, mirror=args.mirror, handoff=args.handoff)
-    client = service.PeerClient(peer, state.identity)
-    try:
-        result = client.send_offer(payload)
-    finally:
-        client.close()
+    payload = _export(args.session, follow=args.follow, mirror=args.mirror, handoff=args.handoff,
+                      files=args.files)
+    client = service.PeerClient(peer, state.identity, timeout=service.TURN_TIMEOUT_S)
+    result = client.send_offer(payload)  # kept open: attachments may follow on it
 
     def yield_right(epoch: int) -> None:
         body = {"session_id": args.session, "writable": False, "epoch": epoch,
@@ -343,10 +343,14 @@ def cmd_send(args) -> int:
     remembered = bool(auto_kind) and service.control(
         "POST", "/control/auto-send",
         {"session_id": args.session, "to_device_id": peer["device_id"], "to_device": peer["name"],
-         "access": auto_kind}) is not None
+         "access": auto_kind, "files": args.files}) is not None
     rights = service.after_send(state, args.session, peer, result, yield_right=yield_right,
-                                auto="" if remembered else auto_kind)
+                                auto="" if remembered else auto_kind, client=client, payload=payload)
+    if args.files:
+        listed = (payload.get("files") or {})
+        rights["files"] = {**(rights.get("files") or {}), "skipped": listed.get("skipped") or []}
     rights["auto"] = bool(rights.get("auto")) or remembered
+    client.close()
     if rights.get("handed_off"):
         text = (f"已交接：这段对话现在由「{rights['holder']}」执行，这台设备上的会话变为只读。"
                 "对方把它交回后恢复。")
@@ -363,6 +367,8 @@ def cmd_send(args) -> int:
         text = "已发送。对方需要在收件箱里接受（ginno sync inbox）。"
         if args.handoff:
             text = "已发出交接请求。对方接受之前，这台设备上仍可继续对话；接受之后这里变为只读。"
+    if args.files and (payload.get("files") or {}).get("skipped"):
+        text += f"　有 {len(payload['files']['skipped'])} 个附件因超限或不是普通文件而未同步。"
     else:
         text = f"对方状态：{result['state']}"
     _out(args.json, {"ok": True, **result, **rights}, text)
@@ -383,12 +389,14 @@ def cmd_auto_send(args) -> int:
     if not peer:
         raise SyncError(404, "UNKNOWN_DEVICE", f"没有配对过的设备：{args.to}")
     body = {"session_id": args.session, "to_device_id": peer["device_id"], "to_device": peer["name"],
-            "access": "mirror" if args.mirror else "follow"}
+            "access": "mirror" if args.mirror else "follow", "files": args.files}
     data = service.control("POST", "/control/auto-send", body)
     if data is None:
-        data = {"ok": True, "auto": service.auto.set_auto(args.session, to_device_id=peer["device_id"],
-                                                           to_device=peer["name"], access=body["access"])}
-    _out(args.json, data, f"已开启：每回合结束后自动同步给「{peer['name']}」。")
+        data = {"ok": True, "auto": True, "files": args.files, "to": peer["name"]}
+        service.auto.set_auto(args.session, to_device_id=peer["device_id"], to_device=peer["name"],
+                              access=body["access"], files=args.files)
+    _out(args.json, data, f"已开启：每回合结束后自动同步给「{peer['name']}」。"
+         + ("连同上传附件。" if args.files else ""))
     return 0
 
 
@@ -603,6 +611,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="把执行权交给对方：对方的副本从此可写，这台设备上的会话变为只读")
     send.add_argument("--auto", action="store_true",
                       help="以后每回合结束都自动把新消息同步给对方（对方需开启自动接收）")
+    send.add_argument("--files", action="store_true",
+                      help="连同这个会话的上传附件（仅 uploads 目录；单文件 ≤10MB，总量 ≤50MB；不跟随符号链接）")
     send.set_defaults(fn=cmd_send)
     pull = sub.add_parser("pull", help="从已配对设备拉取并导入")
     pull.add_argument("--peer", required=True)
@@ -623,6 +633,7 @@ def build_parser() -> argparse.ArgumentParser:
     autosend.add_argument("--to", help="目标设备（名称或编号）；省略时须与 --off 同用")
     autosend.add_argument("--mirror", action="store_true", help="对方那份保持只读")
     autosend.add_argument("--off", action="store_true", help="关闭这个会话的自动同步")
+    autosend.add_argument("--files", action="store_true", help="自动同步时连同上传附件")
     autosend.set_defaults(fn=cmd_auto_send)
 
     run = sub.add_parser("run", help="在已交接的会话上发一句话：由持有执行权的对方设备执行")

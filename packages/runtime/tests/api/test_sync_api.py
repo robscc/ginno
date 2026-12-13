@@ -529,7 +529,7 @@ def test_auto_send_switch_is_visible_in_the_session_list_and_really_switches_off
                             ip="100.64.0.2", port=1)
 
     on = client.post("/api/sync/auto-send", json={"session_id": sid, "to_device_id": "d-linux", "access": "mirror"})
-    assert on.status_code == 200 and on.json() == {"ok": True, "session_id": sid, "auto": True, "to": "linux-box"}
+    assert on.status_code == 200 and on.json() == {"ok": True, "session_id": sid, "auto": True, "to": "linux-box", "files": False}
     row = {s["id"]: s for s in client.get("/api/sync/sessions").json()["sessions"]}[sid]
     assert row["auto_to"] == "linux-box" and row["auto_access"] == "mirror"
 

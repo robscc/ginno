@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel
 
 from .. import paths
-from ..session_sync import auto, service
+from ..session_sync import auto, files as sync_files, service
 from ..session_sync.identity import tailscale_ipv4
 from ..session_sync.service import PORT, SyncError
 from ..session_meta import _find_meta, _session_meta_list
@@ -185,6 +185,7 @@ class SendRequest(BaseModel):
     # … and keep doing this after every turn, until switched off. Not with a
     # handoff: we go read-only, so there is no "our next turn" to sync.
     auto: bool = False
+    files: bool = False  # bring the session's uploaded attachments along
 
 
 class PullRequest(BaseModel):
@@ -235,7 +236,7 @@ async def send(req: Annotated[SendRequest, Body()]) -> dict:
     state.slug = located[0]
     # One builder for every kind of send: plain copy, follow, mirror, handoff.
     payload = await service.export_payload(
-        state, req.session_id, follow=req.follow, mirror=req.mirror, handoff=req.handoff)
+        state, req.session_id, follow=req.follow, mirror=req.mirror, handoff=req.handoff, files=req.files)
     client = _client(peer, state)
     try:
         sent = client.send_offer(payload)
@@ -244,6 +245,17 @@ async def send(req: Annotated[SendRequest, Body()]) -> dict:
     rights = service.after_send(
         state, req.session_id, peer, sent,
         auto=("mirror" if req.mirror else "follow") if req.auto else "")
+    if req.files:
+        # Attachments go after the offer, on their own channel. A file that
+        # fails never fails the send itself.
+        files_client = service.PeerClient(peer, state.identity, timeout=service.TURN_TIMEOUT_S)
+        try:
+            rights["files"] = await asyncio.to_thread(sync_files.deliver, files_client, state, payload)
+        except SyncError as exc:
+            rights["files"] = {"pushed": 0, "failed": [{"path": "*", "reason": exc.code}]}
+        finally:
+            files_client.close()
+        rights["files"]["skipped"] = (payload.get("files") or {}).get("skipped") or []
     return {"ok": True, "peer": _public_peer(peer), **sent, **rights}
 
 
@@ -286,6 +298,7 @@ class ExportRequest(BaseModel):
     follow: bool = False
     mirror: bool = False
     handoff: bool = False
+    files: bool = False
 
 
 class AutoSendRequest(service.AutoSendRequest):
@@ -303,11 +316,11 @@ async def auto_send(req: Annotated[AutoSendRequest, Body()]) -> dict:
             raise SyncError(422, "BAD_REQUEST", "缺少目标设备")
         peer = _peer(_state().store, req.to_device_id)
         if not auto.set_auto(req.session_id, to_device_id=peer["device_id"], to_device=peer["name"],
-                             access=req.access):
+                             access=req.access, files=req.files):
             raise SyncError(404, "NOT_FOUND", "会话不存在或无法加载")
     except SyncError as exc:
         raise HTTPException(exc.status, {"ok": False, "error": exc.code, "detail": exc.detail}) from exc
-    return {"ok": True, "session_id": req.session_id, "auto": True, "to": peer["name"]}
+    return {"ok": True, "session_id": req.session_id, "auto": True, "to": peer["name"], "files": req.files}
 
 
 class RemoteTurnRequest(BaseModel):
@@ -338,7 +351,7 @@ async def export(req: Annotated[ExportRequest, Body()]) -> dict:
     st = _state()
     st.slug = located[0]
     payload = await service.export_payload(st, req.session_id, follow=req.follow, mirror=req.mirror,
-                                           handoff=req.handoff)
+                                           handoff=req.handoff, files=req.files)
     return {"ok": True, "payload": payload}
 
 
