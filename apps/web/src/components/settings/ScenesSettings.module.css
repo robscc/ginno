@@ -1,0 +1,36 @@
+/* Settings → General → Scenes: the installed table and the gallery source line. */
+.tableWrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.table th, .table td { padding: 8px 12px; border-bottom: 1px solid rgb(var(--line)); text-align: left; vertical-align: middle; }
+.table th { font-size: 11.5px; font-weight: 500; color: rgb(var(--faint)); background: rgb(var(--card2)); }
+.table tbody tr:last-child td { border-bottom: 0; }
+.name { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: rgb(var(--txt)); }
+.renderer { font-size: 11.5px; color: rgb(var(--faint)); font-weight: 400; }
+.faint { color: rgb(var(--faint)); }
+.actions { display: flex; align-items: center; gap: 6px; }
+.button {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 10px; border: 1px solid rgb(var(--line2));
+  border-radius: 7px; background: rgb(var(--card2)); color: inherit; font-size: 12px;
+}
+.button:hover:not(:disabled) { background: rgb(var(--line)); }
+.button:disabled { cursor: default; opacity: .55; }
+.button:focus-visible { outline: 2px solid #8b5cf6; outline-offset: 2px; }
+.button[data-variant='primary'] { background: #4f8cff; border-color: #4f8cff; color: #fff; font-weight: 600; }
+.button[data-variant='danger'] { color: #ef4444; }
+.button[data-variant='link'] { border-color: transparent; background: transparent; color: rgb(var(--txt)); text-decoration: underline; text-underline-offset: 2px; padding: 3px 4px; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-top: 1px solid rgb(var(--line)); flex-wrap: wrap; }
+.path { margin: 0; padding: 10px 12px; border-top: 1px solid rgb(var(--line)); font-size: 12px; color: rgb(var(--muted)); }
+.path code { color: rgb(var(--txt)); background: rgb(var(--card2)); padding: 1px 6px; border-radius: 5px; font-size: 11.5px; }
+.source { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 8px 12px; border-top: 1px solid rgb(var(--line)); font-size: 11.5px; color: rgb(var(--faint)); }
+.source a { color: rgb(var(--muted)); overflow-wrap: anywhere; }
+.message { margin: 0; padding: 8px 12px; font-size: 12px; color: rgb(var(--muted)); }
+.problem { margin: 0; padding: 8px 12px; font-size: 12px; color: #ef4444; }
+.state { padding: 12px; font-size: 12.5px; color: rgb(var(--muted)); }
+
+.confirm { width: min(420px, 92vw); padding: 0; border: 1px solid rgb(var(--line2)); border-radius: 14px; background: rgb(var(--panel)); color: rgb(var(--txt)); }
+.confirm::backdrop { background: #090f0eaa; }
+.confirm form { padding: 18px; }
+.confirm h3 { margin: 0 0 8px; font-size: 15px; }
+.confirm p { margin: 0; font-size: 13px; color: rgb(var(--muted)); }
+.confirmRow { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

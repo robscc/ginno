@@ -6,6 +6,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play, X } from "lucide-react";
 import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
 import { getExternalSceneCode, listExternalScenes, type ExternalSceneInfo } from "@/lib/api/scenes";
+import { SCENE_REMOVED_EVENT } from "@/lib/sceneGallery";
 import type { SessionMeta } from "@/lib/types";
 import { resizeFlatCanvas } from "./raceFlat";
 import {
@@ -13,6 +14,7 @@ import {
   type RaceSceneDef,
 } from "./scenes/registry";
 import { externalSceneDef } from "./scenes/types";
+import { SceneGalleryPanel } from "./gallery/SceneGalleryPanel";
 import {
   allocateRaceNumbers, localRaceDay, numberRaceRiders, projectRace, raceStates,
   type RaceActivity, type RaceNumbers, type RaceRider, type RaceState,
@@ -131,12 +133,22 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
   const scenes = useMemo(() => [...builtinScenes, ...externalScenes], [externalScenes]);
   const changeScene = useCallback((id: string) => { setSceneNotice(false); setSceneId(id); rememberScene(id); }, []);
   const sceneFailed = useCallback(() => { changeScene(DEFAULT_SCENE_ID); setSceneNotice(true); }, [changeScene]);
-  // Re-read on every open so a scene installed meanwhile shows up; a failure keeps the built-ins.
+  // Re-read on every open (and after the gallery installed or removed something); a failure keeps the built-ins.
+  const [sceneListVersion, reloadSceneList] = useState(0);
   useEffect(() => {
     let live = true;
     listExternalScenes().then(list => { if (live) setExternal(list); }, () => { /* runtime without the endpoint */ });
     return () => { live = false; };
-  }, [expanded]);
+  }, [expanded, sceneListVersion]);
+  // Settings may uninstall the scene this dialog is showing: go back to the built-in.
+  useEffect(() => {
+    const removed = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: unknown }>).detail?.id;
+      if (typeof id === "string" && id === sceneId) changeScene(DEFAULT_SCENE_ID);
+    };
+    window.addEventListener(SCENE_REMOVED_EVENT, removed);
+    return () => window.removeEventListener(SCENE_REMOVED_EVENT, removed);
+  }, [sceneId, changeScene]);
   useEffect(() => {
     const info = external.find(entry => entry.id === sceneId);
     if (!expanded || !info || codes[info.id] !== undefined) return;
@@ -189,13 +201,14 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
       {expanded && trigger.current && (
         <RaceDialog riders={riders} date={date} activityStatus={activityStatus} trigger={trigger.current}
           onClose={() => setExpanded(false)} onOpen={onOpen} scene={scene} scenes={scenes}
-          onSceneChange={changeScene} onSceneFailure={sceneFailed} sceneNotice={sceneNotice} />
+          onSceneChange={changeScene} onSceneFailure={sceneFailed} sceneNotice={sceneNotice}
+          onScenesChanged={() => reloadSceneList(value => value + 1)} />
       )}
     </>
   );
 }
 
-function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, scene, scenes, onSceneChange, onSceneFailure, sceneNotice }: {
+function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, scene, scenes, onSceneChange, onSceneFailure, sceneNotice, onScenesChanged }: {
   riders: readonly RaceRider[];
   date: string;
   activityStatus: RaceActivity["activityStatus"];
@@ -207,8 +220,13 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, sc
   onSceneChange: (id: string) => void;
   onSceneFailure: () => void;
   sceneNotice: boolean;
+  /** The gallery installed or removed a scene: the caller reloads /api/scenes. */
+  onScenesChanged: () => void;
 }) {
   const t = useTranslations("chat.race");
+  const builtin = useMemo(() => scenes.filter(option => option.source === "builtin"), [scenes]);
+  const installed = useMemo(() => scenes.filter(option => option.source !== "builtin"), [scenes]);
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const locale = useLocale();
   const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, {
     month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
@@ -323,14 +341,28 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, sc
       <div className={styles.dialogHeader}>
         <div><h2 id={titleId}>{t("title")}</h2><p>{date} · {t("total", { count: riders.length })}</p></div>
         {/* The scene switch keeps the filter, pause state and selection; the page follows the selection. */}
-        <select className={styles.scenePicker} aria-label={t("scene")} data-testid="session-race-scene" value={scene.id} disabled={opening}
-          onChange={event => {
-            const next = scenes.find(option => option.id === event.target.value) ?? scenes[0];
-            onSceneChange(next.id);
-            setPage(pageFor(filtered, next.maxActors, selection ?? selected?.session.id, currentPage));
-          }}>
-          {scenes.map(option => <option key={option.id} value={option.id} data-source={option.source}>{sceneLabel(option, t)}</option>)}
-        </select>
+        <div className={styles.scenePickerWrap}>
+          <select className={styles.scenePicker} aria-label={t("scene")} data-testid="session-race-scene" value={scene.id} disabled={opening}
+            onChange={event => {
+              const next = scenes.find(option => option.id === event.target.value) ?? scenes[0];
+              onSceneChange(next.id);
+              setPage(pageFor(filtered, next.maxActors, selection ?? selected?.session.id, currentPage));
+            }}>
+            {/* Two groups: the built-ins, then what is installed under $GINNO_HOME/scenes. The entry to the
+                gallery sits next to the select rather than as a last <option>: packaged UI tests count
+                these options (test_packaged_ui_session_race.py). */}
+            <optgroup label={t("gallery.groupBuiltin")}>
+              {builtin.map(option => <option key={option.id} value={option.id} data-source={option.source}>{sceneLabel(option, t)}</option>)}
+            </optgroup>
+            {installed.length > 0 && (
+              <optgroup label={t("gallery.groupInstalled")}>
+                {installed.map(option => <option key={option.id} value={option.id} data-source={option.source}>{sceneLabel(option, t)}</option>)}
+              </optgroup>
+            )}
+          </select>
+          <button type="button" className={styles.scenePickerMore} disabled={opening} data-testid="session-race-gallery"
+            onClick={() => setGalleryOpen(true)}>{t("gallery.more")}</button>
+        </div>
         <button ref={close} type="button" className={styles.iconButton} aria-label={t("close")} onClick={closeWithMotion}><X size={20} /></button>
       </div>
       {activityStatus === "stale" && <p className={styles.dialogStale} role="status">{t("stale")}</p>}
@@ -388,6 +420,17 @@ function RaceDialog({ riders, date, activityStatus, trigger, onClose, onOpen, sc
           </div>}
         </section>
       </div>
+      {galleryOpen && (
+        // Inside the modal dialog: everything outside a showModal() dialog is inert.
+        <SceneGalleryPanel container={dialog.current} onClose={() => setGalleryOpen(false)} onChanged={onScenesChanged}
+          onUse={id => {
+            // The gallery only installs; switching is the user's explicit "use" click.
+            setGalleryOpen(false);
+            const next = scenes.find(option => option.id === id);
+            onSceneChange(id);
+            if (next) setPage(pageFor(filtered, next.maxActors, selection ?? selected?.session.id, currentPage));
+          }} />
+      )}
     </dialog>, document.body,
   );
 }
