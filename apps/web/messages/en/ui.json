@@ -26,6 +26,7 @@
       "morning": "Good morning",
       "afternoon": "Good afternoon",
       "evening": "Good evening",
+      "plain": "What would you like to do today?",
       "prompt": "{part}, what would you like to do today?"
     },
     "notifyRun": {
