@@ -1,17 +1,17 @@
-/* Scene gallery panel — a sheet sliding in from the right (docs/design/scene-gallery.md,
-   prototype ginno-scene-gallery-install.html). Rendered inside the race <dialog> (where it
-   covers the dialog box) or portaled to <body> from the settings page (then it covers the
-   viewport through .scrim). */
-.scrim { position: fixed; inset: 0; z-index: 60; background: #090f0eaa; }
-
+/* Use the browser top layer for both entry points. The race controls and the
+   settings page must stay below the gallery's own backdrop. */
 .panel {
-  position: absolute; inset: 0; z-index: 1; display: grid; grid-template-rows: auto minmax(0, 1fr);
+  position: fixed; inset: 0; margin: auto; padding: 0; overflow: hidden;
+  width: min(1120px, calc(100vw - 24px)); height: min(760px, calc(100dvh - 24px));
+  max-width: 100%; max-height: 100%; border: 1px solid rgb(var(--line2)); border-radius: 16px;
   background: rgb(var(--panel)); color: rgb(var(--txt)); outline: none;
-  animation: gallery-in 220ms cubic-bezier(.2, .8, .25, 1) both;
 }
+.panel[open] { display: flex; flex-direction: column; }
+.panel { animation: gallery-in 220ms cubic-bezier(.2, .8, .25, 1) both; }
+.panel::backdrop { background: #090f0eaa; }
 .inBody {
-  position: fixed; top: 0; right: 0; bottom: 0; left: auto; width: min(760px, 100vw);
-  border-left: 1px solid rgb(var(--line2)); box-shadow: -18px 0 60px #10101866;
+  margin: 0 0 0 auto; width: min(760px, 100vw); height: 100dvh; border-radius: 0;
+  box-shadow: -18px 0 60px #10101866;
 }
 @keyframes gallery-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .panel { animation: none; } }
@@ -42,7 +42,7 @@
 
 .notice { padding: 7px 14px; font-size: 12px; color: #ffb020; background: #ffb02014; border-bottom: 1px solid #ffb02033; }
 
-.body { display: grid; grid-template-columns: minmax(0, 1fr) 260px; min-height: 0; }
+.body { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 260px; min-height: 0; }
 @media (max-width: 720px) { .body { grid-template-columns: minmax(0, 1fr); } .detail { display: none; } }
 .list { margin: 0; padding: 10px; overflow: auto; list-style: none; display: flex; flex-direction: column; gap: 8px; overscroll-behavior: contain; }
 .state { padding: 24px 16px; font-size: 13px; color: rgb(var(--muted)); }
@@ -51,8 +51,8 @@
 .card[data-selected='true'] { border-color: rgb(var(--line2)); background: rgb(var(--card2)); }
 .pick { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; width: 100%; padding: 10px; text-align: start; border-radius: 12px; color: inherit; }
 .pick:focus-visible { outline-offset: -2px; }
-.thumb { display: block; width: 120px; height: 74px; border-radius: 8px; overflow: hidden; background: #05070b; }
-.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.thumb { position: relative; display: grid; place-items: center; color: rgb(var(--muted)); width: 120px; height: 74px; border-radius: 8px; overflow: hidden; background: rgb(var(--panel)); }
+.thumb img:not([hidden]) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .copy { min-width: 0; }
 .title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; font-weight: 650; }
 .chip { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid rgb(var(--line2)); color: rgb(var(--muted)); font-weight: 500; }

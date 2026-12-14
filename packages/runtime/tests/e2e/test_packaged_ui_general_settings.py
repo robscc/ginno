@@ -241,7 +241,7 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height, 
         sections = [
             ("Appearance & language", "appearance"), ("Launch & recovery", "startup"),
             ("Chat & layout", "conversation"), ("Notifications", "notifications"),
-            ("Floating window", "floating"), ("Advanced", "advanced"),
+            ("Floating window", "floating"), ("Scenes", "scenes"), ("Advanced", "advanced"),
         ]
         assert [link.casefold() for link in quick_nav.get_by_role("link").all_text_contents()] == [
             name.casefold() for name, _ in sections
@@ -261,6 +261,13 @@ def test_theme_section_navigation_and_permissions(settings_port, width, height, 
             nav_box = quick_nav.bounding_box()
             assert abs(nav_box["y"] - fixed_top) < 1
             assert heading.bounding_box()["y"] >= nav_box["y"] + nav_box["height"]
+            if anchor == "scenes":
+                page.route("**/api/scenes/gallery*", lambda route: route.fulfill(json={"items": []}))
+                page.get_by_role("button", name="Browse the gallery").click()
+                gallery = page.get_by_test_id("scene-gallery")
+                expect(gallery).to_be_in_viewport(ratio=1)
+                gallery.get_by_role("button", name="Close scene gallery").click(timeout=3000)
+                expect(gallery).to_have_count(0)
         main_nav.click()
         assert urlsplit(page.url).fragment == ""
         assert page.get_by_role("heading", name="General", exact=True).evaluate(
