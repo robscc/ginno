@@ -86,6 +86,28 @@ def test_packaged_race_follows_turn_and_opens_its_session(tmp_path, monkeypatch)
             before = marker.evaluate("button => button.style.left")
             dialog.get_by_role("button", name="Play animation").click()
             page.wait_for_function("""before => document.querySelector('[data-testid="session-race-rider"]').style.left !== before""", arg=before)
+            # Check the actual hit targets, including the position of the floating race control.
+            item = {
+                "id": "cycling", "name": "Cycling", "version": "1.0.0", "renderer": "webgl",
+                "maxActors": 18, "minHostApi": 1, "origin": "index", "state": "installable",
+                "installed": False, "preview": None, "description": "", "author": "", "license": "",
+            }
+            page.route("**/api/scenes/gallery*", lambda route: route.fulfill(json={"items": [item]}))
+            pause = dialog.get_by_role("button", name="Pause animation")
+            box = pause.bounding_box()
+            trigger = dialog.get_by_test_id("session-race-gallery")
+            trigger.click()
+            gallery = page.get_by_test_id("scene-gallery")
+            expect(gallery).to_be_visible()
+            assert gallery.evaluate("""(el, b) => el.contains(document.elementFromPoint(
+                b.x + b.width / 2, b.y + b.height / 2))""", box)
+            gallery.get_by_role("button", name="Install", exact=True).first.click(trial=True, timeout=3000)
+            gallery.get_by_role("button", name="Close scene gallery").click(timeout=3000)
+            expect(trigger).to_be_focused()
+            trigger.click()
+            page.keyboard.press("Escape")
+            expect(gallery).to_have_count(0)
+            expect(dialog).to_be_visible()
             dialog.get_by_role("button", name="Pause animation").click()
 
             # Orbit is the only built-in scene and the default. An installed WebGL plugin

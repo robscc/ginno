@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslations } from "next-intl";
-import { ExternalLink, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Image as ImageIcon, RefreshCw, X } from "lucide-react";
 import { openLinkExternal } from "@/lib/api/knowledge";
 import { listSceneGallery, scenePreviewUrl, type GalleryItem, type GalleryProblem, type GalleryView } from "@/lib/api/scenes";
 import {
@@ -27,6 +27,7 @@ export function SceneGalleryPanel({ container, onClose, onUse, onChanged, initia
 }) {
   const t = useTranslations("chat.race.gallery");
   const titleId = useId();
+  const modal = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<GalleryView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -53,8 +54,13 @@ export function SceneGalleryPanel({ container, onClose, onUse, onChanged, initia
   // Focus the close button on open; hand focus back to the trigger on close.
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const el = modal.current!;
+    el.showModal();
     closeRef.current?.focus();
-    return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }); };
+    return () => {
+      el.close();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
   }, []);
 
   const items = view?.items ?? [];
@@ -89,6 +95,7 @@ export function SceneGalleryPanel({ container, onClose, onUse, onChanged, initia
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key === "Escape") {
       // The race dialog behind would otherwise close as well.
+      event.preventDefault();
       event.stopPropagation();
       onClose();
       return;
@@ -102,40 +109,43 @@ export function SceneGalleryPanel({ container, onClose, onUse, onChanged, initia
   }
 
   const body = (
-    <>
-      <div className={styles.scrim} onClick={onClose} aria-hidden="true" />
-      <aside role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="scene-gallery"
-        className={container ? styles.panel : `${styles.panel} ${styles.inBody}`} onKeyDown={onKeyDown}>
-        <header className={styles.header}>
-          <div className={styles.headerText}>
-            <h3 id={titleId}>{t("title")}</h3>
-            {view?.label && <p>{t("sourceLine", { label: view.label })}</p>}
-          </div>
-          <button type="button" className={styles.button} onClick={() => void load(true)} disabled={loading}>
-            <RefreshCw size={13} aria-hidden="true" />{t(loading ? "refreshing" : "refresh")}
-          </button>
-          <button ref={closeRef} type="button" className={styles.iconButton} aria-label={t("close")} onClick={onClose}><X size={18} /></button>
-        </header>
-        {view?.stale && <p className={styles.notice} role="status">{t("stale")}</p>}
-        {view?.skipped.length ? <p className={styles.notice} role="status">{t("skipped", { count: view.skipped.length })}</p> : null}
-        {loadProblem && !items.length && <p className={styles.notice} role="alert">{t("loadFailed", { reason: reasons(galleryErrorKey(loadProblem), loadProblem.code) })}</p>}
-        {view?.error && !items.length && !loadProblem && <p className={styles.notice} role="alert">{reasons(galleryErrorKey(view.error), view.error.code)}</p>}
-        <div className={styles.body}>
-          <ul className={styles.list} aria-label={t("listLabel")}>
-            {loading && !items.length && <li className={styles.state} role="status">{t("loading")}</li>}
-            {!loading && !items.length && !loadProblem && !view?.error && <li className={styles.state}>{t("empty")}</li>}
-            {items.map(item => (
-              <GalleryCard key={item.id} item={item} selected={item.id === selected?.id} onSelect={() => select(item.id)}
-                attempt={attempts[item.id]} onStart={start} reasonText={reasons} />
-            ))}
-          </ul>
-          {selected && (
-            <GalleryDetail item={selected} view={view} attempt={attempts[selected.id]} onStart={start} onUse={onUse} reasonText={reasons} />
-          )}
+    <dialog ref={modal} aria-labelledby={titleId} data-testid="scene-gallery"
+      className={container ? styles.panel : `${styles.panel} ${styles.inBody}`} onKeyDown={onKeyDown}
+      onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) onClose();
+      }}>
+      <header className={styles.header}>
+        <div className={styles.headerText}>
+          <h3 id={titleId}>{t("title")}</h3>
+          {view?.label && <p>{t("sourceLine", { label: view.label })}</p>}
         </div>
-        <div className={styles.srOnly} role="status" aria-live="polite">{announcement}</div>
-      </aside>
-    </>
+        <button type="button" className={styles.button} onClick={() => void load(true)} disabled={loading}>
+          <RefreshCw size={13} aria-hidden="true" />{t(loading ? "refreshing" : "refresh")}
+        </button>
+        <button ref={closeRef} type="button" className={styles.iconButton} aria-label={t("close")} onClick={onClose}><X size={18} /></button>
+      </header>
+      {view?.stale && <p className={styles.notice} role="status">{t("stale")}</p>}
+      {view?.skipped.length ? <p className={styles.notice} role="status">{t("skipped", { count: view.skipped.length })}</p> : null}
+      {loadProblem && !items.length && <p className={styles.notice} role="alert">{t("loadFailed", { reason: reasons(galleryErrorKey(loadProblem), loadProblem.code) })}</p>}
+      {view?.error && !items.length && !loadProblem && <p className={styles.notice} role="alert">{reasons(galleryErrorKey(view.error), view.error.code)}</p>}
+      <div className={styles.body}>
+        <ul className={styles.list} aria-label={t("listLabel")}>
+          {loading && !items.length && <li className={styles.state} role="status">{t("loading")}</li>}
+          {!loading && !items.length && !loadProblem && !view?.error && <li className={styles.state}>{t("empty")}</li>}
+          {items.map(item => (
+            <GalleryCard key={item.id} item={item} selected={item.id === selected?.id} onSelect={() => select(item.id)}
+              attempt={attempts[item.id]} onStart={start} reasonText={reasons} />
+          ))}
+        </ul>
+        {selected && (
+          <GalleryDetail item={selected} view={view} attempt={attempts[selected.id]} onStart={start} onUse={onUse} reasonText={reasons} />
+        )}
+      </div>
+      <div className={styles.srOnly} role="status" aria-live="polite">{announcement}</div>
+    </dialog>
   );
   return createPortal(body, container ?? document.body);
 }
@@ -160,6 +170,7 @@ function GalleryCard({ item, selected, onSelect, attempt, onStart, reasonText }:
       <div className={styles.card} data-selected={selected ? "true" : undefined} data-testid="scene-gallery-card" data-state={item.state}>
         <button type="button" className={styles.pick} onClick={onSelect} aria-pressed={selected} aria-label={t("selectItem", { name: item.name })}>
           <span className={styles.thumb} aria-hidden="true">
+            <ImageIcon size={24} />
             {item.preview && <img src={scenePreviewUrl(item.id)} alt="" loading="lazy" onError={event => { event.currentTarget.hidden = true; }} />}
           </span>
           <span className={styles.copy}>

@@ -348,9 +348,7 @@ function RightTabsSection() {
   );
 }
 
-// "scenes" has a group on the page but no quick-nav link: test_packaged_ui_general_settings.py
-// pins this list, and the gallery is reached from the race dialog first and foremost.
-const GENERAL_SECTIONS = ["appearance", "startup", "conversation", "notifications", "floating", "advanced"] as const;
+const GENERAL_SECTIONS = ["appearance", "startup", "conversation", "notifications", "floating", "scenes", "advanced"] as const;
 type GeneralSection = (typeof GENERAL_SECTIONS)[number];
 const RESTART_OPTIONS: api.RestartRecovery[] = ["notify", "auto", "off"];
 
