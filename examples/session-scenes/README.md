@@ -22,15 +22,50 @@ python3 -m http.server 8765 --bind 127.0.0.1
 | 自行车实现 | `apps/web/src/components/chat/race/` | 当前线上组件源码所在位置 |
 | 内置插件 | `apps/web/src/components/chat/race/scenes/` | 只剩星环 `orbit`（Three.js），在 `registry.ts` 登记；它是默认场景和失效兜底 |
 | 插件仓库 | [Ginno Animation Gallery](https://github.com/robscc/ginno-animation-gallery) | 每个动画一个目录；`plugins/<id>/` 内含可直接安装的 `manifest.json` 与 `scene.mjs`。自行车赛道是首个 WebGL 插件 |
-| Runtime 扫描与接口 | `packages/runtime/src/ginno_runtime/scenes.py`、`api/scenes.py` | 只读：`GET /api/scenes` 列表、`GET /api/scenes/<id>/code` 代码文本 |
+| Runtime 扫描与接口 | `packages/runtime/src/ginno_runtime/scenes.py`、`scene_gallery.py`、`api/scenes.py` | 扫描只读：`GET /api/scenes` 列表、`GET /api/scenes/<id>/code` 代码文本；场景库：`GET /api/scenes/gallery`、`POST /api/scenes/installations`（安装与更新）、`DELETE /api/scenes/<id>`（卸载） |
+| 场景库来源 | [Ginno Animation Gallery](https://github.com/robscc/ginno-animation-gallery) | 公开 HTTPS Git 仓库；根目录 `gallery.json` 为可选索引，没有索引时遍历 `plugins/<id>/` |
 | 沙箱宿主 | `apps/web/src/components/chat/race/scenes/external/` | `protocol.ts`（纯函数：代码变换、帧校验、Worker 与 iframe 启动代码）、`ExternalStage.tsx`（时钟、画布、超时与回退） |
 | 用户安装目录 | `$GINNO_HOME/scenes/<id>/` | 已实现：`paths.home() / "scenes"`，默认 `~/.ginno/scenes/<id>/`，跨项目共享 |
 
 开发时只复制 `pulse/`。分发时一个目录就是一个插件，顶层只有 `manifest.json` 和 `scene.mjs`。预览工具和测试文件留在开发目录。v1 外部插件限自包含 Canvas 2D 模块，使用程序绘图，第三方库须提前打成单文件并核对授权。独立资源包、外部 WebGL 和在线下载留待后续协议。内置场景可使用可信适配器接入同一份角色数据。
 
-安装：把插件目录放进 `~/.ginno/scenes/`，打开赛道弹窗，下拉框里立即出现（每次打开弹窗都会重新扫描）。只记住场景 ID；场景被删后回退自行车赛道。
+安装有两种方式。
 
-扫描规则（`scenes.py`，`tests/api/test_scenes_api.py` 逐条钉住）：只看一级子目录，目录名即 ID。清单和代码两个文件都必须是普通文件、不是软链接，大小不超过 16 KiB 与 2 MiB，代码须为合法 UTF-8；清单须通过 v1 校验且 `id` 与目录名一致；ID 不得与内置场景重名。一项不合规只跳过这一项，不影响其它场景。只提供这两个文件，不提供目录里的其它内容。清单可选元数据（如 `author`）只是说明，不授予任何能力。
+- **手工**：把插件目录放进 `~/.ginno/scenes/`，打开赛道弹窗，下拉框里立即出现（每次打开弹窗都会重新扫描）。只记住场景 ID；场景被删后回退内置星环。手工放进去的场景没有安装记录，在场景库里显示为「手动安装」。
+- **场景库**（服务端已就绪，弹窗入口与设置页随后续提交加入）：从公开的画廊仓库安装、更新、卸载，见下一节。
+
+## 场景库安装（服务端）
+
+一个「场景库」就是一个公开的 HTTPS Git 仓库，默认是 [Ginno Animation Gallery](https://github.com/robscc/ginno-animation-gallery)。安装只搬运文件，**不执行任何插件代码**：从浅克隆里按路径读出 `manifest.json` 与 `scene.mjs` 两个文件对象，用扫描器同一套规则校验，写进以点开头的暂存目录（扫描器不认点开头的目录），再原子改名到 `~/.ginno/scenes/<id>/`。更新时先把旧目录移到备份，新目录就位后删除备份；任何一步失败都把旧目录放回去。
+
+| 阶段 | 做什么 | 拒绝的情形 |
+| --- | --- | --- |
+| 获取 | 读两个文件对象；普通文件才算，软链接和目录不算 | 文件缺失、超过 16 KiB / 2 MiB |
+| 校验 | 清单与扫描器同一套规则；ID 不与内置重名；与索引里的摘要值比对 | 清单不合法、与内置重名、内容与发布信息不一致、协议版本高于本机 |
+| 落盘 | 暂存、原子替换、写安装记录 | 目标已存在手工安装目录（除非显式接管）、磁盘写入失败 |
+
+取码复用代聊插件安装的那一套 `git` 调用：仅 HTTPS、不跟随重定向、清空凭据助手与全局配置、钩子路径指向空设备、浅克隆单分支、90 秒超时——因此**只支持公开仓库**，安装不使用本机登录凭据。列表与安装共用一份按来源缓存的克隆（`~/.ginno/scenes/.gallery/`，一小时后过期），用户看到的就是装到的那个提交；离线时沿用上次的克隆并标记过期。
+
+索引 `gallery.json`（可选）：
+
+```json
+{
+  "apiVersion": 1,
+  "plugins": [{
+    "id": "cycling", "path": "plugins/cycling", "name": "自行车赛道", "version": "1.0.0",
+    "renderer": "webgl", "maxActors": 18,
+    "description": "三车道微缩自行车场", "author": "robscc", "license": "MIT",
+    "preview": "docs/cycling.jpg", "bytes": 550115,
+    "sha256": {"manifest": "…", "scene.mjs": "…"}, "minHostApi": 1
+  }]
+}
+```
+
+`id`/`path`/`name`/`version`/`renderer`/`maxActors` 必填，其余可选。索引只用于列出与比对摘要，安装时仍以仓库里的清单为准。索引存在但不合法时整个来源报错，不回退到遍历。预览图只提供 jpg、png、gif、webp，由运行时代理读取。
+
+安装记录在 `~/.ginno/scenes/.installed.json`（来源、提交号、安装时间、摘要值、版本）。手工安装的目录没有记录，不会被覆盖；要改由场景库管理需显式接管，接管后目录里只剩两个文件。
+
+回归：`tests/api/test_scene_gallery.py` 用真实的 `git` 子进程覆盖索引与遍历两种来源、摘要不一致、软链接与目录冒充文件、协议不兼容、内置重名、手工目录接管、更新失败还原、离线缓存、取消与并发、卸载。
 
 ## 开发一个新插件
 
@@ -173,7 +208,7 @@ check(manifest, () => ({ ...create(), render() {} }))
 ```sh
 # 前端协议与宿主单测
 cd apps/web && pnpm exec tsc --noEmit && pnpm exec vitest run && pnpm exec next lint
-# Runtime 扫描与接口（36 项：各类非法清单、软链接、大小上限、内置 ID、UTF-8）
+# Runtime 扫描与接口（36 项：各类非法清单、软链接、大小上限、内置 ID、UTF-8）与场景库安装（18 项）
 cd packages/runtime && uv run --group test --extra docs pytest -q tests/api/test_scenes_api.py
 # 真实构建的界面回归：源码 sidecar + 前端静态导出，HOME 与 GINNO_HOME 隔离到临时目录
 cd apps/web && pnpm build
