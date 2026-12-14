@@ -245,14 +245,14 @@ async def test_offline_gallery_serves_the_stale_clone_and_still_installs(isolate
     async with server.app.router.lifespan_context(server.app), client() as http:
         offline = await gallery_view(http)
         assert (offline["commit"], offline["items"], offline["stale"]) == (None, [], False)
-        assert offline["error"]["code"] == "SOURCE_UNREADABLE"
+        assert offline["error"] == {"code": "SOURCE_UNREACHABLE", "message": "GIT_COMMAND_FAILED"}
         status, problem = await start(http, "pulse")
         assert (status, problem["code"]) == (503, "SOURCE_UNREACHABLE")
         source.control["fail"] = False
         assert (await gallery_view(http, refresh=True))["commit"] == source.head
         source.control["fail"] = True
         stale = await gallery_view(http, refresh=True)
-        assert (stale["commit"], stale["stale"], stale["error"]["code"]) == (source.head, True, "SOURCE_UNREADABLE")
+        assert (stale["commit"], stale["stale"], stale["error"]["code"]) == (source.head, True, "SOURCE_UNREACHABLE")
         assert [row["id"] for row in stale["items"]] == ["pulse", "cycling", "orbit", "nebula"]
         assert (await install_ok(http, "pulse"))["state"] == "succeeded"
 
@@ -318,6 +318,25 @@ async def test_install_reads_two_blobs_and_activates_atomically(isolated_home, s
         }]}
         code = await http.get(f"{BASE}/pulse/code")
         assert code.status_code == 200 and code.text == CODE
+        # The gallery row carries when the managed scene was installed.
+        row = {row["id"]: row for row in (await gallery_view(http))["items"]}["pulse"]
+        assert (row["installed"], row["installedAt"], row["managed"], row["state"]) == (
+            True, record["installedAt"], "gallery", "installed")
+
+
+async def test_missing_git_is_reported_as_its_own_problem(isolated_home, source, monkeypatch):
+    async def no_git(cwd: Path, *args: str, **kwargs) -> bytes:
+        raise connector_git.ConnectorError("GIT_UNAVAILABLE", 503)
+
+    monkeypatch.setattr(connector_git, "_git", no_git)
+    async with server.app.router.lifespan_context(server.app), client() as http:
+        body = await gallery_view(http)
+        assert (body["commit"], body["error"]["code"]) == (None, "GIT_UNAVAILABLE")
+        status, problem = await start(http, "pulse")
+        assert (status, problem["code"]) == (503, "GIT_UNAVAILABLE")
+        missing = await http.get(f"{BASE}/gallery/pulse/preview", params={"source": URL})
+        assert (missing.status_code, missing.json()["code"]) == (503, "GIT_UNAVAILABLE")
+        assert source.control["calls"] == []
 
 
 async def test_install_rejects_a_digest_mismatch_and_leaves_nothing(isolated_home, source):

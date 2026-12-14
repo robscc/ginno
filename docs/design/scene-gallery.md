@@ -62,8 +62,13 @@ POST /api/scenes/installations {id, source?, takeover?}
 | `DELETE /api/scenes/installations/{job}` | 取消 |
 | `DELETE /api/scenes/{id}` | 卸载（内置 ID 400；不存在 404） |
 
+拿不到来源的克隆时只有两种码：本机没有 `git` 是 `GIT_UNAVAILABLE`（提示安装命令行工具），
+其余原因（克隆失败、超时、源过大）统一是 `SOURCE_UNREACHABLE`；读已缓存的对象失败才是
+`SOURCE_UNREADABLE`。画廊条目带 `installedAt`（仅场景库托管的场景有）。
+
 错误体沿用项目的结构化风格：`{"code": "...", "message": "..."}`，`code` 为机器码
-（`INVALID_GIT_URL`、`SOURCE_UNREADABLE`、`INVALID_INDEX`、`NOT_FOUND_IN_SOURCE`、
+（`INVALID_GIT_URL`、`GIT_UNAVAILABLE`、`SOURCE_UNREACHABLE`、`SOURCE_UNREADABLE`、
+`SOURCE_TOO_LARGE`、`INVALID_INDEX`、`NOT_FOUND_IN_SOURCE`、
 `UNSUPPORTED_API`、`ID_CONFLICT`、`DIGEST_MISMATCH`、`INVALID_MANIFEST`、
 `INVALID_SOURCE_FILES`、`TOO_LARGE`、`INSTALL_IN_PROGRESS`、`WRITE_FAILED`、
 `BUILT_IN_SCENE`、`SCENE_NOT_FOUND`、`JOB_NOT_FOUND`、`CANCELLED`）。契约基线：

@@ -97,6 +97,28 @@ def _from_git(error: connector_git.ConnectorError, *, missing: str, large: str) 
     return GalleryError("SOURCE_UNREADABLE", error.code, 502)
 
 
+def _clone_failure(error: connector_git.ConnectorError) -> GalleryError:
+    """Why fetching the source failed, in terms the UI can act on.
+
+    "No git on this machine" stays its own code; a failed or timed-out clone is an
+    unreachable source; everything else is a source that could not be read.
+    """
+    if error.code == "GIT_UNAVAILABLE":
+        return GalleryError("GIT_UNAVAILABLE", error.code, 503)
+    if error.code in ("GIT_COMMAND_FAILED", "GIT_TIMEOUT"):
+        return GalleryError("SOURCE_UNREACHABLE", error.code, 503)
+    if error.code == "GIT_OBJECT_TOO_LARGE":
+        return GalleryError("SOURCE_TOO_LARGE", error.code, 413)
+    return GalleryError("SOURCE_UNREADABLE", error.code, 502)
+
+
+def _without_clone(catalog: dict) -> GalleryError:
+    """The gallery has no clone to read from. The reason is kept when it is actionable."""
+    error = catalog.get("error") or {}
+    code = "GIT_UNAVAILABLE" if error.get("code") == "GIT_UNAVAILABLE" else "SOURCE_UNREACHABLE"
+    return GalleryError(code, error.get("code", ""), 503)
+
+
 def _safe_rel_path(value: object, *, max_segments: int = 6) -> str | None:
     """A repo-relative path made of plain segments only (no ``..``, no absolute)."""
     if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
@@ -300,7 +322,7 @@ class SceneGallery:
                 shutil.rmtree(previous, ignore_errors=True)
             return commit
         except connector_git.ConnectorError as error:
-            raise _from_git(error, missing="SOURCE_UNREADABLE", large="SOURCE_TOO_LARGE") from None
+            raise _clone_failure(error) from None
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -425,7 +447,7 @@ class SceneGallery:
                 "description": item["description"], "author": item["author"], "license": item["license"],
                 "preview": item["preview"], "bytes": item["bytes"], "minHostApi": item["minHostApi"],
                 "origin": item["origin"], "installed": scene is not None, "installedVersion": scene["version"] if scene else None,
-                "managed": managed, "state": state,
+                "installedAt": (record or {}).get("installedAt"), "managed": managed, "state": state,
             })
         shown = {row["id"] for row in rows}
         return {**catalog, "items": rows,
@@ -461,14 +483,14 @@ class SceneGallery:
 
     async def preview(self, scene_id: str, source: str | None = None) -> tuple[bytes, str]:
         catalog = await self.catalog(source)
+        if catalog["commit"] is None:
+            raise _without_clone(catalog)
         item = next((row for row in catalog["items"] if row["id"] == scene_id), None)
         if item is None:
             raise GalleryError("NOT_FOUND_IN_SOURCE", scene_id, 404)
         if item["preview"] is None:
             raise GalleryError("NO_PREVIEW", scene_id, 404)
         media_type = PREVIEW_TYPES[Path(item["preview"]).suffix.lower()]
-        if catalog["commit"] is None:
-            raise GalleryError("SOURCE_UNREACHABLE", (catalog["error"] or {}).get("code", ""), 503)
         try:
             data = await connector_git.blob(
                 self._repo_dir(self._bind(), catalog["source"]), catalog["commit"], item["preview"],
@@ -489,7 +511,7 @@ class SceneGallery:
             raise GalleryError(error.code, "source must be a public https Git URL") from None
         catalog = await self.catalog(url)
         if catalog["commit"] is None:
-            raise GalleryError("SOURCE_UNREACHABLE", (catalog["error"] or {}).get("code", ""), 503)
+            raise _without_clone(catalog)
         item = next((row for row in catalog["items"] if row["id"] == request.id), None)
         if item is None:
             if (catalog["error"] or {}).get("code") == "INVALID_INDEX":
