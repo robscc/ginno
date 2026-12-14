@@ -166,6 +166,100 @@
       "hintLine": "Drop in Excel / Word / PPT / PDF · / commands · @ mention Artifacts / Agents / Workflows / Memory"
     },
     "race": {
+      "gallery": {
+        "title": "Scene gallery",
+        "sourceLine": "{label} · official source",
+        "listLabel": "Scenes",
+        "close": "Close scene gallery",
+        "refresh": "Refresh",
+        "refreshing": "Refreshing…",
+        "loading": "Loading the gallery…",
+        "stale": "The gallery could not be reached; showing the last copy",
+        "empty": "The gallery has no scenes yet",
+        "skipped": "{count} scenes are not listed because their published files are invalid",
+        "loadFailed": "The gallery could not be read: {reason}",
+        "selectItem": "Show {name}",
+        "groupBuiltin": "Built-in",
+        "groupInstalled": "Installed",
+        "more": "Get more scenes…",
+        "unknownSize": "Size unknown",
+        "version": "v{version}",
+        "latestVersion": "latest {version}",
+        "status": {
+          "installable": "Not installed",
+          "installed": "Installed",
+          "update": "Update available",
+          "incompatible": "Incompatible",
+          "conflict": "Shadows a built-in",
+          "manual": "Installed manually"
+        },
+        "renderer": {
+          "canvas2d": "2D",
+          "webgl": "WebGL"
+        },
+        "rendererLong": {
+          "canvas2d": "Canvas 2D",
+          "webgl": "WebGL"
+        },
+        "detail": {
+          "title": "Scene details",
+          "version": "Version",
+          "renderer": "Renderer",
+          "size": "Size",
+          "author": "Author / license",
+          "protocol": "Protocol",
+          "localState": "On this device",
+          "protocolUnsupported": "{required} (this Ginno supports {supported})",
+          "state": {
+            "notInstalled": "Not installed",
+            "updateAvailable": "{version} installed, a newer one is listed",
+            "manual": "Installed manually (no install record)",
+            "incompatible": "Incompatible"
+          },
+          "sourceLink": "View the source in a browser",
+          "takeover": "Take over and install",
+          "trustTitle": "A scene can only draw animations.",
+          "trustBody": "It has no access to the network, files or sessions. Installing just puts two files in the scenes folder.",
+          "needsNewer": "Needs protocol {required} · update Ginno"
+        },
+        "action": {
+          "install": "Install",
+          "update": "Update to {version}",
+          "use": "Use this scene",
+          "retry": "Retry install",
+          "busy": "Working…",
+          "incompatible": "Incompatible",
+          "cancel": "Cancel"
+        },
+        "stage": {
+          "fetch": "Fetch",
+          "validate": "Validate",
+          "activate": "Install"
+        },
+        "progress": {
+          "running": "{stage}…",
+          "failed": "{stage} failed: {reason}",
+          "installed": "{name} is installed. It shows the next time the dialog opens",
+          "updated": "{name} is updated. It shows the next time the dialog opens",
+          "cancelled": "Cancelled"
+        },
+        "errors": {
+          "unreachable": "The gallery cannot be reached. Check the network and try again",
+          "invalidIndex": "The gallery published something invalid; nothing was installed",
+          "notFound": "The gallery does not have this scene",
+          "unsupportedApi": "This scene needs a newer Ginno",
+          "idConflict": "A scene with this name was installed by hand. Let the gallery manage it?",
+          "digestMismatch": "The files differ from what the gallery published; nothing was installed",
+          "brokenFiles": "Something is wrong with the files of this scene; nothing was installed",
+          "gitUnavailable": "Installing a scene needs the command line tools; install them and try again",
+          "inProgress": "This scene is already being installed",
+          "writeFailed": "Writing to the scenes folder failed",
+          "cancelled": "Cancelled",
+          "sourceMismatch": "Another source manages this scene; it cannot be updated here",
+          "conflict": "It has the name of a built-in scene and cannot be installed.",
+          "unknown": "Something went wrong; nothing was installed ({code})"
+        }
+      },
       "title": "Today’s sessions",
       "total": "{count, plural, one {# session} other {# sessions}}",
       "statusCount": "{count} {status}",

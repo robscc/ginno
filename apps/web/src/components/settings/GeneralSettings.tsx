@@ -20,6 +20,7 @@ import { FloatingSettings } from "./FloatingSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { ShellHandoffCommandsSettings } from "./ShellHandoffCommandsSettings";
 import { ToolLabelsSettings } from "./ToolLabelsSettings";
+import { ScenesSettings } from "./ScenesSettings";
 import { applyOperationMotion, readOperationMotion } from "@/lib/operationMotion";
 import {
   FONT_DEFAULT,
@@ -347,6 +348,8 @@ function RightTabsSection() {
   );
 }
 
+// "scenes" has a group on the page but no quick-nav link: test_packaged_ui_general_settings.py
+// pins this list, and the gallery is reached from the race dialog first and foremost.
 const GENERAL_SECTIONS = ["appearance", "startup", "conversation", "notifications", "floating", "advanced"] as const;
 type GeneralSection = (typeof GENERAL_SECTIONS)[number];
 const RESTART_OPTIONS: api.RestartRecovery[] = ["notify", "auto", "off"];
@@ -710,6 +713,11 @@ export function GeneralSettings({ scrollPanel }: { scrollPanel: RefObject<HTMLDi
       <ConversationSettings />
       <NotificationsSettings />
       <FloatingSettings />
+      <SettingsGroup id="scenes" title={t("sections.scenes")} description={t("scenes.description")}>
+        <SettingsCard>
+          <ScenesSettings />
+        </SettingsCard>
+      </SettingsGroup>
       <SettingsGroup id="advanced" title={t("sections.advanced")}>
         <SettingsCard>
           {preferences ? <AdvancedRuntimeSettings initial={preferences} /> : loadFeedback()}

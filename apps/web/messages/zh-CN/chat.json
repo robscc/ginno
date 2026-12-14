@@ -166,6 +166,100 @@
       "hintLine": "拖入 Excel / Word / PPT / PDF · / 命令 · @ 提及 工件 / 代理 / 工作流 / 记忆"
     },
     "race": {
+      "gallery": {
+        "title": "场景库",
+        "sourceLine": "{label} · 官方来源",
+        "listLabel": "场景列表",
+        "close": "关闭场景库",
+        "refresh": "刷新",
+        "refreshing": "刷新中…",
+        "loading": "正在读取场景库…",
+        "stale": "连不上场景库，显示的是上次的内容",
+        "empty": "场景库里还没有场景",
+        "skipped": "有 {count} 个场景因发布信息不合规未列出",
+        "loadFailed": "场景库读取失败：{reason}",
+        "selectItem": "查看「{name}」",
+        "groupBuiltin": "内置",
+        "groupInstalled": "已安装",
+        "more": "获取更多场景…",
+        "unknownSize": "大小未知",
+        "version": "v{version}",
+        "latestVersion": "最新 {version}",
+        "status": {
+          "installable": "未安装",
+          "installed": "已安装",
+          "update": "可更新",
+          "incompatible": "不兼容",
+          "conflict": "与内置场景重名",
+          "manual": "手动安装"
+        },
+        "renderer": {
+          "canvas2d": "2D",
+          "webgl": "WebGL"
+        },
+        "rendererLong": {
+          "canvas2d": "Canvas 2D",
+          "webgl": "WebGL"
+        },
+        "detail": {
+          "title": "场景详情",
+          "version": "版本",
+          "renderer": "渲染方式",
+          "size": "大小",
+          "author": "作者 / 许可",
+          "protocol": "协议",
+          "localState": "本地状态",
+          "protocolUnsupported": "{required}（本机支持 {supported}）",
+          "state": {
+            "notInstalled": "未安装",
+            "updateAvailable": "已安装 {version}，有新版本",
+            "manual": "手动安装（没有安装记录）",
+            "incompatible": "不兼容"
+          },
+          "sourceLink": "在浏览器查看来源",
+          "takeover": "接管并安装",
+          "trustTitle": "场景只能画动画。",
+          "trustBody": "它拿不到网络、文件和会话内容。安装只是把两个文件放进场景目录。",
+          "needsNewer": "需要协议 {required} · 请更新 Ginno"
+        },
+        "action": {
+          "install": "安装",
+          "update": "更新到 {version}",
+          "use": "使用此场景",
+          "retry": "重试安装",
+          "busy": "处理中…",
+          "incompatible": "不兼容",
+          "cancel": "取消"
+        },
+        "stage": {
+          "fetch": "获取",
+          "validate": "校验",
+          "activate": "安装"
+        },
+        "progress": {
+          "running": "{stage}中…",
+          "failed": "{stage}失败：{reason}",
+          "installed": "「{name}」已安装。下次打开弹窗时生效",
+          "updated": "「{name}」已更新。下次打开弹窗时生效",
+          "cancelled": "已取消"
+        },
+        "errors": {
+          "unreachable": "连不上场景库，请检查网络后重试",
+          "invalidIndex": "场景库的发布信息有问题，没有安装",
+          "notFound": "场景库里没有这个场景",
+          "unsupportedApi": "这个场景需要更新版本的 Ginno",
+          "idConflict": "已有一个手动安装的同名场景。要改由场景库管理吗？",
+          "digestMismatch": "场景文件与发布信息不一致，没有安装",
+          "brokenFiles": "这个场景的文件有问题，没有安装",
+          "gitUnavailable": "安装场景需要命令行工具，请先安装后重试",
+          "inProgress": "这个场景正在安装",
+          "writeFailed": "写入场景目录失败",
+          "cancelled": "已取消",
+          "sourceMismatch": "这个场景由另一个来源管理，这里不能更新",
+          "conflict": "它和内置场景同名，不能安装。",
+          "unknown": "出了点问题，没有安装（{code}）"
+        }
+      },
       "title": "今日会话",
       "total": "{count} 个会话",
       "statusCount": "{count} {status}",
