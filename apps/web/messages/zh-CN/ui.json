@@ -26,6 +26,7 @@
       "morning": "早上好",
       "afternoon": "下午好",
       "evening": "晚上好",
+      "plain": "今天想做点什么？",
       "prompt": "{part}，今天想做点什么？"
     },
     "notifyRun": {

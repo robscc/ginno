@@ -2,9 +2,9 @@
 
 // HomeView — 无会话时的落地页。
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { greeting } from "@/lib/utils";
+import { landingGreeting } from "@/lib/utils";
 import type { useGinno } from "@/lib/store";
 import { FirstRunCards } from "../FirstRunCards";
 
@@ -38,12 +38,16 @@ export function HomeView({
   onOpenGoal?: () => void;
 }) {
   const tc = useTranslations("chat");
+  // Null on the first render so it matches the static export (see landingGreeting); the clock only
+  // enters after mounting.
+  const [hour, setHour] = useState<number | null>(null);
+  useEffect(() => setHour(new Date().getHours()), []);
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-7 pt-5 sm:px-6">
       <div className="my-auto flex w-full flex-none flex-col items-center">
         {cover}
         <div className="mt-4 text-center text-[26px] font-semibold tracking-tight text-txt">
-          {greeting()}
+          {landingGreeting(hour)}
         </div>
         <div className="mt-2 text-center text-[13px] text-faint">
           {tc("home.tagline")}

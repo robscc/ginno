@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cn } from "./utils";
+import { uiText } from "../i18n/uiText";
+import { cn, greeting, greetingKey, landingGreeting } from "./utils";
 
 describe("cn (clsx + tailwind-merge)", () => {
   it("joins classes", () => {
@@ -17,5 +18,24 @@ describe("cn (clsx + tailwind-merge)", () => {
 
   it("returns empty string for no input", () => {
     expect(cn()).toBe("");
+  });
+});
+
+describe("landing greeting", () => {
+  it("buckets the hour at 6, 12 and 18", () => {
+    expect([0, 5, 6, 11, 12, 17, 18, 23].map(greetingKey)).toEqual([
+      "lateNight", "lateNight", "morning", "morning", "afternoon", "afternoon", "evening", "evening",
+    ]);
+  });
+
+  it("is clock-free before mounting and follows the clock after", () => {
+    const first = landingGreeting(null);
+    expect(first).toBe(uiText("greeting.plain"));
+    for (const part of ["lateNight", "morning", "afternoon", "evening"] as const) expect(first).not.toContain(uiText(`greeting.${part}`));
+    expect(landingGreeting(15)).toBe(greeting(15));
+    expect([2, 9, 15, 21].map(landingGreeting)).toEqual([
+      greeting(2), greeting(9), greeting(15), greeting(21),
+    ]);
+    expect(new Set([2, 9, 15, 21].map(landingGreeting)).size).toBe(4);
   });
 });

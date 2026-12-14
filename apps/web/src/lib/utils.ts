@@ -15,18 +15,27 @@ export function relTime(tsSeconds: number): string {
   return uiText("relTime.dAgo", { n: Math.floor(diff / 86400) });
 }
 
-/** Time-of-day greeting for the landing home (prototype A). */
-export function greeting(): string {
-  const h = new Date().getHours();
-  const part =
-    h < 6
-      ? uiText("greeting.lateNight")
-      : h < 12
-        ? uiText("greeting.morning")
-        : h < 18
-          ? uiText("greeting.afternoon")
-          : uiText("greeting.evening");
-  return uiText("greeting.prompt", { part });
+/** Which greeting a given hour of the day gets. Pure, so the boundaries are testable. */
+export function greetingKey(hour: number): "lateNight" | "morning" | "afternoon" | "evening" {
+  if (hour < 6) return "lateNight";
+  if (hour < 12) return "morning";
+  if (hour < 18) return "afternoon";
+  return "evening";
+}
+
+/** Time-of-day greeting for the landing home. */
+export function greeting(hour: number = new Date().getHours()): string {
+  return uiText("greeting.prompt", { part: uiText(`greeting.${greetingKey(hour)}`) });
+}
+
+/**
+ * What the landing heading shows. `null` (before mount, and in the static export) is the clock-free
+ * line: the export is built once and served for days, so a heading that depends on the clock would
+ * never match what the browser renders at hydration (React reports a text mismatch and re-renders
+ * the whole root on the client). After mounting the greeting for the current hour replaces it.
+ */
+export function landingGreeting(hour: number | null): string {
+  return hour === null ? uiText("greeting.plain") : greeting(hour);
 }
 
 /**
