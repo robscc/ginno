@@ -41,6 +41,7 @@ from ginno_runtime.api import code as code_api
 from ginno_runtime.api import config as config_api
 from ginno_runtime.api import delegated_chat as delegated_chat_api
 from ginno_runtime.api import sessions as sessions_api
+from ginno_runtime.api import scenes as scenes_api
 from ginno_runtime.api import tasks_counts as tasks_counts_api
 from ginno_runtime.api import tasks_overview as tasks_overview_api
 
@@ -332,6 +333,14 @@ def test_delegated_chat_openapi_contract_snapshot() -> None:
     meta = _meta("src/ginno_runtime/api/delegated_chat.py", "ginno_runtime.api.delegated_chat.router", contract)
     assert meta["endpoints"] == 16
     _assert_snapshot("delegated_chat", contract, meta)
+
+
+def test_scenes_openapi_contract_snapshot() -> None:
+    """Scene gallery (2026-12-15): read-only discovery + browse/install/update/uninstall."""
+    contract = _scoped_contract(scenes_api.router)
+    meta = _meta("src/ginno_runtime/api/scenes.py", "ginno_runtime.api.scenes.router", contract)
+    assert meta["endpoints"] == 8, f"scenes 端点数漂移: {meta['endpoints']}"
+    _assert_snapshot("scenes", contract, meta)
 
 
 def test_foreign_prefix_paths_pinned() -> None:
