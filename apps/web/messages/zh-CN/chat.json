@@ -1113,11 +1113,15 @@
       "detailCalls": "调用 {n} 次",
       "detailTotalIn": "累计输入",
       "detailCacheHit": "缓存命中 {p}%",
-      "detailFreshIn": "新增处理",
+      "detailFreshIn": "未缓存输入",
       "detailReasoning": "推理 {p}%",
       "detailIn": "输入",
-      "detailOut": "输出",
-      "detailElapsed": "耗时"
+      "detailOut": "累计输出",
+      "detailElapsed": "耗时",
+      "detailRead": "缓存读取",
+      "detailWrite": "其中写入缓存",
+      "detailThink": "其中推理",
+      "shortCalls": "{n}次"
     },
     "deliver": {
       "started": "→ 已投递到「{label}」（新 turn）",
