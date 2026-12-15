@@ -95,7 +95,7 @@ class Lease:
             if len(_history) > 512:
                 _entries.pop(_history.popleft(), None)
 
-    async def release(self, action: Action) -> ResourceStatus:
+    async def release(self, action: Action, *, report_timeout: bool = False) -> ResourceStatus:
         with _lock:
             row = self.snapshot()
             if row.state in ("released", "releasing"):
@@ -110,6 +110,11 @@ class Lease:
         except asyncio.CancelledError:
             self.fail()
             raise
+        except TimeoutError:
+            self.fail()
+            if report_timeout:
+                # Action callers need the cause, HTTP callers need the quarantined row.
+                raise TimeoutError(self.row.reason) from None
         except Exception:
             self.fail()
         else:
