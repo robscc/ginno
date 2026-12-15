@@ -35,9 +35,55 @@ ginno exec [--cwd DIR] [--home DIR] [--prompt-stdin] [-- <instruction>]
 | `--home DIR` | GINNO_HOME 覆盖（默认每次一个临时目录，见下文隔离性） |
 | `--prompt-stdin` | 从 stdin 完整读取任务指令；**与 `-- <instruction>` 互斥**（同时给出 → usage 错误 exit 2）；两者都没有 → usage 错误 exit 2。长任务描述必用此模式——Windows 单条 argv 上限约 32K 字符 |
 | `--max-turns N` | 递归步数上限（→ `GINNO_RECURSION_LIMIT`） |
+| `--memory-mode native\|hindsight\|off` | 选择会话记忆。默认 `native`。见[对照步骤](#会话记忆对照)。 |
 | `--no-world-state` | 关掉规则/记忆等 world-state 注入层 |
 | `--no-attach` | 绝不探活/连接本地 Ginno app，强制进程内隔离模式 |
 | `--settle-timeout S` | 主 turn 结束后等 subagent 树/wake turn 静默的最长秒数（默认 1800） |
+
+## 会话记忆对照
+
+桌面入口在会话输入框的「上下文管理 → 会话记忆」。也可以创建会话时在 `POST /api/sessions` 传 `memory_mode`，或在空闲时 `PATCH /api/sessions/{id}` 传 `{"memory_mode":"off"}`。运行中切换返回 409。设置持久化，从下一轮生效。切换不会擦除对话或已读到的内容，做对照请使用不同的新会话。
+
+| 模式 | 原生全局及角色记忆注入 | 原生记忆工具与回合采集 | 本机 Hindsight |
+|---|---|---|---|
+| `native` | 按现有配置 | 按现有配置 | 关闭 |
+| `hindsight` | 关闭 | 关闭 | `memory_recall` 查询，`hindsight_retain` 直接写入 |
+| `off` | 关闭 | 关闭 | 关闭 |
+
+开关只控制上述记忆通路。Obsidian、团队上下文、会话历史、项目规则和独立配置的 MCP 仍按原配置工作。无需在 MCP 设置里重复添加 Hindsight。Hindsight 只在调用工具时连接，服务不可用会返回错误。写入走工具权限，直接进入 Hindsight，跳过 Ginno 记忆草稿审核。headless 独立模式允许工具执行，请只用可信输入。服务端若配置外部模型，写入的内容可能发给该服务商。
+
+### 本机测试实例
+
+以下命令用于没有运行实例的机器，镜像固定到验证过的摘要。以原文存储并使用本地嵌入和重排，不需要模型密钥。此配置仅供对照实验，不提供生成式事实提炼或 Reflect。只在本机回环地址监听，未配置认证，其他本机进程也可能访问。容器未挂载数据卷，删除容器会丢失测试数据。
+
+```bash
+docker run -d --name ginno-hindsight-ab -p 127.0.0.1:8888:8888 \
+  -e HINDSIGHT_API_LLM_PROVIDER=mock -e HINDSIGHT_API_RETAIN_EXTRACTION_MODE=verbatim \
+  -e HINDSIGHT_API_ENABLE_OBSERVATIONS=false -e HINDSIGHT_API_MCP_ENABLED_TOOLS=sync_retain,recall \
+  images.hindsight.ai/hindsight@sha256:ca6b4698ea4ce9f1df45cd539fa3f558939ac4a6e6917af0f4c5c0603ec94272
+```
+
+使用 `docker stop ginno-hindsight-ab` 暂停，`docker start ginno-hindsight-ab` 恢复。单库 MCP 端点为 `http://127.0.0.1:8888/mcp/<bank>/`。库名由 Ginno 数据目录的绝对路径和项目标识共同散列，相同数据目录与项目共享记忆。路径变更后会选中另一个库。库名用于隔离实验数据，不提供鉴权。
+
+### 对照运行
+
+```bash
+cd packages/runtime
+uv run --locked python scripts/hindsight_bench.py
+```
+
+脚本使用临时 HOME 和 GINNO_HOME，将 6 条相同合成资料放入原生记忆文件与独立 Hindsight 测试库，查询两轮。输出前 3 项命中数、重复查询排名一致数、检索耗时中位数和返回正文 token 中位数。后者不含工具包装、模型输入或生成费用。测试库会保留在 Hindsight 端，脚本打印库名以供识别。此测试无法判断长期记忆质量。
+
+按下文配置独立模式的模型环境变量后，可用同一模型对比三组任务。`--no-attach` 保证使用指定的 `--home`，省略 `--home` 每次创建临时目录。复用运行中的桌面端时，以桌面端的数据目录为准。`system/init` 帧的 `memory_mode` 可用于记录实际分组。SOPFlow 专用执行入口暂不接受非默认记忆模式。
+
+```bash
+bench=${BENCH_ROOT:?请设置已预置测试数据的目录}
+for mode in native hindsight off; do
+  ginno exec --no-attach --home "$bench/$mode" --memory-mode "$mode" -- "查询之前保存的测试机编号。找不到就说未知。"
+done
+```
+
+对照前请在两组记忆里分别预置相同事实，空库只适合检查未命中行为。独立实验目录请放在仓库外。
 
 ## 环境变量
 

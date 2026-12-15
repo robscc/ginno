@@ -263,7 +263,7 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
     previous_mode = session.get("code_mode_enabled") is True
     if code_mode_enabled is None:
         code_mode_enabled = previous_mode
-    if (code_mode_enabled == previous_mode and not gained and not orphaned
+    if (not session.get("memory_mode_dirty") and code_mode_enabled == previous_mode and not gained and not orphaned
             and revision == session.get("session_mcp_revision", "")):
         return
     mcp_tools = filter_mcp_tools(session_tools(sid), session)
@@ -282,6 +282,7 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
         # rebuild must not hand a restricted child its tools back.
         restrict_tools=session.get("restrict_tools") or [],
         skill_dirs=session.get("skill_dirs") or [],
+        memory_mode=session.get("memory_mode", "native"),
     )
     router, tool_selector = build_middlewares(session.get("session_id", ""))
     graph = build_graph(
@@ -302,6 +303,7 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
     session.update(graph=graph, code_mode_enabled=code_mode_enabled)
     session["all_tool_names"] = [t.name for t in all_tools]
     session["mcp_tool_names"] = [t.name for t in mcp_tools]
+    session.pop("memory_mode_dirty", None)
     session["session_mcp_revision"] = revision
     _log.info(
         "graph_refreshed session=%s mcp_tools=%d all_tools=%d code_mode_before=%s code_mode_after=%s",
@@ -670,7 +672,7 @@ async def _run_stream(
             spawn_bg(shared._mcp.retry_failed())
         _maybe_refresh_session_graph(session, code_mode_enabled=selected_mode)
     except Exception:
-        if (session.get("code_mode_enabled") is True) != selected_mode:
+        if session.get("memory_mode_dirty") or (session.get("code_mode_enabled") is True) != selected_mode:
             raise
         _log.exception("graph_refresh_failed session=%s", session_id)
     graph = session["graph"]
@@ -706,6 +708,7 @@ async def _run_stream(
                     # not advertise tools its graph cannot call.
                     restrict_tools=session.get("restrict_tools") or [],
                     skill_dirs=list(session.get("skill_dirs") or []),
+                    memory_mode=session.get("memory_mode", "native"),
                 )
             ]
         return SessionCtx(

@@ -92,6 +92,7 @@ function canReplaceMissingSession(session: SessionMeta) {
   // the public session metadata. Only ordinary local chats can be replaced.
   return (!session.type || session.type === "main" || session.type === "quick")
     && !session.channel && !session.remote_peer && !session.parent_session_id && !session.workflow_id
+    && (!session.memory_mode || session.memory_mode === "native")
     && !session.session_mcp?.length && !session.env_passthrough_keys?.length
     && !session.skill_dirs?.length && !session.restrict_tools?.length && !session.tool_policy;
 }

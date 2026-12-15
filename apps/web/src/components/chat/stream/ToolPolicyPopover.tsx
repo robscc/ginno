@@ -10,6 +10,8 @@ import {
   Search,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { patchSession } from "@/lib/api/sessions";
+import type { MemoryMode } from "@/lib/types";
 import * as api from "@/lib/api/workspace";
 import { Toggle as McpToggle } from "@/components/ui/Toggle";
 
@@ -50,9 +52,11 @@ function fmt(n: number): string {
 
 export function ToolPolicyPopover({
   sessionId,
+  onMemoryChange,
   onClose,
 }: {
   sessionId: string;
+  onMemoryChange?: (mode: MemoryMode) => void;
   onClose: () => void;
 }) {
   const t = useTranslations("composer.toolPolicy");
@@ -68,6 +72,25 @@ export function ToolPolicyPopover({
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
+  const [memory, setMemory] = useState<MemoryMode | null>(null);
+  const [changingMemory, setChangingMemory] = useState(false);
+  const [memoryError, setMemoryError] = useState(false);
+  async function changeMemory(next: MemoryMode) {
+    setChangingMemory(true);
+    setMemoryError(false);
+    try {
+      const r = await patchSession(sessionId, { memory_mode: next });
+      if (!r.ok || r.session?.memory_mode !== next) throw new Error("memory_mode");
+      setMemory(next);
+      onMemoryChange?.(next);
+      const breakdown = await api.contextBreakdown(sessionId).catch(() => null);
+      if (breakdown?.ok) setBd(breakdown);
+    } catch {
+      setMemoryError(true);
+    } finally {
+      setChangingMemory(false);
+    }
+  }
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [err, setErr] = useState("");
@@ -99,6 +122,7 @@ export function ToolPolicyPopover({
           api.contextBreakdown(sessionId).catch(() => null),
         ]);
         if (!alive) return;
+        setMemory(sess.memory_mode === "off" || sess.memory_mode === "hindsight" ? sess.memory_mode : "native");
         setMcp(mapMcp(mcpRes.status));
         setSkills(
           (Array.isArray(skillsRes) ? skillsRes : []).filter(
@@ -432,6 +456,23 @@ export function ToolPolicyPopover({
         <span className="ml-auto text-[10px] font-normal text-faint">{hint}</span>
       </div>
 
+      <label className="my-1 flex items-center justify-between gap-2 text-xs text-txt">
+        {t("memoryLabel")}
+        <select
+          className="rounded-md border border-line2 bg-card px-2 py-1 text-xs"
+          value={memory ?? "native"}
+          disabled={!memory || changingMemory}
+          onChange={(e) => void changeMemory(e.target.value as MemoryMode)}
+        >
+          <option value="native">{t("memoryNative")}</option>
+          <option value="hindsight">Hindsight</option>
+          <option value="off">{t("memoryOff")}</option>
+        </select>
+      </label>
+      <p className="mb-2 text-xs text-muted" role="status">
+        {memoryError ? t("memoryError") : changingMemory ? t("saving") :
+          memory === "hindsight" ? t("memoryHindsight") : t("memoryHelp")}
+      </p>
       {/* 账本：先给总量与组成，再给开关 */}
       {bd ? (
         <div className="mb-2">

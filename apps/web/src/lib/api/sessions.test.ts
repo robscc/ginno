@@ -550,6 +550,11 @@ describe("forkSession", () => {
 });
 
 describe("createSession", () => {
+  it.each(["native", "hindsight", "off"] as const)("passes memory mode %s", async (memory_mode) => {
+    const mock = stubFetch(META);
+    await createSession({ workspace: "/w", memory_mode });
+    expectWrite(mock, "POST", `${API}/sessions`, { body: { project_slug: "default", workspace: "/w", memory_mode } });
+  });
   it("最小请求：注入缺省 project_slug=default", async () => {
     const mock = stubFetch({ ...META, ok: true });
     await expect(createSession({ workspace: "/w" })).resolves.toEqual({ ...META, ok: true });

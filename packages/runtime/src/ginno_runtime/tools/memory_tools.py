@@ -27,7 +27,7 @@ async def _notify(draft: bool) -> None:
     await _notify_memory_changed(draft=draft)
 
 
-def build_memory_tools(session_id: str | None) -> list:
+def build_memory_tools(session_id: str | None, mode: str = "native", project: str = "default") -> list:
     @tool
     def memory_recall(query: str, config: RunnableConfig, limit: int = 5) -> dict:
         """Search approved global and current-Agent memories by topic. Returns
@@ -78,6 +78,12 @@ def build_memory_tools(session_id: str | None) -> list:
             for hit in hits
         ]}
 
+    if mode == "off":
+        return [obsidian_recall]
+    if mode == "hindsight":
+        from ..memory.hindsight import build_hindsight_tools
+
+        return [obsidian_recall, *build_hindsight_tools(project)]
     if not session_id:
         return [memory_recall, obsidian_recall]
 

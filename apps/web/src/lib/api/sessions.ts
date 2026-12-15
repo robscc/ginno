@@ -239,6 +239,7 @@ export function getSession(id: string) {
 }
 
 export async function createSession(req: {
+  memory_mode?: SessionMeta["memory_mode"];
   project_slug?: string;
   workspace: string;
   agent_id?: string;

@@ -92,6 +92,7 @@ def build(session_id: str, session: dict | None) -> dict:
 
         built_tools = build_all_tools(
             enabled_tools,
+            memory_mode=info.get("memory_mode", "native"),
             workspace=str(info.get("workspace") or ""),
             project_slug=str(info.get("project_slug") or "default"),
             session_id=session_id,

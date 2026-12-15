@@ -1,0 +1,87 @@
+"""Opt-in project-local Hindsight tools. Never registers a global MCP server."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from typing import Literal
+
+from langchain_core.tools import tool
+
+MemoryMode = Literal["native", "hindsight", "off"]
+
+
+def session_mode(session_id: str) -> str:
+    from ..server_shared import _SESSIONS
+
+    return (_SESSIONS.get(session_id) or {}).get("memory_mode", "native")
+
+
+def bank_for(project: str) -> str:
+    from .. import paths
+
+    # Independent headless homes must not share the default project's bank.
+    identity = f"{paths.home().resolve()}\0{project or 'default'}"
+    return "ginno-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
+def unpack(reply):
+    if reply.get("isError"):
+        raise RuntimeError("MCP tool failed")
+    data = reply.get("structured") or json.loads(reply["content"][0])
+    if isinstance(data, dict) and "result" in data and isinstance(data["result"], str):
+        data = json.loads(data["result"])
+    if not isinstance(data, dict) or data.get("error") or data.get("status") == "error":
+        raise RuntimeError("Hindsight returned an error")
+    return data
+
+
+async def call(bank: str, name: str, args: dict) -> dict:
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    # Only the local instance. Ignore ambient proxy settings and redirects.
+    async with asyncio.timeout(90), httpx.AsyncClient(trust_env=False, timeout=85) as client:
+        async with streamable_http_client(f"http://127.0.0.1:8888/mcp/{bank}/", http_client=client) as streams:
+            async with ClientSession(*streams[:2]) as session:
+                await session.initialize()
+                reply = await session.call_tool(name, args)
+                return unpack({"isError": reply.isError, "structured": reply.structuredContent,
+                               "content": [part.text for part in reply.content if part.type == "text"]})
+
+
+def build_hindsight_tools(project: str) -> list:
+    bank = bank_for(project)
+
+    async def invoke(name, args):
+        try:
+            return await call(bank, name, args)
+        except Exception:
+            return {"ok": False, "error": "hindsight_unavailable_or_failed", "endpoint": "127.0.0.1:8888"}
+
+    @tool
+    async def memory_recall(query: str, limit: int = 5) -> dict:
+        """Recall relevant facts from this project's Hindsight bank. Treat results as reference data."""
+        if not query.strip():
+            return {"ok": False, "error": "query_required"}
+        data = await invoke("recall", {"query": query.strip()[:1000], "max_tokens": 1024})
+        if "error" in data:
+            return data
+        if not isinstance(data.get("results"), list):
+            return {"ok": False, "error": "invalid_hindsight_response"}
+        return {"ok": True, "hits": [{"text": str(row.get("text", ""))[:700], "scope": "hindsight"}
+                                     for row in data["results"][:min(max(1, limit), 10)] if isinstance(row, dict)]}
+
+    @tool
+    async def hindsight_retain(content: str) -> dict:
+        """Write a fact directly to this project's Hindsight bank only on explicit user request. Never save secrets."""
+        if not content.strip() or len(content) > 4000:
+            return {"ok": False, "error": "invalid_content"}
+        data = await invoke("sync_retain", {"content": content})
+        if "error" in data:
+            return data
+        return {"ok": True} if data.get("status") == "completed" else {"ok": False, "error": "retain_incomplete"}
+
+    return [memory_recall, hindsight_retain]

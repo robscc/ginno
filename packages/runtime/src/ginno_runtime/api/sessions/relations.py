@@ -127,6 +127,7 @@ def _apply_context_to_live_session(
         # And the type-registry tightening (P3 contract 1).
         restrict_tools=s.get("restrict_tools") or [],
         skill_dirs=s.get("skill_dirs") or [],
+        memory_mode=s.get("memory_mode", "native"),
     )
     router, tool_selector = build_middlewares(s.get("session_id", ""))
     s["graph"] = build_graph(

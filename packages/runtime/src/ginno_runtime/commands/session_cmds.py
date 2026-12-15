@@ -351,6 +351,7 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
             title=fork_title,
             provider=provider,
             model=model,
+            memory_mode=meta.get("memory_mode"),
             thinking_effort=str(meta.get("thinking_effort") or "") or None,
         ),
         inherit_thinking_effort=True,
