@@ -36,6 +36,8 @@ vi.mock("@/lib/desktop", async (importOriginal) => {
   return { ...actual, notifyNative };
 });
 
+import { mapHistory, abandonLiveTurn } from "./connect";
+import { appendLiveHistory } from "./history";
 import { handle } from "@/components/chat/engine/handle";
 import type { EngineCtx } from "@/components/chat/engine/ctx";
 import type { ChatMsg } from "@/components/chat/streamCore";
@@ -236,6 +238,43 @@ describe("AgentTeam 广场投递：空占位气泡收口", () => {
     }
     expect(msgs(ctx)[0].sendPayload?.mentions.map((m) => m.id)).toEqual(["doc", "a", "c"]);
     expect(msgs(ctx)[0]).toMatchObject({ status: "failed", failReason: "c" });
+  });
+
+  it("重载按发送轮次对账，保留混合回执与定向重试，迟到成功不覆盖失败", () => {
+    const ctx = makeCtx();
+    seedSend(ctx);
+    const live = msgs(ctx)[0];
+    const saved = mapHistory(ctx, { messages: [{
+      id: "team-plaza-1", turnId: TURN, role: "user", blocks: live.blocks,
+      teamDeliveries: [
+        { agentId: "writer", receipt: "failed", reason: "not_a_member" },
+        { agentId: "dev", receipt: "delivered" },
+        { agentId: "ops", receipt: "stalled" },
+      ],
+    }] });
+    ctx.storeRef.current[SID] = appendLiveHistory(saved, [live, { ...live, id: "u2", turnId: "other" }]);
+    handle(ctx, SID, { ...DELIVERED, agent_id: "writer" });
+    expect(msgs(ctx).map((m) => m.id)).toEqual(["team-plaza-1", "u2"]);
+    expect(msgs(ctx)[0].teamDeliveries?.map((r) => r.receipt)).toEqual(["failed", "delivered", "stalled"]);
+    expect(msgs(ctx)[0].sendPayload?.mentions.map((m) => m.id)).toEqual(["writer"]);
+    expect(msgs(ctx)[0]).toMatchObject({ status: "failed", failReason: "not_a_member" });
+  });
+
+  it("缺回执或广场断线时只提示未确认，缺少失败目标时不能广播重试", () => {
+    const ctx = makeCtx();
+    seedSend(ctx);
+    Object.assign(ctx.g.sessions[0], { type: "team" });
+    abandonLiveTurn(ctx, SID);
+    expect(msgs(ctx)[0].teamDelivery?.reason).toBe("unconfirmed");
+    expect(msgs(ctx)[0].status).toBeUndefined();
+    seedSend(ctx);
+    handle(ctx, SID, { ...DELIVERED, receipt: undefined });
+    expect(msgs(ctx)[0].teamDelivery?.reason).toBe("unconfirmed");
+    expect(msgs(ctx)[0].status).toBeUndefined();
+    const [failed] = mapHistory(ctx, { messages: [{
+      role: "user", blocks: msgs(ctx)[0].blocks, teamDelivery: { receipt: "failed" },
+    }] });
+    expect(failed.sendPayload).toBeUndefined();
   });
 
   it("@多人并行投递：N 条回执只留一个用户气泡，且零空气泡", () => {

@@ -4,6 +4,7 @@
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import type { Block } from "@/components/chat/blocks";
+import { applyTeamReceipts, type Delivery } from "../teamReceipts";
 import { mid } from "../../streamCore";
 import { isWatching } from "../notifyOut";
 import { notifyNative } from "@/lib/desktop";
@@ -21,12 +22,12 @@ export function onTeamDelivered(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   //               标 failed 会给重试按钮，一点就是重复投递
   //   failed    → 确定没发（blocked 原子拒绝一个字都没发 / 成员不存在），
   //               标 failed 允许重试才是对的
-  const receipt = ((ev.receipt as string) || "delivered") as
-    "delivered" | "stalled" | "failed";
-  const meta = {
-    receipt,
+  const known = ev.receipt === "failed" || ev.receipt === "delivered" || ev.receipt === "stalled";
+  const meta: Delivery = {
+    agentId: (ev.agent_id as string) || "",
+    receipt: known ? ev.receipt as Delivery["receipt"] : "stalled",
     channel: (ev.channel as string) || "",
-    reason: (ev.reason as string) || "",
+    reason: known ? (ev.reason as string) || "" : "unconfirmed",
     error: (ev.error as string) || "",
     displayName: (ev.display_name as string) || (ev.agent_id as string) || "",
     memberSessionId: (ev.session_id as string) || "",
@@ -49,32 +50,7 @@ export function onTeamDelivered(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   if (lastUser >= 0) {
     const next = [...list];
     const prev = next[lastUser];
-    // 多目标投递：同一用户消息可能收到 N 条回执，合并成数组语义——
-    // 这里保留最严重的一条（failed > stalled > delivered），避免后到的
-    // delivered 覆盖掉先前的 blocked 拒绝。
-    const rank = { failed: 2, stalled: 1, delivered: 0 } as const;
-    const keep = !prev.teamDelivery
-      || rank[receipt] >= rank[prev.teamDelivery.receipt]
-      ? meta : prev.teamDelivery;
-    // 重试复用 sendPayload。首个失败重建 @ 目标，随后只追加失败成员，
-    // 避免重发给 delivered / stalled；无显式 @ 的广场广播也改为定向重试。
-    let sendPayload = prev.sendPayload;
-    const agentId = ev.agent_id;
-    if (sendPayload && receipt === "failed" && typeof agentId === "string" && agentId) {
-      const mentions = sendPayload.mentions.filter((m) =>
-        m.kind !== "agent" || (prev.teamDelivery?.receipt === "failed" && m.id !== agentId),
-      );
-      mentions.push({ kind: "agent", id: agentId, label: meta.displayName || agentId });
-      sendPayload = { ...sendPayload, mentions };
-    }
-    next[lastUser] = {
-      ...prev,
-      sendPayload,
-      teamDelivery: keep,
-      ...(keep.receipt === "failed"
-        ? { status: "failed" as const, failReason: keep.error || keep.reason || "delivery failed" }
-        : { status: undefined, failReason: undefined }),
-    };
+    next[lastUser] = applyTeamReceipts(prev, [meta]);
     ctx.storeRef.current[sid] = next;
   }
   const liveTurn = list.find((m) => m.id === endedLiveId)?.turnId;

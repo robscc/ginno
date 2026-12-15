@@ -525,6 +525,27 @@ def test_ws_mixed_team_receipts_echo_sender_turn(client, ws_conv, patch_build_mo
     assert (second["agent_id"], second["session_id"]) == ("dev", member["session_id"])
     assert second["receipt"] in ("delivered", "stalled")
 
+    def history():
+        rows = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+        users = [m for m in rows if m["role"] == "user"]
+        assert len(users) == 1 and rows[0] == users[0]
+        return users[0]
+
+    row = history()
+    assert row["teamDelivery"]["receipt"] == "failed", row
+    assert row["turnId"] == "mixed-plaza"
+    targets = row["teamDeliveries"]
+    assert [(r["agentId"], r["receipt"]) for r in targets] == [
+        ("writer", "failed"), ("dev", second["receipt"]),
+    ]
+    assert targets[1]["memberSessionId"] == member["session_id"]
+    with ws_conv(sid) as conv:
+        conv.send({"type": "invoke", "turn_id": "mixed-plaza", "message": "check",
+                   "mentions": [{"kind": "agent", "id": "writer"}]})
+        events = conv.recv_until("message.end", "error")
+    assert [e["agent_id"] for e in events if e["event"] == "team.delivered"] == ["writer"]
+    assert history()["teamDeliveries"] == targets
+
 
 def test_ws_multi_agent_mention_delivers_to_all(client, ws_conv, patch_build_model):
     """P1-9：「@dev @writer 各自做 X」必须**两个成员都收到**。
@@ -629,3 +650,106 @@ def test_team_member_usage_source_is_team():
     src = inspect.getsource(runner._run_managed_turn)
     assert '"team"' in src, "runner 未对 team-member 做 usage 归因"
     assert 'team-member' in src
+
+
+def test_plaza_broadcast_retry_keeps_reply_and_instance(client, ws_conv, patch_build_model, monkeypatch):
+    """广播回帖插入回填之前，同名成员仅重试被拒绝的实例。"""
+    from ginno_runtime.teams import deliver as delivery
+
+    patch_build_model(_model("unused"))
+    team = _create_team(client)
+    sid = team["main_session_id"]
+    a, b = [_add_member(client, team["id"], "dev")["instance_id"] for _ in range(2)]
+    calls = []
+
+    async def send(team_id, instance_id, text):
+        calls.append(instance_id)
+        if instance_id == a:
+            assert await delivery.post_reply(team_id, a, "early reply")
+            return {"receipt": "stalled"}
+        return {"receipt": "failed" if len(calls) == 2 else "delivered"}
+
+    monkeypatch.setattr(delivery, "deliver", send)
+    with ws_conv(sid) as conv:
+        for mentions in ([], [{"kind": "agent", "id": "dev"}]):
+            conv.send({"type": "invoke", "turn_id": "broadcast", "message": "check",
+                       "mentions": mentions})
+            events = conv.recv_until("message.end", "error")
+            assert events[-1]["event"] == "message.end"
+    assert calls == [a, b, b]
+    rows = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert [r["role"] for r in rows] == ["user", "assistant"]
+    assert "early reply" in str(rows[1])
+    assert [(r["instanceId"], r["receipt"]) for r in rows[0]["teamDeliveries"]] == [
+        (a, "stalled"), (b, "delivered"),
+    ]
+
+
+def test_plaza_unknown_is_not_success_or_retry(client, ws_conv, patch_build_model, monkeypatch):
+    from ginno_runtime.teams import deliver as delivery
+
+    patch_build_model(_model("unused"))
+    team = _create_team(client)
+    sid = team["main_session_id"]
+    _add_member(client, team["id"], "dev")
+    send = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(delivery, "deliver", send)
+    with ws_conv(sid) as conv:
+        for _ in range(2):
+            conv.send({"type": "invoke", "turn_id": "unknown", "message": "check"})
+            events = conv.recv_until("message.end", "error")
+            frame = next(e for e in events if e["event"] == "team.delivered")
+            assert frame["reason"] == "unconfirmed"
+    send.assert_awaited_once()
+    row, = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert row["teamDelivery"]["receipt"] == "stalled"
+    assert row["teamDelivery"]["reason"] == "unconfirmed"
+
+
+def test_legacy_plaza_intent_and_member_envelope():
+    from langchain_core.messages import HumanMessage
+
+    from ginno_runtime.api.messages_ui import _messages_to_ui
+
+    rows = _messages_to_ui([
+        HumanMessage(content="check", id=key, additional_kwargs={"ginno_team_delivery": {key: "dev"}})
+        for key in ("routed_to", "instance_id")
+    ], None)
+    assert rows[0]["teamDelivery"]["reason"] == "unconfirmed"
+    assert rows[0]["teamDelivery"]["receipt"] == "stalled"
+    assert rows[1]["teamDelivery"]["receipt"] == "delivered"
+
+
+def test_plaza_concurrent_updates_and_late_delivery(client, ws_conv, patch_build_model, monkeypatch):
+    import asyncio
+
+    from ginno_runtime.teams import deliver as delivery
+
+    patch_build_model(_model("unused"))
+    team = _create_team(client)
+    sid = team["main_session_id"]
+    member = _add_member(client, team["id"], "dev")
+    iid = member["instance_id"]
+    original = delivery.record_plaza_message
+    writes = []
+
+    async def interleave(*args, **kwargs):
+        if not kwargs.get("finalize"):
+            return await original(*args, **kwargs)
+        result, reply = await asyncio.gather(
+            original(*args, **kwargs), delivery.post_reply(team["id"], iid, "parallel reply"),
+        )
+        late = await original(*args, targets={iid: {"agent_id": "dev", "receipt": "delivered"}},
+                              finalize=True)
+        writes.append((reply, late))
+        return result
+
+    monkeypatch.setattr(delivery, "record_plaza_message", interleave)
+    monkeypatch.setattr(delivery, "deliver", AsyncMock(return_value={"receipt": "failed"}))
+    with ws_conv(sid) as conv:
+        conv.send({"type": "invoke", "turn_id": "parallel", "message": "check"})
+        conv.recv_until("message.end", "error")
+    assert writes == [(True, None)]
+    row, reply = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert row["teamDelivery"]["receipt"] == "failed"
+    assert "parallel reply" in str(reply)

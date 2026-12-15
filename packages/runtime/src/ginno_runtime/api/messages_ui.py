@@ -895,6 +895,35 @@ def _history_code_mode(messages: list[Any], project_slug: str | None, session_id
     return records
 
 
+def _team_receipt_ui(envelope: dict) -> dict:
+    """旧广场信封只证明路由意图。成员侧信封随实际收到的消息落盘。"""
+    receipts = envelope.get("receipts") or {"": envelope}
+    legacy = str(envelope.get("routed_to") or "") if not envelope.get("receipts") else ""
+    rank = {"failed": 2, "stalled": 1, "delivered": 0}
+    deliveries = []
+    for r in receipts.values():
+        target = r.get("agent_id", "")
+        status = r.get("receipt")
+        reason = r.get("reason", "")
+        if status not in rank:
+            if r is envelope and "routed_to" not in r and r.get("instance_id"):
+                status = "delivered"
+            else:
+                status, reason = "stalled", "unconfirmed"
+        deliveries.append({
+            "agentId": target, "receipt": status, "reason": reason,
+            "error": r.get("error", ""), "channel": r.get("channel", ""),
+            "displayName": r.get("display_name") or target or legacy,
+            "memberSessionId": r.get("session_id", ""), "teamId": r.get("team_id", ""),
+            "instanceId": r.get("instance_id") or legacy,
+        })
+    return {
+        **({"turnId": envelope["turn_id"]} if envelope.get("turn_id") else {}),
+        "teamDeliveries": deliveries,
+        "teamDelivery": max(reversed(deliveries), key=lambda d: rank[d["receipt"]]),
+    }
+
+
 def _messages_to_ui(
     messages: list[Any],
     agent_id: str | None,
@@ -1217,23 +1246,9 @@ def _messages_to_ui(
                 blocks = file_blocks + blocks
             if blocks:
                 _ub: dict = {"id": getattr(m, "id", None), "role": "user", "blocks": blocks, "turnId": getattr(m, "id", None)}
-                # AgentTeam 广场投递标记（backlog P0-1/P1-1）：重载后据此知道
-                # 「这条已投递给谁」，不标未送达、不给重试（重发=重复投递）。
                 _td = (getattr(m, "additional_kwargs", None) or {}).get("ginno_team_delivery")
                 if isinstance(_td, dict):
-                    _ub["teamDelivery"] = {
-                        "receipt": "delivered",
-                        "reason": "",
-                        "error": "",
-                        "displayName": "",
-                        "memberSessionId": "",
-                        "teamId": str(_td.get("team_id") or ""),
-                        # 两种信封形状：广场投递用 routed_to（可逗号分隔多目标），
-                        # 成员投递用 instance_id。只读前者会让成员侧取空。
-                        "instanceId": str(
-                            _td.get("instance_id") or _td.get("routed_to") or ""
-                        ),
-                    }
+                    _ub.update(_team_receipt_ui(_td))
                 ui.append(_ub)
         elif isinstance(m, AIMessage):
             if acc is None:

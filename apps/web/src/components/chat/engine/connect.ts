@@ -1,6 +1,7 @@
 // engine/connect — socket 就绪 promise、历史映射与重连对账（自
 // useChatStreamEngine.ts 机械拆出，函数体逐字一致；原闭包引用改为经 ctx 取用）。
 
+import { applyTeamReceipts } from "./teamReceipts";
 import { appendLiveHistory, readHistory } from "./history";
 import {
   foldSubagentResultBlocks,
@@ -37,6 +38,14 @@ export function waitForSocketOpen(ctx: EngineCtx, sid: string, timeoutMs = 8000)
   ]);
 }
 
+function disconnected(ctx: EngineCtx, sid: string, row: ChatMsg): ChatMsg {
+  if ((ctx.session?.id === sid && ctx.session.type === "team") ||
+      ctx.g.sessions?.find((s) => s.id === sid)?.type === "team") {
+    return applyTeamReceipts(row, [{ receipt: "stalled", reason: "unconfirmed" }]);
+  }
+  return { ...row, status: "failed", failReason: "connLost" };
+}
+
 // Abandon an in-flight turn after a socket drop that the server cannot
 // answer for (legacy fallback): the user bubble keeps its retry payload.
 export function abandonLiveTurn(ctx: EngineCtx, sid: string) {
@@ -48,7 +57,7 @@ export function abandonLiveTurn(ctx: EngineCtx, sid: string) {
     m.role === "user" && m.status === "sending"
       ? // failReason 存稳定 key（渲染时经 chat.sendFailed.* 翻译），避免把
         // 成品文案烤进状态——语言切换后历史气泡仍能跟上。
-        { ...m, status: "failed" as const, failReason: "connLost" }
+        disconnected(ctx, sid, m)
       : m,
   );
   ctx.syncDisplay(sid);
@@ -67,8 +76,7 @@ export function mapHistory(
       turnId?: string;
       // AgentTeam 回帖标记（messages_ui 序列化，§5.2 要点 2）。
       teamReply?: import("@/lib/types").TeamReplyMeta | null;
-      // AgentTeam 广场投递标记（backlog P0-1/P1-1）：重载后据此知道已投递，
-      // 不标未送达、不给重试。
+      teamDeliveries?: ChatMsg["teamDeliveries"];
       teamDelivery?: ChatMsg["teamDelivery"];
     }>;
     last_error?: {
@@ -84,7 +92,7 @@ export function mapHistory(
   const mapped: ChatMsg[] = (res.messages ?? []).map((m) => {
     const own = m.turnId ?? (m.role === "user" ? m.id : undefined);
     if (m.role === "user" && own) carryTurn = own;
-    return {
+    const row: ChatMsg = {
       id: m.id ?? mid(),
       role: m.role,
       // 运行时注入的子代理结果（契约 3：<ginno_subagent_result> 包裹的
@@ -94,7 +102,7 @@ export function mapHistory(
       blocks: foldTaskEventBlocks(foldSubagentResultBlocks(m.blocks)),
       agentId: m.agentId,
       teamReply: m.teamReply ?? null,
-      teamDelivery: m.teamDelivery ?? null,
+      teamDelivery: null,
       turnId: own ?? (m.role === "assistant" ? carryTurn : undefined),
       // Rebuild the retry payload for history user bubbles too — without
       // it, a retry that fails again would produce an error card with no
@@ -105,6 +113,8 @@ export function mapHistory(
           ? payloadFromBlocks(m.blocks, m.agentId ?? ctx.session?.agent_id ?? null)
           : undefined,
     };
+    const receipts = m.teamDeliveries?.length ? m.teamDeliveries : m.teamDelivery ? [m.teamDelivery] : [];
+    return receipts.length ? applyTeamReceipts(row, receipts) : row;
   });
   // Re-surface a persisted turn failure as an error card (with retry)
   // so the last error survives reloads and route/session switches.
@@ -120,9 +130,7 @@ export function mapHistory(
       ],
       turnId: err.turn_id ?? lastUser?.turnId,
       error: true,
-      sendPayload: lastUser
-        ? payloadFromBlocks(lastUser.blocks, lastUser.agentId ?? ctx.session?.agent_id ?? null)
-        : undefined,
+      sendPayload: lastUser?.teamDelivery ? undefined : lastUser?.sendPayload,
       sourceMsgId: lastUser?.id,
     });
   }
@@ -186,10 +194,10 @@ export function reconcileTurnFromHistory(ctx: EngineCtx, sid: string): Promise<v
     );
     for (const p of pending) {
       const delivered = mapped.some(
-        (m) => m.role === "user" && textOf(m) === textOf(p),
+        (m) => m.role === "user" && (m.teamDelivery && p.turnId ? m.turnId === p.turnId : textOf(m) === textOf(p)),
       );
       if (!delivered && !compactedAway) {
-        mapped.push({ ...p, status: "failed" as const, failReason: "connLost" });
+        mapped.push(disconnected(ctx, sid, p));
       }
     }
     ctx.storeRef.current[sid] = mapped;

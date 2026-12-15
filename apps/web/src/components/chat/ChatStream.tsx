@@ -672,8 +672,11 @@ export function ChatStream({
           // 团队投递复用 turnId，替换同一气泡并清空上次归并结果。
           if (orig.teamDelivery) {
             return [
-              ...store.filter((m) => m !== orig),
-              { ...orig, turnId, status: "sending" as const, failReason: undefined, teamDelivery: undefined },
+              ...store.map((m) => m !== orig ? m : {
+                ...orig, turnId, status: "sending" as const, failReason: undefined,
+                teamDelivery: undefined,
+                teamDeliveries: orig.teamDeliveries?.filter((r) => r.receipt !== "failed"),
+              }),
               liveBubble,
             ];
           }

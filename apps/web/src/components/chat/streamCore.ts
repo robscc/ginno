@@ -29,7 +29,9 @@ teamReply?: TeamReplyMeta | null;
 // 的一行 sysline。三态语义严格区分（设计 §5.3.3）：
 //   delivered = 已送达；stalled = **也已发送**只是 turn 未起跑（禁一键重发，
 //   重发就是重复投递）；failed = 确定没发（blocked 原子拒绝 / 成员不存在）。
+teamDeliveries?: NonNullable<ChatMsg["teamDelivery"]>[];
 teamDelivery?: {
+  agentId?: string;
   receipt: "delivered" | "stalled" | "failed";
   channel?: string;        // steer | turn | queue
   reason?: string;         // agent_blocked / unknown_member / …
