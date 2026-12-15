@@ -93,3 +93,50 @@ def test_wrap_patch_diff_from_bash_heredoc():
     assert d["added"] == 1 and d["removed"] == 1
     # 非补丁命令：None
     assert wrap_patch_diff("ls -la\n") is None
+
+
+def test_verified_preview_is_single_use_and_bound_to_id_and_name():
+    from types import SimpleNamespace
+
+    from ginno_runtime.api.stream.stages.toolloop import _maybe_edit_diff
+    from ginno_runtime.editdiff import MAX_BYTES, MAX_LINES
+
+    secret = "sk-" + "x" * 32
+    args = {"path": "a.txt", "content": secret + "\n" + "中" * 3000, "token": "private"}
+    ctx = SimpleNamespace(
+        session_id=None, slug=None,
+        file_preview_calls={"ok": ("write_file", args), "other": ("edit_file", args)},
+        tool_args_by_id={"stale": ("write_file", args)},
+    )
+    assert _maybe_edit_diff("write_file", ctx, "stale") is None
+    assert _maybe_edit_diff("write_file", ctx, "other") is None
+    diff = _maybe_edit_diff("write_file", ctx, "ok")
+    assert diff["truncated"] and diff["added"] == 2
+    assert len(diff["text"].encode()) <= MAX_BYTES and len(diff["text"].splitlines()) <= MAX_LINES
+    assert "[REDACTED]" in diff["text"] and secret not in str(diff) and "private" not in str(diff)
+    assert _maybe_edit_diff("write_file", ctx, "ok") is None
+
+
+def test_file_history_scopes_reused_ids_and_requires_matching_results():
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from ginno_runtime.api.messages_ui import _messages_to_ui
+    from ginno_runtime.tools.action_evidence import MISMATCH, VERIFIED
+
+    def request():
+        return AIMessage(content="", tool_calls=[{
+            "id": "same", "name": "edit_file", "args": {"path": "a", "old": "a", "new": "b"},
+        }])
+
+    def result(evidence, name="edit_file", call_id="same"):
+        return ToolMessage(content="ok", name=name, tool_call_id=call_id,
+                           artifact={"ginno_action": evidence.public()})
+
+    rows = _messages_to_ui([
+        request(), result(VERIFIED), request(), result(MISMATCH),
+        request(), result(VERIFIED, name="write_file"), request(), result(VERIFIED, call_id="other"),
+        request(),
+    ], None)
+    blocks = [b for row in rows for b in row["blocks"] if b["kind"] == "tool"]
+    assert ["diff" in b for b in blocks] == [True, False, False, False, False]
+    assert [b.get("evidence") for b in blocks] == [VERIFIED.public(), MISMATCH.public(), None, None, None]

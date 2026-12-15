@@ -1309,6 +1309,13 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
                 # Promote only a local typed receipt. Text, images and MCP dictionaries are untrusted.
                 if isinstance(m.artifact, ActionEvidence):
                     artifact["ginno_action"] = m.artifact.public()
+                    record = ((config or {}).get("configurable") or {}).get("record_file_call")
+                    if (callable(record) and name in ("edit_file", "write_file")
+                            and m.status == "success" and m.artifact.verified is True):
+                        call = pending_by_id.get(m.tool_call_id)
+                        if (call and call.get("name") == name and isinstance(call.get("args"), dict)
+                                and sum(tc.get("id") == m.tool_call_id for tc in pending) == 1):
+                            record(m.tool_call_id, (name, call["args"]))
                 msgs.append(
                     ToolMessage(
                         content=content,

@@ -72,6 +72,7 @@ class StreamTurnCtx:
     # ---- stream-loop accumulators (legacy engine.py:368-432) -------------- #
     special_ids: dict[str, str]
     tool_args_by_id: dict[str, tuple[str, dict]]
+    file_preview_calls: dict[str, tuple[str, dict]]
     started_tool_ids: set[str]
     _SERVER_SEARCH_BUFFER: list[list[dict]]
     _ZAI_NARRATION_IDX: set

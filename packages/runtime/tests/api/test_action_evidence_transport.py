@@ -8,8 +8,8 @@ pytestmark = pytest.mark.api
 
 def test_action_stream_and_history(client, create_session, ws_conv):
     sid = create_session([
-        script(tool_calls=[script_tool_call("write_file", {"path": "report.txt", "content": "first"})]),
-        script(tool_calls=[script_tool_call("edit_file", {"path": "report.txt", "old": "first", "new": "second"})]),
+        script(tool_calls=[script_tool_call("write_file", {"path": "report.txt", "content": "first"}, "write-1")]),
+        script(tool_calls=[script_tool_call("edit_file", {"path": "report.txt", "old": "first", "new": "second"}, "edit-2")]),
         script(text="finished"),
     ])
     with ws_conv(sid) as conv:
@@ -24,10 +24,38 @@ def test_action_stream_and_history(client, create_session, ws_conv):
     ends = [item for item in events if item["event"] == "tool.end"]
     verified = {"dispatched": True, "verified": True, "code": "VERIFIED"}
     assert [item.get("evidence") for item in ends] == [verified, verified], ends
-    assert len({item["id"] for item in ends}) == 2
+    assert [item["id"] for item in ends] == ["write-1", "edit-2"]
     assert sum(item["event"] == "code.changed" for item in events) == 2
     assert sum(item["event"] == "permission.request" for item in events) == 2
     history = client.get(f"/api/sessions/{sid}/history").json()["messages"]
     tools = [block for row in history for block in row["blocks"] if block["kind"] == "tool"]
     assert [(b["id"], b.get("evidence")) for b in tools] == [(e["id"], verified) for e in ends]
     assert tools[1]["diff"]["path"] == "report.txt"
+    assert [e.get("diff") for e in ends] == [b["diff"] for b in tools]
+    assert ends[0]["diff"]["text"].splitlines()[3:] == ["+first"]
+    assert ends[1]["diff"]["text"].splitlines()[3:] == ["-first", "+second"]
+    assert all("@@" not in e["content"] for e in ends + tools)
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_no_preview_for_missing_or_denied_edit(client, create_session, ws_conv, decision):
+    sid = create_session([
+        script(tool_calls=[script_tool_call("edit_file", {"path": "missing.txt", "old": "a", "new": "b"})]),
+        script(text="finished"),
+    ])
+    with ws_conv(sid) as conv:
+        conv.invoke("Edit the missing file")
+        assert conv.recv_until("permission.request", "error")[-1]["event"] == "permission.request"
+        conv.respond_permission(decision)
+        events = conv.recv_until("message.end", "error")
+        assert events[-1]["event"] == "message.end"
+    end, = [e for e in events if e["event"] == "tool.end"]
+    history = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    block, = [b for row in history for b in row["blocks"] if b["kind"] == "tool"]
+    assert block["id"] == end["id"]
+    for result in (end, block):
+        assert "diff" not in result
+        if decision == "deny":
+            assert result["failed"] is True and "evidence" not in result
+        else:
+            assert result["evidence"] == {"code": "REJECTED", "dispatched": False, "verified": None}

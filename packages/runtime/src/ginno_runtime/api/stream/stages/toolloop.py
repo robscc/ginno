@@ -9,16 +9,12 @@ from __future__ import annotations
 
 from langchain_core.messages import ToolMessage
 
-from pathlib import Path
-
 from .. import engine as eng
 from .... import model_timing
-from ..engine import _session_workspace  # noqa: TC001 — re-exported helper
 from .ctx import StreamTurnCtx
 from .permission import handle_interrupt
 from .streamio import code_mode_fields, emit_usage, publish_code_mode_parent
-from ...messages_ui import _code_mode_header, _code_mode_result_for_ui
-from ....editdiff import make_edit_diff
+from ...messages_ui import _code_mode_header, _code_mode_result_for_ui, _replay_edit_diff
 from ....mcp.app_results import message_app_result
 
 
@@ -27,7 +23,7 @@ def _maybe_edit_diff(
 ) -> dict | None:
     """编辑类工具的展示 diff（best-effort，调用方已 try/except 兜底）。
 
-    edit_file：old/new 直取本 turn 的工具参数（ctx.tool_args_by_id，
+    edit_file：old/new 直取执行时的工具参数（ctx.file_preview_calls，
     精确到这次调用，无并发竞态）；write_file：新内容取参数 content，
     旧内容取 files/baselines.py 的首写前快照（无快照 = 新文件全绿）。
     相对路径按 path_policy._ws 同款语义绑到 session workspace（与
@@ -35,13 +31,16 @@ def _maybe_edit_diff(
     """
     if nm not in ("edit_file", "write_file", "bash"):
         return None
-    # ctx.tool_args_by_id 的两种形态（e2e 实录翻车点）：流式 chunk 路径
-    # 存 dict（handle_messages_tool_chunks）；agent updates 路径存
-    # (nm, args) 二元组（本文件 350 行）。tuple 里连工具名都有——一并
-    # 作为名字兜底链的一环。
-    raw = ctx.tool_args_by_id.get(tc_id)
+    # File previews consume only this execution's matched call. Bash patches
+    # and older callers without a preview collector still use agent updates.
+    if nm != "bash" and hasattr(ctx, "file_preview_calls"):
+        raw = ctx.file_preview_calls.pop(tc_id, None)
+    else:
+        raw = ctx.tool_args_by_id.get(tc_id)
     args: dict = {}
     if isinstance(raw, tuple) and len(raw) == 2 and isinstance(raw[1], dict):
+        if raw[0] != nm:
+            return None
         args = raw[1]
     elif isinstance(raw, dict):
         args = raw
@@ -55,30 +54,7 @@ def _maybe_edit_diff(
         if m:
             return wrap_patch_diff(m.group(2))
         return None
-    path = args.get("path") or ""
-    if not path:
-        return None
-    if nm == "edit_file":
-        old, new = args.get("old"), args.get("new")
-        if old is None or new is None:
-            return None
-        return make_edit_diff("edit", path, old, new)
-    new = args.get("content")
-    if new is None:
-        return None
-    old: str | None = None
-    try:
-        pp = Path(path).expanduser()
-        if not pp.is_absolute():
-            pp = Path(str(_session_workspace(ctx.slug, ctx.session_id) / path)).expanduser()
-        from ....files.baselines import get_baseline
-
-        entry = get_baseline(ctx.session_id, pp)
-        if entry and entry.get("content") is not None:
-            old = entry["content"]
-    except Exception:  # noqa: BLE001 — baseline 缺失按新文件处理
-        old = None
-    return make_edit_diff("add" if old is None else "overwrite", path, old, new)
+    return _replay_edit_diff(nm, args, ctx.slug, ctx.session_id).get("diff")
 
 
 async def handle_messages_tool_chunks(ctx: StreamTurnCtx, chunk) -> None:
@@ -550,9 +526,9 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
                     or getattr(m, "name", None)
                     or ctx._tool_name_by_id.get(tc_id)
                 )
-                d = _maybe_edit_diff(tool_nm, ctx, tc_id)
-                if d is not None:
-                    payload["diff"] = d
+                if not payload.get("failed") and (tool_nm == "bash" or evidence.get("verified") is True):
+                    if d := _maybe_edit_diff(tool_nm, ctx, tc_id):
+                        payload["diff"] = d
             except Exception:  # noqa: BLE001
                 pass
             await ctx.safe_send(ctx.emit("tool.end", payload))
