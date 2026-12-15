@@ -42,7 +42,7 @@ _SCRIPTS = [
 ]
 
 
-def _run_exec(tmp_path: Path, scripts_obj, extra_env: dict | None = None) -> tuple[int, list[dict]]:
+def _run_exec(tmp_path: Path, scripts_obj, extra_env: dict | None = None, *, memory_mode=None) -> tuple[int, list[dict]]:
     env = dict(os.environ)
     scripts_file = tmp_path / "scripts.json"
     scripts_file.write_text(json.dumps(scripts_obj), encoding="utf-8")
@@ -67,6 +67,7 @@ def _run_exec(tmp_path: Path, scripts_obj, extra_env: dict | None = None) -> tup
             "exec",
             "--cwd",
             str(tmp_path),
+            *(["--memory-mode", memory_mode] if memory_mode else []),
             "--settle-timeout",
             "60",
             "--",
@@ -80,6 +81,16 @@ def _run_exec(tmp_path: Path, scripts_obj, extra_env: dict | None = None) -> tup
     )
     events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip().startswith("{")]
     return proc.returncode, events
+
+
+@pytest.mark.parametrize("mode", ["hindsight", "off"])
+def test_exec_memory_modes(tmp_path, mode):
+    code, events = _run_exec(tmp_path, [{"content": "mode check"}], memory_mode=mode)
+    assert code == 0
+    init = next(e for e in events if e.get("subtype") == "init")
+    assert init["memory_mode"] == mode
+    index = json.loads((tmp_path / "home/projects/default/sessions/_index.json").read_text())
+    assert any(row["id"] == init["session_id"] and row["memory_mode"] == mode for row in index)
 
 
 def test_exec_happy_path(tmp_path):

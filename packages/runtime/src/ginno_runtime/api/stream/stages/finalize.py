@@ -103,7 +103,7 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
         from ....memory import append_to_pool
 
         _mem_cfg = load_knowledge_config()
-        if _mem_cfg.capture:
+        if _mem_cfg.capture and ctx.memory_mode == "native":
             append_to_pool(
                 ctx.session_id, ctx.agent_id, _clean_text,
                 cited=any(source.get("status") == "verified" for source in _sources),

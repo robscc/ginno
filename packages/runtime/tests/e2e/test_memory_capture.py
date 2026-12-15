@@ -120,3 +120,20 @@ def test_agent_can_propose_and_user_can_approve_removing_last_memory(
     assert memory.read_text(encoding="utf-8") == original
     assert client.post(f"/api/memory/drafts/{pending['id']}/apply", json={}).json()["ok"]
     assert memory.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("mode", ["off", "hindsight"])
+def test_non_native_turn_does_not_feed_local_memory(client, create_session, ws_conv, mode, monkeypatch):
+    from ginno_runtime.memory import hindsight
+
+    async def unexpected(*args):
+        pytest.fail("ordinary messages must not trigger remote memory calls")
+
+    monkeypatch.setattr(hindsight, "call", unexpected)
+    sid = create_session([script(text="synthetic reply")])
+    assert client.patch(f"/api/sessions/{sid}", json={"memory_mode": mode}).json()["ok"]
+    with ws_conv(sid) as conv:
+        conv.invoke("hello")
+        frames = conv.recv_until("message.end", "error")
+    assert frames[-1]["event"] == "message.end"
+    assert client.get("/api/memory").json()["pool_count"] == 0

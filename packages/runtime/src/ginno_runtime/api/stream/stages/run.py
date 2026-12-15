@@ -112,7 +112,10 @@ def _setup_identity(ctx: StreamTurnCtx, stack: AsyncExitStack) -> None:
     eng._ensure_turn_log()  # (re)point the trace file handler at the active home
 
     ctx.slug = (ctx.config.get("configurable") or {}).get("project_slug", "default")
+    from ....memory.hindsight import session_mode
+
     ctx.session_id = (ctx.config.get("configurable") or {}).get("thread_id", "")
+    ctx.memory_mode = session_mode(ctx.session_id)
     ctx.agent_id = (ctx.config.get("configurable") or {}).get("agent_id", "")
     # Usage telemetry: continuation turns are tagged by the goal driver;
     # everything else is user-driven "chat" (usage-stats-design.md §3.6).

@@ -52,6 +52,7 @@ class StreamTurnCtx:
     """resume 段的 ``Command(resume=...)``（原形参 ``command``）。"""
 
     # ── turn 标识与会话定位（engine.py 预初始化区 + try 开头重取）────────
+    memory_mode: str = "native"
     session_id: str = ""
     """configurable.thread_id（原局部 ``session_id``，try 内重取）。"""
     slug: str = "default"

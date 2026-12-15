@@ -222,6 +222,12 @@
       "error": "error"
     },
     "toolPolicy": {
+      "memoryLabel": "Session memory",
+      "memoryNative": "Ginno (default)",
+      "memoryOff": "Off",
+      "memoryHelp": "Applies next turn. Existing messages stay in context.",
+      "memoryHindsight": "Requires local MCP on port 8888. Writes go directly to the project bank.",
+      "memoryError": "Could not switch memory. Retry after the turn ends.",
       "title": "Context Manager",
       "hint": "next turn",
       "mcpSection": "MCP Servers",

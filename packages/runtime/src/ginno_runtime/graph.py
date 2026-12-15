@@ -975,6 +975,7 @@ def build_all_tools(
     skill_dirs: list[str] | None = None,
     *,
     include_browser: bool = True,
+    memory_mode: str = "native",
 ) -> list:
     """The union toolset shared by the main chat graph and the workflow engine.
 
@@ -1080,7 +1081,7 @@ def build_all_tools(
         # settings; session_id binds citation source registration. Also [] when
         # the provider searches server-side (see _server_web_search_active).
         + web_tools
-        + build_memory_tools(session_id)
+        + build_memory_tools(session_id, memory_mode, project_slug or "default")
         # Browser tools (browser-companion-extension-design.md §4) — [] when
         # disabled in settings; extension relay preferred, dedicated-profile
         # Chrome as fallback. browser_js / browser_file_upload deliberately

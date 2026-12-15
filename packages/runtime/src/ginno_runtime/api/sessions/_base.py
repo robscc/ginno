@@ -196,6 +196,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         restrict_tools=restrict_tools,
         # skill-paths design: restart rebuild restores session skill dirs.
         skill_dirs=meta.get("skill_dirs") or [],
+        memory_mode=meta.get("memory_mode", "native"),
     )
     router, tool_selector = build_middlewares(session_id)
     code_mode_initial = meta.get("code_mode_enabled") is True
@@ -244,6 +245,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         "channel": meta.get("channel"),
         # Tool policy 随会话恢复（meta 真源 → 运行时 dict，供 turn 刷新/rebind 用）
         "tool_policy": meta.get("tool_policy"),
+        "memory_mode": meta.get("memory_mode", "native"),
         # skill-paths design: restart rebuild must re-serve skill_dirs so the
         # turn layer keeps injecting AgentState.skill_dirs / skills index.
         "skill_dirs": meta.get("skill_dirs") or [],
