@@ -439,6 +439,7 @@ async def test_graph_stream_uses_saved_route_and_stamps_actual_response(monkeypa
 
 @pytest.mark.parametrize(("protocol", "model", "effort", "options", "expected"), [
     ("openai-compatible", "gpt-6.3-astra", "high", {}, {"reasoning_effort": "high"}),
+    ("openai-compatible", "codex/gpt-6.3-astra", "auto", {}, {}),
     ("openai-compatible", "gpt-6.3-astra", "off", {}, {"reasoning_effort": "minimal"}),
     ("openai-responses", "gpt-6.3-astra", "medium", {}, {"reasoning": {"effort": "medium"}}),
     ("openai", "gpt-6.3-astra", "low", {}, {"reasoning_effort": "low"}),

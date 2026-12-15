@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from . import providers as prov_mod
 from ._version import ginno_user_agent
-from .model_tags import LEGACY_EFFORTS, codex_efforts, codex_tag, resolve_model_effort
+from .model_tags import LEGACY_EFFORTS, codex_efforts, codex_tag, model_capabilities, resolve_model_effort
 from .service_tier import model_service_tiers
 
 # Per-request timeout (seconds) for chat calls. Without this the SDK falls back
@@ -905,8 +905,10 @@ def build_model(
     )
     if max_tokens:  # None(0=不传)不传——openai 协议不强制,端点自决
         chat_kw["max_tokens"] = max_tokens
-    # Honor the configured Chat Completions protocol even for untagged GPT-6 + tools.
-    chat_kw["use_responses_api"] = False
+    # Pin tagged chat models and plain Astra 6.3 even when tools trigger SDK auto-routing.
+    # Keep SDK routing for legacy untagged routes (Sol streams summaries via Responses).
+    if codex or model_capabilities(model).get("pin_chat_completions"):
+        chat_kw["use_responses_api"] = False
     # OpenAI-compatible gateway switches, forwarded verbatim into the request
     # body via `extra_body` (langchain-openai passes it through untouched):
     # - `enable_search` (None = follow the provider config) lets gateways such

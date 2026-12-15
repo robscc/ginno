@@ -190,6 +190,8 @@ def test_codex_reasoning_summary_reaches_websocket_once(
     model.root_async_client = AsyncOpenAI(
         base_url=cfg["base_url"], api_key=cfg["api_key"], http_client=transport,
     )
+    # Capture either SDK route so a routing regression cannot hit the network.
+    model.async_client = model.root_async_client.chat.completions
     try:
         sid = create_session(model, title="Summary transport test")
         with ws_conv(sid) as conv:
