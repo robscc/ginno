@@ -54,6 +54,14 @@ def _auto_throttle() -> dict:
     return {"until": until, "active": until > time.time()}
 
 
+@router.get("/api/memory/hindsight/status")
+async def hindsight_status() -> dict:
+    from ..memory.hindsight import bank_status
+
+    # The web settings page uses the default project, like the rest of the desktop UI.
+    return await bank_status("default")
+
+
 @router.get("/api/memory")
 async def get_memory(agent_id: str | None = None) -> dict:
     """MEMORY.md content + pool + draft queue + the memory in effect."""

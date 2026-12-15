@@ -449,6 +449,20 @@
       "connError": "Save failed (sidecar down?)"
     },
     "memory": {
+      "hindsight": {
+        "loading": "Checking…",
+        "connected": "Connected",
+        "unavailable": "Service unavailable",
+        "missing": "Bank not found",
+        "invalid_config": "Check Hindsight configuration",
+        "refresh": "Refresh Hindsight status",
+        "open": "Open Hindsight dashboard",
+        "bank": "Current bank",
+        "memories": "Memories",
+        "observations": "Observations",
+        "lastWrite": "Last write",
+        "configure": "Set ui_url in hindsight.json to open the dashboard."
+      },
       "title": "Memory",
       "description": "Every turn's assistant text lands in a pool; once it crosses the threshold it is distilled into a draft, and MEMORY.md is only written after you review it. Memory is shared by all agents.",
       "storedIn": "MEMORY.md lives at ~/.ginno/MEMORY.md; the pool and drafts live under ~/.ginno/memory/.",
