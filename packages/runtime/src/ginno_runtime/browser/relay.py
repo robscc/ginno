@@ -97,7 +97,7 @@ async def invoke_tool(tool: str, arguments: dict,
     """Route one tool call to the extension. Raises RelayError on failure."""
     ws = _state.ws
     if ws is None:
-        raise RelayError(t(
+        raise RelayRejected(t(
             "Browser extension not connected. Open the Connectors page for "
             "installation instructions, or have the user use Ginno's built-in "
             "browser instance.",
@@ -108,14 +108,14 @@ async def invoke_tool(tool: str, arguments: dict,
     try:
         _state._queue.put_nowait((ws, mid, {"tool": tool, "arguments": arguments}, fut))
     except asyncio.QueueFull:
-        raise RelayError(t("Tool command queue full (QUEUE_FULL), please retry later.",
+        raise RelayRejected(t("Tool command queue full (QUEUE_FULL), please retry later.",
                            "工具命令队列已满(QUEUE_FULL),请稍后重试。")) from None
     _state._next_id += 1
     timeout = SCREENSHOT_TIMEOUT_S if slow else INVOKE_TIMEOUT_S
     try:
         return await asyncio.wait_for(fut, timeout)
     except TimeoutError:
-        raise RelayError(t(
+        raise RelayTimeout(t(
             "Extension execution timed out (QUEUE_TIMEOUT). If the page seems "
             "stuck, ask the user to check Chrome.",
             "扩展执行超时(QUEUE_TIMEOUT)。若页面卡住,可让用户检查 Chrome。")
@@ -135,6 +135,14 @@ async def _cancel_on_extension(ws: WebSocket, mid: int) -> None:
 
 class RelayError(RuntimeError):
     pass
+
+
+class RelayRejected(RelayError):
+    """No command entered the relay queue."""
+
+
+class RelayTimeout(RelayError, TimeoutError):
+    """Timeout after enqueue. Delivery is unknown."""
 
 
 def request_stop() -> None:

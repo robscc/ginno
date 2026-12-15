@@ -315,6 +315,9 @@ async def test_actual_read_write_bash_produces_single_parent(tmp_path):
         "write_file",
         "bash",
     ]
+    write = run_details("test", "cell", header["runId"])["innerCalls"][1]
+    assert write["evidence"] == {"dispatched": True, "verified": True, "code": "VERIFIED"}
+    assert write["diff"]["path"] == "report.txt"
     assert (workspace / "report.txt").read_text() == "FAIL 甲\nFAIL 乙\n"
 
 

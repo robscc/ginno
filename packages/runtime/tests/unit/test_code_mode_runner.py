@@ -450,6 +450,9 @@ def test_real_native_write_and_multi_process_recovery(tmp_path, crash):
     if crash == "claimed":
         assert json.loads(result["content"])["error"] == "execution_uncertain"
         assert details(result)["innerCalls"][0]["status"] == "unknown"
+        assert details(result)["innerCalls"][0]["evidence"] == {
+            "dispatched": None, "verified": None, "code": "OUTCOME_UNKNOWN",
+        }
         assert result == _host(workspace)
         assert (workspace / "invocations.log").read_text().splitlines() == ["write_file"]
         return

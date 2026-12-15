@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import shutil
 import socket
@@ -85,6 +86,20 @@ def _jpeg_size(data: bytes) -> tuple[int, int] | None:
         seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
         i += 2 + seg_len
     return None
+
+
+def single_run_js(code: str) -> str:
+    """Compile as expression or statements before invoking once.
+
+    The companion also tries a bare statement after an expression throws.
+    An anonymous function expression is invalid as a bare statement, so even
+    older companions cannot run the body twice on a runtime exception.
+    """
+    expression = json.dumps("return (" + code + "\n)")
+    statements = json.dumps(code)
+    return ("function(){let run;try{run=new Function(" + expression + ")}"
+            "catch(e){if(!(e instanceof SyntaxError))throw e;run=new Function(" + statements + ")}"
+            "return run()}()")
 
 
 class ProfileBackend:
@@ -503,7 +518,7 @@ class ProfileBackend:
 
     # ---- semantic ops (bridge scripts) ----------------------------------------
 
-    async def _eval_bridge(self, tab_id: int, expr: str) -> Any:
+    async def _eval_bridge(self, tab_id: int, expr: str, *, mutation: bool = False) -> Any:
         """Evaluate a bridge-dependent expression, healing a lost injection once.
 
         Same defect as the A 轨 fix (extension background.js evalBridge): the
@@ -515,6 +530,11 @@ class ProfileBackend:
         exactly once before giving up.
         """
         tab = await self._tab(tab_id)
+        if mutation:
+            # Only retry installation. An undefined action result cannot prove non-delivery.
+            if not await tab.eval_js("Boolean(globalThis.__ginnoBridge && globalThis.__ginnoAT)"):
+                await tab.inject_scripts(scripts.BRIDGE_SOURCES)
+            return await tab.eval_js(expr)
         out = await tab.eval_js(expr)
         if out is not None:
             return out
@@ -546,7 +566,7 @@ class ProfileBackend:
     async def form_input(self, tab_id: int, ref: str, value: Any) -> dict:
         out = await self._eval_bridge(
             tab_id,
-            "globalThis.__ginnoBridge && __ginnoBridge.fill(%r, %r)" % (ref, value))
+            "globalThis.__ginnoBridge && __ginnoBridge.fill(%r, %r)" % (ref, value), mutation=True)
         return out or {"success": False, "error": "bridge unavailable"}
 
     async def page_text(self, tab_id: int, max_chars: int = 50000) -> dict:
@@ -564,20 +584,11 @@ class ProfileBackend:
 
     async def eval_js(self, tab_id: int, code: str) -> Any:
         tab = await self._tab(tab_id)
-        wrapped = (
-            "(function(){try{return {ok: true, value: (function(){return (" + code +
-            "\n)})()}}catch(e){try{" + code + "\n; return {ok: true, value: undefined}}"
-            "catch(e2){return {ok: false, error: e2.message || String(e2)}}}})()"
-        )
-        out = await tab.eval_js(wrapped)
-        if isinstance(out, dict) and out.get("ok") is False:
-            raise CDPError(t("JavaScript execution failed: " + str(out.get("error")),
-                             "JavaScript 执行失败: " + str(out.get("error"))))
-        return (out or {}).get("value") if isinstance(out, dict) else out
+        return await tab.eval_js("(" + single_run_js(code) + ")")
 
     async def scroll_to(self, tab_id: int, ref: str) -> dict:
         out = await self._eval_bridge(
-            tab_id, "globalThis.__ginnoAT && __ginnoAT.coords(%r, true)" % ref)
+            tab_id, "globalThis.__ginnoAT && __ginnoAT.coords(%r, true)" % ref, mutation=True)
         if not out:
             raise CDPError(f"Element not found: {ref}. "
                            "Use browser_read_page or browser_find to get a fresh ref.")

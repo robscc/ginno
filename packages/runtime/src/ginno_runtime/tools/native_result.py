@@ -15,6 +15,8 @@ from typing import Any, NotRequired, TypedDict
 from langchain_core.tools import StructuredTool
 from pydantic import PrivateAttr, ValidationError
 
+from .action_evidence import UNKNOWN, ActionEvidence
+
 
 class WriteReceipt(TypedDict):
     path: str
@@ -40,6 +42,7 @@ class NativeToolResult:
     data_partial: bool = False
     next_offset: int | None = None
     diff: dict | None = None
+    evidence: ActionEvidence | None = None
 
 
 def native_failure(message: str, *, uncertain: bool = False) -> NativeToolResult:
@@ -90,16 +93,23 @@ class _NativeTool(StructuredTool):
 
 def native_tool(implementation: Callable[..., NativeToolResult]) -> StructuredTool:
     """Register one implementation and project its legacy display through LangChain."""
+    is_write = implementation.__name__ == "write_file"
+
     @wraps(implementation)
-    def display(*args: Any, **kwargs: Any) -> str:
+    def display(*args: Any, **kwargs: Any) -> str | tuple[str, ActionEvidence]:
         # An ordinary nested invocation must not inherit another tool's native budget.
         token = native_execution.set(None)
         try:
-            return implementation(*args, **kwargs).display
+            result = implementation(*args, **kwargs)
+            if is_write:
+                return result.display, result.evidence or UNKNOWN
+            return result.display
         finally:
             native_execution.reset(token)
 
-    registered = _NativeTool.from_function(display)
+    registered = _NativeTool.from_function(
+        display, response_format="content_and_artifact" if is_write else "content"
+    )
     registered._implementation = implementation
     return registered
 

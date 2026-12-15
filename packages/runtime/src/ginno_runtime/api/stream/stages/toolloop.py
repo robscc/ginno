@@ -446,6 +446,8 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
     """legacy engine.py:996-1058 的 updates/tools 节点段。"""
     import re
 
+    from ....tools.action_evidence import message_evidence
+
     msgs = (delta or {}).get("messages", [])
     if msgs:
         model_timing.note_tool_done(ctx.session_id)
@@ -524,6 +526,8 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
                 "id": tc_id,
                 "content": eng._truncate_for_ws(eng._tool_content_str(raw)),
             }
+            if evidence := message_evidence(m):
+                payload["evidence"] = evidence
             if background_task := m.additional_kwargs.get("ginno_background_task"):
                 payload["background_task_id"] = background_task
             if app := message_app_result(m):
