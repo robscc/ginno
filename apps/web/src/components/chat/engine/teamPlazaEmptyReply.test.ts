@@ -203,6 +203,41 @@ describe("AgentTeam 广场投递：空占位气泡收口", () => {
     expect(user.failReason).toBe("成员被占用");
   });
 
+  it("旧轮回执及结束事件不影响新的发送，失败原因随最严重回执保留", () => {
+    const ctx = makeCtx();
+    seedSend(ctx);
+    handle(ctx, SID, { ...DELIVERED, receipt: "failed", error: "blocked" });
+    msgs(ctx).push(
+      { id: "u2", role: "user", blocks: [], turnId: "next", status: "sending" },
+      { id: "live2", role: "assistant", blocks: [], turnId: "next" },
+    );
+    ctx.liveBySessionRef.current[SID] = "live2";
+    ctx.busyBySessionRef.current[SID] = true;
+    handle(ctx, SID, DELIVERED);
+    handle(ctx, SID, { event: "message.end", turn_id: TURN });
+    expect(msgs(ctx)[0]).toMatchObject({ status: "failed", failReason: "blocked" });
+    expect(msgs(ctx)[1]).toMatchObject({ status: "sending" });
+    expect(msgs(ctx)[1].teamDelivery).toBeUndefined();
+    expect(assistants(ctx).map((m) => m.id)).toEqual(["live2"]);
+    expect(ctx.liveBySessionRef.current[SID]).toBe("live2");
+    expect(ctx.busyBySessionRef.current[SID]).toBe(true);
+  });
+
+  it("重试只发给失败成员，保留非成员引用，去重且不重发 stalled", () => {
+    const ctx = makeCtx();
+    seedSend(ctx);
+    const artifact = { kind: "artifact" as const, id: "doc", label: "doc" };
+    msgs(ctx)[0].sendPayload = {
+      text: "check", agentId: null, images: [], files: [],
+      mentions: [artifact, ...["a", "b", "c", "d"].map((id) => ({ kind: "agent" as const, id, label: id }))],
+    };
+    for (const [agent_id, receipt] of [["a", "failed"], ["b", "delivered"], ["c", "failed"], ["c", "failed"], ["d", "stalled"]]) {
+      handle(ctx, SID, { ...DELIVERED, agent_id, receipt, error: agent_id });
+    }
+    expect(msgs(ctx)[0].sendPayload?.mentions.map((m) => m.id)).toEqual(["doc", "a", "c"]);
+    expect(msgs(ctx)[0]).toMatchObject({ status: "failed", failReason: "c" });
+  });
+
   it("@多人并行投递：N 条回执只留一个用户气泡，且零空气泡", () => {
     const ctx = makeCtx();
     seedSend(ctx);
@@ -272,7 +307,7 @@ describe("AgentTeam 广场投递：空占位气泡收口", () => {
   // ── ③ 竞态：上一条的 message.end 晚到，清掉了下一条的 live 引用 ──────────
   // e2e 实测偶发（第一条 @ 投递 + 第二条紧跟）：只按 liveId 过滤时，第二条的
   // 占位漏删 → 又一个「(空回复)」。turnId 兜底判据必须在这种情况下仍然命中。
-  it("上一条 message.end 晚到清掉 live 引用 → 下一条占位仍按 turnId 删除", () => {
+  it("上一条 message.end 不清新轮引用，引用丢失时仍按 turnId 删除", () => {
     const ctx = makeCtx();
     const TURN_A = "turn-A";
     const TURN_B = "turn-B";
@@ -294,9 +329,10 @@ describe("AgentTeam 广场投递：空占位气泡收口", () => {
     ];
     ctx.liveBySessionRef.current[SID] = "liveB";
 
-    // 第一条的 message.end 晚到——它把 live 引用清成 null（此时已指向 liveB）
+    // 第一条的 message.end 晚到仍保留 liveB
     handle(ctx, SID, { event: "message.end", turn_id: TURN_A });
-    expect(ctx.liveBySessionRef.current[SID]).toBeNull();
+    expect(ctx.liveBySessionRef.current[SID]).toBe("liveB");
+    ctx.liveBySessionRef.current[SID] = null;
 
     // 第二条的投递回执：endedLiveId 已是 null，只能靠 turnId 命中
     handle(ctx, SID, { ...DELIVERED, turn_id: TURN_B });

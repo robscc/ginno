@@ -5,7 +5,6 @@ import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import type { Block } from "@/components/chat/blocks";
 import { mid } from "../../streamCore";
-import { markDelivered } from "../liveBubble";
 import { isWatching } from "../notifyOut";
 import { notifyNative } from "@/lib/desktop";
 import { pushNotice } from "@/lib/notice";
@@ -36,19 +35,16 @@ export function onTeamDelivered(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   };
   // 空占位收口用的 liveId：必须在下面置 null **之前**捕获。
   const endedLiveId = ctx.liveBySessionRef.current[sid] ?? null;
-  // turnId 兜底判据（不能只靠 liveId）：广场投递是异步的，上一条的
-  // message.end 可能**晚于**下一条的发送到达——它会把 liveBySessionRef
-  // 清成 null，而那时引用已经指向新一条的占位了。此时只按 liveId 过滤
-  // 会拿到 null → 新占位漏删 → 又一个「(空回复)」（2026-11-15 e2e 实测
-  // 偶发：第一条 @ 投递 + 第二条紧跟，第二条的空气泡时有时无）。
-  // 客户端 turnId 经 invoke.turn_id 原样传给服务端并回显（ws.py:350），
-  // 所以 ev.turn_id 与气泡 turnId 是同一把钥匙，跨事件顺序稳定。
+  // invoke.turn_id 由服务端原样回显，旧轮回执不能认领另一轮的气泡。
   const endTurn = (ev.turn_id as string) || null;
   const list = ctx.storeRef.current[sid] ?? [];
-  // 挂到最后一条用户消息上（回执属于「我发的那条」，不是新气泡）。
+  // 仅旧协议无回执 ID 时按位置兜底。
   let lastUser = -1;
   for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].role === "user") { lastUser = i; break; }
+    if (list[i].role === "user" && (!endTurn || list[i].turnId === endTurn)) {
+      lastUser = i;
+      break;
+    }
   }
   if (lastUser >= 0) {
     const next = [...list];
@@ -60,23 +56,33 @@ export function onTeamDelivered(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     const keep = !prev.teamDelivery
       || rank[receipt] >= rank[prev.teamDelivery.receipt]
       ? meta : prev.teamDelivery;
+    // 重试复用 sendPayload。首个失败重建 @ 目标，随后只追加失败成员，
+    // 避免重发给 delivered / stalled；无显式 @ 的广场广播也改为定向重试。
+    let sendPayload = prev.sendPayload;
+    const agentId = ev.agent_id;
+    if (sendPayload && receipt === "failed" && typeof agentId === "string" && agentId) {
+      const mentions = sendPayload.mentions.filter((m) =>
+        m.kind !== "agent" || (prev.teamDelivery?.receipt === "failed" && m.id !== agentId),
+      );
+      mentions.push({ kind: "agent", id: agentId, label: meta.displayName || agentId });
+      sendPayload = { ...sendPayload, mentions };
+    }
     next[lastUser] = {
       ...prev,
+      sendPayload,
       teamDelivery: keep,
-      ...(receipt === "failed"
-        ? { status: "failed" as const, failReason: meta.error || meta.reason || "delivery failed" }
+      ...(keep.receipt === "failed"
+        ? { status: "failed" as const, failReason: keep.error || keep.reason || "delivery failed" }
         : { status: undefined, failReason: undefined }),
     };
     ctx.storeRef.current[sid] = next;
-  } else if (receipt === "failed") {
-    markDelivered(ctx, sid);
-  } else {
-    markDelivered(ctx, sid);
   }
-  // 防御性收口：即使 message.end 因故未到，也不让 composer 卡死。
-  ctx.busyBySessionRef.current[sid] = false;
-  ctx.serverRunningRef.current[sid] = false;
-  ctx.liveBySessionRef.current[sid] = null;
+  const liveTurn = list.find((m) => m.id === endedLiveId)?.turnId;
+  if (!endTurn || !liveTurn || liveTurn === endTurn) {
+    ctx.busyBySessionRef.current[sid] = false;
+    ctx.serverRunningRef.current[sid] = false;
+    ctx.liveBySessionRef.current[sid] = null;
+  }
   // 丢弃空占位气泡（与 turn.stopped / error 同一范式，那两处的注释写的
   // 就是同一个「(空回复)」症状——唯独投递分支漏了这道收口）。
   //
@@ -95,7 +101,7 @@ export function onTeamDelivered(ctx: EngineCtx, sid: string, ev: ServerEvent) {
         !(
           m.role === "assistant" &&
           m.blocks.length === 0 &&
-          (m.id === endedLiveId || (!!endTurn && m.turnId === endTurn))
+          (endTurn && m.turnId ? m.turnId === endTurn : m.id === endedLiveId)
         ),
     );
   }

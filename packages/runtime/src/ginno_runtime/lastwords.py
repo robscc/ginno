@@ -657,9 +657,9 @@ def _worth_restoring(snap: dict) -> bool:
     elapsed = max(0.0, float(snap.get("ts") or 0) - started)
     min_tc, min_s = min_effort()
     if str(snap.get("reason") or "") in EXPLICIT_REASONS:
-        min_tc = max(1, (min_tc + 1) // 2)
+        min_tc = (min_tc + 1) // 2
         min_s = min_s / 2.0
-    return tool_calls >= min_tc or elapsed >= min_s
+    return (min_tc > 0 and tool_calls >= min_tc) or elapsed >= min_s
 
 
 def _elapsed(snap: dict) -> float:

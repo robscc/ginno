@@ -504,6 +504,28 @@ async def test_lead_tools_deliver_and_assign(
     assert "相关测试通过" in brief
 
 
+def test_ws_mixed_team_receipts_echo_sender_turn(client, ws_conv, patch_build_model):
+    """writer 不在团队，dev 已加入，两条回执和结束帧均须关联发送方的 turn。"""
+    _bypass_on()
+    patch_build_model(_model("handled"))
+    team = _create_team(client)
+    member = _add_member(client, team["id"], "dev")
+    sid = team["main_session_id"]
+    with ws_conv(sid) as conv:
+        conv.send({
+            "type": "invoke", "turn_id": "mixed-plaza", "message": "check",
+            "mentions": [{"kind": "agent", "id": aid} for aid in ("writer", "dev")],
+        })
+        events = conv.recv_until("message.end", "error")
+    frames = [e for e in events if e["event"] in ("team.delivered", "message.end")]
+    assert [e["event"] for e in frames] == ["team.delivered", "team.delivered", "message.end"]
+    assert all(e["turn_id"] == "mixed-plaza" and e["frame_session"] == sid for e in frames)
+    first, second, _ = frames
+    assert (first["agent_id"], first["receipt"], first["reason"]) == ("writer", "failed", "not_a_member")
+    assert (second["agent_id"], second["session_id"]) == ("dev", member["session_id"])
+    assert second["receipt"] in ("delivered", "stalled")
+
+
 def test_ws_multi_agent_mention_delivers_to_all(client, ws_conv, patch_build_model):
     """P1-9：「@dev @writer 各自做 X」必须**两个成员都收到**。
 

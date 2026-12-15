@@ -15,6 +15,8 @@ Chromium）。覆盖的都是**本轮修过的生产缺陷**，不是泛泛的 h
 4. P1-12：blocked 成员在 @ 菜单里禁选（aria-disabled / disabled）。
 """
 
+import json
+import re
 import time
 from urllib.parse import urlparse
 
@@ -159,6 +161,50 @@ def test_packaged_ui_team_plaza_delivery_keeps_composer_usable(team_page):
     texts = _user_texts(_history(port, main_sid))
     assert any("please check the repo" in t for t in texts)
     assert any("second message after delivery" in t for t in texts)
+
+
+def test_plaza_mixed_receipts_retry_failed_member_only(team_page):
+    """真实 composer + WS 帧，首轮一败一成，重试成功后只剩一个用户气泡。"""
+    from playwright.sync_api import expect
+
+    page, port, team, _member = team_page
+    sid = team["main_session_id"]
+    sends = []
+
+    def intercept(ws):
+        server = ws.connect_to_server()
+
+        def send(raw):
+            frame = json.loads(raw)
+            if frame.get("type") != "invoke":
+                server.send(raw)
+                return
+            sends.append(frame)
+            base = {"frame_session": sid, "turn_id": frame["turn_id"]}
+            if len(sends) == 1:
+                ws.send(json.dumps({**base, "event": "team.delivered", "agent_id": "dev",
+                                    "receipt": "failed", "error": "fixture refusal"}))
+            ws.send(json.dumps({**base, "event": "team.delivered", "receipt": "delivered",
+                                "agent_id": "writer" if len(sends) == 1 else "dev"}))
+            ws.send(json.dumps({**base, "event": "message.end"}))
+
+        ws.on_message(send)
+
+    page.route_web_socket(f"**/api/ws/sessions/{sid}*", intercept)
+    page.goto(f"http://127.0.0.1:{port}/team")
+    page.locator('[aria-current="true"][role="button"]').filter(has_text="E2E Team").wait_for()
+    composer = page.locator("textarea:visible").first
+    composer.fill("mixed delivery probe")
+    composer.press("Enter")
+    retry = page.get_by_role("button", name="Send failed, click to retry")
+    expect(retry).to_have_attribute("title", re.compile("fixture refusal"))
+    retry.click()
+    expect(page.get_by_text("Delivered to dev", exact=True)).to_be_visible()
+    expect(retry).to_have_count(0)
+    expect(page.get_by_text("mixed delivery probe", exact=True)).to_have_count(1)
+    assert len(sends) == 2
+    assert sends[1]["turn_id"] == sends[0]["turn_id"]
+    assert sends[1]["mentions"] == [{"kind": "agent", "id": "dev"}]
 
 
 def test_team_member_intent_is_consumed_once(team_page):
