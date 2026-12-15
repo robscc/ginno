@@ -30,6 +30,7 @@ from ...graph import build_all_tools, build_graph
 from ...lang import t
 from ...mcp import session as session_mcp
 from ...model_tags import resolve_model_effort
+from ...reasoning_mode import ReasoningMode, check_persistent
 from ...service_tier import ServiceTier, local_chat, model_service_tiers
 from ...server_shared import _SESSIONS, _log
 from ...session_meta import (
@@ -109,6 +110,7 @@ class CreateSessionRequest(BaseModel):
     # None/"auto" = 跟随 provider 配置(现状行为)。解析链:req > agent 默认
     # > auto(见 _resolve_thinking_effort)。
     thinking_effort: str | None = None
+    reasoning_mode: ReasoningMode = "standard"
     service_tier: ServiceTier | None = None
 
 
@@ -176,6 +178,7 @@ class CreateSessionResult(BaseModel):
 
     ok: bool
     id: str | None = None
+    reasoning_mode: ReasoningMode = "standard"
     mcp: session_mcp.SessionMCPStatus | None = None
     env_passthrough_keys: list[str] | None = None
 
@@ -241,6 +244,13 @@ async def _create_session(
         or req.service_tier not in model_service_tiers(cfg, model_name)
     ):
         raise HTTPException(422, detail={"ok": False, "code": "service_tier_not_supported"})
+    if req.reasoning_mode == "persistent":
+        check_persistent(cfg, model_name, req.thinking_effort, eligible=(
+            local_chat(req.model_dump(include={"type", "channel", "remote_peer"}))
+            and not req.parent_session_id and exec_mount is None
+            and (req.provider or req.model_provider or provider) == provider
+        ))
+        req = req.model_copy(update={"thinking_effort": "auto"})
     tier = req.service_tier or "follow"
     try:
         effort_stored = _resolve_thinking_effort(req, model_name, cfg=cfg, strict=not inherit_thinking_effort)
@@ -360,6 +370,7 @@ async def _create_session(
             "provider": provider,
             "model": model_name,
             "thinking_effort": effort_stored,
+            "reasoning_mode": req.reasoning_mode,
             "service_tier": tier,
             "code_mode_enabled": code_mode_enabled,
             "workspace": workspace,
@@ -436,6 +447,7 @@ async def _create_session(
             # 思考档位(设计 §2):条目里存落盘值("auto"|档位),PATCH 换档时
             # 重建 model 对象并同步此键。
             "thinking_effort": effort_stored,
+            "reasoning_mode": req.reasoning_mode,
             "service_tier": tier,
             "code_mode_enabled": code_mode_enabled,
             "code_mode_initial": code_mode_enabled,

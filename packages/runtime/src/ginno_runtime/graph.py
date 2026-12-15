@@ -76,6 +76,7 @@ from .mcp.registry import MCPToolTimeoutError
 from .model_history import stamp_model_origin
 from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .server_shared import _SESSIONS, _TURN_IMAGE_BASELINE, steer_drain, steer_messages
+from .reasoning_mode import persistent_chat, record_response
 from .service_tier import request_options
 from .state import AgentState
 from .tokens import estimate_messages_tokens
@@ -268,6 +269,7 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
     except Exception:  # noqa: BLE001
         _obs_meta = {}
     _obs_attempt = 0
+    persistent_sid = (getattr(bound, "kwargs", {}) or {}).get("ginno_persistent_session")
     while True:
         _obs_attempt += 1
         _obs_t0 = time.monotonic()
@@ -279,6 +281,8 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
             if timing_key:
                 model_timing.attempt_end(timing_key)
             stamp_model_origin(bound, result)
+            if persistent_sid:
+                record_response(result, persistent_sid)
             _emit_llm_event(
                 "response", _obs_req_id, _obs_attempt, _obs_meta,
                 t0=_obs_t0, result=result,
@@ -313,6 +317,12 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
                 "response", _obs_req_id, _obs_attempt, _obs_meta,
                 t0=_obs_t0, exc=exc,
             )
+            if persistent_sid and (
+                getattr(exc, "status_code", None) in (400, 404, 422) or isinstance(exc, ValueError)
+            ):
+                raise ValueError(
+                    f"持续推理失败，请确认网关支持 Responses persistent、clock 和响应续接，或切回标准模式。{exc}"
+                ) from exc
             if _is_stream_chunk_timeout(exc):
                 # 停顿重试（2026-11-18 去重修复）：这里曾有两个重复的
                 # `if _is_stream_chunk_timeout(exc):` 块——每次异常 stalled
@@ -450,12 +460,14 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
 
     async def agent_node(state: AgentState, config=None) -> dict:
         model = model_getter()
+        sid = ((config or {}).get("configurable") or {}).get("thread_id", "")
+        persistent = persistent_chat(sid, model)
         # The image capability belongs to the session's selected connection,
         # including when the router delegates a text step to another model.
         available_tools = all_tools if getattr(model, "image_generation_model", "") else [
             tool for tool in all_tools if tool.name != IMAGE_TOOL_NAME
         ]
-        if router is not None:
+        if router is not None and not persistent:
             model = await router.route(model, state, config)
         agent = _resolve_agent(_turn_agent_id(state, config))
         extra = _skill_extra_allow(state)
@@ -552,7 +564,6 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         # _try_messages_delta), so an id that already exists with different text
         # makes the delta store nothing and leaves the OLD text in rebuilt
         # history — silently.
-        sid = ((config or {}).get("configurable") or {}).get("thread_id", "")
         _drained = steer_drain(sid) if sid else []
         # Attachments were converted to their MODEL-facing shapes at enqueue
         # time (stream._prepare_steer_payload) and ride the entry as
@@ -647,6 +658,8 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
                     summary["mode_changed"] = True
                 snapshot = {**snapshot, "mode": mode, "budget": budget, "summary": summary,
                             "bindings": bindings if deferred else [], "discoverable": list(entries)}
+            if persistent:
+                bound = bound.bind(ginno_persistent_session=sid)
             if tools_filtered and not deferred:
                 rendered_history = _annotate_turn_tools(rendered_history, allowed)
             if cache_tail:

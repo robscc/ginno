@@ -113,13 +113,20 @@ def _reasoning_chat_openai() -> type:
         ) -> dict:
             from .model_history import request_history
 
+            persistent = kwargs.pop("ginno_persistent_session", None)
             origin = self._history_origin(kwargs)
             messages = request_history(self._convert_input(input_).to_messages(), origin)
             if origin and (response_id := kwargs.get("previous_response_id")):
                 if not any(message.response_metadata.get("id") == response_id for message in messages):
                     kwargs.pop("previous_response_id")
             messages = _with_interrupted_tool_results(messages)
+            if persistent:
+                from .reasoning_mode import continuation, persistent_payload
+
+                messages, previous = continuation(messages, persistent)
             payload = super()._get_request_payload(messages, stop=stop, **kwargs)
+            if persistent:
+                persistent_payload(payload, previous)
             if self.reasoning_passthrough:
                 _replay_reasoning_content(messages, payload)
             return payload
@@ -366,6 +373,22 @@ def _responses_chat_openai() -> type:
         class ResponsesReasoningChatOpenAI(_reasoning_chat_openai()):
             reasoning_passthrough: bool = False
             image_generation_model: str = ""
+
+            async def _astream(self, *args, **kwargs):
+                # ChatOpenAI._astream invokes its parent's _astream_responses
+                # directly. Wrap the per-call copy before that dispatch.
+                instance = self
+                if kwargs.get("ginno_persistent_session"):
+                    from types import SimpleNamespace
+
+                    from .reasoning_mode import CheckedResponses
+
+                    if self.include_response_headers or self._uses_gateway:
+                        raise ValueError("当前网关的原始响应模式无法校验持续推理截止时间。")
+                    client = SimpleNamespace(responses=CheckedResponses(self.root_async_client.responses))
+                    instance = self.model_copy(update={"root_async_client": client})
+                async for chunk in super(ResponsesReasoningChatOpenAI, instance)._astream(*args, **kwargs):
+                    yield chunk
 
         _RESPONSES_CLS = ResponsesReasoningChatOpenAI
     return _RESPONSES_CLS

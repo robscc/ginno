@@ -18,9 +18,11 @@ from ... import providers as prov_mod
 from ... import server_shared as shared
 from ...checkpointer import FileCheckpointer
 from ..messages_ui import _code_mode_child_details, _code_mode_header, _code_mode_result_for_ui, _messages_to_ui
+from ...exec_access import MOUNT_KEY
 from ...model_tags import inherit_model_effort, resolve_model_effort
 from ...models import build_model
 from ...server_shared import _SESSIONS, _log
+from ...reasoning_mode import ReasoningMode, check_persistent, session_mode
 from ...service_tier import ServiceTier, local_chat, model_service_tiers, normalize_session_tier
 from ...session_meta import (
     _IDX_LOCK,
@@ -147,6 +149,7 @@ class PatchSessionRequest(BaseModel):
     # 思考档位换档(设计 §2):非 None 即换,走与 provider/model 同一条热切
     # 路径(重建 model 对象原地换入,运行中 turn 下一 superstep 生效)。
     thinking_effort: str | None = None
+    reasoning_mode: ReasoningMode | None = None
     service_tier: ServiceTier | None = None
     expected_provider: str | None = None
     expected_model: str | None = None
@@ -172,6 +175,7 @@ async def _patch_service_tier(session_id: str, req: PatchSessionRequest, tier: S
             session["service_tier"] = tier
     await shared._push_session_event(session_id, "session.model_changed", {
         "session_id": session_id, "provider": provider, "model": model,
+        "reasoning_mode": meta.get("reasoning_mode", "standard"),
         "service_tier": tier, "effective": "next_turn",
     })
     return {"ok": True, "session": public_session_meta(updated)}
@@ -202,6 +206,7 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
         patch.get("provider") is not None
         or patch.get("model") is not None
         or eff_changed
+        or req.reasoning_mode is not None
     )
     new_model = None
     if switched:
@@ -217,6 +222,13 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
             (s or {}).get("model_name") or cur_meta.get("model")
             or prov_mod.model_for_provider(providers, cur_provider)
         )
+        if req.reasoning_mode is not None and not cur_meta:
+            raise HTTPException(404, detail={"ok": False, "code": "session_not_found"})
+        if req.reasoning_mode is not None and (
+            (req.expected_provider is not None and req.expected_provider != cur_provider)
+            or (req.expected_model is not None and req.expected_model != cur_model)
+        ):
+            raise HTTPException(409, detail={"ok": False, "code": "session_model_changed"})
         provider = patch.get("provider") or cur_provider
         model = patch.get("model")
         if model == "" or (model is None and patch.get("provider") is not None):
@@ -229,6 +241,18 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
             normalize_session_tier(cur_meta, target_cfg, model)
             if (provider, model) == (cur_provider, cur_model) else "follow"
         )
+        mode = req.reasoning_mode
+        if mode == "persistent":
+            check_persistent(target_cfg, model, eff_raw, eligible=(
+                local_chat(cur_meta) and not cur_meta.get("parent_session_id") and MOUNT_KEY not in cur_meta
+            ))
+            eff_raw = "auto"
+            eff_changed = True
+        elif mode is None:
+            same_binding = (provider, model) == (cur_provider, cur_model)
+            keep_mode = same_binding and (eff_raw is None or eff_raw.strip().lower() == "auto")
+            mode = session_mode(cur_meta, target_cfg, model) if keep_mode else "standard"
+        patch["reasoning_mode"] = mode
         saved_effort = (s or {}).get("thinking_effort") or cur_meta.get("thinking_effort")
         try:
             if eff_changed:
@@ -299,6 +323,7 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
                 # 思考档位随事件同步(设计 §6):其它已打开同会话的客户端据此
                 # 更新 chip 角标;auto 也显式给,缺字段时前端保持旧值。
                 "thinking_effort": patch["thinking_effort"],
+                "reasoning_mode": patch["reasoning_mode"],
                 "service_tier": patch["service_tier"],
                 "effective": "next_step",
                 "effort_reset": effort_reset,
