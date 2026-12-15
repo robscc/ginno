@@ -2097,7 +2097,8 @@ def test_paged_replay_renders_mermaid_image_and_lazy_diff(app, tmp_path):
              "id": "edit-call"},
         ]),
         ToolMessage(content="[exit 0]\n" + encode_images_marker([str(img)]), tool_call_id="plot-call"),
-        ToolMessage(content="Synthetic edit receipt", tool_call_id="edit-call"),
+        # Legacy edit_file success, without a structured readback receipt.
+        ToolMessage(content="ok", tool_call_id="edit-call"),
         AIMessage(content="```mermaid\ngraph TD\n  A[Start] --> B[Finish]\n```"),
         HumanMessage(id="diagram-followup", content="Continue the conversation"),
         AIMessage(id="diagram-followup-answer", content="Latest answer without an edit"),
@@ -2117,6 +2118,7 @@ def test_paged_replay_renders_mermaid_image_and_lazy_diff(app, tmp_path):
     edit = row.locator('button[title^="edit_file"]')
     expect(edit).to_contain_text("+1")
     expect(edit).to_contain_text("−1")
+    expect(row.locator("[data-action-evidence]")).to_have_count(0)
     edit.click()
     row.get_by_role("button", name="Retry loading tool output").click()
     expect(row.locator(".diff").get_by_text("new line", exact=True)).to_be_visible()

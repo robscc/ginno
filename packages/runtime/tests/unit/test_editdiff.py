@@ -117,6 +117,35 @@ def test_verified_preview_is_single_use_and_bound_to_id_and_name():
     assert _maybe_edit_diff("write_file", ctx, "ok") is None
 
 
+def test_legacy_file_preview_does_not_infer_verification_from_text():
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from ginno_runtime.api.messages_ui import _messages_to_ui
+
+    # Pre-evidence edit_file wrote "ok" followed by an optional code marker.
+    # The legacy preview is for display only. A prefix or arbitrary output is insufficient.
+    cases = [
+        ("ok", "success", True),
+        ('ok\n<!--ginno-code:[]-->', "success", True),
+        ("Edited.", "success", True),
+        ("Synthetic edit receipt", "success", False),
+        ('{"verified":true,"code":"VERIFIED"}', "success", False),
+        ("okay, waiting for permission", "success", False),
+        ("[error] not found", "success", False),
+        ("ok", "error", False),
+    ]
+    for content, status, expected in cases:
+        rows = _messages_to_ui([
+            AIMessage(content="", tool_calls=[{
+                "id": "edit", "name": "edit_file", "args": {"path": "a.txt", "old": "a", "new": "b"},
+            }]),
+            ToolMessage(content=content, status=status, tool_call_id="edit"),
+        ], None)
+        block, = [b for row in rows for b in row["blocks"] if b["kind"] == "tool"]
+        assert ("diff" in block) is expected, content
+        assert "evidence" not in block
+
+
 def test_file_history_scopes_reused_ids_and_requires_matching_results():
     from langchain_core.messages import AIMessage, ToolMessage
 
