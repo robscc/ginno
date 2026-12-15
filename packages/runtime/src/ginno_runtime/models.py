@@ -823,7 +823,13 @@ def build_model(
             # simultaneously」。cfg["thinking_param_style"]="reasoning_effort"
             # 时改走 effort 直传，不发 thinking 块参数。
             if str(cfg.get("thinking_param_style") or "") == "reasoning_effort":
-                chat_kwargs["reasoning_effort"] = "minimal" if effort == "off" else effort
+                # LangChain aliases the constructor kwarg to output_config.effort.
+                # Only gateways explicitly requesting this wire format bypass it.
+                options = chat_kwargs.setdefault("model_kwargs", {})
+                options["extra_body"] = {
+                    **(options.get("extra_body") or {}),
+                    "reasoning_effort": "minimal" if effort == "off" else effort,
+                }
             elif effort == "off":
                 # 显式关(网关可能默认开);多数 Claude 模型等价于不传。
                 chat_kwargs["thinking"] = {"type": "disabled"}
@@ -899,9 +905,8 @@ def build_model(
     )
     if max_tokens:  # None(0=不传)不传——openai 协议不强制,端点自决
         chat_kw["max_tokens"] = max_tokens
-    if codex:
-        # LangChain otherwise reroutes select model names (e.g. gpt-6 + tools).
-        chat_kw["use_responses_api"] = False
+    # Honor the configured Chat Completions protocol even for untagged GPT-6 + tools.
+    chat_kw["use_responses_api"] = False
     # OpenAI-compatible gateway switches, forwarded verbatim into the request
     # body via `extra_body` (langchain-openai passes it through untouched):
     # - `enable_search` (None = follow the provider config) lets gateways such

@@ -15,16 +15,16 @@ const binding = { provider: "p", model: "full/id" };
 const base = { id: "s", ...binding, thinking_effort: "high" } as SessionMeta;
 const persistent = { ...base, thinking_effort: "auto", reasoning_mode: "persistent" } as const;
 const config = {
-  enabled: true, default_model: binding.model,
+  enabled: true, protocol: "openai-responses", default_model: binding.model,
   model_thinking_efforts: { "full/id": ["low", "high", "ultra"], small: ["low", "high"] },
   model_reasoning_modes: { "full/id": ["standard", "persistent"] },
-  model_tags: { "full/id": { tag: "codex" } },
+  model_tags: { "full/id": { tag: "codex" }, small: { tag: "codex" } },
   model_service_tiers: { "full/id": ["follow", "priority"] },
 };
-function setup(session: SessionMeta | null = base, target: string | null = null) {
+function setup(session: SessionMeta | null = base, target: string | null = null, overrides: object = {}) {
   const applySessionPatch = vi.fn();
   const setSessionError = vi.fn();
-  const g = { providers: { p: config, q: config }, agents: [], defaultProvider: "p", applySessionPatch };
+  const g = { providers: { p: { ...config, ...overrides }, q: config }, agents: [], defaultProvider: "p", applySessionPatch };
   let picker!: ReturnType<typeof useModelPick>;
   let store!: ReturnType<typeof useSessions>;
   function Harness() {
@@ -47,6 +47,21 @@ describe("composer model settings", () => {
       expect(picker.persistentAvailable).toBe(false);
       await picker.pickThinking("persistent");
     }
+    expect(patchSession).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale derived capabilities after tag removal or protocol changes", async () => {
+    for (const session of [null, persistent]) {
+      for (const overrides of [{ model_tags: {} }, { protocol: "anthropic" }, { protocol: "openai-compatible" }]) {
+        const { picker } = setup(session, null, overrides);
+        expect(picker.persistentAvailable).toBe(false);
+        expect(picker.persistent).toBe(false);
+        if (overrides.protocol !== "openai-compatible") expect(picker.serviceTiers).toEqual([]);
+        if (overrides.model_tags) expect(picker.effortLevels).toBeUndefined();
+        await picker.pickThinking("persistent");
+      }
+    }
+    expect(setup(base, null, { model_tags: {}, thinking_mode: "none" }).picker.effortLevels).toEqual([]);
     expect(patchSession).not.toHaveBeenCalled();
   });
 

@@ -7,13 +7,14 @@ const luna = "codex/gpt-6.2-luna";
 const alias = "codex/new-route";
 const tagged: ProviderConfig = {
   enabled: true, protocol: "openai-responses", api_key: "k", base_url: "https://example.test",
+  model_tags: { [sol]: { tag: "codex" }, [luna]: { tag: "codex" }, [alias]: { tag: "codex" } },
   model_thinking_efforts: {
     [sol]: ["low", "medium", "high", "xhigh", "max", "ultra"],
     [luna]: ["low", "medium", "high", "xhigh", "max"],
     [alias]: [],
   },
 };
-const plain: ProviderConfig = { ...tagged, model_thinking_efforts: {} };
+const plain: ProviderConfig = { ...tagged, model_tags: {} };
 const solLevels = modelEffortLevels(tagged, sol);
 const lunaLevels = modelEffortLevels(tagged, luna);
 const unknownLevels = modelEffortLevels(tagged, alias);

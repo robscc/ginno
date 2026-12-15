@@ -137,13 +137,14 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
   const localChat = session
     ? !session.remote_peer && !session.sync_readonly && !session.channel && (!session.type || session.type === "main" || session.type === "quick")
     : !remoteTarget;
-  const serviceTiers = localChat && config?.enabled && config.model_tags?.[model]?.tag === "codex"
+  const localCodex = localChat && config?.enabled && config.model_tags?.[model]?.tag === "codex";
+  const serviceTiers = localCodex && ["openai", "openai-compatible", "openai-responses"].includes(config.protocol)
     ? config.model_service_tiers?.[model] ?? [] : [];
   const savedTier = session ? session.service_tier : homeChoice?.service_tier;
   const serviceTier = savedTier && serviceTiers.includes(savedTier) ? savedTier : "follow";
   const levels = modelEffortLevels(config, model);
   const modes = config?.model_reasoning_modes?.[model];
-  const persistentAvailable = !!(localChat && config?.enabled && model && Array.isArray(modes) && modes.includes("persistent"));
+  const persistentAvailable = !!(localCodex && config.protocol === "openai-responses" && model && Array.isArray(modes) && modes.includes("persistent"));
   const persistent = persistentAvailable && (session ?? homeChoice)?.reasoning_mode === "persistent";
   const homeModel = homeChoice && !remoteTarget ? {
     ...homeChoice,
