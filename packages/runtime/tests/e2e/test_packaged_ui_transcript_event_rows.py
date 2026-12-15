@@ -2397,3 +2397,35 @@ def test_turn_totals_live_and_final(app):
     button.click()
     for text in ["未缓存输入 262,667", "缓存命中 99.71%", "上下文 568,077", "其中推理 6,117"]:
         expect(stats).to_contain_text(text)
+
+
+def test_document_urls_open_externally_without_file_registration(app):
+    page, port, sid = app
+    capture_socket(page)
+    opened, paths = [], []
+
+    def record(target):
+        def intercept(route):
+            target.append(route.request.post_data_json)
+            route.fulfill(json={"ok": True})
+        return intercept
+
+    page.route("**/api/open-external", record(opened))
+    page.route("**/api/files/ensure-registered", record(paths))
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    turn = "web-ref"
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    send_frame(page, sid, "token.delta", turn_id=turn, content="References")
+    for kind in ("doc", "file", "link"):
+        url = f"https://docs.example.org/{kind}?view=1#section"
+        name = f"Open {kind} reference"
+        send_frame(page, sid, "ref.emit", turn_id=turn, kind=kind, name=name, ref_id=url, remote=kind == "file")
+        with page.expect_response("**/api/open-external", timeout=5000):
+            page.get_by_role("button", name=name, exact=True).click()
+        assert opened[-1] == {"url": url}
+    assert not paths
+    send_frame(page, sid, "ref.emit", turn_id=turn, kind="doc", name="Local note", ref_id="notes.md")
+    with page.expect_response("**/api/files/ensure-registered", timeout=5000):
+        page.get_by_role("button", name="Local note", exact=True).click()
+    assert paths[-1]["path"] == "notes.md"
