@@ -7,6 +7,7 @@ versions.
 
 ## [Unreleased]
 
+- 移除 Magpie 子代理标签插件（`integrations/magpie/ginno-subagent-label`）。它靠 `ctx.agent === "ginno"` 判断请求归属，但 Magpie 主线至今没有 Ginno 的客户端条目，`ctx.agent` 从不等于 `"ginno"`，钩子在第一行就返回——插件装着也不起作用。要让 Magpie 认出 Ginno 的请求并显示图标，需要上游允许插件声明客户端身份。 Ginno 对外仍发送 `ginno/<版本>` 的 User-Agent，无需改动。
 - 修复首页问候语导致的水合错误：静态导出预渲染的是构建那一刻的分时段问候，浏览器在另一个时段打开时文本不一致，React 报 #425/#418 并整页改为客户端渲染（CI 的界面回归在构建与运行跨 6/12/18 点时整批误红）。现在首帧是与时钟无关的一句，挂载后再换成分时段问候。
 - 场景库接口小修：拿不到来源克隆时，「本机没有 git」单独报 `GIT_UNAVAILABLE`，其余原因统一为 `SOURCE_UNREACHABLE`（此前与 `SOURCE_UNREADABLE` 混用）；预览与安装在拿不到克隆时先报原因、不再误报「没有这个场景」；画廊条目补上安装时间。
 - 场景库安装（服务端）：今日会话的动画场景可以从公开的画廊仓库安装、更新、卸载——`GET /api/scenes/gallery` 浏览（可选索引，无索引时遍历 `plugins/<id>/`），`POST /api/scenes/installations` 走获取、校验、落盘三个阶段，`DELETE /api/scenes/<id>` 卸载。安装只搬运两个文件、不执行插件代码；取码沿用代聊插件那套仅 HTTPS、不带凭据的 `git` 调用，落盘前用扫描器同一套规则校验并比对索引摘要，暂存后原子替换，更新失败自动放回旧目录；手工安装的目录不被覆盖，需显式接管。弹窗入口与设置页随后续提交加入。
