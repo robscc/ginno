@@ -129,6 +129,18 @@ async def test_owned_close_carries_dispatch_evidence(extension):
     assert invoke.await_count == 2
 
 
+async def test_close_timeout_is_reported_once_and_isolates_tab(extension):
+    _, invoke = extension
+    await browser._dispatch("browser_tabs_create", {}, owner="a")
+    invoke.side_effect = TimeoutError("private details")
+    result, receipt = await browser._dispatch("browser_tabs_close", {"tabId": 7}, owner="a")
+    assert receipt.code == "TIMEOUT" and receipt.dispatched is None
+    assert "private details" not in result
+    assert held.resources("a")[0].state == "quarantined"
+    assert (await browser._dispatch("browser_tabs_close", {"tabId": 7}, owner="a"))[1].code == "REJECTED"
+    assert invoke.await_count == 2  # One create, one close, no automatic retry.
+
+
 async def test_tab_quarantine_retry_no_fallback(extension):
     _, invoke = extension
     await browser._dispatch("browser_tabs_create", {}, owner="a")

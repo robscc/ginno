@@ -60,7 +60,7 @@ async def close_owned(owner: str | None, key: str) -> str:
     if not lease or lease.row.session_id != owner or lease.row.state != "held":
         raise RelayRejected("只能关闭本会话创建且未被接管的标签。请检查会话资源列表。")
     try:
-        row = await lease.release("release")
+        row = await lease.release("release", report_timeout=True)
     except Conflict as exc:
         raise RelayRejected(str(exc)) from None
     if row.state != "released":
