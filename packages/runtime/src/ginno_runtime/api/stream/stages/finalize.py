@@ -230,10 +230,11 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             "context_tokens": ctx._turn_usage.get("last_input_tokens", 0),
             "calls": int(ctx._turn_usage.get("calls", 0)),
             "cache_read_tokens": ctx._turn_usage["cache_read_tokens"],
-            "cache_creation_tokens": ctx._turn_usage["cache_creation_tokens"],
             "reasoning_tokens": ctx._turn_usage["reasoning_tokens"],
             "ts": int(eng.time.time()),
         }
+        if ctx._turn_usage.get("cache_creation_tokens"):
+            _tm["cache_creation_tokens"] = ctx._turn_usage["cache_creation_tokens"]
         if _sources:
             _tm["sources"] = _sources
         _tf = eng.paths.session_files_dir(ctx.slug, ctx.session_id) / "turns.jsonl"
