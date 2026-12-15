@@ -76,7 +76,7 @@ def save_messages(sid, messages):
 def test_file_reference_shows_open_failure_and_can_retry(app, missing, disconnected, tmp_path):
     page, port, sid = app
     path = tmp_path.resolve() / "previously-attached-report.md"
-    name = "Preview fixture report"
+    name = "Preview fixture report.md"
     save_messages(sid, [
         HumanMessage(id="file-reference-request", content="Please attach the report"),
         AIMessage(id="file-reference-response", content="Here is the report.", tool_calls=[{
@@ -92,6 +92,10 @@ def test_file_reference_shows_open_failure_and_can_retry(app, missing, disconnec
             if req.url.endswith("/api/files/ensure-registered") else None)
     open_session(page, port, sid)
     chip = page.get_by_role("button", name=name, exact=True)
+    icon = chip.locator('img[src*="/markdown."]')
+    expect(icon).to_be_visible()
+    icon.evaluate("img => img.decode()")
+    assert icon.evaluate("img => img.naturalWidth > 0")
     with page.expect_response(lambda res: res.url.endswith("/api/files/ensure-registered")) as rejected:
         chip.press("Enter")
     assert rejected.value.json()["ok"] is False

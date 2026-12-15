@@ -41,7 +41,7 @@ import icon_zip from "@/assets/fileicons/zip.svg";
  */
 
 /** basename → 经 import 打包的资源 URL（next 静态资产管线）。 */
-const ICON_SRC: Record<string, string> = {
+const ICON_SRC: Record<string, string | { src: string }> = {
   audio: icon_audio,
   css: icon_css,
   drawio: icon_drawio,
@@ -70,6 +70,24 @@ const ICON_SRC: Record<string, string> = {
 
 /** ext → icon basename（vscode-icons 映射） */
 const EXT_ICON: Record<string, string> = {
+  png: "image",
+  jpg: "image",
+  jpeg: "image",
+  gif: "image",
+  webp: "image",
+  avif: "image",
+  bmp: "image",
+  heic: "image",
+  mp3: "audio",
+  wav: "audio",
+  flac: "audio",
+  m4a: "audio",
+  ogg: "audio",
+  mp4: "video",
+  mov: "video",
+  webm: "video",
+  mkv: "video",
+  avi: "video",
   md: "markdown",
   markdown: "markdown",
   txt: "text",
@@ -124,6 +142,8 @@ const KIND_ICON: Record<string, string> = {
   data: "json",
   text: "text",
   image: "image",
+  audio: "audio",
+  video: "video",
   html: "html",
   drawio: "drawio",
 };
@@ -136,7 +156,9 @@ export function fileIconSrc(
     ? (name ?? "").split(".").pop()!.toLowerCase()
     : "";
   const base = EXT_ICON[ext] ?? KIND_ICON[kind ?? ""] ?? "";
-  return base ? (ICON_SRC[base] ?? null) : null;
+  // Next static imports carry metadata. Vite returns the URL directly.
+  const asset = ICON_SRC[base];
+  return typeof asset === "string" ? asset : asset?.src ?? null;
 }
 
 export function FileTypeIcon({
