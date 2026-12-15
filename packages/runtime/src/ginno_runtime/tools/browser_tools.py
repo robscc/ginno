@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +24,10 @@ from langchain_core.tools import tool
 
 from ..browser.cdp import CDPError
 from ..browser.config import load_browser_config
-from ..browser.executor import get_profile_backend
-from ..browser.relay import RelayError, invoke_tool, relay_state
+from ..browser.executor import get_profile_backend, single_run_js
+from ..browser.relay import RelayError, RelayRejected, invoke_tool, relay_state
 from ..lang import t
+from .action_evidence import DISPATCHED, MISMATCH, REJECTED, TIMEOUT, UNKNOWN
 
 BROWSER_TOOL_NAMES = (
     "browser_computer", "browser_read_page", "browser_find",
@@ -96,7 +98,44 @@ def _shot_blocks(data_b64: str, note: str) -> Any:
     ]
 
 
+def browser_mutates(name: str, args: dict) -> bool:
+    """Conservative dispatch policy. This does not grant permission."""
+    if name == "browser_computer":
+        return args.get("action") not in ("screenshot", "zoom", "wait")
+    if name in ("browser_console", "browser_network"):
+        return bool(args.get("clear"))
+    return name not in ("browser_read_page", "browser_find", "browser_page_text", "browser_tabs_context")
+
+
+def _action_tool(fn):
+    @wraps(fn)
+    async def receipt(*args, **kwargs):
+        result = await fn(*args, **kwargs)
+        if isinstance(result, tuple):
+            return result
+        # Early validation / domain guard exits. Gateway action results are tuples.
+        if browser_mutates(fn.__name__, kwargs):
+            return result, REJECTED
+        return result, None
+
+    return tool(response_format="content_and_artifact")(receipt)
+
+
 async def _dispatch(tool_name: str, args: dict, slow: bool = False) -> Any:
+    if not browser_mutates(tool_name, args):
+        return await _route(tool_name, args, slow, mutation=False)
+    try:
+        return await _route(tool_name, args, slow, mutation=True)
+    except RelayRejected as exc:
+        return _err(tool_name, exc), REJECTED
+    except Exception as exc:
+        evidence = TIMEOUT if isinstance(exc, TimeoutError) else UNKNOWN
+        note = t("Outcome unknown. Inspect before acting. Do not replay.",
+                 "结果不确定，请重新观测，禁止自动重放。")
+        return f"{_err(tool_name, exc)} {note}", evidence
+
+
+async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool) -> Any:
     """Gateway: relay if the extension is connected, else the profile backend."""
     global _stop_requested
     cfg = load_browser_config()
@@ -104,14 +143,27 @@ async def _dispatch(tool_name: str, args: dict, slow: bool = False) -> Any:
     if reg_state.connected:
         try:
             _stop_requested = False
-            res = await invoke_tool(tool_name, args, slow=slow)
-            return _ext_result_to_content(res)
+            command = {**args, "text": single_run_js(args["text"])} if tool_name == "browser_js" else args
+            res = await invoke_tool(tool_name, command, slow=slow)
+            content = _ext_result_to_content(res)
+            if not mutation:
+                return content
+            if res.get("isError") or not res.get("content"):
+                return content or "[error] Empty extension response", UNKNOWN.with_foreground(res)
+            return content, DISPATCHED.with_foreground(res)
         except RelayError as e:
-            if not _looks_recoverable(e):
+            if mutation or not _looks_recoverable(e):
                 raise
     # B 轨 fallback
     if cfg.fallback_profile_mode == "off":
-        raise RelayError(_fallback_note(cfg))
+        raise RelayRejected(_fallback_note(cfg))
+    try:
+        if tool_name == "browser_file_upload":
+            _validate_upload_paths(args.get("paths") or [])
+        if tool_name == "browser_navigate" and args.get("url") not in ("back", "forward"):
+            _normalize_url((args.get("url") or "").strip())
+    except (CDPError, ValueError, OSError) as exc:
+        return _err(tool_name, exc), REJECTED
     if cfg.fallback_profile_mode == "ask":
         # 「提示一次」(设计 §3):首降提示,经事件通道出 toast;工具照常执行
         # —— 不阻塞 agent,用户知情后可在连接器页改 off/auto。
@@ -131,7 +183,9 @@ async def _dispatch(tool_name: str, args: dict, slow: bool = False) -> Any:
         _report_profile("error", t("B-track execution failed", "B 轨执行失败"))
         raise
     _report_profile("connected", t("Running", "运行中"))
-    return out
+    if not mutation or isinstance(out, tuple):
+        return out
+    return out, DISPATCHED
 
 
 def _emit_event(type_: str, data: dict) -> None:
@@ -237,10 +291,14 @@ async def _profile_run(b, name: str, a: dict) -> Any:
         if action == "type":
             r = await b.type_text(tid, a.get("text", ""),
                                   stop_check=lambda: _stop_requested)
+            if r["typed"] != len(a.get("text", "")):
+                raise CDPError("Typing interrupted")
             return f"Typed {r['typed']} characters"
         if action == "key":
             r = await b.press_key(tid, a.get("text", ""), a.get("repeat", 1),
                                   stop_check=lambda: _stop_requested)
+            if r["repeat"] != a.get("repeat", 1):
+                raise CDPError("Key sequence interrupted")
             extra = f" ({r['repeat']}x)" if r["repeat"] > 1 else ""
             return f"Pressed key: {r['pressed']}" + extra
         if action == "scroll":
@@ -301,7 +359,7 @@ async def _profile_run(b, name: str, a: dict) -> Any:
                 "(unsaved changes were kept under the default policy). To "
                 "discard them, retry with force=true.",
                 "[error] 页面的 beforeunload 处理器拦下了导航(有未保存的更改,"
-                "已按默认策略保留)。确认要丢弃更改请带 force=true 重试。")
+                "已按默认策略保留)。确认要丢弃更改请带 force=true 重试。"), MISMATCH
         redir = "" if r["url"] == url else f" (redirected from {url})"
         return (f"Navigated to: {r['url']}{redir}\nTitle: {r['title']}\n"
                 f"Duration: {r['durationS']}s")
@@ -348,7 +406,6 @@ async def _profile_run(b, name: str, a: dict) -> Any:
         return f"Network requests ({len(rows)}{suffix}):\n\n" + "\n".join(lines)
     if name == "browser_file_upload":
         paths = a.get("paths") or []
-        _validate_upload_paths(paths)
         out = await b.file_upload(tid, a.get("ref", ""), paths,
                                   trigger_ref=a.get("triggerRef"))
         files = ", ".join(f"{f['name']} ({f['size']}B)" for f in out.get("files", []))
@@ -474,7 +531,7 @@ def build_browser_tools(session_id: str | None = None,
     _validate_upload_paths._workspace = workspace
     _validate_upload_paths._ctx_dirs = context_dirs
 
-    @tool
+    @_action_tool
     async def browser_computer(
         action: str,
         tabId: int,
@@ -611,7 +668,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_find", e)
 
-    @tool
+    @_action_tool
     async def browser_form_input(ref: str, value: Any, tabId: int) -> str:
         """Set a form field's value by element ref (from browser_read_page /
         browser_find). checkbox → boolean; select → option value or visible
@@ -628,7 +685,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_form_input", e)
 
-    @tool
+    @_action_tool
     async def browser_navigate(url: str, tabId: int,
                                force: bool = False) -> str:
         """Navigate a tab to an http(s) URL (bare domains get https://
@@ -657,7 +714,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_page_text", e)
 
-    @tool
+    @_action_tool
     async def browser_js(text: str, tabId: int) -> str:
         """Execute JavaScript in the page. No `return` statements — write the
         expression whose value you want (e.g. `window.location.href` or a
@@ -672,7 +729,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_js", e)
 
-    @tool
+    @_action_tool
     async def browser_console(
         tabId: int, pattern: str | None = None,
         onlyErrors: bool = False, clear: bool = False, limit: int = 100,
@@ -688,7 +745,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_console", e)
 
-    @tool
+    @_action_tool
     async def browser_network(
         tabId: int, urlPattern: str | None = None,
         clear: bool = False, limit: int = 100,
@@ -705,7 +762,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_network", e)
 
-    @tool
+    @_action_tool
     async def browser_file_upload(
         paths: list[str], tabId: int,
         ref: str | None = None, triggerRef: str | None = None,
@@ -730,7 +787,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_file_upload", e)
 
-    @tool
+    @_action_tool
     async def browser_resize_window(width: int, height: int, tabId: int) -> str:
         """Resize the browser window (400-7680 x 300-4320). Useful for
         responsive layouts or standardizing screenshot sizes."""
@@ -751,7 +808,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_context", e)
 
-    @tool
+    @_action_tool
     async def browser_tabs_create(url: str | None = None) -> str:
         """Open a new empty tab (or navigate it to `url`) in Ginno's browser
         tab group and return its tabId."""
@@ -762,7 +819,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_create", e)
 
-    @tool
+    @_action_tool
     async def browser_tabs_close(tabId: int) -> str:
         """Close a tab by tabId (only tabs Ginno opened/can drive)."""
         try:
@@ -770,7 +827,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_close", e)
 
-    @tool
+    @_action_tool
     async def browser_handoff(tabId: int, note: str = "") -> str:
         """Pause and hand the tab to the user for something only a human
         should do (login, captcha, payment confirmation). The UI shows a
@@ -788,16 +845,16 @@ def build_browser_tools(session_id: str | None = None,
                 "screenshot (browser_computer, action=screenshot) to see the "
                 "current page state, then continue.",
                 "用户已完成操作并交回控制权。用 browser_computer 的 "
-                "screenshot action 查看当前页面状态后继续。")
+                "screenshot action 查看当前页面状态后继续。"), DISPATCHED
         except TimeoutError:
             return t(
                 "[error] Timed out waiting for the takeover (5 minutes). The "
                 "user may be away; ask before retrying.",
-                "[error] 等待接管超时(5 分钟)。用户可能不在;请询问后再试。")
+                "[error] 等待接管超时(5 分钟)。用户可能不在;请询问后再试。"), TIMEOUT
         finally:
             _handoff_events.pop(key, None)
 
-    @tool
+    @_action_tool
     async def browser_stop() -> str:
         """Request the in-flight browser action to stop (interrupts typing /
         key-repeat loops at the next character). The user's Stop button does
@@ -810,7 +867,7 @@ def build_browser_tools(session_id: str | None = None,
         except Exception:  # noqa: BLE001
             pass
         return t("Stop requested for the in-flight browser action.",
-                 "已请求停止当前浏览器动作。")
+                 "已请求停止当前浏览器动作。"), DISPATCHED
 
     return [
         browser_computer, browser_read_page, browser_find,

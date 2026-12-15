@@ -11,6 +11,7 @@ import time
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
+from ..tools.action_evidence import ActionEvidence
 from .compact import compact_result
 from .contract import MAX_RESULT
 from .monty_worker import resolve_worker
@@ -283,6 +284,8 @@ class Cell:
             status = "failed"
         details = _native_details(name, value, error)
         if native is not None:
+            if isinstance(evidence := getattr(native, "evidence", None), ActionEvidence):
+                details["evidence"] = evidence.public()
             if getattr(native, "data_partial", False):
                 details["dataPartial"] = True
             if isinstance(diff := getattr(native, "diff", None), dict):

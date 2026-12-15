@@ -39,6 +39,10 @@ class CDPError(RuntimeError):
         self.code = code
 
 
+class CDPTimeout(CDPError, TimeoutError):
+    """No acknowledgement received before the CDP deadline."""
+
+
 class CDPConnection:
     """A single browser-level DevTools websocket with flat sessions."""
 
@@ -171,7 +175,7 @@ class CDPConnection:
             return await asyncio.wait_for(fut, timeout_s)
         except TimeoutError:
             self._pending.pop(mid, None)
-            raise CDPError(t(f"CDP command timed out: {method}",
+            raise CDPTimeout(t(f"CDP command timed out: {method}",
                              f"CDP 命令超时: {method}")) from None
 
     # ---- targets / sessions ----------------------------------------------

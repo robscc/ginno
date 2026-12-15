@@ -823,6 +823,7 @@ def _code_mode_header(data: object) -> dict | None:
 
 def _code_mode_child_details(data: dict) -> dict:
     from ..workflows.secret_redact import redact_text
+    from ..tools.action_evidence import public_evidence
 
     strings = ("innerCallId", "name", "status", "argsPreview", "outputPreview", "stdoutPreview", "stderrPreview")
     integers = ("sequence", "exitCode")
@@ -830,6 +831,8 @@ def _code_mode_child_details(data: dict) -> dict:
     child = {key: redact_text(data[key]) for key in strings if isinstance(data.get(key), str)}
     child.update({key: data[key] for key in integers if type(data.get(key)) is int})
     child.update({key: data[key] for key in booleans if isinstance(data.get(key), bool)})
+    if evidence := public_evidence(data.get("evidence")):
+        child["evidence"] = evidence
     if isinstance(diff := data.get("diff"), str):
         child["diff"] = redact_text(diff)
     elif isinstance(diff, dict):
@@ -926,7 +929,10 @@ def _messages_to_ui(
             pass
 
     code_mode_records = _history_code_mode(messages, project_slug, session_id)
+    from ..tools.action_evidence import message_evidence
+
     app_results = {}
+    receipts = {}
     for m in messages:
         if isinstance(m, ToolMessage):
             if _code_mode_header(m.additional_kwargs.get("ginno_code_mode")):
@@ -935,6 +941,8 @@ def _messages_to_ui(
             tool_id = m.tool_call_id
             if message_aliases is not None and m.id:
                 tool_message_ids[tool_id] = m.id
+            if evidence := message_evidence(m):
+                receipts[tool_id] = evidence
             raw_results[tool_id] = raw if isinstance(raw, str) else ""
             results[tool_id] = _tool_content_str(raw)
             if app := message_app_result(m):
@@ -1308,6 +1316,7 @@ def _messages_to_ui(
                         "kind": "tool", "id": tid, "name": nm, "content": res,
                         "pending": False, "argsPreview": _tool_args_preview(nm, args),
                         **({"failed": True} if tid in failed_tools else {}),
+                        **({"evidence": receipts[tid]} if tid in receipts else {}),
                         **({"backgroundTaskId": background_tools[tid]} if tid in background_tools else {}),
                         **({"mcpApp": app_results[tid]} if tid in app_results else {}),
                         **_replay_edit_diff(nm, args, project_slug, session_id),

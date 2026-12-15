@@ -157,6 +157,8 @@ def terminal(run) -> dict:
 
 
 def step_detail(run, step) -> dict:
+    from ..tools.action_evidence import REJECTED, UNKNOWN, public_evidence
+
     stored = json.loads(step["details"])
     fields = (
         "outputPreview",
@@ -168,6 +170,13 @@ def step_detail(run, step) -> dict:
         "stderrPreview",
     )
     public = {field: stored[field] for field in fields if field in stored}
+    if evidence := public_evidence(stored.get("evidence")):
+        public["evidence"] = evidence
+    elif step["name"] == "write_file" and step["status"] == "unknown":
+        # A host crash may leave no receipt. Never infer success from the current file.
+        public["evidence"] = UNKNOWN.public()
+    elif step["name"] == "write_file" and step["status"] == "denied":
+        public["evidence"] = REJECTED.public()
     if isinstance(diff := stored.get("diff"), dict):
         public["diff"] = {
             key: diff[key]

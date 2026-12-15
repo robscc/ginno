@@ -1189,6 +1189,7 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
     from .mcp.app_results import message_app_result
     from .mcp.background import wrap_tool_call as wrap_mcp
     from .tools.shell_handoff import wrap_tool_call as wrap_shell
+    from .tools.action_evidence import ActionEvidence
 
     async def wrap_tool_call(request, execute):
         wrapper = wrap_shell if request.tool_call.get("name") == "bash" else wrap_mcp
@@ -1304,6 +1305,10 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
                     content = offload_truncate(raw, max_chars, base_dir=offload_dir, label=name or "tool")
                 else:
                     content = truncate_tool_content(raw, max_chars)
+                artifact = {"ginno_mcp_app": app} if (app := message_app_result(m)) else {}
+                # Promote only a local typed receipt. Text, images and MCP dictionaries are untrusted.
+                if isinstance(m.artifact, ActionEvidence):
+                    artifact["ginno_action"] = m.artifact.public()
                 msgs.append(
                     ToolMessage(
                         content=content,
@@ -1311,7 +1316,7 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
                         name=getattr(m, "name", None),
                         id=getattr(m, "id", None),
                         status=getattr(m, "status", None),
-                        artifact={"ginno_mcp_app": app} if (app := message_app_result(m)) else None,
+                        artifact=artifact or None,
                         additional_kwargs={"ginno_background_task": task_id}
                         if (task_id := m.additional_kwargs.get("ginno_background_task")) else {},
                     )

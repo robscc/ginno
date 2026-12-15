@@ -46,6 +46,7 @@ from .. import paths
 from ..files.code_changes import encode_code_marker
 from ..lang import t
 from ..mcp.session import is_scoped_trust_path
+from .action_evidence import MISMATCH, REJECTED, UNKNOWN, UNVERIFIED, VERIFIED, ActionEvidence
 from .native_result import (
     NativeBudgetExpired,
     NativeToolResult,
@@ -206,6 +207,19 @@ def _atomic_write_text(p: Path, text: str) -> None:
         os.replace(tmp, p)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _verify_write(p: Path, expected: str) -> ActionEvidence:
+    """Compare bytes under the writer lock, bounding extra memory even for large files."""
+    try:
+        with p.open("rb") as stream:
+            for offset in range(0, len(expected), 65536):
+                chunk = expected[offset:offset + 65536].encode("utf-8")
+                if stream.read(len(chunk)) != chunk:
+                    return MISMATCH
+            return MISMATCH if stream.read(1) else VERIFIED
+    except OSError:
+        return UNVERIFIED
 
 
 def _code_marker(p: Path, op: str) -> str:
@@ -610,6 +624,9 @@ def _build_file_tools(
             value = value.rstrip("\n") + note
         return NativeToolResult(value, body + note + _observe(p), data_partial=partial, next_offset=next_offset)
 
+    def write_failure(message: str, evidence: ActionEvidence = REJECTED) -> NativeToolResult:
+        return NativeToolResult(None, message, error=message, uncertain=evidence is UNKNOWN, evidence=evidence)
+
     @native_tool
     def write_file(path: str, content: str) -> NativeToolResult:
         """Write text content to a file (overwrite). Relative paths resolve
@@ -626,12 +643,12 @@ def _build_file_tools(
                 p = p.resolve()
                 dispatch_guard(p, write=True)
             if _path_denied(p, base_dir, mount_roots, ws_root):
-                return native_failure(_deny_msg(path))
+                return write_failure(_deny_msg(path))
             if mount_access(p, mounts) == "ro":
-                return native_failure(_ro_write_msg(path))
+                return write_failure(_ro_write_msg(path))
             bytes_written = len(content.encode("utf-8"))
         except (OSError, RuntimeError, ValueError) as e:
-            return native_failure(f"[error] cannot write {path}: {type(e).__name__}: {e}")
+            return write_failure(f"[error] cannot write {path}: {type(e).__name__}: {e}")
         with _path_rw_lock(p).write_guard():
             check_native_guard()
             diff = _native_write_diff(p, path, content) if native_execution.get() is not None else None
@@ -641,48 +658,57 @@ def _build_file_tools(
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _atomic_write_text(p, content)
             except OSError as e:
-                return native_failure(f"[error] cannot write {p}: {type(e).__name__}: {e}")
+                return write_failure(f"[error] cannot write {p}: {type(e).__name__}: {e}", UNKNOWN)
+            evidence = _verify_write(p, content)
             marker = _code_marker(p, "write")
         # Effects consume the marker, while Python receives only the write receipt.
         display = f"wrote {len(content)} bytes to {p}" + marker + _observe(p)
-        return NativeToolResult({"path": path, "bytes_written": bytes_written}, display, diff=diff)
+        if evidence is MISMATCH:
+            return write_failure(f"[error] write verification failed: {p}" + marker, evidence)
+        if evidence is UNVERIFIED:
+            display += " (readback unavailable)"
+        return NativeToolResult({"path": path, "bytes_written": bytes_written}, display, diff=diff, evidence=evidence)
 
-    @tool
-    def edit_file(path: str, old: str, new: str) -> str:
+    @tool(response_format="content_and_artifact")
+    def edit_file(path: str, old: str, new: str) -> tuple[str, ActionEvidence]:
         """Replace a unique occurrence of `old` with `new` in a file."""
-        p = _ws(base_dir, path)
-        if dispatch_guard is not None:
-            try:
+        try:
+            p = _ws(base_dir, path)
+            if dispatch_guard is not None:
                 p = p.resolve()
                 dispatch_guard(p, write=True)
-            except (OSError, RuntimeError, ValueError) as exc:
-                return f"[error] {exc}"
+        except (OSError, RuntimeError, ValueError) as exc:
+            return f"[error] {exc}", REJECTED
         if _path_denied(p, base_dir, mount_roots, ws_root):
-            return _deny_msg(path)
+            return _deny_msg(path), REJECTED
         if mount_access(p, mounts) == "ro":
-            return _ro_write_msg(path)
+            return _ro_write_msg(path), REJECTED
         with _path_rw_lock(p).write_guard():
             try:
                 text = p.read_text(encoding="utf-8")
             except FileNotFoundError:
-                return f"[error] file not found: {path}"
-            except OSError as e:
-                return f"[error] cannot read {path}: {type(e).__name__}: {e}"
+                return f"[error] file not found: {path}", REJECTED
+            except (OSError, UnicodeError) as e:
+                return f"[error] cannot read {path}: {type(e).__name__}: {e}", REJECTED
             # find instead of count×2: one scan locates the match and checks
             # for a second one (huge files paid two full passes per edit).
             idx = text.find(old)
             if idx < 0:
-                return "[error] not found"
+                return "[error] not found", REJECTED
             if text.find(old, idx + len(old)) != -1:
-                return "[error] multiple matches"
+                return "[error] multiple matches", REJECTED
             try:
                 _baseline_snapshot(p, session_id)
-                _atomic_write_text(p, text[:idx] + new + text[idx + len(old):])
-            except OSError as e:
-                return f"[error] cannot write {path}: {type(e).__name__}: {e}"
-        # Same ``<!--ginno-code:-->`` trailer as write_file, with op="edit" so
-        # the panel can tell an in-place edit from a full overwrite.
-        return "ok" + _code_marker(p, "edit") + _observe(p)
+                updated = text[:idx] + new + text[idx + len(old):]
+                _atomic_write_text(p, updated)
+            except (OSError, UnicodeError) as e:
+                return f"[error] cannot write {path}: {type(e).__name__}: {e}", UNKNOWN
+            evidence = _verify_write(p, updated)
+            marker = _code_marker(p, "edit")
+        if evidence is MISMATCH:
+            return f"[error] edit verification failed: {p}" + marker, evidence
+        note = " (readback unavailable)" if evidence is UNVERIFIED else ""
+        return "ok" + note + marker + _observe(p), evidence
 
     return read_file, write_file, edit_file
 
