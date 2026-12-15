@@ -123,6 +123,17 @@ async def test_write_readback_and_native_contract(tmp_path, monkeypatch):
     mock.assert_called_once()
 
 
+def test_browser_guidance_only_after_lazy_binding(isolated_home):
+    from ginno_runtime.graph_prompts import build_stable_system
+
+    tools = [SimpleNamespace(name="write_file"), SimpleNamespace(name="browser_computer")]
+    writer = build_stable_system(None, "default", tools)
+    assert "never replay uncertain actions" in writer
+    assert "restore without focus" not in writer
+    browser = build_stable_system(None, "default", tools, extra_allow=["browser_*"])
+    assert "restore without focus" in browser and "observe again after release" in browser
+
+
 def test_strict_public_projection():
     data = {**VERIFIED.public(), "secret": "private", "foregroundChanged": 1}
     assert _code_mode_child_details({"evidence": data}) == {"evidence": VERIFIED.public()}
