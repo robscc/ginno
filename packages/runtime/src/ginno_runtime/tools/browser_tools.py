@@ -22,6 +22,7 @@ from typing import Any
 
 from langchain_core.tools import tool
 
+from ..browser import owned_tabs
 from ..browser.cdp import CDPError
 from ..browser.config import load_browser_config
 from ..browser.executor import get_profile_backend, single_run_js
@@ -121,11 +122,11 @@ def _action_tool(fn):
     return tool(response_format="content_and_artifact")(receipt)
 
 
-async def _dispatch(tool_name: str, args: dict, slow: bool = False) -> Any:
+async def _dispatch(tool_name: str, args: dict, slow: bool = False, *, owner: str | None = None) -> Any:
     if not browser_mutates(tool_name, args):
         return await _route(tool_name, args, slow, mutation=False)
     try:
-        return await _route(tool_name, args, slow, mutation=True)
+        return await _route(tool_name, args, slow, mutation=True, owner=owner)
     except RelayRejected as exc:
         return _err(tool_name, exc), REJECTED
     except Exception as exc:
@@ -135,12 +136,18 @@ async def _dispatch(tool_name: str, args: dict, slow: bool = False) -> Any:
         return f"{_err(tool_name, exc)} {note}", evidence
 
 
-async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool) -> Any:
+async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owner: str | None = None) -> Any:
     """Gateway: relay if the extension is connected, else the profile backend."""
     global _stop_requested
     cfg = load_browser_config()
     reg_state = relay_state()
+    tid = args.get("tabId")
+    if tool_name == "browser_tabs_close":
+        backend_name = "extension" if reg_state.connected else "profile"
+        return await owned_tabs.close_owned(owner, f"{backend_name}:{tid}"), DISPATCHED
     if reg_state.connected:
+        owned_tabs.check(f"extension:{tid}")
+        ws = reg_state.ws
         try:
             _stop_requested = False
             command = {**args, "text": single_run_js(args["text"])} if tool_name == "browser_js" else args
@@ -150,6 +157,8 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool) -> A
                 return content
             if res.get("isError") or not res.get("content"):
                 return content or "[error] Empty extension response", UNKNOWN.with_foreground(res)
+            if tool_name == "browser_tabs_create":
+                owned_tabs.created(owner, content, relay=reg_state, ws=ws, invoke=invoke_tool)
             return content, DISPATCHED.with_foreground(res)
         except RelayError as e:
             if mutation or not _looks_recoverable(e):
@@ -174,10 +183,13 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool) -> A
                 "instance (change this in Connectors settings)",
                 "未安装扩展,已使用 Ginno 自带浏览器实例(可在 连接器 设置更改)"),
         })
+    owned_tabs.check(f"profile:{tid}")
     backend = get_profile_backend()
     backend.cfg = cfg
     try:
         out = await _profile_run(backend, tool_name, args)
+        if tool_name == "browser_tabs_create":
+            owned_tabs.created(owner, out, profile=backend)
     except Exception:
         # 状态上抛给连接器卡片,但异常继续走 never-raise 之外的真实路径
         _report_profile("error", t("B-track execution failed", "B 轨执行失败"))
@@ -429,9 +441,6 @@ async def _profile_run(b, name: str, a: dict) -> Any:
     if name == "browser_tabs_create":
         r = await b.new_tab(a.get("url") or "about:blank")
         return f'Created tab tabId={r["tabId"]}'
-    if name == "browser_tabs_close":
-        await b.close_tab(int(a.get("tabId", 0)))
-        return f"Closed tab {a.get('tabId')}"
     raise CDPError(t(f"Unimplemented browser tool: {name}", f"未实现的浏览器工具: {name}"))
 
 
@@ -815,15 +824,15 @@ def build_browser_tools(session_id: str | None = None,
         try:
             return await _dispatch(
                 "browser_tabs_create",
-                {"url": url} if url else {})
+                {"url": url} if url else {}, owner=session_id)
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_create", e)
 
     @_action_tool
     async def browser_tabs_close(tabId: int) -> str:
-        """Close a tab by tabId (only tabs Ginno opened/can drive)."""
+        """Close a tab created by this session, unless handed to the user."""
         try:
-            return await _dispatch("browser_tabs_close", {"tabId": tabId})
+            return await _dispatch("browser_tabs_close", {"tabId": tabId}, owner=session_id)
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_close", e)
 
@@ -834,6 +843,11 @@ def build_browser_tools(session_id: str | None = None,
         takeover card; this call WAITS (up to 5 min) until the user releases
         it. Use when a page asks for credentials/OTP or a sensitive
         confirmation — never type passwords yourself."""
+        try:
+            backend_name = "extension" if relay_state().connected else "profile"
+            owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
+        except RelayError as e:
+            return _err("browser_handoff", e)
         key = str(tabId)
         ev = asyncio.Event()
         _handoff_events[key] = ev

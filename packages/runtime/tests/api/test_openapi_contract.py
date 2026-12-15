@@ -279,7 +279,8 @@ def test_sessions_openapi_contract_snapshot() -> None:
     )
     # 2026-12-04:POST /linked + DELETE /linked/{target}(手动挂载)下线,
     # 新增 POST /subscriptions(主动订阅)→ 34 → 33。
-    assert meta["endpoints"] == 33, f"sessions 端点数漂移: {meta['endpoints']}"
+    # 会话资源查询与单项释放 → 35。
+    assert meta["endpoints"] == 35, f"sessions 端点数漂移: {meta['endpoints']}"
     _assert_snapshot("sessions", contract, meta)
 
 

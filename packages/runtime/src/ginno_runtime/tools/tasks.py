@@ -207,7 +207,10 @@ def build_task_tools(
         origin session automatically."""
         reg = get_registry()
         try:
+            reg.check_session_control(task_id, session_id)
             rec = reg.stop(task_id)
+        except ValueError as exc:
+            return f"[error] {exc}"
         except KeyError:
             return f"[error] unknown task: {task_id}"
         if rec.get("status") != "running":
@@ -223,6 +226,7 @@ def build_task_tools(
         the log afterwards."""
         reg = get_registry()
         try:
+            reg.check_session_control(task_id, session_id)
             reg.remove(task_id)
         except ValueError as exc:
             return f"[error] {exc}"
