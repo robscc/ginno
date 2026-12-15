@@ -113,6 +113,7 @@ async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
                     },
                     input_state=None,
                     command=None,
+                    prior_stats=(ctx._mods_t0, ctx._turn_usage),
                 )
     # Transient provider/network failure (SSL drop, connection error,
     # 429/5xx, stall watchdog): auto-retry from the latest checkpoint with
@@ -194,6 +195,7 @@ async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
                         _retry_conf,
                         input_state=None if _has_ckpt else ctx.input_state,
                         command=None,
+                        prior_stats=(ctx._mods_t0, ctx._turn_usage),
                     )
     eng._log.exception(
         "turn_error session=%s turn=%s", ctx.session_id, ctx.turn_id

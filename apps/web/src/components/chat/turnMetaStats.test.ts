@@ -1,6 +1,6 @@
 // turn 右下角 token 小字的换算：主指标 = 回合末上下文，累计/缓存进明细。
 import { describe, expect, it } from "vitest";
-import { endMetaPatch, turnMetaStats, usagePatch } from "./turnMetaStats";
+import { endMetaPatch, turnDuration, turnMetaStats, usagePatch } from "./turnMetaStats";
 import type { Block } from "./blocks/types";
 
 type Meta = Extract<Block, { kind: "turn_meta" }>;
@@ -78,17 +78,26 @@ describe("turnMetaStats（显示换算）", () => {
       totalInput: 1_070_598,
       calls: 5,
       cacheRead: 985_600,
-      cachePct: 92,
+      cachePct: 92.06,
       fresh: 1_070_598 - 985_600,
       output: 3_657,
       reasoningPct: 24,
     });
   });
 
-  it("缓存写入计入「已处理」之外：新增 = 累计 − 命中 − 写入，且不为负", () => {
-    const s = turnMetaStats({ ...reported, cacheCreationTokens: 50 } as Meta);
-    expect(s.fresh).toBe(1_070_598 - 985_600 - 50);
-    expect(turnMetaStats({ ...reported, cacheCreationTokens: 10_000_000 } as Meta).fresh).toBe(0);
+  it("首次写入仍属于未命中，缺失或无效缓存不推算", () => {
+    expect(turnMetaStats({ ...reported, cacheCreationTokens: 50 }).fresh).toBe(84_998);
+    expect(turnMetaStats({ ...reported, cacheReadTokens: undefined }).fresh).toBeUndefined();
+    expect(turnMetaStats({ ...reported, cacheReadTokens: 10_000_000 }).fresh).toBeUndefined();
+  });
+
+  it("跨小时、多调用和高命中率", () => {
+    expect(turnDuration(4754)).toBe("1h19m14s");
+    expect(turnDuration(60)).toBe("1m0s");
+    expect(turnDuration(3.4)).toBe("3.4s");
+    const stats = turnMetaStats(endMetaPatch({ input_tokens: 89846575, cache_read_tokens: 89583908,
+      context_tokens: 568077, calls: 201, output_tokens: 100504, reasoning_tokens: 6117 }));
+    expect(stats).toMatchObject({ fresh: 262667, cachePct: 99.71, context: 568077, calls: 201 });
   });
 
   it("无推理时不给推理占比；缓存明细只在有调用次数时给出", () => {

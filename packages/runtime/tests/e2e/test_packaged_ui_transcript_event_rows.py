@@ -2368,3 +2368,32 @@ def test_unregistered_command_is_registered_only_after_confirmation(app):
     expect(page.get_by_test_id(f"bg-task-{task_id}")).to_be_visible()
     assert authorizations == [([turn_id], {"command": command})]
     assert transfers == [[turn_id]]
+
+
+@pytest.mark.parametrize("app", ["zh-CN"], indirect=True)
+def test_turn_totals_live_and_final(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    turn = "usage-fixture"
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    send_frame(page, sid, "token.delta", turn_id=turn, content="Usage test")
+    # Synthetic calls matching a high-cache turn. The last input is the context size.
+    first = {"input_tokens": 446_393, "cache_read_tokens": 445_080, "output_tokens": 500, "reasoning_tokens": 30}
+    last = {"input_tokens": 568_077, "cache_read_tokens": 567_908, "output_tokens": 504,
+            "reasoning_tokens": 117}
+    calls = [first] * 199 + [{**first, "input_tokens": 446_291}, last]
+    send_frames(page, sid, *({"event": "usage", "turn_id": turn, "turn": usage} for usage in calls))
+    stats = page.get_by_test_id("turn-stats")
+    button = stats.get_by_role("button")
+    for text in ["↑263k", "↓101k", "⚡201次"]:
+        expect(button).to_contain_text(text)
+    send_frame(page, sid, "message.end", turn_id=turn, meta={
+        "elapsed_s": 4754, "calls": 201, "context_tokens": 568_077, "input_tokens": 89_846_575,
+        "cache_read_tokens": 89_583_908, "output_tokens": 100_504, "reasoning_tokens": 6117,
+    })
+    expect(button).to_contain_text("1h19m14s")
+    button.click()
+    for text in ["未缓存输入 262,667", "缓存命中 99.71%", "上下文 568,077", "其中推理 6,117"]:
+        expect(stats).to_contain_text(text)

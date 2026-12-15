@@ -1,10 +1,5 @@
-// turn 右下角 token 小字的换算（纯函数，无 React）。
-//
-// 语义（2026-12-12）：`inputTokens` 是本回合各次模型调用完整提示词的累计——
-// 上下文 × 调用次数，一个 21 万上下文调 30 次的回合会显示 600 多万。主指标
-// 改为 `contextTokens`：回合末（最近一次调用）的上下文大小。累计值与缓存
-// 命中进点开后的明细。老 sidecar / 老 turns.jsonl 没有 contextTokens，
-// 按「只有累计值」显示（legacyOnly），不冒充上下文。
+// ↑ 本回合未命中缓存的累计输入。末次请求的上下文仅在明细中展示。
+
 
 export type TurnMetaTokens = {
   inputTokens?: number;
@@ -21,7 +16,7 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 /** usage 事件（一次模型调用）叠加到当前 turn-meta 上的补丁。 */
 export function usagePatch(
   cur: TurnMetaTokens | undefined,
-  t: Partial<Record<"input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens", unknown>>,
+  t: Partial<Record<"input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens" | "reasoning_tokens", unknown>>,
 ): TurnMetaTokens {
   const input = num(t.input_tokens);
   return {
@@ -30,6 +25,7 @@ export function usagePatch(
     calls: num(cur?.calls) + 1,
     outputTokens: num(cur?.outputTokens) + num(t.output_tokens),
     cacheReadTokens: num(cur?.cacheReadTokens) + num(t.cache_read_tokens),
+    reasoningTokens: num(cur?.reasoningTokens) + num(t.reasoning_tokens),
     cacheCreationTokens: num(cur?.cacheCreationTokens) + num(t.cache_creation_tokens),
   };
 }
@@ -55,13 +51,15 @@ export function endMetaPatch(meta: Record<string, unknown> | undefined): TurnMet
   }
   const cacheRead = int("cache_read_tokens");
   if (cacheRead !== undefined && out.contextTokens !== undefined) out.cacheReadTokens = cacheRead;
+  const written = int("cache_creation_tokens");
+  if (written !== undefined) out.cacheCreationTokens = written;
   const reasoning = int("reasoning_tokens");
   if (reasoning !== undefined && out.contextTokens !== undefined) out.reasoningTokens = reasoning;
   return out;
 }
 
 export type TurnMetaStats = {
-  /** 主指标：回合末上下文；老记录（只有累计值）时等于累计输入。 */
+  /** 回合末上下文；老记录（只有累计值）时等于累计输入。 */
   context: number;
   /** 记录早于 context_tokens：拿不到上下文大小，只有累计输入。 */
   legacyOnly: boolean;
@@ -69,9 +67,9 @@ export type TurnMetaStats = {
   totalInput: number;
   calls?: number;
   cacheRead?: number;
-  /** 缓存命中占累计输入的百分比（0–100 整数）。 */
+  /** 缓存命中占累计输入的百分比（最多两位小数）。 */
   cachePct?: number;
-  /** 新处理的输入 = 累计输入 − 缓存命中 − 缓存写入。 */
+  /** 未缓存输入 = 累计输入 − 缓存读取，含首次写入。 */
   fresh?: number;
   output?: number;
   /** 输出中推理占的百分比；无推理或无输出时不给。 */
@@ -90,13 +88,21 @@ export function turnMetaStats(block: TurnMetaTokens): TurnMetaStats {
   };
   if (typeof block.calls === "number" && context > 0) {
     stats.calls = block.calls;
-    const cacheRead = num(block.cacheReadTokens);
-    stats.cacheRead = cacheRead;
-    stats.cachePct = totalInput > 0 ? Math.round((cacheRead / totalInput) * 100) : 0;
-    stats.fresh = Math.max(0, totalInput - cacheRead - num(block.cacheCreationTokens));
+    const cacheRead = block.cacheReadTokens;
+    if (typeof cacheRead === "number" && cacheRead >= 0 && cacheRead <= totalInput) {
+      stats.cacheRead = cacheRead;
+      stats.cachePct = totalInput > 0 ? Math.round(cacheRead / totalInput * 10000) / 100 : 0;
+      stats.fresh = totalInput - cacheRead;
+    }
     stats.output = num(output);
     if (typeof output === "number" && output > 0 && reasoning > 0)
       stats.reasoningPct = Math.round((reasoning / output) * 100);
   }
   return stats;
+}
+
+export function turnDuration(seconds: number): string {
+  const n = Math.max(0, Math.round(seconds));
+  if (seconds < 60) return `${Math.max(0, seconds)}s`;
+  return `${n >= 3600 ? `${Math.floor(n / 3600)}h` : ""}${Math.floor(n / 60) % 60}m${n % 60}s`;
 }

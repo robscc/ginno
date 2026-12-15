@@ -585,3 +585,22 @@ def test_user_stop_during_backoff_aborts_the_retry(retry_harness, monkeypatch):
     assert outcome == TurnOutcome.FAILED
     assert len(h.socket.events("error")) == 1
     assert not server_shared._RUNNING_TURNS, "turn registry must be released"
+
+
+def test_retry_turn_meta_includes_prior_calls_and_backoff(retry_harness, monkeypatch):
+
+    h = retry_harness([
+        script(tool_calls=[script_tool_call("bash", {"command": "echo hi"})],
+               usage={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110}),
+        script_raise(_transient()),
+        script_raise(_transient()),
+        script(text="done", usage={"input_tokens": 150, "output_tokens": 20, "total_tokens": 170}),
+    ])
+    monkeypatch.setattr(engine, "time", SimpleNamespace(**{**vars(engine.time), "monotonic": lambda: h.clock.now}))
+    assert h.run() == TurnOutcome.COMPLETED
+    meta = h.socket.events("message.end")[0]["meta"]
+    assert meta["calls"] == 2
+    assert meta["input_tokens"] == 250 and meta["output_tokens"] == 30
+    assert meta["context_tokens"] == 150
+    assert meta["elapsed_s"] == sum(h.backoff_steps[:2])
+    assert meta["turn_id"].startswith("retry-turn-1--a2-")

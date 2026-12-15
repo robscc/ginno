@@ -387,6 +387,8 @@ async def stream_graph_staged(
     config: dict,
     input_state: dict | None = None,
     command=None,
+    *,
+    prior_stats: tuple[float, dict] | None = None,
 ) -> TurnOutcome:
     """staged 版 ``_stream_graph`` — 语义复制，骨架见模块 docstring 对照表。
 
@@ -428,6 +430,11 @@ async def stream_graph_staged(
             _setup_io(ctx, stack)
             _setup_stream(ctx)
             await _emit_turn_start(ctx)
+            # Internal retries use new execution IDs, but finish one user-visible turn.
+            # Keep counters out of the checkpoint and copy them off the abandoned attempt.
+            if prior_stats is not None:
+                ctx._mods_t0, previous_usage = prior_stats
+                ctx._turn_usage.update(previous_usage)
 
             # Wall-clock stall watchdog: the SDK httpx read-timeout only covers
             # *network* reads, NOT a stall inside the model generator or graph (the

@@ -1113,11 +1113,15 @@
       "detailCalls": "{n} calls",
       "detailTotalIn": "Total input",
       "detailCacheHit": "{p}% cache hits",
-      "detailFreshIn": "Newly processed",
+      "detailFreshIn": "Uncached input",
       "detailReasoning": "{p}% reasoning",
       "detailIn": "Input",
-      "detailOut": "Output",
-      "detailElapsed": "Elapsed"
+      "detailOut": "Total output",
+      "detailElapsed": "Elapsed",
+      "detailRead": "Cache reads",
+      "detailWrite": "Of which written to cache",
+      "detailThink": "Of which reasoning",
+      "shortCalls": "{n, plural, one {# call} other {# calls}}"
     },
     "deliver": {
       "started": "→ delivered to {label} (new turn)",

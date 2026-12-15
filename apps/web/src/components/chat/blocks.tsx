@@ -10,7 +10,7 @@ import { MarkdownImageScope } from "./MarkdownImage";
 import { cn } from "@/lib/utils";
 import type { MarkdownFileTarget } from "@/lib/codePaths";
 import { fmtTokens } from "@/lib/format";
-import { turnMetaStats } from "@/components/chat/turnMetaStats";
+import { turnDuration, turnMetaStats } from "@/components/chat/turnMetaStats";
 import { AskUserCard } from "./AskUserCard";
 import { useGinno } from "@/lib/store";
 import { registerFileForPreview } from "@/lib/fileRefOpen";
@@ -229,75 +229,44 @@ export function TurnMetaLine({ block }: { block: Extract<Block, { kind: "turn_me
     : block.elapsedS;
   const s = turnMetaStats(block);
   const hasTok = typeof block.inputTokens === "number" || typeof block.outputTokens === "number";
-  // 2026-11-11 方案 A 分色胶囊：⏱ 中性 / ↑ 输入蓝 / ↓ 输出绿（绿与工具
-  // 块成功色呼应）；胶囊分组不占额外高度；hover tooltip 展开精确值。
-  const chip =
-    "rounded-md bg-card2/60 px-1.5 py-px transition-colors hover:bg-card2 cursor-pointer";
-  const tips: string[] = [];
-  // 主指标是回合末上下文（↑）；老记录只有累计输入时不冒充上下文。
-  if (hasTok) tips.push(`${tm(s.legacyOnly ? "detailTotalIn" : "detailContext")} ${s.context.toLocaleString()}`);
-  if (typeof block.outputTokens === "number")
-    tips.push(`${tm("detailOut")} ${block.outputTokens.toLocaleString()}`);
-  if (typeof elapsed === "number") tips.push(`耗时 ${elapsed}s`);
   const [open, setOpen] = React.useState(false);
-  const tps =
-    typeof block.outputTokens === "number" && elapsed
-      ? (block.outputTokens / Math.max(1, elapsed)).toFixed(1)
-      : null;
+  const inputLabel = tm(s.fresh === undefined ? "detailTotalIn" : "detailFreshIn");
+  const input = s.fresh ?? s.totalInput;
+  const duration = typeof elapsed === "number" ? turnDuration(elapsed) : undefined;
+  const calls = s.calls === undefined ? undefined : tm("detailCalls", { n: s.calls });
+  const details = [
+    duration && `${tm("detailElapsed")} ${duration}`,
+    calls,
+    hasTok && `${tm("detailTotalIn")} ${s.totalInput.toLocaleString()}`,
+    s.cacheRead !== undefined && `${tm("detailRead")} ${s.cacheRead.toLocaleString()}`,
+    s.cachePct !== undefined && tm("detailCacheHit", { p: s.cachePct }),
+    s.fresh !== undefined && `${inputLabel} ${input.toLocaleString()}`,
+    !!block.cacheCreationTokens && `${tm("detailWrite")} ${block.cacheCreationTokens.toLocaleString()}`,
+    typeof block.outputTokens === "number" && `${tm("detailOut")} ${block.outputTokens.toLocaleString()}`,
+    !!block.reasoningTokens && `${tm("detailThink")} ${block.reasoningTokens.toLocaleString()}`,
+    !s.legacyOnly && `${tm("detailContext")} ${s.context.toLocaleString()}`,
+    typeof block.outputTokens === "number" && !!elapsed && `${(block.outputTokens / Math.max(1, elapsed)).toFixed(1)} tok/s`,
+  ].filter((v): v is string => typeof v === "string");
+  const chip = "rounded-md bg-card2/60 px-1.5 py-px transition-colors hover:bg-card2";
   return (
-    <div
-      className="select-none pt-0.5 font-mono text-[11px] leading-4"
-      title={open ? undefined : tips.join(" · ")}
-    >
-    <div className="flex justify-end gap-1">
-      {typeof elapsed === "number" && (
-        <span
-          className={`${chip} text-muted/90`}
-          onClick={() => setOpen((v) => !v)}
-        >
-          {elapsed}s
-        </span>
-      )}
-      {typeof block.inputTokens === "number" && (
-        <span
-          className={`${chip} text-sky-600 dark:text-sky-400`}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <span className="font-bold">↑</span>
-          {fmtTokens(s.context)}
-        </span>
-      )}
-      {typeof block.outputTokens === "number" && (
-        <span
-          className={`${chip} text-emerald-600 dark:text-emerald-400`}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <span className="font-bold">↓</span>
-          {fmtTokens(block.outputTokens)}
-        </span>
-      )}
-    </div>
+    <div className="pt-0.5 font-mono text-[11px] leading-4" data-testid="turn-stats">
+      <button type="button" className="ml-auto flex flex-wrap justify-end gap-1" aria-expanded={open}
+        aria-label={details.join(" · ")} title={open ? undefined : details.join(" · ")}
+        onClick={() => setOpen(value => !value)}>
+        {duration && <span className={`${chip} text-muted/90`}>{duration}</span>}
+        {typeof block.inputTokens === "number" && (
+          <span className={`${chip} text-sky-600 dark:text-sky-400`}>
+            {s.fresh === undefined ? `${inputLabel} ` : "↑"}{fmtTokens(input)}
+          </span>
+        )}
+        {typeof block.outputTokens === "number" && (
+          <span className={`${chip} text-emerald-600 dark:text-emerald-400`}>↓{fmtTokens(block.outputTokens)}</span>
+        )}
+        {s.calls !== undefined && <span className={`${chip} text-muted`}>⚡{tm("shortCalls", { n: s.calls })}</span>}
+      </button>
       {open && (
-        // 点击胶囊展开明细（2026-11-11）：精确千分位 + 吞吐率；再次点击收起。
-        <div className="mt-1 flex justify-end gap-2 rounded-md border border-line bg-card2/40 px-2 py-1 text-[10px] text-muted">
-          <span>{tm(s.legacyOnly ? "detailTotalIn" : "detailContext")} {s.context.toLocaleString()}</span>
-          {s.calls !== undefined && <span>{tm("detailCalls", { n: s.calls })}</span>}
-          {s.cachePct !== undefined && (
-            <>
-              <span>
-                {`${tm("detailTotalIn")} ${s.totalInput.toLocaleString()}`} · {tm("detailCacheHit", { p: s.cachePct })}
-              </span>
-              <span>{`${tm("detailFreshIn")} ${(s.fresh ?? 0).toLocaleString()}`}</span>
-            </>
-          )}
-          {typeof block.outputTokens === "number" && (
-            <span className="text-emerald-600 dark:text-emerald-400">
-              {`${tm("detailOut")} ${block.outputTokens.toLocaleString()}`}
-              {s.reasoningPct !== undefined ? ` (${tm("detailReasoning", { p: s.reasoningPct })})` : ""}
-            </span>
-          )}
-          {typeof elapsed === "number" && <span>{tm("detailElapsed")} {elapsed}s</span>}
-          {tps && <span>{tps} tok/s</span>}
+        <div className="mt-1 ml-auto grid w-fit max-w-full grid-cols-1 gap-x-4 gap-y-1 rounded-md border border-line bg-card2/40 px-3 py-2 text-muted sm:grid-cols-2">
+          {details.map(text => <span key={text}>{text}</span>)}
         </div>
       )}
     </div>

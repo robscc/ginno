@@ -109,14 +109,12 @@ def test_context_ring_monotonic_within_turn(client, create_session, ws_conv):
 
 
 def test_turn_meta_context_is_not_the_cumulative_input(client, create_session, ws_conv):
-    """「↑」主指标 = 回合末上下文（末次调用的完整提示词），不是各次调用输入的
-    累加。2026-12-12 用户反馈：21 万上下文调 5 次的回合显示「输入 107 万」——
-    算术没错但语义不是上下文，也不反映 92% 是缓存命中。"""
+    """保留末次上下文与全回合累计用量，回放时可区分缓存读取和写入。"""
     from ginno_runtime.testing.fake_model import script, script_tool_call
 
     calls = [
         {"input_tokens": 211_593, "output_tokens": 1_304, "total_tokens": 212_897,
-         "input_token_details": {"cache_read": 131_072}},
+         "input_token_details": {"cache_read": 131_072, "cache_creation": 500}},
         {"input_tokens": 214_070, "output_tokens": 274, "total_tokens": 214_344,
          "input_token_details": {"cache_read": 211_584}, "output_token_details": {"reasoning": 55}},
         {"input_tokens": 215_951, "output_tokens": 695, "total_tokens": 216_646,
@@ -152,6 +150,7 @@ def test_turn_meta_context_is_not_the_cumulative_input(client, create_session, w
         if isinstance(b, dict) and b.get("kind") == "turn_meta"
     ]
     assert blocks["contextTokens"] == 215_951 and blocks["inputTokens"] == meta["input_tokens"]
+    assert blocks["cacheCreationTokens"] == meta["cache_creation_tokens"] == 500
     assert blocks["calls"] == 3 and blocks["cacheReadTokens"] == meta["cache_read_tokens"]
     assert blocks["reasoningTokens"] == meta["reasoning_tokens"]
 
