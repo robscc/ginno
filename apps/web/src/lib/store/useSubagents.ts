@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
+import { fillSubagentModel } from "./subagentModel";
 import { getSession } from "../api/sessions";
 import type { SessionMeta, SubagentMeta, SubagentSpawnEvent, SubagentStatusEvent } from "../types";
 import { uiText } from "../../i18n/uiText";
@@ -37,14 +38,17 @@ export function useSubagents({
         if (!isActiveSubagent(session) || pending.has(session.id)) continue;
         const { id, subagent: before } = session;
         pending.add(id);
-        void getSession(id).then(({ subagent }) => {
-          if (!subagent || subagent.status === before.status) return;
+        void getSession(id).then((detail) => {
+          const { subagent } = detail;
+          const changed = subagent && subagent.status !== before.status;
+          if (!changed && (session.model || !detail.model)) return;
           setSessionsRef.current((current) => {
             // A newer status frame or session reload can win during the GET.
             const index = current.findIndex((row) => row.id === id && row.subagent === before);
             if (index === -1) return current;
             const next = current.slice();
-            next[index] = { ...current[index], subagent };
+            const row = fillSubagentModel(current[index], detail);
+            next[index] = changed ? { ...row, subagent } : row;
             return next;
           });
         }).catch(() => {
@@ -78,14 +82,12 @@ export function useSubagents({
       if (idx >= 0) {
         // 已在列表（boot reload 先到）：只叠加子代字段与标题。
         return prev.map((s, i) =>
-          i === idx ? { ...s, ...patch, title: ev.title || s.title } : s,
+          i === idx ? fillSubagentModel({ ...s, ...patch, title: ev.title || s.title }, ev) : s,
         );
       }
-      // 即时事件先于任何 reload：合成一行占位，服务端字段（provider/model 等）
-      // 由下一次 reloadSessions 补齐。图标用 boxes（子代理组语义），渲染时子行
-      // 以状态 emoji 为主，图标只是兜底。
+      // The live child can be opened before the next session-list reload.
       return [
-        {
+        fillSubagentModel({
           id: ev.session_id,
           title: ev.title || ev.goal || uiText("subtask.fallbackTitle"),
           icon: ev.icon ?? "boxes",
@@ -95,10 +97,23 @@ export function useSubagents({
           created: now,
           updated: now,
           ...patch,
-        },
+        }, ev),
         ...prev,
       ];
     });
+    // Older runtimes omit the binding. Read the child, never guess from its parent.
+    if (ev.type !== "delegation" && (!ev.model || !ev.provider) && !statusReads.current.has(ev.session_id)) {
+      const id = ev.session_id;
+      const pending = statusReads.current;
+      pending.add(id);
+      void getSession(id).then((detail) => {
+        setSessionsRef.current((rows) => rows.map((row) =>
+          row.id === id ? fillSubagentModel(row, detail) : row,
+        ));
+      }).catch(() => {
+        // The active-row poll above also retries missing bindings.
+      }).finally(() => pending.delete(id));
+    }
   }, []);
 
   const notifySubagentStatus = useCallback((ev: SubagentStatusEvent) => {

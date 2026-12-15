@@ -1789,6 +1789,9 @@ async def test_spawn_model_chain_agent_override_wins(isolated_home, parent_sessi
     meta, _ = sched._find_meta(res["session_id"])
     # agent 覆盖（最高优先）压过类型 frontmatter 与父会话模型
     assert meta["provider"] == "p1" and meta["model"] == "agent-model"
+    frames = [d for target, ev, d in capture["sent"] if ev == "subagent.spawned" and target == parent_session]
+    assert len(frames) == 1
+    assert (frames[0]["provider"], frames[0]["model"]) == (meta["provider"], meta["model"])
 
 
 async def test_spawn_model_chain_type_frontmatter_beats_parent(isolated_home, parent_session, capture, providers_stub):
@@ -1798,6 +1801,9 @@ async def test_spawn_model_chain_type_frontmatter_beats_parent(isolated_home, pa
     assert res["ok"]
     meta, _ = sched._find_meta(res["session_id"])
     assert meta["provider"] == "custom" and meta["model"] == "type-model"
+    frames = [d for target, ev, d in capture["sent"] if ev == "subagent.spawned" and target == parent_session]
+    assert len(frames) == 1
+    assert (frames[0]["provider"], frames[0]["model"]) == (meta["provider"], meta["model"])
 
 
 async def test_spawn_model_chain_parent_when_no_type(isolated_home, parent_session, capture, providers_stub):
@@ -1806,6 +1812,9 @@ async def test_spawn_model_chain_parent_when_no_type(isolated_home, parent_sessi
     assert res["ok"]
     meta, _ = sched._find_meta(res["session_id"])
     assert meta["provider"] == "custom" and meta["model"] == "parent-model"
+    frames = [d for target, ev, d in capture["sent"] if ev == "subagent.spawned" and target == parent_session]
+    assert len(frames) == 1
+    assert (frames[0]["provider"], frames[0]["model"]) == (meta["provider"], meta["model"])
 
 
 def test_agent_type_model_override_degrades_on_dead_binding(isolated_home, monkeypatch, providers_stub):
