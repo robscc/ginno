@@ -1089,6 +1089,29 @@ def test_resolve_asr_config_by_id(client):
     assert resolve_asr_config("nosuch") is None
 
 
+def test_astra63_efforts_are_effective_without_rewriting_tags(client):
+    model = "codex/gpt-6.3-astra"
+    configs = []
+    for name, cap in (("legacy", None), ("manual", "max")):
+        cfg = _relay(name, models=[model], default_model=model)
+        cfg["model_tags"] = {model: {"tag": "codex"}}
+        if cap:
+            cfg["model_tags"][model]["max_effort"] = cap
+        configs.append(cfg)
+    base = client.get("/api/model_configs").json()["configs"]
+    result = client.put("/api/model_configs", json={
+        "configs": [*base, *configs], "default_config": "legacy",
+    })
+    assert result.json()["ok"] is True
+    providers = client.get("/api/providers").json()["providers"]
+    levels = ["low", "medium", "high", "xhigh", "max"]
+    assert providers["legacy"]["model_thinking_efforts"][model] == [*levels, "ultra"]
+    assert providers["manual"]["model_thinking_efforts"][model] == levels
+    stored = {c["id"]: c["model_tags"] for c in _read_settings()["model_configs"]}
+    for cfg in configs:
+        assert stored[cfg["id"]] == cfg["model_tags"]
+
+
 def test_model_tags_save_load_legacy_view_and_prune(client, monkeypatch):
     shared_model = "codex/gpt-6.2-sol"
     unknown = "alias"

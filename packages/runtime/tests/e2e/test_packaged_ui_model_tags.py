@@ -8,7 +8,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 import test_packaged_ui_tasks_overview as smoke
 
-ASTRA = "codex/gpt-6.2-astra"
 SOL = "codex/gpt-6.2-sol"
 PLAIN = "plain-model"
 REMOVED = "unused-model"
@@ -17,7 +16,8 @@ EXTENDED = BASE + ["xhigh", "max", "ultra"]
 pytestmark = pytest.mark.e2e
 
 
-def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypatch):
+@pytest.mark.parametrize("astra", ["codex/gpt-6.2-astra", "codex/gpt-6.3-astra"])
+def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypatch, astra):
     smoke._require_runtime()
     from playwright.sync_api import expect, sync_playwright
 
@@ -37,7 +37,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
             payload = {
                 "object": "list",
                 "data": [
-                    {"id": model, "object": "model"} for model in (ASTRA, SOL, PLAIN, REMOVED)
+                    {"id": model, "object": "model"} for model in (astra, SOL, PLAIN, REMOVED)
                 ],
             }
             self.write_body(json.dumps(payload).encode(), "application/json")
@@ -76,11 +76,14 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
             settings = smoke._settings()
             settings["providers"]["custom"].update(
                 name="Model Tag Gateway",
-                model=ASTRA,
-                default_model=ASTRA,
-                models=[ASTRA, SOL, PLAIN, REMOVED],
+                model=astra,
+                default_model=astra,
+                models=[astra, SOL, PLAIN, REMOVED],
                 base_url=f"http://127.0.0.1:{gateway.server_port}/v1",
             )
+            legacy = astra == "codex/gpt-6.3-astra"
+            if legacy:
+                settings["providers"]["custom"]["model_tags"] = {astra: {"tag": "codex"}}
             monkeypatch.setattr(smoke, "_settings", lambda: settings)
             port = smoke._free_port()
             proc, log = smoke._spawn(tmp_path, port, fake_llm=False)
@@ -96,7 +99,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                         "workspace": str(tmp_path),
                         "title": "Model tag verification",
                         "provider": "custom",
-                        "model": ASTRA,
+                        "model": astra,
                     },
                 )["id"]
                 with sync_playwright() as playwright:
@@ -160,11 +163,17 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                             -1
                         ]
 
-                    expect(menu).to_contain_text(ASTRA)
-                    show_efforts(ASTRA, BASE)
+                    expect(menu).to_contain_text(astra)
+                    show_efforts(astra, EXTENDED if legacy else BASE)
                     show_efforts(PLAIN, BASE)
                     settings_page()
-                    for model in (ASTRA, SOL):
+                    if legacy:
+                        params = page.locator("[data-codex-parameters]").first
+                        params.locator("summary").click()
+                        expect(params.locator("select").first).to_have_value("")
+                        expect(params.locator("option:checked").first).to_contain_text("Ultra")
+                        tag_menu(astra).filter(has_text="Default").click()
+                    for model in (astra, SOL):
                         items = tag_menu(model)
                         expect(items.filter(has_text="Default")).to_have_attribute(
                             "aria-checked", "true"
@@ -176,16 +185,16 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     expect(items.filter(has_text="Codex")).not_to_contain_text("Recommended")
                     page.keyboard.press("Escape")
                     expect(
-                        page.get_by_role("radio", name=f"Set {ASTRA} as the default model")
+                        page.get_by_role("radio", name=f"Set {astra} as the default model")
                     ).to_be_checked()
                     page.get_by_role("button", name=f"Remove {REMOVED}").click()
                     expect(page.get_by_role("button", name=f"Remove {REMOVED}")).to_have_count(0)
                     config = save()
                     assert REMOVED not in config["models"]
-                    assert config["default_model"] == ASTRA
+                    assert config["default_model"] == astra
                     assert {
                         model: tag["max_effort"] for model, tag in config["model_tags"].items()
-                    } == {ASTRA: "ultra", SOL: "ultra"}
+                    } == {astra: "ultra", SOL: "ultra"}
                     assert any(path == "/v1/models" for path, _ in traffic)
 
                     page.goto(chat_url)
@@ -198,7 +207,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                         key not in codex_body
                         for key in ("temperature", "enable_search", "enable_thinking")
                     )
-                    show_efforts(ASTRA, EXTENDED)
+                    show_efforts(astra, EXTENDED)
                     effort("high").click()
                     expect(menu).to_contain_text("HI")
                     menu.click()
@@ -216,7 +225,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                         "run as Codex" in str(msg.get("content")) for msg in plain_body["messages"]
                     )
 
-                    show_efforts(ASTRA, EXTENDED)
+                    show_efforts(astra, EXTENDED)
                     effort("ultra").click()
                     expect(menu).to_contain_text("ULTRA")
                     other = browser.new_context().new_page()
@@ -228,18 +237,18 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     other_chip = other.locator('button[title*="Switch this session"]').first
                     expect(other_chip).to_contain_text("ULTRA")
                     other_chip.click()
-                    other.get_by_role("button", name=f"Thinking for {ASTRA}", exact=True).click()
+                    other.get_by_role("button", name=f"Thinking for {astra}", exact=True).click()
                     expect(other.locator("[data-thinking-effort]")).to_have_count(len(EXTENDED))
                     settings_page()
-                    tag_menu(ASTRA).filter(has_text="Default").click()
-                    assert ASTRA not in save()["model_tags"]
+                    tag_menu(astra).filter(has_text="Default").click()
+                    assert astra not in save()["model_tags"]
                     expect(
                         other.get_by_text("Thinking effort returned to Auto", exact=True)
                     ).to_be_visible()
                     expect(other.locator("[data-thinking-effort]")).to_have_count(len(BASE))
                     page.goto(chat_url)
-                    expect(menu).to_contain_text(ASTRA)
-                    show_efforts(ASTRA, BASE)
+                    expect(menu).to_contain_text(astra)
+                    show_efforts(astra, BASE)
                     expect(effort("auto")).to_have_attribute("aria-pressed", "true")
                     expect(page.locator("textarea").first).to_be_visible()
                     browser.close()

@@ -171,12 +171,19 @@ export const CODEX_CAPS = ["xhigh", "max", "ultra"] as const;
 
 const CODEX_CAP_BY_NAME: Record<string, CodexMaxEffort> = {
   "gpt-6.2-astra": "ultra",
+  "gpt-6.3-astra": "ultra",
   "gpt-6.2-sol": "ultra",
   "gpt-6-luna": "max",
   "gpt-5.6-luna": "max",
   "gpt-5.2-codex": "xhigh",
   "gpt-5.3-codex": "xhigh",
 };
+
+// Only this route has a compatibility default for previously saved Codex tags.
+export function legacyAstraCap(id: string): CodexMaxEffort | undefined {
+  const name = id.toLowerCase().replace(/^codex\//, "");
+  return name === "gpt-6.3-astra" ? CODEX_CAP_BY_NAME[name] : undefined;
+}
 
 export function recommendModelTag(
   id: string,

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ModelProtocol, ModelTag, ModelTagRecommendation } from "@/lib/types";
-import { CODEX_CAPS } from "./modelConfigShared";
+import { CODEX_CAPS, legacyAstraCap } from "./modelConfigShared";
 
 const TAGS = ["default", "codex"] as const;
 const CAP_LABEL = { xhigh: "thinkingXhigh", max: "thinkingMax", ultra: "thinkingUltra" } as const;
@@ -116,13 +116,15 @@ export function ModelTagPicker({ model, tag, recommendation, onChange }: {
   );
 }
 
-export function CodexModelParameters({ tag, protocol, onChange }: {
+export function CodexModelParameters({ model, tag, protocol, onChange }: {
+  model: string;
   tag: ModelTag;
   protocol: ModelProtocol;
   onChange: (tag: ModelTag) => void;
 }) {
   const t = useTranslations("settings.model.form.modelTag");
   const tc = useTranslations("chat.model");
+  const fallback = legacyAstraCap(model);
   const anthropicField = tag.anthropic_effort_field ?? "output_config";
   const fieldName = protocol === "openai-responses" ? "reasoning.effort"
     : protocol === "anthropic" && anthropicField === "output_config" ? "output_config.effort"
@@ -143,7 +145,7 @@ export function CodexModelParameters({ tag, protocol, onChange }: {
             value={tag.max_effort ?? ""}
             onChange={(e) => onChange({ ...tag, max_effort: CODEX_CAPS.find((cap) => cap === e.target.value) })}
           >
-            <option value="">{t("unknownCap")}</option>
+            <option value="">{fallback ? `${tc(CAP_LABEL[fallback])} (${t("recommended")})` : t("unknownCap")}</option>
             {CODEX_CAPS.map((cap) => <option key={cap} value={cap}>{tc(CAP_LABEL[cap])}</option>)}
           </select>
         </label>

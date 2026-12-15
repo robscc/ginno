@@ -639,6 +639,7 @@ export function ModelConfigForm({
                       </div>
                       {!isAsr && tag && (
                         <CodexModelParameters
+                          model={m}
                           protocol={draft.protocol}
                           tag={tag}
                           onChange={(value) => setModelTag(m, value)}

@@ -41,6 +41,9 @@ def codex_efforts(cfg: dict | None, model: str | None) -> tuple[str, ...] | None
     if tag is None:
         return None
     cap = tag.get("max_effort")
+    # Resolve legacy tags at read time. Never retag a model or persist the default.
+    if cap is None and model and model.lower() in ("gpt-6.3-astra", "codex/gpt-6.3-astra"):
+        cap = "ultra"
     if cap not in EXTENDED_EFFORTS:
         return ()
     return BASE_EFFORTS + EXTENDED_EFFORTS[:EXTENDED_EFFORTS.index(cap) + 1]

@@ -182,6 +182,17 @@ def test_codex_tag_precedes_provider_wide_thinking_settings(monkeypatch):
     assert "thinking" not in body
 
 
+@pytest.mark.parametrize("cap,expected", [(None, "ultra"), ("xhigh", None), ("max", None)])
+def test_astra63_sdk_respects_explicit_cap(monkeypatch, cap, expected):
+    model = "gpt-6.3-astra"
+    cfg = _cfg("openai-responses", model=model, cap=cap)
+    if cap is None:
+        del cfg["model_tags"][model]["max_effort"]
+    monkeypatch.setattr(providers, "load_providers", lambda: {"p": cfg})
+    _, body = _capture_sdk(build_model("p", thinking_effort="ultra"), "openai-responses")
+    assert body.get("reasoning", {}).get("effort") == expected
+
+
 @pytest.mark.parametrize(
     "cap, configured, chosen, expected",
     [
