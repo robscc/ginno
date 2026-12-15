@@ -228,6 +228,29 @@ def test_packaged_ui_plan_dag_view(app, tmp_path, width):
     expect(card).to_contain_text("Completed")
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_live_subagent_model_before_list_reload(app, tmp_path, legacy):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    model = "codex/gpt-6.3-astra"
+    child = smoke._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Live child",
+        "type": "subagent", "parent_session_id": sid, "provider": "custom", "model": model,
+        "subagent": {"goal": "Live child", "status": "running", "origin": "agent"},
+    })
+    assert child["model"] == model
+    binding = {} if legacy else {"model": child["model"], "provider": child["provider"]}
+    send_frame(page, sid, "subagent.spawned", session_id=child["id"], parent_session_id=sid,
+               goal="Live child", title="Live child", **binding)
+    page.evaluate("id => window.__ginnoOpenSession(id)", child["id"])
+    wait_for_session_socket(page, child["id"], require_turn_state=True)
+    chip = page.locator('button[title^="Switch this session"]')
+    expect(chip).to_have_text(model, timeout=5000)
+    assert chip.locator("span").first.bounding_box()["width"] > 0
+
+
 def test_packaged_ui_session_progress_opens_independent_delegation(app, tmp_path):
     page, port, sid = app
     child = smoke._api(port, "POST", "/api/sessions", {

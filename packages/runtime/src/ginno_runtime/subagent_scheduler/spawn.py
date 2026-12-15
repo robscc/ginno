@@ -357,6 +357,13 @@ async def create_subagent(
         {
             "session_id": child_id,
             "parent_session_id": parent_session_id,
+            # Use the resolved child binding, including any type/agent override.
+            "provider": resp.get("provider"),
+            "model": resp.get("model"),
+            "thinking_effort": resp.get("thinking_effort"),
+            "service_tier": resp.get("service_tier"),
+            "remote_peer": resp.get("remote_peer"),
+            "remote_peer_name": resp.get("remote_peer_name"),
             "goal": goal,
             "constraints": constraints or "",
             "acceptance": acceptance or "",

@@ -310,7 +310,9 @@ export interface SubagentMeta {
 }
 
 // WS 帧 subagent.spawned（契约 2）——广播到父 session 与子 session 的所有 socket。
-export interface SubagentSpawnEvent {
+export interface SubagentSpawnEvent extends Partial<Pick<SessionMeta,
+  "provider" | "model" | "thinking_effort" | "service_tier" | "remote_peer" | "remote_peer_name"
+>> {
   session_id: string;
   parent_session_id: string;
   goal: string;
