@@ -1,5 +1,8 @@
 "use client";
 
+import { useLocale } from "next-intl";
+import { ActionNotice, Impact } from "./ActionNotice";
+import { receipt } from "../actionEvidence";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Copy, Loader2, Sparkles } from "lucide-react";
@@ -25,27 +28,35 @@ const LONG_OUTPUT_LINES = 12;
 const LONG_OUTPUT_CHARS = 600;
 
 /** 接管等待卡(browser-companion §7.2 M3):browser_handoff 阻塞期间替换
- * 工具气泡。释放走连接器 action(release-all 语义,无需解析 args)。 */
-function BrowserHandoffCard() {
+ * 工具气泡。只交回当前会话指定的标签。 */
+function BrowserHandoffCard({ sessionId, preview }: { sessionId?: string; preview?: string }) {
+  const zh = useLocale().startsWith("zh");
+  const tabId = Number(/^tabId=(\d+)$/.exec(preview ?? "")?.[1]);
+  const [failed, setFailed] = useState(false);
   const [released, setReleased] = useState(false);
+  const [sending, setSending] = useState(false);
   const { tc } = useChatT();
   return (
     <div data-operation-state={released ? undefined : "waiting"} className="my-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-2.5 text-xs">
       <div className="font-medium text-txt">{tc("browserHandoff.title")}</div>
       <div className="mt-0.5 text-faint">
-        {tc("browserHandoff.body")}
+        {Number.isSafeInteger(tabId) && <strong>#{tabId} · </strong>}
+        {zh ? "只在浏览器内完成登录或确认，勿发送密码和验证码。交回后先观察页面，避免重复提交。" : "Sign in or confirm only in the browser. Never send passwords or codes. Inspect the page after returning control to avoid duplicate submissions."}
+        {(failed || !sessionId || !Number.isSafeInteger(tabId)) && <p role="alert">{zh ? "未确认交回，请在连接器中检查接管状态。" : "Return unconfirmed. Check takeover status in Connectors."}</p>}
       </div>
       <button
-        disabled={released}
+        disabled={sending || failed || released || !sessionId || !Number.isSafeInteger(tabId)}
         onClick={async () => {
-          setReleased(true);
+          setSending(true);
           try {
-            await connectorAction("chrome-extension", "browser_handoff_release");
-          } catch { /* sidecar 未起时仅置灰 */ }
+            const reply = await connectorAction("chrome-extension", "browser_return_control", { sessionId, tabId });
+            if (reply.ok === true) setReleased(true);
+            else setFailed(true);
+          } catch { setFailed(true); } finally { setSending(false); }
         }}
         className="mt-2 rounded-lg bg-violet-600 px-3 py-1.5 font-medium text-white hover:bg-violet-500 disabled:opacity-50"
       >
-        {released ? tc("browserHandoff.handedBack") : tc("browserHandoff.continue")}
+        {sending ? "…" : released ? tc("browserHandoff.handedBack") : tc("browserHandoff.continue")}
       </button>
     </div>
   );
@@ -126,8 +137,8 @@ function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; c
   );
 }
 
-export function ToolBlock({ name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true,
-  sessionId, callId, backgroundTaskId }: { name: string; content: string; pending: boolean; failed?: boolean;
+export function ToolBlock({ evidence, name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true,
+  sessionId, callId, backgroundTaskId }: { evidence?: unknown; name: string; content: string; pending: boolean; failed?: boolean;
     argsPreview?: string; argsStream?: string; diff?: ImportDiffPayload; detail?: HistoryToolRef; isLatestTurn?: boolean;
     sessionId?: string; callId?: string; backgroundTaskId?: string }) {
   // null = user hasn't toggled yet → default depends on output length
@@ -166,7 +177,7 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
   if (pending && name === "browser_handoff") {
     // 接管卡(browser-companion §7.2 M3):工具在阻塞等待用户,气泡换成
     // 可操作卡片——点「已接管,继续」释放,tool.end 自然接棒。
-    return <BrowserHandoffCard />;
+    return <BrowserHandoffCard sessionId={sessionId} preview={argsPreview} />;
   }
   if (backgroundTaskId) return <TaskCard taskId={backgroundTaskId} />;
   // bg_run 的气泡升级为常驻 TaskCard（background-tasks-design §6.1，评审
@@ -195,6 +206,7 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
           <span className="shrink-0 text-muted">{label}…</span>
           {live && <span className="truncate text-faint">· {live}</span>}
         </span>
+        <Impact name={name} action={argsPreview} />
       </div>
     );
     return name === "bash" && sessionId && callId && isLatestTurn
@@ -216,7 +228,10 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
   const fail = toolFailed(content, failed);
   const interrupted = !fail && toolInterrupted(content);
   const reason = fail ? shell?.stderr?.trim().split("\n")[0] || content.trim().split("\n")[0] : "";
-  const state = fail ? "failed" : interrupted ? "interrupted" : "success";
+  const proof = receipt(evidence);
+  const state = proof && proof.code !== "VERIFIED"
+    ? proof.code === "REJECTED" || proof.code === "VERIFY_FAILED" ? "failed" : "waiting"
+    : fail ? "failed" : interrupted ? "interrupted" : "success";
   return (
     <ToolRow state={state}>
       <ToolRowHeader
@@ -244,6 +259,7 @@ export function ToolBlock({ name, content, pending, failed, argsPreview, argsStr
           {tc("tools.stats", { lines: lineCount, chars: charCount })}
         </span>
       </ToolRowHeader>
+      <ActionNotice evidence={evidence} />
       {del?.sid && (
         <button
           onClick={() =>

@@ -280,3 +280,16 @@ async def test_interrupted_collector_does_not_confirm_exit(monkeypatch):
     with pytest.raises(held.Conflict):
         await lease.release("retry")
     stop.set.assert_called_once()
+
+
+async def test_chat_return_is_session_and_tab_bound(monkeypatch):
+    from ginno_runtime.api.messages_ui import _tool_args_preview
+
+    events = {"1": asyncio.Event(), "2": asyncio.Event()}
+    monkeypatch.setattr(browser, "_handoff_events", events)
+    monkeypatch.setattr(browser, "_handoff_owners", {"1": "a", "2": "b"})
+    assert _tool_args_preview("browser_handoff", {"tabId": 1, "note": "tabId=2"}) == "tabId=1"
+    assert not browser.return_control("a", 2)
+    assert not browser.return_control("a", None)
+    assert browser.return_control("a", 1)
+    assert events["1"].is_set() and not events["2"].is_set()

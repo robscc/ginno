@@ -5,6 +5,8 @@ import { useTranslations } from "next-intl";
 import { getCodeModeRun, type CodeModeRunDetail } from "@/lib/api/sessions";
 import { toolLabel } from "@/lib/toolLabels";
 import { activeCodeModeStep, mergeCodeModeSteps } from "../codeModeStream";
+import { ActionNotice, Impact } from "./ActionNotice";
+import { receipt } from "../actionEvidence";
 import { DiffView } from "./diffView";
 import { ToolRow, ToolRowHeader, ToolRowStatus, toolRowMetaClass } from "./ToolRow";
 import type { Block, CodeModeStep } from "./types";
@@ -33,10 +35,12 @@ function InnerStep({ step }: { step: CodeModeStep }) {
     <li data-code-mode-step={step.innerCallId} className="min-w-0 rounded-lg border border-line/70 px-2.5 py-2">
       <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
         <code className="font-medium text-txt">{step.name}</code>
-        <span className="text-muted">{t(status)}</span>
+        {!receipt(step.evidence) && <span className="text-muted">{t(status)}</span>}
         {typeof shell?.exit === "number" && <span className="text-muted">{t("exitCode", { code: shell.exit })}</span>}
         {shell?.timeout && <span className="text-yellow">{t("timedOut")}</span>}
       </div>
+      {activeCodeModeStep(step.status) && <Impact name={step.name} />}
+      <ActionNotice evidence={step.evidence} />
       {step.argsPreview && <pre className={`${pre} mt-1.5`}>{step.argsPreview}</pre>}
       {step.outputPreview ? <pre className={`${pre} mt-1.5`}>{step.outputPreview}</pre> : (
         (step.stdoutPreview || step.stderrPreview) && (

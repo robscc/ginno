@@ -20,6 +20,7 @@ import { ModPaneHost } from "./ModPaneHost";
 import { McpAppPreviewPanel } from "./McpAppPreviewPanel";
 import { TodoPanel } from "./TodoPanel";
 import { TasksOverviewPanel } from "./TasksOverviewPanel";
+import { SessionResources } from "./SessionResources";
 import { SessionWorkSection } from "./SessionWorkSection";
 import type { SessionWorkTarget } from "@/components/chat/sessionWork";
 import { WorkflowPanel } from "./WorkflowPanel";
@@ -311,6 +312,7 @@ export function RightPanel({
           {tab === "running" && <>
             {g.activeSessionId && <SessionWorkSection key={g.activeSessionId} sessionId={g.activeSessionId}
               reveal={sessionWorkTarget?.sessionId === g.activeSessionId ? sessionWorkTarget : null} onReveal={onSessionWorkReveal} />}
+            {g.activeSessionId && visible && <SessionResources key={`resources-${g.activeSessionId}`} sessionId={g.activeSessionId} />}
             <TasksOverviewPanel />
           </>}
           {tab === "workflow" && <WorkflowPanel />}

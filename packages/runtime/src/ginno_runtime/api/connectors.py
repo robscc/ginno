@@ -285,6 +285,10 @@ async def connector_action(cid: str, body: dict) -> Any:
             return {"ok": True}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
+    if action == "browser_return_control":
+        from ..tools.browser_tools import return_control
+
+        return {"ok": return_control(body.get("sessionId"), body.get("tabId"))}
     if action == "browser_handoff_release":
         from ..tools.browser_tools import release_handoff
 

@@ -26,7 +26,7 @@ def call(tool, **args):
 @pytest.fixture
 def browser(monkeypatch):
     monkeypatch.setattr(bt, "load_browser_config", lambda: BrowserConfig(sensitive_domains=[]))
-    monkeypatch.setattr(bt, "relay_state", lambda: SimpleNamespace(connected=True))
+    monkeypatch.setattr(bt, "relay_state", lambda: SimpleNamespace(connected=True, ws=object()))
     monkeypatch.setattr(bt, "invoke_tool", AsyncMock())
     monkeypatch.setattr(bt, "get_profile_backend", Mock(side_effect=AssertionError("unexpected profile")))
     return {tool.name: tool for tool in bt.build_browser_tools()}
@@ -137,12 +137,12 @@ async def test_actual_relay_timeout_queues_once(browser, monkeypatch):
     monkeypatch.setattr(relay, "_state", state)
     monkeypatch.setattr(relay, "INVOKE_TIMEOUT_S", 0)
     monkeypatch.setattr(bt, "invoke_tool", relay.invoke_tool)
-    tool = browser["browser_tabs_close"]
-    msg = await tool.ainvoke(call(tool, tabId=21))
+    tool = browser["browser_tabs_create"]
+    msg = await tool.ainvoke(call(tool))
     assert msg.artifact == TIMEOUT
     assert state._queue.qsize() == 1
     _, mid, payload, fut = state._queue.get_nowait()
-    assert mid == 1 and payload == {"tool": "browser_tabs_close", "arguments": {"tabId": 21}}
+    assert mid == 1 and payload == {"tool": "browser_tabs_create", "arguments": {}}
     assert fut.cancelled()
     bt.get_profile_backend.assert_not_called()
 

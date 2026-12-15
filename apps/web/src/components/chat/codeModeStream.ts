@@ -76,9 +76,9 @@ export function applyCodeModeFrame(blocks: Block[], ev: Frame): Block[] | undefi
     const old = steps.find(s => s.innerCallId === ev.innerCallId);
     const framePhase = phase(ev.event);
     if (!old || (revision >= (old.revision ?? 0) && framePhase >= (old.phase ?? 0))) {
-      const { status, argsPreview, outputPreview, previewTruncated, dataPartial, diff,
+      const { status, evidence, argsPreview, outputPreview, previewTruncated, dataPartial, diff,
         exitCode, timedOut, stdoutPreview, stderrPreview } = ev as Partial<CodeModeStep>;
-      const fields = { status, argsPreview, outputPreview, previewTruncated, dataPartial, diff,
+      const fields = { status, evidence, argsPreview, outputPreview, previewTruncated, dataPartial, diff,
         exitCode, timedOut, stdoutPreview, stderrPreview };
       const step: CodeModeStep = {
         ...old, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
