@@ -52,6 +52,21 @@ ginno exec [--cwd DIR] [--home DIR] [--prompt-stdin] [-- <instruction>]
 
 开关只控制上述记忆通路。Obsidian、团队上下文、会话历史、项目规则和独立配置的 MCP 仍按原配置工作。无需在 MCP 设置里重复添加 Hindsight。Hindsight 只在调用工具时连接，服务不可用会返回错误。写入走工具权限，直接进入 Hindsight，跳过 Ginno 记忆草稿审核。headless 独立模式允许工具执行，请只用可信输入。服务端若配置外部模型，写入的内容可能发给该服务商。
 
+### Hindsight 地址与项目库
+
+使用默认数据目录的桌面端读取 `~/.config/ginno/hindsight.json`。指定独立数据目录时读取该目录的 `hindsight.json`，不继承桌面端的项目库映射。附连运行中的 sidecar 时以该进程的配置为准。
+
+```json
+{
+  "url": "http://127.0.0.1:8889",
+  "banks": {"default": "ginno-main"}
+}
+```
+
+每次调用记忆工具时，依次使用文件中的 `url`、进程环境变量 `GINNO_HINDSIGHT_URL`、默认地址 `http://127.0.0.1:8888`。空白值视为未设置。仅允许 HTTP 或 HTTPS 本机回环地址（`127.0.0.1`、`localhost`、`[::1]`），不填凭据、路径或查询参数。Ginno 自动追加 `/mcp/<bank>/`。配置无效会拒绝调用，连接失败也不会改投其他实例。
+
+`banks` 可省略。键为项目标识，值为 1 至 128 个英文字母、数字、下划线或短横线组成的库名。未映射的项目继续按数据目录与项目标识生成独立库名。显式映射同时作用于读取和写入，多个项目指向同一库会共享记忆。修改配置不会迁移已有数据。请勿对真实库运行写入型基准测试。
+
 ### 本机测试实例
 
 以下命令用于没有运行实例的机器，镜像固定到验证过的摘要。以原文存储并使用本地嵌入和重排，不需要模型密钥。此配置仅供对照实验，不提供生成式事实提炼或 Reflect。只在本机回环地址监听，未配置认证，其他本机进程也可能访问。容器未挂载数据卷，删除容器会丢失测试数据。
@@ -63,7 +78,7 @@ docker run -d --name ginno-hindsight-ab -p 127.0.0.1:8888:8888 \
   images.hindsight.ai/hindsight@sha256:ca6b4698ea4ce9f1df45cd539fa3f558939ac4a6e6917af0f4c5c0603ec94272
 ```
 
-使用 `docker stop ginno-hindsight-ab` 暂停，`docker start ginno-hindsight-ab` 恢复。单库 MCP 端点为 `http://127.0.0.1:8888/mcp/<bank>/`。库名由 Ginno 数据目录的绝对路径和项目标识共同散列，相同数据目录与项目共享记忆。路径变更后会选中另一个库。库名用于隔离实验数据，不提供鉴权。
+使用 `docker stop ginno-hindsight-ab` 暂停，`docker start ginno-hindsight-ab` 恢复。单库 MCP 端点为 `http://127.0.0.1:8888/mcp/<bank>/`。未映射的库名由 Ginno 数据目录的绝对路径和项目标识共同散列，相同数据目录与项目共享记忆。路径变更后会选中另一个库。库名用于隔离实验数据，不提供鉴权。
 
 ### 对照运行
 

@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import re
+from pathlib import Path
 from typing import Literal
 
 from langchain_core.tools import tool
@@ -26,6 +29,37 @@ def bank_for(project: str) -> str:
     return "ginno-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
+DEFAULT_URL = "http://127.0.0.1:8888"
+_LOCAL_URL = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?/?", re.I | re.ASCII)
+
+
+def target(project: str) -> tuple[str, str]:
+    """Resolve both values from the same snapshot; isolated homes never inherit desktop banks."""
+    from .. import paths
+
+    home = paths.home()
+    desktop = Path.home()
+    config = (desktop / ".config/ginno" if home.resolve() == (desktop / ".ginno").resolve()
+              else home) / "hindsight.json"
+    try:
+        data = json.loads(config.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict) or not isinstance(data.get("banks", {}), dict):
+        raise ValueError("Invalid Hindsight configuration")
+    url = data.get("url", "")
+    if not isinstance(url, str):
+        raise ValueError("Invalid Hindsight URL")
+    url = url.strip() or os.getenv("GINNO_HINDSIGHT_URL", "").strip() or DEFAULT_URL
+    match = _LOCAL_URL.fullmatch(url)
+    if not match or (match[1] and not 1 <= int(match[1]) <= 65535):
+        raise ValueError("Expected a loopback HTTP(S) origin")
+    bank = data.get("banks", {}).get(project or "default", bank_for(project))
+    if not isinstance(bank, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", bank):
+        raise ValueError("Invalid Hindsight bank")
+    return url.rstrip("/"), bank
+
+
 def unpack(reply):
     if reply.get("isError"):
         raise RuntimeError("MCP tool failed")
@@ -37,14 +71,14 @@ def unpack(reply):
     return data
 
 
-async def call(bank: str, name: str, args: dict) -> dict:
+async def call(url: str, bank: str, name: str, args: dict) -> dict:
     import httpx
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
     # Only the local instance. Ignore ambient proxy settings and redirects.
     async with asyncio.timeout(90), httpx.AsyncClient(trust_env=False, timeout=85) as client:
-        async with streamable_http_client(f"http://127.0.0.1:8888/mcp/{bank}/", http_client=client) as streams:
+        async with streamable_http_client(f"{url}/mcp/{bank}/", http_client=client) as streams:
             async with ClientSession(*streams[:2]) as session:
                 await session.initialize()
                 reply = await session.call_tool(name, args)
@@ -53,13 +87,15 @@ async def call(bank: str, name: str, args: dict) -> dict:
 
 
 def build_hindsight_tools(project: str) -> list:
-    bank = bank_for(project)
-
     async def invoke(name, args):
         try:
-            return await call(bank, name, args)
+            url, bank = target(project)
+        except (ValueError, OSError):
+            return {"ok": False, "error": "invalid_hindsight_config"}
+        try:
+            return await call(url, bank, name, args)
         except Exception:
-            return {"ok": False, "error": "hindsight_unavailable_or_failed", "endpoint": "127.0.0.1:8888"}
+            return {"ok": False, "error": "hindsight_unavailable_or_failed", "endpoint": url.split("://", 1)[1]}
 
     @tool
     async def memory_recall(query: str, limit: int = 5) -> dict:

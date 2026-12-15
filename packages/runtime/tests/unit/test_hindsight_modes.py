@@ -44,7 +44,8 @@ def test_toggle_is_scoped_and_survives_reload(client, create_session, monkeypatc
 async def test_hindsight_calls_only_requested_tools(monkeypatch):
     calls = []
 
-    async def fake(bank, name, args):
+    async def fake(url, bank, name, args):
+        assert url == "http://127.0.0.1:8889"
         calls.append((bank, name, args))
         if name == "sync_retain":
             return {"status": "completed"}
@@ -52,6 +53,7 @@ async def test_hindsight_calls_only_requested_tools(monkeypatch):
 
     monkeypatch.setattr(hindsight, "call", fake)
     tools = {t.name: t for t in build_memory_tools("s", "hindsight", "project A")}
+    monkeypatch.setenv("GINNO_HINDSIGHT_URL", "http://127.0.0.1:8889")
     assert not calls
     assert await tools["hindsight_retain"].ainvoke({"content": "hello"}) == {"ok": True}
     reply = await tools["memory_recall"].ainvoke({"query": "topic", "limit": 1})
@@ -66,6 +68,7 @@ async def test_hindsight_calls_only_requested_tools(monkeypatch):
 
     monkeypatch.setattr(hindsight, "call", offline)
     failure = await tools["memory_recall"].ainvoke({"query": "topic"})
+    assert failure["endpoint"] == "127.0.0.1:8889"
     assert failure["ok"] is False and "hits" not in failure and "private" not in str(failure)
 
 
@@ -100,3 +103,80 @@ async def test_attached_old_runtime_does_not_run_wrong_arm(tmp_path, monkeypatch
     monkeypatch.setattr(cli, "_rest_json", old_runtime)
     assert await cli._run_remote("hello", cwd=str(tmp_path), port=1234, settle_timeout_s=1, memory_mode="off") == 1
     assert requests == [("/api/sessions", "off")]
+
+
+def test_hindsight_location(isolated_home, monkeypatch):
+    monkeypatch.delenv("GINNO_HINDSIGHT_URL", raising=False)
+    default = hindsight.bank_for("default")
+    other = hindsight.bank_for("other")
+    assert hindsight.target("default") == ("http://127.0.0.1:8888", default)
+    monkeypatch.setenv("GINNO_HINDSIGHT_URL", "http://localhost:9000/")
+    assert hindsight.target("default") == ("http://localhost:9000", default)
+    cfg = paths.home() / "hindsight.json"
+    cfg.write_text('{"url":"http://127.0.0.1:8889/","banks":{"default":"ginno-main"}}')
+    assert hindsight.target("default") == ("http://127.0.0.1:8889", "ginno-main")
+    assert hindsight.target("other") == ("http://127.0.0.1:8889", other)
+    cfg.write_text('{"url":"  "}')
+    assert hindsight.target("default") == ("http://localhost:9000", default)
+    monkeypatch.setenv("GINNO_HINDSIGHT_URL", " ")
+    assert hindsight.target("default") == ("http://127.0.0.1:8888", default)
+
+
+def test_desktop_hindsight_location(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GINNO_HOME", raising=False)
+    cfg = tmp_path / ".config/ginno/hindsight.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('{"url":"http://[::1]:8889","banks":{"default":"ginno-main"}}')
+    assert hindsight.target("default") == ("http://[::1]:8889", "ginno-main")
+    monkeypatch.setenv("GINNO_HOME", str(tmp_path / "headless"))
+    assert hindsight.target("default")[1] != "ginno-main"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [
+    "{", "[]", '{"url":42}', '{"url":"http://127.0.0.1:90000"}',
+    '{"url":"https://example.org"}', '{"url":"http://127.0.0.1:9@evil.test"}',
+    '{"url":"http://localhost:8889/mcp/foo"}', '{"banks":{"default":"../other"}}',
+])
+async def test_invalid_location_does_not_fall_back_or_send(raw, isolated_home, monkeypatch):
+    async def unexpected(*args):
+        pytest.fail("invalid target must not reach MCP")
+
+    monkeypatch.setattr(hindsight, "call", unexpected)
+    (paths.home() / "hindsight.json").write_text(raw)
+    recall, retain = hindsight.build_hindsight_tools("default")
+    for tool, args in [(recall, {"query": "topic"}), (retain, {"content": "fact"})]:
+        assert await tool.ainvoke(args) == {"ok": False, "error": "invalid_hindsight_config"}
+
+
+
+@pytest.mark.asyncio
+async def test_hindsight_mcp_url_tracks_config_changes(isolated_home, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    import mcp.client.streamable_http as transport
+
+    urls = []
+
+    @asynccontextmanager
+    async def capture(url, *, http_client):
+        urls.append(url)
+        assert not http_client.follow_redirects
+        raise ConnectionError("fixture")
+        yield
+
+    monkeypatch.setattr(transport, "streamable_http_client", capture)
+    monkeypatch.delenv("GINNO_HINDSIGHT_URL", raising=False)
+    recall, retain = hindsight.build_hindsight_tools("default")
+    first = await recall.ainvoke({"query": "topic"})
+    assert first["endpoint"] == "127.0.0.1:8888"
+    (paths.home() / "hindsight.json").write_text(
+        '{"url":"http://127.0.0.1:8889/","banks":{"default":"ginno-main"}}'
+    )
+    second = await retain.ainvoke({"content": "fixture"})
+    assert second["endpoint"] == "127.0.0.1:8889"
+    assert urls == [
+        f"http://127.0.0.1:8888/mcp/{hindsight.bank_for('default')}/",
+        "http://127.0.0.1:8889/mcp/ginno-main/",
+    ]
