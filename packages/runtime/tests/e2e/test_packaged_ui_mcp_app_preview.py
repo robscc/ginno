@@ -29,6 +29,33 @@ def _wait_for_board(port):
     pytest.fail(f"Launchboard MCP did not register: {status}")
 
 
+def _wait_for_board_history(port, sid):
+    # The streamed reply can render before history includes the third tool call.
+    # Wait for the call count only. A wrong final state must fail immediately.
+    deadline = time.monotonic() + 10
+    while True:
+        history = harness._api(port, "GET", f"/api/sessions/{sid}/history")
+        snapshots = [
+            block["mcpApp"] for row in history["messages"] for block in row["blocks"]
+            if "mcpApp" in block
+        ]
+        if len(snapshots) >= 3 or time.monotonic() >= deadline:
+            return snapshots
+        time.sleep(0.1)
+
+
+def test_board_history_waits_for_refresh_not_task_state(monkeypatch):
+    calls = [SHOW, MOVE, SHOW]
+    reads = iter((2, 3))
+
+    def history(*_):
+        blocks = [{"mcpApp": {"tool": tool}} for tool in calls[:next(reads)]]
+        return {"messages": [{"blocks": blocks}]}
+
+    monkeypatch.setattr(harness, "_api", history)
+    assert [snap["tool"] for snap in _wait_for_board_history(0, "fixture")] == calls
+
+
 def _send(page, text, response):
     composer = page.locator("textarea:visible")
     composer.fill(text)
@@ -114,8 +141,8 @@ def test_mcp_app_preview_shares_server_state_and_keeps_the_iframe(tmp_path, monk
                 }]
 
                 _send(page, "Read the updated board.", "Board refreshed.")
-                history = harness._api(port, "GET", f"/api/sessions/{sid}/history")
-                snapshots = [block["mcpApp"] for row in history["messages"] for block in row["blocks"] if "mcpApp" in block]
+                snapshots = _wait_for_board_history(port, sid)
+                assert [snap["tool"] for snap in snapshots] == [SHOW, MOVE, SHOW]
                 assert snapshots[-1]["instanceId"] == "release-demo"
                 statuses = {task["id"]: task["status"] for task in snapshots[-1]["result"]["structuredContent"]["tasks"]}
                 assert statuses["LB-28"] == "doing" and statuses["LB-31"] == "done"
