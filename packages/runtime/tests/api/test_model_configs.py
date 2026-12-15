@@ -351,8 +351,12 @@ def test_build_model_dispatch_three_protocols(monkeypatch):
 
     compat = M.build_model("compat")
     assert isinstance(compat, _FakeModel)
-    assert compat.kw["use_responses_api"] is False  # never infer Responses from the model name
+    assert "use_responses_api" not in compat.kw  # completions path
     assert compat.kw["extra_body"] == {"enable_thinking": True}
+
+    # The same untagged connection needs an explicit override only for Astra 6.3.
+    astra = M.build_model("compat", model_name="codex/gpt-6.3-astra")
+    assert astra.kw["use_responses_api"] is False
 
     resp = M.build_model("resp")
     assert isinstance(resp, _FakeModel)
