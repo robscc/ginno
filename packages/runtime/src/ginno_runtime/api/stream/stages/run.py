@@ -249,6 +249,10 @@ def _setup_stream(ctx: StreamTurnCtx) -> None:
     # Superstep budget — see turn_recursion_limit above.
     ctx.config.setdefault("recursion_limit", eng.turn_recursion_limit())
 
+    # The agent update precedes the permission interrupt. Collect the effective
+    # calls again at execution, without replaying tool.start or persisting args.
+    ctx.file_preview_calls = {}
+    ctx.config["configurable"]["record_file_call"] = ctx.file_preview_calls.__setitem__
     if ctx.command is not None:
         ctx.stream = ctx.graph.astream(
             ctx.command, config=ctx.config,

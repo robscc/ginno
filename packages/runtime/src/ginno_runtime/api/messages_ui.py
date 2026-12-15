@@ -771,16 +771,23 @@ def _replay_edit_diff(
         return {}
     try:
         from ..editdiff import make_edit_diff
+        from ..workflows.secret_redact import redact_text
 
         path = args.get("path") or ""
         if not path:
             return {}
+
+        def preview(op, old, new):
+            diff = make_edit_diff(op, path, old, new)
+            if not diff:
+                return {}
+            return {"diff": {**diff, "path": redact_text(path), "text": redact_text(diff["text"])}}
+
         if nm == "edit_file":
             old, new = args.get("old"), args.get("new")
             if old is None or new is None:
                 return {}
-            d = make_edit_diff("edit", path, old, new)
-            return {"diff": d} if d else {}
+            return preview("edit", old, new)
         new = args.get("content")
         if new is None:
             return {}
@@ -800,8 +807,7 @@ def _replay_edit_diff(
                     old = entry["content"]
         except Exception:  # noqa: BLE001 — baseline 缺失按新文件
             old = None
-        d = make_edit_diff("add" if old is None else "overwrite", path, old, new)
-        return {"diff": d} if d else {}
+        return preview("add" if old is None else "overwrite", old, new)
     except Exception:  # noqa: BLE001
         return {}
 
@@ -933,12 +939,23 @@ def _messages_to_ui(
 
     app_results = {}
     receipts = {}
-    for m in messages:
+    # A provider may reuse IDs in later AI batches. Bind file receipts to
+    # the requesting message so a denial cannot inherit a previous success.
+    file_results: dict[tuple[int, str], ToolMessage] = {}
+    file_calls: dict[str, int] = {}
+    for index, m in enumerate(messages):
+        if isinstance(m, AIMessage):
+            file_calls = {}
+            for call in m.tool_calls:
+                if call.get("name") in ("edit_file", "write_file") and (cid := call.get("id")):
+                    file_calls[cid] = index if cid not in file_calls else -1
         if isinstance(m, ToolMessage):
             if _code_mode_header(m.additional_kwargs.get("ginno_code_mode")):
                 continue
             raw = getattr(m, "content", "")
             tool_id = m.tool_call_id
+            if tool_id in file_calls:
+                file_results[file_calls[tool_id], tool_id] = m
             if message_aliases is not None and m.id:
                 tool_message_ids[tool_id] = m.id
             if evidence := message_evidence(m):
@@ -1301,7 +1318,6 @@ def _messages_to_ui(
                         step.append({
                             "kind": "tool", "id": tid, "name": nm, "content": res,
                             "pending": False, "argsPreview": _tool_args_preview(nm, args),
-                            **_replay_edit_diff(nm, args, project_slug, session_id),
                         })
                 elif nm == "ask_user" and (_qb := _question_block(tid, args, res)):
                     # The question card IS the UI for this call — but only for
@@ -1312,14 +1328,32 @@ def _messages_to_ui(
                 elif nm in ARTIFACT_TOOL_NAMES or nm in RENDER_TOOL_NAMES:
                     pass  # silent / already handled above
                 else:
+                    failed = tid in failed_tools
+                    receipt = receipts.get(tid)
+                    preview = {}
+                    if nm in ("edit_file", "write_file"):
+                        result = file_results.get((message_index, tid))
+                        if result and result.name and result.name != nm:
+                            result = None
+                        res = _tool_content_str(result.content) if result else ""
+                        failed = bool(result and result.status == "error")
+                        receipt = message_evidence(result)
+                        # Only legacy results without an action artifact may
+                        # use the old display strings. Never infer evidence.
+                        show_preview = receipt.get("verified") is True
+                        if result and result.artifact is None:
+                            prefixes = ("ok", "Edited.") if nm == "edit_file" else ("wrote ",)
+                            show_preview = res.startswith(prefixes)
+                        if not failed and show_preview:
+                            preview = _replay_edit_diff(nm, args, project_slug, session_id)
                     step.append({
                         "kind": "tool", "id": tid, "name": nm, "content": res,
                         "pending": False, "argsPreview": _tool_args_preview(nm, args),
-                        **({"failed": True} if tid in failed_tools else {}),
-                        **({"evidence": receipts[tid]} if tid in receipts else {}),
+                        **({"failed": True} if failed else {}),
+                        **({"evidence": receipt} if receipt else {}),
                         **({"backgroundTaskId": background_tools[tid]} if tid in background_tools else {}),
                         **({"mcpApp": app_results[tid]} if tid in app_results else {}),
-                        **_replay_edit_diff(nm, args, project_slug, session_id),
+                        **preview,
                     })
                     # Fallback path for code-generated images: if the turn ended
                     # before agent_node could lift the bash marker into
