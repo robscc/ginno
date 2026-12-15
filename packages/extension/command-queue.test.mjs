@@ -47,6 +47,52 @@ function serviceWorker(runTool, { sendMessage = async () => {} } = {}) {
   };
 }
 
+test("a missing fill result cannot replay an action on a re-injected page", async () => {
+  const worker = serviceWorker();
+  worker.evaluate(`
+    globalThis.fills = 0;
+    globalThis.injections = 0;
+    globalThis.__ginnoBridge = { fill() { fills++; } };
+    ensureScripts = async (_, force) => { if (force) injections++; };
+    evalInPage = async (_, expression) => eval(expression);
+  `);
+  await assert.rejects(worker.evaluate(`formInput(11, {ref:"ref_1", value:"a"})`));
+  assert.equal(worker.evaluate("fills"), 1);
+  assert.equal(worker.evaluate("injections"), 0);
+});
+
+test("a missing bridge is repaired before the first input", async () => {
+  const worker = serviceWorker();
+  worker.evaluate(`
+    globalThis.fills = 0;
+    globalThis.injections = 0;
+    ensureScripts = async (_, force) => {
+      if (!force) return;
+      injections++;
+      globalThis.__ginnoBridge = { fill() { fills++; return {success:true,fieldName:"email"}; } };
+    };
+    evalInPage = async (_, expression) => eval(expression);
+  `);
+  assert.equal(await worker.evaluate(`formInput(11, {ref:"ref_1", value:"a"})`), "Filled ref_1 (field: email)");
+  assert.equal(worker.evaluate("fills"), 1);
+  assert.equal(worker.evaluate("injections"), 1);
+});
+
+test("unacknowledged scrolling and file target marking stop before CDP input", async () => {
+  const worker = serviceWorker();
+  worker.evaluate(`
+    globalThis.calls = [];
+    ensureScripts = async () => {};
+    evalInPage = async (_, expression) => { calls.push(expression); return undefined; };
+    cdp = async (_, method) => { calls.push(method); };
+  `);
+  await assert.rejects(worker.evaluate(`resolveRef(11, "ref_1")`));
+  await assert.rejects(worker.evaluate(`fileUpload(11, {ref:"ref_2", paths:["dummy.txt"]})`));
+  assert.equal(worker.evaluate("calls.length"), 2);
+  assert.match(worker.evaluate("calls[0]"), /coords/);
+  assert.match(worker.evaluate("calls[1]"), /markRef/);
+});
+
 test("tab listing still respects the group scope when the action queue is full", async () => {
   let finish;
   const running = new Promise((resolve) => { finish = resolve; });

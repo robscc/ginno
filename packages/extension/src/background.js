@@ -510,7 +510,7 @@ async function ensureScripts(tabId, force = false) {
   // force=true 重新注入。缓存的失效条件只有 chrome.tabs.onUpdated 的
   // status==="loading"，而 SPA（pushState 客户端路由）不触发该事件——新
   // 的 JS 上下文里 __ginnoBridge/__ginnoAT 已不存在，缓存却仍说"就绪"。
-  // 桥接调用方用 evalBridge() 在拿到 undefined 时以 force 重试一次。
+  // 只读调用可重试。修改类调用仅在确认桥接缺失、未执行时才重注入。
   if (!force && S.readyTabs.has(tabId)) return;
   try {
     const [r] = await chrome.scripting.executeScript({
@@ -578,6 +578,20 @@ async function evalBridge(tabId, expr) {
   // Bridge gone (SPA navigation) — force a re-inject and retry exactly once.
   await ensureScripts(tabId, true);
   return evalInPage(tabId, expr);
+}
+
+// Detect a missing bridge in the same page evaluation as the action. A lost
+// reply (including undefined) cannot prove that a gesture was never sent.
+async function bridgeAction(tabId, bridge, method, ...args) {
+  await ensureScripts(tabId);
+  const expression = `((api) => api == null ? { missing: true } :
+    { value: api[${JSON.stringify(method)}](...${JSON.stringify(args)}) })(globalThis[${JSON.stringify(bridge)}])`;
+  let reply = await evalInPage(tabId, expression);
+  if (reply?.missing === true) {
+    await ensureScripts(tabId, true);
+    reply = await evalInPage(tabId, expression);
+  }
+  return reply?.value;
 }
 
 /* CDP input helpers — trusted events, human cadence (设计 §5) */
@@ -689,8 +703,7 @@ async function invoke(tool, a) {
 }
 
 async function resolveRef(tabId, ref) {
-  const c = await evalBridge(tabId,
-    `globalThis.__ginnoAT && __ginnoAT.coords(${JSON.stringify(ref)}, true)`);
+  const c = await bridgeAction(tabId, "__ginnoAT", "coords", ref, true);
   if (!c) throw new Error(`Element not found: ${ref}. Use browser_read_page or browser_find to get a fresh ref.`);
   return c;
 }
@@ -856,8 +869,7 @@ async function findEls(tabId, a) {
 }
 
 async function formInput(tabId, a) {
-  const out = await evalBridge(tabId,
-    `globalThis.__ginnoBridge && __ginnoBridge.fill(${JSON.stringify(a.ref)}, ${JSON.stringify(a.value)})`);
+  const out = await bridgeAction(tabId, "__ginnoBridge", "fill", a.ref, a.value);
   if (!out || !out.success) throw new Error((out && out.error) || L("form_input failed", "form_input 失败"));
   return `Filled ${a.ref} (field: ${out.fieldName})`;
 }
@@ -926,7 +938,8 @@ async function fileUpload(tabId, a) {
   const attr = "data-ginno-file-ref";
   if (!paths.length) throw new Error(L("paths must not be empty", "paths 不能为空"));
   if (a.ref) {
-    await evalBridge(tabId, `globalThis.__ginnoAT && __ginnoAT.markRef(${JSON.stringify(a.ref)}, ${JSON.stringify(attr)})`);
+    const marked = await bridgeAction(tabId, "__ginnoAT", "markRef", a.ref, attr);
+    if (marked !== true) throw new Error(L("File input not confirmed. Inspect the page again.", "未确认文件输入框，请重新查看页面。"));
     try {
       const doc = await cdp(tabId, "DOM.getDocument");
       const sel = await cdp(tabId, "DOM.querySelector", {
