@@ -109,7 +109,9 @@
     "serviceTier": {
       "label": "响应速度",
       "tooltip": "响应速度 · {speed}",
-      "follow": "跟随连接",
+      "follow": "自动",
+      "default": "标准",
+      "defaultHint": "明确使用标准速度",
       "priority": "Fast",
       "ultrafast": "Ultrafast",
       "followHint": "使用连接或网关的默认档位",

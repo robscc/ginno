@@ -89,13 +89,14 @@ export interface AgentConfig {
   status: string;
 }
 
-export type ServiceTier = "follow" | "priority" | "ultrafast";
+export type ServiceTier = "follow" | "default" | "priority" | "ultrafast";
 
 export type ThinkingEffort = "auto" | "off" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 
 export type CodexMaxEffort = Extract<ThinkingEffort, "xhigh" | "max" | "ultra">;
 export type ModelTagRecommendation = { tag: "codex"; max_effort?: CodexMaxEffort };
 export type ModelTag = ModelTagRecommendation & {
+  ultrafast?: boolean;
   anthropic_effort_field?: "output_config" | "reasoning_effort";
 };
 

@@ -37,7 +37,7 @@ def test_tier_writes_require_the_current_eligible_binding(client, binding, patch
 
     patch_build_model(ScriptedChatModel())
     catalogue = client.get("/api/providers").json()["providers"]
-    assert catalogue["tagged"]["model_service_tiers"] == {MODEL: ["follow", "priority", "ultrafast"]}
+    assert catalogue["tagged"]["model_service_tiers"] == {MODEL: ["follow", "default", "priority", "ultrafast"]}
     assert "model_service_tiers" not in catalogue["plain"]
     for overrides in ({"provider": "plain"}, {"type": "subagent"}, {"remote_peer": "remote"}):
         result = client.post("/api/sessions", json={**binding, **overrides, "service_tier": "priority"})

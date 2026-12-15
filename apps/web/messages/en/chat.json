@@ -109,7 +109,9 @@
     "serviceTier": {
       "label": "Response speed",
       "tooltip": "Response speed · {speed}",
-      "follow": "Follow connection",
+      "follow": "Auto",
+      "default": "Standard",
+      "defaultHint": "Request standard processing",
       "priority": "Fast",
       "ultrafast": "Ultrafast",
       "followHint": "Use the connection or gateway default",

@@ -212,6 +212,7 @@
        {
         "enum": [
          "follow",
+         "default",
          "priority",
          "ultrafast"
         ],
@@ -522,6 +523,7 @@
        {
         "enum": [
          "follow",
+         "default",
          "priority",
          "ultrafast"
         ],

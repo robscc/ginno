@@ -1092,7 +1092,7 @@ def test_resolve_asr_config_by_id(client):
 def test_astra63_efforts_are_effective_without_rewriting_tags(client):
     model = "codex/gpt-6.3-astra"
     configs = []
-    for name, cap in (("legacy", None), ("manual", "max")):
+    for name, cap in (("legacy", None), ("manual", "xhigh")):
         cfg = _relay(name, models=[model], default_model=model)
         cfg["model_tags"] = {model: {"tag": "codex"}}
         if cap:
@@ -1104,8 +1104,8 @@ def test_astra63_efforts_are_effective_without_rewriting_tags(client):
     })
     assert result.json()["ok"] is True
     providers = client.get("/api/providers").json()["providers"]
-    levels = ["low", "medium", "high", "xhigh", "max"]
-    assert providers["legacy"]["model_thinking_efforts"][model] == [*levels, "ultra"]
+    levels = ["low", "medium", "high", "xhigh"]
+    assert providers["legacy"]["model_thinking_efforts"][model] == [*levels, "max"]
     assert providers["manual"]["model_thinking_efforts"][model] == levels
     stored = {c["id"]: c["model_tags"] for c in _read_settings()["model_configs"]}
     for cfg in configs:

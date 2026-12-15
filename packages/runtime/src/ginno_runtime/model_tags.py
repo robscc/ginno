@@ -2,12 +2,29 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from .model_history import model_endpoint
 
 BASE_EFFORTS = ("low", "medium", "high")
 EXTENDED_EFFORTS = ("xhigh", "max", "ultra")
 LEGACY_EFFORTS = ("off", *BASE_EFFORTS)
 _ANTHROPIC_FIELDS = ("output_config", "reasoning_effort")
+
+
+# Shared with the settings form. Missing flags retain the previous protocol defaults.
+_CAPABILITIES = json.loads(Path(__file__).with_name("codex_capabilities.json").read_text("utf-8"))
+
+
+def model_capabilities(model: str | None) -> dict:
+    return _CAPABILITIES.get((model or "").lower().removeprefix("codex/"), {})
+
+
+def official_openai(cfg: dict) -> bool:
+    return urlsplit(model_endpoint(cfg)).hostname == "api.openai.com"
 
 
 def codex_tag(cfg: dict | None, model: str | None) -> dict | None:
@@ -29,6 +46,8 @@ def normalize_model_tags(cfg: dict, models: list[str]) -> dict[str, dict]:
         entry = {"tag": "codex"}
         if tag.get("max_effort") in EXTENDED_EFFORTS:
             entry["max_effort"] = tag["max_effort"]
+        if isinstance(tag.get("ultrafast"), bool):
+            entry["ultrafast"] = tag["ultrafast"]
         if tag.get("anthropic_effort_field") in _ANTHROPIC_FIELDS:
             entry["anthropic_effort_field"] = tag["anthropic_effort_field"]
         tags[model] = entry
@@ -41,11 +60,17 @@ def codex_efforts(cfg: dict | None, model: str | None) -> tuple[str, ...] | None
     if tag is None:
         return None
     cap = tag.get("max_effort")
-    # Resolve legacy tags at read time. Never retag a model or persist the default.
-    if cap is None and model and model.lower() in ("gpt-6.3-astra", "codex/gpt-6.3-astra"):
-        cap = "ultra"
+    profile = model_capabilities(model)
+    if cap is None and profile.get("legacy_default"):
+        cap = profile["max_effort"]
     if cap not in EXTENDED_EFFORTS:
         return ()
+    if profile and EXTENDED_EFFORTS.index(cap) > EXTENDED_EFFORTS.index(profile["max_effort"]):
+        try:
+            if official_openai(cfg):
+                cap = profile["max_effort"]
+        except ValueError:
+            return ()
     return BASE_EFFORTS + EXTENDED_EFFORTS[:EXTENDED_EFFORTS.index(cap) + 1]
 
 

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ModelProtocol, ModelTag, ModelTagRecommendation } from "@/lib/types";
-import { CODEX_CAPS, legacyAstraCap } from "./modelConfigShared";
+import { CODEX_CAPS, codexProfile, legacyCodexCap } from "./modelConfigShared";
 
 const TAGS = ["default", "codex"] as const;
 const CAP_LABEL = { xhigh: "thinkingXhigh", max: "thinkingMax", ultra: "thinkingUltra" } as const;
@@ -116,7 +116,8 @@ export function ModelTagPicker({ model, tag, recommendation, onChange }: {
   );
 }
 
-export function CodexModelParameters({ model, tag, protocol, onChange }: {
+export function CodexModelParameters({ gateway, model, tag, protocol, onChange }: {
+  gateway: boolean;
   model: string;
   tag: ModelTag;
   protocol: ModelProtocol;
@@ -124,7 +125,9 @@ export function CodexModelParameters({ model, tag, protocol, onChange }: {
 }) {
   const t = useTranslations("settings.model.form.modelTag");
   const tc = useTranslations("chat.model");
-  const fallback = legacyAstraCap(model);
+  const fallback = legacyCodexCap(model);
+  const limit = gateway ? undefined : codexProfile(model)?.max_effort;
+  const caps = CODEX_CAPS.slice(0, limit ? CODEX_CAPS.findIndex(c => c === limit) + 1 : undefined);
   const anthropicField = tag.anthropic_effort_field ?? "output_config";
   const fieldName = protocol === "openai-responses" ? "reasoning.effort"
     : protocol === "anthropic" && anthropicField === "output_config" ? "output_config.effort"
@@ -142,13 +145,24 @@ export function CodexModelParameters({ model, tag, protocol, onChange }: {
           {t("maxEffort")}
           <select
             className="field mt-0.5 w-full"
-            value={tag.max_effort ?? ""}
+            value={tag.max_effort && !caps.includes(tag.max_effort) ? limit : tag.max_effort ?? ""}
             onChange={(e) => onChange({ ...tag, max_effort: CODEX_CAPS.find((cap) => cap === e.target.value) })}
           >
             <option value="">{fallback ? `${tc(CAP_LABEL[fallback])} (${t("recommended")})` : t("unknownCap")}</option>
-            {CODEX_CAPS.map((cap) => <option key={cap} value={cap}>{tc(CAP_LABEL[cap])}</option>)}
+            {caps.map((cap) => <option key={cap} value={cap}>{tc(CAP_LABEL[cap])}</option>)}
           </select>
         </label>
+        {gateway && protocol !== "anthropic" && (
+          <label className="min-w-0 flex-1 basis-40 text-[11px] text-muted">
+            {t("ultrafast")}
+            <select className="field mt-0.5 w-full" value={String(tag.ultrafast ?? "auto")}
+              onChange={({ target: { value } }) => onChange({ ...tag, ultrafast: value === "auto" ? undefined : value === "true" })}>
+              <option value="auto">{t("byModel")}</option>
+              <option value="true">{t("allow")}</option>
+              <option value="false">{t("deny")}</option>
+            </select>
+          </label>
+        )}
         {protocol === "anthropic" && (
           <label className="min-w-0 flex-1 basis-40 text-[11px] text-muted">
             {t("anthropicField")}

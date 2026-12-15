@@ -1009,6 +1009,10 @@
           "recommended": "推荐",
           "parameters": "Codex 参数",
           "maxEffort": "思考档位上限",
+          "ultrafast": "网关 Ultrafast",
+          "byModel": "跟随模型能力",
+          "allow": "允许",
+          "deny": "禁用",
           "unknownCap": "待确认（仅自动）",
           "anthropicField": "Anthropic 档位字段"
         },

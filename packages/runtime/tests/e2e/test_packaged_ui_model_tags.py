@@ -82,6 +82,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                 base_url=f"http://127.0.0.1:{gateway.server_port}/v1",
             )
             legacy = astra == "codex/gpt-6.3-astra"
+            levels = EXTENDED[:-1] if legacy else EXTENDED
             if legacy:
                 settings["providers"]["custom"]["model_tags"] = {astra: {"tag": "codex"}}
             monkeypatch.setattr(smoke, "_settings", lambda: settings)
@@ -148,6 +149,17 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                         assert data["ok"], data
                         return data["config"]
 
+                    def check_speeds(has_ultrafast):
+                        page.get_by_test_id("service-tier-button").click()
+                        speeds = page.get_by_role("menu", name="Response speed")
+                        rows = speeds.get_by_role("menuitemradio")
+                        expected = ["Auto", "Standard", "Fast"]
+                        if has_ultrafast:
+                            expected.append("Ultrafast")
+                        expect(rows).to_have_count(len(expected))
+                        assert [row.splitlines()[0] for row in rows.all_inner_texts()] == expected
+                        page.keyboard.press("Escape")
+
                     def effort(value):
                         return page.locator(f'[data-thinking-effort="{value}"]')
 
@@ -164,14 +176,16 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                         ]
 
                     expect(menu).to_contain_text(astra)
-                    show_efforts(astra, EXTENDED if legacy else BASE)
+                    if legacy:
+                        check_speeds(False)
+                    show_efforts(astra, levels if legacy else BASE)
                     show_efforts(PLAIN, BASE)
                     settings_page()
                     if legacy:
                         params = page.locator("[data-codex-parameters]").first
                         params.locator("summary").click()
                         expect(params.locator("select").first).to_have_value("")
-                        expect(params.locator("option:checked").first).to_contain_text("Ultra")
+                        expect(params.locator("option:checked").first).to_contain_text("Maximum")
                         tag_menu(astra).filter(has_text="Default").click()
                     for model in (astra, SOL):
                         items = tag_menu(model)
@@ -189,25 +203,33 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     ).to_be_checked()
                     page.get_by_role("button", name=f"Remove {REMOVED}").click()
                     expect(page.get_by_role("button", name=f"Remove {REMOVED}")).to_have_count(0)
+                    if legacy:
+                        control = page.locator("[data-codex-parameters]").first
+                        control.locator("summary").click()
+                        control.get_by_label("Gateway Ultrafast").select_option("true")
                     config = save()
+                    if legacy:
+                        assert config["model_tags"][astra]["ultrafast"] is True
                     assert REMOVED not in config["models"]
                     assert config["default_model"] == astra
                     assert {
                         model: tag["max_effort"] for model, tag in config["model_tags"].items()
-                    } == {astra: "ultra", SOL: "ultra"}
+                    } == {astra: levels[-1], SOL: "ultra"}
                     assert any(path == "/v1/models" for path, _ in traffic)
 
                     page.goto(chat_url)
+                    check_speeds(True)
                     show_efforts(SOL, EXTENDED)
                     effort("ultra").click()
                     expect(menu).to_contain_text("ULTRA")
+                    check_speeds(True)
                     codex_body = send("run as Codex", SOL)
                     assert codex_body["reasoning_effort"] == "ultra"
                     assert all(
                         key not in codex_body
                         for key in ("temperature", "enable_search", "enable_thinking")
                     )
-                    show_efforts(astra, EXTENDED)
+                    show_efforts(astra, levels)
                     effort("high").click()
                     expect(menu).to_contain_text("HI")
                     menu.click()
@@ -225,9 +247,9 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                         "run as Codex" in str(msg.get("content")) for msg in plain_body["messages"]
                     )
 
-                    show_efforts(astra, EXTENDED)
-                    effort("ultra").click()
-                    expect(menu).to_contain_text("ULTRA")
+                    show_efforts(astra, levels)
+                    effort(levels[-1]).click()
+                    expect(menu).to_contain_text(levels[-1].upper())
                     other = browser.new_context().new_page()
                     other.add_init_script(
                         f'localStorage.setItem("ginno-last-session", {json.dumps(sid)});'
@@ -235,10 +257,10 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     )
                     other.goto(chat_url)
                     other_chip = other.locator('button[title*="Switch this session"]').first
-                    expect(other_chip).to_contain_text("ULTRA")
+                    expect(other_chip).to_contain_text(levels[-1].upper())
                     other_chip.click()
                     other.get_by_role("button", name=f"Thinking for {astra}", exact=True).click()
-                    expect(other.locator("[data-thinking-effort]")).to_have_count(len(EXTENDED))
+                    expect(other.locator("[data-thinking-effort]")).to_have_count(len(levels))
                     settings_page()
                     tag_menu(astra).filter(has_text="Default").click()
                     assert astra not in save()["model_tags"]
