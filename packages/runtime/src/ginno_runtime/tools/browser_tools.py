@@ -50,6 +50,7 @@ _stop_requested = False
 
 # handoff release event (browser_handoff blocks on it; the Connectors UI
 # "已接管/继续" button sets it via api/connectors)
+_handoff_owners: dict[str, str | None] = {}
 _handoff_events: dict[str, asyncio.Event] = {}
 
 
@@ -843,6 +844,8 @@ def build_browser_tools(session_id: str | None = None,
         takeover card; this call WAITS (up to 5 min) until the user releases
         it. Use when a page asks for credentials/OTP or a sensitive
         confirmation — never type passwords yourself."""
+        if str(tabId) in _handoff_events:
+            return _err("browser_handoff", RelayError("Takeover already pending"))
         try:
             backend_name = "extension" if relay_state().connected else "profile"
             owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
@@ -851,6 +854,7 @@ def build_browser_tools(session_id: str | None = None,
         key = str(tabId)
         ev = asyncio.Event()
         _handoff_events[key] = ev
+        _handoff_owners[key] = session_id
         _emit_event("handoff_changed", {"active": sorted(_handoff_events.keys())})
         try:
             await asyncio.wait_for(ev.wait(), timeout=300)
@@ -863,10 +867,11 @@ def build_browser_tools(session_id: str | None = None,
         except TimeoutError:
             return t(
                 "[error] Timed out waiting for the takeover (5 minutes). The "
-                "user may be away; ask before retrying.",
-                "[error] 等待接管超时(5 分钟)。用户可能不在;请询问后再试。"), TIMEOUT
+                "outcome is unknown. Inspect the page without repeating the action.",
+                "[error] 等待接管超时(5 分钟)。结果未知，请先查看页面，不要重复操作。"), TIMEOUT
         finally:
             _handoff_events.pop(key, None)
+            _handoff_owners.pop(key, None)
 
     @_action_tool
     async def browser_stop() -> str:
@@ -890,6 +895,12 @@ def build_browser_tools(session_id: str | None = None,
         browser_resize_window, browser_tabs_context, browser_tabs_create,
         browser_tabs_close, browser_handoff, browser_stop,
     ]
+
+
+def return_control(owner: str, tab_id: int) -> bool:
+    if not owner or type(tab_id) is not int or _handoff_owners.get(str(tab_id)) != owner:
+        return False
+    return release_handoff(tab_id)
 
 
 def release_handoff(tab_id: int | str | None = None) -> bool:

@@ -1,3 +1,4 @@
+import { receipt } from "./actionEvidence";
 import type { CodeModeApprovalTarget } from "./codeModeApproval";
 import { applyCodeModeFrame, codeModeParent } from "./codeModeStream";
 // streamCore — ChatStream 的纯函数层（自 ChatStream.tsx 机械拆出，行为零变化）。
@@ -418,6 +419,7 @@ switch (ev.event) {
     const id = ev.id as string | undefined;
     const name = ev.name as string | undefined;
     const content = ev.content as string;
+    const proof = id && receipt(ev.evidence) ? { evidence: ev.evidence } : {};
     const background = typeof ev.background_task_id === "string"
       ? { backgroundTaskId: ev.background_task_id } : {};
     // ask_user: the question card replaced the tool bubble, so the result
@@ -459,7 +461,7 @@ switch (ev.event) {
     // Hide tool blocks that returned "no results" to reduce noise.
     // 只删**这一个**目标块：旧实现在 name-only 时走 filter 全删，会把一个 turn 里
     // 所有同名工具块一次删光（实测 2 → 0）。
-    if (ev.failed !== true && !app && isEmptyToolResult(content)) {
+    if (!proof.evidence && ev.failed !== true && !app && isEmptyToolResult(content)) {
       if (ti < 0) return blocks;
       return blocks.filter((_, i) => i !== ti);
     }
@@ -469,7 +471,7 @@ switch (ev.event) {
         ...(next[ti] as Extract<Block, { kind: "tool" }>),
         content,
         pending: false,
-        ...background,
+        ...background, ...proof,
         ...(app ? { mcpApp: app } : {}),
         ...(ev.failed === true ? { failed: true } : {}),
         // 编辑 diff（2026-11-21）：展示字段随终态落块；无 diff 的工具端
@@ -487,7 +489,7 @@ switch (ev.event) {
       ...blocks,
       {
         kind: "tool", id, name: name ?? app?.tool ?? "tool", content, pending: false,
-        ...background,
+        ...background, ...proof,
         ...(app ? { mcpApp: app } : {}),
         ...(ev.failed === true ? { failed: true } : {}),
         ...(requestId && { requestId }),

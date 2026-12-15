@@ -2,6 +2,7 @@
 
 // PermissionPromptCard — 权限请求横幅。
 
+import { Impact } from "../blocks/ActionNotice";
 import { useTranslations } from "next-intl";
 import type { PermissionPrompt } from "../streamCore";
 
@@ -20,6 +21,7 @@ export function PermissionPromptCard({
         <div className="mb-2 text-xs text-muted">
           {permission.target ? tc("codeMode.approvalTool") : tc("permission.toolLabel")} <code className="font-mono text-txt">{permission.tool}</code>
         </div>
+        <Impact name={permission.tool} action={(permission.args as { action?: unknown } | null)?.action} />
         <pre className="mb-3 max-h-28 overflow-auto rounded-lg bg-base/60 p-2 text-[11px] text-muted">
           {JSON.stringify(permission.args, null, 2)}
         </pre>

@@ -1,3 +1,4 @@
+import { receipt } from "../actionEvidence";
 import { parseShellOutput } from "@/lib/toolOutput";
 import type { Block } from "./types";
 import { isReportBlock, reportAttention, type ReportAttention } from "./reportFold";
@@ -33,6 +34,11 @@ function isProcess(block: Block, interactive: ReadonlySet<string>, attention?: R
     return !(attention ? attention(block) : reportAttention(block));
   }
   if (block.kind === "thinking" || block.kind === "reasoning_summary") return true;
+  if (block.kind === "tool") {
+    const result = receipt(block.evidence);
+    if (result && result.code !== "VERIFIED") return false;
+    if (block.pending && block.name.startsWith("browser_")) return false;
+  }
   return block.kind === "tool" && !block.backgroundTaskId && !standaloneTools.has(block.name) && !interactive.has(block.name)
     && !toolInterrupted(block.content);
 }

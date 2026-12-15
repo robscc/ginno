@@ -96,6 +96,10 @@ def test_code_mode_default_approval_and_lazy_history(tmp_path, tmp_path_factory,
                 composer.press("Enter")
                 permission = page.locator("[data-code-mode-approval]")
                 expect(permission).to_be_visible(timeout=30_000)
+                expect(permission.locator("[data-action-impact]")).to_contain_text(
+                    "后台写入" if locale == "zh-CN" else "Background write"
+                )
+                assert not report.exists()
                 approval_id = permission.get_attribute("data-code-mode-approval")
                 first = next(f for f in wire["incoming"] if f.get("approvalId") == approval_id)
                 assert first["tool"] == "write_file"
@@ -199,6 +203,9 @@ def test_code_mode_default_approval_and_lazy_history(tmp_path, tmp_path_factory,
                 expect(card.locator("[data-code-mode-python]")).to_have_text(code)
                 steps = card.locator("[data-code-mode-step]")
                 expect(steps).to_have_count(3)
+                expect(steps.nth(1).locator('[data-action-evidence="VERIFIED"]')).to_contain_text(
+                    "回读一致" if locale == "zh-CN" else "Readback matched"
+                )
                 expect(steps.nth(2)).to_contain_text("退出码 7" if locale == "zh-CN" else "Exit code 7")
                 expect(steps.nth(2)).to_contain_text("printf checked; exit 7")
                 assert json.loads(card.locator("[data-code-mode-result]").inner_text()) == {"written": 13, "exit": 7}
