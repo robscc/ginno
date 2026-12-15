@@ -716,7 +716,7 @@ def main(argv: list[str] | None = None) -> None:
         "--home", default="", help="GINNO_HOME override (default: fresh temp dir per run)"
     )
     parser.add_argument("--memory-mode", choices=("native", "hindsight", "off"), default="native",
-                        help="Session memory backend (default: native). Hindsight uses local MCP on port 8888.")
+                        help="Session memory backend (default: native). Hindsight uses local MCP (hindsight.json or GINNO_HINDSIGHT_URL).")
     parser.add_argument("--max-turns", type=int, default=None, help="recursion limit for the turn")
     parser.add_argument(
         "--no-world-state", action="store_true", help="disable world-state injection (rules/memory)"

@@ -226,7 +226,7 @@
       "memoryNative": "Ginno 原生（默认）",
       "memoryOff": "关闭",
       "memoryHelp": "下一回合生效，已有对话仍保留在上下文中。",
-      "memoryHindsight": "需要本机 8888 端口的 MCP 服务。写入直接进入项目记忆库。",
+      "memoryHindsight": "使用已配置的本机 Hindsight MCP 服务。写入直接进入项目记忆库。",
       "memoryError": "切换失败，请在当前回合结束后重试。",
       "title": "上下文管理",
       "hint": "下一轮生效",
