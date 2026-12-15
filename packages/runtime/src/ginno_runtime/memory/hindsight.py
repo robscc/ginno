@@ -35,6 +35,10 @@ _LOCAL_URL = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{
 
 def target(project: str) -> tuple[str, str]:
     """Resolve both values from the same snapshot; isolated homes never inherit desktop banks."""
+    return _target(project, _config())
+
+
+def _config() -> dict:
     from .. import paths
 
     home = paths.home()
@@ -47,6 +51,10 @@ def target(project: str) -> tuple[str, str]:
         data = {}
     if not isinstance(data, dict) or not isinstance(data.get("banks", {}), dict):
         raise ValueError("Invalid Hindsight configuration")
+    return data
+
+
+def _target(project: str, data: dict) -> tuple[str, str]:
     url = data.get("url", "")
     if not isinstance(url, str):
         raise ValueError("Invalid Hindsight URL")
@@ -58,6 +66,50 @@ def target(project: str) -> tuple[str, str]:
     if not isinstance(bank, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", bank):
         raise ValueError("Invalid Hindsight bank")
     return url.rstrip("/"), bank
+
+
+def dashboard_url(data: dict) -> str | None:
+    raw = data.get("ui_url", "")
+    if not isinstance(raw, str):
+        return None
+    origin = raw.strip() or os.getenv("GINNO_HINDSIGHT_UI_URL", "").strip()
+    match = _LOCAL_URL.fullmatch(origin)
+    if not match or not match[1] or not 1 <= int(match[1]) <= 65535:
+        return None
+    return f"{origin.rstrip('/')}/dashboard"
+
+
+async def bank_status(project: str) -> dict:
+    """Read aggregate statistics only. Never call retain, recall or return memory content."""
+    import httpx
+
+    try:
+        data = _config()
+        url, bank = _target(project, data)
+    except (ValueError, OSError):
+        return {"state": "invalid_config"}
+    result = {"bank": bank, "dashboard": dashboard_url(data)}
+    try:
+        async with asyncio.timeout(4), httpx.AsyncClient(trust_env=False, timeout=3) as client:
+            response = await client.get(f"{url}/v1/default/banks/{bank}/stats")
+            response.raise_for_status()
+            stats = response.json()
+    except httpx.HTTPStatusError as exc:
+        return {**result, "state": "missing" if exc.response.status_code == 404 else "unavailable"}
+    except (TimeoutError, httpx.HTTPError, ValueError):
+        return {**result, "state": "unavailable"}
+    if not isinstance(stats, dict) or stats.get("bank_id") != bank:
+        return {**result, "state": "unavailable"}
+    counts = stats.get("nodes_by_fact_type")
+    if not isinstance(counts, dict) or not all(type(n) is int and n >= 0 for n in counts.values()):
+        return {**result, "state": "unavailable"}
+    last = stats.get("last_memory_write_at")
+    return {
+        **result, "state": "connected",
+        "memories": counts.get("world", 0) + counts.get("experience", 0),
+        "observations": counts.get("observation", 0),
+        "last_write": last if isinstance(last, str) else None,
+    }
 
 
 def unpack(reply):

@@ -449,6 +449,20 @@
       "connError": "保存失败（sidecar 未起？）"
     },
     "memory": {
+      "hindsight": {
+        "loading": "检查中…",
+        "connected": "已连接",
+        "unavailable": "服务不可用",
+        "missing": "未找到记忆库",
+        "invalid_config": "请检查 Hindsight 配置",
+        "refresh": "刷新 Hindsight 状态",
+        "open": "打开 Hindsight 管理界面",
+        "bank": "当前记忆库",
+        "memories": "记忆条数",
+        "observations": "观察记录",
+        "lastWrite": "最近写入",
+        "configure": "在 hindsight.json 中设置 ui_url 即可打开管理界面。"
+      },
       "title": "记忆",
       "description": "每个 turn 的助手正文先进池子；攒够阈值后蒸馏成草稿，你审阅通过才写入 MEMORY.md。记忆在所有智能体之间共享。",
       "storedIn": "MEMORY.md 位于 ~/.ginno/MEMORY.md，池与草稿在 ~/.ginno/memory/。",

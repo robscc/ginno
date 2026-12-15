@@ -154,6 +154,15 @@ export async function getMemory(agentId?: string) {
     throttle?: import("../types").MemoryThrottle;
   }>(`${BASE}/memory${q}`);
 }
+export type HindsightStatus = { bank?: string; dashboard?: string | null } & (
+  | { state: "connected"; memories: number; observations: number; last_write: string | null }
+  | { state: "missing" | "unavailable" | "invalid_config" }
+);
+
+export function getHindsightStatus() {
+  return json<HindsightStatus>(`${BASE}/memory/hindsight/status`);
+}
+
 export async function getMemoryStatus(agentId?: string) {
   const q = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
   return json<{ ok: boolean } & import("../types").MemoryStatus>(`${BASE}/memory/status${q}`);
