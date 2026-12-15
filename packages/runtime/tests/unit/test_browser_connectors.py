@@ -299,6 +299,25 @@ def fresh_relay_state(monkeypatch):
 
 
 @pytest.mark.asyncio()
+async def test_relay_outbound_queue_capacity(fresh_relay_state):
+    from ginno_runtime.browser import relay as relay_mod
+
+    # No sender running, so all requests remain in the outbound queue.
+    fresh_relay_state.ws = _FakeExtWS()
+    tasks = [asyncio.create_task(relay_mod.invoke_tool("browser_read_page", {})) for _ in range(128)]
+    try:
+        await asyncio.sleep(0)
+        assert fresh_relay_state._queue.qsize() == 128
+        assert fresh_relay_state._queue.full()
+        with pytest.raises(relay_mod.RelayError, match="QUEUE_FULL"):
+            await relay_mod.invoke_tool("browser_read_page", {})
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio()
 async def test_relay_endpoint_extension_info_and_snapshot(ginno_home, fresh_relay_state):
     from ginno_runtime.browser import relay as relay_mod
 

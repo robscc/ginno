@@ -56,21 +56,24 @@ test("tab listing still respects the group scope when the action queue is full",
     if (args.id === 1) await running;
     return [];
   });
-  for (let id = 1; id <= 33; id++) worker.call(id);
-  worker.call(34);
-  worker.call(35, "browser_tabs_context");
+  const capacity = 128;
+  const overflow = capacity + 2; // One active command plus a full waiting queue.
+  for (let id = 1; id < overflow; id++) worker.call(id);
+  assert.equal(worker.evaluate("queue.length"), capacity);
+  worker.call(overflow);
+  worker.call(overflow + 1, "browser_tabs_context");
   await setImmediate();
-  assert.equal(worker.messages.find((entry) => entry.id === 34).error.code, "QUEUE_FULL");
-  const listing = worker.messages.find((entry) => entry.id === 35).result.content[0].text;
+  assert.equal(worker.messages.find((entry) => entry.id === overflow).error.code, "QUEUE_FULL");
+  const listing = worker.messages.find((entry) => entry.id === overflow + 1).result.content[0].text;
   assert.match(listing, /tabId=11/);
   assert.doesNotMatch(listing, /tabId=12/);
   assert.equal(worker.debuggerAttaches(), 0);
   assert.deepEqual(seen, [1]);
   worker.cancel(2);
-  worker.call(36);
+  worker.call(overflow + 2);
   finish();
   await setImmediate();
-  assert.deepEqual(seen, [1, ...Array.from({ length: 31 }, (_, i) => i + 3), 36]);
+  assert.deepEqual(seen, [1, ...Array.from({ length: capacity - 1 }, (_, i) => i + 3), overflow + 2]);
 });
 
 test("a disconnect discards waiting actions and keeps old replies off the new connection", async () => {

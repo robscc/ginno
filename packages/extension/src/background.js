@@ -20,7 +20,7 @@ const RECONNECT_MAX_MS = 60000;    // 10s→60s:互踢/服务端重启风暴下�
 const RECONNECT_JITTER = 0.2;      // ±20% 错峰:同机多实例不同相位,减少对撞
 const STABLE_CONN_S = 30;          // 存活≥30s 才算"成功连接",断开才重置退避
 const IDLE_DETACH_MS = 10000;   // 用完即走:空闲即摘除调试器(去横幅)
-const QUEUE_CAP = 32;
+const QUEUE_CAP = 128;
 
 const S = {
   ws: null,

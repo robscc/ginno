@@ -36,7 +36,7 @@ from ..lang import t
 
 log = logging.getLogger("ginno.browser.relay")
 
-QUEUE_CAP = 32
+QUEUE_CAP = 128
 INVOKE_TIMEOUT_S = 60.0
 SCREENSHOT_TIMEOUT_S = 90.0
 PROGRESS_CAP_S = 90.0
