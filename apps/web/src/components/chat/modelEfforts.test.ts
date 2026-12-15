@@ -38,9 +38,11 @@ describe("home model switch without an explicit effort", () => {
     expect(inheritHomeEffort("high", solLevels, undefined)).toBe("auto");
   });
 
-  it("carries supported efforts and resets above a lower cap or an unknown cap", () => {
+  it("carries supported efforts and clamps above a lower cap and resets unknown or incompatible levels", () => {
     expect(inheritHomeEffort("max", solLevels, lunaLevels)).toBe("max");
-    expect(inheritHomeEffort("ultra", solLevels, lunaLevels)).toBe("auto");
+    expect(inheritHomeEffort("ultra", solLevels, lunaLevels)).toBe("max");
+    expect(inheritHomeEffort("xhigh", solLevels, ["high", "low"])).toBe("high");
+    expect(inheritHomeEffort("medium", solLevels, ["low", "high"])).toBe("auto");
     expect(inheritHomeEffort("high", solLevels, unknownLevels)).toBe("auto");
     expect(inheritHomeEffort("high", undefined, lunaLevels)).toBe("high");
   });

@@ -25,7 +25,9 @@ export function inheritHomeEffort(
   source: EffortLevels | undefined,
   destination: EffortLevels | undefined,
 ): ThinkingEffort {
-  return source !== undefined && destination === undefined
-    ? "auto"
-    : normalizeHomeEffort(value, destination);
+  if (!destination) return source ? "auto" : normalizeHomeEffort(value);
+  const order: EffortLevels = ["low", "medium", "high", "xhigh", "max", "ultra"];
+  const highest = order.filter((e) => destination.includes(e)).at(-1);
+  if (value !== "auto" && highest && order.indexOf(value) > order.indexOf(highest)) return highest;
+  return normalizeHomeEffort(value, destination);
 }

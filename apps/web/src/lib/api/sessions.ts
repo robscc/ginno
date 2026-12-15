@@ -248,6 +248,7 @@ export async function createSession(req: {
   model?: string;
   /** 思考档位（thinking-effort-design §2）："auto"/缺省走 agent 默认链。 */
   thinking_effort?: string;
+  reasoning_mode?: SessionMeta["reasoning_mode"];
   service_tier?: ServiceTier;
   workflow_id?: string;
   // 出生即挂载(home-mount-picker-design.md §3)——后端 CreateSessionRequest 原生支持
