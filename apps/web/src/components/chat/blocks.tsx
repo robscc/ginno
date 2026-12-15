@@ -125,7 +125,7 @@ export { imageUrl, ImageGallery } from "./blocks/media";
  *  remote_peer（历史投影的 ref 块没有 remote 标记，靠会话归属兜底——
  *  远端会话本地工具不注入，file/doc 引用必来自对端）。 */
 function RefChip({
-  refKind,
+  refKind: kind,
   name,
   refId,
   remote,
@@ -140,6 +140,8 @@ function RefChip({
   const g = useGinno();
   const { tc } = useChatT();
   const isUrl = /^https?:\/\//i.test(refId ?? "");
+  // Older messages can label a web URL as a document or file. Resolve it before path handling.
+  const refKind = isUrl && (kind === "doc" || kind === "file") ? "link" : kind;
   const sess = g.sessions.find((s) => s.id === g.activeSessionId);
   const isRemote = remote || !!sess?.remote_peer;
   const peerName = peer || sess?.remote_peer_name || sess?.remote_peer || "";
