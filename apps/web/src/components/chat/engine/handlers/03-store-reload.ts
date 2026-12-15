@@ -55,7 +55,7 @@ export function onSessionModelChanged(ctx: EngineCtx, sid: string, ev: ServerEve
   // 是裸 spread，未携带的键不能以 undefined 进 patch（会清字段）。
   const patch: Partial<SessionMeta> = {};
   const tier = ev.service_tier;
-  if (tier === "follow" || tier === "priority" || tier === "ultrafast") patch.service_tier = tier;
+  if (tier === "follow" || tier === "default" || tier === "priority" || tier === "ultrafast") patch.service_tier = tier;
   if (ev.effective === "next_turn" && patch.service_tier) {
     if (typeof ev.provider === "string" && typeof ev.model === "string") {
       ctx.g.applySessionPatch(sid, patch, { provider: ev.provider, model: ev.model });

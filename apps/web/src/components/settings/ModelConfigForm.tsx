@@ -12,6 +12,7 @@ import {
   countNonDefaults,
   domainRecommendations,
   mergeModelIds,
+  isGateway,
   modelTagsForSave,
   parseModelsText,
   PROTOCOLS,
@@ -639,6 +640,8 @@ export function ModelConfigForm({
                       </div>
                       {!isAsr && tag && (
                         <CodexModelParameters
+                          gateway={isGateway(draft.base_url)}
+                          model={m}
                           protocol={draft.protocol}
                           tag={tag}
                           onChange={(value) => setModelTag(m, value)}

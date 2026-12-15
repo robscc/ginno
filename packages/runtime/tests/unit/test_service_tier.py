@@ -22,9 +22,9 @@ def _config(protocol, url="https://gateway.invalid/v1", *, tagged=True):
 
 
 def test_service_tier_requires_saved_codex_tag_and_openai_protocol():
-    assert model_service_tiers(_config("openai-responses"), MODEL) == ("follow", "priority", "ultrafast")
-    assert model_service_tiers(_config("openai-compatible", "https://api.openai.com/v1"), MODEL) == ("follow", "priority")
-    assert model_service_tiers(_config("openai-responses", "https://api.openai.com/v1"), MODEL) == ("follow", "priority", "ultrafast")
+    assert model_service_tiers(_config("openai-responses"), MODEL) == ("follow", "default", "priority", "ultrafast")
+    assert model_service_tiers(_config("openai-compatible", "https://api.openai.com/v1"), MODEL) == ("follow", "default", "priority")
+    assert model_service_tiers(_config("openai-responses", "https://api.openai.com/v1"), MODEL) == ("follow", "default", "priority", "ultrafast")
     assert model_service_tiers(_config("anthropic"), MODEL) == ()
     assert model_service_tiers(_config("openai-responses", tagged=False), MODEL) == ()
     assert model_service_tiers({**_config("openai-compatible"), "enabled": False}, MODEL) == ()
@@ -55,6 +55,7 @@ async def test_sdk_service_tier_is_per_call_and_keeps_reasoning(protocol, path, 
         })
 
     session = {"model_provider": "p", "model_name": MODEL, "service_tier": "priority"}
+    standard = snapshot({**session, "service_tier": "default"})
     fast = snapshot(session)
     ultra = snapshot({**session, "service_tier": "ultrafast"})
     assert fast and ultra
@@ -68,6 +69,7 @@ async def test_sdk_service_tier_is_per_call_and_keeps_reasoning(protocol, path, 
             item.root_async_client = sdk
             item.async_client = sdk.chat.completions
         messages = [HumanMessage("test service tier")]
+        await _ainvoke_rate_limited(model, messages, turn_service_tier=standard)
         await _ainvoke_rate_limited(model, messages, turn_service_tier=fast)
         await _ainvoke_rate_limited(model, messages, turn_service_tier=ultra)
         await _ainvoke_rate_limited(model, messages)
@@ -75,9 +77,34 @@ async def test_sdk_service_tier_is_per_call_and_keeps_reasoning(protocol, path, 
         configs["p"] = _config(protocol, tagged=False)
         await _ainvoke_rate_limited(model, messages, turn_service_tier=ultra)
     assert [body.get("service_tier", "omitted") for body in bodies] == [
-        "priority", "ultrafast", "omitted", "omitted", "omitted",
+        "default", "priority", "ultrafast", "omitted", "omitted", "omitted",
     ]
     if protocol == "openai-responses":
         assert all(body["reasoning"]["effort"] == "ultra" for body in bodies)
     else:
         assert all(body["reasoning_effort"] == "ultra" for body in bodies)
+
+
+@pytest.mark.parametrize("name,cap,ultrafast", [
+    ("gpt-6.3-astra", "max", False), ("gpt-6.2-astra", "ultra", True), ("gpt-6.2-sol", "ultra", True),
+])
+@pytest.mark.parametrize("prefix", ["", "codex/"])
+def test_model_capabilities(name, cap, ultrafast, prefix):
+    from ginno_runtime.model_tags import codex_efforts, resolve_model_effort
+
+    model = prefix + name
+    cfg = _config("openai-responses", "https://api.openai.com/v1")
+    cfg["model_tags"] = {model: {"tag": "codex", "max_effort": "ultra", "ultrafast": True}}
+    assert codex_efforts(cfg, model)[-1] == cap
+    expected = ("follow", "default", "priority") + (("ultrafast",) if ultrafast else ())
+    assert model_service_tiers(cfg, model) == expected
+    if not ultrafast:
+        with pytest.raises(ValueError):
+            resolve_model_effort(cfg, model, "ultra", strict=True)
+    cfg["base_url"] = "https://gateway.invalid/v1"
+    assert codex_efforts(cfg, model)[-1] == "ultra"
+    assert model_service_tiers(cfg, model)[-1] == "ultrafast"
+    cfg["model_tags"][model]["ultrafast"] = False
+    assert model_service_tiers(cfg, model)[-1] == "priority"
+    del cfg["model_tags"][model]["ultrafast"]
+    assert model_service_tiers(cfg, model) == expected

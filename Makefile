@@ -276,6 +276,7 @@ runtime: web
 	  --add-data "$(ROOT)/packages/extension/src:extension_src" \
 	  --add-data "$(ROOT)/packages/extension/native-host:extension_src_native_host" \
 	  --add-data "$(RUNTIME)/src/ginno_runtime/i18n:ginno_runtime/i18n" \
+	  --add-data "$(RUNTIME)/src/ginno_runtime/codex_capabilities.json:ginno_runtime" \
 	  --add-data "$(RUNTIME)/src/ginno_runtime/skills/builtin:ginno_runtime/skills/builtin" \
 	  --add-data "$(ROOT)/apps/web/messages:web_messages" \
 	  --exclude-module anthropic._vendor.httpx_aiohttp \
@@ -333,7 +334,7 @@ web: pnpm-deps
 	fi
 	@mkdir -p $(CACHE); \
 	h=$$( (find $(ROOT)/apps/web/src $(ROOT)/apps/web/messages $(ROOT)/apps/web/public -type f 2>/dev/null | sort | xargs cat 2>/dev/null; \
-	       cat $(ROOT)/apps/web/package.json $(ROOT)/apps/web/next.config.* $(ROOT)/apps/web/tailwind.config.* $(ROOT)/pnpm-lock.yaml 2>/dev/null) | shasum | cut -d' ' -f1); \
+	       cat $(RUNTIME)/src/ginno_runtime/codex_capabilities.json $(ROOT)/apps/web/package.json $(ROOT)/apps/web/next.config.* $(ROOT)/apps/web/tailwind.config.* $(ROOT)/pnpm-lock.yaml 2>/dev/null) | shasum | cut -d' ' -f1); \
 	if [ -f $(CACHE)/web.stamp ] && [ "$$(cat $(CACHE)/web.stamp)" = "$$h" ] && [ -d $(WEB_OUT) ]; then \
 	  echo "⏭️  web 未变，跳过 next build"; \
 	else \

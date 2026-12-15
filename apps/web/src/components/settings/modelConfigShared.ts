@@ -1,3 +1,4 @@
+import capabilities from "../../../../../packages/runtime/src/ginno_runtime/codex_capabilities.json";
 // Shared helpers for the model-config list page (multi-provider-model-config.md §2).
 import type { CodexMaxEffort, ModelConfig, ModelConfigReference, ModelProtocol, ModelTag, ModelTagRecommendation } from "@/lib/types";
 
@@ -169,14 +170,27 @@ export function reconcileDefaultModel(models: string[], prev?: string): string {
 
 export const CODEX_CAPS = ["xhigh", "max", "ultra"] as const;
 
-const CODEX_CAP_BY_NAME: Record<string, CodexMaxEffort> = {
-  "gpt-6.2-astra": "ultra",
-  "gpt-6.2-sol": "ultra",
-  "gpt-6-luna": "max",
-  "gpt-5.6-luna": "max",
-  "gpt-5.2-codex": "xhigh",
-  "gpt-5.3-codex": "xhigh",
-};
+type Profile = { max_effort: string; legacy_default?: boolean; ultrafast?: boolean; persistent_reasoning?: boolean };
+const profiles: Record<string, Profile> = capabilities;
+
+export function codexProfile(id: string) {
+  const name = id.toLowerCase().replace(/^codex\//, "");
+  return Object.hasOwn(profiles, name) ? profiles[name] : undefined;
+}
+
+export function legacyCodexCap(id: string) {
+  return codexProfile(id)?.legacy_default ? recommendedCap(id) : undefined;
+}
+
+function recommendedCap(id: string) {
+  const profile = codexProfile(id);
+  return CODEX_CAPS.find(cap => cap === profile?.max_effort);
+}
+
+export function isGateway(url: string): boolean {
+  try { return new URL(url).hostname !== "api.openai.com"; }
+  catch { return false; }
+}
 
 export function recommendModelTag(
   id: string,
@@ -185,8 +199,7 @@ export function recommendModelTag(
   if (catalog && Object.hasOwn(catalog, id)) return catalog[id];
   const name = id.toLowerCase();
   const codexRoute = name.startsWith("codex/") && name.length > "codex/".length;
-  const model = codexRoute ? name.slice("codex/".length) : name;
-  const maxEffort = Object.hasOwn(CODEX_CAP_BY_NAME, model) ? CODEX_CAP_BY_NAME[model] : undefined;
+  const maxEffort = recommendedCap(id);
   if (!codexRoute && !maxEffort) return undefined;
   return maxEffort ? { tag: "codex", max_effort: maxEffort } : { tag: "codex" };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  blankConfig, countNonDefaults, modelTagsForSave, reconcileDefaultModel, recommendModelTag, updateModelTag,
+  blankConfig, countNonDefaults, legacyCodexCap, modelTagsForSave, reconcileDefaultModel, recommendModelTag, updateModelTag,
 } from "./modelConfigShared";
 
 // 进阶段「已改项」徽标的计数口径（0 = 不显示徽标）。
@@ -77,6 +77,8 @@ describe("reconcileDefaultModel", () => {
 describe("model tag recommendations", () => {
   it.each([
     ["codex/gpt-6.2-astra", "ultra"],
+    ["codex/gpt-6.3-astra", "max"],
+    ["gpt-6.3-astra", "max"],
     ["codex/gpt-6.2-sol", "ultra"],
     ["codex/gpt-6-luna", "max"],
     ["codex/gpt-5.6-luna", "max"],
@@ -84,6 +86,15 @@ describe("model tag recommendations", () => {
     ["gpt-5.3-codex", "xhigh"],
   ])("recommends the verified cap for %s", (id, cap) => {
     expect(recommendModelTag(id)).toEqual({ tag: "codex", max_effort: cap });
+  });
+
+  it("defaults only missing 6.3 Astra caps and keeps explicit recommendations", () => {
+    const id = "codex/gpt-6.3-astra";
+    expect(legacyCodexCap(id)).toBe("max");
+    expect(legacyCodexCap("other/gpt-6.3-astra")).toBeUndefined();
+    expect(legacyCodexCap("codex/gpt-6.2-astra")).toBeUndefined();
+    expect(recommendModelTag(id, { [id]: { tag: "codex", max_effort: "xhigh" } }))
+      .toEqual({ tag: "codex", max_effort: "xhigh" });
   });
 
   it("prefers the full ID from the catalogue, including an unknown cap", () => {

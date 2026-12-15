@@ -6,8 +6,6 @@ import { Check, Zap } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ServiceTier } from "@/lib/types";
 
-const TIERS = ["follow", "priority", "ultrafast"] as const;
-
 export function ServiceTierButton({ tiers, value, saving, onPick, fallbackFocus }: {
   tiers: readonly ServiceTier[];
   value: ServiceTier;
@@ -143,15 +141,14 @@ export function ServiceTierButton({ tiers, value, saving, onPick, fallbackFocus 
             <span className="text-xs font-semibold">{t("label")}</span>
             <span className="text-[11px] text-muted">{t("nextTurn")}</span>
           </div>
-          {TIERS.map((tier) => {
-            const available = tiers.includes(tier);
+          {tiers.map((tier) => {
             return (
               <button key={tier} type="button" role="menuitemradio" aria-checked={value === tier} tabIndex={-1}
-                disabled={!available} onClick={() => { closeMenu(true); onPick(tier); }}
+                onClick={() => { closeMenu(true); onPick(tier); }}
                 className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-card2 aria-checked:bg-violet/10 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet disabled:cursor-default disabled:text-muted [@media(pointer:coarse)]:min-h-11">
                 <span className="flex-1">
                   <span className="block text-xs font-medium">{t(tier)}</span>
-                  <span className="block text-[11px] text-muted">{t(available ? `${tier}Hint` : "responsesRequired")}</span>
+                  <span className="block text-[11px] text-muted">{t(`${tier}Hint`)}</span>
                 </span>
                 {value === tier && <Check className="h-3.5 w-3.5 shrink-0 text-violet" aria-hidden="true" />}
               </button>

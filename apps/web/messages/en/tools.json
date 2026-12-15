@@ -1009,6 +1009,10 @@
           "recommended": "Recommended",
           "parameters": "Codex parameters",
           "maxEffort": "Effort limit",
+          "ultrafast": "Gateway Ultrafast",
+          "byModel": "Use model defaults",
+          "allow": "Allow",
+          "deny": "Disable",
           "unknownCap": "Unconfirmed (Auto only)",
           "anthropicField": "Anthropic effort field"
         },
