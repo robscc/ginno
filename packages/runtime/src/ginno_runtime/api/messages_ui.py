@@ -1361,8 +1361,11 @@ def _messages_to_ui(
                         # use the old display strings. Never infer evidence.
                         show_preview = receipt.get("verified") is True
                         if result and result.artifact is None:
-                            prefixes = ("ok", "Edited.") if nm == "edit_file" else ("wrote ",)
-                            show_preview = res.startswith(prefixes)
+                            first_line = res.partition("\n")[0].rstrip("\r")
+                            if nm == "edit_file":
+                                show_preview = first_line in ("ok", "Edited.")
+                            else:
+                                show_preview = first_line.startswith("wrote ")
                         if not failed and show_preview:
                             preview = _replay_edit_diff(nm, args, project_slug, session_id)
                     step.append({
