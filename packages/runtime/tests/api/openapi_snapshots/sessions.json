@@ -118,6 +118,22 @@
       "description": "Allowlisted absolute trust directory for this session. Requires non-empty mcp_servers.",
       "title": "Mcp Trust Dir"
      },
+     "memory_mode": {
+      "anyOf": [
+       {
+        "enum": [
+         "native",
+         "hindsight",
+         "off"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Memory Mode"
+     },
      "model": {
       "anyOf": [
        {
@@ -502,6 +518,22 @@
        }
       ],
       "title": "Icon"
+     },
+     "memory_mode": {
+      "anyOf": [
+       {
+        "enum": [
+         "native",
+         "hindsight",
+         "off"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Memory Mode"
      },
      "model": {
       "anyOf": [

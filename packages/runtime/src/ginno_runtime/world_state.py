@@ -864,6 +864,10 @@ class MemorySection:
     def snapshot(self, ctx: SessionCtx) -> dict | None:
         from .graph import _read_global_memory
 
+        from .memory.hindsight import session_mode
+
+        if ctx.tool_policy.get("memory_mode", session_mode(ctx.session_id)) != "native":
+            return None
         global_mem = _read_global_memory()
         agent_mem = read_agent_memory(ctx.agent_id) if ctx.agent_id else ""
         if not global_mem and not agent_mem:

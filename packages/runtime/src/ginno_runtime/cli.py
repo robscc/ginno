@@ -355,7 +355,7 @@ def _rest_json(port: int, method: str, path: str, body: dict | None = None) -> d
         return json.loads(resp.read().decode())
 
 
-async def _run_remote(instruction: str, *, cwd: str, port: int, settle_timeout_s: float) -> int:
+async def _run_remote(instruction: str, *, cwd: str, port: int, settle_timeout_s: float, memory_mode: str = "native") -> int:
     from websockets.asyncio.client import connect
 
     started = time.time()
@@ -364,7 +364,12 @@ async def _run_remote(instruction: str, *, cwd: str, port: int, settle_timeout_s
     body: dict = {"project_slug": "default", "workspace": cwd, "title": "ginno exec"}
     if os.environ.get("GINNO_EXEC_MODEL", "").strip():
         body["model"] = os.environ["GINNO_EXEC_MODEL"]
+    body["memory_mode"] = memory_mode
     meta = _rest_json(port, "POST", "/api/sessions", body)
+    if meta.get("id") and meta.get("memory_mode", "native") != memory_mode:
+        _emit({"type": "result", "subtype": "error_deterministic", "is_error": True,
+               "error": "Attached runtime did not apply --memory-mode. Upgrade it or use --no-attach."})
+        return 1
     if not meta.get("id"):
         _emit(
             {
@@ -386,6 +391,7 @@ async def _run_remote(instruction: str, *, cwd: str, port: int, settle_timeout_s
             "session_id": session_id,
             "model": model,
             "cwd": cwd,
+            "memory_mode": memory_mode,
             "attached": True,
             "port": port,
         }
@@ -454,7 +460,8 @@ async def _run_remote(instruction: str, *, cwd: str, port: int, settle_timeout_s
 
 
 async def _run(
-    instruction: str, *, cwd: str, max_turns: int | None, world_state: bool, settle_timeout_s: float
+    instruction: str, *, cwd: str, max_turns: int | None, world_state: bool, settle_timeout_s: float,
+    memory_mode: str = "native",
 ) -> int:
     from . import paths, server_shared, subagent_types
     from .agents import registry as agents_reg
@@ -483,6 +490,7 @@ async def _run(
 
     model = os.environ.get("GINNO_EXEC_MODEL", "")
     req = sessions_api.CreateSessionRequest(
+        memory_mode=memory_mode,
         project_slug="default",
         workspace="",
         title="ginno exec",
@@ -520,7 +528,8 @@ async def _run(
     tap.session_id = session_id
     server_shared._SESSION_WS.setdefault(session_id, []).append(tap)
     _emit(
-        {"type": "system", "subtype": "init", "session_id": session_id, "model": model, "cwd": cwd}
+        {"type": "system", "subtype": "init", "session_id": session_id, "model": model, "cwd": cwd,
+         "memory_mode": memory_mode}
     )
 
     turn_id = uuid.uuid4().hex
@@ -706,6 +715,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--home", default="", help="GINNO_HOME override (default: fresh temp dir per run)"
     )
+    parser.add_argument("--memory-mode", choices=("native", "hindsight", "off"), default="native",
+                        help="Session memory backend (default: native). Hindsight uses local MCP on port 8888.")
     parser.add_argument("--max-turns", type=int, default=None, help="recursion limit for the turn")
     parser.add_argument(
         "--no-world-state", action="store_true", help="disable world-state injection (rules/memory)"
@@ -731,6 +742,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     if any((args.sopflow_runner, args.sopflow_agent, args.access, args.dispatch_id, args.resume, args.preflight)):
+        if args.memory_mode != "native":
+            parser.error("--memory-mode is not supported with SOPFlow dispatch")
         from .exec_client import dispatch
 
         if args.prompt_stdin and instruction:
@@ -759,7 +772,8 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(
                 _exec_main(
                     _run_remote(
-                        instruction, cwd=args.cwd, port=port, settle_timeout_s=args.settle_timeout
+                        instruction, cwd=args.cwd, port=port, settle_timeout_s=args.settle_timeout,
+                        memory_mode=args.memory_mode,
                     )
                 )
             )
@@ -798,6 +812,7 @@ def main(argv: list[str] | None = None) -> None:
                 cwd=args.cwd,
                 max_turns=args.max_turns,
                 world_state=not args.no_world_state,
+                memory_mode=args.memory_mode,
                 settle_timeout_s=args.settle_timeout,
             )
         )

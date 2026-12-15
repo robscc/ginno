@@ -631,7 +631,9 @@ export function Composer({
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setPolicyOpen(false)} />
                 <ToolPolicyPopover
+                  key={session.id}
                   sessionId={session.id}
+                  onMemoryChange={(memory_mode) => g.applySessionPatch(session.id, { memory_mode })}
                   onClose={() => setPolicyOpen(false)}
                 />
               </>

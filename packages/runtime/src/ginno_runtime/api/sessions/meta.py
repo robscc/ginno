@@ -22,6 +22,7 @@ from ...exec_access import MOUNT_KEY
 from ...model_tags import inherit_model_effort, resolve_model_effort
 from ...models import build_model
 from ...server_shared import _SESSIONS, _log
+from ...memory.hindsight import MemoryMode
 from ...reasoning_mode import ReasoningMode, check_persistent, session_mode
 from ...service_tier import ServiceTier, local_chat, model_service_tiers, normalize_session_tier
 from ...session_meta import (
@@ -133,6 +134,7 @@ async def mark_session_unread_endpoint(session_id: str) -> dict:
 
 
 class PatchSessionRequest(BaseModel):
+    memory_mode: MemoryMode | None = None
     title: str | None = None
     icon: str | None = None
     agent_id: str | None = None
@@ -183,6 +185,8 @@ async def _patch_service_tier(session_id: str, req: PatchSessionRequest, tier: S
 
 @router.patch("/api/sessions/{session_id}", responses={409: {"description": "Session model changed"}})
 async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
+    if req.memory_mode is not None and session_id in shared._RUNNING_TURNS:
+        raise HTTPException(409, detail={"code": "memory_mode_turn_running"})
     if req.service_tier is not None:
         return await _patch_service_tier(session_id, req, req.service_tier)
     s = _SESSIONS.get(session_id)
@@ -304,6 +308,8 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
             if v is not None and k not in ("provider", "model"):
                 s[k] = v
         s["title_auto"] = title_auto
+        if req.memory_mode is not None:
+            s["memory_mode_dirty"] = True
     if new_model is not None:
         _log.info(
             "session_model_switched session=%s provider=%s model=%s effort=%s running=%s",

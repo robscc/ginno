@@ -210,7 +210,10 @@ export interface ModelConfigReference {
   is_default?: boolean;
 }
 
+export type MemoryMode = "native" | "hindsight" | "off";
+
 export interface SessionMeta {
+  memory_mode?: MemoryMode;
   id: string;
   title: string;
   title_auto?: boolean;

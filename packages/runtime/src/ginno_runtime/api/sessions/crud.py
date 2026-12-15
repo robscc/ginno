@@ -30,6 +30,7 @@ from ...graph import build_all_tools, build_graph
 from ...lang import t
 from ...mcp import session as session_mcp
 from ...model_tags import resolve_model_effort
+from ...memory.hindsight import MemoryMode
 from ...reasoning_mode import ReasoningMode, check_persistent
 from ...service_tier import ServiceTier, local_chat, model_service_tiers
 from ...server_shared import _SESSIONS, _log
@@ -56,6 +57,7 @@ from ._base import (
 
 
 class CreateSessionRequest(BaseModel):
+    memory_mode: MemoryMode | None = None
     project_slug: str
     workspace: str
     agent_id: str | None = None
@@ -273,6 +275,7 @@ async def _create_session(
     if req.parent_session_id:
         parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
+    memory_mode = req.memory_mode or (parent_meta or {}).get("memory_mode") or "native"
     if parent_meta is not None and not _tp_src:
         _tp_src = inherit(parent_meta)
     code_mode_enabled = code_mode_contract.native_session_enabled(
@@ -339,6 +342,7 @@ async def _create_session(
             subagent_depth=sub_depth,
             restrict_tools=req.restrict_tools,
             skill_dirs=skill_dirs,
+            memory_mode=memory_mode,
         )
         router, tool_selector = build_middlewares(session_id)
         graph = build_graph(
@@ -387,6 +391,7 @@ async def _create_session(
         # 静默当成 main 放进 worker 派活白名单）。特殊类型（subagent/team-member/
         # channel…）仍由各自分支显式覆盖。
         meta["type"] = req.type or "main"
+        meta["memory_mode"] = memory_mode
         if _tp_src:
             meta["tool_policy"] = _tp_src["tool_policy"]
         # skill-paths design: session-scoped skill dirs → meta["skill_dirs"]
@@ -435,6 +440,7 @@ async def _create_session(
             len(folder_ids),
         )
         s_entry = {
+            "memory_mode": memory_mode,
             "session_id": session_id,
             "project_slug": req.project_slug,
             "workspace": workspace,
