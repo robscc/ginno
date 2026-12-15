@@ -244,3 +244,49 @@ def test_team_member_intent_is_consumed_once(team_page):
     assert receipt.value.ok
     expect(back).to_be_visible()
     assert seen == [seen_url, seen_url]
+
+
+def test_plaza_real_receipts_survive_reload_and_retry(team_page):
+    """只改首发的目标（菜单不提供未入队成员），所有回执、history 和重试走真服务。"""
+    from playwright.sync_api import expect
+
+    page, port, team, _member = team_page
+    sid = team["main_session_id"]
+    sends = []
+
+    def observe(ws):
+        server = ws.connect_to_server()
+
+        def forward(raw):
+            frame = json.loads(raw)
+            if frame.get("type") == "invoke":
+                if not sends:
+                    frame["mentions"] = [{"kind": "agent", "id": a} for a in ("writer", "dev")]
+                sends.append(frame)
+            server.send(json.dumps(frame))
+
+        ws.on_message(forward)
+
+    page.route_web_socket(f"**/api/ws/sessions/{sid}*", observe)
+    page.goto(f"http://127.0.0.1:{port}/team")
+    page.locator('[aria-current="true"][role="button"]').filter(has_text="E2E Team").wait_for()
+    composer = page.locator("textarea:visible").first
+    composer.fill("history receipt probe")
+    composer.press("Enter")
+    retry = page.get_by_role("button", name="Send failed, click to retry")
+    expect(retry).to_be_visible(timeout=20000)
+    page.reload()
+    expect(retry).to_be_visible()
+    expect(page.get_by_text("history receipt probe", exact=True)).to_have_count(1)
+    added = smoke._api(port, "POST", f"/api/teams/{team['id']}/members", {"agent_id": "writer"})
+    assert added["ok"]
+    retry.click()
+    expect(page.get_by_text("Delivered to writer", exact=True)).to_be_visible(timeout=20000)
+    assert len(sends) == 2
+    assert sends[1]["turn_id"] == sends[0]["turn_id"]
+    assert sends[1]["mentions"] == [{"kind": "agent", "id": "writer"}]
+    page.reload()
+    expect(page.get_by_text("Delivered to writer", exact=True)).to_be_visible()
+    expect(page.get_by_text("history receipt probe", exact=True)).to_have_count(1)
+    expect(retry).to_have_count(0)
+    assert _user_texts(_history(port, sid)) == ["history receipt probe"]

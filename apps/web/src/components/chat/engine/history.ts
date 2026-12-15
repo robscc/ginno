@@ -131,7 +131,9 @@ export function readHistory(
 /** Keep ephemeral rows and a live turn when a reader fetches older history. */
 export function appendLiveHistory(rows: ChatMsg[], current: ChatMsg[]): ChatMsg[] {
   const ids = new Set(rows.map((row) => row.id));
-  return [...rows, ...current.filter((row) => !ids.has(row.id))];
+  const plazaTurns = new Set(rows.filter((r) => r.teamDelivery && r.turnId).map((r) => r.turnId));
+  return [...rows, ...current.filter((row) => !ids.has(row.id) &&
+    !(row.role === "user" && plazaTurns.has(row.turnId)))];
 }
 
 function liveBlockKey(block: Block): string | undefined {

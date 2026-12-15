@@ -275,9 +275,8 @@ async def post_reply(
                 "turn_id": f"{reply_id}:reply",
             }
         }
-        await session["graph"].aupdate_state(
-            config, {"messages": [msg], "pending_tool_calls": []}, as_node="agent"
-        )
+        async with server_shared._turn_lock(main_sid):
+            await session["graph"].aupdate_state(config, {"messages": [msg]}, as_node="agent")
     except Exception:  # noqa: BLE001
         _log.exception("team_reply_write_failed team=%s main=%s", team_id, main_sid)
         return False
@@ -305,64 +304,67 @@ async def post_reply(
 
 
 async def record_plaza_message(
-    main_sid: str, text: str, turn_id: str, *, routed_to: str = "",
-) -> bool:
-    """把用户在广场发的那条消息写进主会话 checkpoint（backlog P0-1 后半）。
+    main_sid: str, text: str, turn_id: str, *, targets: dict[str, dict],
+    finalize: bool = False,
+) -> dict[str, dict] | None:
+    """先占位，再逐目标回填。返回本轮目标和已知状态，记账失败返回 None。
 
-    **为什么必须落盘**：投递分支不起主会话 turn，用户消息此前只经 WS 事件
-    一闪而过、从不进 checkpoint。重载后 history 里没有这条 → 前端对账把它
-    标成「未送达」并给出重试 → 用户一点就是**重复投递**（违反设计 §5.3.3
-    的投递原子性）。落盘后重载能看见「我发过这条、已投递给谁」。
-
-    走 ``aupdate_state(..., as_node="agent")``——与 post_reply / 
-    ``_heal_interrupted_turn`` 同一范式（turn 外写 checkpoint 的既有先例），
-    派生 turn_id 避开 FileCheckpointer 对已放弃 turn 的拒绝。
-
-    绝不抛异常：落盘失败只记日志，投递本身已经发生，不能因记账失败而报错。
+    重试沿用 turn_id。读改写与回帖共用主会话锁，投递等待期间不持锁。
+    add_messages 按同一 ID 原位替换，绝不写回整个历史或清空 pending 工具。
     """
-    if not main_sid or not text:
-        return False
-    session = _SESSIONS.get(main_sid)
-    if session is None or session.get("graph") is None:
-        try:
-            from ..api.sessions import _ensure_session  # lazy: cycle
-
-            session = _ensure_session(main_sid)
-        except Exception:  # noqa: BLE001
-            _log.exception("team_plaza_ensure_failed main=%s", main_sid)
-            return False
-    if session is None or session.get("graph") is None:
-        return False
-
     from langchain_core.messages import HumanMessage
 
+    from ..api.sessions import _ensure_session
     from ..session_meta import _find_meta
 
-    found = _find_meta(main_sid)
-    slug = found[1] if found else "default"
-    msg_id = f"team-plaza-{uuid.uuid4().hex[:12]}"
-    msg = HumanMessage(
-        content=text,
-        id=msg_id,
-        additional_kwargs={
-            # 前端据此渲染「已投递给 X」而不是普通用户气泡，并知道不该重试。
-            "ginno_team_delivery": {"routed_to": routed_to, "message_id": msg_id},
-        },
-    )
+    msg_id = f"team-plaza-{turn_id}"
     try:
-        await session["graph"].aupdate_state(
-            {"configurable": {
-                "thread_id": main_sid,
-                "project_slug": slug,
-                "turn_id": f"{msg_id}:plaza",
-            }},
-            {"messages": [msg], "pending_tool_calls": []},
-            as_node="agent",
-        )
+        session = _SESSIONS.get(main_sid)
+        if not session or not session.get("graph"):
+            session = _ensure_session(main_sid)
+        graph = session["graph"]
+        found = _find_meta(main_sid)
+        config = {"configurable": {
+            "thread_id": main_sid, "project_slug": found[1] if found else "default",
+            "turn_id": f"{msg_id}:plaza",
+        }}
+        async with server_shared._turn_lock(main_sid):
+            state = await graph.aget_state(config)
+            old = next((m for m in reversed(state.values.get("messages", []))
+                        if m.id == msg_id), None)
+            if old and (old.content != text or "ginno_team_delivery" not in old.additional_kwargs):
+                return None
+            envelope = old.additional_kwargs["ginno_team_delivery"] if old else {}
+            receipts = dict(envelope.get("receipts", {}))
+            if finalize:
+                for key, result in targets.items():
+                    if receipts.get(key, {}).get("reason") != "unconfirmed":
+                        return None  # 不复活已压缩的消息，不用迟到回执改写终态
+                    receipts[key] = result
+            else:
+                if old:
+                    # 同一个 agent 可有多个实例。重试按原回执中的实例定向，
+                    # 不能重新解析为同名的第一个成员，也不能扩大接收范围。
+                    agents = {item["agent_id"] for item in targets.values()}
+                    matching = {k: r for k, r in receipts.items() if r["agent_id"] in agents}
+                    targets = {k: {field: r[field] for field in ("agent_id", "instance_id") if field in r}
+                               for k, r in matching.items() if r["receipt"] == "failed"}
+                    if not targets:
+                        return matching or None
+                for key, target in targets.items():
+                    receipts[key] = {**target, "receipt": "stalled", "reason": "unconfirmed"}
+            msg = HumanMessage(content=text, id=msg_id, additional_kwargs={
+                **(old.additional_kwargs if old else {}),
+                "ginno_team_delivery": {
+                    "message_id": msg_id, "turn_id": turn_id, "receipts": receipts,
+                    "routed_to": ",".join(receipts),
+                },
+            })
+            await graph.aupdate_state(config, {"messages": [msg]}, as_node="agent")
+            return targets
     except Exception:  # noqa: BLE001
-        _log.exception("team_plaza_write_failed main=%s", main_sid)
-        return False
-    return True
+        _log.exception("team_plaza_write_failed main=%s turn=%s", main_sid, turn_id)
+        return None
 
 
 async def _run_member_turn(team_id: str, instance_id: str, text: str) -> None:

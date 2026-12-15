@@ -117,68 +117,64 @@ async def handle_plan_deliveries(
     return
 
 
+async def _plaza_receipts(session_id: str, team_id: str, text: str, turn_id: str,
+                          targets: dict[str, dict]) -> list[dict]:
+    from ....teams.deliver import deliver, record_plaza_message, resolve_agent_mention
+
+    pending = await record_plaza_message(session_id, text, turn_id, targets=targets)
+    if pending is None:
+        return [{**t, "receipt": "stalled", "reason": "unconfirmed"} for t in targets.values()]
+    results = []
+    for key, target in pending.items():
+        if "receipt" in target:  # 回放重复 invoke，不重复投递
+            results.append(target)
+            continue
+        try:
+            if target.get("instance_id"):
+                result = await deliver(team_id, target["instance_id"], text)
+            else:
+                result = await resolve_agent_mention(session_id, target["agent_id"], text)
+        except Exception:
+            _log.exception("team_plaza_delivery_uncertain session=%s turn=%s target=%s",
+                           session_id, turn_id, key)
+            result = None
+        receipt = {**target, **(result or {"receipt": "stalled", "reason": "unconfirmed"})}
+        await record_plaza_message(session_id, text, turn_id, targets={key: receipt}, finalize=True)
+        results.append(receipt)
+    return results
+
+
 async def handle_team_mention(
     conn: WsConn, msg: dict, plan, turn_id: str, user_text: str
 ) -> bool:
     session_id = conn.session_id
-    session = conn.session
-    from ....teams.deliver import (
-        record_plaza_message,
-        resolve_agent_mention,
-    )
+    from ....teams import store
 
-    # P1-9：@ 多人并行投递。此前只取首个 @agent，
-    # 「@dev @writer 各自做 X」里 writer 被静默忽略。
-    # route.py 的数组契约早已预留，无 @ 广播分支也已证明
-    # 多目标循环可行。非团队会话仍走原 persona 路径。
-    _targets = plan.agent_overrides or [plan.agent_override]
-    # 先判定是否团队主会话：非团队会话走原 persona 路径，
-    # 那条路径自己会持久化用户消息，这里绝不能抢先写（会重复）。
-    from ....teams import store as _tstore
-
-    _located = _tstore.team_of_session(session_id)
-    _is_plaza = _located is not None and _located[1] is None
-    if _is_plaza:
-        # P0-1：**先落盘再投递**。此前放在投递之后，成员 turn
-        # 可能已跑完并 post_reply 写同一 checkpoint → 并发写
-        # 丢失用户消息（实测偶发），且历史顺序也错（回帖排在
-        # 用户消息之前）。先写保证顺序正确并避开该竞态。
-        await record_plaza_message(
-            session_id, user_text, turn_id,
-            routed_to=",".join(str(a) for a in _targets),
-        )
-    _receipts: list[tuple[str, dict]] = []
-    for _aid in _targets:
-        _r = await resolve_agent_mention(session_id, _aid, user_text)
-        if _r is not None:
-            _receipts.append((_aid, _r))
-    if _receipts:
-        for _aid, _r in _receipts:
-            await _push_session_event(
-                session_id,
-                "team.delivered",
-                {
-                    "agent_id": _aid,
-                    "text": user_text,
-                    **_r,
-                },
-                turn_id,
-            )
-        # P0-1：必须收 message.end——投递分支不起主会话
-        # turn，没有它前端 busy 恒真、composer 永久锁死。
-        # 照上方 mods 命令分支的既有范式（同样 continue
-        # 前先 message.end）。
+    located = store.team_of_session(session_id)
+    if not located or located[1] is not None:
+        return False  # 非广场走 persona 路径，不抢写用户消息
+    targets = {aid: {"agent_id": aid} for aid in plan.agent_overrides or [plan.agent_override]}
+    receipts = await _plaza_receipts(session_id, located[0]["id"], user_text, turn_id, targets)
+    for _r in receipts:
+        _aid = _r["agent_id"]
         await _push_session_event(
-            session_id, "message.end", {}, turn_id
+            session_id,
+            "team.delivered",
+            {
+                "agent_id": _aid,
+                "text": user_text,
+                **_r,
+            },
+            turn_id,
         )
-        return True
-
-# ── AgentTeam 路由分支（路由模块 v1，2026-10-14）──
-# 协作广场里**不 @ 任何人**的消息不再由主会话自跑 turn，
-# 而是经 teams.route 决定响应成员：v1 默认路由给领队实例
-#（领队实体化闭环：跟广场说话 = 跟领队对话，落在领队自己的
-# 会话）。无领队实例的存量团队 → 路由返回空 → 旧语义不变。
-    return False
+    # P0-1：必须收 message.end——投递分支不起主会话
+    # turn，没有它前端 busy 恒真、composer 永久锁死。
+    # 照上方 mods 命令分支的既有范式（同样 continue
+    # 前先 message.end）。
+    await _push_session_event(
+        session_id, "message.end", {}, turn_id
+    )
+    return True
 
 
 async def handle_plaza_route(
@@ -186,40 +182,29 @@ async def handle_plaza_route(
 ) -> bool:
     session_id = conn.session_id
     from ....teams import store as _team_store
-    from ....teams.deliver import deliver as _team_deliver
     from ....teams.route import route_targets
 
     _found_team = _team_store.team_of_session(session_id)
     if _found_team and _found_team[1] is None:
         _team, _ = _found_team
         _targets = route_targets(_team)
-        for _iid in _targets:
-            _receipt = await _team_deliver(
-                str(_team.get("id")), _iid, user_text
-            )
+        team_id = str(_team.get("id"))
+        targets = {iid: {
+            "instance_id": iid,
+            "agent_id": (_team_store.get_member(team_id, iid) or {}).get("agent_id", ""),
+        } for iid in _targets}
+        receipts = await _plaza_receipts(session_id, team_id, user_text, turn_id, targets) if targets else []
+        for _receipt in receipts:
             await _push_session_event(
                 session_id,
                 "team.delivered",
                 {
-                    "agent_id": (
-                        _team_store.get_member(
-                            str(_team.get("id")), _iid
-                        ) or {}
-                    ).get("agent_id", ""),
+                    "agent_id": _receipt["agent_id"],
                     "text": user_text,
                     "routed": True,
                     **_receipt,
                 },
                 turn_id,
-            )
-        if _targets:
-            # P0-1：落盘一次（不是每个目标一次——用户只发了
-            # 一条消息，广播给 N 个成员仍是一条）。
-            from ....teams.deliver import record_plaza_message
-
-            await record_plaza_message(
-                session_id, user_text, turn_id,
-                routed_to=",".join(str(i) for i in _targets),
             )
         if not _targets:
             # 空团队：广场无对话功能，提示先加成员（不起 turn）。

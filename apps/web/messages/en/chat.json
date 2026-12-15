@@ -1027,6 +1027,7 @@
       "receiptDelivered": "Delivered to {name}{channel}",
       "receiptQueued": " (queued)",
       "receiptSteer": " (steering into its current turn)",
+      "receiptUnknown": "Delivery to {name} is unconfirmed. Check before resending.",
       "receiptStalled": "Sent to {name}, but its turn has not started — do not resend",
       "receiptBlocked": "{name} is blocked; delivery was atomically refused (nothing sent). Answer its prompt first.",
       "receiptFailed": "Delivery to {name} failed: {reason}",

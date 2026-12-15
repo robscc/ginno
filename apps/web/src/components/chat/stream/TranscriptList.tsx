@@ -431,43 +431,44 @@ export function TranscriptList({
             {/* AgentTeam 投递回执 sysline（backlog P1-1）。三态语义严格区分：
                 stalled **也已发送**，只给「进入工作台」不给重发（重发=重复投递）；
                 blocked 原子拒绝一个字都没发，引导去代答而不是重发。 */}
-            {m.teamDelivery && (
+            {(m.teamDeliveries ?? (m.teamDelivery ? [m.teamDelivery] : [])).map((delivery, index) => (
               <div
+                key={index}
                 className={`selectable flex items-center gap-1.5 text-[10px] ${
-                  m.teamDelivery.receipt === "failed"
+                  delivery.receipt === "failed"
                     ? "text-red/80"
-                    : m.teamDelivery.receipt === "stalled"
+                    : delivery.receipt === "stalled"
                       ? "text-yellow/90"
                       : "text-faint"
                 }`}
               >
                 <span>
-                  {m.teamDelivery.receipt === "delivered"
+                  {delivery.receipt === "delivered"
                     ? tc("team.receiptDelivered", {
-                        name: m.teamDelivery.displayName || "",
-                        channel: m.teamDelivery.channel === "queue"
+                        name: delivery.displayName || "",
+                        channel: delivery.channel === "queue"
                           ? tc("team.receiptQueued")
-                          : m.teamDelivery.channel === "steer"
+                          : delivery.channel === "steer"
                             ? tc("team.receiptSteer")
                             : "",
                       })
-                    : m.teamDelivery.receipt === "stalled"
-                      ? tc("team.receiptStalled", { name: m.teamDelivery.displayName || "" })
-                      : m.teamDelivery.reason === "agent_blocked"
-                        ? tc("team.receiptBlocked", { name: m.teamDelivery.displayName || "" })
+                    : delivery.receipt === "stalled"
+                      ? tc(delivery.reason === "unconfirmed" ? "team.receiptUnknown" : "team.receiptStalled", { name: delivery.displayName || "" })
+                      : delivery.reason === "agent_blocked"
+                        ? tc("team.receiptBlocked", { name: delivery.displayName || "" })
                         : tc("team.receiptFailed", {
-                            name: m.teamDelivery.displayName || "",
-                            reason: m.teamDelivery.error || m.teamDelivery.reason || "",
+                            name: delivery.displayName || "",
+                            reason: delivery.error || delivery.reason || "",
                           })}
                 </span>
                 {/* blocked / stalled 都给「进入工作台」——去处理卡点或看进度，
                     而不是重发。failed 的其他原因走上面的通用重试入口。 */}
-                {(m.teamDelivery.receipt === "stalled"
-                  || m.teamDelivery.reason === "agent_blocked")
-                  && m.teamDelivery.memberSessionId && (
+                {(delivery.receipt === "stalled"
+                  || delivery.reason === "agent_blocked")
+                  && delivery.memberSessionId && (
                   <button
                     onClick={() => {
-                      const d = m.teamDelivery!;
+                      const d = delivery;
                       // 与回帖卡同一范式（P2-25）：不在 /team 先存一次性意图
                       // 再导航，否则纯 window 事件只有 /team 在监听会静默丢失。
                       if (window.location.pathname !== "/team") {
@@ -488,7 +489,7 @@ export function TranscriptList({
                   </button>
                 )}
               </div>
-            )}
+            ))}
           </div>
         ) : m.error ? (
           <div key={rowKey} {...findAnchor} className="min-w-0 rounded-xl">
