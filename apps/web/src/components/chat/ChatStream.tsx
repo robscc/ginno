@@ -669,6 +669,14 @@ export function ChatStream({
               liveBubble,
             ];
           }
+          // 团队投递复用 turnId，替换同一气泡并清空上次归并结果。
+          if (orig.teamDelivery) {
+            return [
+              ...store.filter((m) => m !== orig),
+              { ...orig, turnId, status: "sending" as const, failReason: undefined, teamDelivery: undefined },
+              liveBubble,
+            ];
+          }
           // Append new user bubble + live bubble at the tail; leave everything
           // before untouched (old turns stay in the conversation trail).
           return [

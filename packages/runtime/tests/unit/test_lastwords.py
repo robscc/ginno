@@ -791,23 +791,20 @@ class TestEffortGate:
         got = {e["session_id"] for e in lastwords.consume_lastwords()}
         assert got == {"s-5"} and not lastwords._path("s-3").exists()
 
-    def test_settings_zero_disables_tool_gate(self, isolated_home: Path):
-        """tool_calls=0 关闭工具维度门槛。
-
-        样本必须是 **0 工具 + 短时长**：若用 ≥1 工具的样本，门槛被回归成
-        「最少 1 个工具」（``max(tc, 0)`` → ``max(tc, 1)``）时照样放行，
-        本用例会假绿（2026-12-04 受控故障复现：旧样本下 92 条全绿）。
-        顺带钉住 ``min_effort()`` 返回 0 而非被 clamp 到 1。
-        """
+    @pytest.mark.parametrize(("reason", "threshold"), [("running", 120), ("signal", 60), ("dev-swap", 60)])
+    def test_settings_zero_disables_tool_gate(self, isolated_home: Path, reason: str, threshold: int):
+        """关闭工具维度后，即使有大量工具调用也只按时长判断。"""
         (isolated_home / "settings.json").write_text(
             json.dumps({"devswap": {"lastwords": {"min_effort": {"tool_calls": 0}}}})
         )
         assert lastwords.min_effort() == (0, 120.0)
-        ts = time.time()
-        _write_valid("s-any", reason="running", ts=int(ts), effort=_effort(0, 5.0, ts=ts))
-        got = {e["session_id"] for e in lastwords.consume_lastwords()}
-        assert got == {"s-any"}
-        assert lastwords._path("s-any").exists()
+        ts = int(time.time())
+        for sid, calls, duration in [("s-zero", 0, 5), ("s-many", 9, threshold - 1), ("s-ok", 0, threshold)]:
+            _write_valid(sid, reason=reason, ts=ts, effort=_effort(calls, duration, ts=ts))
+        assert {e["session_id"] for e in lastwords.consume_lastwords()} == {"s-ok"}
+        assert not lastwords._path("s-zero").exists()
+        assert not lastwords._path("s-many").exists()
+        assert lastwords._path("s-ok").exists()
 
     def test_min_effort_reads_settings(self, isolated_home: Path):
         assert lastwords.min_effort() == (3, 120.0)

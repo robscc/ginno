@@ -822,7 +822,7 @@ const DISPATCH_TABLE: CaseSpec[] = [
     event: "team.delivered", desc: "delivered：清 sending + 防御性收口（不标 failed）",
     seed: (b) => {
       (b.ctx.storeRef.current as AnyRec)[SID] = [
-        { id: "u1", role: "user", status: "sending", blocks: [] },
+        { id: "u1", role: "user", turnId: "t9", status: "sending", blocks: [] },
         { id: "live9", role: "assistant", blocks: [], turnId: "t9" },
       ];
       setRef(b, "liveBySessionRef", SID, "live9");
@@ -1423,7 +1423,7 @@ describe("④ 归并状态：同 ID 重放只生效一次，后续不同 ID 正�
 
   it("team.delivered：多回执只保留最严重的一条，后到的 delivered 不抹掉 failed 回执", () => {
     const bag = makeBag();
-    bag.ctx.storeRef.current[SID] = [{ id: "u-team", role: "user", blocks: [], status: "sending" }];
+    bag.ctx.storeRef.current[SID] = [{ id: "u-team", role: "user", turnId: "team-turn", blocks: [], status: "sending" }];
     const receipt = (r: string, member: string) =>
       ({ event: "team.delivered", receipt: r, turn_id: "team-turn", session_id: member, display_name: member });
     handle(bag.ctx, SID, receipt("failed", "member-a"));
@@ -1440,10 +1440,7 @@ describe("④ 归并状态：同 ID 重放只生效一次，后续不同 ID 正�
     expect(rows(bag)[0].teamDelivery).toMatchObject({ receipt: "failed", memberSessionId: "member-c" }); // 同级后到覆盖
     handle(bag.ctx, SID, receipt("delivered", "member-b"));
     expect(rows(bag)[0].teamDelivery).toMatchObject({ receipt: "failed", memberSessionId: "member-c" });
-    // ⚠️ 已知不一致（范围外，未修）：teamDelivery 保留最严重，但气泡 status /
-    // failReason 按**最新**回执覆盖——后到的 delivered 会抹掉失败态与重试入口
-    // （handlers/14-team-replies.ts onTeamDelivered 的 status 三元）。这里只
-    // 钉住回执归并；修复该不一致时应在此补 status 仍为 failed 的断言。
+    expect(rows(bag)[0]).toMatchObject({ status: "failed", failReason: "delivery failed" });
   });
 
   it("linked.done：推进同一个 replyMerge 窗口（与 message.end 同窗），不同目标各推进一次", () => {

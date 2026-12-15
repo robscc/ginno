@@ -74,6 +74,12 @@ export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
 export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   const compactCommand = ev.command === "compact";
   const endTurn = typeof ev.turn_id === "string" ? ev.turn_id : "";
+  // 多目标投递的第一条回执已解锁发送，旧轮结束帧不能收掉新轮。
+  if (endTurn && !compactCommand && ctx.liveBySessionRef.current[sid]) {
+    const rows = ctx.storeRef.current[sid] ?? [];
+    const liveTurn = rows.find((m) => m.id === ctx.liveBySessionRef.current[sid])?.turnId;
+    if (liveTurn && liveTurn !== endTurn && rows.some((m) => m.turnId === endTurn && m.teamDelivery)) return;
+  }
   if (compactCommand) {
     if (!endTurn) return;
     markDelivered(ctx, sid, endTurn);
