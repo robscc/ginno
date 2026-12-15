@@ -26,9 +26,11 @@ const PICK = readFileSync(
 
 describe("ModelChipMenu：远端会话整 chip 禁用", () => {
   it("远端会话一直禁用，本地会话保存时暂时禁用", () => {
-    expect(CHIP).toMatch(/const remotePeer = session\?\.remote_peer \|\| null/);
+    expect(CHIP).toMatch(/const remotePeer = session\?\.remote_peer \|\| remoteTarget \|\| null/);
     expect(CHIP).toContain("saving = false");
-    expect(CHIP).toContain("disabled={!!remotePeer || saving}");
+    expect(CHIP).toContain("disabled={!!remotePeer || !!session?.sync_readonly}");
+    expect(CHIP).toContain("aria-disabled={saving || undefined}");
+    expect(CHIP).toContain("onClick={available ? onToggle : undefined}");
   });
 
   it("tooltip 明确告知「模型由远端节点决定」（model-remote-title，带 peer 名）", () => {
@@ -36,7 +38,8 @@ describe("ModelChipMenu：远端会话整 chip 禁用", () => {
   });
 
   it("菜单渲染加 !remotePeer 守卫（即使 open 被置真也不展开）", () => {
-    expect(CHIP).toContain("{open && !remotePeer && (");
+    expect(CHIP).toContain("const available = !remotePeer && !session?.sync_readonly && !saving;");
+    expect(CHIP).toContain("usePicker(open && available, onClose)");
   });
 
   it("label 换 peer 名——session 载荷真源优先，三级回退（i18n {name} 错位修复）", () => {
@@ -53,12 +56,12 @@ describe("ModelChipMenu：远端会话整 chip 禁用", () => {
 
   it("远端态换机器图标、隐藏思考角标与下拉箭头（都是本地语义的控件）", () => {
     expect(CHIP).toMatch(/\{remotePeer \? \(\s*\n?\s*<Server/);
-    expect(CHIP).toContain("{!remotePeer && EFFORT_BADGE[activeEffort] && (");
+    expect(CHIP).not.toContain("EFFORT_BADGE");
     expect(CHIP).toContain("{!remotePeer && <ChevronDown");
   });
 
   it("e2e 定位点：data-testid=model-chip-remote（仅远端态）", () => {
-    expect(CHIP).toContain('data-testid={remotePeer ? "model-chip-remote" : undefined}');
+    expect(CHIP).toContain('data-testid={remotePeer ? "model-chip-remote" : "model-button"}');
   });
 
   it("useA2aPeers 在组件顶层无条件调用（React hooks 顺序不可条件化）", () => {

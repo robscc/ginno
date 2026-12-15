@@ -111,6 +111,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     )
                     page.goto(chat_url)
                     menu = page.locator('button[title*="Switch this session"]').first
+                    thinking = page.get_by_test_id("thinking-button")
                     options = page.locator("[data-thinking-effort]")
 
                     def show_efforts(model, expected):
@@ -221,7 +222,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     check_speeds(True)
                     show_efforts(SOL, EXTENDED)
                     effort("ultra").click()
-                    expect(menu).to_contain_text("ULTRA")
+                    expect(thinking).to_have_attribute("data-thinking", "ultra")
                     check_speeds(True)
                     codex_body = send("run as Codex", SOL)
                     assert codex_body["reasoning_effort"] == "ultra"
@@ -231,7 +232,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     )
                     show_efforts(astra, levels)
                     effort("high").click()
-                    expect(menu).to_contain_text("HI")
+                    expect(thinking).to_have_attribute("data-thinking", "high")
                     menu.click()
                     page.get_by_role("button", name=PLAIN, exact=True).click()
                     expect(menu).to_contain_text(PLAIN)
@@ -240,7 +241,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     ).to_be_visible()
                     show_efforts(PLAIN, BASE)
                     expect(effort("auto")).to_have_attribute("aria-pressed", "true")
-                    page.locator("div.fixed.inset-0.z-40").click(position={"x": 5, "y": 5})
+                    page.keyboard.press("Escape")
                     plain_body = send("run as default", PLAIN)
                     assert "reasoning_effort" not in plain_body
                     assert any(
@@ -249,7 +250,7 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
 
                     show_efforts(astra, levels)
                     effort(levels[-1]).click()
-                    expect(menu).to_contain_text(levels[-1].upper())
+                    expect(thinking).to_have_attribute("data-thinking", levels[-1])
                     other = browser.new_context().new_page()
                     other.add_init_script(
                         f'localStorage.setItem("ginno-last-session", {json.dumps(sid)});'
@@ -257,7 +258,9 @@ def test_model_tags_save_switch_and_refresh_connected_window(tmp_path, monkeypat
                     )
                     other.goto(chat_url)
                     other_chip = other.locator('button[title*="Switch this session"]').first
-                    expect(other_chip).to_contain_text(levels[-1].upper())
+                    expect(other.get_by_test_id("thinking-button")).to_have_attribute(
+                        "data-thinking", levels[-1]
+                    )
                     other_chip.click()
                     other.get_by_role("button", name=f"Thinking for {astra}", exact=True).click()
                     expect(other.locator("[data-thinking-effort]")).to_have_count(len(levels))

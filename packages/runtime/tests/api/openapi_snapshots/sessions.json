@@ -204,6 +204,15 @@
       ],
       "title": "Provider"
      },
+     "reasoning_mode": {
+      "default": "standard",
+      "enum": [
+       "standard",
+       "persistent"
+      ],
+      "title": "Reasoning Mode",
+      "type": "string"
+     },
      "remote_peer": {
       "anyOf": [
        {
@@ -357,6 +366,15 @@
      "ok": {
       "title": "Ok",
       "type": "boolean"
+     },
+     "reasoning_mode": {
+      "default": "standard",
+      "enum": [
+       "standard",
+       "persistent"
+      ],
+      "title": "Reasoning Mode",
+      "type": "string"
      }
     },
     "required": [
@@ -549,6 +567,21 @@
        }
       ],
       "title": "Provider"
+     },
+     "reasoning_mode": {
+      "anyOf": [
+       {
+        "enum": [
+         "standard",
+         "persistent"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reasoning Mode"
      },
      "service_tier": {
       "anyOf": [

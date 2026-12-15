@@ -189,6 +189,7 @@ def normalize_config(cfg: dict[str, Any] | None) -> dict[str, Any]:
     out["model_tags"] = normalize_model_tags(out, out["models"])
     out.pop("model_tag_recommendations", None)
     out.pop("model_thinking_efforts", None)
+    out.pop("model_reasoning_modes", None)
     out["enabled"] = bool(out.get("enabled"))
     # kind 只有两个合法值；未知值一律回 chat（旧配置无此字段也是 chat）。
     out["kind"] = "asr" if str(out.get("kind") or "") == "asr" else "chat"

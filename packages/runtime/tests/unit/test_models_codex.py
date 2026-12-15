@@ -435,3 +435,41 @@ async def test_graph_stream_uses_saved_route_and_stamps_actual_response(monkeypa
     assert payload["messages"][1]["content"] == "visible answer"
     assert "reasoning_content" not in payload["messages"][1]
     assert assistant.additional_kwargs["reasoning_content"] == "private thought"
+
+
+@pytest.mark.parametrize(("protocol", "model", "effort", "options", "expected"), [
+    ("openai-compatible", "gpt-6.3-astra", "high", {}, {"reasoning_effort": "high"}),
+    ("openai-compatible", "codex/gpt-6.3-astra", "auto", {}, {}),
+    ("openai-compatible", "gpt-6.3-astra", "off", {}, {"reasoning_effort": "minimal"}),
+    ("openai-responses", "gpt-6.3-astra", "medium", {}, {"reasoning": {"effort": "medium"}}),
+    ("openai", "gpt-6.3-astra", "low", {}, {"reasoning_effort": "low"}),
+    ("openai-compatible", "glm-4.5", "off", {}, {"thinking": {"type": "disabled"}}),
+    ("openai-compatible", "zhipu/glm-5.3", "off", {}, {"reasoning_effort": "none"}),
+    ("openai-compatible", "deepseek-reasoner", "medium", {}, {"reasoning_effort": "medium"}),
+    ("openai-compatible", "qwen3-max", "low", {}, {"enable_thinking": True, "thinking_budget": 4096}),
+    ("openai-compatible", "qwen3-max", "high", {"thinking_mode": "none"}, {}),
+    ("anthropic", "claude", "medium", {}, {"thinking": {"type": "enabled", "budget_tokens": 16384}}),
+    ("anthropic", "claude", "off", {}, {"thinking": {"type": "disabled"}}),
+    ("anthropic", "claude", "high", {"thinking_param_style": "reasoning_effort"},
+     {"reasoning_effort": "high"}),
+])
+def test_untagged_sdk_payload_after_codex(monkeypatch, protocol, model, effort, options, expected):
+    from ginno_runtime.reasoning_mode import session_mode
+    from ginno_runtime.service_tier import request_options, snapshot
+
+    cfg = _cfg(protocol, model=model, tagged=False, enable_thinking=False, enable_search=False, **options)
+    configs = {"plain": cfg, "fast": _cfg("openai-responses", model="gpt-6.3-astra", cap="max")}
+    monkeypatch.setattr(providers, "load_providers", lambda: configs)
+    previous = {"model_provider": "fast", "model_name": "gpt-6.3-astra",
+                "service_tier": "priority", "reasoning_mode": "persistent"}
+    tier = snapshot(previous)
+    assert tier and session_mode(previous, cfg, model) == "standard"
+    target = build_model("plain", thinking_effort=effort)
+    assert request_options(target, tier) == {}
+    path, body = _capture_sdk(target, protocol, tools=True)
+    assert path == {"openai": "/v1/chat/completions", "openai-compatible": "/v1/chat/completions", "openai-responses": "/v1/responses",
+                    "anthropic": "/v1/messages"}[protocol]
+    keys = {"reasoning", "reasoning_effort", "thinking", "thinking_budget", "enable_thinking",
+            "service_tier", "experimental", "previous_response_id", "output_config"}
+    assert {k: body[k] for k in keys & body.keys()} == expected
+    assert len(body["tools"]) == 1 and body["tools"][0].get("type") != "clock"

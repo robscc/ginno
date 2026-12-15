@@ -50,7 +50,7 @@ export function onProvidersChanged(ctx: EngineCtx) {
 
 export function onSessionModelChanged(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // 模型热切回流（model-assignment-design.md §3.2）：服务端已原地换掉
-  // 会话条目的模型对象，下一个 superstep 生效。发起端乐观更新过，这里
+  // 会话条目的模型对象，下一个 superstep 生效。发起端等服务端确认，这里
   // 兜底其它视图（回放页/另一窗口）并给一条轻提示。applySessionPatch
   // 是裸 spread，未携带的键不能以 undefined 进 patch（会清字段）。
   const patch: Partial<SessionMeta> = {};
@@ -69,7 +69,11 @@ export function onSessionModelChanged(ctx: EngineCtx, sid: string, ev: ServerEve
   if (typeof evEffort === "string") {
     patch.thinking_effort = evEffort as SessionMeta["thinking_effort"];
   }
-  if (patch.provider || patch.model || patch.thinking_effort || patch.service_tier) {
+  if (ev.reasoning_mode === "persistent" || ev.reasoning_mode === "standard") {
+    patch.reasoning_mode = ev.reasoning_mode;
+    if (ev.reasoning_mode === "persistent") patch.thinking_effort = "auto";
+  }
+  if (patch.provider || patch.model || patch.thinking_effort || patch.service_tier || patch.reasoning_mode) {
     ctx.g.applySessionPatch(sid, patch);
   }
   // 轻提示走**公共通知层**（notice-center-design.md）：旧实现借用

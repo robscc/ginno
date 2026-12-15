@@ -29,6 +29,7 @@ import type { Attachment, FileAttachment } from "../streamCore";
 import type { SteerItem } from "@/lib/steerQueue";
 import { QueueBar } from "./QueueBar";
 import { ModelChipMenu } from "./ModelChipMenu";
+import { ThinkingButton } from "./ThinkingButton";
 import { ServiceTierButton } from "./ServiceTierButton";
 import { ToolPolicyPopover } from "./ToolPolicyPopover";
 import { ConnStatusChip } from "./ConnStatusChip";
@@ -647,6 +648,8 @@ export function Composer({
         <ModelChipMenu
           session={session}
           label={modelChipLabel}
+          persistent={model.persistent}
+          remoteTarget={model.remoteTarget}
           homeModelSource={homeModelSource}
           targetAgent={targetAgent}
           homeEffective={homeEffective}
@@ -659,6 +662,11 @@ export function Composer({
           onPick={(pid, m) => void pickModel(pid, m)}
           onPickModelEffort={(pid, m, e) => void pickModelAndThinking(pid, m, e)}
         />
+        {!remoteSession && !readonlyMirror && !model.remoteTarget && (session ? session.model : homeEffective.model) && (
+          <ThinkingButton key={`thinking:${serviceTierBinding}`} value={model.persistent ? "persistent" : thinkingEffort}
+            levels={model.effortLevels} persistentAvailable={model.persistentAvailable}
+            saving={modelSaving} fallbackFocus={textareaRef} onPick={model.pickThinking} />
+        )}
         {serviceTiers.length > 0 && (
           <ServiceTierButton key={serviceTierBinding} tiers={serviceTiers} value={serviceTier}
             saving={modelSaving} fallbackFocus={textareaRef} onPick={(tier) => void pickServiceTier(tier)} />

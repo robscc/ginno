@@ -32,6 +32,7 @@ from ..lang import t
 from ..mcp.registry import MCPRegistry
 from ..model_history import model_endpoint
 from ..model_tags import codex_efforts, inherit_model_effort, resolve_model_effort
+from ..reasoning_mode import session_mode, supports_persistent
 from ..service_tier import model_service_tiers, normalize_session_tier
 from ..server_shared import _SESSIONS, _push_global_event
 from ..session_meta import _session_meta_list
@@ -899,6 +900,9 @@ def get_providers() -> dict:
         }
         if efforts:
             c["model_thinking_efforts"] = efforts
+        modes = {m: ["standard", "persistent"] for m in models if supports_persistent(c, m)}
+        if modes:
+            c["model_reasoning_modes"] = modes
         tiers = {model: levels for model in models if (levels := model_service_tiers(c, model))}
         if tiers:
             c["model_service_tiers"] = tiers
@@ -969,17 +973,21 @@ def _refresh_session_metas(previous: dict[str, dict] | None = None) -> dict[str,
         )
         tier = ("follow" if binding_changed or connection_changed
                 else normalize_session_tier(m, target_cfg, model))
+        mode = "standard" if binding_changed or connection_changed else session_mode(m, target_cfg, model)
+        mode_changed = m.get("reasoning_mode", "standard") != mode
         tier_changed = m.get("service_tier", "follow") != tier
         effort_changed = saved_effort is not None and effort != saved_effort
         if m.get("id") in _SESSIONS:
             refreshed[m["id"]] = {
                 "provider": provider, "model": model, "thinking_effort": effort,
+                "reasoning_mode": mode, "mode_changed": mode_changed,
                 "binding_changed": binding_changed, "effort_changed": effort_changed,
                 "service_tier": tier, "tier_changed": tier_changed,
                 "effort_reset": effort_changed and effort == "auto",
             }
-        if binding_changed or effort_changed or tier_changed:
-            return {"provider": provider, "model": model, "thinking_effort": effort, "service_tier": tier}
+        if binding_changed or effort_changed or tier_changed or mode_changed:
+            return {"provider": provider, "model": model, "thinking_effort": effort, "service_tier": tier,
+                    "reasoning_mode": mode}
         return {}
 
     projects_root = paths.home() / "projects"
@@ -1014,11 +1022,12 @@ async def _apply_model_config_changes(previous: dict[str, dict]) -> None:
         # Keep the registered entry for the running turn and connected clients.
         # A model call already in flight keeps the client it acquired earlier.
         session.update(model=built, model_provider=provider, model_name=model,
-                       thinking_effort=effort, service_tier=binding["service_tier"])
-        if binding["binding_changed"] or binding["effort_changed"] or binding["tier_changed"]:
+                       thinking_effort=effort, reasoning_mode=binding["reasoning_mode"], service_tier=binding["service_tier"])
+        if binding["binding_changed"] or binding["effort_changed"] or binding["tier_changed"] or binding["mode_changed"]:
             events.append((sid, {
                 "session_id": sid, "provider": provider, "model": model,
                 "thinking_effort": effort, "service_tier": binding["service_tier"], "effective": "next_step",
+                "reasoning_mode": binding["reasoning_mode"],
                 "effort_reset": binding["effort_reset"],
             }))
     await _push_global_event("providers.changed", {})

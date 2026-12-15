@@ -1,5 +1,5 @@
 {
-  "gpt-6.3-astra": {"max_effort":"max", "ultrafast":false, "persistent_reasoning":true, "legacy_default":true},
+  "gpt-6.3-astra": {"max_effort":"max", "ultrafast":false, "persistent_reasoning":true, "legacy_default":true, "pin_chat_completions":true},
   "gpt-6.2-astra": {"max_effort":"ultra", "ultrafast":true},
   "gpt-6.2-sol": {"max_effort":"ultra", "ultrafast":true},
   "gpt-6-luna": {"max_effort":"max"},

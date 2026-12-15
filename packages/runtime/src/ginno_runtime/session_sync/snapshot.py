@@ -133,6 +133,7 @@ async def build_snapshot(slug: str, session_id: str, *, source_device: str) -> d
         "session": {
             "title": _title(slug, session_id),
             "agent_id": _meta_field(slug, session_id, "agent_id"),
+            "reasoning_mode": _meta_field(slug, session_id, "reasoning_mode") or "standard",
             "thinking_effort": _meta_field(slug, session_id, "thinking_effort") or None,
         },
         # 每台设备独立解析模型：这里只带来源设备的选择，供对端匹配或回退。
@@ -456,7 +457,13 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
                     "messages": applied["messages"], "turns": applied["turns"],
                     "dropped": {}, "model": {"matched": None, "unchanged": True}, **handoff}
 
+    from .. import providers
+    from ..reasoning_mode import session_mode
+
     provider, model, model_report = resolve_model(manifest)
+    mode = "standard"
+    if provider and manifest.get("model") == {"provider": provider, "model": model}:
+        mode = session_mode(info, providers.load_providers().get(provider), model)
     meta = await _create_session(CreateSessionRequest(
         project_slug=slug,
         workspace="",
@@ -464,6 +471,7 @@ async def import_snapshot(slug: str, manifest: dict, *, from_device: str,
         title=str(info.get("title") or "同步的会话"),
         provider=provider,
         model=model,
+        reasoning_mode=mode,
         thinking_effort=str(info.get("thinking_effort") or "") or None,
     ))
     if meta.get("ok") is False or not meta.get("id"):

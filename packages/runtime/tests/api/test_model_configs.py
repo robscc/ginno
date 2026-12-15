@@ -354,6 +354,10 @@ def test_build_model_dispatch_three_protocols(monkeypatch):
     assert "use_responses_api" not in compat.kw  # completions path
     assert compat.kw["extra_body"] == {"enable_thinking": True}
 
+    # The same untagged connection needs an explicit override only for Astra 6.3.
+    astra = M.build_model("compat", model_name="codex/gpt-6.3-astra")
+    assert astra.kw["use_responses_api"] is False
+
     resp = M.build_model("resp")
     assert isinstance(resp, _FakeModel)
     # decision Q6/P2: openai-responses → ChatOpenAI(use_responses_api=True)

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 import * as api from "../runtime";
 import { markNoticeReadByKey, pushNotice } from "../notice";
 import type { ScheduleRun, SessionMeta } from "../types";
@@ -23,6 +24,7 @@ export function useSessions({
   setSessionError: (message: string | null) => void;
   pruneTreeCollapsed: (doomed: Set<string>) => void;
 }) {
+  const t = useTranslations("chat.model");
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
@@ -207,6 +209,7 @@ export function useSessions({
         model?: string;
         /** 思考档位（thinking-effort-design §2）；"auto"/缺省走 agent 默认链 */
         thinking_effort?: string;
+        reasoning_mode?: SessionMeta["reasoning_mode"];
         service_tier?: SessionMeta["service_tier"];
         workflow_id?: string;
         /** 出生即挂载(home-mount-picker-design.md §3)——首页 composer 的 pending 目录 */
@@ -230,7 +233,8 @@ export function useSessions({
           title: opts?.title,
           provider: opts?.provider,
           model: opts?.model,
-          thinking_effort: opts?.thinking_effort,
+          reasoning_mode: opts?.reasoning_mode,
+          thinking_effort: opts?.reasoning_mode === "persistent" ? "auto" : opts?.thinking_effort,
           service_tier: opts?.service_tier,
           workflow_id: opts?.workflow_id,
           context_folders: opts?.context_folders,
@@ -240,6 +244,14 @@ export function useSessions({
           type: opts?.type,
         });
         if (s && s.ok !== false && s.id) {
+          // A legacy runtime may silently ignore unknown POST fields. Keep the draft unsent.
+          if (opts?.reasoning_mode === "persistent" && (
+            s.reasoning_mode !== "persistent" || (s.thinking_effort ?? "auto") !== "auto" ||
+            s.provider !== opts.provider || s.model !== opts.model
+          )) {
+            setSessionErrorRef.current(t("persistentFailed"));
+            return null;
+          }
           const replaced = opts?.replaceMissingSessionId;
           setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id && x.id !== replaced)]);
           if (!replaced || activeSessionRef.current === replaced) {
@@ -260,7 +272,7 @@ export function useSessions({
       }
       return null;
     },
-    [],
+    [t],
   );
 
   const setSessionAgent = useCallback((id: string, agentId: string) => {
@@ -421,9 +433,9 @@ export function useSessions({
     [],
   );
 
-  const applySessionPatch = useCallback((id: string, patch: Partial<SessionMeta>, expected?: Pick<SessionMeta, "provider" | "model">) => {
+  const applySessionPatch = useCallback((id: string, patch: Partial<SessionMeta>, expected?: Pick<SessionMeta, "provider" | "model" | "thinking_effort" | "reasoning_mode" | "service_tier">) => {
     setSessions((prev) => prev.map((s) => (
-      s.id === id && (!expected || (s.provider === expected.provider && s.model === expected.model)) ? { ...s, ...patch } : s
+      s.id === id && (!expected || Object.entries(expected).every(([key, value]) => s[key as keyof SessionMeta] === value)) ? { ...s, ...patch } : s
     )));
   }, []);
 

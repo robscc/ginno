@@ -1035,6 +1035,19 @@ it("retires an unanswered approval only when its own native parent finishes", ()
 });
 
 describe("session.model_changed effort reset", () => {
+  it("synchronizes persistent and fixed reasoning across windows without sticky mode", () => {
+    const bag = makeBag();
+    const binding = { provider: "p1", model: "model-b" };
+    handle(bag.ctx, SID, { event: "session.model_changed", ...binding, reasoning_mode: "persistent" });
+    expect(bag.g.applySessionPatch).toHaveBeenLastCalledWith(SID, {
+      ...binding, reasoning_mode: "persistent", thinking_effort: "auto",
+    });
+    handle(bag.ctx, SID, { event: "session.model_changed", ...binding, reasoning_mode: "standard", thinking_effort: "high" });
+    expect(bag.g.applySessionPatch).toHaveBeenLastCalledWith(SID, {
+      ...binding, reasoning_mode: "standard", thinking_effort: "high",
+    });
+  });
+
   it("updates only speed on the matching model binding", () => {
     const bag = makeBag();
     vi.mocked(pushNotice).mockClear();

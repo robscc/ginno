@@ -231,6 +231,8 @@ def public_session_meta(meta: dict) -> dict:
     from .exec_access import MOUNT_KEY
 
     visible = public_mcp_meta(meta)
+    if "reasoning_mode" not in visible:
+        visible = {**visible, "reasoning_mode": "standard"}
     if MOUNT_KEY in visible:
         visible = {key: value for key, value in visible.items() if key != MOUNT_KEY}
     # Derived from the RAW meta: the whitelist above drops sync_import, but the

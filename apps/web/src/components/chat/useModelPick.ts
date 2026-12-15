@@ -10,7 +10,7 @@ import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import { pushNotice } from "@/lib/notice";
-import type { ServiceTier, SessionMeta, ThinkingEffort } from "@/lib/types";
+import type { ReasoningMode, ServiceTier, SessionMeta, ThinkingEffort } from "@/lib/types";
 import { inheritHomeEffort, modelEffortLevels, normalizeHomeEffort } from "./modelEfforts";
 import { parsePeerTarget } from "./stream/peerTarget";
 
@@ -28,7 +28,7 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
   // thinking_effort 混在同一个对象里(thinking-effort-design §5):随
   // createAndSend 的 ...(homeModel ?? {}) 一并下发。
   const [homeChoice, setHomeChoice] = useState<
-    { provider: string; model: string; thinking_effort?: ThinkingEffort; service_tier?: ServiceTier } | undefined
+    { provider: string; model: string; thinking_effort?: ThinkingEffort; reasoning_mode?: ReasoningMode; service_tier?: ServiceTier } | undefined
   >(undefined);
   const homeCreatingRef = useRef(false);
 
@@ -88,50 +88,6 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
     });
   }
 
-  async function pickModel(pid: string, model: string) {
-    setModelOpen(false);
-    // 远端会话 fail-closed（remote_turn.py 不读 model/provider，模型由远端
-    // 节点配置决定）：chip 已在 ModelChipMenu 禁用，这里再守一道——任何
-    // 未来路径重开菜单也发不出 PATCH。本地会话（无 remote_peer）零影响。
-    if (session?.remote_peer) return;
-    // Never select an empty model. The chip label falls back to the provider id
-    // (`model || provider`), so an empty model leaves the label unchanged and the
-    // click reads as "nothing happened" — the exact shape of the "cannot pick a
-    // model" report. The menu cannot produce one; this is the guard behind it.
-    if (!model) return;
-    if (!session) {
-      const destinationLevels = modelEffortLevels(g.providers[pid], model);
-      const inherited = inheritHomeEffort(homeEffort, homeLevels, destinationLevels);
-      const destinationDefault = normalizeHomeEffort(targetAgent?.thinking_effort, destinationLevels);
-      setHomeChoice({
-        provider: pid,
-        model,
-        thinking_effort: homeChoice?.thinking_effort !== undefined || inherited !== destinationDefault
-          ? inherited
-          : undefined,
-        service_tier: pid === homeEffective.provider && model === homeEffective.model ? homeChoice?.service_tier : undefined,
-      });
-      const message = homeEffort !== "auto" && inherited === "auto"
-        ? tc("model.thinkingReset")
-        : tc("notice.homeModelPicked", { model });
-      pushNotice("info", message, {
-        source: "model",
-        dedupeKey: "model:__home__",
-      });
-      return;
-    }
-    await saveForSession(session.id, async () => {
-      try {
-        const r = await api.patchSession(session.id, { provider: pid, model });
-        if (!r?.ok || !r.session) throw new Error(r?.error ?? "switch failed");
-        g.applySessionPatch(session.id, r.session);
-        return true;
-      } catch {
-        modelSwitchFailed(model);
-        return false;
-      }
-    });
-  }
   const enabledProviders = Object.entries(g.providers).filter(([, p]) => p.enabled);
 
   // At home nothing is chosen yet, so the chip should name what WOULD be used —
@@ -173,27 +129,40 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
 
   const homeLevels = modelEffortLevels(g.providers[homeEffective.provider], homeEffective.model);
   const homeEffort = normalizeHomeEffort(homeChoice?.thinking_effort ?? targetAgent?.thinking_effort, homeLevels);
-  // 两个建会话入口共用这个草稿。能力列表更新后，提交值与首页角标保持一致。
+  // 两个建会话入口共用草稿，当前绑定决定可见能力。
   const provider = session ? session.provider : homeEffective.provider;
   const model = session ? session.model : homeEffective.model;
   const config = g.providers[provider];
+  const remoteTarget = session ? null : parsePeerTarget(target);
   const localChat = session
-    ? !session.remote_peer && !session.channel && (!session.type || session.type === "main" || session.type === "quick")
-    : !parsePeerTarget(target);
-  const serviceTiers = localChat && config?.enabled && config.model_tags?.[model]?.tag === "codex"
+    ? !session.remote_peer && !session.sync_readonly && !session.channel && (!session.type || session.type === "main" || session.type === "quick")
+    : !remoteTarget;
+  const localCodex = localChat && config?.enabled && config.model_tags?.[model]?.tag === "codex";
+  const serviceTiers = localCodex && ["openai", "openai-compatible", "openai-responses"].includes(config.protocol)
     ? config.model_service_tiers?.[model] ?? [] : [];
   const savedTier = session ? session.service_tier : homeChoice?.service_tier;
   const serviceTier = savedTier && serviceTiers.includes(savedTier) ? savedTier : "follow";
-  const homeModel = homeChoice ? {
+  const levels = modelEffortLevels(config, model);
+  const modes = config?.model_reasoning_modes?.[model];
+  const persistentAvailable = !!(localCodex && config.protocol === "openai-responses" && model && Array.isArray(modes) && modes.includes("persistent"));
+  const persistent = persistentAvailable && (session ?? homeChoice)?.reasoning_mode === "persistent";
+  const homeModel = homeChoice && !remoteTarget ? {
     ...homeChoice,
+    reasoning_mode: !session && persistent ? "persistent" as const : homeChoice.reasoning_mode === "standard" ? "standard" as const : undefined,
     thinking_effort: homeChoice.thinking_effort === undefined ? undefined : homeEffort,
     service_tier: !session && serviceTier !== "follow" ? serviceTier : undefined,
   } : undefined;
-  const thinkingEffort = session ? session.thinking_effort || "auto" : homeEffort;
+  const thinkingEffort = persistent ? "auto" : session ? session.thinking_effort || "auto" : homeEffort;
+  // Explicit consent belongs to one draft. Never revive it after a capability change.
+  useEffect(() => {
+    if (homeChoice?.reasoning_mode === "persistent" && (session || !persistentAvailable)) {
+      setHomeChoice((choice) => choice && { ...choice, reasoning_mode: undefined });
+    }
+  }, [session, homeChoice?.reasoning_mode, persistentAvailable]);
   const modelSaving = !!session && pendingIds.includes(session.id);
 
   useEffect(() => {
-    if (!session && homeChoice?.service_tier && serviceTier === "follow") {
+    if (homeChoice?.service_tier && (session || serviceTier === "follow")) {
       setHomeChoice((choice) => choice ? { ...choice, service_tier: undefined } : choice);
     }
   }, [session, homeChoice?.service_tier, serviceTier]);
@@ -209,11 +178,11 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
         const result = await api.patchSession(session.id, {
           service_tier: tier, expected_provider: provider, expected_model: model,
         });
-        if (!result?.ok || !result.session) {
+        if (!result?.ok || result.session?.service_tier !== tier || result.session.provider !== provider || result.session.model !== model) {
           if (result?.code === "session_model_changed") await g.reloadSessions();
           throw new Error("service tier update rejected");
         }
-        g.applySessionPatch(session.id, { service_tier: result.session.service_tier }, { provider, model });
+        g.applySessionPatch(session.id, { service_tier: tier }, { provider, model, service_tier: session.service_tier });
         return true;
       } catch {
         pushNotice("error", tc("serviceTier.saveFailed"), { source: "model", inbox: false });
@@ -222,47 +191,58 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
     });
   }
 
-  // 选模型 + 设思考档位的**原子**操作（2026-11-14 用户反馈「难度要点两次才到位」）。
-  // 旧实现里 ModelChipMenu 的难度档 onClick 分别调 pickModel + pickThinking，两条
-  // 并发 PATCH 各自用完整 r.session 覆盖本地状态——模型 PATCH 的应答带着服务端处理
-  // 它那一刻的旧 thinking_effort，只要它晚于思考 PATCH 到达，就把乐观更新的新档位
-  // 冲回旧值，读作「点了没生效」；第二次点时服务端已存住新值，模型应答不再陈旧，
-  // 才到位。合并成单条 PATCH（provider+model+thinking_effort 一次下发）根除竞态，
-  // 顺带省掉一次冗余往返。
-  async function pickModelAndThinking(pid: string, model: string, value: ThinkingEffort) {
+  async function pickModel(pid: string, next: string) {
     setModelOpen(false);
-    // 远端会话 fail-closed（同 pickModel）：模型与思考档位都由远端节点决定。
     if (session?.remote_peer) return;
-    if (!model) return;
+    if (pid === provider && next === model) return;
+    const destination = g.providers[pid];
+    const supported = modelEffortLevels(destination, next);
+    const inherited = !supported && destination?.thinking_mode === "none" ? "auto"
+      : inheritHomeEffort(thinkingEffort, levels, supported);
+    await pickModelAndThinking(pid, next, inherited, "standard", true);
+  }
+
+  // All changes except speed are atomic. Commit only acknowledged fields, so a
+  // failed request never overwrites a concurrent change from another window.
+  async function pickModelAndThinking(pid: string, next: string, value: ThinkingEffort, mode: ReasoningMode = "standard", inherited = false) {
+    setModelOpen(false);
+    if (session?.remote_peer) return;
+    if (!next || remoteTarget || session?.sync_readonly) return;
+    const changed = pid !== provider || next !== model;
+    if (mode === "persistent" && (changed || !persistentAvailable)) return;
+    const effort = mode === "persistent" ? "auto" : value;
+    const selection = { provider: pid, model: next, thinking_effort: effort, reasoning_mode: mode };
+    function feedback() {
+      const notes: string[] = [];
+      if (changed && persistent) notes.push(tc("model.persistentReset"));
+      if (inherited && thinkingEffort !== effort && effort === "auto") notes.push(tc("model.thinkingReset"));
+      if (inherited && thinkingEffort !== effort && effort !== "auto") notes.push(tc("model.adjusted", { level: tc(`model.level.${effort}`) }));
+      if (changed && savedTier && savedTier !== "follow") notes.push(tc("serviceTier.reset"));
+      if (notes.length) pushNotice("info", notes.join(" · "), { source: "model", inbox: false });
+    }
     if (!session) {
-      // 首页态：会话未建，三字段一并写进 homeModel，随懒创建下发。
-      setHomeChoice({
-        provider: pid, model, thinking_effort: value,
-        service_tier: pid === homeEffective.provider && model === homeEffective.model ? homeChoice?.service_tier : undefined,
-      });
-      pushNotice("info", tc("notice.homeModelPicked", { model }), {
-        source: "model",
-        dedupeKey: "model:__home__",
-      });
+      setHomeChoice({ ...selection, service_tier: changed ? undefined : homeChoice?.service_tier });
+      feedback();
       return;
     }
     await saveForSession(session.id, async () => {
-      const previous = {
-        provider: session.provider, model: session.model,
-        thinking_effort: session.thinking_effort || "auto", service_tier: session.service_tier,
-      };
-      g.applySessionPatch(session.id, {
-        provider: pid, model, thinking_effort: value,
-        service_tier: pid === session.provider && model === session.model ? session.service_tier : "follow",
-      });
       try {
-        const r = await api.patchSession(session.id, { provider: pid, model, thinking_effort: value });
-        if (!r?.ok || !r.session) throw new Error(r?.error ?? "switch failed");
-        g.applySessionPatch(session.id, r.session);
+        const r = await api.patchSession(session.id, selection);
+        const saved = r?.session;
+        if (!r?.ok || !saved || saved.provider !== pid || saved.model !== next ||
+            (saved.thinking_effort ?? "auto") !== effort ||
+            (saved.reasoning_mode ?? "standard") !== mode ||
+            (session.reasoning_mode === "persistent" && !saved.reasoning_mode) ||
+            (changed && (saved.service_tier ?? "follow") !== "follow")) {
+          throw new Error("Unconfirmed model selection");
+        }
+        g.applySessionPatch(session.id, changed ? { ...selection, service_tier: "follow" } : selection,
+          { provider, model, thinking_effort: session.thinking_effort, reasoning_mode: session.reasoning_mode });
+        feedback();
         return true;
       } catch {
-        g.applySessionPatch(session.id, previous, { provider: pid, model });
-        modelSwitchFailed(model);
+        if (changed) modelSwitchFailed(next);
+        else pushNotice("error", tc(mode === "persistent" ? "model.persistentFailed" : "notice.thinkingSwitchFailed"), { source: "model", inbox: false });
         return false;
       }
     });
@@ -272,7 +252,11 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
     homeModel, homeCreatingRef, pendingMounts, setPendingMounts, resetPendingMounts,
     modelOpen, setModelOpen, pickModel, enabledProviders, defaultProviderCfg,
     targetAgent, agentBindingPid, homeEffective, homeModelSource, modelChipLabel,
-    thinkingEffort, pickModelAndThinking,
+    thinkingEffort, pickModelAndThinking, remoteTarget, persistent, persistentAvailable,
+    effortLevels: levels ?? (config?.thinking_mode === "none" ? [] : undefined),
+    pickThinking: (choice: ThinkingEffort | "persistent") => choice === "persistent"
+      ? pickModelAndThinking(provider, model, "auto", "persistent")
+      : pickModelAndThinking(provider, model, choice),
     serviceTier, serviceTiers, pickServiceTier, modelSaving, pendingModelSave,
     serviceTierBinding: JSON.stringify([session?.id, provider, model]),
   };
