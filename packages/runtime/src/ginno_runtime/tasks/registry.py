@@ -24,6 +24,7 @@ import time
 import uuid
 from typing import Any
 
+from ..held_resources import Lease
 from . import store
 
 _log = logging.getLogger("ginno.tasks")
@@ -102,6 +103,7 @@ class Task:
 
     def __init__(self, record: dict) -> None:
         self.record = record
+        self.lease: Lease | None = None
         self.proc: subprocess.Popen | None = None
         self.reader: threading.Thread | None = None
         self.watches: list[_WatchState] = []
@@ -152,6 +154,8 @@ class TaskRegistry:
                     t = Task(rec)
                     t.adopted = bool(rec.get("detached"))
                     self._tasks[tid] = t
+                    if t.adopted:
+                        self._track_shell(t)
         self._running_loop = asyncio.get_running_loop()
         self._reaper = asyncio.get_running_loop().create_task(self._reap_loop())
         self.started = True
@@ -285,6 +289,36 @@ class TaskRegistry:
     def external_stop_requested(self, task_id: str) -> bool:
         return bool(self._get(task_id).record.get("cancel_requested"))
 
+    def _track_shell(self, task: Task) -> None:
+        record = task.record
+        owner = record.get("origin_session")
+        if not owner:
+            return
+        tid = record["id"]
+
+        async def stop_owned() -> None:
+            if self._get(tid) is not task or record.get("origin_session") != owner:
+                raise RuntimeError("task replaced")
+            if record["status"] != store.STATUS_RUNNING:
+                return
+            if record.get("source") == "shell_handoff":
+                self._shell_handoffs[tid][0].set()
+            elif task.proc is not None and task.proc.poll() is None:
+                task.pending_stop = "user"
+                self._signal_stop(task)
+            # A signal/event is a request. Only the collector or reaper confirms exit.
+            try:
+                async with asyncio.timeout(STOP_GRACE_S + 3):
+                    while record["status"] == store.STATUS_RUNNING:
+                        await asyncio.sleep(0.05)
+            except TimeoutError:
+                task.stopping = False
+                raise
+
+        task.lease = Lease(owner, "shell", tid, stop_owned)
+        if task.adopted:
+            task.lease.fail("重启后只剩进程号，无法核实所有权。请在任务面板核对进程。", retry=False)
+
     def adopt_shell(self, record: dict, stop: threading.Event, worker: asyncio.Task) -> dict:
         """The original collector retains the pipes, deadline and process ownership."""
         task = Task(record)
@@ -296,6 +330,7 @@ class TaskRegistry:
             store.write_index(records)
             self._tasks[record["id"]] = task
         self._shell_handoffs[record["id"]] = (stop, worker)
+        self._track_shell(task)
         return dict(record)
 
     def finish_shell_handoff(self, task_id: str, status: str, exit_code: int | None) -> None:
@@ -376,6 +411,7 @@ class TaskRegistry:
                 raise RuntimeError(record["exit_note"]) from e
             record["pid"] = task.proc.pid if task.proc else None
             self._tasks[task_id] = task
+            self._track_shell(task)
             records = store.read_index()
             records[task_id] = record
             store.write_index(records)
@@ -610,6 +646,11 @@ class TaskRegistry:
     def _finalize(self, t: Task, status: str, exit_code: int | None) -> None:
         now = time.time()
         rec = t.record
+        if t.lease:
+            if status == store.STATUS_INTERRUPTED:
+                t.lease.fail("任务监控已中断，无法确认进程退出。请在系统中核对任务。", retry=False)
+            else:
+                t.lease.finish()
         rec["status"] = status
         rec["exit_code"] = exit_code
         rec["ended_at"] = now
@@ -656,6 +697,13 @@ class TaskRegistry:
 
         threading.Thread(target=_escalate, daemon=True, name=f"task-stop-{t.record['id']}").start()
 
+    def check_session_control(self, task_id: str, session_id: str | None) -> None:
+        task = self._get(task_id)
+        if not session_id or task.record.get("origin_session") != session_id:
+            raise ValueError("只能管理本会话创建的后台任务。")
+        if task.lease and task.lease.snapshot().state in {"quarantined", "releasing"}:
+            raise ValueError("任务正在停止或已隔离，请在会话资源列表中核实状态。")
+
     def stop(self, task_id: str) -> dict:
         t = self._get(task_id)
         if t.record.get("status") != store.STATUS_RUNNING:
@@ -685,6 +733,8 @@ class TaskRegistry:
             t = self._tasks.pop(task_id, None)
         if t is not None:
             t.removed = True
+            if t.lease:
+                t.lease.finish("任务记录已移除，请在系统中核实退出状态。")
             if t.record.get("status") == store.STATUS_RUNNING:
                 t.pending_stop = "user"
                 self._signal_stop(t)

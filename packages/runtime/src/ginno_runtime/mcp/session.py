@@ -22,6 +22,7 @@ import httpx
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 
 from .. import jsonx, paths, server_shared as shared
+from ..held_resources import Lease
 from .naming import session_tool_name
 from .registry import MCPServerConfig, _LiveServer
 
@@ -522,10 +523,18 @@ class _SessionServer(_LiveServer):
         task = self._task
         if task is None:
             return
+        was_live = self._ready.is_set() and not task.done()
         if not self._ready.is_set():
             task.cancel()
         # The SDK must unwind its transport in the task that opened it.
-        await asyncio.gather(asyncio.wait_for(task, timeout=3), return_exceptions=True)
+        done, _ = await asyncio.wait({task}, timeout=3)
+        if not done:
+            task.cancel()
+            raise TimeoutError("MCP transport did not stop")
+        if not task.cancelled():
+            error = task.exception()  # A disconnected worker may have already exited.
+            if was_live and error is not None:
+                raise RuntimeError("MCP transport shutdown failed") from error
 
 
 @dataclass
@@ -538,8 +547,28 @@ class SessionMCP:
     revision: str = ""
     errors: dict[str, str] = field(default_factory=dict)
 
+    _owner: str = field(default="", init=False)
+    _lease: Lease | None = field(default=None, init=False, repr=False)
+    _pending_close: list[_SessionServer] = field(default_factory=list, init=False, repr=False)
+
+    def _track(self) -> None:
+        if not self._owner or not self.live or self._lease:
+            return
+
+        async def release() -> None:
+            async with self.lock:
+                if self._lease is lease:
+                    await self._close_live()
+
+        def connected() -> bool:
+            return bool(self._pending_close) or all(s.connected for s in self.live.values())
+
+        lease = self._lease = Lease(self._owner, "mcp_scope", "session", release, connected)
+
     async def ensure(self) -> None:
         async with self.lock:
+            if self._pending_close:
+                raise SessionMCPError(409, "scope_release_failed")
             if self.closed:
                 raise SessionMCPError(409, "session_closed")
             try:
@@ -575,6 +604,7 @@ class SessionMCP:
                 if self.closed:
                     raise SessionMCPError(409, "session_closed")
                 self.live = {server.ref.name: server for server in candidates}
+                self._track()
                 self.errors.clear()
                 self.revision = uuid.uuid4().hex
                 installed = True
@@ -583,10 +613,24 @@ class SessionMCP:
                     await asyncio.gather(*(server.close() for server in candidates))
 
     async def _close_live(self) -> None:
-        servers = list(self.live.values())
+        self._pending_close.extend(self.live.values())
         self.live.clear()
         self.revision = uuid.uuid4().hex
-        await asyncio.gather(*(server.close() for server in servers))
+        servers = self._pending_close
+        try:
+            results = await asyncio.gather(*(server.close() for server in servers), return_exceptions=True)
+        except asyncio.CancelledError:
+            if self._lease:
+                self._lease.fail()
+            raise
+        self._pending_close = [s for s, r in zip(servers, results, strict=True) if isinstance(r, BaseException)]
+        if self._pending_close:
+            if self._lease:
+                self._lease.fail()
+            raise SessionMCPError(409, "scope_release_failed")
+        if self._lease:
+            self._lease.finish()
+            self._lease = None
 
     async def close(self) -> None:
         self.closed = True
@@ -624,11 +668,15 @@ def scope_of(session_id: str) -> SessionMCP | None:
 
 
 def install_scope(session_id: str, scope: SessionMCP) -> SessionMCP | None:
+    if scope._owner and scope._owner != session_id:
+        raise SessionMCPError(409, "scope_owner_mismatch")
     previous = _scopes.pop(session_id, None)
     if previous:
         previous.closed = True
     if scope.refs:
         _scopes[session_id] = scope
+        scope._owner = session_id
+        scope._track()
     return previous
 
 
@@ -685,7 +733,7 @@ async def prepare_scope(session: dict) -> None:
     if refs:
         if scope is None:
             scope = SessionMCP(refs, trust_dir=found[0].get(TRUST_DIR_META_KEY))
-            _scopes[sid] = scope
+            install_scope(sid, scope)
         await scope.ensure()
 
 

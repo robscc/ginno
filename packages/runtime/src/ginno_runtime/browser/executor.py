@@ -296,7 +296,7 @@ class ProfileBackend:
             return {"tabId": tab_id}
 
     async def close_tab(self, tab_id: int) -> dict:
-        tab = await self.tabs.get(tab_id) or await self._tab(tab_id)
+        tab = self.tabs.get(tab_id) or await self._tab(tab_id)
         await self.conn.close_target(tab.target_id)
         self.tabs.pop(tab_id, None)
         self._tab_by_session.pop(tab.session_id, None)

@@ -198,7 +198,9 @@ class CDPConnection:
         return (out or {}).get("sessionId") or ""
 
     async def close_target(self, target_id: str) -> None:
-        await self.send("Target.closeTarget", {"targetId": target_id})
+        result = await self.send("Target.closeTarget", {"targetId": target_id})
+        if not result or result.get("success") is not True:
+            raise CDPError("Browser did not confirm target closure")
 
 
 class TabSession:

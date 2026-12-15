@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 33,
+  "endpoints": 35,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 26,
+  "paths": 28,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.sessions.router",
   "source_module": "src/ginno_runtime/api/sessions.py",
@@ -671,6 +671,139 @@
      }
     },
     "title": "PutSessionContextRequest",
+    "type": "object"
+   },
+   "ResourceAction": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "enum": [
+       "release",
+       "retry"
+      ],
+      "title": "Action",
+      "type": "string"
+     },
+     "generation": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Generation",
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "shell",
+       "browser_tab",
+       "mcp_scope"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "resource_id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Resource Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "resource_id",
+     "generation",
+     "action"
+    ],
+    "title": "ResourceAction",
+    "type": "object"
+   },
+   "ResourceStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "actions": {
+      "items": {
+       "enum": [
+        "release",
+        "retry"
+       ],
+       "type": "string"
+      },
+      "title": "Actions",
+      "type": "array"
+     },
+     "failed_at": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Failed At"
+     },
+     "generation": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Generation",
+      "type": "string"
+     },
+     "held_at": {
+      "title": "Held At",
+      "type": "number"
+     },
+     "kind": {
+      "enum": [
+       "shell",
+       "browser_tab",
+       "mcp_scope"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "reason": {
+      "default": "",
+      "title": "Reason",
+      "type": "string"
+     },
+     "released_at": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Released At"
+     },
+     "resource_id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Resource Id",
+      "type": "string"
+     },
+     "session_id": {
+      "title": "Session Id",
+      "type": "string"
+     },
+     "state": {
+      "default": "held",
+      "enum": [
+       "held",
+       "releasing",
+       "quarantined",
+       "released",
+       "protected"
+      ],
+      "title": "State",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "resource_id",
+     "generation",
+     "session_id",
+     "held_at"
+    ],
+    "title": "ResourceStatus",
     "type": "object"
    },
    "ServerStatus": {
@@ -2212,6 +2345,90 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/MCPErrorBody"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/resources": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/ResourceStatus"
+         },
+         "title": "Response Session Resources Api Sessions  Session Id  Resources Get",
+         "type": "array"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/resources/release": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ResourceAction"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ResourceStatus"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
         }
        }
       }
