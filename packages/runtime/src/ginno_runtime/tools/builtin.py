@@ -663,7 +663,7 @@ def _build_file_tools(
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _atomic_write_text(p, content)
             except prepare.Veto as exc:
-                return write_failure(str(exc))
+                return write_failure(str(exc), REJECTED.with_reason(exc.code))
             except OSError as e:
                 return write_failure(f"[error] cannot write {p}: {type(e).__name__}: {e}", UNKNOWN)
             evidence = _verify_write(p, content)
@@ -711,7 +711,7 @@ def _build_file_tools(
                 check()
                 _atomic_write_text(p, updated)
             except prepare.Veto as exc:
-                return str(exc), REJECTED
+                return str(exc), REJECTED.with_reason(exc.code)
             except (OSError, UnicodeError) as e:
                 return f"[error] cannot write {path}: {type(e).__name__}: {e}", UNKNOWN
             evidence = _verify_write(p, updated)

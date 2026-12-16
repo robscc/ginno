@@ -69,7 +69,7 @@ async def guarded(frame, args, dispatch):
             await revalidate_browser(frame, frame.tool, original)
             guard()
     except prepare.Veto as exc:
-        raise RelayRejected(str(exc)) from None
+        raise RelayRejected(f"{exc.code}: {exc}") from None
     except RelayRejected:
         raise
     except Exception:

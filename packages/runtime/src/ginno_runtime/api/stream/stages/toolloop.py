@@ -556,6 +556,8 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
 
 async def _updates_permission(ctx: StreamTurnCtx, delta) -> None:
     """legacy engine.py:1059-1118 的 updates/permission 节点段。"""
+    from ....tools.action_evidence import message_evidence
+
     # resolve "running" tool bubbles that were denied by
     # tools_allow / hooks / policy / user (not streamed)
     for m in (delta or {}).get("messages", []):
@@ -581,6 +583,7 @@ async def _updates_permission(ctx: StreamTurnCtx, delta) -> None:
                         "id": getattr(m, "tool_call_id", None),
                         "name": name.strip(),
                         "content": reason.strip() or c,
+                        **({"evidence": proof} if (proof := message_evidence(m)) else {}),
                         "failed": True,
                     },
                 )

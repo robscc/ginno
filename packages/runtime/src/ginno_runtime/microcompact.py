@@ -49,7 +49,7 @@ from langchain_core.messages import (
 )
 
 from . import jsonx
-from .compaction import _copy_with_new_id, find_split_index
+from .compaction import _copy_with_new_id, _receipt_artifact, find_split_index
 from .tools.ask_tools import ASK_TOOL_NAMES
 from .world_state import context_settings
 
@@ -125,6 +125,7 @@ def rewrite_with_cleared(
                     tool_call_id=getattr(m, "tool_call_id", None),
                     name=getattr(m, "name", None),
                     status=getattr(m, "status", None),
+                    artifact=_receipt_artifact(m),
                     id=f"mc_{uuid.uuid4().hex[:10]}",
                 )
             )

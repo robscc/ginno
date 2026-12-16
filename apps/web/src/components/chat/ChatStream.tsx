@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BrowserAccess, BrowserAccessLink } from "./stream/BrowserAccess";
 import { X, Check, ArrowDown, Link2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { useRouter } from "next/navigation";
@@ -9,7 +10,7 @@ import { loadToolLabels } from "@/lib/toolLabels";
 import * as api from "@/lib/runtime";
 import { getLinkedSessions } from "@/lib/api/sessions";
 import type { LinkedMentionEntry } from "@/components/chat/commandMenu";
-import { isRemoteSession } from "@/components/chat/remoteGuard";
+import { isRemoteSession, isSyncReadonly } from "@/components/chat/remoteGuard";
 import { pushNotice } from "@/lib/notice";
 import { MAX_SEND_TEXT_BYTES, textByteLength } from "@/lib/limits";
 import { useTranslations } from "next-intl";
@@ -901,6 +902,8 @@ export function ChatStream({
   // 渠道会话（钉钉/企微，type="channel"）：对话在 IM 侧，桌面只读；agent/
   // 模型/挂载 chips 保留（ChannelStatusBar 内嵌模型 chip）。
   const isChannel = session?.type === "channel";
+  const localRoot = session && (!session.type || session.type === "main" || session.type === "quick")
+    && !session.channel && !session.parent_session_id && !session.workflow_id && !isRemoteSession(session) && !isSyncReadonly(session);
   const composerBoxEl = (
     <Composer
             compacting={compacting}
@@ -1048,6 +1051,7 @@ export function ChatStream({
           ——渠道会话同属只读家族。 */}
       {session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
         <div className={`${CHAT_COL} mb-1 flex justify-end`}>
+          {localRoot && <BrowserAccessLink sid={session.id} />}
           <DistillMenu busy={distillBusy} onPick={pickDistill} />
         </div>
       )}
@@ -1219,6 +1223,11 @@ export function ChatStream({
         />
       )}
 
+      {localRoot && <BrowserAccess key={session.id} sid={session.id} running={running} parked={parked} hasDraft={!!input.trim()}
+        draft={text => {
+          setInput(current => current.trim() ? current : text);
+          requestAnimationFrame(() => textareaRef.current?.focus());
+        }} />}
       {permission && (
         <PermissionPromptCard permission={permission} onRespond={respond} />
       )}

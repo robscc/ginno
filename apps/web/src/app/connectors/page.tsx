@@ -37,6 +37,8 @@ import {
   Store,
   TriangleAlert,
 } from "lucide-react";
+import { useGinno } from "@/lib/store";
+import { BrowserAccessLink } from "@/components/chat/stream/BrowserAccess";
 import { useRouter } from "next/navigation";
 
 const POLL_MS = 5000; // 轮询兜底；状态变化另有 WS 即时推送
@@ -57,6 +59,7 @@ function hasInstallTab(c: ConnectorInfo): boolean {
 
 export default function ConnectorsPage() {
   const tConn = useTranslations("conn");
+  const { activeSessionId } = useGinno();
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [runtime, setRuntime] = useState<ConnectorRuntimeStatus | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -353,6 +356,7 @@ export default function ConnectorsPage() {
         >
           <RefreshCw className="h-4 w-4" />
         </button>
+        <BrowserAccessLink sid={activeSessionId} connector />
       </header>
 
       {/* 运行时状态条：连接中走中性提示；只有真不可用才告警 */}

@@ -131,12 +131,12 @@ async def _dispatch(tool_name: str, args: dict, slow: bool = False, *, owner: st
     try:
         return await _route(tool_name, args, slow, mutation=True, owner=owner)
     except RelayRejected as exc:
-        return _err(tool_name, exc), REJECTED
+        return _err(tool_name, exc), REJECTED.rejection(exc)
     except Exception as exc:
         evidence = TIMEOUT if isinstance(exc, TimeoutError) else UNKNOWN
         note = t("Outcome unknown. Inspect before acting. Do not replay.",
                  "结果不确定，请重新观测，禁止自动重放。")
-        return f"{_err(tool_name, exc)} {note}", evidence
+        return f"{_err(tool_name, exc)} {note}", evidence.rejection(exc)
 
 
 async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owner: str | None = None) -> Any:
@@ -204,7 +204,7 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
         if tool_name == "browser_navigate" and args.get("url") not in ("back", "forward"):
             _normalize_url((args.get("url") or "").strip())
     except (CDPError, ValueError, OSError) as exc:
-        return _err(tool_name, exc), REJECTED
+        return _err(tool_name, exc), REJECTED.rejection(exc)
     if cfg.fallback_profile_mode == "ask":
         # 「提示一次」(设计 §3):首降提示,经事件通道出 toast;工具照常执行
         # —— 不阻塞 agent,用户知情后可在连接器页改 off/auto。
@@ -619,6 +619,8 @@ def build_browser_tools(session_id: str | None = None,
                 **({"quality": quality} if quality else {}),
             }, slow=slow)
         except (CDPError, RelayError) as e:
+            if isinstance(e, RelayRejected):
+                return _err("browser_computer", e), REJECTED.rejection(e)
             return _err("browser_computer", e)
 
     @tool(response_format="content_and_artifact")
@@ -658,7 +660,7 @@ def build_browser_tools(session_id: str | None = None,
                 result = await dispatch("browser_read_page", request)
                 return read_snapshot.page(session_id, args, result, None if snapshot else since)
             except RelayRejected as exc:
-                return _err("browser_read_page", exc), None
+                return _err("browser_read_page", exc), REJECTED.rejection(exc)
             except Exception:
                 return "[error] Page snapshot failed. Retry or omit snapshot and since.", None
             finally:
@@ -666,9 +668,9 @@ def build_browser_tools(session_id: str | None = None,
         try:
             return await dispatch("browser_read_page", args), None
         except (CDPError, RelayError) as e:
-            return _err("browser_read_page", e), None
+            return _err("browser_read_page", e), REJECTED.rejection(e) if isinstance(e, RelayRejected) else None
 
-    @tool
+    @_action_tool
     async def browser_find(query: str, tabId: int,
                            max_results: int = 20) -> str:
         """Find elements by LITERAL keyword match against element text,
@@ -681,6 +683,8 @@ def build_browser_tools(session_id: str | None = None,
             return await dispatch("browser_find", {
                 "query": query, "tabId": tabId, "max_results": max_results})
         except (CDPError, RelayError) as e:
+            if isinstance(e, RelayRejected):
+                return _err("browser_find", e), REJECTED.rejection(e)
             return _err("browser_find", e)
 
     @_action_tool
@@ -713,7 +717,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_navigate", e)
 
-    @tool
+    @_action_tool
     async def browser_page_text(tabId: int, max_chars: int = 50000) -> str:
         """Extract the raw text of an article-like page (prioritizes article/
         main content over boilerplate). Best for reading posts, docs, news.
@@ -723,6 +727,8 @@ def build_browser_tools(session_id: str | None = None,
             return await dispatch("browser_page_text",
                                    {"tabId": tabId, "max_chars": max_chars})
         except (CDPError, RelayError) as e:
+            if isinstance(e, RelayRejected):
+                return _err("browser_page_text", e), REJECTED.rejection(e)
             return _err("browser_page_text", e)
 
     @_action_tool
@@ -751,6 +757,8 @@ def build_browser_tools(session_id: str | None = None,
                 "tabId": tabId, **({"pattern": pattern} if pattern else {}),
                 "onlyErrors": onlyErrors, "clear": clear, "limit": limit})
         except (CDPError, RelayError) as e:
+            if isinstance(e, RelayRejected):
+                return _err("browser_console", e), REJECTED.rejection(e)
             return _err("browser_console", e)
 
     @_action_tool
@@ -768,6 +776,8 @@ def build_browser_tools(session_id: str | None = None,
                 "tabId": tabId, **({"urlPattern": urlPattern} if urlPattern else {}),
                 "clear": clear, "limit": limit})
         except (CDPError, RelayError) as e:
+            if isinstance(e, RelayRejected):
+                return _err("browser_network", e), REJECTED.rejection(e)
             return _err("browser_network", e)
 
     @_action_tool
@@ -801,7 +811,7 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_resize_window", e)
 
-    @tool
+    @_action_tool
     async def browser_tabs_context() -> str:
         """List the browser tabs Ginno can drive, with tabId and origin.
         Call this FIRST in any browser task — existing tabs may
@@ -810,6 +820,8 @@ def build_browser_tools(session_id: str | None = None,
         try:
             return await dispatch("browser_tabs_context", {})
         except (CDPError, RelayError) as e:
+            if isinstance(e, RelayRejected):
+                return _err("browser_tabs_context", e), REJECTED.rejection(e)
             return _err("browser_tabs_context", e)
 
     @_action_tool
@@ -848,6 +860,8 @@ def build_browser_tools(session_id: str | None = None,
                 owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
             await guarded(frame, args, transfer)
         except RelayError as e:
+            if isinstance(e, RelayRejected):
+                return _err("browser_handoff", e), REJECTED.rejection(e)
             return _err("browser_handoff", e)
         track = activity.tracks[backend_name]
         ticket = track.handoff(session_id or "", tabId, True)

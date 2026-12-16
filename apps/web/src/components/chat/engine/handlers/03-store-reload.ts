@@ -11,7 +11,10 @@ export function onPermissionRequest(ctx: EngineCtx, sid: string, ev: ServerEvent
   const target = readCodeModeApproval(ev);
   if (target === null || (target && (ctx.permsRef.current[sid]?.target?.approvalId === target.approvalId ||
     approvalAnswered(ctx.socketsRef.current[sid], target)))) return;
-  ctx.permsRef.current[sid] = { tool: ev.tool as string, args: ev.args, ...(target && { target }) };
+  const resources = ev.browserResources;
+  ctx.permsRef.current[sid] = { tool: ev.tool as string, args: ev.args, ...(target && { target }),
+    ...(Array.isArray(resources) && resources.every(r => typeof r === "string") && { browserResources: resources }),
+  };
 }
 
 export function onVersionPropose(ctx: EngineCtx, sid: string, ev: ServerEvent) {

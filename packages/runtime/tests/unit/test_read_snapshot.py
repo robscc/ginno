@@ -345,6 +345,22 @@ async def test_nonblocking_admission_and_budget(monkeypatch, isolated_home):
     fresh = await tool.ainvoke(call)
     assert fresh.artifact.mode == "delta"
     content, info = snap.persist(fresh, "s", 20000, [])
-    assert info["mode"] == "reset"
+    assert info["mode"] == "reset" and info["reason"] == "history"
     stored = fresh.model_copy(update={"content": content, "artifact": {"ginno_snapshot": info}})
     assert json.loads(snap.for_model([stored], "s")[0].content)["text"] == payload.text
+
+
+def test_reset_diagnostics_and_wire_bytes():
+    body = "\n".join(tree()[:10])
+    _, full = snap._reply("s", "browser_read_page", [1], body, None)
+    for scope, text, base, reason in (
+        ([1], body, "0" * 32, "baseline"),
+        ([2], body, full.snapshot_id, "scope"),
+        ([1], tree()[0], full.snapshot_id, "size"),
+    ):
+        wire, info = snap._reply("s", "browser_read_page", scope, text, base)
+        assert info.mode == "reset" and info.reason == reason
+        assert info.full_bytes == info.sent_bytes == len(wire.encode())
+    _, old = snap._reply("s", "bg_logs", [1], "hello", None)
+    _, reset = snap._reply("s", "bg_logs", [1], "world", old.snapshot_id)
+    assert reset.reason == "continuity"

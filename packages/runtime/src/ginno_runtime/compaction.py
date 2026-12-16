@@ -222,6 +222,19 @@ def find_split_index(messages: list[BaseMessage], keep_turns: int) -> int:
     return human_idx[-keep_turns]
 
 
+def _receipt_artifact(message: ToolMessage) -> dict | None:
+    """Keep canonical receipts across rewrites without retaining arbitrary tool artifacts."""
+    from .tools.action_evidence import message_evidence
+    from .tools.read_snapshot import summary
+
+    result = {}
+    if evidence := message_evidence(message):
+        result["ginno_action"] = evidence
+    if snapshot := summary(message):
+        result["ginno_snapshot"] = snapshot
+    return result or None
+
+
 def _copy_with_new_id(m: BaseMessage) -> BaseMessage:
     new_id = f"keep_{uuid.uuid4().hex[:10]}"
     if isinstance(m, HumanMessage):
@@ -231,6 +244,8 @@ def _copy_with_new_id(m: BaseMessage) -> BaseMessage:
             content=m.content,
             tool_call_id=getattr(m, "tool_call_id", None),
             name=getattr(m, "name", None),
+            status=m.status,
+            artifact=_receipt_artifact(m),
             id=new_id,
         )
     if isinstance(m, AIMessage):

@@ -34,6 +34,7 @@ class Receipt:
     base: str | None
     full_bytes: int
     sent_bytes: int
+    reason: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -160,6 +161,9 @@ def _reply(session, tool, scope, body, since, cursor=None, continuous=True, has_
         return NARROW, None
     rows = _rows(body) if tool == "browser_read_page" else None
     wire, base = full, None
+    reason = None
+    if since is not None:
+        reason = "baseline" if not old else "scope" if old.scope != scope else "continuity"
     if old and old.scope == scope and continuous:
         patch = (
             _dom_patch(old.body, rows)
@@ -167,12 +171,13 @@ def _reply(session, tool, scope, body, since, cursor=None, continuous=True, has_
             else _log_patch(old.body, body, has_header)
         )
         if patch is not None:
+            reason = "size"
             candidate = _json(dict(mode="delta", snapshot_id=key, base=since, patch=patch))
             # Compare with an explicit fresh read, including the JSON envelope.
             fresh_size = len(_json(dict(mode="full", snapshot_id=key, text=body)).encode())
             if len(candidate.encode()) < fresh_size:
                 wire, base, mode, size = candidate, since, "delta", fresh_size
-    receipt = Receipt(mode, key, base, size, len(wire.encode()))
+    receipt = Receipt(mode, key, base, size, len(wire.encode()), reason if mode == "reset" else None)
     with _lock:
         _prune()
         if len(_cache) >= CAPACITY:
@@ -263,9 +268,13 @@ def summary(message):
     if getattr(message, "name", None) not in TOOLS or not isinstance(artifact, dict):
         return {}
     data = artifact.get("ginno_snapshot")
-    if not isinstance(data, dict) or data.keys() != Receipt.__annotations__.keys():
+    if not isinstance(data, dict) or data.keys() | {"reason"} != Receipt.__annotations__.keys():
         return {}
     receipt = Receipt(**data)
+    if receipt.reason is not None and (
+        receipt.mode != "reset" or receipt.reason not in ("baseline", "scope", "continuity", "size", "history")
+    ):
+        return {}
     if receipt.mode not in ("full", "reset", "delta"):
         return {}
     if not isinstance(receipt.snapshot_id, str) or not _ID.fullmatch(receipt.snapshot_id):
@@ -325,7 +334,7 @@ def persist(message, session, max_chars, history):
     ):
         # The tool may have been given an ID from a compacted-away message.
         size = len(entry.full.encode())
-        receipt = Receipt("reset", receipt.snapshot_id, None, size, size)
+        receipt = Receipt("reset", receipt.snapshot_id, None, size, size, "history")
         with _lock:
             if _cache.get(receipt.snapshot_id) is not entry:
                 return NARROW, None

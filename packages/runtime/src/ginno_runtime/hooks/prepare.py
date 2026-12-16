@@ -255,6 +255,23 @@ def browser_target(frame):
     )
 
 
+# Only the digest travels through a parked checkpoint. Keep the display labels
+# bounded and local, without page paths, arguments or live handles.
+_browser_labels: dict[str, tuple[str, ...]] = {}
+
+
+def browser_labels(digest: str) -> tuple[str, ...]:
+    return _browser_labels.get(digest, ())
+
+
+def needs_scope(name, args, decision):
+    from ..tools.browser_tools import BROWSER_TOOL_NAMES
+
+    return covered(name, args) or (
+        decision == "ask" and name in BROWSER_TOOL_NAMES and name != "browser_stop"
+    )
+
+
 async def admission(sid, name, args, cwd):
     """Only a target digest may be checkpointed across an interactive approval."""
     if name.startswith("browser_"):
@@ -262,5 +279,10 @@ async def admission(sid, name, args, cwd):
         from ..tools.browser_tools import relay_state
 
         backend = "extension" if relay_state().connected else "profile"
-        return browser_target(await prepare_browser(sid, name, args, backend))
+        frame = await prepare_browser(sid, name, args, backend)
+        digest = browser_target(frame)
+        if len(_browser_labels) >= 128:
+            _browser_labels.pop(next(iter(_browser_labels)))
+        _browser_labels[digest] = frame.grant.resources
+        return digest
     return local_target(Path(cwd), args.get("path", "."), name)

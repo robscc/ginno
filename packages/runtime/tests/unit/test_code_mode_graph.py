@@ -582,6 +582,7 @@ async def test_prepare_once_after_policy_vetoes_real_write(tmp_path, native):
     if not native:
         assert parent.artifact["ginno_action"] == {
             "code": "REJECTED",
+            "reason": "PREPARE_DENIED",
             "dispatched": False,
             "verified": None,
         }
