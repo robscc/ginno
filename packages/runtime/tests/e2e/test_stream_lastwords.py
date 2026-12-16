@@ -475,6 +475,19 @@ def test_spawn_task_survives_without_usable_wal(
 
 
 
+@pytest.fixture
+def explicit_tree_recovery(monkeypatch):
+    # This test creates snapshots after TestClient starts. The lifespan's delayed
+    # scan must not consume a partial tree before the explicit recovery below.
+    from ginno_runtime import startup_tasks
+
+    async def skip_delayed_scan():
+        pass
+
+    monkeypatch.setattr(startup_tasks, "_lastwords_recover_task", skip_delayed_scan)
+
+
+@pytest.mark.usefixtures("explicit_tree_recovery")
 def test_recover_entire_task_tree_before_first_child_finishes(
     client, create_session, isolated_home, monkeypatch,
 ):
