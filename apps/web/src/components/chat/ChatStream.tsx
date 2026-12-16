@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ComputerAccess, ComputerAccessLink } from "./stream/ComputerAccess";
 import { BrowserAccess, BrowserAccessLink } from "./stream/BrowserAccess";
 import { X, Check, ArrowDown, Link2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
@@ -1050,7 +1051,8 @@ export function ChatStream({
           / workflow. Kept out of the subagent and delegation (read-only) views
           ——渠道会话同属只读家族。 */}
       {session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
-        <div className={`${CHAT_COL} mb-1 flex justify-end`}>
+        <div className={`${CHAT_COL} mb-1 flex flex-wrap justify-end`}>
+          {localRoot && <ComputerAccessLink sid={session.id} />}
           {localRoot && <BrowserAccessLink sid={session.id} />}
           <DistillMenu busy={distillBusy} onPick={pickDistill} />
         </div>
@@ -1223,6 +1225,7 @@ export function ChatStream({
         />
       )}
 
+      {localRoot && <ComputerAccess key={`computer-${session.id}`} sid={session.id} running={running} parked={parked} />}
       {localRoot && <BrowserAccess key={session.id} sid={session.id} running={running} parked={parked} hasDraft={!!input.trim()}
         draft={text => {
           setInput(current => current.trim() ? current : text);

@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 39,
+  "endpoints": 40,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 32,
+  "paths": 33,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.sessions.router",
   "source_module": "src/ginno_runtime/api/sessions.py",
@@ -435,6 +435,86 @@
      "ok"
     ],
     "title": "CreateSessionResult",
+    "type": "object"
+   },
+   "DesktopCommand": {
+    "additionalProperties": false,
+    "properties": {
+     "allow_launch": {
+      "default": false,
+      "title": "Allow Launch",
+      "type": "boolean"
+     },
+     "backend": {
+      "anyOf": [
+       {
+        "enum": [
+         "native",
+         "dsh"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backend"
+     },
+     "command": {
+      "enum": [
+       "status",
+       "enable",
+       "select",
+       "authorize",
+       "execute",
+       "stop",
+       "takeover",
+       "revoke"
+      ],
+      "title": "Command",
+      "type": "string"
+     },
+     "generation": {
+      "default": "",
+      "title": "Generation",
+      "type": "string"
+     },
+     "operation": {
+      "anyOf": [
+       {
+        "enum": [
+         "observe",
+         "scroll_down"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Operation"
+     },
+     "pid": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pid"
+     },
+     "window": {
+      "default": "",
+      "title": "Window",
+      "type": "string"
+     }
+    },
+    "required": [
+     "command"
+    ],
+    "title": "DesktopCommand",
     "type": "object"
    },
    "HTTPValidationError": {
@@ -1693,6 +1773,53 @@
         "schema": {
          "additionalProperties": true,
          "title": "Response Get Code Mode Run Api Sessions  Session Id  Code Mode Runs  Run Id  Get",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/computer-use": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DesktopCommand"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Desktop Command Api Sessions  Session Id  Computer Use Post",
          "type": "object"
         }
        }

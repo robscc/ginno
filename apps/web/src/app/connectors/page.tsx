@@ -38,6 +38,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { useGinno } from "@/lib/store";
+import { ComputerAccessLink } from "@/components/chat/stream/ComputerAccess";
 import { BrowserAccessLink } from "@/components/chat/stream/BrowserAccess";
 import { useRouter } from "next/navigation";
 
@@ -357,6 +358,7 @@ export default function ConnectorsPage() {
           <RefreshCw className="h-4 w-4" />
         </button>
         <BrowserAccessLink sid={activeSessionId} connector />
+        <ComputerAccessLink sid={activeSessionId} connector />
       </header>
 
       {/* 运行时状态条：连接中走中性提示；只有真不可用才告警 */}

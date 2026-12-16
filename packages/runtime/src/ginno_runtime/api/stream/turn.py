@@ -260,10 +260,14 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
     frozen = {name for name in session.get("mcp_tool_names") or [] if not name.startswith(SESSION_TOOL_PREFIX)}
     gained = live - frozen
     orphaned = reg.unconfigured_wrapped_names(frozen) if reg else set()
+    from ...desktop_cua import revision as desktop_revision
+
+    desktop_generation = desktop_revision(sid)
     previous_mode = session.get("code_mode_enabled") is True
     if code_mode_enabled is None:
         code_mode_enabled = previous_mode
-    if (not session.get("memory_mode_dirty") and code_mode_enabled == previous_mode and not gained and not orphaned
+    if (desktop_generation == session.get("desktop_generation", "")
+            and not session.get("memory_mode_dirty") and code_mode_enabled == previous_mode and not gained and not orphaned
             and revision == session.get("session_mcp_revision", "")):
         return
     mcp_tools = filter_mcp_tools(session_tools(sid), session)
@@ -300,7 +304,7 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
         tool_selector=tool_selector,
         code_mode_enabled=code_mode_enabled,
     )
-    session.update(graph=graph, code_mode_enabled=code_mode_enabled)
+    session.update(graph=graph, code_mode_enabled=code_mode_enabled, desktop_generation=desktop_generation)
     session["all_tool_names"] = [t.name for t in all_tools]
     session["mcp_tool_names"] = [t.name for t in mcp_tools]
     session.pop("memory_mode_dirty", None)

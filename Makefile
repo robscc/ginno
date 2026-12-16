@@ -71,6 +71,10 @@ app: check guard-app-not-running
 # Release CI uses it to override bundle.macOS.signingIdentity with ad-hoc
 # ("--config release-override.conf.json") — runners have no local signing
 # identities; see .github/workflows/release.yml.
+	@if [ "$$(uname -s)" = Darwin ]; then \
+	  GINNO_AX_SIGN="$${GINNO_AX_SIGN:-$(if $(CI),-,Ginno Local Code Signing)}" \
+	    bash packages/cua-native/build.sh "$(RUNTIME_RES)"; \
+	fi
 	@$(MAKE) tray-frames
 	cd $(ROOT)/apps/desktop && node node_modules/@tauri-apps/cli/tauri.js build $(TAURI_ARGS)
 	@# Regression guard: an only-linker-signed .app makes WKWebView's
@@ -88,6 +92,8 @@ app: check guard-app-not-running
 	  echo "❌ $$app is missing the signed microphone entitlement."; \
 	  exit 1; \
 	fi
+	@codesign --verify --strict -R '=identifier "io.ginno.desktop.ax"' \
+	  "$(ROOT)/apps/desktop/target/release/bundle/macos/Ginno.app/Contents/Resources/resources/runtime/GinnoAX.app"
 	@echo "✅ Code signature and microphone entitlement OK"
 	@echo ""
 	@echo "✅ Built:"
@@ -263,7 +269,7 @@ runtime: web
 	  cd $(RUNTIME) && set -o pipefail && uv run --locked --extra docs pyinstaller $(RUNTIME_STRIP_FLAG) --noconfirm --onedir --paths src --name ginno-runtime \
 	  --collect-all tiktoken \
 	  --collect-all tiktoken_ext \
-	  --hidden-import pydantic_monty._binary \
+	  --hidden-import ginno_runtime.cua_native --hidden-import pydantic_monty._binary \
 	  --add-binary="$${monty_worker}:code_mode_worker" \
 	  --collect-all langchain_openai --collect-all langchain_anthropic \
 	  --collect-all langgraph --collect-all mcp --collect-all pydantic \
