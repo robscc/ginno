@@ -311,3 +311,20 @@ async def test_head_chars_override(isolated_home, monkeypatch):
     state = await graph.aget_state(config)
     tools = [m for m in state.values["messages"] if isinstance(m, ToolMessage)]
     assert tools[0].content == HEAD_PREFIX + HUGE[:50]
+
+
+def test_rewritten_tool_receipts_preserve_failure_and_snapshot_without_raw_artifacts():
+    from ginno_runtime.microcompact import rewrite_with_cleared
+
+    proof = dict(code="REJECTED", dispatched=False, verified=None, reason="USER_ACTIVE")
+    summary = dict(mode="full", snapshot_id="a" * 32, full_bytes=200, sent_bytes=200, base=None, reason=None)
+    messages = [
+        ToolMessage(id="old", tool_call_id="a", name="browser_form_input", content=BIG, status="error",
+                    artifact={"ginno_action": proof, "body": "private"}),
+        ToolMessage(id="new", tool_call_id="b", name="bg_logs", content="marker",
+                    artifact={"ginno_snapshot": summary, "body": "private"}),
+    ]
+    for cleared in [{0}, {1}]:
+        failure, snapshot = rewrite_with_cleared(messages, cleared)[-2:]
+        assert failure.status == "error" and failure.artifact == {"ginno_action": proof}
+        assert snapshot.artifact == {"ginno_snapshot": summary}

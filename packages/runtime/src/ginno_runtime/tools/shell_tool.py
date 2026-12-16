@@ -423,7 +423,7 @@ def _build_shell_tool(
             check()
         except prepare.Veto as exc:
             from .action_evidence import REJECTED
-            return NativeToolResult(None, str(exc), error=str(exc), evidence=REJECTED)
+            return NativeToolResult(None, str(exc), error=str(exc), evidence=REJECTED.with_reason(exc.code))
         execution = native_execution.get()
         started_at = time.monotonic()
         deadline = started_at + max(0, timeout)

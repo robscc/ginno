@@ -208,8 +208,10 @@ async def test_tool_gate_and_route_identity(browser):
     invoke = tools["browser_navigate"].ainvoke
     result = await invoke(call)
     assert result.artifact == REJECTED and "CUA_AUTH_REQUIRED" in result.content
+    assert result.artifact.public()["reason"] == "CUA_AUTH_REQUIRED"
     assert not browser.sent
     (card,) = store.view("a")["pending"]
+    assert card["tab_id"] == 3
     assert card["missing"] == (
         "extension:chrome1",
         "extension:chrome1|https://example.org",
@@ -631,3 +633,52 @@ async def test_profile_revoke_before_cdp_send(browser):
     assert result[1] == REJECTED and "CUA_STALE" in result[0]
     bt._profile_run.assert_awaited_once()
     conn._ws.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("tool", ["browser_read_page", "browser_js"])
+async def test_access_precedes_tool_prompt(browser, monkeypatch, tool):
+    from ginno_runtime import graph
+    from ginno_runtime.api.stream.stages.toolloop import _updates_permission
+
+    args = {"tabId": 3}
+    if tool == "browser_js":
+        args["text"] = "1"
+    call = dict(id="pending", name=tool, args=args)
+    state = dict(pending_tool_calls=[call], messages=[])
+    cfg = {"configurable": {"thread_id": "a", "agent_id": "dev"}}
+    ask = SimpleNamespace(decision="ask", args=args, injection=None)
+    monkeypatch.setattr(graph, "evaluate_tool_call", AsyncMock(return_value=ask))
+    prompt = Mock(return_value={"decision": "allow"})
+    monkeypatch.setattr(graph, "interrupt", prompt)
+    permission = graph.permission_node_factory(None, None, [])
+    blocked = await permission(state, cfg)
+    prompt.assert_not_called()
+    assert blocked.goto == "agent"
+    ctx = SimpleNamespace(safe_send=AsyncMock(), emit=lambda name, data: (name, data))
+    await _updates_permission(ctx, blocked.update)
+    event, payload = ctx.safe_send.await_args.args[0]
+    assert event == "tool.end" and payload["id"] == "pending"
+    assert payload["evidence"]["reason"] == "CUA_AUTH_REQUIRED"
+    store = auth.access()
+    (card,) = store.view("a")["pending"]
+    store.decide("a", card["request_id"], "session")
+    assert not browser.sent
+    parked = await permission(state, cfg)
+    assert parked.goto == "permission_wait"
+    await graph._permission_wait(parked.update, cfg)
+    prompt.assert_called_once()
+    from ginno_runtime.api.stream.resume import permission_request_payload
+    from ginno_runtime.hooks import prepare
+
+    (value,) = prompt.call_args.args
+    assert permission_request_payload(value)["browserResources"] == [
+        "extension:chrome1", "extension:chrome1|https://example.org",
+    ]
+    assert "https://" not in str(value)
+    browser.url = "https://example.org/other"
+    with prepare.bind("a", None, expected=parked.update["approval_scopes"]["pending"]):
+        result = await next(t for t in bt.build_browser_tools("a") if t.name == tool).ainvoke(
+            {**call, "type": "tool_call"}
+        )
+    assert result.artifact.reason == "CUA_STALE"
+    assert not browser.sent

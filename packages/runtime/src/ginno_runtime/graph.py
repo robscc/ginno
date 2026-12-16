@@ -98,6 +98,7 @@ from .tools.workflow_tools import (
 from .tool_offload import base_dir as offload_base_dir
 from .tool_offload import truncate as offload_truncate
 from .tools import read_snapshot
+from .tools.action_evidence import REJECTED
 from .truncation import truncate_tool_content
 from .world_state import SessionCtx, WorldState, context_settings
 
@@ -109,7 +110,7 @@ BLOCK_PREFIX = "[blocked:"
 
 
 def _blocked_tool_msg(
-    tc: dict, name: str, text: str, aid: str | None
+    tc: dict, name: str, text: str, aid: str | None, *, rejection=None
 ) -> ToolMessage | AIMessage:
     """blocked/deny 的工具响应（2026-11-08 渲染修复）。
 
@@ -125,6 +126,7 @@ def _blocked_tool_msg(
     if tc_id:
         return ToolMessage(
             content=text,
+            artifact={"ginno_action": rejection.public()} if rejection else None,
             tool_call_id=str(tc_id),
             name=name,
             status="error",
@@ -826,12 +828,19 @@ def _takeover_content(value):
     return value if isinstance(value, str) else jsonx.dumps(value, ensure_ascii=False, default=str)
 
 
+def _approval_request(name, args, scope):
+    value = {"kind": "permission_request", "tool": name, "args": args}
+    if scope and name.startswith("browser_"):
+        value["browser_scope"] = scope
+    return value
+
+
 async def _permission_wait(state: AgentState, config=None):
     # This node may replay on resume. Policy, PreToolUse and target capture must not.
     for tc in state["pending_tool_calls"]:
         if tc.get("id") not in state["approval_scopes"]:
             continue
-        answer = interrupt({"kind": "permission_request", "tool": tc["name"], "args": tc["args"]})
+        answer = interrupt(_approval_request(tc["name"], tc["args"], state["approval_scopes"][tc["id"]]))
         if not isinstance(answer, dict) or answer.get("decision") != "allow":
             _observe_permission_denial(config, tc["name"], tc["args"])
             return _disclosure_blocked_batch(state["pending_tool_calls"], "user denied", _turn_agent_id(state, config))
@@ -872,24 +881,28 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
             stamp = prepare.authority(sid, hook_dispatcher) if prepare.covered(name, args) else None
             result = await evaluate_tool_call(name, args, **context, can_takeover=editable)
             reason = result.reason if result.decision == "deny" else None
+            # Resolve resource access before parking even for an ask-policy read.
+            # Otherwise the user sees two approvals and cannot grant while parked.
+            scoped = prepare.needs_scope(name, result.args, result.decision)
             if result.decision == "ask":
-                if physical_batch or prepare.covered(name, result.args):
+                if physical_batch or scoped:
                     approvals[call_id] = None
                 else:
                     answer = interrupt({"kind": "permission_request", "tool": name, "args": result.args})
                     if not isinstance(answer, dict) or answer.get("decision") != "allow":
                         _observe_permission_denial(config, name, result.args)
                         reason = "user denied"
-            if result.decision in ("ask", "allow") and prepare.covered(name, result.args):
+            if result.decision in ("ask", "allow") and scoped:
                 stamps[call_id] = stamp or prepare.authority(sid, hook_dispatcher)
                 if result.decision == "ask":
                     try:
                         cwd = getattr(all_tools, "primary_path", None) or state.get("workspace") or "."
                         approvals[call_id] = await prepare.admission(sid, name, result.args, cwd)
                     except AccessBlocked as exc:
-                        reason = str(exc)
+                        return _disclosure_blocked_batch(pending, str(exc), aid, REJECTED.rejection(exc))
                     except Exception:
-                        reason = str(prepare.Veto("PREPARE_UNAVAILABLE"))
+                        return _disclosure_blocked_batch(pending, str(prepare.Veto("PREPARE_UNAVAILABLE")), aid,
+                                                         REJECTED.with_reason("PREPARE_UNAVAILABLE"))
             if reason is not None:
                 if deferred:
                     return _disclosure_blocked_batch(pending, reason, aid)
@@ -927,9 +940,9 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
     return permission_node
 
 
-def _disclosure_blocked_batch(pending, reason, aid):
+def _disclosure_blocked_batch(pending, reason, aid, rejection=None):
     return Command(goto="agent", update={"pending_tool_calls": [], "messages": [
-        _blocked_tool_msg(tc, tc.get("name", ""), f"{BLOCK_PREFIX}{tc.get('name', '')}] {reason}", aid)
+        _blocked_tool_msg(tc, tc.get("name", ""), f"{BLOCK_PREFIX}{tc.get('name', '')}] {reason}", aid, rejection=rejection)
         for tc in pending
     ]})
 
@@ -1236,9 +1249,11 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatch
     async def wrap_tool_call(request, execute):
         wrapper = wrap_shell if request.tool_call.get("name") == "bash" else wrap_mcp
         call = request.tool_call
-        if not prepare.covered(call["name"], call["args"]):
-            return await wrapper(request, execute)
         state = request.runtime.state
+        if not prepare.covered(call["name"], call["args"]) and not (
+            call["name"].startswith("browser_") and (state.get("approval_scopes") or {}).get(call["id"])
+        ):
+            return await wrapper(request, execute)
         ctx = _permission_context(state, request.runtime.config, None, hook_dispatcher)
         stamp = (state.get("dispatch_stamps") or {}).get(call["id"])
         digest = (state.get("approval_scopes") or {}).get(call["id"])
@@ -1691,18 +1706,24 @@ def _code_mode_batch_nodes(authority, hook_dispatcher, run_tools, project_slug, 
                     )
                     return commit(batch, ai, {"messages": [msg]})
                 batch["ordinary_args"] = result.args
-                if prepare.covered(name, result.args):
+                if prepare.needs_scope(name, result.args, result.decision):
                     try:
                         sid = config["configurable"]["thread_id"]
                         batch["ordinary_stamp"] = prepare.authority(sid, hook_dispatcher)
                         batch["ordinary_scope"] = await prepare.admission(
                             sid, name, result.args, authority.primary or authority.workspace,
                         )
+                    except AccessBlocked as exc:
+                        msg = _blocked_tool_msg(tc, name, str(exc), _turn_agent_id(state, config),
+                                                rejection=REJECTED.rejection(exc))
+                        return commit(batch, ai, {"messages": [msg]})
                     except Exception:
-                        msg = _blocked_tool_msg(tc, name, str(prepare.Veto("PREPARE_UNAVAILABLE")), _turn_agent_id(state, config))
+                        msg = _blocked_tool_msg(tc, name, str(prepare.Veto("PREPARE_UNAVAILABLE")),
+                                                _turn_agent_id(state, config),
+                                                rejection=REJECTED.with_reason("PREPARE_UNAVAILABLE"))
                         return commit(batch, ai, {"messages": [msg]})
                 if result.decision == "ask":
-                    return wait(batch, {"kind": "permission_request", "tool": name, "args": result.args}, targeted=False)
+                    return wait(batch, _approval_request(name, result.args, batch.get("ordinary_scope")), targeted=False)
                 # Checkpoint admission before an ordinary tool's own interrupt.
                 return Command(goto="code_mode_batch", update={"code_mode_batch": batch})
             if batch.get("ordinary_denied"):

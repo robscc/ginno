@@ -162,7 +162,8 @@ async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> Brow
         files = tuple(file_snapshot(sid, path) for path in args["paths"])
         if not files or any(not f.path.is_file() for f in files):
             raise Blocked("CUA_FILE_DENIED 请检查上传文件。")
-    grant = store.require(sid, tuple(keys), name)
+    action = args.get("action") if name == "browser_computer" else None
+    grant = store.require(sid, tuple(keys), name, tab_id=tid, action=action)
     return BrowserSnapshot(grant, name, backend, connection, tid, current, target, files, document)
 
 
@@ -180,7 +181,12 @@ async def revalidate_browser(frame: BrowserSnapshot, name: str, args: dict) -> N
 async def authorize(sid: str, name: str, args: dict, backend: str) -> BrowserSnapshot:
     """Final pre-dispatch resolution. No await between the fresh snapshot and enqueue."""
     try:
+        from ..hooks import prepare
+
         frame = await prepare_browser(sid, name, args, backend)
+        if (attempt := prepare.current()) and attempt.expected and not prepare.covered(name, args):
+            if attempt.sid != sid or prepare.browser_target(frame) != attempt.expected:
+                raise Blocked("CUA_STALE 审批后目标已变化，请重新观测。")
         if frame.tab_id is not None:
             from .activity import tracks, WindowTab
 

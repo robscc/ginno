@@ -1,7 +1,7 @@
 "use client";
 
 import { useLocale } from "next-intl";
-import { ActionNotice, Impact } from "./ActionNotice";
+import { ActionNotice, Impact, SnapshotNotice } from "./ActionNotice";
 import { receipt } from "../actionEvidence";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -137,8 +137,8 @@ function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; c
   );
 }
 
-export function ToolBlock({ evidence, name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true,
-  sessionId, callId, backgroundTaskId }: { evidence?: unknown; name: string; content: string; pending: boolean; failed?: boolean;
+export function ToolBlock({ snapshot, evidence, name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true,
+  sessionId, callId, backgroundTaskId }: { snapshot?: unknown; evidence?: unknown; name: string; content: string; pending: boolean; failed?: boolean;
     argsPreview?: string; argsStream?: string; diff?: ImportDiffPayload; detail?: HistoryToolRef; isLatestTurn?: boolean;
     sessionId?: string; callId?: string; backgroundTaskId?: string }) {
   // null = user hasn't toggled yet → default depends on output length
@@ -260,6 +260,7 @@ export function ToolBlock({ evidence, name, content, pending, failed, argsPrevie
         </span>
       </ToolRowHeader>
       <ActionNotice evidence={evidence} />
+      {expanded && <SnapshotNotice snapshot={snapshot} />}
       {del?.sid && (
         <button
           onClick={() =>

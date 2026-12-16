@@ -969,6 +969,7 @@ def _messages_to_ui(
 
     code_mode_records = _history_code_mode(messages, project_slug, session_id)
     from ..tools.action_evidence import message_evidence
+    from ..tools.browser_tools import BROWSER_TOOL_NAMES
     from ..tools.read_snapshot import TOOLS as snapshot_tools, summary
 
     app_results = {}
@@ -981,7 +982,7 @@ def _messages_to_ui(
         if isinstance(m, AIMessage):
             receipt_calls = {}
             for call in m.tool_calls:
-                if call.get("name") in ("edit_file", "write_file", *snapshot_tools) and (cid := call.get("id")):
+                if call.get("name") in ("edit_file", "write_file", "bash", *BROWSER_TOOL_NAMES, *snapshot_tools) and (cid := call.get("id")):
                     receipt_calls[cid] = index if cid not in receipt_calls else -1
         if isinstance(m, ToolMessage):
             if _code_mode_header(m.additional_kwargs.get("ginno_code_mode")):
@@ -1351,7 +1352,7 @@ def _messages_to_ui(
                     failed = tid in failed_tools
                     receipt = receipts.get(tid)
                     preview = {}
-                    if nm in ("edit_file", "write_file", *snapshot_tools):
+                    if nm in ("edit_file", "write_file", "bash", *BROWSER_TOOL_NAMES, *snapshot_tools):
                         result = matched_results.get((message_index, tid))
                         if result and result.name and result.name != nm:
                             result = None

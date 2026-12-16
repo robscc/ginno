@@ -120,6 +120,8 @@ class Card:
     tool: str
     missing: tuple[str, ...]
     deadline: float
+    tab_id: int | None = None
+    action: str | None = None
 
 
 class Access:
@@ -158,7 +160,7 @@ class Access:
             ):
                 del self.pending[token]
 
-    def require(self, sid: str, keys: tuple[str, ...], tool: str) -> Grant:
+    def require(self, sid: str, keys: tuple[str, ...], tool: str, *, tab_id=None, action=None) -> Grant:
         grant = self.snapshot(sid, keys)
         states = {k: self.state(grant.root, k) for k in keys}
         if "deny" in states.values():
@@ -169,10 +171,10 @@ class Access:
         if sid != grant.root or not ui_attached(sid):
             raise Blocked("APP_APPROVAL_UNAVAILABLE 请通知用户在本机根会话中发起操作。")
         self.prune()
-        if not any(c.grant == grant for c in self.pending.values()):
+        if not any((c.grant, c.tool, c.tab_id, c.action) == (grant, tool, tab_id, action) for c in self.pending.values()):
             if len(self.pending) >= 128:
                 raise Blocked("APP_APPROVAL_UNAVAILABLE 请先处理待授权请求。")
-            self.pending[secrets.token_hex(16)] = Card(grant, tool, missing, time.monotonic() + 120)
+            self.pending[secrets.token_hex(16)] = Card(grant, tool, missing, time.monotonic() + 120, tab_id, action)
         raise Blocked(
             "CUA_AUTH_REQUIRED 请用户查看本机会话授权卡，授权后重新发起操作。禁止自行批准。"
         )
@@ -203,6 +205,8 @@ class Access:
                     actions=["session", "allow", "deny"],
                     risk="授权后可查看标签来源，并在所列站点读取页面或操作已登录账号。仍受工具审批限制。",
                     tool=c.tool,
+                    tab_id=c.tab_id,
+                    action=c.action,
                     resources=c.grant.resources,
                     missing=c.missing,
                     expires_in=max(0, int(c.deadline - time.monotonic())),

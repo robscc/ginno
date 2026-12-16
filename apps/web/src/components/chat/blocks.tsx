@@ -481,7 +481,7 @@ export function InnerBlocks({
         out.push(<McpAppCard key={`mcpapp-${imageSessionId ?? ""}-${b.id ?? key++}`}
           app={mcpUi} sessionId={imageSessionId} callId={b.id} data={b.content} result={b.mcpApp} />);
       }
-      appendRecord(<ToolBlock evidence={b.evidence} name={b.name} sessionId={imageSessionId ?? undefined} callId={b.id} backgroundTaskId={b.backgroundTaskId} failed={b.failed} content={b.content} pending={b.pending} argsPreview={b.argsPreview} argsStream={b.argsStream} diff={b.diff} detail={b.detail} isLatestTurn={isLatestTurn} />);
+      appendRecord(<ToolBlock snapshot={b.snapshot} evidence={b.evidence} name={b.name} sessionId={imageSessionId ?? undefined} callId={b.id} backgroundTaskId={b.backgroundTaskId} failed={b.failed} content={b.content} pending={b.pending} argsPreview={b.argsPreview} argsStream={b.argsStream} diff={b.diff} detail={b.detail} isLatestTurn={isLatestTurn} />);
     } else if (b.kind === "question") {
       appendRecord(<AskUserCard block={b} live={questionLive} onAnswer={onAnswerQuestion} />);
     } else if (b.kind === "reasoning_summary") {

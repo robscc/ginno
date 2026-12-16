@@ -56,6 +56,10 @@ def _approval_target(value: dict) -> tuple | None:
 
 def permission_request_payload(value: dict) -> dict | None:
     payload = {"tool": value.get("tool"), "args": value.get("args")}
+    if isinstance(scope := value.get("browser_scope"), str):
+        from ...hooks.prepare import browser_labels
+
+        payload["browserResources"] = list(browser_labels(scope))
     if has_approval_target(value):
         if _approval_target(value) is None:
             return None
