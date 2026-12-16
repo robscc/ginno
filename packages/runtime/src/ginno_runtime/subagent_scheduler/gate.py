@@ -247,6 +247,9 @@ async def _finalize_subagent_locked(
     sa["result_summary"] = summary
     _NS._session_meta_patch(slug, child_id, {"subagent": sa})
     _NS._touch_in_memory(child_id, {"subagent": sa})
+    from .task_recovery import forget
+
+    forget(child_id)
     payload: dict = {
         "session_id": child_id,
         "parent_session_id": parent_id,

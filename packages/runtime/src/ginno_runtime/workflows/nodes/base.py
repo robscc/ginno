@@ -365,10 +365,14 @@ class BaseNode:
         # Parallel-loop bodies apply retry/on_error PER ITEM inside the gather
         # adapter; a node-level wrap would multiply attempts (items × attempts)
         # and contradict per-item decisions. timeout_s still bounds the batch.
+        # Only when the gather actually engages: with the flag off the loop
+        # degrades to sequential (no adapter), so the node-level policy must
+        # stay or a single failed item fails the whole run.
         try:
             from ..dsl import parallel_loop_owner
+            from ... import world_state as _ws_mod
 
-            if parallel_loop_owner(cctx.get("dsl") or {}, nid):
+            if _ws_mod.workflow_parallel_enabled() and parallel_loop_owner(cctx.get("dsl") or {}, nid):
                 max_attempts = 1
                 on_error = "stop"
         except Exception:

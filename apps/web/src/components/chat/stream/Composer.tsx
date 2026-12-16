@@ -5,7 +5,7 @@
 // 状态必须留在父级），这里只接收状态 + 回调并渲染。
 
 import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Server, Square, RotateCcw, Mic, MessageCircleQuestion, X } from "lucide-react";
 import Link from "next/link";
 import { useVoiceDictation, VOICE_SETTINGS_PATH } from "./useVoiceDictation";
@@ -36,6 +36,7 @@ import { ConnStatusChip } from "./ConnStatusChip";
 import { ComposerAttachmentRows, ImagesReadingRow } from "./ComposerAttachmentRows";
 import { ModBand, type ModBandGroup } from "../mod/ModBand";
 import type { useModelPick } from "../useModelPick";
+import { editBtwDraft, type BtwMode } from "./btwPrefix";
 import { btwActive as btwActiveCard, useBtwCards } from "../btwStore";
 
 type MenuState = { items: MenuItem[]; active: number; trigger: Trigger } | null;
@@ -192,15 +193,29 @@ export function Composer({
   const remoteSession = isRemoteSession(session) || handedOff;
   // 侧问模式（side-question-design.md §1 入口）：只在主回合运行中可开；回合
   // 结束 / 停车 / 切会话即自动退出，避免把下一条普通消息误发成侧问。
-  const [btwMode, setBtwMode] = useState(false);
+  const [btwMode, setBtwMode] = useState<BtwMode>(false);
+  const composingRef = useRef(false);
   const tb = useTranslations("chat.btw");
   // 本会话已有侧问在进行（每会话同时只允许一个）——订阅 store，实时更新。
   useBtwCards(session?.id);
   const btwActive = !!btwActiveCard(session?.id);
-  const btwAvailable = !!session && !isHome && running && !parked && !remoteSession && !compacting;
+  const btwAvailable = !!session?.id && !lockedMirror && !isHome && running && !parked && !remoteSession && !compacting;
   useEffect(() => {
     if (!btwAvailable) setBtwMode(false);
-  }, [btwAvailable, session?.id]);
+  }, [btwAvailable]);
+  useEffect(() => { setBtwMode(false); }, [session?.id]);
+  // 只处理用户编辑，避免草稿恢复、切会话或运行状态变化重新解释文本。
+  function updateDraft(value: string) {
+    const { text, mode } = editBtwDraft(value, btwMode, btwAvailable && !voiceBusy && !btwActive);
+    setBtwMode(mode);
+    setInput(text);
+    // 不让同名技能或描述匹配劫持 Enter（包括首页和空闲会话）。
+    if (mode || value === "/btw" || text !== value) setMenu(null);
+    else recomputeMenu(text);
+    if (session) {
+      mentionsRef.current[session.id] = pruneMentions(mentionsRef.current[session.id] ?? [], text);
+    }
+  }
   const exitBtwMode = () => setBtwMode(false);
   const {
     pendingMounts, setPendingMounts, modelOpen, setModelOpen, pickModel,
@@ -365,17 +380,17 @@ export function Composer({
       <textarea
         ref={textareaRef}
         value={input}
+        onCompositionStart={() => { composingRef.current = true; }}
+        onCompositionEnd={(e) => {
+          composingRef.current = false;
+          updateDraft(e.currentTarget.value);
+        }}
         onChange={(e) => {
-          const v = e.target.value;
-          setInput(v);
-          recomputeMenu(v);
-          // Keep the resolved mentions in sync with the visible tokens.
-          if (session) {
-            mentionsRef.current[session.id] = pruneMentions(
-              mentionsRef.current[session.id] ?? [],
-              v,
-            );
+          if (composingRef.current || (e.nativeEvent as InputEvent).isComposing) {
+            setInput(e.currentTarget.value);
+            return;
           }
+          updateDraft(e.currentTarget.value);
         }}
         onPaste={(e) => {
           if (e.clipboardData?.files?.length) {
@@ -688,7 +703,7 @@ export function Composer({
                 requestAnimationFrame(() => textareaRef.current?.focus());
               }
             }}
-            aria-pressed={btwMode}
+            aria-pressed={!!btwMode}
             aria-label={tb("toggleAria")}
             title={tb("toggleTitle")}
             data-testid="composer-btw-toggle"

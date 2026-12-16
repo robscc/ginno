@@ -430,3 +430,240 @@ def test_startup_recovery_respects_existing_question(
     elif subagent:
         assert _find_meta(sid)[0]["subagent"]["status"] == "stopped"
         assert not lastwords._load_thread_messages("default", parent)
+
+
+@pytest.mark.parametrize("snapshot", ["absent", "expired", "short", "corrupt"])
+def test_spawn_task_survives_without_usable_wal(
+    client, create_session, isolated_home, monkeypatch, snapshot,
+):
+    _enable_auto_recovery(isolated_home, monkeypatch)
+    root = create_session([script(text="ack")], title="Root")
+    # Simulate process loss between accepting the dispatch and scheduling its first turn.
+    async def never_started(*args):
+        pass
+
+    monkeypatch.setattr(subagents, "_run_managed_turn", never_started)
+    goal = "A" * 600 + " end of full goal"
+    spawned = client.portal.call(subagents.create_subagent, root, goal, "read only", "check the id")
+    assert spawned["ok"], spawned
+    child = spawned["session_id"]
+    server_shared._TURN_STOP.pop(child, None)
+    path = lastwords._path(child)
+    if snapshot == "corrupt":
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text("{")
+    elif snapshot != "absent":
+        _write_recoverable_child_snapshot(child, "running")
+        snap = json.loads(path.read_text())
+        if snapshot == "expired":
+            snap["ts"] -= 86400
+        else:
+            snap["effort"].update(tool_calls=0, started_at=snap["ts"])
+        lastwords._write_atomic(path, snap)
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    from ginno_runtime.plans.watcher import _child_state
+
+    assert client.portal.call(_child_state, child)[0] == "running"
+    assert client.portal.call(lastwords.recover_lastwords) == 1
+    assert _find_meta(child)[0]["subagent"]["status"] == "done"
+    messages = lastwords._load_thread_messages("default", child)
+    prompt = next(m.content for m in messages if m.type == "human")
+    assert all(part in prompt for part in (goal, "read only", "check the id"))
+    assert len(client.portal.call(_wait_for_child_report, root, child)) == 1
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    assert client.portal.call(lastwords.recover_lastwords) == 0
+
+
+
+@pytest.fixture
+def explicit_tree_recovery(monkeypatch):
+    # This test creates snapshots after TestClient starts. The lifespan's delayed
+    # scan must not consume a partial tree before the explicit recovery below.
+    from ginno_runtime import startup_tasks
+
+    async def skip_delayed_scan():
+        pass
+
+    monkeypatch.setattr(startup_tasks, "_lastwords_recover_task", skip_delayed_scan)
+
+
+@pytest.mark.usefixtures("explicit_tree_recovery")
+def test_recover_entire_task_tree_before_first_child_finishes(
+    client, create_session, isolated_home, monkeypatch,
+):
+    from ginno_runtime.subagent_scheduler import task_recovery as tasks
+
+    _enable_auto_recovery(isolated_home, monkeypatch)
+    root = create_session([script(text="root")])
+    parent = _subagent_session(create_session, root, "waiting", [script(text="merged")])
+    tasks.register(parent, "default", root, "coordinate")
+    children = []
+    for i in range(3):
+        sid = _subagent_session(create_session, parent, "running", [script(text=f"result {i}")], depth=1)
+        tasks.register(sid, "default", parent, f"brief {i}")
+        children.append(sid)
+    _write_recoverable_child_snapshot(children[0], "running")
+    _write_recoverable_child_snapshot(parent, "signal")
+    seen = []
+    original = lastwords._run_lastwords_turn
+
+    async def record(session, snap):
+        if not seen:
+            assert all(_find_meta(c)[0]["subagent"]["status"] == "running" for c in children)
+            assert _find_meta(parent)[0]["subagent"]["status"] == "waiting"
+        seen.append(session["session_id"])
+        return await original(session, snap)
+
+    monkeypatch.setattr(lastwords, "_run_lastwords_turn", record)
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    assert not lastwords._path(parent).exists()
+    assert client.portal.call(lastwords.recover_lastwords) == 3
+    assert sorted(seen) == sorted(children)
+    # Flush the coalescing queue explicitly; the normal 10s timer exceeds the test budget.
+    async def flush():
+        timer = subagents._INJECTION_FLUSH_TASKS.get(parent)
+        if timer:
+            timer.cancel()
+            await asyncio.gather(timer, return_exceptions=True)
+            await subagents._flush_injections(parent)
+
+    client.portal.call(flush)
+    assert len(client.portal.call(_wait_for_child_report, root, parent)) == 1
+    for sid in children:
+        assert len(client.portal.call(_wait_for_child_report, parent, sid)) == 1
+        assert not tasks._path(sid).exists()
+    assert _find_meta(parent)[0]["subagent"]["status"] == "done"
+    assert client.portal.call(lastwords.recover_lastwords) == 0
+
+
+@pytest.mark.parametrize("case", ["stop", "cancelled_plan", "off", "remote", "missing_parent"])
+def test_task_recovery_refuses_revoked_dispatch(
+    client, create_session, isolated_home, monkeypatch, case,
+):
+    from ginno_runtime.plans import store
+    from ginno_runtime.subagent_scheduler import task_recovery as tasks
+
+    _enable_auto_recovery(isolated_home, monkeypatch)
+    root = create_session([])
+    sid = _subagent_session(create_session, root, "running", [])
+    plan = store.create_plan(root, slug="default", title="probe", items=[{"goal": "probe"}])
+    pid = plan["plan_id"]
+    store.mark_running("default", root, pid, "it_1", sid)
+    tasks.register(sid, "default", root, "probe", (pid, "it_1"))
+    _write_recoverable_child_snapshot(sid, "running")
+    if case == "cancelled_plan":
+        store.cancel_plan("default", root, pid)
+    elif case == "off":
+        monkeypatch.setattr(lastwords, "mode", lambda: "off")
+    elif case == "remote":
+        _session_meta_patch("default", sid, {"remote_peer": "remote"})
+    elif case == "missing_parent":
+        _session_meta_patch("default", sid, {"parent_session_id": "deleted"})
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    if case == "stop":
+        assert _find_meta(sid)[0]["subagent"]["status"] == "running"
+        client.portal.call(subagents.stop_subagent_tree, sid)
+    assert client.portal.call(lastwords.recover_lastwords) == 0
+    assert _find_meta(sid)[0]["subagent"]["status"] == "stopped"
+    assert not lastwords._load_thread_messages("default", sid)
+
+
+def test_completed_dispatch_only_replays_settlement(client, create_session, isolated_home, monkeypatch):
+    from ginno_runtime.subagent_scheduler import task_recovery as tasks
+
+    _enable_auto_recovery(isolated_home, monkeypatch)
+    root = create_session([script(text="received")])
+    sid = _subagent_session(create_session, root, "running", [script(text="finished work")])
+    tasks.register(sid, "default", root, "probe")
+    _complete_turn(client, sid, "probe")
+    assert json.loads(tasks._path(sid).read_text())["outcome"] == "completed"
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    assert client.portal.call(lastwords.recover_lastwords) == 1
+    reports = client.portal.call(_wait_for_child_report, root, sid)
+    assert len(reports) == 1 and "finished work" in reports[0].content
+    assert sum(m.type == "human" for m in lastwords._load_thread_messages("default", sid)) == 1
+
+
+
+def test_interrupted_recovery_stays_pending_even_without_wal(client, create_session, isolated_home, monkeypatch):
+    from ginno_runtime.subagent_scheduler import task_recovery as tasks
+
+    _enable_auto_recovery(isolated_home, monkeypatch)
+    root = create_session([])
+    sid = _subagent_session(create_session, root, "running", [])
+    tasks.register(sid, "default", root, "probe")
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    snap = json.loads(lastwords._path(sid).read_text())
+    claim = lastwords._save_receipt(snap, "running", resume_turn_id="lost-attempt")
+    lastwords.drop_lastwords(sid)
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    assert client.portal.call(lastwords.recover_lastwords) == 0
+    pending = lastwords.list_pending(now=claim["updated_at"] + 86400)
+    assert len(pending) == 1 and pending[0]["uncertain"]
+    assert pending[0]["recovery_id"] == claim["recovery_id"]
+    result = client.portal.call(lastwords.confirm_dismissal, sid, claim["recovery_id"])
+    assert result["had"]
+    assert _find_meta(sid)[0]["subagent"]["status"] == "stopped"
+    assert not tasks._path(sid).exists()
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    assert client.portal.call(lastwords.recover_lastwords) == 0
+
+
+def test_cancelled_plan_cannot_start_queued_recovery(client, create_session, isolated_home, monkeypatch):
+    from ginno_runtime.plans import store
+    from ginno_runtime.subagent_scheduler import task_recovery as tasks
+
+    _enable_auto_recovery(isolated_home, monkeypatch)
+    root = create_session([])
+    sid = _subagent_session(create_session, root, "running", [])
+    pid = store.create_plan(root, slug="default", title="probe", items=[{"goal": "probe"}])["plan_id"]
+    store.mark_running("default", root, pid, "it_1", sid)
+    tasks.register(sid, "default", root, "probe", (pid, "it_1"))
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    snap = json.loads(lastwords._path(sid).read_text())
+    lastwords._save_receipt(snap, "queued", via="auto")
+    store.cancel_plan("default", root, pid)
+    assert not client.portal.call(lastwords._run_recovery_job, snap)
+    assert _find_meta(sid)[0]["subagent"]["status"] == "stopped"
+    assert not lastwords._load_thread_messages("default", sid)
+
+
+
+def test_notify_dispatch_needs_explicit_resume(client, create_session, isolated_home, monkeypatch):
+    from ginno_runtime.subagent_scheduler import task_recovery as tasks
+
+    monkeypatch.setattr(lastwords, "mode", lambda: "notify")
+    root = create_session([script(text="received")])
+    sid = _subagent_session(create_session, root, "running", [script(text="confirmed")])
+    tasks.register(sid, "default", root, "probe")
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    assert client.portal.call(lastwords.recover_lastwords) == 0
+    pending = lastwords.pending_resume_snapshot(sid)
+    assert pending and not pending["uncertain"]
+    assert not any(m.type == "ai" for m in lastwords._load_thread_messages("default", sid))
+    result = client.portal.call(lastwords.resume_pending, sid, pending["recovery_id"])
+    assert result["ok"]
+    assert not client.portal.call(lastwords.resume_pending, sid, pending["recovery_id"])["ok"]
+    assert len(client.portal.call(_wait_for_child_report, root, sid)) == 1
+    assert _find_meta(sid)[0]["subagent"]["status"] == "done"
+
+
+@pytest.mark.parametrize("parent_status", ["waiting", "running"])
+def test_interrupted_parent_collects_settled_children(
+    client, create_session, isolated_home, monkeypatch, parent_status,
+):
+    from ginno_runtime.subagent_scheduler import task_recovery as tasks
+
+    _enable_auto_recovery(isolated_home, monkeypatch)
+    root = create_session([script(text="received")])
+    parent = _subagent_session(create_session, root, parent_status, [script(text="merged")])
+    child = _subagent_session(create_session, parent, "done", [], depth=1)
+    sa = _find_meta(child)[0]["subagent"]
+    _session_meta_patch("default", child, {"subagent": {**sa, "result_summary": "first child result"}})
+    tasks.register(parent, "default", root, "coordinate")
+    client.portal.call(subagents.reconcile_orphan_subagents)
+    assert client.portal.call(lastwords.recover_lastwords) == 1
+    assert len(client.portal.call(_wait_for_child_report, root, parent)) == 1
+    messages = lastwords._load_thread_messages("default", parent)
+    assert any("first child result" in m.content for m in messages if m.type == "human")
+    assert not lastwords._load_thread_messages("default", child)
