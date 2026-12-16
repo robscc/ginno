@@ -126,3 +126,40 @@ def test_member_status_reads_last_reply_error(seeded_home):
     member2 = {"session_id": "sess-x", "status": "idle"}
     st, _ = team_status.member_status("default", "sess-x", member2)
     assert st != "error"
+
+
+async def test_concurrent_settlement_posts_once_and_preserves_seen(team, spy, monkeypatch):
+    import asyncio
+
+    from ginno_runtime.teams import deliver
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    started = asyncio.Event()
+    iid = team["members"][0]["instance_id"]
+    calls = []
+
+    async def post(team_id, instance_id, *, source_session_id):
+        calls.append((team_id, instance_id, source_session_id))
+        entered.set()
+        await release.wait()
+        return True
+
+    async def duplicate():
+        started.set()
+        await lifecycle.on_turn_settled("sess-dev", "same-turn")
+
+    monkeypatch.setattr(deliver, "post_reply", post)
+    first = asyncio.create_task(lifecycle.on_turn_settled("sess-dev", "same-turn"))
+    await asyncio.wait_for(entered.wait(), 2)
+    second = asyncio.create_task(duplicate())
+    await asyncio.wait_for(started.wait(), 2)
+    release.set()
+    await asyncio.gather(first, second)
+    assert calls == [(team["id"], iid, "sess-dev")]
+    assert spy["drain"] == [team["id"]]
+    team_status.mark_seen(team["id"], iid, "main")
+    await lifecycle.on_turn_settled("sess-dev", "same-turn")
+    member = team_store.get_member(team["id"], iid)
+    assert team_status.member_status("default", "sess-dev", member)[0] == "idle"
+    assert len(calls) == 1
