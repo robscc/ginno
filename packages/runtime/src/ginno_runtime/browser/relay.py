@@ -33,6 +33,7 @@ from ..connectors.registry import (
     STATUS_ERROR,
 )
 from ..lang import t
+from .activity import Ticket, current_ticket, recheck, tracks
 
 log = logging.getLogger("ginno.browser.relay")
 
@@ -59,6 +60,7 @@ class RelayState:
         self.transport: str = ""        # "websocket" | "native-messaging"
         self.connected_at: float | None = None
         self._queue: asyncio.Queue[tuple[WebSocket, int, dict, asyncio.Future]] = asyncio.Queue(QUEUE_CAP)
+        self._tickets: dict[int, Ticket] = {}
         self._worker: asyncio.Task | None = None
         self._next_id = 1
         self._pending: dict[int, asyncio.Future] = {}
@@ -121,6 +123,8 @@ async def _request(params: dict, timeout: float) -> dict:
     mid = _state._next_id
     try:
         _state._queue.put_nowait((ws, mid, params, fut))
+        if "tool" in params and (ticket := current_ticket()):
+            _state._tickets[mid] = ticket
     except asyncio.QueueFull:
         raise RelayRejected(t("Tool command queue full (QUEUE_FULL), please retry later.",
                            "工具命令队列已满(QUEUE_FULL),请稍后重试。")) from None
@@ -134,6 +138,7 @@ async def _request(params: dict, timeout: float) -> dict:
             "扩展执行超时(QUEUE_TIMEOUT)。若页面卡住,可让用户检查 Chrome。")
         ) from None
     finally:
+        _state._tickets.pop(mid, None)
         if fut.cancelled() and _state._pending.pop(mid, None) is fut:
             asyncio.create_task(_cancel_on_extension(ws, mid))
 
@@ -151,11 +156,21 @@ class RelayError(RuntimeError):
 
 
 class RelayRejected(RelayError):
-    """No command entered the relay queue."""
+    """The action was rejected before browser dispatch."""
 
 
 class RelayTimeout(RelayError, TimeoutError):
     """Timeout after enqueue. Delivery is unknown."""
+
+
+async def interrupt_tab(tab_id: int) -> None:
+    """Stop queued work on the handed-off tab only, without affecting unrelated sessions."""
+    ws = _state.ws
+    if ws and "browser-activity" in _state.capabilities:
+        try:
+            await ws.send_text(json.dumps({"method": "browserHandoff", "params": {"tabId": tab_id}}))
+        except Exception:  # disconnect invalidates this generation
+            pass
 
 
 def request_stop() -> None:
@@ -189,6 +204,7 @@ def _report_status(detail: str = "", status: str | None = None) -> None:
 async def _queue_worker() -> None:
     while True:
         ws, mid, params, fut = await _state._queue.get()
+        ticket = _state._tickets.pop(mid, None)
         if fut.done():
             continue
         if _state.ws is not ws:
@@ -200,6 +216,12 @@ async def _queue_worker() -> None:
                 check()
             except Exception:
                 fut.set_exception(RelayRejected("CUA_STALE 授权或资源已变化，请重新准备。"))
+                continue
+        if ticket:
+            try:
+                recheck(ticket, params["tool"], params["arguments"])
+            except RelayRejected as exc:
+                fut.set_exception(exc)
                 continue
         # A fast reply can arrive before send_text returns.
         _state._pending[mid] = fut
@@ -230,6 +252,8 @@ async def extension_endpoint(ws: WebSocket) -> None:
     prev = _state.ws
     _state.ws = ws
     _state.browser_client_id = None  # Never reuse the previous connection identity.
+    activity = tracks["extension"]
+    generation = activity.reconnect()
     if prev is not None:
         _fail_pending()
         # 先打招呼再关:告诉旧连接"你被取代了"。send 失败无妨(多半已半死)。
@@ -280,6 +304,10 @@ async def extension_endpoint(ws: WebSocket) -> None:
                     _state.capabilities = p["capabilities"]
                 _report_status("Connected · Chrome"
                                if _state.connected else "Extension not connected")
+            elif method == "browserActivity":
+                p = msg.get("params")
+                if isinstance(p, dict):
+                    activity.signal(generation, p.get("tabId"), p.get("windowId"), p.get("kind"))
             elif method == "pong":
                 continue
             elif method == "stopToolExecution":
@@ -312,7 +340,8 @@ async def extension_endpoint(ws: WebSocket) -> None:
                     continue
                 if "error" in msg:
                     err = msg["error"] or {}
-                    fut.set_exception(RelayError(
+                    error_type = RelayRejected if err.get("code") == "USER_ACTIVE" else RelayError
+                    fut.set_exception(error_type(
                         f"{err.get('code', 'EXTENSION_ERROR')}: {err.get('message', '')}"))
                 else:
                     fut.set_result(msg.get("result") or {})
@@ -323,6 +352,7 @@ async def extension_endpoint(ws: WebSocket) -> None:
     finally:
         pinger.cancel()
         if _state.ws is ws:
+            activity.reconnect()
             _state.ws = None
             _fail_pending()
             _report_status(status=STATUS_DISCONNECTED)
