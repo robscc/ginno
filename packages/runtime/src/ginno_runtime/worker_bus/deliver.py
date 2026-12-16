@@ -44,10 +44,21 @@ def _stamp_assign_links(sender_id: str, tid: str) -> None:
     面板的数据源。延迟导入破环:session_links → worker_bus.registry 反向
     依赖,而本模块被 worker_bus/__init__ 顶层加载。失败静默——戳是视野
     增强,不阻塞投递主流程。"""
-    from ..session_links import stamp_link
+    from ..session_links import stamped
+    from ..session_meta import _IDX_LOCK
+    from ..session_relations import IndexEdit, RelationError
 
-    stamp_link(sender_id, tid, "assigned")
-    stamp_link(tid, sender_id, "assigned-by", field="in_links")
+    if sender_id == tid:
+        return
+    try:
+        with _IDX_LOCK:
+            edit = IndexEdit(desktop=False)
+            sender, target = edit.get(sender_id), edit.get(tid)
+            edit.set(sender, "linked_auto", stamped(sender, tid, "assigned"))
+            edit.set(target, "in_links", stamped(target, sender_id, "assigned-by", "in_links"))
+            edit.commit()
+    except RelationError as exc:
+        _log.warning("assign_link_skipped sender=%s target=%s reason=%s", sender_id, tid, exc)
 
 
 def build_assign_text(

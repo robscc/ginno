@@ -1,22 +1,13 @@
 "use client";
 
-/** 订阅会话 chip(topbar-unification.md §3;2026-12-04 起面板改纯订阅,
- * docs/design/linked-session-subscription.md)。
-
-把其他会话的进度或终态回传到当前对话。面板 = 我订阅 / 派活的对象(一行一
-目标:回传方式独立于关系来源展示——同一目标既被派活又订阅时两者都可见)
-+ 折叠的「谁在派我或订阅我」(只读)+ 搜索订阅入口。手动挂载已下线:它与
-「回传进度」订阅是同一件事,却没有回传方式与取消入口。
-徽标 = 已订阅数;面板打开 2s / 关闭 5s 轮询(TaskCard 同款节奏);旧 sidecar
-无此端点(响应无 ok)整个 chip 隐藏。 */
-
+/** docs/design/linked-session-subscription.md — relations 按完整会话 ID 聚合。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { Rss, X, Square, ExternalLink, Search, Check } from "lucide-react";
+import { Rss, X, Square, ExternalLink, Search } from "lucide-react";
 import * as api from "@/lib/runtime";
 import { useGinno } from "@/lib/store";
-import type { LinkedMember, LinkedReport, SubscriptionWant } from "@/lib/api/sessions";
+import type { LinkedMember, SessionRelation, RelationAction, LinkedReport, SubscriptionWant } from "@/lib/api/sessions";
 import type { SessionMeta } from "@/lib/types";
 import { TopBarFuncButton } from "./TopBarFuncButton";
 
@@ -54,12 +45,18 @@ interface PendingSubscribe {
 }
 
 export function LinkedSessionsChip({ session }: { session: SessionMeta | null }) {
+  return session ? <Relations key={session.id} sessionId={session.id} /> : null;
+}
+
+const actionStyle = "min-h-8 rounded-md border border-line2 px-2 text-xs text-txt hover:bg-card2 disabled:opacity-50 [@media(pointer:coarse)]:min-h-11";
+
+function Relations({ sessionId }: { sessionId: string }) {
   const g = useGinno();
   const tr = useTranslations("shell");
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [rep, setRep] = useState<LinkedReport | null>(null);
-  // 旧 sidecar / 会话已删:端点回非 ok → 整 chip 隐藏(不做空面板)。
+  // 旧 sidecar 缺少独立方向投影，隐藏管理入口。临时错误保留数据并重试。
   const [gone, setGone] = useState(false);
   const [search, setSearch] = useState("");
   const [results, setResults] = useState<SessionMeta[]>([]);
@@ -67,57 +64,58 @@ export function LinkedSessionsChip({ session }: { session: SessionMeta | null })
   const [pending, setPending] = useState<PendingSubscribe | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
-  const [incomingOpen, setIncomingOpen] = useState(false);
-  const sessionId = session?.id ?? null;
-  const sidRef = useRef(sessionId);
-  sidRef.current = sessionId;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const reading = useRef(false);
+  const writing = useRef(false);
+  const revision = useRef(0);
+  const query = useRef(0);
+  const [stale, setStale] = useState(false);
 
   const refresh = useCallback(async () => {
-    const sid = sidRef.current;
-    if (!sid) return;
+    const request = ++revision.current;
+    reading.current = true;
     try {
-      const r = await api.getLinkedSessions(sid);
-      if (sid !== sidRef.current) return; // 切会话竞态:丢弃过期响应
-      if (r?.ok) setRep(r);
-      else setGone(true);
+      const r = await api.getLinkedSessions(sessionId);
+      if (request !== revision.current) return;
+      if (!r?.ok) throw new Error();
+      if (!Array.isArray(r.relations)) return setGone(true);
+      setRep(r);
+      setStale(false);
     } catch {
-      /* sidecar 不可达:保留上次数据,徽标不炸 */
+      if (request === revision.current) setStale(true);
+    } finally {
+      if (request === revision.current) reading.current = false;
     }
-  }, []);
-
-  // 徽标 5s / 面板 2s(设计 §3.2;subagent.status 推送白拿,轮询兜底)。
-  useEffect(() => {
-    if (!sessionId || gone) return;
-    void refresh();
-    const ms = open ? 2000 : 5000;
-    const t = setInterval(() => void refresh(), ms);
-    return () => clearInterval(t);
-  }, [sessionId, open, gone, refresh]);
+  }, [sessionId]);
 
   useEffect(() => {
-    if (!open) {
-      setSearch("");
-      setResults([]);
-      setPending(null);
-    }
+    if (gone) return;
+    const poll = () => { if (!writing.current && !reading.current) void refresh(); };
+    poll();
+    const timer = setInterval(poll, open ? 2000 : 5000);
+    return () => clearInterval(timer);
+  }, [open, gone, refresh]);
+
+  useEffect(() => {
+    if (open) dialog.current?.showModal();
+    else clearSearch();
   }, [open]);
 
-  // 操作反馈 4s 自动消失(成功/失败同款,不占面板常驻空间)。
   useEffect(() => {
-    if (!notice) return;
-    const t = setTimeout(() => setNotice(null), 4000);
-    return () => clearTimeout(t);
+    if (!notice || notice.error) return;
+    const timer = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(timer);
   }, [notice]);
 
-  if (!sessionId || gone) return null;
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, [pending?.id]);
 
-  const members = rep?.members ?? [];
-  // 已订阅的常驻;只派活未订阅的在对方结束前可见(结束后不再占位)。
-  const rows = members.filter((m) => m.subscriptions.length > 0 || !m.terminal);
-  const subscribed = members.filter((m) => m.subscriptions.length > 0).length;
-  const incoming = rep?.incoming ?? [];
-  const live = rep?.live ?? 0;
-  // 动态键过不了 next-intl 的字面量类型闸——switch 静态枚举(状态/关系名)。
+  if (gone) return null;
+  const rows = rep?.relations ?? [];
+  const subscribed = rows.filter((r) => r.watching).length;
+  const live = rows.some((r) => r.live_status === "working" || r.live_status === "waiting");
   const statusLabel = (s: LinkedMember["live_status"]) => {
     switch (s) {
       case "working": return tr("links.status.working");
@@ -130,362 +128,270 @@ export function LinkedSessionsChip({ session }: { session: SessionMeta | null })
       default: return tr("links.status.missing");
     }
   };
-  const relLabel = (r: LinkedMember["rel"] | "watching_me" | "assigned_me") => {
-    switch (r) {
-      case "assigned": return tr("links.rel.assigned");
-      case "spawned": return tr("links.rel.spawned");
-      case "delegated": return tr("links.rel.delegated");
-      case "mounted": return tr("links.rel.mounted");
-      case "assigned_me": return tr("links.rel.assignedMe");
-      default: return tr("links.rel.watchingMe");
-    }
-  };
   const modeLabel = (want: SubscriptionWant) =>
     want === "terminal" ? tr("links.mode.terminal") : tr("links.mode.digest");
-  const modesLabel = (m: { subscriptions: LinkedMember["subscriptions"] }) =>
-    m.subscriptions.map((s) => modeLabel(s.want)).join(" + ");
   const subscribable = (s: { id: string; type?: string }) =>
     s.id !== sessionId && !(s.type ?? "").startsWith("channel");
-  // tooltip(chipTitle = 按钮语义;有成员时换「前 3 个标题·状态 + +N」,设计 §2.3)
-  const tipLines = rows.slice(0, 3).map((m) => `${m.title} · ${statusLabel(m.live_status)}`);
-  const tip = rows.length
-    ? [...tipLines, rows.length > 3 ? tr("links.more", { n: rows.length - 3 }) : ""].filter(Boolean).join("\n")
-    : tr("links.chipTitle");
-
   function openSession(id: string) {
-    setOpen(false);
+    dialog.current?.close();
     // 与通知/子代理卡同一条路径:切会话 + 落到最新消息。
     g.setActiveSession(id);
     if (window.location.pathname !== "/") router.push("/");
     window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: id }));
   }
 
-  async function stopMember(m: LinkedMember) {
-    // stop 级联(含目标子孙)且破坏性 → confirm(设计 §6)。
-    if (!window.confirm(tr("links.stopConfirm", { title: m.title }))) return;
-    await api.stopSession(m.id);
-    await refresh();
+  async function mutate(operation: () => Promise<string>) {
+    if (writing.current || stale) return;
+    writing.current = true;
+    revision.current++; // 写入前发出的轮询不得覆盖写后快照。
+    setBusy(true);
+    setNotice(null);
+    try {
+      const text = await operation();
+      setNotice({ error: false, text });
+    } catch (error) {
+      setNotice({ error: true, text: tr("links.failed", { error: error instanceof Error ? error.message : "" }) });
+    } finally {
+      await refresh();
+      writing.current = false;
+      setBusy(false);
+    }
   }
 
-  async function runSearch(q: string) {
-    setSearch(q);
-    setPending(null);
-    if (!q.trim()) {
-      setResults([]);
-      return;
-    }
-    setSearching(true);
-    try {
-      const r = await api.searchSessions(q.trim(), { limit: 8 });
-      const memberIds = new Set(members.map((m) => m.id));
-      setResults((r.sessions || []).filter((s) => s.id !== sessionId && !memberIds.has(s.id)));
-    } catch {
-      setResults([]);
-    } finally {
-      setSearching(false);
-    }
+  function unlink(m: SessionRelation, action: RelationAction, label: string, impact: string) {
+    const heading = tr("links.confirmAction", { action: label, title: m.title });
+    if (!window.confirm([heading, m.id, impact, tr("links.safe")].join("\n"))) return;
+    void mutate(async () => {
+      const staleOnly = action === "watching" && m.stale_watch && !m.watching;
+      const r = await api.unlinkSession(sessionId, m.id, action, staleOnly);
+      if (!r?.ok || r.target !== m.id || r.relation !== action) throw new Error(r?.error ?? r?.detail?.error);
+      return tr("links.success", { action: label });
+    });
+  }
+
+  function stopMember(m: SessionRelation) {
+    if (!window.confirm(tr("links.stopConfirm", { title: m.title }) + "\n" + m.id)) return;
+    void mutate(async () => {
+      if (!(await api.stopSession(m.id))?.stopped) throw new Error();
+      return tr("links.success", { action: tr("links.stopTitle") });
+    });
   }
 
   function clearSearch() {
+    query.current++;
+    setSearching(false);
     setSearch("");
     setResults([]);
     setPending(null);
   }
 
-  async function confirmSubscribe() {
-    const sid = sidRef.current;
-    if (!sid || !pending || busy) return;
-    setBusy(true);
+  async function runSearch(q: string) {
+    clearSearch();
+    setSearch(q);
+    if (!q.trim()) return;
+    const request = query.current;
+    setSearching(true);
     try {
-      const r = await api.subscribeSession(sid, pending.id, pending.want);
-      if (r?.ok) {
-        setNotice({
-          error: false,
-          text: r.already_settled
-            ? tr("links.alreadySettled", { title: pending.title, summary: r.result_summary ?? "" })
-            : tr("links.subscribed", { title: pending.title }),
-        });
-        clearSearch();
-        await refresh();
-      } else {
-        setNotice({ error: true, text: tr("links.subscribeFailed", { error: r?.error ?? "" }) });
-      }
+      const r = await api.searchSessions(q.trim(), { limit: 8 });
+      if (request === query.current) setResults((r.sessions ?? []).filter((s) => s.id !== sessionId));
     } catch {
-      setNotice({ error: true, text: tr("links.subscribeFailed", { error: "" }) });
+      if (request === query.current) setNotice({ error: true, text: tr("links.failed", { error: "" }) });
     } finally {
-      setBusy(false);
+      if (request === query.current) setSearching(false);
     }
   }
 
-  async function cancelSubscription(m: LinkedMember) {
-    const sid = sidRef.current;
-    if (!sid || busy) return;
-    setBusy(true);
-    try {
-      const r = await api.cancelSessionSubscription(sid, m.id);
-      setNotice({
-        error: r?.ok === false,
-        text: r?.ok === false
-          ? tr("links.subscribeFailed", { error: r.error ?? "" })
-          : tr("links.unsubscribed", { title: m.title }),
-      });
-      await refresh();
-    } catch {
-      setNotice({ error: true, text: tr("links.subscribeFailed", { error: "" }) });
-    } finally {
-      setBusy(false);
-    }
+  function confirmSubscribe() {
+    if (!pending) return;
+    void mutate(async () => {
+      const r = await api.subscribeSession(sessionId, pending.id, pending.want);
+      if (!r?.ok) throw new Error(r?.error ?? r?.detail?.error);
+      clearSearch();
+      return r.already_settled
+        ? tr("links.alreadySettled", { title: pending.title, summary: r.result_summary ?? "" })
+        : tr("links.subscribed", { title: pending.title });
+    });
   }
+
+  const hits = results.filter((s) => !rows.some((m) => m.id === s.id && (m.watching || m.readonly || m.state !== "available")));
+  const directions = {
+    watching: [tr("links.watching"), tr("links.cancelWatch"), tr("links.watchImpact")],
+    watching_me: [tr("links.watching_me"), tr("links.endDelivery"), tr("links.deliveryImpact")],
+    assigned: [tr("links.assigned"), tr("links.unlinkOut"), tr("links.assignImpact")],
+    assigned_me: [tr("links.assigned_me"), tr("links.unlinkIn"), tr("links.assignImpact")],
+  };
 
   return (
     <div className="relative shrink-0">
-      <TopBarFuncButton
-        onClick={() => setOpen((o) => !o)}
-        open={open}
-        title={tip}
-        count={subscribed}
-        active={live > 0 ? "var(--st-running)" : undefined}
-      >
+      <TopBarFuncButton onClick={() => setOpen(true)} open={open} title={tr("links.chipTitle")}
+        count={subscribed} active={live ? "var(--st-running)" : undefined}>
         <Rss className="h-4 w-4" />
       </TopBarFuncButton>
-
-      {open && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div
-            role="dialog"
-            aria-label={tr("links.header")}
-            className="absolute right-0 z-50 mt-1.5 w-80 max-w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-card shadow-xl"
-          >
-            <div className="flex items-baseline px-3 py-2 text-xs font-medium text-muted">
-              {tr("links.header")}
-              {live > 0 && (
-                <span className="ml-auto text-[10.5px]" style={{ color: "var(--st-running)" }}>
-                  {tr("links.liveCount", { n: live })}
-                </span>
-              )}
-            </div>
-
-            <div className="max-h-72 overflow-y-auto px-1.5 pb-1.5">
-              {rows.length === 0 && (
-                <div className="px-2 py-3 text-xs text-faint">{tr("links.empty")}</div>
-              )}
+      <dialog ref={dialog} aria-label={tr("links.header")} onClose={() => setOpen(false)}
+        onClick={(e) => { if (e.target === e.currentTarget) dialog.current?.close(); }}
+        className="fixed inset-auto right-2 top-12 m-0 w-[26rem] max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-card p-0 text-xs text-txt shadow-xl backdrop:bg-transparent [&_:focus-visible]:outline [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--accent)]">
+        <div className="flex max-h-[calc(100dvh-4rem)] flex-col whitespace-normal">
+          <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+            <h2 className="font-medium">{tr("links.header")}</h2>
+            <span className="ml-auto text-muted">{rep && tr("links.counts", { total: rows.length, n: subscribed })}</span>
+            <button className="grid h-8 w-8 shrink-0 place-items-center rounded-md hover:bg-card2" aria-label={tr("links.close")} onClick={() => dialog.current?.close()}><X size={16} /></button>
+          </div>
+          {stale && <div role="alert" className="px-3 py-2 text-red">{tr("links.refreshFailed")}</div>}
+          {busy ? <div role="status" className="px-3 py-2">{tr("links.busy")}</div> : notice && (
+            <div role={notice.error ? "alert" : "status"} className={`max-h-20 overflow-auto break-words px-3 py-2 ${notice.error ? "text-red" : "text-txt"}`}>{notice.text}</div>
+          )}
+          <div className="min-h-0 overflow-y-auto overscroll-contain">
+            <div className="divide-y divide-line">
+              {rep && !rows.length && <div className="p-3 text-muted">{tr("links.empty")}</div>}
               {rows.map((m) => {
+                const available = m.state === "available";
+                const missing = m.state === "missing" && m.live_status === "missing";
+                const editable = available && !m.readonly;
                 const active = m.live_status === "working" || m.live_status === "waiting";
-                const watched = m.subscriptions.length > 0;
-                // 第二行:回传方式(或仅派活)· 状态 · 类型;派活与订阅并存时都显示。
-                const lead = watched
-                  ? [modesLabel(m), m.rel === "assigned" ? relLabel("assigned") : ""].filter(Boolean).join(" · ")
-                  : relLabel(m.rel);
+                const canStop = editable && active && (m.watching || m.assigned);
+                const expired = m.stale_watch && !m.watching;
                 return (
-                  <div
-                    key={m.id}
-                    className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-card2 ${m.terminal ? "opacity-50" : ""}`}
-                  >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ background: DOT[m.live_status] ?? "var(--st-skipped)" }}
-                    />
-                    <button onClick={() => openSession(m.id)} className="min-w-0 flex-1 text-left" title={tr("links.open")}>
-                      <div className="truncate text-xs text-txt">{m.title}</div>
-                      <div className="truncate text-[10px] text-faint">
-                        <span style={{ color: watched ? "var(--st-ok)" : undefined }}>{lead}</span>
-                        {` · ${statusLabel(m.live_status)} · ${m.type}`}
-                      </div>
-                    </button>
-                    <span className="shrink-0 text-[10px] text-faint group-hover:hidden group-focus-within:hidden">
-                      {fmtAgo(m.updated)}
-                    </span>
-                    <span className="hidden shrink-0 items-center gap-1 group-hover:flex group-focus-within:flex">
-                      {active && (
-                        <button
-                          onClick={() => void stopMember(m)}
-                          title={tr("links.stopTitle")}
-                          className="rounded border border-red/40 px-1.5 py-px text-[10.5px] text-red hover:bg-red/10"
-                        >
-                          <Square className="h-3 w-3" />
-                        </button>
-                      )}
-                      <button
-                        onClick={() => openSession(m.id)}
-                        title={tr("links.open")}
-                        className="rounded border border-line2 p-1 text-faint hover:text-txt"
-                      >
-                        <ExternalLink className="h-3 w-3" />
+                  <section key={m.id} data-session-id={m.id} className="space-y-1 px-3 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: DOT[m.live_status] }} />
+                      <button disabled={!available} title={tr("links.open")} onClick={() => openSession(m.id)}
+                        className="flex min-h-8 min-w-0 flex-1 items-center gap-1 text-left font-medium enabled:hover:underline">
+                        <span className="truncate">{m.title}</span>{available && <ExternalLink className="shrink-0" size={13} />}
                       </button>
-                      {watched ? (
-                        <button
-                          onClick={() => void cancelSubscription(m)}
-                          disabled={busy}
-                          title={tr("links.cancelSubscriptionTitle")}
-                          className="rounded border border-line2 p-1 text-faint hover:text-txt disabled:opacity-50"
-                        >
-                          <X className="h-3 w-3" />
+                      <span className="text-muted">{available || missing ? statusLabel(m.live_status) : tr("links.unavailable")} {fmtAgo(m.updated)}</span>
+                    </div>
+                    <div className="break-all font-mono text-muted">{m.type} · {m.id} {m.readonly && tr("links.readonly")}</div>
+                    {api.relationDirections.map((key) => {
+                      const stamp = key === "watching" && expired;
+                      if (!m[key] && !stamp) return null;
+                      const [label, action, impact] = stamp
+                        ? [tr("links.stale"), tr("links.clearStamp"), tr("links.stampImpact")]
+                        : directions[key];
+                      const modes = key === "watching" ? m.subscriptions : key === "watching_me" ? m.incoming_subscriptions : [];
+                      return (
+                        <div key={key} className="flex flex-wrap items-center justify-between gap-1 py-0.5">
+                          <div>{label}{modes.length > 0 && <div className="text-muted">{modes.map((s) => modeLabel(s.want)).join(" + ")}</div>}</div>
+                          {available && (!m.readonly || key === "watching_me") && m.actions.includes(key) && (!stamp || m.live_status !== "unknown") && (
+                            <button disabled={busy || stale} className={actionStyle} onClick={() => unlink(m, key, action, impact)}>{action}</button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {missing && !m.readonly && m.actions.includes("orphan") && (
+                      <button disabled={busy || stale} className={actionStyle} onClick={() => unlink(m, "orphan", tr("links.orphan"), tr("links.orphanImpact"))}>{tr("links.orphan")}</button>
+                    )}
+                    {editable && !m.watching && subscribable(m) && (
+                      <button disabled={busy || stale} className={actionStyle} onClick={() => setPending({ id: m.id, title: m.title, type: m.type, want: "digest" })}>{tr("links.subscribe")}</button>
+                    )}
+                    {canStop && (
+                      <div className="flex justify-end border-t border-line pt-1">
+                        <button disabled={busy || stale} onClick={() => stopMember(m)} className="flex min-h-8 items-center gap-1 rounded-md px-2 text-red hover:bg-red/10 disabled:opacity-50">
+                          <Square size={12} />{tr("links.stopTitle")}
                         </button>
-                      ) : (
-                        subscribable(m) && (
-                          <button
-                            onClick={() => setPending({ id: m.id, title: m.title, type: m.type, want: "digest" })}
-                            title={tr("links.subscribe")}
-                            className="rounded border border-line2 px-1.5 py-px text-[10.5px] text-faint hover:text-txt"
-                          >
-                            {tr("links.subscribe")}
-                          </button>
-                        )
-                      )}
-                    </span>
-                  </div>
+                      </div>
+                    )}
+                  </section>
                 );
               })}
-
-              {incoming.length > 0 && (
-                <>
-                  <button
-                    onClick={() => setIncomingOpen((v) => !v)}
-                    aria-expanded={incomingOpen}
-                    className="mt-1 flex w-full items-center border-t border-line px-2 pb-1 pt-2 text-[10.5px] font-medium uppercase tracking-wide text-faint hover:text-txt"
-                  >
-                    {tr("links.incomingHeader")}
-                    <span className="ml-auto normal-case tracking-normal">{incoming.length}</span>
-                  </button>
-                  {incomingOpen &&
-                    incoming.map((m) => (
-                      <button
-                        key={m.id}
-                        onClick={() => openSession(m.id)}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-card2"
-                      >
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ background: DOT[m.live_status] ?? "var(--st-skipped)" }}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs text-muted">{m.title}</div>
-                          <div className="truncate text-[10px] text-faint">
-                            {[relLabel(m.rel), statusLabel(m.live_status), ...m.subscriptions.map((s) => modeLabel(s.want))].join(" · ")}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                </>
-              )}
-            </div>
-
-            {/* 搜索并订阅:输入框常驻,结果在下,关键词随时可改(2026-11-06
-                修复先例:results>0 时不得替换输入框)。选中结果后在本区域
-                内确认回传方式——任务类可选「结束时回传一次」。 */}
-            <div className="border-t border-line px-2.5 py-2">
-              {notice && (
-                <div
-                  role="status"
-                  className={`mb-1.5 px-2 py-1 text-[10.5px] ${notice.error ? "text-red" : "text-txt"}`}
-                >
-                  {notice.text}
-                </div>
-              )}
-              {pending ? (
-                <div className="rounded-lg border border-line2 bg-card2 px-2 py-1.5">
-                  <div className="truncate text-xs text-txt">{pending.title || pending.id.slice(0, 8)}</div>
-                  {TASK_TYPES.has(pending.type ?? "") ? (
-                    <fieldset className="mt-1 flex flex-col gap-0.5">
-                      <legend className="sr-only">{tr("links.modeLegend")}</legend>
-                      {(["digest", "terminal"] as const).map((want) => (
-                        <label key={want} className="flex cursor-pointer items-start gap-1.5 text-[10.5px] text-muted">
-                          <input
-                            type="radio"
-                            name="subscribe-want"
-                            className="mt-0.5 accent-[var(--accent)]"
-                            checked={pending.want === want}
-                            onChange={() => setPending({ ...pending, want })}
-                          />
-                          <span>
-                            {modeLabel(want)}
-                            <span className="block text-faint">
-                              {want === "terminal" ? tr("links.modeTerminalDesc") : tr("links.modeDigestDesc")}
-                            </span>
-                          </span>
-                        </label>
-                      ))}
-                    </fieldset>
-                  ) : (
-                    <div className="mt-0.5 text-[10.5px] text-muted">
-                      {modeLabel("digest")}
-                      <span className="block text-faint">{tr("links.modeDigestDesc")}</span>
-                    </div>
-                  )}
-                  <div className="mt-1 text-[10px] text-faint">{tr("links.confirmHint")}</div>
-                  <div className="mt-1.5 flex justify-end gap-1.5">
-                    <button onClick={() => setPending(null)} className="rounded border border-line2 px-2 py-0.5 text-[10.5px] text-muted hover:text-txt">
-                      {tr("links.cancel")}
-                    </button>
-                    <button
-                      onClick={() => void confirmSubscribe()}
-                      disabled={busy}
-                      className="rounded border border-line2 bg-card px-2 py-0.5 text-[10.5px] text-txt hover:border-[var(--accent)] disabled:opacity-50"
-                    >
-                      {tr("links.confirmSubscribe")}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
-                  <input
-                    value={search}
-                    onChange={(e) => void runSearch(e.target.value)}
-                    placeholder={tr("links.searchPlaceholder")}
-                    aria-label={tr("links.searchPlaceholder")}
-                    className="field w-full py-1 pl-7 pr-6 text-xs"
-                  />
-                  {search && (
-                    <button
-                      aria-label={tr("links.clearAria")}
-                      onClick={clearSearch}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 px-1 text-[11px] text-faint hover:text-txt"
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              )}
-              {!pending && results.length > 0 && (
-                <div className="max-h-40 overflow-y-auto">
-                  {results.map((s) => {
-                    const ok = subscribable(s);
-                    const watched = members.some((m) => m.id === s.id && m.subscriptions.length > 0);
-                    return (
-                      <button
-                        key={s.id}
-                        disabled={!ok}
-                        onClick={() => (watched ? openSession(s.id) : setPending({ id: s.id, title: s.title, type: s.type, want: "digest" }))}
-                        title={ok ? (watched ? tr("links.open") : tr("links.subscribe")) : tr("links.notSubscribable")}
-                        className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-card2 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {watched ? (
-                          <Check className="h-3 w-3 shrink-0 text-faint" />
-                        ) : (
-                          <Search className="h-3 w-3 shrink-0 text-faint" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs text-txt">{s.title || s.id.slice(0, 8)}</div>
-                          <div className="truncate text-[10px] text-faint">
-                            {ok ? (s.type ?? "main") : tr("links.notSubscribable")}
-                            {` · ${s.id.slice(0, 8)}`}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {!pending && search.trim() && results.length === 0 && !searching && (
-                <div className="px-2 py-1 text-[10.5px] text-faint">{tr("links.noHits")}</div>
-              )}
-              {searching && <div className="px-2 py-1 text-[10.5px] text-faint">{tr("links.searching")}</div>}
             </div>
           </div>
-        </>
-      )}
+          <div className="max-h-[45dvh] shrink-0 overflow-y-auto border-t border-line px-3 py-2">
+            {pending ? (
+              <div className="rounded-lg border border-line2 bg-card2 px-2 py-1.5">
+                <div className="break-all text-xs text-txt">{pending.title} · {pending.id}</div>
+                {TASK_TYPES.has(pending.type ?? "") ? (
+                  <fieldset disabled={busy} className="mt-1 flex flex-col gap-0.5">
+                    <legend className="sr-only">{tr("links.modeLegend")}</legend>
+                    {(["digest", "terminal"] as const).map((want) => (
+                      <label key={want} className="flex cursor-pointer items-start gap-1.5 text-xs text-muted">
+                        <input
+                          type="radio"
+                          name="subscribe-want"
+                          className="mt-0.5 accent-[var(--accent)]"
+                          checked={pending.want === want}
+                          onChange={() => setPending({ ...pending, want })}
+                        />
+                        <span>
+                          {modeLabel(want)}
+                          <span className="block text-faint">
+                            {want === "terminal" ? tr("links.modeTerminalDesc") : tr("links.modeDigestDesc")}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
+                ) : (
+                  <div className="mt-0.5 text-xs text-muted">
+                    {modeLabel("digest")}
+                    <span className="block text-faint">{tr("links.modeDigestDesc")}</span>
+                  </div>
+                )}
+                <div className="mt-1 text-xs text-faint">{tr("links.confirmHint")}</div>
+                <div className="mt-1.5 flex justify-end gap-1.5">
+                  <button ref={cancelRef} disabled={busy} onClick={() => setPending(null)} className="rounded border border-line2 px-2 min-h-8 text-xs text-muted hover:text-txt">
+                    {tr("links.cancel")}
+                  </button>
+                  <button
+                    onClick={() => void confirmSubscribe()}
+                    disabled={busy || stale}
+                    className="rounded border border-line2 bg-card px-2 min-h-8 text-xs text-txt hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    {tr("links.confirmSubscribe")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
+                <input
+                  value={search}
+                  onChange={(e) => void runSearch(e.target.value)}
+                  placeholder={tr("links.searchPlaceholder")}
+                  aria-label={tr("links.searchPlaceholder")}
+                  className="field w-full py-1 pl-7 pr-6 text-xs"
+                />
+                {search && (
+                  <button
+                    aria-label={tr("links.clearAria")}
+                    onClick={clearSearch}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 px-1 text-[11px] text-faint hover:text-txt"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )}
+            {!pending && hits.length > 0 && (
+              <div className="max-h-40 overflow-y-auto">
+                {hits.map((s) => {
+                  const ok = subscribable(s);
+                  return (
+                    <button
+                      key={s.id}
+                      disabled={!ok || busy || stale}
+                      onClick={() => setPending({ id: s.id, title: s.title, type: s.type, want: "digest" })}
+                      title={ok ? tr("links.subscribe") : tr("links.notSubscribable")}
+                      className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-card2 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs text-txt">{s.title || s.id}</div>
+                        <div className="break-all text-xs text-muted">
+                          {ok ? (s.type ?? "main") : tr("links.notSubscribable")}
+                          {` · ${s.id}`}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {!pending && search.trim() && hits.length === 0 && !searching && (
+              <div className="px-2 py-1 text-xs text-faint">{tr("links.noHits")}</div>
+            )}
+            {searching && <div className="px-2 py-1 text-xs text-faint">{tr("links.searching")}</div>}
+          </div>
+        </div>
+      </dialog>
     </div>
   );
 }
