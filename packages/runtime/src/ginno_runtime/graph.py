@@ -95,6 +95,7 @@ from .tools.workflow_tools import (
 )
 from .tool_offload import base_dir as offload_base_dir
 from .tool_offload import truncate as offload_truncate
+from .tools import read_snapshot
 from .truncation import truncate_tool_content
 from .world_state import SessionCtx, WorldState, context_settings
 
@@ -605,6 +606,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         history = strip_tool_code_markers(history)
         # Tell the model that these arrived mid-turn (copy-only; see the helper).
         history = _wrap_steered_for_model(history)
+        history = read_snapshot.for_model(history, thread_id)
         # Classifier tool-selection narrowed the set below the stable system
         # prompt's declaration — the per-turn truth rides on the tail message
         # (copy-only) so the stable layer stays byte-identical for the cache.
@@ -1300,12 +1302,18 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
                 # output before the cut so the model can page it back. bash already
                 # spills its own middle and keeps its existing contract.
                 name = getattr(m, "name", None)
-                if (offload_dir is not None and name != "bash" and isinstance(raw, str)
+                artifact = {"ginno_mcp_app": app} if (app := message_app_result(m)) else {}
+                if isinstance(m.artifact, read_snapshot.Receipt) and name in read_snapshot.TOOLS:
+                    # Snapshot bodies are request-only. Never spill to disk, truncate
+                    # a patch, or persist a second copy in checkpoint messages.
+                    content, info = read_snapshot.persist(m, _relay_sid, max_chars, state.get("messages", []))
+                    if info:
+                        artifact["ginno_snapshot"] = info
+                elif (offload_dir is not None and name != "bash" and isinstance(raw, str)
                         and context_settings().get("tool_output_offload") == "spill"):
                     content = offload_truncate(raw, max_chars, base_dir=offload_dir, label=name or "tool")
                 else:
                     content = truncate_tool_content(raw, max_chars)
-                artifact = {"ginno_mcp_app": app} if (app := message_app_result(m)) else {}
                 # Promote only a local typed receipt. Text, images and MCP dictionaries are untrusted.
                 if isinstance(m.artifact, ActionEvidence):
                     artifact["ginno_action"] = m.artifact.public()

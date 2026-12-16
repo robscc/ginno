@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -13,7 +14,7 @@ function serviceWorker(runTool, { sendMessage = async () => {} } = {}) {
   const event = { addListener() {} };
   let debuggerAttaches = 0;
   const context = createContext({
-    console, clearTimeout() {}, setTimeout: () => 1, runTool,
+    console, crypto: webcrypto, TextEncoder, clearTimeout() {}, setTimeout: () => 1, runTool,
     chrome: {
       storage: { local: { get: async () => ({}), set: async () => {} } },
       runtime: { onMessage: event, onInstalled: event, onStartup: event },
@@ -158,4 +159,29 @@ test("a pending page indicator acknowledgement does not hold the queue", async (
   await setImmediate();
   assert.deepEqual(notifications, ["SHOW_BORDER", "SHOW_BORDER"]);
   assert.deepEqual(worker.messages.map(({ id }) => id), [1, 2]);
+});
+
+test("page snapshots bind both sides of the read to one document without exporting the URL", async () => {
+  const worker = serviceWorker();
+  worker.evaluate(`
+    globalThis.loader = "a";
+    globalThis.calls = [];
+    cdp = async (_, method) => {
+      calls.push(method);
+      return { frameTree: { frame: { loaderId: loader, url: "https://example.test/?private" } } };
+    };
+    evalBridge = async () => ({ tree: "[ref_1] button", truncated: false });
+  `);
+  const read = () => worker.evaluate("readPage(11, {snapshot: true})");
+  const legacy = await worker.evaluate("readPage(11, {})");
+  assert.deepEqual({ ...legacy }, { type: "text", text: "[ref_1] button" });
+  assert.equal(worker.evaluate("calls.length"), 0);
+  const first = await read();
+  assert.match(first.pageKey, /^[0-9a-f]{64}$/);
+  assert.equal(first.truncated, false);
+  assert.deepEqual([...worker.evaluate("calls")], ["Page.getFrameTree", "Page.getFrameTree"]);
+  worker.evaluate('loader = "b"');
+  assert.notEqual((await read()).pageKey, first.pageKey);
+  worker.evaluate('evalBridge = async () => { loader = "c"; return {tree: "changed"}; }');
+  await assert.rejects(read(), /Page changed/);
 });
