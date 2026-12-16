@@ -834,3 +834,48 @@ class TestInboundPermissionSurface:
         """放行面扩大 ≠ bypass_permissions（#7 fail-closed 不变）。"""
         self._allow("full")
         assert _read_perms()["bypass_permissions"] is False
+
+
+@pytest.mark.parametrize("change", ["unchanged", "policy", "target"])
+def test_parked_write_rechecks_scope_across_workers(tmp_path, change):
+    """Use two real worker processes. Only the unchanged approval may write."""
+    import subprocess
+
+    target = tmp_path / "ws" / "approved.txt"
+    scripts = tmp_path / "scripts.json"
+    scripts.write_text(json.dumps([
+        {"content": "", "tool_calls": [{"name": "write_file", "args": {
+            "path": str(target), "content": "approved",
+        }}]},
+        {"content": "ok"},
+    ]), encoding="utf-8")
+    policy = _policy(tmp_path, trust="normal", caps=["L0", "L1", "L2", "L3"])
+
+    def worker(step, **extra):
+        output = tmp_path / f"{step}.json"
+        job = dict(instruction=step, context_id="approval", peer_name="fixture",
+                   policy=policy, result_path=str(output), **extra)
+        subprocess.run(
+            [sys.executable, "-c", inbound_exec._WORKER_BOOT],
+            input=json.dumps(job), text=True, check=True, timeout=45,
+            env={**os.environ, "HOME": str(tmp_path), "GINNO_FAKE_LLM": "1",
+                 "GINNO_FAKE_LLM_SCRIPTS": str(scripts)},
+        )
+        return json.loads(output.read_text())
+
+    first = worker("write")
+    assert first["state"] == "input-required" and not target.exists()
+    scripts.write_text(json.dumps([{"content": "done"}]), encoding="utf-8")
+    if change == "policy":
+        policy["trust"] = "readonly"
+    if change == "target":
+        target.write_text("external")
+    second = worker("approve", session_id=first["session_id"], resume_value={"decision": "allow"})
+    assert second["session_id"] == first["session_id"]
+    if change == "unchanged":
+        assert second["state"] == "completed"
+        assert target.read_text() == "approved"
+    elif change == "policy":
+        assert not target.exists()
+    else:
+        assert target.read_text() == "external"
