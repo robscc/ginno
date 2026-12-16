@@ -33,6 +33,8 @@ class Clock:
 
 @pytest.fixture
 def clock(monkeypatch):
+    monkeypatch.setattr(bt, "guarded", lambda frame, args, send: send())
+    monkeypatch.setattr(bt, "authorize", AsyncMock(return_value=SimpleNamespace(before_send=None)))
     clock = Clock()
     for backend in activity.tracks:
         monkeypatch.setitem(

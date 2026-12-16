@@ -23,6 +23,7 @@ SIGNALS = {
     "closed",
     "moved",
     "takeover",
+    "navigation",
 }
 _pending: dict[str, dict] = {}
 
@@ -55,6 +56,8 @@ class Observation:
 
 @dataclass
 class WindowTab:
+    document: tuple = ()
+    resources: tuple = ()
     window: int | None = None
     revision: int = 0
     last_input: float = float("-inf")
@@ -113,8 +116,11 @@ class Activity:
 
     def invalidate(self, tab, kind, *, actor=None):
         state = self.tabs[tab]
+        from ..tools.read_snapshot import forget_page
+
         state.revision += 1
         for session, obs in state.sessions.items():
+            forget_page(session, tab)
             if session == actor:
                 continue
             obs.stale, obs.coordinates, obs.refs = True, False, set()
@@ -348,5 +354,9 @@ async def run(backend, owner, name, args, mutation, dispatch):
     if mutation and session and isinstance(result, tuple) and result[1].dispatched is None:
         track.invalidate(tab, "uncertain")
     else:
-        track.finish(ticket, name, args, result, mutation)
+        from ..tools.read_snapshot import Page
+        if isinstance(result, Page) and (state.revision != ticket.revision or state.held):
+            return None
+        observed = result.text if isinstance(result, Page) and result.truncated is False else result
+        track.finish(ticket, name, args, observed, mutation)
     return result

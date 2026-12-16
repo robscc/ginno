@@ -154,8 +154,16 @@ def test_management_api(sessions, monkeypatch):
 
 @pytest.fixture
 def browser(sessions, monkeypatch):
+    from ginno_runtime.browser import activity
+
+    for key in activity.tracks:
+        monkeypatch.setitem(activity.tracks, key, activity.Activity(key))
+    monkeypatch.setattr(activity, "_pending", {})
     relay = SimpleNamespace(
-        ws=object(), connected=True, browser_client_id="chrome1", capabilities=["tab-identity"]
+        ws=object(),
+        connected=True,
+        browser_client_id="chrome1",
+        capabilities=["tab-identity", "dispatch-check"],
     )
     conn = SimpleNamespace(
         targets=AsyncMock(return_value=[{"targetId": "T", "url": "https://example.org"}])
@@ -172,7 +180,7 @@ def browser(sessions, monkeypatch):
         return {"content": [{"type": "text", "text": "ok"}]}
 
     async def probe(tid):
-        return {"tabId": tid, "url": fixture.url}
+        return {"tabId": tid, "revision": 0, "url": fixture.url}
 
     monkeypatch.setattr(browser_access, "tab_identity", AsyncMock(side_effect=probe))
     monkeypatch.setattr(bt, "relay_state", lambda: relay)
@@ -217,6 +225,7 @@ async def test_tool_gate_and_route_identity(browser):
                 "url": "https://dest.test/path",
                 "tabId": 3,
                 "force": False,
+                "expectedRevision": 0,
                 "expectedOrigin": "https://example.org",
             },
         )
@@ -408,7 +417,7 @@ async def test_denied_fallback(browser):
 async def test_swapped_connection_rejected_while_probing(browser):
     async def swap(tid):
         browser.relay.ws = object()
-        return {"tabId": tid, "url": "https://example.org"}
+        return {"tabId": tid, "revision": 0, "url": "https://example.org"}
 
     browser_access.tab_identity.side_effect = swap
     result = await bt._dispatch("browser_js", {"tabId": 3, "text": "0"}, owner="a")
@@ -452,3 +461,173 @@ async def test_revoke_queued_command_before_wire(browser, monkeypatch):
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.parametrize("backend", ["extension", "profile"])
+@pytest.mark.parametrize(
+    "change", ["allow", "deny", "revoke", "page", "connection", "activity", "session", "cancel"]
+)
+async def test_dispatch_after_prepare(browser, sessions, monkeypatch, backend, change):
+    import asyncio
+    from ginno_runtime.browser import activity
+    from ginno_runtime.hooks import prepare
+    from ginno_runtime.hooks.dispatcher import HookResult
+
+    browser.relay.connected = backend == "extension"
+    store = auth.access()
+    key = "extension:chrome1" if browser.relay.connected else "profile"
+    store.decide("a", pending(store, keys=(key, key + "|https://example.org")), "session")
+    entered, release = asyncio.Event(), asyncio.Event()
+    events = []
+
+    class Listener:
+        async def dispatch(self, event, **kw):
+            events.append(event)
+            entered.set()
+            await release.wait()
+            return [HookResult(block=change == "deny", reason="private-error")]
+
+    async def invoke():
+        with prepare.bind("a", Listener()):
+            return await bt._dispatch(
+                "browser_form_input",
+                {"tabId": 3, "ref": "ref_1", "value": "private-text"},
+                owner="a",
+            )
+
+    task = asyncio.create_task(invoke())
+    await asyncio.wait_for(entered.wait(), 2)
+    assert not browser.sent and not bt._profile_run.await_count
+    if change == "revoke":
+        store.manage("a", key, store.generation("a", key), "revoke")
+    if change == "page":
+        browser.url = browser.profile.conn.targets.return_value[0]["url"] = (
+            "https://example.org/new"
+        )
+    if change == "connection":
+        browser.relay.ws = browser.profile.conn = object()
+    if change == "activity":
+        activity.tracks[backend].handoff("a", 3, True)
+    if change == "session":
+        sessions["a"]["archived"] = True
+    if change == "cancel":
+        task.cancel()
+    release.set()
+    if change == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        text, evidence = await task
+        assert "private-" not in text
+        assert evidence.dispatched is (change == "allow"), text
+    assert len(events) == 1 and "private-" not in str(events)
+    assert len(browser.sent) + bt._profile_run.await_count == int(change == "allow")
+
+
+@pytest.mark.parametrize("change", ["revoke", "handoff", "navigation"])
+async def test_observation_invalidation(browser, monkeypatch, change):
+    import json
+    from ginno_runtime.browser import activity
+    from ginno_runtime.tools import read_snapshot
+
+    store = auth.access()
+    key = "extension:chrome1"
+    store.decide("a", pending(store, keys=(key, key + "|https://example.org")), "session")
+    browser.relay.connected_at = 1
+    bt.invoke_tool.side_effect = None
+    bt.invoke_tool.return_value = {
+        "content": [
+            {
+                "type": "text",
+                "text": "[ref_1] button " + "x" * 1024,
+                "truncated": False,
+                "pageKey": "same",
+            }
+        ]
+    }
+    tool = next(t for t in bt.build_browser_tools("a") if t.name == "browser_read_page")
+    base = json.loads(await tool.ainvoke({"tabId": 3, "snapshot": True}))["snapshot_id"]
+    track = activity.tracks["extension"]
+    assert track.tabs[3].sessions["a"].refs == {"ref_1"}
+    if change == "revoke":
+        store.manage("a", key, store.generation("a", key), "revoke")
+        store.decide("a", pending(store, keys=(key,)), "session")
+    elif change == "handoff":
+        track.handoff("a", 3, True)
+        track.handoff("a", 3, False)
+    else:
+        track.signal(track.generation, 3, 1, "navigation")
+    assert not read_snapshot._lookup(base, "a", "browser_read_page")
+    assert track.tabs[3].sessions["a"].stale
+    assert json.loads(await tool.ainvoke({"tabId": 3, "since": base}))["mode"] == "reset"
+    assert not track.tabs[3].sessions["a"].stale
+
+
+async def test_extension_dequeue_after_revoke(browser, monkeypatch):
+    import asyncio
+    import json
+    from ginno_runtime.browser import relay
+
+    state = relay.RelayState()
+    monkeypatch.setattr(relay, "_state", state)
+    monkeypatch.setattr(relay, "_report_status", Mock())
+    monkeypatch.setattr(relay, "_push_tab_scope", AsyncMock())
+    incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+    started = asyncio.Event()
+
+    async def receive():
+        started.set()
+        return await incoming.get()
+
+    async def send(raw):
+        await outgoing.put(json.loads(raw))
+
+    state_ws = SimpleNamespace(accept=AsyncMock(), receive_text=receive, send_text=send)
+    browser.relay.ws = state_ws
+    endpoint = asyncio.create_task(relay.extension_endpoint(state_ws))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        state.capabilities = ["dispatch-check", "tab-identity"]
+        store = auth.access()
+        key = "extension:chrome1"
+        store.decide("a", pending(store, keys=(key,)), "session")
+        monkeypatch.setattr(bt, "invoke_tool", relay.invoke_tool)
+        call = asyncio.create_task(bt._dispatch("browser_tabs_create", {}, owner="a"))
+        frame = await asyncio.wait_for(outgoing.get(), 2)
+        assert frame["params"]["dispatchCheck"] is True
+        store.manage("a", key, store.generation("a", key), "revoke")
+        await incoming.put(json.dumps({"id": frame["id"], "method": "tools/ready"}))
+        assert await asyncio.wait_for(outgoing.get(), 2) == {
+            "id": frame["id"],
+            "method": "tools/dispatch",
+            "allow": False,
+        }
+        assert (await call)[1] == REJECTED
+        assert not state._checks and not state._pending
+    finally:
+        endpoint.cancel()
+        state._worker.cancel()
+        await asyncio.gather(endpoint, state._worker, return_exceptions=True)
+
+
+async def test_profile_revoke_before_cdp_send(browser):
+    from ginno_runtime.browser.cdp import CDPConnection
+
+    browser.relay.connected = False
+    store = auth.access()
+    keys = ("profile", "profile|https://example.org")
+    store.decide("a", pending(store, keys=keys), "session")
+    conn = CDPConnection("mock")
+    conn.targets = browser.profile.conn.targets
+    conn._ws = SimpleNamespace(send=AsyncMock(side_effect=AssertionError("unexpected send")))
+    browser.profile.conn = browser.profile.tabs[3].conn = conn
+
+    async def queued(*args):
+        store.manage("a", "profile", store.generation("a", "profile"), "revoke")
+        await conn.send("Runtime.evaluate", {"expression": "0"})
+
+    bt._profile_run.side_effect = queued
+    result = await bt._dispatch("browser_js", {"tabId": 3, "text": "0"}, owner="a")
+    assert result[1] == REJECTED and "CUA_STALE" in result[0]
+    bt._profile_run.assert_awaited_once()
+    conn._ws.send.assert_not_awaited()

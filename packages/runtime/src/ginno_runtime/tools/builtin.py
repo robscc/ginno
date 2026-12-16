@@ -624,6 +624,8 @@ def _build_file_tools(
             value = value.rstrip("\n") + note
         return NativeToolResult(value, body + note + _observe(p), data_partial=partial, next_offset=next_offset)
 
+    from ..hooks import prepare
+
     def write_failure(message: str, evidence: ActionEvidence = REJECTED) -> NativeToolResult:
         return NativeToolResult(None, message, error=message, uncertain=evidence is UNKNOWN, evidence=evidence)
 
@@ -653,10 +655,15 @@ def _build_file_tools(
             check_native_guard()
             diff = _native_write_diff(p, path, content) if native_execution.get() is not None else None
             try:
+                check = prepare.local('write_file', base_dir, path, target=p, guard=dispatch_guard)
+                check_native_guard()
                 _baseline_snapshot(p, session_id)
                 check_native_guard()
+                check()
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _atomic_write_text(p, content)
+            except prepare.Veto as exc:
+                return write_failure(str(exc))
             except OSError as e:
                 return write_failure(f"[error] cannot write {p}: {type(e).__name__}: {e}", UNKNOWN)
             evidence = _verify_write(p, content)
@@ -698,9 +705,13 @@ def _build_file_tools(
             if text.find(old, idx + len(old)) != -1:
                 return "[error] multiple matches", REJECTED
             try:
+                check = prepare.local('edit_file', base_dir, path, target=p, guard=dispatch_guard)
                 _baseline_snapshot(p, session_id)
                 updated = text[:idx] + new + text[idx + len(old):]
+                check()
                 _atomic_write_text(p, updated)
+            except prepare.Veto as exc:
+                return str(exc), REJECTED
             except (OSError, UnicodeError) as e:
                 return f"[error] cannot write {path}: {type(e).__name__}: {e}", UNKNOWN
             evidence = _verify_write(p, updated)

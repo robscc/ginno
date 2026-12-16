@@ -42,7 +42,7 @@ function serviceWorker(runTool, { sendMessage = async () => {} } = {}) {
     evaluate("onFrame(frameText, connection)");
   };
   return {
-    messages, connect, evaluate, debuggerAttaches: () => debuggerAttaches,
+    messages, connect, evaluate, frame, debuggerAttaches: () => debuggerAttaches,
     call: (id, tool = "browser_navigate") => frame({ id, method: "tools/invoke", params: { tool, arguments: { id } } }),
     cancel: (id) => frame({ method: "tools/cancel", params: { id } }),
   };
@@ -184,4 +184,32 @@ test("page snapshots bind both sides of the read to one document without exporti
   assert.notEqual((await read()).pageKey, first.pageKey);
   worker.evaluate('evalBridge = async () => { loader = "c"; return {tree: "changed"}; }');
   await assert.rejects(read(), /Page changed/);
+});
+
+test("dispatch is authorized once at dequeue, with no replay on cancellation or veto", async () => {
+  const calls = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const w = serviceWorker(async (_tool, args) => {
+    if (args.id === 0) await held;
+    else calls.push(args.id);
+    return [];
+  });
+  w.frame({id: 0, method: "tools/invoke", params: {tool: "browser_js", dispatchCheck: true, arguments: {id: 0}}});
+  for (const id of [1, 2, 3]) {
+    w.frame({id, method: "tools/invoke", params: {tool: "browser_js", dispatchCheck: true, arguments: {id}}});
+  }
+  assert.deepEqual(w.messages, []);
+  release();
+  await setImmediate();
+  assert.deepEqual(w.messages.filter(m => m.method === "tools/ready").map(m => m.id), [1]);
+  w.frame({id: 2, method: "tools/dispatch", allow: true});
+  w.frame({id: 1, method: "tools/dispatch", allow: false});
+  await setImmediate();
+  assert.deepEqual(calls, []);
+  w.cancel(2);
+  await setImmediate();
+  for (let i = 0; i < 2; ++i) w.frame({id: 3, method: "tools/dispatch", allow: true});
+  await setImmediate();
+  assert.deepEqual(calls, [3]);
 });

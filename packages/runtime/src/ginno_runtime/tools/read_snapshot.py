@@ -78,6 +78,13 @@ def _schedule():
         _timer.start()
 
 
+def forget_page(session, tab):
+    with _lock:
+        for key, entry in list(_cache.items()):
+            if entry.tool == 'browser_read_page' and entry.session == session and entry.cursor == (tab,):
+                del _cache[key]
+
+
 def _lookup(key, session, tool):
     if not isinstance(key, str) or not _ID.fullmatch(key):
         return None
@@ -181,7 +188,7 @@ def page(session, args, result, since):
     if not isinstance(result, Page) or result.truncated is not False:
         return NARROW, None
     try:
-        return _reply(session, "browser_read_page", [args, result.identity], result.text, since)
+        return _reply(session, "browser_read_page", [args, result.identity], result.text, since, cursor=(args.get("tabId"),))
     except (ValueError, TypeError):
         return NARROW, None
 

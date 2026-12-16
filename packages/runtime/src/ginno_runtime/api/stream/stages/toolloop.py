@@ -165,7 +165,7 @@ async def handle_updates(ctx: StreamTurnCtx, payload) -> None:
             await _updates_agent(ctx, delta)
         elif node_name in ("tools", "code_mode_batch"):
             await _updates_tools(ctx, delta)
-        elif node_name == "permission":
+        elif node_name in ("permission", "permission_wait"):
             await _updates_permission(ctx, delta)
         elif node_name == "__interrupt__":
             await handle_interrupt(ctx, delta)

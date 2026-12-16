@@ -22,6 +22,7 @@ from typing import Any
 
 from langchain_core.tools import tool
 
+from ..browser.dispatch import active, guarded
 from ..browser.access import authorize, origin
 from ..browser import activity, owned_tabs
 from ..browser.cdp import CDPError
@@ -148,9 +149,10 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
     backend_name = "extension" if reg_state.connected else "profile"
     if tool_name == "browser_tabs_close":
         frame = await authorize(owner, tool_name, args, backend_name)
+        owned_tabs.require_owned(owner, f"{backend_name}:{tid}")
         async def close():
             return await owned_tabs.close_owned(owner, f"{backend_name}:{tid}"), DISPATCHED
-        return await activity.run(backend_name, owner, tool_name, args, True, close)
+        return await activity.run(backend_name, owner, tool_name, args, True, partial(guarded, frame, args, close))
     if reg_state.connected:
         owned_tabs.check(f"extension:{tid}")
 
@@ -160,7 +162,7 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
             ws = reg_state.ws
             _stop_requested = False
             command = {**args, "text": single_run_js(args["text"])} if tool_name == "browser_js" else args
-            res = await invoke_tool(tool_name, command, slow=slow, before_send=frame.before_send)
+            res = await invoke_tool(tool_name, command, slow=slow, before_send=active.get() or frame.before_send)
             if tool_name == "browser_read_page" and args.get("snapshot"):
                 from .read_snapshot import Page
 
@@ -185,7 +187,8 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
                 owned_tabs.created(owner, content, relay=reg_state, ws=ws, invoke=invoke_tool)
             return content, DISPATCHED.with_foreground(res)
         try:
-            return await activity.run("extension", owner, tool_name, args, mutation, extension)
+            return await activity.run("extension", owner, tool_name, args, mutation,
+                                      partial(guarded, frame, args, extension) if mutation else extension)
         except RelayRejected:
             raise
         except RelayError as e:
@@ -196,7 +199,8 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
         raise RelayRejected(_fallback_note(cfg))
     try:
         args.pop("expectedOrigin", None)
-        await authorize(owner, tool_name, args, "profile")
+        args.pop("expectedRevision", None)
+        frame = await authorize(owner, tool_name, args, "profile")
         if tool_name == "browser_navigate" and args.get("url") not in ("back", "forward"):
             _normalize_url((args.get("url") or "").strip())
     except (CDPError, ValueError, OSError) as exc:
@@ -215,10 +219,11 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
     backend = get_profile_backend()
     backend.cfg = cfg
     try:
-        if tid is not None and hasattr(backend, "ensure_running"):
+        if not mutation and tid is not None and hasattr(backend, "ensure_running"):
             await backend.ensure_running()
+        run = partial(_profile_run, backend, tool_name, args)
         out = await activity.run("profile", owner, tool_name, args, mutation,
-                                 partial(_profile_run, backend, tool_name, args))
+                                 partial(guarded, frame, args, run) if mutation else run)
         if tool_name == "browser_tabs_create":
             owned_tabs.created(owner, out, profile=backend)
     except RelayRejected:
@@ -652,12 +657,14 @@ def build_browser_tools(session_id: str | None = None,
                 request = {**args, "snapshot": True, "max_chars": min(max_chars or 50000, read_snapshot.MAX_RESULT)}
                 result = await dispatch("browser_read_page", request)
                 return read_snapshot.page(session_id, args, result, None if snapshot else since)
+            except RelayRejected as exc:
+                return _err("browser_read_page", exc), None
             except Exception:
                 return "[error] Page snapshot failed. Retry or omit snapshot and since.", None
             finally:
                 read_snapshot.slots.release()
         try:
-            return await dispatch("browser_read_page", args)
+            return await dispatch("browser_read_page", args), None
         except (CDPError, RelayError) as e:
             return _err("browser_read_page", e), None
 
@@ -835,8 +842,11 @@ def build_browser_tools(session_id: str | None = None,
             return _err("browser_handoff", RelayError("Takeover already pending"))
         try:
             backend_name = "extension" if relay_state().connected else "profile"
-            await authorize(session_id, "browser_handoff", {"tabId": tabId}, backend_name)
-            owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
+            args = {"tabId": tabId}
+            frame = await authorize(session_id, "browser_handoff", args, backend_name)
+            async def transfer():
+                owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
+            await guarded(frame, args, transfer)
         except RelayError as e:
             return _err("browser_handoff", e)
         track = activity.tracks[backend_name]

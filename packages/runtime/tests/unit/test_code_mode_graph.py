@@ -552,3 +552,81 @@ async def test_native_json_schemas_built_once_for_repeated_reads(tmp_path, monke
     assert sorted(reads) == sorted(contract.INNER_RETURNS)
     [full_hash] = full_scope_hashes
     assert state["messages"][1].additional_kwargs[contract.AUTH_KEY]["scopeHash"] == full_hash
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_prepare_once_after_policy_vetoes_real_write(tmp_path, native):
+    from ginno_runtime.hooks.dispatcher import HookResult
+
+    seen = []
+
+    class Hooks:
+        async def dispatch(self, event, matcher=None, *, plugin_hooks=True):
+            seen.append((event.name, matcher))
+            return [HookResult(block=event.name == "Prepare")]
+
+    if native:
+        require_monty()
+        tc = call("repl", "outer", code='tool("write_file", {"path":"f","content":"hidden"})')
+    else:
+        tc = call("write_file", "outer", path="f", content="hidden")
+    provider = Provider(AIMessage(content="", tool_calls=[tc]), AIMessage(content="done"))
+    graph, cfg, initial, workspace = make_graph(
+        tmp_path, provider, enabled=native, hook_dispatcher=Hooks()
+    )
+    out = await graph.ainvoke(initial, cfg)
+    assert not (workspace / "f").exists()
+    assert [evt for evt, name in seen if name == "write_file"] == ["PreToolUse", "Prepare"]
+    [parent] = results(out["messages"])
+    assert "PREPARE_DENIED" in parent.content
+    if not native:
+        assert parent.artifact["ginno_action"] == {
+            "code": "REJECTED",
+            "dispatched": False,
+            "verified": None,
+        }
+
+
+async def test_ordinary_approval_does_not_follow_retargeted_path(tmp_path):
+    settings_store.update(lambda s: {**s, "bypass_permissions": False, "permissions": {}})
+    tc = call("write_file", "outer", path="link", content="hidden")
+    provider = Provider(AIMessage(content="", tool_calls=[tc]), AIMessage(content="done"))
+    graph, cfg, initial, workspace = make_graph(tmp_path, provider, enabled=False)
+    link = workspace / "link"
+    link.symlink_to("first")
+    out = await graph.ainvoke(initial, cfg)
+    assert out["__interrupt__"]
+    link.unlink()
+    link.symlink_to("second")
+    out = await graph.ainvoke(Command(resume={"decision": "allow"}), cfg)
+    assert not (workspace / "second").exists()
+    assert "PREPARE_STALE" in results(out["messages"])[0].content
+
+
+async def test_human_wait_precedes_single_automatic_prepare(tmp_path):
+    import asyncio
+    import time
+    from ginno_runtime.hooks import prepare
+
+    seen = []
+
+    class Hooks:
+        async def dispatch(self, event, **kwargs):
+            seen.append(event.name)
+            return []
+
+    settings_store.update(lambda s: {**s, "bypass_permissions": False, "permissions": {}})
+    tc = call("write_file", "outer", path="f", content="ok")
+    provider = Provider(AIMessage(content="", tool_calls=[tc]), AIMessage(content="done"))
+    graph, cfg, initial, workspace = make_graph(
+        tmp_path, provider, enabled=False, hook_dispatcher=Hooks()
+    )
+    out = await graph.ainvoke(initial, cfg)
+    assert out["__interrupt__"] and seen == ["PreToolUse"]
+    start = time.monotonic()
+    await asyncio.sleep(prepare.LIMIT + 0.05)
+    print("human approval seconds", time.monotonic() - start)
+    assert not (workspace / "f").exists() and seen == ["PreToolUse"]
+    await graph.ainvoke(Command(resume={"decision": "allow"}), cfg)
+    assert seen == ["PreToolUse", "Prepare"]
+    assert (workspace / "f").read_text() == "ok"

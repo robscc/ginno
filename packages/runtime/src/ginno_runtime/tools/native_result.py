@@ -94,21 +94,24 @@ class _NativeTool(StructuredTool):
 def native_tool(implementation: Callable[..., NativeToolResult]) -> StructuredTool:
     """Register one implementation and project its legacy display through LangChain."""
     is_write = implementation.__name__ == "write_file"
+    is_shell = implementation.__name__ == "bash"
 
     @wraps(implementation)
-    def display(*args: Any, **kwargs: Any) -> str | tuple[str, ActionEvidence]:
+    def display(*args: Any, **kwargs: Any) -> str | tuple[str, ActionEvidence | None]:
         # An ordinary nested invocation must not inherit another tool's native budget.
         token = native_execution.set(None)
         try:
             result = implementation(*args, **kwargs)
             if is_write:
                 return result.display, result.evidence or UNKNOWN
+            if is_shell:
+                return result.display, result.evidence
             return result.display
         finally:
             native_execution.reset(token)
 
     registered = _NativeTool.from_function(
-        display, response_format="content_and_artifact" if is_write else "content"
+        display, response_format="content_and_artifact" if is_write or is_shell else "content"
     )
     registered._implementation = implementation
     return registered

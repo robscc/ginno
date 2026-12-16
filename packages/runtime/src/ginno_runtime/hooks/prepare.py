@@ -1,0 +1,266 @@
+"""One cancellable Prepare per physical attempt. No tool arguments cross the hook boundary."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import logging
+import secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+
+from .. import paths
+from ..code_mode.contract import fingerprint, path_identity
+from .dispatcher import HookDispatcher, HookEvent
+
+LIMIT = 2.0
+log = logging.getLogger("ginno.prepare")
+
+
+class Veto(Exception):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(
+            f"[error] {code} 未派发。请检查 Prepare 钩子、权限和目标，重新观测后确认，禁止自动重放。"
+        )
+
+
+def version(path):
+    try:
+        s = path.stat()
+        return s.st_dev, s.st_ino, s.st_ctime_ns
+    except FileNotFoundError:
+        return None
+
+
+def authority(sid, hooks):
+    from .. import context_folders, server_shared, session_meta
+
+    hooks = getattr(hooks, "underlying", hooks)
+    live = server_shared._SESSIONS.get(sid)
+    found = session_meta._find_meta(sid) if sid else None
+    meta, slug = found or ({}, None)
+    keys = (
+        "workspace",
+        "primary_path",
+        "context_dirs",
+        "context_folders",
+        "primary_folder",
+        "exec_mount",
+        "readonly",
+        "read_only",
+        "archived",
+        "parent_session_id",
+        "agent_id",
+        "type",
+    )
+    return fingerprint(
+        (
+            sid,
+            slug,
+            id(live),
+            [{k: row.get(k) for k in keys} for row in (meta, live or {})],
+            version(paths.settings_path()),
+            version(context_folders.folders_path()),
+            getattr(hooks, "settings", None),
+            getattr(hooks, "_plugin_hooks", None),
+        )
+    )
+
+
+@dataclass
+class Attempt:
+    sid: str
+    hooks: object
+    plugins: bool
+    task: asyncio.Task
+    stamp: str
+    expected: str | None = None
+    used: bool = False
+
+    def check(self):
+        if self.task.done() or self.task.cancelling():
+            raise Veto("PREPARE_CANCELLED")
+        if self.stamp != authority(self.sid, self.hooks):
+            raise Veto("PREPARE_STALE")
+
+
+_current: ContextVar[Attempt | None] = ContextVar("physical_attempt", default=None)
+
+
+@contextmanager
+def bind(sid, hooks, plugins=True, stamp=None, expected=None):
+    hooks = getattr(hooks, "underlying", hooks)
+    attempt = Attempt(
+        sid, hooks, plugins, asyncio.current_task(), stamp or authority(sid, hooks), expected
+    )
+    token = _current.set(attempt)
+    try:
+        yield attempt
+    finally:
+        _current.reset(token)
+
+
+def current():
+    return _current.get()
+
+
+def configured(attempt, name):
+    if not attempt or not attempt.hooks:
+        return False
+    hooks = attempt.hooks
+    return not isinstance(hooks, HookDispatcher) or bool(
+        hooks._hooks_for("Prepare", name, include_plugin=attempt.plugins)
+    )
+
+
+async def run(name, backend):
+    attempt = current()
+    if not attempt:
+        return False
+    attempt.check()
+    if attempt.used:
+        raise Veto("PREPARE_REPLAY")
+    attempt.used = True
+    op = None
+    try:
+        if not configured(attempt, name):
+            return False
+        op = secrets.token_hex(12)
+        event = HookEvent("Prepare", {"tool": name, "backend": backend, "operation_id": op})
+        log.info("prepare operation=%s tool=%s backend=%s", op, name, backend)
+        job = asyncio.create_task(
+            attempt.hooks.dispatch(event, matcher=name, plugin_hooks=attempt.plugins)
+        )
+
+        def stop_listener(_):
+            job.cancel()
+
+        attempt.task.add_done_callback(stop_listener)
+        try:
+            done, _ = await asyncio.wait({job}, timeout=LIMIT)
+            if not done:
+                raise Veto("PREPARE_TIMEOUT")
+            if job.cancelled():
+                raise Veto("PREPARE_CANCELLED")
+            if any(r.block for r in job.result()):
+                raise Veto("PREPARE_DENIED")
+        finally:
+            attempt.task.remove_done_callback(stop_listener)
+            if not job.done():
+                job.cancel()
+                job.add_done_callback(lambda j: None if j.cancelled() else j.exception())
+        attempt.check()
+        log.info("prepare_allowed operation=%s", op)
+        return True
+    except Veto as exc:
+        log.info("prepare_blocked operation=%s code=%s", op, exc.code)
+        raise
+    except asyncio.CancelledError:
+        log.info("prepare_blocked operation=%s code=PREPARE_CANCELLED", op)
+        raise
+    except Exception:
+        log.info("prepare_blocked operation=%s code=PREPARE_ERROR", op)
+        raise Veto("PREPARE_ERROR") from None
+
+
+def local(name, base: Path, requested=".", *, target=None, guard=None, extra=None):
+    """Called in the file/shell worker after validation, including Code Mode."""
+    attempt = current()
+    if not attempt:
+        return lambda: None
+    raw = base / requested
+
+    def snapshot():
+        path = raw.resolve()
+        if target is not None and path != target:
+            raise Veto("PREPARE_STALE")
+        if guard:
+            guard(path, write=True)
+        return (
+            path_identity(base),
+            path_identity(path.parent),
+            path_identity(path),
+            version(path) if target is not None else None,
+            extra() if extra else None,
+        )
+
+    try:
+        attempt.check()
+        before = snapshot()
+        if attempt.expected and attempt.expected != local_target(base, requested, name):
+            raise Veto("PREPARE_STALE")
+        if configured(attempt, name):
+            job = asyncio.run_coroutine_threadsafe(run(name, "local"), attempt.task.get_loop())
+            try:
+                job.result(LIMIT)
+            except concurrent.futures.TimeoutError:
+                job.cancel()
+                raise Veto("PREPARE_TIMEOUT") from None
+            except concurrent.futures.CancelledError:
+                raise Veto("PREPARE_CANCELLED") from None
+    except Veto:
+        raise
+    except Exception:
+        raise Veto("PREPARE_ERROR") from None
+
+    def check():
+        try:
+            attempt.check()
+            if snapshot() != before:
+                raise Veto("PREPARE_STALE")
+        except Exception:
+            raise Veto("PREPARE_STALE") from None
+
+    check()
+    return check
+
+
+def covered(name, args):
+    from ..tools.browser_tools import BROWSER_TOOL_NAMES, browser_mutates
+
+    return name in ("write_file", "edit_file", "bash") or (
+        name in BROWSER_TOOL_NAMES and name != "browser_stop" and browser_mutates(name, args)
+    )
+
+
+def local_target(base, requested, name):
+    path = base / requested
+    return fingerprint(
+        (
+            path_identity(base),
+            path_identity(path),
+            path_identity(path.resolve().parent),
+            version(path) if name != "bash" else None,
+        )
+    )
+
+
+def browser_target(frame):
+    from ..browser.activity import tracks
+
+    track = tracks[frame.backend]
+    state = track.tabs.get(frame.tab_id)
+    return fingerprint(
+        (
+            frame.grant,
+            frame.document,
+            id(frame.connection),
+            frame.files,
+            track.generation,
+            state.revision if state else 0,
+        )
+    )
+
+
+async def admission(sid, name, args, cwd):
+    """Only a target digest may be checkpointed across an interactive approval."""
+    if name.startswith("browser_"):
+        from ..browser.access import prepare_browser
+        from ..tools.browser_tools import relay_state
+
+        backend = "extension" if relay_state().connected else "profile"
+        return browser_target(await prepare_browser(sid, name, args, backend))
+    return local_target(Path(cwd), args.get("path", "."), name)

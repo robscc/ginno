@@ -225,6 +225,9 @@ def operation_scope(cwd, name: str, args: dict) -> str:
                 str(resolved),
                 path_identity(resolved if key == "root" else resolved.parent),
             )
+            if name == "write_file":
+                from ..hooks.prepare import version
+                target += (version(resolved),)
         except (OSError, RuntimeError, TypeError, ValueError):
             target = "unresolvable"
     return fingerprint((path_identity(cwd), target))

@@ -30,6 +30,8 @@ from langgraph.types import Command, interrupt
 from . import agents as agents_reg
 from . import jsonx, settings_store, tool_disclosure as disclosure
 from . import model_timing
+from .hooks import prepare
+from .cua_access import Blocked as AccessBlocked
 from .permission.evaluate import evaluate_tool_call
 from .checkpointer import FileCheckpointer
 from .code_mode import contract as cm
@@ -824,11 +826,23 @@ def _takeover_content(value):
     return value if isinstance(value, str) else jsonx.dumps(value, ensure_ascii=False, default=str)
 
 
+async def _permission_wait(state: AgentState, config=None):
+    # This node may replay on resume. Policy, PreToolUse and target capture must not.
+    for tc in state["pending_tool_calls"]:
+        if tc.get("id") not in state["approval_scopes"]:
+            continue
+        answer = interrupt({"kind": "permission_request", "tool": tc["name"], "args": tc["args"]})
+        if not isinstance(answer, dict) or answer.get("decision") != "allow":
+            _observe_permission_denial(config, tc["name"], tc["args"])
+            return _disclosure_blocked_batch(state["pending_tool_calls"], "user denied", _turn_agent_id(state, config))
+    return Command(goto="tools")
+
+
 def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools, catalog=None):
     async def permission_node(state: AgentState, config=None) -> Command:
         snapshot = _disclosed_state(state, config)
         deferred = catalog is not None and snapshot is not None and snapshot["mode"] == "deferred"
-        context = _permission_context(state, config, PermissionPolicy.from_settings() if deferred else policy, hook_dispatcher)
+        context = _permission_context(state, config, PermissionPolicy.from_settings() if catalog else policy, hook_dispatcher)
         aid = _turn_agent_id(state, config)
         pending = list(state.get("pending_tool_calls") or [])
         if deferred:
@@ -846,19 +860,36 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
                 return Command(goto="tools")
         ai_msg = _calling_message(state)
         changed = False
+        stamps, approvals = {}, {}
+        physical_batch = any(prepare.covered(tc.get("name"), tc.get("args") or {}) for tc in pending)
         extra_msgs = []
         for tc in list(pending):
             name = tc.get("name", "")
             args = tc.get("args", {})
             call_id = tc.get("id")
             editable = bool(ai_msg is not None and call_id)
+            sid = context["thread_id"]
+            stamp = prepare.authority(sid, hook_dispatcher) if prepare.covered(name, args) else None
             result = await evaluate_tool_call(name, args, **context, can_takeover=editable)
             reason = result.reason if result.decision == "deny" else None
             if result.decision == "ask":
-                answer = interrupt({"kind": "permission_request", "tool": name, "args": result.args})
-                if answer.get("decision") == "deny":
-                    _observe_permission_denial(config, name, result.args)
-                    reason = "user denied"
+                if physical_batch or prepare.covered(name, result.args):
+                    approvals[call_id] = None
+                else:
+                    answer = interrupt({"kind": "permission_request", "tool": name, "args": result.args})
+                    if not isinstance(answer, dict) or answer.get("decision") != "allow":
+                        _observe_permission_denial(config, name, result.args)
+                        reason = "user denied"
+            if result.decision in ("ask", "allow") and prepare.covered(name, result.args):
+                stamps[call_id] = stamp or prepare.authority(sid, hook_dispatcher)
+                if result.decision == "ask":
+                    try:
+                        cwd = getattr(all_tools, "primary_path", None) or state.get("workspace") or "."
+                        approvals[call_id] = await prepare.admission(sid, name, result.args, cwd)
+                    except AccessBlocked as exc:
+                        reason = str(exc)
+                    except Exception:
+                        reason = str(prepare.Veto("PREPARE_UNAVAILABLE"))
             if reason is not None:
                 if deferred:
                     return _disclosure_blocked_batch(pending, reason, aid)
@@ -883,10 +914,13 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
                 changed = True
             if result.injection is not None:
                 extra_msgs.append(result.injection)
-        if changed or extra_msgs:
+        if changed or extra_msgs or stamps or approvals:
             return Command(
-                goto="tools" if pending else "agent",
-                update={"messages": ([ai_msg] if changed else []) + extra_msgs, "pending_tool_calls": pending},
+                goto="permission_wait" if approvals else ("tools" if pending else "agent"),
+                update={
+                    "messages": ([ai_msg] if changed else []) + extra_msgs, "pending_tool_calls": pending,
+                    "dispatch_stamps": stamps, "approval_scopes": approvals,
+                },
             )
         return Command(goto="tools")
 
@@ -1179,7 +1213,7 @@ def _tool_error_reply(exc: Exception) -> str:
     )
 
 
-def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
+def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatcher=None):
     """Wrap the prebuilt ToolNode with output truncation (plan E2).
 
     Oversized tool results are middle-truncated (head+tail kept) BEFORE they
@@ -1201,7 +1235,15 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
 
     async def wrap_tool_call(request, execute):
         wrapper = wrap_shell if request.tool_call.get("name") == "bash" else wrap_mcp
-        return await wrapper(request, execute)
+        call = request.tool_call
+        if not prepare.covered(call["name"], call["args"]):
+            return await wrapper(request, execute)
+        state = request.runtime.state
+        ctx = _permission_context(state, request.runtime.config, None, hook_dispatcher)
+        stamp = (state.get("dispatch_stamps") or {}).get(call["id"])
+        digest = (state.get("approval_scopes") or {}).get(call["id"])
+        with prepare.bind(ctx["thread_id"], hook_dispatcher, ctx["plugin_hooks"], stamp, digest):
+            return await wrapper(request, execute)
 
     node = ToolNode(all_tools, handle_tool_errors=_tool_error_reply, awrap_tool_call=wrap_tool_call)
 
@@ -1336,7 +1378,8 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None):
                         tool_call_id=getattr(m, "tool_call_id", None),
                         name=getattr(m, "name", None),
                         id=getattr(m, "id", None),
-                        status=getattr(m, "status", None),
+                        status="error" if isinstance(m.artifact, ActionEvidence) and m.artifact.dispatched is False
+                        else getattr(m, "status", None),
                         artifact=artifact or None,
                         additional_kwargs={"ginno_background_task": task_id}
                         if (task_id := m.additional_kwargs.get("ginno_background_task")) else {},
@@ -1553,7 +1596,9 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
             return native_failure("Code Mode authority changed before the tool executed")
         cm.validate_inner_args(tools[name], args)
         try:
-            return await invoke_native(tools[name], args, timeout_s, guard=guard)
+            ctx = _permission_context(state, config, None, hook_dispatcher)
+            with prepare.bind(ctx["thread_id"], hook_dispatcher, ctx["plugin_hooks"]):
+                return await invoke_native(tools[name], args, timeout_s, guard=guard)
         except PermissionError as exc:
             return native_failure(str(exc))
 
@@ -1577,7 +1622,7 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
     return result
 
 
-def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, project_slug, catalog, all_tools):
+def _code_mode_batch_nodes(authority, hook_dispatcher, run_tools, project_slug, catalog, all_tools):
     def wait(batch, approval, *, targeted):
         return Command(goto="code_mode_wait", update={"code_mode_batch": {
             **batch, "approval": approval, "targeted": targeted,
@@ -1632,7 +1677,7 @@ def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, projec
                     msg = _blocked_tool_msg(tc, name, f"{BLOCK_PREFIX}{name}] {reason}", _turn_agent_id(state, config))
                     return commit(batch, ai, {"messages": [msg]})
             if "ordinary_args" not in batch:
-                active_policy = PermissionPolicy.from_settings() if deferred else policy
+                active_policy = PermissionPolicy.from_settings()
                 result = await evaluate_tool_call(name, args, **_permission_context(state, config, active_policy, hook_dispatcher))
                 if result.injection is not None:
                     batch["injections"].append(result.injection)
@@ -1646,6 +1691,16 @@ def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, projec
                     )
                     return commit(batch, ai, {"messages": [msg]})
                 batch["ordinary_args"] = result.args
+                if prepare.covered(name, result.args):
+                    try:
+                        sid = config["configurable"]["thread_id"]
+                        batch["ordinary_stamp"] = prepare.authority(sid, hook_dispatcher)
+                        batch["ordinary_scope"] = await prepare.admission(
+                            sid, name, result.args, authority.primary or authority.workspace,
+                        )
+                    except Exception:
+                        msg = _blocked_tool_msg(tc, name, str(prepare.Veto("PREPARE_UNAVAILABLE")), _turn_agent_id(state, config))
+                        return commit(batch, ai, {"messages": [msg]})
                 if result.decision == "ask":
                     return wait(batch, {"kind": "permission_request", "tool": name, "args": result.args}, targeted=False)
                 # Checkpoint admission before an ordinary tool's own interrupt.
@@ -1659,7 +1714,11 @@ def _code_mode_batch_nodes(authority, policy, hook_dispatcher, run_tools, projec
                 m.model_copy(update={"tool_calls": [effective_call]}) if m.id == ai.id else m
                 for m in state.get("messages", [])
             ]
-            update = await run_tools({**state, "messages": messages, "pending_tool_calls": [effective_call]}, config)
+            update = await run_tools({
+                **state, "messages": messages, "pending_tool_calls": [effective_call],
+                "dispatch_stamps": {tc["id"]: batch.get("ordinary_stamp")},
+                "approval_scopes": {tc["id"]: batch.get("ordinary_scope")},
+            }, config)
             if effective_call != tc:
                 revised = ai.model_copy(update={"tool_calls": [
                     effective_call if i == batch["index"] else call for i, call in enumerate(ai.tool_calls)
@@ -1717,20 +1776,21 @@ def build_graph(
     resolve_model = model_getter or (lambda: model)
     authority = _CodeModeAuthority(all_tools, project_slug, workspace, context_dirs, primary_path, hook_dispatcher) if code_mode_enabled else None
     catalog = disclosure.Catalog()
-    run_tools = _tools_node_factory(all_tools, catalog, offload_dir=offload_base_dir(workspace, primary_path))
+    run_tools = _tools_node_factory(all_tools, catalog, hook_dispatcher=hook_dispatcher, offload_dir=offload_base_dir(workspace, primary_path))
     g = StateGraph(AgentState)
     g.add_node(
         "agent",
         agent_node_factory(resolve_model, all_tools, router, tool_selector, authority, catalog),
     )
     g.add_node("permission", permission_node_factory(policy, hook_dispatcher, all_tools, catalog))
+    g.add_node("permission_wait", _permission_wait)
     g.add_node("tools", run_tools)
 
     g.add_edge(START, "agent")
     routes = {"permission": "permission", END: END}
     if authority is not None:
         batch_node, wait_node = _code_mode_batch_nodes(
-            authority, policy, hook_dispatcher, run_tools, project_slug, catalog, all_tools,
+            authority, hook_dispatcher, run_tools, project_slug, catalog, all_tools,
         )
         g.add_node("code_mode_batch", batch_node)
         g.add_node("code_mode_wait", wait_node)

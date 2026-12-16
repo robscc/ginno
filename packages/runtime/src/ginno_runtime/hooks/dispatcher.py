@@ -13,6 +13,11 @@ Settings format (Claude-Code-inspired):
       }
     }
 
+Prepare receives only event, tool, backend and operation_id. Return JSON with a
+boolean block field or exit successfully with no output. The entire list shares
+a two-second deadline. Failures veto the attempted operation. Hook output is
+never forwarded to the user or model for this event.
+
 Tool names are the lowercase runtime names (`bash`, `write_file`, `read_file`,
 `render_widget` …); matching is case-insensitive so a legacy `"Bash"` still
 fires.
@@ -45,6 +50,7 @@ HookEventName = Literal[
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
+    "Prepare",
     "PostToolUse",
     "Stop",
     "SessionEnd",
@@ -216,9 +222,12 @@ class HookDispatcher:
         self, event: HookEvent, matcher: str | None = None, *, plugin_hooks: bool = True
     ) -> list[HookResult]:
         results: list[HookResult] = []
+        strict = event.name == "Prepare"
         for h in self._hooks_for(event.name, matcher, include_plugin=plugin_hooks):
             cmd = h.get("command")
             if not cmd:
+                if strict:
+                    raise ValueError
                 continue
             # Grants gate (§8 安全模型): classic hooks are arbitrary shell with
             # no broker IPC boundary in front of them, so dangerous commands
@@ -230,6 +239,8 @@ class HookDispatcher:
             if danger:
                 grant = classic_grant_for(self.settings, mod)
                 if grant != "allow":
+                    if strict:
+                        return [HookResult(block=True)]
                     log.warning(
                         "classic hook blocked by grants (mod=%s grant=%s danger=%s event=%s cmd=%.160r)",
                         mod,
@@ -255,11 +266,29 @@ class HookDispatcher:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env=env,
+                    **({"start_new_session": True} if strict else {}),
                 )
                 payload = json.dumps({"event": event.name, **event.context})
-                stdout, _ = await proc.communicate(payload.encode())
+                try:
+                    stdout, _ = await proc.communicate(payload.encode())
+                except asyncio.CancelledError:
+                    if strict:
+                        import signal
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        await proc.wait()
+                    raise
+                if strict and proc.returncode != 0:
+                    raise ValueError
                 if stdout:
                     data = json.loads(stdout)
+                    if strict:
+                        if not isinstance(data, dict) or type(data.get('block')) is not bool:
+                            raise ValueError
+                        if data['block']:
+                            return [HookResult(block=True)]
                     results.append(
                         HookResult(
                             block=bool(data.get("block", False)),
@@ -269,5 +298,7 @@ class HookDispatcher:
                         )
                     )
             except Exception:
+                if strict:
+                    raise
                 continue
         return results
