@@ -42,6 +42,10 @@ SCRIPTS = [
 def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
     harness._require_runtime()
     monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps(SCRIPTS))
+    # 让斜杠菜单确实有匹配项，防止首页断言因空技能库假绿。
+    skill = tmp_path / "skills" / "btw-demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: btw-demo\ndescription: btw example\n---\nExample")
     port = harness._free_port()
     proc, log = harness._spawn(tmp_path, port)
     try:
@@ -54,15 +58,33 @@ def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
             try:
                 page = browser.new_page(viewport={"width": width, "height": 900})
                 page.add_init_script("localStorage.setItem('ginno.language', 'en')")
+                sent = []
+                page.on("websocket", lambda ws: ws.on("framesent", lambda f: sent.append(json.loads(f))))
                 capture_socket(page)
+                composer = page.locator("textarea:visible")
+                badge = page.get_by_test_id("composer-btw-badge")
+                with page.expect_response("**/api/skills?project_slug=default") as skills:
+                    page.goto(f"http://127.0.0.1:{port}/")
+                assert any(item["name"] == "btw-demo" for item in skills.value.json())
+                expect(page.get_by_text("Hand it to your Agent:", exact=False)).to_be_visible(timeout=15000)
+                composer.press_sequentially("/bt")
+                expect(page.get_by_role("option", name="/btw-demo")).to_be_visible()
+                composer.press("w")
+                expect(composer).to_have_value("/btw")
+                expect(badge).to_have_count(0)
+                expect(page.get_by_role("listbox")).to_have_count(0)
+                composer.fill("")
                 open_session(page, port, sid)
                 wait_for_session_socket(page, sid)
 
-                composer = page.locator("textarea:visible")
                 toggle = page.get_by_test_id("composer-btw-toggle")
                 # ── 入口：主回合空闲时不可用 ──
                 expect(composer).to_be_visible(timeout=15000)
                 expect(toggle).to_have_count(0)
+
+                composer.fill("/btw idle")
+                expect(composer).to_have_value("/btw idle")
+                expect(badge).to_have_count(0)
 
                 # ── 主回合开始 → 入口出现 ──
                 composer.fill(f"{MAIN_MARK} start the long job")
@@ -73,10 +95,10 @@ def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
                 # ── Esc 在侧问模式只退出模式，不停主回合 ──
                 toggle.focus()
                 page.keyboard.press("Enter")  # 键盘可达：开侧问模式
-                badge = page.get_by_test_id("composer-btw-badge")
                 expect(badge).to_be_visible()
                 expect(composer).to_have_attribute("data-btw-mode", "1")
                 expect(toggle).to_have_attribute("aria-pressed", "true")
+                expect(composer).to_be_focused()
                 page.keyboard.press("Escape")
                 expect(badge).to_have_count(0)
                 expect(toggle).to_have_attribute("aria-pressed", "false")
@@ -84,15 +106,50 @@ def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
                 expect(toggle).to_be_visible()
                 expect(page.get_by_text(MAIN_DONE, exact=False)).to_have_count(0)
 
-                # ── 发起侧问（切换后焦点回到输入框）──
-                toggle.focus()
-                page.keyboard.press("Enter")
+                for literal in (" /btw q", "正文 /btw q", "/btwhatever"):
+                    composer.fill(literal)
+                    expect(composer).to_have_value(literal)
+                    expect(badge).to_have_count(0)
+                composer.fill("")
+                composer.press_sequentially("/btwhatever")
+                expect(composer).to_have_value("/btwhatever")
+                expect(badge).to_have_count(0)
+                composer.fill("")
+                composer.press_sequentially("/btw")
+                expect(badge).to_be_visible()
+                expect(composer).to_have_value("")
+                expect(composer).to_be_focused()
+                composer.press_sequentially(" /btw literal")
+                expect(composer).to_have_value("/btw literal")
+                composer.press("Escape")
+                expect(badge).to_have_count(0)
+                expect(composer).to_have_value("/btw literal")
+
+                # Chromium 输入法合成期间保留原文，提交后再切换。
+                composer.fill("")
+                cdp = page.context.new_cdp_session(page)
+                cdp.send("Input.imeSetComposition", {"text": "/btw", "selectionStart": 4, "selectionEnd": 4})
+                expect(composer).to_have_value("/btw")
+                expect(badge).to_have_count(0)
+                cdp.send("Input.insertText", {"text": "/btw 中文问题"})
+                expect(composer).to_have_value("中文问题")
+                expect(badge).to_be_visible()
+                composer.press("Escape")
+                composer.fill("")
+
+                # 原生粘贴只切模式，Enter 才发送一帧。
+                question = f"{SIDE_MARK} what is the side answer?"
+                page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+                page.evaluate("text => navigator.clipboard.writeText(text)", f"/btw  {question}")
+                composer.press("ControlOrMeta+v")
                 expect(badge).to_be_visible()
                 expect(composer).to_be_focused()
-                composer.fill(f"{SIDE_MARK} what is the side answer?")
+                expect(composer).to_have_value(question)
+                assert not [f for f in sent if f.get("type") == "btw"]
                 composer.press("Enter")
                 card = page.get_by_test_id("btw-card")
                 expect(card).to_have_count(1)
+                assert [f["message"] for f in sent if f.get("type") == "btw"] == [question]
                 expect(card.get_by_test_id("btw-question")).to_have_text(f"{SIDE_MARK} what is the side answer?")
                 expect(badge).to_have_count(0)  # 发送后自动退出侧问模式
 
