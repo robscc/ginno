@@ -325,6 +325,11 @@ async def create_subagent(
             }
         child_id = resp["id"]
 
+    if not fork and not peer:
+        from ..cua_access import delegated
+
+        delegated(child_id, parent_session_id)
+
     # Pre-arm the cooperative stop event BEFORE the turn task exists (the same
     # protocol the WS invoke loop uses): a user kill in the spawn window must
     # reach the turn. Consumed + popped by _run_managed_turn.

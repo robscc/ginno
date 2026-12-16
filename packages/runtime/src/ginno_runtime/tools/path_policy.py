@@ -44,6 +44,7 @@ def _always_deny_roots() -> list[str]:
     try:
         roots += [
             str(paths.settings_path()),
+            str(paths.home() / "cua_access.json"),
             str(paths.home() / "config.json"),
             str(paths.mcp_config_path()),
             str(paths.session_mcp_trust_path()),
