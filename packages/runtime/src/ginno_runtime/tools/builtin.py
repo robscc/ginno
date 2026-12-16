@@ -656,7 +656,11 @@ def _build_file_tools(
             diff = _native_write_diff(p, path, content) if native_execution.get() is not None else None
             try:
                 check = prepare.local('write_file', base_dir, path, target=p, guard=dispatch_guard)
+            except prepare.Veto as exc:
+                return write_failure(str(exc), REJECTED.with_reason(exc.code))
+            if prepare.current() is not None:
                 check_native_guard()
+            try:
                 _baseline_snapshot(p, session_id)
                 check_native_guard()
                 check()

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from playwright.async_api import async_playwright
+from test_packaged_ui_tasks_overview import _require_runtime
 
 from ginno_runtime.browser import activity, profile_activity
 from ginno_runtime.browser.relay import RelayRejected
@@ -13,6 +14,7 @@ pytestmark = pytest.mark.e2e
 
 @pytest.mark.asyncio
 async def test_real_profile_input_invalidates_snapshot(monkeypatch):
+    _require_runtime()
     now = [1.0]
     track = activity.Activity("profile", clock=lambda: now[0])
     monkeypatch.setitem(activity.tracks, "profile", track)

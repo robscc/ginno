@@ -427,6 +427,7 @@ def _write_inbound_settings(policy: ExecPolicy) -> None:
         cfg = _store.read_settings()
     except Exception:  # noqa: BLE001 — 读取失败按空配置走 fail-closed 补丁
         cfg = {}
+    original = json.dumps(cfg, sort_keys=True)
     cfg["bypass_permissions"] = False
     ctx = dict(cfg.get("context") or {})
     ctx["world_state"] = False
@@ -473,7 +474,9 @@ def _write_inbound_settings(policy: ExecPolicy) -> None:
     # 锁内原子落盘：损坏 → 拒写保留原字节（受限补丁不落盘，worker 以
     # 内存态 fail-closed 运行），IO 失败 → log 后继续（补丁只是收紧）。
     try:
-        _store.atomic_write(cfg)
+        # A no-op rewrite would rotate the settings identity of a parked approval.
+        if json.dumps(cfg, sort_keys=True) != original:
+            _store.atomic_write(cfg)
     except _store.SettingsCorruptError:
         _LOG.warning("inbound_settings_patch_refused_corrupt")
     except _store.SettingsWriteError:
