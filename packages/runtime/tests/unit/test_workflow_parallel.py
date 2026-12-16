@@ -201,3 +201,53 @@ async def test_parallel_flag_off_degrades_to_sequential_with_warning(monkeypatch
     assert any(e["kind"] == "warning" and "parallel" in e.get("message", "") for e in events)
     seq_iters = [e for e in events if e["kind"] == "loop_iter" and not e.get("parallel")]
     assert len(seq_iters) == 3  # sequential passes, not a gather
+
+
+@pytest.mark.asyncio
+async def test_parallel_flag_off_keeps_body_on_error_continue(monkeypatch):
+    """Regression (wiki-compile run e8f8d4a5dc, 2026-12-16): a ``parallel`` loop
+    degraded to sequential by the flag must let the body's ``on_error: continue``
+    soft-fail one item. Previously _execute_resilient forced on_error="stop" for
+    any parallel-loop body, so one failed item failed the whole run."""
+    monkeypatch.delenv("GINNO_WF_PARALLEL", raising=False)
+    dsl = _par_dsl(parallel=True, body_extra={
+        "on_error": "continue",
+        "writes": {"reports": {"type": "array", "items": {"type": "string"}}},
+    })
+    model = ScriptedChatModel(scripts=[
+        script(text="seed done"),
+        script(text='WRITE_JSON {"reports": "r0"}'),
+        script_raise(RuntimeError("item blew up")),
+        script(text='WRITE_JSON {"reports": "r2"}'),
+        script(text="used"),
+    ])
+    events = [e async for e in engine.run_workflow(
+        dsl, run_id="p-5", model=model, tools=[], project_slug="unit-par")]
+    assert [e["kind"] for e in events][-1] == "done"
+    seq_iters = [e for e in events if e["kind"] == "loop_iter" and not e.get("parallel")]
+    assert len(seq_iters) == 3  # sequential passes, not a gather
+    handled = [e for e in events if e["kind"] == "error" and e.get("handled") is True]
+    assert len(handled) == 1
+
+
+@pytest.mark.asyncio
+async def test_parallel_flag_off_keeps_body_retry(monkeypatch):
+    """Same regression for ``retry``: the per-item gather adapter is not involved
+    in the sequential fallback, so the node-level retry policy must stay."""
+    monkeypatch.delenv("GINNO_WF_PARALLEL", raising=False)
+    dsl = _par_dsl(parallel=True, body_extra={
+        "retry": {"max_attempts": 2, "backoff_ms": 0},
+        "writes": {"reports": {"type": "array", "items": {"type": "string"}}},
+    })
+    model = ScriptedChatModel(scripts=[
+        script(text="seed done"),
+        script(text='WRITE_JSON {"reports": "r0"}'),
+        script_raise(RuntimeError("transient")),
+        script(text='WRITE_JSON {"reports": "r1"}'),
+        script(text='WRITE_JSON {"reports": "r2"}'),
+        script(text="used"),
+    ])
+    events = [e async for e in engine.run_workflow(
+        dsl, run_id="p-6", model=model, tools=[], project_slug="unit-par")]
+    assert [e["kind"] for e in events][-1] == "done"
+    assert sum(1 for e in events if e["kind"] == "error") == 0
