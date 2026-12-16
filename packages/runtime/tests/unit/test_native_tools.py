@@ -98,6 +98,25 @@ async def test_native_search_reports_truncation_and_errors(tools, workspace, mon
 
 
 @pytest.mark.asyncio
+async def test_native_revoke_after_prepare_before_baseline(workspace, monkeypatch):
+    from ginno_runtime.hooks import prepare
+
+    write = next(t for t in builtin.build_builtin_tools(str(workspace)) if t.name == "write_file")
+    events = []
+
+    def guard():
+        events.append("guard")
+        if events.count("guard") == 2:
+            raise PermissionError("revoked after Prepare")
+
+    monkeypatch.setattr(builtin, "_baseline_snapshot", lambda *args: events.append("baseline"))
+    with prepare.bind("synthetic", None), pytest.raises(PermissionError, match="revoked after Prepare"):
+        await invoke_native(write, {"path": "blocked.txt", "content": "x"}, 5, guard=guard)
+    assert events == ["guard", "guard"]
+    assert not (workspace / "blocked.txt").exists()
+
+
+@pytest.mark.asyncio
 async def test_native_write_receipt_guard_and_read_only_mount(workspace, monkeypatch):
     ro = workspace / "ro"
     ro.mkdir()

@@ -38,10 +38,19 @@ def version(path):
 def authority(sid, hooks):
     from .. import context_folders, server_shared, session_meta
 
+    inbound_policy = getattr(hooks, "policy", None)
     hooks = getattr(hooks, "underlying", hooks)
     live = server_shared._SESSIONS.get(sid)
     found = session_meta._find_meta(sid) if sid else None
     meta, slug = found or ({}, None)
+    # A2A creates a fresh worker process on resume. Bind the checkpoint to
+    # its policy and persisted session instead of a process-local object id.
+    identity = id(live)
+    if meta.get("type") == "a2a" and inbound_policy is not None:
+        from ..a2a.inbound_exec import ExecPolicy
+
+        if isinstance(inbound_policy, ExecPolicy):
+            identity = ("a2a", inbound_policy.to_dict(), live is not None)
     keys = (
         "workspace",
         "primary_path",
@@ -60,7 +69,7 @@ def authority(sid, hooks):
         (
             sid,
             slug,
-            id(live),
+            identity,
             [{k: row.get(k) for k in keys} for row in (meta, live or {})],
             version(paths.settings_path()),
             version(context_folders.folders_path()),
@@ -92,7 +101,6 @@ _current: ContextVar[Attempt | None] = ContextVar("physical_attempt", default=No
 
 @contextmanager
 def bind(sid, hooks, plugins=True, stamp=None, expected=None):
-    hooks = getattr(hooks, "underlying", hooks)
     attempt = Attempt(
         sid, hooks, plugins, asyncio.current_task(), stamp or authority(sid, hooks), expected
     )
@@ -110,7 +118,7 @@ def current():
 def configured(attempt, name):
     if not attempt or not attempt.hooks:
         return False
-    hooks = attempt.hooks
+    hooks = getattr(attempt.hooks, "underlying", attempt.hooks)
     return not isinstance(hooks, HookDispatcher) or bool(
         hooks._hooks_for("Prepare", name, include_plugin=attempt.plugins)
     )
