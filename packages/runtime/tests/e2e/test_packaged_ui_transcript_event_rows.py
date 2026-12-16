@@ -2236,10 +2236,15 @@ def test_shell_handoff_runs_one_real_command_and_keeps_original_turn(tmp_path, m
         "permissions": {"allow": ["bash"], "ask": [], "deny": []},
         "background_tasks": {"shell_handoff_commands": {str(repo.resolve()): ["make test"]}},
     })
-    with harness._spawn_isolated(tmp_path) as sidecar:
+    # A repository under GINNO_HOME is always mounted read-only. Keep the
+    # writable fixture beside the isolated runtime, as on a normal desktop.
+    home = tmp_path / "runtime-home"
+    home.mkdir()
+    with harness._spawn_isolated(home) as sidecar:
         sidecar.wait_health(timeout_s=25)
         port = sidecar.port
         folder = harness._api(port, "POST", "/api/folders", {"path": str(repo), "access": "rw", "load_rules": False})
+        assert folder["folder"]["access"] == "rw" and not folder["folder"]["forced_ro"], folder
         folder_id = folder["folder"]["id"]
         sid = harness._api(port, "POST", "/api/sessions", {
             "project_slug": "default", "workspace": str(repo), "title": "Shell handoff live",
