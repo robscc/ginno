@@ -15,14 +15,13 @@ trimming old ones).
 from __future__ import annotations
 
 import asyncio
-import time
 from functools import wraps
-from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import tool
 
 from ..browser import owned_tabs
+from ..browser.access import authorize, origin
 from ..browser.cdp import CDPError
 from ..browser.config import load_browser_config
 from ..browser.executor import get_profile_backend, single_run_js
@@ -125,7 +124,7 @@ def _action_tool(fn):
 
 async def _dispatch(tool_name: str, args: dict, slow: bool = False, *, owner: str | None = None) -> Any:
     if not browser_mutates(tool_name, args):
-        return await _route(tool_name, args, slow, mutation=False)
+        return await _route(tool_name, args, slow, mutation=False, owner=owner)
     try:
         return await _route(tool_name, args, slow, mutation=True, owner=owner)
     except RelayRejected as exc:
@@ -143,8 +142,14 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
     cfg = load_browser_config()
     reg_state = relay_state()
     tid = args.get("tabId")
+    if tool_name not in BROWSER_TOOL_NAMES:
+        raise RelayRejected("APP_APPROVAL_UNAVAILABLE")
+    if reg_state.connected:
+        frame = await authorize(owner, tool_name, args, "extension")
     if tool_name == "browser_tabs_close":
         backend_name = "extension" if reg_state.connected else "profile"
+        if backend_name == "profile":
+            await authorize(owner, tool_name, args, backend_name)
         return await owned_tabs.close_owned(owner, f"{backend_name}:{tid}"), DISPATCHED
     if reg_state.connected:
         owned_tabs.check(f"extension:{tid}")
@@ -152,7 +157,7 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
         try:
             _stop_requested = False
             command = {**args, "text": single_run_js(args["text"])} if tool_name == "browser_js" else args
-            res = await invoke_tool(tool_name, command, slow=slow)
+            res = await invoke_tool(tool_name, command, slow=slow, before_send=frame.before_send)
             if tool_name == "browser_read_page" and args.get("snapshot"):
                 from .read_snapshot import Page
 
@@ -181,8 +186,8 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
     if cfg.fallback_profile_mode == "off":
         raise RelayRejected(_fallback_note(cfg))
     try:
-        if tool_name == "browser_file_upload":
-            _validate_upload_paths(args.get("paths") or [])
+        args.pop("expectedOrigin", None)
+        await authorize(owner, tool_name, args, "profile")
         if tool_name == "browser_navigate" and args.get("url") not in ("back", "forward"):
             _normalize_url((args.get("url") or "").strip())
     except (CDPError, ValueError, OSError) as exc:
@@ -223,42 +228,10 @@ def _emit_event(type_: str, data: dict) -> None:
         pass
 
 
-# ---- 受保护域名的动作类拦截(设计 §6) ----------------------------------
-# browser_computer 等动作先查当前 tab URL(2s 缓存的 tabs 快照,双轨同源),
-# 命中受保护域名且未确认 → 教学式错误,引导用户到连接器页确认。
-_TABS_CACHE: dict = {"at": 0.0, "rows": []}
-
 _ACTION_TOOLS = {
-    "browser_computer", "browser_form_input", "browser_js",
-    "browser_file_upload", "browser_navigate",
+    "browser_computer", "browser_form_input", "browser_js", "browser_tabs_create",
+    "browser_file_upload", "browser_navigate", "browser_tabs_close", "browser_resize_window",
 }
-
-
-async def _sensitive_action_guard(tool_name: str, args: dict) -> str | None:
-    if tool_name not in _ACTION_TOOLS:
-        return None
-    cfg = load_browser_config()
-    if not cfg.sensitive_domains:
-        return None
-    tab_id = args.get("tabId")
-    if tool_name == "browser_navigate":
-        return _sensitive_guard(cfg, str(args.get("url") or ""))
-    if not isinstance(tab_id, int):
-        return None
-    now = time.time()
-    if now - _TABS_CACHE["at"] > 2.0:
-        try:
-            rows = await _dispatch("browser_tabs_context", {})
-        except Exception:  # noqa: BLE001 — 快照失败不拦截动作
-            rows = None
-        _TABS_CACHE["at"] = now
-        _TABS_CACHE["rows"] = rows if isinstance(rows, str) else ""
-    snap = _TABS_CACHE["rows"]
-    if snap:
-        for line in snap.splitlines():
-            if f"tabId={tab_id}" in line:
-                return _sensitive_guard(cfg, line)
-    return None
 
 
 def _report_profile(status: str, detail: str) -> None:
@@ -463,9 +436,15 @@ async def _profile_run(b, name: str, a: dict) -> Any:
         if not rows:
             return t("No tabs are open. Create one with browser_tabs_create.",
                      "当前没有打开的标签页。用 browser_tabs_create 新开一个。")
-        return "[tabs]\n" + "\n".join(
-            f'- tabId={r["tabId"]}{" (loading)" if r.get("loading") else ""} '
-            f'{r.get("title", "")}\n  {r.get("url", "")}' for r in rows)
+        # Backend discovery grants no access to titles, query strings or paths.
+        labels = []
+        for row in rows:
+            try:
+                site = origin(row.get("url") or "")
+            except ValueError:
+                site = "[restricted]"
+            labels.append(f'- tabId={row["tabId"]} {site}')
+        return "[tabs]\n" + "\n".join(labels)
     if name == "browser_tabs_create":
         r = await b.new_tab(a.get("url") or "about:blank")
         return f'Created tab tabId={r["tabId"]}'
@@ -495,42 +474,6 @@ def _normalize_url(url: str) -> str:
             ) and u != "about:blank":
         raise CDPError(f"Blocked URL: {u}")
     return u
-
-
-def _validate_upload_paths(paths: list[str]) -> None:
-    """File uploads may only touch paths inside the session workspace, a
-    mounted context dir, or ~/.ginno — the browser must not become a
-    file-permission side door (设计 §6)."""
-    from .. import paths as gpaths
-    from .path_policy import resolve_mounts
-
-    allowed: list[Path] = [gpaths.home()]
-    for root, _acc in resolve_mounts(getattr(_validate_upload_paths, "_ctx_dirs", None)):
-        allowed.append(root)
-    ws = getattr(_validate_upload_paths, "_workspace", None)
-    if ws:
-        allowed.append(Path(ws).expanduser())
-    for p in paths:
-        rp = Path(p).expanduser()
-        if not rp.is_file():
-            raise CDPError(t(f"Path does not exist or is not a regular file: {p}",
-                             f"路径不存在或不是普通文件: {p}"))
-        if not any(_inside(rp, root) for root in allowed):
-            raise CDPError(t(
-                f"Path {p} is outside the directories this session may access "
-                "(workspace / mounted dirs / ~/.ginno). Browser upload must not "
-                "bypass file permissions; ask the user to put the file into a "
-                "mounted directory.",
-                f"路径 {p} 不在会话可访问的目录内(工作区/挂载目录/~/.ginno)。"
-                "浏览器上传不能绕过文件权限;请让用户把文件放进挂载目录。"))
-
-
-def _inside(p: Path, root: Path) -> bool:
-    try:
-        p.resolve().relative_to(Path(root).expanduser().resolve())
-        return True
-    except ValueError:
-        return False
 
 
 def _sensitive_guard(cfg, url: str) -> str | None:
@@ -565,8 +508,9 @@ def build_browser_tools(session_id: str | None = None,
     cfg = load_browser_config()
     if not cfg.enabled:
         return []
-    _validate_upload_paths._workspace = workspace
-    _validate_upload_paths._ctx_dirs = context_dirs
+
+    async def dispatch(name, args, slow=False):
+        return await _dispatch(name, args, slow, owner=session_id)
 
     @_action_tool
     async def browser_computer(
@@ -641,15 +585,8 @@ def build_browser_tools(session_id: str | None = None,
             return t("[error] coordinate must be the two numbers [x, y].",
                      "[error] coordinate 必须是 [x, y] 两个数。")
         try:
-            guard = await _sensitive_action_guard(
-                "browser_computer", {"tabId": tabId, "action": action})
-            if guard:
-                return guard
-        except Exception:  # noqa: BLE001 — 守卫失败不拦动作
-            pass
-        try:
             slow = action in ("screenshot", "zoom")
-            return await _dispatch("browser_computer", {
+            return await dispatch("browser_computer", {
                 "action": action, "tabId": tabId,
                 **({"coordinate": coordinate} if coordinate else {}),
                 **({"start_coordinate": start_coordinate} if start_coordinate else {}),
@@ -707,7 +644,7 @@ def build_browser_tools(session_id: str | None = None,
             finally:
                 read_snapshot.slots.release()
         try:
-            return await _dispatch("browser_read_page", args), None
+            return await dispatch("browser_read_page", args)
         except (CDPError, RelayError) as e:
             return _err("browser_read_page", e), None
 
@@ -721,7 +658,7 @@ def build_browser_tools(session_id: str | None = None,
         terms. Returns up to max_results refs with scores. No match → fall
         back to browser_read_page and browse directly."""
         try:
-            return await _dispatch("browser_find", {
+            return await dispatch("browser_find", {
                 "query": query, "tabId": tabId, "max_results": max_results})
         except (CDPError, RelayError) as e:
             return _err("browser_find", e)
@@ -734,11 +671,7 @@ def build_browser_tools(session_id: str | None = None,
         framework-compatible events (React/Vue safe). For file inputs use
         browser_file_upload instead."""
         try:
-            guard = await _sensitive_action_guard(
-                "browser_form_input", {"ref": ref, "tabId": tabId})
-            if guard:
-                return guard
-            return await _dispatch("browser_form_input",
+            return await dispatch("browser_form_input",
                                    {"ref": ref, "value": value, "tabId": tabId})
         except (CDPError, RelayError) as e:
             return _err("browser_form_input", e)
@@ -747,7 +680,7 @@ def build_browser_tools(session_id: str | None = None,
     async def browser_navigate(url: str, tabId: int,
                                force: bool = False) -> str:
         """Navigate a tab to an http(s) URL (bare domains get https://
-        prefixed), or pass "back"/"forward" for history. If the page shows a
+        prefixed). Supply an explicit target URL instead of history shortcuts. If the page shows a
         "Leave site?" dialog (unsaved changes), navigation is BLOCKED and an
         error is returned by default; pass force=true to discard those
         changes. Returns the final URL (redirects noted), title and duration."""
@@ -755,7 +688,7 @@ def build_browser_tools(session_id: str | None = None,
             guard = _sensitive_guard(load_browser_config(), url)
             if guard and url not in ("back", "forward"):
                 return guard
-            return await _dispatch("browser_navigate",
+            return await dispatch("browser_navigate",
                                    {"url": url, "tabId": tabId, "force": force})
         except (CDPError, RelayError) as e:
             return _err("browser_navigate", e)
@@ -767,7 +700,7 @@ def build_browser_tools(session_id: str | None = None,
         Returns title + URL + plain text (whitespace-collapsed, capped at
         max_chars)."""
         try:
-            return await _dispatch("browser_page_text",
+            return await dispatch("browser_page_text",
                                    {"tabId": tabId, "max_chars": max_chars})
         except (CDPError, RelayError) as e:
             return _err("browser_page_text", e)
@@ -780,10 +713,7 @@ def build_browser_tools(session_id: str | None = None,
         Arbitrary code execution: requires user approval per permission
         settings."""
         try:
-            guard = await _sensitive_action_guard("browser_js", {"text": text, "tabId": tabId})
-            if guard:
-                return guard
-            return await _dispatch("browser_js", {"text": text, "tabId": tabId})
+            return await dispatch("browser_js", {"text": text, "tabId": tabId})
         except (CDPError, RelayError) as e:
             return _err("browser_js", e)
 
@@ -797,7 +727,7 @@ def build_browser_tools(session_id: str | None = None,
         unfiltered buffers are mostly noise. onlyErrors=true keeps error/
         exception rows only; clear=true empties the buffer after reading."""
         try:
-            return await _dispatch("browser_console", {
+            return await dispatch("browser_console", {
                 "tabId": tabId, **({"pattern": pattern} if pattern else {}),
                 "onlyErrors": onlyErrors, "clear": clear, "limit": limit})
         except (CDPError, RelayError) as e:
@@ -814,7 +744,7 @@ def build_browser_tools(session_id: str | None = None,
         "/api/" or a domain). Useful to verify an action actually hit the
         backend (e.g. after browser_file_upload)."""
         try:
-            return await _dispatch("browser_network", {
+            return await dispatch("browser_network", {
                 "tabId": tabId, **({"urlPattern": urlPattern} if urlPattern else {}),
                 "clear": clear, "limit": limit})
         except (CDPError, RelayError) as e:
@@ -834,11 +764,7 @@ def build_browser_tools(session_id: str | None = None,
         the input actually received the files; use browser_network afterwards
         to confirm the site consumed them."""
         try:
-            guard = await _sensitive_action_guard(
-                "browser_file_upload", {"paths": paths, "tabId": tabId})
-            if guard:
-                return guard
-            return await _dispatch("browser_file_upload", {
+            return await dispatch("browser_file_upload", {
                 "paths": paths, "tabId": tabId,
                 **({"ref": ref} if ref else {}),
                 **({"triggerRef": triggerRef} if triggerRef else {})}, slow=True)
@@ -850,19 +776,19 @@ def build_browser_tools(session_id: str | None = None,
         """Resize the browser window (400-7680 x 300-4320). Useful for
         responsive layouts or standardizing screenshot sizes."""
         try:
-            return await _dispatch("browser_resize_window",
+            return await dispatch("browser_resize_window",
                                    {"width": width, "height": height, "tabId": tabId})
         except (CDPError, RelayError) as e:
             return _err("browser_resize_window", e)
 
     @tool
     async def browser_tabs_context() -> str:
-        """List the browser tabs Ginno can drive, with tabId / title / url /
-        loading state. Call this FIRST in any browser task — existing tabs may
+        """List the browser tabs Ginno can drive, with tabId and origin.
+        Call this FIRST in any browser task — existing tabs may
         belong to other sessions; for a new conversation prefer
         browser_tabs_create for a fresh tab."""
         try:
-            return await _dispatch("browser_tabs_context", {})
+            return await dispatch("browser_tabs_context", {})
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_context", e)
 
@@ -871,9 +797,9 @@ def build_browser_tools(session_id: str | None = None,
         """Open a new empty tab (or navigate it to `url`) in Ginno's browser
         tab group and return its tabId."""
         try:
-            return await _dispatch(
+            return await dispatch(
                 "browser_tabs_create",
-                {"url": url} if url else {}, owner=session_id)
+                {"url": url} if url else {})
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_create", e)
 
@@ -881,7 +807,7 @@ def build_browser_tools(session_id: str | None = None,
     async def browser_tabs_close(tabId: int) -> str:
         """Close a tab created by this session, unless handed to the user."""
         try:
-            return await _dispatch("browser_tabs_close", {"tabId": tabId}, owner=session_id)
+            return await dispatch("browser_tabs_close", {"tabId": tabId})
         except (CDPError, RelayError) as e:
             return _err("browser_tabs_close", e)
 
@@ -896,6 +822,7 @@ def build_browser_tools(session_id: str | None = None,
             return _err("browser_handoff", RelayError("Takeover already pending"))
         try:
             backend_name = "extension" if relay_state().connected else "profile"
+            await authorize(session_id, "browser_handoff", {"tabId": tabId}, backend_name)
             owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
         except RelayError as e:
             return _err("browser_handoff", e)

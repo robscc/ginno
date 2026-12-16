@@ -37,7 +37,7 @@ import types as _types
 from ._base import router  # noqa: F401 — 聚合入口；router 先于资源模块就位
 
 # 注册序 = import 序（goal 端点在原文件中先于 CRUD 端点注册；顺序不可按字母排）。
-from . import goal, crud, meta, relations, delegations, resources  # noqa: E402,F401 isort: skip
+from . import goal, crud, meta, relations, delegations, resources, cua  # noqa: E402,F401 isort: skip
 from . import _base  # noqa: F401 — fanout 目标（模块对象）
 
 # ---- 定义名 re-export（保持 ginno_runtime.api.sessions.<name> 全量可用）------

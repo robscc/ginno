@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 35,
+  "endpoints": 38,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 28,
+  "paths": 31,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.sessions.router",
   "source_module": "src/ginno_runtime/api/sessions.py",
@@ -11,6 +11,30 @@
  },
  "components": {
   "schemas": {
+   "Answer": {
+    "additionalProperties": false,
+    "properties": {
+     "decision": {
+      "enum": [
+       "allow",
+       "deny",
+       "session"
+      ],
+      "title": "Decision",
+      "type": "string"
+     },
+     "request_id": {
+      "title": "Request Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "request_id",
+     "decision"
+    ],
+    "title": "Answer",
+    "type": "object"
+   },
    "BulkSessionsRequest": {
     "properties": {
      "action": {
@@ -30,6 +54,36 @@
      "ids"
     ],
     "title": "BulkSessionsRequest",
+    "type": "object"
+   },
+   "Change": {
+    "additionalProperties": false,
+    "properties": {
+     "decision": {
+      "enum": [
+       "allow",
+       "deny",
+       "ask",
+       "revoke"
+      ],
+      "title": "Decision",
+      "type": "string"
+     },
+     "generation": {
+      "title": "Generation",
+      "type": "string"
+     },
+     "resource": {
+      "title": "Resource",
+      "type": "string"
+     }
+    },
+    "required": [
+     "resource",
+     "generation",
+     "decision"
+    ],
+    "title": "Change",
     "type": "object"
    },
    "CreateSessionRequest": {
@@ -1758,6 +1812,137 @@
         "schema": {
          "additionalProperties": true,
          "title": "Response Get Context Breakdown Api Sessions  Session Id  Context Breakdown Get",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/cua-access/decide": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Answer"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Decide Access Api Sessions  Session Id  Cua Access Decide Post",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/cua-access/list": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response List Access Api Sessions  Session Id  Cua Access List Post",
+         "type": "object"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sessions/{session_id}/cua-access/manage": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "session_id",
+      "required": true,
+      "schema": {
+       "title": "Session Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Change"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Manage Access Api Sessions  Session Id  Cua Access Manage Post",
          "type": "object"
         }
        }

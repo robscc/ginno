@@ -93,8 +93,22 @@ def set_progress_listener(fn: Callable[[dict], None]) -> None:
 
 
 async def invoke_tool(tool: str, arguments: dict,
-                      slow: bool = False) -> dict:
+                      slow: bool = False, *, before_send: Callable[[], None] | None = None) -> dict:
     """Route one tool call to the extension. Raises RelayError on failure."""
+    params = {"tool": tool, "arguments": arguments}
+    if before_send is not None:
+        params["_before_send"] = before_send
+    return await _request(params, SCREENSHOT_TIMEOUT_S if slow else INVOKE_TIMEOUT_S)
+
+
+async def tab_identity(tab_id: int) -> dict:
+    """Metadata probe, never routed through the extension tool dispatcher."""
+    if "tab-identity" not in _state.capabilities:
+        raise RelayRejected("CUA_IDENTITY_UNAVAILABLE 请更新并重载浏览器扩展。")
+    return await _request({"tabId": tab_id}, 3.0)
+
+
+async def _request(params: dict, timeout: float) -> dict:
     ws = _state.ws
     if ws is None:
         raise RelayRejected(t(
@@ -106,12 +120,11 @@ async def invoke_tool(tool: str, arguments: dict,
     fut: asyncio.Future = asyncio.get_running_loop().create_future()
     mid = _state._next_id
     try:
-        _state._queue.put_nowait((ws, mid, {"tool": tool, "arguments": arguments}, fut))
+        _state._queue.put_nowait((ws, mid, params, fut))
     except asyncio.QueueFull:
         raise RelayRejected(t("Tool command queue full (QUEUE_FULL), please retry later.",
                            "工具命令队列已满(QUEUE_FULL),请稍后重试。")) from None
     _state._next_id += 1
-    timeout = SCREENSHOT_TIMEOUT_S if slow else INVOKE_TIMEOUT_S
     try:
         return await asyncio.wait_for(fut, timeout)
     except TimeoutError:
@@ -181,10 +194,18 @@ async def _queue_worker() -> None:
         if _state.ws is not ws:
             fut.set_exception(RelayError(t("Extension connection lost", "扩展连接已断开")))
             continue
+        # Private callback is never serialized or taken from tool arguments.
+        if check := params.pop("_before_send", None):
+            try:
+                check()
+            except Exception:
+                fut.set_exception(RelayRejected("CUA_STALE 授权或资源已变化，请重新准备。"))
+                continue
         # A fast reply can arrive before send_text returns.
         _state._pending[mid] = fut
         try:
-            await ws.send_text(json.dumps({"id": mid, "method": "tools/invoke", "params": params}))
+            method = "tools/invoke" if "tool" in params else "tabs/identity"
+            await ws.send_text(json.dumps({"id": mid, "method": method, "params": params}))
         except Exception as e:  # noqa: BLE001
             _state._pending.pop(mid, None)
             if not fut.done():
@@ -208,6 +229,7 @@ async def extension_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     prev = _state.ws
     _state.ws = ws
+    _state.browser_client_id = None  # Never reuse the previous connection identity.
     if prev is not None:
         _fail_pending()
         # 先打招呼再关:告诉旧连接"你被取代了"。send 失败无妨(多半已半死)。

@@ -98,6 +98,8 @@ def reply(text):
 
 @pytest.fixture
 def extension(monkeypatch):
+    # Scripted transport tests start after authorization. Real gate covered by test_cua_access.
+    monkeypatch.setattr(browser, "authorize", AsyncMock())
     relay = RelayState()
     relay.ws = object()
     invoke = AsyncMock(return_value=reply("Created tab tabId=7"))

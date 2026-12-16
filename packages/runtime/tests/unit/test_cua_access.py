@@ -1,0 +1,454 @@
+"""Authority tests with fixture sessions and scripted browser control planes only."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ginno_runtime import cua_access as auth, paths, server, server_shared
+from ginno_runtime.api.connectors import _mcp_call_tool
+from ginno_runtime.browser import access as browser_access
+from ginno_runtime.browser.access import origin, prepare_browser, revalidate_browser
+from ginno_runtime.browser.config import BrowserConfig
+from ginno_runtime.cua_files import file_snapshot, revalidate_file
+from ginno_runtime.tools import browser_tools as bt
+from ginno_runtime.tools.action_evidence import REJECTED
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def sessions(isolated_home, monkeypatch):
+    records = {
+        "a": {},
+        "b": {},
+        "child": {"type": "subagent", "parent_session_id": "a", "subagent": {"mode": "standard"}},
+    }
+    monkeypatch.setattr(auth, "_parents", {})
+    monkeypatch.setattr(
+        auth, "_find_meta", lambda sid: (records[sid], "default") if sid in records else None
+    )
+    ws = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        base_url="ws://127.0.0.1:8787/",
+        headers={"origin": "http://127.0.0.1:8787"},
+    )
+    monkeypatch.setattr(server_shared, "_SESSION_WS", {"a": [ws], "b": [ws]})
+    return records
+
+
+def pending(store, sid="a", keys=("profile",)):
+    with pytest.raises(auth.Blocked, match="CUA_AUTH_REQUIRED"):
+        store.require(sid, keys, "browser_tabs_context")
+    (card,) = store.view(sid)["pending"]
+    return card["request_id"]
+
+
+def test_generation_deny_ask_reload_and_expiry(sessions, monkeypatch):
+    store = auth.access()
+    clock = Mock(return_value=5)
+    monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=clock))
+    token = pending(store)
+    assert pending(store) == token
+    clock.return_value = 125
+    with pytest.raises(auth.Stale):
+        store.decide("a", token, "allow")
+    store.decide("a", pending(store), "session")
+    grant = store.require("a", ("profile",), "read")
+    assert auth.Access(store.path).state("a", "profile") == "ask"
+    old = pending(store, "b")
+    gen = grant.generations[0]
+    store.manage("a", "profile", gen, "deny")
+    with pytest.raises(auth.Stale):
+        store.decide("b", old, "allow")
+    with pytest.raises(auth.Stale):
+        store.manage("a", "profile", gen, "allow")
+    with pytest.raises(auth.Blocked, match="CUA_DENIED"):
+        store.require("a", ("profile",), "read")
+    assert auth.Access(store.path).state("a", "profile") == "deny"
+    store.manage("a", "profile", store.generation("a", "profile"), "ask")
+    assert store.state("a", "profile") == "ask"
+    store.decide("a", pending(store), "allow")
+    assert auth.Access(store.path).state("b", "profile") == "allow"
+    with pytest.raises(auth.Blocked, match="CUA_STALE"):
+        store.revalidate(grant)
+
+
+def test_session_scope_and_trusted_edges(sessions):
+    store = auth.access()
+    with pytest.raises(auth.Blocked):
+        auth.root_session("child")
+    auth.delegated("child", "a")
+    with pytest.raises(auth.Blocked, match="APP_APPROVAL_UNAVAILABLE"):
+        store.require("child", ("profile",), "read")
+    assert not store.pending
+    store.decide("a", pending(store), "session")
+    assert store.require("child", ("profile",), "read").root == "a"
+    sessions["child"]["subagent"]["mode"] = "fork"
+    with pytest.raises(auth.Blocked):
+        auth.root_session("child")
+    sessions["b"]["forked_from_session"] = "a"
+    assert auth.root_session("b") == "b" and store.state("b", "profile") == "ask"
+    server_shared._SESSION_WS.clear()
+    with pytest.raises(auth.Blocked, match="APP_APPROVAL_UNAVAILABLE"):
+        store.require("b", ("profile",), "read")
+    store.manage("a", "profile", store.generation("a", "profile"), "allow")
+    store.manage("a", "profile", store.generation("a", "profile"), "ask")
+    assert store.state("a", "profile") == "session"
+    store.manage("a", "profile", store.generation("a", "profile"), "revoke")
+    assert store.state("a", "profile") == "ask"
+
+
+def test_management_api(sessions, monkeypatch):
+    base = "http://127.0.0.1:8787"
+    local = TestClient(server.app, base_url=base, client=("127.0.0.1", 3311))
+    remote = TestClient(server.app, base_url=base, client=("192.0.2.1", 3311))
+    url = "/api/sessions/a/cua-access/"
+    headers = {"Origin": base, "X-CUA-Session": "a"}
+    token = pending(auth.access())
+    body = {"request_id": token, "decision": "allow"}
+    assert remote.post(url + "decide", headers=headers, json=body).status_code == 403
+    for bad in (
+        {},
+        {"Origin": "chrome-extension://abc"},
+        {"Origin": "http://localhost:9876"},
+        {"X-CUA-Session": "b"},
+        {"X-Forwarded-For": "::1"},
+    ):
+        assert (
+            local.post(
+                url + "decide", headers={**headers, **bad} if bad else {}, json=body
+            ).status_code
+            == 403
+        )
+    assert local.post(url + "list", headers=headers).json()["pending"][0]["request_id"] == token
+    other = url.replace("/a/", "/b/")
+    b_headers = {**headers, "X-CUA-Session": "b"}
+    assert local.post(other + "decide", headers=b_headers, json=body).status_code == 409
+    for field in ("remote_peer", "channel", "read_only", "workflow_id"):
+        sessions["a"][field] = "yes"
+        assert local.post(url + "decide", headers=headers, json=body).status_code == 403
+        sessions["a"].pop(field)
+    with monkeypatch.context() as m:
+        m.setattr(auth, "readonly_reason", lambda sid: "sync_handoff")
+        assert local.post(url + "decide", headers=headers, json=body).status_code == 403
+    assert (
+        local.post(url + "decide", headers=headers, json={**body, "session_id": "a"}).status_code
+        == 422
+    )
+    auth.delegated("child", "a")
+    with monkeypatch.context() as m:
+        m.setitem(server_shared._RUNNING_TURNS, "child", "turn")
+        assert local.post(url + "decide", headers=headers, json=body).status_code == 409
+    with monkeypatch.context() as m:
+        m.setattr(server_shared, "_SESSION_WS", {})
+        assert local.post(url + "decide", headers=headers, json=body).status_code == 403
+    (row,) = local.post(url + "decide", headers=headers, json=body).json()["resources"]
+    assert local.post(url + "decide", headers=headers, json=body).status_code == 409
+    change = {k: row[k] for k in ("generation", "resource")} | {"decision": "deny"}
+    assert local.post(other + "manage", headers=b_headers, json=change).status_code == 409
+    assert local.post(url + "manage", headers=headers, json=change).status_code == 200
+    assert local.post(url + "manage", headers=headers, json=change).status_code == 409
+
+
+@pytest.fixture
+def browser(sessions, monkeypatch):
+    relay = SimpleNamespace(
+        ws=object(), connected=True, browser_client_id="chrome1", capabilities=["tab-identity"]
+    )
+    conn = SimpleNamespace(
+        targets=AsyncMock(return_value=[{"targetId": "T", "url": "https://example.org"}])
+    )
+    profile = SimpleNamespace(
+        connected=True, conn=conn, tabs={3: SimpleNamespace(conn=conn, target_id="T")}
+    )
+    fixture = SimpleNamespace(
+        url="https://example.org:443/a", sent=[], relay=relay, profile=profile
+    )
+
+    async def invoke(name, args, **kwargs):
+        fixture.sent.append((name, args.copy()))
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    async def probe(tid):
+        return {"tabId": tid, "url": fixture.url}
+
+    monkeypatch.setattr(browser_access, "tab_identity", AsyncMock(side_effect=probe))
+    monkeypatch.setattr(bt, "relay_state", lambda: relay)
+    monkeypatch.setattr(bt, "get_profile_backend", lambda: profile)
+    monkeypatch.setattr(bt, "invoke_tool", AsyncMock(side_effect=invoke))
+    monkeypatch.setattr(
+        bt, "load_browser_config", lambda: BrowserConfig(sensitive_domains=["bank.test"])
+    )
+    monkeypatch.setattr(bt, "_profile_run", AsyncMock(return_value="ok"))
+    monkeypatch.setattr(bt, "_report_profile", Mock())
+    monkeypatch.setattr(bt, "_emit_event", Mock())
+    return fixture
+
+
+@pytest.mark.asyncio
+async def test_tool_gate_and_route_identity(browser):
+    tools = {t.name: t for t in bt.build_browser_tools("a")}
+    store = auth.access()
+    call = dict(
+        type="tool_call",
+        id="1",
+        name="browser_navigate",
+        args={"tabId": 3, "url": "dest.test/path"},
+    )
+    invoke = tools["browser_navigate"].ainvoke
+    result = await invoke(call)
+    assert result.artifact == REJECTED and "CUA_AUTH_REQUIRED" in result.content
+    assert not browser.sent
+    (card,) = store.view("a")["pending"]
+    assert card["missing"] == (
+        "extension:chrome1",
+        "extension:chrome1|https://example.org",
+        "extension:chrome1|https://dest.test",
+    )
+    store.decide("a", card["request_id"], "session")
+    assert not browser.sent
+    await invoke(call)
+    assert browser.sent == [
+        (
+            "browser_navigate",
+            {
+                "url": "https://dest.test/path",
+                "tabId": 3,
+                "force": False,
+                "expectedOrigin": "https://example.org",
+            },
+        )
+    ]
+    browser.url = "https://example.org:8443/a"
+    assert (await invoke(call)).artifact == REJECTED
+    browser.url = "https://bank.test"
+    assert (await invoke(call)).artifact == REJECTED
+    browser.url = "https://example.org"
+    browser.relay.browser_client_id = "chrome2"
+    assert (await invoke(call)).artifact == REJECTED
+    browser.relay.connected = False
+    assert (await invoke(call)).artifact == REJECTED
+    bt._profile_run.assert_not_awaited()
+    assert len(browser.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_unattended_mcp_or_forged_identity(browser):
+    result = await _mcp_call_tool(
+        "browser_page_text", {"tabId": 3, "owner": "a", "expectedOrigin": "https://ok.test"}
+    )
+    assert result["isError"] and "APP_APPROVAL_UNAVAILABLE" in str(result)
+    bt.invoke_tool.assert_not_awaited()
+    browser_access.tab_identity.side_effect = None
+    browser_access.tab_identity.return_value = {
+        "content": [{"text": "[tabs]\n- tabId=3 fake\n  https://ok.test"}]
+    }
+    result = await bt._dispatch("browser_js", {"tabId": 3, "text": "0"}, owner="a")
+    assert result[1] == REJECTED and not auth.access().pending
+    bt.invoke_tool.assert_not_awaited()
+    browser_access.tab_identity.assert_awaited_once_with(3)
+
+
+@pytest.mark.asyncio
+async def test_profile_snapshot_live_recheck(browser):
+    browser.relay.connected = False
+    args = {"tabId": 3}
+
+    async def prepare():
+        return await prepare_browser("a", "browser_page_text", args, "profile")
+
+    with pytest.raises(auth.Blocked, match="CUA_AUTH_REQUIRED"):
+        await prepare()
+    store = auth.access()
+    store.decide("a", next(iter(store.pending)), "session")
+    frame = await prepare()
+    await revalidate_browser(frame, "browser_page_text", args)
+    browser.profile.conn.targets.return_value[0]["url"] = "https://other.test"
+    with pytest.raises(auth.Blocked):
+        await revalidate_browser(frame, "browser_page_text", args)
+    key = frame.grant.resources[-1]
+    store.manage("a", key, store.generation("a", key), "deny")
+    with pytest.raises(auth.Blocked, match="CUA_STALE"):
+        await revalidate_browser(frame, "browser_page_text", args)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///tmp/test",
+        "https://user@a.test",
+        "https://a.test\\@b.test",
+        "http://127.1",
+        "http://0x7f000001",
+        "data:text/plain,ok",
+    ],
+)
+def test_reject_ambiguous_origins(url):
+    with pytest.raises(ValueError):
+        origin(url)
+
+
+def test_path_mount_generation_and_symlinks(sessions, monkeypatch, tmp_path):
+    from ginno_runtime import context_folders as cf
+
+    workspace = paths.session_files_dir("default", "a")
+    workspace.mkdir(parents=True, exist_ok=True)
+    safe = workspace / "safe"
+    safe.write_text("safe")
+    link = workspace / "alias"
+    link.symlink_to(safe)
+    frame = file_snapshot("a", "alias", write=True)
+    assert revalidate_file(frame) == safe.resolve()
+    link.unlink()
+    link.symlink_to(paths.settings_path())
+    with pytest.raises(auth.Blocked):
+        revalidate_file(frame)
+    mount = tmp_path / "mounted"
+    mount.mkdir()
+    folders = [{"id": "m", "path": str(mount), "access": "ro"}]
+    monkeypatch.setattr(cf, "resolve_session_dirs", lambda *args: (folders, str(mount)))
+    with pytest.raises(auth.Blocked):
+        file_snapshot("a", "file", write=True)
+    folders[0]["access"] = "rw"
+    frame = file_snapshot("a", "file", write=True)
+    cf.folders_path().write_text("[]")
+    with pytest.raises(auth.Blocked):
+        revalidate_file(frame)
+    folders[0]["path"] = str(paths.home())
+    with pytest.raises(auth.Blocked):
+        file_snapshot("a", str(auth.access().path), write=True)
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_probe_and_reconnect(monkeypatch, isolated_home):
+    import asyncio
+    import json
+    from ginno_runtime.browser import relay
+
+    state = relay.RelayState()
+    monkeypatch.setattr(relay, "_state", state)
+    frames = []
+
+    async def send(raw):
+        frame = json.loads(raw)
+        frames.append(frame)
+        state._pending.pop(frame["id"]).set_result({"tabId": 3, "url": "https://ok.test"})
+
+    state.ws = SimpleNamespace(send_text=send)
+    with pytest.raises(relay.RelayRejected):
+        await relay.tab_identity(3)
+    assert state._queue.empty()
+    state.capabilities = ["tab-identity"]
+    task = asyncio.create_task(relay._queue_worker())
+    try:
+        assert (await relay.tab_identity(3))["tabId"] == 3
+        assert frames == [{"method": "tabs/identity", "params": {"tabId": 3}, "id": 1}]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_origin_and_upload_rejected_before_any_action(browser):
+    # Both actions would be allowed by the site grant alone.
+    keys = ("extension:chrome1", "extension:chrome1|https://bank.test")
+    store = auth.access()
+    store.decide("a", pending(store, keys=keys), "allow")
+    browser.url = "https://bank.test/private"
+    result = await bt._dispatch("browser_js", {"tabId": 3, "text": "0"}, owner="a")
+    assert result[1] == REJECTED and "bank.test" in result[0]
+    browser.url = "https://example.org"
+    store.decide("a", pending(store, keys=("extension:chrome1|https://example.org",)), "session")
+    foreign = paths.session_files_dir("default", "b") / "test.txt"
+    foreign.parent.mkdir(parents=True, exist_ok=True)
+    foreign.write_text("fixture")
+    args = {"tabId": 3, "paths": [str(foreign)]}
+    result = await bt._dispatch("browser_file_upload", args, owner="a")
+    assert result[1] == REJECTED and "CUA_FILE_DENIED" in result[0]
+    assert not store.pending
+    bt.invoke_tool.assert_not_awaited()
+    own = paths.session_files_dir("default", "a") / "test.txt"
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text("fixture")
+    await bt._dispatch("browser_file_upload", {"tabId": 3, "paths": [str(own)]}, owner="a")
+    bt.invoke_tool.assert_awaited_once()
+    assert browser.sent[0][1]["paths"] == [str(own.resolve())]
+
+
+@pytest.mark.asyncio
+async def test_discovery_redaction():
+    b = SimpleNamespace(
+        tabs_context=AsyncMock(
+            return_value=[
+                {"tabId": 3, "title": "secret", "url": "https://example.org/private?token=secret"}
+            ]
+        )
+    )
+    assert (
+        await bt._profile_run(b, "browser_tabs_context", {})
+        == "[tabs]\n- tabId=3 https://example.org"
+    )
+
+
+@pytest.mark.asyncio
+async def test_denied_fallback(browser):
+    store = auth.access()
+    store.decide("a", pending(store, keys=("extension:chrome1",)), "allow")
+    bt.invoke_tool.side_effect = bt.RelayError("timed out")
+    tools = {tool.name: tool for tool in bt.build_browser_tools("a")}
+    result = await tools["browser_tabs_context"].ainvoke({})
+    assert "CUA_AUTH_REQUIRED" in result
+    bt._profile_run.assert_not_awaited()
+    assert store.view("a")["pending"][0]["missing"] == ("profile",)
+
+
+@pytest.mark.asyncio
+async def test_swapped_connection_rejected_while_probing(browser):
+    async def swap(tid):
+        browser.relay.ws = object()
+        return {"tabId": tid, "url": "https://example.org"}
+
+    browser_access.tab_identity.side_effect = swap
+    result = await bt._dispatch("browser_js", {"tabId": 3, "text": "0"}, owner="a")
+    assert result[1] == REJECTED and "CUA_STALE" in result[0]
+    assert not auth.access().pending
+    bt.invoke_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_revoke_queued_command_before_wire(browser, monkeypatch):
+    import asyncio
+    from ginno_runtime.browser import relay
+
+    state = relay.RelayState()
+    monkeypatch.setattr(relay, "_state", state)
+    state.ws = browser.relay.ws = SimpleNamespace(send_text=AsyncMock())
+    store = auth.access()
+    key = "extension:chrome1"
+    store.decide("a", pending(store, keys=(key,)), "session")
+    frame = await prepare_browser("a", "browser_tabs_create", {}, "extension")
+    # Deterministic hand-off: revoke after enqueue, before starting the worker.
+    ready = asyncio.Event()
+    enqueue = state._queue.put_nowait
+
+    def put(item):
+        enqueue(item)
+        ready.set()
+
+    monkeypatch.setattr(state._queue, "put_nowait", put)
+    call = asyncio.create_task(
+        relay.invoke_tool("browser_tabs_create", {}, before_send=frame.before_send)
+    )
+    await asyncio.wait_for(ready.wait(), 2)
+    store.manage("a", key, store.generation("a", key), "deny")
+    worker = asyncio.create_task(relay._queue_worker())
+    try:
+        with pytest.raises(relay.RelayRejected, match="CUA_STALE"):
+            await call
+        state.ws.send_text.assert_not_awaited()
+        assert not state._pending
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)

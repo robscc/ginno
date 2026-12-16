@@ -153,6 +153,10 @@ function onFrame(text, source) {
     }
     return;
   }
+  if (typeof msg.id === "number" && msg.method === "tabs/identity") {
+    void readTabIdentity(msg.id, source, msg.params?.tabId);
+    return;
+  }
   if (typeof msg.id === "number" && msg.method === "tools/invoke") {
     const params = msg.params || {};
     if (params.tool === "browser_tabs_context") {
@@ -298,7 +302,7 @@ async function announce() {
       version: chrome.runtime.getManifest().version,
       browserType: detectBrowser(),
       browserClientId: await browserClientId(),
-      capabilities: ["mcp-tools", "fifo-command-queue", "tool-progress"],
+      capabilities: ["mcp-tools", "fifo-command-queue", "tool-progress", "tab-identity"],
       transport: transportKind,
     },
   });
@@ -676,6 +680,13 @@ async function invoke(tool, a) {
   let tabId = a.tabId;
   if (needsTab) {
     if (!tabId) throw new Error("tabId is required. Call browser_tabs_context first.");
+    if (a.expectedOrigin) {
+      const t = (await ginnoTabs()).find(tab => tab.id === tabId);
+      if (!t || !t.url || t.pendingUrl ||
+          (t.url === "about:blank" ? t.url : new URL(t.url).origin) !== a.expectedOrigin) {
+        throw new Error("CUA_STALE");
+      }
+    }
     mostRecentToolTab = tabId;
     await ensureAttached(tabId);
     buf(tabId);
@@ -1075,6 +1086,17 @@ async function resizeWindow(tabId, a) {
   return `Resized window to ${a.width}x${a.height}`;
 }
 
+async function readTabIdentity(id, source, tabId) {
+  try {
+    // Only Chrome's control plane supplies identity, never title or page script.
+    const tab = (await ginnoTabs()).find(t => t.id === tabId);
+    if (!tab || !tab.url || tab.pendingUrl) throw new Error();
+    send({ id, result: { tabId: tab.id, url: tab.url } }, source);
+  } catch {
+    sendError(id, "CUA_IDENTITY_UNAVAILABLE", "Refresh tabs and retry", source);
+  }
+}
+
 async function readTabList(id, source) {
   // The Chrome tabs API can answer while a page operation is waiting for CDP.
   try {
@@ -1091,7 +1113,12 @@ async function tabsContext() {
     "当前 Ginno 标签组为空。用 browser_tabs_create 新开一个(它会进组)。");
   const rows = [];
   for (const t of tabs) {
-    rows.push(`- tabId=${t.id}${t.status === "loading" ? " (loading)" : ""} ${t.title || ""}\n  ${t.url || ""}`);
+    let site = "[restricted]";
+    try {
+      if (t.url === "about:blank") site = t.url;
+      else if (/^https?:\/\//.test(t.url)) site = new URL(t.url).origin;
+    } catch { /* no origin to expose */ }
+    rows.push(`- tabId=${t.id} ${site}`);
   }
   return "[tabs]\n" + rows.join("\n");
 }

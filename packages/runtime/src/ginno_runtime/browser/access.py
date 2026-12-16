@@ -1,0 +1,178 @@
+"""Resolve the selected tab from browser control-plane data, never page text or arguments."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import idna
+
+from ..cua_access import Blocked, Grant, access, root_session
+from ..cua_files import FileSnapshot, file_snapshot, revalidate_file
+from .relay import RelayRejected, tab_identity
+
+
+def origin(url: str) -> str:
+    if url == "about:blank":
+        return url
+    if "\\" in url or any(ord(c) < 33 or ord(c) == 127 for c in url):
+        raise ValueError
+    parts = urlsplit(url)
+    host = parts.hostname
+    if (
+        parts.scheme not in ("http", "https")
+        or not host
+        or parts.username is not None
+        or "%" in parts.netloc
+        or parts.netloc.endswith(":")
+    ):
+        raise ValueError
+    if ":" in host:
+        host = f"[{ipaddress.IPv6Address(host).compressed}]"
+    else:
+        host = idna.encode(host, uts46=True).decode("ascii")
+        # Reject WHATWG legacy numeric hosts instead of authorizing ambiguous aliases.
+        if re.fullmatch(r"(0x[0-9a-f]*|[0-9]+)", host.rstrip(".").split(".")[-1]):
+            host = str(ipaddress.IPv4Address(host))
+    port = parts.port
+    suffix = "" if port in (None, 443 if parts.scheme == "https" else 80) else f":{port}"
+    return f"{parts.scheme}://{host}{suffix}"
+
+
+@dataclass(frozen=True)
+class BrowserSnapshot:
+    grant: Grant
+    tool: str
+    backend: str
+    connection: object
+    tab_id: int | None
+    current: str
+    target: str
+    files: tuple[FileSnapshot, ...]
+
+    def before_send(self) -> None:
+        """Last local check after queueing. The extension rechecks the tab at dequeue."""
+        from ..tools.browser_tools import relay_state
+
+        relay = relay_state()
+        if (
+            relay.ws is not self.connection
+            or self.grant.resources[0] != f"extension:{relay.browser_client_id}"
+        ):
+            raise Blocked("CUA_STALE")
+        access().revalidate(self.grant)
+        for file in self.files:
+            revalidate_file(file)
+
+
+async def _identity(backend, tid):
+    from ..tools import browser_tools as bt
+
+    if backend == "extension":
+        row = await tab_identity(tid)
+        if not isinstance(row, dict) or type(row.get("tabId")) is not int or row["tabId"] != tid:
+            raise ValueError
+        return origin(row["url"])
+    profile = bt.get_profile_backend()
+    tab = profile.tabs.get(tid)
+    if not tab or not profile.connected or tab.conn is not profile.conn:
+        raise ValueError
+    rows = await profile.conn.targets()
+    if profile.tabs.get(tid) is not tab:
+        raise ValueError
+    (url,) = [r["url"] for r in rows if r.get("targetId") == tab.target_id]
+    return origin(url)
+
+
+async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> BrowserSnapshot:
+    from ..tools import browser_tools as bt
+
+    root = root_session(sid)
+    cfg = bt.load_browser_config()
+    if not cfg.enabled or (backend == "profile" and cfg.fallback_profile_mode == "off"):
+        raise Blocked("CUA_DISABLED 请检查浏览器连接器。")
+    relay = bt.relay_state()
+    if backend == "extension":
+        if not relay.connected or not re.fullmatch(
+            r"[a-zA-Z0-9_-]{1,128}", relay.browser_client_id or ""
+        ):
+            raise ValueError
+        if "tab-identity" not in relay.capabilities:
+            raise Blocked("CUA_IDENTITY_UNAVAILABLE 请更新并重载浏览器扩展。")
+        connection = relay.ws
+        key = "extension:" + str(relay.browser_client_id)
+    elif backend == "profile":
+        connection = bt.get_profile_backend().conn
+        key = "profile"
+    else:
+        raise ValueError
+    store = access()
+    if store.state(root, key) == "deny":
+        raise Blocked("CUA_DENIED 请用户检查浏览器后端授权。")
+    target = current = ""
+    tid = args.get("tabId")
+    if name in ("browser_navigate", "browser_tabs_create"):
+        url = args.get("url", "about:blank")
+        if url.strip() in ("back", "forward") or (
+            name == "browser_navigate" and url == "about:blank"
+        ):
+            raise Blocked("CUA_TARGET_UNKNOWN 请提供明确的 HTTP(S) 导航目标。")
+        target = origin(bt._normalize_url(url.strip()))
+    if name not in ("browser_tabs_create", "browser_tabs_context"):
+        if type(tid) is not int or tid <= 0:
+            raise ValueError
+        current = await _identity(backend, tid)
+    if (
+        backend == "extension"
+        and (
+            relay.ws is not connection
+            or not relay.connected
+            or key != f"extension:{relay.browser_client_id}"
+        )
+    ) or (backend == "profile" and bt.get_profile_backend().conn is not connection):
+        raise Blocked("CUA_STALE 浏览器已重连，请重新确认。")
+    keys = [key]
+    for site in dict.fromkeys((current, target)):
+        if site and site != "about:blank":
+            if name in bt._ACTION_TOOLS and (reason := bt._sensitive_guard(cfg, site)):
+                raise Blocked(reason)
+            keys.append(f"{key}|{site}")
+    files = ()
+    if name == "browser_file_upload":
+        files = tuple(file_snapshot(sid, path) for path in args["paths"])
+        if not files or any(not f.path.is_file() for f in files):
+            raise Blocked("CUA_FILE_DENIED 请检查上传文件。")
+    grant = store.require(sid, tuple(keys), name)
+    return BrowserSnapshot(grant, name, backend, connection, tid, current, target, files)
+
+
+async def revalidate_browser(frame: BrowserSnapshot, name: str, args: dict) -> None:
+    access().revalidate(frame.grant)
+    from ..tools.browser_tools import relay_state
+
+    if frame.tool != name or relay_state().connected != (frame.backend == "extension"):
+        raise Blocked("CUA_STALE 工具或浏览器后端已变化，请重新准备。")
+    latest = await prepare_browser(frame.grant.session_id, name, args, frame.backend)
+    if latest != frame or latest.connection is not frame.connection:
+        raise Blocked("CUA_STALE 标签、来源或授权已变化，请重新准备。")
+
+
+async def authorize(sid: str, name: str, args: dict, backend: str) -> BrowserSnapshot:
+    """Final pre-dispatch resolution. No await between the fresh snapshot and enqueue."""
+    try:
+        frame = await prepare_browser(sid, name, args, backend)
+        if frame.target and "url" in args:
+            from ..tools.browser_tools import _normalize_url
+
+            args["url"] = _normalize_url(args["url"].strip())
+        if frame.files:
+            args["paths"] = [str(revalidate_file(f)) for f in frame.files]
+        if backend == "extension" and frame.current:
+            args["expectedOrigin"] = frame.current
+        return frame
+    except Blocked as exc:
+        raise RelayRejected(str(exc)) from None
+    except Exception as exc:
+        raise RelayRejected("CUA_IDENTITY_UNAVAILABLE 请检查扩展版本和标签，刷新后重试。") from exc
