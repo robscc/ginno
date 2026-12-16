@@ -18,6 +18,7 @@ from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
 from ...server_shared import _SESSIONS, _log, _push_session_event
 from ...session_meta import _find_meta, _session_meta_patch
+from ...session_relations import Relation, RelationError, unlink
 from ._base import router
 
 
@@ -50,14 +51,14 @@ async def fork_session_endpoint(session_id: str) -> dict:
 
 @router.get("/api/sessions/{session_id}/linked")
 async def get_linked_sessions(session_id: str) -> dict:
-    """关联会话投影(topbar-unification.md §3):当前会话视野里的成员
-    (spawned/delegated/assigned/watching/mounted)+ incoming(谁在派我)。
+    """relations 按 ID 合并四个独立方向，actions 列出可用的解除操作。
+    members/incoming/live 保留原投影供旧客户端使用。
     面板打开 2s 轮询、徽标 5s 轮询——纯内存/索引读,无副作用。"""
     from ...session_links import linked_report
 
     rep = linked_report(session_id)
     if not rep.get("ok"):
-        raise HTTPException(status_code=404, detail=rep)
+        raise HTTPException(status_code=503 if rep.get("error") == "index_unavailable" else 404, detail=rep)
     return rep
 
 
@@ -77,7 +78,13 @@ async def subscribe_session(session_id: str, req: SubscribeSessionRequest) -> di
 
     if not req.target or req.target == session_id:
         raise HTTPException(status_code=400, detail={"ok": False, "error": "invalid target"})
-    out = await watch_worker(session_id, req.target, req.want)
+    try:
+        if req.want == "cancel":
+            return await cancel_worker_subscription(session_id, req.target)
+        out = await watch_worker(session_id, req.target, req.want, exact=True)
+    except RelationError as exc:
+        status = 400 if exc.status == 404 or exc.reason == "channel_readonly" else exc.status
+        raise HTTPException(status, detail={"ok": False, "error": exc.reason}) from exc
     if not out.get("ok"):
         raise HTTPException(status_code=400, detail=out)
     return out
@@ -86,12 +93,19 @@ async def subscribe_session(session_id: str, req: SubscribeSessionRequest) -> di
 @router.delete("/api/sessions/{session_id}/subscriptions/{target}")
 async def cancel_worker_subscription(session_id: str, target: str) -> dict:
     """Cancel only session_id's worker subscription to target, by exact session IDs."""
-    from ...worker_bus.watch import cancel_subscription
+    result = await delete_relation(session_id, target, "watching")
+    return {"ok": True, "watched": False, "target": target, "removed": result["removed"]}
 
-    result = await cancel_subscription(session_id, target)
-    if not result["ok"]:
-        raise HTTPException(status_code=404, detail=result)
-    return result
+
+@router.delete("/api/sessions/{session_id}/relations/{target}/{relation}")
+async def delete_relation(
+    session_id: str, target: str, relation: Relation, stale_only: bool = False,
+) -> dict:
+    """Remove one directed relation. orphan only clears local references to an unresolved ID."""
+    try:
+        return await unlink(session_id, target, relation, stale_only=stale_only)
+    except RelationError as exc:
+        raise HTTPException(exc.status, detail={"ok": False, "error": exc.reason}) from exc
 
 
 # ---- session context folders (context-folders-design.md §4.3) ---------------

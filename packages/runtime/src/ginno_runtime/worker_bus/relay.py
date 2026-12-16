@@ -151,6 +151,17 @@ def has_pending_for_worker(session_id: str) -> bool:
     return any(e.get("worker_sid") == session_id for e in _PENDING_RELAY.values())
 
 
+def unsubscribe_pending(worker_sid: str, subscriber_id: str) -> None:
+    changed = False
+    for entry in _PENDING_RELAY.values():
+        subs = entry.get("subscribers") or []
+        if entry.get("worker_sid") == worker_sid and subscriber_id in subs:
+            entry["subscribers"] = [sid for sid in subs if sid != subscriber_id]
+            changed = True
+    if changed:
+        _persist_unlocked()
+
+
 def relay_pending_for(subscriber_id: str) -> list[dict]:
     """该订阅者当前可代答的登记条目（多 worker / 同 worker 多问都在列表）。"""
     out = []
@@ -323,7 +334,17 @@ async def _push_to_subscribers(entry: dict, *, reminder: bool) -> None:
     qid = str(entry.get("qid") or "")
     now = int(time.time())
     text = _relay_instructions(entry, reminder=reminder)
+    if reminder:
+        # A crash can leave relay-state.json older than the subscription index.
+        # Never replay to subscribers removed before the last shutdown.
+        found = _find_meta(worker_sid)
+        if not found:
+            return
+        current = set(_worker_subscribers(worker_sid, found[0]))
+        entry["subscribers"] = [s for s in entry.get("subscribers") or [] if s in current]
     for sid in entry.get("subscribers") or []:
+        if sid not in entry["subscribers"]:
+            continue
         # ② digest 增强：pending_questions 列表随事件下发（前端未识别
         # 该事件名时静默忽略——零前端改动的容错语义）。
         try:
@@ -335,6 +356,8 @@ async def _push_to_subscribers(entry: dict, *, reminder: bool) -> None:
             )
         except Exception:
             pass
+        if sid not in (entry.get("subscribers") or []):
+            continue  # unsubscribed during event push
         try:
             await _inject_result(
                 sid, text, worker_sid,

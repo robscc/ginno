@@ -42,6 +42,7 @@ import {
   getDiagnostics,
   getDoctor,
   getLinkedSessions,
+  unlinkSession,
   getMemberNotes,
   getSessionGoal,
   getSessionHistory,
@@ -695,6 +696,13 @@ describe("getSessionUsage", () => {
 // ---- 关联会话 ----
 
 describe("linked sessions", () => {
+  it.each(["watching", "watching_me", "assigned", "assigned_me", "orphan"] as const)("仅解除指定方向 %s", async (action) => {
+    const mock = stubFetch({ ok: true, target: "same #2", relation: action, removed: 1 });
+    await unlinkSession("owner", "same #2", action);
+    expectWrite(mock, "DELETE", `${API}/sessions/owner/relations/same%20%232/${action}`);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
   it("getLinkedSessions：GET linked，members/incoming/live 透传", async () => {
     const payload = {
       ok: true,

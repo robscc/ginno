@@ -78,21 +78,30 @@ def backfill_session_types() -> int:
     return total
 
 
-def _session_meta_list(slug: str) -> list[dict]:
+def _session_meta_list(slug: str, *, strict: bool = False) -> list[dict]:
     p = paths.session_index_path(slug).absolute()
     with _IDX_LOCK:
         try:
             version = _index_version(p.stat())
+            if strict and version[2] == 0:
+                raise ValueError("empty session index")
             snapshot = _IDX_CACHE.pop(p, None)
             if snapshot is None or snapshot.version != version:
                 # Bind the bytes to the opened inode. The path can be replaced
                 # between stat and open, or the open file edited during read.
                 with p.open("rb") as source:
                     version = _index_version(os.fstat(source.fileno()))
-                    rows = json.loads(source.read() or b"[]")
+                    raw = source.read()
+                    if not raw and strict:
+                        raise ValueError("empty session index")
+                    rows = json.loads(raw or b"[]")
                     if _index_version(os.fstat(source.fileno())) != version:
+                        if strict:
+                            raise ValueError("unstable session index")
                         return rows
                 if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    if strict:
+                        raise ValueError("invalid session index")
                     return rows
                 nested_fields = tuple(
                     (i, key)
@@ -106,6 +115,8 @@ def _session_meta_list(slug: str) -> list[dict]:
                 _IDX_CACHE.popitem(last=False)
         except (FileNotFoundError, NotADirectoryError, json.JSONDecodeError):
             _IDX_CACHE.pop(p, None)
+            if strict:
+                raise
             return []
 
     # The cache owns the snapshot. Callers can mutate their copy, including
@@ -170,6 +181,9 @@ def _session_meta_remove(slug: str, session_id: str) -> bool:
         if len(kept) == len(items):
             return False
         _write_index(slug, kept)
+        from .session_relations import prune_deleted
+
+        prune_deleted({session_id})
         return True
 
 

@@ -1,13 +1,9 @@
-"""Session subscriptions from the top-bar chip in the packaged UI.
-
-Covers the 2026-12-04 redesign (docs/design/linked-session-subscription.md):
-the chip is a pure subscription panel — search, confirm the delivery mode,
-subscribe, then cancel from the row — and the REST state follows the UI.
-"""
+"""Packaged session relationship manager with isolated, synthetic session indexes."""
 
 from __future__ import annotations
 
 import json
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
@@ -16,9 +12,9 @@ from test_packaged_ui_transcript_event_rows import open_session
 
 pytestmark = pytest.mark.e2e
 
-CHIP_TITLE = 'Session subscriptions'
+CHIP_TITLE = 'Session relationships'
 SEARCH_LABEL = 'Search sessions to subscribe… (by title)'
-CANCEL_TITLE = 'Cancel subscription — stops replies only; assignments stay'
+CANCEL_TITLE = 'Unsubscribe'
 
 
 @pytest.fixture
@@ -71,7 +67,7 @@ def test_subscribe_from_search_confirm_cancel_and_row_cancel(subscription_app):
     # 空态:徽标无计数,面板说明「订阅的会话会出现在这里」。
     _chip(page, CHIP_TITLE).click()
     panel = _dialog(page)
-    expect(panel.get_by_text('Sessions you subscribe to show up here')).to_be_visible()
+    expect(panel.get_by_text('No linked sessions.')).to_be_visible()
 
     # 搜索 → 选中结果 → 确认区(普通会话只有「Progress updates」)。
     search = panel.get_by_role('textbox', name=SEARCH_LABEL)
@@ -93,7 +89,7 @@ def test_subscribe_from_search_confirm_cancel_and_row_cancel(subscription_app):
     assert subscribed.value.status == 200
 
     # 行立即出现并显示回传方式;徽标 = 已订阅数 1。
-    row = panel.locator('div.group').filter(has_text='Release build check')
+    row = panel.locator('section').filter(has_text='Release build check')
     expect(row).to_contain_text('Progress updates')
     expect(row).to_contain_text('idle')
     expect(panel.get_by_role('status')).to_have_text('Subscribed to "Release build check"')
@@ -108,12 +104,12 @@ def test_subscribe_from_search_confirm_cancel_and_row_cancel(subscription_app):
     expect(panel.get_by_text('No matching sessions')).to_be_visible()
 
     # 行内取消订阅:登记与订阅方戳一起消失 → 面板回到空态。
-    row.hover()
-    with page.expect_response('**/api/sessions/*/subscriptions/*') as cancelled:
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response('**/api/sessions/*/relations/*/watching') as cancelled:
         row.get_by_role('button', name=CANCEL_TITLE, exact=True).click()
     assert cancelled.value.request.method == 'DELETE'
-    expect(panel.get_by_role('status')).to_have_text('Unsubscribed from "Release build check"')
-    expect(panel.get_by_text('Sessions you subscribe to show up here')).to_be_visible()
+    expect(panel.get_by_role('status')).to_have_text('Completed · Unsubscribe')
+    expect(panel.get_by_text('No linked sessions.')).to_be_visible()
     assert _members(port, me) == []
     assert _api(port, 'GET', f'/api/sessions/{target}/linked')['incoming'] == []
 
@@ -148,3 +144,200 @@ def test_settled_task_shows_existing_result_instead_of_subscribing(subscription_
     assert subscribed.value.status == 200
     expect(panel.get_by_role('status')).to_contain_text('"Finished build" already finished: All 42 checks passed.')
     assert _members(port, me) == []  # 不登记
+
+
+def _seed_links(port, tmp):
+    me = _create(port, tmp, 'Coordinator')
+    peer = _create(port, tmp, 'Same name')
+    other = _create(port, tmp, 'Same name')
+    index = tmp / 'projects' / 'default' / 'sessions' / '_index.json'
+    rows = json.loads(index.read_text())
+    by_id = {m['id']: m for m in rows}
+    for source, target in [(me, peer), (peer, me), (other, me)]:
+        by_id[source].setdefault('linked_auto', []).append({'id': target, 'rel': 'assigned'})
+        by_id[target].setdefault('in_links', []).append({'id': source, 'rel': 'assigned-by'})
+    by_id[me]['linked_auto'].append({'id': 'gone-peer', 'rel': 'assigned'})
+    by_id[me]['subscribers'] = [{'session_id': peer, 'want': 'digest'}]
+    by_id[peer]['subscribers'] = [{'session_id': me, 'want': w} for w in ('digest', 'terminal')]
+    index.write_text(json.dumps(rows))
+    return me, peer, other
+
+
+def _writes(page):
+    writes = []
+
+    def record(request):
+        path = urlsplit(request.url).path
+        if path.startswith('/api/sessions/') and (
+            request.method == 'DELETE' or path.endswith(('/stop', '/subscriptions', '/bulk'))
+        ):
+            writes.append((request.method, path))
+
+    page.on('request', record)
+    return writes
+
+
+def test_directed_links_retry_reload_and_cleanup(subscription_app):
+    page, port, tmp = subscription_app
+    me, peer, other = _seed_links(port, tmp)
+    writes = _writes(page)
+    panel = _dialog(page)
+    row = panel.locator(f'section[data-session-id="{peer}"]')
+    sibling = panel.locator(f'section[data-session-id="{other}"]')
+    chip = _chip(page, CHIP_TITLE)
+    base = f'/api/sessions/{me}/relations'
+    page.add_init_script("localStorage.setItem('ginno-theme', 'light')")
+    open_session(page, port, me)
+    chip.press('Enter')
+    expect(panel.locator('section').filter(has_text='Same name')).to_have_count(2)
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text('Progress updates + Once when the task ends')
+    expect(panel).to_contain_text('Linked 3 · Subscribed 1')
+    expect(chip).to_have_text('1')
+    assert page.evaluate('document.documentElement.classList.contains("light")')
+    actions = {
+        'watching': 'Unsubscribe', 'watching_me': 'Stop sending updates',
+        'assigned': 'Unlink my assignment', 'assigned_me': 'Unlink their assignment',
+    }
+    for label in actions.values():
+        expect(row.get_by_role('button', name=label, exact=True)).to_be_visible()
+    page.set_viewport_size({'width': 360, 'height': 640})
+    assert panel.evaluate('el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().left >= 0')
+    cancel = row.get_by_role('button', name='Unsubscribe', exact=True)
+    page.once('dialog', lambda d: d.dismiss())
+    cancel.click()
+    assert writes == []
+    # Keep the first request pending while attempting a second click.
+    held = []
+    path = f'{base}/{peer}/watching'
+    page.route('**' + path, lambda route: held.append(route), times=1)
+    page.on('dialog', lambda d: d.accept())
+    with page.expect_request('**' + path):
+        cancel.click()
+    expect(cancel).to_be_disabled()
+    cancel.evaluate('button => button.click()')
+    held[0].fulfill(status=409, json={'detail': {'error': 'index_changed'}})
+    expect(panel.get_by_role('alert')).to_contain_text('index_changed')
+    expect(cancel).to_be_enabled()
+    expected = [('DELETE', path)]
+    assert writes == expected
+    remaining = set(actions)
+    for key, label in actions.items():
+        path = f'{base}/{peer}/{key}'
+        with page.expect_response('**' + path) as response:
+            row.get_by_role('button', name=label, exact=True).click()
+        assert response.value.status == 200
+        expected.append(('DELETE', path))
+        remaining.remove(key)
+        expect(panel.get_by_role('status')).to_have_text('Completed · ' + label)
+        expect(panel).to_contain_text(f'Linked {3 if remaining else 2} · Subscribed 0')
+        expect(chip).to_have_text('')
+        report = _api(port, 'GET', f'/api/sessions/{me}/linked')['relations']
+        current = {r['id']: r for r in report}
+        assert set(current.get(peer, {}).get('actions', [])) == remaining
+        assert current[other]['actions'] == ['assigned_me']
+        assert writes == expected
+        if key == 'watching':
+            page.keyboard.press('Escape')
+            expect(chip).to_be_focused()
+            page.set_viewport_size({'width': 1200, 'height': 800})
+            open_session(page, port, me)
+            chip.click()
+            expect(panel).to_contain_text('Linked 3 · Subscribed 0')
+        for direction, name in actions.items():
+            expect(row.get_by_role('button', name=name, exact=True)).to_have_count(int(direction in remaining))
+    expect(row).to_have_count(0)
+    panel.get_by_role('button', name='Clear missing link').click()
+    expect(panel).to_contain_text('Linked 1 · Subscribed 0')
+    expect(sibling).to_contain_text('Same name')
+    assert writes == [*expected, ('DELETE', f'{base}/gone-peer/orphan')]
+    assert [r['id'] for r in _api(port, 'GET', f'/api/sessions/{me}/linked')['relations']] == [other]
+    sibling.get_by_role('button', name='Same name').click()
+    expect(panel).not_to_be_visible()
+    chip.click()
+    expect(panel.locator(f'section[data-session-id="{me}"]')).to_have_count(1)
+
+
+def test_unverified_missing_and_stop_are_separate(subscription_app):
+    page, port, tmp = subscription_app
+    me, peer, other = _seed_links(port, tmp)
+    writes = _writes(page)
+
+    def project(route):
+        response = route.fetch()
+        report = response.json()
+        for row in report['relations']:
+            if row['id'] == peer:
+                row['live_status'] = 'working'
+            elif row['id'] == other:
+                row.update(live_status='unknown', actions=['orphan'])
+            else:
+                row.update(state='unavailable', actions=[])
+        route.fulfill(response=response, json=report)
+
+    page.route(f'**/api/sessions/{me}/linked', project)
+    open_session(page, port, me)
+    _chip(page, CHIP_TITLE).click()
+    panel = _dialog(page)
+    expect(panel).to_contain_text('Unable to verify')
+    expect(panel.get_by_role('button', name='Clear missing link')).to_have_count(0)
+    stop = panel.get_by_role('button', name='Stop task')
+    page.once('dialog', lambda d: d.dismiss())
+    stop.click()
+    assert writes == []
+    page.once('dialog', lambda d: d.accept())
+    stop.click()
+    expect(panel.get_by_role('status')).to_have_text('Completed · Stop task')
+    assert writes == [('POST', f'/api/sessions/{peer}/stop')]
+    expect(panel).to_contain_text('Linked 3 · Subscribed 1')
+
+
+def test_chinese_dark_stale_watch(subscription_app):
+    page, port, tmp = subscription_app
+    me = _create(port, tmp, '测试会话')
+    target = _create(port, tmp, '已结束订阅')
+    index = tmp / 'projects' / 'default' / 'sessions' / '_index.json'
+    rows = json.loads(index.read_text())
+    next(m for m in rows if m['id'] == me)['linked_auto'] = [{'id': target, 'rel': 'watching'}]
+    index.write_text(json.dumps(rows))
+    settings = _api(port, 'GET', '/api/settings')
+    settings['language'] = 'zh-CN'
+    _api(port, 'PUT', '/api/settings', settings)
+    page.add_init_script("localStorage.setItem('ginno-theme', 'dark')")
+    open_session(page, port, me)
+    _chip(page, '会话关联管理').click()
+    panel = page.get_by_role('dialog', name='会话关联管理')
+    expect(panel).to_contain_text('关联 1 · 我订阅的 0')
+    expect(panel).to_contain_text('订阅已失效')
+    assert not page.evaluate('document.documentElement.classList.contains("light")')
+    writes = _writes(page)
+    page.once('dialog', lambda d: d.accept())
+    with page.expect_response(f'**/relations/{target}/watching?stale_only=true') as response:
+        panel.get_by_role('button', name='清理订阅记录').click()
+    assert response.value.status == 200
+    expect(panel).to_contain_text('关联 0 · 我订阅的 0')
+    assert writes == [('DELETE', f'/api/sessions/{me}/relations/{target}/watching')]
+
+
+def test_stop_own_updates_to_readonly_channel(subscription_app):
+    page, port, tmp = subscription_app
+    me = _create(port, tmp, 'Desktop')
+    peer = _create(port, tmp, 'Channel')
+    index = tmp / 'projects' / 'default' / 'sessions' / '_index.json'
+    rows = json.loads(index.read_text())
+    by_id = {m['id']: m for m in rows}
+    by_id[peer].update(type='channel', channel='wecom')
+    by_id[me]['subscribers'] = [{'session_id': peer, 'want': 'digest'}]
+    index.write_text(json.dumps(rows))
+    writes = _writes(page)
+    open_session(page, port, me)
+    _chip(page, CHIP_TITLE).click()
+    panel = _dialog(page)
+    row = panel.locator(f'section[data-session-id="{peer}"]')
+    expect(row).to_contain_text('Read only')
+    expect(row.get_by_role('button', name='Subscribe', exact=True)).to_have_count(0)
+    page.once('dialog', lambda d: d.accept())
+    row.get_by_role('button', name='Stop sending updates').click()
+    expect(panel).to_contain_text('Linked 0 · Subscribed 0')
+    assert writes == [('DELETE', f'/api/sessions/{me}/relations/{peer}/watching_me')]
+    assert _api(port, 'GET', f'/api/sessions/{me}/linked')['relations'] == []

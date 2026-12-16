@@ -1,23 +1,23 @@
-# 会话订阅：合并进右上角入口
+# 会话关联管理
 
-右上角的「关联会话」改为 **「订阅会话」**。面板只做一件事：管理本会话对其他会话的订阅。手动「添加关联」移除。 [交互原型](../../design-mocks/linked-session-subscription.html)
+打开会话后，点击右上角的 RSS 图标。徽标只统计我主动订阅的会话，有多种回传方式也只计一次。面板顶部同时显示关联对象数和主动订阅数。退订后如果对方仍在订阅我，或者双方还有派活关系，对方会留在列表中。
 
-## 为什么移除手动关联
+## 管理已有关系
 
-- 手动挂载已经会触发对方的回复提醒，它不是一个「安静的书签」。它和「回传进度」订阅是同一件事，只是没有回传方式、没有取消入口。
-- 本机 284 个会话里只有 1 个用过手动挂载。
-- 快捷打开和 `@会话` 的候选来源是关联列表。订阅后目标同样进入这个列表，所以不需要第二条添加路径。
-- 派活关系来自 `assign_worker`，和面板无关，继续保留。
+按完整会话 ID 展示，一行对应一个对象。标题相同的会话分别列出，点击标题可打开。终态任务仍可管理。每个方向旁都有文字按钮，无需悬停。确认框给出目标标题、完整 ID 和操作影响。
 
-## 面板
+| 方向 | 操作 | 影响 |
+| --- | --- | --- |
+| 我订阅的 | 取消订阅 | 不再通过订阅收到对方的进度和结果，保留派活 |
+| 订阅我的 | 停止向对方回传 | 取消对方对我的订阅，我对对方的订阅保留 |
+| 我派活给对方 | 解除我的派活 | 仅解除我发起的派活关联，保留已发消息 |
+| 对方派活给我 | 解除对方的派活 | 仅解除对方发起的派活关联，保留已发消息 |
 
-- **列表每个目标占一行。** 已订阅的常驻；只派活、未订阅的目标在对方结束前可见，结束后不再占位。
-- **回传方式和关系来源分开展示。** 第二行是「回传进度 · 派活 · 运行中 · main」。同一目标既被派活又订阅时两者都可见。此前关系优先级让「派活」盖住订阅，面板看不出已订阅。
-- **行内操作**（悬停或键盘聚焦到行时出现）：停止、打开、取消订阅；未订阅的派活目标显示「订阅」。
-- **「谁在派我或订阅我」** 默认折叠，只读。
-- 底部搜索框常驻。选中结果后出现确认区：任务类可选回传方式，普通会话只有「回传进度」。确认区提示 **「回传会进入本对话，空闲时可自动续跑。」** 取消确认回到结果列表，不登记。
-- 渠道会话不可订阅，搜索结果直接标明。
-- 徽标 = 已订阅数。
+上述操作都不会停止任务或删除会话。对于我订阅或派活的运行中、等待中会话，单独的「停止任务」会请求停止该任务及运行中的子任务，需另行确认。按 Esc 关闭面板，焦点回到入口。
+
+## 新增订阅
+
+在底部搜索并选择会话，或点击已有对象旁的「订阅」。渠道会话不可订阅。若企微等渠道已订阅当前会话，可以在当前会话点击「停止向对方回传」。这只撤回本会话的订阅通知，保留渠道会话的只读状态和派活记录。同步只读副本不提供此操作。确认前可选择回传方式，取消确认不登记。回传会进入本对话，空闲时可自动续跑。
 
 | 回传方式 | 适用 | 收到什么 |
 | --- | --- | --- |
@@ -26,31 +26,12 @@
 
 对方已经结束的任务选「结束时回传」时不登记，直接显示已有结果。
 
-## 实现时一起修掉的问题
+## 接口与安全边界
 
-[关联投影](../../packages/runtime/src/ginno_runtime/session_links.py) · [订阅注册与迁移](../../packages/runtime/src/ginno_runtime/worker_bus/watch.py) · [回合收尾](../../packages/runtime/src/ginno_runtime/api/stream/stages/finalize.py)
+- `GET /api/sessions/{id}/linked` 的 `relations` 已按完整 ID 合并。`subscriptions` 和 `incoming_subscriptions` 分别表示我接收和我发送的回传方式。`members` 和 `incoming` 保留给旧调用方，`@会话` 与 `@result` 继续使用 `members`。
+- `POST /api/sessions/{id}/subscriptions` 接受 `target` 和 `want`，默认 `digest`。旧版手动挂载已由 `migrate_mounted_links` 迁移，不再提供独立挂载入口。
+- `DELETE /api/sessions/{id}/relations/{target}/{relation}` 按表格顺序使用 `watching`、`watching_me`、`assigned`、`assigned_me`。可用动作取自 `actions`。仅有已失效订阅标记时，`stale_watch` 不计入订阅数，清理标记使用 `watching?stale_only=true`。若确认期间重新建立订阅或目标变为未知，服务端返回 409 并保留记录。
+- 仅在 `state` 与 `live_status` 均为 `missing` 且允许 `orphan` 时提供「清理失效记录」。该动作只移除当前会话指向此 ID 的残留引用，服务端提交前复核目标。索引暂不可用、运行状态未知或只读时均不提供失效清理。
+- 面板打开时每 2 秒、关闭时每 5 秒刷新。操作期间禁止重复提交，完成后重新读取投影。刷新失败时保留上次数据并暂停写入，轮询恢复后可重试。
 
-| 现状 | 问题 | 处理 |
-| --- | --- | --- |
-| 「解除关联」只把目标放进隐藏列表，`subscribers` 不动；之后重新订阅也不取消隐藏 | 存在活跃但看不见的订阅 | 隐藏列表随挂载一起删除；面板列表直接反映 `subscribers` |
-| 同一目标只显示一种关系，订阅优先级最低 | 已派活的会话被订阅后面板仍只显示「派活」 | 每行新增 `subscriptions`，与 `rel` 独立 |
-| 对方一轮结束同时触发回复提醒、进度提示和注入消息 | 订阅方对同一事件收到三层提示 | 有订阅登记的 incoming 不再收 `linked.done`；派活方等无登记的照旧 |
-| 每次打开面板和每个交互回合结束都全量扫描所有项目索引反查「谁挂了我」 | 随项目数和会话数线性增长 | 随手动挂载一起删除 |
-
-## 接口与数据
-
-- 新增 `POST /api/sessions/{id}/subscriptions`，参数 `target`、`want`（缺省 `digest`），内部复用 `watch_worker`。非 2xx 时错误体带 `ok: false` 与 `error`。
-- 退订沿用 `DELETE /api/sessions/{id}/subscriptions/{target}`，digest 与 terminal 一并移除，不动派活关系。
-- `GET /linked`：`members` = 订阅派生 + 动作戳；`incoming` = 我的 `subscribers` + `in_links`。每行带 `subscriptions: [{want, since}]`。 [会话接口](../../packages/runtime/src/ginno_runtime/api/sessions/relations.py)
-- `POST/DELETE /linked`（手动挂载与解除）下线。启动任务里 `migrate_mounted_links` 把存量 `linked_user` 转成「回传进度」订阅并删除 `linked_user` / `linked_hidden`，先于订阅对账执行；目标订阅满员（8）时跳过并记日志。
-- `@会话` / `@result` 的候选来源不变（仍是 `members`），迁移后的订阅方不会丢目标。
-
-## 验收
-
-- [x] 从右上角订阅普通会话和任务会话，列表立即显示回传方式；重复提交只保留一条登记。
-- [x] 取消订阅后，登记与订阅方戳一起消失，目标不再回传。
-- [x] 已派活的会话被订阅后，列表同时显示派活关系和回传方式。
-- [x] 有订阅登记的 incoming 不再收 `linked.done`。
-- [x] 存量手动挂载迁移为进度订阅，`linked_user` / `linked_hidden` 清除，幂等。
-
-回归：`tests/unit/test_session_links.py`、`tests/api/test_session_subscriptions.py`、`tests/e2e/test_stream_lastwords.py`、浏览器级 `tests/e2e/test_packaged_ui_session_subscription.py`（搜索、确认、取消确认、订阅、行内取消、已结束任务直接出结果）。
+[关联投影](../../packages/runtime/src/ginno_runtime/session_links.py) · [接口](../../packages/runtime/src/ginno_runtime/api/sessions/relations.py) · [定向解除](../../packages/runtime/src/ginno_runtime/session_relations.py) · [打包 UI 回归](../../packages/runtime/tests/e2e/test_packaged_ui_session_subscription.py)

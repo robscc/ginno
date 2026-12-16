@@ -297,6 +297,44 @@ async def _injection_flush_timer(parent_id: str) -> None:
     await _flush_injections(parent_id)
 
 
+# A coalesced wake may still be waiting for the turn lock. Keep the individual
+# envelopes recallable until that lock admits the batch into a turn.
+_WAKING_BATCHES: dict[str, tuple[dict, list[dict]]] = {}
+
+
+def _steer_entries(parent_id: str, entries: list[dict]) -> None:
+    for e in entries:
+        _NS.steer_enqueue(
+            parent_id,
+            {
+                "steer_id": f"subagent-{e['child_id']}-{_NS.uuid.uuid4().hex[:8]}",
+                "turn_id": _NS._RUNNING_TURNS.get(parent_id) or "",
+                "text": e["text"],
+                "injected_at": _NS.time.time(),
+                "extra_kwargs": {"ginno_subagent_result": e["child_id"], **(e.get("extra") or {})},
+            },
+        )
+
+
+def _merge_entries(entries: list[dict]) -> tuple[str, dict]:
+    texts = [e["text"] for e in entries]
+    ids = ",".join(e["child_id"] for e in entries)
+    merged = texts[0] if len(texts) == 1 else (
+        _NS.t(
+            f"Below are the returns from {len(texts)} subagents "
+            "(results and failure reports):\n\n",
+            f"以下是 {len(texts)} 个子代理的回传（结果与失败报告）：\n\n",
+        )
+        + "\n\n".join(texts)
+    )
+    # 合并注入时各条目的溯源键取并集（键冲突以靠后的条目为准——实践中
+    # 只有 worker 协议的 ginno_worker_msg 用到这里，冲突可忽略）。
+    merged_extra: dict = {"ginno_subagent_result": ids}
+    for e in entries:
+        merged_extra.update(e.get("extra") or {})
+    return merged, merged_extra
+
+
 async def _flush_injections(parent_id: str) -> None:
     if parent_id in _NS._INJECTION_WAKING:
         if parent_id not in _NS._INJECTION_FLUSH_TASKS:
@@ -337,40 +375,17 @@ async def _flush_injections(parent_id: str) -> None:
         # The parent went live while the queue waited (user spoke / an
         # earlier wake won): same shape as _inject_result's running branch,
         # one stash entry each — the superstep drain batches them.
-        for e in entries:
-            _NS.steer_enqueue(
-                parent_id,
-                {
-                    "steer_id": f"subagent-{e['child_id']}-{_NS.uuid.uuid4().hex[:8]}",
-                    "turn_id": _NS._RUNNING_TURNS.get(parent_id) or "",
-                    "text": e["text"],
-                    "injected_at": _NS.time.time(),
-                    "extra_kwargs": {"ginno_subagent_result": e["child_id"], **(e.get("extra") or {})},
-                },
-            )
+        _steer_entries(parent_id, entries)
         _NS._log.info(
             "subagent_result_steer parent=%s children=%s",
             parent_id, ",".join(e["child_id"] for e in entries),
         )
         return
-    texts = [e["text"] for e in entries]
-    ids = ",".join(e["child_id"] for e in entries)
-    merged = texts[0] if len(texts) == 1 else (
-        _NS.t(
-            f"Below are the returns from {len(texts)} subagents "
-            "(results and failure reports):\n\n",
-            f"以下是 {len(texts)} 个子代理的回传（结果与失败报告）：\n\n",
-        )
-        + "\n\n".join(texts)
-    )
-    # 合并注入时各条目的溯源键取并集（键冲突以靠后的条目为准——实践中
-    # 只有 worker 协议的 ginno_worker_msg 用到这里，冲突可忽略）。
-    merged_extra: dict = {"ginno_subagent_result": ids}
-    for e in entries:
-        merged_extra.update(e.get("extra") or {})
+    merged, merged_extra = _merge_entries(entries)
+    _WAKING_BATCHES[parent_id] = (merged_extra, entries)
     _NS._log.info(
         "subagent_result_wake parent=%s children=%s merged=%d",
-        parent_id, ids, len(entries),
+        parent_id, merged_extra["ginno_subagent_result"], len(entries),
     )
     _NS._INJECTION_WAKING.add(parent_id)
     try:
@@ -380,10 +395,12 @@ async def _flush_injections(parent_id: str) -> None:
         )
 
         def _wake_done(_f: Any, pid: str = parent_id) -> None:
+            _WAKING_BATCHES.pop(pid, None)
             _NS._INJECTION_WAKING.discard(pid)
 
         _wake_task.add_done_callback(_wake_done)
     except Exception:
+        _WAKING_BATCHES.pop(parent_id, None)
         _NS._INJECTION_WAKING.discard(parent_id)
         raise
 
@@ -412,6 +429,13 @@ async def _wake_parent_turn(
         _NS._log.warning("subagent_wake_no_parent parent=%s", parent_id)
         return "refused:no-session"
     async with _turn_lock_of(parent_id):
+        batch = _WAKING_BATCHES.get(parent_id)
+        entries = None
+        if batch and batch[0] is extra_kwargs:
+            _, entries = _WAKING_BATCHES.pop(parent_id)
+            if not entries:
+                return "refused:recalled"
+            text, extra_kwargs = _merge_entries(entries)
         # major-A: the pre-lock check raced every other finalizer — two children
         # of one waiting parent each judge the parent idle before the other's
         # wake flips anything, and the SECOND wake only reaches the lock after
@@ -439,6 +463,9 @@ async def _wake_parent_turn(
         if parent_id in _NS._RUNNING_TURNS or parent_id in _NS._PENDING_RESUME or (
             task is not None and not task.done()
         ):
+            if entries:
+                _steer_entries(parent_id, entries)
+                return "steered"
             # Raced busy: the steer channel still delivers it this turn.
             # steer_origin（worker 协议传 "worker"）让段末清场保留未吸收
             # 条目——与直接 steer 同一 eventual-delivery 待遇。

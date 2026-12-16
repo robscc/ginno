@@ -401,7 +401,7 @@ export async function getSessionUsage(id: string) {
 }
 
 // ---- linked sessions(topbar-unification.md §3) ----
-// 会话订阅投影(topbar「订阅会话」面板;2026-12-04 起面板改纯订阅,手动挂载下线):
+// 会话关联管理使用 relations。旧的候选列表继续使用 members / incoming。
 // members = 我订阅/派活的对象——rel 是关系来源(派活/订阅),subscriptions 是
 // 回传方式(进度 digest / 结束时 terminal),二者独立;incoming = 谁在订阅我/派我。
 // 面板打开 2s 轮询、徽标 5s 轮询;404 = 旧 sidecar 无此端点,前端整个 chip 隐藏。
@@ -425,7 +425,28 @@ export interface LinkedMember {
   terminal: boolean;
 }
 
+export const relationDirections = ["watching", "watching_me", "assigned", "assigned_me"] as const;
+export type RelationDirection = (typeof relationDirections)[number];
+export type RelationAction = RelationDirection | "orphan";
+
+export interface SessionRelation extends Omit<LinkedMember, "rel">, Record<RelationDirection, boolean> {
+  incoming_subscriptions: SessionSubscription[];
+  state: "available" | "unavailable" | "missing";
+  stale_watch: boolean;
+  readonly: boolean;
+  actions: RelationAction[];
+}
+
+export async function unlinkSession(id: string, target: string, action: RelationAction, staleOnly = false) {
+  const guard = staleOnly ? "?stale_only=true" : "";
+  return json<{ ok: boolean; target: string; relation: RelationAction; removed: number; error?: string; detail?: { error?: string } }>(
+    `${BASE}/sessions/${encodeURIComponent(id)}/relations/${encodeURIComponent(target)}/${action}${guard}`,
+    { method: "DELETE" },
+  );
+}
+
 export interface LinkedReport {
+  relations?: SessionRelation[];
   ok: boolean;
   /** 行主的 subscriptions = 它订阅我的方式。 */
   incoming: Array<Omit<LinkedMember, "rel"> & { rel: LinkedMember["rel"] | "watching_me" | "assigned_me" }>;
@@ -439,6 +460,7 @@ export async function getLinkedSessions(id: string) {
 }
 
 export interface SubscribeResult {
+  detail?: { error?: string };
   ok: boolean;
   watched?: boolean;
   want?: SubscriptionWant;

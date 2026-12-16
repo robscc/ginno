@@ -28,6 +28,7 @@ import time
 
 from . import paths
 from .server_shared import _SESSIONS
+from .session_relations import active, readonly, sync_readonly
 from .session_meta import (
     _IDX_LOCK,
     _find_meta,
@@ -66,29 +67,31 @@ def stamp_link(owner_id: str, other_id: str, rel: str, *, field: str = "linked_a
     slug = _resolve_slug(owner_id)
     if not slug:
         return False
-    now = int(time.time())
     with _IDX_LOCK:
         items = _session_meta_list(slug)
         entry = next((m for m in items if m.get("id") == owner_id), None)
         if entry is None:
             return False
-        cur = [e for e in (entry.get(field) or []) if isinstance(e, dict)]
-        kept = [e for e in cur if e.get("id") != other_id]
-        prev = next((e for e in cur if e.get("id") == other_id), None)
-        if prev is not None and _PRECEDENCE.get(str(prev.get("rel")), 99) <= _PRECEDENCE.get(rel, 99):
-            rel = str(prev.get("rel") or rel)  # 旧关系更强,保留
-        kept.append({"id": other_id, "rel": rel, "ts": now})
-        if len(kept) > _LINK_CAP:
-            kept = kept[-_LINK_CAP:]
-        entry[field] = kept
+        if sync_readonly(entry):
+            return False
+        entry[field] = stamped(entry, other_id, rel, field)
         _write_index(slug, items)
-    # 内存条目同步(mark_channel_meta 同款):_SESSIONS 里的副本不能比磁盘旧
-    s = _SESSIONS.get(owner_id)
-    if s is not None:
-        s[field] = [e for e in (s.get(field) or []) if not (isinstance(e, dict) and e.get("id") == other_id)] + [
-            {"id": other_id, "rel": rel, "ts": now}
-        ]
+        if owner_id in _SESSIONS:
+            _SESSIONS[owner_id][field] = entry[field]
     return True
+
+
+def stamped(entry: dict, other_id: str, rel: str, field: str = "linked_auto") -> list:
+    now = int(time.time())
+    cur = [e for e in (entry.get(field) or []) if isinstance(e, dict)]
+    kept = [e for e in cur if e.get("id") != other_id]
+    prev = next((e for e in cur if e.get("id") == other_id), None)
+    if prev is not None and _PRECEDENCE.get(str(prev.get("rel")), 99) <= _PRECEDENCE.get(rel, 99):
+        rel = str(prev.get("rel") or rel)  # 旧关系更强,保留
+    kept.append({"id": other_id, "rel": rel, "ts": now})
+    if len(kept) > _LINK_CAP:
+        kept = kept[-_LINK_CAP:]
+    return kept
 
 
 def _subscription_modes(subs: list[dict] | None, subscriber_id: str) -> list[dict]:
@@ -134,19 +137,48 @@ def _member_row(tid: str, rel: str, tmeta: dict | None, subscriptions: list[dict
 
 
 def linked_report(session_id: str) -> dict:
+    with _IDX_LOCK:
+        return _linked_report(session_id)
+
+
+def _linked_report(session_id: str) -> dict:
     """``GET /api/sessions/{id}/linked`` 的投影主体。
 
     members = 订阅派生(subscribers 反查) + linked_auto 戳(assigned/watching);
     incoming = 我的 subscribers + in_links。每行带 subscriptions(回传方式)。
     排序:活着的(working/waiting)置顶,其余按 updated 倒序。磁盘是 meta
     字段的事实来源(_SESSIONS 副本可能不含新键)。"""
-    found = _find_meta(session_id)
+    # Resolve lazily and load each project at most once per report. A damaged
+    # project must neither hide readable peers nor count as proof of absence.
+    indexes = iter(paths.home().glob("projects/*/sessions/_index.json"))
+    loaded: dict[str, list[dict]] = {}
+    by_id: dict[str, tuple[dict, str]] = {}
+    incomplete = False
+
+    def lookup(sid: str) -> tuple[dict, str] | None:
+        nonlocal incomplete
+        if sid not in by_id:
+            for p in indexes:
+                slug = p.parent.parent.name
+                try:
+                    loaded[slug] = _session_meta_list(slug, strict=True)
+                except (OSError, ValueError):
+                    incomplete = True
+                    continue
+                for m in loaded[slug]:
+                    if isinstance(m.get("id"), str):
+                        by_id.setdefault(m["id"], (m, slug))
+                if sid in by_id:
+                    break
+        return by_id.get(sid)
+
+    found = lookup(session_id)
     if not found:
-        return {"ok": False, "error": "unknown session"}
+        return {"ok": False, "error": "index_unavailable" if incomplete else "unknown session"}
     meta, slug = found
 
     rels: dict[str, str] = {}
-    metas = _session_meta_list(slug)
+    metas = loaded[slug]
     # 1) 同项目订阅派生:谁的 subscribers 里有我(同一份索引,零额外 I/O)。
     #    历史 watch 没有订阅方戳(戳只在动作时落——2026-10-30 实机踩过:
     #    旧订阅的 members 空),这里兜底;新订阅已有戳,watching 优先级最
@@ -163,12 +195,20 @@ def linked_report(session_id: str) -> dict:
             tid = str(e["id"])
             if tid not in rels or _PRECEDENCE.get(str(e.get("rel")), 99) < _PRECEDENCE.get(rels[tid], 99):
                 rels[tid] = str(e.get("rel") or "watching")
+    # Keep legacy projections intact. Resolve each peer once for both directions.
+    peers: dict[str, dict | None] = {}
+
+    def peer(tid: str) -> dict | None:
+        if tid not in peers:
+            found = lookup(tid)
+            peers[tid] = found[0] if found else None
+        return peers[tid]
+
     rows: list[dict] = []
     for tid, rel in rels.items():
         if tid == session_id:
             continue
-        tfound = _find_meta(tid)
-        tmeta = tfound[0] if tfound else None
+        tmeta = peer(tid)
         rows.append(_member_row(tid, rel, tmeta, _subscription_modes((tmeta or {}).get("subscribers"), session_id)))
     rows.sort(key=lambda r: (
         0 if r["live_status"] in ("working", "waiting") else 1,
@@ -194,13 +234,57 @@ def linked_report(session_id: str) -> dict:
     for tid, info in incoming.items():
         if tid == session_id:
             continue
-        tfound = _find_meta(tid)
-        inc_rows.append(_member_row(tid, info["rel"], tfound[0] if tfound else None, info["subscriptions"]))
+        inc_rows.append(_member_row(tid, info["rel"], peer(tid), info["subscriptions"]))
     inc_rows.sort(key=lambda r: -(r.get("updated") or 0))
 
+    assigned_me = {e.get("id") for e in meta.get("in_links") or []
+                   if isinstance(e, dict) and e.get("rel") == "assigned-by"}
+    assigned = {e.get("id") for e in meta.get("linked_auto") or []
+                if isinstance(e, dict) and e.get("rel") == "assigned"}
+    relations = []
+    for tid, tmeta in peers.items():
+        outgoing = _subscription_modes((tmeta or {}).get("subscribers"), session_id)
+        incoming_modes = incoming.get(tid, {}).get("subscriptions", [])
+        row = _member_row(tid, "", tmeta, outgoing)
+        del row["rel"]
+        missing = tmeta is None
+        # A stamp alone may outlive a one-shot terminal delivery. It can be
+        # explicitly cleared, but is never reported as an active subscription.
+        stale = rels.get(tid) == "watching" and not outgoing
+        state = "available"
+        if missing:
+            state = "unavailable" if incomplete or active(tid) else "missing"
+        owner_locked = readonly(meta) or readonly(_SESSIONS.get(session_id) or {})
+        peer_meta = (tmeta or {}, _SESSIONS.get(tid) or {})
+        locked = owner_locked or any(readonly(m) for m in peer_meta)
+        row.update(
+            watching=bool(outgoing), watching_me=bool(incoming_modes),
+            assigned=tid in assigned, assigned_me=tid in assigned_me,
+            incoming_subscriptions=incoming_modes,
+            state=state, readonly=locked,
+            stale_watch=stale,
+        )
+        if locked or state == "unavailable":
+            row["actions"] = []
+            if (not owner_locked and not missing and incoming_modes
+                    and not any(sync_readonly(m) for m in peer_meta)):
+                # Only revoke delivery from this session. The channel stays read-only.
+                row["actions"] = ["watching_me"]
+        elif missing:
+            row["actions"] = ["orphan"]
+        else:
+            row["actions"] = [key for key in ("watching", "watching_me", "assigned", "assigned_me")
+                              if row[key] or (key == "watching" and stale)]
+            if not row["actions"]:
+                continue  # legacy structural stamps are not editable relations
+        relations.append(row)
+    relations.sort(key=lambda r: (
+        0 if r["live_status"] in ("working", "waiting") else 1, -(r.get("updated") or 0), r["id"],
+    ))
     live = sum(1 for r in rows if r["live_status"] in ("working", "waiting"))
     return {
         "ok": True,
+        "relations": relations,
         "members": rows,
         "incoming": inc_rows,
         "live": live,
@@ -208,6 +292,11 @@ def linked_report(session_id: str) -> dict:
 
 
 def backfill_linked_stamps() -> int:
+    with _IDX_LOCK:
+        return _backfill_linked_stamps()
+
+
+def _backfill_linked_stamps() -> int:
     """启动对账:历史 watch 订阅只在目标方留 subscribers(戳是后来才加的,
     只在新动作落),订阅方 ``linked_auto`` 缺戳 → 投影 members 漏行。全局扫
     一遍索引把缺的补上(跨项目订阅也覆盖——linked_report 的 1b 兜底只看
@@ -222,7 +311,7 @@ def backfill_linked_stamps() -> int:
     added = 0
     for m in all_metas:
         tid = str(m.get("id") or "")
-        if not tid:
+        if not tid or sync_readonly(m):
             continue
         for s in m.get("subscribers") or []:
             if not (isinstance(s, dict) and s.get("session_id")):

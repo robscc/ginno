@@ -25,6 +25,7 @@ from ..session_meta import (
     _session_meta_patch,
     _write_index,
 )
+from ..session_relations import IndexEdit, RelationError, sync_readonly, unlink
 from ..subagent_scheduler import _inject_result
 from ..subagent_scheduler.brief import _xml_attr, _xml_text
 from .registry import (
@@ -81,47 +82,40 @@ def _same_watch(entry: dict) -> tuple:
     return entry.get("session_id"), entry.get("watch_id", entry.get("since"))
 
 
-async def cancel_subscription(subscriber_id: str, target_id: str) -> dict:
+async def cancel_subscription(subscriber_id: str, target_id: str, *, desktop: bool = True) -> dict:
     """Remove precisely this directed subscription, including its digest and terminal modes."""
+    try:
+        result = await unlink(subscriber_id, target_id, "watching", desktop=desktop)
+    except RelationError as exc:
+        return {"ok": False, "error": exc.reason}
+    return {"ok": True, "watched": False, "target": target_id, "removed": result["removed"]}
+
+
+def recall_subscription(subscriber_id: str, target_id: str) -> None:
+    """Only unconsumed worker notifications. Structural results have no worker tag."""
     from .. import server_shared, subagent_scheduler
+    from ..subagent_scheduler.runner import _WAKING_BATCHES
+    from . import relay
 
-    async with _delivery_lock(target_id):
-        with _IDX_LOCK:
-            found = _find_meta(target_id)
-            owner = _find_meta(subscriber_id)
-            if not found or not owner:
-                return {"ok": False, "error": "session_not_found"}
-            meta, slug = found
-            subs = meta.get("subscribers") or []
-            remaining = [e for e in subs if not (isinstance(e, dict) and e.get("session_id") == subscriber_id)]
-            removed = len(subs) - len(remaining)
-            if removed:
-                _session_meta_patch(slug, target_id, {"subscribers": remaining}, touch=False)
-                if target_id in _SESSIONS:
-                    _SESSIONS[target_id]["subscribers"] = remaining
-            if not remaining:
-                _WATCHED.discard(target_id)
-            links = owner[0].get("linked_auto") or []
-            kept = [e for e in links if not (isinstance(e, dict) and e.get("id") == target_id and e.get("rel") == "watching")]
-            if kept != links:
-                _session_meta_patch(owner[1], subscriber_id, {"linked_auto": kept}, touch=False)
-                if subscriber_id in _SESSIONS:
-                    _SESSIONS[subscriber_id]["linked_auto"] = kept
+    def from_watch(extra: dict) -> bool:
+        msg = extra.get("ginno_worker_msg") or {}
+        return msg.get("from") == target_id and msg.get("kind") in ("digest", "result", "error", "question")
 
-        # Recall deliveries still buffered for this subscriber, preserving direct
-        # assignments, structural child results, and already committed history.
-        def from_watch(extra: dict) -> bool:
-            msg = extra.get("ginno_worker_msg") or {}
-            return msg.get("from") == target_id and msg.get("kind") in ("digest", "result", "error")
-
-        stash = server_shared._STEER_STASH.get(subscriber_id, [])
+    for store in (server_shared._STEER_STASH, server_shared._STEER_RECALL_BUFFER):
+        stash = store.get(subscriber_id, [])
         server_shared.steer_recall(subscriber_id, [e["steer_id"] for e in stash
                                    if e.get("steer_id") and from_watch(e.get("extra_kwargs") or {})])
-        queued = subagent_scheduler._PENDING_INJECTIONS.get(subscriber_id)
+    batch = _WAKING_BATCHES.get(subscriber_id)
+    for queued in (subagent_scheduler._PENDING_INJECTIONS.get(subscriber_id), batch and batch[1]):
         if queued:
             queued[:] = [e for e in queued if not from_watch(e.get("extra") or {})]
-        return {"ok": True, "watched": False, "target": target_id, "removed": removed}
+    relay.unsubscribe_pending(target_id, subscriber_id)
 
+
+def _patch_subscribers(slug: str, sid: str, subs: list, *, touch: bool = True) -> None:
+    with _IDX_LOCK:
+        if _session_meta_patch(slug, sid, {"subscribers": subs}, touch=touch) and sid in _SESSIONS:
+            _SESSIONS[sid]["subscribers"] = subs
 
 
 def _ancestors_of(meta: dict) -> set[str]:
@@ -139,25 +133,52 @@ def _ancestors_of(meta: dict) -> set[str]:
 
 
 async def watch_worker(
-    subscriber_id: str, target: str, want: str = "terminal"
+    subscriber_id: str, target: str, want: str = "terminal", *, exact: bool = False
 ) -> dict[str, Any]:
     """订阅注册。目标已终态且 want=terminal 时不注册，直接把结果带回
     （工具返回值即回执，省一回合注入）。"""
     if want not in ("terminal", "digest", "cancel"):
         return {"ok": False, "error": "want must be 'terminal', 'digest', or 'cancel'"}
-    # Exact-ID cancellation also works if the target no longer accepts assignments.
-    if want == "cancel" and _find_meta(target):
-        return await cancel_subscription(subscriber_id, target)
-    tid, meta, err = resolve_target(target)
-    if err or not meta:
-        return {"ok": False, "error": err or "unknown target"}
+    if want == "cancel" and (exact or _find_meta(target)):
+        return await cancel_subscription(subscriber_id, target, desktop=exact)
+    if exact:
+        tid = target
+    else:
+        tid, meta, err = resolve_target(target)
+        if err or not meta:
+            return {"ok": False, "error": err or "unknown target"}
     if want == "cancel":
-        return await cancel_subscription(subscriber_id, tid)
+        return await cancel_subscription(subscriber_id, tid, desktop=exact)
+    if subscriber_id == tid:
+        return {"ok": False, "error": "invalid target"}
     async with _delivery_lock(tid):
-        return await _register_watch(subscriber_id, tid, meta, want)
+        try:
+            with _IDX_LOCK:
+                edit = IndexEdit(desktop=exact)
+                meta = edit.get(tid)
+                owner = edit.get(subscriber_id, optional=not exact)
+                result = _register_watch(edit, owner, subscriber_id, tid, meta, want)
+        except RelationError as exc:
+            if exact:
+                raise
+            return {"ok": False, "error": exc.reason}
+        if result.get("watched"):
+            try:
+                await _push_session_event(
+                    subscriber_id, "worker.waiting",
+                    {"target": tid, "want": want, "target_title": str(meta.get("title") or tid[:8])}, "",
+                )
+            except Exception:
+                pass
+        return result
 
 
-async def _register_watch(subscriber_id: str, tid: str, meta: dict, want: str) -> dict:
+def _register_watch(edit: IndexEdit, owner: dict | None, subscriber_id: str, tid: str, meta: dict, want: str) -> dict:
+    from ..session_links import stamped
+    from .registry import _assignable
+
+    if not _assignable(meta):
+        return {"ok": False, "error": "target is not assignable"}
     # main 会话无终态（不会 done/failed/stopped），terminal 订阅永远不触发
     # ——只收 digest（每回合 settle 都过 on_turn_settled_hook，节流推送）。
     if want == "terminal" and _mtype(meta) not in TASK_TYPES:
@@ -169,16 +190,12 @@ async def _register_watch(subscriber_id: str, tid: str, meta: dict, want: str) -
                 "该会话是持续对话、没有终态；用 want='digest' 订阅它的进度",
             ),
         }
-    found = _find_meta(tid)
-    if not found:
-        return {"ok": False, "error": "target meta missing"}
-    _meta, slug = found
-    st = project_status(tid, _meta)
+    st = project_status(tid, meta)
     if want == "terminal" and st in TERMINAL_PROJECTED:
-        summary = str((_meta.get("subagent") or {}).get("result_summary") or "")[:400]
+        summary = str((meta.get("subagent") or {}).get("result_summary") or "")[:400]
         return {"ok": True, "already_settled": True, "status": st,
                 "result_summary": summary}
-    subs = [s for s in (_meta.get("subscribers") or []) if isinstance(s, dict)]
+    subs = [s for s in (meta.get("subscribers") or []) if isinstance(s, dict)]
     now = int(time.time())
     entry = {"session_id": subscriber_id, "want": want, "since": now, "watch_id": uuid.uuid4().hex}
     # 幂等：重复 watch 刷新（digest 的 last_digest 保留——不因重新订阅
@@ -195,27 +212,12 @@ async def _register_watch(subscriber_id: str, tid: str, meta: dict, want: str) -
     if len(kept) + 1 > SUBSCRIBER_CAP:
         return {"ok": False,
                 "error": f"subscriber cap reached ({SUBSCRIBER_CAP})"}
-    _session_meta_patch(slug, tid, {"subscribers": [*kept, entry]})
+    edit.set(meta, "subscribers", [*kept, entry])
+    if owner:
+        edit.set(owner, "linked_auto", stamped(owner, tid, "watching"))
+    edit.commit()
     _WATCHED.add(tid)
     _log.info("worker_watch sub=%s target=%s want=%s", subscriber_id, tid, want)
-    # 等待可见化起场（2026-11-06「assign 后 5 分钟像卡死」）：订阅建立即
-    # 推 worker.waiting——前端弹「已开始等待」界定等待窗口起点。终态/
-    # digest 各自有专属事件（worker.resumed / worker.progress）收口。
-    # 直接 await：一次 enqueue 级轻量调用，不值得 spawn_bg 的时序不确定。
-    try:
-        await _push_session_event(
-            subscriber_id, "worker.waiting",
-            {"target": tid, "want": want,
-             "target_title": str(_meta.get("title") or tid[:8])}, "",
-        )
-    except Exception:
-        pass
-    # 订阅方视角的关联戳(session_links):「我在 watch 谁」落在订阅者自己
-    # meta——subscribers 在目标方,反向派生要跨项目全量扫,设计禁止。
-    # 延迟导入破环(session_links → worker_bus.registry ← __init__)。
-    from ..session_links import stamp_link
-
-    stamp_link(subscriber_id, tid, "watching")
     return {"ok": True, "watched": True, "status": st, "want": want}
 
 
@@ -279,7 +281,7 @@ async def notify_settled(target_id: str) -> None:
 
 async def _notify_terminal(target_id: str) -> None:
     found = _find_meta(target_id)
-    if not found:
+    if not found or sync_readonly(found[0]):
         return
     meta, slug = found
     subs = [s for s in (meta.get("subscribers") or []) if isinstance(s, dict)]
@@ -305,9 +307,9 @@ async def _notify_terminal(target_id: str) -> None:
         _WATCHED.discard(target_id)
     if not fire:
         if keep != subs:
-            _session_meta_patch(slug, target_id, {"subscribers": keep})
+            _patch_subscribers(slug, target_id, keep)
         return
-    _session_meta_patch(slug, target_id, {"subscribers": keep})
+    _patch_subscribers(slug, target_id, keep)
     msg_id = f"result-{uuid.uuid4().hex}"
     error = _failure_reason(meta) if st == "failed" else ""
     text = _worker_result_text(target_id, meta, st, msg_id=msg_id, error=error)
@@ -346,7 +348,7 @@ async def on_turn_settled_hook(session_id: str, turn_id: str = "") -> None:
         _log.info("worker_digest_skip_watched_absent session=%s", session_id)
         return
     found = _find_meta(session_id)
-    if not found:
+    if not found or sync_readonly(found[0]):
         return
     meta, slug = found
     original = {
@@ -376,7 +378,7 @@ async def on_turn_settled_hook(session_id: str, turn_id: str = "") -> None:
     # a delivery prepared for the previous watch.
     async with _delivery_lock(session_id):
         found = _find_meta(session_id)
-        if not found:
+        if not found or sync_readonly(found[0]):
             return
         meta, slug = found
         subs = [s for s in (meta.get("subscribers") or []) if isinstance(s, dict)]
@@ -432,9 +434,7 @@ async def _deliver_digest(
         "last_digest": now,
         **({"last_failed_digest": failure_key} if failure_key else {}),
     }
-    _session_meta_patch(slug, session_id, {
-        "subscribers": [{**s, **updated} if s in due else s for s in subs],
-    })
+    _patch_subscribers(slug, session_id, [{**s, **updated} if s in due else s for s in subs])
     _log.info("worker_digest target=%s status=%s subs=%d", session_id, st, len(due))
     for s in due:
         sid = str(s["session_id"])
@@ -492,11 +492,15 @@ def reconcile_subscriptions() -> None:
     * 重建 _WATCHED 快查表。
     派发为后台任务：lifespan 里不能 await 网络性回传（可能开 wake turn）。
     """
+    from ..session_relations import reconcile_deleted
+
+    reconcile_deleted()
+    _WATCHED.clear()
     targets: list[str] = []
     for p in paths.home().glob("projects/*/sessions/_index.json"):
         for m in _session_meta_list(p.parent.parent.name):
             subs = [s for s in (m.get("subscribers") or []) if isinstance(s, dict)]
-            if not subs:
+            if not subs or sync_readonly(m):
                 continue
             sid = str(m.get("id") or "")
             _WATCHED.add(sid)
@@ -514,6 +518,11 @@ def reconcile_subscriptions() -> None:
 
 
 def migrate_mounted_links() -> int:
+    with _IDX_LOCK:
+        return _migrate_mounted_links()
+
+
+def _migrate_mounted_links() -> int:
     """一次性迁移(2026-12-04 面板改纯订阅):存量手动挂载 ``linked_user``
     → 「回传进度」订阅;``linked_hidden`` 随挂载一起作废(整键移除)。
 
@@ -533,12 +542,12 @@ def migrate_mounted_links() -> int:
                 indexed[str(m["id"])] = (m, slug)
     moved = 0
     for m, slug in metas:
-        if "linked_user" not in m and "linked_hidden" not in m:
+        if sync_readonly(m) or ("linked_user" not in m and "linked_hidden" not in m):
             continue
         sid = str(m.get("id") or "")
         for tid in [str(x) for x in (m.get("linked_user") or []) if x]:
             target = indexed.get(tid)
-            if not target or tid == sid:
+            if not target or tid == sid or sync_readonly(target[0]):
                 continue
             tmeta, tslug = target
             subs = [s for s in (tmeta.get("subscribers") or []) if isinstance(s, dict)]
@@ -549,7 +558,7 @@ def migrate_mounted_links() -> int:
                 continue
             entry = {"session_id": sid, "want": "digest", "since": int(time.time()),
                      "watch_id": uuid.uuid4().hex}
-            _session_meta_patch(tslug, tid, {"subscribers": [*subs, entry]}, touch=False)
+            _patch_subscribers(tslug, tid, [*subs, entry], touch=False)
             tmeta["subscribers"] = [*subs, entry]
             _WATCHED.add(tid)
             stamp_link(sid, tid, "watching")
