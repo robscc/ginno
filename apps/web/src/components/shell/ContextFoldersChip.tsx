@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FolderOpen, Star, X, Plus, Settings2, HardDriveDownload, ShieldAlert } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -8,6 +8,7 @@ import * as api from "@/lib/runtime";
 import { isDesktop } from "@/lib/desktop";
 import { useGinno } from "@/lib/store";
 import type { FolderEntry, SessionMeta } from "@/lib/types";
+import { pickerStyle } from "@/components/chat/stream/Picker";
 import { TopBarFuncButton } from "./TopBarFuncButton";
 
 /** 下拉对齐判定（2026-11-21 自适应 flip，纯函数可单测）：
@@ -57,9 +58,8 @@ export function ContextFoldersChip({
   const tr = useTranslations("shell");
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  // 自适应对齐（2026-11-21）：打开瞬间测触发按钮 rect 决定 left/right 锚定
-  const [align, setAlign] = useState<"left" | "right">("right");
   const chipBtnRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const [library, setLibrary] = useState<FolderEntry[]>([]);
   const [runtimeHome, setRuntimeHome] = useState("");
   const [path, setPath] = useState("");
@@ -81,11 +81,28 @@ export function ContextFoldersChip({
       /* sidecar unreachable — chip degrades to counts only */
     }
   }, []);
-  useEffect(() => {
-    if (open) {
-      setAlign(pickDropdownAlign(window.innerWidth, chipBtnRef.current?.getBoundingClientRect() ?? null));
+  useLayoutEffect(() => {
+    if (!open || live) return;
+    // 首页按钮在工具栏中间，窄窗下两侧都可能放不下整块面板。
+    function place() {
+      const rect = chipBtnRef.current?.getBoundingClientRect();
+      const panel = panelRef.current;
+      if (!rect || !panel) return;
+      const width = panel.getBoundingClientRect().width;
+      const align = pickDropdownAlign(window.innerWidth, rect, width);
+      const left = align === "left" ? rect.left : rect.right - width;
+      const bounded = Math.max(16, Math.min(left, window.innerWidth - width - 16));
+      panel.style.left = `${bounded - rect.left}px`;
+      const below = window.innerHeight - rect.bottom;
+      const above = below < panel.scrollHeight + 22 && rect.top > below;
+      panel.style.bottom = above ? "calc(100% + 6px)" : "auto";
+      panel.style.top = above ? "auto" : "calc(100% + 6px)";
+      panel.style.maxHeight = `${(above ? rect.top : below) - 22}px`;
     }
-  }, [open]);
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open, live, ids.length, library]);
   useEffect(() => {
     if (open) void refreshLibrary();
   }, [open, refreshLibrary]);
@@ -210,13 +227,15 @@ export function ContextFoldersChip({
         </TopBarFuncButton>
       ) : (
         <button
+          type="button"
           ref={chipBtnRef}
+          aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
           title={tr("folders.chipTitle")}
-          className="pill border border-line2 bg-card text-muted transition-colors hover:text-txt"
+          className={pickerStyle}
           style={ids.length ? { color: "var(--st-planned)" } : undefined}
         >
-          <FolderOpen className="h-3 w-3" />
+          <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           {ids.length > 0 ? ids.length : tr("folders.mount")}
         </button>
       )}
@@ -224,11 +243,10 @@ export function ContextFoldersChip({
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          {/* 自适应 flip（2026-11-21 升级）：打开瞬间按触发按钮与视口的
-              空间测判定 left/right 锚定（pickDropdownAlign）——默认右缘
-              向左展开（chip 恒在 composer 最右，右栏关闭也不溢出）；左侧
-              更宽时翻转向右。窄窗口仍由 max-w 的 100vw 计算兜底。 */}
-          <div className={`absolute ${align === "left" ? "left-0" : "right-0"} z-50 mt-1.5 w-96 max-w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-line bg-card shadow-xl`}>
+          <div
+            ref={panelRef}
+            className={`absolute z-50 w-96 max-w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-line bg-card shadow-xl ${live ? "right-0 mt-1.5 overflow-hidden" : "overflow-x-hidden overflow-y-auto"}`}
+          >
             <div className="border-b border-line px-3 py-2 text-xs font-medium text-muted">
               {tr("folders.title")}
             </div>
