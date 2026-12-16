@@ -683,6 +683,8 @@ def _elapsed(snap: dict) -> float:
 
 def consume_lastwords(*, now: float | None = None) -> list[dict]:
     """Collect valid candidates and discard only the snapshot examined."""
+    from . import server_shared as shared
+
     now = time.time() if now is None else now
     out: list[dict] = []
     for path in sorted(lastwords_dir().glob("*.json")):
@@ -698,6 +700,13 @@ def consume_lastwords(*, now: float | None = None) -> list[dict]:
                 continue
             if snap.get("session_id") != path.stem or snap.get("terminal"):
                 _drop(path)
+                continue
+            # The delayed startup scan may overlap the first live turn. Its
+            # running snapshot belongs to the engine until the turn releases it.
+            registered = snap.get("registered_turn_id") or snap.get("turn_id")
+            if (snap.get("reason") == REASON_RUNNING and registered
+                    and shared._RUNNING_TURNS.get(path.stem) == registered
+                    and shared.turn_gate_busy(path.stem, _heal=False)):
                 continue
             if snap.get("failed_recovery_id"):
                 continue
