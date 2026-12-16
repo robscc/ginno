@@ -24,7 +24,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from weakref import WeakValueDictionary
 
 from ..lang import t
 from ..server_shared import _log, spawn_bg
@@ -71,12 +73,26 @@ async def on_turn_parked(session_id: str) -> None:
         _log.exception("team_park_hook_failed session=%s", session_id)
 
 
+_settle_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+
 async def on_turn_settled(session_id: str, turn_id: str = "") -> None:
     """turn 真正结束 → 回帖 + 置 done + 状态回流 + 放行排队。
 
     这是回帖的**唯一触发源**（deliver 不再自己回帖，也不再有 steer waiter）。
     按 turn_id 去重，engine 与 resume 对同一 turn 各触发一次也只回一帖。
     """
+    if not turn_id:
+        await _settle_once(session_id, turn_id)
+        return
+    # A second callback may arrive while post_reply awaits the checkpoint.
+    # Re-read the roster after the first write, including its success/failure.
+    lock = _settle_locks.setdefault((session_id, turn_id), asyncio.Lock())
+    async with lock:
+        await _settle_once(session_id, turn_id)
+
+
+async def _settle_once(session_id: str, turn_id: str) -> None:
     try:
         found = _locate(session_id)
         if found is None:
