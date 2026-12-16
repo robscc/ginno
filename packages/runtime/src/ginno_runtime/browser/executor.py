@@ -127,6 +127,12 @@ class ProfileBackend:
 
     async def ensure_running(self) -> None:
         async with self._lock:
+            from .dispatch import active, check_profile
+            if guard := active.get():
+                check_profile('check')
+                if not self.connected and guard.frame.connection is not None:
+                    from .relay import RelayRejected
+                    raise RelayRejected('CUA_STALE 请重新连接浏览器。')
             if self.connected:
                 return
             chrome = find_chrome(self.cfg)
@@ -153,6 +159,9 @@ class ProfileBackend:
                 args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             self.conn = await CDPConnection.connect_port(port)
+            if guard and guard.frame.connection is None and guard.frame.tool == 'browser_tabs_create':
+                from dataclasses import replace
+                guard.frame = replace(guard.frame, connection=self.conn)
             self.tabs.clear()
             self._tab_by_session.clear()
             self._screenshot_ctx.clear()
@@ -205,6 +214,12 @@ class ProfileBackend:
         tab = self.tabs.get(tab_id)
         if tab is None:
             return
+        if (method == "Page.navigatedWithinDocument" or
+                (method == "Page.frameNavigated" and not params.get("frame", {}).get("parentId"))):
+            track = tracks['profile']
+            if tab_id in track.tabs and self._generation == track.generation:
+                track.invalidate(tab_id, 'navigation')
+                self._screenshot_ctx.pop(tab_id, None)
         if method == "Runtime.bindingCalled":
             profile_activity.receive(tab, tab_id, self._generation, params)
         elif method == "Runtime.consoleAPICalled":
@@ -621,7 +636,10 @@ class ProfileBackend:
         return rows[-limit:]
 
     async def clear_console(self, tab_id: int) -> None:
-        (await self._tab(tab_id)).console.clear()
+        from .dispatch import check_profile
+        tab = await self._tab(tab_id)
+        check_profile('clear')
+        tab.console.clear()
 
     async def network_requests(self, tab_id: int, url_pattern: str | None = None,
                                limit: int = 100) -> list[dict]:
@@ -631,7 +649,10 @@ class ProfileBackend:
         return rows[-limit:]
 
     async def clear_network(self, tab_id: int) -> None:
-        (await self._tab(tab_id)).network.clear()
+        from .dispatch import check_profile
+        tab = await self._tab(tab_id)
+        check_profile('clear')
+        tab.network.clear()
 
     # ---- file upload (ref mode; design §4.5) -----------------------------------
 

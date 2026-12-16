@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import idna
 
+from ..code_mode.contract import fingerprint
 from ..cua_access import Blocked, Grant, access, root_session
 from ..cua_files import FileSnapshot, file_snapshot, revalidate_file
 from .relay import RelayRejected, tab_identity
@@ -51,6 +52,7 @@ class BrowserSnapshot:
     current: str
     target: str
     files: tuple[FileSnapshot, ...]
+    document: tuple = ()
 
     def before_send(self) -> None:
         """Last local check after queueing. The extension rechecks the tab at dequeue."""
@@ -58,10 +60,23 @@ class BrowserSnapshot:
 
         relay = relay_state()
         if (
-            relay.ws is not self.connection
+            "dispatch-check" not in relay.capabilities
+            or relay.ws is not self.connection
             or self.grant.resources[0] != f"extension:{relay.browser_client_id}"
         ):
             raise Blocked("CUA_STALE")
+        self.check_policy()
+
+    def check_policy(self):
+        from ..tools import browser_tools as bt
+
+        cfg = bt.load_browser_config()
+        if not cfg.enabled or (self.backend == "profile" and cfg.fallback_profile_mode == "off"):
+            raise Blocked("CUA_DISABLED")
+        if self.tool in bt._ACTION_TOOLS and any(
+            bt._sensitive_guard(cfg, site) for site in (self.current, self.target) if site
+        ):
+            raise Blocked("CUA_PROTECTED")
         access().revalidate(self.grant)
         for file in self.files:
             revalidate_file(file)
@@ -74,7 +89,9 @@ async def _identity(backend, tid):
         row = await tab_identity(tid)
         if not isinstance(row, dict) or type(row.get("tabId")) is not int or row["tabId"] != tid:
             raise ValueError
-        return origin(row["url"])
+        if type(row.get("revision")) is not int:
+            raise ValueError
+        return origin(row["url"]), (row["revision"], fingerprint(row["url"]))
     profile = bt.get_profile_backend()
     tab = profile.tabs.get(tid)
     if not tab or not profile.connected or tab.conn is not profile.conn:
@@ -83,7 +100,7 @@ async def _identity(backend, tid):
     if profile.tabs.get(tid) is not tab:
         raise ValueError
     (url,) = [r["url"] for r in rows if r.get("targetId") == tab.target_id]
-    return origin(url)
+    return origin(url), (tab.target_id, id(tab), fingerprint(url))
 
 
 async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> BrowserSnapshot:
@@ -99,7 +116,7 @@ async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> Brow
             r"[a-zA-Z0-9_-]{1,128}", relay.browser_client_id or ""
         ):
             raise ValueError
-        if "tab-identity" not in relay.capabilities:
+        if not {"tab-identity", "dispatch-check"}.issubset(relay.capabilities):
             raise Blocked("CUA_IDENTITY_UNAVAILABLE 请更新并重载浏览器扩展。")
         connection = relay.ws
         key = "extension:" + str(relay.browser_client_id)
@@ -111,6 +128,7 @@ async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> Brow
     store = access()
     if store.state(root, key) == "deny":
         raise Blocked("CUA_DENIED 请用户检查浏览器后端授权。")
+    document = ()
     target = current = ""
     tid = args.get("tabId")
     if name in ("browser_navigate", "browser_tabs_create"):
@@ -123,7 +141,7 @@ async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> Brow
     if name not in ("browser_tabs_create", "browser_tabs_context"):
         if type(tid) is not int or tid <= 0:
             raise ValueError
-        current = await _identity(backend, tid)
+        current, document = await _identity(backend, tid)
     if (
         backend == "extension"
         and (
@@ -145,7 +163,7 @@ async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> Brow
         if not files or any(not f.path.is_file() for f in files):
             raise Blocked("CUA_FILE_DENIED 请检查上传文件。")
     grant = store.require(sid, tuple(keys), name)
-    return BrowserSnapshot(grant, name, backend, connection, tid, current, target, files)
+    return BrowserSnapshot(grant, name, backend, connection, tid, current, target, files, document)
 
 
 async def revalidate_browser(frame: BrowserSnapshot, name: str, args: dict) -> None:
@@ -163,6 +181,15 @@ async def authorize(sid: str, name: str, args: dict, backend: str) -> BrowserSna
     """Final pre-dispatch resolution. No await between the fresh snapshot and enqueue."""
     try:
         frame = await prepare_browser(sid, name, args, backend)
+        if frame.tab_id is not None:
+            from .activity import tracks, WindowTab
+
+            track = tracks[backend]
+            state = track.tabs.setdefault(frame.tab_id, WindowTab())
+            if state.document and state.document != frame.document:
+                track.invalidate(frame.tab_id, "navigation")
+            state.document = frame.document
+            state.resources = frame.grant.resources
         if frame.target and "url" in args:
             from ..tools.browser_tools import _normalize_url
 
@@ -171,6 +198,7 @@ async def authorize(sid: str, name: str, args: dict, backend: str) -> BrowserSna
             args["paths"] = [str(revalidate_file(f)) for f in frame.files]
         if backend == "extension" and frame.current:
             args["expectedOrigin"] = frame.current
+            args["expectedRevision"] = frame.document[0]
         return frame
     except Blocked as exc:
         raise RelayRejected(str(exc)) from None

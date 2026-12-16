@@ -28,7 +28,10 @@ def created(owner: str | None, result: object, *, relay=None, ws=None, invoke=No
         if not valid() or _tabs.get(key) is not lease:
             raise RuntimeError("tab replaced")
         if relay:
-            reply = await invoke("browser_tabs_close", {"tabId": tid})
+            from .dispatch import active
+            guard = active.get()
+            reply = await invoke("browser_tabs_close", guard.args if guard else {"tabId": tid},
+                                 **({"before_send": guard} if guard else {}))
             if reply.get("isError") or not any(
                 block.get("text") == f"Closed tab {tid}" for block in reply.get("content", [])
             ):
@@ -55,10 +58,15 @@ def handoff(owner: str | None, key: str) -> None:
         lease.finish("用户已接管，请在浏览器中手动关闭标签。")
 
 
-async def close_owned(owner: str | None, key: str) -> str:
+def require_owned(owner, key):
     lease = _tabs.get(key)
     if not lease or lease.row.session_id != owner or lease.row.state != "held":
         raise RelayRejected("只能关闭本会话创建且未被接管的标签。请检查会话资源列表。")
+    return lease
+
+
+async def close_owned(owner: str | None, key: str) -> str:
+    lease = require_owned(owner, key)
     try:
         row = await lease.release("release", report_timeout=True)
     except Conflict as exc:

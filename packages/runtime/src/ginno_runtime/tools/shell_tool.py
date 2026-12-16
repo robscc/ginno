@@ -407,7 +407,23 @@ def _build_shell_tool(
             return native_failure(f"[error] sandbox required but unavailable: {exc}")
         except (OSError, ValueError) as exc:
             return native_failure(f"[error] cannot prepare command: {type(exc).__name__}: {exc}")
+        from ..hooks import prepare
+        from ..code_mode.contract import fingerprint, path_identity
+
+        def targets():
+            return fingerprint(([path_identity(p) for p in observe_candidates], path_identity(child_cwd),
+                                load_shell_env() if load_shell_env else {}))
+
         check_native_guard()
+        try:
+            if prepare.current() and (not cwd or mount_access(base_dir, mounts) == 'ro'):
+                raise prepare.Veto('PREPARE_MOUNT_DENIED')
+            check = prepare.local('bash', base_dir, guard=dispatch_guard, extra=targets)
+            check_native_guard()
+            check()
+        except prepare.Veto as exc:
+            from .action_evidence import REJECTED
+            return NativeToolResult(None, str(exc), error=str(exc), evidence=REJECTED)
         execution = native_execution.get()
         started_at = time.monotonic()
         deadline = started_at + max(0, timeout)

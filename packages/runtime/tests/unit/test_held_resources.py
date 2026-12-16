@@ -99,6 +99,7 @@ def reply(text):
 @pytest.fixture
 def extension(monkeypatch):
     # Scripted transport tests start after authorization. Real gate covered by test_cua_access.
+    monkeypatch.setattr(browser, "guarded", lambda frame, args, send: send())
     monkeypatch.setattr(browser, "authorize", AsyncMock())
     relay = RelayState()
     relay.ws = object()

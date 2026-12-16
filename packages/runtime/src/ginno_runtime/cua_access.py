@@ -261,6 +261,12 @@ class Access:
                 self.sessions.get(sid, set()).discard(k)
             self.versions[k] = self.versions.get(k, 0) + 1
         self.prune()
+        if decision in ('deny', 'ask', 'revoke'):
+            from .browser.activity import tracks
+            for track in tracks.values():
+                for tab, state in tuple(track.tabs.items()):
+                    if not set(keys).isdisjoint(state.resources):
+                        track.invalidate(tab, 'permission_changed')
 
 
 @lru_cache(maxsize=1)

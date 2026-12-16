@@ -27,6 +27,8 @@ class AgentState(TypedDict):
     # every turn.
     sticky_skills: Annotated[list[str], operator.add]
     pending_tool_calls: list[dict]
+    approval_scopes: NotRequired[dict[str, str | None]]
+    dispatch_stamps: NotRequired[dict[str, str]]
     # Only graph-owned batch cursor and approval references persist here.
     code_mode_batch: dict | None
     code_mode_turn_enabled: NotRequired[bool]

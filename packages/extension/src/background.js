@@ -148,12 +148,21 @@ function onFrame(text, source) {
     S.reconnectAttempt = Math.max(S.reconnectAttempt, 5);
     return;
   }
+  if (msg.method === "tools/dispatch") {
+    if (activeCommand?.id === msg.id && activeCommand.source === source) {
+      activeCommand.confirm?.(msg.allow === true);
+    }
+    return;
+  }
   if (msg.method === "tools/cancel") {
     const id = msg.params?.id;
     if (typeof id === "number") {
       const waiting = queue.findIndex((command) => command.id === id);
       if (waiting !== -1) queue.splice(waiting, 1);
-      else if (activeCommand?.id === id && activeCommand.source === source) S.stopRequested = true;
+      else if (activeCommand?.id === id && activeCommand.source === source) {
+        activeCommand.interrupted = S.stopRequested = true;
+        activeCommand.confirm?.(false);
+      }
     }
     return;
   }
@@ -306,7 +315,7 @@ async function announce() {
       version: chrome.runtime.getManifest().version,
       browserType: detectBrowser(),
       browserClientId: await browserClientId(),
-      capabilities: ["mcp-tools", "fifo-command-queue", "tool-progress", "tab-identity", "browser-activity"],
+      capabilities: ["mcp-tools", "fifo-command-queue", "tool-progress", "tab-identity", "browser-activity", "dispatch-check"],
       transport: transportKind,
     },
   });
@@ -383,12 +392,23 @@ async function browserClientId() {
 
 const queue = [];
 let activeCommand = null;
+const revisions = new Map();
+
+async function confirmDispatch(command) {
+  const allowed = await new Promise(resolve => {
+    const timer = setTimeout(() => resolve(false), 2000);
+    command.confirm = allow => { clearTimeout(timer); resolve(allow); };
+    send({method: "tools/ready", id: command.id}, command.source);
+  });
+  delete command.confirm;
+  return allowed && !command.interrupted && !S.stopRequested && command.source === transport;
+}
 
 function enqueue(id, params, source) {
   if (queue.length >= QUEUE_CAP) {
     return sendError(id, "QUEUE_FULL", "Tool command queue is full", source);
   }
-  queue.push({ id, params, source });
+  queue.push({ id, params, source, waited: !!activeCommand || queue.length > 0 });
   void processQueue();
 }
 
@@ -401,6 +421,10 @@ async function processQueue() {
     try {
       if (activeCommand.interrupted) {
         sendError(id, "USER_ACTIVE", "Browser changed in queue; observe again", source);
+        continue;
+      }
+      if (params.dispatchCheck && activeCommand.waited && !await confirmDispatch(activeCommand)) {
+        sendError(id, "CUA_STALE", "Dispatch denied; observe again", source);
         continue;
       }
       const content = await withActivity(() => invoke(params.tool || "", params.arguments || {}));
@@ -616,12 +640,19 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (activeCommand?.params.tool !== "browser_tabs_close" || activeCommand.params.arguments.tabId !== tabId) {
     activity(tabId, "closed");
   }
+  revisions.delete(tabId);
   watched.delete(tabId);
   S.readyTabs.delete(tabId);
   S.tabEventBuffers.delete(tabId);
   S.screenshotCtx.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === "loading" || info.url) {
+    revisions.set(tabId, (revisions.get(tabId) || 0) + 1);
+    S.screenshotCtx.delete(tabId);
+    const row = watched.get(tabId);
+    if (row) send({method: "browserActivity", params: {kind: "navigation", tabId, windowId: row.windowId}}, row.source);
+  }
   if (info.status === "loading") S.readyTabs.delete(tabId);
   const row = watched.get(tabId);
   if (row && info.status === "complete") {
@@ -777,18 +808,19 @@ async function invoke(tool, a) {
   let tabId = a.tabId;
   if (needsTab) {
     if (!tabId) throw new Error("tabId is required. Call browser_tabs_context first.");
+    const stale = () => a.expectedRevision !== undefined && a.expectedRevision !== (revisions.get(tabId) || 0);
     if (a.expectedOrigin) {
       const t = (await ginnoTabs()).find(tab => tab.id === tabId);
-      if (!t || !t.url || t.pendingUrl ||
+      if (!t || !t.url || t.pendingUrl || stale() ||
           (t.url === "about:blank" ? t.url : new URL(t.url).origin) !== a.expectedOrigin) {
-        throw new Error("CUA_STALE");
+        throw Object.assign(new Error("CUA_STALE"), {beforeDispatch: true});
       }
     }
     mostRecentToolTab = tabId;
     const source = activeCommand.source;
     await watchTab(await chrome.tabs.get(tabId), source);
     await ensureAttached(tabId);
-    if (source !== transport || activeCommand.interrupted) {
+    if (source !== transport || activeCommand.interrupted || stale()) {
       throw Object.assign(new Error("Browser changed before dispatch; observe again"), {beforeDispatch: true});
     }
     buf(tabId);
@@ -1197,7 +1229,7 @@ async function readTabIdentity(id, source, tabId) {
     // Only Chrome's control plane supplies identity, never title or page script.
     const tab = (await ginnoTabs()).find(t => t.id === tabId);
     if (!tab || !tab.url || tab.pendingUrl) throw new Error();
-    send({ id, result: { tabId: tab.id, url: tab.url } }, source);
+    send({ id, result: { tabId: tab.id, url: tab.url, revision: revisions.get(tabId) || 0 } }, source);
   } catch {
     sendError(id, "CUA_IDENTITY_UNAVAILABLE", "Refresh tabs and retry", source);
   }

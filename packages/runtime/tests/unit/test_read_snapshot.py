@@ -20,6 +20,11 @@ from ginno_runtime.tools import read_snapshot as snap
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def authorized(monkeypatch):
+    monkeypatch.setattr(browser_tools, "authorize", AsyncMock(return_value=SimpleNamespace(before_send=None)))
+
+
 def tree():
     return [f'  [ref_{i}] button "private-item-{i:04d} 详情"' for i in range(300)]
 
@@ -314,16 +319,16 @@ def test_log_full_header_and_partial_reset(monkeypatch, isolated_home):
 
 
 async def test_nonblocking_admission_and_budget(monkeypatch, isolated_home):
-    tool = reader()
     payload = snap.Page("\n".join(tree()), ("tab",), False)
     started, finish = asyncio.Event(), asyncio.Event()
 
-    async def dispatch(name, args):
+    async def dispatch(name, args, *, owner):
         started.set()
         await finish.wait()
         return payload
 
     monkeypatch.setattr(browser_tools, "_dispatch", dispatch)
+    tool = reader()
     monkeypatch.setattr(snap, "slots", snap.threading.BoundedSemaphore(1))
     call = script_tool_call(tool.name, dict(tabId=1, snapshot=True))
     first = asyncio.create_task(tool.ainvoke(call))

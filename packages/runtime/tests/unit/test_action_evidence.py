@@ -26,6 +26,7 @@ def call(tool, **args):
 @pytest.fixture
 def browser(monkeypatch):
     # Scripted transport tests start after authorization. Real gate covered by test_cua_access.
+    monkeypatch.setattr(bt, "guarded", lambda frame, args, send: send())
     monkeypatch.setattr(bt, "authorize", AsyncMock(return_value=SimpleNamespace(before_send=None)))
     monkeypatch.setattr(bt, "load_browser_config", lambda: BrowserConfig(sensitive_domains=[]))
     monkeypatch.setattr(bt, "relay_state", lambda: SimpleNamespace(connected=True, ws=object()))

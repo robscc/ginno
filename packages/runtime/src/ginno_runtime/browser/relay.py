@@ -60,6 +60,7 @@ class RelayState:
         self.transport: str = ""        # "websocket" | "native-messaging"
         self.connected_at: float | None = None
         self._queue: asyncio.Queue[tuple[WebSocket, int, dict, asyncio.Future]] = asyncio.Queue(QUEUE_CAP)
+        self._checks: dict[int, Callable] = {}
         self._tickets: dict[int, Ticket] = {}
         self._worker: asyncio.Task | None = None
         self._next_id = 1
@@ -138,6 +139,7 @@ async def _request(params: dict, timeout: float) -> dict:
             "扩展执行超时(QUEUE_TIMEOUT)。若页面卡住,可让用户检查 Chrome。")
         ) from None
     finally:
+        _state._checks.pop(mid, None)
         _state._tickets.pop(mid, None)
         if fut.cancelled() and _state._pending.pop(mid, None) is fut:
             asyncio.create_task(_cancel_on_extension(ws, mid))
@@ -223,6 +225,9 @@ async def _queue_worker() -> None:
             except RelayRejected as exc:
                 fut.set_exception(exc)
                 continue
+        if check and "dispatch-check" in _state.capabilities:
+            _state._checks[mid] = check
+            params['dispatchCheck'] = True
         # A fast reply can arrive before send_text returns.
         _state._pending[mid] = fut
         try:
@@ -251,6 +256,7 @@ async def extension_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     prev = _state.ws
     _state.ws = ws
+    _state.capabilities = []
     _state.browser_client_id = None  # Never reuse the previous connection identity.
     activity = tracks["extension"]
     generation = activity.reconnect()
@@ -304,6 +310,21 @@ async def extension_endpoint(ws: WebSocket) -> None:
                     _state.capabilities = p["capabilities"]
                 _report_status("Connected · Chrome"
                                if _state.connected else "Extension not connected")
+            elif method == 'tools/ready':
+                mid = msg.get('id')
+                if type(mid) is not int:
+                    continue
+                check = _state._checks.pop(mid, None)
+                fut = _state._pending.get(mid)
+                allow = False
+                if check and fut and not fut.done():
+                    try:
+                        check()
+                        allow = True
+                    except Exception:
+                        fut.set_exception(RelayRejected('CUA_STALE 队列等待后授权或页面已变，请重新观测。'))
+                        _state._pending.pop(mid, None)
+                await ws.send_text(json.dumps({'method': 'tools/dispatch', 'id': mid, 'allow': allow}))
             elif method == "browserActivity":
                 p = msg.get("params")
                 if isinstance(p, dict):
@@ -340,7 +361,7 @@ async def extension_endpoint(ws: WebSocket) -> None:
                     continue
                 if "error" in msg:
                     err = msg["error"] or {}
-                    error_type = RelayRejected if err.get("code") == "USER_ACTIVE" else RelayError
+                    error_type = RelayRejected if err.get("code") in ("USER_ACTIVE", "CUA_STALE") else RelayError
                     fut.set_exception(error_type(
                         f"{err.get('code', 'EXTENSION_ERROR')}: {err.get('message', '')}"))
                 else:

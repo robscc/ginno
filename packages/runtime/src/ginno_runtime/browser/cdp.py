@@ -164,6 +164,12 @@ class CDPConnection:
             raise CDPError(t(
                 "Browser connection lost; retry, or check that Chrome is running",
                 "浏览器连接已断开,请重试或检查 Chrome 是否在运行"))
+        if method.startswith('Input.') or method in (
+            'Page.navigate', 'Runtime.evaluate', 'DOM.setFileInputFiles', 'Target.createTarget',
+            'Target.closeTarget', 'Browser.setWindowBounds', 'Page.bringToFront',
+        ):
+            from .dispatch import check_profile
+            check_profile(method, params)
         mid = next(_id_iter)
         msg: dict[str, Any] = {"id": mid, "method": method, "params": params or {}}
         if session_id:
