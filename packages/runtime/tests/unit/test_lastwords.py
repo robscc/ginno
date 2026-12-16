@@ -1318,3 +1318,25 @@ class TestAutoRunInteractive:
         monkeypatch.setattr(stream_mod, "_run_stream", fake_run_stream)
         await lastwords.recover_lastwords()
         assert seen == [True], "遗言 auto 续跑回合必须保持交互态（ask_user 可弹卡）"
+
+
+@pytest.mark.parametrize("calls", [0, 3])
+def test_startup_scan_leaves_current_turn_snapshot_untouched(monkeypatch, calls):
+    sid = "fresh-turn"
+    monkeypatch.setitem(server_shared._RUNNING_TURNS, sid, "ui-turn")
+    lastwords.note_turn_start(sid, "engine-turn", "default", input_messages=[],
+                              registered_turn_id="ui-turn")
+    path = lastwords._path(sid)
+    snap = json.loads(path.read_text())
+    snap["effort"]["tool_calls"] = calls
+    lastwords._write_atomic(path, snap)
+    original = path.read_bytes()
+    _write_valid("prior-turn", reason="running", effort=_effort(3, 5))
+    # Delayed startup scan sees a new turn before its first tool or while in progress.
+    assert _kept() == [("prior-turn", "running")]
+    assert path.read_bytes() == original
+    lastwords.note_turn_end(sid, "engine-turn", interrupted=True)
+    server_shared._RUNNING_TURNS.pop(sid)
+    lastwords.drop_lastwords("prior-turn")
+    assert _kept() == ([(sid, "running")] if calls else [])
+    assert path.exists() is bool(calls)
