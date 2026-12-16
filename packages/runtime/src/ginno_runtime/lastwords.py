@@ -518,6 +518,12 @@ def note_remote_turn_end(
         note_turn_end(session_id, turn_id, outcome=outcome, interrupted=interrupted)
 
 
+def _is_task_session(session_id: str) -> bool:
+    from .server_shared import _SESSIONS
+
+    return (_SESSIONS.get(session_id) or {}).get("type") == "subagent"
+
+
 def note_turn_start(
     session_id: str,
     turn_id: str,
@@ -552,6 +558,10 @@ def note_turn_start(
             )[:HEAD_CHARS]
             break
         with _WRITE_LOCK:
+            if _is_task_session(session_id):
+                from .subagent_scheduler.task_recovery import begin_turn
+
+                begin_turn(session_id)
             prior = _EFFORT.get(session_id)
             effort = _reset_effort(session_id, turn_id, logical_id)
             effort["request_head"] = snap["user_request_head"]
@@ -607,6 +617,10 @@ def note_turn_end(
             _EFFORT.pop(session_id, None)
             if interrupted or (_SHUTTING_DOWN and outcome is None):
                 return
+            if outcome and _is_task_session(session_id):
+                from .subagent_scheduler.task_recovery import record_outcome
+
+                record_outcome(session_id, outcome)
             path = _path(session_id)
             snap = _read_object(path)
             if snap and snap.get("turn_id") == turn_id:
@@ -694,11 +708,12 @@ def consume_lastwords(*, now: float | None = None) -> list[dict]:
                 pending_at = receipt.get("pending_at") if receipt and receipt["status"] == "pending" else None
                 freshness = float(pending_at) if pending_at else float(snap.get("ts") or 0)
                 ttl = RUNNING_TTL_S if not pending_at and snap.get("reason") == REASON_RUNNING else TTL_S
-                if now - freshness > ttl:
+                task = bool(snap.get("task_attempt"))
+                if not task and now - freshness > ttl:
                     _log.info("lastwords_expired_dropped session=%s age=%.0fs", path.stem, now - freshness)
                     _drop(path)
                     continue
-                if not receipt and not _worth_restoring(snap):
+                if not task and not receipt and not _worth_restoring(snap):
                     eff = snap.get("effort") or {}
                     _log.info(
                         "lastwords_low_effort_dropped session=%s reason=%s tool_calls=%s elapsed=%.0fs",
@@ -845,6 +860,9 @@ def render_continuation(snap: dict) -> str:
             f"另有 {len(dead)} 个后台任务被本次重启中断（{', '.join(map(str, dead))}）："
             "它们**已不在运行**，需要时先问用户是否重跑，不要擅自重启。"
         )
+    if snap.get("task_brief"):
+        from .subagent_scheduler.task_recovery import append_task_context
+        append_task_context(lines, snap)
     return "\n".join(lines)
 
 
@@ -862,7 +880,8 @@ def _receipt_path(session_id: str) -> Path:
 
 
 def _source_id(snap: dict) -> str:
-    turn = snap.get("registered_turn_id") or snap.get("turn_id") or f"legacy-{snap.get('ts')}"
+    turn = (snap.get("task_attempt") or snap.get("registered_turn_id") or snap.get("turn_id")
+            or f"legacy-{snap.get('ts')}")
     return uuid.uuid5(uuid.NAMESPACE_URL, f"ginno/lastwords/{snap['session_id']}/{turn}").hex
 
 
@@ -983,7 +1002,7 @@ def pending_resume_snapshot(session_id: str) -> dict | None:
     snap = _PENDING_RESUME.get(session_id)
     if not snap:
         return None
-    expired = time.time() - float(snap.get("pending_at") or 0) > TTL_S
+    expired = not snap.get("task_attempt") and time.time() - float(snap.get("pending_at") or 0) > TTL_S
     if expired or (snap.get("recovery_id") and not _same_snapshot(snap)):
         _PENDING_RESUME.pop(session_id, None)
         if expired:
@@ -1016,7 +1035,7 @@ def list_pending(*, now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
     out = []
     for sid, snap in list(_PENDING_RESUME.items()):
-        if now - float(snap.get("pending_at") or 0) > TTL_S:
+        if not snap.get("task_attempt") and now - float(snap.get("pending_at") or 0) > TTL_S:
             _PENDING_RESUME.pop(sid, None)
             _drop_candidate({**snap, "session_id": sid})
         elif not snap.get("recovery_id") or _same_snapshot(snap):
@@ -1071,7 +1090,7 @@ async def _run_recovery_job(snap: dict) -> bool:
     from . import server_shared as shared
     from .api.sessions import _ensure_session
     from .api.stream.remote_turn import remote_peer_of
-    from .subagent_scheduler import subagent_recovery_blocked
+    from .subagent_scheduler import subagent_recovery_blocked, task_recovery
 
     sid = snap["session_id"]
     async with shared._turn_lock(sid):
@@ -1083,6 +1102,9 @@ async def _run_recovery_job(snap: dict) -> bool:
             if not _same_snapshot(snap) or (session := _ensure_session(sid)) is None:
                 outcome = "stale"
             elif is_subagent_session(session) and subagent_recovery_blocked(sid):
+                outcome = "stale"
+            elif snap.get("task_attempt") and not task_recovery.current(snap):
+                await task_recovery.abandon(sid)
                 outcome = "stale"
             elif _parked(session):
                 outcome = "awaiting_input"
@@ -1157,8 +1179,13 @@ def dismiss_pending(session_id: str, recovery_id: str | None = None) -> dict:
 
 
 async def confirm_dismissal(session_id: str, recovery_id: str) -> dict:
+    snap = pending_resume_snapshot(session_id)
     result = dismiss_pending(session_id, recovery_id)
     if result.get("had"):
+        if snap and snap.get("task_attempt"):
+            from .subagent_scheduler.task_recovery import abandon
+
+            await abandon(session_id)
         await _publish_receipt(result)
     return result
 
@@ -1213,6 +1240,9 @@ async def recover_lastwords() -> int:
                 continue
             session = _ensure_session(sid)
             if session is None:
+                if snap.get("task_attempt"):
+                    from .subagent_scheduler.task_recovery import abandon
+                    await abandon(sid)
                 _drop_candidate(snap)
                 _log.info("lastwords_dropped_no_session session=%s", sid)
                 continue
@@ -1244,7 +1274,7 @@ async def recover_lastwords() -> int:
                 elif manual_claim or (selected_mode == "auto" and not remote):
                     receipt = _save_receipt(snap, "queued", via="manual" if manual_claim else "auto")
                     jobs.append((snap, receipt))
-                elif remote or not subagent:
+                elif remote or not subagent or snap.get("task_attempt"):
                     await _register_pending(session, snap, prior)
                 else:
                     await _inject_lastwords_message(session, {**snap, "recovery_id": _source_id(snap)})
@@ -1339,6 +1369,10 @@ async def _run_lastwords_turn(session: dict, snap: dict) -> str:
 
     remote = bool(remote_peer_of(session))
     subagent = not remote and is_subagent_session(session)
+    if subagent and snap.get("task_outcome") in ("completed", "failed"):
+        # A crash during summary generation needs settlement only, never a second model turn.
+        await on_turn_settled(sid, turn_failed=snap["task_outcome"] == "failed")
+        return snap["task_outcome"]
     if remote:
         # 远程会话恢复 = **重发最后用户请求原文到远端**（run_remote_turn
         # 经 referenceTaskIds 让对端 resume 停在 input-required 的任务）。

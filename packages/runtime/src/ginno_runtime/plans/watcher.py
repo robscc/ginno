@@ -205,6 +205,7 @@ async def _launch_item(slug: str, session_id: str, plan: dict, it: dict) -> bool
                 it.get("acceptance") or "",
                 origin=origin,
                 agent_type=it.get("agent_type") or "",
+                plan_item=(plan["plan_id"], it["item_id"]),
             )
             if res.get("ok"):
                 child = res["session_id"]

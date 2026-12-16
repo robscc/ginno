@@ -86,6 +86,7 @@ async def create_subagent(
     fork: bool = False,
     thinking_effort: str = "",
     peer: str = "",
+    plan_item: tuple[str, str] | None = None,
 ) -> dict:
     """Create + launch one child session. Never raises; ``ok: False`` results
     carry an ``[error]``-style message the tool returns verbatim.
@@ -350,6 +351,16 @@ async def create_subagent(
             first_text = brief
     else:
         first_text = brief
+    if not peer:
+        from .task_recovery import register
+
+        try:
+            register(child_id, slug, parent_session_id, brief, plan_item)
+        except OSError:
+            _NS._log.exception("subagent_dispatch_write_failed session=%s", child_id)
+            _NS._TURN_STOP.pop(child_id, None)
+            await _NS.on_turn_stopped(child_id)
+            return {"ok": False, "error": "Could not persist subagent dispatch"}
     await _NS._push_both(
         parent_session_id,
         child_id,

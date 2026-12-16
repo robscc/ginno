@@ -10,7 +10,7 @@ _RESTART_STATUS = "restart_interrupted_status"
 
 
 def reconcile_orphan_subagents() -> int:
-    """Startup backstop (design §5.7): at lifespan start no background task of
+    """Reserve durable dispatches first. Legacy fallback (design §5.7): no background task of
     the previous process survives — no turn task, no queued wake, no settle
     hook — so every LIVE (running/waiting) subagent meta on disk is a strand.
     Left as-is, a ghost ``running`` meta consumes a concurrency slot forever
@@ -42,7 +42,12 @@ def reconcile_orphan_subagents() -> int:
         except Exception:
             _NS._log.exception("subagent_reconcile_list_failed slug=%s", slug)
             continue
+        from .task_recovery import prepare_tree
+
+        reserved = prepare_tree(slug, metas)
         for m in metas:
+            if m.get("id") in reserved:
+                continue
             if not _NS._is_subagent(m) or _NS._subagent_status(m) not in _NS.LIVE_STATUSES:
                 continue
             try:

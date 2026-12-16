@@ -290,7 +290,8 @@ async def test_watcher_end_to_end_spawn_settle_complete(isolated_home, monkeypat
         "default", {"id": "s_e2e", "project_slug": "default", "type": "chat"}
     )
 
-    async def fake_spawn(parent, goal, constraints, acceptance, origin, agent_type=""):
+    async def fake_spawn(parent, goal, constraints, acceptance, origin, agent_type="", plan_item=None):
+        assert plan_item == (plan["plan_id"], "it_1" if goal == "aaaa" else "it_2")
         sid = f"child_{origin}_{goal[:4]}"
         sm._session_meta_upsert(
             "default",
