@@ -77,3 +77,26 @@ async def manage_access(request: Request, session_id: str, body: Change) -> dict
     except Stale:
         raise HTTPException(409, "授权已变化，请刷新。") from None
     return store.view(session_id)
+
+
+class DesktopCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    command: Literal[
+        "status", "enable", "select", "authorize", "execute", "stop", "takeover", "revoke"
+    ]
+    backend: Literal["native", "dsh"] | None = None
+    generation: str = ""
+    pid: int | None = None
+    allow_launch: bool = False
+    window: str = ""
+    operation: Literal["observe", "scroll_down"] | None = None
+
+
+@router.post("/api/sessions/{session_id}/computer-use")
+async def desktop_command(request: Request, session_id: str, body: DesktopCommand) -> dict:
+    from ...desktop_cua import control
+
+    _check(request, session_id)
+    if body.command not in ("status", "stop", "takeover", "revoke"):
+        _require_idle_ui(session_id, "allow")
+    return await control(session_id, body)

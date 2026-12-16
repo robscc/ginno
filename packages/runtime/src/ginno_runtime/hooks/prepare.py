@@ -229,7 +229,7 @@ def local(name, base: Path, requested=".", *, target=None, guard=None, extra=Non
 def covered(name, args):
     from ..tools.browser_tools import BROWSER_TOOL_NAMES, browser_mutates
 
-    return name in ("write_file", "edit_file", "bash") or (
+    return name in ("write_file", "edit_file", "bash", "ginno_computer_use", "dsh_computer_use") or (
         name in BROWSER_TOOL_NAMES and name != "browser_stop" and browser_mutates(name, args)
     )
 
@@ -282,6 +282,12 @@ def needs_scope(name, args, decision):
 
 async def admission(sid, name, args, cwd):
     """Only a target digest may be checkpointed across an interactive approval."""
+    if name in ("ginno_computer_use", "dsh_computer_use"):
+        from ..desktop_cua import revision
+
+        if not (generation := revision(sid)):
+            raise Veto("PREPARE_STALE")
+        return generation
     if name.startswith("browser_"):
         from ..browser.access import prepare_browser
         from ..tools.browser_tools import relay_state

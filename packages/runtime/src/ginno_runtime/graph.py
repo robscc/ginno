@@ -1083,6 +1083,7 @@ def build_all_tools(
 
     from .delegated_chat.owner_tool import build_owner_tools
     from .tools.a2a_tools import build_a2a_tools
+    from .desktop_cua import tools as desktop_tools
     from .tools.browser_tools import build_browser_tools
     from .tools.code_mode_tools import build_code_mode_tools
     from .tools.external_agent import build_external_agent_tools
@@ -1154,6 +1155,7 @@ def build_all_tools(
         # disabled in settings; extension relay preferred, dedicated-profile
         # Chrome as fallback. browser_js / browser_file_upload deliberately
         # NOT in the permission exempt set (default ask).
+        + desktop_tools(session_id)
         + (build_browser_tools(session_id, workspace, context_dirs) if include_browser else [])
         # Mod-registered tools (claude-code-mods-design.md §5.4 P1) — [] when
         # no mod registered anything or no session (same socket convention as
