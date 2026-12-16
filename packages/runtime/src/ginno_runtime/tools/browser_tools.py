@@ -153,6 +153,19 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
             _stop_requested = False
             command = {**args, "text": single_run_js(args["text"])} if tool_name == "browser_js" else args
             res = await invoke_tool(tool_name, command, slow=slow)
+            if tool_name == "browser_read_page" and args.get("snapshot"):
+                from .read_snapshot import Page
+
+                blocks = res.get("content")
+                if (res.get("isError") or not isinstance(blocks, list) or len(blocks) != 1
+                        or not isinstance(blocks[0], dict) or reg_state.ws is not ws):
+                    return None
+                block = blocks[0]
+                if (block.get("type") != "text" or not isinstance(block.get("text"), str)
+                        or not isinstance(block.get("pageKey"), str) or not block["pageKey"]):
+                    return None
+                return Page(block["text"], ("extension", id(ws), reg_state.connected_at,
+                                             block["pageKey"]), block.get("truncated"))
             content = _ext_result_to_content(res)
             if not mutation:
                 return content
@@ -333,11 +346,25 @@ async def _profile_run(b, name: str, a: dict) -> Any:
             f'Unknown computer action "{action}". Valid: {", ".join(_COMPUTER_ACTIONS)}',
             f'未知的 computer action "{action}"。可选:{", ".join(_COMPUTER_ACTIONS)}'))
     if name == "browser_read_page":
+        if a.get("snapshot"):
+            from .read_snapshot import Page
+
+            tab = await b._tab(tid)
+
+            async def identity():
+                frame = (await tab.cmd("Page.getFrameTree"))["frameTree"]["frame"]
+                return ("profile", tab.session_id, frame["loaderId"], frame["url"], frame.get("urlFragment"))
+
+            before = await identity()
         out = await b.read_page(tid, a.get("filter", "all"),
                                 a.get("depth", 15), a.get("max_chars", 50000),
                                 a.get("ref_id"))
         if isinstance(out, dict) and out.get("error"):
             raise CDPError(out["error"])
+        if a.get("snapshot"):
+            if b.tabs.get(tid) is not tab or not before[2] or before != await identity():
+                return None
+            return Page(out["tree"], before, out.get("truncated"))
         return out["tree"]
     if name == "browser_find":
         out = await b.find_elements(tid, a.get("query", ""), a.get("max_results", 20))
@@ -639,14 +666,16 @@ def build_browser_tools(session_id: str | None = None,
         except (CDPError, RelayError) as e:
             return _err("browser_computer", e)
 
-    @tool
+    @tool(response_format="content_and_artifact")
     async def browser_read_page(
         tabId: int,
         filter: str = "all",
         depth: int = 15,
         max_chars: int = 50000,
         ref_id: str | None = None,
-    ) -> str:
+        snapshot: bool = False,
+        since: str | None = None,
+    ) -> tuple:
         """Get an accessibility-tree representation of the page with stable
         element references (`ref_N`) usable by browser_computer /
         browser_form_input / browser_file_upload.
@@ -655,13 +684,32 @@ def build_browser_tools(session_id: str | None = None,
         `[ref_12] button "Sign in" (disabled)`. Limited to max_chars (default
         50000); when truncated, re-read with ref_id to focus a subtree, or
         raise max_chars. filter: "all" (default, depth-capped) or
-        "interactive" (buttons/links/inputs only, any depth)."""
+        "interactive" (buttons/links/inputs only, any depth).
+        For repeated reads use snapshot=true for fresh JSON full text, then
+        since=<last snapshot_id> alone with identical filters. full/reset
+        replaces text. Apply delta patch in order: [-,ref] remove, [~,ref,line]
+        replace, [+,ref,after,line] insert, [>,ref,after] move one row; null
+        after means first. Missing context? Force snapshot=true. Narrow to a
+        subtree below 16 KiB. Omit both options for legacy plain text."""
+        args = {"tabId": tabId, "filter": filter, "depth": depth,
+                "max_chars": max_chars, **({"ref_id": ref_id} if ref_id else {})}
+        if snapshot or since is not None:
+            from . import read_snapshot
+
+            if not session_id or not read_snapshot.slots.acquire(False):
+                return "[error] Snapshot unavailable. Retry in a session.", None
+            try:
+                request = {**args, "snapshot": True, "max_chars": min(max_chars or 50000, read_snapshot.MAX_RESULT)}
+                result = await _dispatch("browser_read_page", request)
+                return read_snapshot.page(session_id, args, result, None if snapshot else since)
+            except Exception:
+                return "[error] Page snapshot failed. Retry or omit snapshot and since.", None
+            finally:
+                read_snapshot.slots.release()
         try:
-            return await _dispatch("browser_read_page", {
-                "tabId": tabId, "filter": filter, "depth": depth,
-                "max_chars": max_chars, **({"ref_id": ref_id} if ref_id else {})})
+            return await _dispatch("browser_read_page", args), None
         except (CDPError, RelayError) as e:
-            return _err("browser_read_page", e)
+            return _err("browser_read_page", e), None
 
     @tool
     async def browser_find(query: str, tabId: int,

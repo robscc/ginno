@@ -178,15 +178,28 @@ def build_task_tools(
             )
         return f"{len(rows)} task(s):\n" + "\n".join(out)
 
-    @tool
-    def bg_logs(task_id: str, tail: int = 40, full: bool = False) -> str:
+    @tool(response_format="content_and_artifact")
+    def bg_logs(task_id: str, tail: int = 40, full: bool = False,
+                snapshot: bool = False, since: str | None = None) -> tuple:
         """Read a background task's spooled output. Default: last `tail`
         lines; `full=true` reads from the start (head+tail capped on huge
-        logs). Works on running tasks too."""
+        logs). Works on running tasks too. For own tasks snapshot=true starts
+        or forces a fresh JSON snapshot. Pass since=<last snapshot_id> alone
+        for a delta on identical tail/full settings. full/reset replaces text.
+        Delta patch: split previous text on newline, drop first `drop` rows,
+        append `append` rows, join with newline. If patch.header exists, first
+        remove the old header and finally prepend patch.header as line one.
+        Missing context? Force fresh.
+        Reduce tail if over 16 KiB. Omit both options for legacy plain text."""
         reg = get_registry()
         rec = reg.try_get(task_id)
         if rec is None:
-            return f"[error] unknown task: {task_id} (bg_list to see ids)"
+            return f"[error] unknown task: {task_id} (bg_list to see ids)", None
+        if snapshot or since is not None:
+            from .read_snapshot import logs
+
+            return logs(session_id, task_id, rec, task_store.log_path(task_id), tail, full,
+                        None if snapshot else since)
         if full:
             lines, total = task_store.read_log(task_id)
             budget = 400
@@ -196,9 +209,9 @@ def build_task_tools(
             else:
                 body = "\n".join(lines)
             head_line = f"[{task_id} {rec.get('status')} · {len(lines)}/{total} lines]"
-            return f"{head_line}\n{body}" if body else f"{head_line}\n(no output)"
+            return (f"{head_line}\n{body}" if body else f"{head_line}\n(no output)"), None
         lines = task_store.read_log_tail(task_id, max(1, int(tail)))
-        return "\n".join(lines) if lines else "(no output yet)"
+        return ("\n".join(lines) if lines else "(no output yet)"), None
 
     @tool
     def bg_stop(task_id: str) -> str:

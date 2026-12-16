@@ -682,7 +682,7 @@ async function invoke(tool, a) {
   }
   switch (tool) {
     case "browser_computer": return computer(tabId, a);
-    case "browser_read_page": return [textBlock(await readPage(tabId, a))];
+    case "browser_read_page": return [await readPage(tabId, a)];
     case "browser_find": return [textBlock(await findEls(tabId, a))];
     case "browser_form_input": return [textBlock(await formInput(tabId, a))];
     case "browser_navigate": return [textBlock(await navigate(tabId, a))];
@@ -848,6 +848,12 @@ async function screenshot(tabId, a) {
 }
 
 async function readPage(tabId, a) {
+  async function documentIdentity() {
+    const { frameTree: { frame } } = await cdp(tabId, "Page.getFrameTree");
+    if (!frame.loaderId) throw new Error("Page identity unavailable");
+    return JSON.stringify([frame.loaderId, frame.url, frame.urlFragment]);
+  }
+  const before = a.snapshot && await documentIdentity();
   const out = await evalBridge(tabId,
     `globalThis.__ginnoAT && __ginnoAT.generate({mode: ${JSON.stringify(a.filter || "all")},` +
     ` depth: ${a.depth || 15}, max_chars: ${a.max_chars || 50000},` +
@@ -855,7 +861,11 @@ async function readPage(tabId, a) {
   if (!out || out.error) throw new Error((out && out.error) || L(
     "Accessibility tree unavailable (the page may still be loading)",
     "无障碍树不可用(页面可能还在加载)"));
-  return out.tree;
+  if (!a.snapshot) return textBlock(out.tree);
+  if (before !== await documentIdentity()) throw new Error("Page changed during read");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(before));
+  const pageKey = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return { ...textBlock(out.tree), pageKey, truncated: out.truncated };
 }
 
 async function findEls(tabId, a) {

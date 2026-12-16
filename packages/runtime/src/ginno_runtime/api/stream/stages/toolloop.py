@@ -423,6 +423,7 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
     import re
 
     from ....tools.action_evidence import message_evidence
+    from ....tools.read_snapshot import summary
 
     msgs = (delta or {}).get("messages", [])
     if msgs:
@@ -504,6 +505,8 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
             }
             if evidence := message_evidence(m):
                 payload["evidence"] = evidence
+            if snapshot := summary(m):
+                payload["snapshot"] = snapshot
             if background_task := m.additional_kwargs.get("ginno_background_task"):
                 payload["background_task_id"] = background_task
             if app := message_app_result(m):

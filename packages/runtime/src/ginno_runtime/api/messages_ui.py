@@ -969,26 +969,27 @@ def _messages_to_ui(
 
     code_mode_records = _history_code_mode(messages, project_slug, session_id)
     from ..tools.action_evidence import message_evidence
+    from ..tools.read_snapshot import TOOLS as snapshot_tools, summary
 
     app_results = {}
     receipts = {}
-    # A provider may reuse IDs in later AI batches. Bind file receipts to
-    # the requesting message so a denial cannot inherit a previous success.
-    file_results: dict[tuple[int, str], ToolMessage] = {}
-    file_calls: dict[str, int] = {}
+    # A provider may reuse IDs in later AI batches. Bind receipts to the
+    # requesting message so a denial cannot inherit a previous success.
+    matched_results: dict[tuple[int, str], ToolMessage] = {}
+    receipt_calls: dict[str, int] = {}
     for index, m in enumerate(messages):
         if isinstance(m, AIMessage):
-            file_calls = {}
+            receipt_calls = {}
             for call in m.tool_calls:
-                if call.get("name") in ("edit_file", "write_file") and (cid := call.get("id")):
-                    file_calls[cid] = index if cid not in file_calls else -1
+                if call.get("name") in ("edit_file", "write_file", *snapshot_tools) and (cid := call.get("id")):
+                    receipt_calls[cid] = index if cid not in receipt_calls else -1
         if isinstance(m, ToolMessage):
             if _code_mode_header(m.additional_kwargs.get("ginno_code_mode")):
                 continue
             raw = getattr(m, "content", "")
             tool_id = m.tool_call_id
-            if tool_id in file_calls:
-                file_results[file_calls[tool_id], tool_id] = m
+            if tool_id in receipt_calls:
+                matched_results[receipt_calls[tool_id], tool_id] = m
             if message_aliases is not None and m.id:
                 tool_message_ids[tool_id] = m.id
             if evidence := message_evidence(m):
@@ -1350,13 +1351,16 @@ def _messages_to_ui(
                     failed = tid in failed_tools
                     receipt = receipts.get(tid)
                     preview = {}
-                    if nm in ("edit_file", "write_file"):
-                        result = file_results.get((message_index, tid))
+                    if nm in ("edit_file", "write_file", *snapshot_tools):
+                        result = matched_results.get((message_index, tid))
                         if result and result.name and result.name != nm:
                             result = None
                         res = _tool_content_str(result.content) if result else ""
                         failed = bool(result and result.status == "error")
                         receipt = message_evidence(result)
+                        if nm in snapshot_tools and (info := summary(result)):
+                            preview["snapshot"] = info
+                    if nm in ("edit_file", "write_file"):
                         # Only legacy results without an action artifact may
                         # use the old display strings. Never infer evidence.
                         show_preview = receipt.get("verified") is True
