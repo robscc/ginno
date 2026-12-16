@@ -15,13 +15,15 @@ trimming old ones).
 from __future__ import annotations
 
 import asyncio
-from functools import wraps
+import time
+from functools import partial, wraps
+from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import tool
 
-from ..browser import owned_tabs
 from ..browser.access import authorize, origin
+from ..browser import activity, owned_tabs
 from ..browser.cdp import CDPError
 from ..browser.config import load_browser_config
 from ..browser.executor import get_profile_backend, single_run_js
@@ -138,23 +140,24 @@ async def _dispatch(tool_name: str, args: dict, slow: bool = False, *, owner: st
 
 async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owner: str | None = None) -> Any:
     """Gateway: relay if the extension is connected, else the profile backend."""
-    global _stop_requested
     cfg = load_browser_config()
     reg_state = relay_state()
     tid = args.get("tabId")
     if tool_name not in BROWSER_TOOL_NAMES:
         raise RelayRejected("APP_APPROVAL_UNAVAILABLE")
-    if reg_state.connected:
-        frame = await authorize(owner, tool_name, args, "extension")
+    backend_name = "extension" if reg_state.connected else "profile"
     if tool_name == "browser_tabs_close":
-        backend_name = "extension" if reg_state.connected else "profile"
-        if backend_name == "profile":
-            await authorize(owner, tool_name, args, backend_name)
-        return await owned_tabs.close_owned(owner, f"{backend_name}:{tid}"), DISPATCHED
+        frame = await authorize(owner, tool_name, args, backend_name)
+        async def close():
+            return await owned_tabs.close_owned(owner, f"{backend_name}:{tid}"), DISPATCHED
+        return await activity.run(backend_name, owner, tool_name, args, True, close)
     if reg_state.connected:
         owned_tabs.check(f"extension:{tid}")
-        ws = reg_state.ws
-        try:
+
+        frame = await authorize(owner, tool_name, args, backend_name)
+        async def extension():
+            global _stop_requested
+            ws = reg_state.ws
             _stop_requested = False
             command = {**args, "text": single_run_js(args["text"])} if tool_name == "browser_js" else args
             res = await invoke_tool(tool_name, command, slow=slow, before_send=frame.before_send)
@@ -173,12 +176,18 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
                                              block["pageKey"]), block.get("truncated"))
             content = _ext_result_to_content(res)
             if not mutation:
+                if res.get("isError"):
+                    raise RelayRejected(content)
                 return content
             if res.get("isError") or not res.get("content"):
                 return content or "[error] Empty extension response", UNKNOWN.with_foreground(res)
             if tool_name == "browser_tabs_create":
                 owned_tabs.created(owner, content, relay=reg_state, ws=ws, invoke=invoke_tool)
             return content, DISPATCHED.with_foreground(res)
+        try:
+            return await activity.run("extension", owner, tool_name, args, mutation, extension)
+        except RelayRejected:
+            raise
         except RelayError as e:
             if mutation or not _looks_recoverable(e):
                 raise
@@ -206,9 +215,14 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
     backend = get_profile_backend()
     backend.cfg = cfg
     try:
-        out = await _profile_run(backend, tool_name, args)
+        if tid is not None and hasattr(backend, "ensure_running"):
+            await backend.ensure_running()
+        out = await activity.run("profile", owner, tool_name, args, mutation,
+                                 partial(_profile_run, backend, tool_name, args))
         if tool_name == "browser_tabs_create":
             owned_tabs.created(owner, out, profile=backend)
+    except RelayRejected:
+        raise
     except Exception:
         # 状态上抛给连接器卡片,但异常继续走 never-raise 之外的真实路径
         _report_profile("error", t("B-track execution failed", "B 轨执行失败"))
@@ -509,8 +523,7 @@ def build_browser_tools(session_id: str | None = None,
     if not cfg.enabled:
         return []
 
-    async def dispatch(name, args, slow=False):
-        return await _dispatch(name, args, slow, owner=session_id)
+    dispatch = partial(_dispatch, owner=session_id)
 
     @_action_tool
     async def browser_computer(
@@ -637,7 +650,7 @@ def build_browser_tools(session_id: str | None = None,
                 return "[error] Snapshot unavailable. Retry in a session.", None
             try:
                 request = {**args, "snapshot": True, "max_chars": min(max_chars or 50000, read_snapshot.MAX_RESULT)}
-                result = await _dispatch("browser_read_page", request)
+                result = await dispatch("browser_read_page", request)
                 return read_snapshot.page(session_id, args, result, None if snapshot else since)
             except Exception:
                 return "[error] Page snapshot failed. Retry or omit snapshot and since.", None
@@ -826,13 +839,21 @@ def build_browser_tools(session_id: str | None = None,
             owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
         except RelayError as e:
             return _err("browser_handoff", e)
+        track = activity.tracks[backend_name]
+        ticket = track.handoff(session_id or "", tabId, True)
         key = str(tabId)
         ev = asyncio.Event()
         _handoff_events[key] = ev
         _handoff_owners[key] = session_id
         _emit_event("handoff_changed", {"active": sorted(_handoff_events.keys())})
         try:
+            if backend_name == "extension":
+                from ..browser.relay import interrupt_tab
+                await interrupt_tab(tabId)
             await asyncio.wait_for(ev.wait(), timeout=300)
+            if ticket.generation != track.generation:
+                return "[error] WINDOW_CHANGED: request a new handoff", UNKNOWN
+            track.handoff(session_id or "", tabId, False)
             return t(
                 "The user has finished and handed control back. Take a "
                 "screenshot (browser_computer, action=screenshot) to see the "
@@ -847,6 +868,7 @@ def build_browser_tools(session_id: str | None = None,
         finally:
             _handoff_events.pop(key, None)
             _handoff_owners.pop(key, None)
+            _emit_event("handoff_changed", {"active": sorted(_handoff_events.keys())})
 
     @_action_tool
     async def browser_stop() -> str:

@@ -188,7 +188,7 @@ class CDPConnection:
         ]
 
     async def new_target(self, url: str = "about:blank") -> dict:
-        out = await self.send("Target.createTarget", {"url": url})
+        out = await self.send("Target.createTarget", {"url": url, "background": True})
         return out or {}
 
     async def attach(self, target_id: str) -> str:
@@ -209,6 +209,7 @@ class TabSession:
     def __init__(self, conn: CDPConnection, target_id: str, session_id: str,
                  url: str = "", title: str = ""):
         self.conn = conn
+        self.expected_input: str | None = None
         self.target_id = target_id
         self.session_id = session_id
         self.url = url
@@ -223,8 +224,19 @@ class TabSession:
 
     async def cmd(self, method: str, params: dict | None = None,
                   timeout_s: float = 30.0) -> Any:
-        return await self.conn.send(method, params, session_id=self.session_id,
-                                    timeout_s=timeout_s)
+        if ((method.startswith("Input.") and (params or {}).get("type") not in ("mouseReleased", "keyUp"))
+                or method == "DOM.setFileInputFiles"):
+            from .activity import check_input
+            check_input()
+        # CDP input is trusted too. Discount at most one matching echo during the send.
+        expected = {"keyDown": "keyboard", "mousePressed": "pointer"}.get((params or {}).get("type"))
+        if expected:
+            self.expected_input = expected
+        try:
+            return await self.conn.send(method, params, session_id=self.session_id, timeout_s=timeout_s)
+        finally:
+            if expected:
+                self.expected_input = None
 
     async def eval_js(self, expression: str, await_promise: bool = True,
                       timeout_s: float = 20.0) -> Any:

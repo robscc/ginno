@@ -278,7 +278,13 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
             model_timing.attempt_start(timing_key)
         _emit_llm_event("request", _obs_req_id, _obs_attempt, _obs_meta)
         try:
-            result = await bound.ainvoke(msgs, **request_options(bound, turn_service_tier))
+            from .browser.activity import take
+
+            if timing_key and (notice := take(timing_key)):
+                request_msgs = [*msgs, HumanMessage(content=notice)]
+            else:
+                request_msgs = msgs
+            result = await bound.ainvoke(request_msgs, **request_options(bound, turn_service_tier))
             if timing_key:
                 model_timing.attempt_end(timing_key)
             stamp_model_origin(bound, result)

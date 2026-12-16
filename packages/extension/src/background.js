@@ -130,6 +130,10 @@ function onFrame(text, source) {
     chrome.storage.local.set({ tabScope: scope, lang: S.lang });
     return;
   }
+  if (msg.method === "browserHandoff" && Number.isInteger(msg.params?.tabId)) {
+    interruptTab(msg.params.tabId);
+    return;
+  }
   if (msg.method === "stopToolExecution") {
     S.stopRequested = true;
     return;
@@ -302,7 +306,7 @@ async function announce() {
       version: chrome.runtime.getManifest().version,
       browserType: detectBrowser(),
       browserClientId: await browserClientId(),
-      capabilities: ["mcp-tools", "fifo-command-queue", "tool-progress", "tab-identity"],
+      capabilities: ["mcp-tools", "fifo-command-queue", "tool-progress", "tab-identity", "browser-activity"],
       transport: transportKind,
     },
   });
@@ -334,6 +338,7 @@ function onTransportClosed() {
     S.reconnectAttempt = 0;
   }
   S.connectedAt = 0;
+  watched.clear();
   queue.length = 0;
   if (activeCommand) S.stopRequested = true;
   transport = null;
@@ -394,10 +399,15 @@ async function processQueue() {
     const { id, params, source } = activeCommand;
     S.stopRequested = false;
     try {
+      if (activeCommand.interrupted) {
+        sendError(id, "USER_ACTIVE", "Browser changed in queue; observe again", source);
+        continue;
+      }
       const content = await withActivity(() => invoke(params.tool || "", params.arguments || {}));
-      sendResult(id, content, source);
+      if (activeCommand.interrupted) throw new Error("USER_ACTIVE: inspect before acting; do not replay");
+      sendResult(id, Array.isArray(content) ? content : [content], source);
     } catch (e) {
-      sendError(id, "TOOL_ERROR", (e && e.message) || String(e), source);
+      sendError(id, e?.beforeDispatch ? "USER_ACTIVE" : "TOOL_ERROR", (e && e.message) || String(e), source);
     } finally {
       activeCommand = null;
     }
@@ -534,13 +544,89 @@ async function ensureScripts(tabId, force = false) {
   }
 }
 
+// Track only commanded tabs, bound to the transport that requested them. No
+// tab enumeration or input values. A CDP press can itself produce a trusted event.
+const watched = new Map();
+let watchSequence = 0;
+function interruptTab(tabId) {
+  S.screenshotCtx.delete(tabId);
+  for (const cmd of queue) {
+    if (cmd.params.arguments?.tabId === tabId) cmd.interrupted = true;
+  }
+  if (activeCommand?.params.arguments?.tabId === tabId) {
+    activeCommand.interrupted = true;
+    S.stopRequested = true;
+  }
+}
+
+function activity(tabId, kind) {
+  const row = watched.get(tabId);
+  if (!row || row.source !== transport) return;
+  if (kind !== "watch") interruptTab(tabId);
+  send({method: "browserActivity", params: {kind, tabId, windowId: row.windowId}}, row.source);
+}
+
+// Runs in the extension's isolated world, in the top frame only.
+function installActivity(token) {
+  globalThis.ginnoActivityAbort?.abort();
+  const controller = globalThis.ginnoActivityAbort = new AbortController();
+  for (const [type, kind] of [["keydown", "keyboard"], ["pointerdown", "pointer"]]) {
+    window.addEventListener(type, e => {
+      if (e.isTrusted) chrome.runtime.sendMessage({type: "GINNO_ACTIVITY", kind, token}).catch(() => {});
+    }, {capture: true, passive: true, signal: controller.signal});
+  }
+  setTimeout(() => controller.abort(), 30000);
+}
+
+async function watchTab(tab, source) {
+  if (source !== transport || !Number.isInteger(tab.windowId)) return;
+  const previous = watched.get(tab.id);
+  const row = {source, windowId: tab.windowId, active: tab.active, token: ++watchSequence};
+  if (previous?.source === source && previous.windowId === tab.windowId) row.focused = previous.focused;
+  watched.set(tab.id, row);
+  activity(tab.id, "watch");
+  try {
+    await chrome.scripting.executeScript({target: {tabId: tab.id}, func: installActivity, args: [row.token]});
+  } catch { /* Internal pages may expose only tab and window events. */ }
+}
+
+chrome.tabs.onActivated?.addListener(({tabId, windowId}) => {
+  for (const [id, row] of watched) {
+    if (row.windowId !== windowId || row.active === (id === tabId)) continue;
+    row.active = id === tabId;
+    activity(id, row.active ? "visible" : "hidden");
+  }
+});
+chrome.tabs.onAttached?.addListener((id, {newWindowId}) => {
+  const row = watched.get(id);
+  if (!row) return;
+  row.windowId = newWindowId;
+  activity(id, "moved");
+});
+chrome.windows?.onFocusChanged?.addListener(windowId => {
+  for (const [id, row] of watched) {
+    const focused = row.windowId === windowId;
+    if (row.focused === focused) continue;
+    row.focused = focused;
+    activity(id, focused ? "focus" : "blur");
+  }
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
+  if (activeCommand?.params.tool !== "browser_tabs_close" || activeCommand.params.arguments.tabId !== tabId) {
+    activity(tabId, "closed");
+  }
+  watched.delete(tabId);
   S.readyTabs.delete(tabId);
   S.tabEventBuffers.delete(tabId);
   S.screenshotCtx.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === "loading") S.readyTabs.delete(tabId);
+  const row = watched.get(tabId);
+  if (row && info.status === "complete") {
+    void chrome.tabs.get(tabId).then(tab => watchTab(tab, row.source)).catch(() => {});
+  }
 });
 
 function buf(tabId) {
@@ -602,7 +688,18 @@ async function bridgeAction(tabId, bridge, method, ...args) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function cdp(tabId, method, params) {
-  return chrome.debugger.sendCommand({ tabId }, method, params || {});
+  const row = watched.get(tabId);
+  if (activeCommand?.interrupted && (method === "DOM.setFileInputFiles" ||
+      (method.startsWith("Input.") && !["mouseReleased", "keyUp"].includes(params?.type)))) {
+    throw new Error("USER_ACTIVE: input interrupted; do not replay");
+  }
+  const expected = {keyDown: "keyboard", mousePressed: "pointer"}[params?.type];
+  if (row && expected) row.expected = expected;
+  try {
+    return await chrome.debugger.sendCommand({ tabId }, method, params || {});
+  } finally {
+    if (row && expected) row.expected = null;
+  }
 }
 
 function mapCoords(tabId, x, y) {
@@ -688,7 +785,12 @@ async function invoke(tool, a) {
       }
     }
     mostRecentToolTab = tabId;
+    const source = activeCommand.source;
+    await watchTab(await chrome.tabs.get(tabId), source);
     await ensureAttached(tabId);
+    if (source !== transport || activeCommand.interrupted) {
+      throw Object.assign(new Error("Browser changed before dispatch; observe again"), {beforeDispatch: true});
+    }
     buf(tabId);
   }
   switch (tool) {
@@ -753,10 +855,15 @@ async function computer(tabId, a) {
     await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: s[0], y: s[1], modifiers: mods });
     await sleep(50);
     await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: s[0], y: s[1], button: "left", clickCount: 1, modifiers: mods });
-    await sleep(50);
-    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: coord[0], y: coord[1], modifiers: mods });
-    await sleep(100);
-    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: coord[0], y: coord[1], button: "left", clickCount: 1, modifiers: mods });
+    let release = s;
+    try {
+      await sleep(50);
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: coord[0], y: coord[1], modifiers: mods });
+      release = coord;
+      await sleep(100);
+    } finally {
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: release[0], y: release[1], button: "left", clickCount: 1, modifiers: mods });
+    }
     return textBlock(`Dragged from (${px(s[0])},${px(s[1])}) to (${px(coord[0])},${px(coord[1])})`);
   }
   if (action === "type") {
@@ -769,8 +876,11 @@ async function computer(tabId, a) {
       } else {
         const code = ch.charCodeAt(0);
         await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", key: ch, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
-        await cdp(tabId, "Input.dispatchKeyEvent", { type: "char", key: ch, text: ch, unmodifiedText: ch, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
-        await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: ch, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+        try {
+          await cdp(tabId, "Input.dispatchKeyEvent", { type: "char", key: ch, text: ch, unmodifiedText: ch, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+        } finally {
+          await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: ch, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+        }
       }
       await sleep(20);
       typed++;
@@ -798,11 +908,7 @@ async function computer(tabId, a) {
     const amt = Math.min(a.scroll_amount || 3, 10);
     const c = coord || [640, 360];
     const d = { up: [0, -100], down: [0, 100], left: [-100, 0], right: [100, 0] }[dir];
-    try {
-      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x: c[0], y: c[1], deltaX: d[0] * amt, deltaY: d[1] * amt });
-    } catch (e) {
-      await evalInPage(tabId, `(function(){(document.scrollingElement||document.body).scrollBy({left:${d[0] * amt},top:${d[1] * amt},behavior:'instant'});return 1})()`);
-    }
+    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x: c[0], y: c[1], deltaX: d[0] * amt, deltaY: d[1] * amt });
     await sleep(200);
     return textBlock(`Scrolled ${dir} x${amt}`);
   }
@@ -1124,7 +1230,9 @@ async function tabsContext() {
 }
 
 async function tabsCreate(a) {
-  const tab = await chrome.tabs.create({ url: a.url || "about:blank", active: true });
+  const source = activeCommand.source;
+  const tab = await chrome.tabs.create({ url: a.url || "about:blank", active: false });
+  await watchTab(tab, source);
   await groupTab(tab.id);
   return `Created tab tabId=${tab.id}`;
 }
@@ -1182,7 +1290,15 @@ async function waitComplete(tabId, timeoutMs) {
 /* ------------------------------------------------- in-page Stop button msg */
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "GINNO_ACTIVITY" && sender.tab && sender.frameId === 0) {
+    const row = watched.get(sender.tab.id);
+    if (!row || row.token !== msg.token || !["keyboard", "pointer"].includes(msg.kind)) return;
+    if (row.expected === msg.kind) row.expected = null;
+    else activity(sender.tab.id, msg.kind);
+    return;
+  }
   if (msg && msg.type === "GINNO_STOP_TOOL") {
+    if (sender.tab) activity(sender.tab.id, "takeover");
     S.stopRequested = true;
     send({ method: "stopToolExecution" });
     sendResponse({ ok: true });

@@ -29,7 +29,8 @@ import time
 from typing import Any
 
 from ..lang import t
-from . import scripts
+from . import profile_activity, scripts
+from .activity import tracks
 from .cdp import CDPConnection, CDPError, TabSession
 from .config import BrowserConfig, load_browser_config, profile_dir
 
@@ -152,6 +153,10 @@ class ProfileBackend:
                 args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             self.conn = await CDPConnection.connect_port(port)
+            self.tabs.clear()
+            self._tab_by_session.clear()
+            self._screenshot_ctx.clear()
+            self._generation = tracks["profile"].reconnect()
             self.conn.on(self._on_event)
             await self._adopt_targets()
 
@@ -169,11 +174,13 @@ class ProfileBackend:
         tab_id = self._next_tab_id
         self._next_tab_id += 1
         await tab.prepare()
+        await profile_activity.install(tab, tab_id, self._generation)
         await tab.inject_scripts(scripts.BRIDGE_SOURCES)
         return tab_id
 
     async def shutdown(self) -> None:
         if self.conn:
+            tracks["profile"].reconnect()
             await self.conn.close()
             self.conn = None
         if self.proc:
@@ -190,13 +197,17 @@ class ProfileBackend:
 
     def _on_event(self, conn: CDPConnection, session_id: str, method: str,
                   params: dict) -> None:
+        if conn is not self.conn:
+            return
         tab_id = self._tab_by_session.get(session_id)
         if tab_id is None:
             return
         tab = self.tabs.get(tab_id)
         if tab is None:
             return
-        if method == "Runtime.consoleAPICalled":
+        if method == "Runtime.bindingCalled":
+            profile_activity.receive(tab, tab_id, self._generation, params)
+        elif method == "Runtime.consoleAPICalled":
             args = " ".join(
                 str(a.get("value") if a.get("type") in ("string", "number", "boolean")
                     else a.get("description") or a.get("type") or "")
@@ -372,13 +383,17 @@ class ProfileBackend:
         await tab.cmd("Input.dispatchMouseEvent",
                       {"type": "mousePressed", "x": sx, "y": sy, "button": "left",
                        "clickCount": 1, "modifiers": modifiers})
-        await asyncio.sleep(0.05)
-        await tab.cmd("Input.dispatchMouseEvent",
-                      {"type": "mouseMoved", "x": x, "y": y, "modifiers": modifiers})
-        await asyncio.sleep(0.1)
-        await tab.cmd("Input.dispatchMouseEvent",
-                      {"type": "mouseReleased", "x": x, "y": y, "button": "left",
-                       "clickCount": 1, "modifiers": modifiers})
+        release_x, release_y = sx, sy
+        try:
+            await asyncio.sleep(0.05)
+            await tab.cmd("Input.dispatchMouseEvent",
+                          {"type": "mouseMoved", "x": x, "y": y, "modifiers": modifiers})
+            release_x, release_y = x, y
+            await asyncio.sleep(0.1)
+        finally:
+            await tab.cmd("Input.dispatchMouseEvent",
+                          {"type": "mouseReleased", "x": release_x, "y": release_y, "button": "left",
+                           "clickCount": 1, "modifiers": modifiers})
         return {"dragged": [round(sx), round(sy), round(x), round(y)]}
 
     async def hover(self, tab_id: int, x: float, y: float) -> dict:
@@ -394,16 +409,10 @@ class ProfileBackend:
         x, y = await self._map_coords(tab_id, x or 640, y or 360)
         delta = {"up": (0, -100), "down": (0, 100),
                  "left": (-100, 0), "right": (100, 0)}[direction]
-        try:
-            await tab.cmd("Input.dispatchMouseEvent", {
-                "type": "mouseWheel", "x": x, "y": y,
-                "deltaX": delta[0] * amount, "deltaY": delta[1] * amount})
-        except CDPError:
-            # CDP → JS fallback (design §5.8)
-            await tab.eval_js(
-                "(function(){var d=document.scrollingElement||document.body;"
-                f"d.scrollBy({{left:{delta[0] * amount},top:{delta[1] * amount},"
-                "behavior:'instant'}});return true})()")
+        # An unacknowledged wheel event may already have scrolled the page.
+        await tab.cmd("Input.dispatchMouseEvent", {
+            "type": "mouseWheel", "x": x, "y": y,
+            "deltaX": delta[0] * amount, "deltaY": delta[1] * amount})
         await asyncio.sleep(0.2)
         return {"scrolled": direction, "amount": amount}
 
@@ -425,12 +434,14 @@ class ProfileBackend:
                 await tab.cmd("Input.dispatchKeyEvent", {
                     "type": "keyDown", "key": ch,
                     "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code})
-                await tab.cmd("Input.dispatchKeyEvent", {
-                    "type": "char", "key": ch, "text": ch, "unmodifiedText": ch,
-                    "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code})
-                await tab.cmd("Input.dispatchKeyEvent", {
-                    "type": "keyUp", "key": ch,
-                    "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code})
+                try:
+                    await tab.cmd("Input.dispatchKeyEvent", {
+                        "type": "char", "key": ch, "text": ch, "unmodifiedText": ch,
+                        "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code})
+                finally:
+                    await tab.cmd("Input.dispatchKeyEvent", {
+                        "type": "keyUp", "key": ch,
+                        "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code})
             await asyncio.sleep(0.02)
             typed += 1
         return {"typed": typed}
