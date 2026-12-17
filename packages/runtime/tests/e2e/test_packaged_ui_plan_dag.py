@@ -275,3 +275,31 @@ def test_packaged_ui_session_progress_opens_independent_delegation(app, tmp_path
     expect(page.locator(f'[data-session-work="{sid}"]')).to_have_count(0)
     page.get_by_role("navigation", name="Workspace panels").get_by_role("button", name="Chat").click()
     expect(page.get_by_role("heading", name="Delegation target")).to_be_visible()
+
+
+def test_session_progress_replaces_previous_session_on_each_switch(app, tmp_path):
+    page, port, sid = app
+    other = smoke._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Second conversation",
+    })["id"]
+    empty = smoke._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "No work here",
+    })["id"]
+    for session_id, label in [(sid, "First"), (other, "Second")]:
+        _save_plan(tmp_path, _plan(session_id, f"pl_{label}", f"{label} Plan", [
+            _item("work", [], "running"),
+        ], "active", time.time()))
+    capture_socket(page)
+    open_session(page, port, sid)
+    progress = page.get_by_test_id("session-progress")
+    expect(progress).to_contain_text(["First Plan"])
+    page.evaluate("id => window.__ginnoOpenSession(id)", empty)
+    expect(page.get_by_role("heading", name="No work here")).to_be_visible()
+    expect(progress).to_have_count(0)
+    for target, title in [(other, "Second Plan"), (sid, "First Plan")] * 2:
+        page.evaluate("id => window.__ginnoOpenSession(id)", target)
+        expect(progress.filter(has_text=title)).to_have_count(1)
+        expect(progress).to_have_count(1)
+    page.evaluate("id => window.__ginnoOpenSession(id)", empty)
+    expect(page.get_by_role("heading", name="No work here")).to_be_visible()
+    expect(progress).to_have_count(0)
