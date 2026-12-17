@@ -3,7 +3,7 @@
 // 草稿沿用仓库里「未提交内容走 localStorage」的既有做法（见 chat/streamCore.ts 的
 // SUMMARIZE_DRAFT_KEY 与 useSummarizeFlow），键按宿主会话维度切分，切换 Session
 // 后各自的草稿互不干扰；提交成功后清除。
-import type { DelegatedFeedbackPolicy, DelegatedHost, DelegatedMode, DelegatedProfile } from "@/lib/api/delegatedChat";
+import type { DelegatedBinding, DelegatedFeedbackPolicy, DelegatedHost, DelegatedMode, DelegatedProfile } from "@/lib/api/delegatedChat";
 
 export const CREATE_DRAFT_PREFIX = "ginno-delegated-create-draft:";
 const CREATE_DRAFT_TTL = 7 * 24 * 3600 * 1000;
@@ -31,6 +31,15 @@ export const EMPTY_DRAFT: CreateDraft = {
 };
 
 export const emptyDraft = (): CreateDraft => ({ ...EMPTY_DRAFT, resources: [], feedback: { ...EMPTY_DRAFT.feedback }, profile: { ...EMPTY_DRAFT.profile } });
+
+export function bindingKey({ instance_id, binding_ref }: Pick<DelegatedBinding, "instance_id" | "binding_ref">) {
+  return JSON.stringify([instance_id, binding_ref]);
+}
+
+/** 只保留当前收件人的授权。取消选择也丢弃旧授权，切回不能复活。 */
+export function selectRecipient(draft: CreateDraft, selected: string): CreateDraft {
+  return draft.selected === selected ? draft : { ...emptyDraft(), selected, moreOpen: draft.moreOpen };
+}
 
 export function createDraftKey(host: DelegatedHost) {
   return `${CREATE_DRAFT_PREFIX}${JSON.stringify([host.project_slug, host.session_id])}`;
