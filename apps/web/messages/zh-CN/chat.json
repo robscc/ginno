@@ -735,6 +735,9 @@
       "backTitleNoParent": "返回主对话（本次运行未绑定会话，回到最近会话）"
     },
     "imageSave": {
+      "copyImage": "复制图片",
+      "copied": "图片已复制",
+      "copyFailed": "复制图片失败，请检查图片是否可用或改用保存图片。",
       "action": "保存图片到…",
       "title": "保存图片",
       "menu": "图片操作",
