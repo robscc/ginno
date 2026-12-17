@@ -8,7 +8,7 @@ import logging
 import math
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -50,6 +50,50 @@ class DelegatedBindingInUse(DelegatedChatConflict):
         super().__init__("binding already has an active mandate")
         self.same_session = same_session
         self.replace_token = replace_token
+
+
+def _iso(epoch):
+    """Epoch seconds → tz-aware ISO 8601; anything else (older records) stays `None`."""
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not math.isfinite(epoch):
+        return None
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
+
+
+def _needs_action(state, snapshot):
+    """Why the owner is expected on this mandate, as stable semantic keys (empty = nothing pending)."""
+    kinds = []
+    if snapshot["pending_decision"] is not None:
+        kinds.append("decision")
+    if state["send_unknown"] or snapshot["pending_delivery"] is not None:
+        kinds.append("verify_send")
+    if snapshot["phase"] == "ready":
+        kinds.append("confirm_opening")
+    if snapshot["phase"] == "review" and not state["terminal"]:
+        kinds.append("review_draft")
+    return kinds
+
+
+def _progress(state, snapshot):
+    """Read-only progress card derived from existing state; nothing here is persisted.
+
+    Steps are only emitted where the stored state answers reliably; labels are the frontend's
+    (semantic keys, no copy here). `blocked` = cannot advance until the owner resolves something.
+    """
+    halted = bool(state["paused"] or state["error"] or state["send_unknown"] or state["terminal"])
+    events = snapshot["events"]
+    steps = [{"key": "open", "state": "done" if state["opened"] else "blocked" if halted else "todo"}]
+    if any(event["kind"] == "incoming" for event in events):
+        steps.append({"key": "peer_reply", "state": "done"})
+    # `_pause` also writes a `decision` event without a question; only turns carry ref_ids.
+    asked = snapshot["pending_decision"] is not None or any(
+        event["kind"] == "owner_decision" or event["kind"] == "decision" and "ref_ids" in event
+        for event in events)
+    if asked:
+        steps.append({"key": "decision", "state": "blocked" if snapshot["pending_decision"] else "done"})
+    steps.append({"key": "finish", "state": "done" if state["terminal"] and state["summary"]
+                  else "blocked" if halted else "todo"})
+    reply = next((event["text"] for event in reversed(events) if event["kind"] == "outgoing"), None)
+    return {"steps": steps, "latest_reply": reply}
 
 
 class SystemClock:
@@ -306,6 +350,69 @@ class DelegatedChatService:
     async def get(self, mandate_id, project_slug, session_id):
         return self._snapshot(self._owned(mandate_id, project_slug, session_id))
 
+    async def inbox(self, project_slug, *, bucket=None):
+        """Cross-session list for one project: every owner-visible mandate plus a hidden count.
+
+        Visibility is the same `_owner_visible` check `list()` applies per mandate; a mandate whose
+        owner session cannot be verified is never returned, only counted. Each entry is built on its
+        own so one unreadable record degrades to `degraded` instead of failing the whole list.
+        """
+        states = self.store.list_project(project_slug)
+        hidden, items = 0, []
+        for state in states:
+            try:
+                visible = self._owner_visible(state)
+            except DelegatedChatNotFound:
+                visible = False
+            except Exception:
+                logger.exception("delegated chat inbox owner check failed mandate=%s", state.get("id"))
+                visible = False
+            if not visible:
+                hidden += 1
+                continue
+            try:
+                entry = self._inbox_entry(state)
+            except Exception:
+                logger.exception("delegated chat inbox entry failed mandate=%s", state.get("id"))
+                entry = self._inbox_entry(state, degraded=True)
+            if bucket is None or entry["bucket"] == bucket:
+                items.append(entry)
+        items.sort(key=lambda item: ((item["last_message"] or {}).get("at") or item["created_at"] or "", item["id"]),
+                   reverse=True)
+        return {"items": items, "hidden": hidden}
+
+    def _inbox_entry(self, state, *, degraded=False):
+        """One inbox row, derived from the same snapshot fields the single-mandate view exposes."""
+        entry = {"id": state["id"], "session_id": state["session_id"], "instance_id": state["instance_id"],
+                 "account_label": state["account_label"], "peer_label": state["peer_label"],
+                 "goal": state["goal"], "phase": self._phase(state, self._confirmation_required(state)),
+                 "bucket": "active", "needs_action": [], "has_pending_decision": False,
+                 "pending_delivery": None, "last_message": None, "summary": state["summary"],
+                 "created_at": _iso(state["created_at"]) if isinstance(state.get("created_at"), (int, float))
+                 else None, "degraded": degraded}
+        try:
+            snapshot = self._snapshot(state)
+        except Exception:
+            logger.exception("delegated chat inbox snapshot failed mandate=%s", state["id"])
+            snapshot = None
+            entry["degraded"] = True
+        if snapshot is not None:
+            entry.update(phase=snapshot["phase"], pending_delivery=snapshot["pending_delivery"],
+                         has_pending_decision=snapshot["pending_decision"] is not None)
+            entry["needs_action"] = _needs_action(state, snapshot)
+            last = next((event for event in reversed(snapshot["events"])
+                         if event["kind"] in ("incoming", "outgoing", "self")), None)
+            if last is not None:
+                author = {"incoming": "peer", "self": "owner"}.get(last["kind"])
+                if author is None:
+                    author = "owner" if last.get("author") == "owner" else "delegate"
+                entry["last_message"] = {"author": author, "text": last["text"], "at": last.get("at")}
+        if state["terminal"]:
+            entry["bucket"] = "done"
+        elif entry["needs_action"]:
+            entry["bucket"] = "action"
+        return entry
+
     def _snapshot(self, state):
         fields = ("id", "project_slug", "session_id", "instance_id", "binding_ref", "account_label",
                   "peer_label", "goal", "scope", "mode", "profile", "resources", "expires_at",
@@ -343,6 +450,8 @@ class DelegatedChatService:
         snapshot["pending_decision"] = self._pending_decision(
             state, snapshot["feedback"]["question"] if snapshot["feedback"] else None, snapshot["events"])
         snapshot["can_owner_send"] = self._owner_send_ready(state)
+        snapshot["created_at"] = _iso(state["created_at"]) if isinstance(state.get("created_at"), (int, float)) else None
+        snapshot["progress"] = _progress(state, snapshot)
         return snapshot
 
     @staticmethod
@@ -488,7 +597,7 @@ class DelegatedChatService:
                     public_history=[], owner_token=token, feedback_policy=feedback, automatic_authorized=False,
                     draft=None, approval=None, question=None, summary=None, finish_after_send=False,
                     cursor=head, sync="new", sync_generation=0, activity=now, typing_until=None,
-                    needs_turn=True, turn_id=None, active_send=None, send_unknown=False,
+                    needs_turn=True, turn_id=None, active_send=None, send_unknown=False, created_at=now,
                 )
                 if replaced is not None:
                     self._finish(replaced, "finished", "用户已换绑这条单聊")
@@ -830,7 +939,7 @@ class DelegatedChatService:
                      needs_turn=rerun and not (state["paused"] or state["terminal"]))
 
     def _event(self, state, kind, text, *, report=True, **details):
-        seq = self.store.event(state["id"], kind, text, **details)
+        seq = self.store.event(state["id"], kind, text, at=_iso(self.clock.now()), **details)
         if self.feedback and report and kind in ("incoming", "outgoing", "self", "result", "receipt"):
             self.feedback.record(state, kind, seq, text=str(text)[:1800], delivery=details.get("status"))
         return seq

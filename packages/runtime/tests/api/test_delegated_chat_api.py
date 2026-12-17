@@ -596,3 +596,59 @@ async def test_main_session_can_read_public_sources_without_opening_another_sess
         context = feedback_context(**OWNER)
         assert ended["summary"] in context and '"refs": ["result"]' in context
         assert "内部备注" not in context and not feedback_context(**other)
+
+
+@pytest.mark.asyncio
+async def test_inbox_lists_mandates_across_sessions_with_server_side_buckets(isolated_home, monkeypatch):
+    from ginno_runtime import session_meta
+
+    _configure_mock(isolated_home)
+    model = _Model()
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(model, "controlled"))
+    other = {**OWNER, "session_id": "another-session"}
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        _seed_owner(other["session_id"])
+        created = await client.post(BASE, json={**INTENT, "request_id": "inbox"})
+        assert created.status_code == 200
+        mandate = created.json()["id"]
+        ready = await _observed(client, mandate, lambda row: row["phase"] == "ready")
+        snapshot = (await client.get(f"{BASE}/{mandate}", params=OWNER)).json()
+        # (B) every event written by the coordinator carries its write time; (C) progress is derived.
+        assert all(isinstance(event["at"], str) and event["at"].endswith("+00:00") for event in snapshot["events"])
+        assert snapshot["progress"] == {"steps": [{"key": "open", "state": "todo"}, {"key": "finish", "state": "todo"}],
+                                        "latest_reply": None}
+        assert snapshot["created_at"] == ready["created_at"]  # real clock: stored once at creation
+        stamps = [datetime.fromisoformat(value) for value in (snapshot["created_at"], snapshot["events"][0]["at"])]
+        assert stamps[1] - stamps[0] < timedelta(seconds=5)
+        # A row without a timestamp (older coordinator / direct store write) is returned as null.
+        runtime.service().store.event(mandate, "private", "旧记录没有时间")
+        legacy = (await client.get(f"{BASE}/{mandate}", params=OWNER)).json()["events"][-1]
+        assert legacy == {"seq": snapshot["events"][-1]["seq"] + 1, "kind": "private", "text": "旧记录没有时间", "at": None}
+
+        for bad in ({"project_slug": "no-such-project"}, {"project_slug": ".."},
+                    {"project_slug": "default", "session_id": "missing-session"}):
+            assert (await client.get(f"{BASE}/inbox", params=bad)).status_code == 404, bad
+        assert (await client.get(f"{BASE}/inbox", params={"project_slug": "default", "bucket": "nope"})).status_code == 422
+        response = await client.get(f"{BASE}/inbox", params={"project_slug": "default"})
+        assert response.status_code == 200
+        [item] = response.json()["items"]
+        assert response.json()["hidden"] == 0
+        assert item == {"id": mandate, "session_id": OWNER["session_id"], "instance_id": "mock",
+                        "account_label": created.json()["account_label"], "peer_label": created.json()["peer_label"],
+                        "goal": INTENT["goal"], "phase": "ready", "bucket": "action", "needs_action": ["confirm_opening"],
+                        "has_pending_decision": False, "pending_delivery": None, "last_message": None, "summary": None,
+                        "created_at": ready["created_at"], "degraded": False}
+        assert (await client.get(f"{BASE}/inbox", params={"project_slug": "default", "session_id": "another-session"})).status_code == 200
+        for bucket, ids in (("action", [mandate]), ("active", []), ("done", [])):
+            assert [row["id"] for row in (await client.get(f"{BASE}/inbox", params={
+                "project_slug": "default", "bucket": bucket})).json()["items"]] == ids
+        # (A) one unreadable owner session degrades to a hidden count, not an error.
+        _session_meta_remove("default", OWNER["session_id"])
+        session_meta._IDX_CACHE.clear()
+        degraded = await client.get(f"{BASE}/inbox", params={"project_slug": "default"})
+        assert degraded.status_code == 200 and degraded.json() == {"items": [], "hidden": 1}
+        (paths.session_index_path("default")).write_text("{not json", encoding="utf-8")
+        session_meta._IDX_CACHE.clear()
+        corrupt = await client.get(f"{BASE}/inbox", params={"project_slug": "default"})
+        assert corrupt.status_code == 200 and corrupt.json() == {"items": [], "hidden": 1}
