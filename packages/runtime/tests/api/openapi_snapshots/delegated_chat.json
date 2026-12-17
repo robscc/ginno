@@ -743,6 +743,50 @@
     "title": "CreateMandate",
     "type": "object"
    },
+   "DecisionOption": {
+    "additionalProperties": false,
+    "description": "One selectable answer of a pending decision; `label` is the exact instruction sent when chosen.",
+    "properties": {
+     "consequence": {
+      "title": "Consequence",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "consequence"
+    ],
+    "title": "DecisionOption",
+    "type": "object"
+   },
+   "DecisionQuote": {
+    "additionalProperties": false,
+    "properties": {
+     "event_id": {
+      "title": "Event Id",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "event_id",
+     "text"
+    ],
+    "title": "DecisionQuote",
+    "type": "object"
+   },
    "Draft": {
     "properties": {
      "approved": {
@@ -1250,10 +1294,26 @@
        "end",
        "set_mode",
        "verify_delivery",
-       "authorize_automatic"
+       "authorize_automatic",
+       "owner_send",
+       "owner_interject",
+       "owner_decide"
       ],
       "title": "Action",
       "type": "string"
+     },
+     "decision_id": {
+      "anyOf": [
+       {
+        "maxLength": 160,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Decision Id"
      },
      "draft_id": {
       "anyOf": [
@@ -1294,6 +1354,19 @@
        }
       ],
       "title": "Mode"
+     },
+     "option_id": {
+      "anyOf": [
+       {
+        "maxLength": 32,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Option Id"
      },
      "parts": {
       "anyOf": [
@@ -1574,6 +1647,92 @@
     "title": "Operation",
     "type": "object"
    },
+   "PendingDecision": {
+    "additionalProperties": false,
+    "description": "The single question awaiting the owner. `null` once answered from any surface.\n\n`source=delegate` questions come from the delegated model (`ask_owner`) and may carry\nplan/proposal/recommendation/options; `source=session` questions come from the owning\nsession's assessment and only carry free text. Older records lack the structured fields.",
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "options": {
+      "items": {
+       "$ref": "#/components/schemas/DecisionOption"
+      },
+      "title": "Options",
+      "type": "array"
+     },
+     "plan": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plan"
+     },
+     "proposal": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Proposal"
+     },
+     "question": {
+      "title": "Question",
+      "type": "string"
+     },
+     "quotes": {
+      "items": {
+       "$ref": "#/components/schemas/DecisionQuote"
+      },
+      "title": "Quotes",
+      "type": "array"
+     },
+     "recommendation": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Recommendation"
+     },
+     "refs": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Refs",
+      "type": "array"
+     },
+     "source": {
+      "enum": [
+       "delegate",
+       "session"
+      ],
+      "title": "Source",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "source",
+     "question",
+     "refs",
+     "options",
+     "quotes"
+    ],
+    "title": "PendingDecision",
+    "type": "object"
+   },
    "PendingDelivery": {
     "properties": {
      "send_key": {
@@ -1739,6 +1898,11 @@
       "title": "Can Authorize Automatic",
       "type": "boolean"
      },
+     "can_owner_send": {
+      "default": false,
+      "title": "Can Owner Send",
+      "type": "boolean"
+     },
      "draft": {
       "anyOf": [
        {
@@ -1813,6 +1977,16 @@
      "peer_label": {
       "title": "Peer Label",
       "type": "string"
+     },
+     "pending_decision": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PendingDecision"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "pending_delivery": {
       "anyOf": [

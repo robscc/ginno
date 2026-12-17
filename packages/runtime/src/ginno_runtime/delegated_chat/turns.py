@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from copy import deepcopy
 from collections.abc import Awaitable, Callable
@@ -28,6 +29,8 @@ ModelFactory = Callable[[dict | None, str], object]
 _IDENTITY = ("id", "execution_id", "turn_id", "session_id", "project_slug")
 _MAX_MODEL_STEPS = 6
 _MAX_CALLS_PER_STEP = 4
+_MAX_DECISION_OPTIONS = 6
+_OPTION_ID = re.compile(r"[a-z0-9_-]{1,32}")
 _READ_TOOL = {
     "name": "read_file",
     "description": "Read a UTF-8 local file selected by the owner for this mandate.",
@@ -53,7 +56,11 @@ with one outward-facing draft in text. If message_count is greater than one, you
 return a parts array of up to message_count separate chat messages. Leave text empty in that case.
 Split at natural conversational boundaries, without repeating the greeting or adding filler.
 Choose wait for more information, ask_owner with one private question, or finish
-with a private summary of the outcome. When finishing after a substantive reply,
+with a private summary of the outcome. For ask_owner, also return a decision object with
+plan (what the owner authorized), proposal (what the peer is asking for), recommendation
+(your advice), and two to five options; each option has a short lowercase id, a label
+written as the complete instruction to carry out when chosen, and the consequence of
+choosing it. Cite the peer message IDs the question is about in evidence. When finishing after a substantive reply,
 usually include one brief, natural closing message in text to acknowledge what was
 confirmed, within the agreed scope and without new promises. Use the public history
 and skip the closing text if you already acknowledged the result and the latest
@@ -159,6 +166,25 @@ def _available_facts(snapshot: dict, reads: list[dict]) -> tuple[list[dict], lis
     return facts, list(authorized_reads.values())
 
 
+def _decision(value, action) -> dict | None:
+    """Normalized structured question for the owner; an unusable block is dropped, not fatal."""
+    if action != "ask_owner" or not isinstance(value, dict):
+        return None
+    decision = {key: value.get(key, "") for key in ("plan", "proposal", "recommendation")}
+    if any(not isinstance(item, str) or len(item) > 600 for item in decision.values()):
+        return None
+    options, seen = [], set()
+    for option in value.get("options") or []:
+        if (not isinstance(option, dict) or len(options) >= _MAX_DECISION_OPTIONS
+                or not isinstance(option.get("id"), str) or not _OPTION_ID.fullmatch(option["id"]) or option["id"] in seen
+                or not isinstance(option.get("label"), str) or not option["label"].strip() or len(option["label"]) > 120
+                or not isinstance(option.get("consequence", ""), str) or len(option.get("consequence", "")) > 300):
+            continue
+        seen.add(option["id"])
+        options.append({"id": option["id"], "label": option["label"].strip(), "consequence": option.get("consequence", "")})
+    return {**decision, "options": options}
+
+
 def _response_text(response: AIMessage) -> str:
     return text_of_content(response.content).strip()
 
@@ -186,6 +212,9 @@ def _candidate(response: AIMessage, source_ids: set[str], message_count: int) ->
         fields["text"] = "\n\n".join(parts)
         if len(parts) > 1:
             fields["parts"] = parts
+    decision = _decision(candidate.get("decision"), action)
+    if decision is not None:
+        fields["decision"] = decision
     required = {"reply": "text", "ask_owner": "question", "finish": "summary"}.get(action)
     if required and not fields[required].strip():
         raise TurnError("模型缺少委托动作所需的正文")

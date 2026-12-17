@@ -315,7 +315,7 @@ class Feedback:
             self.store.update_feedback(key, "denied", {**op, "result": "用户保留现状"})
             self.record(state, "operation", key, cycle=op["cycle"], text="用户拒绝本次操作", outcome="denied")
 
-    def command(self, state, command):
+    def command(self, state, command, *, surface="session", option_id=None):
         from .references import public_source
 
         mid, ref, kind = state["id"], command.ref, command.kind
@@ -340,6 +340,7 @@ class Feedback:
             # Transfer this explicit user decision, not a reinterpretation by either model.
             self.service._apply_action(state, "feedback_guide", state["revision"], None, command.text, None, None, None)
             self.record(state, "owner_answer", ref, text=command.text)
+            self.service._owner_decision_event(state, ref, command.text, option_id, surface)
             return
         if kind in ("verify_done", "verify_not_done"):
             op = self.store.feedback_event(mid, ref)

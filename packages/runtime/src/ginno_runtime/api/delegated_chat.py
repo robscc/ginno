@@ -23,7 +23,7 @@ from ..delegated_chat.connector_contract import (
     InstallView,
 )
 from ..delegated_chat.connector_git import ConnectorError
-from ..delegated_chat.coordinator import MAX_DRAFT_PARTS, DelegatedBindingInUse
+from ..delegated_chat.coordinator import MAX_DRAFT_PARTS, MAX_OWNER_TEXT, DelegatedBindingInUse, DelegatedChatRefused
 from ..delegated_chat.feedback_contract import Command as FeedbackCommand
 from ..delegated_chat.feedback_contract import FeedbackPolicy, FeedbackView
 from ..delegated_chat.shim import ShimError
@@ -126,11 +126,14 @@ class MandateAction(_Mutation):
     action: Literal[
         "start", "approve", "guide", "guide_from_session", "edit", "regenerate", "set_profile", "preview",
         "distill", "take_over", "resume", "end", "set_mode", "verify_delivery", "authorize_automatic",
+        "owner_send", "owner_interject", "owner_decide",
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
     source_message_id: Annotated[str, StringConstraints(min_length=1, max_length=256)] | None = None
     text: str | None = None
+    decision_id: Annotated[str, StringConstraints(min_length=1, max_length=160)] | None = None
+    option_id: Annotated[str, StringConstraints(min_length=1, max_length=32)] | None = None
     parts: Parts | None = None
     profile: Profile | None = None
     mode: Mode | None = None
@@ -166,6 +169,44 @@ class PendingDelivery(BaseModel):
     text: str
 
 
+class DecisionOption(BaseModel):
+    """One selectable answer of a pending decision; `label` is the exact instruction sent when chosen."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    label: str
+    consequence: str
+
+
+class DecisionQuote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str
+    text: str
+
+
+class PendingDecision(BaseModel):
+    """The single question awaiting the owner. `null` once answered from any surface.
+
+    `source=delegate` questions come from the delegated model (`ask_owner`) and may carry
+    plan/proposal/recommendation/options; `source=session` questions come from the owning
+    session's assessment and only carry free text. Older records lack the structured fields.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    source: Literal["delegate", "session"]
+    question: str
+    refs: list[str]
+    plan: str | None = None
+    proposal: str | None = None
+    recommendation: str | None = None
+    options: list[DecisionOption]
+    quotes: list[DecisionQuote]
+
+
 class Snapshot(_Host):
     id: str
     instance_id: str
@@ -196,6 +237,8 @@ class Snapshot(_Host):
     can_authorize_automatic: bool = False
     automatic_authorized: bool = False
     feedback: FeedbackView | None = None
+    pending_decision: PendingDecision | None = None
+    can_owner_send: bool = False
 
 
 class _Mandates(BaseModel):
@@ -270,6 +313,8 @@ async def _call(operation: Awaitable, *, contact_pool: "ShimPool | None" = None)
             code="BINDING_IN_USE", message=str(error), same_session=error.same_session,
             replace_token=error.replace_token,
         ).model_dump()) from error
+    except DelegatedChatRefused as error:
+        raise HTTPException(error.status_code, {"code": error.code, "message": str(error)}) from error
     except DelegatedChatError as error:
         raise HTTPException(error.status_code, str(error)) from error
     except ShimError as error:
@@ -407,12 +452,20 @@ async def get_mandate(mandate_id: str, host: Annotated[_Host, Query()]):
 
 @router.post("/{mandate_id}/actions", response_model=Snapshot | _Trial, responses={
     400: {"description": "Invalid action"}, 404: {"description": "Mandate not found"},
-    409: {"description": "Request, version, or draft conflict"}, 502: {"description": "Trial failed"},
+    409: {"description": "Request, version, or draft conflict; owner_send/owner_interject refusals carry "
+                         "{code: NOT_TAKEN_OVER | SEND_IN_PROGRESS | CHANNEL_NOT_READY, message}"},
+    502: {"description": "Trial failed"},
 })
 async def mandate_action(mandate_id: str, body: MandateAction):
     _owner(body.project_slug, body.session_id)
     if body.action in ("start", "approve", "edit") and (body.expected_revision is None or not body.draft_id):
         raise HTTPException(400, "The current revision and draft_id are required")
+    if body.action in ("owner_send", "owner_interject") and (not body.text or not body.text.strip()):
+        raise HTTPException(400, "text is required")
+    if body.action in ("owner_send", "owner_interject") and len(body.text) > MAX_OWNER_TEXT:
+        raise HTTPException(400, f"text must not exceed {MAX_OWNER_TEXT} characters")
+    if body.action == "owner_decide" and (bool(body.option_id) == bool(body.text) or body.decision_id is None):
+        raise HTTPException(400, "owner_decide requires decision_id and either option_id or text")
     return await _call(_service("Mandate not found").action(mandate_id, **body.model_dump(mode="json")))
 
 

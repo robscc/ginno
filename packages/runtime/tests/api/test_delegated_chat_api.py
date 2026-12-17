@@ -50,6 +50,12 @@ class _Model:
             return AIMessage(content="试说正文")
         if "incoming" not in data:
             return AIMessage(content="简明礼貌")
+        if any(record["text"] == "周六方便吗？" for record in data["incoming"]):
+            return AIMessage(content=json.dumps({"action": "ask_owner", "question": "可以改到周六吗？", "evidence": [
+                record["event_id"] for record in data["incoming"]], "decision": {
+                "plan": "按原计划约周五", "proposal": "对方希望改到周六", "recommendation": "可以接受",
+                "options": [{"id": "sat", "label": "同意改到周六", "consequence": "代聊将确认周六"},
+                            {"id": "fri", "label": "坚持周五", "consequence": "代聊将婉拒改期"}]}}))
         if data["opening"]:
             if data["selected_files"] and not data["local_reads"]:
                 return AIMessage(content="", tool_calls=[{
@@ -254,6 +260,77 @@ async def test_stdio_mock_rest_and_recovery(isolated_home, monkeypatch):
         assert state["terminal"] == "finished" and state["owner_retired"] == "unavailable"
         assert (await client.post(BASE, json={**INTENT, "request_id": "replacement"})).status_code == 200
         assert _remote_texts(mock_db) == [opening["text"], drafted["text"]]
+
+
+async def test_owner_send_interject_and_decide_relay_exact_input_through_rest(isolated_home, monkeypatch):
+    mock_db = _configure_mock(isolated_home)
+    model = _Model()
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(model, "controlled"))
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        mandate = (await client.post(BASE, json={**INTENT, "request_id": "owner-send"})).json()["id"]
+        ready = await _observed(client, mandate, lambda snap: snap["phase"] == "ready")
+        assert ready["pending_decision"] is None and ready["can_owner_send"] is False
+        refused = await _action(client, ready, "owner_send", "early", text="提前插话")
+        assert refused.status_code == 409, refused.text
+        assert set(refused.json()) == {"code", "message"} and refused.json()["code"] == "NOT_TAKEN_OVER", refused.text
+        assert (await _action(client, ready, "owner_send", "blank", text="  ")).status_code == 400
+        assert (await _action(client, ready, "owner_interject", "long", text="长" * 4001)).status_code == 400
+        assert (await _action(client, ready, "owner_decide", "none", decision_id="delegate:1")).status_code == 400
+        assert (await _action(client, ready, "owner_decide", "both", decision_id="delegate:1", option_id="sat", text="其他")).status_code == 400
+        assert (await _action(client, ready, "owner_decide", "no-id", option_id="sat")).status_code == 400
+        opening = ready["draft"]
+        assert (await _action(client, ready, "start", "go", draft_id=opening["id"], text=opening["text"])).status_code == 200
+        waiting = await _observed(client, mandate, lambda snap: snap["phase"] == "waiting")
+        await _action(client, waiting, "take_over", "take")
+        # The opening message's echo may still be ingesting right after take-over; the channel
+        # reports busy (can_owner_send=false, owner_send -> SEND_IN_PROGRESS) until it settles.
+        taken = await _observed(client, mandate, lambda snap: snap["can_owner_send"] is True and snap["phase"] == "taken")
+        assert taken["pending_decision"] is None
+        sent = await _action(client, taken, "owner_send", "as-owner", text="我来回复：周五可以")
+        assert sent.status_code == 200, sent.text
+        snapshot = sent.json()
+        assert snapshot["phase"] == "taken" and snapshot["pending_decision"] is None and snapshot["pending_delivery"] is None
+        # The mock shim echoes the delivery right after the receipt; ingestion briefly reports the channel busy.
+        settled = await _observed(client, mandate, lambda snap: snap["can_owner_send"] is True and snap["phase"] == "taken")
+        assert any(event["kind"] == "outgoing" and event.get("author") == "owner" for event in settled["events"])
+        outgoing = [event for event in snapshot["events"] if event["kind"] == "outgoing"][-1]
+        assert outgoing["author"] == "owner" and outgoing["status"] == "accepted"
+        assert _remote_texts(mock_db) == [opening["text"], "我来回复：周五可以"]
+        replay = await _action(client, taken, "owner_send", "as-owner", text="我来回复：周五可以")
+        assert replay.status_code == 200 and len(_remote_texts(mock_db)) == 2
+        assert (await _action(client, taken, "owner_send", "as-owner", text="改口")).status_code == 409
+        interject = await _action(client, replay.json(), "owner_interject", "interject", text="这句我自己回")
+        assert interject.status_code == 200, interject.text
+        resumed = await _observed(client, mandate, lambda snap: snap["phase"] == "waiting")
+        assert resumed["can_owner_send"] is False and len(model.inputs) == 1
+        assert _remote_texts(mock_db) == [opening["text"], "我来回复：周五可以", "这句我自己回"]
+        assert [event["kind"] for event in resumed["events"] if event.get("author") == "owner"] == [
+            "outgoing", "outgoing", "owner_resume"]
+        assert (await _action(client, resumed, "owner_decide", "stale", decision_id="delegate:1", text="x")).status_code == 409
+
+        await runtime.service().shim.request("mock", "mock.inbound", {
+            "binding_ref": BINDING["binding_ref"], "event_id": "saturday", "text": "周六方便吗？"})
+        decision = await _observed(client, mandate, lambda snap: snap["pending_decision"] is not None)
+        assert decision["phase"] == "decision"
+        pending = decision["pending_decision"]
+        assert pending == {"id": "delegate:" + str([e for e in decision["events"] if e["kind"] == "decision"][-1]["seq"]),
+                           "source": "delegate", "question": "可以改到周六吗？", "refs": [],
+                           "plan": "按原计划约周五", "proposal": "对方希望改到周六", "recommendation": "可以接受",
+                           "options": [{"id": "sat", "label": "同意改到周六", "consequence": "代聊将确认周六"},
+                                       {"id": "fri", "label": "坚持周五", "consequence": "代聊将婉拒改期"}],
+                           "quotes": [{"event_id": "in:saturday", "text": "周六方便吗？"}]}
+        assert (await _action(client, decision, "owner_decide", "bad-option", decision_id=pending["id"], option_id="nope")).status_code == 400
+        assert (await _action(client, decision, "owner_decide", "bad-id", decision_id="delegate:0", option_id="sat")).status_code == 409
+        decided = await _action(client, decision, "owner_decide", "decide", decision_id=pending["id"], option_id="sat")
+        assert decided.status_code == 200, decided.text
+        assert decided.json()["pending_decision"] is None and decided.json()["question"] is None
+        record = [event for event in decided.json()["events"] if event["kind"] == "owner_decision"][-1]
+        assert (record["surface"], record["option_id"], record["author"], record["text"]) == ("panel", "sat", "owner", "同意改到周六")
+        assert (await _action(client, decision, "owner_decide", "decide", decision_id=pending["id"], option_id="sat")).status_code == 200
+        again = await _action(client, decided.json(), "owner_decide", "decide-again", decision_id=pending["id"], option_id="fri")
+        assert again.status_code == 409 and again.json() == {"detail": "question has changed"}
+        assert len([e for e in (await client.get(f"{BASE}/{mandate}", params=OWNER)).json()["events"] if e["kind"] == "owner_decision"]) == 1
 
 
 def test_local_websocket_intent_prepares_without_sending(isolated_home, monkeypatch, patch_build_model):
