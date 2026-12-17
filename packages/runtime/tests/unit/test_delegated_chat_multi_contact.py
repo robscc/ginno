@@ -357,9 +357,12 @@ async def test_contact_with_unknown_result_blocks_further_sends_until_verified(r
         current = await until(pending)
         assert current["pending_delivery"] is None, "the mandate-level card stays with the primary"
         assert current["contacts"][1]["sending"] is True and current["contacts"][2]["sending"] is False
-        assert service.inbox  # smoke: the inbox path still builds
         inbox = await service.inbox("project")
-        assert inbox["items"][0]["needs_action"] == ["verify_send"]
+        entry = inbox["items"][0]
+        assert entry["needs_action"] == ["verify_send"] and entry["last_message"]["contact"] == 1
+        assert [peer["delivery_status"] for peer in entry["contacts"]] == ["accepted", "unknown", "idle"]
+        assert all("pending_delivery" not in peer for peer in entry["contacts"])
+        assert [e["contact"] for e in service.store.events(ready["id"]) if e.get("status") == "unknown"] == [1]
         assert current["contacts"][1]["pending_delivery"]["send_key"] == shim.keys("account:li")[0]
         # New input is durable but cannot advance while the previous outcome is unknown.
         await shim.event(BINDING["binding_ref"], message(BINDING["binding_ref"], 1, "王宁：好的"))
@@ -374,7 +377,7 @@ async def test_contact_with_unknown_result_blocks_further_sends_until_verified(r
         await act(service, taken, "resume")
         running_state = await service.get(ready["id"], **OWNER)
         await act(service, running_state, "verify_delivery", key="verify", expected_revision=running_state["revision"],
-                  send_key=shim.keys("account:li")[0], verification="not_sent")
+                  send_key=shim.keys("account:li")[0], recipient_ref=OTHERS[0], verification="not_sent")
         assert [event["text"] for event in (await service.get(ready["id"], **OWNER))["events"]
                 if event["kind"] == "delivery_verified"] == ["你已核实未发送"]
         assert shim.texts("account:li") == ["contact1:in:1"] and len(shim.sent) == 2
@@ -396,6 +399,8 @@ async def test_primary_refused_before_accept_skips_the_other_contacts(runtime):
         error = await phase(service, ready, "error")
         assert len(shim.sent) == 1 and shim.sent[0]["binding_ref"] == BINDING["binding_ref"]
         assert [event["text"] for event in error["events"] if event["kind"] == "receipt"] == ["外部渠道明确未接受"]
+        assert [peer["delivery_status"] for peer in error["contacts"]] == ["failed_before_accept", "idle", "idle"]
+        assert [e["contact"] for e in service.store.events(ready["id"]) if e["kind"] == "receipt"] == [0]
         assert all(not shim.keys(ref) for ref in OTHERS)
 
         async def released():
@@ -616,7 +621,7 @@ async def test_multipart_reconfirmation_keeps_recipient_even_with_another_sender
         clock.advance(2)
         unknown = await phase(service, ready, "unknown")
         await shim.event(OTHERS[1], message(OTHERS[1], 1, "C-only"))
-        remaining = await act(service, unknown, "verify_delivery", verification="sent",
+        remaining = await act(service, unknown, "verify_delivery", verification="sent", recipient_ref=OTHERS[0],
                               send_key=shim.keys(OTHERS[0])[0], expected_revision=unknown["revision"])
         assert remaining["draft"]["text"] == parts[1] and remaining["draft"]["recipient_ref"] == OTHERS[0]
         with pytest.raises(DelegatedChatConflict):
@@ -674,3 +679,69 @@ async def test_editing_reviewed_parts_to_one_never_approves_a_send(runtime, mult
         await phase(service, ready, "waiting")
         assert len(shim.sent) == len(before) + 1
         assert (shim.sent[-1]["binding_ref"], shim.sent[-1]["text"]) == (target_ref, "edited")
+
+
+async def test_closed_legacy_copies_verify_independently_and_reject_stale_windows(runtime):
+    running, clock, shim, _, _ = runtime
+    async with running() as service:
+        ready = await phase(service, await create(service), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        mid = ready["id"]
+        with service.store.transaction():
+            state = service.store.get(mid)
+            del state["recipient"], state["queued"]
+            original = service.store.delivery(shim.sent[0]["send_key"])
+            original.pop("recipient")
+            for i, peer in enumerate(state["contacts"], 1):
+                key = f"copy-{i}"
+                service.store.add_delivery(dict(original, send_key=key, contact=i, binding_ref=peer["binding_ref"],
+                                                text=f"exact {i}", state="unknown", remote_id=None))
+                peer.update(active_send=key, send_unknown=True)
+                service.store.event(mid, "receipt", "旧回执", send_key=key, status="unknown")
+            service.store.save(state)
+        ended = await act(service, ready, "end")
+        assert [p["pending_delivery"] for p in ended["contacts"]] == [None, {"send_key": "copy-1", "text": "exact 1"},
+                                                                     {"send_key": "copy-2", "text": "exact 2"}]
+        assert [e["contact"] for e in ended["events"] if e["text"] == "旧回执"] == [1, 2]
+        assert (await service.inbox("project"))["items"][0]["bucket"] == "action"
+        first = dict(expected_revision=ended["revision"], send_key="copy-1", recipient_ref=OTHERS[0], verification="sent")
+        second = dict(first, send_key="copy-2", recipient_ref=OTHERS[1], verification="not_sent")
+        for i, change in enumerate(({"send_key": "copy-2"}, {"recipient_ref": None}, {"recipient_ref": OTHERS[1]})):
+            with pytest.raises(DelegatedChatConflict):
+                await act(service, ended, "verify_delivery", f"wrong-{i}", **(first | change))
+        one = await act(service, ended, "verify_delivery", "one", **first)
+        assert one["contacts"][2]["pending_delivery"] and one["revision"] > ended["revision"]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, ended, "verify_delivery", "stale", **second)
+        final = await act(service, one, "verify_delivery", "two", **dict(second, expected_revision=one["revision"]))
+        assert [p["delivery_status"] for p in final["contacts"]] == ["accepted", "owner_verified_sent", "owner_verified_not_sent"]
+        assert [(e["contact"], e["status"]) for e in final["events"] if e["kind"] == "delivery_verified"] == [
+            (1, "sent"), (2, "not_sent")]
+        assert (await service.inbox("project"))["items"][0]["bucket"] == "done"
+        assert len(shim.sent) == 1
+
+
+async def test_secondary_rejection_is_not_attributed_to_successful_primary(runtime):
+    running, clock, shim, _, _ = runtime
+
+    async def reject(params):
+        assert params["binding_ref"] == OTHERS[0]
+        return {"state": "failed_before_accept"}
+
+    async with running() as service:
+        ready = await phase(service, await create(service), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        shim.submit = reject
+        await shim.event(OTHERS[0], message(OTHERS[0], 1, "第二位来信"))
+        draft = await phase(service, ready, "review")
+        await act(service, draft, "approve", **draft_fields(draft))
+        clock.advance(2)
+        error = await phase(service, ready, "error")
+        assert [row["delivery_status"] for row in error["contacts"]] == ["accepted", "failed_before_accept", "idle"]
+        assert [(e["contact"], e["send_key"]) for e in service.store.events(ready["id"])
+                if e["kind"] == "receipt"] == [(1, shim.sent[1]["send_key"])]
+        assert len(shim.sent) == 2

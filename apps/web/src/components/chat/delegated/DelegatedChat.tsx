@@ -1,5 +1,6 @@
 "use client";
 
+import { RecipientStatus } from "./RecipientStatus";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowLeft, ArrowUpRight, ChevronRight, MessagesSquare, Plus, X } from "lucide-react";
@@ -9,7 +10,7 @@ import { detachDelegation, returnToOwner } from "./delegatedWindows";
 import { trialDelegatedChat, type DelegatedAction, type DelegatedBindingConflict, type DelegatedMode,
   type DelegatedProfile, type DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { CreateForm, SendingModeField } from "./CreateForm";
-import { delegatedAttention, delegatedEnded, delegatedFinalReport, exactDraftAction, type DelegatedSessionState } from "./sessionState";
+import { delegationPeer, delegatedAttention, delegatedEnded, delegatedFinalReport, exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import { Status } from "./Status";
 import { MandateView } from "./MandateView";
 import type { useDelegatedChat } from "./useDelegatedChat";
@@ -58,8 +59,9 @@ function DelegatedList({ surface }: { surface: Surface }) {
       <button type="button" onClick={() => surface.open({ id:item.id })}
         className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 rounded-lg p-2 text-left hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
         <span className="grid min-w-0 gap-0.5">
-          <span className="truncate text-sm font-medium text-txt">{item.peer_label}</span>
+          <span className="truncate text-sm font-medium text-txt">{delegationPeer(item)}</span>
           <span className="truncate text-xs text-muted">{item.goal}</span>
+          <RecipientStatus contacts={item.contacts} />
         </span>
         <Status snapshot={item} />
         <ChevronRight aria-hidden className="size-3.5 text-faint" />
@@ -233,7 +235,7 @@ export function DelegatedPanel({ surface, ownerTitle, onQuote, detached = false 
         </div>
       </div>
       <h2 id="delegated-chat-title" ref={heading} tabIndex={-1} className="min-w-0 break-words text-base font-semibold text-txt">
-        {target === "create" ? t("launch") : selected ? t("windowTitle", { peer: selected.peer_label }) : t("mandates")}
+        {target === "create" ? t("launch") : selected ? t("windowTitle", { peer: delegationPeer(selected) }) : t("mandates")}
       </h2>
       {selected && <p className="truncate text-xs text-muted" data-delegated-channel>{selected.account_label} · {selected.instance_id}</p>}
       {(detached || ownerTitle) && <p className={`${plain} text-xs text-muted`}>{t("ownerLabel", { title: ownerTitle || client.host.session_id })}</p>}

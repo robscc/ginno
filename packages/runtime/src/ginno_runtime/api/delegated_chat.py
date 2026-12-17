@@ -163,7 +163,7 @@ class MandateAction(_Mutation):
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
-    recipient_ref: Text | None = Field(default=None, description="Required with exact text and revision for multi-contact start, approve, edit, guide, owner_send and owner_interject")
+    recipient_ref: Text | None = Field(default=None, description="Required for multi-contact start, approve, edit, guide, owner_send, owner_interject and verify_delivery")
     source_message_id: Annotated[str, StringConstraints(min_length=1, max_length=256)] | None = None
     text: str | None = None
     decision_id: Annotated[str, StringConstraints(min_length=1, max_length=160)] | None = None
@@ -210,14 +210,19 @@ class PendingDelivery(BaseModel):
     text: str
 
 
-class ContactThread(BaseModel):
-    """Per-contact delivery state; position 0 is the primary binding of the mandate."""
-
+class ContactStatus(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     binding_ref: str
     account_label: str
     peer_label: str
+    delivery_status: Literal["idle", "dispatching", "unknown", "accepted", "failed_before_accept",
+                             "owner_verified_sent", "owner_verified_not_sent"]
+
+
+class ContactThread(ContactStatus):
+    """Per-contact delivery state; position 0 is the primary binding of the mandate."""
+
     sending: bool
     pending_delivery: PendingDelivery | None = None
 
@@ -342,6 +347,7 @@ InboxBucket = Literal["action", "active", "done"]
 
 
 class InboxMessage(BaseModel):
+    contact: int | None = Field(default=None, exclude_if=lambda value: value is None)
     model_config = ConfigDict(extra="forbid")
 
     author: Literal["peer", "owner", "delegate"]
@@ -365,6 +371,8 @@ class InboxItem(BaseModel):
     peer_label: str
     goal: str
     phase: Phase
+    contacts: list[ContactStatus] | None = Field(default=None, exclude_if=lambda value: value is None)
+    active_recipient_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     bucket: InboxBucket
     needs_action: list[str]
     has_pending_decision: bool

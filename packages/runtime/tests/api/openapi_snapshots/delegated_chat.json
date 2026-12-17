@@ -675,6 +675,44 @@
     "title": "ContactSelection",
     "type": "object"
    },
+   "ContactStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "account_label": {
+      "title": "Account Label",
+      "type": "string"
+     },
+     "binding_ref": {
+      "title": "Binding Ref",
+      "type": "string"
+     },
+     "delivery_status": {
+      "enum": [
+       "idle",
+       "dispatching",
+       "unknown",
+       "accepted",
+       "failed_before_accept",
+       "owner_verified_sent",
+       "owner_verified_not_sent"
+      ],
+      "title": "Delivery Status",
+      "type": "string"
+     },
+     "peer_label": {
+      "title": "Peer Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "binding_ref",
+     "account_label",
+     "peer_label",
+     "delivery_status"
+    ],
+    "title": "ContactStatus",
+    "type": "object"
+   },
    "ContactTarget": {
     "additionalProperties": false,
     "description": "An independent conversation on the same instance. Adding a contact never authorizes broadcast.",
@@ -703,6 +741,19 @@
       "title": "Binding Ref",
       "type": "string"
      },
+     "delivery_status": {
+      "enum": [
+       "idle",
+       "dispatching",
+       "unknown",
+       "accepted",
+       "failed_before_accept",
+       "owner_verified_sent",
+       "owner_verified_not_sent"
+      ],
+      "title": "Delivery Status",
+      "type": "string"
+     },
      "peer_label": {
       "title": "Peer Label",
       "type": "string"
@@ -726,6 +777,7 @@
      "binding_ref",
      "account_label",
      "peer_label",
+     "delivery_status",
      "sending"
     ],
     "title": "ContactThread",
@@ -1416,6 +1468,17 @@
       "title": "Account Label",
       "type": "string"
      },
+     "active_recipient_ref": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Active Recipient Ref"
+     },
      "bucket": {
       "enum": [
        "action",
@@ -1424,6 +1487,20 @@
       ],
       "title": "Bucket",
       "type": "string"
+     },
+     "contacts": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ContactStatus"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contacts"
      },
      "created_at": {
       "anyOf": [
@@ -1564,6 +1641,17 @@
       ],
       "title": "Author",
       "type": "string"
+     },
+     "contact": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact"
      },
      "text": {
       "title": "Text",
@@ -1815,7 +1903,7 @@
         "type": "null"
        }
       ],
-      "description": "Required with exact text and revision for multi-contact start, approve, edit, guide, owner_send and owner_interject",
+      "description": "Required for multi-contact start, approve, edit, guide, owner_send, owner_interject and verify_delivery",
       "title": "Recipient Ref"
      },
      "remind_after": {

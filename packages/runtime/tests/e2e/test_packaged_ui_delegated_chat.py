@@ -146,7 +146,7 @@ def delegated_app(tmp_path, monkeypatch, request):
     for directory in (ginno_home, desktop_home, workspace):
         directory.mkdir()
     shim_db = tmp_path / "shim.sqlite3"
-    boundary = outcome == "recipient_boundary"
+    boundary = outcome in ("recipient_boundary", "recipient_status")
     if boundary:
         settings["language"] = "zh-CN"
     script = "_delegated_recipient_shim.py" if boundary else "_delegated_chat_shim.py"

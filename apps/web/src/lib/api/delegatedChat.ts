@@ -140,9 +140,15 @@ export const delegatedPhases = [
   "unknown", "closing", "finished", "expired", "error",
 ] as const;
 
+export interface DelegatedContactStatus extends Pick<DelegatedBinding, "binding_ref" | "peer_label" | "account_label"> {
+  delivery_status?: "idle" | "dispatching" | "accepted" | "failed_before_accept" | "unknown" | "owner_verified_sent" | "owner_verified_not_sent";
+  sending?: boolean;
+  pending_delivery?: { send_key: string; text: string } | null;
+}
+
 export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   active_recipient_ref?: string;
-  contacts?: Pick<DelegatedBinding, "binding_ref" | "peer_label" | "account_label">[];
+  contacts?: DelegatedContactStatus[];
   id: string;
   goal: string;
   scope: string;
@@ -213,7 +219,7 @@ export type DelegatedAction =
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
   | { action: "set_mode"; mode: DelegatedMode }
   | { action: "take_over" | "resume" | "end" | "authorize_automatic" }
-  | { action: "verify_delivery"; send_key: string; verification: "sent" | "not_sent" };
+  | { action: "verify_delivery"; recipient_ref?: string; send_key: string; verification: "sent" | "not_sent" };
 
 export type DelegatedTrial =
   | { action: "preview"; trial: string; profile: DelegatedProfile }
@@ -389,12 +395,15 @@ export type DelegatedInboxBucket = "action" | "active" | "done";
 export type DelegatedNeedsAction = "decision" | "verify_send" | "confirm_opening" | "review_draft";
 
 export interface DelegatedInboxMessage {
+  contact?: number;
   author: "peer" | "owner" | "delegate";
   text: string;
   at: string | null;
 }
 
 export interface DelegatedInboxItem {
+  contacts?: DelegatedContactStatus[];
+  active_recipient_ref?: string;
   id: string;
   /** The session this mandate belongs to. Every action and the observe window use this, never the open session. */
   session_id: string;

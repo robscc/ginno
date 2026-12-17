@@ -14,6 +14,9 @@ def emit(**frame):
 
 
 def main():
+    uncertain = sys.argv[2] == "recipient_status"
+    if uncertain:
+        PEERS["demo:chat-02"] = "王宁"
     db = sqlite3.connect(sys.argv[1])
     db.executescript("""
         CREATE TABLE submits(seq INTEGER PRIMARY KEY, send_key TEXT, binding_ref TEXT, text TEXT);
@@ -64,6 +67,8 @@ def main():
                 row = db.execute("INSERT INTO submits(send_key,binding_ref,text) VALUES(?,?,?)",
                                  (params["send_key"], ref, params["text"]))
             result = {"state": "accepted", "remote_id": str(row.lastrowid)}
+            if uncertain and ref == "demo:chat-02":
+                result = {"state": "unknown"}
         else:
             raise ValueError(method)
         emit(type="response", id=request["id"], ok=True, result=result)

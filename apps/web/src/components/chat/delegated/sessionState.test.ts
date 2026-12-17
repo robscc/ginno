@@ -4,7 +4,7 @@ import {
   type DelegatedEvent, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { dispatchDelegatedUpdate, subscribeDelegatedUpdates } from "./delegatedEvents";
-import { DelegatedSessionState, exactDraftAction } from "./sessionState";
+import { delegatedAttention, DelegatedSessionState, exactDraftAction, pendingDeliveries } from "./sessionState";
 import { projectDelegatedTimeline } from "./timeline";
 
 const host = { project_slug: "project / 中文", session_id: "session?one" };
@@ -118,6 +118,34 @@ describe("delegated chat session and checked commands", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ ...host, request_id: "verify-1",
       expected_revision: 8, action: "verify_delivery", verification: "sent", send_key: "delivery-8" });
+  });
+
+  it("binds a closed mandate verification to its current recipient, key and revision across windows", async () => {
+    const fetch = fetchMock();
+    const second = { ...binding, binding_ref: "second", pending_delivery: { send_key: "B", text: body } };
+    const first = { ...binding, pending_delivery: { send_key: "A", text: "other" } };
+    const ended = snap({ phase: "finished", draft: null, revision: 8, contacts: [first, second],
+      pending_delivery: first.pending_delivery });
+    const latest = snap({ ...ended, revision: 9, pending_delivery: null, contacts: [binding, second] });
+    const command = { action: "verify_delivery", verification: "sent", send_key: "B", recipient_ref: "second" } as const;
+    expect(pendingDeliveries(ended).map(({ delivery }) => delivery.send_key)).toEqual(["A", "B"]);
+    expect(delegatedAttention(latest)).toBe(true);
+    fetch.mockResolvedValueOnce(json({ mandates: [ended] })).mockResolvedValueOnce(json({ detail: "stale" }, 409))
+      .mockResolvedValueOnce(json(latest));
+    const client = new DelegatedSessionState(host, undefined, () => "verify-B");
+    await client.refresh();
+    expect(client.act(ended, { ...command, send_key: "A" })).toBeUndefined();
+    expect(client.act(ended, { ...command, recipient_ref: undefined })).toBeUndefined();
+    expect(client.act({ ...ended, ...other }, command)).toBeUndefined();
+    const sending = client.act(ended, command);
+    expect(client.act(ended, { ...command, verification: "not_sent" })).toBeUndefined();
+    await sending;
+    expect(client.get().error?.conflict).toBe(true);
+    expect(client.get().mandates).toEqual([latest]);
+    expect(client.act(ended, command)).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ ...host, ...command,
+      expected_revision: 8, request_id: "verify-B" });
   });
 
   it("isolates two owners and an aborted response even when the server returns another mandate", async () => {
