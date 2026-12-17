@@ -24,7 +24,13 @@ from ..delegated_chat.connector_contract import (
     InstallView,
 )
 from ..delegated_chat.connector_git import ConnectorError
-from ..delegated_chat.coordinator import MAX_DRAFT_PARTS, MAX_OWNER_TEXT, DelegatedBindingInUse, DelegatedChatRefused
+from ..delegated_chat.coordinator import (
+    MAX_CONTACTS,
+    MAX_DRAFT_PARTS,
+    MAX_OWNER_TEXT,
+    DelegatedBindingInUse,
+    DelegatedChatRefused,
+)
 from ..delegated_chat import followup as followup_reminder
 from ..delegated_chat.feedback_contract import Command as FeedbackCommand
 from ..delegated_chat.feedback_contract import FeedbackPolicy, FeedbackView
@@ -101,9 +107,18 @@ class Profile(BaseModel):
     )
 
 
+class ContactTarget(BaseModel):
+    """An additional contact of one mandate, on the same account as the primary binding."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    binding_ref: Text
+
+
 class CreateMandate(_Mutation):
     instance_id: Text
     binding_ref: Text
+    contacts: Annotated[list[ContactTarget], Field(min_length=1, max_length=MAX_CONTACTS)] | None = None
     goal: Text
     scope: str
     mode: Mode = "review"
@@ -189,6 +204,18 @@ class Event(BaseModel):
 class PendingDelivery(BaseModel):
     send_key: str
     text: str
+
+
+class ContactThread(BaseModel):
+    """Per-contact delivery state; position 0 is the primary binding of the mandate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    binding_ref: str
+    account_label: str
+    peer_label: str
+    sending: bool
+    pending_delivery: PendingDelivery | None = None
 
 
 class DecisionOption(BaseModel):
@@ -296,6 +323,7 @@ class Snapshot(_Host):
     can_owner_send: bool = False
     created_at: str | None = None
     progress: Progress = Field(default_factory=lambda: Progress(steps=[], latest_reply=None))
+    contacts: list[ContactThread] | None = Field(default=None, exclude_if=lambda value: value is None)
     followup: FollowupView | None = Field(default=None, exclude_if=lambda value: value is None)
     close_linkage: bool = False
     close_linkage_result: CloseLinkageResult | None = None
