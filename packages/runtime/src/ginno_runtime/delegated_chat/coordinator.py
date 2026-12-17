@@ -614,13 +614,21 @@ class DelegatedChatService:
         if extra and feedback is not None:
             raise DelegatedChatError("多人代聊不支持共享会话回报或全自动，请选择逐条确认或自动回复")
         if extra:
-            # Appended last and only when present: fingerprints of single-contact creates stay stable.
             payload.append(extra)
-        fingerprint = _fingerprint(payload)
+        fingerprint = _fingerprint([*payload, {"close_linkage": close_linkage}])
         async with self._lock((namespace, request_id)):
-            previous = self._saved_request(namespace, request_id, fingerprint)
+            previous = self.store.request(namespace, request_id)
             if previous:
-                return await self.get(previous, project_slug, session_id)
+                saved, mandate_id = previous
+                if saved == fingerprint:
+                    return await self.get(mandate_id, project_slug, session_id)
+                # Pre-upgrade receipts omitted consent. The mandate records the immutable
+                # choice, so only an exact retry of that original choice can reuse it.
+                if saved == _fingerprint(payload):
+                    snapshot = await self.get(mandate_id, project_slug, session_id)
+                    if snapshot["close_linkage"] is close_linkage:
+                        return snapshot
+                raise DelegatedChatConflict("request_id already has a different payload")
             self._replacement_source(project_slug, session_id, instance_id, binding_ref, replace_token)
             deadline = _expiry(expires_at)
             authorized = await self._resources(project_slug, session_id, resources)
