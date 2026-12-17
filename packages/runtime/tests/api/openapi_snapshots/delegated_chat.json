@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 17,
+  "endpoints": 19,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 16,
+  "paths": 18,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -108,6 +108,51 @@
      "end"
     ],
     "title": "CalendarLookup",
+    "type": "object"
+   },
+   "CloseLinkageResult": {
+    "properties": {
+     "schedule": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Schedule"
+     },
+     "skipped_schedule": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Skipped Schedule"
+     },
+     "todo": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Todo"
+     }
+    },
+    "title": "CloseLinkageResult",
     "type": "object"
    },
    "Command": {
@@ -694,6 +739,11 @@
       "title": "Binding Ref",
       "type": "string"
      },
+     "close_linkage": {
+      "default": false,
+      "title": "Close Linkage",
+      "type": "boolean"
+     },
      "contacts": {
       "anyOf": [
        {
@@ -1226,6 +1276,60 @@
     "title": "FileLookup",
     "type": "object"
    },
+   "FollowUp": {
+    "additionalProperties": false,
+    "description": "结案后续事项（显式给出，不做 NLP 抽取）：``due`` 为 YYYY-MM-DD 或本地 YYYY-MM-DDTHH:MM。",
+    "properties": {
+     "due": {
+      "default": "",
+      "maxLength": 32,
+      "title": "Due",
+      "type": "string"
+     },
+     "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "title": "FollowUp",
+    "type": "object"
+   },
+   "FollowupView": {
+    "additionalProperties": false,
+    "description": "Owner-only reminder (\"remind me if the peer has not replied N seconds after my last message\").\n\nIt never sends anything to the contact. `pending` stays true from the reminder until a new\nincoming/outgoing/owner message arrives on the mandate or it is closed.",
+    "properties": {
+     "pending": {
+      "default": false,
+      "title": "Pending",
+      "type": "boolean"
+     },
+     "remind_after": {
+      "title": "Remind After",
+      "type": "integer"
+     },
+     "reminded_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reminded At"
+     }
+    },
+    "required": [
+     "remind_after"
+    ],
+    "title": "FollowupView",
+    "type": "object"
+   },
    "GoalChange": {
     "additionalProperties": false,
     "properties": {
@@ -1549,7 +1653,8 @@
        "authorize_automatic",
        "owner_send",
        "owner_interject",
-       "owner_decide"
+       "owner_decide",
+       "set_followup"
       ],
       "title": "Action",
       "type": "string"
@@ -1590,6 +1695,21 @@
        }
       ],
       "title": "Expected Revision"
+     },
+     "follow_ups": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/FollowUp"
+        },
+        "maxItems": 5,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Follow Ups"
      },
      "mode": {
       "anyOf": [
@@ -1651,6 +1771,19 @@
       "minLength": 1,
       "title": "Project Slug",
       "type": "string"
+     },
+     "remind_after": {
+      "anyOf": [
+       {
+        "maximum": 2592000.0,
+        "minimum": 60.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Remind After"
      },
      "request_id": {
       "maxLength": 128,
@@ -2215,6 +2348,21 @@
       "title": "Can Owner Send",
       "type": "boolean"
      },
+     "close_linkage": {
+      "default": false,
+      "title": "Close Linkage",
+      "type": "boolean"
+     },
+     "close_linkage_result": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CloseLinkageResult"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "contacts": {
       "anyOf": [
        {
@@ -2273,6 +2421,16 @@
       "anyOf": [
        {
         "$ref": "#/components/schemas/FeedbackView"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "followup": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FollowupView"
        },
        {
         "type": "null"
@@ -2651,6 +2809,87 @@
      "text"
     ],
     "title": "_Trial",
+    "type": "object"
+   },
+   "_VoicePrefEntry": {
+    "properties": {
+     "tone_text": {
+      "title": "Tone Text",
+      "type": "string"
+     },
+     "updated_at": {
+      "title": "Updated At",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tone_text",
+     "updated_at"
+    ],
+    "title": "_VoicePrefEntry",
+    "type": "object"
+   },
+   "_VoicePrefUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "tone_text": {
+      "default": "",
+      "title": "Tone Text",
+      "type": "string"
+     }
+    },
+    "title": "_VoicePrefUpdate",
+    "type": "object"
+   },
+   "_VoicePrefView": {
+    "properties": {
+     "contact_key": {
+      "title": "Contact Key",
+      "type": "string"
+     },
+     "tone_text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tone Text"
+     },
+     "updated_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Updated At"
+     }
+    },
+    "required": [
+     "contact_key"
+    ],
+    "title": "_VoicePrefView",
+    "type": "object"
+   },
+   "_VoicePrefs": {
+    "properties": {
+     "prefs": {
+      "additionalProperties": {
+       "$ref": "#/components/schemas/_VoicePrefEntry"
+      },
+      "title": "Prefs",
+      "type": "object"
+     }
+    },
+    "required": [
+     "prefs"
+    ],
+    "title": "_VoicePrefs",
     "type": "object"
    }
   }
@@ -3433,6 +3672,62 @@
        }
       }
      }
+    }
+   }
+  },
+  "/api/delegated-chat/voice-prefs": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_VoicePrefs"
+        }
+       }
+      }
+     },
+     "403": {}
+    }
+   }
+  },
+  "/api/delegated-chat/voice-prefs/{contact_key}": {
+   "put": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "contact_key",
+      "required": true,
+      "schema": {
+       "pattern": "^[^/\\s]{1,512}$",
+       "title": "Contact Key",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/_VoicePrefUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_VoicePrefView"
+        }
+       }
+      }
+     },
+     "403": {},
+     "422": {},
+     "503": {}
     }
    }
   },

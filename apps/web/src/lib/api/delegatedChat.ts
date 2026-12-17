@@ -165,6 +165,9 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   /** Structured question awaiting the owner; null once answered from any surface. */
   pending_decision?: DelegatedPendingDecision | null;
   progress?: DelegatedProgress | null;
+  /** Owner-only reminder (P2 ⑫): remind me N seconds after my last message if the peer has not replied.
+   *  It never sends anything to the contact; absent when no reminder is configured. */
+  followup?: { remind_after: number; reminded_at: string | null; pending: boolean } | null;
   /** ISO 8601 creation time; null on mandates created before the field existed. */
   created_at?: string | null;
 }

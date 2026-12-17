@@ -123,11 +123,15 @@ def test_packaged_race_follows_turn_and_opens_its_session(tmp_path, monkeypatch)
             expect(dialog.get_by_test_id("session-race-rider")).to_have_count(1)
             # The plugin's WebGL frame reaches the host canvas as a bitmap. Wait for it rather
             # than reading once: the dialog may still be settling its size.
+            # A null 2D context is polled again instead of thrown: an exception inside the
+            # predicate rejects the wait at once (seen twice on the 2-core CI runner), while a
+            # context that stays null still fails here at the timeout with a clear message.
             page.wait_for_function("""() => { const c = document.querySelector('[data-testid="session-race-stage"] canvas');
-                if (!c.width) return false;
-                const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                if (!c || !c.width) return false;
+                const g = c.getContext('2d'); if (!g) return false;
+                const d = g.getImageData(0, 0, c.width, c.height).data;
                 let n = 0; for (let i = 3; i < d.length; i += 4 * 97) if (d[i]) n++; return n > 50; }""",
-                timeout=12_000)
+                timeout=30_000)
             # Still paused from above, so no frame clock runs while the plugin is shown.
             expect(dialog.get_by_role("button", name="Play animation")).to_be_visible()
             scene.select_option("orbit")

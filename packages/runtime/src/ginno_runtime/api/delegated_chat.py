@@ -1,5 +1,6 @@
 """Desktop REST API for owner-scoped delegated chat."""
 
+import asyncio
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -30,8 +31,10 @@ from ..delegated_chat.coordinator import (
     DelegatedBindingInUse,
     DelegatedChatRefused,
 )
+from ..delegated_chat import followup as followup_reminder
 from ..delegated_chat.feedback_contract import Command as FeedbackCommand
 from ..delegated_chat.feedback_contract import FeedbackPolicy, FeedbackView
+from ..delegated_chat import voice_prefs
 from ..delegated_chat.shim import ShimError
 
 if TYPE_CHECKING:
@@ -124,6 +127,21 @@ class CreateMandate(_Mutation):
     expires_at: AwareDatetime | None = None
     replace_token: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
     feedback: FeedbackPolicy | None = None
+    # P2 ⑬：结案联动本地 TODO/日程，默认关闭
+    close_linkage: bool = False
+
+
+class FollowUp(BaseModel):
+    """结案后续事项（显式给出，不做 NLP 抽取）：``due`` 为 YYYY-MM-DD 或本地 YYYY-MM-DDTHH:MM。"""
+    model_config = ConfigDict(extra="forbid")
+    title: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    due: Annotated[str, StringConstraints(max_length=32)] = ""
+
+
+class CloseLinkageResult(BaseModel):
+    todo: dict[str, str] | None = None
+    schedule: dict[str, str] | None = None
+    skipped_schedule: str | None = None
 
 
 class FeedbackAction(_Mutation):
@@ -141,7 +159,7 @@ class MandateAction(_Mutation):
     action: Literal[
         "start", "approve", "guide", "guide_from_session", "edit", "regenerate", "set_profile", "preview",
         "distill", "take_over", "resume", "end", "set_mode", "verify_delivery", "authorize_automatic",
-        "owner_send", "owner_interject", "owner_decide",
+        "owner_send", "owner_interject", "owner_decide", "set_followup",
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
@@ -157,6 +175,9 @@ class MandateAction(_Mutation):
     samples: str | None = None
     send_key: Text | None = None
     verification: Literal["sent", "not_sent"] | None = None
+    remind_after: Annotated[int, Field(strict=True, ge=followup_reminder.MIN_REMIND_AFTER,
+                                         le=followup_reminder.MAX_REMIND_AFTER)] | None = None
+    follow_ups: Annotated[list[FollowUp], Field(max_length=5)] | None = None
 
 
 class Draft(BaseModel):
@@ -235,6 +256,20 @@ class PendingDecision(BaseModel):
     quotes: list[DecisionQuote]
 
 
+class FollowupView(BaseModel):
+    """Owner-only reminder ("remind me if the peer has not replied N seconds after my last message").
+
+    It never sends anything to the contact. `pending` stays true from the reminder until a new
+    incoming/outgoing/owner message arrives on the mandate or it is closed.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    remind_after: int
+    reminded_at: str | None = None
+    pending: bool = False
+
+
 class ProgressStep(BaseModel):
     """Semantic key only; the frontend owns the translated label."""
 
@@ -289,6 +324,9 @@ class Snapshot(_Host):
     created_at: str | None = None
     progress: Progress = Field(default_factory=lambda: Progress(steps=[], latest_reply=None))
     contacts: list[ContactThread] | None = Field(default=None, exclude_if=lambda value: value is None)
+    followup: FollowupView | None = Field(default=None, exclude_if=lambda value: value is None)
+    close_linkage: bool = False
+    close_linkage_result: CloseLinkageResult | None = None
 
 
 class _Mandates(BaseModel):
@@ -554,6 +592,52 @@ async def inbox(query: Annotated[InboxQuery, Query()]):
     return {"items": rows["items"], "hidden": rows["hidden"]}
 
 
+class _VoicePrefEntry(BaseModel):
+    tone_text: str
+    updated_at: str
+
+
+class _VoicePrefs(BaseModel):
+    prefs: dict[str, _VoicePrefEntry]
+
+
+class _VoicePrefUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tone_text: str = ""
+
+
+class _VoicePrefView(BaseModel):
+    contact_key: str
+    tone_text: str | None = None
+    updated_at: str | None = None
+
+
+ContactKey = Annotated[str, StringConstraints(pattern=r"^[^/\s]{1,512}$")]
+
+
+@router.get("/voice-prefs", response_model=_VoicePrefs)
+async def list_voice_prefs():
+    try:
+        return {"prefs": await asyncio.to_thread(voice_prefs.store().list)}
+    except (OSError, ValueError):
+        raise HTTPException(503, "Voice preferences unavailable") from None
+
+
+@router.put("/voice-prefs/{contact_key}", response_model=_VoicePrefView, responses={
+    422: {"description": "Invalid contact key or tone text"},
+    503: {"description": "Voice preferences unavailable"},
+})
+async def set_voice_pref(contact_key: ContactKey, body: _VoicePrefUpdate):
+    try:
+        entry = await asyncio.to_thread(voice_prefs.store().set, contact_key, body.tone_text)
+    except ValueError:
+        raise HTTPException(422, "Invalid tone text") from None
+    except OSError:
+        raise HTTPException(503, "Voice preferences unavailable") from None
+    return {"contact_key": contact_key, **(entry or {"tone_text": None, "updated_at": None})}
+
+
 @router.get("/{mandate_id}", response_model=Snapshot, responses={404: {"description": "Mandate not found"}})
 async def get_mandate(mandate_id: str, host: Annotated[_Host, Query()]):
     _owner(host.project_slug, host.session_id)
@@ -561,7 +645,8 @@ async def get_mandate(mandate_id: str, host: Annotated[_Host, Query()]):
 
 
 @router.post("/{mandate_id}/actions", response_model=Snapshot | _Trial, responses={
-    400: {"description": "Invalid action"}, 404: {"description": "Mandate not found"},
+    400: {"description": "Invalid action (set_followup: remind_after in seconds, 60..2592000; null clears)"},
+    404: {"description": "Mandate not found"},
     409: {"description": "Request, version, or draft conflict; owner_send/owner_interject refusals carry "
                          "{code: NOT_TAKEN_OVER | SEND_IN_PROGRESS | CHANNEL_NOT_READY, message}"},
     502: {"description": "Trial failed"},
