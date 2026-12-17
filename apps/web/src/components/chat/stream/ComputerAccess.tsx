@@ -25,6 +25,19 @@ const messages: Record<string, [string, string]> = {
   INVALID_SIGNATURE: ["宿主或 GinnoAX 签名无效，请核对安装包。", "Invalid host or GinnoAX signature. Check the package."],
   SIGNATURE_UNSUPPORTED: ["宿主和 GinnoAX 必须使用同一叶证书。CI 临时签名不支持。", "Host and GinnoAX must share a leaf certificate. CI ad-hoc signatures are unsupported."],
   AX_DENIED: ["辅助功能未通过。请在系统设置 → 隐私与安全性 → 辅助功能核对受信宿主。原生无需录屏。", "Check the trusted host in System Settings → Privacy & Security → Accessibility. Native needs no screen recording."],
+  AX_READ: ["无法读取或核验文本编辑窗口的辅助功能结构。请检查目标窗口是否可见，是否有对话框等待处理。", "Could not read or verify the TextEdit accessibility tree. Check window visibility and any open dialogs."],
+  TREE_LIMIT: ["窗口控件过多、层级过深或数量无法核对。请检查所选窗口的布局。", "The window has too many controls or levels, or the control count could not be verified. Check the window layout."],
+  NO_GRANT: ["所选窗口或操作没有有效的一次性授权。请核对窗口和授权范围。", "No valid one-time grant for this window or operation. Check the window and scope."],
+  IPC_FAILED: ["GinnoAX 通信中断、超时或响应无效。请人工核对窗口状态，不要重放。", "GinnoAX communication failed or timed out. Inspect the window manually. Do not replay."],
+  BAD_REPLY: ["GinnoAX 回执未通过校验。请人工核对窗口状态，不要重放。", "Could not verify the GinnoAX reply. Inspect the window manually. Do not replay."],
+  BAD_FRAME: ["GinnoAX 响应不完整或过大。请人工核对窗口状态，不要重放。", "The GinnoAX response was incomplete or too large. Inspect the window manually. Do not replay."],
+  BAD_PREPARE: ["GinnoAX 的操作确认信息未通过校验，已停止。", "Stopped because the GinnoAX preparation check failed."],
+  NATIVE_ERROR: ["GinnoAX 无法完成请求。请人工核对窗口状态，不要重放。", "GinnoAX could not complete the request. Inspect the window manually. Do not replay."],
+  OFFSCREEN: ["目标区域超出可见屏幕，请检查窗口位置。", "The target is off screen. Check the window position."],
+  NO_DISPLAY: ["没有找到可用显示器，请核对桌面状态。", "No display was found. Check the desktop."],
+  STALE_PROCESS: ["无法核验 GinnoAX 或运行时进程。请检查安装包和运行状态。", "Could not verify the GinnoAX or runtime process. Check the app bundle and running processes."],
+  STALE_PREPARE: ["原生操作的确认已失效。请人工核对窗口状态，不要重放。", "Native action confirmation expired. Inspect the window manually. Do not replay."],
+  FAILED: ["未取得具体失败原因。请人工核对窗口和服务状态，不要重放。", "No specific failure reason is available. Inspect the window and service manually. Do not replay."],
   STALE_APP: ["请在活动监视器核对可见系统 TextEdit 的进程号。", "Check the visible system TextEdit PID in Activity Monitor."],
   NO_APP: ["未找到可见的文本编辑窗口。请打开一份非敏感的测试文档，再开启实验。", "Open a non-sensitive test document in TextEdit, then enable the experiment again."],
   MULTIPLE_APPS: ["发现多个文本编辑进程。请重新开启实验，展开「手动指定进程」选择目标。", "Multiple TextEdit processes found. Enable again and choose a process manually."],
@@ -137,7 +150,9 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
   const locked = !!(busy || running || error);
   const canClose = !busy && !active;
   function close() { if (canClose) { setOpen(false); previous.current?.focus(); } }
-  const code = error || view?.code || view?.result?.split(" ")[0];
+  const result = view?.result?.split(" ")[0];
+  const code = error || view?.code || result;
+  const evidence = receipt(view?.evidence);
   const warning = code && !code.startsWith("OBSERVED") && !code.startsWith("DISPATCHED_") && code !== "SCROLL_POSITION_INCREASED" && code !== "OUTCOME_UNKNOWN";
   const selected = view?.windows?.find(w => w.window === (view.window || target));
   const observe = zh ? "仅读取窗口结构" : "Observe window structure only";
@@ -159,10 +174,12 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
     <div role="status">
       {error ? null : busy ? (zh ? "请求进行中，停止无法撤回已派发的操作。" : "Request in progress. Stopping cannot undo dispatched actions.") :
         !view ? (zh ? "正在核对状态…" : "Checking status…") : active ? (zh ? "实验已开启 · 最长 3 分钟" : "Experiment enabled · Up to 3 minutes") : (zh ? "实验已关闭" : "Experiment disabled")}
-      {(!view?.code || receipt(view?.evidence)?.code !== "REJECTED") && (view?.outcome === "unknown" || (stage === "closed" && !receipt(view?.evidence)) ? (zh ? " · 结果未知，请人工核对，禁止重放。" : " · Outcome unknown. Inspect manually. Do not replay.") : <ActionNotice evidence={view?.evidence} />)}
-      {view?.result && <code>{view.result.split(" ")[0]}</code>}
+      {view?.outcome === "unknown" || (stage === "closed" && !evidence)
+        ? (zh ? " · 结果未知，请人工核对，禁止重放。" : " · Outcome unknown. Inspect manually. Do not replay.")
+        : <ActionNotice evidence={view?.evidence} hasDiagnostic={!!warning} />}
+      {result && !warning && <code>{result}</code>}
     </div>
-    {warning && <p role="alert">{code} · {messages[code]?.[zh ? 0 : 1] || (zh ? "请核对目标和服务状态，不要重放。" : "Check the target and service. Do not replay.")}</p>}
+    {warning && <p role="alert"><code>{code}</code> · {messages[code]?.[zh ? 0 : 1] || (zh ? "请核对目标和服务状态，不要重放。" : "Check the target and service. Do not replay.")}</p>}
     {error && <button type="button" className={button} onClick={() => void request("status")}>{zh ? "刷新状态" : "Refresh status"}</button>}
     {running && <p>{zh ? "等待会话和委派结束后再授权。" : "Wait for this turn and delegates before granting access."}</p>}
     {view && !active && !error && <fieldset disabled={locked} className="min-w-0">

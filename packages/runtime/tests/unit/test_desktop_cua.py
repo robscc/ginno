@@ -1,6 +1,7 @@
 """Product boundary tests. No desktop, persistent grants, providers or real user state."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -341,7 +342,6 @@ async def test_dsh_no_launch_consent(service):
 @pytest.mark.asyncio
 async def test_fixed_programs_against_synthetic_window_changes(service, tmp_path):
     """Run the actual JS with a closed fake provider, never the installed DSH."""
-    import json
     import shutil
     import subprocess
 
@@ -446,3 +446,86 @@ async def test_explicit_window_discovery_never_grants(host, monkeypatch, case):
         assert result["code"] == {"missing": "NO_APP", "multiple": "MULTIPLE_APPS", "mixed": "STALE"}[case]
     observe.assert_not_awaited()
     act.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        ("AX_READ", "AX_READ"),
+        ("TREE_LIMIT", "TREE_LIMIT"),
+        ("NO_GRANT", "NO_GRANT"),
+        ("NATIVE_ERROR", "NATIVE_ERROR"),
+        ("AX_READ private-window-title", "FAILED"),
+        (None, "IPC_FAILED"),
+    ],
+)
+async def test_native_observe_denial_is_specific_and_redacted(host, monkeypatch, caplog, failure, expected):
+    """Exercise the full private protocol without launching GinnoAX or reading a window."""
+    window = dict(
+        generation="private-window", bounds=[0, 0, 80, 60],
+        app=dict(bundle="com.apple.TextEdit", signer="leaf", cdhash="hash", pid="42", birth="10"),
+    )
+    calls = []
+
+    async def exchange(frame):
+        request = json.loads(frame)
+        method = request["method"]
+        calls.append(method)
+        reply = dict(id=request["id"], pid=43)
+        if method == "observe":
+            if failure is None:
+                raise BrokenPipeError("private-window-title")
+            reply["error"] = failure
+        else:
+            reply["result"] = {
+                "preflight": {"ax": True}, "select": {"windows": [window]}, "authorize": window,
+            }[method]
+        return json.dumps(reply).encode() + b"\n"
+
+    pipe = SimpleNamespace(pid=43, exchange=exchange, close=AsyncMock())
+    monkeypatch.setattr(native._Pipe, "launch", AsyncMock(return_value=pipe))
+    gen = (await command("enable", "native"))["generation"]
+    await command("select", "native", gen)
+    granted = await command("authorize", "native", gen, window=window["generation"], operation="observe")
+    assert granted["stage"] == "granted"
+    result = await command("execute", "native", gen)
+    assert result["result"].split()[0] == expected, result
+    assert result["stage"] == "closed" and result["evidence"]["code"] == "REJECTED"
+    assert result["evidence"]["dispatched"] is False and result["evidence"]["verified"] is None
+    assert "private-window" not in str(result) + caplog.text and gen not in caplog.text
+    assert f"stage=executing operation=observe code={expected} possible=False" in caplog.text
+    assert not desk.tools("a") and not desk._sessions
+    assert (await command("execute", "native", gen))["code"] == "STALE"
+    assert calls == ["preflight", "select", "authorize", "observe"]
+    pipe.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_native_readback_failure_never_reports_not_sent(host, monkeypatch, caplog):
+    window = native.Window("w", "com.apple.TextEdit", "sig", "hash", "42", "born", (1, 2, 300, 400))
+    cls = native.NativeClient
+    monkeypatch.setattr(cls, "preflight", AsyncMock(return_value={"ax": True}))
+    monkeypatch.setattr(cls, "select", AsyncMock(return_value=(window,)))
+    monkeypatch.setattr(cls, "authorize", AsyncMock())
+    observe = AsyncMock(side_effect=[
+        {"nodes": [dict(role="AXScrollArea", position=0.1, ref="area")]}, native.Denied("AX_READ"),
+    ])
+    monkeypatch.setattr(cls, "observe", observe)
+    dispatched = []
+
+    async def action(self, op, ref, *, prepare):
+        assert await prepare(None)
+        dispatched.append((op, ref))
+        return native.Receipt("t", "dispatched")
+
+    monkeypatch.setattr(cls, "act", action)
+    gen = (await command("enable", "native"))["generation"]
+    await command("select", "native", gen)
+    await command("authorize", "native", gen, operation="scroll_down", window="w")
+    result = await command("execute", "native", gen)
+    assert result["result"].split()[0] == "AX_READ"
+    assert result["evidence"] == desk.UNKNOWN.public()
+    assert "stage=executing operation=scroll_down code=AX_READ possible=True" in caplog.text
+    assert dispatched == [("down", "area")] and observe.await_count == 2
+    assert not desk.tools("a") and not desk._sessions
