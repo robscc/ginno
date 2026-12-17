@@ -378,6 +378,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const onScheduled = pathname.startsWith("/scheduled");
   const onTasks = pathname.startsWith("/tasks");
   const onTeam = pathname.startsWith("/team");
+  const onDelegatedInbox = pathname.startsWith("/delegated-inbox");
 
   // 就地过滤派生（P1-3）：过滤在分组 hook 之前——置顶/天分组/父子/归档全部
   // 基于过滤后的集合自然派生；无查询时零成本直通。
@@ -854,6 +855,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         />
 
         <SidebarFooter
+          onDelegatedInbox={onDelegatedInbox}
+          delegatedInboxProject={session?.project_slug ?? "default"}
           onTeam={onTeam}
           onConnectors={onConnectors}
           onScheduled={onScheduled}

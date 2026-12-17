@@ -129,7 +129,10 @@ def delegated_app(tmp_path, monkeypatch, request):
     harness._require_runtime()
     from playwright.sync_api import sync_playwright
 
-    mobile, outcome = getattr(request, "param", (False, "accepted"))
+    mobile, outcome = getattr(request, "param", (False, "accepted"))[:2]
+    # Optional third element: ids of extra shim instances (same shim, own sqlite db) so a test
+    # can hold two mandates on the "same" binding at once — the binding key is (instance, ref).
+    extra_instances = (getattr(request, "param", (False, "accepted", [])) + ((),))[2]
     model = ControlledModel()
     model_server = ThreadingHTTPServer(("127.0.0.1", 0), model_handler(model))
     model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
@@ -143,10 +146,13 @@ def delegated_app(tmp_path, monkeypatch, request):
     for directory in (ginno_home, desktop_home, workspace):
         directory.mkdir()
     shim_db = tmp_path / "shim.sqlite3"
+    shim_script = str(Path(__file__).with_name("_delegated_chat_shim.py"))
     (ginno_home / "delegated-chat-shims.json").write_text(json.dumps({"instances": [{
-        "instance_id": "mock", "command": sys.executable,
-        "args": [str(Path(__file__).with_name("_delegated_chat_shim.py")), str(shim_db), outcome],
-    }]}), encoding="utf-8")
+        "instance_id": "mock", "command": sys.executable, "args": [shim_script, str(shim_db), outcome],
+    }] + [{
+        "instance_id": instance, "command": sys.executable,
+        "args": [shim_script, str(tmp_path / f"shim-{instance}.sqlite3"), outcome],
+    } for instance in extra_instances]}), encoding="utf-8")
     try:
         sidecar = harness._spawn_isolated(ginno_home, fake_llm=False, extra_env={
             "HOME": str(desktop_home), "NO_PROXY": "127.0.0.1,localhost",

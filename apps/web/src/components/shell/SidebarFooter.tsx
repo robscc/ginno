@@ -17,8 +17,12 @@ import { UnseenBadge } from "@/components/scheduled/UnseenBadge";
 import { NoticeBell } from "@/components/notice/NoticeBell";
 import { BASE, listTasks, TASK_TERMINAL, type TaskRecord } from "@/lib/runtime";
 import { notifyTaskTransitions } from "@/lib/store/notifications";
+import { DelegatedInboxNav } from "@/components/chat/delegated/DelegatedInboxNav";
 
 export interface SidebarFooterProps {
+  onDelegatedInbox: boolean;
+  /** 代聊收件箱按项目列委托：当前会话所属项目（无会话时为 default）。 */
+  delegatedInboxProject: string;
   onTeam: boolean;
   onConnectors: boolean;
   onScheduled: boolean;
@@ -36,8 +40,10 @@ export interface SidebarFooterProps {
   scheduleUnseen: { total: number; error: number; missed: number };
 }
 
-/** 侧栏页脚导航（团队/连接器/定时任务/后台任务/KB/工作流/设置 + 版权行）。 */
+/** 侧栏页脚导航（团队/连接器/代聊/定时任务/后台任务/KB/工作流/设置 + 版权行）。 */
 export function SidebarFooter({
+  onDelegatedInbox,
+  delegatedInboxProject,
   onTeam,
   onConnectors,
   onScheduled,
@@ -155,6 +161,9 @@ export function SidebarFooter({
           <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-yellow-500" title={t("navDots.connectorWarn")} />
         ) : null}
       </Link>
+      {/* 代聊收件箱（feat/delegated-inbox）：Connectors 之下、定时任务之上。
+          跨会话列表的统一入口；委托仍归属原会话。 */}
+      <DelegatedInboxNav active={onDelegatedInbox} project={delegatedInboxProject} />
       {/* 定时任务（scheduled-tasks-design §3.1）：Connectors 之下、KB 之上 */}
       <Link href="/scheduled" className={`nav-item ${onScheduled ? "nav-item-active" : ""}`}>
         <AlarmClock className="h-4 w-4 shrink-0" />

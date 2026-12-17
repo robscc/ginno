@@ -40,7 +40,8 @@
       "hotSwapRunning": "Swapping",
       "hotSwapCancel": "Cancel hot swap (kill build; nothing swapped)",
       "hotSwapCancelConfirm": "Cancel the running hot swap? The build process will be killed (nothing swapped yet).",
-      "hotSwapFailed": "Hot-swap failed"
+      "hotSwapFailed": "Hot-swap failed",
+      "delegatedInbox": "Delegated Chats"
     },
     "navDots": {
       "connectorError": "Connector error",
@@ -48,7 +49,8 @@
       "scheduleError": "You have unseen scheduled-task results",
       "scheduleOff": "Scheduled tasks globally disabled",
       "teamNeeds": "{n} team item(s) need you (waiting on you / done unread)",
-      "scheduleRunning": "{n} schedule run(s) in progress"
+      "scheduleRunning": "{n} schedule run(s) in progress",
+      "delegatedInboxNeeds": "{n} delegated chat(s) need you"
     },
     "view": {
       "time": "Time",

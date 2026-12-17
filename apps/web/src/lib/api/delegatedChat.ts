@@ -348,3 +348,85 @@ export async function submitDelegatedDecision(host: DelegatedHost, current: Dele
   }));
   return checkSnapshot(snapshot, host, current.id);
 }
+
+// --- Cross-session inbox (feat/delegated-inbox) ------------------------------------------
+// GET /delegated-chat/inbox?project_slug= lists every mandate of the project the owner may see,
+// with the owning session on each row. `bucket` is the server's grouping: action | active | done.
+
+export type DelegatedInboxBucket = "action" | "active" | "done";
+/** Why the owner is expected on this row; semantic keys, the frontend owns the copy. */
+export type DelegatedNeedsAction = "decision" | "verify_send" | "confirm_opening" | "review_draft";
+
+export interface DelegatedInboxMessage {
+  author: "peer" | "owner" | "delegate";
+  text: string;
+  at: string | null;
+}
+
+export interface DelegatedInboxItem {
+  id: string;
+  /** The session this mandate belongs to. Every action and the observe window use this, never the open session. */
+  session_id: string;
+  instance_id: string;
+  account_label: string;
+  peer_label: string;
+  goal: string;
+  phase: (typeof delegatedPhases)[number];
+  bucket: DelegatedInboxBucket;
+  needs_action: string[];
+  has_pending_decision: boolean;
+  pending_delivery: { send_key: string; text: string } | null;
+  last_message: DelegatedInboxMessage | null;
+  summary: string | null;
+  created_at: string | null;
+  degraded: boolean;
+}
+
+export interface DelegatedInbox {
+  items: DelegatedInboxItem[];
+  hidden: number;
+}
+
+const inboxBuckets: readonly string[] = ["action", "active", "done"];
+
+function checkInboxItem(item: DelegatedInboxItem) {
+  if (typeof item?.id !== "string" || typeof item.session_id !== "string" || !inboxBuckets.includes(item.bucket)
+    || !delegatedPhases.includes(item.phase) || !Array.isArray(item.needs_action)
+    || typeof item.peer_label !== "string" || typeof item.goal !== "string") {
+    throw new Error("Invalid delegated-chat inbox entry");
+  }
+  return item;
+}
+
+export async function listDelegatedInbox(projectSlug: string, signal?: AbortSignal, bucket?: DelegatedInboxBucket) {
+  const query = new URLSearchParams({ project_slug: projectSlug });
+  if (bucket) query.set("bucket", bucket);
+  let inbox: DelegatedInbox;
+  try {
+    inbox = await jsonStrict<DelegatedInbox>(`${endpoint}/inbox?${query}`, { signal, cache: "no-store" });
+  } catch (error) {
+    // 404 = the project has no data directory yet (fresh install, nothing ever created there):
+    // that is an empty inbox, not a failure. Any other status still throws.
+    if ((error as { ginnoStatus?: number } | null)?.ginnoStatus === 404) return { items: [], hidden: 0 };
+    throw error;
+  }
+  if (!inbox || !Array.isArray(inbox.items)) throw new Error("Invalid delegated-chat inbox");
+  return { items: inbox.items.map(checkInboxItem), hidden: Number(inbox.hidden) || 0 };
+}
+
+/**
+ * Run one owner action on an inbox row against the mandate's own session. Reads the current
+ * snapshot first (the action endpoints want `expected_revision`), then posts the command.
+ * `owner_decide` goes through submitDelegatedDecision, everything else through updateDelegatedChat.
+ */
+export async function actDelegatedInboxRow(projectSlug: string, item: DelegatedInboxItem,
+  command: DelegatedAction | { action: "owner_decide"; decision_id: string; option_id?: string; text?: string }, request_id: string) {
+  const host = { project_slug: projectSlug, session_id: item.session_id };
+  const current = await getDelegatedChat(host, item.id);
+  if (command.action === "owner_decide") {
+    const { decision_id } = command;
+    return submitDelegatedDecision(host, current,
+      command.option_id ? { decision_id, option_id: command.option_id } : { decision_id, text: command.text ?? "" }, request_id);
+  }
+  return updateDelegatedChat(host, current, command as DelegatedAction, request_id);
+}
