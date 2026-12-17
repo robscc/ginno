@@ -419,6 +419,36 @@
       "directInterjectButton": "插话发给 {peer}",
       "chatLog": "对话记录"
     },
+    "reminder": {
+      "title": "无回复提醒",
+      "off": "未开启",
+      "armed": "已开启 · 等待 {interval}",
+      "due": "已提醒 · 等待 {interval} 后仍未回复，请查看收件箱",
+      "fired": "已提醒 · {interval} 的一次性提醒已结束",
+      "hint": "从本委托最近一次发出消息算起，未收到回复时只提醒你一次，不会自动发送催办消息。设置时若已超时，可能立即提醒。",
+      "shared": "所有联系人共用一个提醒，任何一人回复都会结束本次等待。",
+      "amount": "等待时长",
+      "unit": "时间单位",
+      "units": {
+        "days": "天",
+        "hours": "小时",
+        "minutes": "分钟",
+        "seconds": "秒"
+      },
+      "invalid": "请输入正整数，时长须在 1 分钟到 30 天之间。",
+      "saving": "正在保存提醒…",
+      "failed": "未能确认保存结果，请核对当前状态后重试。",
+      "enable": "开启提醒",
+      "adjust": "调整提醒",
+      "again": "再次设置",
+      "cancel": "取消提醒",
+      "interval": {
+        "days": "{count} 天",
+        "hours": "{count} 小时",
+        "minutes": "{count} 分钟",
+        "seconds": "{count} 秒"
+      }
+    },
     "inbox": {
       "title": "代聊",
       "subtitle": "Ginno 替你去聊的每一段对话，跨会话汇总在这里",

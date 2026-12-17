@@ -19,6 +19,7 @@ import { RecipientStatus, VerifyDeliveries } from "./RecipientStatus";
 import { Status } from "./Status";
 import { DelegatedTimeline } from "./DelegatedTimeline";
 import { DraftCard, type Submit } from "./DraftCard";
+import { FollowupControls } from "./FollowupControls";
 import { DelegatedProgress } from "./DelegatedProgress";
 import { DelegatedDecisionCard } from "./DelegatedDecisionCard";
 import { DelegatedBubbleMenu, DelegatedBubbleMenuItem } from "./DelegatedBubbleMenu";
@@ -197,6 +198,7 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
               </div>}
               {date && !Number.isNaN(date.getTime()) && <p className="text-muted">{t("deadline")} · {date.toLocaleString()}</p>}
               <p className="text-muted">{snapshot.account_label} · {snapshot.instance_id}</p>
+              <FollowupControls snapshot={snapshot} client={client} pending={pending} />
               {settings}
               {!ended && <div className={actions}>
                 {snapshot.mode === "full_auto" && <button type="button" className={button} disabled={pending || phase === "unknown"}
