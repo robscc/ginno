@@ -6,10 +6,13 @@
 import type { DelegatedBinding, DelegatedFeedbackPolicy, DelegatedHost, DelegatedMode, DelegatedProfile } from "@/lib/api/delegatedChat";
 
 export const CREATE_DRAFT_PREFIX = "ginno-delegated-create-draft:";
+// Version 1 could persist a new binding with the previous recipient's authority. A v1
+// record cannot prove which recipient the user approved, even if its binding still exists.
+const CREATE_DRAFT_VERSION = 2;
 const CREATE_DRAFT_TTL = 7 * 24 * 3600 * 1000;
 
 export interface CreateDraft {
-  version: 1;
+  version: typeof CREATE_DRAFT_VERSION;
   selected: string;
   goal: string;
   scope: string;
@@ -25,7 +28,7 @@ export interface CreateDraft {
 }
 
 export const EMPTY_DRAFT: CreateDraft = {
-  version: 1, selected: "", goal: "", scope: "", deadline: "", resources: [], path: "", mode: "review",
+  version: CREATE_DRAFT_VERSION, selected: "", goal: "", scope: "", deadline: "", resources: [], path: "", mode: "review",
   enableFeedback: false, feedback: { report: "all", adjust_plan: false, calendar_read: false },
   profile: { name: "", traits: "", samples: "" }, moreOpen: false, savedAt: 0,
 };
@@ -58,7 +61,7 @@ export function readCreateDraft(host: DelegatedHost, storage: Pick<Storage, "get
     const raw = storage?.getItem(createDraftKey(host));
     if (!raw) return emptyDraft();
     const parsed = JSON.parse(raw) as Partial<CreateDraft>;
-    if (parsed?.version !== 1 || typeof parsed.savedAt !== "number" || Date.now() - parsed.savedAt > CREATE_DRAFT_TTL) return emptyDraft();
+    if (parsed?.version !== CREATE_DRAFT_VERSION || typeof parsed.savedAt !== "number" || Date.now() - parsed.savedAt > CREATE_DRAFT_TTL) return emptyDraft();
     return { ...emptyDraft(), ...parsed, resources: Array.isArray(parsed.resources) ? parsed.resources.filter((item) => typeof item === "string") : [],
       feedback: { ...EMPTY_DRAFT.feedback, ...(parsed.feedback ?? {}) }, profile: { ...EMPTY_DRAFT.profile, ...(parsed.profile ?? {}) },
       mode: parsed.mode === "auto" || parsed.mode === "full_auto" ? parsed.mode : "review" };

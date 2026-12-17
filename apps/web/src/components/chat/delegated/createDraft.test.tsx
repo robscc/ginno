@@ -49,10 +49,20 @@ describe("create draft persistence", () => {
     expect(isEmptyDraft({ ...emptyDraft(), mode: "auto" })).toBe(false);
   });
 
+  it("does not restore grants from a v1 draft whose original recipient cannot be verified", () => {
+    storage.setItem(createDraftKey(host), JSON.stringify({
+      ...emptyDraft(), version: 1, selected: '["acct","new-contact"]', savedAt: Date.now(),
+      goal: "old goal", scope: "old scope", resources: ["old-file"], path: "pending", mode: "auto",
+      deadline: "2035-01-01T12:00", profile: { name: "old voice" }, enableFeedback: true,
+      feedback: { report: "all", adjust_plan: true, calendar_read: true },
+    }));
+    expect(readCreateDraft(host)).toEqual(emptyDraft());
+  });
+
   it("ignores corrupted or foreign-version drafts", () => {
     storage.setItem(createDraftKey(host), "{not json");
     expect(readCreateDraft(host, storage)).toEqual(emptyDraft());
-    storage.setItem(createDraftKey(host), JSON.stringify({ ...emptyDraft(), version: 2 }));
+    storage.setItem(createDraftKey(host), JSON.stringify({ ...emptyDraft(), version: 3, goal: "unsupported", savedAt: Date.now() }));
     expect(readCreateDraft(host, storage)).toEqual(emptyDraft());
     storage.setItem(createDraftKey(host), JSON.stringify({ ...emptyDraft(), mode: "bogus", resources: "x" }));
     expect(readCreateDraft(host, storage)).toMatchObject({ mode: "review", resources: [] });
@@ -60,7 +70,7 @@ describe("create draft persistence", () => {
 
   it("falls back to the global localStorage when no storage is passed", () => {
     writeCreateDraft(host, { ...emptyDraft(), goal: "g" });
-    expect(JSON.parse(storage.getItem(createDraftKey(host))!)).toMatchObject({ goal: "g", version: 1 });
+    expect(JSON.parse(storage.getItem(createDraftKey(host))!)).toMatchObject({ goal: "g", version: 2 });
   });
 });
 
