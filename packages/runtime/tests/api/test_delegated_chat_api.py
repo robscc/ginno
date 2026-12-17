@@ -282,8 +282,11 @@ async def test_owner_send_interject_and_decide_relay_exact_input_through_rest(is
         opening = ready["draft"]
         assert (await _action(client, ready, "start", "go", draft_id=opening["id"], text=opening["text"])).status_code == 200
         waiting = await _observed(client, mandate, lambda snap: snap["phase"] == "waiting")
-        taken = (await _action(client, waiting, "take_over", "take")).json()
-        assert taken["phase"] == "taken" and taken["can_owner_send"] is True
+        await _action(client, waiting, "take_over", "take")
+        # The opening message's echo may still be ingesting right after take-over; the channel
+        # reports busy (can_owner_send=false, owner_send -> SEND_IN_PROGRESS) until it settles.
+        taken = await _observed(client, mandate, lambda snap: snap["can_owner_send"] is True and snap["phase"] == "taken")
+        assert taken["pending_decision"] is None
         sent = await _action(client, taken, "owner_send", "as-owner", text="我来回复：周五可以")
         assert sent.status_code == 200, sent.text
         snapshot = sent.json()
