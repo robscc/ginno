@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from ginno_runtime import jsonx as json
@@ -28,6 +28,7 @@ from ... import server_shared as shared
 from ... import vibe_island as _vibe_island
 from ... import workflows as wf_store
 from ...checkpointer import ABANDONED_TURNS, CODE_MODE_TURN_KEY, STOP_HEAL_KEY
+from ...compaction import mid_turn_compacted
 from ...graph import BLOCK_PREFIX
 from ...knowledge import citations as cit
 from ...lang import t
@@ -69,6 +70,7 @@ from ..messages_ui import _tool_args_preview, _tool_content_str, _truncate_for_w
 
 async def _heal_interrupted_turn(
     graph, config: dict, seg_text: str = "", *, parked: bool = False, abandon_code_mode: bool = False,
+    input_state: dict | None = None,
 ) -> bool:
     """Repair checkpoint state after a turn was stopped mid-superstep.
 
@@ -86,7 +88,9 @@ async def _heal_interrupted_turn(
     the repaired checkpoint has next=() and the next invoke starts clean
     (it also clears a parked permission interrupt).
     """
-    session_id = (config.get("configurable") or {}).get("thread_id", "")
+    cfg = config.get("configurable") or {}
+    session_id = cfg.get("thread_id", "")
+    turn_id = cfg.get("turn_id") or ""
     try:
         snap = await graph.aget_state(config)
         msgs = list((getattr(snap, "values", None) or {}).get("messages") or [])
@@ -122,15 +126,26 @@ async def _heal_interrupted_turn(
                         if call.get("name") == "bash":
                             from ...tools.shell_handoff import saved_receipt
 
-                            cfg = config.get("configurable") or {}
-                            receipt = saved_receipt(session_id, cfg.get("_ui_turn_id") or cfg.get("turn_id"), call["id"])
+                            receipt = saved_receipt(session_id, cfg.get("_ui_turn_id") or turn_id, call["id"])
                         heal.append(receipt or ToolMessage(
                             content="(interrupted)", tool_call_id=call["id"], name=call.get("name") or "",
                         ))
                         if run_id := (headers.get(call["id"]) or {}).get("runId"):
                             abandoned_runs.append(run_id)
             break
-        if (seg_text or "").strip() and not (msgs and isinstance(msgs[-1], AIMessage)):
+        # The streamed tool call can beat the first checkpoint containing the
+        # submitted message. Abandoning that run also fences its pending input.
+        # Restore only the actual turn, never context scaffolding or a resume.
+        user_id = cfg.get("_ui_turn_id") or turn_id
+        submitted = next((
+            m for m in (input_state or {}).get("messages") or []
+            if isinstance(m, HumanMessage) and m.id and m.id in (user_id, turn_id)
+        ), None)
+        missing = (submitted is not None and not mid_turn_compacted(session_id)
+                   and not any(getattr(m, "id", None) == submitted.id for m in msgs))
+        if missing:
+            heal.insert(0, submitted)
+        if (seg_text or "").strip() and (missing or not (msgs and isinstance(msgs[-1], AIMessage))):
             # Superstep never committed — persist the streamed partial answer
             # so the next turn's model (and a history reload) can see it.
             agent_id = (config.get("configurable") or {}).get("agent_id") or ""
@@ -146,7 +161,6 @@ async def _heal_interrupted_turn(
             from ...code_mode.runner import abandon_runs
 
             await abandon_runs(graph.checkpointer.project_slug, session_id, abandoned_runs)
-        turn_id = (config.get("configurable") or {}).get("turn_id") or ""
         heal_config = {
             **config,
             "configurable": {
@@ -156,6 +170,8 @@ async def _heal_interrupted_turn(
             },
         }
         update = {"messages": heal, "pending_tool_calls": []}
+        if missing:
+            update["attached_files"] = input_state.get("attached_files") or []
         if snap.values.get("code_mode_batch"):
             update["code_mode_batch"] = None
         mode = heal_config["configurable"].get(CODE_MODE_TURN_KEY)
