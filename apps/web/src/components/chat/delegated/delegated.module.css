@@ -27,6 +27,144 @@
   }
 }
 
+/* ---- Observe window: fixed top bar / progress / chat / composer ------------------ */
+
+/* Two input states. Cool blue outline = private note to Ginno; solid orange = goes to the contact. */
+.guide {
+  --dc-tone: #2563eb;
+  --dc-tone-soft: color-mix(in srgb, #3b82f6 12%, transparent);
+  --dc-tone-line: #3b82f6;
+}
+
+.direct {
+  --dc-tone: #c2410c;
+  --dc-tone-soft: color-mix(in srgb, #f97316 14%, transparent);
+  --dc-tone-line: #f97316;
+}
+
+html.light .direct {
+  --dc-tone: #9a3412;
+}
+
+html:not(.light) .guide {
+  --dc-tone: #93c5fd;
+}
+
+html:not(.light) .direct {
+  --dc-tone: #fdba74;
+}
+
+.composer {
+  border: 1px solid var(--dc-tone-line);
+  background: var(--dc-tone-soft);
+}
+
+.composer.direct {
+  border-width: 2px;
+}
+
+.toneText {
+  color: var(--dc-tone);
+}
+
+.toneIcon {
+  color: var(--dc-tone);
+}
+
+/* Only the direct-send state gets a filled button: it is the one action that leaves the app. */
+.directSend {
+  background: #c2410c;
+  color: #fff;
+}
+
+html:not(.light) .directSend {
+  background: #f97316;
+  color: #1c1917;
+}
+
+.pausedBanner {
+  border: 1px solid rgb(var(--line2));
+  background: rgb(var(--card2));
+}
+
+.statusDot {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 9999px;
+  background: rgb(var(--faint));
+  flex: none;
+}
+
+.statusDot[data-tone="busy"] {
+  background: #8b5cf6;
+}
+
+.statusDot[data-tone="attention"] {
+  background: #f59e0b;
+}
+
+.statusDot[data-tone="paused"] {
+  background: #64748b;
+}
+
+.statusDot[data-tone="ended"] {
+  background: #22c55e;
+}
+
+.scroll {
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scroll-padding-block: 0.75rem;
+}
+
+.unread {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
+}
+
+.bubbleAssistant {
+  border: 1px solid rgb(var(--accent) / 0.3);
+  background: rgb(var(--accent) / 0.12);
+}
+
+.avatar {
+  background: rgb(var(--card2));
+  color: rgb(var(--txt));
+}
+
+.menu {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 10;
+  min-width: 10rem;
+  border: 1px solid rgb(var(--line));
+  background: rgb(var(--card));
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.3);
+}
+
+.decision {
+  border: 1px solid #f59e0b;
+  background: color-mix(in srgb, #f59e0b 10%, transparent);
+}
+
+.decisionHandled {
+  border: 1px solid rgb(var(--line));
+  background: rgb(var(--card2));
+}
+
+.verify {
+  border: 1px solid #ef4444;
+}
+
+/* A message the user sent directly while taken over: neutral, not Ginno's violet. */
+.bubbleOwner {
+  border: 1px solid rgb(var(--txt) / 0.45);
+  background: rgb(var(--txt) / 0.07);
+}
+
 /* 创建表单：主操作吸底，1440×900 / 390×844 首屏无需滚动即可见。 */
 .footerSticky {
   position: sticky;

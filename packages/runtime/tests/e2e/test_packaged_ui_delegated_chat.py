@@ -421,6 +421,12 @@ def test_real_browser_batches_and_replays_delegated_chat(delegated_app, mode):
     expect(replies.nth(0).get_by_text("read_file", exact=True)).to_have_count(0)
     second = replies.nth(1)
     expect(second.get_by_text(FINAL, exact=True)).to_be_visible()
+    # Processing records are collapsed until the user opens "Details".
+    details = second.get_by_role("button", name="Details", exact=True)
+    expect(details).to_have_attribute("aria-expanded", "false")
+    expect(second.get_by_text("read_file", exact=True)).to_have_count(0)
+    details.click()
+    expect(details).to_have_attribute("aria-expanded", "true")
     expect(second.get_by_text("Reply process", exact=True)).to_be_visible()
     expect(second.get_by_text("read_file", exact=True)).to_be_visible()
     second.get_by_text("Tool result", exact=True).click()
@@ -453,6 +459,7 @@ def test_mobile_can_verify_unknown_after_end_without_resending(delegated_app):
     open_delivery = wait_state(app, lambda s: s["phase"] == "unknown", mid)
     [submit] = submits(app)
     assert open_delivery["pending_delivery"]["send_key"] == submit[0]
+    panel.get_by_text("Delegation details and settings", exact=True).click()
     panel.get_by_role("button", name="End delegation").click()
     _, ended = action(app, panel.get_by_role("button", name="Confirm end"), "end")
     assert ended["phase"] == "finished" and ended["pending_delivery"] == open_delivery["pending_delivery"]
@@ -540,7 +547,9 @@ def test_delegated_chat_discovers_recent_and_searches_contacts(delegated_app):
     expect(conversation.get_by_label("Sending mode").locator('option[value="auto"]')).to_have_count(0)
     expect(conversation.get_by_text(approval_hint)).to_be_visible()
     expect(conversation.get_by_text(OPENING, exact=True)).to_be_visible(timeout=12_000)
-    expect(conversation.locator('[data-delegated-bubble="candidate"]').get_by_text("Reply process", exact=True)).to_be_visible()
+    candidate = conversation.locator('[data-delegated-bubble="candidate"]')
+    expect(candidate.get_by_role("button", name="Details", exact=True)).to_be_visible()
+    expect(candidate.get_by_text("Reply process", exact=True)).to_have_count(0)
     assert submits(app) == []
 
 
@@ -574,7 +583,9 @@ def test_session_delegation_quote_and_private_guidance_from_a_separate_window(de
     expect(header.get_by_role("heading", name="An unrelated session")).to_be_visible()
     composer.fill("Keep this other draft")
     expect(independent.get_by_role("heading", name="Chat with 王宁")).to_be_visible()
-    independent.get_by_role("button", name="Quote in owning session").click()
+    # Secondary actions (quote, pin) live behind the message menu.
+    independent.get_by_role("button", name="Message actions").click()
+    independent.get_by_role("menuitem", name="Quote in owning session").click()
     expect(header.get_by_role("heading", name="Existing review conversation")).to_be_visible()
     quotes = page.get_by_role("list", name="Pending delegated quotes")
     expect(quotes.get_by_text(OPENING, exact=True)).to_be_visible()

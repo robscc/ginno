@@ -41,6 +41,8 @@ it("shows a referenced private question and specific waits without presenting an
   const html = render({
     ...snapshot, phase: "unknown", wait_reason: "receipt", question: "是否可以承诺？", draft: null,
     pending_delivery: { send_key: "send-1", text: "请确认评审时间" },
+    pending_decision: { id: "delegate:2", source: "delegate", question: "是否可以承诺？", refs: ["question-ref"], plan: null,
+      proposal: null, recommendation: null, options: [], quotes: [{ event_id: "question-ref", text: "可以周五确认吗？" }] },
     events: [
       { seq: 1, kind: "incoming", text: "可以周五确认吗？", external_id: "question-ref" },
       { seq: 2, kind: "decision", text: "是否可以承诺？", ref_ids: ["question-ref"], turn_id: "turn-2" },
@@ -49,10 +51,84 @@ it("shows a referenced private question and specific waits without presenting an
     ],
   });
   expect(html).toContain("投递状态待核实");
-  expect(html).toMatch(/data-delegated-bubble="candidate"[^>]*>[\s\S]*?请确认评审时间[\s\S]*?处理过程[\s\S]*?投递结果待核实[\s\S]*?等待核对/);
-  expect(html).toContain("本地执行记录（2）");
-  expect(html).toMatch(/<blockquote[^>]*>可以周五确认吗？<\/blockquote>/);
+  expect(html).toMatch(/data-delegated-bubble="candidate"[^>]*>[\s\S]*?请确认评审时间/);
+  // Processing records are never rendered until "详情" is opened.
+  expect(html).not.toContain("data-delegated-process");
+  expect(html).not.toContain("等待核对");
+  expect(html).toMatch(/<details[^>]*data-delegated-local="true">/);
+  expect(html).not.toMatch(/<details[^>]*data-delegated-local="true"[^>]* open/);
+  // The private note is part of the chat flow, not a local execution record.
+  expect(html).toMatch(/data-delegated-bubble="private"[^>]*>[\s\S]*?你私下告诉 Ginno[\s\S]*?请只说时间/);
+  expect(html).toContain("本地执行记录（1）");
+  // The question is a decision card quoting the contact's words.
+  expect(html).toMatch(/data-delegated-decision="delegate:2"[\s\S]*?需要你决定[\s\S]*?是否可以承诺？[\s\S]*?<blockquote[^>]*>可以周五确认吗？<\/blockquote>/);
   expect(html).not.toContain('data-delegated-bubble="assistant"');
+});
+
+it("keeps each Ginno reply's process collapsed and states who sent it and how delivery went", () => {
+  const html = render({ ...snapshot, phase: "waiting", draft: null, events: [
+    { seq: 1, kind: "turn", text: "开始拟稿", turn_id: "t" },
+    { seq: 2, kind: "outgoing", text: "周五 16:00 可以吗？", status: "accepted", turn_id: "t" },
+    { seq: 3, kind: "outgoing", text: "失败了", status: "failed_before_accept", turn_id: "t" },
+  ] });
+  const replies = [...html.matchAll(/data-delegated-bubble="assistant"[^>]*data-delegated-send="([a-z]+)"[\s\S]*?<\/li>/g)];
+  expect(replies.map((match) => match[1])).toEqual(["sent", "failed"]);
+  expect(html).toContain("Ginno 代你发送");
+  expect(html).toContain("已发送");
+  expect(html).toContain("发送失败");
+  expect(html).not.toContain("开始拟稿");
+  expect(html).not.toContain("data-delegated-process");
+
+  // A turn in progress shows only its state line; its steps sit behind "详情".
+  const running = render({ ...snapshot, phase: "running", draft: null, active_turn_id: "t", events: [
+    { seq: 1, kind: "turn", text: "开始拟稿", turn_id: "t" },
+    { seq: 2, kind: "tool", text: '{"tool":"read_file","path":"agenda.txt"}', turn_id: "t" },
+  ] });
+  expect(running).toMatch(/data-delegated-bubble="candidate"[^>]*>[\s\S]*?本地执行中/);
+  expect(running).toMatch(/aria-expanded="false"[^>]*>详情<\/button>/);
+  expect(running).not.toContain("开始拟稿");
+  expect(running).not.toContain("read_file");
+  const waiting = render({ ...snapshot, phase: "waiting", draft: null });
+  expect(waiting).toContain("正在等待对方回复…");
+});
+
+it("separates the private-note composer from the direct-send composer by text, icon and class", () => {
+  const guiding = render({ ...snapshot, phase: "running" });
+  expect(guiding).toMatch(/data-delegated-composer="guide"/);
+  expect(guiding).toContain("🔒 私下告诉 Ginno");
+  expect(guiding).toContain("只对 Ginno 可见，不会发给对方");
+  expect(guiding).toContain("lucide-lock");
+  expect(guiding).not.toContain("lucide-send");
+  expect(guiding).not.toContain("已暂停 Ginno 自动回复");
+  expect(guiding).toMatch(/data-delegated-takeover="take"[^>]*>[\s\S]*?我来接管/);
+
+  const direct = render({ ...snapshot, phase: "taken", draft: null });
+  expect(direct).toMatch(/data-delegated-composer="direct"/);
+  expect(direct).toContain("直接发给 王宁");
+  expect(direct).toContain("这句话会以你的身份真实发送给 王宁");
+  expect(direct).toContain("lucide-send");
+  expect(direct).toContain("lucide-pause");
+  expect(direct).toContain("已暂停 Ginno 自动回复");
+  expect(direct).not.toContain("🔒 私下告诉 Ginno");
+  expect(direct).toMatch(/data-delegated-takeover="resume"/);
+  expect(direct).toMatch(/<form class="[^"]*_direct_/);
+  expect(guiding).toMatch(/<form class="[^"]*_guide_/);
+  const ended = render({ ...snapshot, phase: "finished", draft: null });
+  expect(ended).not.toContain("data-delegated-composer");
+});
+
+it("shows goal progress only when the snapshot carries step data", () => {
+  expect(render(snapshot)).not.toContain("data-delegated-progress");
+  const html = render({ ...snapshot, phase: "running", feedback: {
+    policy: { report: "all", calendar_read: false, adjust_plan: false },
+    facts: [{ key: "time", text: "周五 16:00", status: "confirmed", refs: [] }, { key: "room", text: "竹厅", status: "proposed", refs: [] },
+      { key: "link", text: "会议链接", status: "withdrawn", refs: [] }],
+    latest: null, question: null, final: null, outcome: null, highlights: [], receipts: [], operations: [], pending: false, failed: false,
+  } });
+  expect(html).toMatch(/data-delegated-progress[\s\S]*?目标进度 · 已完成 1\/2/);
+  expect(html).toMatch(/data-delegated-step="done"[^>]*>[\s\S]*?周五 16:00/);
+  expect(html).toMatch(/data-delegated-step="todo"[^>]*>[\s\S]*?竹厅/);
+  expect(html).toMatch(/data-delegated-step="skipped"[^>]*>[\s\S]*?会议链接/);
 });
 
 it.each([
