@@ -26,3 +26,9 @@
     visibility: hidden;
   }
 }
+
+/* 创建表单：主操作吸底，1440×900 / 390×844 首屏无需滚动即可见。 */
+.footerSticky {
+  position: sticky;
+  bottom: 0;
+}
