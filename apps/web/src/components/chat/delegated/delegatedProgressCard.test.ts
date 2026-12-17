@@ -89,16 +89,21 @@ describe("visibility and takeover", () => {
 });
 
 describe("delegatedEventStamp", () => {
-  const now = new Date(2026, 11, 17, 15, 40).getTime();
+  const zone = "Asia/Shanghai";
+  const now = Date.parse("2026-12-17T15:40:00+08:00");
   const event = (at?: string | null): DelegatedEvent => ({ seq: 7, kind: "incoming", text: "x", at });
-  it("shows HH:mm today, month and day earlier, and the sequence number when there is no clock", () => {
-    expect(delegatedEventStamp(event("2026-12-17T09:05:00+08:00"), now, "en-US")).toBe("09:05");
-    expect(delegatedEventStamp(event("2026-12-17T09:05:00+08:00"), now, "zh-CN")).toBe("09:05");
-    expect(delegatedEventStamp(event("2026-12-01T23:59:00+08:00"), now, "en-US")).toBe("Dec 1");
-    expect(delegatedEventStamp(event("2026-12-01T23:59:00+08:00"), now, "zh-CN")).toBe("12月1日");
-    expect(delegatedEventStamp(event(null), now, "en-US")).toBe("#7");
-    expect(delegatedEventStamp(event(undefined), now, "en-US")).toBe("#7");
-    expect(delegatedEventStamp(event("not a date"), now, "en-US")).toBe("#7");
+  const stamp = (at?: string | null, locale = "en-US") => delegatedEventStamp(event(at), now, locale, zone);
+  it("shows HH:mm today, month and day earlier, and the sequence number when there is no clock — whatever the machine's zone", () => {
+    expect(stamp("2026-12-17T09:05:00+08:00")).toBe("09:05");
+    expect(stamp("2026-12-17T09:05:00+08:00", "zh-CN")).toBe("09:05");
+    expect(stamp("2026-12-01T23:59:00+08:00", "en-US")).toBe("Dec 1");
+    expect(stamp("2026-12-01T23:59:00+08:00", "zh-CN")).toBe("12月1日");
+    // 23:30 in Shanghai is already "tomorrow" in UTC: "today" follows the display zone, not the machine's.
+    expect(stamp("2026-12-17T23:30:00+08:00")).toBe("23:30");
+    expect(stamp("2026-12-16T23:30:00+08:00", "en-US")).toBe("Dec 16");
+    expect(stamp(null)).toBe("#7");
+    expect(stamp(undefined)).toBe("#7");
+    expect(stamp("not a date")).toBe("#7");
   });
   it("parses the ISO field the same way the send-state code does", () => {
     expect(delegatedEventTime(event("2026-12-17T01:05:00Z"))).toBe(Date.parse("2026-12-17T01:05:00Z"));

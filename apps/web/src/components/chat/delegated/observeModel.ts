@@ -117,15 +117,15 @@ export function delegatedEventTime(event: DelegatedEvent): number | undefined {
 
 /** Text under a bubble's sender: HH:mm for today, month and day for anything older, `#seq`
  *  when the record has no clock (older ledgers). One function for both the detached
- *  window and the embedded panel — the timeline is shared. */
-export function delegatedEventStamp(event: DelegatedEvent, now = Date.now(), locale = "en-US"): string {
+ *  window and the embedded panel — the timeline is shared. "Today" is decided in `timeZone`
+ *  (the app's display zone) so the result does not depend on the machine's zone. */
+export function delegatedEventStamp(event: DelegatedEvent, now = Date.now(), locale = "en-US", timeZone?: string): string {
   const time = delegatedEventTime(event);
   if (time === undefined) return `#${event.seq}`;
   const date = new Date(time);
-  const today = new Date(now);
-  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth()
-    && date.getDate() === today.getDate();
-  return new Intl.DateTimeFormat(locale, sameDay
-    ? { hour: "2-digit", minute: "2-digit", hour12: false }
-    : { month: "short", day: "numeric" }).format(date);
+  const day = (value: Date) => new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" }).format(value);
+  const sameDay = day(date) === day(new Date(now));
+  const options: Intl.DateTimeFormatOptions = sameDay
+    ? { hour: "2-digit", minute: "2-digit", hour12: false } : { month: "short", day: "numeric" };
+  return new Intl.DateTimeFormat(locale, { ...options, ...(timeZone ? { timeZone } : {}) }).format(date);
 }
