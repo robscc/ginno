@@ -16,6 +16,7 @@ import {
   type CreateDelegatedChat, type DelegatedBinding, type DelegatedBindingConflict, type DelegatedContact,
   type DelegatedHost, type DelegatedMode, type DelegatedProfile,
 } from "@/lib/api/delegatedChat";
+import { ContactTone } from "./ContactTone";
 import { styles } from "./formStyles";
 import { bindingKey, clearCreateDraft, selectRecipient, modeBoundary, modeHelpKey, modeLabelKey, readCreateDraft, writeCreateDraft, type CreateDraft } from "./createDraft";
 import type { DelegatedSessionState } from "./sessionState";
@@ -378,7 +379,8 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
       <SendingModeField mode={sendingMode} requiresConfirmation={requiresConfirmation} supportsFullAuto={supportsFullAuto} scope={scope}
         disabled={pending} showRecommended onChange={(next) => update({ mode: next })} />
       {fullAuto && <p className="text-xs text-muted">{t("automaticHelp")}</p>}
-      <VoicePreset profile={profile} onChange={(next) => update({ profile: next })} label={t("voice")} />
+      <VoicePreset profile={profile} onChange={(next) => update({ profile: next })} label={t("toneThisTime")} />
+      {binding && !verifying && <ContactTone binding={binding} />}
       {error && <p role="alert" className="text-sm text-red">{error}</p>}
       {!conflict && <div className={styles.footer}>
         <button type="submit" className={styles.primary} disabled={!canSubmit} data-testid="create-submit">
