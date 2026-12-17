@@ -106,6 +106,10 @@ export interface DelegatedEvent {
   status?: string;
   evidence?: string[];
   source_message_id?: string;
+  /** "owner" on outgoing messages the user sent directly while taken over. */
+  author?: string;
+  decision_id?: string;
+  option_id?: string | null;
 }
 
 export const delegatedPhases = [
@@ -136,6 +140,10 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   can_authorize_automatic?: boolean;
   automatic_authorized?: boolean;
   feedback?: DelegatedFeedback | null;
+  /** True only while taken over, channel synced and nothing in flight (feat/delegated-actions). */
+  can_owner_send?: boolean;
+  /** Structured question awaiting the owner; null once answered from any surface. */
+  pending_decision?: DelegatedPendingDecision | null;
 }
 
 export interface CreateDelegatedChat {
@@ -278,4 +286,65 @@ export async function trialDelegatedChat(host: DelegatedHost, current: Delegated
   }));
   if (typeof result.text !== "string") throw new Error("Invalid delegated-chat trial");
   return result.text;
+}
+
+// --- Observe-window actions (feat/delegated-observe-ux) -------------------------------
+// The calls below are the only places the observe window talks to the backend for
+// "send as me", "interject once" and "answer a decision card". Contract: backend
+// branch feat/delegated-actions (POST /delegated-chat/{id}/actions).
+
+/** Message sent as the user while the delegation is taken over. */
+export type DelegatedOwnerSend =
+  | { action: "owner_send"; text: string }
+  /** Same send, then Ginno resumes automatically once delivery is confirmed. */
+  | { action: "owner_interject"; text: string };
+
+/** A choice made on the pending decision card. `option_id` or `text`, never both. */
+export interface DelegatedDecisionChoice {
+  decision_id: string;
+  option_id?: string;
+  text?: string;
+}
+
+export interface DelegatedDecisionOption { id: string; label: string; consequence: string }
+
+/** `snapshot.pending_decision` — the one question awaiting the owner, from either surface. */
+export interface DelegatedPendingDecision {
+  id: string;
+  source: "delegate" | "session";
+  question: string;
+  refs: string[];
+  plan?: string | null;
+  proposal?: string | null;
+  recommendation?: string | null;
+  options: DelegatedDecisionOption[];
+  quotes: { event_id: string; text: string }[];
+}
+
+/** Refusal body of owner_send / owner_interject: {code, message}. */
+export type DelegatedSendRefusal = "NOT_TAKEN_OVER" | "SEND_IN_PROGRESS" | "CHANNEL_NOT_READY";
+
+export function delegatedSendRefusal(error: unknown): DelegatedSendRefusal | undefined {
+  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return code === "NOT_TAKEN_OVER" || code === "SEND_IN_PROGRESS" || code === "CHANNEL_NOT_READY" ? code : undefined;
+}
+
+export async function sendDelegatedOwnerMessage(host: DelegatedHost, current: DelegatedSnapshot, command: DelegatedOwnerSend,
+  request_id: string) {
+  checkSnapshot(current, host);
+  const snapshot = await jsonStrict<DelegatedSnapshot>(actionUrl(current.id), post({
+    ...command, ...host, request_id, expected_revision: current.revision,
+  }));
+  return checkSnapshot(snapshot, host, current.id);
+}
+
+export async function submitDelegatedDecision(host: DelegatedHost, current: DelegatedSnapshot,
+  choice: DelegatedDecisionChoice, request_id: string) {
+  checkSnapshot(current, host);
+  if (Boolean(choice.option_id) === Boolean(choice.text)) throw new Error("owner_decide requires either option_id or text");
+  const body = choice.option_id ? { option_id: choice.option_id } : { text: choice.text };
+  const snapshot = await jsonStrict<DelegatedSnapshot>(actionUrl(current.id), post({
+    action: "owner_decide", decision_id: choice.decision_id, ...body, ...host, request_id, expected_revision: current.revision,
+  }));
+  return checkSnapshot(snapshot, host, current.id);
 }
