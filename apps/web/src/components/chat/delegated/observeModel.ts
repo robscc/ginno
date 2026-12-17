@@ -83,12 +83,23 @@ export function delegatedDecisionView(snapshot: DelegatedSnapshot): DelegatedPen
   return pending && typeof pending.id === "string" && typeof pending.question === "string" ? pending : undefined;
 }
 
-export interface DelegatedHandledDecision { seq: number; decisionId: string | null; choice: string }
+export interface DelegatedHandledDecision {
+  seq: number;
+  decisionId: string | null;
+  /** The option's label when an option was chosen, otherwise the owner's own words; may be empty. */
+  choice: string;
+  optionId: string | null;
+  /** "panel" = listening window, "session" = owning session. */
+  surface: string | null;
+}
 
-/** Decisions already answered (from this window or the owning session), in order. */
+/** Decisions already answered (from this window or the owning session), in order. The record
+ *  outlives `pending_decision`, so both surfaces can keep showing what was decided and where. */
 export function delegatedHandledDecisions(snapshot: DelegatedSnapshot): DelegatedHandledDecision[] {
   return snapshot.events.filter((event) => event.kind === "owner_decision").map((event) => ({
     seq: event.seq, decisionId: typeof event.decision_id === "string" ? event.decision_id : null, choice: event.text,
+    optionId: typeof event.option_id === "string" ? event.option_id : null,
+    surface: typeof event.surface === "string" ? event.surface : null,
   }));
 }
 
@@ -102,4 +113,19 @@ export function delegatedEventTime(event: DelegatedEvent): number | undefined {
     return Number.isNaN(parsed) ? undefined : parsed;
   }
   return undefined;
+}
+
+/** Text under a bubble's sender: HH:mm for today, month and day for anything older, `#seq`
+ *  when the record has no clock (older ledgers). One function for both the detached
+ *  window and the embedded panel — the timeline is shared. "Today" is decided in `timeZone`
+ *  (the app's display zone) so the result does not depend on the machine's zone. */
+export function delegatedEventStamp(event: DelegatedEvent, now = Date.now(), locale = "en-US", timeZone?: string): string {
+  const time = delegatedEventTime(event);
+  if (time === undefined) return `#${event.seq}`;
+  const date = new Date(time);
+  const day = (value: Date) => new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" }).format(value);
+  const sameDay = day(date) === day(new Date(now));
+  const options: Intl.DateTimeFormatOptions = sameDay
+    ? { hour: "2-digit", minute: "2-digit", hour12: false } : { month: "short", day: "numeric" };
+  return new Intl.DateTimeFormat(locale, { ...options, ...(timeZone ? { timeZone } : {}) }).format(date);
 }

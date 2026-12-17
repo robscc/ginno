@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { Bot, Lock, Send, User, UserRound } from "lucide-react";
 import type { DelegatedEvent, DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
 import { parseDelegatedTool, projectDelegatedTimeline } from "./timeline";
-import { delegatedChatRows, delegatedEventTime, delegatedSendState } from "./observeModel";
+import { delegatedChatRows, delegatedEventStamp, delegatedSendState } from "./observeModel";
 import { DelegatedBubbleMenu, DelegatedBubbleMenuItem } from "./DelegatedBubbleMenu";
 import { DelegatedDecisionHandled } from "./DelegatedDecisionCard";
 import styles from "./delegated.module.css";
@@ -66,8 +66,11 @@ export function Process({ events, byRef, showEmpty = false }: {
 }
 
 function Stamp({ event }: { event: DelegatedEvent }) {
-  const time = delegatedEventTime(event);
-  return <span className="font-normal text-faint">{time ? new Date(time).toLocaleTimeString() : `#${event.seq}`}</span>;
+  const locale = useLocale();
+  // The intl provider is pinned to UTC for deterministic prerender; chat stamps are local
+  // times, so they are formatted in the browser's zone (same rule as TasksOverviewPanel).
+  const stamp = delegatedEventStamp(event, Date.now(), locale);
+  return <span className="font-normal text-faint" data-delegated-stamp={stamp.startsWith("#") ? "seq" : /^\d{1,2}:\d{2}$/.test(stamp) ? "time" : "date"}>{stamp}</span>;
 }
 
 function BubbleMenu({ snapshot, seq, onQuote, onPin, pinLabel, pinDisabled }: {

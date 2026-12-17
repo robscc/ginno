@@ -80,6 +80,7 @@ import { useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
 import { DistillMenu, type DistillKind } from "./DistillMenu";
 import { DelegatedFeedbackCards } from "./delegated/DelegatedFeedback";
+import { DelegatedProgressCards } from "./delegated/DelegatedProgressCard";
 import { DelegatedGuideDialog, type SessionGuidance } from "./delegated/DelegatedGuideDialog";
 import { DelegatedQuoteChips } from "./delegated/DelegatedQuoteChips";
 import type { useDelegatedWorkspace } from "./delegated/useDelegatedWorkspace";
@@ -1175,6 +1176,9 @@ export function ChatStream({
 
           {delegatedClient && delegated && <DelegatedFeedbackCards snapshots={delegated.surface.state.mandates}
             client={delegatedClient} pending={delegated.surface.state.pending} error={Boolean(delegated.surface.state.error)} />}
+
+          {delegatedClient && delegated && <DelegatedProgressCards snapshots={delegated.surface.state.mandates}
+            client={delegatedClient} pending={delegated.surface.state.pending} />}
 
           {appActivity && (
             <p role="status" className="my-2 flex items-center justify-center gap-1.5 text-xs text-muted">

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { DelegatedEvent, DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { delegatedChatRows, delegatedDecisionView, delegatedHandledDecisions, delegatedProgress, delegatedSendState } from "./observeModel";
@@ -70,14 +71,24 @@ describe("pending and handled decisions", () => {
   });
   it("lists answered decisions from the timeline in order, whatever surface answered them", () => {
     const events: DelegatedEvent[] = [
-      { seq: 3, kind: "owner_decision", text: "同意改到周六", author: "owner", decision_id: "delegate:2", option_id: "sat" },
-      { seq: 4, kind: "owner_decision", text: "其他方案", author: "owner", decision_id: "session:9", option_id: null },
+      { seq: 3, kind: "owner_decision", text: "同意改到周六", author: "owner", decision_id: "delegate:2", option_id: "sat", surface: "panel" },
+      { seq: 4, kind: "owner_decision", text: "其他方案", author: "owner", decision_id: "session:9", option_id: null, surface: "session" },
     ];
     expect(delegatedHandledDecisions({ ...base, events })).toEqual([
-      { seq: 3, decisionId: "delegate:2", choice: "同意改到周六" }, { seq: 4, decisionId: "session:9", choice: "其他方案" }]);
+      { seq: 3, decisionId: "delegate:2", choice: "同意改到周六", optionId: "sat", surface: "panel" },
+      { seq: 4, decisionId: "session:9", choice: "其他方案", optionId: null, surface: "session" }]);
     const { rows, local } = delegatedChatRows([], [{ seq: 6, kind: "turn", text: "step" }], new Map(),
       [...events, { seq: 5, kind: "owner_resume", text: "继续" }, { seq: 6, kind: "turn", text: "step" }]);
     expect(rows.map((row) => [row.kind, row.event.seq])).toEqual([["handled", 3], ["handled", 4], ["notice", 5]]);
     expect(local.map((event) => event.seq)).toEqual([6]);
   });
+});
+
+// Same pin as TasksOverviewPanel.test.tsx: the intl provider is fixed to UTC for deterministic
+// prerender, so a chat stamp must NOT be formatted with useTimeZone() (it would be 8h off for a
+// CST user). Local times are formatted in the browser's zone instead.
+it("formats chat stamps in the browser zone, not the provider's UTC", () => {
+  const src = readFileSync(new URL("./DelegatedTimeline.tsx", import.meta.url), "utf8");
+  expect(src).not.toContain("useTimeZone");
+  expect(src).toMatch(/delegatedEventStamp\(event, Date\.now\(\), locale\)/);
 });

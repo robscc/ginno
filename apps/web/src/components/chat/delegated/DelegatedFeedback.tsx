@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
+import { CheckCircle2 } from "lucide-react";
 import type { DelegatedSnapshot, DelegatedOperation, DelegatedFeedbackCommand } from "@/lib/api/delegatedChat";
 import { delegatedSource, openDelegatedLink } from "@/lib/delegatedReferences";
+import { delegatedHandledDecisions } from "./observeModel";
 import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
 import { DelegatedPrepareCard } from "./DelegatedPrepareCard";
 
@@ -30,6 +32,29 @@ function Evidence({ snapshot, refs }: { snapshot: DelegatedSnapshot; refs: strin
       receipt?.scrollIntoView({ block: "nearest" });
     }}>{t("operationSource", { number: index + 1 })}</button>)}
   </span> : null;
+}
+
+/** Questions the owner already settled, on either surface. Rendered from the mandate's
+ *  `owner_decision` records so the card does not vanish the moment `pending_decision` clears. */
+export function DelegatedHandledDecisions({ snapshot }: { snapshot: DelegatedSnapshot }) {
+  const t = useTranslations("delegatedChat.feedback");
+  const translate = t as (key: string) => string;
+  const handled = delegatedHandledDecisions(snapshot);
+  if (!handled.length) return null;
+  return <ul className="grid gap-2" data-delegated-decisions-handled>
+    {handled.map((item) => {
+      const where = item.surface === "panel" || item.surface === "session" ? `decisionHandledIn.${item.surface}` : "decisionHandledElsewhere";
+      return <li key={item.seq} data-delegated-decision-handled data-delegated-decision-id={item.decisionId ?? undefined}
+        data-delegated-handled-surface={item.surface ?? undefined} className="grid gap-0.5 rounded-lg border border-line bg-card2 p-2">
+        <p className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-txt">
+          <CheckCircle2 aria-hidden className="size-3.5 text-green" /><span>{t("decisionHandled")}</span>
+          <span className="font-normal text-muted">· {translate(where)}</span>
+        </p>
+        <p className={`${plain} text-sm text-txt`}>{item.choice.trim()
+          ? item.choice : t("decisionOptionChosen", { option: item.optionId ?? "" })}</p>
+      </li>;
+    })}
+  </ul>;
 }
 
 function Decision({ snapshot, disabled, send }: { snapshot: DelegatedSnapshot; disabled: boolean; send: Send }) {
@@ -76,7 +101,9 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
   const t = useTranslations("delegatedChat.feedback");
   const visible = snapshots.filter((snapshot) => {
     const report = snapshot.feedback;
-    return delegatedFinalReport(snapshot) || report && (report.question || report.highlights.length
+    // A settled question keeps its card: the handled record is shown instead of the form.
+    return delegatedHandledDecisions(snapshot).length > 0 || delegatedFinalReport(snapshot)
+      || report && (report.question || report.highlights.length
       || report.failed || report.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown")
       || report.policy.report === "all" && (report.facts.length || report.operations.length || report.receipts?.length));
   });
@@ -116,6 +143,7 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
           </li>)}
         </ul>}
         {report?.question && <Decision key={report.question.id} snapshot={snapshot} disabled={pending} send={send} />}
+        <DelegatedHandledDecisions snapshot={snapshot} />
         {needsDecision.length > 0 && <ul className="grid gap-2">
           {needsDecision.map((op) => <Operation key={op.id} op={op} mandateId={snapshot.id} disabled={pending} send={send} />)}
         </ul>}
