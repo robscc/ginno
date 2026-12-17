@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Lock, Pause, Send, UserRound } from "lucide-react";
 import {
@@ -10,6 +10,7 @@ import {
 import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
 import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
 import { delegatedDecisionView } from "./observeModel";
+import { ownerSendRequestId, type OwnerSendAttempt } from "./ownerSendRequest";
 import { useFollowScroll } from "./followScroll";
 import { Status } from "./Status";
 import { DelegatedTimeline } from "./DelegatedTimeline";
@@ -59,6 +60,7 @@ function Composer({ snapshot, client, pending, canGuide }: {
   const [busy, setBusy] = useState<"owner_send" | "owner_interject" | null>(null);
   const [error, setError] = useState("");
   const [sent, setSent] = useState("");
+  const attempt = useRef<OwnerSendAttempt | null>(null);
   const taken = snapshot.phase === "taken";
   const tone = taken ? styles.direct : styles.guide;
   const peer = snapshot.peer_label;
@@ -76,8 +78,11 @@ function Composer({ snapshot, client, pending, canGuide }: {
     const body = text.trim();
     if (!body || locked) return;
     setBusy(command); setError(""); setSent("");
+    // Same words retried -> same request id, so the server's idempotency check stops a double send.
+    const request_id = ownerSendRequestId(command, body, attempt.current);
+    attempt.current = { command, text: body, id: request_id };
     try {
-      await sendDelegatedOwnerMessage(client.host, snapshot, { action: command, text: body }, crypto.randomUUID());
+      await sendDelegatedOwnerMessage(client.host, snapshot, { action: command, text: body }, request_id);
       setText(""); setSent(body);
       await client.refresh(undefined, snapshot.id);
     } catch (failure) {
