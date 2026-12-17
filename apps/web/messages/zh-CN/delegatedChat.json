@@ -198,7 +198,14 @@
         "prioritize_item": "提前计划项",
         "change_item": "调整计划项目标",
         "stop_task": "停止后台任务"
-      }
+      },
+      "decisionHandled": "已处理",
+      "decisionHandledIn": {
+        "panel": "在旁听窗处理",
+        "session": "在原会话处理"
+      },
+      "decisionHandledElsewhere": "在其它入口处理",
+      "decisionOptionChosen": "已选择一个选项（{option}）"
     },
     "mode": "发送方式",
     "review": "帮我拟稿",
@@ -383,6 +390,56 @@
       "directInterjectHint": "以你的身份发出这一句，投递成功后 Ginno 接着代聊。",
       "directInterjectButton": "插话发给 {peer}",
       "chatLog": "对话记录"
+    },
+    "card": {
+      "title": "代聊 · {peer}",
+      "stepsLabel": "进展",
+      "stepOther": "进行中",
+      "steps": {
+        "open": {
+          "done": "已发出第一条消息",
+          "todo": "正在发出第一条消息",
+          "blocked": "第一条消息暂缓发出"
+        },
+        "peer_reply": {
+          "done": "对方已回复",
+          "todo": "等待对方回复",
+          "blocked": "等待对方回复"
+        },
+        "decision": {
+          "done": "你已决定",
+          "todo": "等你决定",
+          "blocked": "等你决定"
+        },
+        "finish": {
+          "done": "已完成并回报",
+          "todo": "代聊进行中，结束后回报",
+          "blocked": "代聊已暂停"
+        }
+      },
+      "state": {
+        "done": "已完成",
+        "todo": "待办",
+        "blocked": "受阻"
+      },
+      "latest": "最近一句：",
+      "observe": "旁听",
+      "guide": "补充要求",
+      "takeOver": "接管",
+      "resume": "恢复代聊",
+      "sendGuide": "私下发给 Ginno",
+      "guideHint": "只对 Ginno 可见，不会发给对方，代聊不中断。",
+      "guideSent": "已私下告诉 Ginno，代聊继续。",
+      "guideFailed": "没能发出，请重试。",
+      "alert": {
+        "decision": "需要你做决定",
+        "error": "出现异常",
+        "error_delivery": "有一条消息是否送达需要你核实",
+        "error_expired": "已到截止时间，代聊结束",
+        "error_phase": "代聊出错了",
+        "error_unknown": "代聊状态未知，请检查后恢复",
+        "closed": "已结案"
+      }
     }
   }
 }

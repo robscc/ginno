@@ -83,12 +83,23 @@ export function delegatedDecisionView(snapshot: DelegatedSnapshot): DelegatedPen
   return pending && typeof pending.id === "string" && typeof pending.question === "string" ? pending : undefined;
 }
 
-export interface DelegatedHandledDecision { seq: number; decisionId: string | null; choice: string }
+export interface DelegatedHandledDecision {
+  seq: number;
+  decisionId: string | null;
+  /** The option's label when an option was chosen, otherwise the owner's own words; may be empty. */
+  choice: string;
+  optionId: string | null;
+  /** "panel" = listening window, "session" = owning session. */
+  surface: string | null;
+}
 
-/** Decisions already answered (from this window or the owning session), in order. */
+/** Decisions already answered (from this window or the owning session), in order. The record
+ *  outlives `pending_decision`, so both surfaces can keep showing what was decided and where. */
 export function delegatedHandledDecisions(snapshot: DelegatedSnapshot): DelegatedHandledDecision[] {
   return snapshot.events.filter((event) => event.kind === "owner_decision").map((event) => ({
     seq: event.seq, decisionId: typeof event.decision_id === "string" ? event.decision_id : null, choice: event.text,
+    optionId: typeof event.option_id === "string" ? event.option_id : null,
+    surface: typeof event.surface === "string" ? event.surface : null,
   }));
 }
 
@@ -102,4 +113,19 @@ export function delegatedEventTime(event: DelegatedEvent): number | undefined {
     return Number.isNaN(parsed) ? undefined : parsed;
   }
   return undefined;
+}
+
+/** Text under a bubble's sender: HH:mm for today, month and day for anything older, `#seq`
+ *  when the record has no clock (older ledgers). One function for both the detached
+ *  window and the embedded panel — the timeline is shared. */
+export function delegatedEventStamp(event: DelegatedEvent, now = Date.now(), locale = "en-US"): string {
+  const time = delegatedEventTime(event);
+  if (time === undefined) return `#${event.seq}`;
+  const date = new Date(time);
+  const today = new Date(now);
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth()
+    && date.getDate() === today.getDate();
+  return new Intl.DateTimeFormat(locale, sameDay
+    ? { hour: "2-digit", minute: "2-digit", hour12: false }
+    : { month: "short", day: "numeric" }).format(date);
 }

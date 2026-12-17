@@ -110,6 +110,26 @@ export interface DelegatedEvent {
   author?: string;
   decision_id?: string;
   option_id?: string | null;
+  /** ISO 8601 time of the record (feat/delegated-inbox-api); null on records written before it existed. */
+  at?: string | null;
+  /** owner_decision only: which surface settled the question — "panel" (listening window) or "session" (owning session). */
+  surface?: string;
+}
+
+/** One line of the delegation's step list. `key` is the semantic key ("open" | "peer_reply" |
+ *  "decision" | "finish") and the web app supplies the wording; `blocked` = cannot advance until
+ *  the owner resolves something (paused, error, delivery to verify, ended). */
+export interface DelegatedProgressStep {
+  key: string;
+  state: "done" | "todo" | "blocked";
+}
+
+/** Read-only progress the backend derives for the original session's progress card
+ *  (feat/delegated-inbox-api). Optional: older backends omit it and the card shows no steps. */
+export interface DelegatedProgress {
+  steps: DelegatedProgressStep[];
+  /** Text of the last message sent by the user or on the user's behalf; null before the first one. */
+  latest_reply: string | null;
 }
 
 export const delegatedPhases = [
@@ -144,6 +164,9 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   can_owner_send?: boolean;
   /** Structured question awaiting the owner; null once answered from any surface. */
   pending_decision?: DelegatedPendingDecision | null;
+  progress?: DelegatedProgress | null;
+  /** ISO 8601 creation time; null on mandates created before the field existed. */
+  created_at?: string | null;
 }
 
 export interface CreateDelegatedChat {

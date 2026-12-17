@@ -198,7 +198,14 @@
         "prioritize_item": "Prioritize plan item",
         "change_item": "Update plan item objective",
         "stop_task": "Stop background task"
-      }
+      },
+      "decisionHandled": "Handled",
+      "decisionHandledIn": {
+        "panel": "handled in the listening window",
+        "session": "handled in this session"
+      },
+      "decisionHandledElsewhere": "handled elsewhere",
+      "decisionOptionChosen": "An option was chosen ({option})"
     },
     "mode": "Sending mode",
     "review": "Draft for me",
@@ -383,6 +390,56 @@
       "directInterjectHint": "Sends this one message as you, then hands the chat back to Ginno.",
       "directInterjectButton": "Interject to {peer}",
       "chatLog": "Conversation"
+    },
+    "card": {
+      "title": "Delegated chat · {peer}",
+      "stepsLabel": "Steps",
+      "stepOther": "In progress",
+      "steps": {
+        "open": {
+          "done": "First message sent",
+          "todo": "Sending the first message",
+          "blocked": "The first message is on hold"
+        },
+        "peer_reply": {
+          "done": "The contact has replied",
+          "todo": "Waiting for the contact to reply",
+          "blocked": "Waiting for the contact to reply"
+        },
+        "decision": {
+          "done": "You have decided",
+          "todo": "Waiting for your decision",
+          "blocked": "Waiting for your decision"
+        },
+        "finish": {
+          "done": "Finished and reported back",
+          "todo": "Still running — will report back",
+          "blocked": "Paused for now"
+        }
+      },
+      "state": {
+        "done": "done",
+        "todo": "to do",
+        "blocked": "blocked"
+      },
+      "latest": "Latest:",
+      "observe": "Listen in",
+      "guide": "Add a note",
+      "takeOver": "Take over",
+      "resume": "Resume",
+      "sendGuide": "Send to Ginno privately",
+      "guideHint": "Only Ginno sees this. Nothing is sent to the contact, and the chat goes on.",
+      "guideSent": "Sent to Ginno privately. The delegated chat keeps running.",
+      "guideFailed": "The note could not be sent. Try again.",
+      "alert": {
+        "decision": "Needs your decision",
+        "error": "Something needs your attention",
+        "error_delivery": "Could not confirm a message was delivered. Please verify it.",
+        "error_expired": "The deadline passed. The delegated chat has ended.",
+        "error_phase": "The delegated chat stopped with an error",
+        "error_unknown": "The delegated chat is in an unknown state. Check and resume.",
+        "closed": "Finished"
+      }
     }
   }
 }
