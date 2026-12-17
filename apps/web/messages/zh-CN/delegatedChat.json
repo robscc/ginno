@@ -383,6 +383,46 @@
       "directInterjectHint": "以你的身份发出这一句，投递成功后 Ginno 接着代聊。",
       "directInterjectButton": "插话发给 {peer}",
       "chatLog": "对话记录"
+    },
+    "inbox": {
+      "title": "代聊",
+      "subtitle": "Ginno 替你去聊的每一段对话，跨会话汇总在这里",
+      "group": {
+        "action": "需要我处理",
+        "active": "正在进行",
+        "done": "已完成"
+      },
+      "groupEmpty": "这里暂时没有",
+      "reason": {
+        "decision": "有待决事项",
+        "verify_send": "发送待核实",
+        "confirm_opening": "等待确认首句",
+        "review_draft": "草稿待你审批"
+      },
+      "finished": "已结案",
+      "finishedWithSummary": "已结案 · 有总结待查看",
+      "author": {
+        "peer": "对方",
+        "owner": "你",
+        "delegate": "Ginno"
+      },
+      "time": {
+        "now": "刚刚",
+        "minutes": "{n} 分钟前",
+        "hours": "{n} 小时前",
+        "days": "{n} 天前"
+      },
+      "openSession": "打开这段代聊归属的会话",
+      "observe": "打开旁听",
+      "decide": "处理决策",
+      "decisionGone": "这个问题已经处理过了。",
+      "takeOver": "接管",
+      "cancel": "取消",
+      "observeFailed": "旁听窗没能打开。",
+      "loadFailed": "收件箱加载失败。",
+      "loading": "加载中…",
+      "empty": "还没有代聊",
+      "emptyHint": "在任意会话里用一句话告诉 Ginno 去和谁聊、要达成什么，它就会替你开一段代聊。"
     }
   }
 }
