@@ -439,6 +439,11 @@ class DelegatedChatService:
             entry.update(phase=snapshot["phase"], pending_delivery=snapshot["pending_delivery"],
                          has_pending_decision=snapshot["pending_decision"] is not None)
             entry["needs_action"] = _needs_action(state, snapshot)
+            if snapshot.get("contacts"):
+                entry["contacts"] = [{k: row[k] for k in ("binding_ref", "peer_label", "account_label", "delivery_status")}
+                                     for row in snapshot["contacts"]]
+                if snapshot.get("active_recipient_ref"):
+                    entry["active_recipient_ref"] = snapshot["active_recipient_ref"]
             last = next((event for event in reversed(snapshot["events"])
                          if event["kind"] in ("incoming", "outgoing", "self")), None)
             if last is not None:
@@ -446,7 +451,11 @@ class DelegatedChatService:
                 if author is None:
                     author = "owner" if last.get("author") == "owner" else "delegate"
                 entry["last_message"] = {"author": author, "text": last["text"], "at": last.get("at")}
-        if state["terminal"]:
+                if last.get("contact") is not None:
+                    entry["last_message"]["contact"] = last["contact"]
+        if entry.get("contacts") and "verify_send" in entry["needs_action"]:
+            entry["bucket"] = "action"
+        elif state["terminal"]:
             entry["bucket"] = "done"
         elif entry["needs_action"]:
             entry["bucket"] = "action"
@@ -492,21 +501,10 @@ class DelegatedChatService:
         snapshot["created_at"] = _iso(state["created_at"]) if isinstance(state.get("created_at"), (int, float)) else None
         snapshot["progress"] = _progress(state, snapshot)
         if state.get("contacts"):
-            snapshot["contacts"] = [
-                {"binding_ref": state["binding_ref"], "account_label": state["account_label"],
-                 "peer_label": state["peer_label"], "sending": bool(state["active_send"]),
-                 "pending_delivery": snapshot["pending_delivery"]},
-                *({"binding_ref": contact["binding_ref"], "account_label": contact["account_label"],
-                   "peer_label": contact["peer_label"], "sending": bool(contact["active_send"]),
-                   "pending_delivery": self._contact_pending(contact)} for contact in state["contacts"])]
+            snapshot["contacts"] = self._delivery_contacts(state, snapshot["events"])
+            snapshot["pending_delivery"] = snapshot["contacts"][0]["pending_delivery"]
             if self._valid_thread(state):
                 snapshot["active_recipient_ref"] = self._thread(state)["binding_ref"]
-            active = self.store.delivery(state["active_send"]) if state["active_send"] else None
-            if active and active.get("recipient"):
-                target = snapshot["contacts"][active["recipient"]]
-                target.update(sending=True, pending_delivery=snapshot["pending_delivery"])
-                snapshot["contacts"][0].update(sending=False, pending_delivery=None)
-                snapshot["pending_delivery"] = None
         snapshot["followup"] = followup.view(state, snapshot["events"])
         snapshot["close_linkage"] = bool(state.get("close_linkage"))
         linked = self.store.request(_close_linkage.NAMESPACE, state["id"]) if snapshot["close_linkage"] else None
@@ -614,13 +612,21 @@ class DelegatedChatService:
         if extra and feedback is not None:
             raise DelegatedChatError("多人代聊不支持共享会话回报或全自动，请选择逐条确认或自动回复")
         if extra:
-            # Appended last and only when present: fingerprints of single-contact creates stay stable.
             payload.append(extra)
-        fingerprint = _fingerprint(payload)
+        fingerprint = _fingerprint([*payload, {"close_linkage": close_linkage}])
         async with self._lock((namespace, request_id)):
-            previous = self._saved_request(namespace, request_id, fingerprint)
+            previous = self.store.request(namespace, request_id)
             if previous:
-                return await self.get(previous, project_slug, session_id)
+                saved, mandate_id = previous
+                if saved == fingerprint:
+                    return await self.get(mandate_id, project_slug, session_id)
+                # Pre-upgrade receipts omitted consent. The mandate records the immutable
+                # choice, so only an exact retry of that original choice can reuse it.
+                if saved == _fingerprint(payload):
+                    snapshot = await self.get(mandate_id, project_slug, session_id)
+                    if snapshot["close_linkage"] is close_linkage:
+                        return snapshot
+                raise DelegatedChatConflict("request_id already has a different payload")
             self._replacement_source(project_slug, session_id, instance_id, binding_ref, replace_token)
             deadline = _expiry(expires_at)
             authorized = await self._resources(project_slug, session_id, resources)
@@ -709,7 +715,7 @@ class DelegatedChatService:
         state = self._owned(mandate_id, project_slug, session_id)
         payload = [action, expected_revision, draft_id, text, profile, mode, save_as, trial, samples]
         if recipient_ref is not None:
-            if action not in ("start", "approve", "edit", "guide", "owner_send", "owner_interject"):
+            if action not in ("start", "approve", "edit", "guide", "owner_send", "owner_interject", "verify_delivery"):
                 raise DelegatedChatError("recipient_ref requires a recipient-bound action")
             payload.append({"recipient_ref": recipient_ref})
         if parts is not None:
@@ -786,7 +792,7 @@ class DelegatedChatService:
                 return await self._send_as_owner(state, request_id, fingerprint, action, text)
             with self.store.transaction():
                 if action == "verify_delivery":
-                    self._verify_delivery(state, expected_revision, send_key, verification)
+                    self._verify_delivery(state, expected_revision, send_key, verification, recipient_ref)
                 else:
                     self._apply_action(state, action, expected_revision, draft_id, text, profile, mode, save_as,
                                        source_message_id=source_message_id, parts=parts,
@@ -931,27 +937,31 @@ class DelegatedChatService:
                 self._changed(state)
                 return
 
-    def _verify_delivery(self, state, revision, key, verification):
+    def _verify_delivery(self, state, revision, key, verification, recipient_ref):
         if revision is None or not key or verification not in ("sent", "not_sent"):
             raise DelegatedChatError("delivery verification requires the revision, send key and outcome")
         if revision != state["revision"]:
             raise DelegatedChatConflict("pending delivery has changed")
-        delivery = self.store.delivery(key) if key else None
-        position = (delivery or {}).get("contact")
-        if position:
-            contact = self._contact(state, position)
-            if (not contact or contact["active_send"] != key or not contact["send_unknown"]
-                    or delivery["mandate_id"] != state["id"] or delivery["state"] != "unknown"):
-                raise DelegatedChatConflict("pending delivery has changed")
-            self._settle_contact(state, delivery, {"state": "accepted" if verification == "sent" else "failed_before_accept"},
-                                 owner_verified=True)
-            return
-        if key != state["active_send"] or not state["send_unknown"]:
-            raise DelegatedChatConflict("pending delivery has changed")
+        delivery = self.store.delivery(key)
         if not delivery or delivery["mandate_id"] != state["id"] or delivery["state"] != "unknown":
+            raise DelegatedChatConflict("pending delivery has changed")
+        # Legacy copies own their active_send slot. New recipient-bound replies use the mandate slot.
+        legacy = delivery.get("contact", 0)
+        position = delivery.get("recipient", legacy)
+        if (type(position) is not int or not 0 <= position <= len(state.get("contacts") or [])
+                or legacy and legacy != position):
+            raise DelegatedChatConflict("pending delivery has changed")
+        target = self._contact(state, position) if position else state
+        slot = target if legacy else state
+        if (slot["active_send"] != key or not slot["send_unknown"] or delivery["binding_ref"] != target["binding_ref"]
+                or delivery["instance_id"] != state["instance_id"]
+                or (state.get("contacts") or recipient_ref is not None) and recipient_ref != target["binding_ref"]):
             raise DelegatedChatConflict("pending delivery has changed")
         status = "accepted" if verification == "sent" else "failed_before_accept"
         self._settle(state, delivery, {"state": status}, owner_verified=True)
+        if legacy:
+            # Unlike primary settlement, a legacy copy does not invalidate the draft.
+            state["revision"] += 1
 
     def _apply_action(self, state, action, expected_revision, draft_id, text, profile, mode, save_as, *,
                       source_message_id=None, parts=None, decision_id=None, option_id=None, remind_after=None, follow_ups=None):
@@ -1312,9 +1322,30 @@ class DelegatedChatService:
         contact = self._contact(state, position)
         return {**state, "binding_ref": contact["binding_ref"], "cursor": contact["cursor"]}
 
-    def _contact_pending(self, contact):
-        delivery = self.store.delivery(contact["active_send"]) if contact["send_unknown"] else None
-        return {"send_key": delivery["send_key"], "text": delivery["text"]} if delivery else None
+    def _delivery_contacts(self, state, events):
+        threads = [state, *state["contacts"]]
+        rows = [dict(binding_ref=t["binding_ref"], account_label=t["account_label"], peer_label=t["peer_label"],
+                     delivery_status="idle", sending=False, pending_delivery=None) for t in threads]
+        by_ref = {row["binding_ref"]: i for i, row in enumerate(rows)}
+        positions = {}
+        for key, ref, status in self.store.delivery_statuses(state["id"]):
+            if ref in by_ref:
+                positions[key] = by_ref[ref]
+                rows[by_ref[ref]]["delivery_status"] = status
+        # Older receipt/verification events have no contact. The immutable envelope identifies it.
+        for event in events:
+            if event.get("send_key") in positions:
+                event["contact"] = positions[event["send_key"]]
+        for thread in threads:
+            key = thread["active_send"]
+            if key not in positions:
+                continue
+            row = rows[positions[key]]
+            row["sending"] = True
+            if thread["send_unknown"]:
+                delivery = self.store.delivery(key)
+                row["pending_delivery"] = {"send_key": key, "text": delivery["text"]}
+        return rows
 
     def _bound_contact(self, instance_id, binding_ref):
         """The held mandate whose additional contact is this binding, with its position."""
@@ -2056,6 +2087,7 @@ class DelegatedChatService:
             return
         if state["active_send"] != key:
             return
+        tag = {"contact": delivery.get("recipient", 0)} if state.get("contacts") else {}
         draft = state["draft"]
         current = (draft is not None and draft["id"] == delivery["draft_id"] and
                    state["revision"] == delivery["revision"] and not (state["terminal"] or state["paused"]))
@@ -2089,7 +2121,7 @@ class DelegatedChatService:
                         ref_ids=delivery["covered_ids"], send_key=key,
                         external_id=remote_id, status=delivery["state"], draft_id=delivery["draft_id"],
                         turn_id=delivery.get("turn_id"),
-                        **({"contact": delivery.get("recipient", 0)} if state.get("contacts") else {}),
+                        **tag,
                         **({"author": "owner"} if delivery.get("source") == "owner" else {}))
             if not more and delivery["finish"] and current and not state["records"]:
                 self._propose_completion(state, delivery["summary"])
@@ -2102,7 +2134,7 @@ class DelegatedChatService:
             state.update(active_send=None, send_unknown=False)
             if current and draft_requires_review(draft):
                 self._review_remaining(state, draft, (draft.get("parts") or [draft["text"]])[index:])
-                self._event(state, "receipt", "本条未发出，后续消息等待重新确认", send_key=key, status=status)
+                self._event(state, "receipt", "本条未发出，后续消息等待重新确认", send_key=key, status=status, **tag)
             elif owner_verified:
                 self._invalidate(state)
                 state["require_send_review"] = True
@@ -2112,15 +2144,15 @@ class DelegatedChatService:
                 self._invalidate(state)
                 if not (state["terminal"] or state["paused"]):
                     state["error"] = "外部渠道明确未接受，请重新拟稿或恢复代聊"
-                self._event(state, "receipt", "外部渠道明确未接受", send_key=key, status=status)
+                self._event(state, "receipt", "外部渠道明确未接受", send_key=key, status=status, **tag)
         elif delivery["state"] != "unknown":
             delivery["state"] = "unknown"
             state["send_unknown"] = True
-            self._event(state, "receipt", "发送结果待核实", send_key=key, status="unknown")
+            self._event(state, "receipt", "发送结果待核实", send_key=key, status="unknown", **tag)
         if owner_verified:
             sent = status == "accepted"
             self._event(state, "delivery_verified", "你已核实发送" if sent else "你已核实未发送",
-                        send_key=key, status="sent" if sent else "not_sent", draft_id=delivery["draft_id"])
+                        send_key=key, status="sent" if sent else "not_sent", draft_id=delivery["draft_id"], **tag)
         self.store.save_delivery(delivery)
 
     def _settle_contact(self, state, delivery, result, *, owner_verified=False, skipped=False):

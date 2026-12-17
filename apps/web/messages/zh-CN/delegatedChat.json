@@ -270,6 +270,16 @@
     "conflict": "委托已更新。请核对最新状态后再操作。",
     "requestFailed": "无法确认请求结果，请核对当前状态。",
     "refresh": "重新加载状态",
+    "recipientStatus": {
+      "title": "各联系人最近一次发送",
+      "idle": "尚未投递",
+      "dispatching": "发送中",
+      "accepted": "已发送",
+      "failed_before_accept": "发送失败",
+      "unknown": "待核实",
+      "owner_verified_sent": "已核实发送",
+      "owner_verified_not_sent": "已核实未发送"
+    },
     "verifyDelivery": "核实发送结果",
     "verifyDeliveryHelp": "请在外部会话中核对这条正文。如需补发，须重新拟稿并经你确认。",
     "verifiedSent": "我已核实发送",

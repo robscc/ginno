@@ -8,7 +8,8 @@ import pytest
 from ginno_runtime.delegated_chat import close_linkage as _close_linkage
 
 from ginno_runtime import paths, schedule_store
-from ginno_runtime.delegated_chat import DelegatedChatError, DelegatedChatService
+from ginno_runtime.delegated_chat import DelegatedChatConflict, DelegatedChatError, DelegatedChatService
+from ginno_runtime.delegated_chat.coordinator import _fingerprint
 from ginno_runtime.delegated_chat import close_linkage as cl
 from ginno_runtime.todos import store as todo_store
 
@@ -57,6 +58,28 @@ async def ready(service, **overrides):
     snapshot = await create(service, **overrides)
     return await phase(service, snapshot, "ready")
 
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_create_replay_checks_consent_even_after_restart(runtime, home, enabled, legacy):
+    running, _, shim, _, _ = runtime
+    async with running() as service:
+        mandate = await ready(service, close_linkage=enabled)
+        if legacy:
+            # Older create receipts omitted the flag. The stored mandate still records consent.
+            old = [BINDING["instance_id"], BINDING["binding_ref"], mandate["goal"], mandate["scope"],
+                   "review", None, None, None]
+            service.store.db.execute("UPDATE requests SET fingerprint=? WHERE id='create'", (_fingerprint(old),))
+    async with running() as revived:
+        same = await create(revived, close_linkage=enabled)
+        assert same["id"] == mandate["id"] and same["close_linkage"] is enabled
+        with pytest.raises(DelegatedChatConflict, match="different payload"):
+            await create(revived, close_linkage=not enabled)
+        with pytest.raises(DelegatedChatConflict, match="different payload"):
+            await create(revived, close_linkage=enabled, scope="changed")
+        assert (await revived.get(mandate["id"], **OWNER))["close_linkage"] is enabled
+        assert len(await revived.list(**OWNER)) == 1
+        assert shim.sent == [] and todos() == [] and schedules() == []
 
 async def test_switch_off_by_default_closes_without_creating_anything(runtime, home):
     running, clock, shim, driver, _ = runtime
@@ -115,6 +138,9 @@ async def test_repeat_close_does_not_duplicate(runtime, home):
         # 同 request_id 重放 → 返回已存结果，不重复创建
         again = await act(service, mandate, "end", key="end-1", follow_ups=items)
         assert again["close_linkage_result"] == first["close_linkage_result"]
+        for changed in (None, [{"title": "changed"}], [{"title": TITLE, "due": "2099-01-16T10:00"}]):
+            with pytest.raises(DelegatedChatConflict, match="different payload"):
+                await act(service, mandate, "end", key="end-1", follow_ups=changed)
         # 新 request_id 再结案 → 409，不重复创建
         with pytest.raises(DelegatedChatError):
             await act(service, mandate, "end", key="end-2", follow_ups=items)
