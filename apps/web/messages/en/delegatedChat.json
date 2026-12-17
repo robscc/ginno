@@ -254,6 +254,16 @@
     "conflict": "This delegation changed. Review the current state before acting again.",
     "requestFailed": "Could not confirm the request. Check the current state.",
     "refresh": "Reload state",
+    "recipientStatus": {
+      "title": "Latest delivery by recipient",
+      "idle": "No delivery yet",
+      "dispatching": "Sending",
+      "accepted": "Sent",
+      "failed_before_accept": "Failed",
+      "unknown": "Needs verification",
+      "owner_verified_sent": "Verified sent",
+      "owner_verified_not_sent": "Verified not sent"
+    },
     "verifyDelivery": "Verify sending status",
     "verifyDeliveryHelp": "Check the external conversation against this exact message. A new draft needs your approval before any resend.",
     "verifiedSent": "I verified it was sent",

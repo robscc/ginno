@@ -225,6 +225,11 @@ class DelegatedChatStore:
                         "SET approval=coalesce(drafts.approval, excluded.approval)",
                         (draft["id"], mandate, _encode(dict(draft, approved=False)), _encode(approval)))
 
+    def delivery_statuses(self, mandate):
+        # Immutable envelopes are inserted in dispatch order. A late echo only updates its row.
+        return self.db.execute("SELECT send_key, json_extract(value, '$.binding_ref'), json_extract(value, '$.state') "
+                               "FROM outbox WHERE mandate=? ORDER BY rowid", (mandate,))
+
     def delivery_by_remote(self, mandate, remote_id):
         return self._one("SELECT value FROM outbox WHERE mandate=? AND json_extract(value, '$.remote_id')=?",
                          (mandate, remote_id))

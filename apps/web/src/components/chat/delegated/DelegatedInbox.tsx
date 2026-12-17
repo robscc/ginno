@@ -9,6 +9,8 @@
  * the existing detachDelegation() path with the mandate's own address.
  */
 
+import { delegationPeer, displayPeer } from "./sessionState";
+import { RecipientStatus } from "./RecipientStatus";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ExternalLink, UserRound } from "lucide-react";
@@ -63,7 +65,8 @@ export function InboxRow({ item, pending, decision, decisionError, onOpenSession
   const t = useTranslations("delegatedChat");
   const [confirmEnd, setConfirmEnd] = useState(false);
   const status = inboxStatus(item, t as unknown as Translate);
-  const ended = item.bucket === "done";
+  const ended = item.bucket === "done" || item.phase === "finished" || item.phase === "expired";
+  const lastPeer = item.last_message?.contact == null ? undefined : item.contacts?.[item.last_message.contact];
   const text = t as unknown as Translate;
   const reasons = item.needs_action.map((key) => text(`inbox.reason.${key}`)).join(" · ");
   const canTakeOver = !ended && !endedPhases.includes(item.phase);
@@ -76,7 +79,7 @@ export function InboxRow({ item, pending, decision, decisionError, onOpenSession
         <button type="button" onClick={onOpenSession} data-delegated-inbox-open title={t("inbox.openSession")}
           className="grid min-w-0 gap-0.5 rounded-md text-left hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-sm font-semibold text-txt" data-delegated-inbox-peer>{item.peer_label}</span>
+            <span className="truncate text-sm font-semibold text-txt" data-delegated-inbox-peer>{delegationPeer(item)}</span>
             <span className="shrink-0 truncate text-[11px] text-faint">{item.account_label}</span>
           </span>
           <span className={`${plain} line-clamp-1 text-xs text-txt`}>{item.goal}</span>
@@ -86,13 +89,14 @@ export function InboxRow({ item, pending, decision, decisionError, onOpenSession
               {reasons && <span className="font-medium text-yellow-500" data-delegated-inbox-why>· {reasons}</span>}
             </span>
             {item.last_message && <span className={`${plain} min-w-0 truncate`}>
-              <span className="text-faint">{text(`inbox.author.${item.last_message.author}`)}{" · "}</span>{item.last_message.text}
+              <span className="text-faint">{lastPeer && `${displayPeer(item, lastPeer)} · `}{text(`inbox.author.${item.last_message.author}`)}{" · "}</span>{item.last_message.text}
             </span>}
           </span>
         </button>
         <span className="shrink-0 pt-0.5 text-[11px] tabular-nums text-faint" data-delegated-inbox-time>
           {relativeTime(item.last_message?.at ?? item.created_at, text)}</span>
       </div>
+      <RecipientStatus contacts={item.contacts} />
       <div className={actions} data-delegated-inbox-actions>
         <button type="button" className={button} data-delegated-inbox-action="observe" onClick={onObserve}>
           <ExternalLink aria-hidden className="size-3.5" />{t("inbox.observe")}</button>

@@ -8,13 +8,14 @@ import {
   type DelegatedDecisionChoice, type DelegatedOwnerSend, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
-import { delegatedFinalReport, displayPeer, guidanceRecipient, type DelegatedSessionState } from "./sessionState";
+import { delegatedFinalReport, displayPeer, guidanceRecipient, pendingDeliveries, type DelegatedSessionState } from "./sessionState";
 import { delegatedDecisionView } from "./observeModel";
 import { ownerSendRequestId } from "./ownerSendRequest";
 import {
   clearSubmittedDraft, composerDraftKey, emptyComposerDraft, readComposerDraft, subscribeComposerDrafts, writeComposerDraft,
 } from "./composerDraft";
 import { useFollowScroll } from "./followScroll";
+import { RecipientStatus, VerifyDeliveries } from "./RecipientStatus";
 import { Status } from "./Status";
 import { DelegatedTimeline } from "./DelegatedTimeline";
 import { DraftCard, type Submit } from "./DraftCard";
@@ -144,7 +145,8 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [decisionError, setDecisionError] = useState("");
   const [deciding, setDeciding] = useState(false);
-  const { phase, pending_delivery: delivery } = snapshot;
+  const { phase } = snapshot;
+  const deliveries = pendingDeliveries(snapshot);
   const ended = phase === "expired" || phase === "finished";
   const canGuide = !ended && phase !== "unknown" && (!snapshot.contacts || Boolean(
     guidanceRecipient(snapshot) && (snapshot.draft || snapshot.pending_decision)));
@@ -154,17 +156,8 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
   // the `owner_decision` events in the timeline, so they survive a reload.
   const decision = delegatedDecisionView(snapshot);
   const lastSeq = snapshot.events[snapshot.events.length - 1]?.seq ?? 0;
-  const candidate = delivery ? <section className={`${styles.verify} grid gap-2 rounded-lg p-3`} aria-label={t("verifyDelivery")}>
-    <h3 className="text-sm font-medium text-txt">{t("verifyDelivery")}</h3>
-    <p className="text-xs text-muted">{t("verifyDeliveryHelp")}</p>
-    <p className={`${plain} text-sm text-txt`}>{delivery.text}</p>
-    <div className={actions}>
-      <button type="button" className={button} disabled={pending}
-        onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "sent" })}>{t("verifiedSent")}</button>
-      <button type="button" className={button} disabled={pending}
-        onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "not_sent" })}>{t("verifiedNotSent")}</button>
-    </div>
-  </section> : draft && !ended ? <div className={`${card} grid gap-2 border-violet/40`} data-delegated-draft>
+  const candidate = deliveries.length ? <VerifyDeliveries snapshot={snapshot} deliveries={deliveries}
+    pending={pending} submit={submit} /> : draft && !ended ? <div className={`${card} grid gap-2 border-violet/40`} data-delegated-draft>
     <DraftCard key={JSON.stringify([draft.id, snapshot.revision, draft.text])} snapshot={snapshot} submit={submit} pending={pending} />
   </div> : undefined;
   const follow = useFollowScroll(lastSeq * 2 + (candidate ? 1 : 0));
@@ -234,6 +227,7 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
             idleText={!candidate && !decision && ["waiting", "settling", "closing"].includes(phase) ? t("observe.waitingPeer") : undefined}
             onPin={snapshot.feedback ? (seq) => void client.reportAction(snapshot, { kind: "pin", ref: String(seq) }) : undefined}
             pending={pending} />
+          <RecipientStatus contacts={snapshot.contacts} />
           {snapshot.summary && <div className="grid gap-1 rounded bg-card2 p-2" data-delegated-source={ended ? "result" : undefined} tabIndex={ended ? -1 : undefined}>
             <p className={`${plain} text-sm text-txt`}>{snapshot.summary}</p>
             {ended && <div className="flex justify-end"><DelegatedBubbleMenu label={t("observe.messageMenu")}>
