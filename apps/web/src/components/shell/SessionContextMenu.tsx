@@ -8,6 +8,7 @@
 import { useRowActions } from "./rowActions";
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { scrollClosesMenu } from "./contextMenuScroll";
 
 export interface ContextMenuAnchor {
   x: number;
@@ -61,19 +62,22 @@ export function SessionContextMenu({
   });
 
   useEffect(() => {
+    const openedAt = performance.now();
+    const onScroll = (e: Event) => { if (scrollClosesMenu(e, openedAt, performance.now())) onClose(); };
     const onDown = (e: PointerEvent) => {
       if (!hostRef.current?.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
-    // capture 滚动即关（fixed 菜单不随滚动走，留着会悬空错位）。
-    window.addEventListener("scroll", onClose, true);
+    // capture 滚动即关（fixed 菜单不随滚动走，留着会悬空错位）。打开瞬间的滚动例外：
+    // 右键会让会话行获得焦点，浏览器为露出焦点项自动滚动列表，那不是用户在滚动。
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onClose);
     window.addEventListener("pointerdown", onDown);
     window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("scroll", onClose, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onClose);
       window.removeEventListener("pointerdown", onDown);
       window.removeEventListener("keydown", onKey);
