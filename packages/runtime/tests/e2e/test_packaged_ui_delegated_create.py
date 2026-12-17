@@ -100,13 +100,15 @@ def handoff_app(tmp_path, monkeypatch, request):
     from playwright.sync_api import sync_playwright
 
     # indirect param: shim outcome（"full_auto" 让 mock shim 自报 auto_start_cursor 等能力）
-    outcome = getattr(request, "param", "accepted")
+    options = getattr(request, "param", "accepted")
+    outcome, language = options if isinstance(options, tuple) else (options, "en")
 
     model = HandoffModel()
     model_server = ThreadingHTTPServer(("127.0.0.1", 0), model_handler(model))
     thread = threading.Thread(target=model_server.serve_forever, daemon=True)
     thread.start()
     settings = harness._settings()
+    settings["language"] = language
     settings["providers"]["custom"].update(base_url=f"http://127.0.0.1:{model_server.server_port}/v1", timeout_s=30)
     monkeypatch.setattr(harness, "_settings", lambda: settings)
     ginno_home = tmp_path / "ginno"
@@ -139,7 +141,7 @@ def handoff_app(tmp_path, monkeypatch, request):
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
-                page.add_init_script("localStorage.setItem('ginno.language', 'en')")
+                page.add_init_script(f"localStorage.setItem('ginno.language', {json.dumps(language)})")
                 capture_socket(page)
                 yield SimpleNamespace(page=page, port=port, sid=sid, model=model, db=shim_db, workspace=workspace, agenda=agenda)
                 browser.close()
