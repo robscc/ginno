@@ -325,7 +325,7 @@ runtime: web
 ## web: build the Next.js static export (bundled into the runtime as web_out/)
 # pnpm install first: a fresh pull may add deps (lockfile-synced, ~1s no-op
 # when up to date) — without it `next build` fails on missing modules.
-# 内容戳：src/messages/配置/lockfile 未变且 out/ 在 → 跳过。
+# 校验构建输入、Next 构建 ID 和导出文件。旧版仅记录输入的缓存首次会重建。
 web: pnpm-deps
 	@# 构建前预检自愈（2026-11-14）：src/assets/fileicons 被神秘批量删除导致
 	@# next build 解析 `@/assets/fileicons/*.svg` import 失败、整包构建挂掉。
@@ -338,14 +338,7 @@ web: pnpm-deps
 	  git -C $(ROOT) checkout -- apps/web/src/assets apps/web/public 2>/dev/null || true; \
 	  echo "✅ 资产已对照 HEAD 恢复（构建继续）"; \
 	fi
-	@mkdir -p $(CACHE); \
-	h=$$( (find $(ROOT)/apps/web/src $(ROOT)/apps/web/messages $(ROOT)/apps/web/public -type f 2>/dev/null | sort | xargs cat 2>/dev/null; \
-	       cat $(RUNTIME)/src/ginno_runtime/codex_capabilities.json $(ROOT)/apps/web/package.json $(ROOT)/apps/web/next.config.* $(ROOT)/apps/web/tailwind.config.* $(ROOT)/pnpm-lock.yaml 2>/dev/null) | shasum | cut -d' ' -f1); \
-	if [ -f $(CACHE)/web.stamp ] && [ "$$(cat $(CACHE)/web.stamp)" = "$$h" ] && [ -d $(WEB_OUT) ]; then \
-	  echo "⏭️  web 未变，跳过 next build"; \
-	else \
-	  cd $(ROOT) && pnpm --filter @ginno/web build && echo "$$h" > $(CACHE)/web.stamp; \
-	fi; \
+	@python3 "$(ROOT)/scripts/build_web.py" "$(WEB_OUT)" "$(CACHE)/web.stamp"
 	# 防呆（2026-10-14 icon 事故）：next build 曾静默漏拷整个 public/ 到 out/
 	# （2026-11-09 svg 事故根因补丁）：public/ 此前不在内容戳里——新增
 	# fileicons/、vendor/ 等静态资产时 stamp 命中跳过重建，旧 out/ 永远缺

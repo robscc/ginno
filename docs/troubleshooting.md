@@ -76,6 +76,10 @@ kill <PID>                         # 确认是 ginno-runtime / uvicorn 再杀
 （langchain 可选子包、pandas 可选后端、Windows DLL 误报）。出现**新**警告
 请当真，不要加宽过滤。
 
+**运行时版本已更新，聊天顶部仍缺少新按钮**
+
+`/api/health` 中的提交号标识运行时版本。要确认实际界面，检查 `apps/web/.next/BUILD_ID` 是否出现在 `apps/web/out/index.html`，并核对桌面包 `Contents/Resources/resources/runtime/_internal/web_out/` 中的页面和脚本。`make web` 会校验输入、构建 ID 与导出文件内容，首次遇到旧缓存会重建。如果 Next.js 未生成新页面或首页引用的脚本缺失，构建会停止。修复构建错误后再打包，完全退出旧进程并打开新包。
+
 **web 导出缺 public 资源（如 icon 消失）**：`make web` 尾部有自愈检查会补拷
 并 loud-fail；若手动 `pnpm --filter @ginno/web build`，记得核对
 `apps/web/out/` 是否含 `public/` 全部文件。
