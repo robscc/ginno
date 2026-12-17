@@ -17,7 +17,7 @@ import {
   type DelegatedHost, type DelegatedMode, type DelegatedProfile,
 } from "@/lib/api/delegatedChat";
 import { styles } from "./formStyles";
-import { clearCreateDraft, modeBoundary, modeHelpKey, modeLabelKey, readCreateDraft, writeCreateDraft, type CreateDraft } from "./createDraft";
+import { bindingKey, clearCreateDraft, selectRecipient, modeBoundary, modeHelpKey, modeLabelKey, readCreateDraft, writeCreateDraft, type CreateDraft } from "./createDraft";
 import type { DelegatedSessionState } from "./sessionState";
 
 export const emptyProfile: DelegatedProfile = { name: "", traits: "", samples: "" };
@@ -124,13 +124,13 @@ export function BindingHelp({ failed, retry }: { failed: boolean; retry: () => v
   </div>;
 }
 
-export function ContactDiscovery({ host, onSelect, disabled }: {
-  host: DelegatedHost; onSelect: (binding?: DelegatedBinding) => void; disabled: boolean;
+export function ContactDiscovery({ host, onSelect, binding, setBinding, disabled }: {
+  host: DelegatedHost; onSelect: (binding: DelegatedBinding) => void; disabled: boolean;
+  binding: boolean; setBinding: (busy: boolean) => void;
 }) {
   const t = useTranslations("delegatedChat");
   const [text, setText] = useState("");
   const [results, setResults] = useState<DelegatedContact[] | "loading" | null>(null);
-  const [binding, setBinding] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [authorizationTarget, setAuthorizationTarget] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -208,7 +208,6 @@ export function ContactDiscovery({ host, onSelect, disabled }: {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    onSelect();
     setBinding(true);
     setMessage("");
     setAuthorizationTarget(null);
@@ -270,6 +269,9 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
   const [moreOpen, setMoreOpen] = useState(() => readCreateDraft(client.host).moreOpen);
   const [attempted, setAttempted] = useState<CreateDelegatedChat | null>(null);
   const [error, setError] = useState("");
+  const [verifying, setVerifying] = useState(false);
+  // 文件对话框可跨越 A → B → A，不能只比较返回时的联系人。
+  const selectionVersion = useRef(0);
   const alive = useRef(false);
   const deadlineInput = useRef<HTMLInputElement>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -283,26 +285,35 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
   // 草稿持久化：字段变化即写入（空草稿自动清键）；「更多设置」展开态单独合并进同一份。
   useEffect(() => { writeCreateDraft(client.host, { ...draft, moreOpen }); }, [client.host, draft, moreOpen]);
 
-  const key = (binding: DelegatedBinding) => JSON.stringify([binding.instance_id, binding.binding_ref]);
   const bindings = typeof directory === "string" ? [] : directory.bindings;
-  const binding = bindings.find((entry) => key(entry) === draft.selected);
+  const binding = bindings.find((entry) => bindingKey(entry) === draft.selected);
   const requiresConfirmation = binding?.capabilities?.requires_confirmation === true;
   const canReadCalendar = binding?.capabilities?.calendar_read === true;
   const supportsFullAuto = binding?.capabilities?.auto_start_cursor === true;
   const { goal, scope, deadline, resources, path, mode, enableFeedback, feedback, profile } = draft;
-  const conflict = attempted ? bindingConflict : undefined;
+  const conflict = attempted && bindingKey(attempted) === draft.selected ? bindingConflict : undefined;
   const replaceToken = conflict?.replace_token;
   const fullAuto = mode === "full_auto" && supportsFullAuto;
   const sendingMode: DelegatedMode = fullAuto ? "full_auto" : mode === "auto" && !requiresConfirmation ? "auto" : "review";
   const deadlineRequired = mode === "full_auto" && supportsFullAuto;
   const update = (change: Partial<CreateDraft>) => setDraft((old) => ({ ...old, ...change }));
-  const chooseBinding = (entry?: DelegatedBinding) => {
-    update({ selected: entry ? key(entry) : "" });
-    if (entry) setDirectory((current) => typeof current === "string" ? current : {
-      ...current, bindings: [...current.bindings.filter((previous) => key(previous) !== key(entry)), entry],
+  const select = (selected: string) => {
+    if (selected === draft.selected) return;
+    selectionVersion.current++;
+    setDraft((old) => selectRecipient(old, selected));
+    setAttempted(null);
+    setError("");
+    client.clearError();
+  };
+  const chooseBinding = (entry: DelegatedBinding) => {
+    select(bindingKey(entry));
+    setDirectory((current) => typeof current === "string" ? current : {
+      ...current, bindings: [...current.bindings.filter((previous) => bindingKey(previous) !== bindingKey(entry)), entry],
     });
   };
-  const addResources = (paths: string[]) => update({ resources: Array.from(new Set([...draft.resources, ...paths])) });
+  const addResources = (paths: string[]) => setDraft((old) => ({
+    ...old, resources: Array.from(new Set([...old.resources, ...paths])),
+  }));
 
   async function submit(data: CreateDelegatedChat) {
     setAttempted(data);
@@ -315,7 +326,7 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
 
   function create(event: FormEvent) {
     event.preventDefault();
-    if (!binding || conflict || pending) return;
+    if (!binding || verifying || conflict || pending || path.trim()) return;
     if (!goal.trim() || !scope.trim()) { setError(t("requiredFields")); return; }
     const date = deadline ? new Date(deadline) : null;
     if (fullAuto && !date) {
@@ -340,20 +351,21 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
     setAttempt((count) => count + 1);
   }} />;
 
-  const canSubmit = Boolean(binding) && Boolean(goal.trim()) && Boolean(scope.trim()) && !path.trim() && !conflict && !pending;
+  const canSubmit = Boolean(binding) && Boolean(goal.trim()) && Boolean(scope.trim()) && !path.trim() && !verifying && !conflict && !pending;
 
   return <form className={styles.form} onSubmit={(event) => void create(event)} data-testid="delegated-create-form" noValidate>
     <fieldset className="grid min-w-0 gap-3" disabled={pending || !!conflict}>
-      <Field label={t("binding")}><select className={styles.field} value={draft.selected} required
-        onChange={(event) => update({ selected: event.target.value })}>
+      <Field label={t("binding")}><select className={styles.field} value={draft.selected} required disabled={verifying}
+        onChange={(event) => select(event.target.value)}>
         <option value="">{t("chooseBinding")}</option>
-        {bindings.map((entry) => <option key={key(entry)} value={key(entry)}>
+        {bindings.map((entry) => <option key={bindingKey(entry)} value={bindingKey(entry)}>
           {t("bindingOption", { peer: entry.peer_label, account: entry.account_label, instance: entry.instance_id })}
           {bindings.some((other) => other !== entry && other.instance_id === entry.instance_id &&
             other.peer_label === entry.peer_label && other.account_label === entry.account_label) ? ` · ${entry.binding_ref}` : ""}
         </option>)}
       </select></Field>
-      {directory.canDiscover && <ContactDiscovery host={client.host} onSelect={chooseBinding} disabled={pending} />}
+      {directory.canDiscover && <ContactDiscovery host={client.host} onSelect={chooseBinding}
+        binding={verifying} setBinding={setVerifying} disabled={pending} />}
       <Field label={t("goal")}><textarea className={styles.field} rows={2} required value={goal}
         onChange={(event) => update({ goal: event.target.value })} /></Field>
       <Field label={t("scope")}><textarea className={styles.field} rows={2} required value={scope}
@@ -393,11 +405,13 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
               addResources([path.trim()]); update({ path: "" });
             }}>{t("addPath")}</button>
             {isDesktop() && <button type="button" className={styles.button} onClick={async () => {
+              const version = selectionVersion.current;
+              const current = () => alive.current && version === selectionVersion.current;
               try {
                 const { open } = await import("@tauri-apps/plugin-dialog");
                 const files = await open({ multiple: true, directory: false });
-                if (files) addResources(Array.isArray(files) ? files : [files]);
-              } catch { setError(t("filePickerFailed")); }
+                if (current() && files) addResources(Array.isArray(files) ? files : [files]);
+              } catch { if (current()) setError(t("filePickerFailed")); }
             }}>{t("pickFiles")}</button>}
           </div>
         </fieldset>
@@ -427,7 +441,7 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
       <div className={styles.actions}>
         {replaceToken && <button type="button" className={styles.primary} disabled={pending}
           onClick={() => void submit({ ...attempted, replace_token: replaceToken })}>{t("confirmRebind")}</button>}
-        <button type="button" className={styles.button} disabled={pending} onClick={() => client.clearError()}>{t("cancelEdit")}</button>
+        <button type="button" className={styles.button} disabled={pending} onClick={() => { setAttempted(null); client.clearError(); }}>{t("cancelEdit")}</button>
       </div>
     </section>}
   </form>;
