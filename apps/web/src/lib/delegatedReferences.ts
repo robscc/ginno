@@ -44,13 +44,19 @@ export function delegatedSource(snapshot: DelegatedSnapshot, source: DelegatedAd
   const { id: mandate_id, session_id, project_slug, peer_label: peer } = snapshot;
   const address = { mandate_id, session_id, project_slug, peer };
   if (source === "result") {
-    if (snapshot.summary && (snapshot.phase === "finished" || snapshot.phase === "expired")) {
+    if (!snapshot.contacts && snapshot.summary && (snapshot.phase === "finished" || snapshot.phase === "expired")) {
       return { ...address, source, kind: "result", text: snapshot.summary };
     }
     return;
   }
   const event: DelegatedEvent | undefined = snapshot.events.find(({ seq }) => seq === source);
   if (source === undefined || !event || !["incoming", "outgoing", "self"].includes(event.kind)) return;
+  if (snapshot.contacts) {
+    if (event.contact === undefined || !Number.isInteger(event.contact)) return;
+    const sender = snapshot.contacts[event.contact];
+    if (!sender) return;
+    address.peer = sender.peer_label;
+  }
   return { ...address, source, kind: event.kind as "incoming" | "outgoing" | "self", text: event.text };
 }
 

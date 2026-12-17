@@ -122,10 +122,12 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
             if mandate_id:
                 rows = [await instance.get(mandate_id, project_slug, session_id)]
             else:
-                options = await instance.list(project_slug, session_id)
-                rows = [row for row in options if not contact.strip() or row["peer_label"] == contact.strip()]
+                rows = await instance.list(project_slug, session_id)
         except DelegatedChatError:
             rows = []
+        name = contact.strip()
+        if name:
+            rows = [row for row in rows if any(peer["peer_label"] == name for peer in row.get("contacts") or [row])]
         if finished_only:
             rows = [row for row in rows if row["phase"] in FINISHED_PHASES]
         if not rows:
@@ -135,11 +137,22 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
         rows = sorted(reversed(rows), key=lambda row: row["phase"] in FINISHED_PHASES and not row.get("pending_delivery"))
         result = []
         for row in rows[:4]:
-            event_ids = [event["seq"] for event in row["events"] if event["kind"] in PUBLIC_EVENTS][-3:]
+            # A mandate id alone cannot identify a private conversation. Require an unambiguous
+            # contact before exposing excerpts to the owner model, even when the id is known.
+            peers = row.get("contacts") or [row]
+            matches = [i for i, peer in enumerate(peers) if not name or peer["peer_label"] == name]
+            if len(matches) != 1:
+                result.append({"mandate_id": row["id"], "phase": row["phase"], "sources": [],
+                               "message": "多人委托请指定唯一联系人或打开旁听窗核实"})
+                continue
+            position = matches[0]
+            peer = peers[position]
+            event_ids = [event["seq"] for event in row["events"] if event["kind"] in PUBLIC_EVENTS
+                         and (not row.get("contacts") or event.get("contact") == position)][-3:]
             sources = [public_source(row, index) for index in event_ids]
             if conclusion := public_source(row, "result"):
                 sources.append(conclusion)
-            result.append({"mandate_id": row["id"], "contact": row["peer_label"], "account": row["account_label"],
+            result.append({"mandate_id": row["id"], "contact": peer["peer_label"], "account": peer["account_label"],
                            "goal": row["goal"], "phase": row["phase"], "sources": sources})
         return json.dumps({"mandates": result}, ensure_ascii=False)
 

@@ -169,3 +169,36 @@ it("shows a saved result in the owning session without turning on assessment", (
   expect(render(result)).toContain("回原会话查看回报");
   expect(render(pending)).toContain("结案前等待补充");
 });
+
+it.each([undefined, -1, 2, 1.5])("blocks drafts and labels unverified senders for invalid contact %s", (contact) => {
+  const html = render({
+    ...snapshot,
+    contacts: [snapshot, { binding_ref: "other", peer_label: "李佳", account_label: "演示账号" }],
+    draft: { ...snapshot.draft!, contact, recipient_ref: "other" },
+    events: [{ seq: 1, kind: "incoming", text: "归属不明", contact }],
+  });
+  expect(html).toContain("收件人 联系人待核实");
+  expect(html).toMatch(/data-delegated-bubble="peer"[^>]*>[\s\S]*?联系人待核实[\s\S]*?归属不明/);
+  expect(html).not.toContain("用这条正文启动");
+});
+
+it("uses the bound recipient and account on both confirmation surfaces", () => {
+  const current = {
+    ...snapshot,
+    contacts: [snapshot, { binding_ref: "other", peer_label: "李佳", account_label: "演示账号" }],
+    draft: { ...snapshot.draft!, contact: 0, recipient_ref: snapshot.binding_ref },
+  };
+  const prepare = (row: DelegatedSnapshot) => renderToStaticMarkup(
+    <NextIntlClientProvider locale="zh-CN" messages={messages} timeZone="Asia/Shanghai">
+      <DelegatedFeedbackCards snapshots={[row]} client={new DelegatedSessionState(host)} pending={false} />
+    </NextIntlClientProvider>);
+  for (const html of [prepare(current), render(current)]) {
+    expect(html).toContain("王宁（共 1 人）");
+    expect(html).toContain("工作账号");
+    expect(html).toContain(current.draft.text);
+    expect(html).not.toContain("李佳");
+  }
+  const stale = { ...current, draft: { ...current.draft, recipient_ref: "other" } };
+  expect(prepare(stale)).toMatch(/data-testid="prepare-start"[^>]*disabled/);
+  expect(render(stale)).not.toContain("用这条正文启动");
+});

@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
-import { exactDraftAction, type DelegatedSessionState } from "./sessionState";
+import { draftRecipient, exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import { actions, button, field, messageCounts, plain, primary } from "./delegatedStyles";
 
 export type Submit = (command: Parameters<DelegatedSessionState["act"]>[1]) => Promise<DelegatedSnapshot | undefined> | undefined;
@@ -16,6 +16,9 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSnapshot; submit: Submit; pending: boolean }) {
   const t = useTranslations("delegatedChat");
   const draft = snapshot.draft!;
+  const recipient = draftRecipient(snapshot);
+  const peer = recipient ? (snapshot.contacts ? t("oneRecipient", { peer: recipient.peer_label }) : recipient.peer_label)
+    : t("unknownRecipient");
   const parts = draft.parts ?? [draft.text];
   const [messages, setMessages] = useState(parts);
   const [editing, setEditing] = useState(false);
@@ -25,7 +28,7 @@ export function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSn
     draft.reason === "finish" ? "closingDraft" : "draft";
   return <div className="grid gap-2">
     <h3 className="text-sm font-medium text-txt">{t(title)}</h3>
-    <p className="text-xs text-muted">{t("to", { peer: snapshot.peer_label, account: snapshot.account_label })}</p>
+    <p className="text-xs text-muted">{t("to", { peer, account: recipient?.account_label ?? "—" })}</p>
     {parts.length === 1 ? <p className={`${plain} text-sm text-txt`}>{draft.text}</p> :
       <ol className="grid gap-1.5" aria-label={t("messagePreview")}>
         {parts.map((part, index) => <li key={index} className="grid gap-1 rounded-md bg-card2 p-2">

@@ -34,7 +34,7 @@ export function delegatedAttention(snapshot: DelegatedSnapshot) {
 }
 
 export function canGuideFromSession(snapshot: DelegatedSnapshot) {
-  return !delegatedEnded(snapshot) && snapshot.phase !== "taken" && snapshot.phase !== "unknown"
+  return !snapshot.contacts && !delegatedEnded(snapshot) && snapshot.phase !== "taken" && snapshot.phase !== "unknown"
     && snapshot.wait_reason !== "receipt" && !snapshot.pending_delivery;
 }
 
@@ -42,12 +42,27 @@ function cursor(snapshot: DelegatedSnapshot) {
   return snapshot.events[snapshot.events.length - 1]?.seq ?? 0;
 }
 
+export function contactAt(snapshot: DelegatedSnapshot, index?: number) {
+  if (!snapshot.contacts) return index === undefined || index === 0 ? snapshot : undefined;
+  if (index === undefined || !Number.isInteger(index) || index < 0) return;
+  return snapshot.contacts[index];
+}
+
+export function draftRecipient(snapshot: DelegatedSnapshot) {
+  const draft = snapshot.draft;
+  const peer = contactAt(snapshot, draft?.contact);
+  if (!peer || ((snapshot.contacts || draft?.recipient_ref) && peer.binding_ref !== draft?.recipient_ref)) return;
+  return peer;
+}
+
 export function exactDraftAction(action: "start" | "approve", snapshot: DelegatedSnapshot) {
   const draft = snapshot.draft;
   if (snapshot.wait_reason === "receipt" || !draft || draft.revision !== snapshot.revision || draft.approved) return;
   if (snapshot.mode === "full_auto" && (action === "start" || snapshot.phase !== "review")) return;
   if (action === "start" ? snapshot.phase !== "ready" : !["review", "settling"].includes(snapshot.phase)) return;
-  return { action, draft_id: draft.id, text: draft.text, ...(draft.parts ? { parts: draft.parts } : {}) };
+  const peer = draftRecipient(snapshot);
+  if (!peer) return;
+  return { action, ...(snapshot.contacts ? { recipient_ref: peer.binding_ref } : {}), draft_id: draft.id, text: draft.text, ...(draft.parts ? { parts: draft.parts } : {}) };
 }
 
 export class DelegatedSessionState {
@@ -176,7 +191,7 @@ export class DelegatedSessionState {
     if (command.action === "verify_delivery" && current.pending_delivery?.send_key !== command.send_key) return;
     if (command.action === "start" || command.action === "approve") {
       const exact = exactDraftAction(command.action, current);
-      if (!exact || exact.text !== command.text || exact.draft_id !== command.draft_id
+      if (!exact || exact.recipient_ref !== command.recipient_ref || exact.text !== command.text || exact.draft_id !== command.draft_id
         || JSON.stringify(exact.parts) !== JSON.stringify(command.parts)) return;
     }
     return this.mutate((requestId) => this.api.updateDelegatedChat(this.host, snapshot, command, requestId), snapshot.id);

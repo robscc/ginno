@@ -677,7 +677,7 @@
    },
    "ContactTarget": {
     "additionalProperties": false,
-    "description": "An additional contact of one mandate, on the same account as the primary binding.",
+    "description": "An independent conversation on the same instance. Adding a contact never authorizes broadcast.",
     "properties": {
      "binding_ref": {
       "minLength": 1,
@@ -915,6 +915,17 @@
       "title": "Approved",
       "type": "boolean"
      },
+     "contact": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact"
+     },
      "evidence": {
       "items": {
        "type": "string"
@@ -946,6 +957,17 @@
      "reason": {
       "title": "Reason",
       "type": "string"
+     },
+     "recipient_ref": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Recipient Ref"
      },
      "revision": {
       "title": "Revision",
@@ -996,6 +1018,17 @@
        }
       ],
       "title": "At"
+     },
+     "contact": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact"
      },
      "kind": {
       "title": "Kind",
@@ -1771,6 +1804,19 @@
       "minLength": 1,
       "title": "Project Slug",
       "type": "string"
+     },
+     "recipient_ref": {
+      "anyOf": [
+       {
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Required with exact text and revision for multi-contact start, approve, owner_send and owner_interject",
+      "title": "Recipient Ref"
      },
      "remind_after": {
       "anyOf": [
