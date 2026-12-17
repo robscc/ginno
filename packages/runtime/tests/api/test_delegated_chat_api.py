@@ -143,9 +143,15 @@ async def test_set_followup_reminder_is_owner_only_and_validated(isolated_home, 
         assert armed.status_code == 200, armed.text
         assert armed.json()["followup"] == replay.json()["followup"] == {
             "remind_after": 7200, "reminded_at": None, "pending": False}
-        inbox = (await runtime.service().inbox(OWNER["project_slug"]))["items"]
+        # The opening draft is produced asynchronously (the voice-preference lookup yields the
+        # loop), so "ready" may land a moment after the POST returns: poll for it.
+        for _ in range(50):
+            inbox = (await runtime.service().inbox(OWNER["project_slug"]))["items"]
+            if inbox and inbox[0]["needs_action"]:
+                break
+            await asyncio.sleep(0.1)
         assert [item["id"] for item in inbox] == [mandate]
-        assert inbox[0]["needs_action"] == ["confirm_opening"]  # armed but not reminded: not an inbox reason
+        assert inbox[0]["needs_action"] == ["confirm_opening"], inbox[0]  # armed but not reminded: not an inbox reason
         cleared = await client.post(dest, json={**OWNER, "request_id": "followup-clear", "action": "set_followup",
                                                 "remind_after": None})
         assert cleared.status_code == 200 and "followup" not in cleared.json()

@@ -304,3 +304,44 @@ def test_inbox_is_empty_with_one_line_of_guidance(delegated_app):  # noqa: F811
     expect(view.locator("[data-delegated-inbox-row]")).to_have_count(0)
     expect(app.page.locator("[data-delegated-inbox-nav] [data-delegated-inbox-badge]")).to_have_count(0)
     expect(app.page.locator("[data-delegated-inbox-nav]")).to_contain_text("Delegated Chats")
+
+
+def test_inbox_row_flags_a_due_followup_without_the_user_doing_anything(delegated_app):  # noqa: F811
+    """P2 follow-up reminder, browser level: once the peer has not answered for `remind_after`,
+    the inbox row itself says so (highlight + reason) with no reload and no click."""
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    app.url_root = f"http://127.0.0.1:{app.port}/"
+    sid = app.sid
+    start_session(app)
+    mid = running_mandate(app, sid)
+
+    armed = harness._api(app.port, "POST", f"{BASE}/{mid}/actions", {
+        "project_slug": "default", "session_id": sid, "request_id": f"set-followup-{mid}",
+        "action": "set_followup", "remind_after": 60,
+    })
+    assert armed["followup"] == {"remind_after": 60, "reminded_at": None, "pending": False}, armed
+
+    view = open_inbox(app, "desktop")
+    row = view.locator(f'[data-delegated-inbox-row="{mid}"]')
+    expect(row).to_have_count(1)
+    assert row.get_attribute("data-delegated-inbox-followup") is None  # not due yet
+
+    deadline = time.time() + 100
+    flagged = None
+    while time.time() < deadline:
+        items = {item["id"]: item for item in inbox_api(app)["items"]}
+        if "followup" in items[mid]["needs_action"]:
+            flagged = items[mid]
+            break
+        time.sleep(2)
+    assert flagged is not None, "reminder did not become due within 100s"
+    detail = wait_state(app, lambda state: state["followup"]["pending"], mid)
+    assert detail["followup"]["reminded_at"] and detail["followup"]["pending"], detail["followup"]
+
+    # No reload: the row is updated by the pushed `delegated_chat.updated` event.
+    expect(row).to_have_attribute("data-delegated-inbox-followup", "true", timeout=15_000)
+    expect(row).to_have_attribute("data-delegated-bucket", "action")
+    expect(row.locator("[data-delegated-inbox-why]")).to_have_text(re.compile(r"time to follow up$"))
+    assert "followup" in (row.locator("[data-delegated-inbox-reason]").get_attribute("data-delegated-inbox-reason") or "")
