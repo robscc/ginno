@@ -393,6 +393,36 @@
       "directInterjectButton": "Interject to {peer}",
       "chatLog": "Conversation"
     },
+    "reminder": {
+      "title": "No-reply reminder",
+      "off": "Off",
+      "armed": "On · Wait {interval}",
+      "due": "Reminded · No reply after {interval}. Check your inbox.",
+      "fired": "Reminded · The one-time reminder after {interval} has ended.",
+      "hint": "If no one replies, only you get a one-time reminder. No follow-up is sent. Time starts at the latest outgoing message in this delegation, so an overdue reminder may appear immediately.",
+      "shared": "All contacts share one reminder. A reply from anyone ends this wait.",
+      "amount": "Wait time",
+      "unit": "Time unit",
+      "units": {
+        "days": "Days",
+        "hours": "Hours",
+        "minutes": "Minutes",
+        "seconds": "Seconds"
+      },
+      "invalid": "Enter a positive whole number for a duration between 1 minute and 30 days.",
+      "saving": "Saving reminder…",
+      "failed": "Could not confirm the change. Check the current status and try again.",
+      "enable": "Enable reminder",
+      "adjust": "Update reminder",
+      "again": "Set again",
+      "cancel": "Cancel reminder",
+      "interval": {
+        "days": "{count, plural, one {# day} other {# days}}",
+        "hours": "{count, plural, one {# hour} other {# hours}}",
+        "minutes": "{count, plural, one {# minute} other {# minutes}}",
+        "seconds": "{count, plural, one {# second} other {# seconds}}"
+      }
+    },
     "inbox": {
       "title": "Delegated chats",
       "subtitle": "Every chat Ginno runs for you, across all sessions",

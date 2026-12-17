@@ -211,6 +211,7 @@ export type DelegatedAction =
   | { action: "guide_from_session"; text: string; source_message_id: string }
   | { action: "regenerate"; draft_id?: string }
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
+  | { action: "set_followup"; remind_after: number | null }
   | { action: "set_mode"; mode: DelegatedMode }
   | { action: "take_over" | "resume" | "end" | "authorize_automatic" }
   | { action: "verify_delivery"; send_key: string; verification: "sent" | "not_sent" };
