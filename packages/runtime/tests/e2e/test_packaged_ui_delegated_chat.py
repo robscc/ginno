@@ -249,6 +249,14 @@ def open_creation(page):
     return page.get_by_role("complementary", name="Delegate a chat", exact=True)
 
 
+def more_settings(panel):
+    """文件授权 / 回报策略 / 口吻细节收在「More settings」折叠区（feat/delegated-create-ux）。"""
+    details = panel.locator("details", has_text="More settings").first
+    if details.get_attribute("open") is None:
+        details.locator("summary").click()
+    return details
+
+
 def prepare(app, mode, *, with_file=False):
     from playwright.sync_api import expect
 
@@ -259,6 +267,7 @@ def prepare(app, mode, *, with_file=False):
     panel.get_by_label("What Ginno may discuss or promise").fill("Only scheduling")
     panel.get_by_label("Sending mode").select_option(mode)
     if with_file:
+        more_settings(panel)
         panel.get_by_label("File path").fill(str(app.agenda))
         panel.get_by_role("button", name="Add path").click()
     with page.expect_response(lambda response: response.url.endswith(BASE) and response.request.method == "POST") as result:
@@ -306,7 +315,7 @@ def test_session_rebind_with_chatty_voice_previews_and_sends_each_edited_message
     panel.get_by_label("Contact and sending account").select_option(label="王宁 · 演示账号 · mock")
     panel.get_by_label("Goal and completion criteria").fill("Confirm Friday’s review")
     panel.get_by_label("What Ginno may discuss or promise").fill("Only scheduling")
-    preset = panel.get_by_label("Voice preset")
+    preset = panel.get_by_test_id("voice")
     assert preset.locator("option").all_text_contents()[1:] == [
         "Chatty snippets", "Short and direct", "Warm and polite", "Clear and formal",
     ]
@@ -629,6 +638,7 @@ def test_automatic_delegation_reassesses_calendar_and_returns_result(delegated_a
     form.get_by_label("What Ginno may discuss or promise").fill("Only scheduling. Ask me for a different time.")
     form.get_by_label("Sending mode").select_option("full_auto")
     form.locator('input[type="datetime-local"]').fill((datetime.now() + timedelta(hours=5)).isoformat(timespec="minutes"))
+    more_settings(form)
     form.get_by_role("checkbox", name="Allow a free/busy check for this DingTalk account").check()
     with page.expect_response(lambda response: response.url.endswith(BASE) and response.request.method == "POST") as created:
         form.get_by_role("button", name="Review automatic authorization").click()
