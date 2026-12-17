@@ -391,6 +391,46 @@
       "directInterjectButton": "Interject to {peer}",
       "chatLog": "Conversation"
     },
+    "inbox": {
+      "title": "Delegated chats",
+      "subtitle": "Every chat Ginno runs for you, across all sessions",
+      "group": {
+        "action": "Needs me",
+        "active": "In progress",
+        "done": "Completed"
+      },
+      "groupEmpty": "Nothing here",
+      "reason": {
+        "decision": "A decision is waiting for you",
+        "verify_send": "A send needs verifying",
+        "confirm_opening": "Waiting for you to confirm the first message",
+        "review_draft": "Draft waiting for your approval"
+      },
+      "finished": "Finished",
+      "finishedWithSummary": "Finished · summary ready to read",
+      "author": {
+        "peer": "Them",
+        "owner": "You",
+        "delegate": "Ginno"
+      },
+      "time": {
+        "now": "now",
+        "minutes": "{n} min ago",
+        "hours": "{n} h ago",
+        "days": "{n} d ago"
+      },
+      "openSession": "Open the session this chat belongs to",
+      "observe": "Open observe window",
+      "decide": "Handle decision",
+      "decisionGone": "That question has already been handled.",
+      "takeOver": "Take over",
+      "cancel": "Cancel",
+      "observeFailed": "The observe window could not be opened.",
+      "loadFailed": "The inbox could not be loaded.",
+      "loading": "Loading…",
+      "empty": "No delegated chats yet",
+      "emptyHint": "In any session, tell Ginno in one sentence who to talk to and what to achieve — it will start a delegated chat."
+    },
     "card": {
       "title": "Delegated chat · {peer}",
       "stepsLabel": "Steps",

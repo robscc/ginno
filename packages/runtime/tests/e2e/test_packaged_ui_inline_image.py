@@ -22,8 +22,7 @@ pytestmark = pytest.mark.e2e
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
-    "1f15c4890000000d49444154789c626001000000ffff030000060005"
-    "57bfabd40000000049454e44ae426082"
+    "1f15c4890000000d49444154789c6330a83ef41f0004b9026d8342be1f0000000049454e44ae426082"
 )
 
 
@@ -89,6 +88,35 @@ def test_markdown_images_follow_prose_live_and_after_reload(app):
     first_image = row.get_by_role("img", name="First diagram")
     first_image.click()
     expect(page.get_by_role("dialog", name="Image preview")).to_be_visible()
+    # Exercise paste with the headless browser's clipboard, without mocking write().
+    preview = page.get_by_role("dialog", name="Image preview")
+    preview.locator("img").click(button="right")
+    copy = page.get_by_role("menuitem", name="Copy Image", exact=True)
+    page.context.grant_permissions(["clipboard-write"])
+    copy.click()
+    expect(page.get_by_text("Image copied", exact=True)).to_be_visible()
+    expect(preview).to_be_visible()
+    page.evaluate('''() => {
+        const target = document.createElement('textarea');
+        target.id = 'paste-target';
+        document.body.append(target);
+        target.addEventListener('paste', async e => {
+            e.preventDefault();
+            const file = e.clipboardData.files[0];
+            if (!file) return;
+            const bitmap = await createImageBitmap(file);
+            const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+            ctx.drawImage(bitmap, 0, 0);
+            window.pastedImage = [file.type, bitmap.width, bitmap.height, ...ctx.getImageData(0, 0, 1, 1).data];
+            bitmap.close();
+        }, {once: true});
+        target.focus();
+    }''')
+    page.keyboard.press("ControlOrMeta+v")
+    page.wait_for_function("window.pastedImage", timeout=5000)
+    assert page.evaluate("window.pastedImage") == ["image/png", 1, 1, 48, 123, 194, 255]
+    page.evaluate("document.getElementById('paste-target').remove()")
+    preview.locator("img").focus()
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog", name="Image preview")).to_have_count(0)
 

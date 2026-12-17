@@ -735,6 +735,9 @@
       "backTitleNoParent": "Back to chat (no bound session; returns to the most recent one)"
     },
     "imageSave": {
+      "copyImage": "Copy Image",
+      "copied": "Image copied",
+      "copyFailed": "Could not copy the image. Check the image or save it instead.",
       "action": "Save Image To…",
       "title": "Save image",
       "menu": "Image actions",
