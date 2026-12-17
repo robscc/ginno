@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import type { DelegatedSnapshot, DelegatedOperation, DelegatedFeedbackCommand } from "@/lib/api/delegatedChat";
 import { delegatedSource, openDelegatedLink } from "@/lib/delegatedReferences";
 import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
+import { DelegatedPrepareCard } from "./DelegatedPrepareCard";
 
 const button = "rounded-md border border-line2 px-2 py-1 text-xs text-txt hover:bg-hover disabled:opacity-50";
 const primary = `${button} border-violet text-violet`;
@@ -79,7 +80,12 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
       || report.failed || report.operations.some((op) => op.state === "awaiting_owner" || op.state === "unknown")
       || report.policy.report === "all" && (report.facts.length || report.operations.length || report.receipts?.length));
   });
-  return visible.length ? <div className="grid gap-3" aria-label={t("title")}>
+  // 一句话交办的轻量确认卡：未启动且已有首句草稿的委托，在回报卡之前先给出确认入口。
+  const prepared = snapshots.filter((snapshot) => !snapshot.started && snapshot.draft && !snapshot.draft.approved
+    && (snapshot.phase === "ready" || snapshot.phase === "preparing"));
+  return visible.length || prepared.length ? <div className="grid gap-3" aria-label={t("title")}>
+    {prepared.map((snapshot) => <DelegatedPrepareCard key={`prepare-${snapshot.id}`} snapshot={snapshot} client={client} pending={pending}
+      onOpen={({ id }) => openDelegatedLink({ project_slug: snapshot.project_slug, session_id: snapshot.session_id, mandate_id: id })} />)}
     {visible.map((snapshot) => {
       const report = snapshot.feedback;
       const final = delegatedFinalReport(snapshot);
