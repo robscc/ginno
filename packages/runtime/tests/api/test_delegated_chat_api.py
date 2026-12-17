@@ -120,6 +120,39 @@ async def test_server_lifespan_without_shim_creates_no_database(isolated_home, e
 
 
 @pytest.mark.asyncio
+async def test_set_followup_reminder_is_owner_only_and_validated(isolated_home, monkeypatch):
+    """`set_followup` only records the owner's reminder setting: it sends nothing and is idempotent."""
+    mock_db = _configure_mock(isolated_home)
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(_Model(), "controlled"))
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        first = await client.post(BASE, json={**INTENT, "request_id": "followup"})
+        assert first.status_code == 200, first.text
+        mandate = first.json()["id"]
+        assert "followup" not in first.json()
+        dest = f"{BASE}/{mandate}/actions"
+        for bad in (59, 2592001, "3600", 3600.0):
+            response = await client.post(dest, json={**OWNER, "request_id": f"bad-{bad!r}", "action": "set_followup",
+                                                      "remind_after": bad})
+            assert response.status_code == 422, response.text
+        foreign = await client.post(dest, json={**OWNER, "session_id": "missing-chat", "request_id": "followup-set",
+                                                "action": "set_followup", "remind_after": 7200})
+        assert foreign.status_code == 404
+        armed, replay = await asyncio.gather(*(client.post(dest, json={
+            **OWNER, "request_id": "followup-set", "action": "set_followup", "remind_after": 7200}) for _ in range(2)))
+        assert armed.status_code == 200, armed.text
+        assert armed.json()["followup"] == replay.json()["followup"] == {
+            "remind_after": 7200, "reminded_at": None, "pending": False}
+        inbox = (await runtime.service().inbox(OWNER["project_slug"]))["items"]
+        assert [item["id"] for item in inbox] == [mandate]
+        assert inbox[0]["needs_action"] == ["confirm_opening"]  # armed but not reminded: not an inbox reason
+        cleared = await client.post(dest, json={**OWNER, "request_id": "followup-clear", "action": "set_followup",
+                                                "remind_after": None})
+        assert cleared.status_code == 200 and "followup" not in cleared.json()
+        assert _remote_texts(mock_db) == []  # nothing reached the contact
+
+
+@pytest.mark.asyncio
 async def test_stdio_mock_rest_and_recovery(isolated_home, monkeypatch):
     mock_db = _configure_mock(isolated_home)
     model = _Model()

@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from . import followup
 from .store import DelegatedChatStore
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,8 @@ def _needs_action(state, snapshot):
         kinds.append("confirm_opening")
     if snapshot["phase"] == "review" and not state["terminal"]:
         kinds.append("review_draft")
+    if followup.pending(state, snapshot["events"]):
+        kinds.append("followup")
     return kinds
 
 
@@ -217,6 +220,7 @@ class DelegatedChatService:
         self._ingesting = set()
         self._locks = WeakValueDictionary()
         self.feedback = feedback_factory(self) if feedback_factory else None
+        self.followup = followup.Followup(self)
 
     @asynccontextmanager
     async def lifespan(self):
@@ -254,6 +258,7 @@ class DelegatedChatService:
                 self.store.save(state)
         if self.feedback:
             self.feedback.start()
+        self.followup.arm()
         for state in states:
             self._changed(state)
 
@@ -264,6 +269,7 @@ class DelegatedChatService:
         self._started = False
         if self.feedback:
             await self.feedback.close()
+        await self.followup.close()
         tasks = [*self._jobs.values(), *self._timers.values(), *self._syncs.values(), *self._notifications]
         for task in tasks:
             task.cancel()
@@ -452,6 +458,7 @@ class DelegatedChatService:
         snapshot["can_owner_send"] = self._owner_send_ready(state)
         snapshot["created_at"] = _iso(state["created_at"]) if isinstance(state.get("created_at"), (int, float)) else None
         snapshot["progress"] = _progress(state, snapshot)
+        snapshot["followup"] = followup.view(state, snapshot["events"])
         return snapshot
 
     @staticmethod
@@ -612,7 +619,7 @@ class DelegatedChatService:
     async def action(self, mandate_id, *, project_slug, session_id, request_id, action,
                      expected_revision=None, draft_id=None, text=None, profile=None, mode=None,
                      save_as=None, trial=None, samples=None, send_key=None, verification=None,
-                     source_message_id=None, parts=None, decision_id=None, option_id=None):
+                     source_message_id=None, parts=None, decision_id=None, option_id=None, remind_after=None):
         _text(request_id, "request_id")
         state = self._owned(mandate_id, project_slug, session_id)
         payload = [action, expected_revision, draft_id, text, profile, mode, save_as, trial, samples]
@@ -629,6 +636,8 @@ class DelegatedChatService:
             if expected_revision is None or not isinstance(source_message_id, str) or not source_message_id.strip() or len(source_message_id) > 256:
                 raise DelegatedChatError("session guidance requires the current revision and source message")
             payload.append(source_message_id)
+        if action == "set_followup":
+            payload.append(remind_after)
         fingerprint = _fingerprint(payload)
         async with self._lock((mandate_id, request_id)):
             previous = self._saved_request(mandate_id, request_id, fingerprint)
@@ -663,7 +672,7 @@ class DelegatedChatService:
                 else:
                     self._apply_action(state, action, expected_revision, draft_id, text, profile, mode, save_as,
                                        source_message_id=source_message_id, parts=parts,
-                                       decision_id=decision_id, option_id=option_id)
+                                       decision_id=decision_id, option_id=option_id, remind_after=remind_after)
                 self.store.save(state)
                 self.store.save_request(mandate_id, request_id, fingerprint, True)
         self._changed(state)
@@ -813,7 +822,7 @@ class DelegatedChatService:
         self._settle(state, delivery, {"state": status}, owner_verified=True)
 
     def _apply_action(self, state, action, expected_revision, draft_id, text, profile, mode, save_as, *,
-                      source_message_id=None, parts=None, decision_id=None, option_id=None):
+                      source_message_id=None, parts=None, decision_id=None, option_id=None, remind_after=None):
         if state["terminal"]:
             raise DelegatedChatConflict("mandate is closed")
         draft = state["draft"]
@@ -823,6 +832,13 @@ class DelegatedChatService:
             raise DelegatedChatConflict("draft has changed")
         if action == "owner_decide":
             self._decide(state, decision_id, option_id, text)
+        elif action == "set_followup":
+            # Reminds the owner only; it never sends anything to the contact.
+            if remind_after is not None and (type(remind_after) is not int or not (
+                    followup.MIN_REMIND_AFTER <= remind_after <= followup.MAX_REMIND_AFTER)):
+                raise DelegatedChatError("remind_after must be a number of seconds between "
+                                         f"{followup.MIN_REMIND_AFTER} and {followup.MAX_REMIND_AFTER}")
+            self.followup.configure(state, remind_after)
         elif action == "authorize_automatic":
             if expected_revision is None or state["started"] or state["paused"] or state["mode"] != "full_auto":
                 raise DelegatedChatConflict("只能授权待启动的全自动委托")
@@ -999,6 +1015,7 @@ class DelegatedChatService:
         self._arm_timer(state)
         if subscribed and mandate_id not in self._jobs:
             self._jobs[mandate_id] = asyncio.create_task(self._drive(mandate_id))
+        self.followup.arm()
 
     def _quiet_at(self, state):
         last_activity = state["activity"]

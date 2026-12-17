@@ -404,7 +404,8 @@
         "decision": "A decision is waiting for you",
         "verify_send": "A send needs verifying",
         "confirm_opening": "Waiting for you to confirm the first message",
-        "review_draft": "Draft waiting for your approval"
+        "review_draft": "Draft waiting for your approval",
+        "followup": "No reply yet — time to follow up"
       },
       "finished": "Finished",
       "finishedWithSummary": "Finished · summary ready to read",

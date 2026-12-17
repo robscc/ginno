@@ -1154,6 +1154,37 @@
     "title": "FileLookup",
     "type": "object"
    },
+   "FollowupView": {
+    "additionalProperties": false,
+    "description": "Owner-only reminder (\"remind me if the peer has not replied N seconds after my last message\").\n\nIt never sends anything to the contact. `pending` stays true from the reminder until a new\nincoming/outgoing/owner message arrives on the mandate or it is closed.",
+    "properties": {
+     "pending": {
+      "default": false,
+      "title": "Pending",
+      "type": "boolean"
+     },
+     "remind_after": {
+      "title": "Remind After",
+      "type": "integer"
+     },
+     "reminded_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reminded At"
+     }
+    },
+    "required": [
+     "remind_after"
+    ],
+    "title": "FollowupView",
+    "type": "object"
+   },
    "GoalChange": {
     "additionalProperties": false,
     "properties": {
@@ -1477,7 +1508,8 @@
        "authorize_automatic",
        "owner_send",
        "owner_interject",
-       "owner_decide"
+       "owner_decide",
+       "set_followup"
       ],
       "title": "Action",
       "type": "string"
@@ -1579,6 +1611,19 @@
       "minLength": 1,
       "title": "Project Slug",
       "type": "string"
+     },
+     "remind_after": {
+      "anyOf": [
+       {
+        "maximum": 2592000.0,
+        "minimum": 60.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Remind After"
      },
      "request_id": {
       "maxLength": 128,
@@ -2187,6 +2232,16 @@
       "anyOf": [
        {
         "$ref": "#/components/schemas/FeedbackView"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "followup": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FollowupView"
        },
        {
         "type": "null"

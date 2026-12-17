@@ -67,8 +67,11 @@ export function InboxRow({ item, pending, decision, decisionError, onOpenSession
   const text = t as unknown as Translate;
   const reasons = item.needs_action.map((key) => text(`inbox.reason.${key}`)).join(" · ");
   const canTakeOver = !ended && !endedPhases.includes(item.phase);
-  return <li className="grid gap-2 border-b border-line px-3 py-3 last:border-b-0" data-delegated-inbox-row={item.id}
-    data-delegated-bucket={item.bucket} data-delegated-session={item.session_id}>
+  // P2 ⑫ 跟进提醒：对方迟迟未回时服务端把 `followup` 放进 needs_action，整行给一层浅黄底提示「该跟进了」。
+  const followup = item.needs_action.includes("followup");
+  return <li className={`grid gap-2 border-b border-line px-3 py-3 last:border-b-0${followup ? " bg-yellow/5" : ""}`}
+    data-delegated-inbox-row={item.id} data-delegated-bucket={item.bucket} data-delegated-session={item.session_id}
+    data-delegated-inbox-followup={followup || undefined}>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
         <button type="button" onClick={onOpenSession} data-delegated-inbox-open title={t("inbox.openSession")}
           className="grid min-w-0 gap-0.5 rounded-md text-left hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
