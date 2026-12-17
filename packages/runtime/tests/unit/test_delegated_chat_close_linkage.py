@@ -211,6 +211,25 @@ async def test_expiry_and_replacement_never_link(runtime, home):
         assert todos() == []
 
 
+async def test_schedule_write_failure_never_reports_success_or_duplicates_todo(runtime, home):
+    running, _, shim, _, _ = runtime
+    async with running() as service:
+        mandate = await ready(service, close_linkage=True)
+        # Block the atomic write in this isolated home. The schedule store logs and returns normally.
+        path = paths.schedules_path()
+        assert path.parent == home
+        path.with_suffix(".json.tmp").mkdir(parents=True)
+        items = [{"title": TITLE, "due": DUE}]
+        first = await act(service, mandate, "end", key="blocked", follow_ups=items)
+        result = first["close_linkage_result"]
+        assert first["phase"] == "finished" and schedules() == []
+        assert result["schedule"] is None and result["skipped_schedule"] == "error"
+        assert [item["id"] for item in todos()] == [result["todo"]["id"]]
+        path.with_suffix(".json.tmp").rmdir()
+        replay = await act(service, mandate, "end", key="blocked", follow_ups=items)
+        assert replay["close_linkage_result"] == result
+        assert len(todos()) == 1 and schedules() == [] and shim.sent == []
+
 async def test_linkage_failure_does_not_break_close(runtime, home):
     running, clock, shim, driver, _ = runtime
     async with running() as service:

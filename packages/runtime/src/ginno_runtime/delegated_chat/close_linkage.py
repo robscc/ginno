@@ -197,4 +197,8 @@ class CloseLinkage:
         if nxt is not None:
             task["next_run_at"] = nxt
         self.schedules.upsert_task(task)
+        # The schedule store logs failed writes and still returns its input. Only
+        # acknowledge a reminder after reading the same task back from disk.
+        if self.schedules.get_task(task["id"]) != task:
+            raise OSError("could not confirm the persisted reminder")
         return {"id": task["id"], "name": task["name"], "at": at}
