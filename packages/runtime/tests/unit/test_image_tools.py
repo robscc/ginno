@@ -98,7 +98,7 @@ async def test_image_tool_uses_same_connection_and_saves_registry_entry(response
     total = usage_store.session_totals("image-session")
     assert (total["input_tokens"], total["output_tokens"], total["calls"]) == (312, 659, 2)
     assert last_chat_input_tokens("image-session") == 280
-    assert last_turn_growth_tokens("image-session") == 291
+    assert last_turn_growth_tokens("image-session") == 11
 
 
 async def test_disabled_tool_rejects_a_stale_call_before_network(responses_model):

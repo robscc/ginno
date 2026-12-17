@@ -141,8 +141,87 @@ async def test_summary_failure_passthrough(monkeypatch):
     assert out == {}
 
 
+@pytest.mark.asyncio
+async def test_realistic_forecast_boundary(isolated_home, monkeypatch):
+    from ginno_runtime import compaction, usage_store
+
+    rows = [dict(source="chat", turn_id="t", input_tokens=516774, output_tokens=490),
+            dict(source="chat", turn_id="t", input_tokens=486918, output_tokens=100)]
+    monkeypatch.setattr(usage_store, "query_requests", lambda **kw: {"rows": rows})
+    monkeypatch.setattr(compaction, "_effective_compact_threshold", lambda *_: 637500)
+    graph = AsyncMock()
+    graph.aget_state.return_value = SimpleNamespace(values={"messages": _msgs(16, 4)}, next=())
+    session = {"graph": graph, "session_id": "forecast-boundary"}
+    split = []
+    monkeypatch.setattr(compaction, "find_split_index", lambda *_: split.append(True) or 0)
+    await compaction.maybe_compact_history(session, {})
+    assert not split
+    rows[0]["input_tokens"] = 630000
+    rows[1]["input_tokens"] = 600144
+    await compaction.maybe_compact_history(session, {})
+    assert split == [True]
+
+
+@pytest.mark.asyncio
+async def test_tool_result_crosses_measured_soft_limit(isolated_home, monkeypatch):
+    from ginno_runtime import compaction
+
+    monkeypatch.setattr(compaction, "_effective_compact_threshold", lambda *_: 637500)
+    model = AsyncMock()
+    model.ainvoke.return_value = AIMessage(content="summary")
+    node = _mk_node(model)
+    sid = "measured-soft-limit"
+    messages = _msgs(15, 2) + [AIMessage(content="go", usage_metadata={
+        "input_tokens": 604720, "output_tokens": 10, "total_tokens": 604730,
+    }), ToolMessage(content="tool output", tool_call_id="id")]
+    for i, msg in enumerate(messages):
+        msg.id = str(i)
+    try:
+        await node({"messages": messages}, {"configurable": {"thread_id": sid}})
+        model.ainvoke.assert_awaited_once()
+    finally:
+        compaction.reset_mid_compact_state(sid)
+
+
+def test_growth_long_turn_and_retry(monkeypatch):
+    from ginno_runtime import usage, usage_store
+
+    rows = [dict(source="chat", turn_id="t--a1-123abc" if i else "t",
+                 input_tokens=486918 + i * 1148, output_tokens=1000) for i in range(27)]
+    rows[-1].update(input_tokens=516774, output_tokens=490)
+    rows.append(dict(source="btw", input_tokens=999999))
+    monkeypatch.setattr(usage_store, "query_requests", lambda **kw: {"rows": rows[::-1][:kw["page_size"]]})
+    assert usage.last_turn_growth_tokens("s") == 30346
+    rows.append(dict(source="context_baseline", input_tokens=100000))
+    assert usage.last_turn_growth_tokens("s") is None
+    rows.append(dict(source="chat", turn_id="next", input_tokens=102000, output_tokens=300))
+    assert usage.last_turn_growth_tokens("s") == 300
+
+
+def test_forecast_caps_outlier_using_recent_turns(monkeypatch):
+    from ginno_runtime import usage, usage_store
+
+    rows = [dict(source="chat", turn_id=str(i), input_tokens=n, output_tokens=100)
+            for i, n in enumerate([100000, 110000, 120000, 130000, 330000])]
+    monkeypatch.setattr(usage_store, "query_requests", lambda **kw: {"rows": rows[::-1]})
+    assert usage.last_turn_growth_tokens("s") == 20000
+
+
+def test_midturn_usage_only_counts_new_tail():
+    from ginno_runtime.compaction import _midturn_tokens
+    from ginno_runtime.tokens import estimate_messages_tokens
+
+    ai = AIMessage(content="go", usage_metadata={"input_tokens": 604730, "output_tokens": 15,
+                                                 "total_tokens": 604745})
+    result = ToolMessage(content="result", tool_call_id="call")
+    messages = [HumanMessage(content="history"), ai, result]
+    assert _midturn_tokens(messages, 469501) == 604745 + estimate_messages_tokens([result])
+    assert _midturn_tokens(messages + [HumanMessage(content="summary")], 800) == 800
+    assert _midturn_tokens(messages + [AIMessage(content="no usage"), result], 500) == 500
+
+
 def test_forecast_growth_tokens_grouping(monkeypatch):
-    """P0 增量口径：最近 turn 分组的 max(input)+max(output)。"""
+    """P0 增量口径：上下文缩小时不外推负增长。"""
     from ginno_runtime import usage
 
     rows = [
@@ -158,17 +237,13 @@ def test_forecast_growth_tokens_grouping(monkeypatch):
     monkeypatch.setattr(
         ustore, "query_requests", lambda **kw: {"rows": rows}
     )
-    assert usage.last_turn_growth_tokens("s") == 150 + 30
+    assert usage.last_turn_growth_tokens("s") == 0
     monkeypatch.setattr(ustore, "query_requests", lambda **kw: {"rows": []})
     assert usage.last_turn_growth_tokens("s") is None
 
 
 def test_forecast_growth_skips_context_baseline(isolated_home):
-    """毒化回归（2026-11-21 实测定罪）：压缩落下的 context_baseline 行
-    （无 turn_id、input=压后全量）不得被当成「上一 turn 增量」。真实 turn
-    35k/2k + 基线 60k → growth 必须是 37000（修复前 60000，小窗口模型下
-    压完下个 turn 必再触发全量压缩）；而 last_chat_input_tokens 仍须看到
-    基线（f5e441b 有意行为，圆环/E3 分子即时校正）。"""
+    """压缩后的基线供圆环使用，同时截断压缩前的预测样本。"""
     import time as _time
 
     from ginno_runtime import usage_store
@@ -188,7 +263,7 @@ def test_forecast_growth_skips_context_baseline(isolated_home):
         input_tokens=60_000, output_tokens=0, provider="", model="",
         source="context_baseline", session_id="audit-growth", ts=t0 - 1,
     )
-    assert last_turn_growth_tokens("audit-growth") == 35_000 + 2_000
+    assert last_turn_growth_tokens("audit-growth") is None
     assert last_chat_input_tokens("audit-growth") == 60_000
 
 

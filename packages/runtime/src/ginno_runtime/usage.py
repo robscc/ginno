@@ -48,6 +48,7 @@ excluded cache tokens, which could push the ratio past 100%).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 USAGE_FIELDS = (
@@ -133,44 +134,53 @@ _CONTEXT_SCAN_ROWS = 20
 
 
 def last_turn_growth_tokens(session_id: str) -> int | None:
-    """上一 turn 的上下文净增估算（P0 外推充裕化，2026-11-21）。
+    """Estimate growth from recent successful calls, newest first, since the last rewrite."""
+    from . import usage_store
 
-    E3 判定发生在 turn 开始前——usage 窗口内全部是已完成 turn 的调用。
-    口径：最近一个 turn（rows[0] 的 turn_id 组）的 max(input_tokens) +
-    max(output_tokens) ≈「再跑一个同规模 turn 需要的余量」。无 turn 分组
-    信息或无记录返回 None（不外推）。"""
     try:
-        from . import usage_store
-
-        rows = (
-            usage_store.query_requests(
-                session_id=session_id, page=1, page_size=_CONTEXT_SCAN_ROWS
-            ).get("rows")
-            or []
-        )
-        # context_baseline 必须排除（2026-11-21 实测：真实 turn 35k/2k +
-        # 压缩落下的基线 60k → growth 误返回 60000）：基线行排在窗口最前
-        # 且无 turn_id，被当成「上一 turn 增量」后，小窗口模型下
-        # current+growth ≥ threshold+8k 恒成立，压完下个 turn 必再触发全量
-        # 压缩。基线只服务 last_chat_input_tokens / 圆环的即时校正
-        # （f5e441b 有意行为），不是增量口径的原料。全剩 baseline 时
-        # ctx_rows 为空 → 返回 None（不外推）。
-        ctx_rows = [
-            r
-            for r in rows
-            if r.get("source") not in NON_CONTEXT_SOURCES and r.get("source") != "context_baseline"
-        ]
-        if not ctx_rows:
+        rows = usage_store.query_requests(session_id=session_id, page=1, page_size=200).get("rows") or []
+        # One request per turn is common. Use consecutive end sizes in that case.
+        # Multiple calls already include earlier outputs, so add the last output only.
+        groups: list[list[dict]] = []
+        previous = None
+        for row in rows:
+            if row.get("source") == "context_baseline":
+                break
+            if row.get("source") in NON_CONTEXT_SOURCES or row.get("ok") is False:
+                continue
+            if int(row.get("input_tokens") or 0) <= 0:
+                continue
+            tid = re.sub(r"--[as]\d+-[0-9a-f]{6}$", "", row.get("turn_id") or "")
+            if not tid:
+                break
+            if groups and row.get("model") != groups[0][0].get("model"):
+                break
+            if tid != previous:
+                if len(groups) == 5:
+                    break
+                groups.append([])
+                previous = tid
+            groups[-1].append(row)
+        if not groups:
             return None
-        tid = ctx_rows[0].get("turn_id")
-        group = [r for r in ctx_rows if r.get("turn_id") == tid] if tid else ctx_rows[:1]
-        growth = max(int(r.get("input_tokens") or 0) for r in group) + max(
-            int(r.get("output_tokens") or 0) for r in group
-        )
-        # 净增不可能超过该 turn 总量的一半还离谱——cap 到窗口 1/4 防御
-        # 异常记录（工具循环但中间被清过 usage 等）。
-        return min(growth, 131_072)
-    except Exception:  # noqa: BLE001
+
+        def end_size(row: dict) -> int:
+            return int(row["input_tokens"]) + int(row.get("output_tokens") or 0)
+
+        samples = []
+        for i, group in enumerate(groups[:4]):
+            start = int(group[-1]["input_tokens"])
+            if len(group) == 1 and i + 1 < len(groups):
+                start = end_size(groups[i + 1][0])
+            elif len(group) == 1 and i:
+                break  # No prior baseline for this historical single-call sample.
+            samples.append(max(0, end_size(group[0]) - start))
+        growth = samples[0]
+        # Limit one-off spikes only when three comparable earlier turns are available.
+        if len(samples) == 4:
+            growth = min(growth, max(8192, 2 * sorted(samples[1:])[1]))
+        return growth
+    except Exception:  # noqa: BLE001 — unavailable forecast must not block a turn
         return None
 
 

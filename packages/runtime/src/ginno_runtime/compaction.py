@@ -403,6 +403,8 @@ async def maybe_compact_history(
     # 前端可区分预防性压缩）。增量口径见 usage.last_turn_growth_tokens。
     # headroom 默认 8k：外推本身就是估算，留冗余防抖（压了又立刻真触发）。
     growth = last_turn_growth_tokens(session_id) if not force else None
+    if growth is not None:
+        growth = min(growth, threshold // 4)  # Bound sparse-history forecasts by session size.
     forecast_exceeded = bool(
         growth
         and current_tokens + growth >= threshold
@@ -809,10 +811,28 @@ def reset_mid_compact_state(session_id: str) -> None:
         _MID_STATE.pop(sid, None)
 
 
+def _midturn_tokens(messages: list, estimate: int) -> int:
+    """Use the latest model prompt plus its reply and only the following tool results."""
+    from .usage import extract_usage
+
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if isinstance(msg, ToolMessage):
+            continue
+        if not isinstance(msg, AIMessage):
+            break
+        usage = extract_usage(msg)
+        if usage and usage["input_tokens"] > 0:
+            return (usage["input_tokens"] + usage["output_tokens"]
+                    + estimate_messages_tokens(messages[i + 1:]))
+        break  # Never reuse a stale measurement from an earlier step.
+    return estimate
+
+
 def compact_check_node_factory(model_getter):
     """turn 中压缩检查节点（P1，2026-11-21 mid-turn compaction 方案）。
 
-    接在 tools→agent 之间，每轮工具循环直通检查（本地 token 估算 <1ms）；
+    接在 tools→agent 之间，每轮工具循环检查（最近调用用量加工具结果，缺失时回退本地估算）；
     超软限（阈值−headroom）时对「历史轮次 + 当前 turn 前段」做摘要压缩、
     **保留当前 turn 尾窗**（工作记忆），以 RemoveMessage + 摘要消息的
     state 更新落地——add_messages reducer 语义天然串行，无 checkpoint
@@ -861,7 +881,8 @@ def compact_check_node_factory(model_getter):
         soft = (threshold - headroom) * boost
         if count >= int(settings.get("compact_mid_max_per_turn", 2)):
             return {}  # 放行兜底：保留模型自然报错的可诊断性
-        if est <= soft:
+        projected = _midturn_tokens(messages, est)
+        if projected <= soft:
             return {}
 
         # 尾窗切分：当前 turn 尾部 K 条原样保留（工作记忆）；system 类
@@ -921,8 +942,8 @@ def compact_check_node_factory(model_getter):
         ]
         _MID_STATE[session_id] = (count + 1, boost * 1.25)
         _mclog.info(
-            "mid_turn_compact session=%s est=%d soft=%d dropped=%d kept_tail=%d",
-            session_id or "?", est, int(soft), len(drop), len(tail),
+            "mid_turn_compact session=%s est=%d projected=%d soft=%d dropped=%d kept_tail=%d",
+            session_id or "?", est, projected, int(soft), len(drop), len(tail),
         )
         summary_msg = HumanMessage(
             content=(
