@@ -1,5 +1,6 @@
 """Desktop REST API for owner-scoped delegated chat."""
 
+import asyncio
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -26,6 +27,7 @@ from ..delegated_chat.connector_git import ConnectorError
 from ..delegated_chat.coordinator import MAX_DRAFT_PARTS, MAX_OWNER_TEXT, DelegatedBindingInUse, DelegatedChatRefused
 from ..delegated_chat.feedback_contract import Command as FeedbackCommand
 from ..delegated_chat.feedback_contract import FeedbackPolicy, FeedbackView
+from ..delegated_chat import voice_prefs
 from ..delegated_chat.shim import ShimError
 
 if TYPE_CHECKING:
@@ -524,6 +526,52 @@ async def inbox(query: Annotated[InboxQuery, Query()]):
     instance = runtime.service()
     rows = await _call(instance.inbox(query.project_slug, bucket=query.bucket)) if instance else {"items": [], "hidden": 0}
     return {"items": rows["items"], "hidden": rows["hidden"]}
+
+
+class _VoicePrefEntry(BaseModel):
+    tone_text: str
+    updated_at: str
+
+
+class _VoicePrefs(BaseModel):
+    prefs: dict[str, _VoicePrefEntry]
+
+
+class _VoicePrefUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tone_text: str = ""
+
+
+class _VoicePrefView(BaseModel):
+    contact_key: str
+    tone_text: str | None = None
+    updated_at: str | None = None
+
+
+ContactKey = Annotated[str, StringConstraints(pattern=r"^[^/\s]{1,512}$")]
+
+
+@router.get("/voice-prefs", response_model=_VoicePrefs)
+async def list_voice_prefs():
+    try:
+        return {"prefs": await asyncio.to_thread(voice_prefs.store().list)}
+    except (OSError, ValueError):
+        raise HTTPException(503, "Voice preferences unavailable") from None
+
+
+@router.put("/voice-prefs/{contact_key}", response_model=_VoicePrefView, responses={
+    422: {"description": "Invalid contact key or tone text"},
+    503: {"description": "Voice preferences unavailable"},
+})
+async def set_voice_pref(contact_key: ContactKey, body: _VoicePrefUpdate):
+    try:
+        entry = await asyncio.to_thread(voice_prefs.store().set, contact_key, body.tone_text)
+    except ValueError:
+        raise HTTPException(422, "Invalid tone text") from None
+    except OSError:
+        raise HTTPException(503, "Voice preferences unavailable") from None
+    return {"contact_key": contact_key, **(entry or {"tone_text": None, "updated_at": None})}
 
 
 @router.get("/{mandate_id}", response_model=Snapshot, responses={404: {"description": "Mandate not found"}})
