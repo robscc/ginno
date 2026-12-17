@@ -33,6 +33,12 @@ NAMESPACE = "close_linkage"
 MAX_TITLE = 200
 MAX_SUMMARY = 300
 DEFAULT_REMINDER_TIME = "09:00"
+# 日程到点会起一轮带完整工具的 agent 会话（scheduler 的 prompt 类型任务），提醒类任务
+# 必须在提示词里明确禁止行动，否则一个提醒可能演变成工具调用或对外发送。
+REMINDER_ONLY_GUARD = (
+    "请只做一件事：向用户转述这条提醒并询问是否已完成。"
+    "不要调用任何工具，不要替用户回复或联系对方，不要自行安排其它事项。"
+)
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?$")
 TAG = "delegated_chat"
@@ -169,7 +175,7 @@ class CloseLinkage:
         peer = str(state.get("peer_label") or "").strip() or "对方"
         prompt = (
             f"提醒用户：{title}。来源：与{peer}的代聊已结案，这是谈定的后续事项。"
-            f"结案摘要：{summary or '（无）'}。请简短提醒并询问是否已完成。"
+            f"结案摘要：{summary or '（无）'}。{REMINDER_ONLY_GUARD}"
         )
         task = {
             "id": self.schedules.new_task_id(),

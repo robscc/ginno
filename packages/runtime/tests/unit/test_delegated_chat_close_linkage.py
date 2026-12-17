@@ -5,6 +5,8 @@ from datetime import datetime
 
 import pytest
 
+from ginno_runtime.delegated_chat import close_linkage as _close_linkage
+
 from ginno_runtime import paths, schedule_store
 from ginno_runtime.delegated_chat import DelegatedChatError, DelegatedChatService
 from ginno_runtime.delegated_chat import close_linkage as cl
@@ -91,6 +93,10 @@ async def test_switch_on_creates_exactly_one_todo_and_one_schedule_with_summary_
         assert task["schedule"] == {"kind": "once", "at": DUE}
         assert TITLE in task["name"] and task["target"]["type"] == "prompt"
         assert "用户结束代聊" in task["target"]["prompt"] and task["enabled"] is True
+        # 到点会起一轮带完整工具的会话：提醒提示词必须明确禁止行动与对外发送
+        prompt = task["target"]["prompt"]
+        assert _close_linkage.REMINDER_ONLY_GUARD in prompt
+        assert "不要调用任何工具" in prompt and "不要替用户回复或联系对方" in prompt
         assert task["next_run_at"] == pytest.approx(datetime.fromisoformat(DUE).timestamp())
 
         result = ended["close_linkage_result"]
