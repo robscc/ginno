@@ -106,3 +106,134 @@ def test_each_confirmation_and_model_request_has_one_recipient(delegated_app, mo
         for body, pos in zip(calls, [None, *order], strict=True):
             request = json.dumps(body)
             assert [i for i, marker in enumerate(MARKERS) if marker in request] == ([] if pos is None else [pos])
+
+
+@pytest.mark.parametrize("delegated_app", [(False, "recipient_boundary")], indirect=True)
+@pytest.mark.parametrize("multi", [False, True])
+def test_saving_one_part_in_auto_waits_for_another_approval(delegated_app, multi):  # noqa: F811
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    page = app.page
+    chat.start_session(app)
+    host = {"project_slug": "default", "session_id": app.sid}
+
+    def reply(body):
+        incoming = json.loads(body["messages"][-1]["content"])["incoming"]
+        message = {"action": "reply", "parts": ["first", "second"]} if incoming else {
+            "action": "reply", "text": chat.OPENING,
+        }
+        return {"content": json.dumps(message)}
+
+    app.model.reply = reply
+    mandate = {**host, "request_id": str(uuid4()), "instance_id": "mock", "binding_ref": REFS[0],
+               "goal": "确认评审时间", "scope": "只谈时间", "mode": "auto",
+               "profile": {"name": "test", "traits": "", "samples": "", "message_count": 2}}
+    if multi:
+        mandate["contacts"] = [{"binding_ref": ref} for ref in REFS[1:]]
+    mid = chat.harness._api(app.port, "POST", chat.BASE, mandate)["id"]
+    chat.wait_state(app, lambda row: row["phase"] == "ready", mid)
+    page.reload()
+    chat.wait_for_session_socket(page, app.sid, require_turn_state=True)
+    page.locator("[data-session-topbar]").get_by_role("button", name=re.compile("代聊委托")).click()
+    panel = page.locator("#delegated-chat-panel")
+    panel.get_by_role("button", name=re.compile("王宁")).first.click()
+    card = panel.locator("[data-delegated-draft]")
+    chat.action(app, card.get_by_role("button", name="用这条正文启动"), "start")
+    chat.wait_state(app, lambda row: row["phase"] == "waiting", mid)
+    chat._db(app, "INSERT INTO frames(ref,body) VALUES (?,?)", (REFS[0], "review required"))
+    original = chat.wait_state(app, lambda row: row["phase"] == "review", mid)
+    assert original["draft"]["parts"] == ["first", "second"]
+    card.get_by_role("button", name="编辑草稿", exact=True).click()
+    card.get_by_role("button", name="移除第 2 条消息").click()
+    card.get_by_label("编辑草稿").fill("edited one")
+    edit, saved = chat.action(app, card.get_by_role("button", name="保存草稿", exact=True), "edit")
+    assert saved["phase"] == "review" and not saved["draft"]["approved"]
+    assert saved["draft"]["id"] != original["draft"]["id"] and not saved["draft"]["parts"]
+    if multi:
+        assert edit["recipient_ref"] == REFS[0]
+    action = {**host, "action": "approve", "draft_id": saved["draft"]["id"], "text": "edited one",
+              "expected_revision": saved["revision"], "recipient_ref": REFS[0]}
+    with httpx.Client(base_url=f"http://127.0.0.1:{app.port}", trust_env=False) as client:
+        for change in ({"expected_revision": original["revision"]}, {"recipient_ref": REFS[1]}):
+            res = client.post(f"{chat.BASE}/{mid}/actions", json={**action, **change, "request_id": str(uuid4())})
+            assert res.status_code == 409
+    assert len(chat.submits(app)) == 1
+    expect(card.get_by_text("edited one", exact=True)).to_be_visible()
+    chat.action(app, card.get_by_role("button", name="批准这版正文", exact=True), "approve")
+    chat.wait_state(app, lambda row: row["phase"] == "waiting", mid)
+    assert [(ref, text) for _, ref, text in chat.submits(app)] == [(REFS[0], chat.OPENING), (REFS[0], "edited one")]
+
+
+@pytest.mark.parametrize("delegated_app", [(False, "recipient_boundary")], indirect=True)
+def test_guidance_tracks_recipient_when_another_window_approves(delegated_app):  # noqa: F811
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    page = app.page
+    chat.start_session(app)
+    calls = []
+
+    def reply(body):
+        calls.append(json.dumps(body, ensure_ascii=False))
+        data = json.loads(body["messages"][-1]["content"])
+        return {"content": json.dumps({"action": "reply", "text": "reply " + data["incoming"][0]["text"]
+                                       if data["incoming"] else chat.OPENING})}
+
+    app.model.reply = reply
+    host = {"session_id": app.sid, "project_slug": "default"}
+    mid = chat.harness._api(app.port, "POST", chat.BASE, {
+        **host, "request_id": str(uuid4()), "instance_id": "mock", "binding_ref": REFS[0], "mode": "review",
+        "goal": "约评审", "scope": "只确认时间", "contacts": [{"binding_ref": ref} for ref in REFS[1:]],
+    })["id"]
+    chat.wait_state(app, lambda row: row["phase"] == "ready", mid)
+    page.reload()
+    chat.wait_for_session_socket(page, app.sid, require_turn_state=True)
+    panel = page.locator("#delegated-chat-panel")
+
+    def show():
+        page.locator("[data-session-topbar]").get_by_role("button", name=re.compile("代聊委托")).click()
+        panel.get_by_role("button", name=re.compile("王宁")).first.click()
+
+    show()
+    chat.action(app, panel.get_by_role("button", name="用这条正文启动"), "start")
+    chat.wait_state(app, lambda row: row["phase"] == "waiting", mid)
+    with page.expect_popup() as opened:
+        panel.get_by_role("button", name="独立窗口").click()
+    window = opened.value
+    expect(panel).to_have_count(0)
+    show()
+    note = panel.locator('[data-delegated-composer="guide"] textarea')
+    card = panel.locator("[data-delegated-draft]")
+    remote_card = window.locator("[data-delegated-draft]")
+    chat._db(app, "INSERT INTO frames(ref,body) VALUES(?,?)", (REFS[1], MARKERS[1]))
+    expect(card).to_contain_text("李佳")
+    note.fill("private-for-B")
+    chat._db(app, "INSERT INTO frames(ref,body) VALUES(?,?)", (REFS[2], MARKERS[2]))
+    chat.wait_state(app, lambda row: any(e.get("text") == MARKERS[2] for e in row["events"]), mid)
+    expect(remote_card).to_contain_text("李佳")
+    remote_card.get_by_role("button", name="批准这版正文").click()
+    expect(card).to_contain_text("赵青", timeout=12_000)
+    expect(note).to_have_value("")
+    expect(panel.locator('[data-delegated-composer="guide"] button')).to_be_disabled()
+    note.fill("private-for-C")
+    posted, _ = chat.action(app, panel.locator('[data-delegated-composer="guide"] button'), "guide")
+    assert posted["recipient_ref"] == REFS[2] and posted["text"] == "private-for-C"
+    chat.wait_state(app, lambda row: row["phase"] == "review" and "private-for-C" in calls[-1], mid)
+    assert "private-for-B" not in calls[-1] and MARKERS[1] not in calls[-1]
+    chat.action(app, card.get_by_role("button", name="批准这版正文"), "approve")
+    chat.wait_state(app, lambda row: row["phase"] == "waiting", mid)
+    chat._db(app, "INSERT INTO frames(ref,body) VALUES(?,?)", (REFS[1], MARKERS[1]))
+    expect(card).to_contain_text("李佳")
+    expect(note).to_have_value("private-for-B")
+    assert "private-for-C" not in calls[-1] and MARKERS[2] not in calls[-1]
+    chat.action(app, panel.locator('[data-delegated-takeover="take"]'), "take_over")
+    expect(panel.locator('[data-delegated-composer="direct"] textarea')).to_have_value("")
+    chat.action(app, panel.locator('[data-delegated-takeover="resume"]'), "resume")
+    expect(card).to_contain_text("李佳")
+    expect(note).to_have_value("private-for-B")
+    assert all("private-for-B" not in call for call in calls)
+    assert [(ref, text) for _, ref, text in chat.submits(app)] == [
+        (REFS[0], chat.OPENING), (REFS[1], "reply " + MARKERS[1]), (REFS[2], "reply " + MARKERS[2]),
+    ]
+    window.close()

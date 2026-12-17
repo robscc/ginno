@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
-import { draftRecipient, exactDraftAction, type DelegatedSessionState } from "./sessionState";
+import { displayPeer, draftRecipient, exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import { actions, button, field, messageCounts, plain, primary } from "./delegatedStyles";
 
 export type Submit = (command: Parameters<DelegatedSessionState["act"]>[1]) => Promise<DelegatedSnapshot | undefined> | undefined;
@@ -17,7 +17,7 @@ export function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSn
   const t = useTranslations("delegatedChat");
   const draft = snapshot.draft!;
   const recipient = draftRecipient(snapshot);
-  const peer = recipient ? (snapshot.contacts ? t("oneRecipient", { peer: recipient.peer_label }) : recipient.peer_label)
+  const peer = recipient ? (snapshot.contacts ? t("oneRecipient", { peer: displayPeer(snapshot, recipient) }) : recipient.peer_label)
     : t("unknownRecipient");
   const parts = draft.parts ?? [draft.text];
   const [messages, setMessages] = useState(parts);
@@ -54,7 +54,7 @@ export function DraftCard({ snapshot, submit, pending }: { snapshot: DelegatedSn
       {editing ? <>
         <button type="button" className={primary} disabled={pending || messages.some((part) => !part.trim())
           || (messages.length === parts.length && messages.every((part, index) => part === parts[index]))}
-          onClick={() => void submit({ action: "edit", draft_id: draft.id, text: messages.join("\n\n"),
+          onClick={() => void submit({ action: "edit", ...(snapshot.contacts ? { recipient_ref: recipient?.binding_ref } : {}), draft_id: draft.id, text: messages.join("\n\n"),
             ...(messages.length > 1 ? { parts: messages } : {}) })}>{t("saveDraft")}</button>
         <button type="button" className={button} onClick={() => { setEditing(false); setMessages(parts); }}>{t("cancelEdit")}</button>
       </> : <>

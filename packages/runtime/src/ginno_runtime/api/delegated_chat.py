@@ -163,7 +163,7 @@ class MandateAction(_Mutation):
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
-    recipient_ref: Text | None = Field(default=None, description="Required with exact text and revision for multi-contact start, approve, owner_send and owner_interject")
+    recipient_ref: Text | None = Field(default=None, description="Required with exact text and revision for multi-contact start, approve, edit, guide, owner_send and owner_interject")
     source_message_id: Annotated[str, StringConstraints(min_length=1, max_length=256)] | None = None
     text: str | None = None
     decision_id: Annotated[str, StringConstraints(min_length=1, max_length=160)] | None = None
@@ -328,6 +328,7 @@ class Snapshot(_Host):
     created_at: str | None = None
     progress: Progress = Field(default_factory=lambda: Progress(steps=[], latest_reply=None))
     contacts: list[ContactThread] | None = Field(default=None, exclude_if=lambda value: value is None)
+    active_recipient_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     followup: FollowupView | None = Field(default=None, exclude_if=lambda value: value is None)
     close_linkage: bool = False
     close_linkage_result: CloseLinkageResult | None = None

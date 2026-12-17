@@ -55,6 +55,19 @@ export function draftRecipient(snapshot: DelegatedSnapshot) {
   return peer;
 }
 
+export function displayPeer(snapshot: DelegatedSnapshot, peer: Pick<DelegatedSnapshot, "binding_ref" | "peer_label">) {
+  const duplicate = snapshot.contacts?.some((other) =>
+    other.peer_label === peer.peer_label && other.binding_ref !== peer.binding_ref);
+  return duplicate ? `${peer.peer_label} · ${peer.binding_ref}` : peer.peer_label;
+}
+
+export function guidanceRecipient(snapshot: DelegatedSnapshot) {
+  if (!snapshot.contacts) return snapshot;
+  const target = snapshot.contacts.find((peer) => peer.binding_ref === snapshot.active_recipient_ref);
+  if (!target || (snapshot.draft && draftRecipient(snapshot)?.binding_ref !== target.binding_ref)) return;
+  return target;
+}
+
 export function exactDraftAction(action: "start" | "approve", snapshot: DelegatedSnapshot) {
   const draft = snapshot.draft;
   if (snapshot.wait_reason === "receipt" || !draft || draft.revision !== snapshot.revision || draft.approved) return;
@@ -189,6 +202,10 @@ export class DelegatedSessionState {
     if (!current || current.revision !== snapshot.revision || current.phase !== snapshot.phase
       || current.draft?.id !== snapshot.draft?.id || current.draft?.approved !== snapshot.draft?.approved) return;
     if (command.action === "verify_delivery" && current.pending_delivery?.send_key !== command.send_key) return;
+    if (current.contacts && command.action === "guide" && (!command.recipient_ref
+      || guidanceRecipient(current)?.binding_ref !== command.recipient_ref)) return;
+    if (current.contacts && command.action === "edit" && (!command.recipient_ref
+      || draftRecipient(current)?.binding_ref !== command.recipient_ref)) return;
     if (command.action === "start" || command.action === "approve") {
       const exact = exactDraftAction(command.action, current);
       if (!exact || exact.recipient_ref !== command.recipient_ref || exact.text !== command.text || exact.draft_id !== command.draft_id

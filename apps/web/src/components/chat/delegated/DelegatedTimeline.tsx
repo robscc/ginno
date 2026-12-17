@@ -9,7 +9,7 @@ import { parseDelegatedTool, projectDelegatedTimeline } from "./timeline";
 import { delegatedChatRows, delegatedEventStamp, delegatedSendState } from "./observeModel";
 import { DelegatedBubbleMenu, DelegatedBubbleMenuItem } from "./DelegatedBubbleMenu";
 import { DelegatedDecisionHandled } from "./DelegatedDecisionCard";
-import { contactAt } from "./sessionState";
+import { contactAt, displayPeer } from "./sessionState";
 import styles from "./delegated.module.css";
 
 const plain = "whitespace-pre-wrap break-words [overflow-wrap:anywhere]";
@@ -116,7 +116,10 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
     return due.map((slot) => <li key={`slot-${slot.seq}`} data-delegated-row data-delegated-slot={slot.seq}
       className="min-w-0">{slot.node}</li>);
   };
-  const peerName = (event: DelegatedEvent) => contactAt(snapshot, event.contact)?.peer_label || t("unknownRecipient");
+  const peerName = (event: DelegatedEvent) => {
+    const peer = contactAt(snapshot, event.contact);
+    return peer ? displayPeer(snapshot, peer) : t("unknownRecipient");
+  };
   const idle = snapshot.phase === "preparing" ? t("phase.preparing") : snapshot.phase === "running" ? t("phase.running")
     : t("observe.waitingPeer");
   const idleRow = idleText ? <li data-delegated-row data-delegated-idle className="mx-auto w-fit rounded-full border border-line px-3 py-1 text-xs text-muted"

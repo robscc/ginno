@@ -8,7 +8,7 @@ import {
   type DelegatedDecisionChoice, type DelegatedOwnerSend, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
-import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
+import { delegatedFinalReport, displayPeer, guidanceRecipient, type DelegatedSessionState } from "./sessionState";
 import { delegatedDecisionView } from "./observeModel";
 import { ownerSendRequestId } from "./ownerSendRequest";
 import {
@@ -63,21 +63,23 @@ function Composer({ snapshot, client, pending, canGuide }: {
   const [error, setError] = useState("");
   const [sent, setSent] = useState("");
   const taken = snapshot.phase === "taken";
-  const key = composerDraftKey(snapshot, taken ? "direct" : "guide");
+  const recipient = taken ? snapshot : guidanceRecipient(snapshot);
+  const key = composerDraftKey({ ...snapshot, binding_ref: recipient?.binding_ref ?? "" }, taken ? "direct" : "guide");
   // Select synchronously, including when another window takes over. Never carry input or IME
   // state across the private/direct boundary, even for the first render after a change.
   const draft = useSyncExternalStore(subscribeComposerDrafts, () => readComposerDraft(key), emptyComposerDraft);
   const { text } = draft;
   const tone = taken ? styles.direct : styles.guide;
-  const peer = snapshot.peer_label;
+  const peer = recipient ? displayPeer(snapshot, recipient) : t("unknownRecipient");
   const ready = snapshot.can_owner_send !== false;
   const locked = pending || busy !== null || !ready;
 
   async function guide() {
     const body = text.trim();
-    if (taken || !canGuide || !body || pending || busy) return;
+    if (taken || !canGuide || !recipient || !body || pending || busy || readComposerDraft(key) !== draft) return;
     // The note itself shows up in the chat flow as a private row, so no extra receipt is needed here.
-    if (await client.act(snapshot, { action: "guide", text: body })) clearSubmittedDraft(key, draft);
+    if (await client.act(snapshot, { action: "guide", text: body,
+      ...(snapshot.contacts ? { recipient_ref: recipient.binding_ref } : {}) })) clearSubmittedDraft(key, draft);
   }
   /** owner_send keeps the takeover; owner_interject hands the chat back to Ginno after delivery. */
   async function sendAsMe(command: DelegatedOwnerSend["action"]) {
@@ -108,7 +110,7 @@ function Composer({ snapshot, client, pending, canGuide }: {
     onSubmit={(event) => { event.preventDefault(); void (taken ? sendAsMe("owner_send") : guide()); }}>
       <p className="flex items-center gap-1.5 text-xs font-semibold">
         {taken ? <Send aria-hidden className={`size-3.5 ${styles.toneIcon}`} /> : <Lock aria-hidden className={`size-3.5 ${styles.toneIcon}`} />}
-        <span className={styles.toneText}>{taken ? t("observe.directLabel") : t("observe.guideLabel")}</span>
+        <span className={styles.toneText}>{taken ? t("observe.directLabel") : t("observe.guideLabel")}{!taken && snapshot.contacts && ` · ${peer}`}</span>
         <span className="min-w-0 font-normal text-muted">{taken ? t("observe.directHint", { peer }) : t("observe.guideHint")}</span>
       </p>
       <div className="flex items-end gap-2">
@@ -144,7 +146,8 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
   const [deciding, setDeciding] = useState(false);
   const { phase, pending_delivery: delivery } = snapshot;
   const ended = phase === "expired" || phase === "finished";
-  const canGuide = !ended && phase !== "unknown";
+  const canGuide = !ended && phase !== "unknown" && (!snapshot.contacts || Boolean(
+    guidanceRecipient(snapshot) && (snapshot.draft || snapshot.pending_decision)));
   const draft = snapshot.draft;
   const submit: Submit = (command) => client.act(snapshot, command);
   // The one pending question (from either surface). Answered ones are rendered from

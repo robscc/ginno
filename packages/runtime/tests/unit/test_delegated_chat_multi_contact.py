@@ -518,7 +518,7 @@ async def test_restart_queued_drafts_reconfirm_and_takeover_cannot_switch_recipi
         assert fresh["draft"]["recipient_ref"] == OTHERS[0]
         with pytest.raises(DelegatedChatConflict):
             await act(service, review, "approve", **draft_fields(review))
-        edited = await act(service, fresh, "edit", **(single_fields(fresh) | {"text": "only-B"}))
+        edited = await act(service, fresh, "edit", **(draft_fields(fresh) | {"text": "only-B"}))
         with pytest.raises(DelegatedChatConflict):
             await act(service, fresh, "approve", **draft_fields(fresh))
         await act(service, edited, "approve", **draft_fields(edited))
@@ -629,3 +629,48 @@ async def test_multipart_reconfirmation_keeps_recipient_even_with_another_sender
         review = await phase(service, ready, "review")
         assert review["draft"]["recipient_ref"] == OTHERS[1] and "B-only" not in str(driver.calls[-1])
         assert shim.texts(OTHERS[0]) == parts and not shim.texts(OTHERS[1])
+
+
+@pytest.mark.parametrize("multi", [False, True])
+async def test_editing_reviewed_parts_to_one_never_approves_a_send(runtime, multi):
+    running, clock, shim, driver, _ = runtime
+    target_ref = OTHERS[0] if multi else BINDING["binding_ref"]
+
+    async def reply(context, refresh, emit):
+        current = await refresh()
+        return candidate(current, parts=["one", "two"]) if current["records"] else candidate(current)
+
+    driver.runner = reply
+    async with running() as service:
+        ready = await phase(service, await create(service, mode="auto", **({} if multi else {"contacts": None})), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        await shim.event(target_ref, message(target_ref, 1, "incoming"))
+        original = await phase(service, ready, "review")
+        assert original["draft"]["parts"] == ["one", "two"]
+        before = list(shim.sent)
+        if multi:
+            for command in ("edit", "guide"):
+                for peer in (None, OTHERS[1]):
+                    with pytest.raises(DelegatedChatConflict):
+                        await act(service, original, command, key=f"bad-{command}-{peer}",
+                                  **(single_fields(original) | {"text": "wrong peer", "recipient_ref": peer}))
+            assert not service.store.get(ready["id"])["contacts"][0].get("guidance")
+        saved = await act(service, original, "edit", **(draft_fields(original) | {"text": "edited"}))
+        clock.advance(5)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert shim.sent == before
+        assert saved["phase"] == "review" and not saved["draft"].get("parts")
+        assert not saved["draft"]["approved"] and saved["draft"]["id"] != original["draft"]["id"]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, original, "approve", key="old-approval", parts=["one", "two"], **draft_fields(original))
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, saved, "approve", key="wrong-peer", **(draft_fields(saved) | {"recipient_ref": OTHERS[1]}))
+        assert shim.sent == before
+        await act(service, saved, "approve", **draft_fields(saved))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        assert len(shim.sent) == len(before) + 1
+        assert (shim.sent[-1]["binding_ref"], shim.sent[-1]["text"]) == (target_ref, "edited")

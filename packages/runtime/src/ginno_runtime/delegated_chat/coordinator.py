@@ -499,6 +499,8 @@ class DelegatedChatService:
                 *({"binding_ref": contact["binding_ref"], "account_label": contact["account_label"],
                    "peer_label": contact["peer_label"], "sending": bool(contact["active_send"]),
                    "pending_delivery": self._contact_pending(contact)} for contact in state["contacts"])]
+            if self._valid_thread(state):
+                snapshot["active_recipient_ref"] = self._thread(state)["binding_ref"]
             active = self.store.delivery(state["active_send"]) if state["active_send"] else None
             if active and active.get("recipient"):
                 target = snapshot["contacts"][active["recipient"]]
@@ -707,8 +709,8 @@ class DelegatedChatService:
         state = self._owned(mandate_id, project_slug, session_id)
         payload = [action, expected_revision, draft_id, text, profile, mode, save_as, trial, samples]
         if recipient_ref is not None:
-            if action not in ("start", "approve", "owner_send", "owner_interject"):
-                raise DelegatedChatError("recipient_ref requires a send action")
+            if action not in ("start", "approve", "edit", "guide", "owner_send", "owner_interject"):
+                raise DelegatedChatError("recipient_ref requires a recipient-bound action")
             payload.append({"recipient_ref": recipient_ref})
         if parts is not None:
             if action not in ("start", "approve", "edit"):
@@ -740,10 +742,11 @@ class DelegatedChatService:
             if state.get("contacts") and action in ("guide_from_session", "feedback_guide"):
                 raise DelegatedChatConflict("多人委托请在对应草稿内指导")
             if state.get("contacts") and action == "guide" and (
-                expected_revision != state["revision"] or not (state["draft"] or state["question"])
+                type(expected_revision) is not int or expected_revision != state["revision"]
+                or not (state["draft"] or state["question"]) or recipient_ref != self._thread(state)["binding_ref"]
             ):
                 raise DelegatedChatConflict("请先核对当前收件人和草稿")
-            if action in ("start", "approve"):
+            if action in ("start", "approve", "edit"):
                 draft = state["draft"] or {}
                 if (state.get("contacts") and (type(expected_revision) is not int or text is None or not recipient_ref)
                         or recipient_ref is not None and recipient_ref != self._thread(state)["binding_ref"]
@@ -991,6 +994,9 @@ class DelegatedChatService:
                 self._revoke_draft(state, "edit")
                 state["revision"] += 1
                 state["approval"] = None
+                # Saving an edit never grants delivery, even when removing parts makes a
+                # previously review-only draft eligible for automatic submission.
+                state["require_send_review"] = True
                 state["draft"] = {**draft, **edited, "id": _id(), "revision": state["revision"], "approved": False}
                 if "parts" not in edited:
                     state["draft"].pop("parts", None)

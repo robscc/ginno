@@ -1815,7 +1815,7 @@
         "type": "null"
        }
       ],
-      "description": "Required with exact text and revision for multi-contact start, approve, owner_send and owner_interject",
+      "description": "Required with exact text and revision for multi-contact start, approve, edit, guide, owner_send and owner_interject",
       "title": "Recipient Ref"
      },
      "remind_after": {
@@ -2363,6 +2363,17 @@
      "account_label": {
       "title": "Account Label",
       "type": "string"
+     },
+     "active_recipient_ref": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Active Recipient Ref"
      },
      "active_turn_id": {
       "anyOf": [

@@ -202,3 +202,17 @@ it("uses the bound recipient and account on both confirmation surfaces", () => {
   expect(prepare(stale)).toMatch(/data-testid="prepare-start"[^>]*disabled/);
   expect(render(stale)).not.toContain("用这条正文启动");
 });
+
+
+it("disambiguates identical names on the same account using the actual recipient binding", () => {
+  const contacts = [snapshot, { ...snapshot, binding_ref: "same-name-second" }];
+  for (const [contact, peer] of contacts.entries()) {
+    const html = render({ ...snapshot, contacts, active_recipient_ref: peer.binding_ref,
+      draft: { ...snapshot.draft!, contact, recipient_ref: peer.binding_ref },
+      events: [{ seq: 1, kind: "incoming", text: "你好", contact }],
+    });
+    expect(html).toContain(`王宁 · ${peer.binding_ref}（共 1 人）`);
+    expect(html).toContain(`王宁 · ${peer.binding_ref}`);
+    expect(html).not.toContain(`王宁 · ${contacts[1 - contact].binding_ref}`);
+  }
+});

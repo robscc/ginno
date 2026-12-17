@@ -15,7 +15,7 @@
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { DelegatedMode, DelegatedSnapshot } from "@/lib/api/delegatedChat";
-import { draftRecipient, exactDraftAction, type DelegatedSessionState } from "./sessionState";
+import { displayPeer, draftRecipient, exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import { modeLabelKey } from "./createDraft";
 import { ModeBoundary } from "./CreateForm";
 import { styles } from "./formStyles";
@@ -35,7 +35,7 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
   const t = useTranslations("delegatedChat");
   const draft = snapshot.draft!;
   const recipient = draftRecipient(snapshot);
-  const peer = recipient ? (snapshot.contacts ? t("oneRecipient", { peer: recipient.peer_label }) : recipient.peer_label)
+  const peer = recipient ? (snapshot.contacts ? t("oneRecipient", { peer: displayPeer(snapshot, recipient) }) : recipient.peer_label)
     : t("unknownRecipient");
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.text);
@@ -52,7 +52,7 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
     setSaving(true);
     setFailed(false);
     try {
-      const next = await client.act(snapshot, { action: "edit", draft_id: draft.id, text });
+      const next = await client.act(snapshot, { action: "edit", ...(snapshot.contacts ? { recipient_ref: recipient?.binding_ref } : {}), draft_id: draft.id, text });
       if (!next) setFailed(true);
       else setEditing(false);
     } finally {
