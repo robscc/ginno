@@ -2,10 +2,11 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { FolderOpen, ImageIcon } from "lucide-react";
+import { Copy, FolderOpen, ImageIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { isDesktop } from "@/lib/desktop";
-import type { ChatImageSource } from "@/lib/desktopImageSave";
+import { pushNotice } from "@/lib/notice";
+import { copyChatImage, type ChatImageSource } from "@/lib/desktopImageSave";
 import { ImageSaveDialog } from "./ImageSaveDialog";
 
 interface MenuAnchor { x: number; y: number; trigger: HTMLElement }
@@ -92,6 +93,16 @@ export function useDesktopImageActions(source: ChatImageSource | null, showPrevi
         >
           <button type="button" role="menuitem" tabIndex={-1} className={`${menuClass} font-medium`} onClick={() => openSave(menu.trigger)}>
             <FolderOpen size={16} aria-hidden />{t("action")}
+          </button>
+          <button type="button" role="menuitem" tabIndex={-1} className={menuClass} onClick={() => {
+            setMenu(null);
+            menu.trigger.focus({ preventScroll: true });
+            void copyChatImage(source).then(
+              () => pushNotice("success", t("copied"), { inbox: false }),
+              () => pushNotice("error", t("copyFailed"), { inbox: false }),
+            );
+          }}>
+            <Copy size={16} aria-hidden />{t("copyImage")}
           </button>
           {showPreview && (
             <button type="button" role="menuitem" tabIndex={-1} className={menuClass} onClick={() => { setMenu(null); menu.trigger.focus(); showPreview(); }}>

@@ -35,7 +35,7 @@ export function imageSaveError(error: unknown) {
   };
 }
 
-export async function loadChatImage(source: ChatImageSource, signal: AbortSignal) {
+async function readChatImage(source: ChatImageSource, signal: AbortSignal) {
   let blob: Blob;
   if (source.fileId) {
     const result = await readImageFile(source.fileId, signal, "download");
@@ -59,6 +59,39 @@ export async function loadChatImage(source: ChatImageSource, signal: AbortSignal
   if (blob.size > MAX_BYTES) throw { code: "imageTooLarge" };
   const ext = extensions[blob.type.split(";")[0].toLowerCase()];
   if (!ext) throw { code: "unsupportedImage" };
+  return { blob, ext };
+}
+
+async function clipboardPng(source: ChatImageSource) {
+  const { blob, ext } = await readChatImage(source, new AbortController().signal);
+  if (ext === "png") return blob;
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
+    ctx.drawImage(image, 0, 0);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(png => png ? resolve(png) : reject(new Error("PNG conversion failed")), "image/png");
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function copyChatImage(source: ChatImageSource) {
+  if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") throw new Error("Clipboard unavailable");
+  // WebKit requires write() during the click. Supply the pending image, not an awaited blob.
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": clipboardPng(source) })]);
+}
+
+export async function loadChatImage(source: ChatImageSource, signal: AbortSignal) {
+  const { blob, ext } = await readChatImage(source, signal);
   const name = source.name?.split(/[/\\]/).pop() ?? "";
   const originalExt = name.match(/\.([^.]+)$/)?.[1].toLowerCase();
   // Keep equivalent original extensions, while using the actual MIME type to
