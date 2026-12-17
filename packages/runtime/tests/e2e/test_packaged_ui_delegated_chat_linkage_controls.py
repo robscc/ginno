@@ -201,6 +201,27 @@ def test_linkage_controls(chinese_app):  # noqa: F811
         path.rename(path.with_suffix(".blocked"))
         saved.rename(path)
     assert records(app) == after and not chat.submits(app)
+    # A saved TODO must not make an unpersisted reminder look successful.
+    click("委托列表")
+    form("mock")
+    toggle.check()
+    goal.fill("验证定时任务写入故障")
+    scope.fill("仅拟稿")
+    create()
+    begin()
+    item.fill("待办保留，定时任务写入失败")
+    due.fill(DUE)
+    blocked = app.workspace.parent / "ginno" / "schedules.json.tmp"
+    blocked.mkdir()
+    _, result = chat.action(app, confirm, "end")
+    assert result["phase"] == "finished"
+    receipt = result["close_linkage_result"]
+    actual_todos, actual_tasks = records(app)
+    assert actual_tasks == after[1] and actual_todos.keys() - after[0].keys() == {receipt["todo"]["id"]}
+    assert receipt["schedule"] is None and receipt["skipped_schedule"] == "error"
+    expect(panel.get_by_text("本地定时任务创建失败。", exact=True)).to_be_visible()
+    expect(panel.get_by_text(re.compile("已创建本地定时任务"))).to_have_count(0)
+    assert not chat.submits(app)
     with sqlite3.connect(app.db.with_name("shim-second.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM submits").fetchone() == (0,)
-    print(page.viewport_size, "baseline", tuple(map(len, before)), "final", tuple(map(len, after)), "submits=0")
+    print(page.viewport_size, "baseline", tuple(map(len, before)), "final", tuple(map(len, records(app))), "submits=0")
