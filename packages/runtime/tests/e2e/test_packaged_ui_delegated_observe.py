@@ -58,7 +58,7 @@ def hit_test(panel, selector):
 
 
 def scroller(panel):
-    return panel.get_by_role("log", name="External conversation")
+    return panel.get_by_role("log", name="Conversation")
 
 
 def scroll_metrics(locator):
@@ -303,7 +303,8 @@ def test_decision_card_and_message_menu_work_inside_the_chat(delegated_app):  # 
     assert (record["author"], record["surface"], record["option_id"]) == ("owner", "panel", "decline")
     # Replaying the same choice is refused: the question has changed.
     endpoint = f"http://127.0.0.1:{app.port}{BASE}/{mid}/actions"
-    again = app.page.request.post(endpoint, data={**posted, "request_id": "decide-again"})
+    again = app.page.request.post(endpoint, data={**{k: v for k, v in posted.items() if k != "expected_revision"},
+                                             "expected_revision": resolved["revision"], "request_id": "decide-again"})
     assert again.status == 409 and again.json()["detail"] == "question has changed"
 
 

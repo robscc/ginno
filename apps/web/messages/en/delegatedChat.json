@@ -381,7 +381,8 @@
       "directWaiting": "The chat is still syncing. Direct sending unlocks in a moment.",
       "directInterject": "Interject, then Ginno continues",
       "directInterjectHint": "Sends this one message as you, then hands the chat back to Ginno.",
-      "directInterjectButton": "Interject to {peer}"
+      "directInterjectButton": "Interject to {peer}",
+      "chatLog": "Conversation"
     }
   }
 }

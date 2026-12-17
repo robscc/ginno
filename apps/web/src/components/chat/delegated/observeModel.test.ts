@@ -75,8 +75,8 @@ describe("pending and handled decisions", () => {
     ];
     expect(delegatedHandledDecisions({ ...base, events })).toEqual([
       { seq: 3, decisionId: "delegate:2", choice: "同意改到周六" }, { seq: 4, decisionId: "session:9", choice: "其他方案" }]);
-    const { rows, local } = delegatedChatRows([], [...events, { seq: 5, kind: "owner_resume", text: "继续" },
-      { seq: 6, kind: "turn", text: "step" }], new Map());
+    const { rows, local } = delegatedChatRows([], [{ seq: 6, kind: "turn", text: "step" }], new Map(),
+      [...events, { seq: 5, kind: "owner_resume", text: "继续" }, { seq: 6, kind: "turn", text: "step" }]);
     expect(rows.map((row) => [row.kind, row.event.seq])).toEqual([["handled", 3], ["handled", 4], ["notice", 5]]);
     expect(local.map((event) => event.seq)).toEqual([6]);
   });

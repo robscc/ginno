@@ -381,7 +381,8 @@
       "directWaiting": "外部会话还在同步，稍等片刻即可直接发送。",
       "directInterject": "插话：这句我自己回，之后 Ginno 继续",
       "directInterjectHint": "以你的身份发出这一句，投递成功后 Ginno 接着代聊。",
-      "directInterjectButton": "插话发给 {peer}"
+      "directInterjectButton": "插话发给 {peer}",
+      "chatLog": "对话记录"
     }
   }
 }

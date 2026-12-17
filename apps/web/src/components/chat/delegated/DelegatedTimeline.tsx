@@ -95,7 +95,7 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
   const active = snapshot.phase === "preparing" || snapshot.phase === "running";
   const { external, local, byRef, replies, current } = projectDelegatedTimeline(snapshot.events,
     candidate ? snapshot.draft : null, active ? snapshot.active_turn_id : null, snapshot.pending_delivery?.send_key);
-  const { rows, local: rest } = delegatedChatRows(external, local, replies);
+  const { rows, local: rest } = delegatedChatRows(external, local, replies, snapshot.events);
   // The in-progress turn has no seq of its own; keep its toggle state apart from real rows.
   const pendingSeq = -1;
   const toggleSeq = (seq: number) => setOpen((previous) => {

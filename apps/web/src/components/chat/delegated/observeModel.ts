@@ -39,11 +39,13 @@ const INLINE_NOTE_KINDS: Record<string, InlineRow["kind"]> = {
 
 /** Merge external messages and the user's private notes into one chat flow and
  *  return the process records that belong to no bubble (local execution). */
-export function delegatedChatRows(external: DelegatedEvent[], local: DelegatedEvent[], replies: Map<number, DelegatedEvent[]>) {
+export function delegatedChatRows(external: DelegatedEvent[], local: DelegatedEvent[], replies: Map<number, DelegatedEvent[]>,
+  events: DelegatedEvent[] = local) {
   const rows: DelegatedChatRow[] = [];
   const rest: DelegatedEvent[] = [];
-  // Records that belong in the chat flow itself rather than in the process details.
-  const notes = local.filter((event) => event.kind in INLINE_NOTE_KINDS);
+  // Records that belong in the chat flow itself rather than in the process details,
+  // wherever they were filed (a private note or an interjection may carry a turn id).
+  const notes = events.filter((event) => event.kind in INLINE_NOTE_KINDS);
   const noteBySeq = new Map(notes.map((event) => [event.seq, event] as const));
   const sorted = [...external, ...notes].sort((left, right) => left.seq - right.seq);
   for (const event of sorted) {

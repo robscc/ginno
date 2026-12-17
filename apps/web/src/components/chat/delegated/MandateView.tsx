@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Lock, Pause, Send, UserRound } from "lucide-react";
 import {
@@ -65,8 +65,7 @@ function Composer({ snapshot, client, pending, canGuide }: {
   const ready = snapshot.can_owner_send !== false;
   const locked = busy !== null || !ready;
 
-  async function guide(event: FormEvent) {
-    event.preventDefault();
+  async function guide() {
     const body = text.trim();
     if (!body || pending || busy) return;
     // The note itself shows up in the chat flow as a private row, so no extra receipt is needed here.
@@ -92,7 +91,7 @@ function Composer({ snapshot, client, pending, canGuide }: {
   const label = taken ? t("observe.directPlaceholder", { peer }) : t("observe.guidePlaceholder");
   return <form className={`${composerBox} ${tone}`} data-delegated-composer={taken ? "direct" : "guide"}
     data-delegated-can-send={taken ? String(ready) : undefined}
-    onSubmit={(event) => void (taken ? sendAsMe("owner_send") : guide(event))}>
+    onSubmit={(event) => { event.preventDefault(); void (taken ? sendAsMe("owner_send") : guide()); }}>
       <p className="flex items-center gap-1.5 text-xs font-semibold">
         {taken ? <Send aria-hidden className={`size-3.5 ${styles.toneIcon}`} /> : <Lock aria-hidden className={`size-3.5 ${styles.toneIcon}`} />}
         <span className={styles.toneText}>{taken ? t("observe.directLabel") : t("observe.guideLabel")}</span>
@@ -174,7 +173,7 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
       : modeField} />
     <DelegatedProgress snapshot={snapshot} />
     <div className="relative min-h-0 flex-1">
-      <div ref={follow.scroll} onScroll={follow.onScroll} role="log" aria-label={t("external")}
+      <div ref={follow.scroll} onScroll={follow.onScroll} role="log" aria-label={t("observe.chatLog")}
         className={`${styles.scroll} h-full overflow-y-auto p-3`}>
         <div className="grid gap-3">
           <details className={`${card} text-xs`} data-delegated-settings>

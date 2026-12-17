@@ -163,6 +163,8 @@ html:not(.light) .directSend {
 .bubbleOwner {
   border: 1px solid rgb(var(--txt) / 0.45);
   background: rgb(var(--txt) / 0.07);
+}
+
 /* 创建表单：主操作吸底，1440×900 / 390×844 首屏无需滚动即可见。 */
 .footerSticky {
   position: sticky;
