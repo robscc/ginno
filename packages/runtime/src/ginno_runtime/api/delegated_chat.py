@@ -25,6 +25,7 @@ from ..delegated_chat.connector_contract import (
 )
 from ..delegated_chat.connector_git import ConnectorError
 from ..delegated_chat.coordinator import MAX_DRAFT_PARTS, MAX_OWNER_TEXT, DelegatedBindingInUse, DelegatedChatRefused
+from ..delegated_chat import followup as followup_reminder
 from ..delegated_chat.feedback_contract import Command as FeedbackCommand
 from ..delegated_chat.feedback_contract import FeedbackPolicy, FeedbackView
 from ..delegated_chat import voice_prefs
@@ -143,7 +144,7 @@ class MandateAction(_Mutation):
     action: Literal[
         "start", "approve", "guide", "guide_from_session", "edit", "regenerate", "set_profile", "preview",
         "distill", "take_over", "resume", "end", "set_mode", "verify_delivery", "authorize_automatic",
-        "owner_send", "owner_interject", "owner_decide",
+        "owner_send", "owner_interject", "owner_decide", "set_followup",
     ]
     expected_revision: Annotated[int, Field(strict=True, ge=0)] | None = None
     draft_id: Text | None = None
@@ -159,6 +160,8 @@ class MandateAction(_Mutation):
     samples: str | None = None
     send_key: Text | None = None
     verification: Literal["sent", "not_sent"] | None = None
+    remind_after: Annotated[int, Field(strict=True, ge=followup_reminder.MIN_REMIND_AFTER,
+                                         le=followup_reminder.MAX_REMIND_AFTER)] | None = None
     follow_ups: Annotated[list[FollowUp], Field(max_length=5)] | None = None
 
 
@@ -226,6 +229,20 @@ class PendingDecision(BaseModel):
     quotes: list[DecisionQuote]
 
 
+class FollowupView(BaseModel):
+    """Owner-only reminder ("remind me if the peer has not replied N seconds after my last message").
+
+    It never sends anything to the contact. `pending` stays true from the reminder until a new
+    incoming/outgoing/owner message arrives on the mandate or it is closed.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    remind_after: int
+    reminded_at: str | None = None
+    pending: bool = False
+
+
 class ProgressStep(BaseModel):
     """Semantic key only; the frontend owns the translated label."""
 
@@ -279,6 +296,7 @@ class Snapshot(_Host):
     can_owner_send: bool = False
     created_at: str | None = None
     progress: Progress = Field(default_factory=lambda: Progress(steps=[], latest_reply=None))
+    followup: FollowupView | None = Field(default=None, exclude_if=lambda value: value is None)
     close_linkage: bool = False
     close_linkage_result: CloseLinkageResult | None = None
 
@@ -599,7 +617,8 @@ async def get_mandate(mandate_id: str, host: Annotated[_Host, Query()]):
 
 
 @router.post("/{mandate_id}/actions", response_model=Snapshot | _Trial, responses={
-    400: {"description": "Invalid action"}, 404: {"description": "Mandate not found"},
+    400: {"description": "Invalid action (set_followup: remind_after in seconds, 60..2592000; null clears)"},
+    404: {"description": "Mandate not found"},
     409: {"description": "Request, version, or draft conflict; owner_send/owner_interject refusals carry "
                          "{code: NOT_TAKEN_OVER | SEND_IN_PROGRESS | CHANNEL_NOT_READY, message}"},
     502: {"description": "Trial failed"},

@@ -404,7 +404,8 @@
         "decision": "有待决事项",
         "verify_send": "发送待核实",
         "confirm_opening": "等待确认首句",
-        "review_draft": "草稿待你审批"
+        "review_draft": "草稿待你审批",
+        "followup": "对方未回复，该跟进了"
       },
       "finished": "已结案",
       "finishedWithSummary": "已结案 · 有总结待查看",
