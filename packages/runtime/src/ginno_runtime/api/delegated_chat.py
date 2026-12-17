@@ -109,6 +109,21 @@ class CreateMandate(_Mutation):
     expires_at: AwareDatetime | None = None
     replace_token: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
     feedback: FeedbackPolicy | None = None
+    # P2 ⑬：结案联动本地 TODO/日程，默认关闭
+    close_linkage: bool = False
+
+
+class FollowUp(BaseModel):
+    """结案后续事项（显式给出，不做 NLP 抽取）：``due`` 为 YYYY-MM-DD 或本地 YYYY-MM-DDTHH:MM。"""
+    model_config = ConfigDict(extra="forbid")
+    title: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    due: Annotated[str, StringConstraints(max_length=32)] = ""
+
+
+class CloseLinkageResult(BaseModel):
+    todo: dict[str, str] | None = None
+    schedule: dict[str, str] | None = None
+    skipped_schedule: str | None = None
 
 
 class FeedbackAction(_Mutation):
@@ -142,6 +157,7 @@ class MandateAction(_Mutation):
     samples: str | None = None
     send_key: Text | None = None
     verification: Literal["sent", "not_sent"] | None = None
+    follow_ups: Annotated[list[FollowUp], Field(max_length=5)] | None = None
 
 
 class Draft(BaseModel):
@@ -261,6 +277,8 @@ class Snapshot(_Host):
     can_owner_send: bool = False
     created_at: str | None = None
     progress: Progress = Field(default_factory=lambda: Progress(steps=[], latest_reply=None))
+    close_linkage: bool = False
+    close_linkage_result: CloseLinkageResult | None = None
 
 
 class _Mandates(BaseModel):
