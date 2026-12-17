@@ -37,6 +37,8 @@
     "seeMandate": "View chat with {peer}",
     "windowTitle": "Chat with {peer}",
     "back": "Back to chat",
+    "oneRecipient": "{peer} (1 recipient)",
+    "unknownRecipient": "Unverified contact",
     "to": "To {peer} · sending as {account}",
     "profileName": "Voice name",
     "traits": "Tone and writing habits",

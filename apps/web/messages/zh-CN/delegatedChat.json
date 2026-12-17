@@ -37,6 +37,8 @@
     "seeMandate": "查看与{peer}的代聊",
     "windowTitle": "与{peer}的代聊",
     "back": "返回会话",
+    "oneRecipient": "{peer}（共 1 人）",
+    "unknownRecipient": "联系人待核实",
     "to": "收件人 {peer} · 发送账号 {account}",
     "profileName": "口吻名称",
     "traits": "口吻与表达习惯",

@@ -80,6 +80,8 @@ export interface DelegatedProfile {
 }
 
 export interface DelegatedDraft {
+  contact?: number;
+  recipient_ref?: string;
   id: string;
   turn_id?: string | null;
   text: string;
@@ -92,6 +94,7 @@ export interface DelegatedDraft {
 }
 
 export interface DelegatedEvent {
+  contact?: number;
   seq: number;
   kind: string;
   text: string;
@@ -138,6 +141,8 @@ export const delegatedPhases = [
 ] as const;
 
 export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
+  active_recipient_ref?: string;
+  contacts?: Pick<DelegatedBinding, "binding_ref" | "peer_label" | "account_label">[];
   id: string;
   goal: string;
   scope: string;
@@ -201,8 +206,8 @@ export function delegatedBindingConflict(error: unknown): DelegatedBindingConfli
 }
 
 export type DelegatedAction =
-  | { action: "start" | "approve" | "edit"; draft_id: string; text: string; parts?: string[] }
-  | { action: "guide"; text: string }
+  | { action: "start" | "approve" | "edit"; recipient_ref?: string; draft_id: string; text: string; parts?: string[] }
+  | { action: "guide"; text: string; recipient_ref?: string }
   | { action: "guide_from_session"; text: string; source_message_id: string }
   | { action: "regenerate"; draft_id?: string }
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
@@ -359,7 +364,7 @@ export async function sendDelegatedOwnerMessage(host: DelegatedHost, current: De
   request_id: string) {
   checkSnapshot(current, host);
   const snapshot = await jsonStrict<DelegatedSnapshot>(actionUrl(current.id), post({
-    ...command, ...host, request_id, expected_revision: current.revision,
+    ...command, ...(current.contacts ? { recipient_ref: current.binding_ref } : {}), ...host, request_id, expected_revision: current.revision,
   }));
   return checkSnapshot(snapshot, host, current.id);
 }

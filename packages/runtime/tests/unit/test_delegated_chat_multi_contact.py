@@ -1,9 +1,4 @@
-"""Multi-contact mandates: one draft/approval/decision, N independent contact threads.
-
-Each additional contact keeps its own cursor, reply counter and delivery envelope. Sends fan out
-only through the approved draft path, so every existing "zero sends without authorization"
-guarantee carries over to the other contacts.
-"""
+"""Multi-contact mandates serialize independent one-recipient drafts and confirmations."""
 
 import asyncio
 
@@ -11,6 +6,7 @@ import pytest
 
 from ginno_runtime.delegated_chat import DelegatedChatConflict, DelegatedChatError, DelegatedChatNotFound
 from ginno_runtime.delegated_chat.coordinator import DelegatedChatRefused
+from ginno_runtime.delegated_chat.references import public_source
 from test_delegated_chat_coordinator import (
     BINDING,
     OWNER,
@@ -18,7 +14,7 @@ from test_delegated_chat_coordinator import (
     Driver,
     act,
     candidate,
-    draft_fields,
+    draft_fields as single_fields,
     phase,
     until,
 )
@@ -26,6 +22,13 @@ from test_delegated_chat_coordinator import (
 pytestmark = pytest.mark.unit
 OTHERS = ["account:li", "account:zhao"]
 PEERS = {BINDING["binding_ref"]: "王宁", "account:li": "李雷", "account:zhao": "赵四"}
+
+
+def draft_fields(snapshot):
+    fields = single_fields(snapshot)
+    if snapshot.get("contacts"):
+        fields["recipient_ref"] = snapshot["draft"]["recipient_ref"]
+    return fields
 
 
 def target(ref):
@@ -174,6 +177,13 @@ async def test_without_authorization_nothing_is_sent_to_any_contact(runtime):
         with pytest.raises(DelegatedChatConflict):
             await act(service, ready, "approve", "approve", expected_revision=ready["revision"],
                       draft_id=ready["draft"]["id"], text=ready["draft"]["text"] + "改动")
+        for override in ({"text": None}, {"text": "改动"}, {"expected_revision": None}, {"draft_id": "old"},
+                         {"recipient_ref": OTHERS[0]}, {"recipient_ref": None}):
+            with pytest.raises(DelegatedChatConflict):
+                await act(service, ready, "start", **(draft_fields(ready) | override))
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, ready, "guide_from_session", source_message_id="private", text="other",
+                      expected_revision=ready["revision"])
         # Ending before approval still sends nothing.
         await act(service, ready, "end")
         clock.advance(10)
@@ -188,10 +198,10 @@ async def test_without_authorization_nothing_is_sent_to_any_contact(runtime):
         await act(service, automatic, "start", **draft_fields(automatic))
         clock.advance(2)
         await phase(service, automatic, "waiting")
-        assert sorted(item["binding_ref"] for item in shim.sent) == sorted(PEERS)
+        assert [item["binding_ref"] for item in shim.sent] == [BINDING["binding_ref"]]
 
 
-async def test_fan_out_sends_exactly_one_envelope_per_contact_and_never_repeats(runtime):
+async def test_opening_only_sends_to_confirmed_recipient_and_never_repeats(runtime):
     running, clock, shim, driver, _ = runtime
     shim.caps.update(requires_confirmation=True, send_idempotency=True)
 
@@ -215,15 +225,12 @@ async def test_fan_out_sends_exactly_one_envelope_per_contact_and_never_repeats(
         # A replay of the same approval neither sends again nor conflicts.
         replay = await act(service, ready, "start", key="approve-1", **fields)
         assert replay["phase"] == waiting["phase"]
-        assert len(shim.sent) == 3
-        for ref in PEERS:
-            assert len(shim.keys(ref)) == len(set(shim.keys(ref))) == 1
-        assert len({item["send_key"] for item in shim.sent}) == 3
-        assert {item["text"] for item in shim.sent} == {"首句"}
-        assert sorted(ref for method, ref in shim.requests if method == "sync.ack") == sorted(PEERS)
+        assert len(shim.sent) == 1
+        assert [len(shim.keys(ref)) for ref in PEERS] == [1, 0, 0]
+        assert shim.sent[0]["text"] == "首句"
+        assert [ref for method, ref in shim.requests if method == "sync.ack"] == [BINDING["binding_ref"]]
         outgoing = [event for event in waiting["events"] if event["kind"] == "outgoing"]
-        assert [(event["text"], event.get("contact")) for event in outgoing] == [
-            ("首句", None), ("首句", 1), ("首句", 2)]
+        assert [(event["text"], event["contact"]) for event in outgoing] == [("首句", 0)]
         assert all(row["sending"] is False and row["pending_delivery"] is None for row in waiting["contacts"])
         assert service.store.get(ready["id"])["records"] == []
 
@@ -250,31 +257,34 @@ async def test_crossed_replies_are_attributed_to_their_own_contact_thread(runtim
         await shim.event(BINDING["binding_ref"], message(BINDING["binding_ref"], 1, "王宁：听你们安排"))
         review = await phase(service, ready, "review")
         assert [(event["text"], event.get("contact")) for event in incoming(review)] == [
-            ("赵四：周五不行", 2), ("李雷：周五可以", 1), ("李雷：下午都行", 1), ("赵四：周六呢？", 2), ("王宁：听你们安排", None)]
+            ("赵四：周五不行", 2), ("李雷：周五可以", 1), ("李雷：下午都行", 1), ("赵四：周六呢？", 2), ("王宁：听你们安排", 0)]
         state = service.store.get(ready["id"])
-        assert [(record.get("peer"), record["in_seq"]) for record in state["records"]] == [
-            ("赵四", 1), ("李雷", 1), ("李雷", 2), ("赵四", 2), (None, 1)]
-        assert [record["event_id"] for record in state["records"]][:2] == ["contact2:in:1", "contact1:in:1"]
+        assert [row["contact"] for row in state["records"]] == [2, 2]
+        assert [row["contact"] for row in state["queued"]] == [1, 1, 0]
         assert state["contacts"][1]["in_seq"] == 2 and state["contacts"][0]["in_seq"] == 2 and state["in_seq"] == 1
-        # The model sees every reply once, labelled with the contact who sent it.
-        context = seen[-1]
-        assert [(record.get("peer"), record["text"]) for record in context["records"]] == [
-            ("赵四", "赵四：周五不行"), ("李雷", "李雷：周五可以"), ("李雷", "李雷：下午都行"),
-            ("赵四", "赵四：周六呢？"), (None, "王宁：听你们安排")]
-        # The follow-up reply fans out to all three contacts; each contact has exactly two envelopes.
-        await act(service, review, "approve", key="second", **draft_fields(review))
-        clock.advance(2)
+        for pos, ref, ids in [(2, "account:zhao", ["contact2:in:1", "contact2:in:2"]),
+                              (1, "account:li", ["contact1:in:1", "contact1:in:2"]),
+                              (0, BINDING["binding_ref"], ["contact0:in:1"])]:
+            review = await phase(service, ready, "review")
+            assert review["draft"]["contact"] == pos and review["draft"]["recipient_ref"] == ref
+            assert review["draft"]["covered_ids"] == ids
+            assert seen[-1]["binding_ref"] == ref
+            assert [row["event_id"] for row in seen[-1]["records"]] == ids
+            assert [row["text"] for row in seen[-1]["public_history"]] == (["首句"] if pos == 0 else [])
+            await act(service, review, "approve", key=f"reply-{pos}", **draft_fields(review))
+            clock.advance(2)
         await phase(service, review, "waiting")
-        for ref in PEERS:
-            assert len(shim.keys(ref)) == 2
-            assert shim.texts(ref)[1] == " + ".join(record["event_id"] for record in state["records"])
+        assert [item["text"] for item in shim.sent] == ["首句", "contact2:in:1 + contact2:in:2",
+                                                      "contact1:in:1 + contact1:in:2", "contact0:in:1"]
+        assert [len(shim.keys(ref)) for ref in PEERS] == [2, 1, 1]
+        assert len({row["send_key"] for row in shim.sent}) == 4
         # Reply ids of different bindings never collide even though both are "in:1".
         assert service.store.has_gap(state) is False
 
 
-async def test_one_decision_card_for_the_whole_mandate(runtime):
+async def test_decision_quotes_and_guidance_stay_with_the_asking_contact(runtime):
     running, clock, shim, driver, _ = runtime
-    decision = {"options": [{"id": "sat", "label": "改到周六", "consequence": "回复三人周六"},
+    decision = {"options": [{"id": "sat", "label": "改到周六", "consequence": "回复赵四周六"},
                             {"id": "fri", "label": "坚持周五", "consequence": "婉拒赵四"}]}
 
     async def ask(context, refresh, emit):
@@ -292,29 +302,31 @@ async def test_one_decision_card_for_the_whole_mandate(runtime):
         await act(service, ready, "start", **draft_fields(ready))
         clock.advance(2)
         await phase(service, ready, "waiting")
-        await shim.event("account:li", message("account:li", 1, "李雷：可以"))
         await shim.event("account:zhao", message("account:zhao", 1, "赵四：周六行吗"))
+        await shim.event("account:li", message("account:li", 1, "李雷：可以"))
         decision_at = await phase(service, ready, "decision")
         assert decision_at["pending_decision"] is not None
         assert decision_at["pending_decision"]["question"] == "赵四想改周六，改吗？"
-        assert decision_at["pending_decision"]["quotes"] == [{"event_id": "contact1:in:1", "text": "李雷：可以"},
-                                                             {"event_id": "contact2:in:1", "text": "赵四：周六行吗"}]
+        assert decision_at["pending_decision"]["quotes"] == [{"event_id": "contact2:in:1", "text": "赵四：周六行吗"}]
         asked = [event for event in decision_at["events"] if event["kind"] == "decision" and "ref_ids" in event]
         assert len(asked) == 1 and "contact" not in asked[0]
         assert all(row["pending_delivery"] is None for row in decision_at["contacts"])
         before = len(shim.sent)
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, decision_at, "owner_decide", decision_id="delegate:old", option_id="sat")
         settled = await act(service, decision_at, "owner_decide", decision_id=decision_at["pending_decision"]["id"],
                             option_id="sat")
         assert settled["pending_decision"] is None
         clock.advance(2)
-        # The answer becomes guidance; the resulting draft is approved once and still fans out to all three.
         follow_up = await phase(service, settled, "review")
         assert follow_up["pending_decision"] is None
         await act(service, follow_up, "approve", key="follow-up", **draft_fields(follow_up))
         clock.advance(2)
-        await phase(service, follow_up, "waiting")
-        assert len(shim.sent) == before + 3
-        assert [len({key for key in shim.keys(ref)}) for ref in PEERS] == [2, 2, 2]
+        li = await phase(service, ready, "review")
+        assert li["draft"]["recipient_ref"] == "account:li"
+        assert driver.calls[-1]["guidance"] == []
+        assert len(shim.sent) == before + 1
+        assert [len({key for key in shim.keys(ref)}) for ref in PEERS] == [1, 0, 1]
         assert len({event["seq"] for event in settled["events"] if event["kind"] == "owner_decision"}) == 1
 
 
@@ -332,6 +344,12 @@ async def test_contact_with_unknown_result_blocks_further_sends_until_verified(r
         await act(service, ready, "start", **draft_fields(ready))
         clock.advance(2)
 
+        await phase(service, ready, "waiting")
+        await shim.event("account:li", message("account:li", 1, "李雷：可以"))
+        review = await phase(service, ready, "review")
+        await act(service, review, "approve", **draft_fields(review))
+        clock.advance(2)
+
         async def pending():
             snapshot = await service.get(ready["id"], **OWNER)
             return snapshot if snapshot["contacts"][1]["pending_delivery"] else None
@@ -343,10 +361,11 @@ async def test_contact_with_unknown_result_blocks_further_sends_until_verified(r
         inbox = await service.inbox("project")
         assert inbox["items"][0]["needs_action"] == ["verify_send"]
         assert current["contacts"][1]["pending_delivery"]["send_key"] == shim.keys("account:li")[0]
-        # A new reply drafts again but cannot send while a contact's envelope is unresolved.
+        # New input is durable but cannot advance while the previous outcome is unknown.
         await shim.event(BINDING["binding_ref"], message(BINDING["binding_ref"], 1, "王宁：好的"))
-        review = await phase(service, current, "review")
-        assert review["phase"] == "review" and len(shim.sent) == 3
+        review = await phase(service, current, "unknown")
+        assert service.store.get(ready["id"])["queued"][0]["text"] == "王宁：好的"
+        assert len(shim.sent) == 2
         taken = await act(service, review, "take_over")
         assert taken["can_owner_send"] is False
         with pytest.raises(DelegatedChatRefused) as refused:
@@ -358,8 +377,7 @@ async def test_contact_with_unknown_result_blocks_further_sends_until_verified(r
                   send_key=shim.keys("account:li")[0], verification="not_sent")
         assert [event["text"] for event in (await service.get(ready["id"], **OWNER))["events"]
                 if event["kind"] == "delivery_verified"] == ["你已核实未发送"]
-        # li did not get the message; the others did. Nothing is re-sent to li.
-        assert shim.texts("account:li") == ["首句"] and len(shim.sent) == 3
+        assert shim.texts("account:li") == ["contact1:in:1"] and len(shim.sent) == 2
 
 
 async def test_primary_refused_before_accept_skips_the_other_contacts(runtime):
@@ -376,9 +394,9 @@ async def test_primary_refused_before_accept_skips_the_other_contacts(runtime):
         await act(service, ready, "start", **draft_fields(ready))
         clock.advance(2)
         error = await phase(service, ready, "error")
-        assert shim.sent == [item for item in shim.sent if item["binding_ref"] == BINDING["binding_ref"]]
-        assert [event["text"] for event in error["events"] if event["kind"] == "receipt"][1:] == ["主会话未发出，已跳过这位联系人"] * 2
-        assert [event.get("contact") for event in error["events"] if event["kind"] == "receipt"] == [None, 1, 2]
+        assert len(shim.sent) == 1 and shim.sent[0]["binding_ref"] == BINDING["binding_ref"]
+        assert [event["text"] for event in error["events"] if event["kind"] == "receipt"] == ["外部渠道明确未接受"]
+        assert all(not shim.keys(ref) for ref in OTHERS)
 
         async def released():
             snapshot = await service.get(ready["id"], **OWNER)
@@ -395,10 +413,17 @@ async def test_owner_send_while_taken_over_targets_the_primary_contact_only(runt
         clock.advance(2)
         waiting = await phase(service, ready, "waiting")
         taken = await act(service, waiting, "take_over")
-        sent = await act(service, taken, "owner_send", text="我来说一句")
+        for command in ("owner_send", "owner_interject"):
+            for override in ({"recipient_ref": None}, {"recipient_ref": OTHERS[0]}, {"expected_revision": -1}):
+                fields = {"recipient_ref": BINDING["binding_ref"], "expected_revision": taken["revision"], **override}
+                with pytest.raises(DelegatedChatRefused):
+                    await act(service, taken, command, text="我来说一句", **fields)
+        assert len(shim.sent) == 1
+        sent = await act(service, taken, "owner_send", text="我来说一句", recipient_ref=BINDING["binding_ref"],
+                         expected_revision=taken["revision"])
         assert sent["phase"] == "taken"
-        assert shim.sent[-1]["binding_ref"] == BINDING["binding_ref"] and len(shim.sent) == 4
-        assert [shim.texts(ref)[-1] for ref in OTHERS] == ["首句", "首句"]
+        assert shim.sent[-1]["binding_ref"] == BINDING["binding_ref"] and len(shim.sent) == 2
+        assert [shim.texts(ref) for ref in OTHERS] == [[], []]
 
 
 async def test_contact_cursor_gap_pauses_the_mandate_until_resumed(runtime):
@@ -425,3 +450,227 @@ async def test_contact_cursor_gap_pauses_the_mandate_until_resumed(runtime):
         snapshot = await service.get(ready["id"], **OWNER)
         assert [event["text"] for event in incoming(snapshot, 2)] == ["赵四：一", "赵四：二", "赵四：跳号"]
         assert service.store.get(ready["id"])["contacts"][1]["cursor"] == 3
+
+
+async def test_legacy_multicast_approval_is_quarantined_on_restart(runtime):
+    running, clock, shim, driver, _ = runtime
+    shim.caps.update(auto_start_cursor=True, auto_reply_cursor=True, send_idempotency=True)
+    async with running() as service:
+        with pytest.raises(DelegatedChatError):
+            await create(service, mode="full_auto")
+        ready = await phase(service, await create(service, mode="auto"), "ready")
+        assert not ready["can_authorize_automatic"]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, ready, "authorize_automatic", expected_revision=ready["revision"])
+        await act(service, ready, "start", **draft_fields(ready))
+        with service.store.transaction():
+            legacy = service.store.get(ready["id"])
+            del legacy["recipient"], legacy["queued"]
+            for item in (legacy["draft"], legacy["approval"]):
+                for key in ("contact", "instance_id", "recipient_ref"):
+                    del item[key]
+            legacy["approval"]["contact_cursors"] = [0, 0]
+            legacy["public_history"] = [{"text": "mixed"}]
+            service.store.save(legacy)
+    async with running() as service:
+        taken = await phase(service, ready, "taken")
+        assert "重新创建" in taken["pause_reason"] and not taken["can_owner_send"]
+        for action in ("resume", "owner_send", "owner_interject", "regenerate", "approve", "preview"):
+            with pytest.raises(DelegatedChatConflict):
+                await act(service, taken, action, text="unsafe")
+        await shim.event(OTHERS[0], message(OTHERS[0], 1, "B"))
+        clock.advance(5)
+        await act(service, taken, "end")
+        assert not shim.sent and len(driver.calls) == 1
+
+
+async def test_restart_queued_drafts_reconfirm_and_takeover_cannot_switch_recipient(runtime):
+    running, clock, shim, driver, _ = runtime
+    shim.caps.update(requires_confirmation=True)
+    async with running() as service:
+        ready = await phase(service, await create(service, profile={"samples": "primary-only"}), "ready")
+        await shim.event(OTHERS[0], message(OTHERS[0], 1, "private-B"))
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        review = await phase(service, ready, "review")
+        await shim.event(OTHERS[1], message(OTHERS[1], 1, "private-C"))
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, review, "preview", trial="试说", profile=review["profile"])
+        assert not driver.previews
+        await act(service, review, "preview", trial="试说")
+        assert driver.previews[-1][2]["samples"] == ""
+        seq = incoming(review, 1)[0]["seq"]
+        assert public_source(review, seq)["contact"] == PEERS[OTHERS[0]]
+        for index in (None, -1, 3, True):
+            event = dict(incoming(review, 1)[0], contact=index)
+            assert public_source(dict(review, events=[event]), seq) is None
+    async with running() as service:
+        review = await phase(service, ready, "review")
+        taken = await act(service, review, "take_over")
+        assert not taken["can_owner_send"]
+        for action in ("owner_send", "owner_interject"):
+            with pytest.raises(DelegatedChatRefused):
+                await act(service, taken, action, text="private-B", expected_revision=taken["revision"],
+                          recipient_ref=BINDING["binding_ref"])
+        assert len(shim.sent) == 1
+        await act(service, taken, "resume")
+        fresh = await phase(service, ready, "review")
+        assert fresh["draft"]["recipient_ref"] == OTHERS[0]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, review, "approve", **draft_fields(review))
+        edited = await act(service, fresh, "edit", **(draft_fields(fresh) | {"text": "only-B"}))
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, fresh, "approve", **draft_fields(fresh))
+        await act(service, edited, "approve", **draft_fields(edited))
+        clock.advance(2)
+        next_draft = await phase(service, ready, "review")
+        assert next_draft["draft"]["recipient_ref"] == OTHERS[1]
+        assert shim.texts(OTHERS[0]) == ["only-B"] and shim.sent[-1]["approved_cursor"] == 1
+        assert shim.texts(OTHERS[1]) == [] and shim.texts(BINDING["binding_ref"]) == ["首句"]
+        assert "private-B" not in str(driver.calls[-1]) and "primary-only" not in str(driver.calls[-1])
+
+
+async def test_wait_advances_queue_and_unknown_never_retries_across_restart(runtime):
+    running, clock, shim, driver, _ = runtime
+    shim.caps.update(send_idempotency=True, auto_reply_cursor=True)
+
+    async def answer(context, refresh, emit):
+        if context["binding_ref"] == OTHERS[0]:
+            return candidate(await refresh(), action="wait", facts=["private-B"])
+        return candidate(await refresh())
+
+    async def unknown(params):
+        return {"state": "unknown"}
+
+    driver.runner = answer
+    async with running() as service:
+        ready = await phase(service, await create(service, mode="auto"), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        shim.submit = unknown
+        for ref, text in zip(OTHERS, ("private-B", "private-C"), strict=True):
+            await shim.event(ref, message(ref, 1, text))
+        clock.advance(2)
+        current = await phase(service, ready, "unknown")
+        assert "private-B" not in str(driver.calls[-1])
+        assert shim.sent[-1]["binding_ref"] == OTHERS[1] and shim.sent[-1]["auto_reply_cursor"] == 1
+        key = current["contacts"][2]["pending_delivery"]["send_key"]
+        await shim.event(OTHERS[0], {"name": "send.receipt", "cursor": 2, "event_id": "wrong",
+                                     "data": {"state": "accepted", "send_key": key}})
+        assert (await service.get(ready["id"], **OWNER))["phase"] == "unknown"
+    async with running() as service:
+        async def synced():
+            state = service.store.get(ready["id"])
+            return state["sync"] == "ready" and service._contacts_settled(state)
+
+        await until(synced)
+        clock.advance(3)
+        await service._recover_delivery(service.store.get(ready["id"]))
+        assert [len(shim.keys(ref)) for ref in PEERS] == [1, 0, 1]
+        assert (await service.get(ready["id"], **OWNER))["phase"] == "unknown"
+
+
+async def test_owner_tool_never_attributes_all_recent_messages_to_primary(runtime, monkeypatch):
+    from ginno_runtime.delegated_chat import owner_tool
+
+    running, clock, shim, _, _ = runtime
+    async with running() as service:
+        monkeypatch.setattr(owner_tool, "service", lambda: service)
+        monkeypatch.setattr(owner_tool, "owner_identity", lambda *_: "host")
+        ready = await phase(service, await create(service), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        for ref in PEERS:
+            await shim.event(ref, message(ref, 1, f"only-{ref}"))
+        read = next(tool for tool in owner_tool.build_owner_tools(**OWNER) if tool.name == "read_delegated_chat")
+        config = {"configurable": {"thread_id": OWNER["session_id"], "turn_id": "reader", "delegated_chat_owner_turn": True}}
+        assert "only-" not in await read.ainvoke({"mandate_id": ready["id"]}, config=config)
+        for ref, name in PEERS.items():
+            result = await read.ainvoke({"contact": name}, config=config)
+            assert [key for key in PEERS if f"only-{key}" in result] == [ref]
+
+
+async def test_multipart_reconfirmation_keeps_recipient_even_with_another_sender_waiting(runtime):
+    running, clock, shim, driver, _ = runtime
+    parts = ["B-only-1", "B-only-2"]
+
+    async def reply(context, refresh, emit):
+        if context["binding_ref"] == OTHERS[0]:
+            return candidate(await refresh(), parts=parts)
+        return candidate(await refresh())
+
+    async def submit(params):
+        return {"state": "unknown" if params["text"] == parts[0] else "accepted"}
+
+    driver.runner, shim.submit = reply, submit
+    async with running() as service:
+        ready = await phase(service, await create(service), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        await shim.event(OTHERS[0], message(OTHERS[0], 1, "B-only"))
+        draft = await phase(service, ready, "review")
+        await act(service, draft, "approve", parts=parts, **draft_fields(draft))
+        clock.advance(2)
+        unknown = await phase(service, ready, "unknown")
+        await shim.event(OTHERS[1], message(OTHERS[1], 1, "C-only"))
+        remaining = await act(service, unknown, "verify_delivery", verification="sent",
+                              send_key=shim.keys(OTHERS[0])[0], expected_revision=unknown["revision"])
+        assert remaining["draft"]["text"] == parts[1] and remaining["draft"]["recipient_ref"] == OTHERS[0]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, remaining, "approve", key="wrong", **(draft_fields(remaining) | {"recipient_ref": OTHERS[1]}))
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, remaining, "approve", **draft_fields(remaining))  # old request id
+        assert shim.texts(OTHERS[0]) == parts[:1]
+        await act(service, remaining, "approve", key="confirm-rest", **draft_fields(remaining))
+        clock.advance(2)
+        review = await phase(service, ready, "review")
+        assert review["draft"]["recipient_ref"] == OTHERS[1] and "B-only" not in str(driver.calls[-1])
+        assert shim.texts(OTHERS[0]) == parts and not shim.texts(OTHERS[1])
+
+
+@pytest.mark.parametrize("multi", [False, True])
+async def test_editing_reviewed_parts_to_one_never_approves_a_send(runtime, multi):
+    running, clock, shim, driver, _ = runtime
+    target_ref = OTHERS[0] if multi else BINDING["binding_ref"]
+
+    async def reply(context, refresh, emit):
+        current = await refresh()
+        return candidate(current, parts=["one", "two"]) if current["records"] else candidate(current)
+
+    driver.runner = reply
+    async with running() as service:
+        ready = await phase(service, await create(service, mode="auto", **({} if multi else {"contacts": None})), "ready")
+        await act(service, ready, "start", **draft_fields(ready))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        await shim.event(target_ref, message(target_ref, 1, "incoming"))
+        original = await phase(service, ready, "review")
+        assert original["draft"]["parts"] == ["one", "two"]
+        before = list(shim.sent)
+        if multi:
+            for command in ("edit", "guide"):
+                for peer in (None, OTHERS[1]):
+                    with pytest.raises(DelegatedChatConflict):
+                        await act(service, original, command, key=f"bad-{command}-{peer}",
+                                  **(single_fields(original) | {"text": "wrong peer", "recipient_ref": peer}))
+            assert not service.store.get(ready["id"])["contacts"][0].get("guidance")
+        saved = await act(service, original, "edit", **(draft_fields(original) | {"text": "edited"}))
+        clock.advance(5)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert shim.sent == before
+        assert saved["phase"] == "review" and not saved["draft"].get("parts")
+        assert not saved["draft"]["approved"] and saved["draft"]["id"] != original["draft"]["id"]
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, original, "approve", key="old-approval", parts=["one", "two"], **draft_fields(original))
+        with pytest.raises(DelegatedChatConflict):
+            await act(service, saved, "approve", key="wrong-peer", **(draft_fields(saved) | {"recipient_ref": OTHERS[1]}))
+        assert shim.sent == before
+        await act(service, saved, "approve", **draft_fields(saved))
+        clock.advance(2)
+        await phase(service, ready, "waiting")
+        assert len(shim.sent) == len(before) + 1
+        assert (shim.sent[-1]["binding_ref"], shim.sent[-1]["text"]) == (target_ref, "edited")

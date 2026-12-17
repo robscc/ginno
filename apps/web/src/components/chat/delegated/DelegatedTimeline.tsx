@@ -9,6 +9,7 @@ import { parseDelegatedTool, projectDelegatedTimeline } from "./timeline";
 import { delegatedChatRows, delegatedEventStamp, delegatedSendState } from "./observeModel";
 import { DelegatedBubbleMenu, DelegatedBubbleMenuItem } from "./DelegatedBubbleMenu";
 import { DelegatedDecisionHandled } from "./DelegatedDecisionCard";
+import { contactAt, displayPeer } from "./sessionState";
 import styles from "./delegated.module.css";
 
 const plain = "whitespace-pre-wrap break-words [overflow-wrap:anywhere]";
@@ -115,6 +116,10 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
     return due.map((slot) => <li key={`slot-${slot.seq}`} data-delegated-row data-delegated-slot={slot.seq}
       className="min-w-0">{slot.node}</li>);
   };
+  const peerName = (event: DelegatedEvent) => {
+    const peer = contactAt(snapshot, event.contact);
+    return peer ? displayPeer(snapshot, peer) : t("unknownRecipient");
+  };
   const idle = snapshot.phase === "preparing" ? t("phase.preparing") : snapshot.phase === "running" ? t("phase.running")
     : t("observe.waitingPeer");
   const idleRow = idleText ? <li data-delegated-row data-delegated-idle className="mx-auto w-fit rounded-full border border-line px-3 py-1 text-xs text-muted"
@@ -128,10 +133,10 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
           row.kind === "peer" ? <li key={row.event.seq} tabIndex={-1} data-delegated-row data-delegated-source={row.event.seq}
             data-delegated-bubble="peer" className="mr-auto flex w-fit max-w-[88%] min-w-0 items-start gap-2">
             <span aria-hidden className={`${styles.avatar} flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold`}>
-              {snapshot.peer_label.trim().slice(0, 1) || <User className="size-3.5" />}</span>
+              {peerName(row.event).trim().slice(0, 1) || <User className="size-3.5" />}</span>
             <div className="grid min-w-0 gap-0.5 rounded-2xl rounded-tl-md bg-card2 px-3 py-2">
               <p className="flex flex-wrap items-baseline gap-x-2 text-xs font-medium text-muted">
-                {snapshot.peer_label}<Stamp event={row.event} />
+                {peerName(row.event)}<Stamp event={row.event} />
               </p>
               <p className={`${plain} text-sm text-txt`}>{row.event.text}</p>
               <BubbleMenu snapshot={snapshot} seq={row.event.seq} onQuote={onQuote} onPin={onPin ? () => onPin(row.event.seq) : undefined}
@@ -150,6 +155,7 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
               <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-muted">
                 {owner ? <><UserRound aria-hidden className="size-3.5" />{t("observe.senderOwner")}</>
                   : row.kind === "assistant" ? <><Bot aria-hidden className="size-3.5 text-violet" />{t("aiSender")}</> : t("observe.senderSelf")}
+                {snapshot.contacts && <span>→ {peerName(row.event)}</span>}
                 <Stamp event={row.event} />
               </p>
               <p className={`${plain} mt-0.5 text-sm text-txt`}>{row.event.text}</p>

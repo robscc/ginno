@@ -31,6 +31,16 @@ describe("delegated-chat sources", () => {
     expect(parseDelegatedHref(href)).toEqual(source === undefined ? owner : { ...owner, source });
   });
 
+  it("attributes a quote to its binding and refuses ambiguous multi-contact sources", () => {
+    const contacts = [snapshot, { ...snapshot, binding_ref: "other", peer_label: "李佳" }];
+    const multi = { ...snapshot, contacts };
+    expect(delegatedSource(multi, 7)).toBeUndefined();
+    for (const contact of [1, 2, -1]) {
+      const row = { ...multi, events: [{ ...snapshot.events[1], contact }] };
+      expect(delegatedSource(row, 7)?.peer).toBe(contact === 1 ? "李佳" : undefined);
+    }
+  });
+
   const href = delegatedHref(owner);
   it.each([
     null, `${href}#speaker`, `https://example.test${href}`, `${href}&action=quote`,

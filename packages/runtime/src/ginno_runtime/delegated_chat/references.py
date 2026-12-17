@@ -15,7 +15,10 @@ _MAX_QUOTES = 8
 
 
 def public_source(snapshot: dict, source: str | int) -> dict | None:
+    peer = snapshot["peer_label"]
     if source == "result":
+        if snapshot.get("contacts"):
+            return None
         if snapshot["phase"] not in FINISHED_PHASES or not snapshot.get("summary"):
             return None
         value, kind = snapshot["summary"], "result"
@@ -24,9 +27,14 @@ def public_source(snapshot: dict, source: str | int) -> dict | None:
                       and row["kind"] in PUBLIC_EVENTS), None)
         if not event:
             return None
+        if contacts := snapshot.get("contacts"):
+            index = event.get("contact")
+            if type(index) is not int or not 0 <= index < len(contacts):
+                return None
+            peer = contacts[index]["peer_label"]
         value, kind = event["text"], event["kind"]
     return {
-        "contact": snapshot["peer_label"], "kind": kind, "text": value[:2400],
+        "contact": peer, "kind": kind, "text": value[:2400],
         "truncated": len(value) > 2400,
         "source": VIEW_PATH + "?" + urlencode({
             "project_slug": snapshot["project_slug"], "session_id": snapshot["session_id"],
@@ -63,7 +71,7 @@ def feedback_context(project_slug: str, session_id: str) -> str:
         return ""
     reports = []
     for state in reversed(instance.store.list(project_slug, session_id)):
-        if not instance._owner_visible_for_send(state):
+        if state.get("contacts") or not instance._owner_visible_for_send(state):
             continue
         details = {}
         view = instance.feedback.view(state) if instance.feedback and state.get("feedback_policy") else None
