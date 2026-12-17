@@ -19,14 +19,16 @@ export function Impact({ name, action }: { name: string; action?: unknown }) {
   return text ? <p data-action-impact className="my-1 font-sans text-xs leading-5 text-txt">{text}</p> : null;
 }
 
-export function ActionNotice({ evidence }: { evidence: unknown }) {
+export function ActionNotice({ evidence, hasDiagnostic = false }: { evidence: unknown; hasDiagnostic?: boolean }) {
   const zh = useLocale().startsWith("zh");
   const result = receipt(evidence);
   if (!result) return null;
   const { code, foreground } = result;
   const text = {
     VERIFIED: zh ? "已验证 · 回读一致" : "Verified · Readback matched",
-    REJECTED: zh ? "已阻止 · 未派发，请检查权限和目标。" : "Blocked · Not sent. Check permissions and target.",
+    REJECTED: hasDiagnostic
+      ? (zh ? "已阻止 · 未派发" : "Blocked · Not sent")
+      : (zh ? "已阻止 · 未派发，请检查权限和目标。" : "Blocked · Not sent. Check permissions and target."),
     DISPATCHED: zh ? "已派发，待核验 · 先观察当前状态，再继续。" : "Sent, unverified · Inspect the current state before continuing.",
     VERIFY_UNAVAILABLE: zh ? "已派发，无法核验 · 请手动检查目标。" : "Sent, verification unavailable · Inspect the target manually.",
     VERIFY_FAILED: zh ? "核验不一致 · 请检查实际内容，不要重复写入。" : "Verification mismatch · Inspect the result. Do not write again.",

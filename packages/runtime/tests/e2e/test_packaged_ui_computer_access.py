@@ -178,3 +178,70 @@ def test_zh_preflight_reasons(app):  # noqa: F811
         expect(panel).to_contain_text("实验已关闭")
         if code != "AX_DENIED":
             expect(panel).not_to_contain_text("系统设置")
+
+
+@pytest.mark.parametrize("app", ["zh-CN"], indirect=True)
+def test_native_execution_reports_one_diagnostic_and_preserves_outcome(app):  # noqa: F811
+    """Exercise the closed-state result shown after Run once, without any desktop access."""
+    page, port, sid = app
+    calls = []
+    identity = dict(backend="native", generation="test")
+    windows = [dict(window="17", bounds=[0, 0, 800, 500])]
+    state = {"stage": "off"}
+
+    def respond(route):
+        nonlocal state
+        body = route.request.post_data_json
+        if body["command"] == "status":
+            return route.fulfill(json=state)
+        calls.append(body)
+        state = replies[body["command"]]
+        route.fulfill(json=state)
+
+    page.route("**/api/sessions/*/computer-use", respond)
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_session(page, port, sid)
+    button(page, "电脑操作（实验）").press("Enter")
+    panel = page.locator(f'[data-computer-access="{sid}"]')
+    enable = button(panel, "开启实验并检查可用性")
+    expected = []
+    cases = [
+        ("FAILED", "未取得具体失败原因", False),
+        ("AX_READ", "无法读取或核验", False),
+        ("TREE_LIMIT", "窗口控件", False),
+        ("IPC_FAILED", "GinnoAX 通信", False),
+        ("AX_READ", "无法读取或核验", True),
+    ]
+    for code, message, readback in cases:
+        scope = "scroll_down" if readback else "observe"
+        evidence = dict(code="OUTCOME_UNKNOWN" if readback else "REJECTED",
+                        dispatched=None if readback else False, verified=None)
+        replies = {
+            "enable": dict(identity, stage="select", windows=[]),
+            "select": dict(identity, stage="authorize", windows=windows),
+            "authorize": dict(identity, stage="granted", window="17", windows=windows, operation=scope),
+            "execute": dict(stage="closed", result=f"{code} 禁止重放", evidence=evidence),
+        }
+        enable.press("Enter")
+        button(panel, "查找文本编辑窗口").press("Enter")
+        panel.get_by_label("窗口", exact=True).select_option("17")
+        if readback:
+            panel.get_by_label("作用域", exact=True).select_option(scope)
+        button(panel, "确认授权一次").press("Enter")
+        button(panel, "立即执行一次").press("Enter")
+        alert = panel.get_by_role("alert")
+        expect(alert).to_contain_text(message)
+        expect(alert.locator("code")).to_have_text(code)
+        assert panel.inner_text().count(code) == 1
+        expect(panel.get_by_role("status")).to_contain_text("结果未知" if readback else "已阻止 · 未派发")
+        expect(panel).not_to_contain_text("请检查权限和目标")
+        if readback:
+            expect(panel).not_to_contain_text("未派发")
+        expect(enable).to_be_enabled()
+        expect(button(panel, "立即执行一次")).to_have_count(0)
+        assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+        expected.extend([
+            dict(command="enable", backend="native"), dict(identity, command="select"),
+            dict(identity, command="authorize", window="17", operation=scope), dict(identity, command="execute"),
+        ])
+        assert calls == expected
