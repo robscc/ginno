@@ -1180,6 +1180,10 @@ class FileCheckpointer(BaseCheckpointSaver):
         if config["configurable"].get(DELEGATED_CHAT_OWNER_TURN) is True:
             metadata = {**metadata, DELEGATED_CHAT_OWNER_TURN: session_id}
         with self._write_lock:
+            # aput may have queued this worker before stop. Recheck under the
+            # same lock as a later repair so this run cannot replace its head.
+            if config["configurable"].get("turn_id") in ABANDONED_TURNS:
+                return config
             # 尾窗读：put 只需要链尾做 delta 指纹/parent 推断（2026-11-08
             # 写路径放大治理——全量读曾让每 turn 提交都 O(日志)）。读之前记下
             # 缓存签名：_read_hot 命中时返回的就是这个签名下的记录。
@@ -1403,6 +1407,8 @@ class FileCheckpointer(BaseCheckpointSaver):
                 # the hot cache cannot be extended (it would be dropped and
                 # re-read every time two of them interleave).
                 with self._write_lock:
+                    if config["configurable"].get("turn_id") in ABANDONED_TURNS:
+                        return
                     sig_used = self._peek_hot_sig(session_id)
                     self._commit_hot(session_id, [event], sig_used, self._append(session_id, [event]))
         except Exception:

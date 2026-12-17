@@ -811,6 +811,11 @@ def reset_mid_compact_state(session_id: str) -> None:
         _MID_STATE.pop(sid, None)
 
 
+def mid_turn_compacted(session_id: str) -> bool:
+    """A compacted entry may be absent by design. Reset on every fresh turn."""
+    return _MID_STATE.get(session_id, (0, 1.0))[0] > 0
+
+
 def _midturn_tokens(messages: list, estimate: int) -> int:
     """Use the latest model prompt plus its reply and only the following tool results."""
     from .usage import extract_usage
