@@ -7,6 +7,14 @@ versions.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
+- 主回合运行时，在已有会话的输入框**开头**键入 `/btw` 即可进入侧问（后面可直接跟问题，支持紧接中文）；输入框中间出现的 `/btw`、新建会话首页都不触发，输入法合成过程中不误判。侧问规则不变：只读、不打断主回合、不进入主对话历史。
+- 子代理改为按任务记录恢复：派发时先把任务说明、尝试次数、父子关系与所属清单落盘，重启后即使没有遗言、遗言过期或损坏，也能恢复本地子代理和等待中的任务树。用户主动停止或取消的任务不恢复；恢复过程中再次重启，改为等人工确认。外部操作（发消息、提交等）仍不保证恰好执行一次。
+- Hindsight 记忆服务的地址和记忆库可配置：优先读 `~/.config/ginno/hindsight.json`（`url` / `banks` / `ui_url`），其次环境变量 `GINNO_HINDSIGHT_URL`，默认仍是 `http://127.0.0.1:8888`，旧行为不变。设置 › 智能体 › 记忆新增 Hindsight 卡片，显示连接状态、记忆与观察数量，可直接打开管理界面。
+- Codex 模型的思考档位与响应速度按模型能力区分：GPT-6.3 Astra 思考上限为 Max，速度支持 Fast、不支持 Ultrafast；GPT-6.2 Sol / Astra 保持 Ultra 与 Ultrafast。旧配置不用改，读取时按能力表生效。非 Codex 模型的请求不变。
+- Codex 模型新增持续推理（实验）：支持该能力的模型可以把会话切到「持续推理」，交给模型长时间推进同一任务；开启时思考强度由模型自行决定，换模型或供应商不继承。连接需先声明模型支持（`model_reasoning_modes`），未声明时界面不出现该选项，非 Codex 模型不受影响。
+
 - 连接器与本机根会话新增[电脑操作实验入口](docs/dsh-cua.md)。可显式选择原生或 DSH，检查缺失条件，为系统 TextEdit 单窗口授权一次观察或向下滚动，随时拒绝、撤销或接管。未核验的动作不会自动重放或切换后端。
 
 - 顶栏新增[会话关联管理](docs/design/linked-session-subscription.md)。同一会话的双向订阅和派活合并展示，可分别取消订阅、停止向对方回传、解除单向派活或清理已确认失效的记录。停止任务单独确认。
@@ -677,7 +685,8 @@ First public release 🎉 (~2.5 months, 220+ commits, daily dogfooding).
 - **Channels**: DingTalk connector (Stream mode), WeCom.
 - Platforms: macOS (Apple Silicon).
 
-[Unreleased]: https://github.com/robscc/ginno/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/robscc/ginno/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/robscc/ginno/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/robscc/ginno/compare/v0.5.6...v0.6.0
 [0.5.6]: https://github.com/robscc/ginno/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/robscc/ginno/compare/v0.5.3...v0.5.5
