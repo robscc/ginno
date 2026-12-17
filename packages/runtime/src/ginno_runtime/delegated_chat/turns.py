@@ -234,7 +234,7 @@ async def _model_step(state: _State, runtime: Runtime[_Execution]) -> _State:
     await execution.emit("turn", f"模型 {execution.selected.label} · 第 {step} 次推理")
     snapshot = await execution.snapshot()
     records = [
-        {key: record[key] for key in ("event_id", "text", "author")}
+        {key: record[key] for key in ("event_id", "text", "author", "peer") if key in record}
         for record in snapshot.get("records", [])
     ]
     covered_ids = [record["event_id"] for record in records]

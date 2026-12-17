@@ -38,7 +38,7 @@ class DelegatedChatStore:
             CREATE TABLE IF NOT EXISTS inbox (
                 instance TEXT NOT NULL, binding TEXT NOT NULL, event_id TEXT NOT NULL,
                 mandate TEXT NOT NULL, cursor INTEGER NOT NULL, value TEXT NOT NULL,
-                PRIMARY KEY(instance, binding, event_id), UNIQUE(mandate, cursor)
+                PRIMARY KEY(instance, binding, event_id), UNIQUE(mandate, binding, cursor)
             );
             CREATE TABLE IF NOT EXISTS requests (
                 namespace TEXT NOT NULL, id TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -61,6 +61,28 @@ class DelegatedChatStore:
             CREATE INDEX IF NOT EXISTS feedback_mandate ON feedback_events(mandate, seq);
             CREATE INDEX IF NOT EXISTS feedback_pending ON feedback_events(state, seq);
         """)
+        self._migrate_inbox()
+
+    def _migrate_inbox(self):
+        """Ledgers from before multi-contact mandates deduplicated cursors per mandate alone.
+
+        Additional contacts of one mandate number their cursors independently, so the uniqueness
+        moves to (mandate, binding, cursor). The rebuild keeps every stored frame.
+        """
+        unique = [row[1] for row in self.db.execute("PRAGMA index_list(inbox)") if row[3] == "u"]
+        columns = [row[2] for row in self.db.execute(f"PRAGMA index_info({unique[0]})")] if len(unique) == 1 else []
+        if columns == ["mandate", "cursor"]:
+            with self.transaction():
+                self.db.execute("ALTER TABLE inbox RENAME TO inbox_legacy")
+                self.db.execute("""
+                    CREATE TABLE inbox (
+                        instance TEXT NOT NULL, binding TEXT NOT NULL, event_id TEXT NOT NULL,
+                        mandate TEXT NOT NULL, cursor INTEGER NOT NULL, value TEXT NOT NULL,
+                        PRIMARY KEY(instance, binding, event_id), UNIQUE(mandate, binding, cursor)
+                    )
+                """)
+                self.db.execute("INSERT INTO inbox SELECT * FROM inbox_legacy")
+                self.db.execute("DROP TABLE inbox_legacy")
 
     @contextmanager
     def transaction(self):
@@ -163,8 +185,9 @@ class DelegatedChatStore:
         )
 
     def contiguous(self, state):
-        rows = self.db.execute("SELECT cursor, value FROM inbox WHERE mandate=? AND cursor>? ORDER BY cursor",
-                               (state["id"], state["cursor"]))
+        # Binding is part of the key: a mandate's additional contacts keep independent cursor spaces.
+        rows = self.db.execute("SELECT cursor, value FROM inbox WHERE mandate=? AND binding=? AND cursor>? ORDER BY cursor",
+                               (state["id"], state["binding_ref"], state["cursor"]))
         expected = state["cursor"] + 1
         for cursor, value in rows:
             if cursor != expected:
@@ -173,8 +196,8 @@ class DelegatedChatStore:
             expected += 1
 
     def has_gap(self, state):
-        return self.db.execute("SELECT 1 FROM inbox WHERE mandate=? AND cursor>? LIMIT 1",
-                               (state["id"], state["cursor"])).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM inbox WHERE mandate=? AND binding=? AND cursor>? LIMIT 1",
+                               (state["id"], state["binding_ref"], state["cursor"])).fetchone() is not None
 
     def request(self, namespace, key):
         row = self.db.execute("SELECT fingerprint, result FROM requests WHERE namespace=? AND id=?",

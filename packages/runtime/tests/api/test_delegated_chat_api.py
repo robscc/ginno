@@ -652,3 +652,23 @@ async def test_inbox_lists_mandates_across_sessions_with_server_side_buckets(iso
         session_meta._IDX_CACHE.clear()
         corrupt = await client.get(f"{BASE}/inbox", params={"project_slug": "default"})
         assert corrupt.status_code == 200 and corrupt.json() == {"items": [], "hidden": 1}
+
+
+@pytest.mark.asyncio
+async def test_contact_targets_are_validated_over_rest_and_single_contact_wire_format_is_unchanged(
+    isolated_home, monkeypatch,
+):
+    mock_db = _configure_mock(isolated_home)
+    monkeypatch.setattr(turns, "_configured_model", lambda *_: turns._Selection(_Model(), "controlled"))
+    async with server.app.router.lifespan_context(server.app), _client() as client:
+        _seed_owner(OWNER["session_id"])
+        same = {**INTENT, "request_id": "same", "contacts": [{"binding_ref": BINDING["binding_ref"]}]}
+        rejected = await client.post(BASE, json=same)
+        assert rejected.status_code == 400 and "distinct" in rejected.text
+        assert (await client.post(BASE, json={**INTENT, "request_id": "shape", "contacts": [{}]})).status_code == 422
+        created = await client.post(BASE, json={**INTENT, "request_id": "single", "contacts": None})
+        assert created.status_code == 200, created.text
+        assert "contacts" not in created.json()
+        fetched = await client.get(f"{BASE}/{created.json()['id']}", params=OWNER)
+        assert fetched.status_code == 200 and "contacts" not in fetched.json()
+        assert _remote_texts(mock_db) == []

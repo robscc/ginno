@@ -630,6 +630,62 @@
     "title": "ContactSelection",
     "type": "object"
    },
+   "ContactTarget": {
+    "additionalProperties": false,
+    "description": "An additional contact of one mandate, on the same account as the primary binding.",
+    "properties": {
+     "binding_ref": {
+      "minLength": 1,
+      "title": "Binding Ref",
+      "type": "string"
+     }
+    },
+    "required": [
+     "binding_ref"
+    ],
+    "title": "ContactTarget",
+    "type": "object"
+   },
+   "ContactThread": {
+    "additionalProperties": false,
+    "description": "Per-contact delivery state; position 0 is the primary binding of the mandate.",
+    "properties": {
+     "account_label": {
+      "title": "Account Label",
+      "type": "string"
+     },
+     "binding_ref": {
+      "title": "Binding Ref",
+      "type": "string"
+     },
+     "peer_label": {
+      "title": "Peer Label",
+      "type": "string"
+     },
+     "pending_delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PendingDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sending": {
+      "title": "Sending",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "binding_ref",
+     "account_label",
+     "peer_label",
+     "sending"
+    ],
+    "title": "ContactThread",
+    "type": "object"
+   },
    "CreateMandate": {
     "additionalProperties": false,
     "properties": {
@@ -637,6 +693,22 @@
       "minLength": 1,
       "title": "Binding Ref",
       "type": "string"
+     },
+     "contacts": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ContactTarget"
+        },
+        "maxItems": 4,
+        "minItems": 1,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contacts"
      },
      "expires_at": {
       "anyOf": [
@@ -2142,6 +2214,20 @@
       "default": false,
       "title": "Can Owner Send",
       "type": "boolean"
+     },
+     "contacts": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ContactThread"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contacts"
      },
      "created_at": {
       "anyOf": [

@@ -21,6 +21,7 @@ MAX_OWNER_TEXT = 4000
 MAX_DECISION_OPTIONS = 6
 MAX_DECISION_TEXT = 600
 DEFAULT_FINISH_GRACE_SECONDS = 120
+MAX_CONTACTS = 4
 
 
 class DelegatedChatError(ValueError):
@@ -64,7 +65,8 @@ def _needs_action(state, snapshot):
     kinds = []
     if snapshot["pending_decision"] is not None:
         kinds.append("decision")
-    if state["send_unknown"] or snapshot["pending_delivery"] is not None:
+    if (state["send_unknown"] or snapshot["pending_delivery"] is not None
+            or any(contact["send_unknown"] for contact in state.get("contacts") or [])):
         kinds.append("verify_send")
     if snapshot["phase"] == "ready":
         kinds.append("confirm_opening")
@@ -181,6 +183,26 @@ def draft_requires_review(draft):
     return bool(draft.get("parts") or draft.get("continuation"))
 
 
+def _contact_refs(contacts):
+    """Additional contacts of one mandate: binding refs on the same instance, at most MAX_CONTACTS."""
+    if contacts is None:
+        return []
+    if not isinstance(contacts, list) or len(contacts) > MAX_CONTACTS:
+        raise DelegatedChatError("invalid contacts")
+    refs = [item.get("binding_ref") if isinstance(item, dict) else None for item in contacts]
+    if any(not isinstance(ref, str) or not ref.strip() for ref in refs):
+        raise DelegatedChatError("invalid contacts")
+    return refs
+
+
+def _contact_thread(binding, head, now):
+    """Independent receive/send bookkeeping of one additional contact (the first uses the mandate's own)."""
+    return {"binding_ref": binding["binding_ref"], "account_label": binding["account_label"],
+            "peer_label": binding["peer_label"], "cursor": head, "sync": "new", "sync_origin": None,
+            "sync_head": None, "sync_through": None, "in_seq": 0, "active_send": None,
+            "send_unknown": False, "typing_until": None, "activity": now}
+
+
 class DelegatedChatService:
     """One running service per database, on a single asyncio loop.
 
@@ -249,6 +271,11 @@ class DelegatedChatService:
                     delivery = self.store.delivery(state["active_send"])
                     if delivery["state"] == "dispatching":
                         self._settle(state, delivery, {"state": "unknown"})
+                for contact in state.get("contacts") or []:
+                    if contact["active_send"]:
+                        delivery = self.store.delivery(contact["active_send"])
+                        if delivery["state"] == "dispatching":
+                            self._settle(state, delivery, {"state": "unknown"})
                 self._retire_invalid_owner(state)
                 self._expire(state)
                 self.store.save(state)
@@ -452,6 +479,14 @@ class DelegatedChatService:
         snapshot["can_owner_send"] = self._owner_send_ready(state)
         snapshot["created_at"] = _iso(state["created_at"]) if isinstance(state.get("created_at"), (int, float)) else None
         snapshot["progress"] = _progress(state, snapshot)
+        if state.get("contacts"):
+            snapshot["contacts"] = [
+                {"binding_ref": state["binding_ref"], "account_label": state["account_label"],
+                 "peer_label": state["peer_label"], "sending": bool(state["active_send"]),
+                 "pending_delivery": snapshot["pending_delivery"]},
+                *({"binding_ref": contact["binding_ref"], "account_label": contact["account_label"],
+                   "peer_label": contact["peer_label"], "sending": bool(contact["active_send"]),
+                   "pending_delivery": self._contact_pending(contact)} for contact in state["contacts"])]
         return snapshot
 
     @staticmethod
@@ -527,7 +562,7 @@ class DelegatedChatService:
 
     async def create(self, *, request_id, project_slug, session_id, instance_id, binding_ref,
                      goal, scope, mode="review", profile=None, resources=None, expires_at=None,
-                     replace_token=None, feedback=None):
+                     replace_token=None, feedback=None, contacts=None):
         _text(request_id, "request_id")
         _text(project_slug, "project_slug")
         _text(session_id, "session_id")
@@ -549,6 +584,10 @@ class DelegatedChatService:
             if self.feedback is None:
                 raise DelegatedChatError("会话回报暂不可用")
             payload.append(feedback)
+        extra = _contact_refs(contacts)
+        if extra:
+            # Appended last and only when present: fingerprints of single-contact creates stay stable.
+            payload.append(extra)
         fingerprint = _fingerprint(payload)
         async with self._lock((namespace, request_id)):
             previous = self._saved_request(namespace, request_id, fingerprint)
@@ -574,6 +613,18 @@ class DelegatedChatService:
             head = (await self.shim.request(instance_id, "sync.head", {"binding_ref": binding_ref})).get("cursor")
             if type(head) is not int or head < 0:
                 raise DelegatedChatError("invalid binding cursor")
+            if len(set(extra)) != len(extra) or binding_ref in extra:
+                raise DelegatedChatError("contacts must be distinct bindings")
+            others = []
+            for ref in extra:
+                row = next((item for item in bindings if (item["instance_id"], item["binding_ref"])
+                            == (instance_id, ref)), None)
+                if row is None:
+                    raise DelegatedChatNotFound("binding not found")
+                contact_head = (await self.shim.request(instance_id, "sync.head", {"binding_ref": ref})).get("cursor")
+                if type(contact_head) is not int or contact_head < 0:
+                    raise DelegatedChatError("invalid binding cursor")
+                others.append((row, contact_head))
             now = self.clock.now()
             if deadline is not None and deadline <= now:
                 raise DelegatedChatError("mandate has already expired")
@@ -581,6 +632,9 @@ class DelegatedChatService:
                 if self._owner_token(project_slug, session_id) != token:
                     raise DelegatedChatConflict("owner session has changed")
                 replaced = self._replacement_source(project_slug, session_id, instance_id, binding_ref, replace_token)
+                if self._bound_contact(instance_id, binding_ref)[0] or any(
+                        self.store.bound(instance_id, ref) or self._bound_contact(instance_id, ref)[0] for ref in extra):
+                    raise DelegatedChatConflict("contact binding already has an active mandate")
                 chosen = profile
                 if chosen is None:
                     chosen = self.store.profile(self._profile_key(instance_id, binding_ref))
@@ -598,6 +652,8 @@ class DelegatedChatService:
                     draft=None, approval=None, question=None, summary=None, finish_after_send=False,
                     cursor=head, sync="new", sync_generation=0, activity=now, typing_until=None,
                     needs_turn=True, turn_id=None, active_send=None, send_unknown=False, created_at=now,
+                    **({"contacts": [_contact_thread(row, contact_head, now) for row, contact_head in others]}
+                       if others else {}),
                 )
                 if replaced is not None:
                     self._finish(replaced, "finished", "用户已换绑这条单聊")
@@ -684,6 +740,7 @@ class DelegatedChatService:
         return bool(not self._closed and state["paused"] and not state["terminal"] and not state["active_send"]
                     and not state["send_unknown"] and state["sync"] == "ready" and state["id"] not in self._ingesting
                     and not self.store.has_gap(state) and self._owner_visible_for_send(state)
+                    and self._contacts_settled(state) and not self._contacts_sending(state)
                     and (state["deadline"] is None or self.clock.now() < state["deadline"]))
 
     def _claim_owner_send(self, state, text, *, resume_after):
@@ -691,9 +748,10 @@ class DelegatedChatService:
             raise DelegatedChatNotFound("mandate not found")
         if not state["paused"] or state["terminal"]:
             raise DelegatedChatRefused("NOT_TAKEN_OVER", "只有在你接管代聊期间才能以本人身份发送")
-        if state["active_send"] or state["send_unknown"]:
+        if state["active_send"] or state["send_unknown"] or self._contacts_sending(state):
             raise DelegatedChatRefused("SEND_IN_PROGRESS", "上一条消息仍在发送或等待核实")
         if (state["sync"] != "ready" or state["id"] in self._ingesting or self.store.has_gap(state)
+                or not self._contacts_settled(state)
                 or (state["deadline"] is not None and self.clock.now() >= state["deadline"])):
             raise DelegatedChatRefused("CHANNEL_NOT_READY", "外部会话尚未同步完成，请稍后再试")
         text = _text(text, "text").strip()
@@ -804,9 +862,20 @@ class DelegatedChatService:
     def _verify_delivery(self, state, revision, key, verification):
         if revision is None or not key or verification not in ("sent", "not_sent"):
             raise DelegatedChatError("delivery verification requires the revision, send key and outcome")
-        if revision != state["revision"] or key != state["active_send"] or not state["send_unknown"]:
+        if revision != state["revision"]:
             raise DelegatedChatConflict("pending delivery has changed")
-        delivery = self.store.delivery(key)
+        delivery = self.store.delivery(key) if key else None
+        position = (delivery or {}).get("contact")
+        if position:
+            contact = self._contact(state, position)
+            if (not contact or contact["active_send"] != key or not contact["send_unknown"]
+                    or delivery["mandate_id"] != state["id"] or delivery["state"] != "unknown"):
+                raise DelegatedChatConflict("pending delivery has changed")
+            self._settle_contact(state, delivery, {"state": "accepted" if verification == "sent" else "failed_before_accept"},
+                                 owner_verified=True)
+            return
+        if key != state["active_send"] or not state["send_unknown"]:
+            raise DelegatedChatConflict("pending delivery has changed")
         if not delivery or delivery["mandate_id"] != state["id"] or delivery["state"] != "unknown":
             raise DelegatedChatConflict("pending delivery has changed")
         status = "accepted" if verification == "sent" else "failed_before_accept"
@@ -861,7 +930,9 @@ class DelegatedChatService:
                     raise DelegatedChatConflict("approved text differs from the draft")
                 state["started"] = True
                 state["approval"] = {"draft_id": draft["id"], "text_hash": _draft_hash(draft),
-                                     "session_id": state["session_id"], "cursor": state["cursor"]}
+                                     "session_id": state["session_id"], "cursor": state["cursor"],
+                                     **({"contact_cursors": [contact["cursor"] for contact in state["contacts"]]}
+                                        if state.get("contacts") else {})}
                 draft["approved"] = True
                 self.store.approve_draft(state["id"], draft, state["approval"])
                 self._event(state, "approval", "你已确认这版正文", draft_id=draft["id"], turn_id=draft.get("turn_id"))
@@ -905,6 +976,9 @@ class DelegatedChatService:
         if not (state["paused"] or state["error"] or state["send_unknown"] or state["sync"] != "ready"):
             raise DelegatedChatConflict("mandate is not paused")
         state.update(paused=False, pause_reason=None, error=None, sync="manual")
+        for contact in state.get("contacts") or []:
+            if contact["sync"] == "gap":
+                contact["sync"] = "manual"
         self._invalidate(state, policy=True, rerun=bool(state["records"] or not state["opened"]
                                                        or state.get("owner_requested_followup")))
 
@@ -993,9 +1067,13 @@ class DelegatedChatService:
         if not self._started:
             return
         mandate_id = state["id"]
-        subscribed = not state.get("owner_retired") and (not state["terminal"] or state["active_send"])
+        subscribed = (not state.get("owner_retired")
+                      and (not state["terminal"] or state["active_send"] or self._contacts_sending(state)))
         if subscribed and state["sync"] in ("new", "manual", "offline") and mandate_id not in self._syncs:
             self._syncs[mandate_id] = asyncio.create_task(self._sync_loop(mandate_id))
+        for position, contact in enumerate(state.get("contacts") or [], start=1):
+            if subscribed and contact["sync"] in ("new", "manual", "offline") and (mandate_id, position) not in self._syncs:
+                self._syncs[(mandate_id, position)] = asyncio.create_task(self._sync_contact_loop(mandate_id, position))
         self._arm_timer(state)
         if subscribed and mandate_id not in self._jobs:
             self._jobs[mandate_id] = asyncio.create_task(self._drive(mandate_id))
@@ -1063,12 +1141,17 @@ class DelegatedChatService:
                     if state["sync"] != "gap":
                         state["sync"] = "offline"
                     state.update(typing_until=None, activity=self.clock.now())
+                    for contact in state.get("contacts") or []:
+                        if contact["sync"] != "gap":
+                            contact["sync"] = "offline"
+                        contact.update(typing_until=None, activity=self.clock.now())
                     self.store.save(state)
                     states.append(state)
         for state in states:
-            task = self._syncs.pop(state["id"], None)
-            if task:
-                task.cancel()
+            for key in [state["id"], *[(state["id"], position) for position in range(1, len(state.get("contacts") or []) + 1)]]:
+                task = self._syncs.pop(key, None)
+                if task:
+                    task.cancel()
             self._changed(state)
 
     async def on_shim_reconnect(self, instance_id):
@@ -1128,6 +1211,166 @@ class DelegatedChatService:
                 if self._started:
                     self._schedule(self.store.get(mandate_id))
 
+    # ---- additional contacts: each has its own cursor, sync, delivery and reply counter; the
+    # mandate keeps the single draft, approval, decision and turn. Position 0 is the primary binding.
+
+    def _contact(self, state, position):
+        contacts = state.get("contacts") or []
+        return contacts[position - 1] if 0 < position <= len(contacts) else None
+
+    def _contact_view(self, state, position):
+        """A mandate-shaped view whose inbox/cursor fields point at one additional contact."""
+        contact = self._contact(state, position)
+        return {**state, "binding_ref": contact["binding_ref"], "cursor": contact["cursor"]}
+
+    def _contact_pending(self, contact):
+        delivery = self.store.delivery(contact["active_send"]) if contact["send_unknown"] else None
+        return {"send_key": delivery["send_key"], "text": delivery["text"]} if delivery else None
+
+    def _bound_contact(self, instance_id, binding_ref):
+        """The held mandate whose additional contact is this binding, with its position."""
+        for state in self.store.held():
+            for position, contact in enumerate(state.get("contacts") or [], start=1):
+                if state["instance_id"] == instance_id and contact["binding_ref"] == binding_ref:
+                    return state, position
+        return None, None
+
+    def _contacts_sending(self, state):
+        return any(contact["active_send"] for contact in state.get("contacts") or [])
+
+    def _contacts_settled(self, state):
+        return all(contact["sync"] == "ready" and not self.store.has_gap(self._contact_view(state, position))
+                   for position, contact in enumerate(state.get("contacts") or [], start=1))
+
+    def _contact_deliveries(self, mandate_id):
+        """Dispatching envelopes still owed to additional contacts, in contact order."""
+        deliveries = []
+        for contact in self.store.get(mandate_id).get("contacts") or []:
+            delivery = self.store.delivery(contact["active_send"]) if contact["active_send"] else None
+            if delivery and delivery["state"] == "dispatching":
+                deliveries.append(delivery)
+        return deliveries
+
+    async def _sync_contact_loop(self, mandate_id, position):
+        key = (mandate_id, position)
+        try:
+            while self._started:
+                state = self.store.get(mandate_id)
+                contact = self._contact(state, position)
+                if contact is None:
+                    return
+                origin = contact["sync"]
+                if origin not in ("new", "manual", "offline") or (state["terminal"] and not contact["active_send"]):
+                    return
+                instance = state["instance_id"]
+                connection = self._connections.get(instance, 0)
+                with self.store.transaction():
+                    contact.update(sync="opening", sync_origin=origin, sync_head=None, sync_through=None)
+                    self.store.save(state)
+                params = {"binding_ref": contact["binding_ref"], "after": contact["cursor"]}
+                try:
+                    response = await self.shim.request(instance, "sync.open", params)
+                    head = response.get("head")
+                    if type(head) is not int or head < params["after"]:
+                        raise DelegatedChatError("invalid replay head")
+                except Exception as exc:
+                    state = self.store.get(mandate_id)
+                    contact = self._contact(state, position)
+                    if contact is None or contact["sync"] != "opening" or self._connections.get(instance, 0) != connection:
+                        return
+                    with self.store.transaction():
+                        if getattr(exc, "code", None) in ("GAP", "UNKNOWN_BINDING", "AUTH_REQUIRED", "UNSUPPORTED"):
+                            self._contact_gap(state, contact, "无法补读代聊记录，请核对外部会话")
+                        else:
+                            contact["sync"] = origin
+                        self.store.save(state)
+                    if contact["sync"] == "gap":
+                        self._changed(state)
+                        return
+                    await self.clock.sleep(self.reconnect_seconds)
+                    continue
+                with self.store.transaction():
+                    current = self.store.get(mandate_id)
+                    contact = self._contact(current, position)
+                    if contact is None or contact["sync"] != "opening" or self._connections.get(instance, 0) != connection:
+                        return
+                    contact["sync_head"] = head
+                    self._contact_sync_ready(current, contact)
+                    self.store.save(current)
+                self._changed(current)
+                return
+        finally:
+            if self._syncs.get(key) is asyncio.current_task():
+                self._syncs.pop(key)
+                if self._started:
+                    self._schedule(self.store.get(mandate_id))
+
+    def _contact_gap(self, state, contact, reason):
+        contact["sync"] = "gap"
+        if not (state["terminal"] or state["paused"]):
+            self._pause(state, reason)
+
+    def _contact_sync_ready(self, state, contact):
+        head, through = contact["sync_head"], contact["sync_through"]
+        if head is None or through is None:
+            return
+        view = {**state, "binding_ref": contact["binding_ref"], "cursor": contact["cursor"]}
+        if not head <= through <= contact["cursor"] or self.store.has_gap(view):
+            self._contact_gap(state, contact, "外部会话游标有缺口，请核对代聊记录")
+        elif contact["sync_origin"] == "offline" and not self.shim.capabilities(state["instance_id"]).get("replay"):
+            if not (state["terminal"] or state["paused"]):
+                self._pause(state, "离线来信无法核对，继续前请检查外部会话")
+        else:
+            contact["sync"] = "ready"
+
+    async def _on_contact_event(self, state, position, instance_id, frame):
+        """Shim frames for one additional contact; the same commit/ack discipline as the primary."""
+        mandate_id, name, data = state["id"], frame.get("name"), frame.get("data") or {}
+        if name == "sync.ready":
+            with self.store.transaction():
+                current = self.store.get(mandate_id)
+                contact = self._contact(current, position)
+                through = data.get("through")
+                if contact is None or contact["sync"] != "opening" or type(through) is not int:
+                    return
+                contact["sync_through"] = through
+                self._contact_sync_ready(current, contact)
+                self.store.save(current)
+            self._changed(current)
+            return
+        if name != "message" and not (name == "send.receipt"):
+            return  # Typing of an additional contact does not gate the shared draft.
+        if type(frame.get("cursor")) is not int or not isinstance(frame.get("event_id"), str) or not frame["event_id"] or frame["cursor"] <= 0:
+            return
+        self._ingesting.add(mandate_id)
+        try:
+            with self.store.transaction():
+                current = self.store.get(mandate_id)
+                contact = self._contact(current, position)
+                self._expire(current)
+                if frame["cursor"] > contact["cursor"]:
+                    self.store.record_frame(self._contact_view(current, position), frame)
+                    for cursor, incoming in self.store.contiguous(self._contact_view(current, position)):
+                        self._receive(current, incoming, position=position)
+                        contact["cursor"] = cursor
+                    self.store.save(current)
+            if contact["cursor"] > 0:
+                ack = await self.shim.request(instance_id, "sync.ack", {
+                    "binding_ref": contact["binding_ref"], "cursor": contact["cursor"],
+                })
+                if type(ack.get("acked")) is not int or ack["acked"] < contact["cursor"]:
+                    raise DelegatedChatError("shim did not acknowledge committed cursor")
+        except asyncio.CancelledError:
+            await self.on_shim_disconnect(instance_id)
+            raise
+        except Exception:
+            await self.on_shim_disconnect(instance_id)
+            raise
+        finally:
+            self._ingesting.discard(mandate_id)
+            if not self._closed:
+                self._changed(self.store.get(mandate_id))
+
     def _gap(self, state, reason):
         state["sync"] = "gap"
         if not (state["terminal"] or state["paused"]):
@@ -1180,6 +1423,9 @@ class DelegatedChatService:
             self._reconcile_retired_receipt(instance_id, binding, frame)
             state = self.store.bound(instance_id, binding)
             if not state:
+                holder, position = self._bound_contact(instance_id, binding)
+                if holder is not None:
+                    await self._on_contact_event(holder, position, instance_id, frame)
                 return
             mandate_id = state["id"]
             name = frame.get("name")
@@ -1244,26 +1490,33 @@ class DelegatedChatService:
             return False
         return True
 
-    def _receive(self, state, frame):
+    def _receive(self, state, frame, *, position=0):
         data = frame["data"]
         if frame["name"] == "send.receipt":
             self._observe_receipt(state, data)
             return
         author, text = data["author"], data["text"]
         external_id = frame["event_id"]
+        # A contact's event ids are namespaced: bindings number their events independently.
+        tag = {} if not position else {"contact": position}
+        contact = self._contact(state, position) if position else None
+        if contact is not None:
+            external_id = f"contact{position}:{external_id}"
         if author == "self_echo":
-            self._observe_echo(state, data, external_id)
+            self._observe_echo(state, data, external_id, **tag)
         elif state["terminal"]:
             return
         elif author in ("self_manual", "self_unknown"):
-            self._event(state, "self", text, external_id=external_id, author=author)
+            self._event(state, "self", text, external_id=external_id, author=author, **tag)
             reason = "检测到本人手动发言" if author == "self_manual" else "检测到来源未确认的本人发言"
             self._pause(state, reason)
         elif author == "peer":
             append = bool(state["draft"] or state["question"] or state["records"] or state.get("completion_pending"))
-            self._event(state, "incoming", text, external_id=external_id, author=author)
-            state["in_seq"] += 1
-            state["records"].append({"event_id": external_id, "text": text, "author": author, "in_seq": state["in_seq"]})
+            self._event(state, "incoming", text, external_id=external_id, author=author, **tag)
+            thread = contact if contact is not None else state
+            thread["in_seq"] += 1
+            state["records"].append({"event_id": external_id, "text": text, "author": author, "in_seq": thread["in_seq"],
+                                     **({"contact": position, "peer": contact["peer_label"]} if contact is not None else {})})
             state.update(activity=self.clock.now(), error=None)
             if append and not (state["turn_id"] or state["active_send"] or state["needs_turn"]):
                 self._event(state, "append", "收到补充，已安排合并重拟", ref_ids=[external_id])
@@ -1282,8 +1535,9 @@ class DelegatedChatService:
                         if self.feedback:
                             self.feedback.schedule(mandate_id)
                         self._notify(state)
-                    if state["sync"] != "ready" or mandate_id in self._ingesting or self.store.has_gap(state):
-                        return
+                    if (state["sync"] != "ready" or mandate_id in self._ingesting or self.store.has_gap(state)
+                            or not self._contacts_settled(state)):
+                        return  # A contact still delivering only gates submission (_can_submit), not drafting
                     if state["active_send"]:
                         operation = "recover" if state["send_unknown"] else None
                     elif state["terminal"] or state["paused"]:
@@ -1311,6 +1565,7 @@ class DelegatedChatService:
                     await self._turn(state)
                 elif operation == "submit":
                     await self._submit(delivery)
+                    await self._fan_out(state["id"])
                 elif operation == "recover" and await self._recover_delivery(state):
                     continue
                 else:
@@ -1465,6 +1720,7 @@ class DelegatedChatService:
                     and not (draft.get("sent_parts") or draft.get("continuation")))
                 or state["turn_id"] or state["needs_turn"] or (state["active_send"] and not recovering)
                 or state["sync"] != "ready" or state["id"] in self._ingesting or self.store.has_gap(state)
+                or not self._contacts_settled(state) or self._contacts_sending(state)
                 or (state["deadline"] is not None and self.clock.now() >= state["deadline"])
                 or draft["revision"] != state["revision"] or draft["policy_rev"] != state["policy_rev"]
                 or draft["covered_ids"] != self._record_ids(state) or draft["batch_id"] != state["batch_id"]
@@ -1531,9 +1787,33 @@ class DelegatedChatService:
         state["active_send"] = delivery["send_key"]
         self._event(state, "dispatch", "准备提交发送请求", send_key=delivery["send_key"],
                     draft_id=draft["id"], turn_id=draft.get("turn_id"))
+        # Same approved text to every additional contact, each under its own envelope (send_key = idempotency key).
+        for position, contact in enumerate(state.get("contacts") or [], start=1):
+            extra = {**delivery, "send_key": _id(), "binding_ref": contact["binding_ref"], "contact": position}
+            if "approved_cursor" in delivery:
+                extra["approved_cursor"] = state["approval"]["contact_cursors"][position - 1]
+            elif "auto_reply_cursor" in delivery or "auto_start_cursor" in delivery:
+                extra.update({key: contact["cursor"] for key in ("auto_reply_cursor", "auto_start_cursor") if key in delivery})
+            self.store.add_delivery(extra)
+            contact.update(active_send=extra["send_key"], send_unknown=False)
         self.store.save(state)
         self._notify(state)
         return delivery
+
+    async def _fan_out(self, mandate_id):
+        """Submit the additional contacts' envelopes once the primary result is known."""
+        state = self.store.get(mandate_id)
+        skipped = state["paused"] or state["terminal"] or state["error"]
+        for delivery in self._contact_deliveries(mandate_id):
+            if skipped:
+                # The primary was refused before acceptance: do not reach the other contacts.
+                with self.store.transaction():
+                    current = self.store.get(mandate_id)
+                    self._settle_contact(current, delivery, {"state": "failed_before_accept"}, skipped=True)
+                    self.store.save(current)
+                self._changed(current)
+            else:
+                await self._submit(delivery)
 
     @staticmethod
     def _envelope(delivery):
@@ -1595,17 +1875,18 @@ class DelegatedChatService:
         if delivery and delivery["mandate_id"] == state["id"]:
             self._settle(state, delivery, data)
 
-    def _observe_echo(self, state, data, external_id):
+    def _observe_echo(self, state, data, external_id, **tag):
         key, remote_id = data.get("send_key"), data.get("remote_id")
         delivery = self.store.delivery(key) if key else None
         if delivery is not None and delivery["mandate_id"] != state["id"]:
             return
-        if delivery is None and remote_id:
+        if delivery is None and remote_id and not tag.get("contact"):
+            # Remote ids are unique per binding only; a contact's echo must carry its own send_key.
             delivery = self.store.delivery_by_remote(state["id"], remote_id)
         if delivery:
             self._settle(state, delivery, {"state": "accepted", "remote_id": remote_id})
             self._event(state, "receipt", "收到代发回声", report=False, external_id=external_id,
-                        send_key=delivery["send_key"], remote_id=remote_id)
+                        send_key=delivery["send_key"], remote_id=remote_id, **tag)
 
     def _review_remaining(self, state, draft, parts):
         finish = state["finish_after_send"]
@@ -1623,6 +1904,8 @@ class DelegatedChatService:
         status = result.get("state") if isinstance(result, dict) else None
         remote_id = result.get("remote_id") if isinstance(result, dict) else None
         key = delivery["send_key"]
+        if delivery.get("contact"):
+            return self._settle_contact(state, delivery, result, owner_verified=owner_verified)
         if delivery["state"] in ("accepted", "failed_before_accept", "owner_verified_sent", "owner_verified_not_sent"):
             if (status == "accepted" and delivery["state"] in ("accepted", "owner_verified_sent")
                     and remote_id and not delivery["remote_id"]):
@@ -1693,4 +1976,38 @@ class DelegatedChatService:
             sent = status == "accepted"
             self._event(state, "delivery_verified", "你已核实发送" if sent else "你已核实未发送",
                         send_key=key, status="sent" if sent else "not_sent", draft_id=delivery["draft_id"])
+        self.store.save_delivery(delivery)
+
+    def _settle_contact(self, state, delivery, result, *, owner_verified=False, skipped=False):
+        """Settle one additional contact's envelope on its own thread; the mandate's draft, history and
+        batch are settled by the primary delivery only. Outgoing copies are not re-reported to the session."""
+        status = result.get("state") if isinstance(result, dict) else None
+        remote_id = result.get("remote_id") if isinstance(result, dict) else None
+        contact = self._contact(state, delivery["contact"])
+        key = delivery["send_key"]
+        if delivery["state"] in ("accepted", "failed_before_accept", "owner_verified_sent", "owner_verified_not_sent"):
+            if status == "accepted" and delivery["state"] == "accepted" and remote_id and not delivery["remote_id"]:
+                delivery["remote_id"] = remote_id
+            return
+        if contact is None or contact["active_send"] != key:
+            return
+        tag = {"contact": delivery["contact"], "send_key": key}
+        if status == "accepted":
+            delivery.update(state="owner_verified_sent" if owner_verified else status, remote_id=remote_id)
+            contact.update(active_send=None, send_unknown=False)
+            self._event(state, "outgoing", delivery["text"], report=False, ref_ids=delivery["covered_ids"],
+                        draft_id=delivery["draft_id"], turn_id=delivery.get("turn_id"), external_id=remote_id,
+                        status=delivery["state"], **tag)
+        elif status == "failed_before_accept":
+            delivery["state"] = "owner_verified_not_sent" if owner_verified else status
+            contact.update(active_send=None, send_unknown=False)
+            self._event(state, "receipt", "主会话未发出，已跳过这位联系人" if skipped else "这位联系人的消息未被接受",
+                        status=status, **tag)
+        elif delivery["state"] != "unknown":
+            delivery["state"] = "unknown"
+            contact["send_unknown"] = True
+            self._event(state, "receipt", "这位联系人的发送结果待核实", status="unknown", **tag)
+        if owner_verified:
+            self._event(state, "delivery_verified", "你已核实发送" if status == "accepted" else "你已核实未发送",
+                        status="sent" if status == "accepted" else "not_sent", **tag)
         self.store.save_delivery(delivery)
