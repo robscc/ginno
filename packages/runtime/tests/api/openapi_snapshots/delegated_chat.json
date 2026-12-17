@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 17,
+  "endpoints": 19,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 16,
+  "paths": 18,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -2669,6 +2669,87 @@
     ],
     "title": "_Trial",
     "type": "object"
+   },
+   "_VoicePrefEntry": {
+    "properties": {
+     "tone_text": {
+      "title": "Tone Text",
+      "type": "string"
+     },
+     "updated_at": {
+      "title": "Updated At",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tone_text",
+     "updated_at"
+    ],
+    "title": "_VoicePrefEntry",
+    "type": "object"
+   },
+   "_VoicePrefUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "tone_text": {
+      "default": "",
+      "title": "Tone Text",
+      "type": "string"
+     }
+    },
+    "title": "_VoicePrefUpdate",
+    "type": "object"
+   },
+   "_VoicePrefView": {
+    "properties": {
+     "contact_key": {
+      "title": "Contact Key",
+      "type": "string"
+     },
+     "tone_text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tone Text"
+     },
+     "updated_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Updated At"
+     }
+    },
+    "required": [
+     "contact_key"
+    ],
+    "title": "_VoicePrefView",
+    "type": "object"
+   },
+   "_VoicePrefs": {
+    "properties": {
+     "prefs": {
+      "additionalProperties": {
+       "$ref": "#/components/schemas/_VoicePrefEntry"
+      },
+      "title": "Prefs",
+      "type": "object"
+     }
+    },
+    "required": [
+     "prefs"
+    ],
+    "title": "_VoicePrefs",
+    "type": "object"
    }
   }
  },
@@ -3450,6 +3531,62 @@
        }
       }
      }
+    }
+   }
+  },
+  "/api/delegated-chat/voice-prefs": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_VoicePrefs"
+        }
+       }
+      }
+     },
+     "403": {}
+    }
+   }
+  },
+  "/api/delegated-chat/voice-prefs/{contact_key}": {
+   "put": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "contact_key",
+      "required": true,
+      "schema": {
+       "pattern": "^[^/\\s]{1,512}$",
+       "title": "Contact Key",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/_VoicePrefUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_VoicePrefView"
+        }
+       }
+      }
+     },
+     "403": {},
+     "422": {},
+     "503": {}
     }
    }
   },

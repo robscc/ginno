@@ -1351,7 +1351,8 @@ class DelegatedChatService:
     @staticmethod
     def _context(state):
         fields = ("id", "execution_id", "turn_id", "project_slug", "session_id", "goal", "scope", "profile",
-                  "resources", "guidance", "records", "revision", "batch_id", "policy_rev", "facts")
+                  "resources", "guidance", "records", "revision", "batch_id", "policy_rev", "facts",
+                  "instance_id", "binding_ref")
         context = {key: state[key] for key in fields}
         context["opening"] = not state["opened"]
         context["public_history"] = state.get("public_history", [])
