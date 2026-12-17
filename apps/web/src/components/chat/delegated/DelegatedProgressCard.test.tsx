@@ -1,3 +1,4 @@
+import { delegatedEventStamp } from "./observeModel";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextIntlClientProvider } from "next-intl";
 import { expect, it, vi } from "vitest";
@@ -87,9 +88,12 @@ it("hides the card before start", () => {
 });
 
 it("shows the bubble time in both the detached window and the embedded panel (both render DelegatedPanel → MandateView → the shared timeline)", () => {
+  // Stamps are local times in the browser zone (the provider's timeZone is ignored on purpose),
+  // so the expectation is computed with the same formatter instead of a hard-coded clock.
+  const now = Date.now();
   const events: DelegatedEvent[] = [
-    { seq: 1, kind: "incoming", text: "今天几点？", at: "2026-12-17T09:05:00+08:00" },
-    { seq: 2, kind: "outgoing", text: "16:00", at: "2026-12-01T18:30:00+08:00" },
+    { seq: 1, kind: "incoming", text: "今天几点？", at: new Date(now - 60_000).toISOString() },
+    { seq: 2, kind: "outgoing", text: "16:00", at: new Date(now - 10 * 86_400_000).toISOString() },
     { seq: 3, kind: "incoming", text: "旧的没有时间" },
   ];
   const snapshot = { ...base, events };
@@ -103,9 +107,9 @@ it("shows the bubble time in both the detached window and the embedded panel (bo
       <DelegatedPanel surface={surface} ownerTitle="联调会话" onQuote={vi.fn()} detached={detached} />
     </NextIntlClientProvider>);
     expect(html).toContain('data-delegated-stamp="time"');
-    expect(html).toContain(">09:05<");
+    expect(html).toContain(`>${delegatedEventStamp(events[0], now, "zh-CN")}<`);
     expect(html).toContain('data-delegated-stamp="date"');
-    expect(html).toContain(">12月1日<");
+    expect(html).toContain(`>${delegatedEventStamp(events[1], now, "zh-CN")}<`);
     expect(html).toContain('data-delegated-stamp="seq"');
     expect(html).toContain(">#3<");
   }
