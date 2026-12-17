@@ -201,3 +201,58 @@ def test_search_after_conflict_ignores_late_picker(chinese_app):
     body = attempted.value.post_data_json
     assert body["goal"] == "重新填写" and body["resources"] == [] and "replace_token" not in body
     assert not chat.submits(app)
+
+
+@pytest.mark.parametrize("delegated_app", [(False, "accepted", ("second",)), (True, "accepted", ("second",))],
+                         indirect=True, ids=["desktop", "mobile"])
+def test_legacy_draft_cannot_restore_unverified_authority(chinese_app):
+    """v1 could persist a second recipient with the first recipient's grants before Esc."""
+    from playwright.sync_api import expect
+
+    app = chinese_app
+    page = app.page
+    chat.start_session(app)
+    key = 'ginno-delegated-create-draft:' + json.dumps(["default", app.sid], separators=(",", ":"))
+    old = dict(version=1, selected=json.dumps(["second", chat.BINDING], separators=(",", ":")),
+               goal="legacy-private-goal", scope="legacy-private-scope", mode="auto", moreOpen=True,
+               deadline="2035-01-01T14:00", resources=[str(app.agenda)], path="", enableFeedback=True,
+               feedback=dict(report="all", adjust_plan=True, calendar_read=True),
+               profile=dict(name="legacy-private-profile", traits="", samples=""))
+    page.evaluate("([k,d]) => localStorage.setItem(k, JSON.stringify({...d, savedAt: Date.now()}))", [key, old])
+    requests = []
+    page.on("request", lambda r: requests.append(r.post_data_json)
+            if r.method == "POST" and r.url.endswith(chat.BASE) else None)
+    page.locator("[data-session-topbar]").get_by_role("button", name=re.compile("代聊委托")).click()
+    panel = page.locator("#delegated-chat-panel")
+    panel.get_by_role("button", name="委托代聊", exact=True).click()
+    form = panel.get_by_test_id("delegated-create-form")
+    expect(form).to_be_visible()
+    goal = panel.get_by_label("目标与完成条件")
+    scope = panel.get_by_label("Ginno 可以讨论或承诺的范围")
+    submit = panel.get_by_test_id("create-submit")
+    assert goal.input_value() == scope.input_value() == ""
+    expect(panel.get_by_label("发送方式")).to_have_value("review")
+    expect(panel.get_by_test_id("deadline")).to_have_value("")
+    expect(panel.get_by_label("启用进展回报与执行判断")).not_to_be_checked()
+    expect(panel.get_by_label("口吻名称")).to_have_value("")
+    expect(panel.get_by_role("button", name=f"移除 {app.agenda}")).to_have_count(0)
+    expect(submit).to_be_disabled()
+    form.evaluate("el => el.requestSubmit()")
+    panel.get_by_label("联系人与发送账号").select_option(label="王宁 · 演示账号 · second")
+    goal.fill("重新核对时间")
+    expect(submit).to_be_disabled()
+    scope.fill("只问时间")
+    assert requests == [] and not app.model.inputs
+    with page.expect_response(lambda r: r.url.endswith(chat.BASE) and r.request.method == "POST") as created:
+        submit.click()
+    assert created.value.ok and len(requests) == 1
+    chat.wait_state(app, lambda state: state["phase"] == "ready", created.value.json()["id"])
+    body = requests[0]
+    assert (body["instance_id"], body["mode"], body["resources"]) == ("second", "review", [])
+    assert not {"profile", "expires_at", "replace_token", "feedback"}.intersection(body)
+    assert app.model.inputs[-1]["selected_files"] == []
+    recorded = json.dumps([body, app.model.inputs])
+    assert "legacy-private" not in recorded and str(app.agenda) not in recorded
+    assert not chat.submits(app)
+    with sqlite3.connect(app.db.with_name("shim-second.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM submits").fetchone() == (0,)
