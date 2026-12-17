@@ -367,10 +367,7 @@ export function SubagentResultCard({
       new CustomEvent("ginno:prefill-input", {
         detail: {
           sessionId: block.sessionId,
-          text: t(
-            `[Course-correct] Regarding this subtask's goal "${goal}", its results have the following problems:`,
-            `【纠偏】关于本子任务的目标「${goal}」，结果存在以下问题：`,
-          ),
+          text: tc("correction.message", { goal }),
         },
       }),
     );

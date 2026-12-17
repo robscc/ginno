@@ -473,3 +473,55 @@ def test_oversized_tool_output_switch_is_off_by_default_and_persists(settings_po
         page.get_by_role("switch", name=name).uncheck()
         expect(page.locator("#general-tool-output-offload-status")).to_have_text("Saved")
         assert harness._api(settings_port, "GET", _SETTINGS)["context"]["tool_output_offload"] == "off"
+
+
+def test_language_syncs_open_chat_without_refreshing_access(settings_port, tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+    from test_packaged_ui_transcript_event_rows import capture_socket, open_session, wait_for_session_socket
+
+    sid = harness._api(settings_port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Language test",
+    })["id"]
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context = browser.new_context(locale="en-US")
+        settings = context.new_page()
+        settings.goto(f"http://127.0.0.1:{settings_port}" + _GENERAL)
+        chat = context.new_page()
+        writes = []
+        access = []
+
+        def record(request):
+            if request.method == "PATCH" and urlsplit(request.url).path == _SETTINGS:
+                writes.append(request.post_data_json)
+            if "/cua-access/" in request.url:
+                access.append(request.url)
+
+        context.on("request", record)
+        marks = []
+        capture_socket(chat)
+        open_session(chat, settings_port, sid)
+        wait_for_session_socket(chat, sid, require_turn_state=True)
+        chat.wait_for_load_state("networkidle")
+        chat.get_by_role("button", name="Browser access", exact=True).click()
+        expect(chat.get_by_text("No pending requests.", exact=True)).to_be_visible()
+        chat.wait_for_load_state("networkidle")
+        # Baseline after the socket, turn state and the first list have all settled.
+        before = len(access)
+        assert before
+        for value, locale, title, notice in [
+            ("zh-CN", "zh-CN", "浏览器授权", "当前没有待授权请求。"),
+            ("auto", "en", "Browser access", "No pending requests."),
+            ("en", "en", "Browser access", "No pending requests."),
+        ]:
+            settings.locator("#general-language").select_option(value)
+            settings.wait_for_function("value => localStorage.getItem('ginno.language') === value", arg=value)
+            expect(chat.locator("html")).to_have_attribute("lang", locale)
+            expect(chat.get_by_role("heading", name=title, exact=True)).to_be_visible()
+            expect(chat.get_by_text(notice, exact=True)).to_be_visible()
+            chat.wait_for_load_state("networkidle")
+            marks.append((value, len(access)))
+        assert writes == [{"language": v} for v in ("zh-CN", "auto", "en")]
+        # Language changes must not turn into extra access requests.
+        assert len(access) == before, marks
+        browser.close()

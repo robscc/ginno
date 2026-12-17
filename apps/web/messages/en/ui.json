@@ -39,6 +39,17 @@
     },
     "subtask": {
       "fallbackTitle": "Subtask"
+    },
+    "commandHint": {
+      "assigned": "Assigned",
+      "watching": "Watching",
+      "mounted": "Mounted",
+      "waiting": "⛔ Waiting for your answer",
+      "channel": "⛔ Channel session"
+    },
+    "eventBridge": {
+      "subtask": "Subtask",
+      "review": "A subagent task \"{goal}\" (session {session}) produced results that failed human review. Verify the subagent's conclusions and decide the next step (re-split, follow up in its session, or take over yourself). Result summary: {brief}"
     }
   }
 }

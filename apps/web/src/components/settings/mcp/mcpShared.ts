@@ -148,6 +148,8 @@ export type McpTemplate = {
     | "tpl.filesystem";
   transport: "http" | "stdio";
   name: string;
+  /** Optional localized display name; falls back to `name`. */
+  nameKey?: string;
   url?: string;
   command?: string;
   args?: string;
@@ -159,14 +161,16 @@ export const MCP_TEMPLATES: McpTemplate[] = [
     key: "dingtalk-docs",
     labelKey: "tpl.dingtalkDocs",
     transport: "http",
-    name: "钉钉文档",
+    name: "DingTalk Docs",
+    nameKey: "tpl.dingtalkDocs",
     url: "https://mcp-gw.dingtalk.com/server/...?key=...",
   },
   {
     key: "volc-search",
     labelKey: "tpl.volcSearch",
     transport: "http",
-    name: "火山引擎联网搜索服务",
+    name: "Volcengine Web Search",
+    nameKey: "tpl.volcSearch",
     url: "http://ai-mcp-gw.sf-express.com/volc-web-search/mcp",
   },
   { key: "sentry", labelKey: "tpl.sentry", transport: "http", name: "sentry", url: "https://mcp.sentry.dev/mcp" },

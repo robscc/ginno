@@ -109,6 +109,11 @@ jobs:
         working-directory: apps/web
         run: pnpm lint
 
+      - name: i18n catalogs and hardcoded UI copy
+        run: |
+          python3 scripts/check_i18n.py
+          python3 scripts/check_i18n_hardcode.py
+
       - name: Typecheck (includes *.test.ts)
         working-directory: apps/web
         run: pnpm typecheck

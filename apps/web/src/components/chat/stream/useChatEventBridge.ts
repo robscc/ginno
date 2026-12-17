@@ -4,6 +4,7 @@
 // composer 焦点/插入类效果（自 ChatStream.tsx 机械拆出，效果与依赖逐字一致）。
 
 import { useEffect } from "react";
+import { uiText } from "@/i18n/uiText";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { t } from "@/i18n/provider";
 import type { useChatStreamEngine } from "../useChatStreamEngine";
@@ -119,12 +120,9 @@ export function useChatEventBridge({
       const d = (e as CustomEvent<{ sessionId?: string; goal?: string; summary?: string }>).detail;
       const sid = curSessionIdRef.current;
       if (!sid || !d?.sessionId) return;
-      const goal = d.goal || t("subtask", "子任务");
+      const goal = d.goal || uiText("eventBridge.subtask");
       const brief = (d.summary || "").trim().slice(0, 300);
-      const text = t(
-        `A subagent task "${goal}" (session ${d.sessionId}) produced results that failed human review. Verify the subagent's conclusions and decide the next step (re-split, follow up in its session, or take over yourself). Result summary: ${brief}${brief.length >= 300 ? "…" : ""}`,
-        `子代理任务「${goal}」（session ${d.sessionId}）的结果经人工检查有问题。请核对该子代理的结论并决定下一步（重新拆分、在原会话追问，或自己接手）。其结果摘要：${brief}${brief.length >= 300 ? "…" : ""}`,
-      );
+      const text = uiText("eventBridge.review", { goal, session: d.sessionId, brief: brief + (brief.length >= 300 ? "…" : "") });
       if (busyBySessionRef.current[sid]) {
         enqueueSteer(sid, text, null);
       } else {
