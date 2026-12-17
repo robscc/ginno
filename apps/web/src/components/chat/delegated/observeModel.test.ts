@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { DelegatedEvent, DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { delegatedChatRows, delegatedDecisionView, delegatedHandledDecisions, delegatedProgress, delegatedSendState } from "./observeModel";
@@ -81,4 +82,13 @@ describe("pending and handled decisions", () => {
     expect(rows.map((row) => [row.kind, row.event.seq])).toEqual([["handled", 3], ["handled", 4], ["notice", 5]]);
     expect(local.map((event) => event.seq)).toEqual([6]);
   });
+});
+
+// Same pin as TasksOverviewPanel.test.tsx: the intl provider is fixed to UTC for deterministic
+// prerender, so a chat stamp must NOT be formatted with useTimeZone() (it would be 8h off for a
+// CST user). Local times are formatted in the browser's zone instead.
+it("formats chat stamps in the browser zone, not the provider's UTC", () => {
+  const src = readFileSync(new URL("./DelegatedTimeline.tsx", import.meta.url), "utf8");
+  expect(src).not.toContain("useTimeZone");
+  expect(src).toMatch(/delegatedEventStamp\(event, Date\.now\(\), locale\)/);
 });

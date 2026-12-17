@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { useLocale, useTimeZone, useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { Bot, Lock, Send, User, UserRound } from "lucide-react";
 import type { DelegatedEvent, DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
@@ -67,8 +67,9 @@ export function Process({ events, byRef, showEmpty = false }: {
 
 function Stamp({ event }: { event: DelegatedEvent }) {
   const locale = useLocale();
-  const timeZone = useTimeZone();
-  const stamp = delegatedEventStamp(event, Date.now(), locale, timeZone);
+  // The intl provider is pinned to UTC for deterministic prerender; chat stamps are local
+  // times, so they are formatted in the browser's zone (same rule as TasksOverviewPanel).
+  const stamp = delegatedEventStamp(event, Date.now(), locale);
   return <span className="font-normal text-faint" data-delegated-stamp={stamp.startsWith("#") ? "seq" : /^\d{1,2}:\d{2}$/.test(stamp) ? "time" : "date"}>{stamp}</span>;
 }
 
