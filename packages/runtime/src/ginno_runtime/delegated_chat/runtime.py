@@ -23,6 +23,16 @@ def owner_meta(project_slug: str, session_id: str) -> dict | None:
     return next((meta for meta in _session_meta_list(project_slug) if meta.get("id") == session_id), None)
 
 
+def project_accessible(project_slug: str) -> bool:
+    """The project-level half of `owner_meta`: a well-formed slug whose data directory exists."""
+    if not project_slug or project_slug in (".", "..") or any(ch in project_slug for ch in "/\\\0"):
+        return False
+    try:
+        return paths.project_sessions_dir(project_slug).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
 def owner_identity(project_slug: str, session_id: str) -> tuple | None:
     meta = owner_meta(project_slug, session_id)
     if (meta is None or meta.get("type") not in (None, "main") or any(meta.get(key) for key in (

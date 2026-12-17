@@ -113,6 +113,19 @@ class DelegatedChatStore:
         return self.db.execute("INSERT INTO events(mandate, value) VALUES (?, ?)",
                                (mandate, _encode({"kind": kind, "text": text, **details}))).lastrowid
 
+    def list_project(self, project):
+        """Every mandate of one project across owner sessions; unreadable rows are skipped."""
+        rows = self.db.execute("SELECT value FROM mandates WHERE project=? ORDER BY rowid", (project,))
+        states = []
+        for (value,) in rows:
+            try:
+                state = json.loads(value)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(state, dict):
+                states.append(state)
+        return states
+
     def events(self, mandate, after=0):
         rows = self.db.execute("SELECT seq, value FROM events WHERE mandate=? AND seq>? ORDER BY seq",
                                (mandate, after))

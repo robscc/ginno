@@ -162,6 +162,7 @@ class Event(BaseModel):
     seq: int
     kind: str
     text: str
+    at: str | None = None
 
 
 class PendingDelivery(BaseModel):
@@ -207,6 +208,28 @@ class PendingDecision(BaseModel):
     quotes: list[DecisionQuote]
 
 
+class ProgressStep(BaseModel):
+    """Semantic key only; the frontend owns the translated label."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: Literal["open", "peer_reply", "decision", "finish"]
+    state: Literal["done", "todo", "blocked"]
+
+
+class Progress(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    steps: list[ProgressStep]
+    latest_reply: str | None
+
+
+Phase = Literal[
+    "preparing", "ready", "running", "waiting", "settling", "review", "decision", "taken",
+    "unknown", "closing", "finished", "expired", "error",
+]
+
+
 class Snapshot(_Host):
     id: str
     instance_id: str
@@ -219,10 +242,7 @@ class Snapshot(_Host):
     profile: Profile | None
     resources: list[str]
     expires_at: AwareDatetime | None
-    phase: Literal[
-        "preparing", "ready", "running", "waiting", "settling", "review", "decision", "taken",
-        "unknown", "closing", "finished", "expired", "error",
-    ]
+    phase: Phase
     revision: int
     draft: Draft | None
     question: str | None
@@ -239,10 +259,59 @@ class Snapshot(_Host):
     feedback: FeedbackView | None = None
     pending_decision: PendingDecision | None = None
     can_owner_send: bool = False
+    created_at: str | None = None
+    progress: Progress = Field(default_factory=lambda: Progress(steps=[], latest_reply=None))
 
 
 class _Mandates(BaseModel):
     mandates: list[Snapshot]
+
+
+InboxBucket = Literal["action", "active", "done"]
+
+
+class InboxMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    author: Literal["peer", "owner", "delegate"]
+    text: str
+    at: str | None = None
+
+
+class InboxItem(BaseModel):
+    """One mandate in the cross-session inbox; `bucket` is the server's classification.
+
+    `needs_action` lists why the owner is expected: decision | verify_send | confirm_opening | review_draft.
+    `degraded` marks an entry whose detail could not be read (fields may be partial, never wrong on purpose).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    session_id: str
+    instance_id: str
+    account_label: str
+    peer_label: str
+    goal: str
+    phase: Phase
+    bucket: InboxBucket
+    needs_action: list[str]
+    has_pending_decision: bool
+    pending_delivery: PendingDelivery | None
+    last_message: InboxMessage | None
+    summary: str | None
+    created_at: str | None
+    degraded: bool
+
+
+class _Inbox(BaseModel):
+    items: list[InboxItem]
+    hidden: int = Field(ge=0, description="Mandates of this project not visible to this owner")
+
+
+class InboxQuery(_Host):
+    session_id: Text | None = None
+    bucket: InboxBucket | None = None
 
 
 class Binding(BaseModel):
@@ -442,6 +511,19 @@ async def authorize_plugin_account(plugin_id: str, body: ConnectorConfig):
             responses=_connector_errors(404, 409, 415, 422, 503))
 async def save_plugin_config(plugin_id: str, body: ConnectorConfig):
     return await runtime.connectors().save(plugin_id, body)
+
+
+@router.get("/inbox", response_model=_Inbox, responses={
+    404: {"description": "Project or owner session not found"},
+})
+async def inbox(query: Annotated[InboxQuery, Query()]):
+    if not runtime.project_accessible(query.project_slug):
+        raise HTTPException(404, "Project not found")
+    if query.session_id is not None:
+        _owner(query.project_slug, query.session_id)
+    instance = runtime.service()
+    rows = await _call(instance.inbox(query.project_slug, bucket=query.bucket)) if instance else {"items": [], "hidden": 0}
+    return {"items": rows["items"], "hidden": rows["hidden"]}
 
 
 @router.get("/{mandate_id}", response_model=Snapshot, responses={404: {"description": "Mandate not found"}})

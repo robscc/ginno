@@ -1,9 +1,9 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 16,
+  "endpoints": 17,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
-  "paths": 15,
+  "paths": 16,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
   "router": "ginno_runtime.api.delegated_chat.router",
   "source_module": "src/ginno_runtime/api/delegated_chat.py",
@@ -864,6 +864,17 @@
    "Event": {
     "additionalProperties": true,
     "properties": {
+     "at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "At"
+     },
      "kind": {
       "title": "Kind",
       "type": "string"
@@ -1186,6 +1197,175 @@
      }
     },
     "title": "HTTPValidationError",
+    "type": "object"
+   },
+   "InboxItem": {
+    "additionalProperties": false,
+    "description": "One mandate in the cross-session inbox; `bucket` is the server's classification.\n\n`needs_action` lists why the owner is expected: decision | verify_send | confirm_opening | review_draft.\n`degraded` marks an entry whose detail could not be read (fields may be partial, never wrong on purpose).",
+    "properties": {
+     "account_label": {
+      "title": "Account Label",
+      "type": "string"
+     },
+     "bucket": {
+      "enum": [
+       "action",
+       "active",
+       "done"
+      ],
+      "title": "Bucket",
+      "type": "string"
+     },
+     "created_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created At"
+     },
+     "degraded": {
+      "title": "Degraded",
+      "type": "boolean"
+     },
+     "goal": {
+      "title": "Goal",
+      "type": "string"
+     },
+     "has_pending_decision": {
+      "title": "Has Pending Decision",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "instance_id": {
+      "title": "Instance Id",
+      "type": "string"
+     },
+     "last_message": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/InboxMessage"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "needs_action": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Needs Action",
+      "type": "array"
+     },
+     "peer_label": {
+      "title": "Peer Label",
+      "type": "string"
+     },
+     "pending_delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PendingDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "phase": {
+      "enum": [
+       "preparing",
+       "ready",
+       "running",
+       "waiting",
+       "settling",
+       "review",
+       "decision",
+       "taken",
+       "unknown",
+       "closing",
+       "finished",
+       "expired",
+       "error"
+      ],
+      "title": "Phase",
+      "type": "string"
+     },
+     "session_id": {
+      "title": "Session Id",
+      "type": "string"
+     },
+     "summary": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Summary"
+     }
+    },
+    "required": [
+     "id",
+     "session_id",
+     "instance_id",
+     "account_label",
+     "peer_label",
+     "goal",
+     "phase",
+     "bucket",
+     "needs_action",
+     "has_pending_decision",
+     "pending_delivery",
+     "last_message",
+     "summary",
+     "created_at",
+     "degraded"
+    ],
+    "title": "InboxItem",
+    "type": "object"
+   },
+   "InboxMessage": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "At"
+     },
+     "author": {
+      "enum": [
+       "peer",
+       "owner",
+       "delegate"
+      ],
+      "title": "Author",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "author",
+     "text"
+    ],
+    "title": "InboxMessage",
     "type": "object"
    },
    "InstallConnector": {
@@ -1835,6 +2015,66 @@
     "title": "Profile",
     "type": "object"
    },
+   "Progress": {
+    "additionalProperties": false,
+    "properties": {
+     "latest_reply": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Latest Reply"
+     },
+     "steps": {
+      "items": {
+       "$ref": "#/components/schemas/ProgressStep"
+      },
+      "title": "Steps",
+      "type": "array"
+     }
+    },
+    "required": [
+     "steps",
+     "latest_reply"
+    ],
+    "title": "Progress",
+    "type": "object"
+   },
+   "ProgressStep": {
+    "additionalProperties": false,
+    "description": "Semantic key only; the frontend owns the translated label.",
+    "properties": {
+     "key": {
+      "enum": [
+       "open",
+       "peer_reply",
+       "decision",
+       "finish"
+      ],
+      "title": "Key",
+      "type": "string"
+     },
+     "state": {
+      "enum": [
+       "done",
+       "todo",
+       "blocked"
+      ],
+      "title": "State",
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "state"
+    ],
+    "title": "ProgressStep",
+    "type": "object"
+   },
    "Report": {
     "additionalProperties": false,
     "properties": {
@@ -1902,6 +2142,17 @@
       "default": false,
       "title": "Can Owner Send",
       "type": "boolean"
+     },
+     "created_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created At"
      },
      "draft": {
       "anyOf": [
@@ -2026,6 +2277,9 @@
         "type": "null"
        }
       ]
+     },
+     "progress": {
+      "$ref": "#/components/schemas/Progress"
      },
      "project_slug": {
       "minLength": 1,
@@ -2259,6 +2513,29 @@
      "contacts"
     ],
     "title": "_Contacts",
+    "type": "object"
+   },
+   "_Inbox": {
+    "properties": {
+     "hidden": {
+      "description": "Mandates of this project not visible to this owner",
+      "minimum": 0.0,
+      "title": "Hidden",
+      "type": "integer"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/InboxItem"
+      },
+      "title": "Items",
+      "type": "array"
+     }
+    },
+    "required": [
+     "items",
+     "hidden"
+    ],
+    "title": "_Inbox",
     "type": "object"
    },
    "_Mandates": {
@@ -2516,6 +2793,82 @@
      },
      "503": {},
      "504": {}
+    }
+   }
+  },
+  "/api/delegated-chat/inbox": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "project_slug",
+      "required": true,
+      "schema": {
+       "minLength": 1,
+       "title": "Project Slug",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "session_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Session Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "bucket",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "enum": [
+          "action",
+          "active",
+          "done"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Bucket"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/_Inbox"
+        }
+       }
+      }
+     },
+     "403": {},
+     "404": {},
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
     }
    }
   },
