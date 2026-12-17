@@ -328,3 +328,40 @@ def test_detached_window_gets_the_same_chat_layout(delegated_app):  # noqa: F811
     assert box and 0 <= box["y"] and box["y"] + box["height"] <= 750
     assert independent.evaluate("(el, [x, y]) => { const hit = document.elementFromPoint(x, y); return !!hit && !!hit.closest('[data-delegated-takeover]'); }",
                                 [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2])
+
+
+@pytest.mark.parametrize("delegated_app", [(True, "accepted")], indirect=True)
+def test_direct_send_is_disabled_while_the_channel_cannot_take_another_message(delegated_app):  # noqa: F811
+    """can_owner_send=false: the composer says so, both buttons are disabled and nothing leaves."""
+    from playwright.sync_api import expect
+
+    app = delegated_app
+    app.page.set_viewport_size(VIEWPORTS["desktop"])
+    panel, mid = open_conversation(app)
+    before = len(submits(app))
+    action(app, panel.locator("[data-delegated-takeover]"), "take_over")
+    wait_state(app, lambda s: s["phase"] == "taken" and s["can_owner_send"], mid)
+    direct = panel.locator('[data-delegated-composer="direct"]')
+    # From here on the shim answers "unknown" for each submit, so the delivery waits for verification.
+    hold = app.db.with_suffix(".hold-send")
+    hold.touch()
+    direct.locator("textarea").fill("这句发出去后结果未知")
+    with app.page.expect_response(lambda r: r.url.endswith("/actions")
+                                  and r.request.post_data_json.get("action") == "owner_send") as sent:
+        direct.get_by_role("button", name="Send to 王宁").click()
+    assert sent.value.ok, sent.value.text()
+    stuck = wait_state(app, lambda s: s["phase"] == "taken" and s["can_owner_send"] is False, mid)
+    assert stuck["phase"] == "taken" and len(submits(app)) == before + 1
+
+    expect(direct).to_have_attribute("data-delegated-can-send", "false")
+    expect(direct.get_by_text("The chat is still syncing. Direct sending unlocks in a moment.", exact=True)).to_be_visible()
+    direct.locator("textarea").fill("再发一条也不该出去")
+    assert direct.get_by_role("button", name="Send to 王宁").is_disabled()
+    assert direct.locator("[data-delegated-interject]").is_disabled()
+    # Enter inside the textarea only adds a line, so the disabled buttons are the whole gate:
+    # nothing may leave while the previous delivery is still being verified.
+    time.sleep(0.6)
+    assert len(submits(app)) == before + 1
+    # The takeover stays; the pause banner is still up.
+    expect(panel.get_by_text("Ginno auto-reply is paused", exact=True)).to_be_visible()
+    hold.unlink()

@@ -15,6 +15,8 @@ def main():
     reauthorization = Path(sys.argv[1]).with_suffix(".reauth")
     contact_bind_error = Path(sys.argv[1]).with_suffix(".contact-bind-error")
     cached_recent = Path(sys.argv[1]).with_suffix(".cached-recent")
+    # Opt-in: while this file exists, every later send answers "unknown" (delivery unverified).
+    hold_send = Path(sys.argv[1]).with_suffix(".hold-send")
     unknown = sys.argv[2] == "unknown"
     discovery = sys.argv[2] == "contacts"
     full_auto = sys.argv[2] == "full_auto"
@@ -90,6 +92,8 @@ def main():
             elif discovery and method == "bindings.list":
                 result = {"bindings": [selected] if selected else []}
             elif unknown and method == "send.submit":
+                result = {"state": "unknown"}
+            elif hold_send.exists() and method == "send.submit":
                 result = {"state": "unknown"}
             else:
                 result, events = shim.request(method, params)
