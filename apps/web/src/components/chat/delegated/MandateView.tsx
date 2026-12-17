@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Lock, Pause, Send, UserRound } from "lucide-react";
 import {
@@ -10,7 +10,10 @@ import {
 import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
 import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
 import { delegatedDecisionView } from "./observeModel";
-import { ownerSendRequestId, type OwnerSendAttempt } from "./ownerSendRequest";
+import { ownerSendRequestId } from "./ownerSendRequest";
+import {
+  clearSubmittedDraft, composerDraftKey, emptyComposerDraft, readComposerDraft, subscribeComposerDrafts, writeComposerDraft,
+} from "./composerDraft";
 import { useFollowScroll } from "./followScroll";
 import { Status } from "./Status";
 import { DelegatedTimeline } from "./DelegatedTimeline";
@@ -56,34 +59,40 @@ function Composer({ snapshot, client, pending, canGuide }: {
   snapshot: DelegatedSnapshot; client: DelegatedSessionState; pending: boolean; canGuide: boolean;
 }) {
   const t = useTranslations("delegatedChat");
-  const [text, setText] = useState("");
   const [busy, setBusy] = useState<"owner_send" | "owner_interject" | null>(null);
   const [error, setError] = useState("");
   const [sent, setSent] = useState("");
-  const attempt = useRef<OwnerSendAttempt | null>(null);
   const taken = snapshot.phase === "taken";
+  const key = composerDraftKey(snapshot, taken ? "direct" : "guide");
+  // Select synchronously, including when another window takes over. Never carry input or IME
+  // state across the private/direct boundary, even for the first render after a change.
+  const draft = useSyncExternalStore(subscribeComposerDrafts, () => readComposerDraft(key), emptyComposerDraft);
+  const { text } = draft;
   const tone = taken ? styles.direct : styles.guide;
   const peer = snapshot.peer_label;
   const ready = snapshot.can_owner_send !== false;
-  const locked = busy !== null || !ready;
+  const locked = pending || busy !== null || !ready;
 
   async function guide() {
     const body = text.trim();
-    if (!body || pending || busy) return;
+    if (taken || !canGuide || !body || pending || busy) return;
     // The note itself shows up in the chat flow as a private row, so no extra receipt is needed here.
-    if (await client.act(snapshot, { action: "guide", text: body })) setText("");
+    if (await client.act(snapshot, { action: "guide", text: body })) clearSubmittedDraft(key, draft);
   }
   /** owner_send keeps the takeover; owner_interject hands the chat back to Ginno after delivery. */
   async function sendAsMe(command: DelegatedOwnerSend["action"]) {
     const body = text.trim();
-    if (!body || locked) return;
+    const current = client.get().mandates.find((item) => item.id === snapshot.id);
+    if (!taken || !body || locked || current?.phase !== "taken" || current.can_owner_send === false
+      || composerDraftKey(current, "direct") !== key || readComposerDraft(key) !== draft) return;
     setBusy(command); setError(""); setSent("");
     // Same words retried -> same request id, so the server's idempotency check stops a double send.
-    const request_id = ownerSendRequestId(command, body, attempt.current);
-    attempt.current = { command, text: body, id: request_id };
+    const request_id = ownerSendRequestId(command, body, draft.attempt ?? null);
+    const submitted = { text, attempt: { command, text: body, id: request_id } };
+    writeComposerDraft(key, submitted);
     try {
       await sendDelegatedOwnerMessage(client.host, snapshot, { action: command, text: body }, request_id);
-      setText(""); setSent(body);
+      clearSubmittedDraft(key, submitted); setSent(body);
       await client.refresh(undefined, snapshot.id);
     } catch (failure) {
       const detail = failure instanceof Error && failure.message ? failure.message : String(failure);
@@ -94,7 +103,7 @@ function Composer({ snapshot, client, pending, canGuide }: {
   }
   if (snapshot.phase === "expired" || snapshot.phase === "finished") return null;
   const label = taken ? t("observe.directPlaceholder", { peer }) : t("observe.guidePlaceholder");
-  return <form className={`${composerBox} ${tone}`} data-delegated-composer={taken ? "direct" : "guide"}
+  return <form key={key} className={`${composerBox} ${tone}`} data-delegated-composer={taken ? "direct" : "guide"}
     data-delegated-can-send={taken ? String(ready) : undefined}
     onSubmit={(event) => { event.preventDefault(); void (taken ? sendAsMe("owner_send") : guide()); }}>
       <p className="flex items-center gap-1.5 text-xs font-semibold">
@@ -105,7 +114,7 @@ function Composer({ snapshot, client, pending, canGuide }: {
       <div className="flex items-end gap-2">
         <textarea className="min-h-10 min-w-0 flex-1 rounded-md border border-line2 bg-bg px-2.5 py-1.5 text-sm text-txt focus:border-violet focus:outline-none"
           aria-label={label} placeholder={label} rows={1} value={text} disabled={!taken && (pending || !canGuide)}
-          onChange={(event) => setText(event.target.value)} />
+          onChange={(event) => writeComposerDraft(key, { text: event.target.value })} />
         {taken ? <>
           <button type="button" className={`${toneButton} shrink-0 border border-line2 text-txt`} disabled={locked || !text.trim()}
             aria-label={t("observe.directInterjectButton", { peer })} title={t("observe.directInterjectHint")}
