@@ -267,6 +267,8 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState<CreateDraft>(() => readCreateDraft(client.host));
   const [moreOpen, setMoreOpen] = useState(() => readCreateDraft(client.host).moreOpen);
+  // Per-form consent never enters the saved draft.
+  const [linkage, setLinkage] = useState(false);
   const [attempted, setAttempted] = useState<CreateDelegatedChat | null>(null);
   const [error, setError] = useState("");
   const [verifying, setVerifying] = useState(false);
@@ -300,6 +302,7 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
   const select = (selected: string) => {
     if (selected === draft.selected) return;
     selectionVersion.current++;
+    setLinkage(false);
     setDraft((old) => selectRecipient(old, selected));
     setAttempted(null);
     setError("");
@@ -319,6 +322,7 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
     setAttempted(data);
     const created = await client.create(data);
     if (alive.current && created) {
+      setLinkage(false);
       clearCreateDraft(client.host);
       onCreated(created.id);
     }
@@ -339,6 +343,7 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
     setError("");
     void submit({
       instance_id: binding.instance_id, binding_ref: binding.binding_ref, goal: goal.trim(), scope: scope.trim(),
+      ...(linkage ? { close_linkage: true } : {}),
       mode: sendingMode, resources, ...(date ? { expires_at: date.toISOString() } : {}),
       ...(fullAuto || enableFeedback ? { feedback: { ...feedback, calendar_read: canReadCalendar && feedback.calendar_read } } : {}),
       ...(profile.message_count || [profile.name, profile.traits, profile.samples].some((part) => part.trim()) ? { profile } : {}),
@@ -391,6 +396,18 @@ export function CreateForm({ client, pending, bindingConflict, onCreated }: {
       onToggle={(event) => setMoreOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-sm text-txt">{t("moreSettings")}</summary>
       <div className="mt-3 grid gap-3">
+        <div className={`${styles.card} grid gap-1 text-xs`}>
+          <label className="flex items-center gap-2 text-txt max-sm:min-h-11">
+            <input type="checkbox" checked={linkage} disabled={!binding || pending || verifying}
+              onChange={(event) => {
+                setLinkage(event.target.checked);
+                setAttempted(null);
+                client.clearError();
+              }} />{t("linkage.enable")}
+          </label>
+          <p className="text-muted">{t("linkage.consent")}</p>
+          <p className="text-muted">{t("linkage.reminder")}</p>
+        </div>
         <fieldset className="grid gap-2">
           <legend className="px-1 text-xs text-muted">{t("resources")}</legend>
           <p className="text-xs text-muted">{t("resourcesHint")}</p>

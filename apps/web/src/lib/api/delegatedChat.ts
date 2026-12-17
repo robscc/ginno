@@ -153,6 +153,12 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   draft: DelegatedDraft | null;
   question: string | null;
   summary: string | null;
+  close_linkage?: boolean;
+  close_linkage_result?: {
+    todo?: { id: string; title: string; due: string } | null;
+    schedule?: { id: string; name: string; at: string } | null;
+    skipped_schedule?: string | null;
+  } | null;
   events: DelegatedEvent[];
   resources?: string[];
   expires_at?: string | null;
@@ -178,6 +184,7 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
 }
 
 export interface CreateDelegatedChat {
+  close_linkage?: boolean;
   instance_id: string;
   binding_ref: string;
   goal: string;
@@ -212,7 +219,8 @@ export type DelegatedAction =
   | { action: "regenerate"; draft_id?: string }
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
   | { action: "set_mode"; mode: DelegatedMode }
-  | { action: "take_over" | "resume" | "end" | "authorize_automatic" }
+  | { action: "take_over" | "resume" | "authorize_automatic" }
+  | { action: "end"; follow_ups?: [{ title: string; due?: string }] }
   | { action: "verify_delivery"; send_key: string; verification: "sent" | "not_sent" };
 
 export type DelegatedTrial =

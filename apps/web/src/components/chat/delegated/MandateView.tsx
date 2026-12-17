@@ -15,6 +15,7 @@ import {
   clearSubmittedDraft, composerDraftKey, emptyComposerDraft, readComposerDraft, subscribeComposerDrafts, writeComposerDraft,
 } from "./composerDraft";
 import { useFollowScroll } from "./followScroll";
+import { EndControls, LinkageResult } from "./CloseLinkage";
 import { Status } from "./Status";
 import { DelegatedTimeline } from "./DelegatedTimeline";
 import { DraftCard, type Submit } from "./DraftCard";
@@ -141,7 +142,6 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
   onQuote: (address: DelegatedAddress) => void; onReview?: () => void; settings: ReactNode; modeField: ReactNode;
 }) {
   const t = useTranslations("delegatedChat");
-  const [confirmEnd, setConfirmEnd] = useState(false);
   const [decisionError, setDecisionError] = useState("");
   const [deciding, setDeciding] = useState(false);
   const { phase, pending_delivery: delivery } = snapshot;
@@ -208,12 +208,7 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
               {!ended && <div className={actions}>
                 {snapshot.mode === "full_auto" && <button type="button" className={button} disabled={pending || phase === "unknown"}
                   onClick={() => void submit({ action: "set_mode", mode: "review" })}>{t("useReview")}</button>}
-                {confirmEnd ? <>
-                  <button type="button" className={`${button} text-red`} disabled={pending} onClick={() => void submit({ action: "end" })}>
-                    {t("confirmEnd")}
-                  </button>
-                  <button type="button" className={button} onClick={() => setConfirmEnd(false)}>{t("cancelEdit")}</button>
-                </> : <button type="button" className={button} disabled={pending} onClick={() => setConfirmEnd(true)}>{t("end")}</button>}
+                <EndControls key={snapshot.id} enabled={snapshot.close_linkage === true} pending={pending} submit={submit} />
               </div>}
             </div>
           </details>
@@ -243,6 +238,7 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
               }}>{t("quoteResult")}</DelegatedBubbleMenuItem>
             </DelegatedBubbleMenu></div>}
           </div>}
+          {phase === "finished" && snapshot.close_linkage && <LinkageResult result={snapshot.close_linkage_result} />}
           {!draft && phase === "error" && <div><button type="button" className={button} disabled={pending}
             onClick={() => void submit({ action: "regenerate" })}>{t("regenerate")}</button></div>}
         </div>
