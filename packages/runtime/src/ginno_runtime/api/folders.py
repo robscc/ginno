@@ -85,5 +85,12 @@ async def patch_folder(folder_id: str, patch: dict) -> dict:
 async def delete_folder(folder_id: str) -> dict:
     """Remove from the library. Sessions still referencing the id degrade to
     a ``missing`` marker (design §4.1) — never a crash."""
+    folder = cf.get_folder(folder_id)
     removed = cf.remove_folder(folder_id)
+    if removed and folder is not None:
+        # 没有会话授权调用会跟着发生：把该目录记进引用它的每个会话的持久撤销根，
+        # 否则重启后按空/missing 挂载新建的工具又能读到它（P07 × P14）。
+        from ..tools.session_scope import record_library_removal
+
+        record_library_removal(folder_id, folder.get("path") or "")
     return {"ok": True, "removed": removed}

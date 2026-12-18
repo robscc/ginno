@@ -213,6 +213,27 @@ def cascade_inherited_context(slug: str, session_id: str, parent_dir_ids: set[st
     return out
 
 
+def _record_persisted_revokes(session_id, s, found, folder_ids, dirs) -> None:
+    """明确撤销的目录按会话持久记录（真实路径）：授权缓存是进程内存，重启后 /
+    子会话级联未触达时按空挂载集新建的工具没有「可失去」的挂载，会重新读到该目录。
+    只记本次授权集里**被移除**的目录；被重新授予的目录从记录里移除。"""
+    from ...tools.session_scope import (
+        REVOKED_KEY,
+        persisted_revoked_roots,
+        revoked_roots_after,
+        set_persisted_revoked_roots,
+    )
+
+    prev = (s or {}).get("context_folders") or [str(f) for f in (found[0] if found else {}).get("context_folders") or []]
+    prev_dirs = (s or {}).get("context_dirs") or []
+    # 与工具侧同一取法（活跃条目没有该键时回落到落盘 meta）。
+    cur = persisted_revoked_roots(session_id)
+    roots = revoked_roots_after(prev, prev_dirs, folder_ids, cur)
+    if roots != list(cur or []):
+        _session_meta_patch(s["project_slug"] if s else found[1], session_id, {REVOKED_KEY: roots})
+    set_persisted_revoked_roots(session_id, roots)
+
+
 def apply_session_context(
     session_id: str, folder_ids: list[str], primary_id: str | None,
     *, _inherited: list[str] | None = None,
@@ -251,6 +272,7 @@ def apply_session_context(
     # "" clears a stale primary (_session_meta_patch drops None values).
     _session_meta_patch(slug, session_id, patch)
     dirs, primary_path = cf.resolve_session_dirs(folder_ids, primary_id)
+    _record_persisted_revokes(session_id, s, found, folder_ids, dirs)
     for d in dirs:
         if not d.get("missing"):
             cf.touch_folder(d["id"])

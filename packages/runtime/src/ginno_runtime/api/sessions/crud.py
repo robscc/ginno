@@ -278,6 +278,8 @@ async def _create_session(
             # 活跃父会话以内存条目为准（撤销/挂载即时更新，与 meta 同步）。
             live_parent = shared._SESSIONS[req.parent_session_id]
             parent_meta = {**parent_meta, "context_folders": list(live_parent.get("context_folders") or [])}
+            if "revoked_context_folders" in live_parent:
+                parent_meta = {**parent_meta, "revoked_context_folders": list(live_parent["revoked_context_folders"])}
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
     memory_mode = req.memory_mode or (parent_meta or {}).get("memory_mode") or "native"
     if parent_meta is not None and not _tp_src:
@@ -423,6 +425,12 @@ async def _create_session(
                 fid for fid in folder_ids
                 if fid in {str(f) for f in (parent_meta or {}).get("context_folders") or []}
             ]
+            # 父会话明确撤销过的目录不会随新建的子代理「复活」（P07 × P14）：撤销根
+            # 随继承带下来；本次明确授予的目录除外。
+            from ...tools.session_scope import REVOKED_KEY, revoked_roots_after
+
+            meta[REVOKED_KEY] = revoked_roots_after(
+                [], [], folder_ids, (parent_meta or {}).get(REVOKED_KEY) or [])
             meta["subagent"] = req.subagent or {
                 "goal": "",
                 "constraints": "",
@@ -507,6 +515,7 @@ async def _create_session(
             s_entry["parent_session_id"] = req.parent_session_id
             s_entry["depth"] = sub_depth
             s_entry["inherited_context_folders"] = list(meta["inherited_context_folders"])
+            s_entry["revoked_context_folders"] = list(meta["revoked_context_folders"])
             # reverse index for the scheduler's tree walks (server_shared)
             shared.subagent_link_child(req.parent_session_id or "", session_id)
         if exec_mount is not None:

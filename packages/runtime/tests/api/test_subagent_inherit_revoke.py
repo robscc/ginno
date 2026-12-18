@@ -145,6 +145,7 @@ async def test_parent_revoke_tightens_child_meta_live_and_stale_tools(isolated_h
     assert _text(stale_all["glob_files"].func(pattern="*.txt", root=str(Path(dirs["_root"]) / "docs"))).startswith("[error]")
     _restart(parent, child)
     assert _restore(child) == []
+    assert _read(child, docs).startswith("[error]")
     _restart(parent)
     assert _put(parent, [])["ok"]
 
@@ -279,6 +280,8 @@ async def test_library_remove_and_downgrade_revoke_cached_auth(isolated_home, di
     _restart(parent, child)
     assert [d["id"] for d in _restore(child) if not d.get("missing")] == [dirs["extra"]]
     assert [d.get("access") for d in _restore(parent) if not d.get("missing")] == ["ro"]
+    # 目录库移除的拒绝同样持久：重启后新建的工具读不到已移除的 docs。
+    assert _read(child, docs).startswith("[error]") and _read(parent, docs).startswith("[error]")
 
 
 async def test_cascade_failure_is_not_reported_as_success(isolated_home, dirs, monkeypatch):
@@ -333,6 +336,16 @@ async def test_topic_member_sync_failure_surfaces(client, isolated_home, dirs, m
     assert team_store.get_topic(team_store.get_team(tid), q["topic_id"])["mounts"] == []  # 挂载本身已落盘
     monkeypatch.setattr(team_topics, "sync_topic_member_context_report", real)
     assert (await teams_api.patch_topic_endpoint(tid, q["topic_id"], {"mounts": []}))["ok"]
+    # 话题撤销持久：重启恢复后成员会话挂载为空，新建工具仍拒绝真实文件；
+    # 话题重新挂载（明确授予）后放行。
+    docs = _mark(dirs["_root"], "docs")
+    _restart(sid)
+    assert _restore(sid) == []
+    assert _read(sid, docs).startswith("[error]")
+    r = await teams_api.patch_topic_endpoint(
+        tid, q["topic_id"], {"mounts": [{"folder": dirs["docs"], "instance_ids": [a["instance_id"]]}]})
+    assert r["ok"], r
+    assert "DOCS-A" in _read(sid, docs)
 
 
 async def test_session_delete_clears_auth_cache(isolated_home, dirs, client):
@@ -391,3 +404,149 @@ async def test_child_own_missing_folder_does_not_break_cascade(isolated_home, di
     r = _put(parent, [])
     assert r["ok"] and r["failed"] == [], r
     assert _find_meta(child)[0]["context_folders"] == []
+
+
+# ---- 持久撤销（授权缓存是进程内存：重启后按空挂载集新建的工具不得重新读到） --------
+
+
+def _write_tool(sid: str):
+    s = server_shared._SESSIONS.get(sid) or {}
+    return next(t for t in build_builtin_tools(
+        workspace=str(s.get("workspace") or ""), context_dirs=list(s.get("context_dirs") or []),
+        session_id=sid) if t.name == "write_file")
+
+
+async def test_explicit_revoke_persists_across_restart_until_regranted(isolated_home, dirs):
+    """撤销按会话持久记录：重启后新建的工具读/写/glob 全拒；重新明确授予后新工具放行，
+    撤销前构建的旧工具不因此扩权；以只读重新授予则只放行读。"""
+    parent = await _mk(None, [dirs["docs"]], "parent")
+    child = await _mk(parent, [dirs["docs"]], "child", type_="subagent")
+    docs_dir = Path(dirs["_root"]) / "docs"
+    docs = _mark(dirs["_root"], "docs")
+    stale_rw = _write_tool(child)
+    assert _text(stale_rw.func(path=str(docs_dir / "a.txt"), content="a")).startswith("wrote")
+
+    assert _put(parent, [])["ok"]
+    for sid in (parent, child):
+        assert _find_meta(sid)[0]["revoked_context_folders"] == [str(docs_dir.resolve())]
+
+    # 模拟主审场景：恢复后子会话挂载集为空，但真实文件仍在。
+    _restart(parent, child)
+    assert _restore(child) == [] and _restore(parent) == []
+    for sid in (parent, child):
+        assert _read(sid, docs).startswith("[error]"), sid
+        assert _text(_write_tool(sid).func(path=str(docs_dir / "n.txt"), content="x")).startswith("[error]")
+        g = next(t for t in build_builtin_tools(workspace="", session_id=sid) if t.name == "glob_files")
+        assert _text(g.func(pattern="*.txt", root=str(docs_dir))).startswith("[error]")
+    assert not (docs_dir / "n.txt").exists()
+    # 相对路径落进已撤销目录同样拒绝。
+    server_shared._SESSIONS[child]["workspace"] = str(docs_dir)
+    try:
+        assert _read(child, "mark.txt").startswith("[error]")
+    finally:
+        server_shared._SESSIONS[child]["workspace"] = ""
+    # 经符号链接访问也拒绝（按真实路径比对）。
+    link = Path(dirs["_root"]) / "link-docs"
+    link.symlink_to(docs_dir)
+    assert _read(child, str(link / "mark.txt")).startswith("[error]")
+
+    # 重新明确授予父会话（只读）：父的新工具可读、不可写；撤销前构建的旧 rw 工具
+    # 仍被拒（不扩权）。父级重新授予不下流到子代理（与「父级新增目录不下流」一致），
+    # 子代理要对它自己明确授予才放行。
+    assert cf.update_folder(dirs["docs"], {"access": "ro"})["access"] == "ro"
+    assert _put(parent, [dirs["docs"]])["ok"]
+    assert _find_meta(parent)[0]["revoked_context_folders"] == []
+    assert "DOCS-A" in _read(parent, docs)
+    assert _text(_write_tool(parent).func(path=str(docs_dir / "w.txt"), content="x")).startswith("[error]")
+    assert _text(stale_rw.func(path=str(docs_dir / "w.txt"), content="x")).startswith("[error]")
+    assert _read(child, docs).startswith("[error]")
+    assert _put(child, [dirs["docs"]])["ok"]
+    assert _find_meta(child)[0]["revoked_context_folders"] == []
+    assert "DOCS-A" in _read(child, docs)
+    assert _text(_write_tool(child).func(path=str(docs_dir / "w.txt"), content="x")).startswith("[error]")
+    assert _text(_write_tool(child).func(path=str(docs_dir / "w.txt"), content="x")).startswith("[error]")
+    _restart(parent, child)
+    _restore(child)
+    assert "DOCS-A" in _read(child, docs) and "DOCS-A" in _read(parent, docs)
+    assert not (docs_dir / "w.txt").exists()
+
+
+async def test_nested_revoke_is_most_specific(isolated_home, dirs, ext):
+    """被撤销的子目录在仍挂载的父目录之下 → 继续拒绝；重新授予的子目录在已撤销的
+    父目录之下 → 放行，父目录其余部分仍拒绝。"""
+    (ext / "nest" / "inner").mkdir(parents=True)
+    (ext / "nest" / "outer.txt").write_text("OUTER\n", encoding="utf-8")
+    (ext / "nest" / "inner" / "in.txt").write_text("INNER\n", encoding="utf-8")
+    nest = cf.add_folder(str(ext / "nest"))["id"]
+    inner = cf.add_folder(str(ext / "nest" / "inner"))["id"]
+    sid = await _mk(None, [nest, inner], "nest")
+    outer, inside = str(ext / "nest" / "outer.txt"), str(ext / "nest" / "inner" / "in.txt")
+    assert "INNER" in _read(sid, inside) and "OUTER" in _read(sid, outer)
+
+    assert _put(sid, [nest])["ok"]  # 撤销 inner，父 nest 仍在
+    assert _read(sid, inside).startswith("[error]")
+    assert "OUTER" in _read(sid, outer)
+
+    assert _put(sid, [inner])["ok"]  # 撤销 nest，重新明确授予 inner
+    assert "INNER" in _read(sid, inside)
+    assert _read(sid, outer).startswith("[error]")
+    _restart(sid)
+    assert [d["id"] for d in _restore(sid)] == [inner]
+    assert "INNER" in _read(sid, inside) and _read(sid, outer).startswith("[error]")
+
+
+async def test_persisted_revoke_is_per_session_not_global(isolated_home, dirs):
+    """撤销只约束该会话及其子代理：从未授权过该目录的独立会话不受新增限制。"""
+    parent = await _mk(None, [dirs["docs"]], "parent")
+    assert _put(parent, [])["ok"]
+    docs = _mark(dirs["_root"], "docs")
+    # 父级撤销后新建的子代理：撤销根随继承带下来，不会因新建而复活。
+    late = await _mk(parent, [], "late", type_="subagent")
+    _restart(parent, late)
+    assert _restore(late) == []
+    assert _read(late, docs).startswith("[error]")
+    # 无关的独立会话：没有被写入任何撤销记录，行为与从前一致（通用读不受限）。
+    other = await _mk(None, [dirs["extra"]], "other")
+    assert _find_meta(other)[0].get("revoked_context_folders") is None
+    _restart(other)
+    _restore(other)
+    assert "DOCS-A" in _read(other, docs)
+
+
+async def test_session_delete_does_not_resurrect_revoked_dir(isolated_home, dirs, client):
+    """forget_session 清掉版本缓存后，撤销后构建的工具仍拒绝（撤销根在构建时定格）。"""
+    parent = await _mk(None, [dirs["docs"]], "parent")
+    assert _put(parent, [])["ok"]
+    docs = _mark(dirs["_root"], "docs")
+    tool, wtool = _read_tool(parent), _write_tool(parent)  # 删除前构建
+    assert session_scope._LATEST[parent][0] == 1
+    assert client.delete(f"/api/sessions/{parent}").json()["ok"]
+    assert parent not in session_scope._LATEST
+    assert _find_meta(parent) is None
+    assert str(tool.func(path=docs)).startswith("[error]")
+    assert _text(wtool.func(path=str(Path(dirs["_root"]) / "docs" / "z.txt"), content="z")).startswith("[error]")
+
+
+async def test_library_removal_persists_for_referencing_sessions_only(isolated_home, dirs, client):
+    parent = await _mk(None, [dirs["docs"]], "parent")
+    child = await _mk(parent, [dirs["docs"]], "child", type_="subagent")
+    other = await _mk(None, [dirs["extra"]], "other")
+    docs = _mark(dirs["_root"], "docs")
+    assert client.delete(f"/api/folders/{dirs['docs']}").json()["removed"] is True
+    docs_real = str((Path(dirs["_root"]) / "docs").resolve())
+    for sid in (parent, child):
+        assert _find_meta(sid)[0]["revoked_context_folders"] == [docs_real]
+    assert "revoked_context_folders" not in _find_meta(other)[0]
+    _restart(parent, child, other)
+    _restore(child), _restore(parent), _restore(other)
+    for sid in (parent, child):
+        assert _read(sid, docs).startswith("[error]"), sid
+    assert "DOCS-A" in _read(other, docs)  # 从未引用过 docs 的会话不受影响
+    # 目录库重新加入同一路径并明确授予 → 放行。
+    fid = cf.add_folder(str(Path(dirs["_root"]) / "docs"))["id"]
+    assert _put(parent, [fid])["ok"]
+    assert _find_meta(parent)[0]["revoked_context_folders"] == []
+    assert "DOCS-A" in _read(parent, docs)
+    assert _read(child, docs).startswith("[error]")  # 子代理需自己明确授予
+    assert _put(child, [fid])["ok"]
+    assert "DOCS-A" in _read(child, docs)
