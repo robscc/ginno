@@ -661,3 +661,33 @@ def test_save_model_config_revalidates_current_turn_on_next_call(client, monkeyp
     assert calls[-1] == ("tagged", model, None)
     assert getter() is not inflight_model
     assert client.get(f"/api/sessions/{sid}").json()["thinking_effort"] == "auto"
+
+
+def test_fork_retains_only_active_turns(client, patch_build_model, monkeypatch):
+    from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
+
+    from ginno_runtime import checkpointer as ck
+
+    patch_build_model(script(text="ok"))
+    sid = _post_session(client).json()["id"]
+    graph = server._SESSIONS[sid]["graph"]
+    config = {"configurable": {"thread_id": sid}}
+    client.portal.call(graph.aupdate_state, config, {"messages": [
+        HumanMessage(content="discarded question", id="q"), AIMessage(content="discarded answer", id="a"),
+    ]}, "agent")
+    live = [
+        HumanMessage(content="[conversation summary] compressed", id="summary"),
+        HumanMessage(content="keep", id="user"),
+        AIMessage(content="", id="call", tool_calls=[{"name": "read_file", "args": {}, "id": "pair"}]),
+        ToolMessage(content="result", tool_call_id="pair", id="tool"),
+        HumanMessage(content="[compact] recent summary", id="mid"),
+    ]
+    client.portal.call(graph.aupdate_state, config, {"messages": [RemoveMessage(id="q"), RemoveMessage(id="a"), *live]}, "agent")
+    monkeypatch.setattr(ck, "_TAIL_WINDOW_MIN_B", 256)
+    result = client.post(f"/api/sessions/{sid}/fork").json()
+    assert result["copied"] == len(live)
+    child = result["new_id"]
+    copied = ck.FileCheckpointer("default").fork_messages(child)[1:]
+    assert [m.content for m in copied] == [m.content for m in live]
+    assert not {m.id for m in copied} & {m.id for m in live}
+    assert copied[2].tool_calls[0]["id"] == copied[3].tool_call_id == "pair"

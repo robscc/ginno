@@ -145,14 +145,9 @@ async def _seed_fork_history(
 
     from ..checkpointer import FileCheckpointer
 
-    tup = await FileCheckpointer(slug).aget_tuple(
-        {"configurable": {"thread_id": parent_session_id}}
-    )
-    msgs = (
-        ((tup.checkpoint.get("channel_values") or {}).get("messages") or [])
-        if tup
-        else []
-    )
+    import asyncio
+
+    msgs = await asyncio.to_thread(FileCheckpointer(slug).fork_messages, parent_session_id)
     copies = [
         _fork_copy(m) for m in msgs if not isinstance(m, SystemMessage)
     ]
