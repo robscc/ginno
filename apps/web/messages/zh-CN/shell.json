@@ -41,7 +41,8 @@
       "hotSwapCancel": "取消热更新（kill 构建，未切换零风险）",
       "hotSwapCancelConfirm": "取消进行中的热更新？构建进程将被终止（尚未切换，零风险）。",
       "hotSwapFailed": "热更新失败",
-      "delegatedInbox": "代聊"
+      "delegatedInbox": "代聊",
+      "instinctsForHint": "查看 {id} 的本能"
     },
     "navDots": {
       "connectorError": "连接器出错",
@@ -54,7 +55,8 @@
     },
     "view": {
       "time": "时间",
-      "project": "项目"
+      "project": "项目",
+      "agent": "智能体"
     },
     "groups": {
       "today": "今天",
@@ -64,7 +66,9 @@
       "pinned": "置顶",
       "archived": "已归档 ({count})",
       "archivedHint": "展开/收起已归档会话",
-      "ungrouped": "未分组"
+      "ungrouped": "未分组",
+      "unassigned": "未分配",
+      "showMore": "展开更多（{count}）"
     },
     "filter": {
       "clear": "清除筛选",
@@ -371,6 +375,11 @@
         "warn": "风险",
         "star": "收藏"
       }
+    },
+    "space": {
+      "label": "空间",
+      "agents": "智能体",
+      "team": "团队"
     }
   }
 }

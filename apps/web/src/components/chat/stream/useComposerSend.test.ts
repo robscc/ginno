@@ -19,30 +19,29 @@ describe("createAndSend：peer 选择 → remote_peer 建会话", () => {
   });
 
   it("选了 peer：agentId=null，remote_peer=slug 随 newSession 下发", () => {
-    expect(SRC).toMatch(/const agentId = peerSlug \? null : \(target \?\? g\.agents\[0\]\?\.id \?\? null\)/);
+    expect(SRC).toMatch(/const agentId = peerSlug\s*\n?\s*\? null/);
     expect(SRC).toMatch(/remote_peer: peerSlug \?\? undefined/);
   });
 
-  it("未选 peer：本地懒创建链不变（target ?? 首个 agent）", () => {
-    // peerSlug=null 时 agentId 表达式退化为原实现；newSession 首参兼容 undefined
+  it("未选 peer：目标走 P02 优先级（显式 > 入口草稿人 > 用户默认 > 首个）", () => {
+    expect(SRC).toMatch(/resolveDraftAgentId\(\{ target, draftAgentId: g\.draftAgentId, agents: g\.agents \}\)/);
     expect(SRC).toMatch(/g\.newSession\(agentId \?\? undefined, \{/);
     expect(SRC).toContain("...(homeModel ?? {})");
+    // 不再以 agents[0] 兜底（排序首位不再隐含默认）
+    expect(SRC).not.toContain("g.agents[0]?.id");
   });
 });
 
-describe("send()：会话内路径对 peer 前缀设防", () => {
+describe("send()：个人会话身份固定（agent 方案 P03-01/03）", () => {
   it("localTarget 消毒：peer 前缀按未暂选处理", () => {
     expect(SRC).toMatch(/const localTarget = parsePeerTarget\(target\) \? null : target/);
   });
 
-  it("parked / steer / 常规发送三处 agentId 解析都走 localTarget", () => {
-    const uses = [...SRC.matchAll(/localTarget \?\? session\.agent_id \?\? g\.agents\[0\]\?\.id \?\? null/g)];
-    expect(uses.length).toBe(3);
-    // 原始 target 不得再直接参与 agentId 解析
-    expect(SRC).not.toMatch(/[^l]target \?\? session\.agent_id/);
-  });
-
-  it("远端会话不换绑本地 agent（定案 #11：setSessionAgent 加 remote_peer 守卫）", () => {
-    expect(SRC).toMatch(/if \(!session\.remote_peer && agentId && agentId !== session\.agent_id\) g\.setSessionAgent/);
+  it("会话内三处 agentId 只认绑定身份，没有默认人兜底、没有换绑 PATCH", () => {
+    expect(SRC).not.toContain("setSessionAgent");
+    const uses = [...SRC.matchAll(/localTarget \?\? session\.agent_id \?\? null/g)];
+    expect(uses.length).toBe(2); // parked / steer
+    expect(SRC).toMatch(/const agentId = session\.remote_peer \? null : \(session\.agent_id \?\? null\)/);
+    expect(SRC).not.toContain("g.agents[0]?.id");
   });
 });

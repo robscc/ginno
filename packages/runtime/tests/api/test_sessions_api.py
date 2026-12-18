@@ -107,24 +107,28 @@ def test_get_session(client, patch_build_model):
     assert got["session_id"] == sid
 
 
-def test_patch_agent_switch_keeps_auto_title(client, patch_build_model):
+def test_patch_agent_switch_rejected_and_title_untouched(client, patch_build_model):
+    """P03-02：个人会话身份锁定——换绑 409 SESSION_AGENT_LOCKED，整次变更不落盘。"""
     patch_build_model(script(text="ok"))
     data = _post_session(client, agent_id="dev").json()
-    # auto titles now come from the first user message (stream side); an
-    # agent switch must no longer rename.
-    r = client.patch(f"/api/sessions/{data['id']}", json={"agent_id": "research"}).json()
-    assert r["session"]["title"] == data["title"]
-    assert r["session"]["title_auto"] is True
+    r = client.patch(f"/api/sessions/{data['id']}", json={"agent_id": "research", "title": "X"})
+    assert r.status_code == 409
+    assert r.json()["code"] == "SESSION_AGENT_LOCKED"
+    got = client.get(f"/api/sessions/{data['id']}").json()
+    assert got["agent_id"] == "dev" and got["title"] == data["title"]
+    assert got["title_auto"] is True
 
 
 def test_patch_explicit_title_stops_auto_follow(client, patch_build_model):
     patch_build_model(script(text="ok"))
     sid = _post_session(client, agent_id="dev").json()["id"]
     client.patch(f"/api/sessions/{sid}", json={"title": "Pinned"})
-    # subsequent agent switch must NOT rename a manually-pinned title
-    r = client.patch(f"/api/sessions/{sid}", json={"agent_id": "writer"}).json()
+    # echoing the bound agent back (old clients resend the whole record) is a
+    # no-op on identity and must NOT rename a manually-pinned title
+    r = client.patch(f"/api/sessions/{sid}", json={"agent_id": "dev"}).json()
     assert r["session"]["title"] == "Pinned"
     assert r["session"]["title_auto"] is False
+    assert r["session"]["agent_id"] == "dev"
 
 
 def test_patch_model_switch_updates_meta_and_keeps_entry(client, patch_build_model):
@@ -357,8 +361,9 @@ def test_patch_model_switch_is_inplace(client, patch_build_model, monkeypatch):
     assert pushed[0][2]["effective"] == "next_step"
 
 
-def test_patch_model_with_agent_rebind_still_rebuilds(client, patch_build_model, monkeypatch):
-    """模型切换叠加 agent 换绑 = 结构变更：维持 pop → 下次连接重建。"""
+def test_patch_model_with_bound_agent_echo_is_not_structural(client, patch_build_model, monkeypatch):
+    """P03-02：个人会话不能换绑后，「模型切换 + 回传原 agent_id」不再是结构
+    变更——模型热切原地更新，条目保留。换绑本身见 test_session_agent_identity。"""
     patch_build_model(script(text="ok"))
     sid = _post_session(client).json()["id"]
     from ginno_runtime.server_shared import _SESSIONS
@@ -366,10 +371,11 @@ def test_patch_model_with_agent_rebind_still_rebuilds(client, patch_build_model,
     monkeypatch.setattr("ginno_runtime.api.sessions.build_model", lambda *a, **k: object())
     data = client.patch(
         f"/api/sessions/{sid}",
-        json={"provider": "custom", "model": "glm-4.7", "agent_id": "research"},
+        json={"provider": "custom", "model": "glm-4.7", "agent_id": "dev"},
     ).json()
     assert data["ok"] is True
-    assert sid not in _SESSIONS
+    assert sid in _SESSIONS
+    assert data["session"]["agent_id"] == "dev"
 
 
 def test_patch_model_build_failure_returns_ok_false(client, patch_build_model, monkeypatch):

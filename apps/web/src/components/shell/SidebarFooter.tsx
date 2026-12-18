@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { UnseenBadge } from "@/components/scheduled/UnseenBadge";
 import { NoticeBell } from "@/components/notice/NoticeBell";
+import { instinctsHref } from "@/components/shell/instinctsHref";
 import { BASE, listTasks, TASK_TERMINAL, type TaskRecord } from "@/lib/runtime";
 import { notifyTaskTransitions } from "@/lib/store/notifications";
 import { DelegatedInboxNav } from "@/components/chat/delegated/DelegatedInboxNav";
@@ -24,6 +25,9 @@ export interface SidebarFooterProps {
   /** 代聊收件箱按项目列委托：当前会话所属项目（无会话时为 default）。 */
   delegatedInboxProject: string;
   onTeam: boolean;
+  /** 本能入口标注所属人（agent 方案 P12）：个人空间带当前智能体 id；团队空间
+   *  由本能页先选成员（这里不带 id）。 */
+  instinctAgentId?: string | null;
   onConnectors: boolean;
   onScheduled: boolean;
   onTasks: boolean;
@@ -42,6 +46,7 @@ export interface SidebarFooterProps {
 
 /** 侧栏页脚导航（团队/连接器/代聊/定时任务/后台任务/KB/工作流/设置 + 版权行）。 */
 export function SidebarFooter({
+  instinctAgentId,
   onDelegatedInbox,
   delegatedInboxProject,
   onTeam,
@@ -208,7 +213,11 @@ export function SidebarFooter({
       </Link>
       {/* 本能（instincts，docs/instincts-design.md）：行为规则沉淀层。
           BETA 标（2026-11-10 用户点名）：P0 仅确定性捕获+模板规则。 */}
-      <Link href="/instincts" className={`nav-item ${onInstincts ? "nav-item-active" : ""}`}>
+      <Link
+        href={instinctsHref({ agentId: instinctAgentId, onTeam })}
+        title={instinctAgentId && !onTeam ? t("nav.instinctsForHint", { id: instinctAgentId }) : undefined}
+        className={`nav-item ${onInstincts ? "nav-item-active" : ""}`}
+      >
         <Sparkles className="h-4 w-4 shrink-0" />
         <span className="truncate">{t("nav.instincts")}</span>
         <span className="ml-auto shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1 py-px text-[9px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400">

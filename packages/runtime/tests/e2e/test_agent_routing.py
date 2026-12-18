@@ -10,25 +10,31 @@ from ginno_runtime.testing.fake_model import script, script_tool_call
 pytestmark = pytest.mark.e2e
 
 
-def test_turn_start_reports_routed_agent(create_session, ws_conv):
-    # session defaults to dev, but this turn explicitly routes to research
+def test_turn_start_reports_bound_agent(create_session, ws_conv):
+    # the session is bound to dev at creation; an explicit conflicting target
+    # is rejected (P03-03) and the bound agent still answers the next turn
     sid = create_session([script(text="hi")], agent_id="dev")
     with ws_conv(sid) as conv:
         conv.invoke("hello", agent_id="research")
         events = conv.recv_until("message.end", "error")
+    assert events_of(events, "turn.start") == []
+    assert events_of(events, "error")[0]["code"] == "SESSION_AGENT_LOCKED"
+    with ws_conv(sid) as conv:
+        conv.invoke("hello")
+        events = conv.recv_until("message.end", "error")
     turn = events_of(events, "turn.start")[0]
-    assert turn["agent_id"] == "research"
-    assert turn["name"] == "Research Agent"
+    assert turn["agent_id"] == "dev"
+    assert turn["name"]  # resolved from the bound agent, never the requested one
 
 
-def test_routing_updates_session_agent(create_session, ws_conv, client):
+def test_routing_cannot_rebind_session_agent(create_session, ws_conv, client):
     sid = create_session([script(text="hi")], agent_id="dev")
     with ws_conv(sid) as conv:
         conv.invoke("hello", agent_id="writer")
         conv.recv_until("message.end", "error")
-    # the session's agent was switched server-side
+    # P03-03：零写入——会话身份未被切换
     meta = client.get(f"/api/sessions/{sid}").json()
-    assert meta["agent_id"] == "writer"
+    assert meta["agent_id"] == "dev"
 
 
 def test_agent_tools_allow_blocks_disallowed_tool(create_session, ws_conv, isolated_home):

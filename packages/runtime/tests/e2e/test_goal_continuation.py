@@ -224,11 +224,12 @@ def test_agent_switch_auto_pauses_goal(create_session, client, monkeypatch):
     model = [script(text="working")] * 5
     sid = create_session(model, agent_id="dev")  # goal snapshots agent_id=dev
     client.put(f"/api/sessions/{sid}/goal", json={"objective": "Dev task"})
-    # Switch the session to a different agent → goal must auto-pause.
-    client.patch(f"/api/sessions/{sid}", json={"agent_id": "writer"})
-
-    goal = _wait_goal(client, sid, lambda g: g and g["status"] == "paused", timeout=6)
-    assert goal["status"] == "paused"
+    # P03-02：个人会话不能换绑——旧客户端的 PATCH 被 409 拒绝，目标随之保持
+    # 不变（身份没换，自然不该暂停）。
+    r = client.patch(f"/api/sessions/{sid}", json={"agent_id": "writer"})
+    assert r.status_code == 409
+    goal = client.get(f"/api/sessions/{sid}/goal").json()["goal"]
+    assert goal["status"] == "active" and goal["agent_id"] == "dev"
 
 
 def test_goal_slash_command(ws_conv, create_session, client, monkeypatch):

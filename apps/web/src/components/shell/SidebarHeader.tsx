@@ -4,12 +4,19 @@ import { useTranslations } from "next-intl";
 import { Archive, Plus, Search, X } from "lucide-react";
 import { agentHex } from "@/lib/theme";
 import type { AgentConfig } from "@/lib/types";
+import type { GroupView } from "@/components/shell/useSessionGrouping";
 import { DevBuildBadge } from "@/components/devswap/DevBuildBadge";
 import { HotSwapButton } from "@/components/devswap/HotSwapButton";
 
 export interface SidebarHeaderProps {
-  groupView: "time" | "project";
-  onGroupViewChange: (v: "time" | "project") => void;
+  groupView: GroupView;
+  onGroupViewChange: (v: GroupView) => void;
+  /** 同级双入口（P01）：「智能体｜团队」，团队为原 /team 路由。 */
+  space: "agents" | "team";
+  teamHref: string;
+  teamLabel: string;
+  agentsSpaceLabel: string;
+  onAgentsSpace: () => void;
   /** 一键归档候选数（Earlier 里 >14 天无活动且未归档的非置顶会话）。 */
   archiveCandidatesCount: number;
   bulkBusy: boolean;
@@ -43,6 +50,11 @@ export interface SidebarHeaderProps {
 export function SidebarHeader({
   groupView,
   onGroupViewChange,
+  space,
+  teamHref,
+  teamLabel,
+  agentsSpaceLabel,
+  onAgentsSpace,
   archiveCandidatesCount,
   bulkBusy,
   onArchiveAll,
@@ -63,6 +75,28 @@ export function SidebarHeader({
   const t = useTranslations("shell");
   return (
     <>
+      {/* 同级双入口（agent 产品方案 P01）：智能体与团队等高、同级、同一可达性；
+          只标当前项。团队保留原路由与原页面，这里只做入口。 */}
+      <div role="tablist" aria-label={t("space.label")} className="mx-3 mt-3 grid grid-cols-2 gap-1 rounded-lg border border-line bg-panel p-0.5">
+        {([
+          ["agents", agentsSpaceLabel, onAgentsSpace],
+          ["team", teamLabel, () => undefined],
+        ] as const).map(([key, label, onPress]) => {
+          const selected = space === key;
+          const cls = `min-h-9 rounded-md px-2 text-[13px] transition-colors ${
+            selected ? "bg-card2 font-medium text-txt" : "text-muted hover:text-txt"
+          }`;
+          return key === "team" ? (
+            <a key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center`}>
+              {label}
+            </a>
+          ) : (
+            <button key={key} role="tab" aria-selected={selected} onClick={onPress} className={cls}>
+              {label}
+            </button>
+          );
+        })}
+      </div>
       {/* brand：右侧挂 dev bundle 徽标 + 热切换入口按钮（devswap-progress-design
           §5）——dev-swap 进度/确认卡已迁 AppShell 右下角统一容器（notice-
           unification §4）；非 dev bundle 时各自渲染 null 不占位；flex-wrap 兜窄侧栏。 */}
@@ -78,7 +112,7 @@ export function SidebarHeader({
       {/* 侧栏工具条（P1-1/P1-2/P1-4）：时间/项目视图切换、一键归档、多选入口 */}
       <div className="flex items-center gap-1 px-3 pb-2">
         <div className="flex items-center gap-0.5 rounded-md border border-line p-0.5">
-          {(["time", "project"] as const).map((v) => (
+          {(["agent", "time", "project"] as const).map((v) => (
             <button
               key={v}
               onClick={() => onGroupViewChange(v)}
@@ -88,7 +122,7 @@ export function SidebarHeader({
                   : "text-faint hover:text-txt"
               }`}
             >
-              {v === "time" ? t("view.time") : t("view.project")}
+              {t(`view.${v}`)}
             </button>
           ))}
         </div>

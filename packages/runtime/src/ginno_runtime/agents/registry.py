@@ -832,8 +832,13 @@ def _default_from_settings() -> str | None:
         data = json.loads(paths.settings_path().read_text() or "{}")
     except (OSError, json.JSONDecodeError):
         return None
-    did = (data.get("agents") or {}).get("default")
-    return did if isinstance(did, str) and did else None
+    agents_cfg = data.get("agents") or {}
+    # 规范键 default；兼容读取旧键 default_agent_id（两套实现已统一，写入只写 default）
+    for key in ("default", "default_agent_id"):
+        did = agents_cfg.get(key)
+        if isinstance(did, str) and did:
+            return did
+    return None
 
 
 def _set_settings_default(agent_id: str | None) -> None:
@@ -843,6 +848,7 @@ def _set_settings_default(agent_id: str | None) -> None:
             agents_cfg["default"] = agent_id
         else:
             agents_cfg.pop("default", None)
+        agents_cfg.pop("default_agent_id", None)  # 旧键清掉，避免两键并存
         data["agents"] = agents_cfg
         return data
 

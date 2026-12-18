@@ -175,6 +175,16 @@ export interface EngineDeps {
 // 文件回执要按 slot 归还，不能串会话）。
 export const HOME_SLOT = "__home__";
 
+/** 首页草稿槽 id：未选人 = HOME_SLOT；从某人名下进入 = 按人隔离的槽。 */
+export function draftSlotOf(agentId: string | null | undefined): string {
+  return agentId ? `draft:${agentId}` : HOME_SLOT;
+}
+
+/** 是否首页草稿槽（HOME_SLOT 或按人隔离的 draft:<id>）——不是任何真实会话。 */
+export function isDraftSlot(slot: string | null | undefined): boolean {
+  return slot === HOME_SLOT || (typeof slot === "string" && slot.startsWith("draft:"));
+}
+
 const EMPTY_MESSAGES: ChatMsg[] = [];
 const EMPTY_RUNS: WorkflowRun[] = [];
 
@@ -284,7 +294,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // `files` joined the draft with steer-attachments v2: a recalled steer whose
   // session is not the displayed one parks its file chips here too, so switching
   // back restores them instead of dropping them on the floor.
-  const draftCacheRef    = useRef<Record<string, { input: string; attachments: Attachment[]; files?: FileAttachment[]; mentions?: ResolvedMention[] }>>({});
+  const draftCacheRef    = useRef<Record<string, { input: string; attachments: Attachment[]; files?: FileAttachment[]; mentions?: ResolvedMention[]; mounts?: { ids: string[]; primary: string | null } }>>({});
   // Resolved @mentions picked from the autocomplete menu, keyed by session id.
   // Pruned on every input change (edited-away token → dropped mention) and
   // sent along with the invoke payload as the authoritative structured list.
@@ -763,12 +773,16 @@ export function useChatStreamEngine(deps: EngineDeps) {
 
   // When the active session changes: save draft, restore draft, connect socket,
   // load history, and sync display state from refs → React state.
+  // 首页草稿槽（agent 方案 P01-01/P02：切换入口不丢未发草稿）：没选人时是
+  // 唯一的 HOME_SLOT；侧栏从某人名下进入时是按人隔离的 `draft:<agentId>` 槽，
+  // 文本、附件与待挂载目录都随槽走，互不串。
+  const draftSlot = session?.id ?? (g.draftAgentId ? draftSlotOf(g.draftAgentId) : HOME_SLOT);
   useEffect(() => {
     const sid = session?.id ?? null;
     // Draft slots include the landing home so ⌘N → type → open session → ⌘N
     // round-trips keep the text.
     const prevSlot = prevSlotRef.current;
-    const nextSlot = sid ?? HOME_SLOT;
+    const nextSlot = draftSlot;
 
     // Save outgoing draft (before any early return)
     if (prevSlot && prevSlot !== nextSlot) {
@@ -777,7 +791,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         attachments,
         files: fileAttachments,
         mentions: pruneMentions(
-          mentionsRef.current[prevSlot === HOME_SLOT ? "" : prevSlot] ?? [],
+          mentionsRef.current[isDraftSlot(prevSlot) ? "" : prevSlot] ?? [],
           input,
         ),
       };
@@ -789,7 +803,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
       // Deferred home attachments follow the user into the session they land
       // in: start the uploads now so the chips flip to ready instead of
       // blocking sends forever (they can only flush into a real session).
-      if (prevSlot === HOME_SLOT && sid) {
+      if (isDraftSlot(prevSlot) && sid) {
         const docs = pendingDocsRef.current;
         pendingDocsRef.current = [];
         const natives = pendingPathsRef.current;
@@ -803,7 +817,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
           ...docs.map((d) => d.tmpId),
           ...natives.map((n) => n.tmpId),
         ]);
-        const home = draftCacheRef.current[HOME_SLOT];
+        const home = draftCacheRef.current[prevSlot];
         if (home?.files?.length && pendingIds.size) {
           const moving = home.files.filter((f) => pendingIds.has(f.id));
           const d = draftCacheRef.current[sid] ?? (draftCacheRef.current[sid] = {
@@ -839,6 +853,15 @@ export function useChatStreamEngine(deps: EngineDeps) {
       setStreamAgent(null);
       setServerRunning(false);
       setCompaction(null);
+      if (draftSlot !== HOME_SLOT) {
+        // 按人隔离的草稿槽：没有草稿就是干净的新草稿（不带入别人的文本、
+        // 附件或目录——P03-05「原会话、草稿、附件、目录不随之带入」）。
+        const own = draftCacheRef.current[draftSlot];
+        setInput(own?.input ?? "");
+        setAttachments(own?.attachments ?? []);
+        setFileAttachments(own?.files ?? []);
+        return;
+      }
       const draft = draftCacheRef.current[HOME_SLOT];
       if (draft) {
         setInput(draft.input);

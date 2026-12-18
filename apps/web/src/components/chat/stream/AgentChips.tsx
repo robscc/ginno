@@ -76,10 +76,27 @@ export function AgentChips({
   // 整行隐藏——留着只会诱导「切了等于换会话」的非法操作。
   if (session?.remote_peer) return null;
 
+  // 个人会话身份固定（agent 方案 P03-01）：会话内不渲染选择器，只读展示绑定
+  // 身份——没有「切换 / 邀请 / 移交」动作。换人只能在其名下独立新建。
+  if (session) {
+    const bound = g.agents.find((a) => a.id === session.agent_id) ?? null;
+    if (!bound) return null;
+    return (
+      <span
+        data-testid="composer-bound-agent"
+        title={tc("agentChips.boundTitle", { name: bound.name })}
+        className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted"
+      >
+        <Icon name={bound.icon} className="h-3.5 w-3.5" style={{ color: agentHex(bound.color) }} />
+        {tc("agentChips.bound", { name: bound.name })}
+      </span>
+    );
+  }
+
   return (
     <>
       {g.agents.map((a) => {
-        const sel = (target ?? session?.agent_id) === a.id;
+        const sel = target === a.id;
         const hex = agentHex(a.color);
         const rec = recAgentId === a.id && !sel;
         return (

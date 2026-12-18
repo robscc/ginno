@@ -2,13 +2,32 @@
 
 import { useTranslations } from "next-intl";
 import type { SessionMeta } from "@/lib/types";
-import type { TimeGroup } from "@/components/shell/useSessionGrouping";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { agentHex } from "@/lib/theme";
+import type { AgentConfig } from "@/lib/types";
+import {
+  AGENT_GROUP_PREVIEW,
+  UNASSIGNED_GROUP,
+  type AgentGroup,
+  type GroupView,
+  type TimeGroup,
+} from "@/components/shell/useSessionGrouping";
 
 export interface SidebarSessionListProps {
   pinnedSessions: SessionMeta[];
   sessionGroups: Array<[TimeGroup, SessionMeta[]]>;
   projectGroups: Array<[string, SessionMeta[]]>;
-  groupView: "time" | "project";
+  groupView: GroupView;
+  agentGroups: AgentGroup[];
+  /** 智能体视图里被用户展开（显示全部）的组键。 */
+  expandedAgentGroups: Set<string>;
+  onToggleAgentGroup: (key: string) => void;
+  /** 组名 / ＋：以该智能体为草稿目标回首页（未分配组只回首页）。 */
+  onOpenAgentDraft: (agentId: string | null) => void;
+  /** 智能体视图：每组首次渲染的行数上限（默认 5），测试可覆盖。 */
+  agentGroupPreview?: number;
+  unassignedLabel: string;
+  agents: AgentConfig[];
   /** 天分组标题的本地化展示名（内部 key 保持英文）。 */
   groupLabel: Record<TimeGroup, string>;
   childrenOf: Map<string, SessionMeta[]>;
@@ -35,6 +54,13 @@ export function SidebarSessionList({
   pinnedSessions,
   sessionGroups,
   projectGroups,
+  agentGroups,
+  expandedAgentGroups,
+  onToggleAgentGroup,
+  onOpenAgentDraft,
+  agentGroupPreview = AGENT_GROUP_PREVIEW,
+  unassignedLabel,
+  agents,
   groupView,
   groupLabel,
   childrenOf,
@@ -60,6 +86,60 @@ export function SidebarSessionList({
           </div>
         </div>
       )}
+      {groupView === "agent" && agentGroups.map((grp) => {
+        // 组头：折叠箭头只折叠；组名与 ＋ 直接进入该智能体的草稿（P02）。
+        // 空组保留——它就是「在这个人名下开始」的入口。
+        const expanded = expandedAgentGroups.has(grp.key);
+        const rows = expanded ? grp.rows : grp.rows.slice(0, agentGroupPreview);
+        const more = grp.rows.length - rows.length;
+        const hex = grp.agentId ? agentHex(grp.color) : grp.peerName ? "#0891b2" : undefined;
+        const label = grp.key === UNASSIGNED_GROUP ? unassignedLabel : grp.name;
+        const owner = grp.agentId ? (agents.find((a) => a.id === grp.agentId)?.name ?? label) : label;
+        return (
+          <div key={grp.key} data-agent-group={grp.key} className="mb-1">
+            <div className="flex min-h-9 items-center gap-0.5 pr-1">
+              <button
+                onClick={() => onToggleAgentGroup(grp.key)}
+                aria-expanded={expanded}
+                aria-label={`${label}: ${rows.length}/${grp.rows.length}`}
+                className="rounded p-1 text-faint hover:bg-card2 hover:text-txt"
+              >
+                {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                onClick={() => onOpenAgentDraft(grp.agentId)}
+                title={owner}
+                className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-[12px] font-medium text-txt hover:bg-card2"
+              >
+                {hex && <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: hex }} />}
+                <span className="truncate">{label}</span>
+                <span className="ml-auto shrink-0 font-mono text-[10px] text-faint">{grp.rows.length}</span>
+              </button>
+              {grp.agentId && (
+                <button
+                  onClick={() => onOpenAgentDraft(grp.agentId)}
+                  aria-label={`+ ${owner}`}
+                  title={`+ ${owner}`}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-muted hover:bg-card2 hover:text-txt"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="space-y-0.5">
+              {rows.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? []))}
+            </div>
+            {more > 0 && (
+              <button
+                onClick={() => onToggleAgentGroup(grp.key)}
+                className="ml-6 rounded px-1 py-0.5 text-[11px] text-faint hover:text-txt"
+              >
+                {t("groups.showMore", { count: more })}
+              </button>
+            )}
+          </div>
+        );
+      })}
       {groupView === "time"
         ? sessionGroups.map(([label, rows]) =>
             rows.length ? (
