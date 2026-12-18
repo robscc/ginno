@@ -98,9 +98,12 @@ async def appoint_leader(team: dict, agent_id: str, display_name: str = "") -> d
     """给团队任命实体领队（leader 成员实例，有自己的会话）。已有领队/满员/
     agent 空 → None。建队端点与启动回填共用（2026-10-14 用户定稿：创建
     Team 选了 Leader 就必须有实体 Leader——服务端保证，不依赖前端）。"""
-    from .sessions import CreateSessionRequest, create_session
+    from .sessions import CreateSessionRequest, create_session, archived_session_agent
 
-    if not agent_id or len(team.get("members") or []) >= team_store.MAX_MEMBERS:
+    # 归档角色不能被任命为领队（P04-05：暂停新调用，且不换人顶替）。
+    if not agent_id or archived_session_agent(None, agent_id):
+        return None
+    if len(team.get("members") or []) >= team_store.MAX_MEMBERS:
         return None
     if team.get("leader_instance_id") or any(
         m.get("role") == "leader" for m in team.get("members") or []
@@ -470,6 +473,12 @@ async def add_member_endpoint(team_id: str, req: AddMemberRequest) -> dict:
     agent_id = (req.agent_id or "").strip()
     if not agent_id:
         return {"ok": False, "error": t("agent_id is required", "agent_id 必填")}
+    from .sessions import archived_session_agent  # lazy: cycle
+
+    if archived_session_agent(None, agent_id):
+        return {"ok": False, "code": "AGENT_ARCHIVED", "error": t(
+            f"agent '{agent_id}' is archived; restore it before adding it to a team",
+            f"角色「{agent_id}」已归档，恢复后才能加入团队")}
     if len(team_store.list_members(team_id)) >= team_store.MAX_MEMBERS:
         return {"ok": False, "error": t(
             f"Member limit reached ({team_store.MAX_MEMBERS}); archive inactive members first",

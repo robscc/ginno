@@ -119,6 +119,21 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
             )
         )
         return
+    # Archived-agent read-only gate (P04-05): the session's role is archived →
+    # history stays readable but no new turn runs, and we never swap in another
+    # agent. Same frame shape as the channel gate above; _run_stream repeats the
+    # check for every in-process caller (schedule / team / inject).
+    _arc = sessions_mod.archived_session_agent(session, msg.get("agent_id"))
+    if _arc:
+        _tid = msg.get("turn_id") or str(uuid.uuid4())
+        await ws.send_text(_ev("error", {
+            "code": "AGENT_ARCHIVED", "agent_id": _arc,
+            "message": sessions_mod.AGENT_ARCHIVED_EN,
+            "message_zh": sessions_mod.AGENT_ARCHIVED_ZH,
+            "i18n_key": "stream.agent_archived_readonly",
+        }, _tid))
+        await ws.send_text(_ev("message.end", {}, _tid))
+        return
     try:
         user_text = msg.get("message", "")
         # Per-turn trace id: prefer the client-supplied one (so the UUID

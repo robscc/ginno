@@ -125,12 +125,33 @@ def is_channel_session(session: dict | None) -> bool:
     return session.get("type") == "channel" or bool(session.get("channel"))
 
 
+def archived_session_agent(session: dict | None, agent_id: str | None = None) -> str:
+    """本会话绑定的角色已归档时返回其 id，否则空串（P04-05：归档后历史只读，
+    暂停新调用）。显式传入的 ``agent_id`` 优先于会话自身的绑定；按 id 读不到
+    （已删除 / fork 残留）不在此拦——那是既有的「不存在」语义。"""
+    aid = (agent_id or (session or {}).get("agent_id") or "") if session else (agent_id or "")
+    if not aid:
+        return ""
+    try:
+        from ... import agents as agents_reg
+
+        cfg = agents_reg.get_agent(aid)
+    except Exception:  # noqa: BLE001 — 守卫自身不拖垮回合
+        return ""
+    return aid if cfg is not None and getattr(cfg, "archived_at", None) else ""
+
+
+AGENT_ARCHIVED_EN = "This conversation's agent is archived, so it is read-only. Restore the agent in Settings → Agents to continue."
+AGENT_ARCHIVED_ZH = "本会话的角色已归档，历史只读。到 设置 → 智能体 恢复该角色后才能继续对话。"
+
+
 # ---- session bootstrap ----
 
 
 def _first_agent_id() -> str | None:
-    lst = agents_reg.list_agents()
-    return lst[0].id if lst else None
+    """新会话未指明身份时的默认人：settings.agents.default → 可用列表首位
+    （P04-02 排序与默认解耦；归档角色不会被选中）。"""
+    return agents_reg.default_agent_id()
 
 
 def _ensure_session(session_id: str) -> dict[str, Any] | None:

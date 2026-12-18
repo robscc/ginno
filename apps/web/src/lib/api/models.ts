@@ -4,6 +4,7 @@
  * Split out of lib/runtime.ts, which re-exports every name unchanged.
  */
 import { BASE, H, json } from "./core";
+import { currentLocale } from "../../i18n/provider";
 import type {
   AgentConfig,
   ModelConfig,
@@ -76,9 +77,6 @@ export async function verifyModelConfig(draft: Partial<ModelConfig>) {
 }
 
 // ---- agents ----
-export async function listAgents() {
-  return json<AgentConfig[]>(`${BASE}/agents`);
-}
 /** 子代理类型注册表（~/.ginno/agents/subagents/*.md）——Agents 页
  *  Sub-agent models 区块的数据源（model-assignment-design.md §2.3）。
  *  model 为类型 frontmatter 的默认覆盖原文（provider/model 或裸名）；
@@ -106,15 +104,148 @@ export async function updateSubagentType(
     { method: "PUT", headers: H, body: JSON.stringify(data) },
   );
 }
-export async function createAgent(data: Partial<AgentConfig>) {
-  return json<{ ok: boolean; agent?: AgentConfig; error?: string }>(`${BASE}/agents`, {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify(data),
-  });
+// ---- 智能体目录（agent-product-review v1.3 P04 / P14）----
+// 结构化错误体：非 2xx 时把 FastAPI 的 detail（{code,error,...}）摊平到返回值，
+// 调用方按 code 细分（AGENT_REVISION_CONFLICT / AGENT_ARCHIVE_BLOCKED / …）。
+// 列表行附带 is_default / archived（服务端派生，非配置字段）。
+export interface AgentListOptions {
+  includeArchived?: boolean;
 }
-export async function updateAgent(id: string, data: Partial<AgentConfig>) {
-  return json<{ ok: boolean; agent?: AgentConfig; error?: string }>(`${BASE}/agents/${id}`, {
+export interface AgentApiError {
+  ok: false;
+  status: number;
+  code?: string;
+  error?: string;
+  [k: string]: unknown;
+}
+export type AgentActionResult<T extends object = object> =
+  | ({ ok: true; agent: AgentConfig; error?: undefined } & T)
+  | AgentApiError;
+
+async function agentCall<T>(input: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(input, { ...init, headers: { "X-Ginno-Language": currentLocale(), ...(init?.headers ?? {}) } });
+  let body: unknown = {};
+  try {
+    body = await r.json();
+  } catch {
+    /* 非 JSON 体 */
+  }
+  const b = (body ?? {}) as Record<string, unknown>;
+  const detail = (b.detail && typeof b.detail === "object" ? b.detail : b) as Record<string, unknown>;
+  if (r.status !== undefined && !r.ok) {
+    return { ...detail, ok: false, status: r.status, error: (detail.error as string) ?? (detail.message as string) } as T;
+  }
+  return { ...detail, ...(detail.ok === undefined ? { ok: r.status === undefined || r.ok } : {}) } as T;
+}
+const postJ = (body: unknown): RequestInit => ({ method: "POST", headers: H, body: JSON.stringify(body ?? {}) });
+
+export async function listAgents(opts: AgentListOptions = {}) {
+  const q = opts.includeArchived ? "?include_archived=true" : "";
+  return json<AgentConfig[]>(`${BASE}/agents${q}`);
+}
+export async function getDefaultAgent() {
+  return json<{ id: string | null; source: "explicit" | "first"; configured: string | null }>(`${BASE}/agents/default`);
+}
+export async function setDefaultAgent(id: string) {
+  return agentCall<AgentActionResult>(`${BASE}/agents/${id}/default`, postJ({}));
+}
+export interface AgentImpact {
+  is_default: boolean;
+  sessions: { id: string; title: string; archived: boolean; running: boolean }[];
+  running: { id: string; title: string }[];
+  teams: { id: string; name: string }[];
+  schedules: { id: string; name: string; enabled: boolean }[];
+  workflows: { id: string; name: string }[];
+  blocks: { kind: "running_session" | "schedule"; id: string; name: string }[];
+}
+export async function getAgentImpact(id: string) {
+  return json<AgentImpact>(`${BASE}/agents/${id}/impact`);
+}
+export async function archiveAgent(id: string, newDefaultId?: string | null) {
+  return agentCall<AgentActionResult<{ default_id: string | null }>>(
+    `${BASE}/agents/${id}/archive`,
+    postJ({ new_default_id: newDefaultId ?? null }),
+  );
+}
+export async function restoreAgent(id: string) {
+  return agentCall<AgentActionResult>(`${BASE}/agents/${id}/restore`, postJ({}));
+}
+export interface CloneAgentOptions {
+  new_id?: string;
+  name?: string;
+  copy_tools?: boolean;
+  copy_connectors?: boolean;
+  copy_subagent_models?: boolean;
+}
+export async function cloneAgent(id: string, opts: CloneAgentOptions) {
+  return agentCall<AgentActionResult>(`${BASE}/agents/${id}/clone`, postJ(opts));
+}
+export interface SubagentModelRow {
+  type: string;
+  description: string;
+  tools_allow: string[];
+  type_model: string;
+  override: { provider: string; model: string } | null;
+  effective: { provider: string; model: string; source: "override" | "type" | "parent" };
+  invalid_reason: string;
+  has_parent: boolean;
+}
+export interface AgentSubagentModels {
+  agent_id: string;
+  parent: { provider: string; model: string };
+  overridden: number;
+  rows: SubagentModelRow[];
+}
+export async function getAgentSubagentModels(
+  id: string,
+  parent?: { provider: string; model: string },
+) {
+  const q = parent ? `?parent_provider=${encodeURIComponent(parent.provider)}&parent_model=${encodeURIComponent(parent.model)}` : "";
+  return json<AgentSubagentModels>(`${BASE}/agents/${id}/subagent-models${q}`);
+}
+export interface SubagentTypeImpact {
+  type: string;
+  inheriting: { id: string; name: string; archived: boolean }[];
+  overriding: { id: string; name: string; archived: boolean }[];
+  tools_allow: string[];
+}
+export async function getSubagentTypeImpact(name: string) {
+  return json<SubagentTypeImpact>(`${BASE}/subagent_types/${encodeURIComponent(name)}/impact`);
+}
+export async function createAgent(data: Partial<AgentConfig>) {
+  return agentCall<AgentActionResult>(`${BASE}/agents`, { method: "POST", headers: H, body: JSON.stringify(data) });
+}
+/** P04-04：描述 → 可编辑草稿。纯生成：不创建、不授权（tools_allow 恒为只读基线，
+ *  写工具只出现在 suggested_tools 且 write=true，由用户在表单逐项勾选）。 */
+export interface AgentDraft {
+  name: string;
+  description: string;
+  system_prompt: string;
+  icon: string;
+  color: string;
+  tools_allow: string[];
+  suggested_tools: { tool: string; write: boolean }[];
+}
+export async function generateAgentDraft(description: string) {
+  return agentCall<{ ok: boolean; draft: AgentDraft; created: boolean; error?: string; code?: string }>(
+    `${BASE}/agents/draft`,
+    postJ({ description }),
+  );
+}
+export interface UpdateAgentResult {
+  ok: boolean;
+  agent?: AgentConfig;
+  error?: string;
+  code?: string;
+  status?: number;
+  revision?: number;
+  saved_at?: number;
+  affected_sessions?: number;
+  current_revision?: number;
+  current?: AgentConfig;
+}
+export async function updateAgent(id: string, data: Partial<AgentConfig> & { expected_revision?: number }) {
+  return agentCall<UpdateAgentResult>(`${BASE}/agents/${id}`, {
     method: "PUT",
     headers: H,
     body: JSON.stringify(data),

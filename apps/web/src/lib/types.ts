@@ -86,6 +86,16 @@ export interface AgentConfig {
    *  Denylist: [] = all enabled connectors; per-agent can only restrict. */
   connectors_deny?: string[];
   memory_scope: string;
+  /** 职责 / 简介（agent-product-review v1.3 P04）：目录、详情头与首页展示，
+   *  不进模型提示。 */
+  description?: string;
+  /** 归档时间（ISO）；非空 = 只读、暂停新调用、可恢复。 */
+  archived_at?: string | null;
+  /** 乐观并发版本（P04-06）：PUT 带 expected_revision，不匹配即 409。 */
+  revision?: number;
+  /** 服务端派生（非配置字段）：默认人与排序解耦（P04-02）。 */
+  is_default?: boolean;
+  archived?: boolean;
   status: string;
 }
 

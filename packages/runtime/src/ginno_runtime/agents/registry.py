@@ -24,6 +24,8 @@ persona, model binding, tool allowlist, and (via memory.py) memory scope.
 from __future__ import annotations
 
 import logging
+import re
+import secrets
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -61,6 +63,14 @@ class AgentConfig:
     # section, and connectors registered later default to allowed.
     connectors_deny: list[str] = field(default_factory=list)
     memory_scope: str = "agent"
+    # agent-product-review v1.3 P04：详情头部的职责/简介（与 system_prompt 分开，
+    # 目录与首页展示用；不进模型提示）。
+    description: str = ""
+    # P04 归档：ISO-8601 时间戳，None = 可用。归档后历史可读、暂停新调用、可恢复。
+    archived_at: str | None = None
+    # P04-06 乐观并发：每次 update +1；PUT 携带 expected_revision 不匹配即 409，
+    # 防老客户端 / 多窗口全量覆盖。老文件缺省 0。
+    revision: int = 0
     status: str = "idle"  # runtime presence; default idle
 
     def to_dict(self) -> dict[str, Any]:
@@ -284,6 +294,70 @@ def _agent_path(agent_id: str) -> Path:
     return paths.agents_dir() / f"{agent_id}.json"
 
 
+# P04：ID 是文件名 / 目录名 / 寻址键，排除路径分隔、保留字、大小写与
+# Unicode 规范化冲突（只收 ASCII 小写 slug）。
+_AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_RESERVED_AGENT_IDS = {"subagents", "tombstones", "drafts"}
+_TOMBSTONE_DIR = "tombstones"
+
+
+def validate_agent_id(agent_id: str) -> str:
+    """返回规范化 id；非法即 ValueError（路径穿越 / 保留字 / 超长）。"""
+    aid = str(agent_id or "").strip()
+    if not aid or not _AGENT_ID_RE.match(aid):
+        raise ValueError(
+            "agent id must match [a-z0-9][a-z0-9_-]{0,63} (ascii lowercase slug)"
+        )
+    if aid in _RESERVED_AGENT_IDS:
+        raise ValueError(f"agent id {aid!r} is reserved")
+    return aid
+
+
+def _tombstone_path(agent_id: str) -> Path:
+    return paths.agents_dir() / _TOMBSTONE_DIR / f"{agent_id}.json"
+
+
+def id_is_taken(agent_id: str) -> bool:
+    """ID 不可复用：现存配置、遗留私有目录（记忆等）或墓碑任一存在即视为占用。"""
+    return (
+        _agent_path(agent_id).exists()
+        or (paths.agents_dir() / agent_id).exists()
+        or _tombstone_path(agent_id).exists()
+    )
+
+
+def generate_agent_id(name: str = "") -> str:
+    """服务端生成稳定、唯一的 ID（P04-01）：名字可 slug 化则用名字，否则
+    ``agent-<8hex>``；冲突追加 -2/-3…，不覆盖、不复用已删除 ID。"""
+    base = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-")
+    base = re.sub(r"-{2,}", "-", base)[:48]
+    if not base or not _AGENT_ID_RE.match(base) or base in _RESERVED_AGENT_IDS:
+        base = f"agent-{secrets.token_hex(4)}"
+    if not id_is_taken(base):
+        return base
+    for n in range(2, 1000):
+        cand = f"{base}-{n}"
+        if not id_is_taken(cand):
+            return cand
+    return f"{base}-{secrets.token_hex(4)}"
+
+
+class AgentArchivedError(ValueError):
+    """对已归档智能体的写操作（P04-05：归档后只读）。"""
+
+
+class AgentRevisionConflict(ValueError):
+    """PUT 携带的 expected_revision 与磁盘不一致（P04-06 多窗口冲突）。"""
+
+    def __init__(self, agent_id: str, expected: int, current: int):
+        super().__init__(
+            f"agent {agent_id!r} revision conflict: expected {expected}, current {current}"
+        )
+        self.agent_id = agent_id
+        self.expected = expected
+        self.current = current
+
+
 class AgentModelBindingError(ValueError):
     """The agent's model is not a member of its bound config's ``models[]``.
 
@@ -331,7 +405,20 @@ def validate_subagent_models(value: Any, strict: bool = True) -> dict[str, dict[
         return {}
     from ..subagent_types import load_subagent_types  # lazy: 注册表初始化顺序
 
-    known = load_subagent_types()
+    try:
+        known = load_subagent_types()
+    except Exception as e:  # noqa: BLE001 — 类型目录读失败 ≠ 空表（P14-04）
+        if strict:
+            raise ValueError(f"sub-agent type registry unavailable: {e}") from e
+        # 读路径：目录暂不可用时保留原绑定不清洗，绝不把暂时读不到当成「未知类型」丢弃。
+        logging.getLogger(__name__).warning(
+            "subagent_types_unavailable; keeping stored bindings error=%s", e
+        )
+        return {
+            str(k): {"provider": str((v or {}).get("provider") or ""), "model": str((v or {}).get("model") or "")}
+            for k, v in value.items()
+            if isinstance(v, dict)
+        } if isinstance(value, dict) else {}
     out: dict[str, dict[str, str]] = {}
     for type_name, binding in value.items():
         name = str(type_name or "").strip().lower()
@@ -592,17 +679,26 @@ def set_agent_order(order: list[str]) -> None:
     """
     def _mut(data: dict) -> dict | None:
         data["agents"] = {**(data.get("agents") or {}), "order": list(order)}
+        # P04-02 排序与默认解耦：此前「列表首位 = 默认」（D1 耦合）。尚未显式
+        # 设过默认的老安装，在重排前把当前默认人钉进 settings.agents.default，
+        # 于是重排只改顺序、默认人不变（升级保留原选择）。
+        if not (data.get("agents") or {}).get("default"):
+            pinned = default_agent_id()
+            if pinned:
+                data["agents"]["default"] = pinned
         return data
 
     settings_store.update(_mut)
 
 
-def list_agents() -> list[AgentConfig]:
+def list_agents(*, include_archived: bool = False) -> list[AgentConfig]:
+    """可用智能体（按 agents.order）。归档的默认不返回——它们暂停新调用；
+    ``include_archived=True`` 供目录「显示已归档」与只读详情使用。"""
     ensure_seeded()
     out: list[AgentConfig] = []
     for p in sorted(paths.agents_dir().glob("*.json")):
         cfg = _read(p.stem)  # 与 _read 同一套解析（含 subagent_models 容错清洗）
-        if cfg is not None:
+        if cfg is not None and (include_archived or not cfg.archived_at):
             out.append(cfg)
     # agents.order 优先（排序设计）：在 order 里的按其先后；不在的（新建
     # agent、workflow fork）稳定追加末尾保持字母序；order 里已删除的残留
@@ -619,29 +715,42 @@ def get_agent(agent_id: str) -> AgentConfig | None:
     return _read(agent_id)
 
 
-def create_agent(data: dict[str, Any]) -> AgentConfig:
+def create_agent(data: dict[str, Any], *, _allow_taken_dir: bool = False) -> AgentConfig:
+    """新建配置。``_allow_taken_dir`` 仅供 fork_agent：工作流 fork 的私有目录可能
+    先于配置被创建 / 配置被删而目录残留，这条幂等路径只看配置 JSON 是否存在。"""
     data = dict(data)
+    data.pop("archived_at", None)  # 新建恒为可用；归档只能走 archive_agent
+    data.pop("revision", None)
     if "subagent_models" in data:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
+    agent_id = validate_agent_id(data.get("id") or generate_agent_id(data.get("name")))
+    data["id"] = agent_id
+    taken = _agent_path(agent_id).exists() if _allow_taken_dir else id_is_taken(agent_id)
+    if taken:
+        raise ValueError(f"agent {agent_id} already exists")
     cfg = AgentConfig(**{k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
-    if not cfg.id:
-        raise ValueError("agent id required")
-    if _agent_path(cfg.id).exists():
-        raise ValueError(f"agent {cfg.id} already exists")
     validate_model_binding(cfg.provider, cfg.model)
     _write(cfg)
     return cfg
 
 
 def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
+    agent_id = validate_agent_id(agent_id)
     existing = _read(agent_id)
     if not existing:
         raise ValueError(f"agent {agent_id} not found")
     data = dict(data)
+    expected = data.pop("expected_revision", None)
+    if expected is not None and int(expected) != int(existing.revision or 0):
+        raise AgentRevisionConflict(agent_id, int(expected), int(existing.revision or 0))
+    if existing.archived_at:
+        raise AgentArchivedError(agent_id)
     if "subagent_models" in data:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
+    data.pop("archived_at", None)  # 归档/恢复只走专用端点
     merged = existing.to_dict()
     merged.update({k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
+    merged["revision"] = int(existing.revision or 0) + 1
     # 带着 provider 字段的更新都来自用户编辑 → 刻意绑定(跟随全局默认的语义
     # 见 _resolve_provider_model,2026-10-02 默认供应商修复)。
     if "provider" in data:
@@ -654,9 +763,17 @@ def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
 
 
 def delete_agent(agent_id: str) -> bool:
+    """永久删除配置（私有目录不动，沿用旧契约）。写墓碑防 ID 复用。"""
     p = _agent_path(agent_id)
     if p.exists():
         p.unlink()
+        try:
+            tp = _tombstone_path(agent_id)
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            tp.write_text(json.dumps({"id": agent_id, "deleted": True}, indent=2))
+        except OSError:
+            logging.getLogger(__name__).warning("agent_tombstone_write_failed id=%s", agent_id)
+        clear_default_agent(agent_id)
         return True
     return False
 
@@ -671,11 +788,16 @@ def fork_agent(src_id: str, new_id: str, name: str | None = None) -> AgentConfig
     src = _read(src_id)
     if not src:
         raise ValueError(f"source agent {src_id} not found")
+    if src.archived_at:
+        raise AgentArchivedError(src_id)  # 归档角色的 persona 不得经 fork 继续执行
     data = src.to_dict()
     data["id"] = new_id
     data["name"] = name or f"{src.name} (fork)"
+    existing = _read(new_id)
+    if existing is not None:
+        return existing  # 幂等：同一 run 重试直接复用已有 fork
     try:
-        return create_agent(data)
+        return create_agent(data, _allow_taken_dir=True)
     except ValueError:
         # already forked (id exists) — return the existing fork unchanged
         existing = _read(new_id)
@@ -698,3 +820,186 @@ def provider_is_deliberate(agent: "AgentConfig | None") -> bool:
     if getattr(agent, "provider_explicit", False):
         return True
     return agent.provider != "custom"
+
+
+# --------------------------------------------------------------------------- #
+# 默认智能体（P04-02：排序与默认解耦）与归档 / 复制（P04-03、P04-05）
+# --------------------------------------------------------------------------- #
+
+
+def _default_from_settings() -> str | None:
+    try:
+        data = json.loads(paths.settings_path().read_text() or "{}")
+    except (OSError, json.JSONDecodeError):
+        return None
+    did = (data.get("agents") or {}).get("default")
+    return did if isinstance(did, str) and did else None
+
+
+def _set_settings_default(agent_id: str | None) -> None:
+    def _mut(data: dict) -> dict | None:
+        agents_cfg = dict(data.get("agents") or {})
+        if agent_id:
+            agents_cfg["default"] = agent_id
+        else:
+            agents_cfg.pop("default", None)
+        data["agents"] = agents_cfg
+        return data
+
+    settings_store.update(_mut)
+
+
+def default_agent_id() -> str | None:
+    """解析默认人：settings.agents.default（有效且未归档）→ 可用列表首位
+    （升级前「列表第一即默认」的回退）。显式默认失效时不在落盘层静默换人——
+    调用方若需区分，用 ``default_agent_source``。"""
+    did = _default_from_settings()
+    if did:
+        cfg = _read(did)
+        if cfg is not None and not cfg.archived_at:
+            return did
+    lst = list_agents()
+    return lst[0].id if lst else None
+
+
+def default_agent_source() -> dict:
+    """{"id": …, "source": "explicit"|"first", "configured": str|None}——
+    configured 指向失效默认时前端提示重选（P02-03 不静默换人）。"""
+    did = _default_from_settings()
+    if did:
+        cfg = _read(did)
+        if cfg is not None and not cfg.archived_at:
+            return {"id": did, "source": "explicit", "configured": did}
+    lst = list_agents()
+    return {"id": lst[0].id if lst else None, "source": "first", "configured": did}
+
+
+def set_default_agent(agent_id: str) -> None:
+    cfg = _read(validate_agent_id(agent_id))
+    if cfg is None or cfg.archived_at:
+        raise AgentArchivedError(agent_id)
+    _set_settings_default(agent_id)
+
+
+def clear_default_agent(agent_id: str) -> None:
+    if _default_from_settings() == agent_id:
+        _set_settings_default(None)
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def archive_agent(agent_id: str, *, new_default_id: str | None = None) -> AgentConfig:
+    """归档（可恢复）。守卫：至少保留一个可用角色；若被归档者是默认人，
+    必须同时指定新的可用默认人（P04-05「替换默认人」）。"""
+    cfg = _read(validate_agent_id(agent_id))
+    if cfg is None:
+        raise ValueError(f"agent {agent_id} not found")
+    if cfg.archived_at:
+        return cfg  # 幂等
+    others = [a for a in list_agents() if a.id != agent_id]
+    if not others:
+        raise LastAgentError(agent_id)
+    if default_agent_id() == agent_id:
+        if not new_default_id:
+            raise DefaultAgentUnreplacedError(agent_id)
+        # 替代默认人必须是**另一个**可用角色：自身顶替自身会先把自己设成默认、
+        # 再归档，默认人随后静默滑到列表首位（主审复现）。全部校验先于任何写入。
+        _validate_default_replacement(agent_id, new_default_id)
+        set_default_agent(new_default_id)
+    cfg.archived_at = _now_iso()
+    cfg.revision = int(cfg.revision or 0) + 1
+    _write(cfg)
+    return cfg
+
+
+def restore_agent(agent_id: str) -> AgentConfig:
+    cfg = _read(validate_agent_id(agent_id))
+    if cfg is None:
+        raise ValueError(f"agent {agent_id} not found")
+    if cfg.archived_at:
+        cfg.archived_at = None
+        cfg.revision = int(cfg.revision or 0) + 1
+        _write(cfg)
+    return cfg
+
+
+def _validate_default_replacement(agent_id: str, new_default_id: str) -> None:
+    """归档时的替代默认人校验（P04-05）：不能是被归档者本人，必须存在且未归档。"""
+    if str(new_default_id).strip() == agent_id:
+        raise SelfReplacementError(agent_id)
+    repl = _read(validate_agent_id(new_default_id))
+    if repl is None:
+        raise ValueError(f"replacement default {new_default_id} not found")
+    if repl.archived_at:
+        raise AgentArchivedError(new_default_id)
+
+
+class SelfReplacementError(ValueError):
+    """归档默认人时把自身指定为替代（P04-05 主审复现的绕过）。"""
+
+
+class LastAgentError(ValueError):
+    """最后一个可用角色不允许归档（P04-05）。"""
+
+
+class DefaultAgentUnreplacedError(ValueError):
+    """归档的是默认人且未指定替代（P04-05「替换默认人」）。"""
+
+
+# 复制白名单：只带身份、模型、公共配置（P04-03）。记忆 / 本能 / 学习记录 /
+# 会话 / 团队关系都在 agents/<id>/ 目录或反向索引里，create_agent 只写
+# 配置 JSON，天然不带入。skill_policy 为技能分支的公共技能选择字段，若存在
+# 随身份复制（专属技能不在其中）。
+_CLONE_FIELDS = (
+    "icon", "color", "description", "system_prompt", "provider", "provider_explicit",
+    "model", "thinking_effort", "memory_scope",
+)
+# 未确认复制权限时的只读基线（tools_allow=[] 在本仓库语义是「全部」，
+# 不能用空表表达「未授予」）。
+_CLONE_READONLY_TOOLS = ["read_file", "glob_files", "grep_files", "todo_*"]
+
+
+def clone_agent(
+    src_id: str,
+    *,
+    new_id: str | None = None,
+    name: str | None = None,
+    copy_tools: bool = False,
+    copy_connectors: bool = False,
+    copy_subagent_models: bool = False,
+) -> AgentConfig:
+    src = _read(validate_agent_id(src_id))
+    if src is None:
+        raise ValueError(f"source agent {src_id} not found")
+    data: dict[str, Any] = {k: getattr(src, k) for k in _CLONE_FIELDS}
+    if hasattr(src, "skill_policy"):
+        data["skill_policy"] = getattr(src, "skill_policy")
+    data["name"] = (name or f"{src.name} (copy)").strip() or src.name
+    data["id"] = validate_agent_id(new_id) if new_id else generate_agent_id(src.name)
+    if id_is_taken(data["id"]):
+        raise ValueError(f"agent {data['id']} already exists")
+    data["tools_allow"] = list(src.tools_allow or []) if copy_tools else list(_CLONE_READONLY_TOOLS)
+    # 连接器是 deny-list：未确认复制 = 全部拒绝（显式逐项授权后再放开）。
+    data["connectors_deny"] = (
+        list(src.connectors_deny or [])
+        if copy_connectors
+        else _all_connector_ids()
+    )
+    if copy_subagent_models:
+        data["subagent_models"] = validate_subagent_models(
+            {k: dict(v) for k, v in (src.subagent_models or {}).items()}
+        )
+    return create_agent(data)
+
+
+def _all_connector_ids() -> list[str]:
+    try:
+        from ..connectors.registry import registry
+
+        return [c.id for c in registry().all() if getattr(c, "id", "")]
+    except Exception:
+        return []

@@ -127,6 +127,14 @@ def _validate_skill_paths(paths: list[str], context: dict | None = None) -> list
 
 def _resolve_provider_model(req: CreateSessionRequest) -> tuple[str, str, str | None]:
     agent = _agent_lookup(req.agent_id)
+    # P04-05 / P02-03：显式指定的目标已归档 → 拒绝创建并保留草稿，不静默换成
+    # 默认人。未指明身份时 _first_agent_id 已排除归档角色。
+    if req.agent_id and agent is not None and getattr(agent, "archived_at", None):
+        raise HTTPException(
+            status_code=409,
+            detail={"ok": False, "code": "AGENT_ARCHIVED", "error": "agent is archived",
+                    "agent_id": agent.id},
+        )
     providers = prov_mod.load_providers()
 
     def _enabled(pid: str | None) -> bool:

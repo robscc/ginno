@@ -35,6 +35,7 @@
     "error_channel_readonly": "Channel sessions (WeCom/DingTalk) converse in the IM app; read-only here",
     "remote_accepted": "Remote {peer} accepted the task",
     "remote_state": "Remote state: {state}",
-    "error_text_too_long": "Text too long (max {limit}MB) — message not sent"
+    "error_text_too_long": "Text too long (max {limit}MB) — message not sent",
+    "agent_archived_readonly": "This conversation's agent is archived, so it is read-only. Restore the agent in Settings → Agents to continue."
   }
 }
