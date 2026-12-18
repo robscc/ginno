@@ -148,9 +148,11 @@ def _resolve_agent(agent_id: str | None):
 def _skill_extra_allow(state: dict | None) -> list[str]:
     """Union of `tools:` declared by currently active skills.
 
-    A skill that needs bash/write (e.g. aliyun-bill) can therefore run even
-    when the persona is a read-only analyst — but only after use_skill (or
-    a slash invoke) has put the skill on active_skills this turn.
+    This is a *request*, not a grant: ``tool_allowed`` intersects it with the
+    role's tools_allow (P05-04, 权限取交集). A skill needs bash/write
+    (e.g. aliyun-bill) → its tools bind only after use_skill (or a slash
+    invoke) put it on active_skills this turn **and** the role still allows
+    them; a revoked permission is never restored by activating a skill.
     """
     names = list((state or {}).get("active_skills") or [])
     names += [n for n in (state or {}).get("sticky_skills") or [] if n not in names]

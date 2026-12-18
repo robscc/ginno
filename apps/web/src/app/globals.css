@@ -1063,3 +1063,70 @@ body.ginno-card-dragging * {
   color: #fff;
   border-radius: 2px;
 }
+
+/* ---- 设置 · 智能体目录作用域样式（显示验收 D10–12，2026-12-19） ----
+   只作用于 [data-agents-dir] 与 [data-instincts-page]，
+   不改全局 token：
+   * --faint：全局暗档 #62626e / 亮档 #82828e 在卡片上只有 3.0:1 / 3.8:1，
+     这里提到 4.5:1 以上（暗 5.1 / 亮 5.3，压在 10% 品牌紫淡底上仍 ≥4.7，比 --muted 淡一档）；
+   * 品牌紫：Tailwind 的 violet 是写死的 #8b5cf6（不随主题），作前景 4.3:1、
+     配白字作按钮底 4.2:1。前景改暗档 violet-400 / 亮档 violet-700，实心底统一
+     violet-600（白字 5.7:1，两主题一致）；
+   * 红色文字 / 实底：浅色主题 text-red 3.5~4.0:1、bg-red 配白字 4.0:1，
+     统一 red-600；
+   * 「write」权限标签：原 dark:text-amber-400 走 prefers-color-scheme
+     （本应用主题是 html.light 类），暗色主题下实际落到 amber-700 → 3.6:1。 */
+:is([data-agents-dir], [data-instincts-page]) {
+  --faint: 138 138 150;
+  --ag-brand-fg: #a78bfa;
+  --ag-brand-bg: #7c3aed;
+}
+html.light :is([data-agents-dir], [data-instincts-page]) {
+  --faint: 106 106 118;
+  --ag-brand-fg: #6d28d9;
+}
+:is([data-agents-dir], [data-instincts-page]) .text-violet,
+:is([data-agents-dir], [data-instincts-page]) .hover\:text-violet:hover {
+  color: var(--ag-brand-fg);
+}
+:is([data-agents-dir], [data-instincts-page]) .bg-violet {
+  background-color: var(--ag-brand-bg);
+}
+:is([data-agents-dir], [data-instincts-page]) .text-red {
+  color: #f87171;
+}
+:is([data-agents-dir], [data-instincts-page]) .bg-red {
+  background-color: #dc2626;
+}
+:is([data-agents-dir], [data-instincts-page]) .text-amber-700 {
+  color: #fbbf24;
+}
+html.light :is([data-agents-dir], [data-instincts-page]) .text-red {
+  color: #dc2626;
+}
+html.light :is([data-agents-dir], [data-instincts-page]) .text-amber-700 {
+  color: #92400e;
+}
+:is([data-agents-dir], [data-instincts-page]) .text-green {
+  color: #4ade80;
+}
+html.light :is([data-agents-dir], [data-instincts-page]) .text-green {
+  color: #166534;
+}
+/* 底色徽标（bg-line）上的 text-faint：faint 压在同色系底上只剩 2.5 / 2.9:1，换 muted（≥4.9） */
+:is([data-agents-dir], [data-instincts-page]) .bg-line.text-faint {
+  color: rgb(var(--muted));
+}
+
+/* 表单控件键盘焦点：.field 全局只换边框色且 outline-none；本目录其余控件
+   （页签 / 行 / 按钮）都是 2px 品牌紫 focus 环，select / input 与之对齐。 */
+:is([data-agents-dir], [data-instincts-page]) .field:focus-visible {
+  outline: none;
+  border-color: var(--ag-brand-fg);
+  box-shadow: 0 0 0 2px rgb(var(--accent) / 0.45);
+}
+/* 设置侧栏「诊断 · n 项提醒」徽标：text-yellow 在浅色主题（白底 15% 黄）只有 1.8:1，
+   暗色主题 8.9:1 无需动；浅色档换 yellow-800（5.2:1）。 */
+html.light [data-settings-nav] .text-yellow {
+  color: #854d0e;
+}

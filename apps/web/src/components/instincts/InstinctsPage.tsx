@@ -39,8 +39,18 @@ import { SkillDraftsSection } from "./SkillDraftsSection";
  * 所有请求都打到 /api/agents/{agentId}/instincts。没有「全库」视图。
  */
 
-const CONF_COLOR = (c: number) =>
-  c >= 0.9 ? "text-green" : c >= 0.7 ? "text-violet" : c >= 0.5 ? "text-amber" : "text-faint";
+const CONF_COLOR = (c: number | null) =>
+  c == null ? "text-faint"
+  : c >= 0.9 ? "text-green" : c >= 0.7 ? "text-violet" : c >= 0.5 ? "text-amber" : "text-faint";
+
+/** 人手写且没有分数的规则（P12-03「手写规则不虚构置信度」）：不显示分数，标「手写」；
+ *  生效即注入（不受学习门槛约束），也不会被自动衰减 / 修剪。 */
+const isUnscoredManual = (x: Pick<Instinct, "source" | "confidence">) =>
+  x.source === "manual" && x.confidence == null;
+
+/** 列表排序分数：无分数的手写规则排最前；缺分数的学习条目排最后。 */
+const sortConfidence = (x: Instinct) =>
+  x.confidence != null ? x.confidence : x.source === "manual" ? 1 : 0;
 
 // observer 跳过原因（与 runtime run_observer 的 skipped 值一一对应）；
 // as const 收窄成字面量联合，满足 next-intl 的 key 类型检查。
@@ -65,7 +75,8 @@ export function InstinctsPage({
   const t = useTranslations("instincts");
   const [items, setItems] = useState<Instinct[]>([]);
   const [obs, setObs] = useState<Record<string, unknown>[]>([]);
-  const [status, setStatus] = useState("current");
+  // 缺省显示全部状态：停用（已废弃）的规则留在列表里带状态标识，恢复按钮就在旁边。
+  const [status, setStatus] = useState("");
   const [editing, setEditing] = useState<Instinct | null>(null);
   const [creating, setCreating] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Instinct | null>(null);
@@ -184,23 +195,23 @@ export function InstinctsPage({
     }
   }
 
-  const sorted = items.filter((item) => status === "current" ? item.status !== "pruned" : !status || item.status === status);
+  const sorted = items.filter((item) => !status || item.status === status);
   sorted.sort((a, b) => {
-    const rank = (x: Instinct) => (x.status === "pending" ? 0 : x.status === "active" ? 1 : 2);
-    return rank(a) - rank(b) || b.confidence - a.confidence;
+    const rank = (x: Instinct) => (x.status === "pending" ? 0 : x.status === "active" ? 1 : 2); // 停用 / 已演化排在后面
+    return rank(a) - rank(b) || sortConfidence(b) - sortConfidence(a);
   });
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <header className="mb-4 flex items-center gap-2">
+      <header className="mb-4 flex flex-wrap items-center gap-2">
         <Sparkles className="h-4 w-4 text-violet" aria-hidden />
-        <h1 className="text-base font-semibold">
+        <h1 className="text-[1rem] font-semibold">
           {t("title")}{" "}
           <span className="ml-1 rounded bg-violet/15 px-1 py-px align-middle text-[10px] font-medium text-violet">
             {t("betaBadge")}
           </span>
         </h1>
-        <p className="ml-2 min-w-0 flex-1 truncate text-xs text-faint" data-testid="instincts-owner">
+        <p className="ml-2 min-w-[10rem] flex-1 truncate text-xs text-faint" data-testid="instincts-owner">
           {t("ownerLabel", { id: agentId })}
         </p>
         {onSwitchAgent && (
@@ -218,7 +229,6 @@ export function InstinctsPage({
           onChange={(e) => setStatus(e.target.value)}
           className="rounded-md border border-line bg-card2 px-2 py-1 text-xs"
         >
-          <option value="current">{t("filter.current")}</option>
           <option value="">{t("filter.all")}</option>
           <option value="pending">{t("filter.pending")}</option>
           <option value="active">{t("filter.active")}</option>
@@ -381,8 +391,11 @@ export function InstinctsPage({
             className="rounded-lg border border-line bg-card px-3 py-2.5"
           >
             <div className="flex items-center gap-2">
-              <span className={`text-xs font-semibold ${CONF_COLOR(it.confidence)}`}>
-                {it.confidence.toFixed(1)}
+              <span
+                className={`text-xs font-semibold ${CONF_COLOR(it.confidence)}`}
+                data-testid={isUnscoredManual(it) ? "instincts-rule-manual" : "instincts-rule-score"}
+              >
+                {isUnscoredManual(it) ? t("manualTag") : (it.confidence ?? 0).toFixed(1)}
               </span>
               <span
                 className={`rounded px-1 py-px text-[10px] ${
@@ -422,21 +435,55 @@ export function InstinctsPage({
                 >
                   {t("edit")}
                 </button>
-                <button
-                  onClick={() => it.status === "pruned" ? setConfirmDelete(it) : void remove(it, false)}
-                  disabled={deleting}
-                  title={t(it.status === "pruned" ? "deletePermanently" : "delete")}
-                  aria-label={t(it.status === "pruned" ? "deletePermanently" : "delete")}
-                  className="rounded p-1 text-faint hover:bg-red/10 hover:text-red disabled:opacity-50"
-                >
-                  <Trash2 className="h-3 w-3" aria-hidden />
-                </button>
+                {it.status === "pruned" ? (
+                  <>
+                    {/* 停用 = 软删至已废弃（可恢复）：停用后不注入，恢复即回到生效。 */}
+                    <button
+                      onClick={async () => {
+                        await updateInstinct(agentId, it.id, {
+                          id: it.id, trigger: it.trigger, behavior: it.behavior,
+                          confidence: it.confidence, domain: it.domain, scope: it.scope,
+                          project_slug: it.project_slug, source: it.source,
+                          status: "active", evidence: it.evidence,
+                        });
+                        pushNotice("success", t("restored"));
+                        void reload();
+                      }}
+                      data-testid="instincts-rule-restore"
+                      title={t("restore")}
+                      aria-label={t("restore")}
+                      className="rounded bg-green/15 px-1.5 py-0.5 text-[11px] text-green hover:bg-green/25"
+                    >
+                      {t("restore")}
+                    </button>
+                    <button
+                      onClick={() => setConfirmDelete(it)}
+                      disabled={deleting}
+                      title={t("deletePermanently")}
+                      aria-label={t("deletePermanently")}
+                      className="rounded p-1 text-faint hover:bg-red/10 hover:text-red disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => void remove(it, false)}
+                    disabled={deleting}
+                    data-testid="instincts-rule-disable"
+                    title={t("delete")}
+                    aria-label={t("delete")}
+                    className="rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-amber/10 hover:text-amber disabled:opacity-50"
+                  >
+                    {t("delete")}
+                  </button>
+                )}
               </span>
             </div>
             <div className="mt-1 text-[13px] leading-snug">
               <span className="text-muted">{t("field.trigger") + "："}</span>
               {it.trigger}
-              {(it.evidence?.observed ?? 0) >= 8 && it.confidence >= 0.8 && it.status === "active" && (
+              {(it.evidence?.observed ?? 0) >= 8 && (it.confidence ?? 0) >= 0.8 && it.status === "active" && (
                 <span className="ml-1.5 rounded bg-violet/15 px-1 py-px align-middle text-[10px] text-violet">
                   {t("promoteBadge")}
                 </span>
@@ -591,8 +638,11 @@ function Editor({
   const [id, setId] = useState(base?.id ?? "");
   const [trigger, setTrigger] = useState(base?.trigger ?? "");
   const [behavior, setBehavior] = useState(base?.behavior ?? "");
-  const [confidence, setConfidence] = useState(base?.confidence ?? 0.7);
+  // 手写规则默认不给分数（null）；学习条目 / 已有分数的规则才显示并回传分数。
+  const [confidence, setConfidence] = useState<number | null>(base?.confidence ?? null);
   const [status, setStatus] = useState<string>(base?.status ?? "pending");
+  // 作用域随规则保留：编辑全局规则不得悄悄变成项目规则（否则别的项目不再触发）。
+  const [scope, setScope] = useState<"project" | "global">(base?.scope ?? "project");
   const [slug, setSlug] = useState(base?.project_slug ?? "default");
   const [err, setErr] = useState("");
 
@@ -606,9 +656,9 @@ function Editor({
       trigger: trigger.trim(),
       behavior: behavior.trim(),
       confidence,
-      domain: "tool-usage",
-      scope: "project" as const,
-      project_slug: slug.trim() || "default",
+      domain: base?.domain ?? "tool-usage",
+      scope,
+      project_slug: scope === "global" ? "" : slug.trim() || "default",
       source: base?.source ?? "manual",
       status,
       evidence: base?.evidence ?? null,
@@ -660,18 +710,24 @@ function Editor({
                 className="w-full rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[12px] disabled:opacity-50"
               />
             </div>
-            <div className="w-24">
-              <label className="mb-1 block text-faint">{t("field.confidence")}</label>
-              <input
-                type="number"
-                step="0.1"
-                min="0.3"
-                max="0.9"
-                value={confidence}
-                onChange={(e) => setConfidence(Number(e.target.value))}
-                className="w-full rounded-md border border-line bg-panel px-2 py-1.5"
-              />
-            </div>
+            {confidence != null ? (
+              <div className="w-24">
+                <label className="mb-1 block text-faint">{t("field.confidence")}</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="1"
+                  value={confidence}
+                  onChange={(e) => setConfidence(Number(e.target.value))}
+                  className="w-full rounded-md border border-line bg-panel px-2 py-1.5"
+                />
+              </div>
+            ) : (
+              <div className="flex w-44 items-end pb-1 text-[10px] leading-snug text-faint" data-testid="instincts-editor-no-score">
+                {t("editor.noScore")}
+              </div>
+            )}
             <div className="w-28">
               <label className="mb-1 block text-faint">{t("field.status")}</label>
               <select
@@ -685,6 +741,19 @@ function Editor({
               </select>
             </div>
             {!base && (
+              <div className="w-28">
+                <label className="mb-1 block text-faint">{t("field.scopeLabel")}</label>
+                <select
+                  value={scope}
+                  onChange={(e) => setScope(e.target.value as "project" | "global")}
+                  className="w-full rounded-md border border-line bg-panel px-2 py-1.5"
+                >
+                  <option value="project">{t("scope.project")}</option>
+                  <option value="global">{t("scope.global")}</option>
+                </select>
+              </div>
+            )}
+            {scope === "project" && (
               <div className="w-28">
                 <label className="mb-1 block text-faint">{t("field.project")}</label>
                 <input

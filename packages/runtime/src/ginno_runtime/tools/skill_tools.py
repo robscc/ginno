@@ -196,11 +196,19 @@ def build_skill_tools(
             from .. import server_shared
             from ..skills.policy import declared_tool_gaps, unmet_tools
 
+            from ..graph_prompts import tool_allowed
+
             sess = server_shared._SESSIONS.get(session_id or "") if session_id else None
-            names = list((sess or {}).get("all_tool_names") or [])
+            agent = _agent()
+            # 会话绑定清单是 persona 过滤**之前**的全量 built 工具（角色过滤在每次
+            # 请求 / 执行时才跑），所以必须再过一遍角色白名单，否则角色已撤销的
+            # 工具（如 write_file）会被误判为「无缺口」。
+            names = [
+                n for n in ((sess or {}).get("all_tool_names") or [])
+                if tool_allowed(agent, n)
+            ]
             if names:
                 return unmet_tools(skill, names) or []
-            agent = _agent()
             return declared_tool_gaps(skill, list(getattr(agent, "tools_allow", None) or []))
         except Exception:  # noqa: BLE001 — 缺口提示失败不影响技能加载
             return []

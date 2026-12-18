@@ -360,8 +360,8 @@ def _parse_rule(path: Path) -> dict[str, Any] | None:
         "id": str(doc.get("id") or path.stem),
         "trigger": str(doc.get("trigger") or ""),
         "behavior": str(doc.get("behavior") or ""),
-        "confidence": float(doc.get("confidence") or 0) if isinstance(
-            doc.get("confidence"), (int, float)) else 0.0,
+        "confidence": float(doc["confidence"]) if isinstance(
+            doc.get("confidence"), (int, float)) else None,  # 旧条目没写分数就不编 0.0
         "domain": str(doc.get("domain") or "tool-usage"),
         "scope": str(doc.get("scope") or "project"),
         "project_slug": str(doc.get("project_slug") or ""),
@@ -383,7 +383,7 @@ def _public_item(ref: str, path: Path, location: str, claim: dict[str, Any] | No
         "id": parsed["id"] if parsed else path.stem,
         "trigger": parsed["trigger"] if parsed else "",
         "behavior": parsed["behavior"] if parsed else "",
-        "confidence": parsed["confidence"] if parsed else 0.0,
+        "confidence": parsed["confidence"] if parsed else None,
         "domain": parsed["domain"] if parsed else "",
         "scope": parsed["scope"] if parsed else "",
         "project_slug": parsed["project_slug"] if parsed else "",
@@ -517,7 +517,8 @@ def claim_rules(refs: list[str], agent_id: str) -> dict[str, Any]:
                 "permission-deny", "user-correction", "retry-recover", "manual") else "manual"
             save_instinct(Instinct(
                 id=iid, agent_id=aid, trigger=it["trigger"], behavior=it["behavior"],
-                confidence=min(max(float(it["confidence"] or 0.0), 0.0), 1.0),
+                confidence=(min(max(float(it["confidence"]), 0.0), 1.0)
+                            if isinstance(it.get("confidence"), (int, float)) else None),
                 domain=domain, scope=scope, project_slug=slug,
                 source=source, status="pending",
                 evidence={"observed": 0, "applied": 0, "uncorrected": 0, "corrected": 0,

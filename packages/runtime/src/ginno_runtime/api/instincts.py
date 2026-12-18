@@ -84,7 +84,8 @@ class InstinctBody(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     trigger: str = Field(min_length=1)
     behavior: str = Field(min_length=1)
-    confidence: float = 0.5
+    # 省略 = 不给分数（手写规则默认如此，不虚构 0.5）；给了分数就按分数走学习门槛。
+    confidence: float | None = None
     domain: str = "tool-usage"
     scope: str = "project"
     project_slug: str = ""
@@ -140,7 +141,7 @@ def _validate(body: InstinctBody) -> None:
     if body.scope == "project" and not body.project_slug:
         raise _err(422, "INSTINCT_PROJECT_REQUIRED", "project scope requires project_slug",
                    field="project_slug")
-    if not 0.0 <= body.confidence <= 1.0:
+    if body.confidence is not None and not 0.0 <= body.confidence <= 1.0:
         raise _err(422, "INSTINCT_BAD_CONFIDENCE", "confidence out of range", field="confidence")
     if body.status not in ("pending", "active", "pruned"):
         raise _err(422, "INSTINCT_BAD_STATUS", "status must be pending|active|pruned",
@@ -238,11 +239,13 @@ def api_observer_state(agent_id: str | None = None) -> dict[str, Any]:
 
 
 async def api_analyze(agent_id: str | None = None) -> dict[str, Any]:
-    """立即分析（管理页按钮）：模板路径 + observer 强制跑（跳过节流）。只分析本人分区。"""
+    """立即分析（管理页按钮）：模板路径 + observer 强制跑（跳过节流）。只分析本人分区。
+
+    归档角色与其它写入口一致：409 AGENT_ARCHIVED（归档后学习 / 自动写入为 0）。"""
     from ..instincts import maybe_analyze
     from ..instincts.observer import run_observer
 
-    aid = _owner(agent_id)
+    aid = _writable(_owner(agent_id))
     maybe_analyze(aid)
     return await run_observer(aid, force=True)
 

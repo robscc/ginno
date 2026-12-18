@@ -23,7 +23,8 @@ export interface Instinct {
   agent_id?: string;
   trigger: string;
   behavior: string;
-  confidence: number;
+  /** null = 没有分数（人手写且未给置信度的规则；不虚构分数，也不受学习门槛约束）。 */
+  confidence: number | null;
   domain: string;
   scope: "project" | "global";
   project_slug: string;
@@ -41,7 +42,8 @@ export interface InstinctBody {
   id: string;
   trigger: string;
   behavior: string;
-  confidence: number;
+  /** 省略 / null = 不给分数（手写规则）。 */
+  confidence?: number | null;
   domain: string;
   scope: "project" | "global";
   project_slug: string;
@@ -123,7 +125,7 @@ export interface LegacyRule {
   id: string;
   trigger: string;
   behavior: string;
-  confidence: number;
+  confidence: number | null;
   domain: string;
   scope: string;
   project_slug: string;

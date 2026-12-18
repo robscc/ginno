@@ -37,20 +37,19 @@
     "loadFail": "加载失败（sidecar 未起？）",
     "empty": "暂无条目——同类操作被拒 3 次、或累计 3 次用户纠偏后，自动生成待确认规则",
     "edit": "编辑",
-    "delete": "移至已废弃",
+    "delete": "停用",
     "filter": {
-      "all": "全部状态",
+      "all": "全部状态（含已停用）",
       "pending": "待确认",
       "active": "生效中",
-      "pruned": "已废弃",
-      "label": "规则状态",
-      "current": "未废弃"
+      "pruned": "已停用",
+      "label": "规则状态"
     },
     "status": {
       "pending": "待确认",
       "active": "生效",
       "evolved": "已演化",
-      "pruned": "已废弃",
+      "pruned": "已停用",
       "conflict": "冲突"
     },
     "scope": {
@@ -63,7 +62,9 @@
       "confidence": "置信度",
       "status": "状态",
       "project": "项目",
-      "observed": "观察"
+      "observed": "观察",
+      "scope": "作用域",
+      "scopeLabel": "作用域"
     },
     "obs": {
       "title": "观察事件流（只读，已脱敏）",
@@ -80,7 +81,8 @@
       "triggerPh": "例：用户要求清理缓存目录或执行删除类命令时",
       "behaviorPh": "例：先列出将删除的文件并请用户确认，再执行；不要直接 rm",
       "cancel": "取消",
-      "save": "保存"
+      "save": "保存",
+      "noScore": "手写规则不设置信度：生效即注入，不会被自动衰减或修剪。"
     },
     "adopt": "采纳",
     "conflict": {
@@ -109,7 +111,7 @@
     "analyzeError": "分析失败。{error}",
     "deletePermanently": "彻底删除",
     "confirmDelete": "彻底删除「{trigger}」这条规则？删除后无法恢复。",
-    "pruned": "规则已移至「已废弃」。",
+    "pruned": "规则已停用：不再注入，可在列表里随时恢复。",
     "deleted": "规则已删除。",
     "deleteFailed": "规则删除失败，请重试。",
     "ownerLabel": "管理对象：{id}",
@@ -121,7 +123,11 @@
     "pick": {
       "title": "选择智能体",
       "description": "本能不能按智能体隔离：规则只属于沉淀它的那个智能体。先选择要管理的智能体。",
-      "empty": "还没有智能体——先在设置里创建一个。"
+      "empty": "还没有智能体——先在设置里创建一个。",
+      "teamTitle": "选择团队成员",
+      "teamDescription": "团队没有公共本能：规则只属于某个成员。先选择要管理的成员，进入其个人本能页。",
+      "teamEmpty": "团队还没有成员——先添加成员，再管理其本能。",
+      "teamGroup": "团队：{name}"
     },
     "panel": {
       "policyTitle": "本能策略",
@@ -184,6 +190,9 @@
       "rejected": "已驳回：「{s}」不会启用。",
       "fail": "审核失败",
       "loadFail": "技能草稿加载失败。"
-    }
+    },
+    "manualTag": "手写",
+    "restore": "恢复",
+    "restored": "规则已恢复生效。"
   }
 }

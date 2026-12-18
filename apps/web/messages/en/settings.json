@@ -346,7 +346,7 @@
         "shadowed": "Shadowed by a higher-priority source"
       },
       "gaps": "Tool dependency gap: {tools}. Not granted automatically.",
-      "toolsHint": "Adjust the agent's tool allowlist or the session's context manager.",
+      "toolsHint": "Adjust this agent's tool allowlist; turning a skill on never grants tools.",
       "source": {
         "builtin": "Built-in",
         "global": "Public library",

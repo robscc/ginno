@@ -53,11 +53,11 @@ function refOf(item: AgentSkillItem): SkillRef {
 function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "ok" | "off" | "warn" }) {
   const cls =
     tone === "ok"
-      ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+      ? "border-emerald-500/40 text-emerald-700 night:text-emerald-300"
       : tone === "off"
         ? "border-line2 text-muted"
         : tone === "warn"
-          ? "border-amber-500/50 text-amber-800 dark:text-amber-200"
+          ? "border-amber-500/50 text-amber-800 night:text-amber-200"
           : "border-line2 text-txt";
   return (
     <span className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] leading-4 ${cls}`}>
@@ -339,7 +339,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             </p>
             {item.gaps.length > 0 && item.status !== "hidden" && (
               <p role="note" data-testid={`agent-skills-gap-${item.name}`}
-                className="mt-1 rounded-md border border-amber-500/50 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200">
+                className="mt-1 rounded-md border border-amber-500/50 px-2 py-1 text-[11px] text-amber-800 night:text-amber-200">
                 {t("gaps", { tools: item.gaps.join(", ") })} <span className="text-muted">{t("toolsHint")}</span>
               </p>
             )}
@@ -413,7 +413,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             </button>
             {dirty && <span className="text-xs text-muted">{t("unsaved")}</span>}
             {msg && (
-              <span role={msg.ok ? "status" : "alert"} className={`text-xs ${msg.ok ? "text-txt" : "text-red-600 dark:text-red-300"}`}>{msg.text}</span>
+              <span role={msg.ok ? "status" : "alert"} className={`text-xs ${msg.ok ? "text-txt" : "text-red-600 night:text-red-300"}`}>{msg.text}</span>
             )}
             {hiddenCount > 0 && <span className="ml-auto text-xs text-muted">{t("hiddenCount", { n: hiddenCount })}</span>}
           </div>
@@ -456,7 +456,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
           {/* 需要重绑 */}
           {view.stale_refs.length > 0 && (
             <section aria-labelledby={secStale} data-testid="agent-skills-stale" className="mt-5 rounded-lg border border-amber-500/50 p-3">
-              <h4 id={secStale} className="text-sm font-medium text-amber-800 dark:text-amber-200">{t("stale.title")}</h4>
+              <h4 id={secStale} className="text-sm font-medium text-amber-800 night:text-amber-200">{t("stale.title")}</h4>
               <p className="text-[11px] text-muted">{t("stale.hint")}</p>
               <ul className="mt-2 space-y-2">
                 {view.stale_refs.map((s, idx) => {
@@ -520,12 +520,12 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
                       onClick={() => void openPublish(s.name)}
                       className="min-h-8 rounded-md border border-line2 px-2 text-xs text-txt hover:bg-card2">{t("publish.action")}</button>
                     <button type="button" onClick={() => setDeleteName(s.name)} aria-label={`${t("exclusive.delete")} ${s.name}`}
-                      className="min-h-8 rounded-md border border-line2 px-2 text-xs text-red-600 hover:bg-card2 dark:text-red-300">{t("exclusive.delete")}</button>
+                      className="min-h-8 rounded-md border border-line2 px-2 text-xs text-red-600 hover:bg-card2 night:text-red-300">{t("exclusive.delete")}</button>
                   </li>
                 ))}
               </ul>
             )}
-            {exMsg && <p role={exMsg.ok ? "status" : "alert"} className={`mt-2 text-xs ${exMsg.ok ? "text-txt" : "text-red-600 dark:text-red-300"}`}>{exMsg.text}</p>}
+            {exMsg && <p role={exMsg.ok ? "status" : "alert"} className={`mt-2 text-xs ${exMsg.ok ? "text-txt" : "text-red-600 night:text-red-300"}`}>{exMsg.text}</p>}
 
             {exShowForm && (
               <form className="mt-3 space-y-2 rounded-lg border border-line p-3" data-testid="agent-skills-exclusive-form"
@@ -543,7 +543,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
                     data-testid="agent-skills-exclusive-body" spellCheck={false}
                     className="mt-1 w-full rounded-md border border-line2 bg-card px-2 py-1 font-mono text-xs text-txt" />
                 </label>
-                {exMsg && !exMsg.ok && <p role="alert" className="text-xs text-red-600 dark:text-red-300">{exMsg.text}</p>}
+                {exMsg && !exMsg.ok && <p role="alert" className="text-xs text-red-600 night:text-red-300">{exMsg.text}</p>}
                 <div className="flex flex-wrap gap-2">
                   <button type="submit" disabled={exBusy || !(exEditing ?? exName).trim() || !exBody.trim()}
                     data-testid="agent-skills-exclusive-save"
@@ -585,7 +585,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             {publish.busy && !publish.preview ? (
               <p className="mt-2 text-xs text-muted" aria-busy="true">{t("status.loading")}</p>
             ) : !publish.preview ? (
-              <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-300">{t("publish.failed", { error: publish.error ?? "" })}</p>
+              <p role="alert" className="mt-2 text-xs text-red-600 night:text-red-300">{t("publish.failed", { error: publish.error ?? "" })}</p>
             ) : (
               <div className="mt-3 space-y-3 text-xs text-txt">
                 <dl className="grid gap-2 sm:grid-cols-2">
@@ -603,12 +603,12 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
                 </dl>
 
                 {publish.preview.conflict && (
-                  <p role="alert" data-testid="agent-skills-publish-conflict" className="rounded-md border border-amber-500/50 px-2 py-1 text-amber-800 dark:text-amber-200">
+                  <p role="alert" data-testid="agent-skills-publish-conflict" className="rounded-md border border-amber-500/50 px-2 py-1 text-amber-800 night:text-amber-200">
                     {t("publish.conflict")} <span className="font-mono">{publish.preview.conflict.name}</span>
                   </p>
                 )}
                 {publish.preview.sensitive.length > 0 ? (
-                  <div role="note" data-testid="agent-skills-publish-sensitive" className="rounded-md border border-red-500/40 px-2 py-1 text-red-700 dark:text-red-300">
+                  <div role="note" data-testid="agent-skills-publish-sensitive" className="rounded-md border border-red-500/40 px-2 py-1 text-red-700 night:text-red-300">
                     <p className="font-medium">{t("publish.sensitive")}</p>
                     <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto font-mono text-[11px]">
                       {publish.preview.sensitive.map((f, i) => (
@@ -630,10 +630,10 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
                   </label>
                 )}
                 {publish.error === "conflict" && (
-                  <p role="alert" data-testid="agent-skills-publish-error" className="text-red-600 dark:text-red-300">{t("publish.conflictError")}</p>
+                  <p role="alert" data-testid="agent-skills-publish-error" className="text-red-600 night:text-red-300">{t("publish.conflictError")}</p>
                 )}
                 {publish.error && publish.error !== "conflict" && (
-                  <p role="alert" className="text-red-600 dark:text-red-300">{t("publish.failed", { error: publish.error })}</p>
+                  <p role="alert" className="text-red-600 night:text-red-300">{t("publish.failed", { error: publish.error })}</p>
                 )}
               </div>
             )}

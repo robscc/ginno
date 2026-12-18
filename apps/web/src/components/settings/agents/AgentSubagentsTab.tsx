@@ -44,13 +44,11 @@ export function SubagentsTab({
   const g = useGinno();
   const [preview, setPreview] = useState<AgentSubagentModels | null>(null);
   const [loadErr, setLoadErr] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   // 类型表 + 解析预览（无父会话上下文：跟随父会话只做提示）。
   useEffect(() => {
     let alive = true;
-    setLoading(true);
     setLoadErr(false);
     api
       .getAgentSubagentModels(agent.id)
@@ -70,9 +68,6 @@ export function SubagentsTab({
         if (!alive) return;
         setLoadErr(true);
         onState({ types: null, draft: {} });
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
       });
     return () => {
       alive = false;
@@ -117,7 +112,10 @@ export function SubagentsTab({
     }
   };
 
-  if (loading && !preview && !loadErr) {
+  // 首帧（挂载后、effect 置 loading 之前）preview 还是 null 且 loadErr 为 false：若按
+  // loading 判断会先渲染一帧「加载失败」告警再换成骨架（P14-04 显示矩阵实测：告警节点
+  // 挂载 1ms 后被卸载重建）。没有预览且没有出错 = 加载中，与 loading 标志无关。
+  if (!preview && !loadErr) {
     return (
       <div className="flex flex-col gap-2" role="status" aria-live="polite">
         <div className="h-4 w-40 animate-pulse rounded bg-card2" />
@@ -151,6 +149,9 @@ export function SubagentsTab({
         {preview.rows.map((r) => {
           const v = state.draft[r.type] ?? "";
           const saved = !!agent.subagent_models?.[r.type];
+          const rowError = feedback && !feedback.ok && feedback.text.includes(`subagent_models['${r.type}']`)
+            ? feedback.text : null;
+          const errorId = `subagent-binding-${r.type}-error`;
           const dirtyRow = v !== encodeSubBinding(agent.subagent_models?.[r.type]);
           return (
             <li key={r.type} className="rounded-lg border border-line px-3 py-2" data-subagent-type={r.type}>
@@ -163,8 +164,13 @@ export function SubagentsTab({
                   {td("toolScope")}: {r.tools_allow.length ? r.tools_allow.join(", ") : td("unlimited")}
                 </span>
               </div>
+              {rowError && (
+                <p id={errorId} role="alert" className="mt-1 break-words text-xs text-red">
+                  {rowError}
+                </p>
+              )}
               {r.invalid_reason && (
-                <p className="mt-1 text-xs text-amber-600" role="status">
+                <p className="mt-1 text-xs text-amber-700" role="status">
                   {td("invalidReason", { reason: r.invalid_reason, fallback: sourceLabel(r) })}
                 </p>
               )}
@@ -173,6 +179,8 @@ export function SubagentsTab({
                   <span>{r.type_model ? td("typeDefault", { model: r.type_model }) : td("noTypeDefault")}</span>
                   <select
                     aria-label={`${r.type} ${td("pick")}`}
+                    aria-invalid={rowError ? true : undefined}
+                    aria-describedby={rowError ? errorId : undefined}
                     disabled={readOnly}
                     value={v}
                     onChange={(e) => setRow(r.type, e.target.value)}

@@ -29,7 +29,7 @@ from typing import Any
 import yaml
 
 from .. import paths
-from .types import Instinct
+from .types import Instinct, meets_confidence
 
 _STATUS_DIRS = ("active", "pending", "pruned", "evolved", "conflict")
 
@@ -132,16 +132,20 @@ def save_instinct(inst: Instinct) -> Instinct:
             inst.revision = inst.revision if inst.revision > 1 else new_revision()
         target_dir = instincts_dir_for(aid, inst.status)
         target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{inst.id}.yaml"
+        tmp = target.with_suffix(".yaml.tmp")
+        tmp.write_text(_dump(inst), encoding="utf-8")
+        # 先落新状态目录、再删旧目录：list_instincts / get_instincts 不持锁，软删
+        # （active → pruned）若先删后写，并发读者会看到条目瞬时「不存在」（2026-12-19
+        # P12-03 打包实测：UI 停用后轮询列表短暂为空）。两份并存的一瞬按 _STATUS_DIRS
+        # 顺序取到旧状态，仍优于凭空消失。
+        tmp.replace(target)
         for st in _STATUS_DIRS:
             if st == inst.status:
                 continue
             old_file = instincts_dir_for(aid, st) / f"{inst.id}.yaml"
             if old_file.exists():
                 old_file.unlink()
-        target = target_dir / f"{inst.id}.yaml"
-        tmp = target.with_suffix(".yaml.tmp")
-        tmp.write_text(_dump(inst), encoding="utf-8")
-        tmp.replace(target)
     return inst
 
 
@@ -208,11 +212,18 @@ def list_instincts(
                 continue
             if domain and inst.domain != domain:
                 continue
-            if min_confidence is not None and inst.confidence < min_confidence:
+            if not meets_confidence(inst, min_confidence):
                 continue
             out.append(inst)
-    out.sort(key=lambda i: (-i.confidence, i.id))
+    out.sort(key=lambda i: (-_sort_confidence(i), i.id))
     return out
+
+
+def _sort_confidence(inst: Instinct) -> float:
+    """列表排序分数：无分数的人工规则排最前（人的明确要求，不参与分数排序）。"""
+    if inst.confidence is not None:
+        return inst.confidence
+    return 1.0 if inst.source == "manual" else 0.0
 
 
 def iter_agent_ids_with_instincts() -> list[str]:

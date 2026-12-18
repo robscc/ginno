@@ -61,6 +61,17 @@ def agent_tool_gaps(skill, agent: AgentConfig | None) -> list[str]:
     return gaps
 
 
+def _declared_project_sources(agent: AgentConfig, project_slug: str | None) -> tuple[str, ...]:
+    """设置页没有项目上下文（``project_slug`` 为空）时，仍按绑定**自报**的项目来源
+    核对 ``project`` 作用域的引用：来源目录在 → 绑定有效；目录没了 → 才是真实
+    失效。给了 ``project_slug`` 则只认该上下文（别的项目的来源算缺失，与运行时
+    一致）。这样设置页不会因为「没带项目上下文」把好的项目技能误报成失效。"""
+    if project_slug:
+        return ()
+    refs = normalize_skill_policy(getattr(agent, "skill_policy", None)).get("refs") or []
+    return tuple(sorted({str(r.get("source_id") or "") for r in refs if r.get("scope") == "project"}))
+
+
 def _item(entry, policy: EffectiveSkillPolicy, agent: AgentConfig | None) -> dict[str, Any]:
     skill = entry.skill
     visible = policy.visible().get(skill.name)
@@ -104,7 +115,7 @@ def agent_skills_view(agent_id: str, *, project_slug: str | None = None) -> dict
     if agent is None:
         raise HTTPException(status_code=404, detail={"ok": False, "error": "unknown agent"})
     scope = SkillScope(agent_id=agent.id, project_slug=project_slug or None)
-    loader = SkillLoader(scope=scope)
+    loader = SkillLoader(scope=scope, extra_project_sources=_declared_project_sources(agent, project_slug))
     # 只给可见项读正文（摘要）；被关闭的技能正文不打开，摘要为空。
     entries = loader.entries(include_body=True)
     policy = resolve_effective_policy(entries, scope, agent_policy=agent.skill_policy)

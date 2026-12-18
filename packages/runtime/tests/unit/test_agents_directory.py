@@ -179,9 +179,14 @@ def test_archive_blocks_on_dependencies_then_restores(client, monkeypatch):
     from ginno_runtime import schedule_store
 
     task_id = schedule_store.new_task_id()
-    schedule_store.upsert_task({"id": task_id, "name": "t", "agent_id": "research", "enabled": True})
+    # 真实落盘形状：角色在 target.agent_id（scheduler 同源读取），顶层没有 agent_id
+    schedule_store.upsert_task({
+        "id": task_id, "name": "t", "enabled": True,
+        "target": {"type": "prompt", "project_slug": "default", "agent_id": "research", "prompt": "x"},
+    })
     imp = client.get("/api/agents/research/impact").json()
     assert [b["kind"] for b in imp["blocks"]] == ["schedule"]  # 工作流引用只列不阻塞
+    assert [s["id"] for s in imp["schedules"]] == [task_id]
     assert imp["is_default"] is False
     r = client.post("/api/agents/research/archive", json={})
     assert r.status_code == 409 and r.json()["code"] == "AGENT_ARCHIVE_BLOCKED"
@@ -297,6 +302,92 @@ def test_p14_invalid_override_falls_back_with_reason(isolated_home, monkeypatch)
     assert r2.source == "parent" and r2.reason == "provider_no_default_model:p2"
     # 原绑定保留在配置里，不被清空
     assert registry.get_agent("dev").subagent_models["researcher"] == {"provider": "p2", "model": "M3"}
+
+
+def test_p14_ghost_provider_override_rejected_without_partial_write(client, isolated_home, monkeypatch):
+    """P14-04：显式覆盖指向幽灵供应商必须保存失败且零写入；已存失效值照常
+    展示、未改字段（整表原样回传 / 省略字段 / 复制）不受牵连。"""
+    _providers(monkeypatch)
+    _seed_type(isolated_home, model="p1/M2")
+    registry.ensure_seeded()
+    path = registry._agent_path("dev")
+    raw0 = path.read_bytes()
+    before = registry.get_agent("dev").to_dict()
+
+    # 新引入幽灵供应商 → 400；同一请求里的 name 也不落盘，文件逐字节不变
+    r = client.put("/api/agents/dev", json={
+        "name": "Dev Broken",
+        "subagent_models": {"researcher": {"provider": "ghost", "model": "M9"}},
+    })
+    # 与「未知类型」同一失败契约：{ok:false, error}（前端据此把原因显示为保存反馈）
+    assert r.status_code == 200 and r.json()["ok"] is False, (r.status_code, r.text)
+    assert "unknown provider" in r.text and "ghost" in r.text, r.text
+    assert path.read_bytes() == raw0
+    assert registry.get_agent("dev").to_dict() == before
+
+    # 一条合法 + 一条幽灵：合法那条也不落盘（不部分写入）
+    r = client.put("/api/agents/dev", json={"subagent_models": {
+        "researcher": {"provider": "p2", "model": "M3"},
+        "reviewer": {"provider": "ghost", "model": ""},
+    }})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert path.read_bytes() == raw0
+
+    # 新建角色同样拒绝
+    r = client.post("/api/agents", json={
+        "name": "Ghost User", "subagent_models": {"researcher": {"provider": "ghost", "model": "M9"}},
+    })
+    assert r.status_code == 422 and not registry.get_agent("ghost-user"), r.text
+
+    # 供应商随后被删 → 已存值保留并按失效展示
+    assert registry.update_agent(
+        "dev", {"subagent_models": {"researcher": {"provider": "p2", "model": "M3"}}}
+    ).subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}
+    full = prov_mod.load_providers()
+    monkeypatch.setattr(prov_mod, "load_providers", lambda: {k: v for k, v in full.items() if k != "p2"})
+    monkeypatch.setattr(prov_mod, "get_config", lambda pid, *a, **k: full.get(pid) if pid != "p2" else None)
+    cfg = registry.get_agent("dev")
+    assert cfg.subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}  # 读路径不清洗
+    row = next(x for x in client.get(
+        "/api/agents/dev/subagent-models", params={"parent_provider": "p1", "parent_model": "M1"},
+    ).json()["rows"] if x["type"] == "researcher")
+    assert row["override"] == {"provider": "p2", "model": "M3"}
+    assert row["invalid_reason"] and row["effective"] == {"provider": "p1", "model": "M2", "source": "type"}
+    res = _resolve(monkeypatch, "dev", ("p1", "M1"))
+    assert (res.provider, res.model, res.source) == ("p1", "M2", "type") and res.reason
+
+    # 省略字段（只改名）→ 放行
+    assert registry.update_agent("dev", {"name": "Dev Renamed"}).name == "Dev Renamed"
+    # UI 整表回传：已存失效值原样带回 → 放行；改名字段一并保存
+    assert registry.update_agent("dev", {
+        "name": "Dev Renamed 2",
+        "subagent_models": {"researcher": {"provider": "p2", "model": "M3"}},
+    }).name == "Dev Renamed 2"
+    # 复制角色勾选绑定：源角色的已存失效值原样复制，不被卡死
+    copy = registry.clone_agent("dev", copy_subagent_models=True)
+    assert copy.subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}
+    # 把那一行改成另一个幽灵 / 改模型 → 拒绝；恢复继承（移除）→ 放行
+    with pytest.raises(ValueError, match="unknown provider"):
+        registry.update_agent("dev", {"subagent_models": {"researcher": {"provider": "ghost2", "model": "M3"}}})
+    with pytest.raises(ValueError, match="unknown provider"):
+        registry.update_agent("dev", {"subagent_models": {"researcher": {"provider": "p2", "model": "M4"}}})
+    assert registry.get_agent("dev").name == "Dev Renamed 2"
+    assert registry.update_agent("dev", {"subagent_models": {}}).subagent_models == {}
+
+    # 已存失效值由「先存后删供应商」产生：直接落盘还原（等价于供应商被删后的磁盘状态）
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    on_disk["subagent_models"] = {"researcher": {"provider": "p2", "model": "M3"}}
+    path.write_text(json.dumps(on_disk, ensure_ascii=False), encoding="utf-8")
+
+    # 供应商目录读失败：拒绝而非当作全部合法
+    monkeypatch.setattr(prov_mod, "load_providers", _boom_registry)
+    with pytest.raises(ValueError, match="provider registry unavailable"):
+        registry.update_agent("dev", {"subagent_models": {"researcher": {"provider": "p1", "model": "M1"}}})
+    assert registry.get_agent("dev").subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}
+
+
+def _boom_registry():
+    raise RuntimeError("providers down")
 
 
 def test_p14_spawn_uses_same_resolver(isolated_home, monkeypatch):
@@ -489,6 +580,55 @@ def test_team_add_member_and_schedule_refuse_archived_agent(client, monkeypatch)
     })
     res = asyncio_run(scheduler._run_prompt_target(schedule_store.get_task(task_id), {"run_id": "r-x"}))
     assert res["ok"] is False and res.get("code") == "AGENT_ARCHIVED"
+
+
+@pytest.mark.api
+def test_impact_running_session_comes_from_live_registry(client):
+    """P04-05：在途会话阻塞归档，依据是实时运行注册表（live_running_turns），
+    不是内存会话对象的 status 投影；turn 结束后不再阻塞。"""
+    from ginno_runtime import server_shared as shared
+
+    sid = "sess-running-research"
+    shared._SESSIONS[sid] = {"session_id": sid, "agent_id": "research", "title": "in-flight", "status": "idle"}
+    shared._RUNNING_TURNS[sid] = "turn-1"  # 刚登记、无时间戳 → 活
+    imp = client.get("/api/agents/research/impact").json()
+    assert [b["kind"] for b in imp["blocks"]] == ["running_session"]
+    assert imp["running"][0]["id"] == sid and imp["running"][0]["title"] == "in-flight"
+    r = client.post("/api/agents/research/archive", json={})
+    assert r.status_code == 409 and r.json()["code"] == "AGENT_ARCHIVE_BLOCKED"
+    assert [b["id"] for b in r.json()["blocks"]] == [sid]
+    # 反例：仅 status 字符串写着 running、注册表里没有在途 turn → 不阻塞
+    shared._RUNNING_TURNS.clear()
+    shared._SESSIONS[sid]["status"] = "running"
+    assert client.get("/api/agents/research/impact").json()["blocks"] == []
+    # turn 结束 → 归档放行
+    shared._SESSIONS[sid]["status"] = "idle"
+    assert client.post("/api/agents/research/archive", json={}).status_code == 200
+
+
+@pytest.mark.api
+def test_impact_schedule_uses_target_agent_id(client):
+    """P04-05：定时依赖按 target.agent_id 匹配；禁用 / 删除后不再阻塞，其他角色的不算。"""
+    from ginno_runtime import schedule_store
+
+    def mk(name, agent, enabled=True):
+        tid = schedule_store.new_task_id()
+        schedule_store.upsert_task({
+            "id": tid, "name": name, "enabled": enabled,
+            "target": {"type": "prompt", "project_slug": "default", "agent_id": agent, "prompt": "x"},
+        })
+        return tid
+
+    on, off, other = mk("on-research", "research"), mk("off-research", "research", False), mk("writer", "writer")
+    imp = client.get("/api/agents/research/impact").json()
+    assert sorted(s["id"] for s in imp["schedules"]) == sorted([on, off])
+    assert [b["id"] for b in imp["blocks"]] == [on]
+    assert imp["blocks"][0]["name"] == "on-research"
+    schedule_store.patch_task(on, {"enabled": False})
+    assert client.get("/api/agents/research/impact").json()["blocks"] == []
+    assert client.post("/api/agents/research/archive", json={}).status_code == 200
+    # writer 的盘点只认自己的任务（且 research 归档后其任务仍在盘上）
+    assert [s["id"] for s in client.get("/api/agents/writer/impact").json()["schedules"]] == [other]
 
 
 # ------------------------- P04-04 描述生成草稿 -------------------------
