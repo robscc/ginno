@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 
 import pytest
 
@@ -121,10 +122,10 @@ def test_p14_01_parent_role_override_survives_restart_and_isolated(a13):
         assert env.api("GET", "/api/agents/dev")["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}}
         # 两角色分别派同型任务
         env.rec.clear()
-        p_dev, _ = _dispatch(env, "dev", "researcher", title="p14-01 dev parent")
+        p_dev = _dispatch(env, "dev", "researcher", title="p14-01 dev parent")
         dev_children = [c for c in _chat(env)]
         n_dev = len(dev_children)
-        p_res, _ = _dispatch(env, "research", "researcher", title="p14-01 research parent")
+        p_res = _dispatch(env, "research", "researcher", title="p14-01 research parent")
         res_children = [c for c in _chat(env)][n_dev:]
         # 真实子请求：dev → 乙 M3；research → 类型默认 M2（甲）
         assert any(c["key"] == KEY_B and c["model"] == "M3" for c in dev_children), [(c["key"], c["model"]) for c in dev_children]
@@ -230,6 +231,39 @@ def test_p14_03_provider_default_then_invalid_fallbacks(a13):
 
 
 @case("P14-04")
+def test_p14_04_save_error_is_associated_with_rejected_type(a13):
+    env = a13
+    reset_agents(env)
+    ctx, page = env.new_page()
+    _open_subagents_tab(env, page)
+    row = page.locator("li[data-subagent-type='researcher']")
+    pick = row.locator("select")
+    original = pick.input_value()
+    pick.select_option(value=_binding_value(page, "researcher", "M1") if 'M1' not in original else "")
+    endpoint = re.compile(r".*/api/agents/dev$")
+
+    def stale_binding(route):
+        if route.request.method != "PUT":
+            return route.continue_()
+        body = route.request.post_data_json
+        body["subagent_models"]["researcher"] = {"provider": "ghost", "model": "M9"}
+        route.continue_(post_data=json.dumps(body))
+
+    page.route(endpoint, stale_binding)
+    try:
+        page.locator("[data-agent-save]").click()
+        row.locator('[role="alert"]').wait_for(timeout=5000)
+        assert "ghost" in row.locator('[role="alert"]').inner_text()
+        assert pick.get_attribute("aria-invalid") == "true"
+        assert page.locator('li[data-subagent-type] [aria-invalid="true"]').count() == 1
+        pick.select_option(value=original)
+        assert row.locator('[role="alert"]').count() == 0
+    finally:
+        page.unroute(endpoint, stale_binding)
+        ctx.close()
+
+
+@case("P14-04")
 def test_p14_04_type_table_load_failure_keeps_bindings(a13):
     env = a13
     reset_agents(env, bindings={"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}})
@@ -259,6 +293,13 @@ def test_p14_04_type_table_load_failure_keeps_bindings(a13):
         code, resp = env.api_raw("PUT", "/api/agents/dev", {"name": "Dev Broken", "subagent_models": {"nope-type": {"provider": "custom", "model": "M1"}}})
         assert (code in (400, 422)) or (code == 200 and resp.get("ok") is False), (code, resp)  # 保存被拒
         assert env.api("GET", "/api/agents/dev")["name"] == "Dev Renamed"
+        assert env.api("GET", "/api/agents/dev")["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}}
+        # 幽灵供应商（未配置的 provider）的显式覆盖：保存失败且无部分写入
+        code, resp = env.api_raw("PUT", "/api/agents/dev", {"name": "Dev Broken", "subagent_models": {"researcher": {"provider": "ghost", "model": "M1"}}})
+        assert code == 200 and resp.get("ok") is False, (code, resp)
+        assert "unknown provider" in resp["error"] and "ghost" in resp["error"], resp
+        assert env.api("GET", "/api/agents/dev")["name"] == "Dev Renamed"
+        assert env.api("GET", "/api/agents/dev")["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}}
         # 恢复目录加载 → 重试 → 两行回显
         page.unroute(re.compile(r".*/api/agents/dev/subagent-models.*"))
         base.detail_tab(page, "subagents")
@@ -274,6 +315,26 @@ def test_p14_04_type_table_load_failure_keeps_bindings(a13):
                 retry.evaluate("e => e.click()")
             page.locator("li[data-subagent-type='researcher']").wait_for(timeout=10_000)
         assert page.locator("li[data-subagent-type]").count() == len(env.api("GET", "/api/subagent_types"))
+        # 已存绑定事后失效（供应商被禁用）：行内仍展示原绑定；UI 只改名字保存时
+        # 整表原样带回该失效值 → 放行（未改字段不卡死保存），绑定原值不变
+        set_provider(env, "beta", enabled=False)
+        page.reload(wait_until="load")
+        page.wait_for_selector("[data-agent-detail='dev']")
+        base.detail_tab(page, "subagents")
+        row = page.locator("li[data-subagent-type='researcher']")
+        row.locator("[role='status']").wait_for(timeout=10_000)
+        assert json.loads(row.locator("select").input_value()) == ["beta", "M3"]
+        base.detail_tab(page, "identity")
+        page.fill("[id$='-name']", "Dev Kept Invalid")
+        puts = _save(page, env, "dev")
+        assert len(puts) == 1
+        body = json.loads(puts[0].post_data)
+        assert body["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}}, body
+        assert body["name"] == "Dev Kept Invalid"
+        kept = env.api("GET", "/api/agents/dev")
+        assert kept["name"] == "Dev Kept Invalid"
+        assert kept["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}}
+        set_provider(env, "beta", enabled=True)
     finally:
         ctx.close()
 
@@ -356,7 +417,9 @@ def test_p14_06_global_type_edit_cancel_confirm_and_impact(a13):
     ctx, page = env.new_page()
     try:
         open_agents(page, env, agent="dev", tab="tools")
-        page.get_by_text("researcher", exact=True).first.click()  # 展开类型卡片
+        # 展开类型卡片：点卡片头部的类型名（不能用全页首个 "researcher" 文本——
+        # 前序用例给 dev 留了研究型覆盖时，工具页签里更靠前的是覆盖行徽标）
+        page.locator("div.cursor-pointer span.font-mono", has_text=re.compile(r"^researcher$")).first.click()
         edit_btn = page.locator("button[aria-label*='researcher']").filter(has_text=any_lang("subagents.globalEdit"))
         edit_btn.wait_for(state="visible", timeout=10_000)
         # 影响范围：继承人数（dev + research）与显式覆盖者（writer）
@@ -464,6 +527,123 @@ def test_p14_07_child_session_under_parent_row_result_once(a13):
         assert page.get_by_test_id("subagent-result-card").count() <= 1
     finally:
         ctx.close()
+
+
+# P14-07 补充（跨项目 / 时间视图、可暂停子任务、重启）：基础断言见上方
+# test_p14_07_child_session_under_parent_row_result_once。
+
+CHILD_GOAL = "Independent task: summarize the release notes and report three bullet points."
+
+
+def _spawn_hold_script(req):
+    """父会话：首个请求派研究型子任务；子请求（M3）挂起到 release；其后回文本。"""
+    msgs = req["body"]["messages"]
+    already = any(m.get("role") == "assistant" and m.get("tool_calls") for m in msgs)
+    m = re.search(r"SPAWNTOKEN-([a-z]+)", json.dumps(msgs))
+    if m and not already:
+        return ("tool", "spawn_subagent", {
+            "goal": CHILD_GOAL, "agent_type": m.group(1),
+            "constraints": "read-only", "acceptance": "three bullets",
+        })
+    if req["model"] == "M3":
+        return ("hold", "p14-07-child")
+    return ("text", "delegated")
+
+
+def _children(env: A13Env, sid: str) -> list:
+    return [s for s in env.api("GET", "/api/sessions") if s.get("parent_session_id") == sid]
+
+
+def _assert_nested(page, parent_title: str, *, status: str) -> None:
+    """父行下恰好 1 条缩进子行；类型、状态、实际模型可读。"""
+    parent = page.locator(".nav-item").filter(has=page.get_by_text(parent_title, exact=True)).first
+    parent.wait_for(timeout=15_000)
+    kids = parent.locator("xpath=following-sibling::div[1]//div[contains(@class,'nav-item')]")
+    kids.first.wait_for(timeout=15_000)
+    assert kids.count() == 1, kids.count()
+    kid = kids.first
+    # 缩进：子行内容（行首状态图标所在按钮）比父行内容靠右 ≥12px（深度缩进是行内 padding）
+    pb, cb = parent.locator("button").first.bounding_box(), kid.locator("button").first.bounding_box()
+    assert cb["x"] >= pb["x"] + 12, (pb, cb)
+    rb = parent.bounding_box()
+    assert cb["y"] >= rb["y"] + rb["height"] - 1, (rb, cb)  # 且位于父行下方（DOM 上是父行的后续兄弟容器）
+    assert kid.get_by_text("researcher", exact=True).count() == 1, kid.inner_text()
+    assert kid.locator("[title^='Subagent type: researcher']").count() == 1
+    wait_until(lambda: kid.locator(f"[title*='{status}']").first.is_visible(), timeout=15,
+               what=f"子行状态显示为 {status}；实际行文本={kid.inner_text()!r}")
+    assert kid.get_by_text("M3", exact=True).count() == 1, kid.inner_text()  # 实际模型
+
+
+@case("P14-07")
+def test_p14_07_child_row_across_views_paused_and_restart(a13):
+    env = a13
+    reset_agents(env, bindings={"researcher": {"provider": "beta", "model": "M3"}})
+    agents0 = sorted(a["id"] for a in env.api("GET", "/api/agents"))
+    proj = env.tmp_path / "p14-07-proj"
+    proj.mkdir(exist_ok=True)
+    folder = env.api("POST", "/api/folders", {"path": str(proj), "name": "P14 Proj", "access": "rw"})["folder"]
+    title = "p14-07 parent"
+    made = env.api("POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(env.tmp_path / "ws"), "title": title,
+        "agent_id": "dev", "provider": "custom", "model": "M1",
+        "context_folders": [folder["id"]], "primary_folder": folder["id"],
+    })
+    assert made.get("ok") is not False, made
+    sid = made.get("session_id") or made["id"]
+    assert env.api("GET", f"/api/sessions/{sid}").get("primary_folder") == folder["id"]
+    env.rec.script = _spawn_hold_script
+    env.rec.clear()
+    t = threading.Thread(target=ws_invoke, args=(env, sid, "SPAWNTOKEN-researcher please delegate"), daemon=True)
+    t.start()
+    try:
+        wait_until(lambda: len(_children(env, sid)) == 1 and env.rec.held.get("p14-07-child"), timeout=90, what="子会话出现且子请求挂起")
+        kid = _children(env, sid)[0]
+        cid = kid["id"]
+        assert kid["type"] == "subagent" and kid["title"].startswith(CHILD_GOAL[:30]), kid
+        assert env.api("GET", f"/api/sessions/{kid['id']}").get("parent_session_id") == sid  # parent_session_id 准确
+        assert kid["agent_id"] == "dev" and kid.get("provider") == "beta" and kid.get("model") == "M3", kid
+        assert sorted(a["id"] for a in env.api("GET", "/api/agents")) == agents0  # 子任务不创建个人智能体
+        ctx, page = env.new_page()
+        try:
+            page.goto(env.base + "/", wait_until="load")
+            page.get_by_role("button", name="Time", exact=True).click()
+            _assert_nested(page, title, status="Running")
+            # 切到项目视图：父行落在项目分组里，子行仍缩进其下
+            page.get_by_role("button", name="Projects", exact=True).click()
+            page.get_by_text("P14 Proj", exact=True).first.wait_for(timeout=10_000)
+            _assert_nested(page, title, status="Running")
+            # 释放子任务 → 完成；成果只回传一次；父 ID 不变
+            env.rec.release("p14-07-child")
+            t.join(timeout=120)
+            wait_until(lambda: _children(env, sid)[0].get("subagent", {}).get("status") == "done", timeout=90, what="子任务完成")
+            wait_until(lambda: len([c for c in _chat(env) if c["key"] == KEY_A]) >= 3, timeout=60, what="父会话收到回注")
+            hist = json.dumps(env.api("GET", f"/api/sessions/{sid}/history"), ensure_ascii=False)
+            assert hist.count("released") == 1, hist.count("released")  # 子回复正文只出现一次
+            # 成果块（subagent_result）恰好一份，且指向这一个子会话
+            blocks = [b for m in env.api("GET", f"/api/sessions/{sid}/history")["messages"]
+                      for b in (m.get("blocks") or []) if isinstance(b, dict) and b.get("kind") == "subagent_result"]
+            assert len(blocks) == 1 and blocks[0].get("sessionId") == cid, blocks
+            assert len(_children(env, sid)) == 1 and _children(env, sid)[0]["id"] == cid
+            assert env.api("GET", f"/api/sessions/{sid}")["id"] == sid
+            _assert_nested(page, title, status="Completed")
+            assert page.locator(".nav-item").get_by_text("released", exact=True).count() <= 1
+        finally:
+            ctx.close()
+        # 重启：父子关系与父 ID 不变，子会话仍只有 1 个
+        env.restart()
+        kids = _children(env, sid)
+        assert len(kids) == 1 and kids[0]["id"] == cid and kids[0]["parent_session_id"] == sid, kids
+        ctx, page = env.new_page()
+        try:
+            page.goto(env.base + "/", wait_until="load")
+            page.get_by_role("button", name="Time", exact=True).click()
+            _assert_nested(page, title, status="Completed")
+            assert json.dumps(env.api("GET", f"/api/sessions/{sid}/history"), ensure_ascii=False).count("released") == 1
+        finally:
+            ctx.close()
+    finally:
+        env.rec.release("p14-07-child")
+        t.join(timeout=10)
 
 
 # ---------------------------------------------------------------------------

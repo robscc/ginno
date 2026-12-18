@@ -86,6 +86,7 @@
       "quickBadge": "速聊会话（来自悬浮速聊窗）",
       "unreadHint": "有未读的新回复，点开查看",
       "statusPrefix": "状态：{status}",
+      "modelBadge": "实际模型：{model}",
       "moreNested": "还有 {count} 个更深层子任务",
       "activeKids": "{count} 个子任务/运行进行中",
       "collapse": "收起子任务",
