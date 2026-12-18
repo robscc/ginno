@@ -28,6 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Filename case collisions
+        run: python3 scripts/check_filename_case.py
+        working-directory: ${{ github.workspace }}
+
       - name: Check desktop tray animation frames
         run: bash apps/desktop/scripts/check_tray_frames.sh
         working-directory: ${{ github.workspace }}

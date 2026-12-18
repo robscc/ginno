@@ -4,7 +4,7 @@
  * 无事件时请求数不增加。另钉：角标 = bucket=action 的条数；刷新失败保留旧行并报错。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createInboxStore, delegatedInboxBadge, type InboxFetcher } from "./delegatedInbox";
+import { createInboxStore, delegatedInboxBadge, type InboxFetcher } from "./delegatedInboxStore";
 import type { DelegatedInboxItem } from "@/lib/api/delegatedChat";
 
 const row = (id: string, bucket: DelegatedInboxItem["bucket"]): DelegatedInboxItem => ({
