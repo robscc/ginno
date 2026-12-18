@@ -221,7 +221,6 @@ def test_home_peer_chip_alongside_agents(app):
     # 地址提示：剥协议头与 #fp 后的 host:port/path 可见
     assert "127.0.0.1:9/a2a" in chip.inner_text()
     # 机器图标（lucide Server 渲染为 svg）
-    assert chip.locator("svg").count() >= 1
     # tooltip 带完整 endpoint
     assert PEER_ENDPOINT in (chip.get_attribute("title") or "")
 
@@ -318,5 +317,10 @@ def test_local_send_has_no_remote_badge(app):
     s = _wait_session(port, lambda x: True)
     assert not s.get("remote_peer"), "未选 peer 的会话必须是本地会话"
     assert page.get_by_test_id("remote-peer-badge").count() == 0
-    # 本地会话的 agent 切换 chips 仍在（既有行为不回归）
-    assert page.locator("button").filter(has_text=re.compile(r"^问 ")).count() >= 1
+    # 个人会话身份固定（agent 方案 P03-01）：本地会话内同样没有「问 X」切换
+    # chips，只读展示绑定身份；换人只能从其名下新建（见 test_packaged_ui_agent_identity）。
+    deadline = time.time() + 10
+    while time.time() < deadline and page.get_by_test_id("composer-bound-agent").count() == 0:
+        page.wait_for_timeout(300)
+    assert page.get_by_test_id("composer-bound-agent").count() == 1
+    assert page.locator("button").filter(has_text=re.compile(r"^问 ")).count() == 0

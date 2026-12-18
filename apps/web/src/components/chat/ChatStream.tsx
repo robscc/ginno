@@ -977,9 +977,10 @@ export function ChatStream({
   // 个人会话身份固定（agent 方案 P03-01）：会话内没有角色选择器——输入区只
   // 读展示绑定身份；@名称 只是文本。chips 只在首页出现，用于选择**新会话**的
   // 目标人（显式选择 > 入口指定 > 用户默认）。团队广场仍走成员投递。
+  // 首页：显式暂选（含 peer:<slug>）优先，否则显示草稿目标人（入口/默认）的选中态。
   const chipsTarget = session
     ? session.agent_id ?? null
-    : resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents });
+    : (target ?? resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents }));
 
   const agentChipsEl = (
     <AgentChips

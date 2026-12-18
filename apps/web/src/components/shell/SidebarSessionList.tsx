@@ -120,7 +120,7 @@ export function SidebarSessionList({
                   onClick={() => onOpenAgentDraft(grp.agentId)}
                   aria-label={`+ ${owner}`}
                   title={`+ ${owner}`}
-                  className="rounded p-1 text-muted hover:bg-card2 hover:text-txt"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-muted hover:bg-card2 hover:text-txt"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>

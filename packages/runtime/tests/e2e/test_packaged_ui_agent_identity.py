@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import time
 import urllib.error
@@ -34,6 +35,8 @@ pytestmark = pytest.mark.e2e
 
 _RUNTIME_DIST = Path(__file__).resolve().parents[2] / "dist" / "ginno-runtime"
 RUNTIME_BIN = _RUNTIME_DIST / "ginno-runtime" if _RUNTIME_DIST.is_dir() else _RUNTIME_DIST
+
+# 内置角色的 zh-CN 展示名（registry 的本地化种子）：UI 断言以 API 真源取名。
 
 
 def _free_port() -> int:
@@ -130,6 +133,11 @@ def app(tmp_path):
         sc.stop_sidecar(proc)
 
 
+def _agent_name(port: int, agent_id: str) -> str:
+    """以 API 真源取展示名（UI 断言不以 UI 自证）。"""
+    return next(a for a in _api(port, "/api/agents") if a["id"] == agent_id)["name"]
+
+
 def _send(page, text: str) -> None:
     ta = page.locator("textarea").first
     ta.wait_for(state="visible", timeout=30_000)
@@ -140,8 +148,6 @@ def _send(page, text: str) -> None:
 
 def _agent_chip_buttons(page):
     """首页的「问 X」选择器按钮（会话内必须为 0 个）。"""
-    import re
-
     return page.locator("button").filter(has_text=re.compile(r"^问 "))
 
 
@@ -164,13 +170,14 @@ def test_dual_entry_and_agent_groups(app):
     assert (team_tab.get_attribute("href") or "").endswith("/team")
 
     # 首装默认智能体视图：三个内置角色各一组（空组也是入口），组头带 ＋
-    for aid, name in (("dev", "Dev Agent"), ("research", "Research Agent"), ("writer", "Writer Agent")):
+    for aid in ("dev", "research", "writer"):
+        name = _agent_name(port, aid)
         grp = page.locator(f"[data-agent-group='{aid}']")
         expect(grp).to_be_visible()
         assert name in grp.inner_text()
         plus = grp.get_by_role("button", name=f"+ {name}")
         assert plus.count() == 1
-        assert plus.bounding_box()["height"] >= 24
+        assert plus.bounding_box()["height"] >= 28
         # 折叠箭头的展开状态与实际一致
         arrow = grp.get_by_role("button").first
         assert arrow.get_attribute("aria-expanded") in ("true", "false")
@@ -191,7 +198,9 @@ def test_group_plus_creates_session_bound_to_that_agent(app):
     with urllib.request.urlopen(req, timeout=10) as r:
         assert json.loads(r.read())["ok"] is True
 
-    plus = page.locator("[data-agent-group='research']").get_by_role("button", name="+ Research Agent")
+    research_name = _agent_name(port, "research")
+    dev_name = _agent_name(port, "dev")
+    plus = page.locator("[data-agent-group='research']").get_by_role("button", name=f"+ {research_name}")
     plus.wait_for(state="visible", timeout=30_000)
     plus.click()
     ta = page.locator("textarea").first
@@ -200,8 +209,8 @@ def test_group_plus_creates_session_bound_to_that_agent(app):
     ta.fill("竞品评审")
     assert _sessions(port) == []
     # 首页草稿目标预选 = research（选中态：内联 agent 色描边），dev 未选中
-    research_chip = _agent_chip_buttons(page).filter(has_text="Research Agent")
-    dev_chip = _agent_chip_buttons(page).filter(has_text="Dev Agent")
+    research_chip = page.get_by_role("button", name=f"问 {research_name}", exact=True)
+    dev_chip = page.get_by_role("button", name=f"问 {dev_name}", exact=True)
     assert "border-color" in (research_chip.get_attribute("style") or "")
     assert "border-color" not in (dev_chip.get_attribute("style") or "")
     ta.press("Enter")
@@ -230,13 +239,22 @@ def test_personal_session_has_no_agent_switcher(app):
     # 只读身份徽标可见，且没有任何「问 X」换人按钮
     badge = page.get_by_test_id("composer-bound-agent")
     expect(badge).to_be_visible(timeout=15_000)
-    assert "Dev Agent" in badge.inner_text() or "Agent" in badge.inner_text()
+    assert _agent_name(port, bound) in badge.inner_text()
     page.wait_for_timeout(500)
     assert _agent_chip_buttons(page).count() == 0, "个人会话内不得出现角色选择器"
 
     # 输入 @名称 仍由绑定身份回答：会话 agent_id 不变、无换绑
-    _send(page, "@Research Agent 请核对")
-    page.wait_for_timeout(1_500)
+    research_name = _agent_name(port, "research")
+    _send(page, f"@{research_name} 请核对")
+    # 等这一回合的用户消息真正进入历史（落盘有竞态），不以固定睡眠代替
+    deadline = time.time() + 30
+    msgs = []
+    while time.time() < deadline:
+        msgs = _api(port, f"/api/sessions/{s['id']}/history").get("messages") or []
+        if sum(1 for m in msgs if m.get("role") == "user") >= 2:
+            break
+        time.sleep(0.3)
+    assert sum(1 for m in msgs if m.get("role") == "user") == 2, "两轮用户消息恰好两条"
     s2 = next(x for x in _sessions(port) if x["id"] == s["id"])
     assert s2["agent_id"] == bound
 
@@ -246,7 +264,7 @@ def test_personal_session_has_no_agent_switcher(app):
         assert json.loads(r.read())["ok"] is True
     s3 = next(x for x in _sessions(port) if x["id"] == s["id"])
     assert s3["agent_id"] == bound
-    expect(page.get_by_test_id("composer-bound-agent")).to_contain_text("Dev Agent")
+    expect(page.get_by_test_id("composer-bound-agent")).to_contain_text(_agent_name(port, bound))
 
 
 # ---- P03-02 旧客户端换绑被拒，页面保持原值 ------------------------------------
@@ -257,8 +275,9 @@ def test_legacy_rebind_rejected_ui_unchanged(app):
 
     page, port = app
     _send(page, "旧客户端换绑测试")
-    s = _wait_session(port, lambda x: True)
-    before = next(x for x in _sessions(port) if x["id"] == s["id"])
+    # 等自动标题落定（首条用户消息 → 标题，有落盘竞态）再取基线
+    s = _wait_session(port, lambda x: x.get("title") == "旧客户端换绑测试")
+    before = s
 
     body = json.dumps({"agent_id": "writer", "title": "被劫持的标题"}).encode()
     req = urllib.request.Request(
