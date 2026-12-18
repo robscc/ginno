@@ -4,7 +4,7 @@ import { delegatedEnded, pendingDeliveries } from "./sessionState";
 
 // Pure projections for the progress card shown in the OWNING session's chat flow
 // (feat/delegated-progress-card). Nothing here touches React or the backend, so
-// vitest pins every rule (see delegatedProgressCard.test.ts).
+// vitest pins every rule (see delegatedProgressRules.test.ts).
 //
 // The card renders from the same DelegatedSnapshot the report card uses: the
 // backend pushes `delegated_chat.updated`, useDelegatedChat refreshes the

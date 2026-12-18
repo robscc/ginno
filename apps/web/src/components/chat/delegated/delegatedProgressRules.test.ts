@@ -4,7 +4,7 @@ import { delegatedEventStamp, delegatedEventTime } from "./observeModel";
 import {
   delegatedCardAlert, delegatedCardAlertKey, delegatedCardLatestReply, delegatedCardSteps, delegatedCardTakeover,
   delegatedCardVisible,
-} from "./delegatedProgressCard";
+} from "./delegatedProgressRules";
 
 const host = { project_slug: "work", session_id: "session-1" };
 const base: DelegatedSnapshot = {

@@ -380,9 +380,14 @@ web: pnpm-deps
 	  echo "✅ public 已对照 HEAD 自愈（构建继续）"; \
 	fi
 
+.PHONY: check-filename-case
+## check-filename-case: 文件名大小写冲突检查（macOS 默认磁盘不区分大小写，TS1149 会让 app 构建失败）
+check-filename-case:
+	python3 $(ROOT)/scripts/check_filename_case.py
+
 .PHONY: check
 ## check: i18n catalog 一致性检查（i18n-design.md §10.2；app 的前置依赖，构建即拦截）
-check:
+check: check-filename-case
 	python3 $(ROOT)/scripts/check_i18n.py
 
 .PHONY: smoke

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { MessagesSquare } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useDelegatedInbox } from "./delegatedInbox";
+import { useDelegatedInbox } from "./delegatedInboxStore";
 
 /** 侧栏「代聊」入口（feat/delegated-inbox）：角标 = 收件箱里「需要我处理」的条数，0 不显示。
  *  数据与收件箱页共用同一个 store（首挂载 / delegated_chat.updated / 窗口聚焦时刷新，无轮询）。 */

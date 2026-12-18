@@ -2,7 +2,7 @@
 
 import { useGinno } from "@/lib/store";
 import { DelegatedInboxView } from "@/components/chat/delegated/DelegatedInbox";
-import { useDelegatedInbox } from "@/components/chat/delegated/delegatedInbox";
+import { useDelegatedInbox } from "@/components/chat/delegated/delegatedInboxStore";
 
 /** The inbox is project-wide; the project is the one the open session belongs to
  *  (the web app otherwise hard-codes "default", see useSessions.ts). */

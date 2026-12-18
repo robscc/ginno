@@ -10,7 +10,7 @@
 //
 // 安静更新是硬约束：卡片内容区不带 aria-live / role=status，只有三种情况出现醒目横幅
 // （需要我做决定 = pending_decision 非空 / 出现异常 = phase∈{unknown,error,expired} 或发送待核实 /
-// 已结案 = phase∈{finished,closing}），判定在 delegatedProgressCard.ts 里纯函数化并单测。
+// 已结案 = phase∈{finished,closing}），判定在 delegatedProgressRules.ts 里纯函数化并单测。
 // 三个操作复用现有动作：「旁听」= openDelegatedLink，「补充要求」= 现有私下指导
 // `guide` 动作（client.act → updateDelegatedChat），「接管」= 现有 `take_over`。
 
@@ -24,7 +24,7 @@ import { displayPeer, delegationPeer, canGuideFromSession, type DelegatedSession
 import {
   delegatedCardAlert, delegatedCardAlertKey, delegatedCardLatestReply, delegatedCardSteps, delegatedCardTakeover,
   delegatedCardVisible, type DelegatedCardAlert,
-} from "./delegatedProgressCard";
+} from "./delegatedProgressRules";
 import { actions, button, card, field, plain, primary } from "./delegatedStyles";
 
 const ALERT_TONE: Record<DelegatedCardAlert, string> = {
