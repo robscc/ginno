@@ -39,24 +39,35 @@ def sanitize_for_memory(text: str) -> str:
     return out.strip()
 
 
-def _pool_dir() -> Path:
-    d = paths.memory_pool_dir()
+def _pool_dir(agent_id: str | None = None) -> Path:
+    """Global pool (legacy layout) or one agent's private pool (``agents/<id>/.memory/pool``,
+    outside the scanned ``memory/`` content dir)."""
+    from .store import agent_store, valid_agent_id
+
+    d = agent_store(agent_id).pool_dir if agent_id and valid_agent_id(agent_id) else paths.memory_pool_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def append_to_pool(
     session_id: str, agent_id: str | None, text: str, cited: bool = False, *, tags: list[str] | None = None,
+    target: str | None = None,
 ) -> bool:
     """Append a sanitized assistant turn to the pool.
 
     ``cited`` marks turns whose citations were verified against registered
     sources — a quality signal the distiller weights when extracting knowledge
     (evidence over hearsay).
+
+    ``target="agent"`` routes the entry into the bound agent's **private** pool
+    (``agents/<id>/.memory/pool``) so it can never distill into the global
+    MEMORY.md. ``target=None`` keeps the legacy global pool for callers that
+    predate scoping (and for legacy tests); runtime paths always pass a scope.
     """
     sanitized = sanitize_for_memory(text)
     if not sanitized:
         return False
+    private = target == "agent" and bool(agent_id)
     with _POOL_LOCK:
         entry = {
             "session_id": session_id,
@@ -64,19 +75,32 @@ def append_to_pool(
             "timestamp": time.time(),
             "content": sanitized,
             "cited": cited,
+            "id": secrets.token_hex(8),
+            "scope": "agent" if private else "global",
         }
         if tags:
             entry["tags"] = tags
-        pool_file = _pool_dir() / f"{time.time_ns()}-{secrets.token_hex(8)}.jsonl"
+        pool_file = _pool_dir(agent_id if private else None) / f"{time.time_ns()}-{secrets.token_hex(8)}.jsonl"
         write_text(pool_file, json.dumps(entry, ensure_ascii=False) + "\n", replace=False)
         return True
 
 
-def read_pool() -> list[dict[str, Any]]:
-    """Read all pool entries (sorted by timestamp)."""
+def pool_is_mixed(entries: list[dict[str, Any]]) -> bool:
+    """Legacy global pool holding turns that belonged to an agent (mixed origin).
+
+    Such drafts are frozen for auto-apply and flagged for source review
+    (技术方案 §6「全局旧池存在混合来源时冻结自动应用」).
+    """
+    return any(e.get("agent_id") for e in entries)
+
+
+def read_pool(agent_id: str | None = None) -> list[dict[str, Any]]:
+    """Read pool entries (sorted by timestamp) — the global pool, or one agent's private pool."""
+    from .store import valid_agent_id
+
     entries: list[dict[str, Any]] = []
     with _POOL_LOCK:
-        pool_dir = paths.memory_pool_dir()
+        pool_dir = _pool_dir(agent_id) if agent_id and valid_agent_id(agent_id) else paths.memory_pool_dir()
         if not pool_dir.exists():
             return entries
         for f in sorted(pool_dir.glob("*.jsonl")):
@@ -91,20 +115,25 @@ def read_pool() -> list[dict[str, Any]]:
     return sorted(entries, key=lambda entry: float(entry.get("timestamp") or 0))
 
 
-def clear_pool(before_ts: float | None = None) -> None:
+def clear_pool(
+    before_ts: float | None = None, *, agent_id: str | None = None, entry_ids: set[str] | None = None,
+) -> None:
     """Delete pool files after summarization.
 
     With ``before_ts`` (the draft's pool cutoff), only entries captured at or
     before that timestamp are removed — turns that arrived while the draft was
-    pending review survive and distill next round.
+    pending review survive and distill next round. With ``entry_ids`` only the
+    exact confirmed sample ids are removed (newer same-second turns survive).
     """
+    from .store import valid_agent_id
+
     with _POOL_LOCK:
-        pool_dir = paths.memory_pool_dir()
+        pool_dir = _pool_dir(agent_id) if agent_id and valid_agent_id(agent_id) else paths.memory_pool_dir()
         if not pool_dir.exists():
             return
         for f in pool_dir.glob("*.jsonl"):
             try:
-                if before_ts is None:
+                if before_ts is None and entry_ids is None:
                     f.unlink()
                     continue
                 kept: list[str] = []
@@ -116,6 +145,10 @@ def clear_pool(before_ts: float | None = None) -> None:
                     except json.JSONDecodeError:
                         kept.append(line)  # keep undecodable lines untouched
                         continue
+                    if entry_ids is not None:
+                        if entry.get("id") not in entry_ids:
+                            kept.append(line)
+                        continue
                     if float(entry.get("timestamp") or 0) > before_ts:
                         kept.append(line)
                 if kept:
@@ -126,6 +159,6 @@ def clear_pool(before_ts: float | None = None) -> None:
                 continue
 
 
-def pool_count() -> int:
+def pool_count(agent_id: str | None = None) -> int:
     """Count pool entries (for UI display)."""
-    return len(read_pool())
+    return len(read_pool(agent_id))

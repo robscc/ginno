@@ -19,6 +19,13 @@ from .. import usage_store
 
 router = APIRouter()
 
+# 私有记忆管理 / 提炼审核 / 实际注入清单挂在同一入口，避免再改 server.py。
+from .agent_memory import router as _agent_memory_router  # noqa: E402
+from .team_memory import router as _team_memory_router  # noqa: E402
+
+router.include_router(_agent_memory_router)
+router.include_router(_team_memory_router)
+
 
 async def _notify_memory_changed(draft: bool) -> None:
     """Tell every open UI that memory state changed (badge + panel refresh)."""

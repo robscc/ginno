@@ -27,10 +27,21 @@ import { DeviceSyncSettings } from "./DeviceSyncSettings";
 import { UsageSettings } from "./UsageSettings";
 import { SynthesisQualitySettings } from "./SynthesisQualitySettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
+import AgentMemoryPanel from "./AgentMemoryPanel";
 import { SettingsCorruptBanner } from "./SettingsCorruptBanner";
 
 // 按 (group, sub) 渲染对应面板；sub 缺省取分组默认 tab，非法 sub 走 unknownTab 兜底。
+const AGENT_QUERY = "agent";
+
+/** 深链里的目标智能体（?agent=<id>）；非法 id 不渲染面板。 */
+function readAgentParam(): string | null {
+  const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  const id = (params.get("agent") ?? "").trim();
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) ? id : null;
+}
+
 function TabPanel({ tab }: { tab: string }) {
+  const agentParam = tab === "memory" ? readAgentParam() : null;
   switch (tab) {
     case "voice":
       return <VoiceSettings />;
@@ -47,7 +58,15 @@ function TabPanel({ tab }: { tab: string }) {
     case "workflows":
       return <WorkflowsSettings />;
     case "memory":
-      return <MemorySettings />;
+      // 深链 /settings/agents/memory?agent=<id> 在全局记忆页下方追加该智能体的
+      // 私有记忆面板（agent-product-review §6）；无 query 时页面与原先逐字节一致。
+      // 面板自行读取/保存，不经 AgentsSettings 的选中态。
+      return (
+        <>
+          <MemorySettings />
+          {agentParam && <AgentMemoryPanel agentId={agentParam} />}
+        </>
+      );
     case "instincts":
       return <InstinctsSettings />;
     case "skills":
