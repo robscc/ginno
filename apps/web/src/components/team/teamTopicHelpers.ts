@@ -92,3 +92,39 @@ export function memberMentionLabel(
   if (dup.length <= 1) return name;
   return `${name} ·${m.short_id ?? m.instance_id.slice(-4)}`;
 }
+
+// ---- 话题目录授权（P08-03）----
+// 非默认话题的成员目录只认 topic.mounts 里**明确写给该实例**的条目：没写就没有。
+// 授予 / 撤销都是对 mounts 做全量替换后 PATCH——runtime 侧同步收紧该话题已登记
+// 的成员会话（内存 + meta），这里不做任何本地乐观缓存，渲染只读最新团队数据。
+
+export type TopicMount = NonNullable<TeamTopic["mounts"]>[number];
+
+/** 某成员在本话题被授予的目录 id（按 mounts 顺序）。 */
+export function grantedFolderIds(topic: TeamTopic | undefined, instanceId: string): string[] {
+  return (topic?.mounts ?? [])
+    .filter((m) => m.instance_ids.includes(instanceId))
+    .map((m) => m.folder);
+}
+
+/** 默认话题沿用团队共享目录，不能按话题挂载——面板置灰并说明。 */
+export function topicMountsEditable(topic: TeamTopic | undefined): boolean {
+  return !!topic && topic.topic_id !== DEFAULT_TOPIC_ID;
+}
+
+/** 切换「目录 → 成员」授权，返回新的 mounts 数组（不改入参；空成员条目删除）。 */
+export function toggleTopicMount(
+  mounts: TopicMount[] | undefined,
+  folder: string,
+  instanceId: string,
+): TopicMount[] {
+  const cur = (mounts ?? []).map((m) => ({ folder: m.folder, instance_ids: [...m.instance_ids] }));
+  const entry = cur.find((m) => m.folder === folder);
+  if (!entry) return [...cur, { folder, instance_ids: [instanceId] }];
+  if (entry.instance_ids.includes(instanceId)) {
+    const rest = entry.instance_ids.filter((x) => x !== instanceId);
+    return rest.length ? cur.map((m) => (m.folder === folder ? { ...m, instance_ids: rest } : m)) : cur.filter((m) => m.folder !== folder);
+  }
+  entry.instance_ids.push(instanceId);
+  return cur;
+}

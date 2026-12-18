@@ -11,6 +11,9 @@ import {
   plazaSessionId,
   receiptKind,
   topicAcceptsInput,
+  grantedFolderIds,
+  topicMountsEditable,
+  toggleTopicMount,
 } from "./teamTopicHelpers";
 
 const row = (over: Partial<TeamMemberRow>): TeamMemberRow => ({
@@ -119,5 +122,34 @@ describe("成员候选标签（P08-02）", () => {
     expect(memberMentionLabel(rows[2], rows)).toBe("开发");
     expect(memberMentionLabel(rows[0], rows)).toBe("研究员 ·x1");
     expect(memberMentionLabel(rows[1], rows)).toBe("研究员 ·x2");
+  });
+});
+
+describe("话题目录授权（P08-03）", () => {
+  const tp = (mounts?: Array<{ folder: string; instance_ids: string[] }>) =>
+    topic({ topic_id: "tp_1", mounts });
+  it("默认话题不可按话题挂载（沿用团队共享目录）；其它话题可以", () => {
+    expect(topicMountsEditable(undefined)).toBe(false);
+    expect(topicMountsEditable(topic({ topic_id: "main" }))).toBe(false); // 默认话题（旧群）
+    expect(topicMountsEditable(tp())).toBe(true);
+  });
+  it("成员只看到明确写给自己的目录：没写就没有，写给别人的不可见", () => {
+    const t = tp([{ folder: "f_docs", instance_ids: ["a"] }]);
+    expect(grantedFolderIds(t, "a")).toEqual(["f_docs"]);
+    expect(grantedFolderIds(t, "b")).toEqual([]);
+    expect(grantedFolderIds(undefined, "a")).toEqual([]);
+  });
+  it("toggle：授予新增条目 / 追加成员；撤销只摘掉该成员，最后一个成员摘掉后整条删除；不改入参", () => {
+    const base = [{ folder: "f_docs", instance_ids: ["a"] }];
+    const granted = toggleTopicMount(base, "f_x", "a");
+    expect(granted).toEqual([{ folder: "f_docs", instance_ids: ["a"] }, { folder: "f_x", instance_ids: ["a"] }]);
+    const added = toggleTopicMount(base, "f_docs", "b");
+    expect(added).toEqual([{ folder: "f_docs", instance_ids: ["a", "b"] }]);
+    // 撤销 a：只剩 b。
+    expect(toggleTopicMount(added, "f_docs", "a")).toEqual([{ folder: "f_docs", instance_ids: ["b"] }]);
+    // 撤销唯一的 a：整条删除 → members 的 context_folders 回到 []。
+    expect(toggleTopicMount(base, "f_docs", "a")).toEqual([]);
+    expect(toggleTopicMount(undefined, "f_docs", "a")).toEqual([{ folder: "f_docs", instance_ids: ["a"] }]);
+    expect(base).toEqual([{ folder: "f_docs", instance_ids: ["a"] }]);
   });
 });

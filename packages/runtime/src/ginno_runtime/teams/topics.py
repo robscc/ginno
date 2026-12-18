@@ -171,6 +171,28 @@ def member_context_folders(team: dict, tp: dict | None, instance_id: str) -> tup
     return out, None
 
 
+def sync_topic_member_context(team: dict, tp: dict | None) -> list[str]:
+    """话题挂载变化后，把该话题**已有**成员会话（活跃 + 历史 sid）的挂载集与
+    primary 收紧到最新有效范围：内存（活跃 graph 的 context_dirs）与持久化
+    （会话 meta）一起更新。撤销后旧缓存、重启恢复、按旧 sid 重试都拿不回被
+    撤销的目录。只动本话题登记过的会话，不跨成员、不跨话题。
+
+    返回实际改动的 sid 列表。"""
+    from ..api.sessions.relations import apply_session_context  # lazy: cycle
+
+    changed: list[str] = []
+    for instance_id, cur in list(((tp or {}).get("member_sessions") or {}).items()):
+        folders, primary = member_context_folders(team, tp, instance_id)
+        sids = list(cur.get("sids") or [])
+        if cur.get("active_sid") and cur["active_sid"] not in sids:
+            sids.append(str(cur["active_sid"]))
+        for sid in sids:
+            r = apply_session_context(sid, folders, primary)
+            if r.get("ok"):
+                changed.append(str(sid))
+    return changed
+
+
 def set_topic_mounts(team_id: str, topic_id: str, mounts: list[dict]) -> dict:
     """给话题挂载目录：每条 ``{folder, instance_ids}``，目录必须是团队已授权的
     上下文目录，成员必须是本团队在编实例且至少一个（不许「写给所有人」）。"""
@@ -221,7 +243,12 @@ def set_topic_mounts(team_id: str, topic_id: str, mounts: list[dict]) -> dict:
             Path(ws).mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-    return {"ok": True, "topic": out}
+    # 已有成员会话同步跟随（授予与撤销都立即生效，不等新会话）。
+    synced = sync_topic_member_context(data, out)
+    if synced:
+        _log.info("team_topic_mounts_synced team=%s topic=%s sessions=%s",
+                  team_id, topic_id, ",".join(synced))
+    return {"ok": True, "topic": out, "synced_sessions": synced}
 
 
 def patch_topic(team_id: str, topic_id: str, patch: dict) -> dict | None:
@@ -609,6 +636,29 @@ def _replay_result(team: dict, deliveries: list[dict], instance_id: str) -> dict
     }
 
 
+def _reconcile_member_session(team: dict, tp: dict, instance_id: str, sid: str) -> bool:
+    """单条成员会话的挂载对账；与最新有效范围一致则不动。"""
+    from ..api.sessions.relations import apply_session_context  # lazy: cycle
+    from ..session_meta import _find_meta
+
+    folders, primary = member_context_folders(team, tp, instance_id)
+    live = _live_sessions().get(sid)
+    found = None if live else _find_meta(sid)
+    meta = live if live is not None else (found[0] if found else None)
+    if meta is None:
+        return False
+    if list(meta.get("context_folders") or []) == folders and \
+            (meta.get("primary_folder") or None) == primary:
+        return False
+    return bool(apply_session_context(sid, folders, primary).get("ok"))
+
+
+def _live_sessions() -> dict:
+    from .. import server_shared
+
+    return server_shared._SESSIONS
+
+
 async def ensure_topic_member_session(team: dict, topic_id: str, instance_id: str) -> str:
     """保证成员在该话题有一条专属会话（新话题从空上下文开始）；返回 sid。"""
     tp = store.get_topic(team, topic_id)
@@ -617,6 +667,9 @@ async def ensure_topic_member_session(team: dict, topic_id: str, instance_id: st
     ms = (tp.get("member_sessions") or {}).get(instance_id) or {}
     sid = str(ms.get("active_sid") or "")
     if sid:
+        # 重用已有会话前对账：持久化/meta 与最新有效范围不一致（旧缓存、升级前
+        # 数据、被绕过 PATCH 的写入）就收紧，保证派发与文件工具按最新范围。
+        _reconcile_member_session(team, tp, instance_id, sid)
         return sid
     member = store.get_member(str(team["id"]), instance_id) or {}
     from ..api.sessions import CreateSessionRequest, create_session  # lazy: cycle

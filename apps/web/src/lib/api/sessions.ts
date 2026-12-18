@@ -756,7 +756,12 @@ export async function createTeamTopic(teamId: string, title: string) {
   );
 }
 
-export async function patchTeamTopic(teamId: string, topicId: string, patch: { title: string }) {
+/** PATCH 话题：改标题 / 全量替换挂载（``mounts``，每条必须明确写给本团队在编实例）。 */
+export async function patchTeamTopic(
+  teamId: string,
+  topicId: string,
+  patch: { title?: string; mounts?: Array<{ folder: string; instance_ids: string[] }> },
+) {
   return json<{ ok: boolean; topic?: import("../types").TeamTopic; error?: string }>(
     `${BASE}/teams/${encodeURIComponent(teamId)}/topics/${encodeURIComponent(topicId)}`,
     { method: "PATCH", headers: H, body: JSON.stringify(patch) },

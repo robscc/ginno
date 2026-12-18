@@ -15,8 +15,18 @@
 import { useEffect, useRef, useState } from "react";
 import { MessageSquare, Plus, Square, X } from "lucide-react";
 import { useTranslations } from "next-intl";
-import type { Team, TeamTopic } from "@/lib/types";
-import { DEFAULT_TOPIC_ID, pausedReasonOf, receiptKind } from "./teamTopicHelpers";
+import * as api from "@/lib/runtime";
+import type { FolderEntry, Team, TeamTopic } from "@/lib/types";
+import {
+  DEFAULT_TOPIC_ID,
+  grantedFolderIds,
+  memberMentionLabel,
+  pausedReasonOf,
+  receiptKind,
+  topicMountsEditable,
+  toggleTopicMount,
+  type TopicMount,
+} from "./teamTopicHelpers";
 import { useEscClose } from "./useEscClose";
 
 const tabCls = (active: boolean) =>
@@ -38,6 +48,8 @@ export function TopicBar({
   onResume,
   receiptsOpen,
   onToggleReceipts,
+  mountsOpen,
+  onToggleMounts,
 }: {
   team: Team;
   topic: TeamTopic | undefined;
@@ -47,6 +59,8 @@ export function TopicBar({
   onResume: () => Promise<void>;
   receiptsOpen: boolean;
   onToggleReceipts: () => void;
+  mountsOpen: boolean;
+  onToggleMounts: () => void;
 }) {
   const tc = useTranslations("chat");
   const [creating, setCreating] = useState(false);
@@ -139,6 +153,19 @@ export function TopicBar({
             {topic?.deliveries?.length ? (
               <span className="tabular-nums text-faint">{topic.deliveries.length}</span>
             ) : null}
+          </button>
+          {/* 目录授权（P08-03）：按话题明确授予 / 撤销成员目录；默认话题沿用团队共享目录。 */}
+          <button
+            onClick={onToggleMounts}
+            disabled={!topicMountsEditable(topic)}
+            aria-pressed={mountsOpen}
+            className={`${btnCls} disabled:cursor-not-allowed disabled:opacity-50 ${
+              mountsOpen ? "border-violet/60 bg-violet/10 text-violet" : ""
+            }`}
+            data-testid="topic-mounts-toggle"
+            title={isDefault ? tc("team.topic.mountsDefaultHint") : tc("team.topic.mountsHint")}
+          >
+            {tc("team.topic.mountsTitle")}
           </button>
           {/* 预算可见（P09-02）：成员响应 used/max、转交深度。 */}
           {topic?.budget && !isDefault && (
@@ -275,6 +302,148 @@ export function TopicDeliveries({
             );
           })}
         </ul>
+      )}
+    </section>
+  );
+}
+
+/** 话题目录授权面板（P08-03）：行 = 目录（团队已授权的上下文目录），列 = 在编成员。
+ *  每格是「把这个目录授予 / 不授予该成员在本话题」的开关。勾选状态**只读**最新
+ *  团队数据——切换即全量 PATCH mounts 并回拉；失败不留在任何本地乐观状态。
+ *  授予与撤销对成员在本话题已有的会话立即生效（runtime 同步收紧）。
+ *  可访问性：开关 36px 目标 + 可见焦点 + aria-label 带目录与成员名；窄屏表格在
+ *  面板内横向滚动（不撑破文档），整行文字换行不截断。 */
+export function TopicMounts({
+  team,
+  topic,
+  onClose,
+  onPatchMounts,
+}: {
+  team: Team;
+  topic: TeamTopic;
+  onClose: () => void;
+  onPatchMounts: (mounts: TopicMount[]) => Promise<boolean>;
+}) {
+  const tc = useTranslations("chat");
+  useEscClose(onClose, true);
+  const [folders, setFolders] = useState<FolderEntry[]>([]);
+  const [busy, setBusy] = useState(false);
+  const members = team.member_rows ?? [];
+  // 目录名以库为准（listFolders）；拉不到或旧 runtime 没有该条目 → 回落显示 id。
+  useEffect(() => {
+    let alive = true;
+    api
+      .listFolders()
+      .then((r: { ok: boolean; folders?: FolderEntry[] }) => {
+        if (alive) setFolders(r.ok ? (r.folders ?? []) : []);
+      })
+      .catch(() => {
+        if (alive) setFolders([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const ids = team.shared_workspace?.context_folders ?? [];
+  const rows = ids.map((id) => ({ id, name: folders.find((f) => f.id === id)?.name || id }));
+  const toggle = async (folder: string, instanceId: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onPatchMounts(toggleTopicMount(topic.mounts, folder, instanceId));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      aria-label={tc("team.topic.mountsTitle")}
+      className="border-b border-line bg-card px-4 py-2 text-xs"
+      data-testid="topic-mounts"
+    >
+      <div className="mb-1.5 flex flex-wrap items-center gap-2">
+        <span className="font-medium text-txt">{tc("team.topic.mountsTitle")}</span>
+        <span className="min-w-0 text-faint">{tc("team.topic.mountsHint")}</span>
+        <button
+          onClick={onClose}
+          className="ml-auto rounded-md p-1 text-faint hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+          aria-label={tc("team.topic.cancel")}
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {rows.length === 0 ? (
+        <div className="text-faint">{tc("team.topic.mountsNoFolders")}</div>
+      ) : members.length === 0 ? (
+        <div className="text-faint">{tc("team.noMembers")}</div>
+      ) : (
+        <div className="max-w-full overflow-x-auto" data-testid="topic-mounts-scroll">
+          <table className="min-w-full border-separate border-spacing-1">
+            <thead>
+              <tr>
+                <th scope="col" className="min-w-[140px] pr-2 text-left font-medium text-muted">
+                  {tc("team.topic.mountsFolderCol")}
+                </th>
+                {members.map((m) => (
+                  <th key={m.instance_id} scope="col" className="min-w-[96px] max-w-[160px] text-left font-medium text-muted">
+                    <span className="block truncate" title={m.instance_id}>
+                      {memberMentionLabel(m, members)}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((f) => {
+                const granted = new Map(
+                  members.map((m) => [m.instance_id, grantedFolderIds(topic, m.instance_id).includes(f.id)]),
+                );
+                const count = [...granted.values()].filter(Boolean).length;
+                return (
+                  <tr key={f.id} data-mount-folder={f.id}>
+                    <td className="max-w-[220px] pr-2 text-txt">
+                      <span className="block break-all" title={f.name}>
+                        {f.name}
+                      </span>
+                    </td>
+                    {members.map((m) => {
+                      const on = granted.get(m.instance_id) === true;
+                      const label = tc(on ? "team.topic.mountsRevoke" : "team.topic.mountsGrant", {
+                        folder: f.name,
+                        member: memberMentionLabel(m, members),
+                      });
+                      return (
+                        <td key={m.instance_id} className="px-0.5">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={on}
+                            aria-label={label}
+                            title={label}
+                            disabled={busy}
+                            onClick={() => void toggle(f.id, m.instance_id)}
+                            data-testid="topic-mount-switch"
+                            data-folder={f.id}
+                            data-instance={m.instance_id}
+                            className={`flex min-h-9 min-w-11 items-center justify-center rounded-md border px-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet disabled:opacity-50 ${
+                              on
+                                ? "border-violet/60 bg-violet/10 text-violet"
+                                : "border-line text-faint hover:border-violet/50 hover:text-violet"
+                            }`}
+                          >
+                            {tc(on ? "team.topic.mountsOn" : "team.topic.mountsOff")}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

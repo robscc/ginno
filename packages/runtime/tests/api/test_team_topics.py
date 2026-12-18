@@ -734,6 +734,13 @@ async def test_p08_03_topic_session_independent_dir_and_explicit_mounts(isolated
     meta_a, meta_b = _find_meta(sid_a)[0], _find_meta(sid_b)[0]
     assert meta_a["context_folders"] == [folder["id"]]
     assert meta_b["context_folders"] == []
+    # 已建会话也必须跟随话题撤销，重用同一成员会话不能保留旧授权。
+    revoked = await teams_api.patch_topic_endpoint(tid, tp["topic_id"], {"mounts": []})
+    assert revoked["ok"]
+    refreshed = team_store.list_teams()[0]
+    reused = await team_topics.ensure_topic_member_session(refreshed, tp["topic_id"], a["instance_id"])
+    assert reused == sid_a
+    assert _find_meta(reused)[0]["context_folders"] == []
     assert meta_a["workspace"] != meta_b["workspace"]  # 各自独立的会话文件目录
     assert list(topic_dir.iterdir()) == []
     assert meta_a["parent_session_id"] == tp["main_session_id"]
@@ -742,3 +749,95 @@ async def test_p08_03_topic_session_independent_dir_and_explicit_mounts(isolated
     # 升级前建的话题（无 workspace 字段）→ 现算独立目录，不回落团队共享目录。
     q1.pop("workspace")
     assert team_topics.topic_workspace(team, q1) == str(topic_dir)
+
+
+async def test_p08_04_topic_mount_revoke_tightens_existing_sessions(isolated_home, patch_build_model):
+    """P08 撤销验证：话题挂载的授予/撤销对**已建**成员会话立即生效——内存
+    （活跃 graph 的 context_dirs）、持久化（meta）与重启恢复三处一致；撤销后
+    文件工具拒读被撤销目录，其它成员、其它话题、默认话题均不受影响。"""
+    patch_build_model(_model("unused"))
+    from ginno_runtime import context_folders as cf
+    from ginno_runtime import server_shared
+    from ginno_runtime.api import teams as teams_api
+    from ginno_runtime.api.sessions import CreateSessionRequest, create_session
+    from ginno_runtime.session_meta import _find_meta
+    from ginno_runtime.tools import build_builtin_tools
+
+    home = isolated_home
+    (home / "ws").mkdir()
+    (home / "docs").mkdir()
+    (home / "docs" / "secret.txt").write_text("granted-content\n", encoding="utf-8")
+    (home / "extra").mkdir()
+    (home / "extra" / "note.txt").write_text("extra-content\n", encoding="utf-8")
+    docs, extra = cf.add_folder(str(home / "docs")), cf.add_folder(str(home / "extra"))
+    main = await create_session(CreateSessionRequest(project_slug="default", workspace="", title="👥 群", type="team"))
+    await teams_api.create_team_endpoint(teams_api.CreateTeamRequest(
+        name="群", project_slug="default", main_session_id=main["id"], mode="mention",
+        workspace=str(home / "ws"), context_folders=[docs["id"], extra["id"]], primary_folder=docs["id"]))
+    tid = team_store.list_teams()[0]["id"]
+    a = (await teams_api.add_member_endpoint(tid, teams_api.AddMemberRequest(agent_id="dev", display_name="开发")))["member"]
+    b = (await teams_api.add_member_endpoint(tid, teams_api.AddMemberRequest(agent_id="writer", display_name="写作")))["member"]
+    q1 = (await teams_api.create_topic_endpoint(tid, teams_api.TopicCreateRequest(title="Q1")))["topic"]
+    q2 = (await teams_api.create_topic_endpoint(tid, teams_api.TopicCreateRequest(title="Q2")))["topic"]
+    aid, bid = a["instance_id"], b["instance_id"]
+
+    def _read(sid: str, path: str) -> str:
+        """用该会话**当前**活跃 graph 的挂载集构建文件工具并读文件（与 turn
+        层 build_all_tools(context_dirs=session.context_dirs) 同源）。"""
+        s = server_shared._SESSIONS[sid]
+        tool = next(t for t in build_builtin_tools(
+            workspace=str(s.get("workspace") or ""), context_dirs=list(s.get("context_dirs") or []),
+            primary_path=s.get("primary_path") or None, session_id=sid) if t.name == "read_file")
+        return str(tool.func(path=path))
+
+    async def _mount(topic_id: str, mounts: list[dict]) -> dict:
+        r = await teams_api.patch_topic_endpoint(tid, topic_id, {"mounts": mounts})
+        assert r.get("ok"), getattr(r, "body", None) and json.loads(r.body) or r
+        return r
+        return r
+
+    # --- 授予：只写给 a@Q1；先建会话再授予，验证「既有会话」同步获得挂载。
+    sid_a1 = await team_topics.ensure_topic_member_session(team_store.get_team(tid), q1["topic_id"], aid)
+    sid_b1 = await team_topics.ensure_topic_member_session(team_store.get_team(tid), q1["topic_id"], bid)
+    sid_a2 = await team_topics.ensure_topic_member_session(team_store.get_team(tid), q2["topic_id"], aid)
+    assert _read(sid_a1, str(home / "docs" / "secret.txt")).startswith("[error]")
+    r = await _mount(q1["topic_id"], [{"folder": docs["id"], "instance_ids": [aid]}])
+    assert sorted(r["synced_sessions"]) == sorted([sid_a1, sid_b1])  # 本话题全部已登记会话都对账
+    assert "granted-content" in _read(sid_a1, str(home / "docs" / "secret.txt"))
+    assert _find_meta(sid_a1)[0]["context_folders"] == [docs["id"]]
+    assert server_shared._SESSIONS[sid_a1]["context_folders"] == [docs["id"]]
+    assert _read(sid_b1, str(home / "docs" / "secret.txt")).startswith("[error]")  # 未写给 b
+    assert _read(sid_a2, str(home / "docs" / "secret.txt")).startswith("[error]")  # 不跨话题
+
+    # --- 撤销 docs、改授 extra：a 的同一会话立即拒读 docs、可读 extra；重用 sid 不变。
+    r = await _mount(q1["topic_id"], [{"folder": extra["id"], "instance_ids": [aid]}])
+    reused = await team_topics.ensure_topic_member_session(team_store.list_teams()[0], q1["topic_id"], aid)
+    assert reused == sid_a1
+    assert _read(sid_a1, str(home / "docs" / "secret.txt")).startswith("[error]")
+    assert "extra-content" in _read(sid_a1, str(home / "extra" / "note.txt"))
+    assert _find_meta(sid_a1)[0]["context_folders"] == [extra["id"]]
+    assert _find_meta(sid_a1)[0]["primary_folder"] in ("", None)
+
+    # --- 模拟重启：会话不再活跃，仅 meta 落盘；撤销后 meta 同步收紧，恢复时不会带回旧目录。
+    server_shared._SESSIONS.pop(sid_a1, None)
+    r = await _mount(q1["topic_id"], [])
+    assert r["synced_sessions"] == [sid_a1] or sid_a1 in r["synced_sessions"]
+    meta = _find_meta(sid_a1)[0]
+    assert meta["context_folders"] == [] and meta["primary_folder"] in ("", None)
+    # 旧缓存：即便内存/磁盘某处残留旧挂载，派发前对账也会收紧。
+    slug = _find_meta(sid_a1)[1]
+    from ginno_runtime.session_meta import _session_meta_patch
+    _session_meta_patch(slug, sid_a1, {"context_folders": [docs["id"]], "primary_folder": docs["id"]})
+    assert await team_topics.ensure_topic_member_session(team_store.list_teams()[0], q1["topic_id"], aid) == sid_a1
+    assert _find_meta(sid_a1)[0]["context_folders"] == []
+
+    # --- 其它成员 / 话题 / 默认话题全程不变。
+    assert _find_meta(sid_b1)[0]["context_folders"] == []
+    assert _find_meta(sid_a2)[0]["context_folders"] == []
+    team = team_store.get_team(tid)
+    assert team_topics.member_context_folders(team, team_store.get_topic(team, "main"), bid) == (
+        [docs["id"], extra["id"]], docs["id"])  # 默认话题仍继承团队挂载（旧群兼容）
+    assert team["shared_workspace"]["context_folders"] == [docs["id"], extra["id"]]
+    assert cf.get_folder(docs["id"]) is not None  # 撤销的是话题授权，不删目录库条目
+    tp1 = team_store.get_topic(team, q1["topic_id"])
+    assert tp1["mounts"] == [] and (tp1.get("member_sessions") or {})[aid]["active_sid"] == sid_a1

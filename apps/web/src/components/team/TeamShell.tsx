@@ -32,9 +32,16 @@ import { DeliveryBriefCard } from "./DeliveryBriefCard";
 import { fmtTokens, useTeamUsage, type TeamUsage } from "./useTeamUsage";
 import { useEscClose } from "./useEscClose";
 import { useTeamList, useTeamListSync } from "./useTeamList";
-import { TopicBar, TopicDeliveries } from "./TeamTopics";
+import { TopicBar, TopicDeliveries, TopicMounts } from "./TeamTopics";
 import { TeamModeSelect, type ModeChoice } from "./TeamModeSelect";
-import { DEFAULT_TOPIC_ID, activeTopicOf, plazaSessionId, topicAcceptsInput } from "./teamTopicHelpers";
+import {
+  DEFAULT_TOPIC_ID,
+  activeTopicOf,
+  plazaSessionId,
+  topicAcceptsInput,
+  topicMountsEditable,
+  type TopicMount,
+} from "./teamTopicHelpers";
 import { useTeamMemberNavigation, useTeamPinFollow, type TeamView } from "./useTeamMemberNavigation";
 
 function fmtAway(s: number): string {
@@ -97,6 +104,7 @@ export function TeamShell() {
   // v1.3 团队空间：激活话题（按团队持久化）+ 回执面板开合。
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [receiptsOpen, setReceiptsOpen] = useState(false);
+  const [mountsOpen, setMountsOpen] = useState(false);
 
   const teamList = useTeamList(tc, setNotice);
   const { teams, teamId, setTeamId, team, loaded, offline, refresh } = teamList;
@@ -269,12 +277,14 @@ export function TeamShell() {
     }
     setActiveTopicId(saved);
     setReceiptsOpen(false);
+    setMountsOpen(false);
   }, [teamId]);
 
   const activateTopic = useCallback(
     (topicId: string) => {
       setActiveTopicId(topicId);
       setReceiptsOpen(false);
+      setMountsOpen(false);
       try {
         if (teamId) localStorage.setItem(LAST_TOPIC_KEY(teamId), topicId);
       } catch {
@@ -316,6 +326,24 @@ export function TeamShell() {
         await refresh();
       } catch {
         setNotice(tc("team.patchFailed"));
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
+  // 话题目录授权（P08-03）：全量替换 mounts 后回拉；勾选态只读最新团队数据，
+  // 失败不留本地乐观状态。runtime 侧同步收紧成员在本话题已登记的会话。
+  const patchTopicMounts = useCallback(
+    async (mounts: TopicMount[]) => {
+      if (!team || !activeTopic || !topicMountsEditable(activeTopic)) return false;
+      try {
+        const r = await api.patchTeamTopic(team.id, activeTopic.topic_id, { mounts });
+        if (!r.ok) setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+        return r.ok;
+      } catch {
+        setNotice(tc("team.patchFailed"));
+        return false;
       }
     },
     [team, activeTopic, refresh, tc, setNotice],
@@ -777,6 +805,8 @@ export function TeamShell() {
               onResume={() => topicAction("resume")}
               receiptsOpen={receiptsOpen}
               onToggleReceipts={() => setReceiptsOpen((v) => !v)}
+              mountsOpen={mountsOpen}
+              onToggleMounts={() => setMountsOpen((v) => !v)}
             />
             <TeamModeSelect team={team} onChange={patchMode} />
           </>
@@ -962,6 +992,14 @@ export function TeamShell() {
                 {plazaSession ? (
                   <div className="relative flex min-h-0 flex-1 flex-col">
                     {/* 回执面板（P09-04）：逐人三态，无盲重发。 */}
+                    {mountsOpen && activeTopic && topicMountsEditable(activeTopic) ? (
+                      <TopicMounts
+                        team={team}
+                        topic={activeTopic}
+                        onClose={() => setMountsOpen(false)}
+                        onPatchMounts={patchTopicMounts}
+                      />
+                    ) : null}
                     {receiptsOpen && activeTopic ? (
                       <TopicDeliveries
                         topic={activeTopic}

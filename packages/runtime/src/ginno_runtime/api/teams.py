@@ -945,8 +945,8 @@ async def create_topic_endpoint(team_id: str, req: TopicCreateRequest) -> dict:
 @router.patch("/api/teams/{team_id}/topics/{topic_id}")
 async def patch_topic_endpoint(team_id: str, topic_id: str, data: dict) -> dict:
     """改标题 / 挂载目录。``mounts=[{folder, instance_ids}]``：目录必须是团队已授权
-    的上下文目录，且必须明确写给本团队在编实例——只对该成员在**本话题**新建的
-    会话生效，不跨话题、不跨成员。"""
+    的上下文目录，且必须明确写给本团队在编实例——对该成员在**本话题**已登记的
+    会话（含已建的）立即生效，撤销同样即时收紧；不跨话题、不跨成员。"""
     from ..teams import topics as _team_topics
 
     if _topic_or_none(team_id, topic_id) is None:
@@ -957,16 +957,21 @@ async def patch_topic_endpoint(team_id: str, topic_id: str, data: dict) -> dict:
             return JSONResponse(status_code=422, content={
                 "ok": False, "code": "INVALID_MOUNT", "reason": r.get("reason"),
                 "retryable": False, "error": r.get("error")})
+        synced = list(r.get("synced_sessions") or [])
         if not (data.get("title") or "").strip():
             await _broadcast(team_id)
-            return {"ok": True, "topic": _topic_payload(team_id, topic_id)}
+            return {"ok": True, "topic": _topic_payload(team_id, topic_id),
+                    "synced_sessions": synced}
+    else:
+        synced = []
     tp = _team_topics.patch_topic(team_id, topic_id, data)
     if tp is None:
         return JSONResponse(status_code=422, content={
             "ok": False, "code": "INVALID_TITLE", "field": "title", "retryable": False,
             "error": t("Topic title cannot be empty", "话题标题不能为空")})
     await _broadcast(team_id)
-    return {"ok": True, "topic": _topic_payload(team_id, topic_id)}
+    return {"ok": True, "topic": _topic_payload(team_id, topic_id),
+            "synced_sessions": synced}
 
 
 @router.delete("/api/teams/{team_id}/topics/{topic_id}")

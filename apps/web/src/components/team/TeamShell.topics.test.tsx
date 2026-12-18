@@ -111,3 +111,40 @@ describe("话题条 / 回执面板 / 模式选择的可访问性与纪律", () =
     expect(REPLY).toContain("team.stoppedReplyBadge");
   });
 });
+
+describe("TeamShell 话题目录授权接线（P08-03）", () => {
+  it("话题条有「目录授权」开关，默认话题禁用并说明沿用团队共享目录", () => {
+    expect(TOPICS).toContain('data-testid="topic-mounts-toggle"');
+    expect(TOPICS).toContain("disabled={!topicMountsEditable(topic)}");
+    expect(TOPICS).toContain('tc("team.topic.mountsDefaultHint")');
+  });
+  it("面板是 目录 × 成员 矩阵；开关 role=switch、aria-checked、带目录与成员名的 aria-label", () => {
+    expect(TOPICS).toContain("export function TopicMounts(");
+    expect(TOPICS).toContain('role="switch"');
+    expect(TOPICS).toContain("aria-checked={on}");
+    expect(TOPICS).toContain("aria-label={label}");
+    expect(TOPICS).toContain('data-testid="topic-mount-switch"');
+    expect(TOPICS).toContain('data-testid="topic-mounts"');
+    // 窄屏：表格在面板内横向滚动，不撑破文档。
+    expect(TOPICS).toContain("overflow-x-auto");
+  });
+  it("切换 = toggleTopicMount 后全量 PATCH mounts 并回拉；不做本地乐观缓存", () => {
+    expect(TOPICS).toContain("onPatchMounts(toggleTopicMount(topic.mounts, folder, instanceId))");
+    expect(SHELL).toContain("api.patchTeamTopic(team.id, activeTopic.topic_id, { mounts })");
+    expect(SHELL).toContain("<TopicMounts");
+    expect(SHELL).toContain("onPatchMounts={patchTopicMounts}");
+    expect(SHELL).toContain("onToggleMounts={() => setMountsOpen((v) => !v)}");
+    // 切话题 / 切团队收起面板（目录授权是按话题的，不能串话题显示）。
+    expect(SHELL.match(/setMountsOpen\(false\)/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+  it("中英文案键齐全（含授予 / 撤销的 aria-label 模板）", () => {
+    for (const k of ["mountsTitle", "mountsHint", "mountsDefaultHint", "mountsNoFolders", "mountsFolderCol",
+                     "mountsGrant", "mountsRevoke", "mountsOn", "mountsOff"]) {
+      expect(ZH.topic[k as keyof typeof ZH.topic]).toBeTruthy();
+      expect(EN.topic[k as keyof typeof EN.topic]).toBeTruthy();
+    }
+    expect(ZH.topic.mountsGrant).toContain("{folder}");
+    expect(ZH.topic.mountsGrant).toContain("{member}");
+    expect(EN.topic.mountsRevoke).toContain("{folder}");
+  });
+});
