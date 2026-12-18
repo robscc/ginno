@@ -21,22 +21,62 @@ def session_tools(isolated_home):
 
 
 @pytest.mark.asyncio
-async def test_save_and_summarize_require_review(session_tools, monkeypatch):
-    monkeypatch.setattr(
-        "ginno_runtime.memory.summarize.build_model",
-        lambda *_: ScriptedChatModel(scripts=[script(text="## Preferences\n- Prefers Jasmine tea")]),
-    )
+async def test_save_distills_into_the_bound_agents_private_review(session_tools, monkeypatch):
+    monkeypatch.setattr("ginno_runtime.memory.agent_drafts.MIN_DRAFT_SAMPLES", 4)
+    """P06：绑定 dev 的会话保存 → 只进 dev 的私有池；提炼进 dev 自己的待审区，
+    全局池 / 全局草稿队列零写入；接受后成为 dev 的私有条目。"""
+    from ginno_runtime.memory.agent_drafts import accept_agent_draft, list_agent_drafts
+    from ginno_runtime.memory.store import agent_store
+
     config = {"configurable": {"agent_id": "dev"}}
     recall = session_tools["memory_recall"]
     result = await session_tools["memory_save"].ainvoke(
         {"text": "Prefers Jasmine tea", "tags": ["preferences", "preferences"]}, config,
     )
     assert result["status"] == "queued"
-    assert recall.invoke({"query": "jasmine"}, config)["hits"] == []
-    assert read_pool()[0]["tags"] == ["preferences"]
-    assert read_pool()[0]["agent_id"] == "dev"
-    draft = await session_tools["memory_summarize"].ainvoke({})
-    assert draft["status"] == "pending_review"
+    assert recall.invoke({"query": "jasmine"}, config)["hits"] == []  # 待审，未入选
+    assert read_pool("dev")[0]["tags"] == ["preferences"]
+    assert read_pool("dev")[0]["agent_id"] == "dev"
+    assert read_pool("dev")[0]["scope"] == "agent"
+    assert read_pool() == []  # 全局池零写入
+    assert read_pool("writer") == []  # 他人私有池零写入
+    for text in ("Prefers loose leaf", "Brews 3 minutes"):
+        await session_tools["memory_save"].ainvoke({"text": text}, config)
+    too_small = await session_tools["memory_summarize"].ainvoke({}, config)
+    assert too_small["status"] == "no_draft" and too_small["pool_entries"] == 3
+    await session_tools["memory_save"].ainvoke({"text": "No sugar"}, config)
+    draft = await session_tools["memory_summarize"].ainvoke({}, config)
+    assert draft["status"] == "pending_review", draft
+    from ginno_runtime.memory.summarize import has_draft
+
+    assert not has_draft()  # 全局草稿队列零写入
+    pending = list_agent_drafts("dev", status="pending")
+    assert [d["id"] for d in pending] == [draft["id"]]
+    assert pending[0]["sample_ids"] and len(pending[0]["sample_ids"]) == 4
+    accepted = accept_agent_draft("dev", draft["id"])
+    assert accepted["ok"] and accepted["cleared"] == 4
+    assert read_pool("dev") == [] and read_pool() == []
+    entry = agent_store("dev").get(accepted["entry_id"])
+    assert entry is not None and entry.actor == "distill" and "Jasmine" in entry.text
+    # 已接受条目可被 dev 检索到，writer 检索不到
+    assert recall.invoke({"query": "jasmine"}, config)["hits"][0]["scope"] == "private"
+    assert recall.invoke({"query": "jasmine"}, {"configurable": {"agent_id": "writer"}})["hits"] == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_unbound_session_keeps_global_review_flow(session_tools, monkeypatch):
+    """旧数据路径：身份无法解析（agent 不存在）时沿用全局池 + LLM 草稿 + 人工审核。"""
+    monkeypatch.setattr(
+        "ginno_runtime.memory.summarize.build_model",
+        lambda *_: ScriptedChatModel(scripts=[script(text="## Preferences\n- Prefers Jasmine tea")]),
+    )
+    config = {"configurable": {"agent_id": "ghost-agent"}}
+    recall = session_tools["memory_recall"]
+    result = await session_tools["memory_save"].ainvoke({"text": "Prefers Jasmine tea"}, config)
+    assert result["status"] == "queued"
+    assert read_pool()[0]["agent_id"] == "ghost-agent"
+    draft = await session_tools["memory_summarize"].ainvoke({}, config)
+    assert draft["status"] == "pending_review", draft
     assert auto_apply_draft(draft["id"]) == {"ok": False, "error": "review_required"}
     assert apply_draft(draft_id=draft["id"])["ok"]
     assert "Jasmine" in recall.invoke({"query": "jasmine"}, config)["hits"][0]["text"]

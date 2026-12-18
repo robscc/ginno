@@ -63,11 +63,17 @@ def read_memory_file(path: Path) -> str:
         return ""
 
 
-def recall_memory(query: str, agent_id: str, limit: int) -> list[dict]:
+def recall_memory(
+    query: str, agent_id: str | None, limit: int, *, include_global: bool = True, include_private: bool = True,
+) -> list[dict]:
+    """Search approved memory blocks. Both scopes are opt-in flags so callers
+    pass the MemoryScope decision — never "agent_id given ⇒ read private"."""
     cfg = load_knowledge_config()
-    global_path = paths.memory_index_path()
-    blocks = memory_blocks(read_memory_file(global_path), "global", global_path)
-    if isinstance(agent_id, str) and re.fullmatch(r"[\w-]+", agent_id):
+    blocks = []
+    if include_global:
+        global_path = paths.memory_index_path()
+        blocks += memory_blocks(read_memory_file(global_path), "global", global_path)
+    if include_private and isinstance(agent_id, str) and re.fullmatch(r"[\w-]+", agent_id):
         private = paths.agent_memory_index_path(agent_id)
         blocks += memory_blocks(read_memory_file(private), "private", private)
     entries = [block.entry for block in blocks]

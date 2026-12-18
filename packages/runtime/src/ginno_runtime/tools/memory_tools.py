@@ -27,6 +27,14 @@ async def _notify(draft: bool) -> None:
     await _notify_memory_changed(draft=draft)
 
 
+def _scope_for(session_id: str | None, mode: str, project: str, config: RunnableConfig | None):
+    """Scope per call (policy/team/pool state may change between turns)."""
+    from ..memory.scope import resolve_scope
+
+    actor = ((config or {}).get("configurable") or {}).get("agent_id") if config else None
+    return resolve_scope(session_id, actor_agent_id=actor, memory_mode=mode, project=project)
+
+
 def build_memory_tools(session_id: str | None, mode: str = "native", project: str = "default") -> list:
     @tool
     def memory_recall(query: str, config: RunnableConfig, limit: int = 5) -> dict:
@@ -37,12 +45,16 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
         query = query.strip()
         if not query:
             return {"ok": False, "error": "query_required"}
-        agent_id = (config.get("configurable") or {}).get("agent_id") or ""
+        scope = _scope_for(session_id, mode, project, config)
         try:
-            return {"ok": True, "hits": recall_memory(query[:1000], agent_id, min(max(limit, 1), 10))}
+            hits = recall_memory(
+                query[:1000], scope.agent_id if scope.read_private else None, min(max(limit, 1), 10),
+                include_global=scope.read_global,
+            )
         except (OSError, UnicodeError):
             log.warning("could not read approved memory", exc_info=True)
             return {"ok": False, "error": "memory_unavailable"}
+        return {"ok": True, "hits": hits, "private_readable": scope.read_private}
 
     @tool
     def obsidian_recall(query: str, limit: int = 5) -> dict:
@@ -83,7 +95,12 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
     if mode == "hindsight":
         from ..memory.hindsight import build_hindsight_tools
 
-        return [obsidian_recall, *build_hindsight_tools(project)]
+        # 团队实例默认关闭项目 Bank 写入；个人仅在显式调用 retain 时写入。
+        _scope = _scope_for(session_id, mode, project, None)
+        _allow_write = (not _scope.is_team) if _scope.identity_ok else True
+        if _scope.identity_ok and _scope.is_team:
+            _allow_write = bool(_scope.policy["hindsight_write"])
+        return [obsidian_recall, *build_hindsight_tools(project, allow_write=_allow_write)]
     if not session_id:
         return [memory_recall, obsidian_recall]
 
@@ -98,14 +115,25 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
         labels = list(dict.fromkeys(
             clean for tag in (tags or [])[:12] if (clean := " ".join(sanitize_for_memory(tag).split())[:40])
         ))
-        agent_id = (config.get("configurable") or {}).get("agent_id")
+        scope = _scope_for(session_id, mode, project, config)
+        if scope.identity_ok and scope.policy["capture"] == "off":
+            return {"ok": False, "error": "capture_off"}
         try:
-            saved = await asyncio.to_thread(append_to_pool, session_id, agent_id, text, tags=labels)
+            if scope.identity_ok:
+                from ..memory.capture import capture_turn
+
+                saved = await asyncio.to_thread(capture_turn, scope, session_id, text, tags=labels)
+            else:  # 无身份的旧路径：沿用全局池
+                saved = await asyncio.to_thread(append_to_pool, session_id, scope.agent_id, text, tags=labels)
         except OSError:
             log.warning("could not queue memory", exc_info=True)
             return {"ok": False, "error": "memory_unavailable"}
         if not saved:
             return {"ok": False, "error": "no_memory_text"}
+        if scope.identity_ok and scope.is_team:
+            await _notify(draft=False)
+            return {"ok": True, "status": "queued", "target": "team",
+                    "message": t("Queued as a candidate instance note (team review).", "已加入实例笔记候选，待团队审核。")}
         await _notify(draft=False)
         return {"ok": True, "status": "queued", "message": t("Queued for memory review.", "已加入记忆提炼队列。")}
 
@@ -127,10 +155,22 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
         return result
 
     @tool
-    async def memory_summarize() -> dict:
+    async def memory_summarize(config: RunnableConfig) -> dict:
         """Create a draft from pending memories for the user to review. Never
         applies the draft. Reuses the existing pending draft, if one exists.
         """
+        scope = _scope_for(session_id, mode, project, config)
+        if scope.identity_ok and not scope.is_team:
+            # 私有池只提炼进该智能体自己的待审区，绝不进全局草稿队列。
+            from ..memory.agent_drafts import build_agent_draft
+
+            result = await asyncio.to_thread(build_agent_draft, scope.agent_id)
+            if result.get("draft"):
+                if not result.get("draft_exists"):
+                    await _notify(draft=True)
+                return {"ok": True, "id": result["draft"]["id"], "status": "pending_review"}
+            return {"ok": True, "status": "no_draft", "pool_entries": result.get("pool_entries", 0),
+                    "message": result.get("message")}
         result = await create_draft(trigger="agent")
         if result.get("ok") and result.get("id"):
             if not result.get("draft_exists"):

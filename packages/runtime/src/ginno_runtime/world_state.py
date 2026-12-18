@@ -33,7 +33,6 @@ from typing import Any
 from ginno_runtime import jsonx as json
 
 from . import paths
-from .agents.memory import read_agent_memory
 from .context_activity import FOLDER_RULES, GLOBAL_MEMORY
 from .lang import current_locale, t
 from .permission.policy import PermissionPolicy, is_bypass_permissions
@@ -862,14 +861,18 @@ class MemorySection:
     id = "memory"
 
     def snapshot(self, ctx: SessionCtx) -> dict | None:
-        from .graph import _read_global_memory
-
         from .memory.hindsight import session_mode
+        from .memory.inject import build_injection, record_manifest
+        from .memory.scope import resolve_scope
 
-        if ctx.tool_policy.get("memory_mode", session_mode(ctx.session_id)) != "native":
+        mode = ctx.tool_policy.get("memory_mode", session_mode(ctx.session_id))
+        # scope 来自受信执行上下文（会话绑定 + 运行时 actor + 团队归属），不是请求体。
+        scope = resolve_scope(ctx.session_id, actor_agent_id=ctx.agent_id, memory_mode=mode)
+        if scope.mode != "native":
             return None
-        global_mem = _read_global_memory()
-        agent_mem = read_agent_memory(ctx.agent_id) if ctx.agent_id else ""
+        budget = int(context_settings().get("memory_max_chars", DEFAULT_MEMORY_MAX_CHARS))
+        agent_mem, global_mem, manifest = build_injection(scope, budget)
+        record_manifest(ctx.session_id, manifest)
         if not global_mem and not agent_mem:
             return None
         return {
@@ -877,6 +880,7 @@ class MemorySection:
             "agent_hash": _sha1(agent_mem),
             "global": global_mem,
             "agent": agent_mem,
+            "manifest": manifest,
         }
 
     def render(self, snap: dict) -> str:

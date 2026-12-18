@@ -109,8 +109,12 @@ def test_citation_loop_end_to_end(create_session, ws_conv, kb_vault, client):
         if b.get("kind") == "text":
             assert "ginno_citations" not in b["text"]
 
-    # Memory pool capture must not carry the block (or its tags).
-    pool_files = glob.glob(str(paths.memory_pool_dir() / "*.jsonl"))
+    # Memory pool capture must not carry the block (or its tags). The turn is
+    # bound to `dev`, so it lands in dev's PRIVATE pool (P06), not the global one.
+    from ginno_runtime.memory.store import agent_store
+
+    pool_files = glob.glob(str(agent_store("dev").pool_dir / "*.jsonl"))
+    assert glob.glob(str(paths.memory_pool_dir() / "*.jsonl")) == []
     assert pool_files, "assistant turn was not captured into the memory pool"
     captured = "".join(open(f, encoding="utf-8").read() for f in pool_files)
     assert "ginno_citations" not in captured

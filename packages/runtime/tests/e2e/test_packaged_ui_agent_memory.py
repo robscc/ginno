@@ -1,0 +1,172 @@
+"""Private memory panel for one agent (agent-product-review 技术方案 v1.3 P06).
+
+打包 UI 验收：Settings → 智能体 → 记忆 → 选中某个智能体后挂载
+``<AgentMemoryPanel agentId={id} />``（深链 ``/settings/agents/memory?agent=dev``）。
+用隔离 sidecar（临时 GINNO_HOME + GINNO_FAKE_LLM=1，绝不碰 8787 与真实数据），
+断言打在确定性的服务端状态上（条目数 / revision / memory_policy 值 / 404），
+不做视觉或时序类检查。
+
+面板由集成方挂载；未挂载时显式 skip（原因写明），不假装通过。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+from playwright.sync_api import expect
+from test_packaged_ui_transcript_event_rows import app  # noqa: F401
+
+pytestmark = pytest.mark.e2e
+
+MEM = "/api/agents/dev/memories"
+POLICY_URL = "/api/agents/dev"
+
+
+def _panel(page, port):
+    page.goto(f"http://127.0.0.1:{port}/settings/agents/memory?agent=dev", wait_until="load")
+    panel = page.get_by_test_id("agent-memory-panel")
+    try:
+        panel.wait_for(state="visible", timeout=8_000)
+    except Exception:  # noqa: BLE001 — playwright TimeoutError：面板未挂载
+        pytest.skip("AgentMemoryPanel 未挂载到 /settings/agents/memory?agent=<id>（待集成方挂载）")
+    expect(panel).to_have_attribute("data-agent-id", "dev")
+    return panel
+
+
+def _api_raw(port: int, method: str, path: str, body=None):
+    """(status, 原始文本)——错误体断言需要原文。"""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def _entries(harness, port):
+    return harness._api(port, "GET", MEM + "?limit=200")["entries"]
+
+
+@pytest.mark.parametrize("app", ["zh-CN"], indirect=True)
+def test_agent_memory_panel_crud_policy_and_review(app, request, tmp_path):  # noqa: F811
+    import test_packaged_ui_tasks_overview as harness
+
+    page, port, _sid = app
+    # 夹具：一条既有私有条目 + 一条旧文件（无 frontmatter）
+    seeded = harness._api(port, "POST", MEM, {"text": "SENTINEL-PRIVATE 只属于 dev", "pinned": True})
+    assert seeded["ok"] and len(seeded["entry"]["id"]) == 32
+    legacy_dir = tmp_path / "agents" / "dev" / "memory"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "old-note.md").write_text("旧手写笔记\n", encoding="utf-8")
+
+    panel = _panel(page, port)
+    entries = panel.get_by_test_id("agent-memory-entries")
+    # 1. 列表：服务端两条（固定优先），旧文件带只读标记 + 导入按钮
+    expect(entries.get_by_test_id("mem-entry")).to_have_count(2)
+    assert [e["id"] for e in _entries(harness, port)] == [seeded["entry"]["id"], "old-note"]
+    row = entries.get_by_test_id("mem-entry").filter(has_text="旧手写笔记")
+    expect(row.get_by_role("button", name="导入")).to_be_visible()
+
+    # 2. 新建：一次提交 → 服务端 +1
+    entries.get_by_test_id("mem-new").fill("面板新增的条目")
+    entries.get_by_test_id("mem-new").press("Enter")
+    expect(entries.get_by_test_id("mem-entry")).to_have_count(3)
+    created = next(e for e in _entries(harness, port) if e["text"] == "面板新增的条目")
+    assert created["revision"] == 1 and created["actor"] == "user"
+
+    # 3. 编辑走 If-Match：revision 1 → 2（按 entry id 定位行：编辑态正文在 textarea 里）
+    row = entries.locator('[data-entry-id="' + created['id'] + '"]')
+    row.get_by_role("button", name="编辑").click()
+    row.get_by_test_id("mem-edit").fill("面板修改后的条目")
+    row.get_by_test_id("mem-edit-save").click()
+    expect(row).to_contain_text("面板修改后的条目")
+    expect(row).to_contain_text("版本 2")
+    assert next(e for e in _entries(harness, port) if e["id"] == created["id"])["revision"] == 2
+
+    # 4. 并发冲突：另一客户端先改到 rev 3，面板用 rev 2 保存 → 409，不覆盖
+    other = harness._api(port, "PATCH", f"{MEM}/{created['id']}", {"text": "另一客户端写入的版本"})
+    assert other["entry"]["revision"] == 3
+    row.get_by_role("button", name="编辑").click()
+    row.get_by_test_id("mem-edit").fill("过期版本试图覆盖")
+    row.get_by_test_id("mem-edit-save").click()
+    expect(panel.get_by_role("alert")).to_contain_text("条目已被修改")
+    current = next(e for e in _entries(harness, port) if e["id"] == created["id"])
+    assert current["text"] == "另一客户端写入的版本" and current["revision"] == 3
+    expect(row).to_contain_text("另一客户端写入的版本")
+
+    # 5. 删除：确认后软删除；同 id 再删 → 404；条目不再列出
+    page.once("dialog", lambda d: d.accept())
+    row.get_by_role("button", name="删除").click()
+    expect(entries.get_by_test_id("mem-entry")).to_have_count(2)
+    assert all(e["id"] != created["id"] for e in _entries(harness, port))
+    status, body = _api_raw(port, "DELETE", f"{MEM}/{created['id']}")
+    assert status == 404 and json.loads(body)["code"] == "entry_not_found"
+
+    # 6. 记忆边界：关掉「读取全局」并保存 → 服务端 memory_policy 精确更新，其余键不变
+    policy = panel.get_by_test_id("agent-memory-policy")
+    save = policy.get_by_test_id("mem-policy-save")
+    expect(save).to_be_disabled()
+    policy.get_by_test_id("mem-read-global").uncheck()
+    policy.get_by_test_id("mem-write-target").select_option("review")
+    expect(save).to_be_enabled()
+    save.click()
+    expect(panel.get_by_role("status").filter(has_text="已保存")).to_be_visible()
+    saved = harness._api(port, "GET", POLICY_URL)["memory_policy"]
+    assert saved["read_global"] is False and saved["write_target"] == "review"
+    assert saved["read_private"] is True and saved["team_private"] is False and saved["capture"] == "auto"
+    expect(save).to_be_disabled()  # 已保存：无脏数据不可重复提交
+
+    # 7. 提炼待审：样本不足 → 生成按钮禁用；写入 3 条样本 → 生成 → 接受只写 dev
+    review = panel.get_by_test_id("agent-memory-review")
+    build = review.get_by_test_id("mem-draft-build")
+    expect(build).to_be_disabled()
+    pool_dir = tmp_path / "agents" / "dev" / ".memory" / "pool"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    with open(pool_dir / "samples.jsonl", "w", encoding="utf-8") as fh:
+        for i in range(3):
+            fh.write(json.dumps({"session_id": "s", "agent_id": "dev", "timestamp": time.time() + i,
+                                 "content": f"待提炼样本 {i}", "cited": False, "id": f"sample{i}", "scope": "agent"}) + "\n")
+    assert harness._api(port, "GET", MEM)["pool_entries"] == 3
+    page.reload(wait_until="load")
+    panel = page.get_by_test_id("agent-memory-panel")
+    expect(panel.get_by_test_id("mem-draft-build")).to_be_enabled(timeout=15_000)
+    panel.get_by_test_id("mem-draft-build").click()
+    pending = panel.get_by_test_id("mem-draft-pending")
+    expect(pending).to_contain_text("待提炼样本 2")
+    before = {e["id"] for e in _entries(harness, port)}
+    global_memory_before = (tmp_path / "MEMORY.md").read_text(encoding="utf-8")
+    panel.get_by_test_id("mem-draft-accept").click()
+    expect(panel.get_by_test_id("mem-draft-pending")).to_have_count(0)
+    deadline = time.time() + 10
+    while time.time() < deadline and len(_entries(harness, port)) == len(before):
+        time.sleep(0.1)
+    after = _entries(harness, port)
+    new_ids = {e["id"] for e in after} - before
+    assert len(new_ids) == 1, after
+    distilled = next(e for e in after if e["id"] in new_ids)
+    assert distilled["actor"] == "distill" and "待提炼样本 0" in distilled["text"]
+    # 只清理已确认样本：池清空、全局草稿队列与全局 MEMORY.md 不涉及
+    assert harness._api(port, "GET", MEM)["pool_entries"] == 0
+    assert harness._api(port, "GET", "/api/memory/draft")["draft"] is None
+    # 全局 MEMORY.md 是启动时播种的文件：内容必须逐字节不变
+    assert (tmp_path / "MEMORY.md").read_text(encoding="utf-8") == global_memory_before
+    assert "待提炼样本" not in global_memory_before
+    # 其它智能体看不到 dev 的任何条目
+    assert harness._api(port, "GET", "/api/agents/writer/memories")["entries"] == []
+
+    # 8. 窄屏：策略保存按钮仍完整在视口内（可操作性）
+    page.set_viewport_size({"width": 390, "height": 780})
+    page.reload(wait_until="load")
+    # 面板挂在全局记忆页下方：窄屏下需滚动可达，滚入后整颗按钮在视口内且可操作
+    save = page.get_by_test_id("mem-policy-save")
+    save.scroll_into_view_if_needed()
+    expect(save).to_be_in_viewport(ratio=1)
+    save.scroll_into_view_if_needed()
+    page.get_by_test_id("mem-read-global").check()
+    expect(save).to_be_enabled()

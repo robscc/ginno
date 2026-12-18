@@ -36,6 +36,67 @@ from .. import settings_store
 from .memory import ensure_agent_memory
 
 
+MEMORY_CAPTURE_VALUES = ("auto", "review", "off")
+MEMORY_WRITE_TARGETS = ("agent", "review")
+DEFAULT_MEMORY_POLICY: dict[str, Any] = {
+    "read_private": True,
+    "read_global": True,
+    "capture": "auto",
+    "write_target": "agent",
+    "team_private": False,
+    "hindsight_write": False,
+}
+
+
+def validate_memory_policy(value: Any, *, strict: bool = True) -> dict[str, Any]:
+    """Normalize ``memory_policy``; unknown keys rejected, bad values → ValueError (strict)
+    or default (lenient read)."""
+    if value is None or value == {}:
+        return dict(DEFAULT_MEMORY_POLICY)
+    if not isinstance(value, dict):
+        if strict:
+            raise ValueError("memory_policy must be an object")
+        return dict(DEFAULT_MEMORY_POLICY)
+    out: dict[str, Any] = {}
+    for key, default in DEFAULT_MEMORY_POLICY.items():
+        raw = value.get(key, default)
+        if key in ("read_private", "read_global", "team_private", "hindsight_write"):
+            if not isinstance(raw, bool):
+                if strict:
+                    raise ValueError(f"memory_policy.{key} must be a boolean")
+                raw = default
+            out[key] = raw
+        elif key == "capture":
+            if raw not in MEMORY_CAPTURE_VALUES:
+                if strict:
+                    raise ValueError(f"memory_policy.capture must be one of {MEMORY_CAPTURE_VALUES}")
+                raw = default
+            out[key] = raw
+        elif key == "write_target":
+            if raw not in MEMORY_WRITE_TARGETS:
+                if strict:
+                    raise ValueError(f"memory_policy.write_target must be one of {MEMORY_WRITE_TARGETS}")
+                raw = default
+            out[key] = raw
+    extra = sorted(set(value) - set(DEFAULT_MEMORY_POLICY))
+    if extra and strict:
+        raise ValueError(f"memory_policy has unknown keys: {extra}")
+    return out
+
+
+def _memory_policy_from(data: dict[str, Any]) -> dict[str, Any]:
+    """New field wins; otherwise map the legacy ``memory_scope``."""
+    if "memory_policy" in data:
+        return validate_memory_policy(data.get("memory_policy"), strict=False)
+    policy = dict(DEFAULT_MEMORY_POLICY)
+    legacy = str(data.get("memory_scope") or "agent")
+    if legacy in ("global", "shared"):
+        policy["read_private"] = False
+    elif legacy == "off":
+        policy.update(read_private=False, read_global=False, capture="off")
+    return policy
+
+
 @dataclass
 class AgentConfig:
     id: str
@@ -60,7 +121,12 @@ class AgentConfig:
     # purpose: per-agent config can only RESTRICT below the global connectors
     # section, and connectors registered later default to allowed.
     connectors_deny: list[str] = field(default_factory=list)
+    # 旧字段，仅兼容读取（历史上从未被运行时消费）。读取时映射进 memory_policy，
+    # 写出时保留原值不动。
     memory_scope: str = "agent"
+    # 记忆边界（agent-product-review 技术方案 §6）：读私有 / 读全局 / 自动采集 /
+    # 写入去向 / 团队实例可读私有 / Hindsight 项目 Bank 写入。缺省 = 现状行为。
+    memory_policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_MEMORY_POLICY))
     status: str = "idle"  # runtime presence; default idle
 
     def to_dict(self) -> dict[str, Any]:
@@ -372,6 +438,7 @@ def _read(agent_id: str) -> AgentConfig | None:
     # 手改文件可能塞进畸形 subagent_models（非 dict / 未知类型）：容错清洗
     # 而非整个 agent 失效，坏条目丢弃 + 警告。
     cfg.subagent_models = validate_subagent_models(cfg.subagent_models, strict=False)
+    cfg.memory_policy = _memory_policy_from(data)
     return cfg
 
 
@@ -623,6 +690,8 @@ def create_agent(data: dict[str, Any]) -> AgentConfig:
     data = dict(data)
     if "subagent_models" in data:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
+    if "memory_policy" in data:
+        data["memory_policy"] = validate_memory_policy(data.get("memory_policy"))
     cfg = AgentConfig(**{k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     if not cfg.id:
         raise ValueError("agent id required")
@@ -640,6 +709,10 @@ def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
     data = dict(data)
     if "subagent_models" in data:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
+    if "memory_policy" in data:
+        data["memory_policy"] = validate_memory_policy(data.get("memory_policy"))
+    elif "memory_scope" in data and data["memory_scope"] != existing.memory_scope:
+        data["memory_policy"] = _memory_policy_from(data)
     merged = existing.to_dict()
     merged.update({k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     # 带着 provider 字段的更新都来自用户编辑 → 刻意绑定(跟随全局默认的语义

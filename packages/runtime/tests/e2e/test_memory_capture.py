@@ -21,16 +21,21 @@ def _set_knowledge(**overrides) -> None:
 
 
 def test_capture_after_turn(client, create_session, ws_conv):
-    """After a turn with text output, the pool should have the captured text."""
+    """After a turn with text output the bound agent's PRIVATE pool holds the
+    captured text — the global pool stays empty (P06: 私有采集零泄漏到全局)."""
+    from ginno_runtime.memory import pool_count, read_pool
+
     sid = create_session([script(text="the assistant reply text")])
     with ws_conv(sid) as conv:
         conv.invoke("hello")
         conv.recv_until("message.end", "error")
 
-    # pool should have 1 entry (the captured assistant text)
-    mem = client.get("/api/memory").json()
-    assert mem["ok"] is True
-    assert mem["pool_count"] >= 1
+    assert [e["content"] for e in read_pool("dev")] == ["the assistant reply text"]
+    assert read_pool("dev")[0]["session_id"] == sid and read_pool("dev")[0]["scope"] == "agent"
+    assert pool_count() == 0  # 全局池零写入
+    assert client.get("/api/memory").json()["pool_count"] == 0
+    # 私有池计数走私有接口
+    assert client.get("/api/agents/dev/memories").json()["pool_entries"] == 1
 
 
 def test_capture_disabled_skips_pool(client, create_session, ws_conv):
@@ -45,48 +50,39 @@ def test_capture_disabled_skips_pool(client, create_session, ws_conv):
     assert mem["pool_count"] == 0
 
 
-def test_auto_distill_at_threshold_produces_draft(client, create_session, ws_conv, monkeypatch):
-    """A5b: pool reaching pool_flush_threshold auto-distills a DRAFT in the
-    background — never a silent MEMORY.md overwrite. The draft awaits review."""
+def test_auto_distill_at_threshold_produces_private_draft(client, create_session, ws_conv, monkeypatch):
+    """A5b（P06 分区版）：绑定智能体的私有池到阈值 → 只在**该智能体**的待审区生成
+    DRAFT，绝不进全局草稿队列、绝不静默写入任何 MEMORY.md。"""
+    import ginno_runtime.memory.agent_drafts as agent_drafts
+
+    monkeypatch.setattr(agent_drafts, "MIN_DRAFT_SAMPLES", 1)  # 默认至少 3 条样本才起草原型
     _set_knowledge(auto_summarize=True, pool_flush_threshold=1)
-
-    from ginno_runtime.testing.fake_model import ScriptedChatModel
-
-    fake = ScriptedChatModel(scripts=[script(text="## 草稿\n- 自动起草的内容")])
-    monkeypatch.setattr(
-        "ginno_runtime.memory.summarize.build_model", lambda *a, **k: fake
-    )
-
     sid = create_session([script(text="turn one content")])
     with ws_conv(sid) as conv:
         conv.invoke("hello")
-        events = conv.recv_until("message.end", "error")
+        conv.recv_until("message.end", "error")
 
-    # the turn completed with a capture
-    assert client.get("/api/memory").json()["pool_count"] >= 1
-
-    # the background auto-distill lands the draft in the queue (poll — spawn_bg
-    # task). Drafts moved from the single-slot memory/draft.md into
-    # memory/drafts/ (docs/dream-mode-design.md §5).
-    from ginno_runtime.memory import has_draft, list_drafts
+    from ginno_runtime.memory import has_draft, read_pool
+    from ginno_runtime.memory.agent_drafts import list_agent_drafts
 
     deadline = time.time() + 10
-    while time.time() < deadline:
-        if has_draft():
-            break
+    while time.time() < deadline and not list_agent_drafts("dev", status="pending"):
         time.sleep(0.1)
-    assert has_draft(), "auto-draft never appeared"
-    assert list_drafts()[0]["trigger"] == "auto"
+    pending = list_agent_drafts("dev", status="pending")
+    assert pending, "private auto-draft never appeared"
+    assert pending[0]["source"] == "distill" and "turn one content" in pending[0]["text"]
+    assert has_draft() is False  # 全局草稿队列零写入
+    assert not paths.agent_memory_index_path("dev").exists() or "turn one content" not in paths.agent_memory_index_path("dev").read_text(encoding="utf-8")
+    assert [e["content"] for e in read_pool("dev")] == ["turn one content"]  # 池保留到人工接受
 
-    # gate held: MEMORY.md untouched, pool kept until review
-    mem = client.get("/api/memory").json()
-    assert mem["draft_pending"] is True
-    assert "自动起草的内容" not in mem["content"]
-    assert mem["pool_count"] >= 1
-    # the pending draft carries the auto trigger for the review UI
-    d = client.get("/api/memory/draft").json()
-    assert d["trigger"] == "auto"
-    assert "自动起草的内容" in (d["draft"] or "")
+
+def test_legacy_unbound_turn_still_feeds_global_pool(client, create_session, ws_conv, monkeypatch):
+    """旧数据路径：无 registry 身份（会话 agent 不存在）→ 沿用全局池。"""
+    sid = create_session([script(text="legacy global turn")], agent_id="ghost-agent")
+    with ws_conv(sid) as conv:
+        conv.invoke("hello")
+        conv.recv_until("message.end", "error")
+    assert client.get("/api/memory").json()["pool_count"] == 1
 
 
 def test_agent_can_propose_and_user_can_approve_removing_last_memory(
