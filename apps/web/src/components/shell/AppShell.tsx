@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Focus, PanelLeft, PanelRight } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { GoalEditor } from "@/components/shell/GoalChip";
 import { pushNotice } from "@/lib/notice";
@@ -191,6 +191,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   // "New session" = go home; the session itself is created on first send.
   const [searchOpen, setSearchOpen] = useState(false);
+  // 上次从 ⌘K 打开的结果（P01-03）：返回再打开时恢复关键词与焦点行。只在内存。
+  const searchMemoryRef = useRef<{ q: string; scope: "personal" | "all"; key: string } | null>(null);
   // ── 侧栏组织方式（P1-1/P1-2/P1-4）────────────────────────────────────────
   // 分组视图（时间/项目）与「已归档」折叠态都持久化。首帧用默认值避免 SSR/
   // 水合不一致，挂载后再读 storage；写入跳过首轮，免得默认值覆盖已存偏好。
@@ -321,6 +323,12 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     if (pathname !== "/") router.push("/");
   };
   const onNewSession = goHome;
+  // 从团队空间返回个人（P01-01 双入口）：恢复离开前的选中项与草稿人。不是
+  // 「全局新建」——不清 draftAgentId（那会把某人名下的草稿换成默认人）。
+  const returnFromTeam = () => {
+    setNarrowPane("chat");
+    if (pathname !== "/") router.push("/");
+  };
 
   const openRaceSession = async (source: SessionMeta, signal: AbortSignal) => {
     if (source.type !== "scheduled") {
@@ -361,6 +369,20 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   } = useShellActivity(g, router, pathname, openSession);
 
   const onWorkspace = pathname === "/";
+  // 窄屏的面板切换（会话 / 聊天 / 详情）在团队空间同样提供（P01-01：两个入口
+  // 同级可达——否则 390px 下进了团队就再也没有侧栏，回不到「智能体」入口）。
+  const onTeamSpace = pathname.startsWith("/team");
+  // 侧栏滚动位置按空间记忆（P01-01：个人 ↔ 团队往返「滚动位置不跳到顶端」）。
+  // 窄屏下侧栏会 display:none，浏览器把 scrollTop 归零——所以离开前记下，回到
+  // 该空间且侧栏可见时再恢复。隐藏期间触发的滚动事件（归零）一律忽略。
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
+  const sidebarScrollTop = useRef<Record<"agents" | "team", number>>({ agents: 0, team: 0 });
+  const sidebarSpace = onTeamSpace ? "team" : "agents";
+  const onSidebarScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.offsetParent === null) return; // display:none 的归零不是用户滚动
+    sidebarScrollTop.current[sidebarSpace] = el.scrollTop;
+  }, [sidebarSpace]);
   const layout = useWorkspaceLayout(!sidebarCollapsed);
   const single = layout.mode === "single";
   const drawer = layout.mode === "drawer";
@@ -369,6 +391,15 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const homeVisible = g.ready && onWorkspace && !g.activeSessionId && !g.activeRunId && !g.activeScheduleRunId
     && !expanded && (!single || narrowPane === "chat");
   const showSidebar = !single && !focused && !expanded && !sidebarCollapsed;
+  useLayoutEffect(() => {
+    const el = sidebarScrollRef.current;
+    // 侧栏此刻不可见（窄屏收起）时无处恢复：等它重新可见、本 effect 再跑。
+    if (!el || el.offsetParent === null) return;
+    const top = sidebarScrollTop.current[sidebarSpace];
+    if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+    // 只在「空间 / 面板 / 侧栏可见性」切换时恢复；列表增删不干预用户当前滚动。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sidebarSpace, narrowPane, onWorkspace, onTeamSpace, showSidebar, single]);
   const showRight = !focused && (single ? narrowPane === "details" : expanded || (drawer ? drawerOpen : g.rightPanelOpen));
   const rightMax = Math.min(layout.rightMax, panelWidthMax(g.rightTab));
   const rightWidth = single || expanded ? layout.viewport
@@ -789,8 +820,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   if (pathname === "/pin") return <>{children}</>;
 
   return (
-    <div data-workspace-shell className={`relative flex h-screen w-full overflow-hidden bg-base text-txt ${onWorkspace ? "max-sm:pt-14" : ""}`}>
-      {onWorkspace && <nav aria-label={t("workspacePane.label")}
+    <div data-workspace-shell className={`relative flex h-screen w-full overflow-hidden bg-base text-txt ${onWorkspace || onTeamSpace ? "max-sm:pt-14" : ""}`}>
+      {(onWorkspace || onTeamSpace) && <nav aria-label={t("workspacePane.label")}
         className="absolute inset-x-0 top-0 flex h-14 items-center gap-2 border-b border-line bg-panel px-2 sm:hidden">
         {(["sessions", "chat", "details"] as const).map((pane) => <button key={pane} type="button"
           ref={pane === "chat" ? narrowChatRef : undefined}
@@ -803,11 +834,12 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </button>)}
       </nav>}
       {/* left nav */}
+      {/* 团队空间窄屏：切到「会话」面板时显示侧栏（双入口可达），其余面板收起。 */}
       <aside id="workspace-sessions" data-workspace-pane="sessions"
         className={`min-h-0 shrink-0 select-none flex-col border-r border-line bg-panel ${
           onWorkspace
             ? `${(single ? narrowPane === "sessions" : showSidebar) ? "flex" : "hidden"} ${narrowPane !== "sessions" ? "max-sm:hidden" : ""}`
-            : "flex max-sm:hidden"
+            : `flex ${onTeamSpace && narrowPane === "sessions" ? "" : "max-sm:hidden"}`
         }`}
         style={{ width: single ? "100%" : layout.left }}>
         <SidebarHeader
@@ -818,7 +850,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
           teamBadge={teamBadge}
           teamLabel={t("space.team")}
           agentsSpaceLabel={t("space.agents")}
-          onAgentsSpace={goHome}
+          onAgentsSpace={returnFromTeam}
+          scrollRef={sidebarScrollRef}
+          onScroll={onSidebarScroll}
           filterQuery={sidebarFilter}
           onFilterQueryChange={setSidebarFilter}
           filteredCount={filteredSessions.length}
@@ -936,7 +970,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         })}
         onReset={() => layout.setLeftPreference(SESSION_WIDTH_DEFAULT)}
       />}
-      <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${onWorkspace && single && narrowPane === "sessions" ? "hidden" : ""}`}>
+      <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${(onWorkspace || onTeamSpace) && single && narrowPane === "sessions" ? "hidden" : ""}`}>
         {!onWorkspace && <Link href="/" className="shrink-0 border-b border-line px-4 py-2.5 text-sm text-muted sm:hidden">
           {t("layout.backToWorkspace")}
         </Link>}
@@ -1092,6 +1126,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <SessionSearchModal
           onClose={() => setSearchOpen(false)}
           onOpen={openSession}
+          memory={searchMemoryRef.current}
+          onRemember={(m) => { searchMemoryRef.current = m; }}
         />
       )}
 

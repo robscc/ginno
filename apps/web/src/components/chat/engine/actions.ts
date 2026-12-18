@@ -6,7 +6,7 @@ import {
   subagentPlanCancelFrame,
   subagentPlanConfirmFrame,
 } from "@/lib/runtime";
-import { pushNotice } from "@/lib/notice";
+import { markSessionTodosResolved, pushNotice } from "@/lib/notice";
 import { uiText } from "@/i18n/uiText";
 import type { SubagentPlanSubtask } from "@/lib/types";
 import type { EngineCtx } from "./ctx";
@@ -141,6 +141,7 @@ export function retryFromCheckpoint(ctx: EngineCtx, msgId: string) {
 export function respond(ctx: EngineCtx, decision: "allow" | "deny", expected?: CodeModeApprovalTarget) {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
+  markSessionTodosResolved(sid); // P01-04：处理后才清待办
   const prompt = ctx.permsRef.current[sid];
   if (!prompt) return;
   const { target } = prompt;
@@ -226,6 +227,7 @@ export function decideSubagentPlan(
 export function respondPropose(ctx: EngineCtx, decision: "allow" | "deny") {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
+  markSessionTodosResolved(sid); // P01-04：处理后才清待办
   // Reuses the permission_response channel; the server resumes the proposal
   // interrupt with {decision}, and the propose_edit tool applies on allow.
   requeueSteersOnResume(ctx, sid);
@@ -254,6 +256,7 @@ export function respondPropose(ctx: EngineCtx, decision: "allow" | "deny") {
 export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optionIndex: number | null, skip: boolean) {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
+  markSessionTodosResolved(sid); // P01-04：处理后才清待办
   // 多问题卡（AskUserCard 提交）把逐题答案序列化成 JSON 数组放在 answer 里
   // ——这里解包走 multi 恢复通道（服务端 user_answer.multi/answers）。
   let multiAnswers: Array<{ answer: string; option_index: number | null; skip: boolean }> | null = null;

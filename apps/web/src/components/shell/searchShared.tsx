@@ -105,12 +105,15 @@ export function SessionHitRow({
   session,
   active = false,
   dense = false,
+  meta,
   onOpen,
   onMouseEnter,
 }: {
   session: SessionMeta;
   active?: boolean;
   dense?: boolean;
+  /** 来源说明（P01-03）：所属空间 + 角色或远端节点 + 短 ID；缺省不渲染。 */
+  meta?: ReactNode;
   onOpen: () => void;
   onMouseEnter?: () => void;
 }) {
@@ -118,11 +121,17 @@ export function SessionHitRow({
   const t = useTranslations("shell");
   const rowAgent = g.agents.find((a) => a.id === session.agent_id) ?? null;
   const hex = agentHex(rowAgent?.color);
+  const title = session.title || t("session.untitled");
   return (
     <button
       onMouseEnter={onMouseEnter}
       onClick={onOpen}
-      className={`flex w-full items-center text-left transition-colors ${
+      data-search-hit={active ? "true" : undefined}
+      data-session-id={session.id}
+      // 命中项可见完整标题：省略号之外用原生 tooltip 与可访问名称兜住全文。
+      title={title}
+      aria-label={meta ? `${title} · ${meta}` : title}
+      className={`flex w-full items-center text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet ${
         dense ? "gap-1.5 px-2 py-1 text-[12px]" : "gap-2.5 px-3 py-2 text-sm"
       } ${active ? "bg-card2 text-txt" : "text-muted hover:bg-card2/60"}`}
     >
@@ -131,7 +140,8 @@ export function SessionHitRow({
         className={dense ? "h-3.5 w-3.5 shrink-0" : "h-4 w-4 shrink-0"}
         style={{ color: hex }}
       />
-      <span className="min-w-0 flex-1 truncate">{session.title || t("session.untitled")}</span>
+      <span className="min-w-0 flex-1 truncate">{title}</span>
+      {meta}
       <span className="shrink-0 text-[11px] text-faint">
         {relTime(session.updated ?? session.created)}
       </span>
@@ -148,19 +158,23 @@ export function MessageHitRow({
   dense = false,
   onOpen,
   onMouseEnter,
+  "data-search-hit": searchHit,
 }: {
   hit: SearchMessageHit;
+  /** ⌘K 当前高亮行标记（焦点恢复定位用）。 */
   needle: string;
   active?: boolean;
   dense?: boolean;
   onOpen: () => void;
   onMouseEnter?: () => void;
+  "data-search-hit"?: string;
 }) {
   const t = useTranslations("shell");
   return (
     <button
       onMouseEnter={onMouseEnter}
       onClick={onOpen}
+      data-search-hit={searchHit}
       className={`flex w-full flex-col items-start gap-0.5 text-left transition-colors ${
         dense ? "px-2 py-1" : "px-3 py-1.5"
       } ${active ? "bg-card2" : "hover:bg-card2/60"}`}

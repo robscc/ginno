@@ -213,7 +213,10 @@
       "footer": "↑↓ 选择 · Enter 打开 · Esc 关闭",
       "sections": {
         "sessions": "会话",
-        "messages": "消息片段"
+        "messages": "消息片段",
+        "personal": "个人会话",
+        "remote": "远端会话",
+        "team": "团队"
       },
       "noSessionHits": "没有匹配的会话标题",
       "noMessageHits": "没有匹配的消息",
@@ -226,6 +229,16 @@
         "user": "用户",
         "assistant": "助手",
         "tool": "tool"
+      },
+      "scopeLabel": "搜索范围",
+      "scopes": {
+        "personal": "个人",
+        "all": "跨空间"
+      },
+      "spaces": {
+        "personal": "个人",
+        "remote": "远端",
+        "team": "团队"
       }
     },
     "contextActivity": {

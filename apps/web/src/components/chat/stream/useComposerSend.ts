@@ -5,12 +5,13 @@
 // steering 排队、首页懒建会话后的首发。attemptSend 仍留在 ChatStream（它与
 // engine 的 refs 互相依赖），这里只调用它。
 
-import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useTranslations } from "next-intl";
 import type { useGinno } from "@/lib/store";
 import type { SessionMeta } from "@/lib/types";
+import { createKeyConflict, forgetCreateKey, takeCreateKey } from "@/lib/createKey";
 import type { QuestionBlock } from "@/components/chat/blocks";
-import type { useChatStreamEngine } from "../useChatStreamEngine";
+import { HOME_SLOT, draftSlotOf, type useChatStreamEngine } from "../useChatStreamEngine";
 import type { useModelPick } from "../useModelPick";
 import type { useComposerFiles } from "../useComposerFiles";
 import { pruneMentions, dedupeMentions, type MenuItem, type ResolvedMention, type Trigger , materializeMentions, mentionDisplayMap} from "../commandMenu";
@@ -76,6 +77,7 @@ export function useComposerSend({
   attachOne,
   waitForSocketOpen,
   compactionRef,
+  draftCacheRef,
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
@@ -117,6 +119,7 @@ export function useComposerSend({
   uploadOneDoc: ReturnType<typeof useComposerFiles>["uploadOneDoc"];
   attachOne: ReturnType<typeof useComposerFiles>["attachOne"];
   waitForSocketOpen: ReturnType<typeof useChatStreamEngine>["waitForSocketOpen"];
+  draftCacheRef: ReturnType<typeof useChatStreamEngine>["draftCacheRef"];
   /** Read the session phase directly so a keypress cannot race a React render. */
   compactionRef: ReturnType<typeof useChatStreamEngine>["compactionRef"];
 }) {
@@ -127,6 +130,9 @@ export function useComposerSend({
   // device switch still recalls the full history). See inputHistory.ts.
   const inputHistoryRef = useRef<Record<string, HistoryState>>({});
   const queuedSave = useRef<Promise<boolean> | null>(null);
+  // P02-02：创建进行中的可见状态（ref 只挡重复提交，不触发渲染）。幂等键的记忆
+  // 放在 createKey 模块级（组件重挂载也不丢，见 takeCreateKey）。
+  const [creating, setCreating] = useState(false);
   const latestDraft = useRef({ sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send });
   latestDraft.current = { sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send };
   useEffect(() => () => { queuedSave.current = null; }, [session?.id]);
@@ -316,6 +322,7 @@ export function useComposerSend({
   }) {
     if (homeCreatingRef.current) return;
     homeCreatingRef.current = true;
+    setCreating(true);
     // Fire 即清空 composer——必须赶在 g.newSession 之前(同步)。engine 的会话
     // 切换 effect([session?.id])在 home→会话时把「当次渲染的 input/附件」存进
     // HOME_SLOT 草稿槽；newSession 内部 setActiveSessionId 触发它时若 composer
@@ -346,17 +353,52 @@ export function useComposerSend({
       const agentId = peerSlug
         ? null
         : resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents });
-      const s = await g.newSession(agentId ?? undefined, {
+      // 创建请求的有效载荷（挂载、模型、远端）。重试**原样重放**这一份——服务端
+      // 按规范化创建意图校验同键是否同一创建，载荷变了就是另一份草稿。
+      const createOpts = {
         ...(homeModel ?? {}),
         // 出生即挂载：pending 目录随建会话请求提交(后端 create_session 原生支持)
         context_folders: pendingMounts.ids.length ? pendingMounts.ids : undefined,
         primary_folder: pendingMounts.primary ?? undefined,
         remote_peer: peerSlug ?? undefined,
+      };
+      // 创建幂等键按**草稿**记（createKey.ts）：同一份草稿（同槽、同目标、同
+      // 创建载荷、同正文与附件）的重试复用上次的键——「服务端已建、响应丢失」时
+      // 返回同一个会话（同一 sid）；同角色下换了正文/挂载的另一份草稿换新键，
+      // 绝不把新草稿发进旧会话。默认人口径与 resolveDraftAgentId 一致（设置
+      // 默认 → 列表首位）：首次发送时角色列表可能还没到（agentId=null），重试
+      // 解析出默认人仍是同一份草稿，沿用首次的下发方式。
+      const draft = {
+        slot: g.draftAgentId ? draftSlotOf(g.draftAgentId) : HOME_SLOT,
+        agentId,
+        peer: peerSlug,
+        defaultAgentId: resolveDraftAgentId({ target: null, draftAgentId: null, agents: g.agents }),
+        request: createOpts,
+        text: payload.text,
+        files: [
+          ...payload.images.map((im) => `image:${im.mediaType}:${im.name}`),
+          ...payload.files.map((f) => `file:${f.name}`),
+          ...pendingDocsRef.current.map((d) => `doc:${d.file.name}:${d.file.size}`),
+          ...pendingPathsRef.current.map((n) => `path:${n.path}`),
+        ],
+      };
+      const memo = takeCreateKey(draft);
+      const s = await g.newSession(memo.agentId ?? undefined, {
+        create_key: memo.key,
+        ...createOpts,
       });
       if (!s) {
         restoreComposer(); // sessionError banner carries the reason
+        // 服务端判「同键不同创建意图」（409）：这份草稿的键已对不上旧会话，作废
+        // 后下次重试换新键另起创建，不会永远卡在同一个冲突上。
+        if (createKeyConflict()) forgetCreateKey(draft);
         return;
       }
+      forgetCreateKey(draft);
+      // 草稿已消费：手选身份不留给下一份草稿（engine 的切槽 effect 在
+      // newSession 触发时就已把 target 存进槽，这里清掉）。
+      const consumed = draftCacheRef.current[draft.slot];
+      if (consumed) delete consumed.target;
       curSessionIdRef.current = s.id;
       connectSession(s.id);
       const docs = pendingDocsRef.current;
@@ -394,8 +436,9 @@ export function useComposerSend({
       throw e;
     } finally {
       homeCreatingRef.current = false;
+      setCreating(false);
     }
   }
 
-  return { send, historyFor, inputHistoryRef };
+  return { send, historyFor, inputHistoryRef, creating };
 }

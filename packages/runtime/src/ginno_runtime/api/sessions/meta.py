@@ -184,40 +184,42 @@ async def _patch_service_tier(session_id: str, req: PatchSessionRequest, tier: S
 
 
 def _reject_agent_rebind(session_id: str, session: dict, patch: dict) -> None:
-    """个人会话身份锁（agent 技术方案 §3，P03-02）：创建后 ``agent_id`` 不可变。
+    """个人会话身份锁（agent 技术方案 §3，P03-02）：``agent_id`` 只在创建时落定。
 
-    携带与绑定不同的目标、或清空（``""``）→ 409 ``SESSION_AGENT_LOCKED``，整次
-    变更不落盘（附带改的标题/模型一并不写）。回传原值是幂等写入，忽略该字段
-    后继续处理其余补丁。团队空间会话走成员路由，不受此锁约束。
+    携带与绑定不同的目标、或清空（``""``）→ 409 ``SESSION_AGENT_LOCKED``；升级前
+    没有身份的旧会话（v1.3 只读）收到任何目标 → 409 ``SESSION_AGENT_UNBOUND``。
+    两种拒绝都是整次变更不落盘（附带改的标题/模型一并不写）。回传原值 / 对未
+    绑定会话清空是幂等写入，忽略该字段后继续处理其余补丁。团队空间会话走成员
+    路由，不受此锁约束。
     """
-    from ...agents.identity import LOCKED_CODE, is_personal
+    from ...agents.identity import LOCKED_CODE, UNBOUND_CODE, has_subject
 
-    if not is_personal(session) or "agent_id" not in patch or patch["agent_id"] is None:
+    if not has_subject(session) or "agent_id" not in patch or patch["agent_id"] is None:
         return
     bound = session.get("agent_id")
     incoming = patch["agent_id"]
     if (bound and incoming == bound) or (not bound and incoming == ""):
-        # 回传原值 / 对尚未落定身份的旧会话清空：对身份无影响，忽略该字段。
+        # 回传原值 / 旧会话本就没有身份：对身份无影响，忽略该字段。
         del patch["agent_id"]
         return
-    if bound:
+    if not bound:
         raise HTTPException(
             status_code=409,
             detail={
                 "ok": False,
-                "code": LOCKED_CODE,
-                "error": f"session {session_id} is bound to agent '{bound}'; the agent of a session cannot be changed",
+                "code": UNBOUND_CODE,
+                "error": f"session {session_id} has no bound agent (created before agent binding) "
+                         "and is read-only; start a new conversation under an agent instead",
             },
         )
-    # 升级前创建、尚未落定身份的旧会话：显式目标须存在，之后同样锁定。
-    from ..config import _agent_lookup
-
-    if _agent_lookup(incoming) is None:
-        raise HTTPException(
-            status_code=422,
-            detail={"ok": False, "code": "AGENT_UNAVAILABLE",
-                    "error": f"agent '{incoming}' is unavailable; pick another agent"},
-        )
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "ok": False,
+            "code": LOCKED_CODE,
+            "error": f"session {session_id} is bound to agent '{bound}'; the agent of a session cannot be changed",
+        },
+    )
 
 
 @router.patch("/api/sessions/{session_id}", responses={409: {"description": "Session model changed"}})

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import * as api from "../runtime";
 import { markNoticeReadByKey, pushNotice } from "../notice";
+import { noteCreateKeyConflict } from "../createKey";
 import type { ScheduleRun, SessionMeta } from "../types";
 
 // Last active session, restored on boot (open-experience redesign). Only real
@@ -221,6 +222,8 @@ export function useSessions({
         project_slug?: string;
         type?: "quick";
         replaceMissingSessionId?: string;
+        /** 创建幂等键（P02-02）：首页首条消息重试时复用，服务端按键返回同一会话。 */
+        create_key?: string;
       },
     ) => {
       if (creatingRef.current) return null;
@@ -242,6 +245,7 @@ export function useSessions({
           remote_peer: opts?.remote_peer,
           project_slug: opts?.project_slug ?? "default",
           type: opts?.type,
+          create_key: opts?.create_key,
         });
         if (s && s.ok !== false && s.id) {
           // A legacy runtime may silently ignore unknown POST fields. Keep the draft unsent.
@@ -265,6 +269,10 @@ export function useSessions({
         }
         // server returned ok:false (e.g. no provider enabled / missing key)
         setSessionErrorRef.current(s?.error || "Failed to create session: enable a model provider in Settings → Model API");
+        if (s?.code === "create_key_conflict") {
+          noteCreateKeyConflict();
+          setSessionErrorRef.current(t("createConflict"));
+        }
       } catch {
         setSessionErrorRef.current("Failed to create session: cannot reach the runtime (is the sidecar running?)");
       } finally {

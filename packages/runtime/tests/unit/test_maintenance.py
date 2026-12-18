@@ -60,7 +60,8 @@ def test_heal_workspace_agent_error_and_titles(isolated_home, monkeypatch):
     out = {m["id"]: m for m in _session_meta_list("default")}
 
     assert os.path.isdir(out["badws"]["workspace"])
-    assert out["noagent"]["agent_id"]  # first registered agent
+    # DATA-03 已撤销（v1.3）：升级前没有身份的旧会话不再回填默认人——保持只读。
+    assert not out["noagent"]["agent_id"]
     assert not out["staleerr"]["last_error"]
     titles = [out[k]["title"] for k in ("dup1", "dup2", "dup3")]
     assert len(set(titles)) == 3 and all(t.startswith("⏰ 每日总结 · ") for t in titles)

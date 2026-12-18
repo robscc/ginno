@@ -213,7 +213,10 @@
       "footer": "↑↓ select · Enter open · Esc close",
       "sections": {
         "sessions": "Sessions",
-        "messages": "Message snippets"
+        "messages": "Message snippets",
+        "personal": "Personal conversations",
+        "remote": "Remote conversations",
+        "team": "Teams"
       },
       "noSessionHits": "No matching session titles",
       "noMessageHits": "No matching messages",
@@ -226,6 +229,16 @@
         "user": "User",
         "assistant": "Assistant",
         "tool": "tool"
+      },
+      "scopeLabel": "Search scope",
+      "scopes": {
+        "personal": "Personal",
+        "all": "All spaces"
+      },
+      "spaces": {
+        "personal": "Personal",
+        "remote": "Remote",
+        "team": "Team"
       }
     },
     "contextActivity": {

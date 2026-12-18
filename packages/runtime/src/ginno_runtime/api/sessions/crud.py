@@ -8,6 +8,10 @@ list/page/search 共用 meta 索引 + unread/tags 装饰。路径注册顺序在
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import re
 import time
 import uuid
 from contextlib import AsyncExitStack
@@ -67,6 +71,9 @@ class CreateSessionRequest(BaseModel):
     # Session kind (docs/floating-window-design.md §1.1): "quick" marks sessions
     # created by the floating quick-chat window; None/absent = regular session.
     type: str | None = None
+    # 创建幂等键（agent 方案 v1.3 P02-02）：客户端为首条消息的建会话请求生成，
+    # 同键重试返回同一会话（不再建第二个）。只接受 [A-Za-z0-9_-]，≤128。
+    create_key: str | None = None
     # 渠道来源标记（wecom-connector-design.md / dingtalk-connector-design.md）：
     # 由 channels.ensure_channel_session 写入，值如 "wecom"/"dingtalk"。与
     # type="channel" 成对出现——前端据此渲染只读视图（对话在 IM 侧进行）。
@@ -216,6 +223,69 @@ def _bind_create_agent(req: "CreateSessionRequest", agent_id: str | None) -> str
 
 # ---- sessions CRUD ----
 
+_CREATE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _find_by_create_key(create_key: str) -> tuple[dict, str] | None:
+    """按创建幂等键找已落盘的会话（P02-02）；没有返回 None。"""
+    for slug_dir in paths.home().glob("projects/*/sessions/_index.json"):
+        slug = slug_dir.parent.parent.name
+        for m in _session_meta_list(slug):
+            if m.get("create_key") == create_key:
+                return m, slug
+    return None
+
+
+def _create_intent(req: CreateSessionRequest, agent_id: str | None) -> dict:
+    """规范化后的**创建意图**（P02-02 幂等键的「同一创建」判定依据）。
+
+    只收决定「这是哪一次创建」的有效载荷：项目、落定的角色、远端节点、
+    标题、挂载目录、模型与档位等。不收任何对话正文；env / MCP headers 等
+    敏感值不进摘要（MCP 只取服务器名）。列表排序、空白归一，保证「同一意图
+    的等价写法」重放成立。
+    """
+    folders = sorted({f.strip() for f in (req.context_folders or []) if f and f.strip()})
+    return {
+        "v": 1,
+        "project_slug": req.project_slug,
+        "agent_id": agent_id or None,
+        "remote_peer": (req.remote_peer or "").strip() or None,
+        "title": (req.title or "").strip() or None,
+        "context_folders": folders,
+        "primary_folder": req.primary_folder if req.primary_folder in folders else None,
+        "provider": req.provider or req.model_provider or None,
+        "model": req.model or req.model_name or None,
+        "memory_mode": req.memory_mode,
+        "type": req.type or None,
+        "workflow_id": req.workflow_id or None,
+        "thinking_effort": req.thinking_effort or None,
+        "reasoning_mode": req.reasoning_mode,
+        "service_tier": req.service_tier,
+        "skill_paths": sorted(req.skill_paths),
+        "mcp_servers": sorted(s.name for s in req.mcp_servers),
+    }
+
+
+def _create_digest(req: CreateSessionRequest, agent_id: str | None) -> str:
+    """创建意图摘要（sha256）：落盘只存这一串，不存载荷本身。"""
+    canon = json.dumps(_create_intent(req, agent_id), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+# 同一创建键的串行锁：「查键 → 建会话 → 落盘」是一段临界区。单事件循环里创建
+# 路径基本同步，但 MCP scope 启动等 await 点会让两个同键请求交错——都查不到
+# 键、都建一个。按键加锁后同键并发只创建一次，其余等第一个落盘后重放。
+_CREATE_KEY_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _create_key_lock(create_key: str) -> asyncio.Lock:
+    if len(_CREATE_KEY_LOCKS) > 256:
+        # 回收已无人持有的锁（等价键的创建是低频事件，表不该只增不减）。
+        for k, lk in list(_CREATE_KEY_LOCKS.items()):
+            if not lk.locked() and not getattr(lk, "_waiters", None):
+                _CREATE_KEY_LOCKS.pop(k, None)
+    return _CREATE_KEY_LOCKS.setdefault(create_key, asyncio.Lock())
+
 
 class CreateSessionResult(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -269,7 +339,24 @@ async def _create_session(
     req: CreateSessionRequest, *, exec_mount: dict | None = None, exec_session_id: str | None = None,
     inherit_thinking_effort: bool = False,
 ) -> dict:
+    if req.create_key and exec_session_id is None:
+        async with _create_key_lock(req.create_key):
+            return await _create_session_locked(
+                req, exec_mount=exec_mount, inherit_thinking_effort=inherit_thinking_effort,
+            )
+    return await _create_session_locked(
+        req, exec_mount=exec_mount, exec_session_id=exec_session_id, inherit_thinking_effort=inherit_thinking_effort,
+    )
+
+
+async def _create_session_locked(
+    req: CreateSessionRequest, *, exec_mount: dict | None = None, exec_session_id: str | None = None,
+    inherit_thinking_effort: bool = False,
+) -> dict:
     _validate_env_keys(req.env_passthrough)
+    if req.create_key is not None and not _CREATE_KEY_RE.match(req.create_key):
+        raise HTTPException(422, detail={"ok": False, "code": "invalid_create_key",
+                                         "error": "create_key must match [A-Za-z0-9_-]{1,128}"})
     refs = session_mcp.validate_servers(req.mcp_servers)
     trust_dir = (
         session_mcp.validate_trust_dir(req.mcp_trust_dir, refs)
@@ -279,6 +366,29 @@ async def _create_session(
         raise session_mcp.SessionMCPError(422, "local_executable_session_required")
     provider, model_name, agent_id = _resolve_provider_model(req)
     agent_id = _bind_create_agent(req, agent_id)
+    # 创建幂等（P02-02）：同键且**同一创建意图** → 返回已建的那个会话（同一
+    # sid），不重建、不触发 SessionStart；同键换了意图（角色、远端、标题、
+    # 挂载、模型…任一不同）→ 409，绝不把另一份草稿接到旧会话上。意图按
+    # 规范化摘要比对（_create_intent），摘要随会话落盘，重启后原载荷仍可重放。
+    create_digest = _create_digest(req, agent_id) if (req.create_key and exec_session_id is None) else None
+    if req.create_key and exec_session_id is None:
+        replay = _find_by_create_key(req.create_key)
+        if replay is not None:
+            rmeta = replay[0]
+            stored = rmeta.get("create_digest")
+            same_intent = (
+                stored == create_digest if stored
+                # 摘要引入前落盘的会话：退回只比角色与远端的旧口径
+                else (
+                    (rmeta.get("agent_id") or None) == (agent_id or None)
+                    and (rmeta.get("remote_peer") or None) == ((req.remote_peer or "").strip() or None)
+                )
+            )
+            if not same_intent:
+                raise HTTPException(409, detail={"ok": False, "code": "create_key_conflict",
+                                                 "error": "create_key was already used for a different session request"})
+            _log.info("session_create_reused session=%s create_key=%s", rmeta.get("id"), req.create_key)
+            return _with_remote_peer_name({**public_session_meta(rmeta), "ok": True, "reused": True})
     # 思考档位(设计 §2):解析链显式 > agent 默认;落盘值恒 "auto"|档位,
     # build 时 "auto" 归 None(跟随 provider 配置)。
     cfg = prov_mod.load_providers().get(provider)
@@ -449,6 +559,9 @@ async def _create_session(
         # channel…）仍由各自分支显式覆盖。
         meta["type"] = req.type or "main"
         meta["memory_mode"] = memory_mode
+        if req.create_key and exec_session_id is None:
+            meta["create_key"] = req.create_key
+            meta["create_digest"] = create_digest
         if _tp_src:
             meta["tool_policy"] = _tp_src["tool_policy"]
         # skill-paths design: session-scoped skill dirs → meta["skill_dirs"]
@@ -836,6 +949,14 @@ def _with_remote_peer_name(m: dict) -> dict:
     _sid = m.get("id")
     if _sid and not m.get("sync_readonly") and _sync_copy_readonly(_sid):
         m = {**m, "sync_readonly": True, "sync_readonly_holder": _sync_holder(_sid) or None}
+    # 个人会话身份只读原因（agent 方案 v1.3 P03）：没有身份的旧会话 / 绑定角色
+    # 已删除。与回合守卫同一判定（agents.identity），界面据此置灰输入区并说明
+    # 原因；真正的拦截在服务端。
+    from ...agents.identity import readonly_reason as _agent_readonly_reason
+
+    ro = _agent_readonly_reason(m)
+    if ro:
+        m = {**m, "agent_readonly": ro}
     slug = m.get("remote_peer")
     if not slug:
         return m
