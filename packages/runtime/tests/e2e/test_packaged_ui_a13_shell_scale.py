@@ -140,7 +140,8 @@ def _boot_sidecar_only(tmp_path: Path, home: Path):
 
 def _perf_json(perf: dict) -> None:
     nav._EVIDENCE.mkdir(parents=True, exist_ok=True)
-    (nav._EVIDENCE / "P11-03_perf.json").write_text(json.dumps(perf, ensure_ascii=False, indent=2))
+    filename = "P11-03_perf.json" if "full" in perf else "P11-03_reduced.json"
+    (nav._EVIDENCE / filename).write_text(json.dumps(perf, ensure_ascii=False, indent=2))
 
 
 def _wait_sessions_loaded(page, total: int, timeout_s: float = 330.0) -> float | None:
@@ -260,7 +261,8 @@ def test_p11_03_scale_100_agents_10k_sessions_and_p11_02_recovery(tmp_path, reco
         if total_api != N_SESSIONS + 1:
             problems.append(f"full: 分页接口总数 {total_api} ≠ {N_SESSIONS + 1}")
         tele = _telemetry_text(home, tmp_path / "sidecar-stderr-api.log")
-        if marker in tele:
+        perf["telemetry_contains_body_marker"] = marker in tele
+        if perf["telemetry_contains_body_marker"]:
             problems.append("full: 遥测（logs/、usage/、stderr）里出现用户正文标记")
         perf["usage_ledger_contains_session_id"] = real["id"] in tele  # 观察：usage 按会话记账，不计失败
         # 列表接口放最后：它会把事件循环占满，期间其它请求都排队
@@ -268,14 +270,21 @@ def test_p11_03_scale_100_agents_10k_sessions_and_p11_02_recovery(tmp_path, reco
         t = time.perf_counter()
         try:
             n = len(shell.api("/api/sessions?project_slug=default"))
-            perf["sessions_list_first_s"] = round(time.perf_counter() - t, 2)
-            perf["samples_list"] = 1  # 单次已 >10s 时如实只记 1 个样本
-            perf["p95_sessions_list_s"] = perf["sessions_list_first_s"]
+            first = time.perf_counter() - t
+            perf["sessions_list_first_s"] = round(first, 3)
+            samples = [first]
+            if first <= 10:
+                samples.extend(_timed(lambda: shell.api("/api/sessions?project_slug=default"), n=19))
+            else:
+                problems.append("full: 首次列表请求超过 10 秒，未能完成 20 次采样")
+            perf["samples_list"] = len(samples)
+            perf["list_samples_s"] = [round(s, 4) for s in samples]
+            perf["p95_sessions_list_s"] = round(_p95(samples), 3) if len(samples) == 20 else None
             if n != N_SESSIONS + 1:
                 problems.append(f"full: 会话列表 {n} ≠ {N_SESSIONS + 1}")
         except (TimeoutError, urllib.error.URLError) as e:
             perf["sessions_list_first_s"] = f">60 (timeout: {type(e).__name__})"
-            perf["p95_sessions_list_s"] = ">60"
+            perf["p95_sessions_list_s"] = None
             perf["samples_list"] = 0
             problems.append("full: GET /api/sessions?project_slug=default 60s 未返回（1 万会话，页面首屏依赖它）")
     finally:
@@ -299,6 +308,7 @@ def test_p11_03_scale_100_agents_10k_sessions_and_p11_02_recovery(tmp_path, reco
     shell = next(gen)
     try:
         perf["recovery"] = _check_recovery(shell, N_SESSIONS + 1, N_SESSIONS // N_AGENTS, problems)
+        record_property("recovery", json.dumps(perf["recovery"]))
         _perf_json({"full": perf, "problems": list(problems)})
     finally:
         gen.close()
