@@ -648,7 +648,9 @@ export function Composer({
                 <ToolPolicyPopover
                   key={session.id}
                   sessionId={session.id}
+                  agentId={targetAgent?.id || session.agent_id || undefined}
                   onMemoryChange={(memory_mode) => g.applySessionPatch(session.id, { memory_mode })}
+                  onSkillsChanged={() => void g.reloadSkills()}
                   onClose={() => setPolicyOpen(false)}
                 />
               </>

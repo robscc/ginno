@@ -20,6 +20,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/api/agentSkills";
+import { refBound } from "@/lib/api/agentSkills";
 import type {
   AgentSkillItem,
   AgentSkillsView,
@@ -295,6 +296,10 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
 
   function renderRow(item: AgentSkillItem, showCheck: boolean) {
     const denied = policy?.deny.includes(item.name) ?? false;
+    // 「仅选中」模式下勾选态必须读**本地草稿** policy.refs，而不是服务端视图里的
+    // item.selected（那是按已保存策略算的）：否则取消勾选后复选框回弹、连点两次
+    // 状态错乱，保存出去的名单与用户看到的不一致。
+    const bound = policy ? refBound(policy, item) : item.selected;
     const rowId = `${radios}-${item.name}-${item.scope}`;
     return (
       <li key={`${item.name}/${item.scope}`} data-testid={`agent-skills-item-${item.name}-${item.scope}`}
@@ -305,7 +310,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             type="checkbox"
             data-testid={`agent-skills-check-${item.name}-${item.scope}`}
             className="mt-1 h-4 w-4 accent-violet"
-            checked={showCheck ? item.selected : item.status === "visible"}
+            checked={showCheck ? bound : item.status === "visible"}
             disabled={!manual}
             aria-describedby={`${rowId}-hint`}
             onChange={(e) => toggle(item, e.target.checked)}
@@ -355,7 +360,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
   }
 
   return (
-    <section aria-labelledby="agent-skills-title" data-testid="agent-skills" className="mt-5 rounded-xl border border-line bg-card p-4">
+    <section aria-labelledby="agent-skills-title" data-testid="agent-skills" data-agent-id={agentId} className="mt-5 rounded-xl border border-line bg-card p-4">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0">
           <h3 id="agent-skills-title" className="flex items-center gap-2 text-base font-semibold text-txt">{t("title")}</h3>

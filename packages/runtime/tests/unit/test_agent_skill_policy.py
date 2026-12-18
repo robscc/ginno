@@ -12,6 +12,7 @@ sticky 重验、shell handoff、工作流节点、/help）。
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -350,10 +351,11 @@ def test_sticky_records_do_not_revive(k_off, world, body_reads):
     state = {"agent_id": "research", "project_slug": SLUG,
              "sticky_skills": ["K", "STK"], "active_skills": []}
     # 无快照（旧 checkpoint）：按角色层重验——K 被 deny，不放宽工具
-    assert _skill_extra_allow(state) == ["write_file"]
+    assert _skill_extra_allow(state) == []
     # 带来源的记录：技能正文变更后摘要不符 → 需重新激活
     sk = SkillLoader(scope=SkillScope(agent_id="research", project_slug=SLUG)).get("STK")
-    changed = {**state, "sticky_skill_refs": {"STK": sticky_ref_of(sk) + "x"}}
+    ref = sticky_ref_of(sk)
+    changed = {**state, "sticky_skill_refs": {"STK": ref + "x"}}
     assert _skill_extra_allow(changed) == []
     # 本轮快照（会话层关闭 K / STK）：两者都失效，正文 0 次加载
     snap_state = {**state, "skill_policy": {"mode": "inherit", "visible": ["L"], "hidden": {"K": "session_disabled"}}}
@@ -361,8 +363,139 @@ def test_sticky_records_do_not_revive(k_off, world, body_reads):
     assert _skill_extra_allow(snap_state) == [] and body_reads == {}
     assert _skill_allows(snap_state) is True
     # 对照：快照里仍可见 → 放宽生效（证明断言不是空转）
-    live = {**state, "skill_policy": {"mode": "inherit", "visible": ["STK"], "hidden": {}}}
+    live = {**state, "sticky_skill_refs": {"STK": ref},
+            "skill_policy": {"mode": "inherit", "visible": ["STK"], "hidden": {}}}
     assert _skill_extra_allow(live) == ["write_file"]
+
+
+def test_legacy_sticky_record_without_source_never_auto_activates(world, body_reads):
+    """v1.3：升级前留下的无来源 sticky 记录不再自动激活；非法格式与「快照可见
+    但现场解析不到」同样拒绝。本轮 use_skill / 斜杠刚放进 active_skills 的名字
+    不受此限（显式激活，不是历史遗留）。"""
+    from ginno_runtime.graph import _skill_extra_allow
+    from ginno_runtime.skills.policy import sticky_ref_of, sticky_skill_allowed
+
+    _write_skill(paths.global_skills_dir(), "STK", "STK-BODY", tools=["write_file"], sticky=True)
+    ref = sticky_ref_of(SkillLoader(scope=SkillScope(agent_id="research", project_slug=SLUG)).get("STK"))
+    base = {"agent_id": "research", "project_slug": SLUG, "sticky_skills": ["STK"]}
+    snap = {"skill_policy": {"mode": "inherit", "visible": ["STK"], "hidden": {}}}
+    body_reads.clear()  # 构造 ref 时读了一次正文；下面的断言只统计重验路径
+    # 旧无来源记录：名称级可见也不放宽（无快照 / 有快照两种路径都拒绝）
+    assert sticky_skill_allowed("STK", base) is False
+    assert _skill_extra_allow({**base, "active_skills": []}) == []
+    assert _skill_extra_allow({**base, "active_skills": [], **snap}) == []
+    # 非法格式（段数不对 / 非字符串）
+    for bad in ("global", "a\x1fb\x1fc\x1fd", "", 42):
+        assert sticky_skill_allowed("STK", {**base, "sticky_skill_refs": {"STK": bad}}) is False
+    # 来源对不上（项目来源的记录，实际在公共库）
+    assert sticky_skill_allowed("STK", {**base, "sticky_skill_refs": {"STK": "project\x1frepo\x1f" + ref.split("\x1f")[2]}}) is False
+    # 快照说可见，但现场解析不到（绑定来源已缺失）→ 拒绝
+    gone = {**base, "skill_policy": {"mode": "selected", "visible": ["STK"], "hidden": {}},
+            "sticky_skill_refs": {"STK": ref}}
+    agents_reg.update_agent("research", {"skill_policy": {
+        "mode": "selected", "refs": [{"scope": "project", "source_id": "gone", "name": "STK"}], "deny": []}})
+    assert sticky_skill_allowed("STK", gone) is False
+    assert body_reads == {}  # 全程未打开 STK 正文
+    # 对照 1：带来源且一致 → 放宽（正向）
+    agents_reg.update_agent("research", {"skill_policy": {"mode": "inherit", "refs": [], "deny": []}})
+    good = {**base, "sticky_skill_refs": {"STK": ref}, "skill_policy": {"mode": "inherit", "visible": ["STK"], "hidden": {}}}
+    assert _skill_extra_allow(good) == ["write_file"]
+    assert reads_at_least_once(body_reads, "STK")
+    # 对照 2：本轮显式激活（active_skills，旧 checkpoint 没有来源记录）→ 仍放宽
+    explicit = {**base, "active_skills": ["STK"]}
+    assert _skill_extra_allow(explicit) == ["write_file"]
+    # 对照 3：无角色层的会话保持旧语义
+    assert sticky_skill_allowed("STK", {"sticky_skills": ["STK"]}) is True
+
+
+def reads_at_least_once(counts: dict, name: str) -> bool:
+    return any(f"/{name}/SKILL.md" in k and v >= 1 for k, v in counts.items())
+
+
+def test_unresolvable_agent_never_falls_back_to_the_full_library(world, body_reads):
+    """未知 / 已归档 / 策略损坏的角色：零个可选技能（原因码 agent_invalid）；
+    合法的无策略角色保持继承；豁免内置不受影响。"""
+    from ginno_runtime.skills.policy import REASON_AGENT_INVALID, sticky_skill_allowed
+
+    # 未知角色（会话指向已删除的 agent）
+    unknown = _policy("ghost")
+    assert unknown.optional == {} and unknown.agent_unresolved == "unknown"
+    assert unknown.reason("K") == REASON_AGENT_INVALID and unknown.reason("L") == REASON_AGENT_INVALID
+    assert unknown.is_visible("browser")  # 豁免内置单列，不受影响
+    assert "未放宽任何技能" in unknown.denial("K") or "No skills were widened" in unknown.denial("K")
+    loader = SkillLoader(scope=SkillScope(agent_id="ghost", project_slug=SLUG))
+    assert loader.get("K") is None and body_reads == {}
+    assert "K" not in {s.name for s in loader.load()}
+    # 旧合法无策略角色：继承（对照）
+    assert "K" in _policy("dev").optional and _policy("dev").agent_unresolved == ""
+    # 无角色的会话：旧语义继承（对照）
+    assert "K" in _policy(None).optional
+
+    # 策略字段手改坏：registry 读时会洗成继承，技能决策必须看原值 → 拒绝
+    path = paths.agents_dir() / "dev.json"
+    assert path.exists()
+    data = json.loads(path.read_text())
+    data["skill_policy"] = {"mode": "everything", "refs": "K"}
+    path.write_text(json.dumps(data))
+    assert agents_reg.get_agent("dev").skill_policy["mode"] == "inherit"  # registry 容错：读成继承
+    corrupt = _policy("dev")
+    assert corrupt.agent_unresolved == "corrupt" and corrupt.optional == {}
+    assert corrupt.reason("K") == REASON_AGENT_INVALID
+    # 修复后恢复
+    agents_reg.update_agent("dev", {"skill_policy": {"mode": "inherit", "refs": [], "deny": []}})
+    assert "K" in _policy("dev").optional and _policy("dev").agent_unresolved == ""
+
+    # 角色文件整个损坏（JSON 解析失败）：_read → None → 同样按未知处理
+    path.write_text("{not json")
+    assert agents_reg.get_agent("dev") is None
+    assert _policy("dev").agent_unresolved == "unknown"
+    # 快照对 sticky 的传导：未知角色的旧记录不复活
+    assert sticky_skill_allowed("K", {"agent_id": "ghost", "sticky_skills": ["K"], "active_skills": [],
+                                      "skill_policy": _policy("ghost").to_snapshot()}) is False
+
+
+def test_archived_agent_flag_is_treated_as_unresolved(world, monkeypatch):
+    from ginno_runtime.agents.registry import AgentConfig
+
+    from ginno_runtime.agents import registry as reg
+
+    real = reg.get_agent
+
+    def fake(agent_id):
+        cfg = real(agent_id)
+        if cfg is not None and agent_id == "dev":
+            cfg.archived = True
+        return cfg
+
+    monkeypatch.setattr(reg, "get_agent", fake)
+    policy = _policy("dev")
+    assert policy.optional == {} and policy.agent_unresolved == "unknown"
+    assert "archived" not in AgentConfig.__dataclass_fields__  # 本分支尚无归档字段：合并设置分支后此守卫自然生效
+
+
+def test_session_view_separates_recoverable_from_parent_ceiling(world):
+    """权限面板：仅会话层挡住的项可恢复；被子上限挡住的项即使出现在会话禁用
+    名单里也不可恢复，且清掉会话禁用后上限仍然生效。"""
+    session = {"agent_id": "dev", "project_slug": SLUG, "skill_cap": ["L"], "skill_dirs": [],
+               "tool_policy": {"mode": "custom", "skills_disabled": ["K", "L"]}}
+    policy = _policy("dev", session)
+    assert set(policy.session_recoverable()) == {"L"}  # K 被子上限挡住：不可恢复
+    assert policy.reason("K") == REASON_CAP and policy.reason("L") == REASON_SESSION_DISABLED
+    assert policy.visible_names() == ["browser"]
+    # 面板把 L 重新打开（会话禁用清空）：K 仍被上限挡住
+    opened = {**session, "tool_policy": {"mode": "all", "skills_disabled": []}}
+    after = _policy("dev", opened)
+    assert "L" in after.optional and "K" not in after.optional and after.reason("K") == REASON_CAP
+    # 普通会话（无上限）禁用 K：可恢复
+    plain = _policy("dev", {"tool_policy": {"mode": "custom", "skills_disabled": ["K"]}})
+    assert set(plain.session_recoverable()) == {"K"}
+    # 精简模式：全部可选项都是「会话层」挡住 → 可恢复；豁免内置不列入
+    minimal = _policy("dev", {"tool_policy": {"mode": "minimal"}})
+    assert "K" in minimal.session_recoverable() and "browser" not in minimal.session_recoverable()
+    # 角色关闭的项不在可恢复集合里
+    agents_reg.update_agent("dev", {"skill_policy": {"mode": "inherit", "refs": [], "deny": ["K"]}})
+    deny_then_disable = _policy("dev", {"tool_policy": {"mode": "custom", "skills_disabled": ["K"]}})
+    assert "K" not in deny_then_disable.session_recoverable() and deny_then_disable.reason("K") == REASON_AGENT_DENY
 
 
 def test_workflow_node_and_handoff_follow_the_same_decision(k_off, world, body_reads):

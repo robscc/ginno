@@ -147,6 +147,45 @@ def test_sticky_activation_does_not_revive_after_the_agent_turns_it_off(create_s
     assert _skill_extra_allow(state) == []  # ……但读取时重验：不复活、不放宽工具
 
 
+def test_session_disable_of_a_sticky_skill_survives_reopen(client, create_session, ws_conv, world, reads):
+    """持久禁用后重开也不复活：会话层关闭 STK（落盘 meta）→ 从 meta 重建会话
+    （模拟重启后重开）→ 旧 sticky 记录（追加式通道里仍在）不再放宽工具，正文 0 次。"""
+    model = [
+        script(tool_calls=[script_tool_call("use_skill", {"name": "STK"})]),
+        script(text="done"),
+        script(text="done"),
+        script(text="done"),
+    ]
+    sid = create_session(model, agent_id="dev")
+    from ginno_runtime.graph import _skill_extra_allow
+    from ginno_runtime.session_meta import _find_meta
+
+    with ws_conv(sid) as conv:
+        conv.invoke("activate")
+        conv.recv_until("message.end", "error")
+    state = _state(sid)
+    assert "STK" in state["sticky_skills"] and _skill_extra_allow(state) == ["write_file"]  # 对照
+    before = reads[str(world["stk"])]
+
+    # 持久禁用（与权限面板同一条 HTTP 面），落盘；随后把会话从注册表移除并重建
+    assert client.put(f"/api/sessions/{sid}/tool_policy", json={"mode": "custom", "skills_disabled": ["STK"]}).json()["ok"]
+    assert "STK" in _find_meta(sid)[0]["tool_policy"]["skills_disabled"]
+    server_shared._SESSIONS.pop(sid, None)
+    from ginno_runtime.api.sessions._base import _ensure_session
+
+    _ensure_session(sid)
+    assert _state(sid)["sticky_skills"]  # 旧记录仍在 checkpoint 里（追加式通道）
+    with ws_conv(sid) as conv:
+        conv.invoke("after reopen")
+        events = conv.recv_until("message.end", "error")
+    assert "error" not in event_names(events)
+    state = _state(sid)
+    assert "STK" in state["sticky_skills"]
+    assert _skill_extra_allow(state) == []  # 重开后不复活
+    assert state["skill_policy"]["hidden"]["STK"] == "session_disabled"
+    assert reads[str(world["stk"])] == before
+
+
 def test_same_name_in_two_sources_resolves_to_the_bound_one(create_session, ws_conv, world, reads):
     slug = "repo-bind"
     paths.project_skills_dir(slug).mkdir(parents=True, exist_ok=True)

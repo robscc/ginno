@@ -7,6 +7,7 @@ import { X, Check, ArrowDown, Link2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { useRouter } from "next/navigation";
 import { useSteerQueue } from "@/lib/steerQueue";
+import { chatSkillScope } from "@/lib/chatSkillScope";
 import { loadToolLabels } from "@/lib/toolLabels";
 import * as api from "@/lib/runtime";
 import { getLinkedSessions } from "@/lib/api/sessions";
@@ -216,6 +217,19 @@ export function ChatStream({
   const [fileAttachments, setFileAttachments] = useState<FileAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [target, setTarget] = useState<string | null>(null);
+  // 技能清单随「当前对话作用域」刷新（P05）：会话 / @角色 / 项目变化即重新拉取，
+  // 斜杠菜单与搜索只见该角色在该会话里可用的技能；新建草稿按 @的角色解析。
+  // 刷新键用作用域键而非对象，避免每次渲染重复请求。
+  const skillScope = useMemo(
+    () => chatSkillScope(session, target),
+    // 只跟身份键走：session 对象每次 patch 都是新引用，按引用依赖会每条消息重拉清单。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session?.id, session?.agent_id, session?.project_slug, target],
+  );
+  useEffect(() => {
+    void g.reloadSkills(skillScope);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skillScope]);
   const [permission, setPermission] = useState<PermissionPrompt | null>(null);
   const [propose, setPropose] = useState<VersionPropose | null>(null);
   // Last `turn.state` probe answer: the server says a turn runs/parks for

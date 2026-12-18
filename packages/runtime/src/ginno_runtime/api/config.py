@@ -79,6 +79,49 @@ def list_skills(
     ]
 
 
+@router.get("/api/skills/session_view")
+def session_skills_view(
+    session_id: str,
+    project_slug: str | None = None,
+    agent_id: str | None = None,
+) -> dict:
+    """聊天「上下文管理」面板的数据源（P05）：同一技能决策，分三组返回。
+
+    - ``skills``：当前可见（开关显示为开）；
+    - ``recoverable``：仅被**本会话**禁用 / 精简模式挡住、面板可以重新打开的项；
+    - ``locked``：被角色策略 / 子任务上限 / 平台开关挡住的项——即使本会话的
+      ``skills_disabled`` 里还有同名条目，面板也不展示开关：展示了也放不开父上限。
+
+    角色取 ``agent_id``（下一轮的执行者）否则取会话自身的 agent_id。"""
+    with _SKILL_FILES_LOCK:
+        from ..skills.policy import SkillScope
+
+        scope = SkillScope.for_session(
+            agent_id=agent_id, session_id=session_id, project_slug=project_slug,
+        )
+        if scope.session is not None and not agent_id:
+            scope.agent_id = scope.session.get("agent_id") or None
+        policy = SkillLoader(scope=scope).policy()
+
+    def _row(name: str) -> dict:
+        entry = policy.merged.get(name)
+        sk = entry.skill if entry else None
+        return {"name": name, "description": sk.description if sk else "",
+                "trigger": sk.trigger if sk else "", "tools": sk.allowed_tools if sk else [],
+                "builtin": bool(sk.builtin) if sk else False}
+
+    recoverable = policy.session_recoverable()
+    locked = {n: r for n, r in policy.hidden.items() if n not in recoverable}
+    return {
+        "ok": True,
+        "scope": {"agent_id": scope.agent_id, "session_id": session_id, "project_slug": scope.project_slug},
+        "skills": [_row(n) for n in policy.visible_names()],
+        "recoverable": [{"skill": _row(n), "reason": r} for n, r in sorted(recoverable.items())],
+        "locked": [{"name": n, "reason": r} for n, r in sorted(locked.items())],
+        "agent_unresolved": policy.agent_unresolved,
+    }
+
+
 @router.get("/api/skills/{name}/body")
 def get_skill_body(name: str, project_slug: str | None = None) -> dict:
     with _SKILL_FILES_LOCK:

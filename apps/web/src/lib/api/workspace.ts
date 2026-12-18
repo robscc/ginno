@@ -95,10 +95,27 @@ export async function deleteTodo(id: string) {
   return json<{ ok: boolean }>(`${BASE}/todos/${id}`, { method: "DELETE" });
 }
 
-export async function listSkills(project_slug?: string) {
+/** 不带 agent/session = 公共库全量（设置 → 技能）；带了则走与运行时相同的技能决策
+ *  （P05）：斜杠菜单 / 搜索据此只列出该角色在该会话里真正可用的技能。 */
+export async function listSkills(
+  project_slug?: string,
+  scope?: { agent_id?: string | null; session_id?: string | null },
+) {
   const url = new URL(`${BASE}/skills`);
   if (project_slug) url.searchParams.set("project_slug", project_slug);
+  if (scope?.agent_id) url.searchParams.set("agent_id", scope.agent_id);
+  if (scope?.session_id) url.searchParams.set("session_id", scope.session_id);
   return json<import("../types").SkillSummary[]>(url);
+}
+
+export type SessionSkillsView = import("../chatSkillScope").SessionSkillsView;
+
+/** 上下文管理面板的技能数据源：可见 / 本会话可恢复 / 被父上限锁住 三组。 */
+export async function sessionSkillsView(sessionId: string, scope?: { agent_id?: string | null; project_slug?: string }) {
+  const q = new URLSearchParams({ session_id: sessionId });
+  if (scope?.agent_id) q.set("agent_id", scope.agent_id);
+  if (scope?.project_slug) q.set("project_slug", scope.project_slug);
+  return json<SessionSkillsView>(`${BASE}/skills/session_view?${q}`);
 }
 // ---- artifacts ----
 // Artifacts belong to a session: pass session_id to scope the list (the

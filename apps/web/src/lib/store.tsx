@@ -12,6 +12,7 @@ import {
 import * as api from "./runtime";
 import type { SynthesisCaseSummary } from "./runtime";
 import { loadNotifyPrefs } from "./notifyPrefs";
+import { createScopedSkillsLoader, type ChatSkillScope } from "./chatSkillScope";
 import type { AgentConfig, Artifact, ArtifactPatch, Goal, GoalStatus, Plan, Providers, SessionMeta, SkillSummary, SubagentSpawnEvent, SubagentStatusEvent, Team, Todo, WorkflowDef, WorkflowRun } from "./types";
 import { useRightPanel, type RightTab } from "./store/useRightPanel";
 import {
@@ -151,7 +152,7 @@ interface GinnoState {
   closePreview: () => void;
   notifyPreviewInvalidate: (fileId: string) => void;
   reloadAgents: () => Promise<void>;
-  reloadSkills: () => Promise<void>;
+  reloadSkills: (scope?: ChatSkillScope) => Promise<void>;
   reloadMemoryBadge: () => Promise<void>;
   reloadSessions: () => Promise<void>;
   reloadTodos: () => Promise<void>;
@@ -475,11 +476,20 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
       /* sidecar down */
     }
   }, []);
-  const reloadSkills = useCallback(async () => {
+  // 技能清单按「当前对话作用域」加载（chatSkillScope.ts）：斜杠菜单 / 搜索只列
+  // 出该角色在该会话里可用的技能。带作用域的调用记住作用域，之后无参调用
+  // （skills.changed / agents.changed / 权限面板保存）沿用它；旧请求迟到由
+  // 序号守卫丢弃，不串人。
+  const skillsLoaderRef = useRef(createScopedSkillsLoader((sc) => api.listSkills(sc.project_slug, sc)));
+  const skillsScopeRef = useRef<ChatSkillScope | null>(null);
+  const reloadSkills = useCallback(async (scope?: ChatSkillScope) => {
+    if (scope) skillsScopeRef.current = scope;
     try {
-      // The web app is single-project ("default") — same convention as
-      // listArtifacts. The server still merges project-scoped overrides.
-      setSkills(await api.listSkills("default"));
+      // 无作用域（尚未进入任何对话）= 公共库全量；服务器仍合并项目级覆盖。
+      const res = skillsScopeRef.current
+        ? await skillsLoaderRef.current.load(skillsScopeRef.current)
+        : { key: "", skills: await api.listSkills("default") };
+      if (res) setSkills(res.skills);
     } catch {
       /* sidecar down */
     }

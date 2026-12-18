@@ -17,6 +17,7 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 import { BASE } from "./core";
 import {
   createAgentSkill,
+  refBound,
   deleteAgentSkill,
   getAgentSkills,
   previewAgentSkillPublish,
@@ -154,5 +155,22 @@ describe("publish", () => {
     const r = await publishAgentSkill("dev", "mine", { confirm: true, overwrite: false });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toBe("conflict");
+  });
+});
+
+
+describe("refBound：面板勾选态读本地草稿", () => {
+  const item = { name: "K", scope: "global" as const, source_id: "local" };
+  const policy: SkillPolicy = { mode: "selected", refs: [{ scope: "global", source_id: "local", name: "K" }], deny: [] };
+
+  it("精确绑定（scope + source_id + name）才算选中；同名其它来源不算", () => {
+    expect(refBound(policy, item)).toBe(true);
+    expect(refBound(policy, { ...item, scope: "project", source_id: "repo" })).toBe(false);
+    expect(refBound({ ...policy, refs: [{ scope: "global", source_id: "local", name: "L" }] }, item)).toBe(false);
+  });
+
+  it("取消勾选（草稿里移除）后为未选中——服务端 item.selected 仍为 true 也不影响", () => {
+    const draft: SkillPolicy = { ...policy, refs: [] };
+    expect(refBound(draft, { ...item, selected: true } as typeof item)).toBe(false);
   });
 });
