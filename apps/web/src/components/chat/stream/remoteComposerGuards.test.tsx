@@ -50,7 +50,8 @@ describe("Composer：附件 / slash 入口禁用（发送纯文本不受影响�
       COMPOSER.indexOf('onClick={() => fileRef.current?.click()}'),
       COMPOSER.indexOf("<Paperclip", COMPOSER.indexOf('onClick={() => fileRef.current?.click()}')),
     );
-    expect(btn).toContain("disabled={remoteSession}");
+    // 2026-12-19 团队空间硬锁（inputLockedReason）与远端共用这条禁用；远端判定不变。
+    expect(btn).toMatch(/disabled=\{remoteSession \|\| hardLocked\}/);
     expect(btn).toContain('data-testid={remoteSession ? "composer-attach-remote" : undefined}');
     expect(btn).toContain('tc("composer.remoteAttachTitle")');
   });
@@ -59,9 +60,9 @@ describe("Composer：附件 / slash 入口禁用（发送纯文本不受影响�
     // 锚在 onClick 之后的禁用块：title 与 disabled 都在按钮开标签内
     const from = COMPOSER.indexOf('if (!input.trim()) {');
     const slash = COMPOSER.slice(from, COMPOSER.indexOf("<Keyboard", from));
-    expect(slash).toContain("disabled={remoteSession}");
+    expect(slash).toMatch(/disabled=\{remoteSession \|\| hardLocked\}/);
     expect(slash).toContain('data-testid={remoteSession ? "composer-slash-remote" : undefined}');
-    expect(slash).toContain('title={remoteSession ? tc("composer.remoteSlashTitle") : tc("composer.slashTitle")}');
+    expect(slash).toMatch(/title=\{hardLocked \? inputLockedReason : remoteSession \? tc\("composer\.remoteSlashTitle"\) : tc\("composer\.slashTitle"\)\}/);
   });
 
   it("拖拽 / 粘贴文件路径同样堵住（不调 addFiles，粘贴文本不拦）", () => {
@@ -197,9 +198,9 @@ describe("Composer：只读镜像禁用发送并说明原因", () => {
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(body.indexOf("    send();"));
     const button = COMPOSER.slice(
-      COMPOSER.indexOf('data-testid={lockedMirror ? "composer-send-readonly"'),
+      COMPOSER.indexOf('data-testid={hardLocked ? "composer-send-locked" : lockedMirror ? "composer-send-readonly"'),
     );
-    expect(button.slice(0, 260)).toMatch(/lockedMirror \|\|/);
+    expect(button.slice(0, 320)).toMatch(/hardLocked \|\|\s*lockedMirror \|\|/);
   });
 
   it("原因写在输入区上方，并指向 /fork", () => {
@@ -220,7 +221,7 @@ describe("Composer：已交接的会话可发，由持有方执行", () => {
 
   it("附件 / @提及 / 斜杠入口与远端会话共用一套禁用", () => {
     expect(COMPOSER).toContain("const remoteSession = isRemoteSession(session) || handedOff;");
-    expect(COMPOSER.match(/disabled=\{remoteSession\}/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(COMPOSER.match(/disabled=\{remoteSession \|\| hardLocked\}/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
   });
 
   it("提示点名持有方，并说明要接回才能在本机做", () => {

@@ -14,10 +14,23 @@
 - GET/PUT /api/teams/{id}/members/{iid}/notes — 实例记忆 notes.md（§5.4）
 - GET    /api/teams/badge                — 全局徽标摘要（Dock 冒泡，§5.3.1）
 
+v1.3 团队空间（docs/agent-product-review P08–P09 / 技术方案 §7）：
+
+- PATCH  /api/teams/{id}                 — 新增 mode（mention/moderator/free）、moderator_instance_id
+- PATCH  /api/teams/{id}/members/{iid}   — 新增 duty / restrict_tools / deny_tools（只会收紧）
+- GET/POST /api/teams/{id}/topics        — 话题列表 / 新建话题（独立公共流，空上下文）
+- PATCH  /api/teams/{id}/topics/{tid}    — 改话题标题
+- DELETE /api/teams/{id}/topics/{tid}    — 删话题（默认话题不可删）
+- POST   /api/teams/{id}/topics/{tid}/stop | resume — 停止 / 续开讨论（generation 递增）
+- GET    /api/teams/{id}/topics/{tid}/deliveries — 投递回执台账（逐人三态）
+- POST   /api/teams/{id}/deliver         — 新增 topic_id、action_key（幂等键；同键同载荷返回原回执）
+
 状态一律经 :mod:`..teams.status` 计算（§5.9 唯一权威来源），本模块不自己判态。
 """
 
 from __future__ import annotations
+
+import uuid
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -46,12 +59,19 @@ class CreateTeamRequest(BaseModel):
     # 但模板/一句话建队必须能传 spec 里的名字，否则领队名变成「👥 队名」。
     leader_display_name: str = ""
     leader_instructions: str = ""
+    # v1.3 P09 交流模式：空 = 旧群（负责人路由 / 广播）；mention / moderator / free。
+    mode: str = ""
 
 
 class AddMemberRequest(BaseModel):
     agent_id: str
     display_name: str = ""
     role: str = "member"                 # "leader" | "member"
+    # P08：群昵称 = display_name，职责 = duty。
+    duty: str = ""
+    # P14：团队收紧项——与成员原 Agent 的工具上限求交（非空才生效）。
+    restrict_tools: list[str] = []
+    deny_tools: list[str] = []
     # 成员职责说明 → 写实例 notes.md，经既有记忆注入到该成员每个 turn
     # （backlog P0-6：此前生产方有、消费方无，内阁「反糊弄三件套」到不了成员）。
     instructions: str = ""
@@ -63,6 +83,9 @@ class DeliverRequest(BaseModel):
     agent_id: str = ""
     text: str
     wait: bool = True
+    # v1.3：话题（缺省默认话题）+ 幂等键（同键同载荷返回原回执，不重复投递）。
+    topic_id: str = "main"
+    action_key: str = ""
 
 
 def _payload(team: dict, client: str = "main") -> dict:
@@ -79,7 +102,41 @@ def _payload(team: dict, client: str = "main") -> dict:
         except Exception:  # noqa: BLE001 — display-only flag
             pass
     payload["mainSessionMissing"] = bool(missing)
+    # v1.3 团队空间：话题列表（含隐式默认话题）、交流模式、已移除成员署名墓碑。
+    from ..teams import topics as _team_topics
+
+    payload["topics"] = [
+        _topic_with_deliveries(team, tp, payload["member_rows"])
+        for tp in _team_topics.topics_view(team)
+    ]
+    payload["mode"] = str(team.get("mode") or "")
+    payload["departed"] = list(team.get("departed") or [])
     return payload
+
+
+def _topic_with_deliveries(team: dict, tp: dict, member_rows: list[dict] | None = None) -> dict:
+    """话题 + 逐人回执（前端话题条 / 回执面板共用；team.changed 全量带上，
+    断线重连重拉一次即可对账，不逐话题再请求）。"""
+    from ..teams import topics as _team_topics
+
+    team = team or {}
+    rows = member_rows if member_rows is not None else team_status.team_payload(team)["member_rows"]
+    by_label = {r["instance_id"]: r.get("label") for r in rows}
+    for d in team.get("departed") or []:
+        by_label.setdefault(
+            d.get("instance_id"),
+            f"{d.get('display_name')} ·{str(d.get('instance_id') or '')[-4:]}",
+        )
+    deliveries = [{
+        **{k: d.get(k) for k in (
+            "delivery_id", "root_id", "reply_to", "topic_id", "sender", "target_instance",
+            "target_sid", "hop", "state", "evidence_id", "seq", "reason", "generation",
+            "created", "late_result", "retry_of", "retried_by",
+        )},
+        "target_label": d.get("target_label") or by_label.get(d.get("target_instance"), ""),
+        "sender_label": (by_label.get(d.get("sender"), "") if d.get("sender") != "user" else "user"),
+    } for d in _team_topics.deliveries_view(team, str(tp.get("topic_id") or ""))]
+    return {**tp, "deliveries": deliveries[-60:]}
 
 
 async def _broadcast(team_id: str, client: str = "main") -> None:
@@ -192,6 +249,9 @@ async def recover_teams() -> None:
     referenced: set[str] = set()
     for team in team_store.list_teams():
         referenced.add(str(team.get("main_session_id") or ""))
+        # v1.3 话题公共流主会话（type=team）同属编制引用集。
+        referenced.update(str(tp.get("main_session_id") or "")
+                          for tp in team.get("topics") or [] if tp.get("main_session_id"))
         for m in team.get("members") or []:
             referenced.update(str(x) for x in (m.get("session_ids") or []))
             if m.get("session_id"):
@@ -354,6 +414,15 @@ async def create_team_endpoint(req: CreateTeamRequest) -> dict:
     )
     if team is None:
         return {"ok": False, "error": t("Failed to write the team roster", "团队编制写入失败")}
+    # v1.3：新群可选交流模式（非法值 422，不静默忽略）；不传 = 旧行为。
+    mode = (req.mode or "").strip()
+    if mode:
+        if mode not in team_store.MODES:
+            return JSONResponse(status_code=422, content={
+                "ok": False, "code": "INVALID_MODE", "field": "mode", "retryable": False,
+                "error": t("mode must be one of mention / moderator / free",
+                           "mode 只能是 mention / moderator / free")})
+        team = team_store.update_team(str(team["id"]), {"mode": mode}) or team
     # 建队即任命实体领队（用户选的 Lead persona → leader 成员实例）。
     # 失败不阻塞建队（可后补），但正常路径必有。
     if req.agent_id:
@@ -389,7 +458,19 @@ async def patch_team_endpoint(team_id: str, data: dict):
     校验失败的分支返回 JSONResponse(422)（带 ok/error 体，前端 json() 兼容），
     故不写返回注解——FastAPI 会把 ``dict | JSONResponse`` 联合当 response model。"""
     allowed = {k: v for k, v in (data or {}).items()
-               if k in ("name", "leader_instance_id", "shared_workspace", "archived")}
+               if k in ("name", "leader_instance_id", "shared_workspace", "archived",
+                        "mode", "moderator_instance_id")}
+    # v1.3：mode 显式校验（非法值 422）；主持人必须是编制里的实例（store 再守一道）。
+    if "mode" in allowed:
+        mode = str(allowed["mode"] or "").strip()
+        if mode and mode not in team_store.MODES:
+            return JSONResponse(status_code=422, content={
+                "ok": False, "code": "INVALID_MODE", "field": "mode", "retryable": False,
+                "error": t("mode must be one of mention / moderator / free",
+                           "mode 只能是 mention / moderator / free")})
+        allowed["mode"] = mode
+    if "moderator_instance_id" in allowed and allowed["moderator_instance_id"] is None:
+        allowed["moderator_instance_id"] = ""
     # 防呆（R3 巡检 Q4）：显式带 name 时服务端校验非空非空白。UI 的输入框
     # 只是第一道闸——直连 API / 未来新前端都不该能把队名改没（空名团队在
     # 侧栏/投递菜单/徽标里全都显示成无名行）。只拦显式提供 name 的请求，
@@ -449,6 +530,15 @@ async def delete_team_endpoint(team_id: str, force: int = 0) -> dict:
             await delete_session(main_sid, cascade=True, force=True)
     except Exception:  # noqa: BLE001 — 主会话删不掉也不留孤儿 roster
         _log.exception("team_main_delete_failed team=%s main=%s", team_id, main_sid)
+    # v1.3：话题公共流主会话一并删（其成员话题会话以它为 parent，级联覆盖）。
+    for tp in team.get("topics") or []:
+        _tsid = str(tp.get("main_session_id") or "")
+        if not _tsid or _tsid == main_sid or tp.get("topic_id") == team_store.DEFAULT_TOPIC_ID:
+            continue
+        try:
+            await delete_session(_tsid, cascade=True, force=True)
+        except Exception:  # noqa: BLE001
+            _log.exception("team_topic_main_delete_failed team=%s session=%s", team_id, _tsid)
     team_deliver.clear_queue(team_id)
     ok = team_store.delete_team(team_id)
     _log.info("team_deleted id=%s ok=%s force=%s", team_id, ok, force)
@@ -517,6 +607,9 @@ async def add_member_endpoint(team_id: str, req: AddMemberRequest) -> dict:
         team_id, agent_id, str(resp["id"]),
         display_name=display,
         role=("leader" if req.role == "leader" else "member"),
+        duty=req.duty,
+        restrict_tools=_clean_patterns(req.restrict_tools),
+        deny_tools=_clean_patterns(req.deny_tools),
     )
     if member is None:
         # 编制写不进去就把刚建的 session 收掉，别留孤儿。
@@ -548,10 +641,36 @@ async def add_member_endpoint(team_id: str, req: AddMemberRequest) -> dict:
     return {"ok": True, "member": member, "team": _payload(team_store.get_team(team_id) or team)}
 
 
+def _clean_patterns(values: list[str] | None) -> list[str]:
+    """工具名 / fnmatch 模式清洗：去空白、去重、排序（空 = 不收紧）。"""
+    return sorted({str(v).strip() for v in (values or []) if str(v).strip()})
+
+
 @router.patch("/api/teams/{team_id}/members/{instance_id}")
 async def patch_member_endpoint(team_id: str, instance_id: str, data: dict) -> dict:
     allowed = {k: v for k, v in (data or {}).items()
                if k in ("display_name", "role", "session_id")}
+    # v1.3 P08/P14：昵称之外的群设置——职责与收紧项。只走这个入口（store.patch_member
+    # 对 agent_id / 收紧项只读），保证「群设置不复制模型/技能，限制只会收紧」。
+    limits = {k: v for k, v in (data or {}).items() if k in ("duty", "restrict_tools", "deny_tools")}
+    if limits:
+        for key in ("restrict_tools", "deny_tools"):
+            if key in limits and not isinstance(limits[key], list):
+                return JSONResponse(status_code=422, content={
+                    "ok": False, "code": "INVALID_TOOLS", "field": key, "retryable": False,
+                    "error": t(f"{key} must be a list of tool names", f"{key} 必须是工具名列表")})
+        fixed = {"duty": str(limits.get("duty") or "").strip()[:400]}
+        if "restrict_tools" in limits:
+            fixed["restrict_tools"] = _clean_patterns(limits["restrict_tools"])
+        if "deny_tools" in limits:
+            fixed["deny_tools"] = _clean_patterns(limits["deny_tools"])
+        if team_store.set_member_limits(team_id, instance_id, fixed) is None:
+            return {"ok": False, "error": "not found"}
+        _log.info("team_member_limits_set team=%s instance=%s fields=%s",
+                  team_id, instance_id, ",".join(sorted(fixed)))
+        if not allowed:
+            await _broadcast(team_id)
+            return {"ok": True, "member": team_store.get_member(team_id, instance_id)}
     if allowed.get("role") == "leader":
         team = team_store.get_team(team_id)
         cur = team_store.get_member(team_id, instance_id)
@@ -753,13 +872,214 @@ async def put_member_notes(team_id: str, instance_id: str, data: dict) -> dict:
 # @ 投递
 # --------------------------------------------------------------------------- #
 
+class TopicCreateRequest(BaseModel):
+    title: str
+    # 不传则自动建一条 type="team" 的公共流会话（空上下文，不带团队之外的挂载）。
+    main_session_id: str | None = None
+
+
+def _topic_or_none(team_id: str, topic_id: str) -> dict | None:
+    from ..teams import topics as _team_topics
+
+    team = team_store.get_team(team_id)
+    if team is None:
+        return None
+    return next((tp for tp in _team_topics.topics_view(team) if tp.get("topic_id") == topic_id), None)
+
+
+def _topic_payload(team_id: str, topic_id: str) -> dict | None:
+    """话题 + 预算 + 逐人回执摘要（前端话题条 / 回执面板共用）。"""
+    from ..teams import topics as _team_topics
+
+    tp = _topic_or_none(team_id, topic_id)
+    if tp is None:
+        return None
+    team = team_store.get_team(team_id)
+    if team is None:
+        return None
+    return _topic_with_deliveries(team, tp)
+
+
+@router.get("/api/teams/{team_id}/topics")
+async def list_topics_endpoint(team_id: str) -> dict:
+    from ..teams import topics as _team_topics
+
+    team = team_store.get_team(team_id)
+    if team is None:
+        return {"ok": False, "error": "not found"}
+    return {"ok": True, "topics": [_topic_payload(team_id, tp["topic_id"]) for tp in _team_topics.topics_view(team)]}
+
+
+@router.post("/api/teams/{team_id}/topics")
+async def create_topic_endpoint(team_id: str, req: TopicCreateRequest) -> dict:
+    """新话题：独立公共流（空上下文，只带团队共享信息）。成员会话按需创建。"""
+    from .sessions import CreateSessionRequest, create_session  # lazy: cycle
+    from ..teams import topics as _team_topics
+
+    team = team_store.get_team(team_id)
+    if team is None:
+        return {"ok": False, "error": "not found"}
+    title = (req.title or "").strip()
+    if not title:
+        return JSONResponse(status_code=422, content={
+            "ok": False, "code": "INVALID_TITLE", "field": "title", "retryable": False,
+            "error": t("Topic title cannot be empty", "话题标题不能为空")})
+    main_sid = (req.main_session_id or "").strip()
+    if not main_sid:
+        resp = await create_session(CreateSessionRequest(
+            project_slug=str(team.get("project_slug") or "default"),
+            title=f"👥 {team.get('name') or ''} / {title}"[:80],
+            type="team",
+            workspace="",
+        ))
+        if not resp.get("ok"):
+            return {"ok": False, "error": str(resp.get("error") or t("Failed to create the topic stream", "话题公共流创建失败"))}
+        main_sid = str(resp["id"])
+    tp = _team_topics.create_topic(team_id, title, main_sid)
+    if tp is None:
+        try:
+            from .sessions import delete_session
+
+            await delete_session(main_sid, force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return JSONResponse(status_code=422, content={
+            "ok": False, "code": "TOPIC_LIMIT", "retryable": False,
+            "error": t("A team can have at most 20 topics", "一个团队最多 20 个话题")})
+    _log.info("team_topic_created team=%s topic=%s main=%s", team_id, tp["topic_id"], main_sid)
+    await _broadcast(team_id)
+    return {"ok": True, "topic": _topic_payload(team_id, tp["topic_id"])}
+
+
+@router.patch("/api/teams/{team_id}/topics/{topic_id}")
+async def patch_topic_endpoint(team_id: str, topic_id: str, data: dict) -> dict:
+    """改标题 / 挂载目录。``mounts=[{folder, instance_ids}]``：目录必须是团队已授权
+    的上下文目录，且必须明确写给本团队在编实例——对该成员在**本话题**已登记的
+    会话（含已建的）立即生效，撤销同样即时收紧；不跨话题、不跨成员。"""
+    from ..teams import topics as _team_topics
+
+    if _topic_or_none(team_id, topic_id) is None:
+        return {"ok": False, "error": "not found", "code": "UNKNOWN_TOPIC"}
+    if "mounts" in (data or {}):
+        r = _team_topics.set_topic_mounts(team_id, topic_id, list(data.get("mounts") or []))
+        if not r.get("ok"):
+            return JSONResponse(status_code=422, content={
+                "ok": False, "code": "INVALID_MOUNT", "reason": r.get("reason"),
+                "retryable": False, "error": r.get("error")})
+        synced = list(r.get("synced_sessions") or [])
+        if not (data.get("title") or "").strip():
+            await _broadcast(team_id)
+            return {"ok": True, "topic": _topic_payload(team_id, topic_id),
+                    "synced_sessions": synced}
+    else:
+        synced = []
+    tp = _team_topics.patch_topic(team_id, topic_id, data)
+    if tp is None:
+        return JSONResponse(status_code=422, content={
+            "ok": False, "code": "INVALID_TITLE", "field": "title", "retryable": False,
+            "error": t("Topic title cannot be empty", "话题标题不能为空")})
+    await _broadcast(team_id)
+    return {"ok": True, "topic": _topic_payload(team_id, topic_id),
+            "synced_sessions": synced}
+
+
+@router.delete("/api/teams/{team_id}/topics/{topic_id}")
+async def delete_topic_endpoint(team_id: str, topic_id: str) -> dict:
+    """删话题：公共流 + 其成员话题会话级联删；成员默认会话与编制不动。"""
+    from .sessions import delete_session  # lazy: cycle
+
+    if topic_id == team_store.DEFAULT_TOPIC_ID:
+        return JSONResponse(status_code=409, content={
+            "ok": False, "code": "DEFAULT_TOPIC", "retryable": False,
+            "error": t("The default topic cannot be deleted", "默认话题不可删除")})
+
+    def _fn(data: dict) -> dict | None:
+        tps = data.get("topics") or []
+        tp = next((x for x in tps if x.get("topic_id") == topic_id), None)
+        if tp is None:
+            return None
+        data["topics"] = [x for x in tps if x.get("topic_id") != topic_id]
+        gone = {sid for ms in (tp.get("member_sessions") or {}).values() for sid in (ms.get("sids") or [])}
+        for m in data.get("members") or []:
+            m["session_ids"] = [x for x in (m.get("session_ids") or []) if x not in gone]
+        return {"main": str(tp.get("main_session_id") or "")}
+
+    _data, out = team_store.mutate_team(team_id, _fn)
+    if out is None:
+        return {"ok": False, "error": "not found", "code": "UNKNOWN_TOPIC"}
+    try:
+        await delete_session(out["main"], cascade=True, force=True)
+    except Exception:  # noqa: BLE001
+        _log.exception("team_topic_delete_failed team=%s topic=%s", team_id, topic_id)
+    _log.info("team_topic_deleted team=%s topic=%s", team_id, topic_id)
+    await _broadcast(team_id)
+    return {"ok": True}
+
+
+@router.post("/api/teams/{team_id}/topics/{topic_id}/stop")
+async def stop_topic_endpoint(team_id: str, topic_id: str) -> dict:
+    """停止讨论：待派发撤销、在途请求取消、迟到结果只落记录。幂等。"""
+    from ..teams import topics as _team_topics
+
+    r = _team_topics.stop_topic(team_id, topic_id)
+    if not r.get("ok"):
+        return JSONResponse(status_code=404, content={
+            "ok": False, "code": "UNKNOWN_TOPIC", "retryable": False, "error": r.get("error")})
+    # 待派发撤销：并发闸队列里属于本话题本代的条目直接出队（不再自动激活任何人）。
+    cancelled = team_deliver.cancel_queued(team_id, topic_id) if r.get("changed") else 0
+    _log.info("team_topic_stop team=%s topic=%s queue_cancelled=%s", team_id, topic_id, cancelled)
+    await _broadcast(team_id)
+    return {"ok": True, "topic": _topic_payload(team_id, topic_id), "queue_cancelled": cancelled}
+
+
+@router.post("/api/teams/{team_id}/topics/{topic_id}/resume")
+async def resume_topic_endpoint(team_id: str, topic_id: str) -> dict:
+    """续开：新一代 + 重置预算；不重放旧动作。"""
+    from ..teams import topics as _team_topics
+
+    r = _team_topics.resume_topic(team_id, topic_id)
+    if not r.get("ok"):
+        return JSONResponse(status_code=404, content={
+            "ok": False, "code": "UNKNOWN_TOPIC", "retryable": False, "error": r.get("error")})
+    _log.info("team_topic_resume team=%s topic=%s", team_id, topic_id)
+    await _broadcast(team_id)
+    return {"ok": True, "topic": _topic_payload(team_id, topic_id)}
+
+
+@router.get("/api/teams/{team_id}/topics/{topic_id}/deliveries")
+async def list_topic_deliveries_endpoint(team_id: str, topic_id: str) -> dict:
+    tp = _topic_payload(team_id, topic_id)
+    if tp is None:
+        return {"ok": False, "error": "not found", "code": "UNKNOWN_TOPIC"}
+    return {"ok": True, "deliveries": tp["deliveries"], "topic": {k: v for k, v in tp.items() if k != "deliveries"}}
+
+
+@router.post("/api/teams/{team_id}/deliveries/{delivery_id}/retry")
+async def retry_delivery_endpoint(team_id: str, delivery_id: str, data: dict | None = None,
+                                  client: str = "main") -> dict:
+    """用户显式重试一条 failed 投递（P09-03）：新动作键 + ``retry_of`` 关联旧记录。
+    body 可带 ``request_id``（客户端每次点击一个 uuid）：同一点击的重放被幂等
+    台账合并。非 failed → 拒绝。"""
+    from ..teams import topics as _team_topics
+
+    result = await _team_topics.retry_delivery(
+        team_id, delivery_id, client=client, request_id=str((data or {}).get("request_id") or ""))
+    team_status.refresh_team(team_id, client)
+    await _broadcast(team_id, client)
+    return result
+
+
 @router.post("/api/teams/{team_id}/deliver")
 async def deliver_endpoint(team_id: str, req: DeliverRequest, client: str = "main") -> dict:
     """投递一条消息给成员。返回三态回执（§5.3.3）。
 
     ``receipt``：``delivered``（有证据）/ ``stalled``（发了但没进 working，
-    **不要自动重发**）/ ``failed``（确定没发，含 blocked 原子拒绝）。
+    **不要自动重发**）/ ``failed``（确定没发，含 blocked 原子拒绝 / 话题已停止 /
+    预算用尽）。v1.3：带 ``action_key`` 时同键同载荷返回原回执（``replay``），
+    同键不同载荷 409 ``IDEMPOTENCY_CONFLICT``。
     """
+    from ..teams import topics as _team_topics
+
     instance_id = (req.instance_id or "").strip()
     if not instance_id:
         agent_id = (req.agent_id or "").strip()
@@ -773,9 +1093,19 @@ async def deliver_endpoint(team_id: str, req: DeliverRequest, client: str = "mai
                                f"「{agent_id}」不是本团队成员")}
         instance_id = str(target.get("instance_id"))
 
-    result = await team_deliver.deliver(team_id, instance_id, req.text,
-                                        client=client, wait=req.wait)
-    if result.get("receipt") != "failed":
-        team_status.refresh_team(team_id, client)
-        await _broadcast(team_id, client)
+    topic_id = (req.topic_id or "").strip() or team_store.DEFAULT_TOPIC_ID
+    if _topic_or_none(team_id, topic_id) is None:
+        return JSONResponse(status_code=404, content={
+            "ok": False, "receipt": "failed", "code": "UNKNOWN_TOPIC", "retryable": False,
+            "error": t("Unknown topic", "话题不存在")})
+    action_key = (req.action_key or "").strip() or f"api:{uuid.uuid4().hex[:12]}"
+    result = await _team_topics.deliver_tracked(
+        team_id, topic_id, instance_id, req.text, action_key=action_key, client=client,
+    )
+    if result.get("reason") == "idempotency_conflict":
+        return JSONResponse(status_code=409, content={
+            **result, "ok": False, "code": "IDEMPOTENCY_CONFLICT", "retryable": False})
+    # 预算触顶 / 停止都会改话题状态 → 无论回执如何都回流一次（面板显示原因与续开）。
+    team_status.refresh_team(team_id, client)
+    await _broadcast(team_id, client)
     return result

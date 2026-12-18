@@ -18,5 +18,7 @@ describe("recentSessionsOf", () => {
     ];
     expect(recentSessionsOf(list as never, "research").map((x) => x.id)).toEqual(["a5", "a1"]);
     expect(recentSessionsOf(list as never, "nope")).toEqual([]);
+    // 回归（集成时发现）：服务端普通会话 type 恒为 "main"，不能被当成特殊子树过滤掉。
+    expect(recentSessionsOf([s("m1", "research", 5, { type: "main" })] as never, "research").map((x) => x.id)).toEqual(["m1"]);
   });
 });

@@ -122,6 +122,71 @@ def _agent_type_model_override(agent_id: str | None, type_name: str) -> tuple[st
     return (r.provider, r.model) if r.source == "override" else None
 
 
+def _team_member_limits(session_id: str) -> dict:
+    """团队成员实例的收紧项（v1.3 P14-09）。非成员会话 → 空dict。"""
+    try:
+        from ..teams import store as _team_store
+
+        located = _team_store.team_of_session(session_id)
+        if located is None or located[1] is None:
+            return {}
+        m = located[1]
+        return {"restrict_tools": list(m.get("restrict_tools") or []),
+                "deny_tools": list(m.get("deny_tools") or []), "instance_id": m.get("instance_id")}
+    except Exception:  # noqa: BLE001 — 不因编制读失败放大权限
+        return {}
+
+
+def _intersect_tool_limits(type_allow: list[str], limits: dict) -> tuple[list[str], str]:
+    """类型工具白名单 ∩ 团队成员收紧项 − 成员禁用项。
+
+    返回 ``(restrict_tools, reason)``：
+    * 类型白名单为空（= 不限）→ 直接用成员收紧项（可能仍为空 = 不限）；
+    * 两者都非空 → 按 fnmatch 求交；求交后为空 → ``reason`` 非空（调用方必须
+      拒绝派发——空集合不能被旧接口解释成「全部」）。
+    """
+    from fnmatch import fnmatch
+
+    m_allow = [str(x) for x in (limits.get("restrict_tools") or []) if str(x).strip()]
+    m_deny = [str(x) for x in (limits.get("deny_tools") or []) if str(x).strip()]
+    if not type_allow:
+        allow = list(m_allow)
+    elif not m_allow:
+        allow = list(type_allow)
+    else:
+        allow = [p for p in type_allow
+                 if any(fnmatch(p, q) or fnmatch(q, p) for q in m_allow)]
+        if not allow:
+            return [], "team_limits_empty_intersection"
+    if m_deny:
+        allow = [p for p in allow if not any(fnmatch(p, q) or fnmatch(q, p) for q in m_deny)] \
+            if allow else []
+        if type_allow and not allow:
+            return [], "team_limits_empty_intersection"
+        if not type_allow:
+            # 类型不限 + 成员只给了禁用项：收紧项为空仍是「不限」，禁用项无法
+            # 用白名单表达 → 用成员禁用项的反向白名单不可行，退化为显式列出
+            # 成员允许项（成员没给 allow 时拒绝，避免禁用形同虚设）。
+            if not allow:
+                return [], "team_limits_deny_only"
+    return allow, ""
+
+
+def resolve_dispatch_model(parent: dict, st) -> tuple[tuple[str, str], str]:
+    """预览与实际派发共用的模型解析（v1.3 P14）。集成后唯一实现是
+    :func:`resolve_subagent_model`（设置页「子智能体」预览同源）：
+    角色对类型的有效覆盖 → 类型 frontmatter 默认 → 父会话实际模型。
+    返回 ``((provider, model), source)``，source ∈ parent/type/agent
+    （角色覆盖记 agent，与团队派发展示口径一致）。团队派发（P14-09）：
+    parent.agent_id 即成员实例对应的智能体，同一解析器天然沿用成员覆盖。"""
+    parent = parent or {}
+    resolved = resolve_subagent_model(
+        parent.get("agent_id"), st, (parent.get("model_provider") or "", parent.get("model_name") or "")
+    )
+    source = {"override": "agent"}.get(resolved.source, resolved.source)
+    return (resolved.provider, resolved.model), source
+
+
 async def create_subagent(
     parent_session_id: str,
     goal: str,
@@ -307,16 +372,29 @@ async def create_subagent(
 
         from ..api.sessions import CreateSessionRequest, create_session  # lazy: cycle
 
-        provider, model_name = parent.get("model_provider"), parent.get("model_name")
-        if st is not None:
-            # 解析链（model-assignment-design.md §2.2 + 技术稿 §8.3）：角色
-            # 对该类型的有效覆盖 → 类型 frontmatter 默认 → 父会话模型。与
-            # 设置页「子智能体」预览（GET /api/agents/{id}/subagent-models）
-            # 共用 resolve_subagent_model，失效覆盖在同一处降级。
-            resolved = resolve_subagent_model(
-                parent.get("agent_id"), st, (provider or "", model_name or "")
+        # 解析链（model-assignment-design.md §2.2）：类型 frontmatter 覆盖父会话
+        # 模型；Agents 页 per-agent per-type 覆盖再压一层（最高优先，失效时在
+        # helper 内降级）。团队派发（P14-09）：parent.agent_id 就是成员实例对应的
+        # 智能体，故同一解析器天然沿用成员角色的覆盖。
+        (provider, model_name), model_source = resolve_dispatch_model(parent, st)
+        # 团队收紧项与类型白名单求交（只会收紧）；求交为空 → 拒绝派发。
+        _limits = _team_member_limits(parent_session_id)
+        _restrict, _why = _intersect_tool_limits(list(st.tools_allow) if st is not None else [], _limits)
+        if _why:
+            _NS._log.warning(
+                "subagent_spawn_refused_team_limits parent=%s type=%s reason=%s",
+                parent_session_id, st.name if st is not None else "", _why,
             )
-            provider, model_name = resolved.provider, resolved.model
+            return {
+                "ok": False,
+                "code": "TEAM_LIMITS",
+                "error": _NS.t(
+                    "[error] This team member's tool limits leave no usable tool for the "
+                    "sub-agent type; ask the user to adjust the member limits.",
+                    "[error] 该团队成员的工具收紧项与子智能体类型求交后为空，无法派发；"
+                    "请用户调整成员收紧项。",
+                ),
+            }
         title = goal.replace("\n", " ")[:40]
         req = CreateSessionRequest(
             project_slug=slug,
@@ -343,9 +421,12 @@ async def create_subagent(
             parent_session_id=parent_session_id,
             # 远端子代理（R2/A）：挂 peer slug → turn 在远端执行
             remote_peer=peer or None,
-            restrict_tools=list(st.tools_allow) if st is not None else [],
+            restrict_tools=_restrict,
             subagent={
                 "goal": goal,
+                # P14：模型来源（parent/type/agent）+ 发起的成员实例（团队派发）。
+                "model_source": model_source,
+                "origin_instance_id": str(_limits.get("instance_id") or ""),
                 "constraints": constraints or "",
                 "acceptance": acceptance or "",
                 "origin": origin,

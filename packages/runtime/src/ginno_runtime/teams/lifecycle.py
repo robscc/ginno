@@ -112,11 +112,38 @@ async def _settle_once(session_id: str, turn_id: str) -> None:
         if turn_id and str(member.get("last_reply_turn") or "") == turn_id:
             return
 
-        from .deliver import _broadcast_status, _drain_queue, post_reply
+        from . import topics as team_topics
+        from .deliver import _broadcast_status, _drain_queue, _final_text, post_reply
+
+        # P09 话题 / 停止边界：回帖落点 = 投递所在话题；话题已停止 → 迟到结果
+        # 只落记录（投递台账 + 成员记录 + 公共流里一条停止标记），不激活任何人。
+        team_now = store.get_team(team_id) or _team
+        delivery = team_topics.delivery_for_target(team_now, session_id)
+        topic = store.get_topic(team_now, str((delivery or {}).get("topic_id") or "")) if delivery else None
+        stopped = bool(delivery) and team_topics.state_of(team_now, str(delivery["topic_id"]))[0] == "stopped"
+        if delivery and stopped:
+            late_text = await _final_text(
+                str(team_now.get("project_slug") or "default"), session_id, team_id=team_id)
+            team_topics.record_late(team_id, str(delivery["delivery_id"]), late_text)
+            await post_reply(team_id, instance_id, source_session_id=session_id,
+                             topic=topic, delivery=delivery, stopped=True)
+            store.patch_member(team_id, instance_id, {
+                "status": "idle",
+                "last_reply_turn": turn_id or "",
+                "status_detail": t("Stopped — late result recorded in the work log",
+                                   "已停止 — 迟到结果只记录在工作记录"),
+            })
+            team_status.refresh_team(team_id)
+            await _broadcast_status(team_id)
+            await _drain_queue(team_id)
+            _log.info("team_reply_late_recorded team=%s instance=%s session=%s delivery=%s",
+                      team_id, instance_id, session_id, delivery.get("delivery_id"))
+            return
 
         # 传**真正跑完 turn 的那条会话**（backlog P2-21）：多会话成员在 turn
         # 期间切换活跃会话后，回帖必须读原会话的产出，不能张冠李戴。
-        posted = await post_reply(team_id, instance_id, source_session_id=session_id)
+        posted = await post_reply(team_id, instance_id, source_session_id=session_id,
+                                  topic=topic, delivery=delivery)
         if not posted:
             # Quick-fix D10：post_reply 返回 False（团队/成员已删、主会话
             # 缺失、checkpoint 写失败——post_reply 绝不抛，失败只记日志）时，

@@ -32,6 +32,16 @@ import { DeliveryBriefCard } from "./DeliveryBriefCard";
 import { fmtTokens, useTeamUsage, type TeamUsage } from "./useTeamUsage";
 import { useEscClose } from "./useEscClose";
 import { useTeamList, useTeamListSync } from "./useTeamList";
+import { TopicBar, TopicDeliveries, TopicMounts } from "./TeamTopics";
+import { TeamModeSelect, type ModeChoice } from "./TeamModeSelect";
+import {
+  DEFAULT_TOPIC_ID,
+  activeTopicOf,
+  plazaSessionId,
+  topicAcceptsInput,
+  topicMountsEditable,
+  type TopicMount,
+} from "./teamTopicHelpers";
 import { useTeamMemberNavigation, useTeamPinFollow, type TeamView } from "./useTeamMemberNavigation";
 
 function fmtAway(s: number): string {
@@ -55,6 +65,8 @@ const DIGEST_COLLAPSE_KEY = (teamId: string) => `ginno-team-digest-collapsed:${t
 const LAST_VIEW_KEY = (teamId: string) => `ginno-team-last-view:${teamId}`;
 /** P1-19 成员面板开合的手动覆盖（"1"/"0"；无记录 = 随窗口宽度自动）。 */
 const PANEL_OPEN_KEY = "ginno-team-panel-open";
+/** v1.3：每个团队记住上次激活的话题（切团队回来还在原话题）。 */
+const LAST_TOPIC_KEY = (teamId: string) => `ginno-team-last-topic:${teamId}`;
 
 export function TeamShell() {
   const g = useGinno();
@@ -89,6 +101,10 @@ export function TeamShell() {
   const [panelOverride, setPanelOverride] = useState<boolean | null>(null);
   // P2-4：新建团队引导卡按团队 id 记录「已读」（localStorage，跨启动保留）
   const [guideDismissed, setGuideDismissed] = useState<Record<string, boolean>>({});
+  // v1.3 团队空间：激活话题（按团队持久化）+ 回执面板开合。
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
+  const [receiptsOpen, setReceiptsOpen] = useState(false);
+  const [mountsOpen, setMountsOpen] = useState(false);
 
   const teamList = useTeamList(tc, setNotice);
   const { teams, teamId, setTeamId, team, loaded, offline, refresh } = teamList;
@@ -245,6 +261,126 @@ export function TeamShell() {
     [refresh, g, setTeamId],
   );
 
+  // ---- v1.3 话题：激活（持久化）/ 新建 / 停止 / 续开 / 模式 ----
+  // v1.3：公共流 = 激活话题的主会话（旧群 / 旧 runtime 没有话题数据 → 团队主会话）。
+  const activeTopic = activeTopicOf(team, activeTopicId);
+  const plazaSid = plazaSessionId(team, activeTopicId);
+  const topicLocked = !topicAcceptsInput(activeTopic);
+  useEffect(() => {
+    // 切团队时恢复该团队上次的话题；无效（已删）时 activeTopicOf 回落默认话题。
+    if (!teamId) return;
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(LAST_TOPIC_KEY(teamId));
+    } catch {
+      /* 存储不可用 */
+    }
+    setActiveTopicId(saved);
+    setReceiptsOpen(false);
+    setMountsOpen(false);
+  }, [teamId]);
+
+  const activateTopic = useCallback(
+    (topicId: string) => {
+      setActiveTopicId(topicId);
+      setReceiptsOpen(false);
+      setMountsOpen(false);
+      try {
+        if (teamId) localStorage.setItem(LAST_TOPIC_KEY(teamId), topicId);
+      } catch {
+        /* 存储不可用——本次会话内仍然生效 */
+      }
+    },
+    [teamId],
+  );
+
+  const createTopic = useCallback(
+    async (title: string): Promise<boolean> => {
+      if (!team) return false;
+      try {
+        const r = await api.createTeamTopic(team.id, title);
+        if (!r.ok || !r.topic) {
+          setNotice(r.error || tc("team.topic.createFailed"));
+          return false;
+        }
+        await Promise.all([refresh(), g.reloadSessions()]);
+        activateTopic(r.topic.topic_id);
+        return true;
+      } catch {
+        setNotice(tc("team.topic.createFailed"));
+        return false;
+      }
+    },
+    [team, refresh, g, activateTopic, tc, setNotice],
+  );
+
+  const topicAction = useCallback(
+    async (action: "stop" | "resume") => {
+      if (!team || !activeTopic) return;
+      try {
+        const r =
+          action === "stop"
+            ? await api.stopTeamTopic(team.id, activeTopic.topic_id)
+            : await api.resumeTeamTopic(team.id, activeTopic.topic_id);
+        if (!r.ok) setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+      } catch {
+        setNotice(tc("team.patchFailed"));
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
+  // 话题目录授权（P08-03）：全量替换 mounts 后回拉；勾选态只读最新团队数据，
+  // 失败不留本地乐观状态。runtime 侧同步收紧成员在本话题已登记的会话。
+  const patchTopicMounts = useCallback(
+    async (mounts: TopicMount[]) => {
+      if (!team || !activeTopic || !topicMountsEditable(activeTopic)) return false;
+      try {
+        const r = await api.patchTeamTopic(team.id, activeTopic.topic_id, { mounts });
+        if (!r.ok) setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+        return r.ok;
+      } catch {
+        setNotice(tc("team.patchFailed"));
+        return false;
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
+  // 显式重试一条 failed 投递（P09-03）：新动作键 + retry_of 关联旧记录；每次点击一个
+  // request_id，客户端重放被幂等台账合并。非 failed 行没有按钮（见 TopicDeliveries）。
+  const retryDelivery = useCallback(
+    async (deliveryId: string) => {
+      if (!team || !activeTopic) return false;
+      try {
+        const r = await api.retryTeamDelivery(team.id, deliveryId, crypto.randomUUID());
+        if (!r.ok || r.receipt === "failed") setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+        return r.receipt === "delivered";
+      } catch {
+        setNotice(tc("team.patchFailed"));
+        return false;
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
+  const patchMode = useCallback(
+    async (patch: { mode?: ModeChoice; moderator_instance_id?: string }) => {
+      if (!team) return;
+      try {
+        const r = await api.patchTeam(team.id, patch);
+        if (!r.ok) setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+      } catch {
+        setNotice(tc("team.patchFailed"));
+      }
+    },
+    [team, refresh, tc, setNotice],
+  );
+
   // ---- 团队管理动作 ----
   const patchTeamLocal = useCallback(
     async (id: string, patch: Record<string, unknown>) => {
@@ -306,8 +442,9 @@ export function TeamShell() {
       (id ? g.sessions.find((s) => s.id === id) ?? null : null),
     [g.sessions],
   );
+  // v1.3：公共流会话 = 激活话题的主会话（旧群 / 旧 runtime 没有话题数据 → 团队主会话）。
+  const plazaSession = sessionById(plazaSid);
 
-  const mainSession = sessionById(team?.main_session_id);
   const memberSession =
     view.kind === "member" ? sessionById(view.sessionId) : null;
   // P2-13：brief 卡需要成员行（display_name / 状态跃迁触发补拉）。
@@ -655,6 +792,26 @@ export function TeamShell() {
           </div>
         </div>
 
+        {/* v1.3 团队空间（P08–P09）：话题条 + 交流模式。只在主视图显示——成员工作台
+            与总览是「看」，不改讨论。 */}
+        {view.kind === "main" && (
+          <>
+            <TopicBar
+              team={team}
+              topic={activeTopic}
+              onActivate={activateTopic}
+              onCreate={createTopic}
+              onStop={() => topicAction("stop")}
+              onResume={() => topicAction("resume")}
+              receiptsOpen={receiptsOpen}
+              onToggleReceipts={() => setReceiptsOpen((v) => !v)}
+              mountsOpen={mountsOpen}
+              onToggleMounts={() => setMountsOpen((v) => !v)}
+            />
+            <TeamModeSelect team={team} onChange={patchMode} />
+          </>
+        )}
+
         {/* P2-18：操作失败的内联错误条（替代 alert，可手动关闭）。 */}
         {notice && (
           <div className="mx-4 mt-2 flex items-start gap-2 rounded-lg border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
@@ -832,8 +989,77 @@ export function TeamShell() {
                       </button>
                     </div>
                   )}
-                {mainSession ? (
-                  <ChatStream session={mainSession} />
+                {plazaSession ? (
+                  <div className="relative flex min-h-0 flex-1 flex-col">
+                    {/* 回执面板（P09-04）：逐人三态，无盲重发。 */}
+                    {mountsOpen && activeTopic && topicMountsEditable(activeTopic) ? (
+                      <TopicMounts
+                        team={team}
+                        topic={activeTopic}
+                        onClose={() => setMountsOpen(false)}
+                        onPatchMounts={patchTopicMounts}
+                      />
+                    ) : null}
+                    {receiptsOpen && activeTopic ? (
+                      <TopicDeliveries
+                        topic={activeTopic}
+                        onClose={() => setReceiptsOpen(false)}
+                        onRetry={retryDelivery}
+                      />
+                    ) : null}
+                    {/* 停止 / 暂停：讨论不再接受新投递。 Composer **硬禁用**（键盘 / 点击 /
+                        程序提交零请求，见 stream/Composer 的 inputLockedReason），提示条放在
+                        流上方而不是盖住发送区——用户能看到输入框是禁用的、原因是什么，查阅 /
+                        续开 / 切话题照常；runtime 侧同样零投递（这里不是唯一闸门）。 */}
+                    {topicLocked && (
+                      <div
+                        role="status"
+                        data-testid="topic-locked"
+                        data-lock-state={activeTopic?.state ?? ""}
+                        className="border-b border-yellow-500/40 bg-yellow-500/10 px-4 py-2.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-yellow-500">
+                              {activeTopic?.state === "stopped"
+                                ? tc("team.topic.lockedStopped")
+                                : tc("team.topic.lockedPaused")}
+                            </div>
+                            <div className="mt-0.5 text-muted">
+                              {activeTopic?.state === "stopped"
+                                ? tc("team.topic.lockedStoppedHint")
+                                : tc("team.topic.lockedPausedHint")}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 gap-2">
+                            <button
+                              onClick={() => void topicAction("resume")}
+                              className="min-h-9 rounded-md border border-violet/60 bg-violet/10 px-3 text-xs font-medium text-violet hover:bg-violet/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+                              data-testid="topic-resume-inline"
+                            >
+                              {tc("team.topic.resume")}
+                            </button>
+                            <button
+                              onClick={() => setReceiptsOpen(true)}
+                              className="min-h-9 rounded-md border border-line px-3 text-xs text-muted hover:border-violet/50 hover:text-violet focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+                            >
+                              {tc("team.topic.receiptsTitle")}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <ChatStream
+                      session={plazaSession}
+                      inputLockedReason={
+                        topicLocked
+                          ? activeTopic?.state === "stopped"
+                            ? tc("team.topic.lockedStopped")
+                            : tc("team.topic.lockedPaused")
+                          : undefined
+                      }
+                    />
+                  </div>
                 ) : (
                   <div className="flex flex-1 items-center justify-center text-xs text-faint">
                     {tc("team.mainSessionMissing")}

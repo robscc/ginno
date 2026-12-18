@@ -65,6 +65,10 @@ class TurnPlan:
     # 全部已解析的 @agent（backlog P1-9）：团队广场支持「@dev @writer 各自做 X」
     # 并行投递。agent_override 保留为首个，供非团队会话的 persona 覆盖语义不变。
     agent_overrides: list[str] = field(default_factory=list)
+    # 团队成员**实例**点名（v1.3 P08-02）：同身份多实例按 instance_id 精确寻址。
+    # 只接受结构化 mentions 里的 kind="instance"（文本里的 @instance: 不解析——
+    # 引用 / 粘贴的 @ 永远不会触发投递）。与 agent_overrides 同时出现时实例优先。
+    team_instances: list[str] = field(default_factory=list)
     files_extra: list[dict] = field(default_factory=list)  # [{"artifact_id": id}]
     skill_name: str | None = None
     # Mod-registered slash command (design §5.3 command.run): ``(name, tail)``.
@@ -312,6 +316,21 @@ def resolve_mentions(
                 add("agent", agent.id, agent.name, agent)
             else:
                 _log.warning("mention: agent id %s not found", mid)
+        elif kind == "instance":
+            # 团队成员实例：只认**当前会话所在团队**的编制，跨群 / 非广场不可寻址。
+            from ..teams import store as _team_store
+
+            located = _team_store.team_of_session(cur_session_id) if cur_session_id else None
+            member = (
+                _team_store.get_member(str(located[0].get("id")), str(mid))
+                if located and located[1] is None else None
+            )
+            if member:
+                from ..teams.store import member_label
+
+                add("instance", str(member["instance_id"]), member_label(member), member)
+            else:
+                _log.warning("mention: instance id %s not a member of this team", mid)
         elif kind in ("session", "result"):
             # @result 引用任意会话的结论（2026-11-05）：linked 未命中时全库
             # 兜底；@session 投递语义保持 linked-only。
@@ -437,9 +456,16 @@ def resolve_turn(msg: dict, session: dict) -> TurnPlan:
     plan.agent_overrides = list(dict.fromkeys(
         str(r["id"]) for r in resolved if r["kind"] == "agent" and r.get("id")
     ))
+    plan.team_instances = list(dict.fromkeys(
+        str(r["id"]) for r in resolved if r["kind"] == "instance" and r.get("id")
+    ))
+    # 被精确点名的实例所属身份，不再按 agent_id 兜底解析到「第一个实例」。
+    _precise = {_obj.get("agent_id") for r in resolved if r["kind"] == "instance"
+                for _obj in [r["_obj"]]}
+    plan.agent_overrides = [a for a in plan.agent_overrides if a not in _precise]
     for r in resolved:
         kind = r["kind"]
-        if kind == "agent":
+        if kind in ("agent", "instance"):
             continue  # routing-only — no persona context injection
         if kind == "artifact":
             art = r["_obj"] or {}

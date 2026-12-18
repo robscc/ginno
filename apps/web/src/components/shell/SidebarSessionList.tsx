@@ -24,6 +24,8 @@ export interface SidebarSessionListProps {
   onToggleAgentGroup: (key: string) => void;
   /** 组名 / ＋：以该智能体为草稿目标回首页（未分配组只回首页）。 */
   onOpenAgentDraft: (agentId: string | null) => void;
+  /** 组名：进入该智能体首页（P02-04）；未分配组回首页。 */
+  onOpenAgentHome: (agentId: string | null) => void;
   /** 智能体视图：每组首次渲染的行数上限（默认 5），测试可覆盖。 */
   agentGroupPreview?: number;
   unassignedLabel: string;
@@ -58,6 +60,7 @@ export function SidebarSessionList({
   expandedAgentGroups,
   onToggleAgentGroup,
   onOpenAgentDraft,
+  onOpenAgentHome,
   agentGroupPreview = AGENT_GROUP_PREVIEW,
   unassignedLabel,
   agents,
@@ -107,7 +110,8 @@ export function SidebarSessionList({
                 {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
               </button>
               <button
-                onClick={() => onOpenAgentDraft(grp.agentId)}
+                onClick={() => onOpenAgentHome(grp.agentId)}
+                data-agent-group-name={grp.agentId ?? "unassigned"}
                 title={owner}
                 className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-[12px] font-medium text-txt hover:bg-card2"
               >

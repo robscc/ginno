@@ -314,6 +314,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const goHome = () => {
     // 全局新建/⌘N 以用户默认人为预选（P02）；入口指定的草稿人只在组名/＋进入时设置。
     g.setDraftAgentId(null);
+    g.closeAgentHome();
     setNarrowPane("chat");
     setActiveSessionForNav(null);
     if (pathname !== "/") router.push("/");
@@ -438,6 +439,17 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const openAgentDraft = useCallback((agentId: string | null) => {
     if (agentId) g.openAgentDraft(agentId);
     else goHome();
+    if (pathname !== "/") router.push("/");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g, pathname, router]);
+  // 组名：智能体首页（P02-04）——职责 / 快捷任务 / 最近工作，首次发送前不建会话。
+  const openAgentHome = useCallback((agentId: string | null) => {
+    if (!agentId) {
+      goHome(); // 未分配组（历史身份缺失）没有首页，回通用首页
+      return;
+    }
+    g.openAgentHome(agentId);
+    setNarrowPane("chat");
     if (pathname !== "/") router.push("/");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [g, pathname, router]);
@@ -837,6 +849,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             expandedAgentGroups={expandedAgentGroups}
             onToggleAgentGroup={toggleAgentGroup}
             onOpenAgentDraft={openAgentDraft}
+            onOpenAgentHome={openAgentHome}
             unassignedLabel={t("groups.unassigned")}
             agents={g.agents}
             groupView={groupView}

@@ -6,8 +6,9 @@
 // 显示职责、技能摘要、子智能体覆盖数、快捷任务（点卡片 = 以该文本开新对话，调用方
 // 负责预填可编辑草稿）和该智能体本人的最近工作。只列绑定 agent_id 的个人主会话
 // （排除团队 / 定时任务 / 子会话 / 已归档），其它智能体的会话不出现。
-// ⚠️ 集成点：由 P01/P02（导航与新建）分支挂到无会话落地页，替换 HomeView 的
-// 通用首屏；首次发送前不产生空会话（P02），本组件不调用 newSession。
+// 集成落点：ChatStream 的落地页在 store.agentHomeId 非空时渲染本组件（侧栏组名 /
+// 设置「打开首页」进入）；「开始对话」与快捷任务把目标人留在草稿里并回到 composer，
+// 快捷任务只预填可编辑文本——首次发送前不产生空会话（P02），本组件不调用 newSession。
 
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
@@ -35,13 +36,24 @@ export function recentSessionsOf(
         s.agent_id === agentId &&
         !s.archived &&
         !s.parent_session_id &&
-        !(s.type && s.type !== "quick"),
+        // 服务端普通个人主会话的 type 恒为 "main"（历史数据迁移后同）；quick 是旧快捷会话。
+        // 其余（subagent/scheduled/team/workflow…）都是特殊子树，不进首页。
+        (!s.type || s.type === "main" || s.type === "quick"),
     )
     .sort((a, b) => b.updated - a.updated)
     .slice(0, limit);
 }
 
-export default function AgentHome({ agentId, onNew }: { agentId: string; onNew: () => void }) {
+export default function AgentHome({
+  agentId,
+  onNew,
+  onQuickTask,
+}: {
+  agentId: string;
+  onNew: () => void;
+  /** 快捷任务：以该文本预填草稿（可编辑），由调用方决定如何注入。 */
+  onQuickTask?: (text: string) => void;
+}) {
   const g = useGinno();
   const router = useRouter();
   const t = useTranslations("settings.agents.dir.home");
@@ -97,7 +109,7 @@ export default function AgentHome({ agentId, onNew }: { agentId: string; onNew: 
             <li key={q.key}>
               <button
                 type="button"
-                onClick={onNew}
+                onClick={() => (onQuickTask ? onQuickTask(locale === "zh" ? q.zh : q.en) : onNew())}
                 data-quick-key={q.key}
                 className="min-h-11 w-full rounded-lg border border-line px-3 py-2 text-left text-[13px] leading-relaxed text-muted transition-colors hover:border-violet/30 hover:text-txt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
               >

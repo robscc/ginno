@@ -8,5 +8,7 @@ export type AgentHomeProps = {
   agentId: string;
   /** 从该智能体名下开新对话；可选预填文本（快捷任务），由调用方决定如何注入草稿。 */
   onNew: () => void;
+  /** 快捷任务预填（可编辑草稿）；可选。 */
+  onQuickTask?: (text: string) => void;
 };
 export type AgentHomeComponent = ComponentType<AgentHomeProps>;

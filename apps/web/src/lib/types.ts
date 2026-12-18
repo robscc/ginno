@@ -1213,6 +1213,14 @@ export interface TeamMemberRow {
   instance_id: string;
   agent_id: string;
   display_name: string;
+  /** v1.3 P08-02：群内标签「昵称 ·短ID」——同身份多实例靠它区分（候选 / 署名）。 */
+  label?: string;
+  short_id?: string;
+  /** P08：职责（仅展示 / 自由模式建议响应者）。 */
+  duty?: string;
+  /** P14：团队收紧项（fnmatch 模式；空 = 不额外收紧）。只会收紧，不放大。 */
+  restrict_tools?: string[];
+  deny_tools?: string[];
   /** 活跃会话（投递/状态/工作台默认目标）。 */
   session_id: string;
   /** 全部会话（P2 多会话，2026-10-13）：换会话 = 换上下文，编制不动。
@@ -1246,12 +1254,69 @@ export interface TeamRollup {
 }
 
 /** 团队编制 + 成员行 + 上卷（teams.status.team_payload 的镜像）。 */
+/** v1.3 P09 交流模式：空串 = 旧群（负责人路由 / 无负责人广播）。 */
+export type TeamMode = "" | "mention" | "moderator" | "free";
+
+export type TeamTopicState = "active" | "paused" | "stopped";
+
+/** 一条投递的回执（逐人三态 + 停止/排队）。 */
+export interface TopicDelivery {
+  delivery_id: string;
+  root_id?: string;
+  reply_to?: string;
+  topic_id: string;
+  /** "user" 或发件成员 instance_id。 */
+  sender: string;
+  sender_label?: string;
+  target_instance: string;
+  target_label?: string;
+  target_sid?: string;
+  hop: number;
+  /** delivered（有证据）/ stalled（待核实，不自动重发）/ failed（确定没发）/
+   *  queued（排队中）/ stopped（已停止 / 撤销）。 */
+  state: "delivered" | "stalled" | "failed" | "queued" | "stopped" | "pending";
+  evidence_id?: string;
+  reason?: string;
+  generation: number;
+  created?: number;
+  late_result?: string | null;
+  /** 显式重试的关联（P09-03）：本条重试自哪条 failed；旧条目被哪条接手。 */
+  retry_of?: string;
+  retried_by?: string;
+}
+
+/** 话题（团队下的一条公共消息流）。旧群只有隐式默认话题 main。 */
+export interface TeamTopic {
+  topic_id: string;
+  title: string;
+  main_session_id: string;
+  state: TeamTopicState;
+  paused_reason?: string;
+  /** 每次 stop / resume 递增；停止后的迟到结果按它判旧。 */
+  generation: number;
+  budget: { max_responses: number; max_hop: number; used: number };
+  /** 成员在本话题的专属工作会话（按需创建；空上下文）。 */
+  member_sessions?: Record<string, { active_sid: string; sids: string[] }>;
+  /** 新话题的独立工作目录（默认空）；挂载只认 mounts 里明确写给该成员的条目。 */
+  workspace?: string;
+  mounts?: Array<{ folder: string; instance_ids: string[] }>;
+  implicit?: boolean;
+  deliveries?: TopicDelivery[];
+  created?: number;
+}
+
 export interface Team {
   id: string;
   name: string;
   project_slug: string;
   main_session_id: string;
   leader_instance_id?: string;
+  /** v1.3：交流模式与主持人（允许没有负责人）。 */
+  mode?: TeamMode;
+  moderator_instance_id?: string;
+  topics?: TeamTopic[];
+  /** 已移出成员的署名墓碑（历史消息仍可解析原身份；ID 不复用）。 */
+  departed?: Array<{ instance_id: string; agent_id: string; display_name: string; left_at?: number }>;
   members: Array<{
     instance_id: string;
     agent_id: string;
@@ -1263,6 +1328,9 @@ export interface Team {
     machine?: string;
     last_active?: number;
     created?: number;
+    duty?: string;
+    restrict_tools?: string[];
+    deny_tools?: string[];
   }>;
   shared_workspace?: {
     workspace?: string;
@@ -1287,6 +1355,11 @@ export interface DeliverReceipt {
   ok: boolean;
   receipt: "delivered" | "stalled" | "failed";
   reason?: string;
+  /** v1.3：同动作键重放（返回原回执，未再投递）。 */
+  replay?: boolean;
+  delivery_id?: string;
+  topic_id?: string;
+  target_label?: string;
   instance_id?: string;
   session_id?: string;
   steer_id?: string;
@@ -1301,4 +1374,12 @@ export interface TeamReplyMeta {
   member_session_id: string;
   display_name: string;
   truncated: boolean;
+  /** v1.3：署名标签（昵称 ·短ID）、所属话题、回复的投递、转交深度。 */
+  instance_label?: string;
+  topic_id?: string;
+  delivery_id?: string;
+  reply_to?: string;
+  hop?: number;
+  /** 停止后的迟到回帖：只落记录，公共流里是一条停止标记。 */
+  stopped?: boolean;
 }

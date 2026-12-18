@@ -123,6 +123,7 @@ def _apply_context_to_live_session(
     slug = s.get("project_slug") or "default"
     workspace = str(s.get("workspace") or "")
     s["context_dirs"] = dirs
+    s["context_folders"] = [d["id"] for d in dirs if d.get("id")]
     s["primary_folder"] = primary_id
     s["primary_path"] = primary_path or ""
     from ...tool_policy import filter_mcp_tools as _ftp

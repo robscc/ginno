@@ -204,6 +204,11 @@ interface GinnoState {
   setDraftAgentId: (id: string | null) => void;
   /** 侧栏组名 / ＋：回到首页并以该智能体为草稿目标（各自的草稿槽独立）。 */
   openAgentDraft: (agentId: string) => void;
+  /** 智能体首页（P02-04）：非空 = 落地页渲染 agents/AgentHome（职责 / 技能摘要 /
+   *  快捷任务 / 最近工作），其下仍是该人的草稿 composer；首次发送前不建会话。 */
+  agentHomeId: string | null;
+  openAgentHome: (agentId: string) => void;
+  closeAgentHome: () => void;
   /** 用户默认智能体 id（设置 default_agent_id），无则首位。 */
   defaultAgentId: string | null;
   // 失败不再静默：返回结果交调用方落侧栏提示（被引用 → references）。
@@ -559,16 +564,28 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
 
   // 入口意图（技术方案 §4.1）：回首页 + 记下本次草稿的目标人。不触碰任何
   // 已有会话——个人会话身份固定，换人只能在其名下独立新建（P03）。
+  const [agentHomeId, setAgentHomeId] = useState<string | null>(null);
   const openAgentDraft = useCallback((agentId: string) => {
     setDraftAgentId(agentId);
+    setAgentHomeId(null);
     setActiveSession(null);
   }, [setActiveSession]);
+  // 组名点击：进入该智能体首页（同时把它设为草稿目标，＋/开始对话不换人）。
+  const openAgentHome = useCallback((agentId: string) => {
+    setDraftAgentId(agentId);
+    setAgentHomeId(agentId);
+    setActiveSession(null);
+  }, [setActiveSession]);
+  const closeAgentHome = useCallback(() => setAgentHomeId(null), []);
 
   const value: GinnoState = {
     agents,
     draftAgentId,
     setDraftAgentId,
     openAgentDraft,
+    agentHomeId,
+    openAgentHome,
+    closeAgentHome,
     defaultAgentId,
     skills,
     sessions,

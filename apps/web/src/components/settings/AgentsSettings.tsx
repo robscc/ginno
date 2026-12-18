@@ -8,10 +8,10 @@
 // 窄屏目录 ↔ 详情逐级返回。渲染拆在 agents/ 子目录，纯逻辑在 lib/agents/agentDirectory.ts。
 //
 // ⚠️ 集成点：
-//  - 技能 / 记忆 / 本能页签 = settings/Agent{Skills,Memory,Instincts}Panel 占位文件
-//    （默认导出 {agentId}），由对应分支整体替换，调用方无需改动；
-//  - 「开始对话 / 打开首页」写 localStorage 键 ginno.agent-home=<id> 后跳 "/"，由
-//    P01/P02 分支的落地页读取并渲染 agents/AgentHome（默认导出 {agentId,onNew}）。
+//  - 技能 / 记忆 / 本能页签 = Agent{Skills,Memory,Instincts}Panel（P05 / P06 / P12 的
+//    真实面板，默认导出 {agentId}）；
+//  - 「开始对话」= store.openAgentDraft(id)（落地页以该人为草稿目标）；「打开首页」=
+//    store.openAgentHome(id)（落地页渲染 agents/AgentHome）。两者都只回 "/"，不建会话。
 
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -41,7 +41,6 @@ import AgentSkillsPanel from "./AgentSkillsPanel";
 import AgentMemoryPanel from "./AgentMemoryPanel";
 import AgentInstinctsPanel from "./AgentInstinctsPanel";
 
-export const AGENT_HOME_INTENT_KEY = "ginno.agent-home";
 
 type Feedback = { text: string; ok: boolean };
 
@@ -312,12 +311,11 @@ export function AgentsSettings() {
   }
 
   const startChat = (id: string) => {
-    try {
-      localStorage.setItem(AGENT_HOME_INTENT_KEY, id);
-    } catch {
-      /* storage 不可用：仍跳首页，由默认人承接 */
-    }
-    g.setActiveSession(null);
+    g.openAgentDraft(id);
+    router.push("/");
+  };
+  const openHome = (id: string) => {
+    g.openAgentHome(id);
     router.push("/");
   };
   const openSession = (id: string) => {
@@ -403,7 +401,7 @@ export function AgentsSettings() {
               onSave={() => void save()}
               onDiscard={() => discard(current.id)}
               onStartChat={() => startChat(current.id)}
-              onOpenHome={() => startChat(current.id)}
+              onOpenHome={() => openHome(current.id)}
               onOpenSession={openSession}
               onSetDefault={() => void setDefault(current.id)}
               onClone={() => setCloneSrc(current)}

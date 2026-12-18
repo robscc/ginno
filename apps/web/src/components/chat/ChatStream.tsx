@@ -71,6 +71,7 @@ import { BtwDock } from "./stream/BtwDock";
 import { AgentChips } from "./stream/AgentChips";
 import { parsePeerTarget } from "./stream/peerTarget";
 import { HomeView } from "./stream/HomeView";
+import AgentHome from "@/components/settings/agents/AgentHome";
 import { useComposerResize } from "./stream/useComposerResize";
 import { useComposerSend } from "./stream/useComposerSend";
 import { useSuggestions } from "./stream/useSuggestions";
@@ -110,6 +111,7 @@ export function ChatStream({
   onSocketLive,
   onOpenSessionWork,
   homeCover,
+  inputLockedReason,
 }: {
   session: SessionMeta | null;
   onUsageChange?: (u: SessionUsage) => void;
@@ -119,6 +121,8 @@ export function ChatStream({
   onSocketLive?: (live: boolean) => void;
   onOpenSessionWork?: (target: SessionWorkTarget, trigger: HTMLButtonElement) => void;
   homeCover?: React.ReactNode;
+  /** 外部硬锁 Composer（团队空间停止 / 暂停）：见 stream/Composer 的 inputLockedReason。 */
+  inputLockedReason?: string;
 }) {
   const g = useGinno();
   const router = useRouter();
@@ -830,7 +834,14 @@ export function ChatStream({
     const others = g.projectArtifacts.filter(
       (a) => !ownIds.has(a.id) && (!a.session_id || a.session_id !== session?.id),
     );
-    const team = session?.type === "team" ? g.teams.find((t) => t.main_session_id === session.id) : undefined;
+    // v1.3 话题：话题公共流主会话（type=team）也属于该团队——按 main 或 topics 命中。
+    const team = session?.type === "team"
+      ? g.teams.find(
+          (t) =>
+            t.main_session_id === session.id ||
+            (t.topics ?? []).some((tp) => tp.main_session_id === session.id),
+        )
+      : undefined;
     const teamMembers = team?.member_rows;
     // @ 产物可见范围（独立空间）：团队主会话只见本团队产物——主会话 + 全部
     // 成员会话（含多会话）；无 session 归属的项目级产物保留。其他会话不变。
@@ -928,7 +939,8 @@ export function ChatStream({
     && !session.channel && !session.parent_session_id && !session.workflow_id && !isRemoteSession(session) && !isSyncReadonly(session);
   const composerBoxEl = (
     <Composer
-            compacting={compacting}
+      inputLockedReason={inputLockedReason}
+      compacting={compacting}
       g={g}
       session={session}
       isHome={isHome}
@@ -1059,6 +1071,26 @@ export function ChatStream({
             requestAnimationFrame(() => textareaRef.current?.focus());
           }}
           onOpenGoal={onOpenGoal}
+          agentHome={
+            g.agentHomeId && g.agents.some((a) => a.id === g.agentHomeId) ? (
+              <AgentHome
+                agentId={g.agentHomeId}
+                onNew={() => {
+                  // 开始对话 = 回到该人的草稿 composer（不换人、不建会话）
+                  g.setDraftAgentId(g.agentHomeId);
+                  g.closeAgentHome();
+                  requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+                }}
+                onQuickTask={(text) => {
+                  // 快捷任务 = 预填可编辑草稿；仍是用户点发送才创建会话（P02）
+                  g.setDraftAgentId(g.agentHomeId);
+                  g.closeAgentHome();
+                  setInput(text);
+                  requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+                }}
+              />
+            ) : null
+          }
         />
       ) : (
         <>

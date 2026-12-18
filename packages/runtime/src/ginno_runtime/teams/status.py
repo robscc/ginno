@@ -277,6 +277,12 @@ def member_row(team: dict, member: dict, client: str = "main") -> dict:
         "model": model,
         "agent_id": member.get("agent_id"),
         "display_name": member.get("display_name") or member.get("agent_id"),
+        # v1.3 P08-02：群内标签「昵称 ·短ID」（同身份多实例可区分）+ 职责 + 收紧项。
+        "label": store.member_label(member),
+        "short_id": store.short_id(str(member.get("instance_id") or "")),
+        "duty": str(member.get("duty") or ""),
+        "restrict_tools": list(member.get("restrict_tools") or []),
+        "deny_tools": list(member.get("deny_tools") or []),
         "session_id": member.get("session_id"),
         # 成员全部会话（P2 多会话）：活跃条在前端由 session_id 区分，
         # status/elapsed 只跟活跃会话走。

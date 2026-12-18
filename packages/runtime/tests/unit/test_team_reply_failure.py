@@ -139,7 +139,8 @@ async def test_concurrent_settlement_posts_once_and_preserves_seen(team, spy, mo
     iid = team["members"][0]["instance_id"]
     calls = []
 
-    async def post(team_id, instance_id, *, source_session_id):
+    async def post(team_id, instance_id, *, source_session_id, **_kw):
+        # v1.3 起 post_reply 还带 topic / delivery（话题与台账），本测试不关心。
         calls.append((team_id, instance_id, source_session_id))
         entered.set()
         await release.wait()

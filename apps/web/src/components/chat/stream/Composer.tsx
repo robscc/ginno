@@ -85,6 +85,7 @@ export function Composer({
   modBands,
   onModUiPress,
   model,
+  inputLockedReason,
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
@@ -133,7 +134,12 @@ export function Composer({
   modBands: ModBandGroup[] | undefined;
   onModUiPress: (sessionId: string, generation: number, actionId: string) => void;
   model: ReturnType<typeof useModelPick>;
+  /** 外部硬锁（团队空间停止 / 暂停）：键盘、点击、程序提交全部不发请求；
+   *  文案即原因（与可见的禁用提示同源）。查阅 / 恢复 / 切换由调用方另行保留。 */
+  inputLockedReason?: string;
 }) {
+  // 外部硬锁优先于一切发送路径（Enter / 按钮 / 侧问 / 语音 / 程序 send()）。
+  const hardLocked = !!inputLockedReason;
   const [policyOpen, setPolicyOpen] = useState(false);
   const ctp = useTranslations("composer.toolPolicy");
   const tc = useTranslations("chat");
@@ -160,6 +166,7 @@ export function Composer({
   });
   const voiceBusy = voice.phase !== "idle" && voice.phase !== "failed";
   const sendDraft = () => {
+    if (hardLocked) return;
     if (voice.blocked()) return;
     // A plain mirror: the server refuses the turn anyway; not sending at all
     // avoids a message bubble that only draws an error. (A handed-off
@@ -199,7 +206,7 @@ export function Composer({
   // 本会话已有侧问在进行（每会话同时只允许一个）——订阅 store，实时更新。
   useBtwCards(session?.id);
   const btwActive = !!btwActiveCard(session?.id);
-  const btwAvailable = !!session?.id && !lockedMirror && !isHome && running && !parked && !remoteSession && !compacting;
+  const btwAvailable = !!session?.id && !hardLocked && !lockedMirror && !isHome && running && !parked && !remoteSession && !compacting;
   useEffect(() => {
     if (!btwAvailable) setBtwMode(false);
   }, [btwAvailable]);
@@ -518,10 +525,15 @@ export function Composer({
           }
           if (e.key === "Enter" && !e.shiftKey && !composing) {
             e.preventDefault();
+            if (hardLocked) return; // 硬锁：Enter 零请求（不是依赖 sendDraft 的兜底）
             sendDraft();
           }
         }}
         rows={2}
+        readOnly={hardLocked}
+        aria-disabled={hardLocked || undefined}
+        data-testid={hardLocked ? "composer-input-locked" : undefined}
+        data-lock-reason={hardLocked ? inputLockedReason : undefined}
         placeholder={
           btwMode
             ? tb("placeholder")
@@ -563,7 +575,7 @@ export function Composer({
           />
           <button
             onClick={() => fileRef.current?.click()}
-            disabled={remoteSession}
+            disabled={remoteSession || hardLocked}
             data-testid={remoteSession ? "composer-attach-remote" : undefined}
             title={
               remoteSession
@@ -593,9 +605,9 @@ export function Composer({
                 textareaRef.current?.focus();
               }
             }}
-            disabled={remoteSession}
+            disabled={remoteSession || hardLocked}
             data-testid={remoteSession ? "composer-slash-remote" : undefined}
-            title={remoteSession ? tc("composer.remoteSlashTitle") : tc("composer.slashTitle")}
+            title={hardLocked ? inputLockedReason : remoteSession ? tc("composer.remoteSlashTitle") : tc("composer.slashTitle")}
             aria-label={tc("composer.slashAria")}
             className="rounded-md p-1.5 hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint"
           >
@@ -687,7 +699,7 @@ export function Composer({
             saving={modelSaving} fallbackFocus={textareaRef} onPick={(tier) => void pickServiceTier(tier)} />
         )}
         <button type="button" aria-label={tv("start")} title={tv("start")}
-          disabled={voiceBusy} onClick={() => { if (voice.phase === "failed") voice.cancel(); void voice.start(); }}
+          disabled={voiceBusy || hardLocked} onClick={() => { if (voice.phase === "failed") voice.cancel(); void voice.start(); }}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-card hover:text-violet disabled:opacity-50">
           <Mic className="h-4 w-4" />
         </button>
@@ -743,9 +755,10 @@ export function Composer({
         <button
           onClick={sendDraft}
           aria-label={tc("composer.sendAria")}
-          data-testid={lockedMirror ? "composer-send-readonly" : undefined}
-          title={lockedMirror ? tc("composer.readonlyMirrorHint") : undefined}
+          data-testid={hardLocked ? "composer-send-locked" : lockedMirror ? "composer-send-readonly" : undefined}
+          title={hardLocked ? inputLockedReason : lockedMirror ? tc("composer.readonlyMirrorHint") : undefined}
           disabled={
+            hardLocked ||
             lockedMirror ||
             voiceBusy ||
             modelSaving ||
