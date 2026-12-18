@@ -510,7 +510,9 @@ def audit_display(env: A13Env, page, case_id: str, state: str, *, reach: Any = N
     vp = page.viewport_size
     cell = f"{vp['width']}x{vp['height']}@{page._a13_scale}x"
     theme = "light" if rep["theme"] == "light" else "dark"
-    shot = env.shot_dir(case_id) / f"{case_id}-{env.build[:7]}-{cell}-{theme}-{rep['lang']}-{state}.png"
+    # 本轮首次准备目录会清理旧图，必须先于截图执行。
+    sink = env._audit_sink(case_id)
+    shot = sink.parent / f"{case_id}-{env.build[:7]}-{cell}-{theme}-{rep['lang']}-{state}.png"
     # 只遮罩动态时间字段（<time> / datetime），角色标签 / 错误 / 计数全部保留
     time_sel = "time, [data-a13-mask]"
     mask = [time_sel] if page.locator(time_sel).count() else []
@@ -518,7 +520,8 @@ def audit_display(env: A13Env, page, case_id: str, state: str, *, reach: Any = N
     report = {"case": case_id, "state": state, "cell": cell, "theme": theme, "lang": rep["lang"],
               "overflow": rep["overflow"], "overlaps": rep["overlaps"], "low": rep["low"],
               "focus": focused, "shot": str(shot), "unparsed": rep.get("unparsed", 0), "bgImage": rep.get("bgImage", 0)}
-    with env._audit_sink(case_id).open("a", encoding="utf-8") as fh:
+    assert shot.is_file() and shot.stat().st_size > 0, f"审计截图未保存 {shot}"
+    with sink.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(report, ensure_ascii=False) + "\n")
     env.audit_reports.append(report)
     assert not errors, f"[{case_id} {cell} {theme} {rep['lang']} {state}] " + "；".join(errors) + f" 证据：{shot}"
@@ -1092,6 +1095,7 @@ def audit_summary(env: A13Env, *case_ids: str) -> dict:
     for r in env.audit_reports:
         if r["case"] not in case_ids:
             continue
+        assert Path(r["shot"]).is_file(), f"显示审计截图缺失 {r['shot']}"
         c = by_case.setdefault(r["case"], {"cells": 0, "themes": set(), "langs": set(), "overflow_max": 0,
                                            "overlaps": 0, "focus_fail": 0, "contrast": 0, "contrast_dedup": {}})
         c["cells"] += 1
