@@ -184,3 +184,87 @@ def test_existing_ro_tools_do_not_gain_write_after_upgrade(isolated_home):
     assert not path.exists()
     fresh = _tools(sid, ws, [_dir(a, "rw")])
     assert _call(fresh["write_file"], path=str(path), content="new").startswith("wrote")
+
+
+@pytest.fixture
+def outside(tmp_path: Path):
+    """GINNO_HOME（= tmp_path）之外的目录——home 内的目录库条目会被强制只读。"""
+    import shutil
+    import uuid
+
+    d = tmp_path.parent / f"scope-out-{uuid.uuid4().hex[:8]}"
+    d.mkdir()
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _lib_dir(d: Path) -> dict:
+    """真目录库条目（库在 GINNO_HOME/folders.json，目录本身在外面才是 rw）。"""
+    from ginno_runtime import context_folders as cf
+
+    fid = cf.add_folder(str(d))["id"]
+    return next(x for x in cf.resolve_session_dirs([fid], None)[0] if not x.get("missing"))
+
+
+def test_library_remove_and_downgrade_reach_stale_tools(tmp_path, isolated_home, outside):
+    from ginno_runtime import context_folders as cf
+
+    ws, a, b, _ = _setup(outside)
+    sid = _sid()
+    da, db = _lib_dir(a), _lib_dir(b)
+    t = _tools(sid, ws, [da, db])
+    write = lambda tool, p: _call(tool, path=str(p), content="x")  # noqa: E731
+    assert write(t["write_file"], a / "ok.txt").startswith("wrote")
+
+    cf.update_folder(da["id"], {"access": "ro"})  # 库降级：没有任何会话授权调用
+    assert "mount-a-content" in _call(t["read_file"], path=str(a / "note.txt"))
+    assert write(t["write_file"], a / "no.txt").startswith("[error]") and not (a / "no.txt").exists()
+    assert "mount-b-content" in _call(t["read_file"], path=str(b / "note.txt"))
+
+    cf.remove_folder(db["id"])  # 库移除：旧闭包把它当已撤销根
+    assert _call(t["read_file"], path=str(b / "note.txt")).startswith("[error]")
+    assert _call(t["grep_files"], pattern="mount-b", root=str(b)).startswith("[error]")
+    assert _call(t["bash"], command=f"cat {b / 'note.txt'}").startswith("[error]")
+    # 重建的工具按库解析：db 已是 missing 标记，不在挂载集里；a 仍只读。
+    rebuilt = SessionScope(sid, cf.resolve_session_dirs([da["id"], db["id"]], None)[0])
+    assert [str(p) for p in rebuilt.mount_roots()] == [str(a.resolve())]
+    assert [acc for _, acc in rebuilt.mounts()] == ["ro"]
+
+
+def test_library_upgrade_does_not_widen_ro_tools(tmp_path, isolated_home, outside):
+    from ginno_runtime import context_folders as cf
+
+    ws, a, _, _ = _setup(outside)
+    da = _lib_dir(a)
+    cf.update_folder(da["id"], {"access": "ro"})
+    sid = _sid()
+    old = _tools(sid, ws, cf.resolve_session_dirs([da["id"]], None)[0])
+    cf.update_folder(da["id"], {"access": "rw"})
+    assert _call(old["write_file"], path=str(a / "old.txt"), content="x").startswith("[error]")
+    assert _tools(sid, ws, cf.resolve_session_dirs([da["id"]], None)[0])["write_file"].func(
+        path=str(a / "new.txt"), content="x")[0].startswith("wrote")
+
+
+def test_library_changes_do_not_touch_sessionless_tools(tmp_path, isolated_home, outside):
+    from ginno_runtime import context_folders as cf
+
+    ws, a, _, _ = _setup(outside)
+    da = _lib_dir(a)
+    t = _tools(None, ws, cf.resolve_session_dirs([da["id"]], None)[0])
+    cf.remove_folder(da["id"])
+    assert "mount-a-content" in _call(t["read_file"], path=str(a / "note.txt"))
+    assert _call(t["write_file"], path=str(a / "free.txt"), content="x").startswith("wrote")
+
+
+def test_forget_session_clears_cache(isolated_home):
+    from ginno_runtime.tools.session_scope import forget_session, session_auth
+
+    ws, a, _, _ = _setup(isolated_home)
+    sid = _sid()
+    t = _tools(sid, ws, [_dir(a)])
+    record_session_auth(sid, [], None)
+    assert session_auth(sid) is not None
+    forget_session(sid)
+    assert session_auth(sid) is None
+    # 在途旧工具：缓存清空后回到构建时授权（不扩大也不缩小）。
+    assert "mount-a-content" in _call(t["read_file"], path=str(a / "note.txt"))

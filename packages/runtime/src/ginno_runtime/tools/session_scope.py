@@ -18,7 +18,12 @@ was bound at build time:
   that resolve into it);
 * a mount that is still authorized but downgraded to ``ro`` → writes refused;
 * a mount granted AFTER the build is NOT picked up (no expansion: the running
-  turn only ever sees a subset of what it was built with).
+  turn only ever sees a subset of what it was built with);
+* LIBRARY changes (folder removed from the library, or demoted to ``ro``) reach
+  the stale closures too: no session authorization call happens there, so the
+  scope also watches the library revision (``context_folders.LIB_REVISION``).
+  A removed folder becomes a revoked root; a demoted one keeps reads, refuses
+  writes; an upgrade never widens a tool built read-only.
 
 Tools built without a ``session_id`` (workflow engine, listing endpoints,
 unit tests) are untouched: ``SessionScope.active`` is False and they behave
@@ -30,6 +35,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+from .. import context_folders as cf
 from .path_policy import _inside, _realpath_str, resolve_mounts
 
 _LOCK = threading.Lock()
@@ -84,6 +90,16 @@ def session_auth(session_id: str | None) -> tuple[int, list[dict], str | None] |
         return (cur[0], [dict(d) for d in cur[1]], cur[2]) if cur else None
 
 
+def forget_session(session_id: str | None) -> None:
+    """会话删除后清掉它的授权缓存（版本与最新授权都不再有人读；也防止同 id 重建时
+    捡到旧版本）。在途回合持有的旧工具仍按各自构建时的挂载集收紧。"""
+    if not session_id:
+        return
+    with _LOCK:
+        _VERSIONS.pop(session_id, None)
+        _LATEST.pop(session_id, None)
+
+
 class SessionScope:
     """Per-build view of one session's mounts, tightened on every call.
 
@@ -93,38 +109,65 @@ class SessionScope:
     mount downgraded to read-only.
     """
 
-    __slots__ = ("session_id", "built_version", "_bound_mounts", "_bound_roots", "_cache")
+    __slots__ = ("session_id", "built_version", "_bound_dirs", "_cache", "_lib_rev", "_lib_ids")
 
     def __init__(self, session_id: str | None, context_dirs: list[dict] | None):
         self.session_id = session_id or ""
-        self._bound_mounts = resolve_mounts(context_dirs)
-        self._bound_roots = [p for p, _ in self._bound_mounts]
+        self._bound_dirs: list[dict] = [d for d in (context_dirs or []) if isinstance(d, dict)]
+        # 目录库修订号 + 构建时哪些挂载 id 在库里（不在库里的 id——单测合成目录、
+        # 托管执行挂载——不参与库核对）。
+        self._lib_rev, lib = cf.library_revision()
+        self._lib_ids = {str(d.get("id")) for d in self._bound_dirs if str(d.get("id") or "") in lib}
         latest = session_auth(self.session_id)
         self.built_version = latest[0] if latest else 0
-        self._cache: tuple[int, tuple[list[tuple[Path, str]], list[Path], list[str]]] | None = None
+        self._cache: tuple[tuple[int, int], tuple[list[tuple[Path, str]], list[Path], list[str]]] | None = None
 
     @property
     def active(self) -> bool:
         return bool(self.session_id)
 
+    def _lib_check(self, dirs: list[dict]) -> tuple[list[dict], list[str]]:
+        """目录库变化（移除 / 降级）后按当前库核对：库里已没有的 id 去掉并记为
+        已撤销根，仍 rw 的只在构建时也是 rw 才保持 rw（不因库升级给旧工具扩权）。"""
+        rev, lib = cf.library_revision()
+        if rev == self._lib_rev or not self.session_id:
+            return dirs, []
+        out, removed = [], []
+        for d in dirs:
+            fid = str(d.get("id") or "")
+            if fid in self._lib_ids:
+                if fid not in lib:
+                    if d.get("path"):
+                        removed.append(_realpath_str(d["path"]))
+                    continue
+                d = dict(d)
+                d["access"] = "rw" if d.get("access") == "rw" and lib.get(fid) == "rw" else "ro"
+            out.append(d)
+        return out, removed
+
     def _state(self) -> tuple[list[tuple[Path, str]], list[Path], list[str]]:
         latest = session_auth(self.session_id)
         version = latest[0] if latest else 0
-        if self._cache is not None and self._cache[0] == version:
+        rev, _ = cf.library_revision()
+        if self._cache is not None and self._cache[0] == (version, rev):
             return self._cache[1]
+        bound_dirs, removed = self._lib_check(self._bound_dirs)
+        bound = resolve_mounts(bound_dirs)
         if version == self.built_version:
-            state = (self._bound_mounts, self._bound_roots, [])
+            state = (bound, [mp for mp, _ in bound], removed)
         else:
-            live = {str(mp): acc for mp, acc in resolve_mounts(latest[1] if latest else [])}
+            live_dirs, _ = self._lib_check(latest[1] if latest else [])
+            live = {str(mp): acc for mp, acc in resolve_mounts(live_dirs)}
             # 旧回合只收紧权限。新增的写权限留给按新授权构建的工具。
             mounts = [
                 (mp, "rw" if original == live[str(mp)] == "rw" else "ro")
-                for mp, original in self._bound_mounts if str(mp) in live
+                for mp, original in bound if str(mp) in live
             ]
             live_set = set(live)
-            revoked = [_realpath_str(mp) for mp in self._bound_roots if str(mp) not in live_set]
+            # 已撤销根 = 会话授权里没了的 + 目录库里没了的。
+            revoked = [*(_realpath_str(mp) for mp, _ in bound if str(mp) not in live_set), *removed]
             state = (mounts, [mp for mp, _ in mounts], revoked)
-        self._cache = (version, state)
+        self._cache = ((version, rev), state)
         return state
 
     def mounts(self) -> list[tuple[Path, str]]:

@@ -274,6 +274,10 @@ async def _create_session(
     parent_meta = None
     if req.parent_session_id:
         parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
+        if parent_meta and req.parent_session_id in shared._SESSIONS:
+            # 活跃父会话以内存条目为准（撤销/挂载即时更新，与 meta 同步）。
+            live_parent = shared._SESSIONS[req.parent_session_id]
+            parent_meta = {**parent_meta, "context_folders": list(live_parent.get("context_folders") or [])}
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
     memory_mode = req.memory_mode or (parent_meta or {}).get("memory_mode") or "native"
     if parent_meta is not None and not _tp_src:
@@ -413,6 +417,12 @@ async def _create_session(
             meta["type"] = "subagent"
             meta["parent_session_id"] = req.parent_session_id
             meta["depth"] = sub_depth
+            # 目录授权来源（P07-02 × P14-07）：与父会话当前授权重合的目录记为
+            # 「继承」，父级撤销时级联收紧；其余是子会话自己的授权，不受父级影响。
+            meta["inherited_context_folders"] = [
+                fid for fid in folder_ids
+                if fid in {str(f) for f in (parent_meta or {}).get("context_folders") or []}
+            ]
             meta["subagent"] = req.subagent or {
                 "goal": "",
                 "constraints": "",
@@ -496,6 +506,7 @@ async def _create_session(
         if sub_depth is not None:
             s_entry["parent_session_id"] = req.parent_session_id
             s_entry["depth"] = sub_depth
+            s_entry["inherited_context_folders"] = list(meta["inherited_context_folders"])
             # reverse index for the scheduler's tree walks (server_shared)
             shared.subagent_link_child(req.parent_session_id or "", session_id)
         if exec_mount is not None:

@@ -172,15 +172,21 @@ def member_context_folders(team: dict, tp: dict | None, instance_id: str) -> tup
 
 
 def sync_topic_member_context(team: dict, tp: dict | None) -> list[str]:
+    """``sync_topic_member_context_report`` 的列表投影：实际改动的 sid。"""
+    return sync_topic_member_context_report(team, tp)[0]
+
+
+def sync_topic_member_context_report(team: dict, tp: dict | None) -> tuple[list[str], dict[str, str]]:
     """话题挂载变化后，把该话题**已有**成员会话（活跃 + 历史 sid）的挂载集与
     primary 收紧到最新有效范围：内存（活跃 graph 的 context_dirs）与持久化
     （会话 meta）一起更新。撤销后旧缓存、重启恢复、按旧 sid 重试都拿不回被
     撤销的目录。只动本话题登记过的会话，不跨成员、不跨话题。
 
-    返回实际改动的 sid 列表。"""
+    返回 ``(实际改动的 sid 列表, {sid: 失败原因})``——失败必须带给调用方。"""
     from ..api.sessions.relations import apply_session_context  # lazy: cycle
 
     changed: list[str] = []
+    failed: dict[str, str] = {}
     for instance_id, cur in list(((tp or {}).get("member_sessions") or {}).items()):
         folders, primary = member_context_folders(team, tp, instance_id)
         sids = list(cur.get("sids") or [])
@@ -190,7 +196,14 @@ def sync_topic_member_context(team: dict, tp: dict | None) -> list[str]:
             r = apply_session_context(sid, folders, primary)
             if r.get("ok"):
                 changed.append(str(sid))
-    return changed
+            else:
+                # 会话本身未知/拒绝，或它的子代理没同步到：记下来交给调用方回报，
+                # 不能只报「已同步 N 个」掩盖失败（撤销未落地就是越权窗口）。
+                failed[str(sid)] = str(r.get("error") or "unknown")
+    if failed:
+        _log.warning("team_topic_member_sync_failed topic=%s failed=%s",
+                     (tp or {}).get("topic_id"), failed)
+    return changed, failed
 
 
 def set_topic_mounts(team_id: str, topic_id: str, mounts: list[dict]) -> dict:
@@ -244,10 +257,17 @@ def set_topic_mounts(team_id: str, topic_id: str, mounts: list[dict]) -> dict:
         except OSError:
             pass
     # 已有成员会话同步跟随（授予与撤销都立即生效，不等新会话）。
-    synced = sync_topic_member_context(data, out)
+    synced, failed = sync_topic_member_context_report(data, out)
     if synced:
         _log.info("team_topic_mounts_synced team=%s topic=%s sessions=%s",
                   team_id, topic_id, ",".join(synced))
+    if failed:
+        # 挂载已写入、其余会话已同步，但有会话没收紧：显式失败，调用方可重试
+        # （同一 PATCH 幂等重同步）。
+        return {"ok": False, "reason": "session_sync_failed", "topic": out,
+                "synced_sessions": synced, "failed_sessions": failed,
+                "error": t("Some member sessions could not be updated to the new mounts",
+                           "部分成员会话未能同步到最新目录授权")}
     return {"ok": True, "topic": out, "synced_sessions": synced}
 
 
@@ -650,7 +670,11 @@ def _reconcile_member_session(team: dict, tp: dict, instance_id: str, sid: str) 
     if list(meta.get("context_folders") or []) == folders and \
             (meta.get("primary_folder") or None) == primary:
         return False
-    return bool(apply_session_context(sid, folders, primary).get("ok"))
+    r = apply_session_context(sid, folders, primary)
+    if not r.get("ok"):
+        _log.warning("team_member_session_sync_failed sid=%s error=%s failed=%s",
+                     sid, r.get("error"), r.get("failed"))
+    return bool(r.get("ok"))
 
 
 def _live_sessions() -> dict:

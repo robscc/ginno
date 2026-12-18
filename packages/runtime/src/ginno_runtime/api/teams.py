@@ -954,6 +954,13 @@ async def patch_topic_endpoint(team_id: str, topic_id: str, data: dict) -> dict:
     if "mounts" in (data or {}):
         r = _team_topics.set_topic_mounts(team_id, topic_id, list(data.get("mounts") or []))
         if not r.get("ok"):
+            if r.get("reason") == "session_sync_failed":
+                # 挂载已落盘但部分成员会话未收紧：500 + 可重试，不当作校验失败。
+                return JSONResponse(status_code=500, content={
+                    "ok": False, "code": "SESSION_SYNC_FAILED", "reason": r.get("reason"),
+                    "retryable": True, "error": r.get("error"),
+                    "synced_sessions": r.get("synced_sessions") or [],
+                    "failed_sessions": r.get("failed_sessions") or {}})
             return JSONResponse(status_code=422, content={
                 "ok": False, "code": "INVALID_MOUNT", "reason": r.get("reason"),
                 "retryable": False, "error": r.get("error")})
