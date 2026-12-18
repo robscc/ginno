@@ -9,7 +9,7 @@
 - 盘点在「原位 / 已隔离 / 中断批次」三种形态下计数一致、不重复；
 - 按条预览、指定唯一目标认领；认领落 pending（零注入），审核采纳后才注入；
 - 幂等与重试：重复认领不产生副本；台账记在落盘前，中断后重试复用同一 ID；
-- 跨人隔离：已认领给别人的 409；trusted 条目只能归证据指向的人；
+- 跨人隔离：已认领给别人的 409；当前索引不能锁定历史归属；
 - 旧观察流没有可信证据，永不迁移、不按「当前会话」猜归属。
 
 全部用隔离的临时 GINNO_HOME（isolated_home），不触碰真实数据。
@@ -240,21 +240,20 @@ def test_claim_is_isolated_across_agents(home):
     assert c.get("/api/agents/beta/instincts/old").status_code == 404
 
 
-def test_trusted_evidence_pins_the_only_allowed_target(home, isolated_home):
+def test_mutable_session_index_cannot_pin_historical_owner(home, isolated_home):
+    # 两条索引均可能在旧版换绑或 DATA-03 回填后显示同一身份。
     _seed_session(isolated_home, "demo", "s1", "alpha")
     _seed_session(isolated_home, "demo", "s2", "alpha")
     (home / ROOT_REL).parent.mkdir(parents=True)
     (home / ROOT_REL).write_text(_yaml(evidence_refs=["s1", "s2"]), encoding="utf-8")
     item = legacy.list_rules()[0]
-    assert item["trust"] == "trusted" and item["suggested_agent_id"] == "alpha"
-    # 全量证据指向 alpha：认领给 beta → 422，只能入本人
+    assert item["trust"] == "unknown" and item["suggested_agent_id"] == ""
     c = _client()
-    r = c.post("/api/agents/beta/instincts/legacy/claim", json={"refs": [ROOT_REL]})
-    assert r.status_code == 422
-    assert r.json()["detail"]["code"] == "LEGACY_TRUSTED_ELSEWHERE"
-    assert store.list_instincts("beta") == []
-    assert c.post("/api/agents/alpha/instincts/legacy/claim",
-                  json={"refs": [ROOT_REL]}).status_code == 200
+    url = "/api/agents/{}/instincts/legacy/claim"
+    assert c.post(url.format("beta"), json={"refs": [ROOT_REL]}).status_code == 200
+    assert store.get_instinct("beta", "old").status == "pending"
+    assert c.post(url.format("alpha"), json={"refs": [ROOT_REL]}).status_code == 409
+    assert store.list_instincts("alpha") == []
 
 
 def test_mixed_and_missing_evidence_never_guess_ownership(home, isolated_home):
@@ -271,7 +270,7 @@ def test_mixed_and_missing_evidence_never_guess_ownership(home, isolated_home):
         (home / "global/active" / name).write_text(text, encoding="utf-8")
     by_id = {r["id"]: r for r in legacy.list_rules()}
     assert by_id["m"]["trust"] == "mixed" and by_id["m"]["suggested_agent_id"] == ""
-    assert by_id["p"]["trust"] == "mixed" and by_id["p"]["suggested_agent_id"] == "alpha"
+    assert by_id["p"]["trust"] == "mixed" and by_id["p"]["suggested_agent_id"] == ""
     # 会话全部找不到 = 没有可信证据 → unknown，绝不回退到「当前会话/默认人」
     assert by_id["o"]["trust"] == "unknown" and by_id["o"]["suggested_agent_id"] == ""
     # mixed/unknown 由人工指定目标；认领后同样 pending 零注入

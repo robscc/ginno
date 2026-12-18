@@ -23,10 +23,9 @@ P12 之前规则按 ``instincts/global``、``instincts/projects/<slug>`` 存放�
 
 归属可信度（``trust``，只是给认领人的提示，不是自动迁移依据）：
 
-- ``trusted``：全部证据引用都能在会话索引里找到，且指向同一个现存智能体 →
-  只允许认领给这个智能体（``suggested_agent_id``）；
+- ``trusted`` 保留给可验证的历史身份。现有旧库只有可变的会话索引，不能据此锁定目标。
 - ``mixed``：证据指向多个智能体，或部分会话已不存在 → 归属存疑，需人工指定；
-- ``unknown``：没有任何带会话的证据 → 不按「当前会话/默认人」猜归属。
+- ``unknown``：无法证明记录发生时的身份 → 不按「当前会话/默认人」猜归属。
 
 旧观察流（``observations.jsonl``）没有可信证据，**永不迁移**，只计数。
 """
@@ -333,20 +332,12 @@ def attribute(evidence_refs: list[dict[str, Any]] | None) -> dict[str, Any]:
     if len(owners) > 1:
         return {"trust": "mixed", "suggested_agent_id": "",
                 "reason": "evidence-spans-several-agents"}
-    aid = next(iter(owners))
-    try:
-        from ..agents.registry import get_agent
-
-        agent = get_agent(aid)
-    except Exception:
-        agent = None
-    if agent is None or getattr(agent, "archived_at", None):
-        return {"trust": "mixed", "suggested_agent_id": aid,
-                "reason": "evidence-owner-missing-or-archived"}
     if missing:
-        return {"trust": "mixed", "suggested_agent_id": aid,
+        return {"trust": "mixed", "suggested_agent_id": "",
                 "reason": "some-sessions-not-found"}
-    return {"trust": "trusted", "suggested_agent_id": aid, "reason": "all-evidence-one-agent"}
+    # 旧版允许改绑且会补填缺失身份。当前索引一致也不能证明历史归属。
+    return {"trust": "unknown", "suggested_agent_id": "", "reason": "mutable-index-only"}
+
 
 
 # ── 待认领列表 / 按条预览 ─────────────────────────────────────────────────
