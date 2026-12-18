@@ -48,12 +48,8 @@ def _reply_messages(port: int, sid: str) -> list[dict]:
 
 
 def _msg_text(m: dict) -> str:
-    c = m.get("content")
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        return "".join(p.get("text", "") for p in c if isinstance(p, dict))
-    return ""
+    # history API 返回 UI 气泡，正文与元数据由 messages_ui 序列化。
+    return "".join(b["text"] for b in m["blocks"] if b["kind"] == "text")
 
 
 def test_p09_03_action_key_ledger_idempotency(tmp_path):
@@ -127,7 +123,15 @@ def test_p09_03_reply_once_in_named_topic_stream(tmp_path):
         if r["receipt"] != "delivered":
             problems.append(f"receipt={r['receipt']} (turn 确已执行：模型输入台账有 QAASK-REPLY 请求)")
         # —— 服务端：回帖落在被点名话题的公共流，id 由 delivery_id 确定 ——
-        topic_replies = _reply_messages(port, g["topic"]["main_session_id"])
+        # 投递回执表示已启动，等待独立的公共流回帖写入后再核查数量和来源。
+        import time
+
+        deadline = time.monotonic() + 12
+        while True:
+            topic_replies = _reply_messages(port, g["topic"]["main_session_id"])
+            if topic_replies or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
         main_replies = _reply_messages(port, g["main"])
         other_replies = _reply_messages(port, g["other"]["main_session_id"])
         if len(topic_replies) != 1:
@@ -138,7 +142,10 @@ def test_p09_03_reply_once_in_named_topic_stream(tmp_path):
         if topic_replies and _msg_text(topic_replies[0]) != reply_body:
             problems.append(f"回帖正文应为路由回复，实际 {_msg_text(topic_replies[0])!r}")
         if topic_replies:
-            meta = (topic_replies[0].get("additional_kwargs") or {}).get("ginno_team_reply") or {}
+            meta = topic_replies[0]["teamReply"]
+            assert meta["delivery_id"] == did
+            assert meta["instance_id"] == g["a"]["instance_id"]
+            assert meta["member_session_id"] == rows[0]["target_sid"] != g["a"]["session_id"]
             if meta.get("topic_id") != tp:
                 problems.append(f"回帖元数据 topic_id={meta.get('topic_id')!r}，应为 {tp!r}")
             if meta.get("instance_label") != f"研究员 ·{a_short}":

@@ -438,7 +438,7 @@ async def record_plaza_message(
 
 async def _run_member_turn(team_id: str, instance_id: str, text: str,
                           topic_id: str = store.DEFAULT_TOPIC_ID,
-                          delivery_id: str = "") -> None:
+                          delivery_id: str = "", target_sid: str = "") -> None:
     """跑成员的一个 turn。
 
     复用 subagent 调度器的 ``_run_managed_turn``（它已经把 managed turn 的
@@ -460,7 +460,15 @@ async def _run_member_turn(team_id: str, instance_id: str, text: str,
         # 编制已变（解散/移除）→ 释放预约位，否则额度永久少一个。
         _release(team_id, instance_id)
         return
+    # 与启动回执使用同一条已选会话。话题失效时绝不回退成员默认会话。
     sid = str(member.get("session_id") or "")
+    if topic_id != store.DEFAULT_TOPIC_ID:
+        topic = store.get_topic(team, topic_id) or {}
+        ms = (topic.get("member_sessions") or {}).get(instance_id) or {}
+        sid = str(ms.get("active_sid") or "")
+    if not sid or (target_sid and target_sid != sid):
+        _release(team_id, instance_id)
+        return
     stop_evt = _TURN_STOP_setdefault(sid)
     store.patch_member(team_id, instance_id, {
         "status": "working",
@@ -688,7 +696,7 @@ async def deliver(
         spawn_bg(_run_member_turn(team_id, instance_id, text))
     else:
         spawn_bg(_run_member_turn(team_id, instance_id, text,
-                                  topic_id=topic_id, delivery_id=delivery_id))
+                                  topic_id=topic_id, delivery_id=delivery_id, target_sid=sid))
     try:
         started = await _await_turn_start(sid)
     finally:
