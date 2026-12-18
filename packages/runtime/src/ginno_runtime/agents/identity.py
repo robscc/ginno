@@ -11,6 +11,8 @@ invoke 的 ``agent_id``、续跑/重试携带的目标）一律不得换绑；�
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from typing import Any
 
 from . import registry
@@ -36,18 +38,24 @@ def has_subject(session: dict[str, Any] | None) -> bool:
     return session.get("type") in SUBJECT_TYPES
 
 
-def readonly_reason(session: dict[str, Any] | None) -> str | None:
+def readonly_reason(
+    session: dict[str, Any] | None, *, agent_exists: Callable[[str], bool] | None = None
+) -> str | None:
     """个人会话当前只读的原因；可续聊返回 None。
 
     与 ``guard_session_agent`` 同一判定，供会话载荷（展示）与 HTTP 入口使用，
     保证「HTTP / WS / 恢复 / 展示」四处口径一致。
+
+    ``agent_exists``：批量调用方（会话列表）传入带缓存的「角色是否存在」查询，
+    避免每行都读一次角色 JSON；判定不变——默认即 ``registry.get_agent(...) is not None``。
     """
     if not has_subject(session) or is_remote(session):
         return None
     bound = session.get("agent_id")
     if not bound:
         return UNBOUND_CODE
-    if registry.get_agent(bound) is None:
+    exists = agent_exists or (lambda aid: registry.get_agent(aid) is not None)
+    if not exists(bound):
         return UNAVAILABLE_CODE
     return None
 
