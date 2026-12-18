@@ -216,4 +216,5 @@ async def maybe_llm_title(session_id: str, turn_id: str) -> None:
     if updated is None:
         return  # deleted mid-flight
     await _push_session_event(session_id, "session_title", {"title": title}, turn_id)
-    _log.info("title_llm session=%s status=applied title=%r", session_id, title)
+    # P11-03 D5：标题由用户输入派生，属用户内容——日志只记长度。
+    _log.info("title_llm session=%s status=applied title_len=%d", session_id, len(title))

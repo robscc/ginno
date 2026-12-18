@@ -615,12 +615,12 @@ async def _create_session_locked(
             meta[session_env.META_KEY] = req.env_passthrough.copy()
         _session_meta_upsert(req.project_slug, meta)
         _log.info(
-            "session_create session=%s agent=%s provider=%s model=%s title=%r folders=%d",
+            "session_create session=%s agent=%s provider=%s model=%s title_len=%d folders=%d",
             session_id,
             agent_id,
             provider,
             model_name,
-            title,
+            len(title or ""),
             len(folder_ids),
         )
         s_entry = {

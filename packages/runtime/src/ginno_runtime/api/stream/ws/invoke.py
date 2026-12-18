@@ -214,13 +214,14 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                 del raw_env
         _imgs = msg.get("images") or []
         _log.info(
-            "invoke session=%s turn=%s agent=%s imgs=%d text=%r",
+            "invoke session=%s turn=%s agent=%s imgs=%d text_len=%d",
             session_id,
             turn_id,
             msg.get("agent_id") or session.get("agent_id"),
             len([i for i in _imgs if isinstance(i, dict) and i.get("data")]),
-            (user_text or "")[:120],
+            len(user_text or ""),
         )
+        # P11-03 D5：日志不记用户正文/附件路径，只记长度——会话存档语义不变。
         # Slash commands + @mentions → TurnPlan (docs §commands).
         # 个人会话身份锁（agent 技术方案 §4.3/§4.4，P03-03）：冲突目标在任何
         # 写入、入队、记忆注入和模型调用之前拒绝；绑定角色失效同样只读。

@@ -211,12 +211,12 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
             if len(_ANSWERED_STEERS) > 256:
                 _ANSWERED_STEERS.clear()
             _log.info(
-                "steer_as_answer session=%s steer=%s turn=%s qid=%s text=%r",
+                "steer_as_answer session=%s steer=%s turn=%s qid=%s text_len=%d",
                 session_id,
                 steer_id,
                 _steer_turn,
                 (_parked_q or {}).get("qid") or (_parked_q or {}).get("id"),
-                steer_text[:120],
+                len(steer_text or ""),
             )
             # 客户端据此收走队列条目;卡片本体随后随 ask_user 的
             # tool.end 折叠成回执,无需额外 UI 事件。
@@ -274,8 +274,8 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
         )
     if _merged_into:
         _log.info(
-            "steer_merged session=%s into=%s turn=%s text=%r",
-            session_id, _merged_into, _steer_turn, (steer_text or "")[:120],
+            "steer_merged session=%s into=%s turn=%s text_len=%d",
+            session_id, _merged_into, _steer_turn, len(steer_text or ""),
         )
     else:
         shared.steer_enqueue(
@@ -302,13 +302,13 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
         },
     )
     _log.info(
-        "steer_queued session=%s steer=%s turn=%s imgs=%d files=%d text=%r",
+        "steer_queued session=%s steer=%s turn=%s imgs=%d files=%d text_len=%d",
         session_id,
         steer_id,
         _steer_turn,
         len(_steer_imgs),
         len(_payload["files"]),
-        _payload["text"][:120],
+        len(_payload.get("text") or ""),
     )
     # Broadcast (not the invoking socket): the ack must also reach
     # the tab that RE-SENT this steer after a mid-enqueue reconnect
