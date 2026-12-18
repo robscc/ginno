@@ -421,6 +421,8 @@
       "newAgentTile": "新建 Agent",
       "collapseCard": "收起",
       "dir": {
+        "offline": "未连接到 runtime：显示的是上次加载的数据。草稿保留在本页，重连后再保存。",
+        "reconnected": "已重新连接；未保存的草稿仍在。",
         "directoryLabel": "智能体目录",
         "searchPlaceholder": "搜索名称、id 或职责…",
         "showArchived": "显示已归档",
@@ -525,6 +527,18 @@
           "open": "继续"
         },
         "create": {
+          "modeLabel": "新建方式",
+          "describe": "描述生成",
+          "jobLabel": "这个角色负责什么",
+          "jobPlaceholder": "用一两句话描述职责，例如：负责每周整理项目周报并归档到笔记库",
+          "generating": "生成中…",
+          "generate": "生成草稿",
+          "previewReady": "草稿预览 · 尚未创建",
+          "permissions": "权限（以勾选为准）",
+          "permissionsNote": "未勾选的权限不授予；基础工具为只读。标记「写入」的建议会改变文件或外部状态。",
+          "noSuggestions": "生成器没有建议额外工具",
+          "writeTool": "写入",
+          "genFailed": "生成失败",
           "title": "新建智能体",
           "blank": "空白",
           "template": "模板",
@@ -557,6 +571,7 @@
           "idTaken": "ID 已被占用"
         },
         "archiveDlg": {
+          "pickReplacement": "选择替代默认人…",
           "title": "归档「{name}」",
           "blockedTitle": "归档前需先处理",
           "runningSession": "运行中的会话",

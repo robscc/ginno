@@ -215,6 +215,23 @@ export async function getSubagentTypeImpact(name: string) {
 export async function createAgent(data: Partial<AgentConfig>) {
   return agentCall<AgentActionResult>(`${BASE}/agents`, { method: "POST", headers: H, body: JSON.stringify(data) });
 }
+/** P04-04：描述 → 可编辑草稿。纯生成：不创建、不授权（tools_allow 恒为只读基线，
+ *  写工具只出现在 suggested_tools 且 write=true，由用户在表单逐项勾选）。 */
+export interface AgentDraft {
+  name: string;
+  description: string;
+  system_prompt: string;
+  icon: string;
+  color: string;
+  tools_allow: string[];
+  suggested_tools: { tool: string; write: boolean }[];
+}
+export async function generateAgentDraft(description: string) {
+  return agentCall<{ ok: boolean; draft: AgentDraft; created: boolean; error?: string; code?: string }>(
+    `${BASE}/agents/draft`,
+    postJ({ description }),
+  );
+}
 export interface UpdateAgentResult {
   ok: boolean;
   agent?: AgentConfig;

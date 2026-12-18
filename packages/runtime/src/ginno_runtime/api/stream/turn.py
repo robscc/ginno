@@ -40,6 +40,7 @@ from ...world_state import (
     sync_world_state,
 )
 from ..files import _compact_schema, _heal_workspace_ref
+from ..sessions import AGENT_ARCHIVED_EN, AGENT_ARCHIVED_ZH, archived_session_agent
 from .heal import _heal_interrupted_turn
 from .outcome import TurnOutcome
 # 批次 5-2 起的分流入口（legacy 路已删，staged 为唯一引擎路径）。
@@ -485,6 +486,23 @@ async def _run_stream(
             _rtid,
         )
         # notice 不解锁 composer，必须补 message.end（否则输入框锁死）。
+        await _push_session_event(_rsid, "message.end", {}, _rtid)
+        return TurnOutcome.FAILED
+
+    # ── 归档角色只读（P04-05）────────────────────────────────────────────
+    # 会话绑定的角色已归档 → 不跑图、不换人：发一条明确错误并补 message.end
+    # 解锁 composer。放在顶部使全部调用方（界面 / 定时续跑 / 团队投递 / 注入）
+    # 自动生效；graph._resolve_agent 对归档 id 仍返回配置（只读查看需要）。
+    _arc = archived_session_agent(session, agent_id)
+    if _arc:
+        _rtid = ((config or {}).get("configurable") or {}).get("turn_id")
+        await _push_session_event(
+            _rsid, "notice",
+            {"message": t(AGENT_ARCHIVED_EN, AGENT_ARCHIVED_ZH),
+             "i18n_key": "stream.agent_archived_readonly", "kind": "error",
+             "code": "AGENT_ARCHIVED", "agent_id": _arc},
+            _rtid,
+        )
         await _push_session_event(_rsid, "message.end", {}, _rtid)
         return TurnOutcome.FAILED
 

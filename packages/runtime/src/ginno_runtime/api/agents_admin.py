@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -19,6 +21,7 @@ from .. import agents as agents_reg
 from .. import server_shared as shared
 from ..agents import impact as impact_mod
 from ..agents.registry import AgentModelBindingError
+from ..agents import registry as _registry
 
 router = APIRouter()
 
@@ -94,6 +97,11 @@ async def archive_agent_endpoint(agent_id: str, data: dict | None = None) -> dic
             409, "AGENT_DEFAULT_UNREPLACED",
             "this agent is the default; choose a replacement default first",
         )
+    except _registry.SelfReplacementError:
+        raise _err(422, "AGENT_DEFAULT_SELF_REPLACEMENT",
+                   "the replacement default must be a different usable agent")
+    except _registry.AgentArchivedError as e:
+        raise _err(422, "AGENT_ARCHIVE_INVALID", str(e))
     except ValueError as e:
         raise _err(422, "AGENT_ARCHIVE_INVALID", str(e))
     await shared._push_global_event("agents.changed", {})
@@ -134,6 +142,107 @@ async def clone_agent_endpoint(agent_id: str, data: dict | None = None) -> dict:
         raise _err(409 if "already exists" in str(e) else 422, "AGENT_CLONE_INVALID", str(e))
     await shared._push_global_event("agents.changed", {})
     return {"ok": True, "agent": _serialize(cfg)}
+
+
+# ---- P04-04 描述生成草稿 ----
+
+# 生成器可以「建议」工具，但授权只来自用户在表单里的勾选：草稿的 tools_allow
+# 恒为只读基线，建议项（含写权限）逐项标出、默认不授予。
+_DRAFT_SYSTEM = (
+    "You draft a single AI assistant role (agent) from a one-paragraph job "
+    "description. Output ONLY a JSON object (no prose, no code fences) with:\n"
+    '{"name": str, "description": str, "system_prompt": str, "icon": str, '
+    '"color": str, "tools": [str]}\n'
+    "Rules: name is 2-24 characters in the user's language; description is one "
+    "sentence; system_prompt is 2-6 sentences of operating instructions (no tool "
+    "names); icon is a lowercase lucide icon name; color is one of "
+    "blue|violet|green|indigo|orange|red (theme keys); tools lists tool name patterns this "
+    "role would plausibly need, INCLUDING write tools when the job requires them."
+)
+_DRAFT_COLORS = {"blue", "violet", "green", "indigo", "orange", "red"}  # 与 web AGENT_HEX 同集
+_DRAFT_MAX = 4000
+# 「会改变外部状态」的工具族——建议里出现时在表单标为写权限，且默认不勾。
+_WRITE_TOOL_PREFIXES = (
+    "write_file", "edit_file", "bash", "shell", "delete_", "remove_", "send_",
+    "publish", "post_", "create_", "update_", "git_", "browser_", "cua_",
+)
+
+
+def draft_write_tool(name: str) -> bool:
+    n = (name or "").strip().lower()
+    return any(n.startswith(w) for w in _WRITE_TOOL_PREFIXES)
+
+
+def _clean_draft(spec: dict, fallback_description: str) -> dict:
+    from ..agents.registry import _CLONE_READONLY_TOOLS
+
+    def _s(k: str, lim: int) -> str:
+        v = spec.get(k)
+        return str(v).strip()[:lim] if isinstance(v, (str, int)) else ""
+
+    icon = re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", _s("icon", 32).lower())
+    color = _s("color", 16).lower()
+    raw_tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
+    seen: set[str] = set()
+    suggestions = []
+    for t in raw_tools:
+        pat = str(t or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9_*][a-z0-9_*-]{0,39}", pat) or pat in seen:
+            continue
+        seen.add(pat)
+        suggestions.append({"tool": pat, "write": draft_write_tool(pat)})
+    return {
+        "name": _s("name", 40),
+        "description": _s("description", 200) or fallback_description[:200],
+        "system_prompt": _s("system_prompt", 4000),
+        "icon": icon.group(0) if icon else "terminal",
+        "color": color if color in _DRAFT_COLORS else "blue",
+        # 授权基线：只读；建议项不并入
+        "tools_allow": list(_CLONE_READONLY_TOOLS),
+        "suggested_tools": suggestions,
+    }
+
+
+@router.post("/api/agents/draft")
+async def draft_agent_endpoint(data: dict | None = None) -> dict:
+    """P04-04：一段职责描述 → 可编辑草稿（名称 / 职责 / 提示词 / 图标颜色 +
+    工具建议）。纯生成：不写盘、不建角色、不调用任何工具——与团队一句话
+    生成共用同一模型解析（team_generate._default_model / _strip_fences）。"""
+    from . import team_generate as _tg
+
+    body = data or {}
+    desc = str(body.get("description") or "").strip()
+    if not desc:
+        raise _err(422, "AGENT_DRAFT_INVALID", "description is required")
+    if len(desc) > _DRAFT_MAX:
+        raise _err(422, "AGENT_DRAFT_INVALID", f"description too long (>{_DRAFT_MAX})")
+    try:
+        model = _tg._default_model()
+    except HTTPException as e:
+        raise _err(e.status_code, "AGENT_DRAFT_MODEL_UNAVAILABLE", str((e.detail or {}).get("error", "no model")))
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    resp = await model.ainvoke(
+        [SystemMessage(content=_DRAFT_SYSTEM), HumanMessage(content=f"Job description: {desc}")]
+    )
+    from .. import usage as usage_mod
+
+    usage_mod.record_message(
+        resp, source="agents",
+        model=str(getattr(model, "model_name", "") or getattr(model, "model", "")),
+    )
+    content = getattr(resp, "content", "")
+    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    try:
+        spec = json.loads(_tg._strip_fences(text))
+        if not isinstance(spec, dict):
+            raise TypeError
+    except (ValueError, TypeError):
+        raise _err(422, "AGENT_DRAFT_INVALID", "model did not return a valid agent draft") from None
+    draft = _clean_draft(spec, desc)
+    if not draft["name"] and not draft["system_prompt"]:
+        raise _err(422, "AGENT_DRAFT_INVALID", "model returned an empty agent draft")
+    return {"ok": True, "draft": draft, "created": False}
 
 
 # ---- P14 子智能体模型 ----

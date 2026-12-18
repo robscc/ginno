@@ -35,6 +35,7 @@
     "error_channel_readonly": "渠道会话（企微/钉钉）在 IM 侧对话，此处只读",
     "remote_accepted": "远端 {peer} 已接单",
     "remote_state": "远端状态：{state}",
-    "error_text_too_long": "文本过长（上限 {limit}MB），消息未发送"
+    "error_text_too_long": "文本过长（上限 {limit}MB），消息未发送",
+    "agent_archived_readonly": "本会话的角色已归档，历史只读。到 设置 → 智能体 恢复该角色后才能继续对话。"
   }
 }

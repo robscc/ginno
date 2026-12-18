@@ -30,10 +30,14 @@ def resolve_agent(agent_id: str | None):
 
     if agent_id:
         agent = agents_reg.get_agent(agent_id)
-        if agent:
+        # 归档角色视同不存在（P04-05：归档后暂停新调用）。工作流**定义**里的
+        # 引用只是静态引用，不阻塞归档；真正执行到该节点时走下方回退并留警告。
+        if agent and not getattr(agent, "archived_at", None):
             return agent, None
     for cand in _FALLBACK_PREFERENCE:
         fb = agents_reg.get_agent(cand)
+        if fb and getattr(fb, "archived_at", None):
+            continue
         if fb:
             if agent_id:
                 return fb, t(
@@ -44,7 +48,7 @@ def resolve_agent(agent_id: str | None):
                 f"no agent specified, using default '{cand}'",
                 f"未指定 agent，使用默认 '{cand}'",
             )
-    lst = agents_reg.list_agents()
+    lst = agents_reg.list_agents()  # 默认排除归档
     if lst:
         fb = lst[0]
         if agent_id:

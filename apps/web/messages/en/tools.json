@@ -421,6 +421,8 @@
       "newAgentTile": "New agent",
       "collapseCard": "Collapse",
       "dir": {
+        "offline": "Not connected to the runtime: showing the last loaded data. Your draft stays on this page — save after reconnecting.",
+        "reconnected": "Reconnected; your unsaved draft is still here.",
         "directoryLabel": "Agent directory",
         "searchPlaceholder": "Search name, id or duties…",
         "showArchived": "Show archived",
@@ -525,6 +527,18 @@
           "open": "Continue"
         },
         "create": {
+          "modeLabel": "How to start",
+          "describe": "From a description",
+          "jobLabel": "What is this role responsible for",
+          "jobPlaceholder": "One or two sentences, e.g. compiles the weekly project report and files it in the notes vault",
+          "generating": "Generating…",
+          "generate": "Generate draft",
+          "previewReady": "Draft preview · not created yet",
+          "permissions": "Permissions (as ticked)",
+          "permissionsNote": "Unticked permissions are not granted; the baseline is read-only. Suggestions marked “write” change files or external state.",
+          "noSuggestions": "The generator suggested no extra tools",
+          "writeTool": "write",
+          "genFailed": "Generation failed",
           "title": "New agent",
           "blank": "Blank",
           "template": "Template",
@@ -557,6 +571,7 @@
           "idTaken": "ID already taken"
         },
         "archiveDlg": {
+          "pickReplacement": "Choose a replacement default…",
           "title": "Archive “{name}”",
           "blockedTitle": "Resolve before archiving",
           "runningSession": "Running sessions",

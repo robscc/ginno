@@ -5,6 +5,7 @@ import {
   agentIdError,
   buildSavePayload,
   cloneRequestBody,
+  draftPermissions,
   decodeSubBinding,
   dropAgent,
   encodeSubBinding,
@@ -110,5 +111,26 @@ describe("buildSavePayload", () => {
     const theirs = agent({ id: "dev", name: "窗口甲", system_prompt: "p" });
     const diff = revisionDiff({ name: "窗口乙", system_prompt: "p", expected_revision: 0 }, theirs);
     expect(diff).toEqual([{ field: "name", mine: "窗口乙", theirs: "窗口甲" }]);
+  });
+});
+
+// P04-04 描述生成草稿：权限以确认为准
+describe("draftPermissions", () => {
+  const draft = {
+    tools_allow: ["read_file", "glob_files"],
+    suggested_tools: [
+      { tool: "read_file", write: false },
+      { tool: "git_push", write: true },
+      { tool: "bash", write: true },
+    ],
+  };
+  it("生成后未勾选任何建议 → 只有只读基线（写权限不自动授予）", () => {
+    expect(draftPermissions(draft, {})).toEqual(["read_file", "glob_files"]);
+  });
+  it("取消写权限、只勾只读项 → 写工具不进 tools_allow，重复项去重", () => {
+    expect(draftPermissions(draft, { read_file: true, bash: false })).toEqual(["read_file", "glob_files"]);
+  });
+  it("显式勾选的写权限按确认为准进入", () => {
+    expect(draftPermissions(draft, { git_push: true })).toEqual(["read_file", "glob_files", "git_push"]);
   });
 });

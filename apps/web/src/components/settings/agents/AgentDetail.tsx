@@ -203,8 +203,14 @@ export function AgentDetail({
 
       {editable && (dirty || busy || feedback) && (
         <footer className="sticky bottom-0 z-10 flex min-h-14 items-center gap-3 border-t border-line bg-card px-5 py-2" role="region" aria-label="save">
-          <span className={`text-xs ${feedback?.ok ? "text-violet" : "text-red"}`} aria-live="polite">
-            {busy ? "…" : dirty ? t("identity.dirty") : feedback?.text ?? ""}
+          {/* P10-02：错误优先于「未保存」——离线保存失败时草稿仍是脏的，错误不能被
+              dirty 文案盖掉（否则用户分不清失败与未保存，更不能显示成功）。 */}
+          <span
+            className={`text-xs ${feedback?.ok && !(dirty && !feedback?.ok) ? "text-violet" : "text-red"}`}
+            aria-live="polite"
+            data-agent-feedback={feedback && !feedback.ok ? "error" : busy ? "busy" : dirty ? "dirty" : feedback?.ok ? "ok" : undefined}
+          >
+            {busy ? "…" : feedback && !feedback.ok ? feedback.text : dirty ? t("identity.dirty") : feedback?.text ?? ""}
           </span>
           <div className="ml-auto flex gap-2">
             <button type="button" onClick={onDiscard} disabled={busy || !dirty} className="min-h-11 rounded-lg border border-line px-4 text-sm text-txt disabled:opacity-50">

@@ -50,6 +50,12 @@ type Drafts = {
   tools: string[];
   deny: string[];
   sub: SubagentTabState;
+  /**
+   * 这份草稿基于的服务端 revision（P04-06）。保存时用它做 expected_revision，而不是
+   * 用列表里**最新**的 revision：别的窗口保存后 agents.changed 会让列表静默刷新，
+   * 若跟着列表走，旧草稿就会带着新 revision 提交并覆盖对方的修改（丢更新）。
+   */
+  baseRevision: number;
 };
 
 function draftsOf(a: AgentConfig): Drafts {
@@ -58,6 +64,7 @@ function draftsOf(a: AgentConfig): Drafts {
     tools: [...(a.tools_allow ?? [])],
     deny: [...(a.connectors_deny ?? [])],
     sub: { types: null, draft: {} },
+    baseRevision: a.revision ?? 0,
   };
 }
 
@@ -83,6 +90,26 @@ export function AgentsSettings() {
   const [conflict, setConflict] = useState<{ agent: AgentConfig; mine: Record<string, unknown> } | null>(null);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
   const [banner, setBanner] = useState<Feedback | null>(null);
+  // P10-02 断线：离线时明确标出「显示的是上次数据」；重连后清掉连接类错误并
+  // 重新拉取（草稿在 drafts 里，不随重连丢，也不会重复提交——保存只在点击时发生）。
+  const [offline, setOffline] = useState(false);
+
+  useEffect(() => {
+    const onOff = () => setOffline(true);
+    const onOn = () => {
+      setOffline(false);
+      setFeedback(null);
+      setBanner({ text: td("reconnected"), ok: true });
+      void reload();
+    };
+    window.addEventListener("offline", onOff);
+    window.addEventListener("online", onOn);
+    return () => {
+      window.removeEventListener("offline", onOff);
+      window.removeEventListener("online", onOn);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showArchived]);
 
   const all = useMemo(() => [...g.agents, ...archivedList], [g.agents, archivedList]);
   const visible = useMemo(() => filterAgents(all, query), [all, query]);
@@ -153,7 +180,12 @@ export function AgentsSettings() {
   };
 
   const trySelect = (id: string) => {
-    if (id === selectedId) return;
+    // 窄屏（P10-01）：目录与详情互斥显示。点当前已选中的行也要能进详情——
+    // 否则首屏选中的默认人在 390px 下永远打不开。
+    if (id === selectedId) {
+      setNarrowDetail(true);
+      return;
+    }
     if (selectedId && isDirty(selectedId)) {
       setPendingSelect(id);
       return;
@@ -178,7 +210,8 @@ export function AgentsSettings() {
 
   const payloadFor = (a: AgentConfig, d: Drafts): Record<string, unknown> =>
     buildSavePayload({
-      agent: a,
+      // 乐观并发以「草稿基于的版本」为准（见 Drafts.baseRevision）。
+      agent: { ...a, revision: d.baseRevision },
       identity: d.identity,
       tools: d.tools,
       connectorsDeny: d.deny,
@@ -316,8 +349,13 @@ export function AgentsSettings() {
         </button>
       </div>
       <p className="px-5 text-xs text-faint">{t("description")} {t("storedIn")}</p>
-      {banner && (
-        <p className={`px-5 pt-1 text-xs ${banner.ok ? "text-violet" : "text-red"}`} role="status">
+      {offline && (
+        <p className="px-5 pt-1 text-xs text-red" role="alert" data-agent-offline="true">
+          {td("offline")}
+        </p>
+      )}
+      {!offline && banner && (
+        <p className={`px-5 pt-1 text-xs ${banner.ok ? "text-violet" : "text-red"}`} role="status" data-agent-banner={banner.ok ? "ok" : "error"}>
           {banner.text}
         </p>
       )}
@@ -433,12 +471,20 @@ export function AgentsSettings() {
         <RevisionConflictDialog
           agent={conflict.agent}
           mine={conflict.mine}
-          onCancel={() => setConflict(null)}
+          onCancel={() => {
+            setConflict(null);
+            // 焦点回到原控件（保存按钮）：点击保存时按钮会短暂 disabled 而失焦，
+            // 弹窗挂载时记不到它，这里显式归还。
+            setTimeout(() => document.querySelector<HTMLElement>("[data-agent-save]")?.focus(), 0);
+          }}
           onReload={() => {
             const id = conflict.agent.id;
             setConflict(null);
             discard(id);
+            // 「重新读取」必须真的去服务端取：列表里的副本可能还没被 agents.changed
+            // 刷新，只丢草稿不拉取会显示更旧的值。
             setBanner({ text: td("conflict.reload"), ok: true });
+            void reload();
           }}
         />
       )}

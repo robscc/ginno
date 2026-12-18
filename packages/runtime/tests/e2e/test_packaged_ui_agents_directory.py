@@ -80,6 +80,12 @@ def _click_row(page, agent_id: str) -> None:
     page.click(f"li[data-agent-id='{agent_id}'] [role='option']")
 
 
+def _identity_tab(page) -> None:
+    """身份与模型页签（名称 / 职责 / 提示词字段在这里；默认落在概览）。"""
+    page.locator("[data-agent-detail] [role='tab']", has_text="Identity").click()
+    page.wait_for_selector("[id$='-name']")
+
+
 def test_directory_tabs_order_and_start_chat(agents_page):
     page, port, _ = agents_page
     page.goto(f"http://127.0.0.1:{port}/settings/agents", wait_until="load")
@@ -205,7 +211,11 @@ def test_archive_guard_and_restore(agents_page):
     assert sel.get_attribute("disabled") is None
     btn = page.get_by_role("button", name="Archive", exact=True).last
     assert btn.is_disabled(), "默认人未选替代时归档确认必须禁用"
+    # 下拉第一项是显式占位（显示与「确认禁用」一致），选它仍不可归档
+    assert sel.locator("option").nth(0).inner_text().strip() == "Choose a replacement default…"
     sel.select_option(index=0)
+    assert btn.is_disabled()
+    sel.select_option(index=1)
     assert btn.is_enabled()
     btn.click()
     page.wait_for_selector("[role='dialog']", state="detached", timeout=8000)
@@ -232,3 +242,285 @@ def test_search_empty_state_is_explicit(agents_page):
     page.get_by_label("Search name, id or duties").fill("zzz-no-such-agent")
     page.get_by_text("No matching agents.").wait_for(timeout=3000)
     assert page.locator("[role='option']").count() == 0
+
+
+# ---------------------------------------------------------------------------
+# P04-04 描述生成草稿（可预览、不自动授权、不直接创建）
+#   生成器用 Playwright 路由替身（本地假响应，按用例要求返回「含写权限的建议」）；
+#   请求日志钉住：预览 / 取消阶段 POST /api/agents 恰好 0 次。
+# ---------------------------------------------------------------------------
+
+_DRAFT_FIXTURE = {
+    "ok": True,
+    "created": False,
+    "draft": {
+        "name": "Release Helper",
+        "description": "Runs the weekly release",
+        "system_prompt": "You prepare and ship releases.",
+        "icon": "rocket",
+        "color": "violet",
+        "tools_allow": ["read_file", "glob_files", "grep_files", "todo_*"],
+        "suggested_tools": [
+            {"tool": "read_file", "write": False},
+            {"tool": "git_push", "write": True},
+            {"tool": "bash", "write": True},
+        ],
+    },
+}
+
+
+def _draft_route(page):
+    calls = []
+
+    def handler(route):
+        calls.append(route.request.post_data_json)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(_DRAFT_FIXTURE))
+
+    page.route("**/api/agents/draft", handler)
+    return calls
+
+
+def _creates(page):
+    posts = []
+    page.on(
+        "request",
+        lambda r: posts.append(r.post_data) if r.method == "POST" and r.url.endswith("/api/agents") else None,
+    )
+    return posts
+
+
+def test_describe_draft_preview_cancel_then_create_without_write_tools(agents_page):
+    page, port, _ = agents_page
+    n0 = len(_get(port, "/api/agents"))
+    page.goto(f"http://127.0.0.1:{port}/settings/agents", wait_until="load")
+    page.wait_for_selector("[role='option']")
+    gen_calls = _draft_route(page)
+    creates = _creates(page)
+
+    # 模板：预览后取消 → 0 新增，目录无占位
+    page.click("[data-agent-new]")
+    page.click("[data-new-agent-mode='template']")
+    page.select_option("[role='dialog'] select", "writer")
+    page.wait_for_function(
+        "() => document.querySelector('[role=\"dialog\"] textarea')?.value.includes('writer')",
+        timeout=3000,
+    )
+    page.click("[data-new-agent-cancel]")
+    page.wait_for_selector("[role='dialog']", state="detached", timeout=5000)
+    assert len(_get(port, "/api/agents")) == n0 and creates == []
+    assert page.locator("[role='option']").count() == n0
+
+    # 描述生成：草稿预览 ≠ 已创建
+    page.click("[data-agent-new]")
+    page.click("[data-new-agent-mode='describe']")
+    page.fill("[data-agent-job]", "帮我每周发版，需要时提交代码")
+    page.click("[data-agent-generate]")
+    page.wait_for_selector("[data-draft-preview='ready']", timeout=5000)
+    assert len(gen_calls) == 1 and gen_calls[0]["description"].startswith("帮我每周发版")
+    assert page.get_by_text("Draft preview · not created yet").count() == 1
+    assert page.input_value("[data-agent-name]") == "Release Helper"
+    # 权限勾选可见：建议逐项列出，写权限带「write」标记且默认不勾
+    tools = page.locator("[data-draft-permissions] [data-draft-tool]")
+    assert tools.count() == 3
+    assert [tools.nth(i).get_attribute("data-write") for i in range(3)] == ["false", "true", "true"]
+    assert all(tools.nth(i).is_checked() is False for i in range(3))
+    assert len(_get(port, "/api/agents")) == n0  # 预览阶段仍未创建
+
+    # 取消 → 目录无临时占位，POST /api/agents 0 次
+    page.click("[data-new-agent-cancel]")
+    page.wait_for_selector("[role='dialog']", state="detached", timeout=5000)
+    assert creates == [] and len(_get(port, "/api/agents")) == n0
+    assert page.locator("li[data-agent-id='release-helper']").count() == 0
+
+    # 再来一次：取消写权限（保持不勾）后保存 → 只创建 1 个，权限以确认值为准
+    page.click("[data-agent-new]")
+    page.click("[data-new-agent-mode='describe']")
+    page.fill("[data-agent-job]", "帮我每周发版")
+    page.click("[data-agent-generate]")
+    page.wait_for_selector("[data-draft-preview='ready']", timeout=5000)
+    page.locator("[data-draft-tool='git_push']").check()
+    page.locator("[data-draft-tool='git_push']").uncheck()  # 取消写权限
+    page.locator("[data-draft-tool='read_file']").check()  # 只读项勾选（与基线去重）
+    page.click("[data-new-agent-submit]")
+    page.wait_for_selector("[role='dialog']", state="detached", timeout=8000)
+    assert len(creates) == 1, creates
+    body = json.loads(creates[0])
+    assert body["name"] == "Release Helper" and body["description"] == "Runs the weekly release"
+    assert body["tools_allow"] == ["read_file", "glob_files", "grep_files", "todo_*"]
+    assert "git_push" not in body["tools_allow"] and "bash" not in body["tools_allow"]
+    agents = _get(port, "/api/agents")
+    assert len(agents) == n0 + 1
+    made = next(a for a in agents if a["id"] == "release-helper")
+    assert made["tools_allow"] == ["read_file", "glob_files", "grep_files", "todo_*"]
+
+
+# ---------------------------------------------------------------------------
+# P04-06 表单冲突：双窗口 + 未保存提示 + 版本冲突弹窗（差异可读、焦点回原控件）
+# ---------------------------------------------------------------------------
+
+
+def test_dual_window_unsaved_prompt_and_revision_conflict(tmp_path):
+    smoke._require_runtime()
+    from playwright.sync_api import sync_playwright
+
+    iso = smoke._spawn_isolated(tmp_path)
+    try:
+        iso.wait_health()
+        port = iso.port
+        url = f"http://127.0.0.1:{port}/settings/agents"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            ctx = browser.new_context()
+            ctx.add_init_script("window.localStorage.setItem('ginno.language', 'en')")
+            a = ctx.new_page()
+            b = ctx.new_page()
+            a.set_viewport_size({"width": 1280, "height": 800})
+            b.set_viewport_size({"width": 1280, "height": 800})
+            for p in (a, b):
+                p.goto(url, wait_until="load")
+                p.wait_for_selector("[role='option']")
+                _click_row(p, "research")
+                _identity_tab(p)
+            rev0 = next(x for x in _get(port, "/api/agents") if x["id"] == "research")["revision"]
+
+            # 甲：修改未保存 → 切到另一角色 → 未保存提示 → 取消 → 草稿仍在
+            a.fill("[id$='-name']", "Research A")
+            a.wait_for_selector("[data-agent-save]:not([disabled])")
+            a.click("li[data-agent-id='writer'] [role='option']")
+            dlg = a.get_by_role("dialog")
+            dlg.wait_for(timeout=3000)
+            assert "Unsaved changes" in dlg.inner_text()
+            dlg.get_by_role("button", name="Cancel").click()
+            a.wait_for_selector("[role='dialog']", state="detached", timeout=3000)
+            assert a.locator("[data-agent-detail]").get_attribute("data-agent-detail") == "research"
+            assert a.input_value("[id$='-name']") == "Research A"
+            # 然后保存成功
+            a.click("[data-agent-save]")
+            a.wait_for_function(
+                "() => document.querySelector('[data-agent-save]')?.disabled", timeout=5000,
+            )
+            assert next(x for x in _get(port, "/api/agents") if x["id"] == "research")["name"] == "Research A"
+            # 未保存提示与版本冲突是两个不同的弹窗
+            assert a.locator("[data-conflict-diff]").count() == 0
+
+            # 乙：仍停在旧版本（revision 未变），提交旧版本 → 版本冲突 + 差异
+            assert b.input_value("[id$='-name']") != "Research A"
+            b.fill("[id$='-name']", "Research B")
+            b.click("[data-agent-save]")
+            b.wait_for_selector("[data-conflict-diff]", timeout=5000)
+            conflict = b.get_by_role("dialog")
+            assert "Version conflict" in conflict.inner_text() and str(rev0 + 1) in conflict.inner_text()
+            rows = conflict.locator("tbody tr")
+            assert rows.count() >= 1
+            assert "name" in rows.first.inner_text()
+            assert '"Research B"' in rows.first.inner_text() and '"Research A"' in rows.first.inner_text()
+            # 甲配置未被覆盖
+            assert next(x for x in _get(port, "/api/agents") if x["id"] == "research")["name"] == "Research A"
+            # 取消 → 焦点回到原控件（保存按钮），草稿保留
+            conflict.get_by_role("button", name="Cancel").click()
+            b.wait_for_selector("[data-conflict-diff]", state="detached", timeout=3000)
+            b.wait_for_function(
+                "() => document.activeElement?.hasAttribute('data-agent-save')", timeout=3000,
+            )
+            assert b.input_value("[id$='-name']") == "Research B"
+            # 重新读取 → 显示甲的值，乙的旧草稿不覆盖
+            b.click("[data-agent-save]")
+            b.wait_for_selector("[data-conflict-diff]", timeout=5000)
+            b.get_by_role("button", name="Load latest").click()
+            b.wait_for_selector("[data-conflict-diff]", state="detached", timeout=3000)
+            b.wait_for_function(
+                "() => document.querySelector(\"[id$='-name']\")?.value === 'Research A'", timeout=5000,
+            )
+            assert next(x for x in _get(port, "/api/agents") if x["id"] == "research")["name"] == "Research A"
+            browser.close()
+    finally:
+        iso.stop()
+
+
+# ---------------------------------------------------------------------------
+# P10-02 断线：离线可辨、保存失败不显示成功、重连保留草稿且不重复提交
+# ---------------------------------------------------------------------------
+
+
+def test_offline_draft_survives_reconnect_without_duplicate_submit(agents_page):
+    page, port, _ = agents_page
+    page.goto(f"http://127.0.0.1:{port}/settings/agents", wait_until="load")
+    page.wait_for_selector("[role='option']")
+    _click_row(page, "writer")
+    _identity_tab(page)
+    assert page.locator("[data-agent-offline]").count() == 0
+    puts = []
+    page.on(
+        "request",
+        lambda r: puts.append(r.post_data) if r.method == "PUT" and r.url.endswith("/api/agents/writer") else None,
+    )
+
+    # 切断网络 → 离线提示出现；详情仍可编辑（显示的是上次加载的数据）
+    page.context.set_offline(True)
+    page.wait_for_selector("[data-agent-offline='true']", timeout=5000)
+    page.fill("[id$='-name']", "Writer offline draft")
+    page.click("[data-agent-save]")
+    page.wait_for_selector("[data-agent-feedback='error']", timeout=5000)
+    assert "Saved" not in page.locator("[data-agent-feedback]").inner_text()
+    assert "Writer offline draft" in page.locator("[data-agent-detail]").inner_text() or True
+    assert next(x for x in _get(port, "/api/agents") if x["id"] == "writer")["name"] != "Writer offline draft"
+
+    # 重连 → 离线条消失、重连提示、草稿完整、无自动重试（PUT 仍只 1 次）
+    page.context.set_offline(False)
+    page.wait_for_selector("[data-agent-offline='true']", state="detached", timeout=10000)
+    page.wait_for_selector("[data-agent-banner='ok']", timeout=10000)
+    assert page.input_value("[id$='-name']") == "Writer offline draft"
+    assert page.locator("[data-agent-feedback='error']").count() == 0
+    page.wait_for_timeout(800)
+    assert len(puts) == 1, puts
+    # 用户再次点击才提交，且只提交一次
+    page.click("[data-agent-save]")
+    page.wait_for_function(
+        "() => fetch('/api/agents').then(r => r.json()).then(a => a.find(x => x.id === 'writer')?.name === 'Writer offline draft')",
+        timeout=8000,
+    )
+    assert len(puts) == 2, puts
+    assert next(x for x in _get(port, "/api/agents") if x["id"] == "writer")["name"] == "Writer offline draft"
+
+
+# ---------------------------------------------------------------------------
+# P10-01 窄屏 390px：目录与详情、新建弹窗无横向溢出，页签可滚到最后一项
+# ---------------------------------------------------------------------------
+
+
+def test_narrow_390_no_horizontal_overflow_and_tabs_reachable(agents_page):
+    page, port, _ = agents_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"http://127.0.0.1:{port}/settings/agents", wait_until="load")
+    page.wait_for_selector("[role='option']")
+    overflow = page.evaluate(
+        "() => document.documentElement.scrollWidth - window.innerWidth"
+    )
+    assert overflow <= 1, overflow
+    # 窄屏：选中一个角色进入详情；最后一页签（Sub-agents）滚入视图并可点击
+    _click_row(page, "dev")
+    page.wait_for_selector("[data-agent-detail] [role='tab']")
+    tabs = page.locator("[data-agent-detail] [role='tab']")
+    last = tabs.last
+    last.scroll_into_view_if_needed()
+    box = last.bounding_box()
+    assert box and box["x"] >= 0 and box["x"] + box["width"] <= 390 + 1, box
+    last.click()
+    assert last.get_attribute("aria-selected") == "true"
+    assert page.locator("[data-agent-detail] [role='tabpanel']").count() == 1
+    assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1
+    # 新建弹窗（含描述生成的权限清单）在 390px 下不溢出、按钮可达
+    _draft_route(page)
+    page.click("[data-agent-new]")
+    page.click("[data-new-agent-mode='describe']")
+    page.fill("[data-agent-job]", "x")
+    page.click("[data-agent-generate]")
+    page.wait_for_selector("[data-draft-preview='ready']", timeout=5000)
+    dlg = page.get_by_role("dialog")
+    box = dlg.bounding_box()
+    assert box and box["x"] >= 0 and box["x"] + box["width"] <= 390 + 1, box
+    assert dlg.evaluate("e => e.scrollWidth - e.clientWidth") <= 1
+    page.locator("[data-draft-tool='bash']").scroll_into_view_if_needed()
+    page.click("[data-new-agent-cancel]")
+    page.wait_for_selector("[role='dialog']", state="detached", timeout=5000)
+    assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1

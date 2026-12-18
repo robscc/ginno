@@ -203,3 +203,14 @@ export function groupBlocks(blocks: { kind: string; id: string; name: string }[]
   for (const b of blocks) (out[b.kind] ??= []).push({ id: b.id, name: b.name });
   return out;
 }
+
+/** P04-04：描述生成的草稿 → 创建请求体的权限。授权只来自用户勾选：只读基线恒在，
+ *  建议项（含写权限）未勾选一律不进 tools_allow；去重且保持顺序。 */
+export function draftPermissions(
+  draft: { tools_allow: string[]; suggested_tools: { tool: string; write: boolean }[] },
+  granted: Record<string, boolean>,
+): string[] {
+  const out = [...(draft.tools_allow ?? [])];
+  for (const s of draft.suggested_tools ?? []) if (granted[s.tool]) out.push(s.tool);
+  return Array.from(new Set(out));
+}

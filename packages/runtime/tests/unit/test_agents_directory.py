@@ -12,9 +12,14 @@ P14-06 全局类型影响范围
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
+
+
+def asyncio_run(coro):
+    return asyncio.run(coro)
 
 from ginno_runtime import providers as prov_mod
 from ginno_runtime import subagent_types as st_mod
@@ -34,8 +39,9 @@ def _providers(monkeypatch, *, p2_enabled=True, p2_default="M3"):
         "p2": {"id": "p2", "name": "乙", "models": ["M3"]},
     }
     monkeypatch.setattr(prov_mod, "load_providers", lambda: providers)
-    monkeypatch.setattr(prov_mod, "load_configs", lambda: list(configs.values()))
-    monkeypatch.setattr(prov_mod, "get_config", lambda pid: configs.get(pid))
+    monkeypatch.setattr(prov_mod, "load_configs", lambda *a, **k: list(configs.values()))
+    monkeypatch.setattr(prov_mod, "get_config", lambda pid, *a, **k: configs.get(pid))
+    configs["custom"] = {"id": "custom", "name": "内置", "models": ["M9"]}
     monkeypatch.setattr(
         prov_mod, "model_for_provider",
         lambda provs, pid: (provs.get(pid) or {}).get("default_model") or "",
@@ -343,3 +349,196 @@ def test_workflow_fork_is_idempotent_with_residual_dir(isolated_home):
     assert registry.fork_agent("dev", "wf-run1-dev").id == "wf-run1-dev"
     registry.delete_agent("wf-run1-dev")  # 目录仍在
     assert registry.fork_agent("dev", "wf-run1-dev").id == "wf-run1-dev"
+
+
+# ------------------------- P04-05 归档：替代校验与「不继续执行」------------------
+
+
+def _default_is_dev(client) -> None:
+    if client.get("/api/agents/default").json()["source"] != "explicit":
+        assert client.post("/api/agents/dev/default").status_code == 200
+    assert client.get("/api/agents/default").json()["id"] == "dev"
+
+
+@pytest.mark.api
+@pytest.mark.parametrize(
+    ("new_default", "code"),
+    [
+        ("dev", "AGENT_DEFAULT_SELF_REPLACEMENT"),  # 主审复现：自身顶替自身
+        ("nope-such", "AGENT_ARCHIVE_INVALID"),
+        ("", "AGENT_DEFAULT_UNREPLACED"),
+    ],
+)
+def test_archive_default_rejects_self_or_invalid_replacement_without_write(client, new_default, code):
+    """主审复现：ensure_seeded(); set_default_agent('dev'); archive_agent('dev',
+    new_default_id='dev') 曾成功且默认静默滑到 research。"""
+    _default_is_dev(client)
+    before = {a["id"]: a for a in client.get("/api/agents?include_archived=true").json()}
+    r = client.post("/api/agents/dev/archive", json={"new_default_id": new_default})
+    assert r.status_code in (409, 422), r.text
+    assert r.json()["code"] == code
+    # 校验失败零写入：归档标记、revision、默认人均不变
+    after = {a["id"]: a for a in client.get("/api/agents?include_archived=true").json()}
+    assert after == before
+    assert client.get("/api/agents/default").json()["id"] == "dev"
+
+
+def test_archive_self_replacement_registry_level(isolated_home):
+    registry.ensure_seeded()
+    registry.set_default_agent("dev")
+    before = registry.get_agent("dev").to_dict()
+    for bad in ("dev", "missing-agent"):
+        with pytest.raises(ValueError):
+            registry.archive_agent("dev", new_default_id=bad)
+        assert registry.get_agent("dev").to_dict() == before
+        assert registry.default_agent_id() == "dev"
+
+
+def test_archived_agent_is_not_executed_and_does_not_fall_back(isolated_home):
+    """归档后：fork / 工作流节点不再以该角色执行；会话守卫识别归档绑定；
+    静态引用（工作流定义、团队署名）照旧可读。"""
+    from ginno_runtime.api.sessions import archived_session_agent
+    from ginno_runtime.workflows.nodes import agent_helpers as ah
+
+    registry.ensure_seeded()
+    registry.set_default_agent("dev")
+    registry.archive_agent("research", new_default_id="dev")
+    # get_agent 仍可读（只读详情 / 影响盘点需要）
+    assert registry.get_agent("research").archived_at
+    with pytest.raises(registry.AgentArchivedError):
+        registry.fork_agent("research", "wf-x-research")
+    # 工作流：显式引用归档角色 → 不以其 persona 执行，回退并给出可见警告
+    agent, warn = ah.resolve_agent("research")
+    assert agent.id != "research" and warn and "research" in warn
+    # 未指定 agent（DSL 缺省 dev）且 dev 也归档 → 仍不落到归档角色
+    registry.archive_agent("dev", new_default_id="writer")
+    agent2, warn2 = ah.resolve_agent(None)
+    assert agent2.id == "writer" and not agent2.archived_at and warn2
+    # 会话守卫：按会话绑定 / 显式 agent_id 识别；可用角色与未知 id 不拦
+    assert archived_session_agent({"agent_id": "research"}) == "research"
+    assert archived_session_agent({"agent_id": "writer"}, "research") == "research"
+    assert archived_session_agent({"agent_id": "writer"}) == ""
+    assert archived_session_agent({"agent_id": "ghost-id"}) == ""
+    assert archived_session_agent(None, "research") == "research"
+
+
+@pytest.mark.api
+def test_run_stream_refuses_archived_agent_without_fallback(client, monkeypatch):
+    """_run_stream 是全部回合入口的单点：归档角色 → 不跑图、不换人、发
+    AGENT_ARCHIVED 错误 + message.end。"""
+    import asyncio
+
+    from ginno_runtime import server_shared as shared
+    from ginno_runtime.api.stream.turn import _run_stream
+    from ginno_runtime.api.stream.outcome import TurnOutcome
+
+    _default_is_dev(client)
+    assert client.post("/api/agents/research/archive", json={}).status_code == 200
+    events: list[tuple[str, dict]] = []
+    sid = "sess-archived-test"
+
+    async def fake_push(session_id, ev, data, turn_id=None, **kw):
+        events.append((ev, data))
+
+    monkeypatch.setattr(shared, "_push_session_event", fake_push)
+    monkeypatch.setattr("ginno_runtime.api.stream.turn._push_session_event", fake_push)
+    monkeypatch.setattr("ginno_runtime.api.stream.turn._sync_authority.reason", lambda s: None)
+    ran = []
+
+    async def boom(*a, **k):
+        ran.append(1)
+
+    monkeypatch.setattr("ginno_runtime.api.stream.turn._stream_graph", boom)
+    out = asyncio.run(
+        _run_stream(None, object(), {"configurable": {"turn_id": "t1"}}, "hi",
+                    {"session_id": sid, "agent_id": "research"})
+    )
+    assert out is TurnOutcome.FAILED and ran == []
+    kinds = [e for e, _ in events]
+    assert kinds == ["notice", "message.end"]
+    assert events[0][1]["code"] == "AGENT_ARCHIVED" and events[0][1]["agent_id"] == "research"
+
+
+@pytest.mark.api
+def test_team_add_member_and_schedule_refuse_archived_agent(client, monkeypatch):
+    from ginno_runtime import schedule_store
+
+    provs = _providers(monkeypatch)
+    provs["custom"] = {"enabled": True, "name": "内置", "models": ["M9"], "default_model": "M9"}
+    _default_is_dev(client)
+    assert client.post("/api/agents/research/archive", json={}).status_code == 200
+    team = client.post("/api/teams", json={"name": "归档校验", "project_slug": "default", "agent_id": "dev"})
+    assert team.status_code == 200, team.text
+    assert team.json().get("ok"), team.text
+    tid = team.json()["team"]["id"]
+    r = client.post(f"/api/teams/{tid}/members", json={"agent_id": "research", "display_name": "r"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("ok") is False and body.get("code") == "AGENT_ARCHIVED", body
+    members = [m["agent_id"] for m in client.get(f"/api/teams/{tid}").json()["team"]["members"]]
+    assert "research" not in members
+    # 定时任务：归档后重新启用的窗口内不再自动执行（记失败，不建会话）
+    from ginno_runtime import scheduler
+
+    task_id = schedule_store.new_task_id()
+    schedule_store.upsert_task({
+        "id": task_id, "name": "t", "agent_id": "research", "enabled": True,
+        "target": {"type": "prompt", "project_slug": "default", "agent_id": "research", "prompt": "x"},
+    })
+    res = asyncio_run(scheduler._run_prompt_target(schedule_store.get_task(task_id), {"run_id": "r-x"}))
+    assert res["ok"] is False and res.get("code") == "AGENT_ARCHIVED"
+
+
+# ------------------------- P04-04 描述生成草稿 -------------------------
+
+
+class _FakeModel:
+    def __init__(self, text: str):
+        self.text = text
+        self.calls = 0
+
+    async def ainvoke(self, msgs):
+        self.calls += 1
+        from langchain_core.messages import AIMessage
+
+        return AIMessage(content=self.text)
+
+
+@pytest.mark.api
+def test_draft_from_description_previews_without_creating_or_granting(client, monkeypatch, tmp_path):
+    """模拟生成器返回包含写权限的建议：只得到草稿，角色数 +0，tools_allow 为
+    只读基线，写工具只出现在建议里且标 write=true。"""
+    from ginno_runtime.api import agents_admin, team_generate
+
+    fake = _FakeModel(
+        '{"name": "发布助手", "description": "负责发版", "system_prompt": "你负责发版。", '
+        '"icon": "Rocket", "color": "pink", "tools": ["read_file", "git_push", "bash", "bad tool!", "read_file"]}'
+    )
+    monkeypatch.setattr(team_generate, "_default_model", lambda: fake)
+    monkeypatch.setattr("ginno_runtime.usage.record_message", lambda *a, **k: None)
+    before = sorted(p.name for p in (tmp_path / "agents").glob("*.json"))
+    n0 = len(client.get("/api/agents?include_archived=true").json())
+    r = client.post("/api/agents/draft", json={"description": "帮我管理发版流程，必要时提交代码"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] and body["created"] is False and fake.calls == 1
+    d = body["draft"]
+    assert d["name"] == "发布助手" and d["icon"] == "rocket" and d["color"] == "blue"  # 非主题色回落
+    assert d["tools_allow"] == registry._CLONE_READONLY_TOOLS  # 不自动授权
+    assert d["suggested_tools"] == [
+        {"tool": "read_file", "write": False},
+        {"tool": "git_push", "write": True},
+        {"tool": "bash", "write": True},
+    ]
+    # 零写入：角色数与文件都不变
+    assert len(client.get("/api/agents?include_archived=true").json()) == n0
+    assert sorted(p.name for p in (tmp_path / "agents").glob("*.json")) == before
+    # 空描述 / 模型返回垃圾 → 422，同样不创建
+    assert client.post("/api/agents/draft", json={"description": "  "}).status_code == 422
+    monkeypatch.setattr(team_generate, "_default_model", lambda: _FakeModel("not json"))
+    bad = client.post("/api/agents/draft", json={"description": "x"})
+    assert bad.status_code == 422 and bad.json()["code"] == "AGENT_DRAFT_INVALID"
+    assert len(client.get("/api/agents?include_archived=true").json()) == n0
+    assert agents_admin._clean_draft({"name": "x", "color": "violet"}, "d")["color"] == "violet"
+    assert agents_admin.draft_write_tool("write_file") and agents_admin.draft_write_tool("browser_navigate")
+    assert not agents_admin.draft_write_tool("read_file") and not agents_admin.draft_write_tool("todo_list")

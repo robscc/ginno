@@ -788,6 +788,8 @@ def fork_agent(src_id: str, new_id: str, name: str | None = None) -> AgentConfig
     src = _read(src_id)
     if not src:
         raise ValueError(f"source agent {src_id} not found")
+    if src.archived_at:
+        raise AgentArchivedError(src_id)  # 归档角色的 persona 不得经 fork 继续执行
     data = src.to_dict()
     data["id"] = new_id
     data["name"] = name or f"{src.name} (fork)"
@@ -904,7 +906,10 @@ def archive_agent(agent_id: str, *, new_default_id: str | None = None) -> AgentC
     if default_agent_id() == agent_id:
         if not new_default_id:
             raise DefaultAgentUnreplacedError(agent_id)
-        set_default_agent(new_default_id)  # 校验存在、可用
+        # 替代默认人必须是**另一个**可用角色：自身顶替自身会先把自己设成默认、
+        # 再归档，默认人随后静默滑到列表首位（主审复现）。全部校验先于任何写入。
+        _validate_default_replacement(agent_id, new_default_id)
+        set_default_agent(new_default_id)
     cfg.archived_at = _now_iso()
     cfg.revision = int(cfg.revision or 0) + 1
     _write(cfg)
@@ -920,6 +925,21 @@ def restore_agent(agent_id: str) -> AgentConfig:
         cfg.revision = int(cfg.revision or 0) + 1
         _write(cfg)
     return cfg
+
+
+def _validate_default_replacement(agent_id: str, new_default_id: str) -> None:
+    """归档时的替代默认人校验（P04-05）：不能是被归档者本人，必须存在且未归档。"""
+    if str(new_default_id).strip() == agent_id:
+        raise SelfReplacementError(agent_id)
+    repl = _read(validate_agent_id(new_default_id))
+    if repl is None:
+        raise ValueError(f"replacement default {new_default_id} not found")
+    if repl.archived_at:
+        raise AgentArchivedError(new_default_id)
+
+
+class SelfReplacementError(ValueError):
+    """归档默认人时把自身指定为替代（P04-05 主审复现的绕过）。"""
 
 
 class LastAgentError(ValueError):
