@@ -5,10 +5,11 @@
 // steering 排队、首页懒建会话后的首发。attemptSend 仍留在 ChatStream（它与
 // engine 的 refs 互相依赖），这里只调用它。
 
-import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useTranslations } from "next-intl";
 import type { useGinno } from "@/lib/store";
 import type { SessionMeta } from "@/lib/types";
+import { forgetCreateKey, takeCreateKey } from "@/lib/createKey";
 import type { QuestionBlock } from "@/components/chat/blocks";
 import type { useChatStreamEngine } from "../useChatStreamEngine";
 import type { useModelPick } from "../useModelPick";
@@ -127,6 +128,9 @@ export function useComposerSend({
   // device switch still recalls the full history). See inputHistory.ts.
   const inputHistoryRef = useRef<Record<string, HistoryState>>({});
   const queuedSave = useRef<Promise<boolean> | null>(null);
+  // P02-02：创建进行中的可见状态（ref 只挡重复提交，不触发渲染）。幂等键的记忆
+  // 放在 createKey 模块级（组件重挂载也不丢，见 takeCreateKey）。
+  const [creating, setCreating] = useState(false);
   const latestDraft = useRef({ sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send });
   latestDraft.current = { sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send };
   useEffect(() => () => { queuedSave.current = null; }, [session?.id]);
@@ -316,6 +320,7 @@ export function useComposerSend({
   }) {
     if (homeCreatingRef.current) return;
     homeCreatingRef.current = true;
+    setCreating(true);
     // Fire 即清空 composer——必须赶在 g.newSession 之前(同步)。engine 的会话
     // 切换 effect([session?.id])在 home→会话时把「当次渲染的 input/附件」存进
     // HOME_SLOT 草稿槽；newSession 内部 setActiveSessionId 触发它时若 composer
@@ -346,7 +351,17 @@ export function useComposerSend({
       const agentId = peerSlug
         ? null
         : resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents });
-      const s = await g.newSession(agentId ?? undefined, {
+      // 创建幂等键：同一目标的重试复用上次的键——「服务端已建、响应丢失」时
+      // 返回同一个会话（同一 sid），不会多建一个；创建成功即作废。
+      // 默认人口径与 resolveDraftAgentId 一致（设置默认 → 列表首位）：首次发送时
+      // 角色列表可能还没到（agentId=null），重试解析出默认人仍是同一次创建。
+      const memo = takeCreateKey(
+        agentId, peerSlug,
+        resolveDraftAgentId({ target: null, draftAgentId: null, agents: g.agents }),
+      );
+      const createKey = memo.key;
+      const s = await g.newSession(memo.agentId ?? undefined, {
+        create_key: createKey,
         ...(homeModel ?? {}),
         // 出生即挂载：pending 目录随建会话请求提交(后端 create_session 原生支持)
         context_folders: pendingMounts.ids.length ? pendingMounts.ids : undefined,
@@ -357,6 +372,7 @@ export function useComposerSend({
         restoreComposer(); // sessionError banner carries the reason
         return;
       }
+      forgetCreateKey();
       curSessionIdRef.current = s.id;
       connectSession(s.id);
       const docs = pendingDocsRef.current;
@@ -394,8 +410,9 @@ export function useComposerSend({
       throw e;
     } finally {
       homeCreatingRef.current = false;
+      setCreating(false);
     }
   }
 
-  return { send, historyFor, inputHistoryRef };
+  return { send, historyFor, inputHistoryRef, creating };
 }

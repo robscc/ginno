@@ -80,7 +80,20 @@ export function AgentChips({
   // 身份——没有「切换 / 邀请 / 移交」动作。换人只能在其名下独立新建。
   if (session) {
     const bound = g.agents.find((a) => a.id === session.agent_id) ?? null;
-    if (!bound) return null;
+    // 只读身份（v1.3 P03）：升级前没有身份的旧会话 / 绑定角色已删除——不显示
+    // 选择器，也不冒充别的角色，只说明现状。
+    if (session.agent_readonly || !bound) {
+      const unbound = !session.agent_id || session.agent_readonly === "SESSION_AGENT_UNBOUND";
+      return (
+        <span
+          data-testid={session.agent_readonly ? "composer-agent-readonly-badge" : undefined}
+          title={tc(unbound ? "agentChips.unboundTitle" : "agentChips.unavailableTitle", { id: session.agent_id ?? "" })}
+          className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted"
+        >
+          {tc(unbound ? "agentChips.unbound" : "agentChips.unavailable", { id: session.agent_id ?? "" })}
+        </span>
+      );
+    }
     return (
       <span
         data-testid="composer-bound-agent"

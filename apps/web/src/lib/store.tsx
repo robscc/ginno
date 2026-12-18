@@ -196,6 +196,8 @@ interface GinnoState {
       project_slug?: string;
       type?: "quick";
       replaceMissingSessionId?: string;
+      /** 创建幂等键（P02-02）：首页首条消息重试时复用，服务端按键返回同一会话。 */
+      create_key?: string;
     },
   ) => Promise<SessionMeta | null>;
   /** 首页草稿的目标智能体（P02 入口指定）：null = 用户默认。只影响下一次

@@ -260,6 +260,8 @@ export async function createSession(req: {
   /** 远端会话（remote-session-design.md R1/R3）：挂 peer slug → 整个会话
    *  在该远端 ginno 节点执行，本地只是显示层。缺省/null = 本地。 */
   remote_peer?: string;
+  /** 创建幂等键（P02-02）：同键重试返回同一会话，不再建第二个。 */
+  create_key?: string;
 }) {
   return json<SessionMeta & { ok?: boolean; error?: string }>(`${BASE}/sessions`, {
     method: "POST",

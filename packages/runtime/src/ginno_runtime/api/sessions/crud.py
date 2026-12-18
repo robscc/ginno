@@ -8,6 +8,7 @@ list/page/search 共用 meta 索引 + unread/tags 装饰。路径注册顺序在
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from contextlib import AsyncExitStack
@@ -67,6 +68,9 @@ class CreateSessionRequest(BaseModel):
     # Session kind (docs/floating-window-design.md §1.1): "quick" marks sessions
     # created by the floating quick-chat window; None/absent = regular session.
     type: str | None = None
+    # 创建幂等键（agent 方案 v1.3 P02-02）：客户端为首条消息的建会话请求生成，
+    # 同键重试返回同一会话（不再建第二个）。只接受 [A-Za-z0-9_-]，≤128。
+    create_key: str | None = None
     # 渠道来源标记（wecom-connector-design.md / dingtalk-connector-design.md）：
     # 由 channels.ensure_channel_session 写入，值如 "wecom"/"dingtalk"。与
     # type="channel" 成对出现——前端据此渲染只读视图（对话在 IM 侧进行）。
@@ -208,6 +212,18 @@ def _bind_create_agent(req: "CreateSessionRequest", agent_id: str | None) -> str
 
 # ---- sessions CRUD ----
 
+_CREATE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _find_by_create_key(create_key: str) -> tuple[dict, str] | None:
+    """按创建幂等键找已落盘的会话（P02-02）；没有返回 None。"""
+    for slug_dir in paths.home().glob("projects/*/sessions/_index.json"):
+        slug = slug_dir.parent.parent.name
+        for m in _session_meta_list(slug):
+            if m.get("create_key") == create_key:
+                return m, slug
+    return None
+
 
 class CreateSessionResult(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -262,6 +278,9 @@ async def _create_session(
     inherit_thinking_effort: bool = False,
 ) -> dict:
     _validate_env_keys(req.env_passthrough)
+    if req.create_key is not None and not _CREATE_KEY_RE.match(req.create_key):
+        raise HTTPException(422, detail={"ok": False, "code": "invalid_create_key",
+                                         "error": "create_key must match [A-Za-z0-9_-]{1,128}"})
     refs = session_mcp.validate_servers(req.mcp_servers)
     trust_dir = (
         session_mcp.validate_trust_dir(req.mcp_trust_dir, refs)
@@ -271,6 +290,21 @@ async def _create_session(
         raise session_mcp.SessionMCPError(422, "local_executable_session_required")
     provider, model_name, agent_id = _resolve_provider_model(req)
     agent_id = _bind_create_agent(req, agent_id)
+    # 创建幂等（P02-02）：同键且同目标 → 返回已建的那个会话（同一 sid），不重建、
+    # 不触发 SessionStart；同键换了目标 → 409，绝不把别人的草稿接到旧会话上。
+    if req.create_key and exec_session_id is None:
+        replay = _find_by_create_key(req.create_key)
+        if replay is not None:
+            rmeta = replay[0]
+            same_target = (
+                (rmeta.get("agent_id") or None) == (agent_id or None)
+                and (rmeta.get("remote_peer") or None) == ((req.remote_peer or "").strip() or None)
+            )
+            if not same_target:
+                raise HTTPException(409, detail={"ok": False, "code": "create_key_conflict",
+                                                 "error": "create_key was already used for another agent"})
+            _log.info("session_create_reused session=%s create_key=%s", rmeta.get("id"), req.create_key)
+            return _with_remote_peer_name({**public_session_meta(rmeta), "ok": True, "reused": True})
     # 思考档位(设计 §2):解析链显式 > agent 默认;落盘值恒 "auto"|档位,
     # build 时 "auto" 归 None(跟随 provider 配置)。
     cfg = prov_mod.load_providers().get(provider)
@@ -427,6 +461,8 @@ async def _create_session(
         # channel…）仍由各自分支显式覆盖。
         meta["type"] = req.type or "main"
         meta["memory_mode"] = memory_mode
+        if req.create_key and exec_session_id is None:
+            meta["create_key"] = req.create_key
         if _tp_src:
             meta["tool_policy"] = _tp_src["tool_policy"]
         # skill-paths design: session-scoped skill dirs → meta["skill_dirs"]
@@ -786,6 +822,14 @@ def _with_remote_peer_name(m: dict) -> dict:
     _sid = m.get("id")
     if _sid and not m.get("sync_readonly") and _sync_copy_readonly(_sid):
         m = {**m, "sync_readonly": True, "sync_readonly_holder": _sync_holder(_sid) or None}
+    # 个人会话身份只读原因（agent 方案 v1.3 P03）：没有身份的旧会话 / 绑定角色
+    # 已删除。与回合守卫同一判定（agents.identity），界面据此置灰输入区并说明
+    # 原因；真正的拦截在服务端。
+    from ...agents.identity import readonly_reason as _agent_readonly_reason
+
+    ro = _agent_readonly_reason(m)
+    if ro:
+        m = {**m, "agent_readonly": ro}
     slug = m.get("remote_peer")
     if not slug:
         return m

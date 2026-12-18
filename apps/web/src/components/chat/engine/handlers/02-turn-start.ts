@@ -8,9 +8,12 @@ import { foldSubagentResultBlocks, type Block } from "@/components/chat/blocks";
 import type { ChatMsg } from "../../streamCore";
 import { mid } from "../../streamCore";
 import { ensureLive, markDelivered, upsertTurnMeta } from "../liveBubble";
+import { markSessionTodosResolved } from "@/lib/notice";
 
 export function onTurnStart(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   markDelivered(ctx, sid);
+  // P01-04：该会话起了新 turn = 之前的待确认问题已被处理，待办才清（已读不清）。
+  markSessionTodosResolved(sid);
   ctx.seenTurnStartRef.current[sid] = true;
   // 新 turn 清上一轮的 auto-retry 提示追踪（残留 chunk 属于旧气泡，
   // stripFromLive 找不到本来也无害，这里只是不让它跨 turn 存活）。

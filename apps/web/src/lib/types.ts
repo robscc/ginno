@@ -288,6 +288,10 @@ export interface SessionMeta {
   sync_readonly?: boolean | null;
   /** 交接后的持有方；只读镜像没有这一项。 */
   sync_readonly_holder?: string | null;
+  /** 个人会话身份只读原因（agent 方案 v1.3 P03）：没有身份的升级前旧会话
+   *  （SESSION_AGENT_UNBOUND）或绑定的角色已被删除（SESSION_AGENT_UNAVAILABLE）。
+   *  由运行时随会话载荷派生，与回合守卫同一判定；可续聊时缺省。 */
+  agent_readonly?: "SESSION_AGENT_UNBOUND" | "SESSION_AGENT_UNAVAILABLE" | null;
   // 影子会话所属的执行记录 run_id（§4.3）；普通会话缺省。
   schedule_run_id?: string;
   // ---- subagent (subagent-design.md §4.1；与共享契约 1 同形) ----

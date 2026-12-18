@@ -400,7 +400,13 @@ async def _reject_identity(
 ) -> None:
     """身份冲突/失效的统一拒绝：notice(kind=error) + message.end，零写入。"""
     bound = session.get("agent_id") or ""
-    if code == "SESSION_AGENT_LOCKED":
+    if code == "SESSION_AGENT_UNBOUND":
+        message = (
+            "This conversation was created before agents existed and has no agent, so it is "
+            "read-only. Start a new conversation under an agent to continue the work."
+        )
+        key, params = "stream.session_agent_unbound", {"requested": requested or ""}
+    elif code == "SESSION_AGENT_LOCKED":
         message = (
             f"This conversation belongs to '{bound}'; its agent can't be switched "
             f"(requested '{requested or ''}'). Start a new conversation under that agent instead."
@@ -599,8 +605,8 @@ async def _run_stream(
     slug = session["project_slug"]
     turn_id = ((config or {}).get("configurable") or {}).get("turn_id")
     # 身份守卫（agent 技术方案 §4.3，P03-03）：全部入口（HTTP/WS/steer/续跑/
-    # 重试/定时/渠道/工具执行）共用同一判定——冲突目标与失效身份在写入、
-    # 入队、记忆注入和模型调用之前拒绝，默认人不得接管。
+    # 重试/定时/渠道/工具执行）共用同一判定——冲突目标、失效身份与没有身份的
+    # 旧会话在写入、入队、记忆注入和模型调用之前拒绝，默认人不得接管。
     effective_agent, _agent_err = guard_session_agent(session, agent_id)
     if _agent_err:
         await _reject_identity(session_id, turn_id, _agent_err, session, agent_id)
@@ -1029,6 +1035,18 @@ async def _run_resume(ws: WebSocket | None, graph, config: dict, resume_value: d
         )
         await _push_session_event(_ro_sid, "message.end", {}, _ro_tid)
         return TurnOutcome.FAILED
+    # 身份守卫同样覆盖恢复路径（P03-03 重连重放 / 回答待确认问题）：只读的
+    # 会话不得经 resume 续跑；判定与回合入口同一函数。
+    _id_conf = (config or {}).get("configurable") or {}
+    _id_session = shared._SESSIONS.get(_id_conf.get("thread_id", ""))
+    if _id_session is not None:
+        _, _id_err = guard_session_agent(_id_session, _id_conf.get("agent_id"))
+        if _id_err:
+            await _reject_identity(
+                _id_conf.get("thread_id", ""), _id_conf.get("turn_id"),
+                _id_err, _id_session, _id_conf.get("agent_id"),
+            )
+            return TurnOutcome.FAILED
     # Vibe Island notch:用户已回答/批准,立刻清掉「待批准」提醒(后续 tool
     # 事件/Stop 也会清,这里只是清得更早)。开关关闭时 no-op,绝不抛。
     _sid = ((config or {}).get("configurable") or {}).get("thread_id", "")

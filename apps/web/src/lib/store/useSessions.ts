@@ -221,6 +221,8 @@ export function useSessions({
         project_slug?: string;
         type?: "quick";
         replaceMissingSessionId?: string;
+        /** 创建幂等键（P02-02）：首页首条消息重试时复用，服务端按键返回同一会话。 */
+        create_key?: string;
       },
     ) => {
       if (creatingRef.current) return null;
@@ -242,6 +244,7 @@ export function useSessions({
           remote_peer: opts?.remote_peer,
           project_slug: opts?.project_slug ?? "default",
           type: opts?.type,
+          create_key: opts?.create_key,
         });
         if (s && s.ok !== false && s.id) {
           // A legacy runtime may silently ignore unknown POST fields. Keep the draft unsent.

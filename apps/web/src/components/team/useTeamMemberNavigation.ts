@@ -123,6 +123,11 @@ export function useTeamMemberNavigation({
     const intent = consumeOpenMemberIntent();
     if (!intent) return;
     if (intent.teamId) setTeamId(intent.teamId);
+    if (intent.view === "main") {
+      // 跨空间搜索打开的是团队话题本身（P01-03）：落到主会话视图，不标记成员已读。
+      setView({ kind: "main" });
+      return;
+    }
     setView({ kind: "member", instanceId: intent.instanceId, sessionId: intent.sessionId });
     if (intent.teamId) {
       void api

@@ -86,7 +86,11 @@
       "remoteSteerHint": "远端会话运行中 · 输入将在本轮结束后作为新消息送达远端节点",
       "readonlyMirrorHint": "只读镜像 · 这段对话在另一台设备上执行，这里不能发送消息或改动历史。想接着做，输入 /fork 分叉出一份属于这台设备的副本。",
       "readonlyHandoffHint": "已交接给 {name} · 这段对话现在在那台设备上执行，这里不能发送消息或改动历史。想在这台设备上继续，请对方交回，或输入 /fork 分叉出一份自己的副本。",
-      "handoffHint": "由 {name} 执行 · 这段对话在那台设备上运行。在这里发的消息会交给它执行，结果回到这里；附件、@提及和技能带不过去。要在这台设备上直接做，先接回（ginno sync reclaim）。"
+      "handoffHint": "由 {name} 执行 · 这段对话在那台设备上运行。在这里发的消息会交给它执行，结果回到这里；附件、@提及和技能带不过去。要在这台设备上直接做，先接回（ginno sync reclaim）。",
+      "agentUnboundHint": "只读 · 这段对话创建于智能体功能之前，没有绑定智能体，只能查看历史。要继续这项工作，请从某个智能体名下新建对话。",
+      "agentUnavailableHint": "只读 · 这段对话绑定的智能体已被删除，恢复它之后才能继续。",
+      "creating": "正在创建对话……",
+      "createRetry": "重试"
     },
     "mods": {
       "promptBlocked": "本轮输入已被 mod 拦截。",
@@ -177,7 +181,11 @@
       "switchSuffix": "回答 · 会话历史保留",
       "undo": "撤销",
       "bound": "与 {name} 对话",
-      "boundTitle": "本会话固定由 {name} 回答；要用其他智能体请从其名下新建"
+      "boundTitle": "本会话固定由 {name} 回答；要用其他智能体请从其名下新建",
+      "unbound": "旧对话 · 未绑定智能体",
+      "unboundTitle": "这段对话没有绑定智能体，只读；要继续请从某个智能体名下新建",
+      "unavailable": "智能体不可用 · 只读",
+      "unavailableTitle": "绑定的智能体（{id}）已被删除，这段对话只读；恢复后可继续"
     },
     "home": {
       "tagline": "把任务交给你的 Agent：代码、文档、数据、工作流。",

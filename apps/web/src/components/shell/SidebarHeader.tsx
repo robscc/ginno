@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { Archive, Plus, Search, X } from "lucide-react";
 import { agentHex } from "@/lib/theme";
@@ -86,12 +87,15 @@ export function SidebarHeader({
           const cls = `min-h-9 rounded-md px-2 text-[13px] transition-colors ${
             selected ? "bg-card2 font-medium text-txt" : "text-muted hover:text-txt"
           }`;
+          // 已在个人空间时点击「智能体」是 no-op：不清草稿人、不重置选中项（P01-01）。
           return key === "team" ? (
-            <a key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center`}>
+            // 客户端路由（P01-01）：整页跳转会丢掉首页草稿与选中项；Link 保住
+            // 应用状态，返回个人时草稿/滚动容器所在的应用壳不重载。团队页仍是 /team。
+            <Link key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center`}>
               {label}
-            </a>
+            </Link>
           ) : (
-            <button key={key} role="tab" aria-selected={selected} onClick={onPress} className={cls}>
+            <button key={key} role="tab" aria-selected={selected} onClick={selected ? undefined : onPress} className={cls}>
               {label}
             </button>
           );

@@ -107,9 +107,18 @@ async def _reject_turn_agent(
     ws, session_id: str, turn_id: str, code: str, msg: dict, session: dict
 ) -> None:
     """身份冲突/失效：零写入拒绝——error + message.end 收口，composer 解锁。"""
+    from ....agents.identity import UNBOUND_CODE
+
     requested = msg.get("agent_id") or ""
     bound = session.get("agent_id") or ""
-    if code == "SESSION_AGENT_LOCKED":
+    if code == UNBOUND_CODE:
+        message = (
+            "This conversation was created before agents existed and has no agent, so it is "
+            "read-only. Start a new conversation under an agent to continue the work."
+        )
+        key = "stream.session_agent_unbound"
+        params = {"requested": requested}
+    elif code == "SESSION_AGENT_LOCKED":
         message = (
             f"This conversation belongs to '{bound}'; its agent can't be switched "
             f"(requested '{requested}'). Start a new conversation under that agent instead."
@@ -196,7 +205,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # Slash commands + @mentions → TurnPlan (docs §commands).
         # 个人会话身份锁（agent 技术方案 §4.3/§4.4，P03-03）：冲突目标在任何
         # 写入、入队、记忆注入和模型调用之前拒绝；绑定角色失效同样只读。
-        # 旧版未落定身份的会话在此一次性落定（见 guard_session_agent）。
+        # 旧版没有身份的会话在此被拒（只读，见 guard_session_agent）。
         from ....agents.identity import guard_session_agent
 
         turn_agent, agent_err = guard_session_agent(
@@ -462,8 +471,9 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                 await _touch_session_title(
                     session["project_slug"], session_id, session, _text, _tid
                 )
-                # 目标已在 handle_invoke 入口经身份守卫解析：个人会话恒为
-                # 绑定身份（或旧会话的首次落定），团队/远端沿用原路由。
+                # 目标已在 handle_invoke 入口经身份守卫解析：有主体的个人会话
+                # 恒为绑定身份（旧会话只读，进不到这里）；团队/远端/无主体的
+                # 特殊执行上下文沿用原路由，仍可按请求目标更新。
                 turn_agent = _resolved_turn_agent[0]
                 if turn_agent != session.get("agent_id"):
                     session["agent_id"] = turn_agent

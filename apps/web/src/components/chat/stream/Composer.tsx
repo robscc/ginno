@@ -6,7 +6,7 @@
 
 import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Server, Square, RotateCcw, Mic, MessageCircleQuestion, X } from "lucide-react";
+import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Loader2, Server, Square, RotateCcw, Mic, MessageCircleQuestion, X } from "lucide-react";
 import Link from "next/link";
 import { useVoiceDictation, VOICE_SETTINGS_PATH } from "./useVoiceDictation";
 import { useTranslations } from "next-intl";
@@ -85,10 +85,13 @@ export function Composer({
   modBands,
   onModUiPress,
   model,
+  homeCreating,
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
   isHome: boolean;
+  /** 首页首条消息的建会话请求进行中（P02-02）：显示稳定的忙碌状态。 */
+  homeCreating: boolean;
   delegatedQuotes?: ReactNode;
   running: boolean;
   parked: boolean;
@@ -184,6 +187,14 @@ export function Composer({
   // 跨设备会话同步——两种「在别的设备上执行」：
   // · 已交接（有持有方）：这里可以打字，由持有方执行，事件回放回来；
   // · 只读镜像（没有持有方）：没人替我们跑，服务端会拒，这里先关掉发送并说明原因。
+  // 个人会话身份只读（agent 方案 v1.3 P03）：升级前没有身份的旧会话、绑定角色
+  // 已被删除的会话——服务端一律拒绝写入，这里先关掉发送并说明原因。
+  const agentReadonly = session?.agent_readonly ?? null;
+  // 首页建会话失败（P02-02）：草稿与附件已原样恢复，失败提示与重试相邻。
+  const createFailed = !!(
+    isHome && !homeCreating && g.sessionError
+    && (input.trim() || attachments.length > 0 || fileAttachments.length > 0)
+  );
   const readonlyMirror = isSyncReadonly(session);
   const readonlyHolder = readonlyMirror ? syncReadonlyHolder(session) : "";
   const handedOff = readonlyMirror && !!readonlyHolder;
@@ -352,6 +363,49 @@ export function Composer({
               ? tc("composer.handoffHint", { name: readonlyHolder })
               : tc("composer.readonlyMirrorHint")}
           </span>
+        </div>
+      )}
+      {agentReadonly && (
+        <div
+          role="note"
+          data-testid="composer-agent-readonly-hint"
+          className="mb-1 flex items-start gap-1.5 px-0.5 text-[11px] leading-snug text-amber"
+        >
+          <AlertCircle className="mt-px h-3 w-3 shrink-0" aria-hidden />
+          <span>
+            {tc(agentReadonly === "SESSION_AGENT_UNBOUND"
+              ? "composer.agentUnboundHint"
+              : "composer.agentUnavailableHint")}
+          </span>
+        </div>
+      )}
+      {homeCreating && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="composer-creating"
+          className="mb-1 flex items-center gap-1.5 px-0.5 text-[11px] leading-snug text-faint"
+        >
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
+          <span>{tc("composer.creating")}</span>
+        </div>
+      )}
+      {createFailed && (
+        <div
+          role="alert"
+          data-testid="composer-create-failed"
+          className="mb-1 flex flex-wrap items-start gap-1.5 px-0.5 text-[11px] leading-snug text-red"
+        >
+          <AlertCircle className="mt-px h-3 w-3 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 select-text">{g.sessionError}</span>
+          <button
+            type="button"
+            data-testid="composer-create-retry"
+            onClick={send}
+            className="shrink-0 rounded-md border border-line px-1.5 py-0.5 text-[11px] text-txt transition-colors hover:bg-card"
+          >
+            {tc("composer.createRetry")}
+          </button>
         </div>
       )}
       {remoteSession && running && (
@@ -747,6 +801,8 @@ export function Composer({
           title={lockedMirror ? tc("composer.readonlyMirrorHint") : undefined}
           disabled={
             lockedMirror ||
+            !!agentReadonly ||
+            homeCreating ||
             voiceBusy ||
             modelSaving ||
             parked ||
