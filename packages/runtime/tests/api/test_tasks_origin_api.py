@@ -21,6 +21,7 @@ from ginno_runtime.agents import registry as agent_registry
 from ginno_runtime.tasks import get_registry
 from ginno_runtime.tasks import origin as task_origin
 from ginno_runtime.tasks import store as task_store
+from ginno_runtime.tools.tasks import build_task_tools
 
 pytestmark = pytest.mark.api
 
@@ -193,3 +194,36 @@ def test_legacy_personal_session_is_not_attributed_to_current_agent(client: Test
     task_store.write_index({**task_store.read_index(), nosrc["id"]: nosrc})
     assert client.get("/api/tasks/t_legacy03").json()["origin"]["kind"] == "unknown"
     assert client.get("/api/tasks", params={"kind": "system"}).json()["total"] == 1  # 仅 seeded 的系统任务
+
+
+def test_tool_layer_log_gate_does_not_touch_local_user_rest(client: TestClient):
+    """P13-05：工具层把日志收紧到发起会话后，本机用户（任务中心）仍可读、可停、可删。
+
+    同一任务、同一时刻：非发起会话经 bg_logs 五条路径全部被拒且不产生
+    artifact；REST /logs 返回日志行，stop/delete 200。
+    """
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    _session("s-owner", "devo")
+    _session("s-other", "reso")
+    tid = _spawn("s-owner")["id"]
+    assert task_store.append_log(tid, "REST-ONLY-LINE\n") is None
+    other_logs = build_task_tools(workspace=None, session_id="s-other")[2]
+    anon_logs = build_task_tools(workspace=None, session_id=None)[2]
+    for tool in (other_logs, anon_logs):
+        for kw in ({"tail": 5}, {"full": True}, {"tail": 5, "full": True},
+                   {"snapshot": True}, {"since": "snap-x"}):
+            res = tool.invoke({"task_id": tid, **kw})
+            # 经 invoke 的返回形状随调用上下文是 (content, artifact) 或裸 content
+            text, artifact = res if isinstance(res, tuple) else (res, None)
+            assert text.startswith("[error]") and artifact is None, (kw, repr(res))
+        assert "REST-ONLY-LINE" not in tool.invoke({"task_id": tid})
+    # 公共列表/详情照常可见（元数据 + 标签），不含日志
+    page = client.get("/api/tasks", params={"agent_id": "devo"}).json()
+    assert page["tasks"][0]["id"] == tid
+    assert page["total"] == 1 and page["running_total"] == 1
+    assert client.get(f"/api/tasks/{tid}").json()["origin"]["agent_id"] == "devo"
+    logs = client.get(f"/api/tasks/{tid}/logs", params={"tail": 5}).json()
+    assert logs["lines"] == ["REST-ONLY-LINE"]
+    assert client.post(f"/api/tasks/{tid}/stop").status_code == 200
+    assert client.delete(f"/api/tasks/{tid}").status_code == 200

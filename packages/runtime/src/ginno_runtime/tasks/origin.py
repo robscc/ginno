@@ -20,9 +20,12 @@
   无智能体的旧会话直接填成默认人。所以个人会话来源的旧记录一律 ``unknown``，
   不得用当前身份回填；
 * 无 ``origin_session`` 的旧记录同样 ``unknown``——「没有会话」不等于「纯系统」；
-* 只有结构性、不可由单轮改写的归属才可信：会话是团队主会话 → ``team``，
-  是某个成员实例的会话 → ``member``（实例的 agent_id 在 ``add_member`` 时固定，
-  ``PATCH members`` 不允许改 agent_id）。
+* 团队归属只认「名册 + 时间」两件证据（名册本身可重挂，不能单独证明历史
+  归属）：会话是团队主会话 → ``team``，是某个成员实例的会话 → ``member``，且
+  团队/成员实例的 ``created`` 不晚于任务 ``started_at``——团队后建、成员实例
+  后加（移除后重挂同一会话）都说明任务发起时这份编制还不存在，一律
+  ``unknown``。实例的 agent_id 在 ``add_member`` 时固定，``PATCH members``
+  不允许改 agent_id；``main_session_id`` 没有 HTTP 写入口（maintenance 只清空）。
 
 显示侧（``view`` / ``facets``）按 ID 解析最新名称，失效回退名称快照；
 同名角色附短 ID。一次调用只读一遍 agents/teams 目录，不逐行请求。
@@ -166,9 +169,21 @@ def _team_origin(team: dict, member: dict | None, agents: dict[str, Any]) -> dic
     }
 
 
+def _existed_at(stamp: Any, started_at: Any) -> bool:
+    """``stamp``（团队/成员实例/会话的 created）是否不晚于任务发起时刻。
+
+    任一侧缺数字即视为无证据（False）——旧记录缺 ``started_at`` 时不猜。
+    """
+    try:
+        return float(stamp) <= float(started_at)
+    except (TypeError, ValueError):
+        return False
+
+
 def resolve_legacy(
     session_id: str | None,
     *,
+    started_at: Any = None,
     agents: dict[str, Any] | None = None,
     teams: dict[str, dict] | None = None,
 ) -> dict[str, Any]:
@@ -180,6 +195,12 @@ def resolve_legacy(
     * 无会话 / 会话已删且不在任何团队名册 → ``unknown``（不猜 system）；
     * 团队主会话 → ``team``；成员实例会话 → ``member``；
     * 个人会话（含子会话）→ ``unknown``：没有创建时的身份证据。
+
+    团队两条还必须满足「编制在任务发起时已存在」：``team.created`` /
+    ``member.created`` / 会话 meta ``created`` 均不晚于 ``started_at``
+    （传 None 一律 ``unknown``）。名册是可重挂的——建队可把任意既有会话
+    指成主会话、成员实例可移除后以同一会话重加——单看「现在在名册里」
+    不能证明任务发起时的归属。
     """
     if not session_id:
         return unknown_origin()
@@ -188,9 +209,23 @@ def resolve_legacy(
     hit_team = _team_hit(session_id)
     if hit_team is None:
         return unknown_origin()
+    team, member = hit_team
+    if not _existed_at(team.get("created"), started_at):
+        return unknown_origin()
+    if member is not None and not _existed_at(member.get("created"), started_at):
+        return unknown_origin()
+    try:
+        found = _find_meta(session_id)
+    except Exception:  # noqa: BLE001 — 坏索引不拖垮任务系统
+        found = None
+    meta = (found[0] if found else None) or {}
+    if member is not None and meta and meta.get("type") != "team-member":
+        # 成员会话一律由服务端建队接口创建（type=team-member；仅渠道绑定会改写）；
+        # 名册里挂着别的类型的会话，说明是事后 member_add_session 挂进去的，
+        # 不是成员实例自己的会话——不算证据。
+        return unknown_origin()
     agents = _agents_by_id() if agents is None else agents
     teams = _teams_by_id() if teams is None else teams
-    team, member = hit_team
     return _team_origin(team, member, agents)
 
 
@@ -315,8 +350,8 @@ class OriginCatalog:
     def resolve(self, session_id: str | None) -> dict[str, Any]:
         return resolve_from_session(session_id, agents=self.agents, teams=self.teams)
 
-    def resolve_legacy(self, session_id: str | None) -> dict[str, Any]:
-        return resolve_legacy(session_id, agents=self.agents, teams=self.teams)
+    def resolve_legacy(self, session_id: str | None, **kw: Any) -> dict[str, Any]:
+        return resolve_legacy(session_id, agents=self.agents, teams=self.teams, **kw)
 
 
 def facet_key(origin: dict[str, Any]) -> tuple[str, str]:

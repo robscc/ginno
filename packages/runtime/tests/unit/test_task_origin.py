@@ -5,12 +5,14 @@
 * 四类来源按真实来源固化（成员+团队 / 团队·未指定 / 系统 / 未知），系统与
   历史缺失绝不误标为当前默认人；
 * 身份在创建点从可信 ``origin_session`` 固化，改名后仍指向同 ID，快照不动；
-* 旧记录补全只认结构性证据（团队名册）：个人会话（含曾换绑）与无来源一律
-  unknown，不猜当前人/默认人/system；补全只合并 origin 字段、不覆盖可信身份、
-  不踩并发写入；详情先于列表访问也一致；重启后标签保留；
+* 旧记录补全只认结构性证据（团队名册 + 团队/实例创建时间不晚于任务）：个人
+  会话（含曾换绑）、无来源、名册事后重挂一律 unknown，不猜当前人/默认人/system；
+  补全只合并 origin 字段、不覆盖可信身份、不踩并发写入；详情先于列表访问也一致；
+  重启后标签保留；
 * 显示侧同名附短 ID、角色/团队失效回退快照；
 * ``check_session_control`` / 任务归属不变：受限会话经 bg_* 工具层停止/删除零成功、
-  快照日志被拒，任务照常运行；本机用户 REST 权限不变（公共查看不扩大控制）。
+  日志五条读取路径（tail/full/snapshot/since）零次读到 spool，任务照常运行；
+  本机用户 REST 日志/停止/删除权限不变（公共查看不扩大控制）。
 """
 
 from __future__ import annotations
@@ -56,14 +58,30 @@ def _session(sid: str, *, agent_id: str | None = None, type: str = "", **kw) -> 
     session_meta._session_meta_upsert("default", meta)
 
 
-def _team(name: str, main_sid: str, members: list[tuple[str, str, str]]) -> str:
-    """members: [(agent_id, session_id, display_name)]。"""
+def _team(name: str, main_sid: str, members: list[tuple[str, str, str]], *,
+          rewind: bool = True) -> str:
+    """members: [(agent_id, session_id, display_name)]。
+
+    ``rewind``（默认）：把团队与成员实例的 ``created`` 回拨一小时——模拟
+    「编制早已存在、旧任务之后才发起」的真实历史。要构造「任务早于编制」
+    的重挂场景传 ``rewind=False``（保留真实创建时刻）。
+    """
     team = team_store.create_team(name, "default", main_sid)
     assert team is not None
     for agent_id, sid, display in members:
         _session(sid, agent_id=agent_id, type="team-member", parent_session_id=main_sid)
         assert team_store.add_member(team["id"], agent_id, sid, display_name=display) is not None
+    if rewind:
+        _rewind(str(team["id"]), _NOW - 3600)
     return str(team["id"])
+
+
+def _rewind(team_id: str, stamp: float) -> None:
+    data = team_store._read(team_id)
+    data["created"] = stamp
+    for m in data.get("members") or []:
+        m["created"] = stamp
+    team_store._write(team_id, data)
 
 
 # --------------------------------------------------------------------------- #
@@ -171,25 +189,30 @@ def test_external_and_shell_handoff_are_stamped():
 # P13-03/04 历史兼容：批量补全 + 重启保留
 # --------------------------------------------------------------------------- #
 
-def _legacy_index() -> None:
-    """升级前写的记录：只有 origin_session，没有任何 origin_* 字段。"""
+def _legacy_index(base: float | None = None) -> None:
+    """升级前写的记录：只有 origin_session，没有任何 origin_* 字段。
+
+    任务发起于一分钟内（``_NOW - n``）；配合 ``_team`` 的回拨，编制早于任务。
+    要构造「任务早于编制」的重挂场景就显式传更早的 base。
+    """
+    base = _NOW if base is None else base
     idx = {
         # 个人会话：现在绑定 devo
-        "t_old1": {"id": "t_old1", "status": "finished", "exit_code": 0, "started_at": _NOW - 50,
-                   "ended_at": _NOW - 40, "origin_session": "s-devo"},
+        "t_old1": {"id": "t_old1", "status": "finished", "exit_code": 0, "started_at": base - 50,
+                   "ended_at": base - 40, "origin_session": "s-devo"},
         # 曾换绑的个人会话：先绑 devo，后来改成 reso（旧任务是谁发起的无从得知）
-        "t_oldr": {"id": "t_oldr", "status": "finished", "exit_code": 0, "started_at": _NOW - 45,
-                   "ended_at": _NOW - 41, "origin_session": "s-rebound"},
-        "t_old2": {"id": "t_old2", "status": "finished", "exit_code": 0, "started_at": _NOW - 30,
-                   "ended_at": _NOW - 20, "origin_session": "s-deleted"},
+        "t_oldr": {"id": "t_oldr", "status": "finished", "exit_code": 0, "started_at": base - 45,
+                   "ended_at": base - 41, "origin_session": "s-rebound"},
+        "t_old2": {"id": "t_old2", "status": "finished", "exit_code": 0, "started_at": base - 30,
+                   "ended_at": base - 20, "origin_session": "s-deleted"},
         # 没有来源会话
-        "t_old3": {"id": "t_old3", "status": "finished", "exit_code": 0, "started_at": _NOW - 10,
-                   "ended_at": _NOW - 5},
+        "t_old3": {"id": "t_old3", "status": "finished", "exit_code": 0, "started_at": base - 10,
+                   "ended_at": base - 5},
         # 团队主会话 / 成员实例会话
-        "t_old4": {"id": "t_old4", "status": "finished", "exit_code": 0, "started_at": _NOW - 9,
-                   "ended_at": _NOW - 5, "origin_session": "s-main"},
-        "t_old5": {"id": "t_old5", "status": "finished", "exit_code": 0, "started_at": _NOW - 8,
-                   "ended_at": _NOW - 5, "origin_session": "s-member"},
+        "t_old4": {"id": "t_old4", "status": "finished", "exit_code": 0, "started_at": base - 9,
+                   "ended_at": base - 5, "origin_session": "s-main"},
+        "t_old5": {"id": "t_old5", "status": "finished", "exit_code": 0, "started_at": base - 8,
+                   "ended_at": base - 5, "origin_session": "s-member"},
     }
     task_store.write_index(idx)
     for tid, rec in idx.items():
@@ -235,6 +258,71 @@ def test_legacy_backfill_keeps_unknown_without_creation_time_evidence(monkeypatc
     again = {r["id"]: r for r in reg.list()}
     assert calls == []  # 已固化：不再解析
     assert again["t_old5"]["origin_kind"] == "member"
+
+
+def test_legacy_roster_remount_is_not_ownership_evidence():
+    """名册可重挂，不能独立证明历史归属（P13-03 / 技术方案 §8.2）。
+
+    任务发起在先（old - 5）、编制变化在后——这些旧记录全部保持 unknown：
+    * 建队时把既有个人会话指成主会话（POST /api/teams main_session_id）；
+    * 成员实例在任务之后才创建，同一会话被挂进去（add_member）；
+    * 既有非成员会话被挂进早已存在的实例（member_add_session，type 不是
+      team-member）；
+    * 旧记录缺 started_at（无时间证据）。
+    对照：同一份回拨过的老编制里，成员自己会话的旧任务仍是 member。
+    """
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    old = time.time() - 100
+    _session("s-person", agent_id="devo", created=old - 50, updated=old - 50)   # 早已存在的个人会话
+    _session("s-remount", agent_id="devo", created=old - 50, updated=old - 50)
+    _session("s-later", agent_id="devo", created=old - 50, updated=old - 50)    # 早已存在的非成员会话
+    old_team = _team("老团队", "s-main0", [("reso", "s-m0", "老成员")])         # 回拨：早于任务
+    _legacy_index(old)
+    extra = {
+        "t_rem_main": {"id": "t_rem_main", "status": "finished", "exit_code": 0, "started_at": old - 5,
+                       "ended_at": old - 4, "origin_session": "s-person"},
+        "t_rem_member": {"id": "t_rem_member", "status": "finished", "exit_code": 0, "started_at": old - 5,
+                         "ended_at": old - 4, "origin_session": "s-remount"},
+        "t_rem_later": {"id": "t_rem_later", "status": "finished", "exit_code": 0, "started_at": old - 5,
+                        "ended_at": old - 4, "origin_session": "s-later"},
+        "t_old_member": {"id": "t_old_member", "status": "finished", "exit_code": 0, "started_at": old - 5,
+                         "ended_at": old - 4, "origin_session": "s-m0"},
+        "t_nostart": {"id": "t_nostart", "status": "finished", "exit_code": 0,
+                      "origin_session": "s-m0"},
+    }
+    task_store.write_index({**task_store.read_index(), **extra})
+    for tid, rec in extra.items():
+        task_store.write_meta(tid, rec)
+
+    # 编制变化（全部晚于上面的任务）
+    assert _team("后建团队", "s-person", [], rewind=False)      # 既有会话被指成主会话
+    late_team = _team("晚建团队", "s-main9", [("reso", "s-remount", "重挂成员")], rewind=False)
+    instance = team_store.list_members(late_team)[0]["instance_id"]
+    assert team_store.member_add_session(old_team, team_store.list_members(old_team)[0]["instance_id"],
+                                         "s-later") is not None
+
+    items = {r["id"]: r for r in get_registry().list()}
+    assert items["t_rem_main"]["origin_kind"] == "unknown", "事后被指成主会话的会话不是团队任务的证据"
+    assert items["t_rem_main"]["origin_team_id"] is None
+    assert items["t_rem_member"]["origin_kind"] == "unknown", "实例晚于任务创建：重挂不算证据"
+    assert items["t_rem_member"]["origin_agent_id"] is None
+    assert items["t_rem_later"]["origin_kind"] == "unknown", "非成员会话事后挂进名册不算证据"
+    assert items["t_rem_later"]["origin_agent_id"] is None
+    assert items["t_nostart"]["origin_kind"] == "unknown", "缺发起时间即无证据"
+    # 名册确实命中（证明是时间/类型证据在起作用，不是名册没挂上）
+    assert team_store.team_of_session("s-person")[1] is None
+    assert team_store.team_of_session("s-remount")[1]["agent_id"] == "reso"
+    assert team_store.team_of_session("s-later")[1]["agent_id"] == "reso"
+    assert instance and team_store.team_of_session("s-remount")[1]["instance_id"] == instance
+    # 对照：编制早于任务的成员会话 → member（创建点之外的唯一可信历史归属）
+    assert items["t_old_member"]["origin_kind"] == "member"
+    assert items["t_old_member"]["origin_agent_id"] == "reso"
+    assert items["t_old_member"]["origin_team_id"] == old_team
+    idx = task_store.read_index()
+    assert idx["t_old_member"]["origin_kind"] == "member"
+    assert not any(idx[t]["origin_kind"] in ("team", "member") for t in
+                   ("t_rem_main", "t_rem_member", "t_rem_later", "t_nostart"))
 
 
 def test_legacy_backfill_persisted_only_on_index_not_meta():
@@ -296,7 +384,7 @@ def test_backfill_merge_does_not_clobber_concurrent_index_writer(monkeypatch):
     real = task_origin.OriginCatalog.resolve_legacy
     raced = False
 
-    def racing(self, sid):
+    def racing(self, sid, **kw):
         nonlocal raced
         if not raced:
             raced = True
@@ -306,7 +394,7 @@ def test_backfill_merge_does_not_clobber_concurrent_index_writer(monkeypatch):
                 records["t_late"] = {**records["t_late"], "status": "finished",
                                      "exit_code": 0, "ended_at": _NOW, "dur": "1s"}
                 task_store.write_index(records)
-        return real(self, sid)
+        return real(self, sid, **kw)
 
     def store_read():
         return task_store.read_index()
@@ -460,9 +548,11 @@ def test_restricted_session_tool_layer_cannot_control(monkeypatch):
 
     * ``bg_stop`` / ``bg_remove`` 经 ``check_session_control``——非源会话
       一律拒绝，registry.stop/remove 零调用，任务照常运行、记录完好；
-    * ``bg_logs`` 的快照/增量路径要求源会话——受限会话拿不到任何日志行；
-      纯 tail 读取是既有跨会话行为（本用例钉住「P13 没有扩大它」：返回的
-      只有日志行，不带源会话/路径/命令等来源字段）。
+    * ``bg_logs`` 五条读取路径（默认 tail / full / tail+full / snapshot / since
+      增量）共用发起会话门禁——受限会话零次读到 spool，返回里没有日志行；
+    * ``bg_list`` 是公共元数据（id/状态/命令），不含日志预览；
+    * 无发起会话的任务（system）同样任何会话都读不到；
+    * 发起会话自己的五条路径照常可读。
     """
     _agent("devo", "开发助手")
     _agent("reso", "研究员")
@@ -473,16 +563,17 @@ def test_restricted_session_tool_layer_cannot_control(monkeypatch):
     from ginno_runtime.tools.tasks import build_task_tools
 
     def tools_for(sid: str | None):
-        _run, _list, logs, stop, remove = build_task_tools(workspace=str(_WS), session_id=sid)
+        _run, lister, logs, stop, remove = build_task_tools(workspace=str(_WS), session_id=sid)
         return (
             lambda task_id, **kw: logs.invoke({"task_id": task_id, **kw}),
             lambda task_id: stop.invoke({"task_id": task_id}),
             lambda task_id: remove.invoke({"task_id": task_id}),
+            lambda: lister.invoke({}),
         )
 
-    owner_logs, owner_stop, owner_remove = tools_for("s-devo")
-    other_logs, other_stop, other_remove = tools_for("s-reso")
-    anon_logs, anon_stop, anon_remove = tools_for(None)
+    owner_logs, owner_stop, owner_remove, _ = tools_for("s-devo")
+    other_logs, other_stop, other_remove, other_list = tools_for("s-reso")
+    anon_logs, anon_stop, anon_remove, anon_list = tools_for(None)
 
     rec = reg.spawn(command="echo SECRET-LOG-LINE; sleep 30", title="owner task", cwd=str(_WS),
                     origin_session="s-devo", origin_turn=None, notify=False)
@@ -498,23 +589,69 @@ def test_restricted_session_tool_layer_cannot_control(monkeypatch):
     monkeypatch.setattr(reg, "stop", lambda task_id: stops.append(task_id) or real_stop(task_id))
     monkeypatch.setattr(reg, "remove", lambda task_id: removes.append(task_id) or real_remove(task_id))
 
-    for label, (logs, stop, remove) in {
-        "other session": (other_logs, other_stop, other_remove),
-        "no session": (anon_logs, anon_stop, anon_remove),
+    # 发起会话：五条路径都读到正文（授权方不受影响）
+    assert "SECRET-LOG-LINE" in _text(owner_logs(tid, tail=5))
+    assert "SECRET-LOG-LINE" in _text(owner_logs(tid, tail=5, full=True))
+    fresh = json.loads(_text(owner_logs(tid, tail=20, snapshot=True)))
+    assert "SECRET-LOG-LINE" in fresh["text"]
+    delta = json.loads(_text(owner_logs(tid, tail=20, since=fresh["snapshot_id"])))
+    assert "SECRET-LOG-LINE" in fresh["text"] and delta["mode"] in ("full", "delta", "reset")
+
+    # 无发起会话的任务：任何会话（含「当前」会话）都读不到
+    sys_rec = reg.spawn(command="echo SYS-SECRET; sleep 30", title="sys", cwd=str(_WS),
+                        origin_session=None, origin_turn=None, notify=False)
+    sys_deadline = time.time() + 5
+    while time.time() < sys_deadline and "SYS-SECRET" not in task_store.read_log_tail(sys_rec["id"], 5):
+        time.sleep(0.05)
+
+    spool_reads: list[str] = []
+    for name in ("read_log_tail", "read_log"):
+        _real = getattr(task_store, name)
+
+        def _spy(task_id, *_a, _real=_real, _name=name, **_k):
+            spool_reads.append(f"{_name}:{task_id}")
+            return _real(task_id, *_a, **_k)
+
+        monkeypatch.setattr(task_store, name, _spy)
+    real_check = reg.check_session_control
+    checks: list[tuple[str, str | None]] = []
+
+    def _spy_check(task_id, sid):
+        checks.append((task_id, sid))
+        return real_check(task_id, sid)
+
+    monkeypatch.setattr(reg, "check_session_control", _spy_check)
+
+    from ginno_runtime.tools.tasks import LOGS_NOT_OWNER
+
+    for label, (logs, stop, remove, lister) in {
+        "other session": (other_logs, other_stop, other_remove, other_list),
+        "no session": (anon_logs, anon_stop, anon_remove, anon_list),
     }.items():
         assert stop(tid).startswith("[error]"), label
         assert remove(tid).startswith("[error]"), label
-        assert logs(tid, snapshot=True) == "[error] Snapshots require the originating session.", label
-        assert logs(tid, since="snap-nonexistent") == "[error] Snapshots require the originating session.", label
-        # 既有边界（非 P13 引入）：纯 tail 文本跨会话可读；只含日志行，不附来源字段
-        plain = _text(logs(tid, tail=5))
-        assert "SECRET-LOG-LINE" in plain
-        assert "s-devo" not in plain and str(_WS) not in plain and "origin" not in plain
+        for kwargs in ({}, {"tail": 5}, {"tail": 5, "full": True}, {"full": True},
+                       {"snapshot": True}, {"since": "snap-nonexistent"},
+                       {"tail": 5, "snapshot": True}):
+            res = logs(tid, **kwargs)
+            assert _text(res).startswith("[error]"), (label, kwargs)
+            assert res[1] is None if isinstance(res, tuple) else True, (label, kwargs)
+        # 无会话任务同样拒
+        assert logs(sys_rec["id"], tail=5) == LOGS_NOT_OWNER, label
+        assert logs(sys_rec["id"], full=True) == LOGS_NOT_OWNER, label
+        # 列表是公共元数据：看得到任务行，但没有日志预览
+        listing = lister()
+        assert tid in listing and sys_rec["id"] in listing, label
+        assert "SECRET-LOG-LINE" not in listing and "SYS-SECRET" not in listing, label
 
     assert stops == [] and removes == [], "越权控制必须零次到达 registry"
+    # 日志门禁走发起会话判定，不借道控制门禁；受限调用零次触碰 spool 读函数
+    assert checks == [(tid, "s-reso"), (tid, "s-reso"), (tid, None), (tid, None)]
+    assert spool_reads == []
     live = reg.try_get(tid)
     assert live["status"] == "running" and live["origin_agent_id"] == "devo"
     assert task_store.read_index()[tid]["status"] == "running"
+    assert reg.try_get(sys_rec["id"])["status"] == "running"
 
     # 源会话（授权方）控制仍可用
     assert owner_stop(tid).startswith(f"{tid}:")
@@ -525,3 +662,5 @@ def test_restricted_session_tool_layer_cannot_control(monkeypatch):
     assert reg.try_get(tid)["status"] == "stopped"
     assert "removed" in owner_remove(tid)
     assert reg.try_get(tid) is None
+    assert reg.try_get(sys_rec["id"])["status"] == "running"
+    reg.stop(sys_rec["id"])

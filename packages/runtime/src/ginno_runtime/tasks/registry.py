@@ -809,7 +809,9 @@ class TaskRegistry:
         """历史兼容（P13 §8.2）：缺 ``origin_kind`` 的旧记录补全一次并持久化。
 
         旧记录没有任务创建时的身份证据：只认结构性归属（团队主会话/成员
-        实例），个人会话与无来源一律 ``unknown``（``origin.resolve_legacy``）。
+        实例，且团队/实例 ``created`` 不晚于任务 ``started_at``——名册可重挂，
+        单看「现在在名册里」不算证据），个人会话与无来源一律 ``unknown``
+        （``origin.resolve_legacy``）。
 
         并发纪律：解析在锁外做（读 agents/teams/会话索引）；落盘在
         ``self._lock`` 内重读 index 后**只合并 origin 字段**，不整行覆盖——
@@ -822,7 +824,8 @@ class TaskRegistry:
         if not pending:
             return
         catalog = task_origin.OriginCatalog()
-        resolved = {str(r.get("id")): catalog.resolve_legacy(r.get("origin_session")) for r in pending}
+        resolved = {str(r.get("id")): catalog.resolve_legacy(r.get("origin_session"), started_at=r.get("started_at"))
+            for r in pending}
         keys = task_origin.ORIGIN_KEYS
         with self._lock:
             records = store.read_index()

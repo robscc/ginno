@@ -125,7 +125,7 @@ starting ──Popen ok──> running ──exit 0──> finished
 |---|---|---|
 | `bg_run` | `command, name="", cwd="", timeout=7200, notify=true, mode="run", healthy=""` | 立即返回 `t_xxx started (pid 1234, log ~/.ginno/tasks/t_xxx/output.log)`；提示模型「完成时会自动注入结果，无需轮询」 |
 | `bg_list` | — | 全部任务一行摘要（id/状态/命令/时长/exit） |
-| `bg_logs` | `task_id, tail=40, full=false` | tail 行数或全量（全量受 head+tail 预算截断）；未结束也返回当前已有输出 |
+| `bg_logs` | `task_id, tail=40, full=false` | tail 行数或全量（全量受 head+tail 预算截断）；未结束也返回当前已有输出 |。仅发起会话可读（tail/full/snapshot/since 同一道门，P13-05）；非发起会话返回 `[error]`，公共任务中心（本机用户 REST）不受限 |
 | `bg_stop` | `task_id` | 发 SIGTERM→2s→SIGKILL，状态 stopped |
 | `bg_remove` | `task_id` | 停止并删除记录与日志 |
 
