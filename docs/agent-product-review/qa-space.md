@@ -8,6 +8,58 @@
 
 本地复查路径位于集成树 `packages/runtime/dist/qa-space-recheck.xml` 和 `packages/runtime/dist/a13-space-evidence/P09-03/reply-in-named-topic.json`，不随 Git 提交。其余范围仍按各组逐项报告核验。
 
+## 2026-12-19 布局补缺 · P08-03 / P08 授权弹窗 / P06-02 / P09 停止与续开
+
+分支 `fix/agent13-space-layout`（基于 `7723c040`）。被测：集成树旧包 `d1bb7a2d-dirty`（修复前，web 源码与 `7723c040` 零差异）对比本分支重建包 `7723c040-dirty`（`input_fingerprint a5ae6c6f…`，web 含本分支改动）。隔离 `GINNO_HOME` + 假模型路由剧本，零外部请求，Chromium 真实浏览器。
+
+**复现的真实缺陷（旧包，同一探针 `dist/a13_space_probe.py`，用户不滚动时实测）**
+
+| 物理视口 | CSS 视口 | 回帖正文宽 | 输入框 | 停止键 | 记忆审核入口 | `scrollWidth−innerWidth` |
+|---|---|---|---|---|---|---|
+| 390×844 @100% | 390 | 132px | x=211 宽 144 | **x=431（出视口）** | **x=509（出视口）** | 0 |
+| 390×844 @150% | 260 | **2px** | **x=211 宽 14** | x=431 | x=509 | 0 |
+| 390×844 @200% | 195 | **0px** | x=148 宽 12 | x=368 | x=446 | 0 |
+| 1280×720 @200% | 640 | 182px | 194px | **x=631 宽 100（出视口）** | x=709 | 0 |
+| 1280×800 @100% | 1280 | 402px | 414px | 可达 | 高 51px、顶部越出视口 2px | 0 |
+
+要点：五组 `scrollWidth − innerWidth` 全是 **0**——团队页根是 `overflow:hidden` 的 flex 列，内容被挤出时文档宽度不变，旧断言查不出。旧的「`scroll_into_view_if_needed` 后 bbox 在视口内」也会假绿：它会程序性横移那个 `overflow:hidden` 容器（旧包 390 下停止键 x 431→145、输入框 x 211→0），用户自己滚不动。
+
+**根因**（均在 `apps/web/src/components/team/`）：
+
+1. `TeamShell.tsx` 团队左栏 `w-44 shrink-0` 常驻，390 只剩 214px 给对话列，放大后更少；
+2. 同文件顶栏 `h-12` 固定高、条目可被压缩：按钮文字折成多行（记忆审核入口高 51px 溢出栏外），话题条右端按钮被推到视口外；
+3. `TeamTopics.tsx` 话题条控制组 `ml-auto flex`（不换行）放不下时整组溢出；
+4. `TeamTopics.tsx` 目录授权开关 `disabled={busy}`：保存瞬间浏览器把焦点丢回 body，键盘用户授权后无法接着按 Space 撤销（实测：第二次 Space 无效）。
+
+**修复**：左栏 `<640px` 改为覆盖式抽屉（默认收起，顶栏开关 `aria-expanded/aria-controls`，遮罩 / Esc / 选中团队收起并把焦点还给开关）；≥640 布局与交互逐字节不变。顶栏改为最小高 48px、可整行换行，条目 `shrink-0 whitespace-nowrap`。话题条控制组 `flex-wrap`。授权开关改 `aria-disabled`（`toggle()` 在 busy 时本就直接返回）。未改任何运行时路由。
+
+**修复后（同一探针）**
+
+| 物理视口 | CSS 视口 | 回帖正文宽 | 输入框 | 停止键 | 记忆审核入口 |
+|---|---|---|---|---|---|
+| 390 @100% | 390 | 308px | x=35 宽 320 | x=222 宽 130 | x=87 宽 103 |
+| 390 @150% | 260 | 178px | x=35 宽 190 | x=16 宽 130 | x=12 宽 103 |
+| 390 @200% | 195 | 113px | x=35 宽 125 | x=16 宽 130 | x=12 宽 103 |
+| 1280 @200% | 640 | 182px | x=411 宽 194 | x=392 宽 130 | x=392 宽 103 |
+| 1280 @100% | 1280 | 402px（不变） | 414px（不变） | x=1134（不变） | x=863 高 21px |
+
+**新增用例**（`tests/e2e/test_packaged_ui_a13_space_layout.py`，13 条，全部用真实打包 UI）：
+
+- P09 `test_p09_topic_stream_and_controls_reachable` ×5（390 × 100/150/200%、1280 × 100/200%）：真实团队话题 + 真实成员回帖。断言三件套——元素自身 bbox 在视口内且有最小可用宽度（回帖卡 ≥120px、输入框 ≥150px，195 CSS px 下放宽到视口 60%）、中心点 `elementFromPoint` 命中自身、未滚动时已水平落在视口内；停止 → 续开 → 目录授权 → 撤销全部靠真实 Tab / Enter / Space 完成，`focus-visible` 轮廓 2px solid，状态以 `GET /api/teams/{id}/topics` 为证。
+- P08 `test_p08_team_memory_grant_modal_reachable` ×5（390 en 浅、390 zh 深、390@150% en/zh、1280@200% zh）：键盘打开弹窗；弹窗、风险提示、状态文案、条目、总开关 label、保存 / 撤销在视口内可命中；授权 / 撤销以 `GET /api/teams/{id}/private-memory` 的 `entries` 为证。
+- P06-02 `test_p06_02_private_and_global_partition_narrow` ×3：记忆面板拆成「私有记忆」「全局共享副本」两张卡（各带范围说明），副本归属按 `MEMORY.md` 里 `share_to_global` 写入的标记行解析（只读既有 `GET /api/memory`，不加路由）；分享后副本卡 1 条标「私有原件仍在上方」，删除原件后私有计数 0、副本仍 1 条标「原件已删除」。
+
+同时补齐旧用例：`test_packaged_ui_a13_space_privacy.py` 显示矩阵加 390@150% 与 390@200%（原备注为已知限制）；`test_packaged_ui_team_topics.py::test_p08_03_mount_panel_and_stopped_state_reachable` 加 390@200%（4→5 组），两处「等团队列表行 visible」改为等顶栏团队名（窄屏列表是收起的抽屉）。`TeamShell.topics.test.tsx` 加 6 条源码契约，`AgentMemoryPanel.render.test.tsx` 加 `parseSharedCopies` 2 条。
+
+**验证**：上述 13 条 + a13 space 其余 20 条 + `test_packaged_ui_team_topics / team_memory / team / team_remove_guard / agent_memory` + `tests/api/test_team_topics.py` → **64 passed**（`-n 4`，125s；JUnit `dist/a13-space-layout-regression.xml`）。Web：`tsc --noEmit` 0 错、`next lint` 0 警告、vitest 全量通过。证据：`packages/runtime/dist/a13-space-evidence/{P09-layout,P08-grant-layout,P06-02-layout}/`（83 张截图 + json 实测表 + `probe-before.json` / `probe-after.json`），`dist/` 不入库。
+
+**缺口（如实）**
+
+- 390 @200% = 195 CSS px：话题公共流不再被挤出（回帖 113px、输入框 125px、停止 / 授权 / 记忆审核入口都在视口内），但一屏能读的字很少；首屏位置回帖正文可能落在悬浮控件下方，需竖向滚动（滚后命中自身已断言）。
+- 未做对比度实算（沿用 P13 用例同一套组件与配色，未改颜色）。
+- `AgentMemoryPanel` 的分享 / 删除确认仍用原生 `window.confirm`，与仓库「模态一律 React 自绘」纪律不一致（P06-02 旧用例依赖 `page.on("dialog")`），本次未改。
+- 触屏手势、Tauri webview 实机放大未测，仅 Chromium 模拟（CSS 视口 ÷ zoom、DPR × zoom）。
+
 ## 首轮记录（修复前）
 
 - 基线：`feat/agent13-integration` 最终提交 `d1a51de0`（2026-12-19 04:25 +0800）→ 独立 worktree `/Volumes/ext2/ginno-agent13-qa-space`，分支 `test/agent13-qa-space`。

@@ -148,3 +148,60 @@ describe("TeamShell 话题目录授权接线（P08-03）", () => {
     expect(EN.topic.mountsRevoke).toContain("{folder}");
   });
 });
+
+describe("窄屏团队列表抽屉与话题控制组换行（agent13 QA space 显示补缺）", () => {
+  it("团队左栏 <sm 为覆盖式抽屉（默认收起、抽屉态绝对定位盖在对话列上），≥sm 仍是常驻栏", () => {
+    const aside = SHELL.slice(SHELL.indexOf('data-testid="team-teams-aside"'));
+    const cls = aside.slice(aside.indexOf("className={`") + 12, aside.indexOf("`}", aside.indexOf("className={`")));
+    // 默认（抽屉关）：hidden；打开：absolute + z-40；≥sm：static + w-44 + flex。
+    expect(cls).toContain(': "hidden"');
+    expect(cls).toContain("absolute inset-y-0 left-0 z-40 flex");
+    expect(cls).toContain("sm:static");
+    expect(cls).toContain("sm:w-44");
+    expect(cls).toContain("sm:flex");
+    // 左栏不再以固定宽度常驻挤占窄屏对话列。
+    expect(SHELL).not.toContain('flex w-44 shrink-0 flex-col border-r border-line bg-panel xl:w-52');
+  });
+  it("开关只在 <sm 显示，带 aria-expanded / aria-controls；遮罩与 Esc 收起并把焦点还给开关", () => {
+    expect(SHELL).toContain('data-testid="team-teams-toggle"');
+    expect(SHELL).toContain('aria-expanded={teamsDrawerOpen}');
+    expect(SHELL).toContain('aria-controls="ginno-team-list"');
+    expect(SHELL).toContain('<aside\n        id="ginno-team-list"');
+    expect(SHELL).toContain('data-testid="team-teams-backdrop"');
+    expect(SHELL).toContain("useEscClose(() => closeTeamsDrawer(true), teamsDrawerOpen)");
+    expect(SHELL).toContain("if (restoreFocus) teamsDrawerToggleRef.current?.focus();");
+    // 选中团队行即收起抽屉（鼠标与键盘两条路径）。
+    expect(SHELL.match(/setTeamsDrawerOpen\(false\); \/\/ 窄屏抽屉/g)?.length).toBe(1);
+    expect(SHELL.match(/setTeamsDrawerOpen\(false\);/g)?.length).toBeGreaterThanOrEqual(3);
+  });
+  it("顶栏在窄屏可换行；话题条控制组（回执 / 授权 / 停止 / 续开）自身换行而不是被挤出", () => {
+    // 顶栏任何宽度都可整条换行，但条目自身不折行（按钮文字折成多行会撑破 48px 栏高）。
+    expect(SHELL).toContain("flex min-h-12 shrink-0 flex-wrap items-center");
+    expect(SHELL).not.toContain("sm:flex-nowrap");
+    expect(SHELL).not.toMatch(/className="flex h-12 shrink-0 items-center/);
+    expect(SHELL).toContain("whitespace-nowrap rounded border border-line px-1.5 py-0.5 text-\[10px\]");
+    expect(SHELL).toContain("max-w-\[85vw\]");
+    expect(SHELL).toContain('className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" data-testid="team-header-main"');
+    expect(TOPICS).toContain('data-testid="topic-controls"');
+    expect(TOPICS).toMatch(
+      /className="flex min-w-0 flex-wrap items-center gap-1\.5 sm:ml-auto" data-testid="topic-controls"/);
+    // 停止 / 续开 / 授权 / 回执四个入口都在控制组内（而不是控制组之后游离）。
+    const end = TOPICS.indexOf("</div>", TOPICS.indexOf('data-testid="topic-stop"'));
+    for (const tid of ["topic-receipts-toggle", "topic-mounts-toggle", "topic-resume", "topic-stop"]) {
+      expect(TOPICS.indexOf(`data-testid="${tid}"`)).toBeGreaterThan(TOPICS.indexOf('data-testid="topic-controls"'));
+      expect(TOPICS.indexOf(`data-testid="${tid}"`)).toBeLessThan(end);
+    }
+  });
+  it("目录授权开关保存期间不丢焦点：用 aria-disabled 而不是 disabled（busy 时 toggle 直接返回）", () => {
+    const sw = TOPICS.slice(TOPICS.indexOf("role=\"switch\""), TOPICS.indexOf("data-testid=\"topic-mount-switch\""));
+    expect(sw).toContain("aria-disabled={busy}");
+    expect(sw).not.toMatch(/[ "]-?disabled=\{busy\}/); expect(sw).not.toMatch(/\sdisabled=\{busy\}/);
+    expect(TOPICS).toContain("if (busy) return;");
+  });
+  it("抽屉中英文案键齐全", () => {
+    for (const k of ["openTeamsDrawer", "closeTeamsDrawer"]) {
+      expect(ZH[k]).toBeTruthy();
+      expect(EN[k]).toBeTruthy();
+    }
+  });
+});

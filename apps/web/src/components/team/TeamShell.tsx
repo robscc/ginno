@@ -15,8 +15,8 @@
 //
 // 状态一律来自 runtime teams.status（§5.9 唯一权威来源），本页不自己判态。
 
-import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ArchiveRestore, Loader2, PanelRight, PenLine, Plus, RefreshCw, Sparkles, Trash2, Users, WifiOff, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArchiveRestore, Loader2, PanelLeft, PanelRight, PenLine, Plus, RefreshCw, Sparkles, Trash2, Users, WifiOff, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { t } from "@/i18n/provider";
 import { useGinno } from "@/lib/store";
@@ -218,6 +218,30 @@ export function TeamShell() {
   }, []);
 
   const panelOpen = panelOverride ?? wide;
+
+  // ---- 窄屏团队列表抽屉（<640px，与 AppShell 侧栏同一断点 max-sm）----
+  // 左栏常驻时固定 176px 且 shrink-0：390 视口只剩 214px 给对话列，150% / 200%
+  // 放大（260 / 195 CSS px）时话题公共流被整列挤出视口——而页面根是
+  // overflow-hidden 的 flex 列，document.scrollWidth 不会变，旧断言查不出来。
+  // <sm 时左栏改为覆盖式抽屉（默认收起，对话列独占全宽）；≥sm 布局与交互不变。
+  // 断点用 Tailwind 的 max-sm / sm:（纯 CSS 媒体查询，无首屏 SSR 错位）。
+  const [teamsDrawerOpen, setTeamsDrawerOpen] = useState(false);
+  const teamsDrawerToggleRef = useRef<HTMLButtonElement | null>(null);
+  const closeTeamsDrawer = useCallback((restoreFocus = false) => {
+    setTeamsDrawerOpen(false);
+    if (restoreFocus) teamsDrawerToggleRef.current?.focus();
+  }, []);
+  useEscClose(() => closeTeamsDrawer(true), teamsDrawerOpen);
+  // 视口变宽到 ≥sm 时抽屉态失去意义：清掉，避免回到窄屏时残留一张打开的遮罩。
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 640px)");
+    const apply = () => {
+      if (mq.matches) setTeamsDrawerOpen(false);
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
   const setPanel = useCallback((open: boolean) => {
     setPanelOverride(open);
     try {
@@ -500,6 +524,7 @@ export function TeamShell() {
           setTeamId(t.id);
           setView({ kind: "main" });
           setMenuId(null);
+          setTeamsDrawerOpen(false); // 窄屏抽屉：选中即收起（桌面为空操作）
         }}
         onKeyDown={(e) => {
           // P2-17：键盘选中团队行。只响应行自身聚焦时的按键——行内按钮
@@ -510,6 +535,7 @@ export function TeamShell() {
             setTeamId(t.id);
             setView({ kind: "main" });
             setMenuId(null);
+            setTeamsDrawerOpen(false);
           }
         }}
       >
@@ -651,15 +677,37 @@ export function TeamShell() {
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
+    <div className="relative flex min-h-0 min-w-0 flex-1">
       {/* 左栏：团队列表（本空间的导航与会话管理入口）。P1-19：窄窗口
           收窄到 176px，给对话列多让 32px。 */}
-      <aside className="flex w-44 shrink-0 flex-col border-r border-line bg-panel xl:w-52">
+      {teamsDrawerOpen && (
+        /* 抽屉遮罩：点空白收起并把焦点还给开关（与成员面板抽屉同款）。 */
+        <button
+          className="absolute inset-0 z-30 bg-black/40 sm:hidden"
+          onClick={() => closeTeamsDrawer(true)}
+          aria-label={tc("team.closeTeamsDrawer")}
+          data-testid="team-teams-backdrop"
+        />
+      )}
+      <aside
+        id="ginno-team-list"
+        data-testid="team-teams-aside"
+        className={`w-56 max-w-[85vw] shrink-0 flex-col border-r border-line bg-panel shadow-xl sm:static sm:z-auto sm:w-44 sm:shadow-none sm:flex xl:w-52 ${
+          teamsDrawerOpen ? "absolute inset-y-0 left-0 z-40 flex" : "hidden"
+        }`}
+      >
         <div className="flex items-center gap-2 px-3 py-2.5">
           <Users className="h-3.5 w-3.5 shrink-0 text-violet" />
-          <span className="flex-1 text-xs font-medium text-muted">
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted">
             {tc("team.teamsTitle", { count: activeTeams.length })}
           </span>
+          <button
+            onClick={() => closeTeamsDrawer(true)}
+            className="rounded-md p-1 text-faint hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet sm:hidden"
+            aria-label={tc("team.closeTeamsDrawer")}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
           <button
             onClick={() => setNewTeamOpen(true)}
             className="rounded-md border border-line px-1.5 py-0.5 text-xs text-muted transition-colors hover:border-violet/50 hover:text-violet"
@@ -689,11 +737,27 @@ export function TeamShell() {
 
       {/* 右侧：顶栏 + 主区 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
-          <span className="text-sm font-semibold">{team.name}</span>
+        {/* 顶栏：条目一律不换行（按钮文字折成三行会撑破 48px 栏高、上下溢出——1280 下
+            记忆审核入口曾因此高 51px 且顶部越出视口 2px）；放不下时整条换到下一行。 */}
+        <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-panel px-3 py-2 sm:px-4">
+          {/* 左组自身也换行：条目都不折行（shrink-0），放不下时整项落到下一行——
+              否则记忆审核入口会被推出视口右缘（390 下 x=357 宽 103）。 */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" data-testid="team-header-main">
+          <button
+            ref={teamsDrawerToggleRef}
+            onClick={() => setTeamsDrawerOpen(true)}
+            className="rounded-md p-1 text-muted hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet sm:hidden"
+            aria-label={tc("team.openTeamsDrawer")}
+            aria-expanded={teamsDrawerOpen}
+            aria-controls="ginno-team-list"
+            data-testid="team-teams-toggle"
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+          <span data-testid="team-name" className="min-w-0 truncate text-sm font-semibold">{team.name}</span>
           {/* 视图 tab（设计稿三视图之二：主会话 / 团队总览；成员工作台从
               面板/总览卡进入，返回按钮保留） */}
-          <div className="ml-1 flex items-center gap-1 rounded-lg border border-line p-0.5">
+          <div className="flex shrink-0 items-center gap-1 rounded-lg border border-line p-0.5">
             {(["main", "overview"] as const).map((k) => (
               <button
                 key={k}
@@ -711,21 +775,21 @@ export function TeamShell() {
           {/* 团队 uuid（2026-10-14 用户需求）：排障对日志用，点击复制 */}
           <button
             onClick={() => void copyTeamId(team.id)}
-            className={`rounded px-1 py-0.5 font-mono text-[10px] transition-colors hover:bg-card2 hover:text-muted ${
+            className={`max-w-[180px] shrink-0 truncate rounded px-1 py-0.5 font-mono text-[10px] transition-colors hover:bg-card2 hover:text-muted ${
               idCopied ? "text-green" : "text-faint"
             }`}
             title={tc("team.idCopyTitle", { id: team.id })}
           >
             {idCopied ? tc("team.idCopied") : team.id}
           </button>
-          <span className="text-xs text-faint">
+          <span className="shrink-0 whitespace-nowrap text-xs text-faint">
             {tc("team.memberCount", { count: team.member_rows?.length ?? 0 })}
           </span>
           {/* 记忆审核入口：团队回合的候选与私有条目授权只在这里处理 */}
           <button
             onClick={() => setMemReviewOpen(true)}
             data-testid="team-memory-review-open"
-            className="rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-violet/40 hover:text-violet"
+            className="shrink-0 whitespace-nowrap rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-violet/40 hover:text-violet"
             title={tc("team.memoryReviewTitle")}
           >
             🧠 {tc("team.memoryReview")}
@@ -751,7 +815,7 @@ export function TeamShell() {
           {team.has_team_md && (
             <button
               onClick={() => setMdEditorFor(team.id)}
-              className="rounded-full border border-line px-2 py-0.5 text-[10px] text-faint transition-colors hover:border-violet/40 hover:text-violet"
+              className="shrink-0 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-[10px] text-faint transition-colors hover:border-violet/40 hover:text-violet"
               title={tc("team.teamMdChipTitle")}
             >
               👥 TEAM.md
@@ -761,7 +825,7 @@ export function TeamShell() {
           {view.kind === "member" && (
             <button
               onClick={() => setView({ kind: "main" })}
-              className="ml-2 flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs text-muted transition-colors hover:border-violet/50 hover:text-violet"
+              className="ml-2 flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line px-2 py-1 text-xs text-muted transition-colors hover:border-violet/50 hover:text-violet"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               {tc("team.backToMain")}
@@ -770,14 +834,15 @@ export function TeamShell() {
 
           <button
             onClick={() => setPromptOpen(true)}
-            className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-muted transition-colors hover:border-violet/50 hover:text-violet"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line px-2 py-1 text-[11px] text-muted transition-colors hover:border-violet/50 hover:text-violet"
             title={tc("team.promptTitle")}
           >
             <Sparkles className="h-3.5 w-3.5" />
             {tc("team.promptCreate")}
           </button>
 
-          <div className="ml-auto flex items-center gap-2">
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {team.rollup?.needs_action && (
               <span className="rounded-full border border-yellow-500/40 bg-yellow-500/10 px-2 py-0.5 text-[11px] text-yellow-500">
                 {team.rollup.blocked > 0
@@ -790,7 +855,7 @@ export function TeamShell() {
             <button
               onClick={() => setPanel(!panelOpen)}
               aria-pressed={panelOpen}
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] transition-colors ${
                 panelOpen
                   ? "border-violet/50 bg-violet/10 text-violet"
                   : "border-line text-muted hover:border-violet/50 hover:text-violet"
@@ -798,7 +863,7 @@ export function TeamShell() {
               title={tc("team.togglePanel")}
             >
               <PanelRight className="h-3.5 w-3.5" />
-              <span className="tabular-nums">
+              <span className="whitespace-nowrap tabular-nums">
                 {team.member_rows?.length ?? team.members?.length ?? 0}
               </span>
             </button>

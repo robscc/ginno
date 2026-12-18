@@ -182,16 +182,19 @@ _MATRIX = [
     ("narrow", "zh-CN", "dark", 1.0, "研发群", TOPIC),
     ("desktop", "zh-CN", "dark", 2.0, "研发群", TOPIC),
     ("narrow", "en", "light", 1.0, "研发群", TOPIC),
+    ("narrow", "en", "light", 1.5, "研发群", TOPIC),
+    ("narrow", "zh-CN", "dark", 2.0, "研发群", TOPIC),
 ]
-# 备注：390 @150%（260 CSS px）下话题公共流整体不可见（团队左栏挤出对话列），
-# 与 test_packaged_ui_team_topics 记录的 390@200% 限制同一主布局问题，不在本用例放宽。
+# 2026-12-19 布局修复后新增 390 @150%（260 CSS px）与 390 @200%（195 CSS px）：
+# 团队左栏在 <640px 改为抽屉，话题公共流不再被挤出（几何 / 命中 / 键盘实测见
+# test_packaged_ui_a13_space_layout.py）。
 
 _FLASH_SAMPLER_START = """
 ([sentinel, nextTeam, privateMarks]) => {
   window.__qaSampler = { frames: 0, leakedFrames: 0, privateHits: {}, headerSeen: false, done: false };
   const out = window.__qaSampler;
   const header = () => {
-    const el = document.querySelector('div.h-12 span.font-semibold');
+    const el = document.querySelector('[data-testid="team-name"]') || document.querySelector('div.h-12 span.font-semibold');
     return el ? el.textContent : '';
   };
   const t0 = performance.now();

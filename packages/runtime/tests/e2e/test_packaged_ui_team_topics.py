@@ -71,9 +71,24 @@ def topics_page(tmp_path):
         smoke._stop(proc, log)
 
 
+def _open_team_ready(page, timeout_s: float = 20.0) -> None:
+    """团队页就绪 = 目标团队已是当前团队。以右栏顶栏团队名为准：2026-12-19 起
+    <640px 视口的团队列表是收起的抽屉，列表行不可见，不能再等它 visible。"""
+    import time as _t
+
+    name = page.locator('[data-testid="team-name"]')
+    deadline = _t.time() + timeout_s
+    while _t.time() < deadline:
+        if name.count() and (name.first.inner_text() or "").strip() == "E2E Topics":
+            return
+        page.wait_for_timeout(100)
+    got = name.first.inner_text() if name.count() else None
+    raise AssertionError(f"team not selected: {got!r}")
+
+
 def _open_team(page, port):
     page.goto(f"http://127.0.0.1:{port}/team")
-    page.locator('[aria-current="true"][role="button"]').filter(has_text="E2E Topics").wait_for()
+    _open_team_ready(page)
 
 
 def _count_invokes(page) -> list:
@@ -301,7 +316,7 @@ def test_p09_evidence_lock_banner_and_disabled_composer(topics_page):
                     page = ctx.new_page()
                     try:
                         page.goto(f"http://127.0.0.1:{port}/team")
-                        page.locator('[aria-current="true"][role="button"]').filter(has_text="E2E Topics").wait_for()
+                        _open_team_ready(page)
                         page.get_by_role("tablist").filter(has=page.get_by_role("tab", name="Q1")).get_by_role("tab", name="Q1").click()  # 名称随语言变
                         locked = page.get_by_test_id("topic-locked")
                         expect(locked).to_be_visible()
@@ -455,8 +470,8 @@ def test_p08_03_mount_panel_and_stopped_state_reachable(topics_page):
     与 p09 证据同法）：目录授权面板与停止态提示在视口内可达、文档无横向溢出、
     表格在面板内滚动、开关靠真实 Tab 焦点可达且 focus-visible 有可见轮廓、键盘
     Space 能切换；停止态下仍可撤销目录（收紧权限不受讨论锁影响）。
-    已知限制（非本面板引入）：390 @200% = 195 CSS px 时团队左栏把对话列整体挤出
-    视口，页面任何对话列内容都不可达——主布局问题，另行立项。"""
+    2026-12-19 布局修复后 390 @200% = 195 CSS px 一并覆盖（左栏改抽屉，见
+    test_packaged_ui_a13_space_layout.py）。"""
     from playwright.sync_api import expect
 
     page0, port, team, folder = topics_page
@@ -466,7 +481,9 @@ def test_p08_03_mount_panel_and_stopped_state_reachable(topics_page):
     browser = page0.context.browser
     _EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
     manifest = []
-    for vp_name, zoom in (("narrow", 1.0), ("narrow", 1.5), ("laptop", 1.0), ("laptop", 2.0)):
+    # 2026-12-19：团队左栏 <640px 改为抽屉后，390@200%（195 CSS px）不再把对话列挤出，
+    # 纳入本用例（此前作为已知限制排除）。
+    for vp_name, zoom in (("narrow", 1.0), ("narrow", 1.5), ("narrow", 2.0), ("laptop", 1.0), ("laptop", 2.0)):
         vp = _VIEWPORTS[vp_name]
         if True:
             css_vp = {k: round(v / zoom) for k, v in vp.items()}
@@ -479,7 +496,7 @@ def test_p08_03_mount_panel_and_stopped_state_reachable(topics_page):
             try:
                 smoke._api(port, "POST", f"/api/teams/{tid}/topics/{q1['topic_id']}/resume")
                 page.goto(f"http://127.0.0.1:{port}/team")
-                page.locator('[aria-current="true"][role="button"]').filter(has_text="E2E Topics").wait_for()
+                _open_team_ready(page)
                 page.get_by_role("tablist").filter(has=page.get_by_role("tab", name="Q1")).get_by_role("tab", name="Q1").click()
                 vw, vh = css_vp["width"], css_vp["height"]
                 toggle = page.get_by_test_id("topic-mounts-toggle")
@@ -539,6 +556,6 @@ def test_p08_03_mount_panel_and_stopped_state_reachable(topics_page):
                                  "focus_visible_outline": focused})
             finally:
                 ctx.close()
-    assert len(manifest) == 4, manifest
+    assert len(manifest) == 5, manifest
     (_EVIDENCE_DIR / "p08-mounts-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
     print(f"\n[P08 evidence] {len(manifest)} contexts → {_EVIDENCE_DIR}")

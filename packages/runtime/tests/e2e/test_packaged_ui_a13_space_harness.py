@@ -254,11 +254,25 @@ def open_team(page, port: int, name: str) -> None:
 
 
 def _switch_team(page, name: str) -> None:
-    page.locator('[role="button"]').filter(has_text=name).first.wait_for(timeout=20_000)
-    current = page.locator('[aria-current="true"][role="button"]')
-    if current.count() == 0 or name not in (current.first.text_content() or ""):
-        page.locator('[role="button"]').filter(has_text=name).first.click()
-    current.filter(has_text=name).wait_for(timeout=20_000)
+    """从团队列表选中目标团队。<640px 视口列表是收起的抽屉（默认不可见）：先用
+    顶栏开关打开再点行；选中后抽屉自动收起。桌面视口列表常驻，行为不变。"""
+    rows = page.locator('#ginno-team-list [role="button"]').filter(has_text=name)
+    page.locator('[data-testid="team-teams-aside"], aside [role="button"]').first.wait_for(
+        state="attached", timeout=20_000)
+    opened = False
+    if not rows.first.is_visible():
+        page.get_by_test_id("team-teams-toggle").click()
+        opened = True
+    rows.first.wait_for(timeout=20_000)
+    current = page.locator('#ginno-team-list [aria-current="true"][role="button"]')
+    # 抽屉是我们打开的就一定点一次行：选中即收起（即使目标就是当前团队）。
+    if opened or current.count() == 0 or name not in (current.first.text_content() or ""):
+        rows.first.click()
+    # 选中后以右栏顶栏的团队名为准（抽屉模式下行会随抽屉收起而不可见）。
+    deadline = time.time() + 20
+    while time.time() < deadline and team_header_name(page) != name:
+        page.wait_for_timeout(100)
+    assert team_header_name(page) == name, team_header_name(page)
 
 
 def switch_team(page, name: str) -> None:
@@ -266,7 +280,10 @@ def switch_team(page, name: str) -> None:
 
 
 def team_header_name(page) -> str:
-    """右栏顶栏的团队名（h-12 顶栏里的 font-semibold 文本）。"""
+    """右栏顶栏的团队名（data-testid；旧包没有时回落到 h-12 顶栏里的 font-semibold 文本）。"""
+    named = page.locator('[data-testid="team-name"]')
+    if named.count():
+        return named.first.inner_text().strip()
     return page.locator("div.h-12 span.font-semibold").first.inner_text().strip()
 
 

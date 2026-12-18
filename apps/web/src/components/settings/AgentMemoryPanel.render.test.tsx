@@ -37,3 +37,37 @@ describe("AgentMemoryPanel 初始渲染（loading 态）", () => {
     expect(Object.keys(props)).toEqual(["agentId"]);
   });
 });
+
+import { parseSharedCopies } from "./AgentMemoryPanel";
+
+describe("parseSharedCopies（P06-02 私有原件 / 全局副本分区）", () => {
+  const md = [
+    "# Global",
+    "手写的一行，不属于任何智能体",
+    "<!-- shared from agent:dev entry:e1 rev:3 -->",
+    "dev 的第一条",
+    "",
+    "<!-- shared from agent:research entry:r1 rev:1 -->",
+    "research 的条目",
+    "<!-- shared from agent:dev entry:e2 rev:1 -->",
+    "dev 的第二条",
+  ].join("\n");
+
+  it("只归属到指定智能体，正文取到下一个标记行为止，保留版本号", () => {
+    expect(parseSharedCopies(md, "dev")).toEqual([
+      { agentId: "dev", entryId: "e1", revision: 3, text: "dev 的第一条" },
+      { agentId: "dev", entryId: "e2", revision: 1, text: "dev 的第二条" },
+    ]);
+    expect(parseSharedCopies(md, "research")).toEqual([
+      { agentId: "research", entryId: "r1", revision: 1, text: "research 的条目" },
+    ]);
+  });
+
+  it("别的智能体的副本与手写内容不泄露；空文件 / 无匹配为空数组；同条目去重", () => {
+    expect(parseSharedCopies("", "dev")).toEqual([]);
+    expect(parseSharedCopies("<!-- shared from agent:dev entry:e1 rev:1 -->\nA\n<!-- shared from agent:dev entry:e1 rev:1 -->\nA\n", "dev")).toHaveLength(1);
+    const dev = parseSharedCopies(md, "dev").map((c) => c.text).join("|");
+    expect(dev).not.toContain("research");
+    expect(dev).not.toContain("手写");
+  });
+});

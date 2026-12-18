@@ -1097,6 +1097,8 @@
       "removeMemberRunningMsg": "\"{name}\" is still running: removing it will force-stop its turn and delete ALL of its sessions. This cannot be undone.",
       "togglePanel": "Show / hide the members panel",
       "closePanel": "Close members panel",
+      "openTeamsDrawer": "Open team list",
+      "closeTeamsDrawer": "Close team list",
       "rollupExplainer": "Status rolls up: member → team row → sidebar badge. Only \"needs you\" and \"done · unread\" bubble up; working stays on the team row.",
       "atDeliveryNote": "@ a member in the main session = deliver to its own session (not a persona swap for this turn)",
       "digestTitleNoAway": "The team did this while you were away",

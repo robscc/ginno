@@ -142,7 +142,10 @@ export function TopicBar({
           </div>
         )}
 
-        <div className="ml-auto flex items-center gap-1.5">
+        {/* 控制组自身可换行：390 / 放大后一排放不下时整组落到下一行，而不是把
+            停止 / 续开 / 授权按钮推出对话列（旧断言只看 document.scrollWidth，
+            在 overflow-hidden 的 flex 列里查不出这种挤出）。 */}
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:ml-auto" data-testid="topic-controls">
           <button
             onClick={onToggleReceipts}
             aria-pressed={receiptsOpen}
@@ -312,7 +315,9 @@ export function TopicDeliveries({
  *  团队数据——切换即全量 PATCH mounts 并回拉；失败不留在任何本地乐观状态。
  *  授予与撤销对成员在本话题已有的会话立即生效（runtime 同步收紧）。
  *  可访问性：开关 36px 目标 + 可见焦点 + aria-label 带目录与成员名；窄屏表格在
- *  面板内横向滚动（不撑破文档），整行文字换行不截断。 */
+ *  面板内横向滚动（不撑破文档），整行文字换行不截断。保存期间用 aria-disabled
+ *  而不是 disabled：按钮一旦 disabled，浏览器会把焦点丢回 body，键盘用户授权后
+ *  得从头 Tab 才能再撤销（toggle() 在 busy 时本就直接返回）。 */
 export function TopicMounts({
   team,
   topic,
@@ -422,12 +427,12 @@ export function TopicMounts({
                             aria-checked={on}
                             aria-label={label}
                             title={label}
-                            disabled={busy}
+                            aria-disabled={busy}
                             onClick={() => void toggle(f.id, m.instance_id)}
                             data-testid="topic-mount-switch"
                             data-folder={f.id}
                             data-instance={m.instance_id}
-                            className={`flex min-h-9 min-w-11 items-center justify-center rounded-md border px-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet disabled:opacity-50 ${
+                            className={`flex min-h-9 min-w-11 items-center justify-center rounded-md border px-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet aria-disabled:opacity-50 ${
                               on
                                 ? "border-violet/60 bg-violet/10 text-violet"
                                 : "border-line text-faint hover:border-violet/50 hover:text-violet"

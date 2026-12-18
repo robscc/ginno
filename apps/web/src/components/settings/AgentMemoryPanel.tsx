@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import { Plus, Share2, Trash2, Upload } from "lucide-react";
+import { getMemory } from "@/lib/api/knowledge";
 import {
   acceptAgentDraft, buildAgentDraft, createAgentMemory, deleteAgentMemory, getAgentWithPolicy,
   importAgentMemory, listAgentDrafts, listAgentMemories, normalizePolicy, policyWarnings,
@@ -28,7 +29,7 @@ type DraftCall = { draft?: AgentDraft; draft_exists?: boolean; pool_entries?: nu
 
 const STR = {
   zh: {
-    title: "记忆边界", entries: "私有记忆", review: "提炼待审",
+    title: "记忆边界", entries: "私有记忆", privateScope: "仅本智能体可读 · 不在全局 MEMORY.md 里", review: "提炼待审",
     read_private: "读取本人私有记忆", read_global: "读取全局共享记忆", capture: "自动采集对话",
     captureAuto: "采集回合，提炼后先审核（默认）", captureAutoSave: "采集回合，提炼成功后自动存入本人私有记忆（需写入去向为「本人记忆」；不发布、不共享）",
     captureReview: "不采集回合，仅显式要求记住时进候选", captureOff: "不采集",
@@ -46,9 +47,12 @@ const STR = {
     draftEmpty: "样本不足（至少 3 条）", draftEditText: "提炼后要记住的内容（样本原文只是参考，请改写成结论）", draftEditPlaceholder: "写下要长期保留的结论…", draftPending: "待审草稿", noDraft: "暂无待审草稿",
     source: "来源会话", rev: "版本", edit: "编辑", cancel: "取消", saveEntry: "保存条目", confirmDel: "删除这条记忆？删除后同 id 不会复活。",
     confirmShare: "把这条私有记忆复制到全局 MEMORY.md？公开后其他智能体可读。",
+    globalTitle: "全局共享副本", globalScope: "MEMORY.md · 所有智能体可读 · 与上面的私有条目是两份独立文件",
+    globalEmpty: "本智能体没有分享到全局的副本", globalFailed: "全局副本读取失败",
+    globalOriginAlive: "私有原件仍在上方", globalOriginDeleted: "私有原件已删除，只剩这份全局副本",
   },
   en: {
-    title: "Memory boundaries", entries: "Private memory", review: "Distillation review",
+    title: "Memory boundaries", entries: "Private memory", privateScope: "Only this agent can read these · not in the global MEMORY.md", review: "Distillation review",
     read_private: "Read this agent's private memory", read_global: "Read global shared memory", capture: "Capture turns",
     captureAuto: "Capture turns; distill → review first (default)", captureAutoSave: "Capture turns; auto-save distilled facts to own private memory (needs write target \"own memory\"; never published or shared)",
     captureReview: "No passive capture; only explicit save requests become candidates", captureOff: "Do not capture",
@@ -66,10 +70,35 @@ const STR = {
     draftEmpty: "Not enough samples (need 3)", draftEditText: "What to remember (the samples are reference only — rewrite as conclusions)", draftEditPlaceholder: "Write the conclusions to keep…", draftPending: "Pending draft", noDraft: "No pending draft",
     source: "Source session", rev: "rev", edit: "Edit", cancel: "Cancel", saveEntry: "Save entry", confirmDel: "Delete this memory? The same id cannot be revived.",
     confirmShare: "Copy this private entry into the global MEMORY.md? Other agents can read it once shared.",
+    globalTitle: "Global shared copies", globalScope: "MEMORY.md · readable by every agent · a separate file from the private entries above",
+    globalEmpty: "This agent has no copies in the global memory", globalFailed: "Failed to load global copies",
+    globalOriginAlive: "Private original is still listed above", globalOriginDeleted: "Private original was deleted; only this global copy remains",
   },
 } as const;
 
 type State = "loading" | "ready" | "failed";
+
+/** 全局 MEMORY.md 里由 ``share_to_global`` 写入的一段：标记行 + 正文，直到下一个标记行。 */
+export type SharedCopy = { agentId: string; entryId: string; revision: number; text: string };
+
+const SHARED_MARKER = /<!-- shared from agent:(\S+) entry:(\S+) rev:(\d+) -->/g;
+
+/** 从全局 MEMORY.md 原文里解析「本智能体分享出去的副本」。
+ *  只读既有 GET /api/memory 的 content，按 runtime 写入的标记行归属——不新增路由。 */
+export function parseSharedCopies(content: string, agentId: string): SharedCopy[] {
+  const out: SharedCopy[] = [];
+  const marks: { agent: string; entry: string; rev: number; start: number; end: number }[] = [];
+  for (const m of content.matchAll(SHARED_MARKER)) {
+    marks.push({ agent: m[1], entry: m[2], rev: Number(m[3]), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+  }
+  marks.forEach((mk, i) => {
+    if (mk.agent !== agentId) return;
+    const stop = i + 1 < marks.length ? marks[i + 1].start : content.length;
+    const text = content.slice(mk.end, stop).trim();
+    if (!out.some((c) => c.entryId === mk.entry)) out.push({ agentId: mk.agent, entryId: mk.entry, revision: mk.rev, text });
+  });
+  return out;
+}
 
 export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
   const zh = useLocale() !== "en";
@@ -77,6 +106,7 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
   const [state, setState] = useState<State>("loading");
   const [revision, setRevision] = useState(0);
   const [entries, setEntries] = useState<MemoryEntry[]>([]);
+  const [sharedCopies, setSharedCopies] = useState<SharedCopy[] | null>(null);
   const [poolEntries, setPoolEntries] = useState(0);
   const [policy, setPolicy] = useState<MemoryPolicy | null>(null);
   const [policyDirty, setPolicyDirty] = useState(false);
@@ -97,6 +127,10 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
         if (!live) return;
         setEntries(list.entries); setPoolEntries(list.pool_entries ?? 0); setRevision(list.revision);
         setDrafts(ds.drafts ?? []); setPolicy(normalizePolicy(agent.memory_policy)); setPolicyDirty(false); setState("ready");
+        // 全局副本与私有清单分开落地：全局读取失败只让副本区标「读取失败」。
+        getMemory()
+          .then((g) => { if (live) setSharedCopies(parseSharedCopies(typeof g.content === "string" ? g.content : "", agentId)); })
+          .catch(() => { if (live) setSharedCopies(null); });
       } catch { if (live) setState("failed"); }
     })();
     return () => { live = false; };
@@ -126,8 +160,18 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
     }
   };
 
+  // 全局副本与私有清单分开拉：全局读取失败不能拖垮私有清单（只是副本区标「读取失败」）。
+  const refreshShared = async () => {
+    try {
+      const g = await getMemory();
+      setSharedCopies(parseSharedCopies(typeof g.content === "string" ? g.content : "", agentId));
+    } catch {
+      setSharedCopies(null);
+    }
+  };
+
   const refreshList = async () => {
-    const [list, ds] = await Promise.all([listAgentMemories(agentId), listAgentDrafts(agentId)]);
+    const [list, ds] = await Promise.all([listAgentMemories(agentId), listAgentDrafts(agentId), refreshShared()]);
     setEntries(list.entries); setPoolEntries(list.pool_entries ?? 0); setRevision(list.revision); setDrafts(ds.drafts ?? []);
   };
 
@@ -193,8 +237,9 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
           <div className="rounded-xl border border-line bg-card p-4" data-testid="agent-memory-entries">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-semibold text-txt">{t.entries}</h3>
-              <span className={label}>{entries.length}</span>
+              <span data-testid="mem-entry-count" className={label}>{entries.length}</span>
             </div>
+            <p className={`${label} mt-0.5`} data-testid="mem-private-scope">{t.privateScope}</p>
             <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); const text = newText.trim(); if (!text) return;
               void run(async () => { await createAgentMemory(agentId, text); setNewText(""); await refreshList(); }); }}>
               <input data-testid="mem-new" aria-label={t.newText} className={input} value={newText} maxLength={4000} disabled={busy}
@@ -232,7 +277,7 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
                           ) : (
                             <>
                               <button type="button" className={btn} disabled={busy} onClick={() => { if (!window.confirm(t.confirmShare)) return;
-                                void run(async () => { await shareAgentMemory(agentId, en.id, en.revision); }, t.shared); }}><Share2 size={14} aria-hidden />{t.share}</button>
+                                void run(async () => { await shareAgentMemory(agentId, en.id, en.revision); await refreshShared(); }, t.shared); }}><Share2 size={14} aria-hidden />{t.share}</button>
                               <button type="button" className={btn} aria-pressed={en.pinned} disabled={busy}
                                 onClick={() => void run(async () => { await updateAgentMemory(agentId, en.id, { pinned: !en.pinned }, en.revision); await refreshList(); })}>{t.pinned}</button>
                             </>
@@ -244,6 +289,40 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
                     )}
                   </li>
                 ))}
+              </ul>
+            )}
+          </div>
+
+          {/* P06-02 分区：私有原件在上一张卡，这里是它们在全局 MEMORY.md 里的副本。
+              只读本页已有的全局记忆接口，按分享时写入的标记行归属到本智能体。 */}
+          <div className="rounded-xl border border-dashed border-line bg-card p-4" data-testid="agent-memory-global">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-semibold text-txt">{t.globalTitle}</h3>
+              <span data-testid="mem-global-count" className={label}>{sharedCopies ? sharedCopies.length : "…"}</span>
+            </div>
+            <p className={`${label} mt-0.5`} data-testid="mem-global-scope">{t.globalScope}</p>
+            {sharedCopies === null ? (
+              <p role="status" className={`${label} mt-3`} data-testid="mem-global-failed">{t.globalFailed}</p>
+            ) : sharedCopies.length === 0 ? (
+              <p className={`${label} mt-3`} data-testid="mem-global-empty">{t.globalEmpty}</p>
+            ) : (
+              <ul className="mt-3 divide-y divide-line" data-testid="mem-global-list">
+                {sharedCopies.map((c) => {
+                  const origin = entries.some((en) => en.id === c.entryId);
+                  return (
+                    <li key={c.entryId} data-testid="mem-global-copy" data-entry-id={c.entryId} data-origin={origin ? "alive" : "deleted"}
+                      className="py-2 text-sm text-txt">
+                      <p className="whitespace-pre-wrap break-words">{c.text}</p>
+                      <p className={`${label} mt-1`}>
+                        <span className="mr-2">{t.rev} {c.revision}</span>
+                        <span className="font-mono">{c.entryId}</span>
+                        <span className={`ml-2 ${origin ? "" : "text-amber-700 dark:text-amber-400"}`} data-testid="mem-global-origin">
+                          {origin ? t.globalOriginAlive : t.globalOriginDeleted}
+                        </span>
+                      </p>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
