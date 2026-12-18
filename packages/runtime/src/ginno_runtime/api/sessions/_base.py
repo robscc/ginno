@@ -129,8 +129,9 @@ def is_channel_session(session: dict | None) -> bool:
 
 
 def _first_agent_id() -> str | None:
-    lst = agents_reg.list_agents()
-    return lst[0].id if lst else None
+    """新会话未指明身份时的默认人：settings.agents.default → 可用列表首位
+    （P04-02 排序与默认解耦；归档角色不会被选中）。"""
+    return agents_reg.default_agent_id()
 
 
 def _ensure_session(session_id: str) -> dict[str, Any] | None:

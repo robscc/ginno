@@ -53,9 +53,14 @@ def test_create_and_get(isolated_home):
     assert registry.get_agent("qa").name == "QA Agent"
 
 
-def test_create_requires_id(isolated_home):
+def test_create_requires_valid_id(isolated_home):
+    # P04-01：空 id → 服务端生成；非法/保留 id 才拒绝。
     with pytest.raises(ValueError):
-        registry.create_agent({"id": "", "name": "no id"})
+        registry.create_agent({"id": "../etc", "name": "traversal"})
+    with pytest.raises(ValueError):
+        registry.create_agent({"id": "subagents", "name": "reserved"})
+    made = registry.create_agent({"id": "", "name": "auto id"})
+    assert made.id and registry.get_agent(made.id).name == "auto id"
 
 
 def test_create_duplicate_raises(isolated_home):

@@ -27,7 +27,7 @@ from .. import providers as prov_mod
 from .. import server_shared as shared
 from .. import settings_store
 from ..api import env_settings as env_settings_api
-from ..agents.registry import AgentModelBindingError
+from ..agents.registry import AgentArchivedError, AgentModelBindingError, AgentRevisionConflict
 from ..lang import t
 from ..mcp.registry import MCPRegistry
 from ..model_history import model_endpoint
@@ -1101,21 +1101,37 @@ def provider_search_probe(provider_id: str) -> dict:
 # ---- agents ----
 
 
+def _agent_err(status: int, code: str, message: str, **extra) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"ok": False, "code": code, "error": message, **extra})
+
+
+def _agent_row(a) -> dict:
+    """配置 + 目录派生字段（is_default：P04-02 默认与排序解耦）。"""
+    from .agents_admin import _serialize
+
+    return _serialize(a)
+
+
 @router.get("/api/agents")
-async def list_agents_endpoint() -> list[dict]:
-    return [a.to_dict() for a in agents_reg.list_agents()]
+async def list_agents_endpoint(include_archived: bool = False) -> list[dict]:
+    """可用智能体；``?include_archived=1`` 含归档（目录「显示已归档」）。
+    每行附 ``is_default`` / ``archived``。"""
+    return [_agent_row(a) for a in agents_reg.list_agents(include_archived=include_archived)]
 
 
 @router.get("/api/agents/{agent_id}")
 async def get_agent_endpoint(agent_id: str) -> dict:
     """Read one agent. Unknown id → 404 JSON (the GET used to fall through to
-    the SPA catch-all and answer 200 HTML)."""
-    agent = agents_reg.get_agent(agent_id)
+    the SPA catch-all and answer 200 HTML). 归档角色仍可读（只读详情）。"""
+    try:
+        agent = agents_reg.get_agent(agent_id)
+    except ValueError:
+        agent = None
     if agent is None:
         raise HTTPException(
-            status_code=404, detail={"ok": False, "error": "unknown agent"}
+            status_code=404, detail={"ok": False, "code": "AGENT_NOT_FOUND", "error": "unknown agent"}
         )
-    return agent.to_dict()
+    return _agent_row(agent)
 
 
 @router.get("/api/subagent_types")
@@ -1170,27 +1186,54 @@ async def update_subagent_type_endpoint(name: str, data: dict) -> dict:
 
 @router.post("/api/agents")
 async def create_agent_endpoint(data: dict) -> dict:
+    """新建（P04-01）：id 省略时服务端生成稳定 ID；ID 冲突 409（兼容老客户端
+    的 {ok:false} 仍保留在 body）。模板 / 复制走同一校验，复制见
+    POST /api/agents/{id}/clone。"""
     try:
         agent = agents_reg.create_agent(data).to_dict()
     except AgentModelBindingError as e:
         # decision Q3: hard constraint violations are a real 400
         raise HTTPException(status_code=400, detail=str(e))
     except ValueError as e:
-        return {"ok": False, "error": str(e)}
+        code = "AGENT_EXISTS" if "already exists" in str(e) else "AGENT_INVALID"
+        return _agent_err(409 if code == "AGENT_EXISTS" else 422, code, str(e))
     await _push_global_event("agents.changed", {})
-    return {"ok": True, "agent": agent}
+    return {"ok": True, "agent": _agent_row(agents_reg.get_agent(agent["id"]))}
 
 
 @router.put("/api/agents/{agent_id}")
 async def update_agent_endpoint(agent_id: str, data: dict) -> dict:
+    """保存（P04-01 / P04-06）。body 可带 ``expected_revision``：与磁盘不符
+    → 409 AGENT_REVISION_CONFLICT（附 current 配置，前端展示新旧差异）；
+    归档角色 → 409 AGENT_ARCHIVED。未传的字段保持原值（老客户端全量 PUT
+    兼容）。成功响应附 revision、saved_at 与受影响会话数。"""
+    from ..agents.impact import _sessions
+
+    expected = data.get("expected_revision")
     try:
-        agent = agents_reg.update_agent(agent_id, data).to_dict()
+        agent = agents_reg.update_agent(agent_id, data)
+    except AgentRevisionConflict as e:
+        return _agent_err(
+            409, "AGENT_REVISION_CONFLICT", str(e),
+            current_revision=e.current, current=_agent_row(agents_reg.get_agent(agent_id)),
+        )
+    except AgentArchivedError:
+        return _agent_err(409, "AGENT_ARCHIVED", f"agent {agent_id} is archived")
     except AgentModelBindingError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     await _push_global_event("agents.changed", {})
-    return {"ok": True, "agent": agent}
+    import time as _time
+
+    return {
+        "ok": True,
+        "agent": _agent_row(agent),
+        "revision": agent.revision,
+        "expected_revision": expected,
+        "saved_at": _time.time(),
+        "affected_sessions": len(_sessions(agent_id)),
+    }
 
 
 @router.delete("/api/agents/{agent_id}")
@@ -1209,6 +1252,7 @@ async def reorder_agents_endpoint(data: dict) -> dict:
     order = data.get("order")
     if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
         return {"ok": False, "error": "order must be a list of agent ids"}
+    # 排序与默认解耦（P04-02）：重排不改默认人；含归档 id 的全集校验用可用集合。
     # 必须恰好覆盖当前 agent 集合（无缺、无重、无幽灵）——防并发增删
     # 期间的漂移顺序写进 settings
     current = {a.id for a in agents_reg.list_agents()}
