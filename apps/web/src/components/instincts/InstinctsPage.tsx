@@ -203,15 +203,15 @@ export function InstinctsPage({
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <header className="mb-4 flex items-center gap-2">
+      <header className="mb-4 flex flex-wrap items-center gap-2">
         <Sparkles className="h-4 w-4 text-violet" aria-hidden />
-        <h1 className="text-base font-semibold">
+        <h1 className="text-[1rem] font-semibold">
           {t("title")}{" "}
           <span className="ml-1 rounded bg-violet/15 px-1 py-px align-middle text-[10px] font-medium text-violet">
             {t("betaBadge")}
           </span>
         </h1>
-        <p className="ml-2 min-w-0 flex-1 truncate text-xs text-faint" data-testid="instincts-owner">
+        <p className="ml-2 min-w-[10rem] flex-1 truncate text-xs text-faint" data-testid="instincts-owner">
           {t("ownerLabel", { id: agentId })}
         </p>
         {onSwitchAgent && (

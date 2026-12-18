@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import re
 from pathlib import Path
 
@@ -548,7 +549,18 @@ def _st_disabled(env, page):
 def _st_stale(env, page):
     reset_agents(env)
     _install(env, "K", K_BODY)
+    # 前置同功能用例：项目甲有同名 K、绑定项目版本，然后卸载甲目录。矩阵格子不能依赖
+    # 别的用例留下的目录状态（test_p05_03 结尾会重新挂载 K）：这里显式「挂载 → 卸载」。
+    pdir = env.home / "projects" / "a13" / "skills" / "K"
+    if pdir.exists():
+        shutil.rmtree(pdir)
+    pdir.mkdir(parents=True)
+    (pdir / "SKILL.md").write_text("---\nname: K\ndescription: project K\ntrigger: both\n---\nPROJECT-K-BODY\n", encoding="utf-8")
     _policy(env, "dev", {"mode": "selected", "refs": [{"scope": "project", "source_id": "a13", "name": "K"}], "deny": []})
+    assert env.api("GET", "/api/agents/dev/skills")["stale_refs"] == []
+    (pdir / "SKILL.md").unlink()
+    pdir.rmdir()
+    assert [s["name"] for s in env.api("GET", "/api/agents/dev/skills")["stale_refs"]] == ["K"]
     _open_skills_tab(env, page)
     page.get_by_test_id("agent-skills-stale-K").wait_for(state="visible", timeout=10_000)
     return "P05-03", "stale-rebind", page.get_by_test_id("agent-skills-remove-ref-K")

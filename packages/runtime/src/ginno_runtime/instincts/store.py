@@ -132,16 +132,20 @@ def save_instinct(inst: Instinct) -> Instinct:
             inst.revision = inst.revision if inst.revision > 1 else new_revision()
         target_dir = instincts_dir_for(aid, inst.status)
         target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{inst.id}.yaml"
+        tmp = target.with_suffix(".yaml.tmp")
+        tmp.write_text(_dump(inst), encoding="utf-8")
+        # 先落新状态目录、再删旧目录：list_instincts / get_instincts 不持锁，软删
+        # （active → pruned）若先删后写，并发读者会看到条目瞬时「不存在」（2026-12-19
+        # P12-03 打包实测：UI 停用后轮询列表短暂为空）。两份并存的一瞬按 _STATUS_DIRS
+        # 顺序取到旧状态，仍优于凭空消失。
+        tmp.replace(target)
         for st in _STATUS_DIRS:
             if st == inst.status:
                 continue
             old_file = instincts_dir_for(aid, st) / f"{inst.id}.yaml"
             if old_file.exists():
                 old_file.unlink()
-        target = target_dir / f"{inst.id}.yaml"
-        tmp = target.with_suffix(".yaml.tmp")
-        tmp.write_text(_dump(inst), encoding="utf-8")
-        tmp.replace(target)
     return inst
 
 

@@ -134,7 +134,7 @@ export function AgentIdentityTab({
             ))}
           </select>
           {draft.provider && !g.providers[draft.provider]?.enabled && draft.provider in g.providers && (
-            <div className="mt-0.5 text-[11px] text-amber-600">
+            <div className="mt-0.5 text-[11px] text-amber-700">
               {t("providerWarn", { provider: draft.provider, default: g.defaultProvider || "custom" })}
             </div>
           )}

@@ -21,7 +21,7 @@ import { InstinctsPage } from "@/components/instincts/InstinctsPage";
  *  团队成员让人选，选谁就进谁的个人管理页；团队没有成员 → 提示先添加成员。 */
 export default function InstinctsRoutePage() {
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" data-instincts-page>
       <Suspense fallback={null}>
         <InstinctsRoute />
       </Suspense>

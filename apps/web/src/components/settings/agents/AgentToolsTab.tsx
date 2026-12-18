@@ -34,7 +34,7 @@ export function groupDot(conns: ConnectorInfo[]): { cls: string; titleKey: DotKe
   if (conns.some((c) => c.status === "error")) return { cls: "bg-red-500", titleKey: "error" };
   const live = conns.some((c) => c.status === "disconnected" && !(c.extra || {}).idle);
   if (live) return { cls: "bg-yellow-500", titleKey: "disconnected" };
-  return { cls: "bg-neutral-400 dark:bg-neutral-500", titleKey: "notConnected" };
+  return { cls: "bg-neutral-400 night:bg-neutral-500", titleKey: "notConnected" };
 }
 
 export function AgentToolsTab({

@@ -377,6 +377,19 @@ export function AgentsSettings() {
           />
         </aside>
         <section className={`min-h-0 min-w-0 flex-1 rounded-xl border border-line bg-card ${narrowDetail ? "flex flex-col" : "hidden md:flex md:flex-col"}`} aria-label={current?.name ?? ""}>
+          {/* 窄屏「← 目录」放在详情文档流顶部（不悬浮、不压保存条 / 最后一项）；键盘可达。 */}
+          {narrowDetail && (
+            <div className="border-b border-line px-5 py-2 md:hidden">
+              <button
+                type="button"
+                onClick={() => setNarrowDetail(false)}
+                data-agent-back-to-directory
+                className="min-h-11 rounded-lg border border-line bg-card px-3 text-sm text-txt hover:border-violet/30"
+              >
+                ← {td("directoryLabel")}
+              </button>
+            </div>
+          )}
           {current && draft ? (
             <AgentDetail
               agent={current}
@@ -415,15 +428,6 @@ export function AgentsSettings() {
             </div>
           )}
         </section>
-        {narrowDetail && (
-          <button
-            type="button"
-            onClick={() => setNarrowDetail(false)}
-            className="md:hidden fixed bottom-4 left-4 min-h-11 rounded-lg border border-line bg-card px-3 text-xs text-txt shadow"
-          >
-            ← {td("directoryLabel")}
-          </button>
-        )}
       </div>
 
       {dialog === "new" && (

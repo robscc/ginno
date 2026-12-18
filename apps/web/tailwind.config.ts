@@ -2,6 +2,10 @@ import type { Config } from "tailwindcss";
 
 const config: Config = {
   content: ["./src/**/*.{ts,tsx}"],
+  // 应用主题由 html.light 类切换（localStorage，不看 prefers-color-scheme）。`dark:` 变体
+  // 跟系统外观走：系统浅色 + 应用暗色主题时落空（暗底上 red-600 3.8:1、amber-800 2.6:1，
+  // 2026-12-19 P05 显示矩阵实测）。`night:` = 应用暗色主题（html 无 .light），与
+  // globals.css 的 html.light 规则同口径。
   theme: {
     extend: {
       colors: {
@@ -45,7 +49,15 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    // 应用主题由 html.light 类切换（localStorage，不看 prefers-color-scheme）。`dark:` 变体
+    // 跟系统外观走：系统浅色 + 应用暗色主题时落空（暗底上 red-600 3.8:1、amber-800 2.6:1，
+    // 2026-12-19 P05 显示矩阵实测）。`night:` = 应用暗色主题（html 无 .light），与
+    // globals.css 的 html.light 规则同口径。
+    ({ addVariant }) => {
+      addVariant("night", "&:where(html:not(.light) *)");
+    },
+  ],
 };
 
 export default config;

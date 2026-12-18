@@ -221,3 +221,34 @@ def test_archived_agent_analyze_is_rejected_like_other_writes(env):
     r = c.post("/api/agents/dev/instincts", json={"id": "x", "trigger": "t", "behavior": "b", "scope": "global"})
     assert r.status_code == 409
     assert c.get("/api/agents/dev/instincts").status_code == 200  # 只读仍可用
+
+
+# ── 状态迁移的写入顺序（P12-03 打包回归）─────────────────────────────────
+
+
+def test_save_instinct_writes_new_status_dir_before_removing_old(env, monkeypatch):
+    """软删 active → pruned：新目录的文件必须先落盘，再删旧目录的文件。
+
+    list_instincts / get_instincts 不持锁；先删后写会让并发读者在两步之间看到条目
+    「不存在」（打包 P12-03 实测：UI 停用后列表轮询瞬时为空 → IndexError）。"""
+    from ginno_runtime.instincts import store
+
+    _manual()
+    inst = get_instinct("dev", "ia")
+    inst.status = "pruned"
+    active_file = store.instincts_dir_for("dev", "active") / "ia.yaml"
+    pruned_file = store.instincts_dir_for("dev", "pruned") / "ia.yaml"
+    seen: dict[str, bool] = {}
+    real_dump = store._dump
+
+    def spy(inst_):
+        # 写新文件的瞬间：旧文件必须仍在（不能先删）
+        seen["old_still_present_when_writing_new"] = active_file.exists()
+        seen["new_listed_alongside_old"] = any(i.id == "ia" for i in store.list_instincts("dev"))
+        return real_dump(inst_)
+
+    monkeypatch.setattr(store, "_dump", spy)
+    save_instinct(inst)
+    assert seen == {"old_still_present_when_writing_new": True, "new_listed_alongside_old": True}
+    assert not active_file.exists() and pruned_file.exists()
+    assert [i.status for i in store.list_instincts("dev")] == ["pruned"]

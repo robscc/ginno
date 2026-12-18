@@ -349,8 +349,11 @@ def test_p14_05_tool_and_skill_cap_intersection(a13):
     env = a13
     reset_agents(env)
     env.api("POST", "/api/skills", {"name": "K", "body": "---\nname: K\ndescription: skill K\ntrigger: both\n---\nK-BODY-SECRET\n"})
-    # 父：只允许读（含 use_skill 做对照）且关闭 K；子类型允许读写
-    assert env.api("PUT", "/api/agents/dev", {"tools_allow": ["read_file", "grep_files", "use_skill", "list_skills"]})["ok"]
+    # 父：只允许读（含 use_skill 做对照）且关闭 K；子类型允许读写。
+    # spawn_subagent 不在权限豁免集（worker_bus/tools.py：用户显式配置 tools_allow 即按表裁剪），
+    # 父要能派子任务必须显式列入——这是前置，不是被测的交集规则。
+    PARENT_TOOLS = ["read_file", "grep_files", "use_skill", "list_skills", "spawn_subagent"]
+    assert env.api("PUT", "/api/agents/dev", {"tools_allow": PARENT_TOOLS})["ok"]
     r = env.api("PUT", "/api/agents/dev/skills", {"policy": {"mode": "inherit", "refs": [], "deny": ["K"]}})
     assert r["ok"] and "K" not in r["view"]["loaded"]["visible"]
     _set_type(env, "researcher", model="M2", tools_allow=["read_file", "grep_files", "write_file", "use_skill"])
@@ -378,7 +381,7 @@ def test_p14_05_tool_and_skill_cap_intersection(a13):
         wait_until(lambda: len(child2) >= 1 and (not child2[-1]["body"].get("tools") or len(_chat(env)) >= 3), timeout=60, what="子任务结束")
         tools2 = {t["function"]["name"] for t in child2[0]["body"].get("tools", [])}
         assert not (tools2 & {"read_file", "grep_files", "write_file", "use_skill", "bash"}), tools2
-        assert env.api("GET", "/api/agents/dev")["tools_allow"] == ["read_file", "grep_files", "use_skill", "list_skills"]
+        assert env.api("GET", "/api/agents/dev")["tools_allow"] == PARENT_TOOLS
         # 显示：未设限制 vs 无可用工具 可区分
         pv = _preview(env, "dev")
         assert pv["researcher"]["tools_allow"] == ["write_file"]
@@ -780,7 +783,8 @@ def _st_impact(env, page):
     edit = page.get_by_role("button", name=any_lang("subagents.globalEdit")).first
     edit.scroll_into_view_if_needed()
     edit.click()
-    page.get_by_text(re.compile(r"^Impact: researcher|^影响")).wait_for(timeout=10_000)
+    # 弹窗标题「Impact: <类型名>」；.first 打开的是类型表第一项（explore），不写死 researcher
+    page.get_by_text(re.compile(r"^(Impact: \S+|影响范围：\S+)")).wait_for(timeout=10_000)
     return "P14-06", "global-impact", page.get_by_role("button", name=any_lang("subagents.cancelGlobal"))
 
 

@@ -1065,7 +1065,7 @@ body.ginno-card-dragging * {
 }
 
 /* ---- 设置 · 智能体目录作用域样式（显示验收 D10–12，2026-12-19） ----
-   只作用于 [data-agents-dir]（AgentsSettings 根节点，弹窗是其 DOM 后代），
+   只作用于 [data-agents-dir] 与 [data-instincts-page]，
    不改全局 token：
    * --faint：全局暗档 #62626e / 亮档 #82828e 在卡片上只有 3.0:1 / 3.8:1，
      这里提到 4.5:1 以上（暗 5.1 / 亮 5.3，压在 10% 品牌紫淡底上仍 ≥4.7，比 --muted 淡一档）；
@@ -1076,41 +1076,51 @@ body.ginno-card-dragging * {
      统一 red-600；
    * 「write」权限标签：原 dark:text-amber-400 走 prefers-color-scheme
      （本应用主题是 html.light 类），暗色主题下实际落到 amber-700 → 3.6:1。 */
-[data-agents-dir] {
+:is([data-agents-dir], [data-instincts-page]) {
   --faint: 138 138 150;
   --ag-brand-fg: #a78bfa;
   --ag-brand-bg: #7c3aed;
 }
-html.light [data-agents-dir] {
+html.light :is([data-agents-dir], [data-instincts-page]) {
   --faint: 106 106 118;
   --ag-brand-fg: #6d28d9;
 }
-[data-agents-dir] .text-violet,
-[data-agents-dir] .hover\:text-violet:hover {
+:is([data-agents-dir], [data-instincts-page]) .text-violet,
+:is([data-agents-dir], [data-instincts-page]) .hover\:text-violet:hover {
   color: var(--ag-brand-fg);
 }
-[data-agents-dir] .bg-violet {
+:is([data-agents-dir], [data-instincts-page]) .bg-violet {
   background-color: var(--ag-brand-bg);
 }
-[data-agents-dir] .text-red {
+:is([data-agents-dir], [data-instincts-page]) .text-red {
   color: #f87171;
 }
-[data-agents-dir] .bg-red {
+:is([data-agents-dir], [data-instincts-page]) .bg-red {
   background-color: #dc2626;
 }
-[data-agents-dir] .text-amber-700 {
+:is([data-agents-dir], [data-instincts-page]) .text-amber-700 {
   color: #fbbf24;
 }
-html.light [data-agents-dir] .text-red {
+html.light :is([data-agents-dir], [data-instincts-page]) .text-red {
   color: #dc2626;
 }
-html.light [data-agents-dir] .text-amber-700 {
+html.light :is([data-agents-dir], [data-instincts-page]) .text-amber-700 {
   color: #92400e;
+}
+:is([data-agents-dir], [data-instincts-page]) .text-green {
+  color: #4ade80;
+}
+html.light :is([data-agents-dir], [data-instincts-page]) .text-green {
+  color: #166534;
+}
+/* 底色徽标（bg-line）上的 text-faint：faint 压在同色系底上只剩 2.5 / 2.9:1，换 muted（≥4.9） */
+:is([data-agents-dir], [data-instincts-page]) .bg-line.text-faint {
+  color: rgb(var(--muted));
 }
 
 /* 表单控件键盘焦点：.field 全局只换边框色且 outline-none；本目录其余控件
    （页签 / 行 / 按钮）都是 2px 品牌紫 focus 环，select / input 与之对齐。 */
-[data-agents-dir] .field:focus-visible {
+:is([data-agents-dir], [data-instincts-page]) .field:focus-visible {
   outline: none;
   border-color: var(--ag-brand-fg);
   box-shadow: 0 0 0 2px rgb(var(--accent) / 0.45);

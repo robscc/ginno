@@ -1108,14 +1108,22 @@ def audit_summary(env: A13Env, *case_ids: str) -> dict:
                            "contrast_dedup": list(v["contrast_dedup"].values())} for k, v in by_case.items()}}
     summary = EVIDENCE_ROOT / env.build[:7] / "summary.json"
     summary.parent.mkdir(parents=True, exist_ok=True)
-    prev = {}
-    if summary.exists():
+    # 多个模块文件并行（各自一个进程）时对 summary.json 做「读-合并-写」：flock 串行化，
+    # 避免后写者覆盖先写者的用例段。断言本身只读本进程的 env.audit_reports（见上）。
+    import fcntl
+
+    with summary.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
         try:
-            prev = json.loads(summary.read_text(encoding="utf-8"))
+            prev = json.loads(fh.read() or "{}")
         except ValueError:
             prev = {}
-    merged = {**(prev.get("by_case") or {}), **out["by_case"]}  # 四个文件各写自己的用例段
-    summary.write_text(json.dumps({"build": env.build, "by_case": merged}, ensure_ascii=False, indent=1), encoding="utf-8")
+        merged = {**(prev.get("by_case") or {}), **out["by_case"]}  # 四个文件各写自己的用例段
+        fh.seek(0)
+        fh.truncate()
+        fh.write(json.dumps({"build": env.build, "by_case": merged}, ensure_ascii=False, indent=1))
+        fh.flush()
     return out
 
 
@@ -1226,7 +1234,8 @@ def _st_draft_preview(env, page):
 def _st_archive_default_dialog(env, page):
     reset_agents(env)
     open_agents(page, env, agent="dev")
-    page.get_by_role("button", name=any_lang("archive"), exact=False).first.click()
+    # 详情头的「归档 <角色名>」(aria-label)：精确到 ^Archive\s，不匹配侧栏「Archive older sessions」
+    page.locator("[data-agent-detail]").get_by_role("button", name=re.compile(r"^(" + "|".join(re.escape(n) for n in tr("archive")) + r")\s")).click()
     page.wait_for_selector("[data-archive-replacement]", timeout=10_000)
     return "P04-05", "archive-default-dialog", page.locator("[data-archive-replacement]")
 

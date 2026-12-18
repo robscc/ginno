@@ -327,7 +327,9 @@ def test_p12_03_manual_edit_disable_restore_delete(a13):
         page.locator(".fixed.inset-0").first.click(position={"x": 5, "y": 5})  # 点遮罩关闭，不改规则
         disable = page.get_by_test_id("instincts-rule-disable")
         disable.click()
-        wait_until(lambda: env.api("GET", "/api/agents/dev/instincts")[0]["status"] == "pruned", timeout=10, what="UI 停用")
+        # 软删是「active/ 删 → pruned/ 写」两步：并行负载下轮询可能落在中间态（列表瞬时为空），
+        # 谓词按「恰好一条且为 pruned」判定，不用 [0] 直接索引。
+        wait_until(lambda: [r["status"] for r in env.api("GET", "/api/agents/dev/instincts")] == ["pruned"], timeout=10, what="UI 停用")
         # 停用可辨：规则仍留在列表里，带「已停用」状态；恢复按钮就在同一张卡上
         page.wait_for_function("() => /Disabled|已停用/.test(document.body.innerText)", timeout=10_000)
         assert "NEW-ACTION" in page.locator("body").inner_text()
@@ -335,7 +337,7 @@ def test_p12_03_manual_edit_disable_restore_delete(a13):
         restore.wait_for(state="visible", timeout=10_000)
         assert disable.count() == 0
         restore.click()
-        wait_until(lambda: env.api("GET", "/api/agents/dev/instincts")[0]["status"] == "active", timeout=10, what="UI 恢复")
+        wait_until(lambda: [r["status"] for r in env.api("GET", "/api/agents/dev/instincts")] == ["active"], timeout=10, what="UI 恢复")
         page.get_by_test_id("instincts-rule-disable").wait_for(state="visible", timeout=10_000)
         assert page.get_by_test_id("instincts-rule-manual").count() >= 1  # 恢复后仍无分数
     finally:

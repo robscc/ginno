@@ -171,8 +171,7 @@ export function AgentDetail({
         </div>
       </header>
 
-      {/* 窄屏底部留出 4.5rem：左下角固定的「← 目录」悬浮按钮（bottom-4）不压住最后一项（技能页 390 宽实测遮挡） */}
-      <div className="min-h-0 flex-1 px-5 pb-[4.5rem] pt-4 md:py-4" id={`${uid}-panel-${tab}`} role="tabpanel" aria-labelledby={`${uid}-tab-${tab}`}>
+      <div className="min-h-0 flex-1 px-5 py-4" id={`${uid}-panel-${tab}`} role="tabpanel" aria-labelledby={`${uid}-tab-${tab}`}>
         {archived && <p className="mb-3 text-xs text-muted" role="status">{t("readOnly")}</p>}
         {tab === "overview" && <AgentOverviewTab agent={agent} onTab={onTab} onOpenHome={onOpenHome} onOpenSession={onOpenSession} />}
         {tab === "identity" && <AgentIdentityTab agent={agent} draft={identity} readOnly={archived} onChange={onIdentity} />}
@@ -203,9 +202,7 @@ export function AgentDetail({
       </div>
 
       {editable && (dirty || busy || feedback) && (
-        <footer className="sticky bottom-0 z-10 flex min-h-14 items-center gap-3 border-t border-line bg-card px-5 pb-[4.5rem] pt-2 md:py-2" role="region" aria-label="save">
-          {/* 窄屏（<md）时「← 目录」悬浮按钮固定在左下角（bottom-4，高 44px）：保存条底部
-              留出 4.5rem，悬浮按钮落在留白里，不压在「放弃 / 保存」上（390@200% 实测重叠 2 处）。 */}
+        <footer className="sticky bottom-0 z-10 flex min-h-14 items-center gap-3 border-t border-line bg-card px-5 py-2" role="region" aria-label="save">
           {/* P10-02：错误优先于「未保存」——离线保存失败时草稿仍是脏的，错误不能被
               dirty 文案盖掉（否则用户分不清失败与未保存，更不能显示成功）。 */}
           <span

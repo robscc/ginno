@@ -48,7 +48,7 @@ export function AgentPicker({
       role="region"
       aria-label={t(teamMode ? "pick.teamTitle" : "pick.title")}
     >
-      <h2 className="mb-4 flex items-center gap-2 text-base font-semibold">
+      <h2 className="mb-4 flex items-center gap-2 text-[1rem] font-semibold">
         <UserRound className="h-4 w-4 text-violet" aria-hidden />
         {t(teamMode ? "pick.teamTitle" : "pick.title")}
       </h2>
