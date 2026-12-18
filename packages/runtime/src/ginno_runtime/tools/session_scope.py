@@ -116,7 +116,11 @@ class SessionScope:
             state = (self._bound_mounts, self._bound_roots, [])
         else:
             live = {str(mp): acc for mp, acc in resolve_mounts(latest[1] if latest else [])}
-            mounts = [(mp, live[str(mp)]) for mp, _ in self._bound_mounts if str(mp) in live]
+            # 旧回合只收紧权限。新增的写权限留给按新授权构建的工具。
+            mounts = [
+                (mp, "rw" if original == live[str(mp)] == "rw" else "ro")
+                for mp, original in self._bound_mounts if str(mp) in live
+            ]
             live_set = set(live)
             revoked = [_realpath_str(mp) for mp in self._bound_roots if str(mp) not in live_set]
             state = (mounts, [mp for mp, _ in mounts], revoked)

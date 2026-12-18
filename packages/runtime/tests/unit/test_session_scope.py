@@ -172,3 +172,15 @@ def test_bg_run_refuses_revoked_cwd(isolated_home):
     record_session_auth(sid, [_dir(b)], None)
     assert str(bg["bg_run"].func(command="true", name="t", cwd=str(a))).startswith("[error]")
     assert str(bg["bg_run"].func(command=f"cat {a / 'note.txt'}")).startswith("[error]")
+
+
+def test_existing_ro_tools_do_not_gain_write_after_upgrade(isolated_home):
+    ws, a, _, _ = _setup(isolated_home)
+    sid = _sid()
+    old = _tools(sid, ws, [_dir(a, "ro")])
+    path = a / "upgrade.txt"
+    record_session_auth(sid, [_dir(a, "rw")], None)
+    assert _call(old["write_file"], path=str(path), content="old").startswith("[error]")
+    assert not path.exists()
+    fresh = _tools(sid, ws, [_dir(a, "rw")])
+    assert _call(fresh["write_file"], path=str(path), content="new").startswith("wrote")
