@@ -5,14 +5,18 @@
 * 四类来源按真实来源固化（成员+团队 / 团队·未指定 / 系统 / 未知），系统与
   历史缺失绝不误标为当前默认人；
 * 身份在创建点从可信 ``origin_session`` 固化，改名后仍指向同 ID，快照不动；
-* 旧记录仅在来源唯一时批量补全并持久化，重启后标签保留；
+* 旧记录补全只认结构性证据（团队名册）：个人会话（含曾换绑）与无来源一律
+  unknown，不猜当前人/默认人/system；补全只合并 origin 字段、不覆盖可信身份、
+  不踩并发写入；详情先于列表访问也一致；重启后标签保留；
 * 显示侧同名附短 ID、角色/团队失效回退快照；
-* ``check_session_control`` / 任务归属不变（公共查看不扩大控制）。
+* ``check_session_control`` / 任务归属不变：受限会话经 bg_* 工具层停止/删除零成功、
+  快照日志被拒，任务照常运行；本机用户 REST 权限不变（公共查看不扩大控制）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +33,7 @@ from ginno_runtime.teams import store as team_store
 pytestmark = pytest.mark.unit
 
 _NOW = time.time()
+_WS = Path("/tmp")
 
 
 @pytest.fixture(autouse=True)
@@ -167,39 +172,173 @@ def test_external_and_shell_handoff_are_stamped():
 # --------------------------------------------------------------------------- #
 
 def _legacy_index() -> None:
+    """升级前写的记录：只有 origin_session，没有任何 origin_* 字段。"""
     idx = {
+        # 个人会话：现在绑定 devo
         "t_old1": {"id": "t_old1", "status": "finished", "exit_code": 0, "started_at": _NOW - 50,
                    "ended_at": _NOW - 40, "origin_session": "s-devo"},
+        # 曾换绑的个人会话：先绑 devo，后来改成 reso（旧任务是谁发起的无从得知）
+        "t_oldr": {"id": "t_oldr", "status": "finished", "exit_code": 0, "started_at": _NOW - 45,
+                   "ended_at": _NOW - 41, "origin_session": "s-rebound"},
         "t_old2": {"id": "t_old2", "status": "finished", "exit_code": 0, "started_at": _NOW - 30,
                    "ended_at": _NOW - 20, "origin_session": "s-deleted"},
+        # 没有来源会话
         "t_old3": {"id": "t_old3", "status": "finished", "exit_code": 0, "started_at": _NOW - 10,
                    "ended_at": _NOW - 5},
+        # 团队主会话 / 成员实例会话
+        "t_old4": {"id": "t_old4", "status": "finished", "exit_code": 0, "started_at": _NOW - 9,
+                   "ended_at": _NOW - 5, "origin_session": "s-main"},
+        "t_old5": {"id": "t_old5", "status": "finished", "exit_code": 0, "started_at": _NOW - 8,
+                   "ended_at": _NOW - 5, "origin_session": "s-member"},
     }
     task_store.write_index(idx)
     for tid, rec in idx.items():
         task_store.write_meta(tid, rec)
 
 
-def test_backfill_only_when_source_unique_then_persists(monkeypatch):
+def test_legacy_backfill_keeps_unknown_without_creation_time_evidence(monkeypatch):
+    """旧记录没有创建时的身份证据：个人会话（含曾换绑）与无来源一律 unknown。"""
     _agent("devo", "开发助手")
+    _agent("reso", "研究员")
     _session("s-devo", agent_id="devo")
+    _session("s-rebound", agent_id="devo")
+    _team("研发群", "s-main", [("reso", "s-member", "研究員一号")])
     _legacy_index()
+    # 「曾换绑」：任务写盘之后会话才被改成 reso（ws/invoke 的 agent_override 路径）
+    session_meta._session_meta_patch("default", "s-rebound", {"agent_id": "reso"})
     reg = get_registry()
     items = {r["id"]: r for r in reg.list()}
-    assert items["t_old1"]["origin_kind"] == "agent" and items["t_old1"]["origin_agent_id"] == "devo"
-    assert items["t_old2"]["origin_kind"] == "unknown"  # 来源会话已删：保留未知
-    assert items["t_old3"]["origin_kind"] == "system"  # 从来没有会话：纯系统
-    # 持久化：index 与 meta 都带上，重启不重算
+
+    assert items["t_old1"] == {**items["t_old1"], **task_origin.unknown_origin()}
+    assert items["t_old1"]["origin_kind"] == "unknown" and items["t_old1"]["origin_agent_id"] is None
+    assert items["t_oldr"]["origin_kind"] == "unknown"  # 当前身份 reso 也不是发起人证据
+    assert items["t_oldr"]["origin_agent_id"] is None
+    assert items["t_old2"]["origin_kind"] == "unknown"  # 来源会话已删
+    assert items["t_old3"]["origin_kind"] == "unknown"  # 从来没有会话：不猜 system
+    assert items["t_old3"]["origin_kind"] != "system"
+    # 结构性归属可信：团队主会话 / 成员实例
+    assert items["t_old4"]["origin_kind"] == "team" and items["t_old4"]["origin_agent_id"] is None
+    assert items["t_old4"]["origin_team_name_snapshot"] == "研发群"
+    assert items["t_old5"]["origin_kind"] == "member" and items["t_old5"]["origin_agent_id"] == "reso"
+    assert items["t_old5"]["origin_agent_name_snapshot"] == "研究員一号"
+
+    # 持久化到 index：重启不重算，且没有任何一条被标成当前默认人 devo
     idx = task_store.read_index()
-    assert idx["t_old1"]["origin_agent_id"] == "devo"
-    assert idx["t_old2"]["origin_kind"] == "unknown"
-    assert idx["t_old3"]["origin_kind"] == "system"
+    assert idx["t_old1"]["origin_kind"] == idx["t_oldr"]["origin_kind"] == "unknown"
+    assert idx["t_old3"]["origin_kind"] == "unknown"
+    assert idx["t_old4"]["origin_kind"] == "team" and idx["t_old5"]["origin_kind"] == "member"
+    assert not any(r.get("origin_agent_id") == "devo" for r in idx.values())
 
     calls = []
-    monkeypatch.setattr(task_origin, "resolve_from_session",
-                        lambda *a, **k: calls.append(1) or task_origin.unknown_origin())
-    assert {r["id"]: r for r in reg.list()}["t_old1"]["origin_agent_id"] == "devo"
+    monkeypatch.setattr(task_origin.OriginCatalog, "resolve_legacy",
+                        lambda self, sid: calls.append(sid) or task_origin.unknown_origin())
+    again = {r["id"]: r for r in reg.list()}
     assert calls == []  # 已固化：不再解析
+    assert again["t_old5"]["origin_kind"] == "member"
+
+
+def test_legacy_backfill_persisted_only_on_index_not_meta():
+    """补全只写 index（活任务另同步内存 record）；不重写任务目录里的 meta.json 快照。"""
+    _legacy_index()
+    get_registry().list()
+    meta = json.loads(task_store.meta_path("t_old1").read_text(encoding="utf-8"))
+    assert "origin_kind" not in meta
+    assert task_store.read_index()["t_old1"]["origin_kind"] == "unknown"
+
+
+def test_detail_first_then_list_are_consistent():
+    """详情先于列表被访问：同一条旧记录两处 origin 字段逐键一致，且已落盘。"""
+    _agent("reso", "研究员")
+    _team("研发群", "s-main", [("reso", "s-member", "研究員一号")])
+    _legacy_index()
+    reg = get_registry()
+    keys = task_origin.ORIGIN_KEYS
+    for tid in ("t_old1", "t_old3", "t_old5"):
+        detail = reg.lookup(tid)  # 详情端点路径：index 回落 + 补全
+        listed = {r["id"]: r for r in reg.list()}[tid]
+        assert {k: detail.get(k) for k in keys} == {k: listed.get(k) for k in keys}
+        assert {k: task_store.read_index()[tid].get(k) for k in keys} == {k: detail.get(k) for k in keys}
+    assert reg.lookup("t_old5")["origin_kind"] == "member"
+    assert reg.lookup("t_nope404") is None and reg.try_get("t_nope404") is None
+    with pytest.raises(KeyError):
+        reg.get("t_nope404")
+    # 历史任务不在内存：get/try_get 语义不变（只认活任务），不因补全而「复活」
+    assert reg.try_get("t_old5") is None
+
+
+def test_backfill_never_overwrites_trusted_origin():
+    """后到的补全结果不得覆盖创建点固化（或先到补全）的可信身份。"""
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    _session("s-devo", agent_id="devo")
+    _session("s-reso", agent_id="reso")
+    reg = get_registry()
+    rec = _spawn("s-devo")
+    tid = rec["id"]
+    # 列表在 stamp 之前取得的过期副本：缺 origin_kind，却晚于 stamp 才回写
+    stale = {k: v for k, v in rec.items() if k not in task_origin.ORIGIN_KEYS}
+    assert "origin_kind" not in stale
+    reg._backfill_origin([stale])
+    assert stale["origin_kind"] == "agent" and stale["origin_agent_id"] == "devo", "副本应对齐到可信身份"
+    live = reg.try_get(tid)
+    assert live["origin_kind"] == "agent" and live["origin_agent_id"] == "devo"
+    assert task_store.read_index()[tid]["origin_agent_id"] == "devo"
+    reg.stop(tid)
+
+
+def test_backfill_merge_does_not_clobber_concurrent_index_writer(monkeypatch):
+    """解析在锁外：期间另一写入方落盘的字段（如终态 ended_at）不能被补全踩掉。"""
+    _team("研发群", "s-main", [("reso", "s-member", "研究員一号")])
+    idx = {"t_late": {"id": "t_late", "status": "running", "exit_code": None, "started_at": _NOW - 3,
+                      "ended_at": None, "origin_session": "s-member"}}
+    task_store.write_index(idx)
+    reg = get_registry()
+    real = task_origin.OriginCatalog.resolve_legacy
+    raced = False
+
+    def racing(self, sid):
+        nonlocal raced
+        if not raced:
+            raced = True
+            # 与 registry 终态写入同形：锁内读-改-写整行（此刻仍无 origin 字段）
+            with reg._lock:
+                records = store_read()
+                records["t_late"] = {**records["t_late"], "status": "finished",
+                                     "exit_code": 0, "ended_at": _NOW, "dur": "1s"}
+                task_store.write_index(records)
+        return real(self, sid)
+
+    def store_read():
+        return task_store.read_index()
+
+    monkeypatch.setattr(task_origin.OriginCatalog, "resolve_legacy", racing)
+    row = {r["id"]: r for r in reg.list()}["t_late"]
+    assert raced
+    assert row["origin_kind"] == "member" and row["origin_agent_id"] == "reso"
+    saved = task_store.read_index()["t_late"]
+    assert saved["status"] == "finished" and saved["exit_code"] == 0
+    assert saved["origin_kind"] == "member" and saved["origin_agent_id"] == "reso"
+    # 之后每次读取都以落盘行为准：补全结果与并发写入并存
+    assert reg.lookup("t_late") == saved
+
+
+def test_creation_stamp_uses_identity_at_creation_not_before():
+    """创建点 stamp 是可信的当下事实：换绑之后发起的任务记换绑后的智能体；
+    换绑之前已存在的旧记录保持 unknown（两者不互相污染）。"""
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    _session("s-swap", agent_id="devo")
+    legacy = {"id": "t_before", "status": "finished", "exit_code": 0, "started_at": _NOW - 9,
+              "ended_at": _NOW - 8, "origin_session": "s-swap"}
+    task_store.write_index({"t_before": legacy})
+    reg = get_registry()
+    assert {r["id"]: r for r in reg.list()}["t_before"]["origin_kind"] == "unknown"
+    session_meta._session_meta_patch("default", "s-swap", {"agent_id": "reso"})
+    after = _spawn("s-swap")
+    assert after["origin_kind"] == "agent" and after["origin_agent_id"] == "reso"
+    assert task_store.read_index()["t_before"]["origin_kind"] == "unknown"
+    assert task_store.read_index()["t_before"]["origin_agent_id"] is None
+    reg.stop(after["id"])
 
 
 def test_restart_keeps_origin_fields_on_claimed_records():
@@ -309,3 +448,80 @@ def test_visibility_does_not_widen_control():
         "short_id", "name_duplicate", "member_id", "team_id", "team_name", "team_missing",
     }
     reg.stop(tid)
+
+
+def _text(res) -> str:
+    """bg_logs 按 response_format 可能返回 (content, artifact) 或裸 content。"""
+    return res[0] if isinstance(res, tuple) else res
+
+
+def test_restricted_session_tool_layer_cannot_control(monkeypatch):
+    """P13-05 实际授权边界（工具层）：标签可见不等于可控。
+
+    * ``bg_stop`` / ``bg_remove`` 经 ``check_session_control``——非源会话
+      一律拒绝，registry.stop/remove 零调用，任务照常运行、记录完好；
+    * ``bg_logs`` 的快照/增量路径要求源会话——受限会话拿不到任何日志行；
+      纯 tail 读取是既有跨会话行为（本用例钉住「P13 没有扩大它」：返回的
+      只有日志行，不带源会话/路径/命令等来源字段）。
+    """
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    _session("s-devo", agent_id="devo")
+    _session("s-reso", agent_id="reso")
+    reg = get_registry()
+
+    from ginno_runtime.tools.tasks import build_task_tools
+
+    def tools_for(sid: str | None):
+        _run, _list, logs, stop, remove = build_task_tools(workspace=str(_WS), session_id=sid)
+        return (
+            lambda task_id, **kw: logs.invoke({"task_id": task_id, **kw}),
+            lambda task_id: stop.invoke({"task_id": task_id}),
+            lambda task_id: remove.invoke({"task_id": task_id}),
+        )
+
+    owner_logs, owner_stop, owner_remove = tools_for("s-devo")
+    other_logs, other_stop, other_remove = tools_for("s-reso")
+    anon_logs, anon_stop, anon_remove = tools_for(None)
+
+    rec = reg.spawn(command="echo SECRET-LOG-LINE; sleep 30", title="owner task", cwd=str(_WS),
+                    origin_session="s-devo", origin_turn=None, notify=False)
+    tid = rec["id"]
+    deadline = time.time() + 5
+    while time.time() < deadline and "SECRET-LOG-LINE" not in _text(owner_logs(tid, tail=5)):
+        time.sleep(0.05)
+    assert "SECRET-LOG-LINE" in _text(owner_logs(tid, tail=5))
+
+    stops: list[str] = []
+    removes: list[str] = []
+    real_stop, real_remove = reg.stop, reg.remove
+    monkeypatch.setattr(reg, "stop", lambda task_id: stops.append(task_id) or real_stop(task_id))
+    monkeypatch.setattr(reg, "remove", lambda task_id: removes.append(task_id) or real_remove(task_id))
+
+    for label, (logs, stop, remove) in {
+        "other session": (other_logs, other_stop, other_remove),
+        "no session": (anon_logs, anon_stop, anon_remove),
+    }.items():
+        assert stop(tid).startswith("[error]"), label
+        assert remove(tid).startswith("[error]"), label
+        assert logs(tid, snapshot=True) == "[error] Snapshots require the originating session.", label
+        assert logs(tid, since="snap-nonexistent") == "[error] Snapshots require the originating session.", label
+        # 既有边界（非 P13 引入）：纯 tail 文本跨会话可读；只含日志行，不附来源字段
+        plain = _text(logs(tid, tail=5))
+        assert "SECRET-LOG-LINE" in plain
+        assert "s-devo" not in plain and str(_WS) not in plain and "origin" not in plain
+
+    assert stops == [] and removes == [], "越权控制必须零次到达 registry"
+    live = reg.try_get(tid)
+    assert live["status"] == "running" and live["origin_agent_id"] == "devo"
+    assert task_store.read_index()[tid]["status"] == "running"
+
+    # 源会话（授权方）控制仍可用
+    assert owner_stop(tid).startswith(f"{tid}:")
+    deadline = time.time() + 8
+    while time.time() < deadline and reg.try_get(tid)["status"] == "running":
+        reg._reap_once()  # 单测无事件循环：手动泵 reaper 收尾
+        time.sleep(0.05)
+    assert reg.try_get(tid)["status"] == "stopped"
+    assert "removed" in owner_remove(tid)
+    assert reg.try_get(tid) is None

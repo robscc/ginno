@@ -276,7 +276,7 @@ export function TaskCenter() {
           aria-label={tr("filterBar")}
           data-testid="task-filter-bar"
         >
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">{tr("originLabel")}</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">{tr("originLabel")}</span>
           {facets.map((f) => {
             const label = originLabel(f, trLoose);
             return (
@@ -304,7 +304,7 @@ export function TaskCenter() {
             >
               {s === "running" ? tr("statusRunning") : tr("statusDone")}
               {s === "running" && !origin ? (
-                <span className="ml-1.5 rounded-full bg-base px-1.5 font-mono text-[10.5px] tabular-nums text-faint">{facetCountLabel(runningTotal) || "0"}</span>
+                <span className="ml-1.5 rounded-full bg-base px-1.5 font-mono text-[10.5px] tabular-nums text-muted">{facetCountLabel(runningTotal) || "0"}</span>
               ) : null}
             </button>
           ))}
@@ -343,7 +343,7 @@ export function TaskCenter() {
         <div aria-busy={loading} data-testid="task-list">
           {running.length > 0 && (
             <>
-              <div className="px-1 pb-1.5 pt-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
+              <div className="px-1 pb-1.5 pt-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
                 {tr("runningGroup")} · {running.length}
               </div>
               {running.map((t) => (
@@ -361,7 +361,7 @@ export function TaskCenter() {
           )}
           {recent.length > 0 && (
             <>
-              <div className="px-1 pb-1.5 pt-4 text-[11px] font-semibold uppercase tracking-wider text-faint">{tr("recentGroup")}</div>
+              <div className="px-1 pb-1.5 pt-4 text-[11px] font-semibold uppercase tracking-wider text-muted">{tr("recentGroup")}</div>
               {recent.map((t) => (
                 <TaskRow
                   key={t.id}

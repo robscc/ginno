@@ -11,9 +11,18 @@
 * ``system`` 无发起会话（纯系统任务）；
 * ``unknown`` 无法确认——**绝不**按同名、当前人或默认人猜测。
 
-历史兼容：旧记录缺 ``origin_kind`` 时，仅当 ``origin_session`` 能唯一解析到
-一条会话元数据才批量补全；会话已删或会话本身没有智能体 → ``unknown``。
-补全结果立即持久化（index + 内存 record），重启不再重算。
+历史兼容（``resolve_legacy``）：旧记录缺 ``origin_kind`` 时按 ``origin_session``
+补全一次并持久化（index + 内存 record），重启不再重算。但旧记录**没有任务
+创建时的身份证据**：
+
+* 个人会话的 ``meta.agent_id`` 是可变的——每轮可被 ``agent_override`` 改写
+  （ws/invoke.py），升级前的会话没有绑定历史；``maintenance`` DATA-03 还会把
+  无智能体的旧会话直接填成默认人。所以个人会话来源的旧记录一律 ``unknown``，
+  不得用当前身份回填；
+* 无 ``origin_session`` 的旧记录同样 ``unknown``——「没有会话」不等于「纯系统」；
+* 只有结构性、不可由单轮改写的归属才可信：会话是团队主会话 → ``team``，
+  是某个成员实例的会话 → ``member``（实例的 agent_id 在 ``add_member`` 时固定，
+  ``PATCH members`` 不允许改 agent_id）。
 
 显示侧（``view`` / ``facets``）按 ID 解析最新名称，失效回退名称快照；
 同名角色附短 ID。一次调用只读一遍 agents/teams 目录，不逐行请求。
@@ -100,35 +109,10 @@ def resolve_from_session(
     teams = _teams_by_id() if teams is None else teams
 
     # 团队反查：成员会话 → 实例身份；主会话 → 仅团队。
-    try:
-        from ..teams import store as team_store
-
-        hit = team_store.team_of_session(session_id)
-    except Exception:  # noqa: BLE001
-        hit = None
+    hit = _team_hit(session_id)
     if hit is not None:
         team, member = hit
-        team_id = str(team.get("id") or "") or None
-        team_name = _clip(team.get("name")) or None
-        if member is not None:
-            agent_id = str(member.get("agent_id") or "") or None
-            display = _clip(member.get("display_name"))
-            return {
-                "origin_kind": KIND_MEMBER,
-                "origin_agent_id": agent_id,
-                "origin_agent_name_snapshot": display or _agent_name(agents, agent_id),
-                "origin_team_id": team_id,
-                "origin_team_name_snapshot": team_name,
-                "origin_member_id": str(member.get("instance_id") or "") or None,
-            }
-        return {
-            "origin_kind": KIND_TEAM,
-            "origin_agent_id": None,
-            "origin_agent_name_snapshot": None,
-            "origin_team_id": team_id,
-            "origin_team_name_snapshot": team_name,
-            "origin_member_id": None,
-        }
+        return _team_origin(team, member, agents)
 
     agent_id = str(meta.get("agent_id") or "") or None
     if not agent_id and meta.get("type") == "subagent" and meta.get("parent_session_id"):
@@ -146,6 +130,68 @@ def resolve_from_session(
         "origin_team_name_snapshot": None,
         "origin_member_id": None,
     }
+
+
+def _team_hit(session_id: str):
+    """(team, member|None)；团队目录坏了当作不属于任何团队。"""
+    try:
+        from ..teams import store as team_store
+
+        return team_store.team_of_session(session_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _team_origin(team: dict, member: dict | None, agents: dict[str, Any]) -> dict[str, Any]:
+    team_id = str(team.get("id") or "") or None
+    team_name = _clip(team.get("name")) or None
+    if member is not None:
+        agent_id = str(member.get("agent_id") or "") or None
+        display = _clip(member.get("display_name"))
+        return {
+            "origin_kind": KIND_MEMBER,
+            "origin_agent_id": agent_id,
+            "origin_agent_name_snapshot": display or _agent_name(agents, agent_id),
+            "origin_team_id": team_id,
+            "origin_team_name_snapshot": team_name,
+            "origin_member_id": str(member.get("instance_id") or "") or None,
+        }
+    return {
+        "origin_kind": KIND_TEAM,
+        "origin_agent_id": None,
+        "origin_agent_name_snapshot": None,
+        "origin_team_id": team_id,
+        "origin_team_name_snapshot": team_name,
+        "origin_member_id": None,
+    }
+
+
+def resolve_legacy(
+    session_id: str | None,
+    *,
+    agents: dict[str, Any] | None = None,
+    teams: dict[str, dict] | None = None,
+) -> dict[str, Any]:
+    """升级前写的旧记录（缺 ``origin_kind``）的来源补全——只认结构性证据。
+
+    与 ``resolve_from_session``（创建点、当下即事实）不同：这里的「现在」
+    晚于任务创建，个人会话当前绑定的智能体可能已被换绑过，不能回填。
+
+    * 无会话 / 会话已删且不在任何团队名册 → ``unknown``（不猜 system）；
+    * 团队主会话 → ``team``；成员实例会话 → ``member``；
+    * 个人会话（含子会话）→ ``unknown``：没有创建时的身份证据。
+    """
+    if not session_id:
+        return unknown_origin()
+    # 团队编制是结构性证据：以名册为准，不要求会话元数据仍在
+    # （主会话被删不影响「这条任务来自该团队」的事实）。
+    hit_team = _team_hit(session_id)
+    if hit_team is None:
+        return unknown_origin()
+    agents = _agents_by_id() if agents is None else agents
+    teams = _teams_by_id() if teams is None else teams
+    team, member = hit_team
+    return _team_origin(team, member, agents)
 
 
 def _agent_name(agents: dict[str, Any], agent_id: str | None) -> str | None:
@@ -268,6 +314,9 @@ class OriginCatalog:
 
     def resolve(self, session_id: str | None) -> dict[str, Any]:
         return resolve_from_session(session_id, agents=self.agents, teams=self.teams)
+
+    def resolve_legacy(self, session_id: str | None) -> dict[str, Any]:
+        return resolve_legacy(session_id, agents=self.agents, teams=self.teams)
 
 
 def facet_key(origin: dict[str, Any]) -> tuple[str, str]:

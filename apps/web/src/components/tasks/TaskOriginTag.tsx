@@ -9,7 +9,10 @@
  *   拆成兄弟节点），`aria-pressed` 表达选中，`title` 给全文（长名称可查）；
  * - 文案 `min-w-0 whitespace-nowrap truncate`、图标 `shrink-0`、集合
  *   `flex-wrap`：40 字角色名不挤掉状态列或操作菜单；
- * - 失效/快照/归档用文字说明 + 图标差异表达，不只用颜色。
+ * - 失效/快照/归档用文字说明 + 图标差异表达，不只用颜色；
+ * - 文字一律 `text-muted`（不用 `text-faint`）：11px 小字在明/暗主题下都要
+ *   ≥4.5:1（e2e test_packaged_ui_task_origin_tags 用 computed style 实算）；
+ *   半透明底（`bg-base/60`）叠在深色行上会把对比度压到 4.5 以下，改用实色。
  */
 
 import { Archive, Bot, CircleHelp, UserRound, UserX, Users } from "lucide-react";
@@ -50,14 +53,14 @@ export function TaskOriginTag({ origin, active, onClick, tr }: {
   const team = label.team ? (
     <span
       data-testid="task-origin-team"
-      className="min-w-0 max-w-[6rem] truncate rounded border border-line bg-base/60 px-1.5 py-0.5 text-[11px] text-muted sm:max-w-[10rem]"
+      className="min-w-0 max-w-[6rem] truncate rounded border border-line bg-card px-1.5 py-0.5 text-[11px] text-muted sm:max-w-[10rem]"
       title={label.team}
     >
       {label.team}
     </span>
   ) : null;
   const note = label.note ? (
-    <span className="min-w-0 truncate text-[11px] text-faint" title={label.note}>{label.note}</span>
+    <span className="min-w-0 truncate text-[11px] text-muted" title={label.note}>{label.note}</span>
   ) : null;
 
   return (
@@ -125,7 +128,7 @@ export function TaskOriginFacetChip({ name, total, active, onClick, title }: {
       <span className="min-w-0 truncate">{name}</span>
       <span
         data-testid="task-origin-facet-total"
-        className="shrink-0 rounded-full bg-base px-1.5 font-mono text-[10.5px] tabular-nums text-faint"
+        className="shrink-0 rounded-full bg-card px-1.5 font-mono text-[10.5px] tabular-nums text-muted"
         title={String(total)}
       >
         {badge}

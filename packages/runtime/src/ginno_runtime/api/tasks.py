@@ -30,9 +30,9 @@ def _task_or_404(task_id: str) -> dict:
     回放聊天里的 TaskCard 会轮询此端点——任务在 sidecar 重启后不在内存
     （startup 只加载 running），但 index 里有最终记录（interrupted/
     finished），必须能查，否则整张卡 404（2026-10-29 实录）。"""
-    rec = get_registry().try_get(task_id)
-    if rec is None:
-        rec = task_store.read_index().get(task_id)
+    # 经 registry.lookup：与列表共用同一条历史来源补全——详情先于列表
+    # 被访问时 origin 字段也与列表一致（P13 §8.2）。
+    rec = get_registry().lookup(task_id)
     if rec is None:
         raise HTTPException(
             404, detail={"ok": False, "error": f"unknown task: {task_id}"}

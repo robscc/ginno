@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from ginno_runtime import session_meta
 from ginno_runtime.agents import registry as agent_registry
 from ginno_runtime.tasks import get_registry
+from ginno_runtime.tasks import origin as task_origin
 from ginno_runtime.tasks import store as task_store
 
 pytestmark = pytest.mark.api
@@ -146,6 +147,12 @@ def test_rows_and_detail_carry_origin_without_extra_sources(client: TestClient, 
     assert sys_view["kind"] == "system" and sys_view["agent_id"] is None
     legacy_view = client.get(f"/api/tasks/{seeded['legacy']}").json()["origin"]
     assert legacy_view["kind"] == "unknown", "历史来源缺失不得标成当前默认人"
+    # 列表行与详情的 origin 字段逐键一致（详情先查也一样）
+    legacy_row = next(r for r in client.get("/api/tasks", params={"limit": 500}).json()["tasks"]
+                      if r["id"] == seeded["legacy"])
+    assert legacy_row["origin"] == legacy_view
+    assert {k: legacy_row.get(k) for k in task_origin.ORIGIN_KEYS} == \
+        {k: client.get(f"/api/tasks/{seeded['legacy']}").json().get(k) for k in task_origin.ORIGIN_KEYS}
 
 
 def test_filtering_does_not_widen_control(client: TestClient, seeded):
@@ -159,3 +166,30 @@ def test_filtering_does_not_widen_control(client: TestClient, seeded):
     assert set(logs) == {"status", "lines", "total"}
     stopped = client.post(f"/api/tasks/{tid}/stop")
     assert stopped.status_code == 200 and stopped.json()["task"]["origin_agent_id"] == "devo"
+    # 本机用户权限不变：日志可读、可删除（REST 面向本机用户，不经会话门禁）
+    assert client.get(f"/api/tasks/{tid}/logs").status_code == 200
+    assert client.delete(f"/api/tasks/{tid}").status_code == 200
+    assert client.get(f"/api/tasks/{tid}").status_code == 404
+
+
+def test_legacy_personal_session_is_not_attributed_to_current_agent(client: TestClient, seeded):
+    """升级前的旧记录只认结构性证据：个人会话当前绑定谁都不是发起人证据。"""
+    _agent("devo", "开发助手")
+    _session("s-cur", "devo")
+    legacy = {"id": "t_legacy02", "status": "finished", "exit_code": 0, "started_at": _NOW - 9,
+              "ended_at": _NOW - 8, "origin_session": "s-cur"}
+    task_store.write_index({**task_store.read_index(), legacy["id"]: legacy})
+
+    # 详情先于列表被访问（任务卡轮询路径）
+    detail = client.get(f"/api/tasks/{legacy['id']}").json()
+    assert detail["origin"]["kind"] == "unknown" and detail["origin"]["agent_id"] is None
+    assert {k: detail.get(k) for k in task_origin.ORIGIN_KEYS} == task_origin.unknown_origin()
+    page = client.get("/api/tasks", params={"agent_id": "devo"}).json()
+    assert legacy["id"] not in {t["id"] for t in page["tasks"]}, "旧记录不得被当前绑定的人筛出来"
+    # seeded 的历史缺失 + 本条；没有一条被归到 devo 名下
+    assert client.get("/api/tasks", params={"kind": "unknown"}).json()["total"] == 2
+    # 无来源的旧记录同样不猜 system
+    nosrc = {**legacy, "id": "t_legacy03", "origin_session": None}
+    task_store.write_index({**task_store.read_index(), nosrc["id"]: nosrc})
+    assert client.get("/api/tasks/t_legacy03").json()["origin"]["kind"] == "unknown"
+    assert client.get("/api/tasks", params={"kind": "system"}).json()["total"] == 1  # 仅 seeded 的系统任务
