@@ -18,6 +18,7 @@ export * from "./api/workflows";
 export * from "./api/code";
 export * from "./api/knowledge";
 export * from "./api/instincts";
+export * from "./api/agentSkills";
 export * from "./api/connectors";
 export * from "./api/a2a";
 export * from "./api/schedule";

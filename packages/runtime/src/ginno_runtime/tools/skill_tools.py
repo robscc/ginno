@@ -32,7 +32,8 @@ from .. import projects as projects_mod
 from ..lang import t
 from ..skills.installer import import_skills_from_dir
 from ..skills.installer import uninstall_skill as _uninstall
-from ..skills.loader import SkillLoader, _parse_skill_file, wrap_skill_body
+from ..skills.loader import GLOBAL_SOURCE_ID, SkillLoader, _parse_skill_file, wrap_skill_body
+from ..skills.policy import SkillScope
 
 SKILL_TOOL_NAMES = {"use_skill", "list_skills", "install_skills", "uninstall_skill"}
 
@@ -43,8 +44,31 @@ def build_skill_tools(
     primary_path: str | None = None,
     skill_dirs: list[str] | None = None,
     skill_access_roots: tuple[str, ...] = (),
+    agent_id: str | None = None,
 ) -> list:
+    """``agent_id`` = 绑定该工具集的角色（技能策略的锚点）。给了它，use_skill /
+    list_skills 就与索引、斜杠、sticky 走同一份 :func:`resolve_effective_policy`
+    决策；会话禁用与子任务上限按 ``session_id`` 在调用时解析（下一 turn 生效）。"""
     slug = project_slug or ""
+
+    def _scope() -> SkillScope | None:
+        if not agent_id and not session_id:
+            return None  # 无角色无会话（列举端点/测试）：旧语义
+        return SkillScope.for_session(
+            agent_id=agent_id or None,
+            session_id=session_id,
+            project_slug=slug or None,
+            skill_dirs=skill_dirs or [],
+            access_roots=skill_access_roots,
+        )
+
+    def _loader() -> SkillLoader:
+        return SkillLoader(
+            project_slug=slug or None,
+            extra_dirs=tuple(skill_dirs or []),
+            access_roots=skill_access_roots,
+            scope=_scope(),
+        )
 
     def _known_repo_roots() -> list[str]:
         """Project roots this session may install into.
@@ -110,22 +134,25 @@ def build_skill_tools(
         ``request`` is the user's concrete ask (passed through as the skill
         argument). Returns the skill body, or an error string.
         """
-        skill = SkillLoader(project_slug=slug or None,
-                            extra_dirs=tuple(skill_dirs or []),
-                            access_roots=skill_access_roots).get(name)
-        if not skill:
-            return f"[error] unknown skill: {name}"
-        # Session Tool Policy（2026-11-12 P0）：被禁 skill 明确报错（内置豁免）。
-        try:
-            from ..session_meta import _find_meta
-            from ..tool_policy import skill_denial
+        loader = _loader()
+        skill = loader.get(name)  # 被策略排除 → None，且不读正文（鉴权先于加载）
+        policy = loader.policy()
+        if skill is None:
+            if policy is not None:
+                # 点名技能与原因：角色关闭 / 未选 / 来源缺失 / 子任务上限 / 会话禁用。
+                return policy.denial(name) or f"[error] unknown skill: {name}"
+            # 无角色锚点（旧调用方）：退回会话级黑名单（2026-11-12 P0，内置豁免）。
+            try:
+                from ..session_meta import _find_meta
+                from ..tool_policy import skill_denial
 
-            _m = _find_meta(session_id or "")
-            _denial = skill_denial(name, (_m[0] if _m else None) or {})
-            if _denial:
-                return _denial
-        except Exception:  # noqa: BLE001 — 策略查询失败绝不挡 skill
-            pass
+                _m = _find_meta(session_id or "")
+                _denial = skill_denial(name, (_m[0] if _m else None) or {})
+                if _denial:
+                    return _denial
+            except Exception:  # noqa: BLE001 — 策略查询失败绝不挡 skill
+                pass
+            return f"[error] unknown skill: {name}"
         if name == "browser":
             # Same gate as the skills index (world_state._browser_tools_enabled):
             # with browser disabled the browser_* tools don't exist, so
@@ -146,7 +173,41 @@ def build_skill_tools(
             )
         if not skill.body:
             return f"[error] skill {name!r} has an empty body."
-        return wrap_skill_body(skill, (request or "").strip())
+        out = wrap_skill_body(skill, (request or "").strip())
+        gaps = _tool_gaps(policy, skill, name)
+        if gaps:
+            # 依赖缺口只提示，绝不自动授权：缺的工具这次调用就是调不到。
+            out += (
+                "\n\n[!] Tool dependency gap: " + ", ".join(f"`{g}`" for g in gaps)
+                + " is declared by this skill but not available in this session, so the"
+                " steps that need it cannot run. No permission was granted automatically —"
+                " tell the user which tool is missing and where it is configured"
+                " (session context manager / the agent's tool allowlist)."
+            )
+        return out
+
+    def _tool_gaps(policy, skill, name: str) -> list[str]:
+        """依赖缺口：优先按本会话实际绑定的工具名判断；会话未注册时退回角色
+        工具白名单模式。两者都拿不到 → 不提示（依赖未知 ≠ 无缺口）。"""
+        if policy is None:
+            return []
+        try:
+            from .. import server_shared
+            from ..skills.policy import declared_tool_gaps, unmet_tools
+
+            sess = server_shared._SESSIONS.get(session_id or "") if session_id else None
+            names = list((sess or {}).get("all_tool_names") or [])
+            if names:
+                return unmet_tools(skill, names) or []
+            agent = _agent()
+            return declared_tool_gaps(skill, list(getattr(agent, "tools_allow", None) or []))
+        except Exception:  # noqa: BLE001 — 缺口提示失败不影响技能加载
+            return []
+
+    def _agent():
+        from ..agents.registry import get_agent
+
+        return get_agent(agent_id) if agent_id else None
 
     @tool
     def list_skills() -> str:
@@ -160,14 +221,28 @@ def build_skill_tools(
         """
         lines: list[str] = []
         seen: set[str] = set()
+        # 与索引 / use_skill 同一份决策：被角色策略、子任务上限或会话禁用排除的
+        # 技能不列入可用集合；同名多来源时只列当前绑定的那一个。
+        try:
+            policy = _loader().policy()
+        except Exception:  # noqa: BLE001 — 策略解析失败不挡列举
+            policy = None
 
-        def _scan(root, scope: str) -> None:
+        def _shown(name: str, scope: str, source_id: str) -> bool:
+            if policy is None:
+                return True
+            entry = policy.visible().get(name)
+            return entry is not None and entry.scope == scope and (
+                scope != "session" or entry.source_id == source_id
+            )
+
+        def _scan(root, scope: str, source_id: str, *, governed: bool = True) -> None:
             if not root.exists():
                 return
             for p in sorted(root.glob("*/SKILL.md")):
-                s = _parse_skill_file(p)
+                s = _parse_skill_file(p, include_body=False)  # 列举只读 frontmatter
                 name = s.name if s else p.parent.name
-                if name in seen:
+                if name in seen or (governed and not _shown(name, scope, source_id)):
                     continue
                 seen.add(name)
                 desc = (s.description if s else "") or ""
@@ -175,18 +250,21 @@ def build_skill_tools(
 
         # Session discovery is private to this tool closure, never installed.
         if skill_dirs:
-            for sk in SkillLoader(slug or None, tuple(skill_dirs), skill_access_roots).load(include_body=False):
+            for sk in SkillLoader(scope=_scope()).load(include_body=False):
                 if sk.path and any(sk.path.is_relative_to(Path(d)) for d in skill_dirs):
+                    if not _shown(sk.name, "session", sk.source_id):
+                        continue
                     seen.add(sk.name)
                     lines.append(f"- {sk.name} [session] {sk.description} ({sk.path.parent})")
 
-        # Repo copies first — farthest from Ginno's own storage.
+        # Repo copies first — farthest from Ginno's own storage. They belong to
+        # OTHER agents (never loaded into this session), so no policy applies.
         for root in _known_repo_roots():
-            _scan(projects_mod.claude_skills_dir(root), f"claude:{Path(root).name}")
+            _scan(projects_mod.claude_skills_dir(root), f"claude:{Path(root).name}", "", governed=False)
         # Project-scoped next: on a name conflict it overrides the global one.
         if slug:
-            _scan(paths.project_skills_dir(slug), "project")
-        _scan(paths.global_skills_dir(), "global")
+            _scan(paths.project_skills_dir(slug), "project", slug)
+        _scan(paths.global_skills_dir(), "global", GLOBAL_SOURCE_ID)
         if not lines:
             return "No skills installed."
         return "\n".join(lines)

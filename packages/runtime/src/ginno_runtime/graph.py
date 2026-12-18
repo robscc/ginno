@@ -80,6 +80,7 @@ from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .server_shared import _SESSIONS, _TURN_IMAGE_BASELINE, steer_drain, steer_messages
 from .reasoning_mode import persistent_chat, record_response
 from .service_tier import request_options
+from .skills.policy import sticky_ref_of, sticky_skill_allowed
 from .state import AgentState
 from .tokens import estimate_messages_tokens
 from .tools.artifact_tools import ALL_ARTIFACT_TOOLS
@@ -153,6 +154,9 @@ def _skill_extra_allow(state: dict | None) -> list[str]:
     """
     names = list((state or {}).get("active_skills") or [])
     names += [n for n in (state or {}).get("sticky_skills") or [] if n not in names]
+    # 统一入口重验（agent-product-review v1.3 §5）：追加式 sticky 通道里已被
+    # 角色/会话策略关闭或来源变更的技能不再放宽工具——关闭后实际生效 0 次。
+    names = [n for n in names if sticky_skill_allowed(n, state)]
     if not names:
         return []
     # Lazy toolset activation (browser-skill design, generalized): a skill
@@ -162,12 +166,14 @@ def _skill_extra_allow(state: dict | None) -> list[str]:
     # connectors_deny still outranks all of this (tool_allowed checks it
     # BEFORE extra_allow).
     slug = (state or {}).get("project_slug") or None
-    from .skills.loader import SkillLoader, session_access_roots
+    from .skills.loader import SkillLoader, SkillScope, session_access_roots
 
     loader = SkillLoader(
         project_slug=slug,
         extra_dirs=tuple((state or {}).get("skill_dirs") or []),
         access_roots=session_access_roots(state or {}),
+        # 无快照时按状态里的角色解析；有快照时上面已按快照过滤。
+        scope=SkillScope.from_state(state or {}) if (state or {}).get("agent_id") else None,
     )
     extra: list[str] = []
     seen: set[str] = set()
@@ -1044,8 +1050,14 @@ def build_all_tools(
     *,
     include_browser: bool = True,
     memory_mode: str = "native",
+    agent_id: str | None = None,
 ) -> list:
     """The union toolset shared by the main chat graph and the workflow engine.
+
+    ``agent_id`` anchors the skill tools (use_skill / list_skills) to the
+    session's agent so they resolve the same skill policy as the index, the
+    slash menu and sticky activation (agent-product-review v1.3 §5). Callers
+    without an agent (listing endpoints) keep the legacy unscoped behaviour.
 
     ``workspace`` / ``project_slug`` are bound into the file and skill tools
     at construction (plan F1) — sessions pass their own values; callers
@@ -1127,7 +1139,8 @@ def build_all_tools(
         )
         + build_skill_tools(project_slug, session_id, primary_path,
                             skill_dirs=skill_dirs,
-                            skill_access_roots=tuple([d["path"] for d in (context_dirs or []) if d.get("path") and not d.get("missing")] + ([workspace] if workspace else [])))
+                            skill_access_roots=tuple([d["path"] for d in (context_dirs or []) if d.get("path") and not d.get("missing")] + ([workspace] if workspace else [])),
+                            agent_id=agent_id)
         # Code Mode repl（code-mode-design.md，原型 opt-in env GINNO_CODE_MODE=1）：
         # 默认 [] 不影响生产；启用后 agent 可一步编排多工具、return-only。
         + build_code_mode_tools(
@@ -1427,16 +1440,22 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatch
             # gated in tool_allowed) stays bound for the rest of the session
             # after ONE activation. The channel is APPEND-only (operator.add),
             # so the reducer accumulates; send just the new names.
-            from .skills.loader import SkillLoader as _Loader, session_access_roots
+            from .skills.loader import SkillLoader as _Loader, SkillScope as _Scope, session_access_roots
 
             loader = _Loader(
                 project_slug=state.get("project_slug") or None,
                 extra_dirs=tuple(state.get("skill_dirs") or []),
                 access_roots=session_access_roots(state),
+                scope=_Scope.from_state(state),
             )
             sticky_now = [n for n in activated if (sk := loader.get(n)) and sk.sticky]
             if sticky_now:
                 update["sticky_skills"] = sticky_now
+                # 记录激活时的来源与正文摘要：sticky 为追加式通道，读取时按此重验。
+                update["sticky_skill_refs"] = {
+                    n: sticky_ref_of(sk) for n in sticky_now
+                    if (sk := loader.get(n)) is not None
+                }
         return update
 
     return tools_node

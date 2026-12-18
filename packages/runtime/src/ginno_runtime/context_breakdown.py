@@ -101,6 +101,7 @@ def build(session_id: str, session: dict | None) -> dict:
             primary_path=str(info.get("primary_path") or ""),
             subagent_depth=info.get("depth") if info.get("type") == "subagent" else None,
             restrict_tools=list(info.get("restrict_tools") or []),
+            agent_id=info.get("agent_id"),
         )
     except Exception:  # noqa: BLE001
         built_tools = enabled_tools

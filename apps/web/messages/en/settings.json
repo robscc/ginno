@@ -299,6 +299,122 @@
       "loading": "Loading settings…",
       "loadFailed": "Couldn’t load settings.",
       "integerRange": "Enter an integer from {min} to {max}."
+    },
+    "agentSkills": {
+      "title": "Skills",
+      "subtitle": "Which optional skills this agent can load. Sessions can only narrow this set, never widen it.",
+      "status": {
+        "loading": "Loading skills…",
+        "loadFailed": "Could not load skills.",
+        "ready": "{n} usable"
+      },
+      "retry": "Retry",
+      "mode": {
+        "label": "Skill selection",
+        "inherit": "Inherit all",
+        "selected": "Only selected",
+        "none": "Off",
+        "inheritHint": "Every available skill, including ones installed later.",
+        "selectedHint": "Only the skills bound below. A missing source is refused and never replaced by a same-named skill.",
+        "noneHint": "Zero optional skills. Built-in exemptions stay listed below."
+      },
+      "lockNote": "Manual selection is unavailable in this mode.",
+      "empty": {
+        "selected": "No skills selected. This agent gets zero optional skills.",
+        "none": "Optional skills are off.",
+        "available": "No skills found in any source."
+      },
+      "builtin": "Built-in (exempt)",
+      "builtinHint": "Exempt from this policy; still limited by platform and tool switches.",
+      "optional": "Optional skills",
+      "hiddenCount": "{n} turned off",
+      "statusVisible": "Available",
+      "statusExempt": "Exempt",
+      "statusHidden": "Off",
+      "statusShadowed": "Shadowed",
+      "reason": {
+        "agent_deny": "Turned off for this agent",
+        "agent_none": "Optional skills are off",
+        "not_selected": "Not selected",
+        "missing": "Bound source is missing. Rebind required; nothing was substituted.",
+        "version": "Bound version no longer matches. Rebind required.",
+        "ambiguous": "Bound from several sources. Keep exactly one binding.",
+        "cap": "Exceeds the ceiling inherited from the parent task",
+        "session_minimal": "Unavailable: session tool policy is in minimal mode",
+        "session_disabled": "Disabled by the session tool policy",
+        "platform_disabled": "Its toolset is disabled in settings",
+        "shadowed": "Shadowed by a higher-priority source"
+      },
+      "gaps": "Tool dependency gap: {tools}. Not granted automatically.",
+      "toolsHint": "Adjust the agent's tool allowlist or the session's context manager.",
+      "source": {
+        "builtin": "Built-in",
+        "global": "Public library",
+        "project": "Project",
+        "session": "Mounted",
+        "agent": "Exclusive"
+      },
+      "version": "version {v}",
+      "digest": "digest {d}",
+      "sameName": "Same name from: {list}",
+      "stale": {
+        "title": "Needs rebinding",
+        "hint": "The selection is kept and the skill stays unavailable until you rebind or remove it.",
+        "elsewhere": "Same name at: {list}",
+        "rebind": "Rebind to {source}",
+        "remove": "Remove binding"
+      },
+      "exclusive": {
+        "title": "Exclusive skills",
+        "hint": "Belong only to this agent. Other agents never see them unless published.",
+        "empty": "No exclusive skills yet.",
+        "new": "New exclusive skill",
+        "name": "Skill name",
+        "body": "SKILL.md",
+        "template": "---\nname: \ndescription: \ntrigger: both\n---\n\n",
+        "save": "Save",
+        "cancel": "Cancel",
+        "edit": "Edit",
+        "delete": "Delete",
+        "deleteTitle": "Delete exclusive skill?",
+        "deleteMsg": "\"{name}\" is removed from this agent only. Sessions that bound it will report a missing source.",
+        "invalid": "Invalid: {error}"
+      },
+      "publish": {
+        "action": "Publish to public library",
+        "title": "Publish preview",
+        "sourceLabel": "Exclusive original",
+        "targetLabel": "Public copy",
+        "originExclusive": "exclusive",
+        "originPublic": "public copy",
+        "files": "{n} files",
+        "sensitive": "Sensitive content found. Review before publishing.",
+        "sensitiveNone": "No sensitive content detected.",
+        "kinds": {
+          "private_key": "Private key",
+          "api_key": "API key",
+          "bearer_token": "Bearer token",
+          "password": "Password or secret",
+          "home_path": "Personal path"
+        },
+        "conflict": "A public skill with this name already exists. It is not overwritten unless you choose to.",
+        "overwrite": "Overwrite the public copy (a backup is kept)",
+        "affected": "Agents that will see it: {names}",
+        "confirm": "Publish",
+        "cancel": "Cancel",
+        "success": "Published to the public library.",
+        "conflictError": "Name conflict. Nothing was overwritten.",
+        "failed": "Publish failed: {error}"
+      },
+      "save": "Save",
+      "saved": "Saved",
+      "unsaved": "Unsaved changes",
+      "saveFailed": "Save failed: {error}",
+      "reasonLabel": "Reason",
+      "deny": {
+        "turnOff": "Turn off for this agent",
+        "allow": "Turn on for this agent"
+      }
     }
   }
 }

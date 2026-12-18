@@ -337,6 +337,7 @@ from .api import badge as _badge_api  # noqa: E402
 from .api import code as _code_api  # noqa: E402
 from .api import code_fsops as _code_fsops_api  # noqa: E402
 from .api import config as _config_api  # noqa: E402
+from .api import agent_skills as _agent_skills_api  # noqa: E402
 from .api import env_settings as _env_settings_api  # noqa: E402
 from .api import connectors as _connectors_api  # noqa: E402
 from .api import delegated_chat as _delegated_chat_api  # noqa: E402
@@ -394,6 +395,7 @@ app.include_router(_scenes_api.router)
 app.include_router(_connectors_api.router)
 app.include_router(_code_fsops_api.router)
 app.include_router(_config_api.router)
+app.include_router(_agent_skills_api.router)
 app.include_router(_env_settings_api.router)
 app.include_router(_plans_api.router)
 app.include_router(_files_api.router)

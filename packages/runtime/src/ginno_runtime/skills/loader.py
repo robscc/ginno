@@ -25,11 +25,27 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 import yaml
 
+import logging
+
 from .. import paths
+from .policy import (
+    EffectiveSkillPolicy,
+    SkillEntry,
+    SkillScope,
+    agent_skills_dir,
+    resolve_effective_policy,
+)
+
+log = logging.getLogger(__name__)
+
+# 公共技能库（~/.ginno/skills）的 source_id；与 scope=project 的 slug、
+# scope=session 的目录路径、scope=agent 的 agent id 并列。
+GLOBAL_SOURCE_ID = "local"
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 
@@ -52,6 +68,14 @@ class Skill:
     body: str = ""
     path: Path | None = None
     builtin: bool = False  # shipped with Ginno; not deletable via the API
+    # 来源精确绑定（agent-product-review v1.3 §5）：scope ∈ builtin/global/
+    # project/session/agent，source_id 为该来源的稳定标识（builtin="builtin"、
+    # global="local"、project=<slug>、session=<目录>、agent=<agent id>）。
+    # 空 = 未经过加载器枚举（测试直接构造的 Skill）。
+    scope: str = ""
+    source_id: str = ""
+    # frontmatter ``version:``（可选）；缺省 "" = 未声明，不做版本校验。
+    version: str = ""
 
     def system_prompt_snippet(self) -> str:
         """One-line summary for injection into system prompt index."""
@@ -62,6 +86,14 @@ class Skill:
 
     def user_invocable(self) -> bool:
         return self.trigger in ("user-invocable", "both")
+
+    def digest(self) -> str:
+        """正文内容摘要（sha256 前 16 位）；无正文 = ""。"""
+        if not self.body:
+            return ""
+        from .policy import skill_digest
+
+        return skill_digest(self.body)
 
     def effective_tools(self) -> list[str]:
         """Tools this skill is allowed to use once activated.
@@ -126,35 +158,60 @@ def _parse_skill_file(p: Path, builtin: bool = False, *, include_body: bool = Tr
         sticky=bool(meta.get("sticky", False)),
         background=meta.get("background", True) is True,
         body=body,
+        version=str(meta.get("version") or "").strip(),
         path=p,
         builtin=builtin,
     )
 
 
-def _scan_dir(root: Path, builtin: bool, into: dict[str, Skill], *, include_body: bool = True) -> None:
+def _scan_dir(
+    root: Path,
+    builtin: bool,
+    into: dict[str, Skill],
+    *,
+    include_body: bool = True,
+    scope: str = "",
+    source_id: str = "",
+) -> list[Skill]:
+    """枚举一层 ``<root>/*/SKILL.md``；返回列表（保持字典入参兼容旧调用方）。"""
+    out: list[Skill] = []
     if not root.exists():
-        return
-    for p in root.glob("*/SKILL.md"):
+        return out
+    for p in sorted(root.glob("*/SKILL.md")):
         s = _parse_skill_file(p, builtin=builtin, include_body=include_body)
-        if not s:
-            continue
-        prev = into.get(s.name)
-        if prev is not None and prev.builtin and not s.builtin:
-            # A user copy overrides a built-in for the *instructions* — it must
-            # not silently drop the built-in's tool bindings: the lazy families
-            # (graph._LAZY_TOOL_PREFIXES) bind only through a `sticky: true`
-            # skill's `tools:` declaration, and an old copy predating those
-            # frontmatter keys would orphan the whole family (a user-installed
-            # Obsidian-style `todo` did exactly that). The binding is inherited
-            # as a WHOLE: a copy that omits `tools:` takes the built-in's
-            # tools+sticky; one that declares its own `tools:` owns the entire
-            # binding (no inherited stickiness for a self-declared toolset).
-            s.background = s.background and prev.background
-            if not s.allowed_tools:
-                s.allowed_tools = list(prev.allowed_tools)
-                if not s.sticky:
-                    s.sticky = prev.sticky
-        into[s.name] = s
+        if s:
+            s.scope, s.source_id = scope, source_id
+            out.append(s)
+            into[s.name] = s
+    return out
+
+
+def _inherit_binding(s: Skill, prev: Skill) -> None:
+    """A user copy overrides a lower tier for the *instructions* — it must
+    not silently drop the built-in's tool bindings: the lazy families
+    (graph._LAZY_TOOL_PREFIXES) bind only through a `sticky: true` skill's
+    `tools:` declaration, and an old copy predating those frontmatter keys
+    would orphan the whole family (a user-installed Obsidian-style `todo` did
+    exactly that). The binding is inherited as a WHOLE: a copy that omits
+    `tools:` takes the built-in's tools+sticky; one that declares its own
+    `tools:` owns the entire binding (no inherited stickiness for a
+    self-declared toolset)."""
+    if prev is None or not prev.builtin or s.builtin:
+        return
+    s.background = s.background and prev.background
+    if not s.allowed_tools:
+        s.allowed_tools = list(prev.allowed_tools)
+        if not s.sticky:
+            s.sticky = prev.sticky
+
+
+def _merge(entries: list[Skill]) -> dict[str, Skill]:
+    """同名按枚举顺序后者胜（旧优先级视图），并继承被遮蔽内置的工具绑定。"""
+    merged: dict[str, Skill] = {}
+    for s in entries:
+        _inherit_binding(s, merged.get(s.name))
+        merged[s.name] = s
+    return merged
 
 
 def load_all_skills(project_slug: str | None = None, *, include_body: bool = True) -> list[Skill]:
@@ -164,10 +221,13 @@ def load_all_skills(project_slug: str | None = None, *, include_body: bool = Tru
     from the built-in (see _scan_dir)."""
     skills: dict[str, Skill] = {}
 
-    _scan_dir(paths.builtin_skills_dir(), builtin=True, into=skills, include_body=include_body)
-    _scan_dir(paths.global_skills_dir(), builtin=False, into=skills, include_body=include_body)
+    _scan_dir(paths.builtin_skills_dir(), builtin=True, into=skills, include_body=include_body,
+              scope="builtin", source_id="builtin")
+    _scan_dir(paths.global_skills_dir(), builtin=False, into=skills, include_body=include_body,
+              scope="global", source_id=GLOBAL_SOURCE_ID)
     if project_slug:
-        _scan_dir(paths.project_skills_dir(project_slug), builtin=False, into=skills, include_body=include_body)
+        _scan_dir(paths.project_skills_dir(project_slug), builtin=False, into=skills, include_body=include_body,
+                  scope="project", source_id=project_slug)
 
     return list(skills.values())
 
@@ -207,17 +267,51 @@ def validate_skill_paths(values: list[str], access_roots: tuple[str, ...] = ()) 
 
 @dataclass
 class SkillLoader:
+    """技能加载器。
+
+    ``scope`` 缺省 = 旧语义（无策略，全量：管理页 / 安装器 / 测试用）。
+    给了 :class:`SkillScope` 则 ``load`` / ``get`` 一律经
+    :func:`resolve_effective_policy` 过滤——**先鉴权再读正文**：被策略排除的
+    技能 ``get`` 直接返回 None，不会打开它的 SKILL.md 正文。所有运行时入口
+    （索引、list_skills、use_skill、斜杠展开、sticky 重验、shell handoff、
+    工作流节点）都必须带 scope 构造，决策才只有一份。
+    """
+
     project_slug: str | None = None
     extra_dirs: tuple[str, ...] = ()
     access_roots: tuple[str, ...] = ()
+    scope: SkillScope | None = None
 
-    def load(self, *, include_body: bool = True) -> list[Skill]:
+    def _entries(self, *, include_body: bool) -> list[SkillEntry]:
+        """按旧优先级枚举全部可访问来源：builtin < global < agent 专属 <
+        project < session 挂载。专属目录只属于当前 agent，不参加他人扫描。"""
         from ..tools.path_policy import _DenyPolicy
 
-        skills = {s.name: s for s in load_all_skills(self.project_slug, include_body=include_body)}
-        builtins = {}
-        _scan_dir(paths.builtin_skills_dir(), builtin=True, into=builtins, include_body=False)
-        for raw in self.extra_dirs:
+        scope = self.scope
+        agent_id = scope.agent_id if scope else None
+        out: list[SkillEntry] = []
+        # 会话来自别的项目时以会话为准（项目技能「仅在来源可用的会话生效」）。
+        slug = scope.project_slug if scope is not None and scope.project_slug is not None else self.project_slug
+        tiers: list[tuple[Path, bool, str, str]] = [
+            (paths.builtin_skills_dir(), True, "builtin", "builtin"),
+            (paths.global_skills_dir(), False, "global", GLOBAL_SOURCE_ID),
+        ]
+        own = agent_skills_dir(agent_id)
+        if own is not None:
+            tiers.append((own, False, "agent", agent_id or ""))
+        if slug:
+            tiers.append((paths.project_skills_dir(slug), False, "project", slug))
+        for root, builtin, tier_scope, source_id in tiers:
+            out += [
+                SkillEntry(skill=s, scope=tier_scope, source_id=source_id)
+                for s in _scan_dir(root, builtin=builtin, into={}, include_body=include_body,
+                                  scope=tier_scope, source_id=source_id)
+            ]
+        builtins = {e.skill.name: e.skill for e in out if e.skill.builtin}
+        # 会话挂载目录来自两处：构造参数 extra_dirs（旧调用方）与 scope.skill_dirs
+        # （统一入口，由会话解析而来）。合并去重，顺序保持。
+        dirs = tuple(dict.fromkeys((self.extra_dirs or ()) + ((scope.skill_dirs if scope else ()) or ())))
+        for raw in dirs:
             try:
                 root = Path(validate_skill_paths([raw], self.access_roots)[0])
                 candidates = [root / "SKILL.md"] if (root / "SKILL.md").exists() else sorted(root.glob("*/SKILL.md"))
@@ -229,15 +323,91 @@ class SkillLoader:
                     skill = _parse_skill_file(real, include_body=include_body)
                     if skill is None:
                         continue
+                    skill.scope, skill.source_id = "session", str(root)
                     builtin = builtins.get(skill.name)
-                    if builtin is not None and not skill.allowed_tools:
-                        skill.allowed_tools = list(builtin.allowed_tools)
-                        skill.sticky = skill.sticky or builtin.sticky
-                    skills[skill.name] = skill
+                    if builtin is not None:
+                        _inherit_binding(skill, builtin)
+                    out.append(SkillEntry(skill=skill, scope="session", source_id=str(root)))
             except (OSError, RuntimeError, ValueError, yaml.YAMLError):
                 # Revalidate on every index/use, including after restore or link changes.
                 continue
-        return list(skills.values())
+        return out
+
+    def entries(self, *, include_body: bool = True) -> list[SkillEntry]:
+        """全部可访问来源上的条目（含被同名遮蔽者）——设置页「同名来源」展示用。
+
+        带 scope 且 ``include_body`` 时，只给**可见**条目读正文：被策略排除的
+        技能正文打开 0 次（鉴权先于加载）。"""
+        if self.scope is None:
+            return self._entries(include_body=include_body)
+        entries = self._entries(include_body=False)
+        policy = resolve_effective_policy(entries, self.scope, agent_policy=self._agent_policy())
+        keys = {v.key for v in policy.visible().values()}
+        if include_body:
+            for e in entries:
+                if e.key in keys:
+                    self._read_body(e.skill)
+        return entries
+
+    @staticmethod
+    def _read_body(skill: Skill) -> Skill | None:
+        """打开已鉴权技能的正文；文件在索引后消失 → None。"""
+        if skill.path is None:
+            return skill
+        try:
+            parsed = _parse_skill_file(skill.path, builtin=skill.builtin)
+        except FileNotFoundError:
+            return None
+        if parsed is None:
+            return None
+        # 保留枚举阶段继承到的工具绑定（用户副本遮蔽内置时的 tools/sticky）。
+        skill.body = parsed.body
+        skill.version = parsed.version
+        return skill
+
+    def _agent_policy(self) -> Any:
+        if self.scope is None or not self.scope.agent_id:
+            return None
+        try:
+            from ..agents.registry import get_agent
+
+            return getattr(get_agent(self.scope.agent_id), "skill_policy", None)
+        except Exception:  # noqa: BLE001 — 角色配置读取失败不挡技能
+            log.warning("skill policy: agent config unreadable id=%s", self.scope.agent_id, exc_info=True)
+            return None
+
+    def policy(self) -> EffectiveSkillPolicy | None:
+        """当前作用域的技能决策；无 scope → None（旧语义）。只读 frontmatter。"""
+        if self.scope is None:
+            return None
+        return resolve_effective_policy(self._entries(include_body=False), self.scope,
+                                        agent_policy=self._agent_policy())
+
+    def _visible_keys(self, entries: list[SkillEntry], include_body: bool) -> tuple[dict, set]:
+        policy = resolve_effective_policy(entries, self.scope, agent_policy=self._agent_policy())
+        visible = policy.visible()
+        return policy, {v.key for v in visible.values()}
+
+    def load(self, *, include_body: bool = True) -> list[Skill]:
+        if self.scope is not None:
+            # 先鉴权再读正文：枚举只读 frontmatter，可见项才打开 SKILL.md。
+            entries = self._entries(include_body=False)
+            _, keys = self._visible_keys(entries, include_body)
+            out = []
+            for e in entries:
+                if e.key not in keys:
+                    continue
+                if include_body and self._read_body(e.skill) is None:
+                    continue  # 索引后文件消失
+                out.append(e.skill)
+            return out
+        return list(_merge([e.skill for e in self._entries(include_body=include_body)]).values())
+
+    def get(self, name: str) -> Skill | None:
+        # 经 load()：带 scope 时被策略排除的技能不在结果里 → None，且不读正文
+        # （鉴权先于加载）；同时保留「索引后文件被删 → None」的语义。
+        skill = next((s for s in self.load(include_body=False) if s.name == name), None)
+        return self._read_body(skill) if skill is not None else None
 
     def build_index_prompt(self) -> str:
         skills = self.load(include_body=False)
@@ -250,16 +420,3 @@ class SkillLoader:
         ]
         lines += [s.system_prompt_snippet() for s in skills]
         return "\n".join(lines)
-
-    def get(self, name: str) -> Skill | None:
-        skill = next((s for s in self.load(include_body=False) if s.name == name), None)
-        if skill is not None and skill.path is not None:
-            try:
-                parsed = _parse_skill_file(skill.path, builtin=skill.builtin)
-            except FileNotFoundError:
-                # A skill can disappear between indexing and reading its body.
-                return None
-            if parsed is None:
-                return None
-            skill.body = parsed.body
-        return skill

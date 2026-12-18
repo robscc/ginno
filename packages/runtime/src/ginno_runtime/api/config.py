@@ -50,9 +50,23 @@ _SKILL_FILES_LOCK = Lock()
 
 
 @router.get("/api/skills")
-def list_skills(project_slug: str | None = None) -> list[dict]:
+def list_skills(
+    project_slug: str | None = None,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+) -> list[dict]:
+    """技能清单。不带 agent/session = 公共库全量（设置 → 技能 管理页）；
+    带了则走与索引 / use_skill / 斜杠相同的技能决策（P05 统一入口）——被角色
+    策略、子任务上限或会话禁用关闭的技能不再列出，斜杠菜单 / 搜索据此同步。"""
     with _SKILL_FILES_LOCK:
-        skills = SkillLoader(project_slug=project_slug).load()
+        if agent_id or session_id:
+            from ..skills.policy import SkillScope
+
+            skills = SkillLoader(scope=SkillScope.for_session(
+                agent_id=agent_id, session_id=session_id, project_slug=project_slug,
+            )).load()
+        else:
+            skills = SkillLoader(project_slug=project_slug).load()
     return [
         {
             "name": s.name,

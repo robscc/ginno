@@ -142,6 +142,7 @@ def _apply_context_to_live_session(
         restrict_tools=s.get("restrict_tools") or [],
         skill_dirs=s.get("skill_dirs") or [],
         memory_mode=s.get("memory_mode", "native"),
+        agent_id=s.get("agent_id"),
     )
     router, tool_selector = build_middlewares(s.get("session_id", ""))
     s["graph"] = build_graph(
