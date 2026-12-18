@@ -555,9 +555,17 @@ def test_packaged_ui_task_origin_tags_narrow_zh_dark_zoom(tmp_path, monkeypatch)
         _stop(sidecar)
 
 
-def test_packaged_ui_task_origin_contrast_zh_light_en_dark(tmp_path):
+@pytest.mark.parametrize(
+    ("width", "height", "locale", "theme"),
+    [(1280, 800, "zh-CN", "light"), (390, 844, "en", "dark")],
+)
+def test_packaged_ui_task_origin_contrast_zh_light_en_dark(
+    tmp_path, monkeypatch, width, height, locale, theme,
+):
     """显示验收补齐：中文·明色 1280 与英文·深色 390——对比度、不溢出、标签可读。"""
     _require_runtime()
+    # 挂载后以服务端语言为准，每个视口使用独立且与浏览器一致的语言配置。
+    monkeypatch.setattr(harness, "_settings", lambda: {**_BASE_SETTINGS, "language": locale})
     _seed_agents(tmp_path)
     sidecar = _spawn_isolated(tmp_path)
     port = sidecar.port
@@ -569,22 +577,22 @@ def test_packaged_ui_task_origin_contrast_zh_light_en_dark(tmp_path):
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as pw:
-            for width, height, locale, theme in ((1280, 800, "zh-CN", "light"), (390, 844, "en", "dark")):
-                label = f"{width} {locale} {theme}"
-                browser, page = _new_page(pw, width=width, height=height, locale=locale, theme=theme)
-                try:
-                    _open_tasks(page, port)
-                    _wait_rows(page, 5)
-                    page.evaluate("document.fonts.ready")
-                    _assert_no_overflow(page, label)
-                    report = _assert_contrast(page, label)
-                    expected = {"zh-CN": "未知智能体", "en": "Unknown agent"}[locale]
-                    assert _tag(page, "t_leg0001").inner_text().strip() == expected
-                    _save_evidence(tmp_path, f"contrast-{width}x{height}-{locale}-{theme}.json", {
-                        "viewport": f"{width}x{height}", "locale": locale, "theme": theme, "rows": report,
-                    })
-                finally:
-                    browser.close()
+            label = f"{width} {locale} {theme}"
+            browser, page = _new_page(pw, width=width, height=height, locale=locale, theme=theme)
+            try:
+                _open_tasks(page, port)
+                _wait_rows(page, 5)
+                assert page.locator("html").get_attribute("lang") == locale
+                page.evaluate("document.fonts.ready")
+                _assert_no_overflow(page, label)
+                report = _assert_contrast(page, label)
+                expected = {"zh-CN": "未知智能体", "en": "Unknown agent"}[locale]
+                assert _tag(page, "t_leg0001").inner_text().strip() == expected
+                _save_evidence(tmp_path, f"contrast-{width}x{height}-{locale}-{theme}.json", {
+                    "viewport": f"{width}x{height}", "locale": locale, "theme": theme, "rows": report,
+                })
+            finally:
+                browser.close()
     finally:
         _stop(sidecar)
 
