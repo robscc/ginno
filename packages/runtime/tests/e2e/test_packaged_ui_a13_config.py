@@ -215,6 +215,9 @@ class A13Env:
     build: str = ""
     _pw: Any = field(default=None, repr=False)
     _browser: Any = field(default=None, repr=False)
+    # 本轮（本模块的夹具实例）的显示审计记录；汇总断言只读它，不回读磁盘上可能残留的旧证据。
+    audit_reports: list[dict] = field(default_factory=list, repr=False)
+    _audit_reset: set[str] = field(default_factory=set, repr=False)
 
     # -- sidecar / HTTP -----------------------------------------------------
     @property
@@ -295,6 +298,19 @@ class A13Env:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def _audit_sink(self, case_id: str) -> Path:
+        """audit.jsonl 句柄：本轮首次写某用例时清空其证据目录（旧截图 / 旧 audit.jsonl），
+        之后追加。单独重跑不会把上一次（甚至上一个构建同名指纹）的记录算进本轮。"""
+        d = self.shot_dir(case_id)
+        f = d / "audit.jsonl"
+        if case_id not in self._audit_reset:
+            if f.exists():
+                f.unlink()
+            for old in d.glob(f"{case_id}-*-*.png"):
+                old.unlink()
+            self._audit_reset.add(case_id)
+        return f
+
 
 @pytest.fixture(scope="module")
 def a13(tmp_path_factory):
@@ -363,14 +379,27 @@ _AUDIT_JS = r"""
 () => {
   const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
-  const parse = (c) => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) return null;
-    const p = m[1].split(',').map(Number); return {r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1}; };
+  // 只认 rgb()/rgba()（含空格分隔）；oklch / color() 等返回 null 并计入 unparsed（调用方按不可靠处理）
+  const parse = (c) => { const m = (c || '').match(/^rgba?\(([^)]+)\)$/); if (!m) return null;
+    const p = m[1].split(/[,/ ]+/).filter(Boolean).map(Number); if (p.length < 3 || p.some((x) => Number.isNaN(x))) return null;
+    return {r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1}; };
   const lum = ({r, g, b}) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
     return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
-  const bgOf = (el) => { let e = el; while (e && e !== document.documentElement) { const c = parse(getComputedStyle(e).backgroundColor);
-      if (c && c.a > 0.9) return c; if (c && c.a > 0) { /* 半透明层近似：叠到下一层 */ } e = e.parentElement; }
-    return {r: 255, g: 255, b: 255, a: 1}; };
   const ratio = (a, b) => { const la = lum(a), lb = lum(b); return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); };
+  const over = (top, under) => ({r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1});
+  const themeLight = document.documentElement.classList.contains('light');
+  // 页面底色：--base token（随主题）；缺失时按主题兜底。暗色主题绝不能兜底成白色。
+  const baseBg = () => { const t = getComputedStyle(document.documentElement).getPropertyValue('--base').trim();
+    const c = t ? parse('rgb(' + t.split(/\s+/).join(',') + ')') : null; if (c) return {r: c.r, g: c.g, b: c.b};
+    return themeLight ? {r: 248, g: 248, b: 250} : {r: 10, g: 10, b: 15}; };
+  // 真实背景 = 自元素向上收集每一层 background-color（含半透明），到首个不透明层止，
+  // 再自最远层起逐层叠加到底色。祖先带 background-image（渐变等）时无法从计算样式还原，标 img=true。
+  const bgOf = (el) => { const layers = []; let img = false; let e = el;
+    while (e) { const s = getComputedStyle(e); if (s.backgroundImage && s.backgroundImage !== 'none') img = true;
+      const c = parse(s.backgroundColor); if (c && c.a > 0) { layers.push(c); if (c.a >= 0.999) break; } e = e.parentElement; }
+    let bg = (layers.length && layers[layers.length - 1].a >= 0.999) ? layers.pop() : baseBg();
+    for (let i = layers.length - 1; i >= 0; i--) bg = over(layers[i], bg);
+    return {bg, img}; };
   // 1) 横向溢出
   const overflow = document.documentElement.scrollWidth - window.innerWidth;
   // 2) 可见交互控件两两重叠
@@ -408,19 +437,29 @@ _AUDIT_JS = r"""
       [Math.round(b.r.left), Math.round(b.r.top), Math.round(b.r.width), Math.round(b.r.height)]]);
   }
   // 3) 正文对比度（遍历可见文本节点的直接父元素）
+  //    - 前景：color 的 alpha 与「自身 + 祖先 opacity 连乘」合成到真实背景上再算（半透明文字不再被跳过）；
+  //    - 背景：半透明层逐层叠加（bg-violet/10 之类淡色底会真实压低对比度）；
+  //    - 排除：禁用 / aria-hidden / sr-only / 裁剪隐藏；字号 ≥24px（或 ≥18.66px 粗体）按大字 3:1。
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const low = []; const seen = new Set(); let n;
+  const low = []; const seen = new Set(); let n; let unparsed = 0; let bgImage = 0;
   while ((n = walker.nextNode())) {
     const t = n.textContent.trim(); if (!t) continue;
     const el = n.parentElement; if (!el || !vis(el) || seen.has(el)) continue; seen.add(el);
-    if (el.closest('[disabled], [aria-disabled="true"], [aria-hidden="true"], script, style')) continue;
-    const s = getComputedStyle(el); const fg = parse(s.color); if (!fg || fg.a < 0.5) continue;
+    if (el.closest('[disabled], [aria-disabled="true"], [aria-hidden="true"], script, style, .sr-only')) continue;
+    const s = getComputedStyle(el);
+    if (s.clip === 'rect(0px, 0px, 0px, 0px)' || s.clipPath === 'inset(50%)') continue;
+    const fg0 = parse(s.color); if (!fg0) { unparsed++; continue; }
+    let op = 1; for (let x = el; x && x !== document.documentElement; x = x.parentElement) op *= parseFloat(getComputedStyle(x).opacity);
+    const fg = {r: fg0.r, g: fg0.g, b: fg0.b, a: fg0.a * op}; if (fg.a < 0.05) continue;
+    const {bg, img} = bgOf(el); if (img) bgImage++;
+    const eff = over(fg, bg);
     const size = parseFloat(s.fontSize); const bold = parseInt(s.fontWeight, 10) >= 700;
     const large = size >= 24 || (size >= 18.66 && bold);
-    const cr = ratio(fg, bgOf(el));
-    if (cr < (large ? 3 : 4.5)) low.push({text: t.slice(0, 40), cr: Math.round(cr * 100) / 100, size, cls: (el.className || '').toString().slice(0, 50)});
+    const cr = ratio(eff, bg);
+    if (cr < (large ? 3 : 4.5)) low.push({text: t.slice(0, 40), cr: Math.round(cr * 100) / 100, size, cls: (el.className || '').toString().slice(0, 60),
+      fg: [Math.round(eff.r), Math.round(eff.g), Math.round(eff.b)], bg: [Math.round(bg.r), Math.round(bg.g), Math.round(bg.b)], ...(img ? {img: true} : {})});
   }
-  return {overflow, overlaps, low, lang: document.documentElement.lang, theme: document.documentElement.classList.contains('light') ? 'light' : 'dark'};
+  return {overflow, overlaps, low, unparsed, bgImage, lang: document.documentElement.lang, theme: themeLight ? 'light' : 'dark'};
 }
 """
 
@@ -432,6 +471,9 @@ def audit_display(env: A13Env, page, case_id: str, state: str, *, reach: Any = N
     contrast="record"：对比度违规写入 audit.jsonl，由各文件末尾的
     ``assert_no_contrast_issues`` 汇总断言（同一系统性问题不在每个矩阵格子重复红）；
     contrast="strict"：当场失败。
+    审计方法见 ``_AUDIT_JS``：背景按真实叠色（半透明层逐层合成、底色取 --base token）、
+    前景合成 alpha 与祖先 opacity、禁用 / 隐藏 / sr-only 不计；颜色格式解析不了
+    （unparsed>0）或祖先带背景图（bgImage>0）视为「不可靠」，当场失败而不是放过。
     """
     page.evaluate("() => document.fonts ? document.fonts.ready.then(() => true) : true")
     if reach is not None:
@@ -449,6 +491,10 @@ def audit_display(env: A13Env, page, case_id: str, state: str, *, reach: Any = N
         errors.append(f"横向溢出 {rep['overflow']}px")
     if rep["overlaps"]:
         errors.append(f"控件重叠 {len(rep['overlaps'])} 处：{rep['overlaps'][:3]}")
+    if rep.get("unparsed"):
+        errors.append(f"{rep['unparsed']} 处文字颜色无法解析（非 rgb()），对比度结论不可靠")
+    if rep.get("bgImage"):
+        errors.append(f"{rep['bgImage']} 处文字所在层有背景图，对比度结论不可靠")
     if rep["low"] and contrast == "strict":
         errors.append(f"对比度不足 {len(rep['low'])} 处：{rep['low'][:5]}")
     # 焦点可见：Tab 到第一个可聚焦控件
@@ -471,8 +517,10 @@ def audit_display(env: A13Env, page, case_id: str, state: str, *, reach: Any = N
     page.screenshot(path=str(shot), full_page=True, mask=mask)
     report = {"case": case_id, "state": state, "cell": cell, "theme": theme, "lang": rep["lang"],
               "overflow": rep["overflow"], "overlaps": rep["overlaps"], "low": rep["low"],
-              "focus": focused, "shot": str(shot)}
-    (env.shot_dir(case_id) / "audit.jsonl").open("a", encoding="utf-8").write(json.dumps(report, ensure_ascii=False) + "\n")
+              "focus": focused, "shot": str(shot), "unparsed": rep.get("unparsed", 0), "bgImage": rep.get("bgImage", 0)}
+    with env._audit_sink(case_id).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(report, ensure_ascii=False) + "\n")
+    env.audit_reports.append(report)
     assert not errors, f"[{case_id} {cell} {theme} {rep['lang']} {state}] " + "；".join(errors) + f" 证据：{shot}"
     return report
 
@@ -1007,18 +1055,63 @@ def assert_language(page, lang: str) -> None:
     assert got.lower().replace("_", "-").startswith(lang.lower()[:2]), (got, lang)
 
 
-def assert_no_contrast_issues(env: A13Env, *case_ids: str):
-    """显示矩阵跑完后汇总：对比度违规（正文 <4.5:1，大字 <3:1）必须为 0。"""
-    bad: list[str] = []
-    for cid in case_ids:
-        f = env.shot_dir(cid) / "audit.jsonl"
-        if not f.exists():
+def contrast_key(v: dict) -> tuple:
+    """对比度违规的去重键：主题 + 类名 + 字号 + 前景 / 背景实测值（同一系统性问题跨格子只列一条）。"""
+    return (tuple(v.get("bg") or ()), tuple(v.get("fg") or ()), v.get("cls"), v.get("size"), round(v.get("cr", 0), 2))
+
+
+def audit_summary(env: A13Env, *case_ids: str) -> dict:
+    """本轮显示审计统计（只读 env.audit_reports，不回读磁盘）：
+
+    ``{build, cells, by_case: {case: {cells, themes, langs, overflow_max, overlaps,
+    focus_fail, contrast, contrast_dedup: [...]}}}``；同时落 summary.json 供证据包引用。
+    """
+    by_case: dict[str, dict] = {}
+    for r in env.audit_reports:
+        if r["case"] not in case_ids:
             continue
-        for line in f.read_text(encoding="utf-8").splitlines():
-            r = json.loads(line)
-            for v in r["low"]:
-                bad.append(f"{r['case']} {r['cell']} {r['theme']} {r['lang']} {r['state']}: {v}")
-    assert not bad, f"对比度违规 {len(bad)} 处（去重见前 12 条）：{sorted(set(bad))[:12]}"
+        c = by_case.setdefault(r["case"], {"cells": 0, "themes": set(), "langs": set(), "overflow_max": 0,
+                                           "overlaps": 0, "focus_fail": 0, "contrast": 0, "contrast_dedup": {}})
+        c["cells"] += 1
+        c["themes"].add(r["theme"])
+        c["langs"].add(r["lang"])
+        c["overflow_max"] = max(c["overflow_max"], r["overflow"])
+        c["overlaps"] += len(r["overlaps"])
+        c["focus_fail"] += 1 if r["focus"] and not (r["focus"]["o"] or r["focus"]["bs"]) else 0
+        c["contrast"] += len(r["low"])
+        for v in r["low"]:
+            c["contrast_dedup"].setdefault(contrast_key(v), v)
+    out = {"build": env.build, "cells": sum(c["cells"] for c in by_case.values()),
+           "by_case": {k: {**v, "themes": sorted(v["themes"]), "langs": sorted(v["langs"]),
+                           "contrast_dedup": list(v["contrast_dedup"].values())} for k, v in by_case.items()}}
+    summary = EVIDENCE_ROOT / env.build[:7] / "summary.json"
+    summary.parent.mkdir(parents=True, exist_ok=True)
+    prev = {}
+    if summary.exists():
+        try:
+            prev = json.loads(summary.read_text(encoding="utf-8"))
+        except ValueError:
+            prev = {}
+    merged = {**(prev.get("by_case") or {}), **out["by_case"]}  # 四个文件各写自己的用例段
+    summary.write_text(json.dumps({"build": env.build, "by_case": merged}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def assert_no_contrast_issues(env: A13Env, *case_ids: str):
+    """显示矩阵跑完后汇总：对比度违规（正文 <4.5:1，大字 <3:1）必须为 0。
+
+    只统计**本轮**（env.audit_reports）；指定用例在本轮没有任何审计记录时直接失败——
+    不再回读磁盘，避免把上一次运行 / 上一个构建残留的 audit.jsonl 当成本轮结果
+    （既不会误报，也不会凭旧证据蒙混过关）。
+    """
+    st = audit_summary(env, *case_ids)
+    assert st["cells"] > 0, f"本轮没有 {case_ids} 的显示审计记录：需先跑对应显示矩阵（audit_display）"
+    bad: list[str] = []
+    for cid, c in st["by_case"].items():
+        for v in c["contrast_dedup"]:
+            n = sum(1 for r in env.audit_reports if r["case"] == cid and any(contrast_key(x) == contrast_key(v) for x in r["low"]))
+            bad.append(f"{cid} ×{n}: fg={v.get('fg')} bg={v.get('bg')} cr={v['cr']} size={v['size']} cls={v['cls']!r} 例：{v['text']!r}")
+    assert not bad, f"对比度违规 {sum(c['contrast'] for c in st['by_case'].values())} 处，去重 {len(bad)} 类：{sorted(bad)}"
 
 
 # ---------------------------------------------------------------------------
@@ -1180,3 +1273,51 @@ def test_p04_display_matrix(a13, cell, lang, theme, state):
 @case("P04-01", "P04-02", "P04-03", "P04-04", "P04-05", "P04-06")
 def test_p04_display_contrast_summary(a13):
     assert_no_contrast_issues(a13, *["P04-01", "P04-02", "P04-03", "P04-04", "P04-05", "P04-06"])
+
+
+@case("P04-01", "P04-02", "P04-03", "P04-04", "P04-05", "P04-06")
+def test_p04_audit_method_selfcheck(a13):
+    """审计方法自检（对照页：已知答案的合成 HTML）。矩阵结论可信的前提：
+
+    1. 暗色主题页面底色取 --base，不再兜底成白色（#62626e 文字在暗底是 3.0:1，在白底是 5.6:1）；
+    2. 半透明背景层逐层叠加（紫字压在 bg-violet/10 之上，底色是叠出来的淡紫而非纯卡片色）；
+    3. 半透明前景合成后再算（rgba(0,0,0,.3) 在白底上 ≈2.1:1，必须被记为违规而不是跳过）；
+    4. 祖先 opacity 连乘进前景（opacity .4 的黑字在白底上 ≈2.9:1）；
+    5. display:none / sr-only 不计；
+    6. 浅色主题底色取浅色 --base；容器内取最近的不透明层。"""
+    env = a13
+    ctx, page = env.new_page()
+    try:
+        page.set_content(
+            """<!doctype html><html><head><style>
+            :root{--base:10 10 15;--card:21 21 29}
+            .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+            </style></head><body>
+            <p id="dark" style="color:rgb(98 98 110)">dark faint</p>
+            <div style="background:rgb(139 92 246 / 0.1)"><p id="tint" style="color:#8b5cf6">tinted</p></div>
+            <div style="background:#fff"><p id="afg" style="color:rgba(0,0,0,.3)">alpha fg</p>
+            <div id="wrap" style="opacity:.4"><p id="aop" style="color:#000">ancestor opacity</p></div>
+            <p id="hidden" style="display:none;color:#000">hidden</p>
+            <p class="sr-only" style="color:#000">sr only</p></div>
+            <p id="lbase" style="color:#fff;margin:0">light base</p>
+            </body></html>"""
+        )
+        rep = page.evaluate(_AUDIT_JS)
+        assert rep["theme"] == "dark" and rep["unparsed"] == 0 and rep["bgImage"] == 0
+        low = {v["text"]: v for v in rep["low"]}
+        assert len(low) == 4, low
+        # #62626e 对暗底 (10,10,15) 是 3.27:1；若错把底色兜底成白色会算成 5.6:1 而漏报
+        assert 3.2 <= low["dark faint"]["cr"] <= 3.4 and low["dark faint"]["bg"] == [10, 10, 15], low["dark faint"]
+        # 底色 = 10% 紫叠到暗底：(10,10,15) + .1*((139,92,246)-(10,10,15)) ≈ (23,18,38)
+        # 紫字压在淡紫底上 ≈4.1:1（旧方法忽略淡底、按纯卡片算成 4.3~6:1）
+        assert low["tinted"]["bg"] == [23, 18, 38] and 3.9 <= low["tinted"]["cr"] <= 4.3, low["tinted"]
+        assert low["alpha fg"]["fg"] == [179, 179, 179] and 2.0 <= low["alpha fg"]["cr"] <= 2.2, low["alpha fg"]
+        assert low["ancestor opacity"]["fg"] == [153, 153, 153] and 2.8 <= low["ancestor opacity"]["cr"] <= 3.0, low["ancestor opacity"]
+        page.evaluate("() => { document.documentElement.classList.add('light'); document.documentElement.style.setProperty('--base', '248 248 250'); }")
+        rep = page.evaluate(_AUDIT_JS)
+        assert rep["theme"] == "light"
+        low = {v["text"]: v for v in rep["low"]}
+        assert "dark faint" not in low  # #62626e 在白底容器内是 5.6:1：白底容器优先于 --base
+        assert low["light base"]["bg"] == [248, 248, 250]  # 容器外：底色取浅色 --base token
+    finally:
+        ctx.close()
