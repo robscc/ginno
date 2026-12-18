@@ -96,6 +96,9 @@ export interface AgentConfig {
   /** 服务端派生（非配置字段）：默认人与排序解耦（P04-02）。 */
   is_default?: boolean;
   archived?: boolean;
+  /** 本能策略（agent-product-review §8.1 P12）：learn=采样/分析；apply=注入。
+   *  缺省全开；目录在 agents/<id>/instincts/，复制不带样本。 */
+  instinct_policy?: { learn: boolean; apply: boolean };
   status: string;
 }
 

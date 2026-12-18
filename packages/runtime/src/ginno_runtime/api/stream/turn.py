@@ -290,6 +290,8 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
         restrict_tools=session.get("restrict_tools") or [],
         skill_dirs=session.get("skill_dirs") or [],
         memory_mode=session.get("memory_mode", "native"),
+        # P12-06：专属技能层按固定在会话上的智能体寻址（不信工具入参自报）。
+        agent_id=str(session.get("agent_id") or "") or None,
     )
     router, tool_selector = build_middlewares(session.get("session_id", ""))
     graph = build_graph(
@@ -960,8 +962,12 @@ async def _run_stream(
             # (projects.py). Empty for a fresh session → zero-cost.
             projects=projects_mod.known(slug, session_id),
             team_context=_team_memory.turn_context(session_id),
-            # instincts 注入按 project 隔离（docs/instincts-design.md §8）。
+            # instincts 注入按 project 隔离（docs/instincts-design.md §8）；
+            # P12：再按绑定的智能体隔离，所有者取固定 session.agent_id。
             project_slug=slug,
+            agent_id=effective_agent,
+            session_id=session_id,
+            turn_id=str(turn_id or ""),
         )
     finally:
         _citations_mod.CURRENT_TURN_SOURCES.reset(_src_token)

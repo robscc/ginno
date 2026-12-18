@@ -686,6 +686,20 @@ def run_startup_maintenance() -> None:
     # instincts 衰减治理（docs/instincts-design.md §9/§6 防停摆）：
     # pending 滞留 14 天过期、active 超 decay_days 降档/<0.3 软删。幂等，
     # 失败不挡启动（decay_scan 内部逐条容错）。
+    # P12-07 旧库处置：启动**只盘点 + 逻辑停用**（写台账，不移动原始数据）；
+    # 旧规则零注入（没有任何读路径触达旧目录）、不自动迁移，找回走管理页
+    # 「待认领」按条预览 → 指定唯一目标。物理隔离（改名进 legacy-quarantine）
+    # 只在用户显式确认时做。幂等；失败不挡启动。
+    try:
+        from .instincts.legacy import disable_legacy_store, inventory
+
+        disable_legacy_store()
+        inv = inventory()
+        if inv.get("rules") or inv.get("observations"):
+            _log.info("instincts_legacy_disabled rules=%d observations=%d pending=%d",
+                      inv.get("rules", 0), inv.get("observations", 0), inv.get("pending", 0))
+    except Exception:  # noqa: BLE001
+        _log.exception("instincts_legacy_disable_failed")
     try:
         from .instincts.capture import decay_scan
 

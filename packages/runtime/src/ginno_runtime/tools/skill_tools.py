@@ -50,6 +50,7 @@ def build_skill_tools(
     list_skills 就与索引、斜杠、sticky 走同一份 :func:`resolve_effective_policy`
     决策；会话禁用与子任务上限按 ``session_id`` 在调用时解析（下一 turn 生效）。"""
     slug = project_slug or ""
+    aid = str(agent_id or "")
 
     def _scope() -> SkillScope | None:
         if not agent_id and not session_id:

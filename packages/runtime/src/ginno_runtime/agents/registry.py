@@ -144,6 +144,12 @@ class AgentConfig:
     # 记忆边界（agent-product-review 技术方案 §6）：读私有 / 读全局 / 自动采集 /
     # 写入去向 / 团队实例可读私有 / Hindsight 项目 Bank 写入。缺省 = 现状行为。
     memory_policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_MEMORY_POLICY))
+    # 本能策略（agent-product-review §8.1 P12）：learn=是否采样/分析本人的
+    # 权限拒绝与纠偏；apply=是否把本人 active 规则注入提示词。缺省全开。
+    # 目录在 agents/<id>/instincts/，复制智能体不带任何样本。
+    instinct_policy: dict[str, bool] = field(
+        default_factory=lambda: {"learn": True, "apply": True}
+    )
     status: str = "idle"  # runtime presence; default idle
 
     def to_dict(self) -> dict[str, Any]:
@@ -526,6 +532,30 @@ def _with_skill_policy(data: dict[str, Any]) -> dict[str, Any]:
         data = dict(data)
         data["skill_policy"] = validate_skill_policy(data.get("skill_policy"))
     return data
+def validate_instinct_policy(value: Any, strict: bool = True) -> dict[str, bool]:
+    """Normalize + validate instinct_policy (P12). 缺省 → 全开。
+
+    strict=True（create/update）：非对象直接抛错；strict=False（_read 手改
+    文件容错）：畸形回落默认、未知键丢弃。只认 learn/apply 两个布尔。"""
+    default = {"learn": True, "apply": True}
+    if value is None or value == {}:
+        return dict(default)
+    if not isinstance(value, dict):
+        if strict:
+            raise ValueError("instinct_policy must be an object with learn/apply")
+        logging.getLogger(__name__).warning(
+            "agent instinct_policy not a dict; ignored value=%r", value
+        )
+        return dict(default)
+    out = dict(default)
+    for key in ("learn", "apply"):
+        if key in value:
+            if not isinstance(value[key], bool):
+                if strict:
+                    raise ValueError(f"instinct_policy.{key} must be a boolean")
+                continue
+            out[key] = value[key]
+    return out
 
 
 def _read(agent_id: str) -> AgentConfig | None:
@@ -542,6 +572,7 @@ def _read(agent_id: str) -> AgentConfig | None:
     cfg.subagent_models = validate_subagent_models(cfg.subagent_models, strict=False)
     cfg.skill_policy = validate_skill_policy(cfg.skill_policy, strict=False)
     cfg.memory_policy = _memory_policy_from(data)
+    cfg.instinct_policy = validate_instinct_policy(cfg.instinct_policy, strict=False)
     return cfg
 
 
@@ -814,6 +845,8 @@ def create_agent(data: dict[str, Any], *, _allow_taken_dir: bool = False) -> Age
     data = _with_skill_policy(data)
     if "memory_policy" in data:
         data["memory_policy"] = validate_memory_policy(data.get("memory_policy"))
+    if "instinct_policy" in data:
+        data["instinct_policy"] = validate_instinct_policy(data.get("instinct_policy"))
     cfg = AgentConfig(**{k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     validate_model_binding(cfg.provider, cfg.model)
     _write(cfg)
@@ -839,6 +872,8 @@ def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
         data["memory_policy"] = validate_memory_policy(data.get("memory_policy"))
     elif "memory_scope" in data and data["memory_scope"] != existing.memory_scope:
         data["memory_policy"] = _memory_policy_from(data)
+    if "instinct_policy" in data:
+        data["instinct_policy"] = validate_instinct_policy(data.get("instinct_policy"))
     merged = existing.to_dict()
     merged.update({k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     merged["revision"] = int(existing.revision or 0) + 1

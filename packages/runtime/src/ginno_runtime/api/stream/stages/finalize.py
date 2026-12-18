@@ -136,18 +136,27 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
     _utext = str(_turn_fields.get("user_text") or "")
     _project_slug = str(_turn_fields.get("project_slug") or "")
     _session_id = ctx.session_id
+    # P12：本能采样/分析/归因都绑定到固定 session.agent_id（ctx.agent_id 由
+    # 服务端从执行上下文派生）。身份不明（空）→ 采样、分析、归因全部跳过。
+    _instinct_agent = ctx.agent_id or ""
+    _instinct_turn = str(_turn_fields.get("turn_id") or ctx.turn_id or "")
 
     def _capture_instincts() -> None:
-        _corr = capture_correction_signal(_utext, _session_id)
+        _corr = capture_correction_signal(
+            _utext, _instinct_agent, _session_id, turn_id=_instinct_turn,
+        )
         try:
             from ....instincts.capture import note_injection_feedback
 
-            note_injection_feedback(_utext, project_slug=_project_slug, had_correction=bool(_corr))
+            note_injection_feedback(
+                _utext, _instinct_agent, session_id=_session_id, turn_id=_instinct_turn,
+                had_correction=bool(_corr),
+            )
         except Exception:
             pass
-        maybe_analyze(session_id=_session_id)
+        maybe_analyze(_instinct_agent, _project_slug, _session_id)
 
-    maybe_run_observer(_session_id, prepare=_capture_instincts)
+    maybe_run_observer(_instinct_agent, _session_id, prepare=_capture_instincts)
     # LLM subject title (title_gen): armed by _touch_session_title on
     # the first invoke, fired by the first turn that completes without
     # an interrupt. Background + best-effort — failure keeps the

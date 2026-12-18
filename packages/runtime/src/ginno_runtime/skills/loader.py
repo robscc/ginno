@@ -6,7 +6,10 @@ Skill format (Claude-Code-inspired):
     ~/.ginno/skills/<name>/SKILL.md                  (global, user-installed)
     ~/.ginno/projects/<slug>/skills/<name>/SKILL.md  (project-scoped override)
 
-Precedence on name conflict: builtin < global < project < session (a user copy
+Per-agent private skills (``agents/<id>/skills``) are an opt-in tier: only
+loaders constructed with ``agent_id`` see them (see SkillLoader.agent_id).
+
+Precedence on name conflict: builtin < global < project < agent < session (a user copy
 overrides a built-in without breaking it; built-ins can't be deleted).
 A copy that omits `tools:`/`sticky:` inherits those bindings from the
 built-in it shadows, so an old copy can't orphan a lazy tool family.
@@ -281,6 +284,8 @@ class SkillLoader:
     extra_dirs: tuple[str, ...] = ()
     access_roots: tuple[str, ...] = ()
     scope: SkillScope | None = None
+    # 无 scope 的旧调用方若只给 agent_id：仍扫描本人专属层（不进策略引擎）。
+    agent_id: str = ""
 
     def _entries(self, *, include_body: bool) -> list[SkillEntry]:
         """按旧优先级枚举全部可访问来源：builtin < global < agent 专属 <
@@ -288,7 +293,7 @@ class SkillLoader:
         from ..tools.path_policy import _DenyPolicy
 
         scope = self.scope
-        agent_id = scope.agent_id if scope else None
+        agent_id = scope.agent_id if scope else (self.agent_id or None)
         out: list[SkillEntry] = []
         # 会话来自别的项目时以会话为准（项目技能「仅在来源可用的会话生效」）。
         slug = scope.project_slug if scope is not None and scope.project_slug is not None else self.project_slug
