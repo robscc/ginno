@@ -13,7 +13,6 @@ hard rules from the backlog review:
 from __future__ import annotations
 
 from . import providers as prov_mod
-from . import usage_store
 from .session_meta import _find_meta
 
 _MAX_SUGGESTIONS = 3
@@ -72,8 +71,14 @@ def _context_suggestion(meta: dict) -> dict | None:
     include cache reads/writes (see usage.py), so it is exactly that number.
     """
     sid = str(meta.get("id") or "")
-    latest = usage_store.latest_record(sid) or {}
-    used = int(latest.get("input_tokens") or 0)
+    # 与 TopBar 圆环同一分子：只认「真实对话调用」（排除 compaction 摘要
+    # 请求 / title / memory / btw 等旁路记录）。压缩摘要的 input 是被压前的
+    # 整段 transcript，拿 latest_record 会把压缩请求误当当前上下文，压完仍
+    # 提示接近阈值。`last_chat_input_tokens` 认 context_baseline 基线，压缩
+    # 结束到下一轮对话之间也正确回到压后水位。
+    from .usage import last_chat_input_tokens
+
+    used = int(last_chat_input_tokens(sid) or 0)
     if used <= 0:
         return None
     window = 0
