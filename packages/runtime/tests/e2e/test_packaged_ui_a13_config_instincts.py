@@ -354,11 +354,18 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
     _rule(env, "dev", "ia", behavior=IA)
     _rule(env, "research", "ib", behavior=IB)
     sd = create_session(env, agent_id="dev", title="p12-04 draft session")
+    other = create_session(env, agent_id="research", title="p12-04 independent")
     ctx, page = env.new_page()
+
+    def open_bound(sid, name):
+        # 首页也有可见输入框，等待目标身份渲染后才可读写草稿。
+        page.evaluate("sid => window.__ginnoOpenSession(sid)", sid)
+        page.get_by_test_id("composer-bound-agent").filter(has_text=name).wait_for(state="visible")
+
     try:
         page.goto(env.base + "/", wait_until="load")
         page.wait_for_function("() => typeof window.__ginnoOpenSession === 'function'", timeout=30_000)
-        page.evaluate(f"() => window.__ginnoOpenSession({json.dumps(sd)})")
+        open_bound(sd, "Dev Agent")
         _composer(page).wait_for(state="visible", timeout=30_000)
         _composer(page).fill("unsent draft p12-04")  # 草稿
         patches = []
@@ -385,22 +392,21 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
         assert patches == []
         page.goto(env.base + "/", wait_until="load")
         page.wait_for_function("() => typeof window.__ginnoOpenSession === 'function'", timeout=30_000)
-        page.evaluate(f"() => window.__ginnoOpenSession({json.dumps(sd)})")
+        open_bound(sd, "Dev Agent")
         _composer(page).wait_for(state="visible", timeout=30_000)
         wait_until(lambda: _composer(page).input_value() == "unsent draft p12-04", timeout=15, what="草稿保留")
         assert env.api("GET", f"/api/sessions/{sd}")["agent_id"] == "dev"
-        other = create_session(env, agent_id="research", title="p12-04 independent")
-        page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
+        open_bound(other, "Research Agent")
         wait_until(lambda: _composer(page).input_value() == "", timeout=10, what="other session empty")
         _composer(page).fill("other session draft")
-        page.evaluate("sid => window.__ginnoOpenSession(sid)", sd)
+        open_bound(sd, "Dev Agent")
         wait_until(lambda: _composer(page).input_value() == "unsent draft p12-04", timeout=10, what="dev draft restored")
         _composer(page).fill("")
         page.reload(wait_until="load")
         page.wait_for_function("() => typeof window.__ginnoOpenSession === 'function'")
-        page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
+        open_bound(other, "Research Agent")
         wait_until(lambda: _composer(page).input_value() == "other session draft", timeout=10, what="research draft restored")
-        page.evaluate("sid => window.__ginnoOpenSession(sid)", sd)
+        open_bound(sd, "Dev Agent")
         wait_until(lambda: _composer(page).input_value() == "", timeout=10, what="cleared draft stays empty")
     finally:
         ctx.close()
