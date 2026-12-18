@@ -117,8 +117,10 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
 
     @tool
     async def memory_save(text: str, config: RunnableConfig, tags: list[str] | None = None) -> dict:
-        """Queue a durable fact or preference the user explicitly asked to
-        remember. The Review flow decides when it becomes approved memory.
+        """Save a durable fact or preference the user explicitly asked to
+        remember. Where it lands follows the bound agent's ``write_target``:
+        ``agent`` → straight into its private memory; ``review`` (default) →
+        the private review pool, applied only after the user accepts.
         """
         text = text.strip()
         if not text or len(text) > 4000:
@@ -130,6 +132,18 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
         if not scope.identity_ok or not scope.capture:
             # 身份不明 / 采集关闭：不写任何池（旧「无身份落全局池」路径已收回）。
             return {"ok": False, "error": "capture_off" if scope.identity_ok else "identity_denied"}
+        if scope.direct_save:
+            from ..memory.store import agent_store, MemoryStoreError
+
+            try:
+                entry = await asyncio.to_thread(
+                    agent_store(scope.agent_id).create, text, source_session=session_id, actor="agent",
+                )
+            except MemoryStoreError as exc:
+                return {"ok": False, "error": exc.code}
+            await _notify(draft=False)
+            return {"ok": True, "status": "saved", "target": "agent", "entry_id": entry.id,
+                    "message": t("Saved to this agent's private memory.", "已存入本人私有记忆。")}
         try:
             from ..memory.capture import capture_turn
 
@@ -144,7 +158,9 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
             return {"ok": True, "status": "queued", "target": "team",
                     "message": t("Queued as a candidate instance note (team review).", "已加入实例笔记候选，待团队审核。")}
         await _notify(draft=False)
-        return {"ok": True, "status": "queued", "message": t("Queued for memory review.", "已加入记忆提炼队列。")}
+        return {"ok": True, "status": "queued", "target": "agent",
+                "message": t("Saved as a candidate; it becomes memory only after review.",
+                             "已存为候选，审核接受后才成为记忆。")}
 
     @tool
     async def memory_forget(memory_id: str) -> dict:

@@ -16,7 +16,11 @@ export interface MemoryPolicy {
   read_private: boolean;
   read_global: boolean;
   /** auto = 采集并可自动应用草稿（仅个人）；review = 采集但必须人工接受；off = 不采集 */
+  /** auto = 被动采集 → 提炼草稿先审（默认）；auto-save = 提炼成功即存入本人私有记忆；
+   *  review = 不被动采集，只有显式 memory_save 进候选；off = 不采集 */
   capture: "auto" | "review" | "auto-save" | "off";
+  /** agent = 显式 memory_save 直接进本人私有记忆（且允许 auto-save 自动应用）；
+   *  review（默认）= 显式保存与提炼结果都只做候选，人工接受后才成为记忆 */
   write_target: "agent" | "review";
   /** 团队实例是否可读该智能体的私有记忆（默认 false：团队默认隔离） */
   team_private: boolean;
@@ -28,7 +32,7 @@ export const DEFAULT_MEMORY_POLICY: MemoryPolicy = {
   read_private: true,
   read_global: true,
   capture: "auto",
-  write_target: "agent",
+  write_target: "review",
   team_private: false,
   hindsight_write: false,
 };
@@ -183,11 +187,87 @@ export function normalizePolicy(raw?: Partial<MemoryPolicy> | null): MemoryPolic
   return out as unknown as MemoryPolicy;
 }
 
+// ---- 团队记忆（api/team_memory.py：候选审核 + 私有条目授权）----
+// 读改写一律 jsonStrict（经 call）：非 2xx 抛 ApiError，错误体绝不当作文档。
+
+export interface TeamMemoryCandidate {
+  id: string;
+  session_id: string;
+  agent_id: string;
+  instance_id: string;
+  team_id: string;
+  team_role: string;
+  timestamp: number;
+  content: string;
+  cited: boolean;
+  tags?: string[];
+  turn_id?: string;
+}
+
+export interface TeamMemoryCandidates {
+  ok: boolean;
+  team_id: string;
+  total: number;
+  candidates: TeamMemoryCandidate[];
+}
+
+export interface TeamPrivateMemoryGrant {
+  /** "main" 或 "member:<instance_id>" */
+  scope: string;
+  agent_id: string;
+  entries: string[];
+  /** 已授权但条目已被删除：不再生效，仅提示 */
+  stale_entries: string[];
+}
+
+export function listTeamMemoryCandidates(teamId: string) {
+  return call<TeamMemoryCandidates>(`/teams/${encodeURIComponent(teamId)}/memory-candidates`);
+}
+
+/** 调用方（弹窗）负责确认步骤；accept 一律带 confirm:true，target="team" 才进 TEAM.md。 */
+export function reviewTeamMemoryCandidates(
+  teamId: string, ids: string[], action: "accept" | "reject", target: "notes" | "team" = "notes",
+) {
+  return call<{ ok: boolean; resolved: Array<{ id: string; action: string; target: string }>; pending: number }>(
+    `/teams/${encodeURIComponent(teamId)}/memory-candidates/review`,
+    { method: "POST", body: JSON.stringify({ ids, action, target, confirm: action === "accept" }) },
+  );
+}
+
+export function listTeamPrivateMemoryGrants(teamId: string) {
+  return call<{ ok: boolean; grants: TeamPrivateMemoryGrant[]; hint?: string }>(
+    `/teams/${encodeURIComponent(teamId)}/private-memory`,
+  );
+}
+
+/** 每群每实例明确选择条目；传 [] 即撤销。PUT 体自带 confirm:true（点击保存即确认）。 */
+export function setMemberPrivateMemory(teamId: string, instanceId: string, entries: string[]) {
+  return call<{ ok: boolean; instance_id: string; granted: string[] }>(
+    `/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(instanceId)}/private-memory`,
+    { method: "PUT", body: JSON.stringify({ entries, confirm: true }) },
+  );
+}
+
+export function setMainPrivateMemory(teamId: string, entries: string[]) {
+  return call<{ ok: boolean; granted: string[] }>(
+    `/teams/${encodeURIComponent(teamId)}/private-memory`,
+    { method: "PUT", body: JSON.stringify({ entries, confirm: true }) },
+  );
+}
+
 /** 两条互斥约束的展示提示（服务端不强制，面板提示用）。 */
 export function policyWarnings(policy: MemoryPolicy, zh: boolean): string[] {
   const out: string[] = [];
   if (policy.capture === "off" && policy.write_target === "agent") {
     out.push(zh ? "采集已关闭：自动提炼不会产生草稿，memory_save 仍按策略写入。" : "Capture is off: no drafts will be produced; memory_save still follows policy.");
+  }
+  if (policy.capture === "auto-save" && policy.write_target === "review") {
+    out.push(zh ? "自动保存需要写入去向为「本人记忆」：当前只做候选，提炼结果不会自动应用。"
+      : "Auto-save needs write target \"own memory\": with \"review\" nothing is applied automatically.");
+  }
+  if (policy.capture === "auto-save" && policy.write_target === "agent") {
+    out.push(zh ? "提炼成功的内容会直接进入本人私有记忆，不经审核。"
+      : "Successfully distilled facts go straight into this agent's private memory without review.");
   }
   if (policy.team_private && !policy.read_private) {
     out.push(zh ? "团队实例可读私有记忆，但本人会话已关闭私有读取。" : "Team instances may read private memory while this agent's own sessions cannot.");

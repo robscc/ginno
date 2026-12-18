@@ -29,7 +29,7 @@
   "id":"research", "schema_version":2, "revision":7, "archived_at":null,
   "description":"资料研究",
   "skill_policy":{"mode":"selected","refs":[{"scope":"global","source_id":"local","name":"review"}],"deny":[]},
-  "memory_policy":{"read_private":true,"read_global":true,"capture":"review","write_target":"agent","team_private":false}
+  "memory_policy":{"read_private":true,"read_global":true,"capture":"auto","write_target":"review","team_private":false,"hindsight_write":false}
 }
 ```
 
@@ -89,6 +89,10 @@ tools      = 平台 ∩ 角色 ∩ 成员限制 ∩ 会话 ∩ 挂载 ∩ 当前
 索引、list_skills、slash 展开、use_skill、工具节点、code mode、shell handoff、context breakdown、后台与团队执行统一使用同一决策。sticky 通道为追加式，读取时按 actor、来源、激活版本和撤销代次重验，旧无来源记录不自动复活。历史已发文本不可撤销。缓存键含版本、目录指纹、挂载、actor、team、session、权限变化。子代理取父授权上限，空集合绝不能被旧接口解释为全部。
 
 ## 6. 记忆读写与隔离
+
+原生个人会话默认先审核。`capture=auto` 允许采集回合并生成待审建议，`review` 只接受显式保存请求，`off` 停止采集和工具写入。`write_target=review` 时显式保存进入待审池。用户选定 `write_target=agent` 后，显式保存直接写入本人私有记忆。仅同时启用 `capture=auto-save` 才可自动写入提炼结论，模型失败或无结论时保留待审。以上写入均要求绑定身份有效，不能越过会话关闭记忆的设置。
+
+团队成员候选默认写入实例笔记前需确认，公开至团队另行确认。私有读取同时要求个人总开关、对应团队与实例的逐条授权。撤销授权停止后续读取，已确认写入的笔记及历史消息仍保留。
 
 保留 `agents/<id>/MEMORY.md`、`memory/`。新条目存 `memory/<uuid>.md`，索引为可重建投影，旧索引中用户手写内容原样保留为独立区块。解析不明的旧文件只读展示，显式导入。禁止把候选、拒绝记录和备份放进会被扫描的正文目录。每个作用域独立 pool、drafts、backups，均在内容目录外。全局旧池存在混合来源时冻结自动应用，按来源提示审核，未知来源不自动分发。
 

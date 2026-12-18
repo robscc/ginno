@@ -9,8 +9,10 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 
 import {
   ApiError, DEFAULT_MEMORY_POLICY, acceptAgentDraft, buildAgentDraft, createAgentMemory, deleteAgentMemory,
-  getAgentWithPolicy, importAgentMemory, listAgentDrafts, listAgentMemories, normalizePolicy, policyWarnings,
-  rejectAgentDraft, saveMemoryPolicy, shareAgentMemory, updateAgentMemory,
+  getAgentWithPolicy, importAgentMemory, listAgentDrafts, listAgentMemories, listTeamMemoryCandidates,
+  listTeamPrivateMemoryGrants, normalizePolicy, policyWarnings,
+  rejectAgentDraft, reviewTeamMemoryCandidates, saveMemoryPolicy, setMainPrivateMemory, setMemberPrivateMemory,
+  shareAgentMemory, updateAgentMemory,
 } from "./agentMemory";
 
 const API = "http://127.0.0.1:8787/api";
@@ -144,7 +146,56 @@ describe("normalizePolicy / policyWarnings（纯逻辑）", () => {
   });
   it("提示只在互斥组合时出现", () => {
     expect(policyWarnings(DEFAULT_MEMORY_POLICY, true)).toEqual([]);
-    expect(policyWarnings({ ...DEFAULT_MEMORY_POLICY, capture: "off" }, true)).toHaveLength(1);
+    expect(policyWarnings({ ...DEFAULT_MEMORY_POLICY, capture: "off", write_target: "agent" }, true)).toHaveLength(1);
+    expect(policyWarnings({ ...DEFAULT_MEMORY_POLICY, capture: "off" }, true)).toHaveLength(0); // review 下没有「仍按策略写入」的矛盾
     expect(policyWarnings({ ...DEFAULT_MEMORY_POLICY, team_private: true, read_private: false }, false)).toHaveLength(1);
+  });
+  it("默认先审：write_target 默认 review；auto-save 的两条去向提示", () => {
+    expect(DEFAULT_MEMORY_POLICY.write_target).toBe("review");
+    const as = { ...DEFAULT_MEMORY_POLICY, capture: "auto-save" as const };
+    expect(policyWarnings(as, true)).toEqual([expect.stringContaining("不会自动应用")]);
+    expect(policyWarnings({ ...as, write_target: "agent" }, true)).toEqual([expect.stringContaining("不经审核")]);
+    expect(policyWarnings({ ...as, capture: "auto" }, true)).toEqual([]);
+  });
+});
+
+describe("团队记忆（api/team_memory.py 客户端）", () => {
+  const TEAM = `${API}/teams/t%201`;
+  it("候选列表 / 审核：accept 带 confirm:true，team 目标只在显式传入时出现", async () => {
+    ok({ ok: true, team_id: "t 1", total: 0, candidates: [] });
+    await listTeamMemoryCandidates("t 1");
+    expect(last()[0]).toBe(`${TEAM}/memory-candidates`);
+
+    ok({ ok: true, resolved: [], pending: 0 });
+    await reviewTeamMemoryCandidates("t 1", ["a", "b"], "accept");
+    let [url, init] = last();
+    expect([url, init.method, JSON.parse(init.body as string)])
+      .toEqual([`${TEAM}/memory-candidates/review`, "POST", { ids: ["a", "b"], action: "accept", target: "notes", confirm: true }]);
+
+    await reviewTeamMemoryCandidates("t 1", ["a"], "reject");
+    [url, init] = last();
+    expect(JSON.parse(init.body as string)).toEqual({ ids: ["a"], action: "reject", target: "notes", confirm: false });
+
+    await reviewTeamMemoryCandidates("t 1", ["a"], "accept", "team");
+    [url, init] = last();
+    expect(JSON.parse(init.body as string)).toMatchObject({ target: "team", confirm: true });
+  });
+  it("授权：成员 / 主会话各自端点，PUT 体 = 全量条目 + confirm:true；422 抛 ApiError 带 code", async () => {
+    ok({ ok: true, grants: [{ scope: "main", agent_id: "dev", entries: ["x"], stale_entries: [] }] });
+    expect((await listTeamPrivateMemoryGrants("t 1")).grants[0].scope).toBe("main");
+
+    ok({ ok: true, instance_id: "ai_1", granted: ["x"] });
+    await setMemberPrivateMemory("t 1", "ai_1", ["x"]);
+    let [url, init] = last();
+    expect([url, init.method, JSON.parse(init.body as string)])
+      .toEqual([`${TEAM}/members/ai_1/private-memory`, "PUT", { entries: ["x"], confirm: true }]);
+
+    ok({ ok: true, granted: [] });
+    await setMainPrivateMemory("t 1", []);
+    [url, init] = last();
+    expect([url, JSON.parse(init.body as string)]).toEqual([`${TEAM}/private-memory`, { entries: [], confirm: true }]);
+
+    fail(422, { code: "unknown_entries", message: "entries must be live memory ids", ids: ["nope"] });
+    await expect(setMemberPrivateMemory("t 1", "ai_1", ["nope"])).rejects.toMatchObject({ status: 422, code: "unknown_entries" });
   });
 });

@@ -7,7 +7,9 @@
 |团队主会话 / 话题|``teams/<tid>/memory-candidates.jsonl``（接受后才进 TEAM.md，需确认）|
 |hindsight / off / 身份不明|不采集|
 
-工具 ``memory_save`` 同样走这里：个人 → 私有池；团队实例 → 候选文件。
+被动采集（回合结束）一律走这里且默认先审。工具 ``memory_save`` 的去向看
+``scope.direct_save``：个人 ``write_target=agent`` → 直接进本人私有记忆；
+否则同样走这里成为候选（个人 → 私有池；团队实例 → 候选文件）。
 """
 
 from __future__ import annotations

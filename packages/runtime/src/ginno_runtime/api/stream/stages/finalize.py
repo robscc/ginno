@@ -115,13 +115,14 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             _scope = resolve_scope(ctx.session_id, actor_agent_id=ctx.agent_id, memory_mode=ctx.memory_mode)
             if _scope.passive_capture and capture_turn(_scope, ctx.session_id, _clean_text, cited=_cited, turn_id=ctx.turn_id):
                 # 私有池到阈值 → 只生成本人的待审草稿（不自动应用）；团队候选不自动提炼。
-                # 个人显式开启 capture=auto-save 时才自动接受（仍只进本人私有记忆，不发布不共享）。
+                # 个人显式开启 capture=auto-save 且 write_target=agent 时才自动接受
+                # （仍只进本人私有记忆，不发布不共享；write_target=review 永不自动应用）。
                 try:
                     if _mem_cfg.auto_summarize and await asyncio.to_thread(maybe_auto_distill_private, _scope, _mem_cfg):
-                        from ...server_shared import _push_global_event
+                        from ....server_shared import _push_global_event
 
                         await _push_global_event("memory.changed", {"draft": True})
-                        if _scope.policy["capture"] == "auto-save" and not _scope.is_team:
+                        if _scope.auto_save:  # capture=auto-save × write_target=agent × 个人会话
                             from ....memory.agent_drafts import auto_save_private
 
                             if await auto_save_private(_scope.agent_id):
