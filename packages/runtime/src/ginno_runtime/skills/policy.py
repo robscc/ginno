@@ -55,6 +55,32 @@ REASON_CAP = "cap"
 REASON_SESSION_MINIMAL = "session_minimal"
 REASON_SESSION_DISABLED = "session_disabled"
 REASON_PLATFORM = "platform_disabled"
+# 会话 id 给了但服务端找不到（无效 / 已删除）：可选技能归零，不回退全量，
+# 也不借客户端带来的 agent_id 读别人的清单。
+REASON_SESSION_UNKNOWN = "session_unknown"
+# 角色本身无法解析（已删除 / 配置损坏 / 已归档）：可选技能归零，不回退全量。
+REASON_AGENT_INVALID = "agent_invalid"
+
+# ``SkillLoader._agent_policy`` 的哨兵：角色层无法解析时用它代替「无策略」——
+# 「无策略 = 继承全部」只属于合法的旧角色；未知 / 损坏的角色不能回退全量。
+UNRESOLVED_AGENT_POLICY: dict[str, Any] = {
+    "mode": "none", "refs": [], "deny": [], "unresolved": "unknown"}
+CORRUPT_AGENT_POLICY: dict[str, Any] = {
+    "mode": "none", "refs": [], "deny": [], "unresolved": "corrupt"}
+
+
+def classify_skill_policy(raw: Any) -> str:
+    """``"empty"``（缺省 / {} / None → 合法继承）、``"ok"``、``"corrupt"``。
+
+    与 :func:`validate_skill_policy` 同一口径：strict 校验抛错即损坏。手改文件
+    把策略写坏时运行时按「零个可选技能」处理，而不是静默回到继承全部。"""
+    if raw is None or raw == {}:
+        return "empty"
+    try:
+        validate_skill_policy(raw, strict=True)
+    except (ValueError, TypeError):
+        return "corrupt"
+    return "ok"
 
 # 旧会话策略的拒绝文案必须逐字保持（已有测试与 UI 依赖）。
 _SESSION_DISABLED_TEXT = (
@@ -196,6 +222,9 @@ class SkillScope:
     access_roots: tuple[str, ...] = ()
     # 运行时会话 dict 或落盘 meta：读 tool_policy / skill_cap。
     session: dict | None = None
+    # ``session_id`` 给了却解析不到会话：决策归零（见 REASON_SESSION_UNKNOWN）。
+    # 注意与「没给 session_id」（旧语义）区分——靠 for_session 置位，不手填。
+    session_missing: bool = False
 
     @classmethod
     def for_session(
@@ -210,8 +239,8 @@ class SkillScope:
         """工具闭包 / 斜杠入口用：只拿得到 session_id 时按需解析会话策略。
 
         先查运行时注册表（``server_shared._SESSIONS``，与 turn 同一真源），
-       未加载再回落到落盘 meta。解析失败按「无会话策略」处理并记录——策略查询
-        失败绝不挡技能加载，与旧 use_skill 的容错口径一致。"""
+       未加载再回落到落盘 meta。**sid 给了却查不到 → ``session_missing``，决策
+        归零**（无效 / 已删除的会话不得退回全量）；查询异常同样拒绝可选技能，避免越过会话限制。"""
         session: dict | None = None
         if session_id:
             try:
@@ -223,15 +252,54 @@ class SkillScope:
 
                     found = _find_meta(session_id)
                     session = found[0] if found else None
-            except Exception:  # noqa: BLE001 — 会话策略查询失败不挡技能
+                missing = session is None
+            except Exception:  # noqa: BLE001 — 无法验证会话策略时收紧权限
                 log.warning("skill scope: session lookup failed sid=%s", session_id, exc_info=True)
+                missing = True
+        else:
+            missing = False
         return cls(
             agent_id=(agent_id or (session or {}).get("agent_id") or None),
             project_slug=project_slug or (session or {}).get("project_slug") or None,
             skill_dirs=tuple(skill_dirs or (session or {}).get("skill_dirs") or ()),
             access_roots=access_roots,
             session=session,
+            session_missing=missing,
         )
+
+    @classmethod
+    def for_http(
+        cls,
+        *,
+        agent_id: str | None,
+        session_id: str | None,
+        project_slug: str | None = None,
+    ) -> tuple[SkillScope, list[str]]:
+        """HTTP 读面（``/api/skills``、``/api/skills/session_view``）的专用入口。
+
+        一个个人会话固定一个智能体（P03）：会话已创建后，角色与项目只认服务端
+        的可信绑定（运行时注册表 / 落盘 meta），客户端提交的 ``agent_id`` /
+        ``project_slug`` 一律忽略——否则同 sid 传别人的 agent_id 就能读到对方的
+        专属技能、可恢复项与锁定项。团队实例的成员会话同理：其 ``agent_id`` 就是
+        服务端绑定的成员，按它路由。
+
+        没有 ``session_id`` = 新建草稿 / 公共管理：保留显式的 ``agent_id`` /
+        ``project_slug``（草稿 @ 了谁就按谁预览）。
+
+        返回 ``(scope, ignored_params)``：``ignored_params`` 是被会话绑定覆盖掉的
+        参数名（与绑定一致的参数不算冲突，不报）；``session_id`` 查不到时 scope
+        带 ``session_missing``，决策归零。"""
+        if not session_id:
+            return cls.for_session(agent_id=agent_id, session_id=None, project_slug=project_slug), []
+        scope = cls.for_session(agent_id=None, session_id=session_id)
+        if scope.session is None:
+            return scope, [p for p, v in (("agent_id", agent_id), ("project_slug", project_slug)) if v]
+        ignored: list[str] = []
+        if agent_id and agent_id != (scope.agent_id or ""):
+            ignored.append("agent_id")
+        if project_slug and project_slug != (scope.project_slug or ""):
+            ignored.append("project_slug")
+        return scope, ignored
 
     @classmethod
     def from_session(cls, session: dict) -> SkillScope:
@@ -326,6 +394,10 @@ class EffectiveSkillPolicy:
     hidden: dict[str, str] = field(default_factory=dict)            # name → 原因码
     stale_refs: list[dict[str, str]] = field(default_factory=list)  # 失效/缺失的绑定
     agent_policy: dict[str, Any] = field(default_factory=dict)
+    # "unknown"（角色不存在 / 已归档）/ "corrupt"（策略损坏）/ ""（正常）。
+    agent_unresolved: str = ""
+    # "unknown"：scope 带 session_id 却解析不到会话；""（正常）。
+    session_unresolved: str = ""
 
     # ---- 集合 ----
     def visible(self) -> dict[str, SkillEntry]:
@@ -339,6 +411,20 @@ class EffectiveSkillPolicy:
 
     def is_exempt(self, name: str) -> bool:
         return name in self.exempt
+
+    def session_recoverable(self) -> dict[str, str]:
+        """仅被**会话层**（会话禁用 / 精简模式）挡住的可选项——权限面板可以把它们
+        重新打开。被角色策略、子任务上限、平台开关挡住的项不在此列：面板展示了
+        也放不开，不展示以免误导。"""
+        out: dict[str, str] = {}
+        for name, reason in self.hidden.items():
+            if reason not in (REASON_SESSION_DISABLED, REASON_SESSION_MINIMAL):
+                continue
+            entry = self.merged.get(name)
+            if entry is None or name in self.exempt:
+                continue
+            out[name] = reason
+        return out
 
     # ---- 拒绝 ----
     def reason(self, name: str) -> str | None:
@@ -365,6 +451,8 @@ class EffectiveSkillPolicy:
         """写入 AgentState 的每轮快照（图内 sticky / extra_allow 重验用）。"""
         return {
             "mode": self.mode,
+            **({"agent_unresolved": self.agent_unresolved} if self.agent_unresolved else {}),
+            **({"session_unresolved": self.session_unresolved} if self.session_unresolved else {}),
             "visible": self.visible_names(),
             "hidden": dict(sorted(self.hidden.items())),
         }
@@ -398,6 +486,12 @@ def denial_text(name: str, reason: str, policy: EffectiveSkillPolicy | None = No
         return t(
             f"[error] skill '{name}' is bound from several sources; keep exactly one binding in Settings → Agents → Skills.",
             f"[error] skill '{name}' 绑定了多个来源，请在 设置 → 智能体 → 技能 中只保留一个绑定。",
+        )
+    if reason == REASON_AGENT_INVALID:
+        return t(
+            f"[error] skill '{name}' is unavailable: this agent cannot be resolved (removed, archived or its "
+            "skill policy is unreadable). No skills were widened.",
+            f"[error] skill '{name}' 不可用：该智能体无法解析（已删除、已归档或技能策略损坏），未放宽任何技能。",
         )
     if reason == REASON_PLATFORM:
         return t(
@@ -543,6 +637,24 @@ def resolve_effective_policy(
             optional[name] = entries[0]
     # mode == "none" → 空集（「选择模式空列表等于零个可选技能」）。
 
+    # 3a) 会话 id 给了却解析不到（无效 / 已删除）：可选技能归零，不回退全量，
+    #     也不借客户端 agent_id 读别人的清单。
+    if scope.session_missing:
+        policy.session_unresolved = "unknown"
+        for name in list(optional):
+            del optional[name]
+            policy.hidden[name] = REASON_SESSION_UNKNOWN
+
+    # 3b) 角色层无法解析（未知 / 已归档 / 策略损坏）：可选技能归零，不回退全量。
+    unresolved = ""
+    if isinstance(agent_policy, dict):
+        unresolved = str(agent_policy.get("unresolved") or "")
+    policy.agent_unresolved = unresolved
+    if unresolved:
+        for name in list(optional):
+            del optional[name]
+            policy.hidden[name] = REASON_AGENT_INVALID
+
     # 4) 逐层收紧：agent deny → 子任务上限 → 会话禁用（内置豁免不受这三层约束）。
     for name in list(optional):
         reason: str | None = None
@@ -562,7 +674,11 @@ def resolve_effective_policy(
     for name, entry in merged.items():
         if name in optional or name in policy.exempt or name in policy.hidden:
             continue
-        if name in deny:
+        if scope.session_missing:
+            policy.hidden[name] = REASON_SESSION_UNKNOWN
+        elif unresolved:
+            policy.hidden[name] = REASON_AGENT_INVALID
+        elif name in deny:
             policy.hidden[name] = REASON_AGENT_DENY
         elif policy.mode == "none":
             policy.hidden[name] = REASON_AGENT_NONE
@@ -574,7 +690,13 @@ def resolve_effective_policy(
 
 __all__ = [
     "BUILTIN_SKILLS",
+    "CORRUPT_AGENT_POLICY",
     "EffectiveSkillPolicy",
+    "REASON_AGENT_INVALID",
+    "REASON_SESSION_UNKNOWN",
+    "REASON_SESSION_UNKNOWN",
+    "UNRESOLVED_AGENT_POLICY",
+    "classify_skill_policy",
     "SKILL_MODES",
     "SKILL_SCOPES",
     "SkillEntry",
@@ -622,25 +744,37 @@ def skill_allowed_in_state(name: str, state: dict | None) -> bool:
 
 
 def sticky_skill_allowed(name: str, state: dict | None) -> bool:
-    """sticky 通道为追加式，读取时重验：策略已排除的不复活；带来源的记录还要求
-    来源与激活时的正文摘要一致（技能更新后需重新激活）。旧的无来源记录只做
-    名称级重验——被关闭后同样不复活。"""
+    """追加式通道读取时重验（v1.3）：策略已排除的不复活；带来源的记录要求
+    来源与激活时的正文摘要一致（技能更新后需重新激活）；**只躺在 sticky 通道里、
+    没有来源记录的旧条目一律不自动激活**——本轮由 use_skill / 斜杠刚放进
+    ``active_skills`` 的名字不受此限（它们是本轮显式激活，不是历史遗留）。
+
+    有快照（``state["skill_policy"]["visible"]``）先按快照判；带角色时再按
+    现场解析的可见项核对来源——快照说可见但现场解析不到该条目（来源刚被删、
+    角色已失效）同样拒绝。"""
     if not skill_allowed_in_state(name, state):
         return False
     ref = ((state or {}).get("sticky_skill_refs") or {}).get(name)
-    if not ref or not (state or {}).get("agent_id"):
-        return True
+    if not (state or {}).get("agent_id"):
+        return True  # 无角色层：旧语义
+    activated_now = name in ((state or {}).get("active_skills") or [])
+    if not isinstance(ref, str) or not ref:
+        # v1.3：旧的无来源记录只做名称级重验且不自动激活；本轮显式激活除外。
+        if not activated_now:
+            log.debug("sticky skill %s dropped: legacy record without source", name)
+        return activated_now
+    parts = ref.split(_REF_SEP)
+    if len(parts) != 3:
+        return False  # 非法格式：不自动激活
+    scope_id, source_id, digest = parts
     from .loader import SkillLoader
 
-    try:
-        scope_id, source_id, digest = ref.split(_REF_SEP)
-    except ValueError:
-        return True
     loader = SkillLoader(scope=SkillScope.from_state(state or {}))
     policy = loader.policy()
     entry = policy.visible().get(name) if policy else None
     if entry is None:
-        return True  # 无角色层信息（仅会话快照），上面已按快照判过
+        log.info("sticky skill %s dropped: no longer resolvable for agent=%s", name, state.get("agent_id"))
+        return False  # 快照可见但现场解析不到：不复活
     if entry.scope != scope_id or entry.source_id != source_id:
         return False
     if not digest:

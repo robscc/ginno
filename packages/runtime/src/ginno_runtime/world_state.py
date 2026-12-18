@@ -762,7 +762,11 @@ class SkillsSection:
         )
         if scope.session is None and ctx.tool_policy:
             # 会话未在运行时注册（列举/预览路径）：调用方带来的策略载体兜底。
+            # 载体由服务端从已加载的会话 dict 构造（turn / graph_prompts /
+            # context_breakdown），不是客户端参数——有它就算「会话定位到了」，
+            # 不按未知 sid 归零。
             scope.session = ctx.tool_policy
+            scope.session_missing = False
         skills = SkillLoader(scope=scope).load(include_body=False)
         names = sorted(s.name for s in skills)
         agent = ctx.agent or _agent_by_id(ctx.agent_id)

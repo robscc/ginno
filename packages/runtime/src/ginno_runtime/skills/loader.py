@@ -41,10 +41,33 @@ from .policy import (
     SkillEntry,
     SkillScope,
     agent_skills_dir,
+    CORRUPT_AGENT_POLICY,
+    UNRESOLVED_AGENT_POLICY,
+    classify_skill_policy,
     resolve_effective_policy,
 )
 
 log = logging.getLogger(__name__)
+
+
+def _raw_skill_policy(agent_id: str) -> Any:
+    """角色文件里**未经规范化**的 ``skill_policy``。
+
+    ``registry._read`` 出于容错会把坏策略洗成继承；技能决策必须看到原值才能把
+    「手改坏的策略」与「合法的无策略」区分开。文件读不出 → None（调用方已先按
+    未知角色处理）。"""
+    import json
+
+    try:
+        from ..agents.registry import _agent_path
+
+        p = _agent_path(agent_id)
+        if not p.exists():
+            return None
+        data = json.loads(p.read_text() or "{}")
+        return data.get("skill_policy") if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 — 读不到原值按「无法判定」处理
+        return {"mode": "__unreadable__"}
 
 # 公共技能库（~/.ginno/skills）的 source_id；与 scope=project 的 slug、
 # scope=session 的目录路径、scope=agent 的 agent id 并列。
@@ -371,15 +394,35 @@ class SkillLoader:
         return skill
 
     def _agent_policy(self) -> Any:
+        """角色层技能策略。三种「非正常」结果必须区分（v1.3）：
+
+        - ``None``：没有角色 / 角色没有策略 → 继承全部（合法的旧角色）。
+        - :data:`UNRESOLVED_AGENT_POLICY`：角色 id 给了但解析不到（已删除 /
+          配置文件损坏到读不出 / 已归档）→ 零个可选技能，**不回退全量**。
+        - :data:`CORRUPT_AGENT_POLICY`：策略字段本身非法（手改坏）→ 同上。
+        """
         if self.scope is None or not self.scope.agent_id:
             return None
         try:
-            from ..agents.registry import get_agent
+            from ..agents import registry as agents_reg
 
-            return getattr(get_agent(self.scope.agent_id), "skill_policy", None)
-        except Exception:  # noqa: BLE001 — 角色配置读取失败不挡技能
+            agent = agents_reg.get_agent(self.scope.agent_id)
+            if agent is None:
+                log.warning("skill policy: unknown agent id=%s — no optional skills", self.scope.agent_id)
+                return UNRESOLVED_AGENT_POLICY
+            # 本分支的 AgentConfig 尚无归档字段；feat/agent13-settings 用 archived_at
+            # （ISO 时间戳）。两种形态都按「已归档」处理。
+            if getattr(agent, "archived", False) or getattr(agent, "archived_at", None):
+                log.warning("skill policy: archived agent id=%s — no optional skills", self.scope.agent_id)
+                return UNRESOLVED_AGENT_POLICY
+            raw = _raw_skill_policy(agent.id)
+            if classify_skill_policy(raw) == "corrupt":
+                log.warning("skill policy: corrupt policy on agent id=%s — no optional skills", self.scope.agent_id)
+                return CORRUPT_AGENT_POLICY
+            return raw
+        except Exception:  # noqa: BLE001 — 角色配置读取失败：无法判定归属，默认拒绝
             log.warning("skill policy: agent config unreadable id=%s", self.scope.agent_id, exc_info=True)
-            return None
+            return UNRESOLVED_AGENT_POLICY
 
     def policy(self) -> EffectiveSkillPolicy | None:
         """当前作用域的技能决策；无 scope → None（旧语义）。只读 frontmatter。"""

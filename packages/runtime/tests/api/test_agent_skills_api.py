@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from ginno_runtime import paths
+from conftest import script
+
 from ginno_runtime import agents as agents_reg
 
 pytestmark = pytest.mark.api
@@ -187,3 +189,200 @@ def test_public_skills_listing_is_policy_aware_when_scoped(client, skills):
     assert "K" in scoped and "L" not in scoped
     assert "L" in {s["name"] for s in client.get("/api/skills?agent_id=dev").json()}
     assert "L" in {s["name"] for s in client.get("/api/skills").json()}  # 管理页仍全量
+
+
+# --------------------------------------------------------------------------- #
+# 聊天作用域：GET /api/skills?agent_id/session_id 与权限面板 session_view
+# --------------------------------------------------------------------------- #
+def _new_session(create_session, **_over) -> str:
+    # 普通会话创建需要可用 provider：沿用 conftest 的假模型 create_session。
+    return create_session([script(text="ok")], agent_id="dev")
+
+
+def _names(rows) -> set[str]:
+    return {r["name"] for r in rows}
+
+
+def test_chat_scoped_listing_follows_the_same_decision(client, create_session, skills):
+    """斜杠菜单 / 搜索的数据源：带 agent/session 时与运行时同一决策；旧的全量
+    调用（设置 → 技能）不变。"""
+    full = _names(client.get("/api/skills?project_slug=default").json())
+    assert {"K", "L"} <= full and "mine" not in full
+    assert {"K", "L"} <= _names(client.get("/api/skills?project_slug=default&agent_id=dev").json())
+    agents_reg.update_agent("dev", {"skill_policy": {"mode": "selected", "refs": [
+        {"scope": "global", "source_id": "local", "name": "K"}], "deny": []}})
+    dev = client.get("/api/skills?project_slug=default&agent_id=dev").json()
+    assert "K" in _names(dev) and "L" not in _names(dev)
+    # session_id 优先给出会话自身的角色与项目；会话禁用即时生效
+    sid = _new_session(create_session)
+    assert "K" in _names(client.get(f"/api/skills?session_id={sid}").json())
+    assert client.put(f"/api/sessions/{sid}/tool_policy", json={"mode": "custom", "skills_disabled": ["K"]}).json()["ok"]
+    scoped = client.get(f"/api/skills?session_id={sid}").json()
+    assert "K" not in _names(scoped)  # 禁用后斜杠菜单不再列出（无需等下一轮）
+    assert "K" in _names(client.get("/api/skills?project_slug=default").json())  # 设置页全量不受影响
+
+
+def test_session_view_shows_recoverable_but_never_the_parent_ceiling(client, create_session, skills):
+    sid = _new_session(create_session)
+    view = client.get(f"/api/skills/session_view?session_id={sid}&project_slug=default").json()
+    assert view["ok"] and view["agent_unresolved"] == "" and view["scope"]["agent_id"] == "dev"
+    assert {"K", "L"} <= _names(view["skills"]) and view["recoverable"] == []
+    # 本会话禁用 K：可恢复
+    assert client.put(f"/api/sessions/{sid}/tool_policy", json={"mode": "custom", "skills_disabled": ["K"]}).json()["ok"]
+    view = client.get(f"/api/skills/session_view?session_id={sid}").json()
+    assert [r["skill"]["name"] for r in view["recoverable"]] == ["K"] and "K" not in _names(view["skills"])
+    # 子任务：上限不含 K（父禁用 K 时派发）。子会话自己把 K 写进禁用名单再打开，K 仍是 locked
+    child = client.post("/api/sessions", json={
+        "project_slug": "default", "workspace": "/tmp/ginno-skill-api", "agent_id": "dev",
+        "type": "subagent", "parent_session_id": sid,
+    }).json()
+    assert child.get("ok", True), child
+    cid = child["id"]
+    view = client.get(f"/api/skills/session_view?session_id={cid}").json()
+    assert "K" not in _names(view["skills"]) and [r["name"] for r in view["recoverable"]] == []
+    assert {r["name"]: r["reason"] for r in view["locked"]}["K"] == "cap"
+    assert client.put(f"/api/sessions/{cid}/tool_policy", json={"mode": "custom", "skills_disabled": ["K"]}).json()["ok"]
+    view = client.get(f"/api/skills/session_view?session_id={cid}").json()
+    assert [r["name"] for r in view["recoverable"]] == []  # 父上限：面板不给开关
+    assert {r["name"]: r["reason"] for r in view["locked"]}["K"] == "cap"
+    assert "L" in _names(view["skills"])
+    # P03×P05：个人会话固定一个智能体。客户端传 agent_id 不能把会话切到别的角色——
+    # 服务端只用会话自身的可信绑定（见下方 session_identity 测试）。
+    agents_reg.update_agent("dev", {"skill_policy": {"mode": "none", "refs": [], "deny": []}})
+    view = client.get(f"/api/skills/session_view?session_id={sid}").json()
+    assert _names(view["skills"]) <= {"browser"} and {r["name"] for r in view["recoverable"]} == set()
+    assert {r["name"]: r["reason"] for r in view["locked"]}["K"] == "agent_none"
+
+
+def test_session_view_reports_an_unresolvable_agent(client, create_session, skills):
+    sid = _new_session(create_session)
+    (paths.agents_dir() / "dev.json").unlink()
+    assert agents_reg.get_agent("dev") is None
+    view = client.get(f"/api/skills/session_view?session_id={sid}").json()
+    assert view["agent_unresolved"] == "unknown"
+    assert _names(view["skills"]) <= {"browser"}  # 豁免内置单列；其余全部 locked
+    assert {r["name"]: r["reason"] for r in view["locked"]}["K"] == "agent_invalid"
+    # 斜杠菜单数据源同样不回退全量
+    assert _names(client.get(f"/api/skills?session_id={sid}").json()) <= {"browser"}
+
+
+# --------------------------------------------------------------------------- #
+# P03×P05：个人会话固定身份——HTTP 读路径只用服务端可信绑定
+# --------------------------------------------------------------------------- #
+def _research_views(client, sid: str) -> dict:
+    """同一 dev 会话，客户端冒充 research + 别的项目：四个读面一次取齐。"""
+    q = f"session_id={sid}&agent_id=research&project_slug=elsewhere"
+    return {
+        "list": client.get(f"/api/skills?{q}").json(),
+        "view": client.get(f"/api/skills/session_view?{q}").json(),
+    }
+
+
+def _no_research_leak(rows) -> None:
+    names = {r["name"] if isinstance(r, dict) and "name" in r else r["skill"]["name"] for r in rows}
+    assert "mine" not in names, names
+
+
+def test_session_identity_cannot_be_switched_by_client_params(client, create_session, skills):
+    """dev 已把可选技能关成 none；同一 sid 传 agent_id=research 不得读到 research
+    的专属 mine / 可恢复项 / 锁定项 / 正文 / 工具；project_slug 同样以会话为准。"""
+    _write_skill(paths.project_skills_dir("elsewhere"), "FOREIGN", "FOREIGN-BODY")
+    sid = _new_session(create_session)
+    trusted = client.get(f"/api/skills/session_view?session_id={sid}").json()
+    assert trusted["scope"] == {"agent_id": "dev", "session_id": sid, "project_slug": "default"}
+    assert {"K", "L"} <= _names(trusted["skills"]) and "FOREIGN" not in _names(trusted["skills"])
+    agents_reg.update_agent("dev", {"skill_policy": {"mode": "none", "refs": [], "deny": []}})
+
+    got = _research_views(client, sid)
+    for key, rows in (("list", got["list"]), ("view", got["view"]["skills"])):
+        _no_research_leak(rows)
+        assert _names(rows) <= {"browser"}, (key, rows)  # dev 的 none 策略仍生效
+    view = got["view"]
+    assert view["ok"] and view["scope"] == trusted["scope"]  # 回报的是真实绑定，不是客户端冒充的
+    assert {r["name"]: r["reason"] for r in view["locked"]}["K"] == "agent_none"
+    assert "mine" not in {r["name"] for r in view["locked"]}  # 别人的专属项连灰条都不出现
+    assert "FOREIGN" not in {r["name"] for r in view["locked"]}
+    assert [r["skill"]["name"] for r in view["recoverable"]] == []
+    assert "MINE-BODY" not in json.dumps(got) and "FOREIGN-BODY" not in json.dumps(got)
+    assert set(view["ignored_params"]) == {"agent_id", "project_slug"}
+
+    # 合法对照：research 自己的会话读自己的专属技能（不受影响）
+    rsid = create_session([script(text="ok")], agent_id="research")
+    own = client.get(f"/api/skills/session_view?session_id={rsid}").json()
+    assert own["scope"]["agent_id"] == "research" and _item_rows(own["skills"], "mine")
+    assert client.get(f"/api/skills?session_id={rsid}").json() and _item_rows(
+        client.get(f"/api/skills?session_id={rsid}").json(), "mine")
+    # 真实项目目录里的项目技能在会话里可见（会话绑定以服务端为准）
+    _write_skill(paths.project_skills_dir("default"), "PROJ-DEV", "PROJ-BODY")
+    agents_reg.update_agent("dev", {"skill_policy": {"mode": "inherit", "refs": [], "deny": []}})
+    assert "PROJ-DEV" in _names(client.get(f"/api/skills?session_id={sid}&project_slug=elsewhere").json())
+
+
+def _item_rows(rows, name: str) -> bool:
+    return any(r["name"] == name for r in rows)
+
+
+def test_unknown_session_id_never_falls_back_to_full(client, create_session, skills):
+    """无效 / 未知 sid：不得退回全量，也不得借客户端 agent_id 读到别人的清单。
+    与 use_skill / 斜杠 / sticky 共用的 SkillScope.for_session 同口径。"""
+    from ginno_runtime.skills.loader import SkillLoader
+    from ginno_runtime.skills.policy import SkillScope
+    from ginno_runtime.commands import resolver
+    from ginno_runtime.tools.skill_tools import build_skill_tools
+
+    _write_skill(paths.project_skills_dir("elsewhere"), "FOREIGN", "FOREIGN-BODY")
+    bad = "nope-does-not-exist"
+    # 豁免内置（browser）沿用单列规则仍在；可选技能一个都不列
+    assert _names(client.get(f"/api/skills?session_id={bad}").json()) <= {"browser"}
+    assert _names(client.get(f"/api/skills?session_id={bad}&agent_id=research&project_slug=elsewhere").json()) <= {"browser"}
+    view = client.get(f"/api/skills/session_view?session_id={bad}&agent_id=research").json()
+    assert view["ok"] and _names(view["skills"]) <= {"browser"} and view["recoverable"] == [] and view["locked"] == []
+    assert view["ignored_params"] == ["agent_id"]
+    assert view["scope"] == {"agent_id": None, "session_id": bad, "project_slug": None}
+    assert view["session_unresolved"] == "unknown"
+    assert "mine" not in json.dumps(view) and "MINE-BODY" not in json.dumps(view)
+    # 已存在但已删除的会话（落盘 meta 也没有）：同样零清单
+    sid = _new_session(create_session)
+    # 运行时入口同口径：use_skill / 斜杠展开 / sticky 重验都经同一 scope
+    scope = SkillScope.for_session(agent_id=None, session_id=bad, project_slug="elsewhere")
+    assert scope.session_missing and {s.name for s in SkillLoader(scope=scope).load()} <= {"browser"}
+    tools = {t.name for t in build_skill_tools(project_slug="default", session_id=bad, agent_id="research")}
+    assert {"use_skill", "list_skills"} <= tools
+    listed = next(t for t in build_skill_tools(project_slug="default", session_id=bad, agent_id="research")
+                  if t.name == "list_skills")
+    # 直接调用工具闭包（不经模型）：未知 sid 下 list_skills 不列任何技能
+    res = listed.invoke({"reason": "why"})
+    assert isinstance(res, str) and "K" != res.strip() and "mine" not in res and "d-K" not in res, res
+    assert "K" not in resolver._user_invocable_skill_names(
+        "default", SkillScope.for_session(agent_id=None, session_id=bad))
+    assert "K" in resolver._user_invocable_skill_names(
+        "default", SkillScope.for_session(agent_id=None, session_id=sid))
+    # 正例：合法 sid 的同一入口照常工作
+    good = SkillScope.for_session(agent_id=None, session_id=sid)
+    assert not good.session_missing and "K" in {s.name for s in SkillLoader(scope=good).load()}
+    del sid
+
+
+def test_session_lookup_error_does_not_expose_skills(client, skills, monkeypatch):
+    from ginno_runtime import session_meta
+
+    def broken_index(*args, **kwargs):
+        raise OSError("test index unavailable")
+
+    monkeypatch.setattr(session_meta, "_find_meta", broken_index)
+    query = "?session_id=missing-index&agent_id=research&project_slug=default"
+    assert _names(client.get("/api/skills" + query).json()) <= {"browser"}
+    view = client.get("/api/skills/session_view" + query).json()
+    assert view["session_unresolved"] == "unknown"
+    assert not view["recoverable"] and not view["locked"]
+    assert "K" in _names(client.get("/api/skills").json())
+
+
+def test_no_session_keeps_explicit_draft_target_and_public_management(client, skills):
+    """无 sid：公共管理（全量）与显式新建目标（agent_id / project_slug）保持不变。"""
+    assert {"K", "L"} <= _names(client.get("/api/skills").json())
+    draft = client.get("/api/skills?agent_id=research&project_slug=default").json()
+    assert "mine" in _names(draft)  # 新建草稿 @research：看得到 research 的专属技能
+    view = client.get("/api/skills/session_view?session_id=&agent_id=research").json()
+    assert view["scope"]["agent_id"] == "research" and "mine" in _names(view["skills"])
+    assert view.get("ignored_params", []) == [] and view["session_unresolved"] == ""

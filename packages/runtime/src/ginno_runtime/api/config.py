@@ -62,9 +62,12 @@ def list_skills(
         if agent_id or session_id:
             from ..skills.policy import SkillScope
 
-            skills = SkillLoader(scope=SkillScope.for_session(
+            # 已有会话：角色 / 项目只认服务端绑定，客户端 agent_id / project_slug
+            # 被忽略（P03 会话不可切换）；未知 sid → 空清单，不回退全量。
+            scope, _ignored = SkillScope.for_http(
                 agent_id=agent_id, session_id=session_id, project_slug=project_slug,
-            )).load()
+            )
+            skills = SkillLoader(scope=scope).load()
         else:
             skills = SkillLoader(project_slug=project_slug).load()
     return [
@@ -77,6 +80,56 @@ def list_skills(
         }
         for s in skills
     ]
+
+
+@router.get("/api/skills/session_view")
+def session_skills_view(
+    session_id: str,
+    project_slug: str | None = None,
+    agent_id: str | None = None,
+) -> dict:
+    """聊天「上下文管理」面板的数据源（P05）：同一技能决策，分三组返回。
+
+    - ``skills``：当前可见（开关显示为开）；
+    - ``recoverable``：仅被**本会话**禁用 / 精简模式挡住、面板可以重新打开的项；
+    - ``locked``：被角色策略 / 子任务上限 / 平台开关挡住的项——即使本会话的
+      ``skills_disabled`` 里还有同名条目，面板也不展示开关：展示了也放不开父上限。
+
+    会话已创建：角色与项目取会话自身的可信绑定，``agent_id`` / ``project_slug``
+    与之冲突时被忽略并记入 ``ignored_params``；``session_id`` 查不到 →
+    ``session_unresolved="unknown"``，三组全空。没有 ``session_id``（新建草稿）时
+    按显式 ``agent_id`` 预览。"""
+    with _SKILL_FILES_LOCK:
+        from ..skills.policy import SkillScope
+
+        # 已有会话：角色 / 项目只认服务端绑定（P03 会话不可切换）；客户端传了
+        # 冲突的 agent_id / project_slug 记进 ignored_params 回报，不采信。
+        scope, ignored = SkillScope.for_http(
+            agent_id=agent_id, session_id=session_id, project_slug=project_slug,
+        )
+        policy = SkillLoader(scope=scope).policy()
+
+    def _row(name: str) -> dict:
+        entry = policy.merged.get(name)
+        sk = entry.skill if entry else None
+        return {"name": name, "description": sk.description if sk else "",
+                "trigger": sk.trigger if sk else "", "tools": sk.allowed_tools if sk else [],
+                "builtin": bool(sk.builtin) if sk else False}
+
+    recoverable = policy.session_recoverable()
+    locked = {n: r for n, r in policy.hidden.items() if n not in recoverable}
+    if policy.session_unresolved:
+        locked = {}  # 会话都定位不到：不回报任何候选名单，面板按空处理
+    return {
+        "ok": True,
+        "scope": {"agent_id": scope.agent_id, "session_id": session_id, "project_slug": scope.project_slug},
+        "skills": [_row(n) for n in policy.visible_names()],
+        "recoverable": [{"skill": _row(n), "reason": r} for n, r in sorted(recoverable.items())],
+        "locked": [{"name": n, "reason": r} for n, r in sorted(locked.items())],
+        "agent_unresolved": policy.agent_unresolved,
+        "session_unresolved": policy.session_unresolved,
+        "ignored_params": ignored,
+    }
 
 
 @router.get("/api/skills/{name}/body")

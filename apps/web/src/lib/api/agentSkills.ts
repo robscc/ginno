@@ -141,3 +141,15 @@ export async function publishAgentSkill(
     { method: "POST", headers: H, body: JSON.stringify(data) },
   );
 }
+
+
+/**
+ * 「仅选中」模式下某来源条目是否在**本地草稿**里被绑定。面板勾选态必须用它，
+ * 不能用服务端视图里的 `item.selected`（按已保存策略算的，保存前不会变）。
+ * 绑定按 {scope, source_id, name} 精确比对；同名其它来源不算。
+ */
+export function refBound(policy: SkillPolicy, item: { name: string; scope: SkillRef["scope"]; source_id: string }): boolean {
+  return policy.refs.some(
+    (r) => r.name === item.name && r.scope === item.scope && (r.source_id || "") === (item.source_id || ""),
+  );
+}
