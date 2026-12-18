@@ -8,7 +8,7 @@
     POST   /api/agents/{id}/memories/{entry}/import  旧文件显式导入为受管条目
     GET    /api/agents/{id}/drafts                   提炼待审池
     POST   /api/agents/{id}/drafts                   从私有池生成待审草稿
-    POST   /api/agents/{id}/drafts/{draft}/accept|reject
+    POST   /api/agents/{id}/drafts/{draft}/accept|reject   accept 必须带人工改写后的 content
     GET    /api/sessions/{sid}/memory-usage          本轮真实入选清单与截断原因
 
 跨范围资源统一 404（不泄露存在性）。错误体为结构化 ``{code, message, ...}``。
@@ -151,6 +151,10 @@ async def accept_draft(agent_id: str, draft_id: str, data: dict | None = None) -
     result = accept_agent_draft(agent_id, draft_id, content=body.get("content"), force=bool(body.get("force")))
     if result.get("ok"):
         await _notify(draft=False)
+    if result.get("error") == "content_required":
+        # 草稿正文是样本原文投影（审阅用）；接受必须带人工改写后的 content。
+        raise HTTPException(status_code=400, detail={"code": "content_required",
+                                                     "message": "accept requires the reviewed memory text"})
     if not result.get("ok") and result.get("error") == "memory_changed":
         raise HTTPException(status_code=409, detail={"code": "memory_changed", "retryable": True,
                                                      "current_revision": result.get("current_revision")})

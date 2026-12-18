@@ -16,7 +16,7 @@ export interface MemoryPolicy {
   read_private: boolean;
   read_global: boolean;
   /** auto = 采集并可自动应用草稿（仅个人）；review = 采集但必须人工接受；off = 不采集 */
-  capture: "auto" | "review" | "off";
+  capture: "auto" | "review" | "auto-save" | "off";
   write_target: "agent" | "review";
   /** 团队实例是否可读该智能体的私有记忆（默认 false：团队默认隔离） */
   team_private: boolean;
@@ -177,7 +177,7 @@ export function normalizePolicy(raw?: Partial<MemoryPolicy> | null): MemoryPolic
     if (v === undefined || v === null) continue;
     const current = out[key];
     if (typeof current === "boolean" && typeof v === "boolean") out[key] = v;
-    else if (key === "capture" && ["auto", "review", "off"].includes(v as string)) out[key] = v;
+    else if (key === "capture" && ["auto", "review", "auto-save", "off"].includes(v as string)) out[key] = v;
     else if (key === "write_target" && ["agent", "review"].includes(v as string)) out[key] = v;
   }
   return out as unknown as MemoryPolicy;

@@ -70,6 +70,8 @@ def recall_memory(
     pass the MemoryScope decision — never "agent_id given ⇒ read private"."""
     cfg = load_knowledge_config()
     blocks = []
+    if include_private and isinstance(agent_id, str) and not re.fullmatch(r"[\w-]+", agent_id):
+        include_private = False  # 非法 id 既不读文件也不抛错
     if include_global:
         global_path = paths.memory_index_path()
         blocks += memory_blocks(read_memory_file(global_path), "global", global_path)
@@ -89,5 +91,30 @@ def recall_memory(
             "text": hit.entry.summary[:700],
             "score": round(hit.score, 4),
         }
+        for hit in hits
+    ]
+
+
+def recall_granted(scope, query: str, limit: int, *, include_global: bool = True) -> list[dict]:
+    """Team-session recall: global blocks plus ONLY the private entries this
+    team session was explicitly granted (never the agent's whole index)."""
+    from .inject import granted_entries
+
+    cfg = load_knowledge_config()
+    blocks = []
+    if include_global:
+        global_path = paths.memory_index_path()
+        blocks += memory_blocks(read_memory_file(global_path), "global", global_path)
+    entries = [
+        WikiEntry(path="", relative_path=f"private:{e.id}", title=e.summary, summary=e.text[:700])
+        for e in granted_entries(scope)
+    ]
+    semantic = score_in_memory(cfg, entries, query) if entries else None
+    hits = WikiRetriever(entries).retrieve(
+        query, top_k=limit, min_score=0.14, semantic=semantic, semantic_weight=cfg.semantic_weight,
+    )
+    return [
+        {"memory_id": hit.entry.relative_path, "scope": "private", "heading": hit.entry.title,
+         "text": hit.entry.summary, "score": round(hit.score, 4)}
         for hit in hits
     ]

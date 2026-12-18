@@ -76,13 +76,92 @@ def test_auto_distill_at_threshold_produces_private_draft(client, create_session
     assert [e["content"] for e in read_pool("dev")] == ["turn one content"]  # 池保留到人工接受
 
 
-def test_legacy_unbound_turn_still_feeds_global_pool(client, create_session, ws_conv, monkeypatch):
-    """旧数据路径：无 registry 身份（会话 agent 不存在）→ 沿用全局池。"""
+def test_unresolvable_identity_turn_writes_nowhere(client, create_session, ws_conv):
+    """P06：会话绑定的角色不存在（身份失效）→ 回合结束后任何池都是零写入。
+    旧的「无身份落全局池」路径已收回：证据不足不采集。"""
     sid = create_session([script(text="legacy global turn")], agent_id="ghost-agent")
     with ws_conv(sid) as conv:
         conv.invoke("hello")
         conv.recv_until("message.end", "error")
-    assert client.get("/api/memory").json()["pool_count"] == 1
+    assert client.get("/api/memory").json()["pool_count"] == 0
+    from ginno_runtime.memory import read_pool
+
+    assert read_pool() == [] and read_pool("dev") == []
+
+
+def _team_turn(client, create_session, ws_conv, *, mode="native", reply="team member reply"):
+    """建一个真实团队（主会话 type=team + writer 成员实例），在成员会话里跑一个回合。"""
+    from ginno_runtime import paths
+    from ginno_runtime.memory import read_pool
+    from ginno_runtime.memory.store import agent_store
+
+    # 成员会话由建队接口创建，沿用此刻装载的假模型脚本（回复正文 = reply）
+    main_sid = create_session([script(text=reply)], agent_id="dev")
+    team = client.post("/api/teams", json={"name": "Memory Isolation", "main_session_id": main_sid}).json()["team"]
+    keep = agent_store("writer").create("SENTINEL-W writer private only", actor="user")
+    member = client.post(f"/api/teams/{team['id']}/members", json={"agent_id": "writer"}).json()["member"]
+    member_sid = member["session_id"]
+    assert client.get(f"/api/sessions/{member_sid}").json()["type"] == "team-member"
+    if mode != "native":
+        assert client.patch(f"/api/sessions/{member_sid}", json={"memory_mode": mode}).status_code == 200
+    with ws_conv(member_sid) as conv:
+        conv.invoke("hello team")
+        conv.recv_until("message.end", "error")
+    usage = client.get(f"/api/sessions/{member_sid}/memory-usage").json()
+    return {"team": team, "member": member, "member_sid": member_sid, "keep": keep, "usage": usage,
+            "paths": paths, "read_pool": read_pool, "store": agent_store}
+
+
+def test_team_member_turn_reads_no_private_and_only_writes_candidates(client, create_session, ws_conv):
+    """P08 × P06：真实团队回合——真实提示清单无私有、recall 读不到、采集只落候选文件。"""
+    r = _team_turn(client, create_session, ws_conv)
+    paths, read_pool, team = r["paths"], r["read_pool"], r["team"]
+    scope = r["usage"]["scope"]
+    assert scope["team_id"] == team["id"] and scope["identity_ok"] and scope["capture_target"] == "team"
+    assert scope["read_private"] is False and scope["read_global"] is True
+    assert r["usage"]["entries"] == [] and {x["reason"] for x in r["usage"]["skipped"]} == {"team_private_off"}
+    # 采集：只进该实例的候选文件；私有池 / 全局池 / notes / TEAM.md 零写入
+    cand = paths.team_member_notes_dir(team["id"], r["member"]["instance_id"]) / "memory-candidates.jsonl"
+    assert cand.exists() and "team member reply" in cand.read_text(encoding="utf-8")
+    assert read_pool() == [] and read_pool("writer") == [] and read_pool("dev") == []
+    assert not (cand.parent / "notes.md").exists() or "team member reply" not in (cand.parent / "notes.md").read_text(encoding="utf-8")
+    assert not paths.team_md_path(team["id"]).exists()
+    # 候选审核：不确认不能接受；确认后进实例 notes（不进 TEAM.md、不进任何记忆池）
+    base = f"/api/teams/{team['id']}/memory-candidates"
+    ids = [c["id"] for c in client.get(base).json()["candidates"]]
+    assert len(ids) == 1
+    assert client.post(f"{base}/review", json={"ids": ids, "action": "accept"}).status_code == 400
+    assert client.post(f"{base}/review", json={"ids": ids, "action": "accept", "confirm": True}).json()["ok"]
+    assert "- team member reply" in (cand.parent / "notes.md").read_text(encoding="utf-8")
+    assert read_pool() == [] and read_pool("writer") == [] and client.get(base).json()["total"] == 0
+
+
+def test_team_member_in_off_and_hindsight_modes_writes_nothing(client, create_session, ws_conv):
+    @pytest.mark.parametrize("mode", ["off", "hindsight"])
+    def _inner(mode):
+        r = _team_turn(client, create_session, ws_conv, mode=mode, reply=f"{mode} reply")
+        team, paths_ = r["team"], r["paths"]
+        assert r["usage"]["scope"]["mode"] == mode and r["usage"]["entries"] == []
+        assert not (paths_.team_member_notes_dir(team["id"], r["member"]["instance_id"]) / "memory-candidates.jsonl").exists()
+        assert r["read_pool"]() == [] and r["read_pool"]("writer") == []
+    _inner("off")
+    _inner("hindsight")
+
+
+def test_personal_turn_positive_control(client, create_session, ws_conv):
+    """正向对照：同一 writer 在个人会话里——私有记忆进提示、回合进本人私有池。"""
+    from ginno_runtime.memory import read_pool
+    from ginno_runtime.memory.store import agent_store
+
+    agent_store("writer").create("SENTINEL-W writer private only", actor="user")
+    sid = create_session([script(text="personal reply")], agent_id="writer")
+    with ws_conv(sid) as conv:
+        conv.invoke("hello")
+        conv.recv_until("message.end", "error")
+    usage = client.get(f"/api/sessions/{sid}/memory-usage").json()
+    assert usage["scope"]["team_id"] == "" and usage["scope"]["read_private"] is True
+    assert [e["text"] for e in usage["entries"]] == ["SENTINEL-W writer private only"]  # 真实入选清单
+    assert [e["content"] for e in read_pool("writer")] == ["personal reply"] and read_pool() == []
 
 
 def test_agent_can_propose_and_user_can_approve_removing_last_memory(

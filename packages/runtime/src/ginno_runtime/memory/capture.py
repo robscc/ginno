@@ -2,8 +2,9 @@
 
 |执行环境|capture 去向|
 |---|---|
-|原生个人|绑定智能体的私有池 ``agents/<id>/.memory/pool``|
-|团队实例|该实例的候选文件 ``teams/<tid>/members/<iid>/memory-candidates.jsonl``（不进任何私有池/全局池）|
+|原生个人|绑定智能体的私有池 ``agents/<id>/.memory/pool``（capture=review 时不被动采集回合）|
+|团队实例 / 子树|该实例的候选文件 ``teams/<tid>/members/<iid>/memory-candidates.jsonl``（不进任何私有池/全局池）|
+|团队主会话 / 话题|``teams/<tid>/memory-candidates.jsonl``（接受后才进 TEAM.md，需确认）|
 |hindsight / off / 身份不明|不采集|
 
 工具 ``memory_save`` 同样走这里：个人 → 私有池；团队实例 → 候选文件。
@@ -11,38 +12,29 @@
 
 from __future__ import annotations
 
-import json
-import time
 from typing import Any
 
-from .. import paths
-from .pool import append_to_pool, sanitize_for_memory
+from .pool import append_to_pool
 from .scope import MemoryScope
 
 
 def candidate_path(scope: MemoryScope):
-    return paths.team_member_notes_dir(scope.team_id, scope.instance_id) / "memory-candidates.jsonl"
+    """Candidate file for this team scope (main / topic → team root, instance → beside its notes)."""
+    from .team_candidates import candidate_path as _path
+
+    return _path(scope.team_id, scope.instance_id)
 
 
 def append_team_candidate(scope: MemoryScope, session_id: str, text: str, *, cited: bool = False,
                           tags: list[str] | None = None, turn_id: str | None = None) -> bool:
-    sanitized = sanitize_for_memory(text)
-    if not sanitized:
-        return False
-    entry: dict[str, Any] = {
-        "session_id": session_id, "agent_id": scope.agent_id, "instance_id": scope.instance_id,
-        "team_id": scope.team_id, "timestamp": time.time(), "content": sanitized, "cited": cited,
-        "scope": "team",
-    }
-    if tags:
-        entry["tags"] = tags
-    if turn_id:
-        entry["turn_id"] = turn_id
-    path = candidate_path(scope)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:  # append-only candidate log
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    return True
+    """Append a sanitized *candidate* (deduped by turn + content). Never writes
+    a memory pool, notes or TEAM.md — only the user's review does that."""
+    from .team_candidates import append_candidate
+
+    return append_candidate(
+        scope.team_id, scope.instance_id, session_id=session_id, agent_id=scope.agent_id, content=text,
+        cited=cited, tags=tags, turn_id=turn_id, team_role=scope.team_role,
+    ) is not None
 
 
 def capture_turn(scope: MemoryScope, session_id: str, text: str, *, cited: bool = False,

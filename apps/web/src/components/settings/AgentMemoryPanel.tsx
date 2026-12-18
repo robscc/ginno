@@ -30,7 +30,8 @@ const STR = {
   zh: {
     title: "记忆边界", entries: "私有记忆", review: "提炼待审",
     read_private: "读取本人私有记忆", read_global: "读取全局共享记忆", capture: "自动采集对话",
-    captureAuto: "采集并可自动应用", captureReview: "采集，须人工接受", captureOff: "不采集",
+    captureAuto: "采集回合，提炼后先审核（默认）", captureAutoSave: "采集回合，提炼后自动存入本人私有记忆（不发布、不共享）",
+    captureReview: "不采集回合，仅显式要求记住时进候选", captureOff: "不采集",
     write_target: "写入去向", writeAgent: "提炼进本人待审池", writeReview: "仅候选，不自动应用",
     team_private: "团队实例可读本记忆（默认关闭：团队隔离）",
     hindsight_write: "团队实例可写 Hindsight 项目 Bank（默认关闭）",
@@ -40,14 +41,15 @@ const STR = {
     empty: "暂无私有条目", loading: "加载中…", retry: "重试", failed: "读取失败",
     pool: "待提炼样本", build: "生成待审草稿", accept: "接受为本记忆", reject: "拒绝（保留样本）",
     accepted: "已接受为本记忆条目", rejected: "已拒绝，样本保留", draftChanged: "草稿基于旧版本，请重新生成",
-    draftEmpty: "样本不足（至少 3 条）", draftPending: "待审草稿", noDraft: "暂无待审草稿",
+    draftEmpty: "样本不足（至少 3 条）", draftEditText: "提炼后要记住的内容（样本原文只是参考，请改写成结论）", draftEditPlaceholder: "写下要长期保留的结论…", draftPending: "待审草稿", noDraft: "暂无待审草稿",
     source: "来源会话", rev: "版本", edit: "编辑", cancel: "取消", saveEntry: "保存条目", confirmDel: "删除这条记忆？删除后同 id 不会复活。",
     confirmShare: "把这条私有记忆复制到全局 MEMORY.md？公开后其他智能体可读。",
   },
   en: {
     title: "Memory boundaries", entries: "Private memory", review: "Distillation review",
     read_private: "Read this agent's private memory", read_global: "Read global shared memory", capture: "Capture turns",
-    captureAuto: "Capture, drafts may auto-apply", captureReview: "Capture, human must accept", captureOff: "Do not capture",
+    captureAuto: "Capture turns; distill → review first (default)", captureAutoSave: "Capture turns; auto-save distilled facts to own private memory (never published or shared)",
+    captureReview: "No passive capture; only explicit save requests become candidates", captureOff: "Do not capture",
     write_target: "Write target", writeAgent: "Distill into this agent's review pool", writeReview: "Candidates only, never auto-applied",
     team_private: "Team instances may read this memory (off by default: team isolation)",
     hindsight_write: "Team instances may write the Hindsight project bank (off by default)",
@@ -57,7 +59,7 @@ const STR = {
     empty: "No private entries yet", loading: "Loading…", retry: "Retry", failed: "Failed to load",
     pool: "Samples awaiting distillation", build: "Build review draft", accept: "Accept into memory", reject: "Reject (keep samples)",
     accepted: "Accepted as a private entry", rejected: "Rejected, samples kept", draftChanged: "Draft is based on an older revision; build it again",
-    draftEmpty: "Not enough samples (need 3)", draftPending: "Pending draft", noDraft: "No pending draft",
+    draftEmpty: "Not enough samples (need 3)", draftEditText: "What to remember (the samples are reference only — rewrite as conclusions)", draftEditPlaceholder: "Write the conclusions to keep…", draftPending: "Pending draft", noDraft: "No pending draft",
     source: "Source session", rev: "rev", edit: "Edit", cancel: "Cancel", saveEntry: "Save entry", confirmDel: "Delete this memory? The same id cannot be revived.",
     confirmShare: "Copy this private entry into the global MEMORY.md? Other agents can read it once shared.",
   },
@@ -77,6 +79,7 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
   const [drafts, setDrafts] = useState<AgentDraft[]>([]);
   const [draft, setDraft] = useState<DraftCall | null>(null);
   const [newText, setNewText] = useState("");
+  const [draftText, setDraftText] = useState("");
   const [editing, setEditing] = useState<{ id: string; text: string; revision: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string } | null>(null);
@@ -158,6 +161,7 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
                 <select data-testid="mem-capture" className={input} value={policy.capture}
                   onChange={(e) => { setPolicy({ ...policy, capture: e.target.value as MemoryPolicy["capture"] }); setPolicyDirty(true); }}>
                   <option value="auto">{t.captureAuto}</option>
+                  <option value="auto-save">{t.captureAutoSave}</option>
                   <option value="review">{t.captureReview}</option>
                   <option value="off">{t.captureOff}</option>
                 </select>
@@ -256,9 +260,14 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
               <div className="mt-3" data-testid="mem-draft-pending">
                 <p className={`${label}`}>{t.draftPending} · {pending.chars} · {pending.pool_entries}</p>
                 <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded border border-line bg-card2 p-2 font-mono text-xs text-txt">{pending.text}</pre>
+                <label className="mt-2 flex flex-col gap-1">
+                  <span>{t.draftEditText}</span>
+                  <textarea data-testid="mem-draft-text" aria-label={t.draftEditText} className={input} rows={3} maxLength={4000}
+                    disabled={busy} placeholder={t.draftEditPlaceholder} value={draftText} onChange={(e) => setDraftText(e.target.value)} />
+                </label>
                 <div className="mt-2 flex gap-2">
-                  <button type="button" data-testid="mem-draft-accept" className={btn} disabled={busy}
-                    onClick={() => void run(async () => { await acceptAgentDraft(agentId, pending.id); }, t.accepted).then(() => refreshList().catch(() => setState("failed")))}>{t.accept}</button>
+                  <button type="button" data-testid="mem-draft-accept" className={btn} disabled={busy || !draftText.trim()}
+                    onClick={() => { const content = draftText.trim(); void run(async () => { await acceptAgentDraft(agentId, pending.id, content); setDraftText(""); }, t.accepted).then(() => refreshList().catch(() => setState("failed"))); }}>{t.accept}</button>
                   <button type="button" data-testid="mem-draft-reject" className={btn} disabled={busy}
                     onClick={() => void run(async () => { await rejectAgentDraft(agentId, pending.id); }, t.rejected).then(() => refreshList().catch(() => setState("failed")))}>{t.reject}</button>
                 </div>

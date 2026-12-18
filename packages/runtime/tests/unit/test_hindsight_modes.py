@@ -52,6 +52,11 @@ async def test_hindsight_calls_only_requested_tools(monkeypatch):
         return {"results": [{"text": "first"}, {"text": "second"}]}
 
     monkeypatch.setattr(hindsight, "call", fake)
+    from ginno_runtime.agents import registry as agents_reg
+    from ginno_runtime.server_shared import _SESSIONS
+
+    agents_reg.ensure_seeded()
+    _SESSIONS["s"] = {"agent_id": "dev", "type": "main"}  # 身份须可核验才暴露 retain
     tools = {t.name: t for t in build_memory_tools("s", "hindsight", "project A")}
     monkeypatch.setenv("GINNO_HINDSIGHT_URL", "http://127.0.0.1:8889")
     assert not calls

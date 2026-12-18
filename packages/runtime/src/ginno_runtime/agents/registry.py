@@ -36,7 +36,7 @@ from .. import settings_store
 from .memory import ensure_agent_memory
 
 
-MEMORY_CAPTURE_VALUES = ("auto", "review", "off")
+MEMORY_CAPTURE_VALUES = ("auto", "review", "auto-save", "off")
 MEMORY_WRITE_TARGETS = ("agent", "review")
 DEFAULT_MEMORY_POLICY: dict[str, Any] = {
     "read_private": True,

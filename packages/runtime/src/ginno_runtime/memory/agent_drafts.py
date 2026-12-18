@@ -7,6 +7,14 @@ was built from:
 
 * ``accept`` writes ONE new entry (actor ``distill``) and clears only the
   confirmed sample ids — turns that arrived after the draft was built survive.
+  The entry text is the **reviewer's** text (``content``): the draft body is a
+  verbatim list of the sample turns, a review aid, never long-term memory by
+  itself. Accepting without ``content`` is refused (``content_required``).
+* ``auto-save`` (personal policy ``capture: "auto-save"`` only) is the one
+  automatic path: the samples are distilled by the summarizer model into
+  concise facts and written to the agent's own private store. No model / failed
+  call / anything odd → the draft stays pending for human review. It never
+  touches the global MEMORY.md and never shares.
 * Accepting refuses when the store revision moved since the draft was built
   (someone edited/deleted an entry meanwhile) unless ``force``.
 * ``reject`` drops the draft; the pool is kept and can be re-distilled.
@@ -24,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from ..atomic_json import write_text
+from . import summarize
 from .pool import read_pool, sanitize_for_memory, clear_pool
 from .store import MemoryStore, MemoryStoreError, agent_store
 
@@ -112,8 +121,11 @@ def accept_agent_draft(agent_id: str, draft_id: str, *, content: str | None = No
         return {"ok": False, "error": "not_pending"}
     if not force and int(meta.get("base_revision") or 0) != store.revision:
         return {"ok": False, "error": "memory_changed", "current_revision": store.revision}
-    text = (content if content is not None else str(meta.get("text") or "")).strip()
-    if not text or len(text) > 4000:
+    text = (content if isinstance(content, str) else "").strip()
+    if not text:
+        # 草稿正文是逐条样本的原文投影（审阅用）；不接受「原文整段入记忆」。
+        return {"ok": False, "error": "content_required"}
+    if len(text) > 4000:
         return {"ok": False, "error": "invalid_text"}
     ids = set(meta.get("sample_ids") or [])
     live = {str(e.get("id")) for e in read_pool(agent_id)}
@@ -141,3 +153,64 @@ def reject_agent_draft(agent_id: str, draft_id: str) -> dict[str, Any]:
     meta["resolved_at"] = time.time()
     _save(store, meta)
     return {"ok": True, "pool_entries": len(read_pool(agent_id))}
+
+
+DISTILL_PROMPT = """\
+你是记忆提炼器。下面是某个智能体近期对话回合的逐条摘录。只提取可长期复用、\
+值得该智能体记住的结论：技术决策与通用结论、用户偏好、项目约束。
+不要保留一次性操作过程、调试步骤、寒暄、已被后续推翻的说法，不要逐句复述原文。\
+输出 3 到 8 条简短的第三人称要点（每条一行，以 "- " 开头，总长不超过 1200 字），\
+不要标题、不要解释。若没有任何值得长期保留的内容，只输出：NOTHING。"""
+
+
+async def distill_text(samples: list[dict]) -> str:
+    """Distill private-pool samples into concise facts with the summarizer
+    model. Empty string when nothing is worth keeping or the model fails."""
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from ..graph import text_of_content
+    from ..knowledge.config import load_knowledge_config
+    from ..models import build_model
+
+    cfg = load_knowledge_config()
+    provider = (cfg.summarize_model or None) or summarize._get_default_provider()
+    model = build_model(provider, (cfg.summarize_model_id or "").strip() or None)
+    excerpts = "\n\n---\n\n".join(
+        sanitize_for_memory(str(e.get("content") or "")) for e in samples if e.get("content"))
+    response = await model.ainvoke([
+        SystemMessage(content=DISTILL_PROMPT),
+        HumanMessage(content=f"## Conversation Excerpts\n{excerpts}\n\nProduce the facts to keep."),
+    ])
+    lines = [ln.strip() for ln in sanitize_for_memory(text_of_content(getattr(response, "content", ""))).splitlines()
+             if ln.strip()]
+    out = "\n".join(lines).strip()
+    if not out or out.startswith("NOTHING") or len(out) > 4000:
+        return ""
+    return out
+
+
+async def auto_save_private(agent_id: str) -> bool:
+    """Explicit ``capture: auto-save`` path: distil the freshly built pending
+    draft with the summarizer model and write it to the agent's private store.
+    Returns True only when an entry was written; otherwise the draft stays
+    pending. Never raises."""
+    pending = list_agent_drafts(agent_id, status=PENDING)
+    if not pending:
+        return False
+    meta = pending[0]
+    ids = set(meta.get("sample_ids") or [])
+    samples = [e for e in read_pool(agent_id) if str(e.get("id") or f"{e.get('timestamp')}:{e.get('session_id')}") in ids]
+    try:
+        text = await distill_text(samples)
+    except Exception:  # noqa: BLE001 — 自动路径绝不抛；留在待审区
+        return False
+    if not text:
+        return False
+    result = accept_agent_draft(agent_id, str(meta["id"]), content=text)
+    if result.get("ok"):
+        store = agent_store(agent_id)
+        saved = _load(store, str(meta["id"]))  # accept 已改写状态；在其结果上打标，不回写旧副本
+        if saved:
+            saved["auto_saved"] = True
+            _save(store, saved)
+    return bool(result.get("ok"))

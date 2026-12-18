@@ -146,7 +146,7 @@ def test_team_instances_are_isolated_by_default(isolated_home):
     paths.memory_index_path().write_text("- GLOBAL-SHARED-PREF\n", encoding="utf-8")
     snap = MemorySection().snapshot(_ctx(sid_t1, A))
     assert snap["manifest"]["agent_id"] == A and snap["manifest"]["entries"] == []
-    assert {x["reason"] for x in snap["manifest"]["skipped"]} == {"read_private_off"}
+    assert {x["reason"] for x in snap["manifest"]["skipped"]} == {"team_private_off"}
     text = MemorySection().render(snap)
     assert "SENTINEL-A" not in text and "GLOBAL-SHARED-PREF" in text
     assert capture_turn(s1, sid_t1, "team one turn") and capture_turn(s2, sid_t2, "team two turn")
@@ -154,11 +154,11 @@ def test_team_instances_are_isolated_by_default(isolated_home):
     c1, c2 = candidate_path(s1), candidate_path(s2)
     assert "team one turn" in c1.read_text(encoding="utf-8") and "team two turn" not in c1.read_text(encoding="utf-8")
     assert "team two turn" in c2.read_text(encoding="utf-8") and "team one turn" not in c2.read_text(encoding="utf-8")
-    # team_private=true 才读私有
+    # team_private=true 只是总开关：没有本群显式授权条目时仍然不读私有（不跨群暴露）
     agents_reg.update_agent(A, {"memory_policy": {"team_private": True}})
     s1b = resolve_scope(sid_t1, actor_agent_id=A)
-    assert s1b.read_private
-    assert "SENTINEL-A" in MemorySection().render(MemorySection().snapshot(_ctx(sid_t1, A)))
+    assert not s1b.read_private and s1b.private_grant == ()
+    assert "SENTINEL-A" not in MemorySection().render(MemorySection().snapshot(_ctx(sid_t1, A)))
 
 
 def test_hindsight_bank_is_project_scoped_and_never_impersonates_private(isolated_home):
@@ -173,7 +173,9 @@ def test_hindsight_bank_is_project_scoped_and_never_impersonates_private(isolate
     from ginno_runtime.tools.memory_tools import build_memory_tools
 
     names = lambda tools: {t.name for t in tools}  # noqa: E731
+    _register("personal", A, type="main")
     assert "hindsight_retain" in names(build_memory_tools("personal", "hindsight", "proj-x"))
+    assert "hindsight_retain" not in names(build_memory_tools("unregistered", "hindsight", "proj-x"))
     assert "hindsight_retain" not in names(build_memory_tools(team_sid, "hindsight", "proj-x"))
     agents_reg.update_agent(A, {"memory_policy": {"hindsight_write": True}})
     assert "hindsight_retain" in names(build_memory_tools(team_sid, "hindsight", "proj-x"))

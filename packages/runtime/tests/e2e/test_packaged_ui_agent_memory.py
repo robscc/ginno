@@ -141,6 +141,9 @@ def test_agent_memory_panel_crud_policy_and_review(app, request, tmp_path):  # n
     expect(pending).to_contain_text("待提炼样本 2")
     before = {e["id"] for e in _entries(harness, port)}
     global_memory_before = (tmp_path / "MEMORY.md").read_text(encoding="utf-8")
+    # 先审：样本原文只是参考，必须由人改写成结论后才能接受（原文整段不入记忆）
+    expect(panel.get_by_test_id("mem-draft-accept")).to_be_disabled()
+    panel.get_by_test_id("mem-draft-text").fill("dev 偏好：待提炼事项先列清单再执行")
     panel.get_by_test_id("mem-draft-accept").click()
     expect(panel.get_by_test_id("mem-draft-pending")).to_have_count(0)
     deadline = time.time() + 10
@@ -150,7 +153,8 @@ def test_agent_memory_panel_crud_policy_and_review(app, request, tmp_path):  # n
     new_ids = {e["id"] for e in after} - before
     assert len(new_ids) == 1, after
     distilled = next(e for e in after if e["id"] in new_ids)
-    assert distilled["actor"] == "distill" and "待提炼样本 0" in distilled["text"]
+    assert distilled["actor"] == "distill" and distilled["text"] == "dev 偏好：待提炼事项先列清单再执行"
+    assert "待提炼样本 0" not in distilled["text"]  # 样本原文不入记忆
     # 只清理已确认样本：池清空、全局草稿队列与全局 MEMORY.md 不涉及
     assert harness._api(port, "GET", MEM)["pool_entries"] == 0
     assert harness._api(port, "GET", "/api/memory/draft")["draft"] is None

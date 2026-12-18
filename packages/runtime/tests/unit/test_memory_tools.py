@@ -15,9 +15,18 @@ from ginno_runtime.tools.memory_tools import build_memory_tools
 pytestmark = pytest.mark.unit
 
 
+SID = "memory-session"
+
+
 @pytest.fixture
 def session_tools(isolated_home):
-    return {tool.name: tool for tool in build_memory_tools("memory-session")}
+    # 工具按会话归属解析 scope：会话必须真实登记并绑定 dev（未登记的 sid 一律拒绝）。
+    from ginno_runtime.agents import registry as agents_reg
+    from ginno_runtime.server_shared import _SESSIONS
+
+    agents_reg.ensure_seeded()
+    _SESSIONS[SID] = {"agent_id": "dev", "type": "main"}
+    return {tool.name: tool for tool in build_memory_tools(SID)}
 
 
 @pytest.mark.asyncio
@@ -53,33 +62,36 @@ async def test_save_distills_into_the_bound_agents_private_review(session_tools,
     pending = list_agent_drafts("dev", status="pending")
     assert [d["id"] for d in pending] == [draft["id"]]
     assert pending[0]["sample_ids"] and len(pending[0]["sample_ids"]) == 4
-    accepted = accept_agent_draft("dev", draft["id"])
+    # 先审：接受必须带人工改写后的内容；样本原文（草稿正文）不能直接成为长期记忆
+    assert accept_agent_draft("dev", draft["id"])["error"] == "content_required"
+    assert agent_store("dev").entries() == []
+    accepted = accept_agent_draft("dev", draft["id"], content="- Prefers Jasmine tea, no sugar")
     assert accepted["ok"] and accepted["cleared"] == 4
     assert read_pool("dev") == [] and read_pool() == []
     entry = agent_store("dev").get(accepted["entry_id"])
-    assert entry is not None and entry.actor == "distill" and "Jasmine" in entry.text
+    assert entry is not None and entry.actor == "distill" and entry.text == "- Prefers Jasmine tea, no sugar"
     # 已接受条目可被 dev 检索到，writer 检索不到
     assert recall.invoke({"query": "jasmine"}, config)["hits"][0]["scope"] == "private"
     assert recall.invoke({"query": "jasmine"}, {"configurable": {"agent_id": "writer"}})["hits"] == []
 
 
 @pytest.mark.asyncio
-async def test_legacy_unbound_session_keeps_global_review_flow(session_tools, monkeypatch):
-    """旧数据路径：身份无法解析（agent 不存在）时沿用全局池 + LLM 草稿 + 人工审核。"""
-    monkeypatch.setattr(
-        "ginno_runtime.memory.summarize.build_model",
-        lambda *_: ScriptedChatModel(scripts=[script(text="## Preferences\n- Prefers Jasmine tea")]),
-    )
+async def test_unresolvable_identity_writes_nowhere(session_tools):
+    """P06：身份解析不出（角色不存在 / 会话未登记）→ 不落任何池、不生成任何草稿。
+    旧的「无身份落全局池 + LLM 全局草稿」路径已收回：证据不足不写入。"""
+    from ginno_runtime.server_shared import _SESSIONS
+
     config = {"configurable": {"agent_id": "ghost-agent"}}
-    recall = session_tools["memory_recall"]
     result = await session_tools["memory_save"].ainvoke({"text": "Prefers Jasmine tea"}, config)
-    assert result["status"] == "queued"
-    assert read_pool()[0]["agent_id"] == "ghost-agent"
-    draft = await session_tools["memory_summarize"].ainvoke({}, config)
-    assert draft["status"] == "pending_review", draft
-    assert auto_apply_draft(draft["id"]) == {"ok": False, "error": "review_required"}
-    assert apply_draft(draft_id=draft["id"])["ok"]
-    assert "Jasmine" in recall.invoke({"query": "jasmine"}, config)["hits"][0]["text"]
+    assert result == {"ok": False, "error": "identity_denied"}
+    assert await session_tools["memory_summarize"].ainvoke({}, config) == {"ok": False, "error": "identity_denied"}
+    assert read_pool() == [] and read_pool("dev") == []
+    assert session_tools["memory_recall"].invoke({"query": "jasmine"}, config)["private_readable"] is False
+    # 会话已登记但 sid 任何登记处都查不到：同样拒绝（禁止凭请求体自报身份读写）
+    _SESSIONS.pop(SID)
+    orphan = {tool.name: tool for tool in build_memory_tools(SID)}
+    denied = await orphan["memory_save"].ainvoke({"text": "x"}, {"configurable": {"agent_id": "dev"}})
+    assert denied == {"ok": False, "error": "identity_denied"} and read_pool("dev") == []
 
 
 @pytest.mark.asyncio
@@ -105,7 +117,8 @@ async def test_forget_selects_one_block_keeps_pool_and_guards_version(session_to
     assert apply_draft(draft_id=proposal["id"])["ok"]
     assert "Oolong" in paths.memory_index_path().read_text()
     assert lookup.invoke({"query": "jasmine"})["hits"] == []
-    assert [row["content"] for row in read_pool()] == ["Queued separately"]
+    assert [row["content"] for row in read_pool("dev")] == ["Queued separately"]  # 落绑定角色私有池，不进全局池
+    assert read_pool() == []
 
 
 def test_recall_private_memory_and_optional_semantics(session_tools, monkeypatch):
