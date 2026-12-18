@@ -86,6 +86,9 @@ export interface AgentConfig {
    *  Denylist: [] = all enabled connectors; per-agent can only restrict. */
   connectors_deny?: string[];
   memory_scope: string;
+  /** 用户设置的默认智能体（settings.json agents.default_agent_id，P02 目标
+   *  优先级里的「用户默认」）。与排序首位解耦；只影响新建，不改已有会话。 */
+  is_default?: boolean;
   status: string;
 }
 

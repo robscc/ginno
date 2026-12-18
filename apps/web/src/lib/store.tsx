@@ -198,7 +198,14 @@ interface GinnoState {
       replaceMissingSessionId?: string;
     },
   ) => Promise<SessionMeta | null>;
-  setSessionAgent: (id: string, agentId: string) => void;
+  /** 首页草稿的目标智能体（P02 入口指定）：null = 用户默认。只影响下一次
+   *  懒创建，不改任何已有会话——个人会话创建后身份固定（P03）。 */
+  draftAgentId: string | null;
+  setDraftAgentId: (id: string | null) => void;
+  /** 侧栏组名 / ＋：回到首页并以该智能体为草稿目标（各自的草稿槽独立）。 */
+  openAgentDraft: (agentId: string) => void;
+  /** 用户默认智能体 id（设置 default_agent_id），无则首位。 */
+  defaultAgentId: string | null;
   // 失败不再静默：返回结果交调用方落侧栏提示（被引用 → references）。
   removeSession: (
     id: string,
@@ -282,6 +289,11 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [agents, setAgents] = useState<AgentConfig[]>([]);
+  // 首页草稿的目标人（agent 方案 P02）：入口指定 > 用户默认。草稿槽按人隔离，
+  // 切换入口不丢未发草稿（useChatStreamEngine 的 slot 以此派生）。
+  const [draftAgentId, setDraftAgentId] = useState<string | null>(null);
+  const defaultAgentId =
+    agents.find((a) => a.is_default)?.id ?? agents[0]?.id ?? null;
   const [skills, setSkills] = useState<SkillSummary[]>([]);
 
   const panelApi = useRightPanel();
@@ -372,7 +384,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     setActiveSession,
     reloadSessions,
     newSession,
-    setSessionAgent,
     removeSession,
     renameSession,
     pinSession,
@@ -546,8 +557,19 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     reloadProjectArtifacts,
   ]);
 
+  // 入口意图（技术方案 §4.1）：回首页 + 记下本次草稿的目标人。不触碰任何
+  // 已有会话——个人会话身份固定，换人只能在其名下独立新建（P03）。
+  const openAgentDraft = useCallback((agentId: string) => {
+    setDraftAgentId(agentId);
+    setActiveSession(null);
+  }, [setActiveSession]);
+
   const value: GinnoState = {
     agents,
+    draftAgentId,
+    setDraftAgentId,
+    openAgentDraft,
+    defaultAgentId,
     skills,
     sessions,
     todos,
@@ -638,7 +660,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     removeArtifact,
     patchArtifact,
     newSession,
-    setSessionAgent,
     removeSession,
     treeCollapsed,
     setTreeCollapsed,

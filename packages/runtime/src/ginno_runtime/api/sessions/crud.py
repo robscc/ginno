@@ -50,6 +50,7 @@ from ...subagent_scheduler import SUBAGENT_MAX_DEPTH
 from ..config import _agent_lookup
 from ._base import (
     _build_model_with_fallback,
+    _first_agent_id,
     _agent_icon,
     _default_title,
     router,
@@ -172,6 +173,39 @@ def _resolve_thinking_effort(
     return resolve_model_effort(cfg, model, agent.thinking_effort if agent else None) or "auto"
 
 
+def _bind_create_agent(req: "CreateSessionRequest", agent_id: str | None) -> str | None:
+    """个人会话创建时的身份落定（agent 技术方案 §2/§3，P02）。
+
+    个人入口（本地、无父会话、非团队/子代理/定时等特殊类型）：
+
+    - 显式指定的目标必须存在，否则 422 ``AGENT_UNAVAILABLE``——绝不静默换成
+      别人（旧实现 ``_agent_lookup`` 查不到就当没传，落到默认人）。
+    - 未指定时读设置 ``default_agent_id``，缺失再回退列表首位；创建即落盘，
+      之后不可变（见 ``agents.identity.guard_session_agent`` 与 PATCH 锁）。
+
+    子代理 / 团队成员 / 远端 / 工作流运行等特殊会话沿用各自的身份来源。
+    """
+    from ...agents.identity import default_agent_id
+
+    personal_entry = (
+        not req.parent_session_id
+        and not req.remote_peer
+        and not req.channel
+        and req.type in (None, "main", "quick", "channel", "delegation")
+    )
+    if not personal_entry:
+        return agent_id
+    if req.agent_id:
+        if _agent_lookup(req.agent_id) is None:
+            raise HTTPException(
+                status_code=422,
+                detail={"ok": False, "code": "AGENT_UNAVAILABLE",
+                        "error": f"agent '{req.agent_id}' is unavailable; pick another agent"},
+            )
+        return req.agent_id
+    return default_agent_id() or _first_agent_id()
+
+
 # ---- sessions CRUD ----
 
 
@@ -236,6 +270,7 @@ async def _create_session(
     if refs and (req.remote_peer or req.channel or req.type in {"channel", "delegation"}):
         raise session_mcp.SessionMCPError(422, "local_executable_session_required")
     provider, model_name, agent_id = _resolve_provider_model(req)
+    agent_id = _bind_create_agent(req, agent_id)
     # 思考档位(设计 §2):解析链显式 > agent 默认;落盘值恒 "auto"|档位,
     # build 时 "auto" 归 None(跟随 provider 配置)。
     cfg = prov_mod.load_providers().get(provider)

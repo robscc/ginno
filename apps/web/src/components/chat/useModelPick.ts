@@ -13,6 +13,7 @@ import { pushNotice } from "@/lib/notice";
 import type { ReasoningMode, ServiceTier, SessionMeta, ThinkingEffort } from "@/lib/types";
 import { inheritHomeEffort, modelEffortLevels, normalizeHomeEffort } from "./modelEfforts";
 import { parsePeerTarget } from "./stream/peerTarget";
+import { resolveDraftAgentId } from "@/lib/draftTarget";
 
 interface ModelPickDeps {
   g: ReturnType<typeof useGinno>;
@@ -99,8 +100,9 @@ export function useModelPick({ g, session, target }: ModelPickDeps) {
   // 的优先级:显式选择 > 目标 agent 的 deliberate 绑定 > 全局默认。chip 显示
   // 什么,首个会话就用什么;此前 label 只认全局默认、懒创建又只在主动点选时
   // 才下发,agent 绑定在服务端悄悄接管——「选了 glm 进去变 qwen」的根因。
+  // 目标人解析与创建/发送共用（draftTarget.ts，P02 优先级：显式 > 入口 > 默认 > 首个）。
   const targetAgent =
-    g.agents.find((a) => a.id === (target ?? g.agents[0]?.id)) ?? null;
+    g.agents.find((a) => a.id === resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents })) ?? null;
   const agentBindingPid =
     targetAgent?.provider &&
     (targetAgent.provider !== "custom" || targetAgent.provider_explicit) &&

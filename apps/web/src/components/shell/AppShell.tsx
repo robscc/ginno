@@ -46,7 +46,8 @@ import { SidebarSessionRow } from "@/components/shell/SidebarSessionRow";
 import { useShellActivity } from "@/components/shell/useShellActivity";
 import { useRuntimeStale, useShellSessionUsage } from "@/components/shell/useShellSessionStatus";
 import { useSessionGrouping } from "@/components/shell/useSessionGrouping";
-import type { TimeGroup } from "@/components/shell/useSessionGrouping";
+import type { GroupView, TimeGroup } from "@/components/shell/useSessionGrouping";
+import { GROUP_VIEW_KEY, readStoredGroupView, resolveInitialGroupView } from "@/lib/sidebarViewPrefs";
 import type {
   FolderEntry,
   SessionMeta,
@@ -55,7 +56,6 @@ import type {
 
 // 侧栏偏好（均 localStorage 持久化；读写都吞异常，隐私模式/无 storage 时退回默认）。
 const ARCHIVED_OPEN_KEY = "ginno-sidebar-archived-open";
-const GROUP_VIEW_KEY = "ginno-sidebar-group-view";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -193,7 +193,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   // ── 侧栏组织方式（P1-1/P1-2/P1-4）────────────────────────────────────────
   // 分组视图（时间/项目）与「已归档」折叠态都持久化。首帧用默认值避免 SSR/
   // 水合不一致，挂载后再读 storage；写入跳过首轮，免得默认值覆盖已存偏好。
-  const [groupView, setGroupView] = useState<"time" | "project">("time");
+  const [groupView, setGroupView] = useState<GroupView>("time");
+  // 智能体视图里被展开（显示全部行）的组（P01-02：初显 5 条，展开更多）。
+  const [expandedAgentGroups, setExpandedAgentGroups] = useState<Set<string>>(() => new Set());
   const [archivedOpen, setArchivedOpen] = useState(false);
   // P0-2 归档检索：已归档区展开时的本地搜索框，200ms 防抖后走
   // /api/search?scope=archived（标题命中 + 消息片段命中）。关键词本身留在
@@ -206,7 +208,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       sidebarPrefsLoaded.current = true;
       try {
         if (localStorage.getItem(ARCHIVED_OPEN_KEY) === "1") setArchivedOpen(true);
-        if (localStorage.getItem(GROUP_VIEW_KEY) === "project") setGroupView("project");
+        // P01-05：升级保留已存视图（含旧版项目视图）；首装默认智能体，老用户
+        // 未存偏好时保持原时间视图。
+        setGroupView(resolveInitialGroupView(readStoredGroupView(), g.sessions.length > 0));
       } catch {
         /* storage unavailable */
       }
@@ -218,6 +222,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     } catch {
       /* storage unavailable */
     }
+    // 首帧一次性读取：老用户判定用的会话数只在挂载时看一眼。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [archivedOpen, groupView]);
 
   // 项目视图的 id → 名称映射：切到项目视图时按需拉一次文件夹库并缓存
@@ -306,6 +312,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   }, [openSession]);
 
   const goHome = () => {
+    // 全局新建/⌘N 以用户默认人为预选（P02）；入口指定的草稿人只在组名/＋进入时设置。
+    g.setDraftAgentId(null);
     setNarrowPane("chat");
     setActiveSessionForNav(null);
     if (pathname !== "/") router.push("/");
@@ -413,15 +421,33 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     archivedMonthGroups,
     archiveCandidates,
     selectedArchivedIds,
+    agentGroups,
   } = useSessionGrouping({
     sessions: filteredSessions,
     workflowRuns: g.workflowRuns,
+    agents: g.agents,
     agentFilter,
     folders,
     groupView,
     selected,
     ungroupedLabel: t("groups.ungrouped"),
   });
+
+  // 组名 / ＋（P02）：回首页并以该智能体为草稿目标；各自的草稿槽独立，
+  // 不创建会话、不改任何已有会话。
+  const openAgentDraft = useCallback((agentId: string | null) => {
+    if (agentId) g.openAgentDraft(agentId);
+    else goHome();
+    if (pathname !== "/") router.push("/");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g, pathname, router]);
+  const toggleAgentGroup = useCallback((key: string) => {
+    setExpandedAgentGroups((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, []);
 
   // 天分组标题的本地化展示名（内部 key 保持英文，分组/比较逻辑不受影响）。
   const groupLabel: Record<TimeGroup, string> = {
@@ -773,6 +799,11 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <SidebarHeader
           groupView={groupView}
           onGroupViewChange={setGroupView}
+          space={pathname.startsWith("/team") ? "team" : "agents"}
+          teamHref="/team"
+          teamLabel={t("space.team")}
+          agentsSpaceLabel={t("space.agents")}
+          onAgentsSpace={goHome}
           filterQuery={sidebarFilter}
           onFilterQueryChange={setSidebarFilter}
           filteredCount={filteredSessions.length}
@@ -802,6 +833,12 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             pinnedSessions={pinnedSessions}
             sessionGroups={sessionGroups}
             projectGroups={projectGroups}
+            agentGroups={agentGroups}
+            expandedAgentGroups={expandedAgentGroups}
+            onToggleAgentGroup={toggleAgentGroup}
+            onOpenAgentDraft={openAgentDraft}
+            unassignedLabel={t("groups.unassigned")}
+            agents={g.agents}
             groupView={groupView}
             groupLabel={groupLabel}
             childrenOf={childrenOf}
@@ -857,6 +894,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <SidebarFooter
           onDelegatedInbox={onDelegatedInbox}
           delegatedInboxProject={session?.project_slug ?? "default"}
+          instinctAgentId={session ? (session.agent_id ?? null) : (g.draftAgentId ?? g.defaultAgentId)}
           onTeam={onTeam}
           onConnectors={onConnectors}
           onScheduled={onScheduled}

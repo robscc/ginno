@@ -49,7 +49,8 @@ import { CHAT_COL } from "./columnWidth";
 import { ProposeCard, SubagentTopBar } from "./streamCards";
 import { SessionProgress } from "./SessionProgress";
 import type { SessionWorkTarget } from "./sessionWork";
-import { useChatStreamEngine, HOME_SLOT } from "./useChatStreamEngine";
+import { useChatStreamEngine, HOME_SLOT, draftSlotOf, isDraftSlot } from "./useChatStreamEngine";
+import { localTargetOf, resolveDraftAgentId } from "@/lib/draftTarget";
 import { HISTORY_LOADING, type HistoryLoadStatus } from "./engine/history";
 import { useComposerFiles } from "./useComposerFiles";
 import { useRunActions } from "./useRunActions";
@@ -360,6 +361,25 @@ export function ChatStream({
     targetAgent, homeEffective, homeModelSource, modelChipLabel,
     thinkingEffort, pickModelAndThinking,
   } = modelPick;
+
+  // 首页草稿的待挂载目录按人隔离（P03-05：从另一人名下新建不带原目录，返回
+  // 后原目录仍在）：切槽时存回旧槽、从新槽恢复。与 useChatStreamEngine 的
+  // 文本/附件草稿槽同一键。
+  const draftSlot = session?.id ?? draftSlotOf(g.draftAgentId);
+  const prevMountSlotRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevMountSlotRef.current;
+    if (prev && prev !== draftSlot) {
+      const d = (draftCacheRef.current[prev] ??= { input: "", attachments: [] });
+      d.mounts = pendingMounts;
+    }
+    prevMountSlotRef.current = draftSlot;
+    if (isDraftSlot(draftSlot)) {
+      setPendingMounts(draftCacheRef.current[draftSlot]?.mounts ?? { ids: [], primary: null });
+    }
+    // pendingMounts 故意不进依赖：只在槽切换时搬运，用户改目录不触发写回。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftSlot]);
 
   // V2 P2-3 首启引导（仅首页、且还没有任何会话）。
   const {
@@ -954,30 +974,27 @@ export function ChatStream({
     />
   );
 
-  // C+ 方案①/④：chip「推荐」标签由草稿关键词派生（render 期，同 sel 模式）；
-  // 切换预告条在 target 指向另一个 agent 时出现——发送后 target 自动清零，
-  // 无需额外清理。agentChipsEl 抽成变量：composerBoxEl 是单实例双 key 槽，
-  // chip 行不能挪进去（会把 session-only 按钮拖进 home），两槽各渲染一份。
-  const switchTarget =
-    target && session && !isChannel && !parsePeerTarget(target) && target !== session.agent_id
-      ? agentById(target)
-      : null;
+  // 个人会话身份固定（agent 方案 P03-01）：会话内没有角色选择器——输入区只
+  // 读展示绑定身份；@名称 只是文本。chips 只在首页出现，用于选择**新会话**的
+  // 目标人（显式选择 > 入口指定 > 用户默认）。团队广场仍走成员投递。
+  const chipsTarget = session
+    ? session.agent_id ?? null
+    : resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents });
 
   const agentChipsEl = (
     <AgentChips
       g={g}
       session={session}
-      target={isChannel ? null : target}
+      target={isChannel ? null : chipsTarget}
       input={input}
       onSelect={(id) => {
-        // 渠道会话没有「发送」可承载切换：chip 点击立即换绑（PATCH 落库，
-        // 渠道下一条消息 run_channel_turn 现读 session.agent_id 即生效）。
-        // 点当前 agent（onSelect(null)）是取消暂选，不是解绑——忽略。
-        if (isChannel && session) {
-          if (id) g.setSessionAgent(session.id, id);
+        if (!session) {
+          // 首页：本次显式选择成为草稿目标；草稿槽随人切换，旧草稿保留。
+          setTarget(id);
+          g.setDraftAgentId(localTargetOf(id));
           return;
         }
-        setTarget(id);
+        // 会话内（含渠道会话）不提供换人：旧实现这里 PATCH 换绑，现已锁定。
       }}
       onDeliver={(agentId) => {
         // P1-20：广场 chip = 插入 @mention 投递，不换 persona。
@@ -1309,27 +1326,6 @@ export function ChatStream({
               onAction={(s) => void runSuggestionAction(s)}
               onDismiss={dismissSuggestion}
             />
-          )}
-          {switchTarget && (
-            <div className="mb-2 flex items-center gap-2 rounded-lg border border-line2 bg-card px-3 py-2 text-xs">
-              <span
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ background: agentHex(switchTarget.color) }}
-              />
-              <span className="flex-1 text-muted">
-                {tc("agentChips.switchPrefix")}{" "}
-                <span className="font-medium" style={{ color: agentHex(switchTarget.color) }}>
-                  {switchTarget.name}
-                </span>{" "}
-                {tc("agentChips.switchSuffix")}
-              </span>
-              <button
-                onClick={() => setTarget(null)}
-                className="shrink-0 rounded-md border border-line2 px-2 py-0.5 text-[11px] text-muted transition-colors hover:text-txt"
-              >
-                {tc("agentChips.undo")}
-              </button>
-            </div>
           )}
           {session.type !== "delegation" && (
             <div className="mb-2 flex flex-wrap gap-2 empty:hidden">{agentChipsEl}</div>

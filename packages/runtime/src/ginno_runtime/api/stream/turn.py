@@ -31,6 +31,7 @@ from ...exec_access import MOUNT_KEY
 from ...graph import build_all_tools, build_graph, build_turn_context
 from ...lang import t
 from ...session_sync import authority as _sync_authority
+from ...agents.identity import guard_session_agent
 from ...server_shared import _log, _push_session_event, spawn_bg
 from ...world_state import (
     TURN_CONTEXT_PREFIX,
@@ -394,6 +395,33 @@ def _reset_mid_compact(config: dict) -> None:
         pass
 
 
+async def _reject_identity(
+    session_id: str, turn_id: str | None, code: str, session: dict, requested: str | None
+) -> None:
+    """身份冲突/失效的统一拒绝：notice(kind=error) + message.end，零写入。"""
+    bound = session.get("agent_id") or ""
+    if code == "SESSION_AGENT_LOCKED":
+        message = (
+            f"This conversation belongs to '{bound}'; its agent can't be switched "
+            f"(requested '{requested or ''}'). Start a new conversation under that agent instead."
+        )
+        key, params = "stream.session_agent_locked", {"bound": bound, "requested": requested or ""}
+    else:
+        message = (
+            f"Agent '{bound or requested or ''}' is unavailable, so this conversation is "
+            "read-only. Restore the agent to continue."
+        )
+        key, params = "stream.agent_unavailable", {"agent": bound or requested or ""}
+    _log.warning("turn_rejected_identity session=%s turn=%s code=%s bound=%s requested=%s",
+                 session_id, turn_id, code, bound, requested)
+    await _push_session_event(
+        session_id, "notice",
+        {"message": message, "i18n_key": key, "params": params, "kind": "error"},
+        turn_id,
+    )
+    await _push_session_event(session_id, "message.end", {}, turn_id)
+
+
 async def _run_stream(
     ws: WebSocket | None,
     graph,
@@ -570,7 +598,15 @@ async def _run_stream(
     session_id = session.get("session_id", "")
     slug = session["project_slug"]
     turn_id = ((config or {}).get("configurable") or {}).get("turn_id")
-    effective_agent = agent_id or session.get("agent_id") or ""
+    # 身份守卫（agent 技术方案 §4.3，P03-03）：全部入口（HTTP/WS/steer/续跑/
+    # 重试/定时/渠道/工具执行）共用同一判定——冲突目标与失效身份在写入、
+    # 入队、记忆注入和模型调用之前拒绝，默认人不得接管。
+    effective_agent, _agent_err = guard_session_agent(session, agent_id)
+    if _agent_err:
+        await _reject_identity(session_id, turn_id, _agent_err, session, agent_id)
+        return TurnOutcome.FAILED
+    if not effective_agent:
+        effective_agent = ""
     native_session = code_mode_contract.native_session_enabled(
         session.get("type"), remote_peer=session.get("remote_peer"), channel=session.get("channel"),
         restricted_exec=session.get(MOUNT_KEY) is not None,

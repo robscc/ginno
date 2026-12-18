@@ -1103,7 +1103,30 @@ def provider_search_probe(provider_id: str) -> dict:
 
 @router.get("/api/agents")
 async def list_agents_endpoint() -> list[dict]:
-    return [a.to_dict() for a in agents_reg.list_agents()]
+    """智能体目录（用户排序）。``is_default`` 标出设置里的默认人（P02 目标
+    优先级：显式选择 > 入口 > 筛选 > 用户默认 > 首个可用）；排序首位不再
+    隐含默认。"""
+    from ..agents.identity import default_agent_id
+
+    default = default_agent_id()
+    return [{**a.to_dict(), "is_default": a.id == default} for a in agents_reg.list_agents()]
+
+
+@router.post("/api/agents/{agent_id}/default")
+async def set_default_agent_endpoint(agent_id: str) -> dict:
+    """设为默认智能体（agent 技术方案 §2/§3）：只写 settings.json 的
+    ``agents.default_agent_id``，与排序解耦；不影响任何已有会话的绑定。"""
+    from ..agents.identity import set_default_agent
+
+    if agents_reg.get_agent(agent_id) is None:
+        raise HTTPException(status_code=404, detail={"ok": False, "code": "agent_not_found",
+                                                     "error": "unknown agent"})
+    try:
+        set_default_agent(agent_id)
+    except (ValueError, OSError) as e:
+        raise HTTPException(status_code=409, detail={"ok": False, "error": str(e)})
+    await _push_global_event("agents.changed", {})
+    return {"ok": True, "default_agent_id": agent_id}
 
 
 @router.get("/api/agents/{agent_id}")

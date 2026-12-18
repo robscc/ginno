@@ -29,6 +29,7 @@ import {
   type VersionPropose,
 } from "../streamCore";
 import { parsePeerTarget } from "./peerTarget";
+import { resolveDraftAgentId } from "@/lib/draftTarget";
 import { appendDelegatedQuotes, splitDelegatedQuotes, type DelegatedQuote } from "@/lib/delegatedReferences";
 
 const NO_QUOTES: readonly DelegatedQuote[] = [];
@@ -234,7 +235,7 @@ export function useComposerSend({
       if (!text) return;
       onSubmit();
       inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
-      handleParkedSend(sid, text, localTarget ?? session.agent_id ?? g.agents[0]?.id ?? null);
+      handleParkedSend(sid, text, localTarget ?? session.agent_id ?? null);
       setInput("");
       setMenu(null);
       return;
@@ -273,7 +274,7 @@ export function useComposerSend({
       enqueueSteer(
         sid,
         text,
-        localTarget ?? session.agent_id ?? g.agents[0]?.id ?? null,
+        localTarget ?? session.agent_id ?? null,
         attachments,
         readyFiles,
       );
@@ -284,10 +285,9 @@ export function useComposerSend({
       setMenu(null);
       return;
     }
-    const agentId = localTarget ?? session.agent_id ?? g.agents[0]?.id ?? null;
-    // 远端会话不换绑本地 agent（定案 #11）：执行方在远端，agent_id 只是
-    // 本地展示残留，PATCH 它没有意义还会误导会话头。
-    if (!session.remote_peer && agentId && agentId !== session.agent_id) g.setSessionAgent(session.id, agentId);
+    // 个人会话身份固定（agent 方案 P03）：只下发绑定身份（远端会话不带本地
+    // agent）。没有 PATCH、没有默认人兜底——旧会话身份缺失时服务端按守卫落定。
+    const agentId = session.remote_peer ? null : (session.agent_id ?? null);
     // Final prune against the raw (untrimmed) input, deduped — only mentions
     // whose @kind:label token is still present are sent. The server treats this
     // structured list as authoritative (text tokens are its raw-client fallback).
@@ -339,8 +339,13 @@ export function useComposerSend({
       // peer:<slug> 前缀 = 用户选了远端节点 → 会话挂 remote_peer，本地
       // agent_id 不下发（执行方在远端，本地 persona 无意义）；否则维持
       // 原本地 agent 懒创建行为，逐字不变。
+      // 目标优先级（P02）：本次显式选择 > 入口指定的草稿人 > 用户默认 > 首个。
+      // 显式目标失效（已归档/删除）时服务端 422 AGENT_UNAVAILABLE，下方 s 为
+      // null → 文本/附件/目录原样留在草稿，不回退默认人。
       const peerSlug = parsePeerTarget(target);
-      const agentId = peerSlug ? null : (target ?? g.agents[0]?.id ?? null);
+      const agentId = peerSlug
+        ? null
+        : resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents });
       const s = await g.newSession(agentId ?? undefined, {
         ...(homeModel ?? {}),
         // 出生即挂载：pending 目录随建会话请求提交(后端 create_session 原生支持)

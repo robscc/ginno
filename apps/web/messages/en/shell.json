@@ -41,7 +41,8 @@
       "hotSwapCancel": "Cancel hot swap (kill build; nothing swapped)",
       "hotSwapCancelConfirm": "Cancel the running hot swap? The build process will be killed (nothing swapped yet).",
       "hotSwapFailed": "Hot-swap failed",
-      "delegatedInbox": "Delegated Chats"
+      "delegatedInbox": "Delegated Chats",
+      "instinctsForHint": "Instincts of {id}"
     },
     "navDots": {
       "connectorError": "Connector error",
@@ -54,7 +55,8 @@
     },
     "view": {
       "time": "Time",
-      "project": "Projects"
+      "project": "Projects",
+      "agent": "Agents"
     },
     "groups": {
       "today": "Today",
@@ -64,7 +66,9 @@
       "pinned": "Pinned",
       "archived": "Archived ({count})",
       "archivedHint": "Expand/collapse archived sessions",
-      "ungrouped": "Ungrouped"
+      "ungrouped": "Ungrouped",
+      "unassigned": "Unassigned",
+      "showMore": "Show {count} more"
     },
     "filter": {
       "clear": "Clear filter",
@@ -371,6 +375,11 @@
         "warn": "Risk",
         "star": "Star"
       }
+    },
+    "space": {
+      "label": "Space",
+      "agents": "Agents",
+      "team": "Teams"
     }
   }
 }

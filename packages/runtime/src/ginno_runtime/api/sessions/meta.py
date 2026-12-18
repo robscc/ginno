@@ -183,6 +183,43 @@ async def _patch_service_tier(session_id: str, req: PatchSessionRequest, tier: S
     return {"ok": True, "session": public_session_meta(updated)}
 
 
+def _reject_agent_rebind(session_id: str, session: dict, patch: dict) -> None:
+    """个人会话身份锁（agent 技术方案 §3，P03-02）：创建后 ``agent_id`` 不可变。
+
+    携带与绑定不同的目标、或清空（``""``）→ 409 ``SESSION_AGENT_LOCKED``，整次
+    变更不落盘（附带改的标题/模型一并不写）。回传原值是幂等写入，忽略该字段
+    后继续处理其余补丁。团队空间会话走成员路由，不受此锁约束。
+    """
+    from ...agents.identity import LOCKED_CODE, is_personal
+
+    if not is_personal(session) or "agent_id" not in patch or patch["agent_id"] is None:
+        return
+    bound = session.get("agent_id")
+    incoming = patch["agent_id"]
+    if (bound and incoming == bound) or (not bound and incoming == ""):
+        # 回传原值 / 对尚未落定身份的旧会话清空：对身份无影响，忽略该字段。
+        del patch["agent_id"]
+        return
+    if bound:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "ok": False,
+                "code": LOCKED_CODE,
+                "error": f"session {session_id} is bound to agent '{bound}'; the agent of a session cannot be changed",
+            },
+        )
+    # 升级前创建、尚未落定身份的旧会话：显式目标须存在，之后同样锁定。
+    from ..config import _agent_lookup
+
+    if _agent_lookup(incoming) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"ok": False, "code": "AGENT_UNAVAILABLE",
+                    "error": f"agent '{incoming}' is unavailable; pick another agent"},
+        )
+
+
 @router.patch("/api/sessions/{session_id}", responses={409: {"description": "Session model changed"}})
 async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
     if req.memory_mode is not None and session_id in shared._RUNNING_TURNS:
@@ -193,6 +230,7 @@ async def patch_session(session_id: str, req: PatchSessionRequest) -> dict:
     stored = _find_meta(session_id) if s is None else None
     slug = s["project_slug"] if s else stored[1] if stored else "default"
     patch = req.model_dump(exclude={"expected_provider", "expected_model"})
+    _reject_agent_rebind(session_id, (s or (stored[0] if stored else {})) or {}, patch)
 
     # Per-session model switch (composer model chip): validate before touching
     # meta. NON-structural switches are IN-PLACE (model-assignment-design.md
