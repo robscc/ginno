@@ -22,8 +22,10 @@ export function SettingsTabs({ group, active }: { group: SettingsGroup; active: 
             title={t(`items.${tab.label}`)}
             className="max-w-[11rem] shrink-0 truncate rounded-full px-3 py-1 text-left text-[12.5px] transition-colors"
             style={{
-              background: sel ? group.color + "1f" : "transparent",
-              color: sel ? "#fff" : "#9a9aa6",
+              background: sel ? group.color + "2e" : "transparent",
+              // 主题感知：原先选中态白字在浅色主题的淡色底上只有 1.06:1（几乎不可见），
+              // 未选中态写死的 #9a9aa6 在白底上 2.6:1。改用 --txt / --muted（两主题均 ≥7:1）。
+              color: sel ? "rgb(var(--txt))" : "rgb(var(--muted))",
             }}
           >
             {t(`items.${tab.label}`)}

@@ -334,7 +334,7 @@ export function AgentsSettings() {
   return (
     // 不占满固定高度：面板本身可滚动（SettingsView 的 overflow-y-auto），两栏各自
     // 用 sticky（目录 top / 详情头 top、保存条 bottom）保持可见，避免整页出现第二滚动条。
-    <div className="flex flex-col">
+    <div className="flex flex-col" data-agents-dir="true">
       <div className="flex min-h-11 items-center gap-3 px-5 pt-4">
         <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
         <button
