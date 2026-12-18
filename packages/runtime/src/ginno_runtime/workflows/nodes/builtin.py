@@ -473,6 +473,7 @@ class AgentNode(BaseNode):
 
     type = "agent"
     aliases = ("step",)
+    resolves_agent = True  # 归档角色执行边界的派发闸（BaseNode.make_node）
     params_schema = {
         "type": "object",
         "properties": {

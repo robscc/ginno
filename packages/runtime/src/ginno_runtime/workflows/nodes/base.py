@@ -239,6 +239,13 @@ class BaseNode:
             # Parallel supersteps would race this to "last starter" — current
             # DSLs execute sequentially, so that is acceptable for v1.
             cctx["run_ctx"]["current_node"] = nid
+            # 执行边界（P04-05）：点名归档角色的 agent 步骤在这里直接拒绝——
+            # 先于 pause / 校验 / supervisor skip / 结果缓存 / retry，任何派发
+            # 路径都不会改派他人或调用模型。
+            if getattr(cls, "resolves_agent", False):
+                from . import agent_helpers as _ah
+
+                _ah.guard_archived_agent_ref(node)
             # Manual-pause boundary (workflow-ux-redesign #14): suspend BEFORE
             # this node starts — the checkpoint rewinds to the last committed
             # superstep, so resume simply executes this node (no duplicated

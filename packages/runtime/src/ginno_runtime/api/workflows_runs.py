@@ -468,6 +468,7 @@ async def _drive_run_events(run_id: str, present_in: str | None, wf: dict, agen)
                     "node_id": attr_nid,
                     "extract_node_id": extract_nid,
                     "traceback": ev.get("traceback"),
+                    "code": ev.get("code"),
                 },
             )
             run = _base.wf_store.get_run(run_id)
