@@ -389,6 +389,19 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
         _composer(page).wait_for(state="visible", timeout=30_000)
         wait_until(lambda: _composer(page).input_value() == "unsent draft p12-04", timeout=15, what="草稿保留")
         assert env.api("GET", f"/api/sessions/{sd}")["agent_id"] == "dev"
+        other = create_session(env, agent_id="research", title="p12-04 independent")
+        page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
+        wait_until(lambda: _composer(page).input_value() == "", timeout=10, what="other session empty")
+        _composer(page).fill("other session draft")
+        page.evaluate("sid => window.__ginnoOpenSession(sid)", sd)
+        wait_until(lambda: _composer(page).input_value() == "unsent draft p12-04", timeout=10, what="dev draft restored")
+        _composer(page).fill("")
+        page.reload(wait_until="load")
+        page.wait_for_function("() => typeof window.__ginnoOpenSession === 'function'")
+        page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
+        wait_until(lambda: _composer(page).input_value() == "other session draft", timeout=10, what="research draft restored")
+        page.evaluate("sid => window.__ginnoOpenSession(sid)", sd)
+        wait_until(lambda: _composer(page).input_value() == "", timeout=10, what="cleared draft stays empty")
     finally:
         ctx.close()
 

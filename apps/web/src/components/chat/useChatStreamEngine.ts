@@ -177,6 +177,21 @@ export interface EngineDeps {
 // 文件回执要按 slot 归还，不能串会话）。
 export const HOME_SLOT = "__home__";
 
+// Limit persistence to the current tab and existing personal session. No attachment
+// bytes, directory grants, or routing targets go into web storage.
+function saveTabText(id: string, text: string) {
+  try {
+    const key = `ginno.unsent.v1:${id}`;
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+  } catch { /* Quota or storage disabled: in-memory drafts still work. */ }
+}
+
+function readTabText(id: string): string {
+  try { return sessionStorage.getItem(`ginno.unsent.v1:${id}`) ?? ""; }
+  catch { return ""; }
+}
+
 /** 首页草稿槽 id：未选人 = HOME_SLOT；从某人名下进入 = 按人隔离的槽。 */
 export function draftSlotOf(agentId: string | null | undefined): string {
   return agentId ? `draft:${agentId}` : HOME_SLOT;
@@ -484,6 +499,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         clearSteerQueue(id);
         delete serverRunningRef.current[id];
         delete compactionRef.current[id];
+        saveTabText(id, "");
         delete draftCacheRef.current[id]; delete pingTimerRef.current[id];
         delete watchTimerRef.current[id]; delete reconnTimerRef.current[id];
         delete lastSeenRef.current[id];   delete reconcileTimerRef.current[id];
@@ -781,6 +797,13 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // 唯一的 HOME_SLOT；侧栏从某人名下进入时是按人隔离的 `draft:<agentId>` 槽，
   // 文本、附件与待挂载目录都随槽走，互不串。
   const draftSlot = session?.id ?? (g.draftAgentId ? draftSlotOf(g.draftAgentId) : HOME_SLOT);
+  const tabDraftId = session && (!session.type || session.type === "main") && !session.remote_peer
+    ? session.id : null;
+  // Run before the slot transition below. During a switch input still belongs
+  // to the previous slot, so never write it into the destination session.
+  useEffect(() => {
+    if (tabDraftId && prevSlotRef.current === tabDraftId) saveTabText(tabDraftId, input);
+  }, [tabDraftId, input]);
   useEffect(() => {
     const sid = session?.id ?? null;
     // Draft slots include the landing home so ⌘N → type → open session → ⌘N
@@ -900,6 +923,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // Restore draft if any (mentions re-pruned against the restored text so a
     // token the user deleted before switching stays deleted)
     const draft = draftCacheRef.current[sid];
+    if (!draft && tabDraftId) setInput(readTabText(tabDraftId));
     if (draft) {
       setInput(draft.input);
       setAttachments(draft.attachments);
