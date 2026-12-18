@@ -1164,6 +1164,7 @@ def build_all_tools(
         # 默认 [] 不影响生产；启用后 agent 可一步编排多工具、return-only。
         + build_code_mode_tools(
             workspace, context_dirs=context_dirs, primary_path=primary_path, load_shell_env=load_shell_env,
+            session_id=session_id,
         )
         # [] without a session_id (workflow engine / listing endpoints): no
         # socket to answer over, and a workflow has its own `human` node.

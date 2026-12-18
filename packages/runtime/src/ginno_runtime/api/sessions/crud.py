@@ -318,6 +318,12 @@ async def _create_session(
     parent_meta = None
     if req.parent_session_id:
         parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
+        if parent_meta and req.parent_session_id in shared._SESSIONS:
+            # 活跃父会话以内存条目为准（撤销/挂载即时更新，与 meta 同步）。
+            live_parent = shared._SESSIONS[req.parent_session_id]
+            parent_meta = {**parent_meta, "context_folders": list(live_parent.get("context_folders") or [])}
+            if "revoked_context_folders" in live_parent:
+                parent_meta = {**parent_meta, "revoked_context_folders": list(live_parent["revoked_context_folders"])}
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
     memory_mode = req.memory_mode or (parent_meta or {}).get("memory_mode") or "native"
     if parent_meta is not None and not _tp_src:
@@ -466,6 +472,18 @@ async def _create_session(
             meta["type"] = "subagent"
             meta["parent_session_id"] = req.parent_session_id
             meta["depth"] = sub_depth
+            # 目录授权来源（P07-02 × P14-07）：与父会话当前授权重合的目录记为
+            # 「继承」，父级撤销时级联收紧；其余是子会话自己的授权，不受父级影响。
+            meta["inherited_context_folders"] = [
+                fid for fid in folder_ids
+                if fid in {str(f) for f in (parent_meta or {}).get("context_folders") or []}
+            ]
+            # 父会话明确撤销过的目录不会随新建的子代理「复活」（P07 × P14）：撤销根
+            # 随继承带下来；本次明确授予的目录除外。
+            from ...tools.session_scope import REVOKED_KEY, revoked_roots_after
+
+            meta[REVOKED_KEY] = revoked_roots_after(
+                [], [], folder_ids, (parent_meta or {}).get(REVOKED_KEY) or [])
             meta["subagent"] = req.subagent or {
                 "goal": "",
                 "constraints": "",
@@ -516,7 +534,12 @@ async def _create_session(
             "model": model,
             "all_tool_names": [t.name for t in all_tools],
             "mcp_tool_names": [t.name for t in mcp_tools],
-            # Context folder mounts (context-folders-design.md)
+            # Context folder mounts (context-folders-design.md). 内存条目同时带
+            # folder ids：GET /api/sessions/{id}/context 与派发前对账
+            # (teams/topics._reconcile_member_session) 对活跃会话读的是内存条目
+            # 的 context_folders——缺这个键会把已挂载的会话报成「无挂载」
+            # （2026-12-19 打包环境实录：创建响应有挂载、GET 立刻返回空）。
+            "context_folders": folder_ids,
             "context_dirs": context_dirs,
             # Session-scoped skill dirs (skill-paths design) — mirrors meta so the
             # WS turn layer can build AgentState.skill_dirs / skills index.
@@ -551,6 +574,8 @@ async def _create_session(
         if sub_depth is not None:
             s_entry["parent_session_id"] = req.parent_session_id
             s_entry["depth"] = sub_depth
+            s_entry["inherited_context_folders"] = list(meta["inherited_context_folders"])
+            s_entry["revoked_context_folders"] = list(meta["revoked_context_folders"])
             # reverse index for the scheduler's tree walks (server_shared)
             shared.subagent_link_child(req.parent_session_id or "", session_id)
         if exec_mount is not None:
