@@ -1,5 +1,15 @@
 # Agent13 集成 · 68 条端到端用例证据表（最终集成复核）
 
+## 2026-12-19 复验更新 · P09-03
+
+修复提交 `a1e4d71e`。原执行器曾把成员默认会话当成话题执行会话，导致回复进入团队主流。修复后执行和回执共用同一目标会话，按历史接口的 `blocks` 与 `teamReply` 验证正文、署名、投递与会话 ID。
+
+集成工作树重建的 PyInstaller 包（提交前指纹 `d1bb7a2d-dirty`）在隔离环境复跑 `test_packaged_ui_a13_space_*.py`，JUnit 记录 20 通过、0 失败、0 错误、0 跳过，用时 170.568 秒。回执 `delivered`，目标话题 1 条，主流与另一个话题均为 0 条。重放两帧后仍为 1 张卡片。原失败记录保留供追溯。20 是自动化测试数，不能据此推断所有关联需求的显示矩阵均通过。
+
+本地复查路径位于集成树 `packages/runtime/dist/qa-space-recheck.xml` 和 `packages/runtime/dist/a13-space-evidence/P09-03/reply-in-named-topic.json`，不随 Git 提交。其余范围仍按各组逐项报告核验。
+
+## 首轮记录（修复前）
+
 集成代码 SHA：**f2e4b607**（= 被测 bundle 的 build-info 指纹；本表所在提交只改文档不改代码，最终集成 SHA 以分支 HEAD 为准，代码树与 f2e4b607 一致）。七分支 `feat/agent13-{session,settings,skills,memory,instinct,tasks,team}` HEAD 均为祖先，见提交记录）；被测系统 = 集成 worktree 自建的打包 runtime（`make runtime`，build-info 指纹 f2e4b607：PyInstaller bundle + 内嵌 web 构建）+ Playwright Chromium，隔离 GINNO_HOME / 空闲端口 / 可记录的假模型。
 
 ## 口径（先读这个）

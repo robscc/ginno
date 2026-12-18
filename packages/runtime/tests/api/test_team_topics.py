@@ -67,8 +67,7 @@ def no_turn(monkeypatch):
         member = team_store.get_member(team_id, instance_id)
         sid = member["session_id"]
         if k.get("topic_id") and k["topic_id"] != "main":
-            tp = team_store.get_topic(team_store.get_team(team_id), k["topic_id"]) or {}
-            sid = (tp.get("member_sessions") or {}).get(instance_id, {}).get("active_sid") or sid
+            sid = k["target_sid"]
         calls.append((instance_id, sid, text))
         server_shared._RUNNING_TURNS[sid] = "t-fake"
         server_shared.notify_turn_started(sid)

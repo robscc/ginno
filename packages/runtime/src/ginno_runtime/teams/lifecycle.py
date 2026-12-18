@@ -120,6 +120,11 @@ async def _settle_once(session_id: str, turn_id: str) -> None:
         team_now = store.get_team(team_id) or _team
         delivery = team_topics.delivery_for_target(team_now, session_id)
         topic = store.get_topic(team_now, str((delivery or {}).get("topic_id") or "")) if delivery else None
+        if topic is None:
+            # 快速结束或未匹配回执时，话题成员的内容仍须留在原话题。
+            origin = team_topics.topic_of_member_session(team_now, instance_id, session_id)
+            if origin and origin.get("topic_id") != store.DEFAULT_TOPIC_ID:
+                topic = origin
         stopped = bool(delivery) and team_topics.state_of(team_now, str(delivery["topic_id"]))[0] == "stopped"
         if delivery and stopped:
             late_text = await _final_text(
