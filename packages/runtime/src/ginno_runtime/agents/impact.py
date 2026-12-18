@@ -17,8 +17,14 @@ _log = logging.getLogger(__name__)
 
 
 def _sessions(agent_id: str) -> list[dict[str, Any]]:
-    """全项目会话索引里 agent_id 匹配的行（含归档会话），只取归档决策字段。"""
-    from ..session_meta import _session_meta_list
+    """全项目会话索引里 agent_id 匹配的行（含归档会话），只取归档决策字段。
+
+    运行态以**实时运行注册表**为准（``live_running_turns``：经活性验证的
+    在途 turn，含 WS / 定时 / 目标续跑等所有入口）；内存会话对象的 ``status``
+    只是投影，不单独作为「在跑」的依据。注册表里在跑但索引尚未落盘的会话
+    也补进来，避免在途会话漏出阻塞清单。
+    """
+    from ..session_meta import _resolve_session_meta, _session_meta_list
 
     rows: dict[str, dict[str, Any]] = {}
     seen: set[str] = set()
@@ -45,17 +51,23 @@ def _sessions(agent_id: str) -> list[dict[str, Any]]:
                         "archived": bool(m.get("archived")),
                         "running": False,
                     }
-    # 运行态：内存里的会话对象带 status；索引不含运行态。
     try:
-        for sid, s in list(shared._SESSIONS.items()):
-            if not isinstance(s, dict) or s.get("agent_id") != agent_id:
-                continue
-            row = rows.setdefault(
-                sid, {"id": sid, "title": str(s.get("title") or "")[:80], "archived": False, "running": False}
-            )
-            row["running"] = str(s.get("status") or "") == "running"
+        live = shared.live_running_turns(via="agent_impact")
     except Exception:  # noqa: BLE001
-        pass
+        live = {}
+    for sid in live:
+        try:
+            meta = shared._SESSIONS.get(sid)
+            if not isinstance(meta, dict):
+                meta = _resolve_session_meta(sid) or {}
+        except Exception:  # noqa: BLE001
+            continue
+        if meta.get("agent_id") != agent_id:
+            continue
+        row = rows.setdefault(
+            sid, {"id": sid, "title": str(meta.get("title") or "")[:80], "archived": False, "running": False}
+        )
+        row["running"] = True
     return sorted(rows.values(), key=lambda r: (not r["running"], r["id"]))
 
 
@@ -72,13 +84,23 @@ def _teams(agent_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _schedule_agent_id(t: dict[str, Any]) -> str:
+    """定时任务绑定的角色：真实落盘形状是 ``target.agent_id``（prompt / team 目标
+    均如此，scheduler 同源读取）。旧实现读顶层 ``agent_id``——该键从未存在于
+    真实任务里，导致真实定时依赖在归档盘点里整段漏读。"""
+    target = t.get("target")
+    if not isinstance(target, dict):
+        return ""
+    return str(target.get("agent_id") or "")
+
+
 def _schedules(agent_id: str) -> list[dict[str, Any]]:
     from .. import schedule_store
 
     out: list[dict[str, Any]] = []
     try:
         for t in schedule_store.list_tasks():
-            if t.get("agent_id") == agent_id:
+            if _schedule_agent_id(t) == agent_id:
                 out.append(
                     {
                         "id": t.get("id"),
@@ -109,8 +131,8 @@ def _workflows(agent_id: str) -> list[dict[str, Any]]:
 def agent_impact(agent_id: str) -> dict[str, Any]:
     """{is_default, sessions, running, teams, schedules, workflows, blocks}。
 
-    blocks = 归档前必须先处理的运行 / 自动执行依赖（运行中会话、启用中的
-    定时任务）；团队与引用中的工作流只列出、不阻塞（署名保留，P08；工作流
+    blocks = 归档前必须先处理的运行 / 自动执行依赖（在途会话、启用中的
+    定时任务——按 ``target.agent_id`` 匹配）；团队与引用中的工作流只列出、不阻塞（署名保留，P08；工作流
     定义不是自动执行）。默认人未替换由 archive 端点单独判定。
     """
     from . import registry

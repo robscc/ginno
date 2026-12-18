@@ -6,6 +6,7 @@
 // 指定角色（P04-02）。拖拽沿用仓库既有做法（AgentsSettings 2026-10-14）：in-app
 // 绝不用 HTML5 DnD（WKWebView/WebView2 原生层拦截），document 级鼠标事件 + 独立
 // ghost；键盘走 Alt+↑/↓（与输入框快捷键不冲突）。每行是一个 button（44px 行高、
+// 行不能随排序请求 disabled——会丢焦点；嵌套控件才是拖动排除项）。
 // 可见焦点、role=listbox/option + aria-selected），窄屏时父组件改为逐级返回。
 
 import { useEffect, useRef, useState } from "react";
@@ -74,7 +75,10 @@ export function AgentDirectoryList({
 
   const onMouseDown = (e: React.MouseEvent, id: string) => {
     const tgt = e.target as HTMLElement;
-    if (e.button !== 0 || tgt.closest("input, textarea, button, a")) return;
+    // 行本身是 button：只排除行**内**的嵌套控件，不能把行自己排除掉
+    // （旧写法 closest("…button…") 命中行自身，鼠标拖动从未启动过）。
+    const nested = tgt.closest("input, textarea, button, a");
+    if (e.button !== 0 || busyOrder || (nested && nested !== e.currentTarget)) return;
     dragRef.current = {
       id,
       startX: e.clientX,
@@ -153,6 +157,7 @@ export function AgentDirectoryList({
   }, []);
 
   const onRowKey = (e: React.KeyboardEvent, idx: number) => {
+    if (busyOrder) return;
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
       const to = e.key === "ArrowUp" ? idx - 1 : idx + 1;
@@ -200,7 +205,10 @@ export function AgentDirectoryList({
                 type="button"
                 role="option"
                 aria-selected={selected}
-                disabled={busyOrder}
+                // 不用 disabled={busyOrder}：浏览器会 blur 被禁用的按钮，键盘排序
+                // 提交的瞬间焦点就从被移动的行上丢失。改为在 onMouseDown /
+                // onKeyDown 里守卫；选中仍允许。
+                aria-disabled={busyOrder || undefined}
                 onMouseDown={(e) => onMouseDown(e, a.id)}
                 onClick={() => {
                   if (suppressClick.current) {
