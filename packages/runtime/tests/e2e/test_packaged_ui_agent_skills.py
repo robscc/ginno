@@ -8,9 +8,8 @@
    覆盖。断言打在服务端最终状态（GET 视图 + 磁盘），不依赖 UI 渲染。
 2. ``test_packaged_agent_skills_panel`` —— 设置页面板的 DOM 用例（三种模式、
    勾选禁用、保存落库、窄屏可达）。先点目录行 → 角色详情的 Skills 页签，再断言
-   面板挂在页签槽位。面板由本分支交付，**设置外壳由 feat/agent13-settings
-   接入**：外壳未合入时本条在起浏览器前按集成前置说明 skip（不计通过）；合入后
-   目录行 / 页签 / 面板任一缺失都直接失败。
+   面板挂在页签槽位。集成已收口（面板 + 设置外壳都在树里）：本用例**不 skip**，
+   外壳标记 / 目录行 / 页签 / 面板任一缺失都直接失败。
 
 运行模式沿用 test_packaged_ui_tasks_overview 的 harness（packaged / source）。
 """
@@ -94,16 +93,9 @@ def test_packaged_agent_skills_api_contract(tmp_path: Path):
         sidecar.stop()
 
 
-# 集成前置：面板由本分支交付（settings/AgentSkillsPanel.tsx 默认导出，props
-# {agentId}），设置外壳（角色目录 + 详情页签）归 feat/agent13-settings。外壳是否
-# 已合入本树以源码标记为准（settings/agents/AgentDetail.tsx）——
-#   - 未合入：本条在**起浏览器之前**按前置说明 skip（不是「等 15 秒找不到就 skip」）；
-#   - 已合入：任何一步（目录行 / Skills 页签 / 面板挂载）缺失都直接失败，不 skip。
+# 集成已收口：设置外壳（settings/agents/AgentDetail.tsx）与面板都在集成树里，
+# 本用例**不允许 skip**——外壳标记缺失直接失败（不再按「前置未满足」跳过）。
 _SHELL_MARKER = harness._REPO.parents[1] / "apps" / "web" / "src" / "components" / "settings" / "agents" / "AgentDetail.tsx"
-PRE_INTEGRATION_NOTE = (
-    "集成前置未满足：设置外壳（feat/agent13-settings 的 settings/agents/AgentDetail.tsx）尚未合入本树，"
-    "AgentSkillsPanel 无处挂载；合入后本用例自动生效（缺面板即失败），当前不计通过。"
-)
 
 
 def test_packaged_agent_skills_panel(tmp_path: Path):
@@ -111,8 +103,7 @@ def test_packaged_agent_skills_panel(tmp_path: Path):
     分支修复「复选框绑定本地草稿」随 6ae825e1/dd16304b 合入后本用例必须真通过）：先点开角色详情的 Skills 页签，再在面板里走一遍
     三种模式 / 勾选禁用 / 保存落到服务端 / 窄屏可达。"""
     harness._require_runtime()
-    if not _SHELL_MARKER.exists():
-        pytest.skip(PRE_INTEGRATION_NOTE)
+    assert _SHELL_MARKER.exists(), "设置外壳 settings/agents/AgentDetail.tsx 缺失：技能面板无处挂载，集成树不完整"
     sidecar = harness._spawn_isolated(tmp_path)
     port = sidecar.port
     try:
