@@ -16,6 +16,21 @@ SOURCES = ("permission-deny", "user-correction", "retry-recover", "manual")
 MAX_EVIDENCE_REFS = 20
 
 
+def meets_confidence(inst, minimum: float | None) -> bool:
+    """自动学习门槛只管「有分数」的规则。
+
+    ``confidence is None`` 表示显式人工规则（人手写、没有分数可谈）：不虚构
+    分数，也不拿学习门槛去拦它。自动学习条目（permission-deny /
+    user-correction / retry-recover）必须带分数并达到 ``minimum``；缺分数的
+    学习条目按不达标处理（宁可少注入）。
+    """
+    if minimum is None:
+        return True
+    if inst.confidence is None:
+        return inst.source == "manual"
+    return inst.confidence >= minimum
+
+
 @dataclass
 class InstinctsConfig:
     """settings.json `instincts` 段（§10.1；缺省全开但注入门槛 0.7）。"""
@@ -89,7 +104,9 @@ class Instinct:
     id: str
     trigger: str
     behavior: str
-    confidence: float = 0.3
+    # None = 没有分数。显式人工规则（source=manual 且未给分数）默认如此：
+    # 产品方案 P12「手写规则不虚构置信度」。自动学习条目一律带分数。
+    confidence: float | None = None
     # P12（agent-product-review §8.1）：agent_id 是不可变所有者，决定存储
     # 根目录 agents/<agent_id>/instincts/；project_slug 只是触发条件。
     agent_id: str = ""
@@ -117,6 +134,11 @@ class Instinct:
     updated: str = ""
     evolved_to: str | None = None
 
+    @property
+    def unscored_manual(self) -> bool:
+        """人手写且没有分数：不受学习门槛约束，也不参与自动衰减。"""
+        return self.source == "manual" and self.confidence is None
+
     def to_yaml_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["evolved_to"] = self.evolved_to
@@ -133,6 +155,11 @@ class Instinct:
         except (TypeError, ValueError):
             clean["revision"] = 1
         clean["agent_id"] = str(clean.get("agent_id") or "")
+        raw_conf = clean.get("confidence")
+        try:
+            clean["confidence"] = None if raw_conf is None else min(1.0, max(0.0, float(raw_conf)))
+        except (TypeError, ValueError):
+            clean["confidence"] = None
         ev = clean.get("evidence") or {}
         clean["evidence"] = {
             "observed": int(ev.get("observed", 0)),

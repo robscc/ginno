@@ -282,8 +282,12 @@ def test_instinct_prune_delete_and_retry_failed_analysis(tmp_path, monkeypatch):
             page.goto(f"http://127.0.0.1:{port}/instincts?agent_id=dev")
             card = page.get_by_text(trigger, exact=False)
             expect(card).to_be_visible()
-            page.get_by_role("button", name="Move to Pruned").click()
-            expect(card).to_have_count(0)
+            page.get_by_role("button", name="Disable", exact=True).click()
+            # 停用后规则留在列表里并带「Disabled」状态（P12-03：停用可辨且恢复按钮可用），
+            # 不再从默认视图消失；恢复按钮就在同一张卡上。
+            expect(card).to_be_visible()
+            expect(page.get_by_test_id("instincts-rule-restore")).to_be_visible()
+            assert harness._api(port, "GET", "/api/agents/dev/instincts")[0]["status"] == "pruned"
             state = page.get_by_role("combobox", name="Rule status")
             state.select_option("pruned")
             expect(card).to_be_visible()

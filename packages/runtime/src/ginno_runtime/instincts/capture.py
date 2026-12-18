@@ -269,8 +269,9 @@ def decay_scan(cfg: InstinctsConfig | None = None) -> int:
                     inst.status = "pruned"
                     save_instinct(inst)
                     n += 1
-                elif inst.status == "active" and age > timedelta(days=c.decay_days):
-                    inst.confidence = round(max(0.0, inst.confidence - 0.1), 2)
+                elif inst.status == "active" and age > timedelta(days=c.decay_days) and not inst.unscored_manual:
+                    # 人手写且无分数的规则不自动衰减 / 修剪：停用由人决定。
+                    inst.confidence = round(max(0.0, (inst.confidence or 0.0) - 0.1), 2)
                     if inst.confidence < 0.3:
                         inst.status = "pruned"
                     save_instinct(inst)
@@ -338,6 +339,12 @@ def note_injection_feedback(
         aid, ids = recorded
         if agent_id and aid != agent_id:
             return 0  # 执行身份与注入身份不一致：宁缺毋滥
+        # P12-02：暂停学习 = 停止反馈更新（applied / corrected 计数与降分都不写）。
+        from .scope import resolve_scope
+
+        scope = resolve_scope(aid, session_id)
+        if scope is None or not scope.learn:
+            return 0
         from .inject import _relevance
 
         items = [i for i in (get_instinct(aid, x) for x in ids) if i is not None]
@@ -357,7 +364,8 @@ def note_injection_feedback(
         if best is None:
             return 0
         best.evidence["corrected"] = int(best.evidence.get("corrected", 0)) + 1
-        best.confidence = max(0.1, round(best.confidence - 0.2, 2))
+        if best.confidence is not None:  # 无分数的人工规则：只记证据，不编分数
+            best.confidence = max(0.1, round(best.confidence - 0.2, 2))
         save_instinct(best)
         return 1
     except Exception:

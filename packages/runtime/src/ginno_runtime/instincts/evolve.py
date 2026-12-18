@@ -51,7 +51,7 @@ def find_clusters(agent_id: str) -> list[dict[str, Any]]:
                     "count": len(members),
                     "ids": [m.id for m in members],
                     "avg_confidence": round(
-                        sum(m.confidence for m in members) / len(members), 3
+                        sum((m.confidence or 0.0) for m in members) / len(members), 3
                     ),
                 }
             )
@@ -70,7 +70,7 @@ def _skill_md(name: str, domain: str, members: list[Instinct]) -> str:
         f"# {name}",
         "",
         f"> 由 instincts evolve 于 {today} 沉淀（{domain} 域，{len(members)} 条规则，"
-        f"平均置信度 {sum(m.confidence for m in members) / len(members):.2f}）。",
+        f"平均置信度 {sum((m.confidence or 0.0) for m in members) / len(members):.2f}）。",
         "",
         "## 行为规则",
         "",

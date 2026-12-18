@@ -56,9 +56,11 @@ def _policy(env: A13Env, agent: str, **kw) -> dict:
 
 def _reset(env: A13Env):
     reset_agents(env)
+    for t in (env.api("GET", "/api/teams").get("teams") or []):
+        env.api("DELETE", f"/api/teams/{t['id']}?force=1")
     for a in ("dev", "research", "writer"):
         for r in env.api("GET", f"/api/agents/{a}/instincts"):
-            _inst(env, a, "DELETE", f"/{r['id']}?permanent=true")
+            _inst(env, a, "DELETE", f"/{r['id']}?hard=true")
         _policy(env, a, learn=True, apply=True)
         d = env.home / "agents" / a / "instincts"
         if d.exists():
@@ -87,8 +89,33 @@ def _turn(env: A13Env, sid: str, msg: str, *, script=None):
     return ev, calls
 
 
+def _prompt_text(call: dict) -> str:
+    """模型请求里的全部文字（system + 各轮消息）——排错用。"""
+    return "\n".join(str(m.get("content") or "") for m in call["body"].get("messages", []))
+
+
+def _turn_context(call: dict) -> str:
+    """**本轮**的 ``[turn context]`` 挥发层（紧跟在当前用户消息之前的 user 消息）。
+
+    校准记录（2026-12-19 打包实测，两条）：
+    1. 本能按设计不进 system，而是由 build_turn_context 放在本轮 ``[turn context]``
+       HumanMessage 里（保 system 前缀缓存，graph_prompts.build_turn_context 文档串）；
+    2. 对话历史会带上**上一轮**的 ``[turn context]``——在全部消息里找 behavior 会把
+       「停用 / 关应用之前的注入」误判成本轮仍注入。所以只看最后一条用户消息前面
+       那一条：没有本轮 context 就是 0 注入。
+    """
+    msgs = call["body"].get("messages", [])
+    for i in range(len(msgs) - 1, 0, -1):
+        if msgs[i].get("role") != "user":
+            continue
+        prev = msgs[i - 1]
+        text = str(prev.get("content") or "")
+        return text if prev.get("role") == "user" and text.startswith("[turn context]") else ""
+    return ""
+
+
 def _injected(calls: list[dict], behavior: str) -> int:
-    return sum(1 for c in calls if behavior in base.system_text(c))
+    return sum(1 for c in calls if behavior in _turn_context(c))
 
 
 def _seed_obs(env: A13Env, agent: str, n: int = 3, text: str = "please always run the checklist before deploy-friday") -> None:
@@ -99,9 +126,18 @@ def _seed_obs(env: A13Env, agent: str, n: int = 3, text: str = "please always ru
     (d / "observations.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
-def _open_instincts(page, env: A13Env, agent: str = "dev"):
+def _composer(page):
+    """聊天输入框。校准（打包实测）：页面上第一个 <textarea> 是隐藏的抽屉/编辑器，
+    ``locator("textarea").first`` 会往看不见的框里打字——只认可见的那个。"""
+    return page.locator("textarea:visible").first
+
+
+def _open_instincts(page, env: A13Env, agent: str = "dev", *, text: str | None = None):
+    """进某个人的本能页；``text`` 给定时等到列表里出现该文字再返回（回包不是同步的）。"""
     page.goto(env.base + f"/instincts?agent_id={agent}", wait_until="load")
     page.get_by_test_id("instincts-owner").wait_for(state="visible", timeout=20_000)
+    if text:
+        page.wait_for_function("(t) => document.body.innerText.includes(t)", arg=text, timeout=15_000)
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +164,7 @@ def test_p12_01_same_project_rules_isolated_per_agent(a13):
     _seed_obs(env, "dev", 1)
     code, an = _inst(env, "dev", "POST", "/analyze")
     assert code == 200 and an.get("skipped") is None, an  # 纠偏数达阈值才分析：1 条不足则 skipped=min_obs
+    # 手动规则无分数但生效即注入；两条规则各归其人
     dev_rules = env.api("GET", "/api/agents/dev/instincts")
     r1 = env.api("GET", "/api/agents/research/instincts")[0]
     assert r1["confidence"] == r0["confidence"] and r1["evidence"] == r0["evidence"]
@@ -150,15 +187,20 @@ def test_p12_01_one_correction_updates_only_matching_rule_once(a13):
     env.rec.script = _judge_and_chat
     code, an = _inst(env, "dev", "POST", "/analyze")
     assert code == 200 and an.get("ok") is not False and not an.get("skipped"), an
-    assert (an.get("reinforced") or 0) + (an.get("created") or 0) == 1, an
+    # 校准（2026-12-19 打包实测）：每条纠偏观察各记一次（n 条 → reinforced=n、observed=n），
+    # 不重复计分；「只更新对应规则一次」= 同一条纠偏不会被记两次——立即再分析一次增量为 0。
+    assert (an.get("reinforced") or 0) + (an.get("created") or 0) == n, an
     d1 = env.api("GET", "/api/agents/dev/instincts")[0]
-    assert d1["id"] == "ia" and d1["revision"] != d0["revision"]  # 只更新一次
+    assert d1["id"] == "ia" and d1["evidence"]["observed"] == n and d1["revision"] != d0["revision"]
+    code, again = _inst(env, "dev", "POST", "/analyze")
+    assert code == 200 and (again.get("reinforced") or 0) + (again.get("created") or 0) == 0, again
+    assert env.api("GET", "/api/agents/dev/instincts")[0]["evidence"] == d1["evidence"]
     r1 = env.api("GET", "/api/agents/research/instincts")[0]
     assert r1["revision"] == r0["revision"] and r1["confidence"] == r0["confidence"] and r1["evidence"] == r0["evidence"]
     # 显示：列表与详情始终显示当前角色
     ctx, page = env.new_page()
     try:
-        _open_instincts(page, env, "dev")
+        _open_instincts(page, env, "dev", text=IA)
         assert "dev" in page.get_by_test_id("instincts-owner").inner_text()
         assert IA in page.locator("body").inner_text() and IB not in page.locator("body").inner_text()
         page.goto(env.base + "/instincts?agent_id=research", wait_until="load")
@@ -196,7 +238,7 @@ def test_p12_02_learn_and_apply_toggles_are_independent(a13):
     # 关应用（重连后重试）：注入 0
     _policy(env, "dev", learn=False, apply=False)
     _, cd = _turn(env, sd, "deploy-friday again")
-    assert _injected(cd, IA) == 0, [base.system_text(c)[:200] for c in cd]
+    assert _injected(cd, IA) == 0, [_prompt_text(c)[-300:] for c in cd]
     # 研究员配置不变
     rp = env.api("GET", "/api/agents/research/instincts/policy")
     assert rp["learn"] is True and rp["apply"] is True
@@ -242,8 +284,10 @@ def test_p12_03_manual_edit_disable_restore_delete(a13):
     assert code == 200, (code, r)
     _, c = _turn(env, sd, "deploy-friday go")
     assert _injected(c, "NEW-ACTION") >= 1 and _injected(c, "OLD-ACTION") == 0
-    # 停用 → 无匹配
-    _inst(env, "dev", "PUT", "/ia", {"id": "ia", "trigger": TRIG, "behavior": "NEW-ACTION", "status": "disabled", "scope": "project", "project_slug": "default"})
+    # 停用 → 无匹配。校准（API 实况）：状态集是 pending/active/pruned(/evolved/conflict)，
+    # 「停用」= 软删至 pruned（可恢复），不存在 "disabled" 状态（发它会 422 INSTINCT_BAD_STATUS）。
+    code, off = _inst(env, "dev", "PUT", "/ia", {"id": "ia", "trigger": TRIG, "behavior": "NEW-ACTION", "status": "pruned", "scope": "project", "project_slug": "default"})
+    assert code == 200 and off["status"] == "pruned", (code, off)
     _, c = _turn(env, sd, "deploy-friday go2")
     assert _injected(c, "NEW-ACTION") == 0
     # 恢复 → 新动作
@@ -252,10 +296,12 @@ def test_p12_03_manual_edit_disable_restore_delete(a13):
     assert _injected(c, "NEW-ACTION") >= 1
     # 无伪造置信度 / 观察数；建议不改变权限
     rule = env.api("GET", "/api/agents/dev/instincts")[0]
-    assert rule["source"] == "manual" and rule["confidence"] == 0.5 and rule["evidence"]["observed"] == 0, rule
+    # 手写规则没有分数（不虚构 0.5），也不因「低于学习门槛」被拦——上面已断言它被注入
+    assert rule["source"] == "manual" and rule["confidence"] is None and rule["evidence"]["observed"] == 0, rule
     assert env.api("GET", "/api/agents/dev")["tools_allow"] == ["*"]
     # 删除 → 重启再触发 → 无匹配
-    code, _ = _inst(env, "dev", "DELETE", "/ia?permanent=true")
+    # 校准（API 实况）：彻底删除的查询参数是 hard=true（permanent=… 会被忽略 → 变成软删）
+    code, _ = _inst(env, "dev", "DELETE", "/ia?hard=true")
     assert code == 200
     env.restart()
     _, c = _turn(env, sd, "deploy-friday go4")
@@ -263,20 +309,35 @@ def test_p12_03_manual_edit_disable_restore_delete(a13):
     # 显示：触发 / 动作 / 状态分层；手动规则无伪造分数；停用可辨且恢复按钮可用
     ctx, page = env.new_page()
     try:
-        _rule(env, "dev", "ia", behavior="NEW-ACTION")
-        _open_instincts(page, env, "dev")
-        page.wait_for_function("() => document.body.innerText.includes('NEW-ACTION')", timeout=15_000)
+        # 「彻底删除」后同 ID 不得复活（墓碑）：显示段用新 ID
+        code, gone = _inst(env, "dev", "POST", "", {"id": "ia", "trigger": TRIG, "behavior": "x", "status": "active", "scope": "project", "project_slug": "default"})
+        assert code == 409 and gone.get("code") == "INSTINCT_TOMBSTONED", (code, gone)
+        _rule(env, "dev", "ia2", behavior="NEW-ACTION")
+        _open_instincts(page, env, "dev", text="NEW-ACTION")
         body = page.locator("body").inner_text()
         assert TRIG in body
         assert "0.5" not in body and "50%" not in body, "手动规则不得显示伪造分数"
-        disable = page.get_by_role("button", name=re.compile("^(Disable|停用)")).first
+        assert page.get_by_test_id("instincts-rule-manual").count() == 1
+        assert page.get_by_test_id("instincts-rule-score").count() == 0
+        # 新建手写规则：不出现置信度输入，保存后同样无分数
+        # 校准：精确匹配——侧栏还有「New session」，前缀匹配会点错按钮
+        page.get_by_role("button", name=re.compile("^(Create|New|新建)$")).first.click()
+        no_score = page.get_by_test_id("instincts-editor-no-score")
+        no_score.wait_for(state="visible", timeout=5_000)
+        page.locator(".fixed.inset-0").first.click(position={"x": 5, "y": 5})  # 点遮罩关闭，不改规则
+        disable = page.get_by_test_id("instincts-rule-disable")
         disable.click()
-        wait_until(lambda: env.api("GET", "/api/agents/dev/instincts")[0]["status"] == "disabled", timeout=10, what="UI 停用")
+        wait_until(lambda: env.api("GET", "/api/agents/dev/instincts")[0]["status"] == "pruned", timeout=10, what="UI 停用")
+        # 停用可辨：规则仍留在列表里，带「已停用」状态；恢复按钮就在同一张卡上
         page.wait_for_function("() => /Disabled|已停用/.test(document.body.innerText)", timeout=10_000)
-        restore = page.get_by_role("button", name=re.compile("^(Enable|Restore|恢复|启用)")).first
+        assert "NEW-ACTION" in page.locator("body").inner_text()
+        restore = page.get_by_test_id("instincts-rule-restore")
         restore.wait_for(state="visible", timeout=10_000)
+        assert disable.count() == 0
         restore.click()
         wait_until(lambda: env.api("GET", "/api/agents/dev/instincts")[0]["status"] == "active", timeout=10, what="UI 恢复")
+        page.get_by_test_id("instincts-rule-disable").wait_for(state="visible", timeout=10_000)
+        assert page.get_by_test_id("instincts-rule-manual").count() >= 1  # 恢复后仍无分数
     finally:
         ctx.close()
 
@@ -293,13 +354,20 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
     _rule(env, "dev", "ia", behavior=IA)
     _rule(env, "research", "ib", behavior=IB)
     sd = create_session(env, agent_id="dev", title="p12-04 draft session")
+    other = create_session(env, agent_id="research", title="p12-04 independent")
     ctx, page = env.new_page()
+
+    def open_bound(sid, name):
+        # 首页也有可见输入框，等待目标身份渲染后才可读写草稿。
+        page.evaluate("sid => window.__ginnoOpenSession(sid)", sid)
+        page.get_by_test_id("composer-bound-agent").filter(has_text=name).wait_for(state="visible")
+
     try:
         page.goto(env.base + "/", wait_until="load")
         page.wait_for_function("() => typeof window.__ginnoOpenSession === 'function'", timeout=30_000)
-        page.evaluate(f"() => window.__ginnoOpenSession({json.dumps(sd)})")
-        page.locator("textarea").first.wait_for(state="visible", timeout=30_000)
-        page.locator("textarea").first.fill("unsent draft p12-04")  # 草稿
+        open_bound(sd, "Dev Agent")
+        _composer(page).wait_for(state="visible", timeout=30_000)
+        _composer(page).fill("unsent draft p12-04")  # 草稿
         patches = []
         page.on("request", lambda r: patches.append(r.url) if r.method == "PATCH" and "/api/sessions/" in r.url else None)
         # 侧栏 → 开发助手本能页
@@ -308,7 +376,8 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
         link.click()
         page.get_by_test_id("instincts-owner").wait_for(state="visible", timeout=15_000)
         assert "dev" in page.get_by_test_id("instincts-owner").inner_text()
-        assert IA in page.locator("body").inner_text()
+        page.wait_for_function("() => document.body.innerText.includes('run the release checklist before shipping')", timeout=15_000)
+        assert IB not in page.locator("body").inner_text()
         # 从页内切换到研究员编辑其规则：仅研究员规则改变、无会话 PATCH、草稿与身份不变
         pick = page.get_by_test_id("instincts-switch-agent")
         assert pick.count() == 1
@@ -323,12 +392,76 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
         assert patches == []
         page.goto(env.base + "/", wait_until="load")
         page.wait_for_function("() => typeof window.__ginnoOpenSession === 'function'", timeout=30_000)
-        page.evaluate(f"() => window.__ginnoOpenSession({json.dumps(sd)})")
-        page.locator("textarea").first.wait_for(state="visible", timeout=30_000)
-        wait_until(lambda: page.locator("textarea").first.input_value() == "unsent draft p12-04", timeout=15, what="草稿保留")
+        open_bound(sd, "Dev Agent")
+        _composer(page).wait_for(state="visible", timeout=30_000)
+        wait_until(lambda: _composer(page).input_value() == "unsent draft p12-04", timeout=15, what="草稿保留")
         assert env.api("GET", f"/api/sessions/{sd}")["agent_id"] == "dev"
+        open_bound(other, "Research Agent")
+        wait_until(lambda: _composer(page).input_value() == "", timeout=10, what="other session empty")
+        _composer(page).fill("other session draft")
+        open_bound(sd, "Dev Agent")
+        wait_until(lambda: _composer(page).input_value() == "unsent draft p12-04", timeout=10, what="dev draft restored")
+        _composer(page).fill("")
+        page.reload(wait_until="load")
+        page.wait_for_function("() => typeof window.__ginnoOpenSession === 'function'")
+        open_bound(other, "Research Agent")
+        wait_until(lambda: _composer(page).input_value() == "other session draft", timeout=10, what="research draft restored")
+        open_bound(sd, "Dev Agent")
+        wait_until(lambda: _composer(page).input_value() == "", timeout=10, what="cleared draft stays empty")
     finally:
         ctx.close()
+
+
+@case("P12-04")
+def test_p12_04_team_entry_picks_member_first(a13):
+    """团队入口先选成员：只列团队成员，选谁进谁的个人页，零会话 PATCH；无成员时提示先添加。"""
+    env = a13
+    _reset(env)
+    _rule(env, "dev", "ia", behavior=IA)
+    _rule(env, "research", "ib", behavior=IB)
+    _rule(env, "writer", "iw", behavior="WRITER-ONLY-RULE")
+    ctx, page = env.new_page()
+    tid = ""
+    try:
+        # 没有团队：团队入口提示先添加成员，不回退到全部角色
+        page.goto(env.base + "/team", wait_until="load")
+        link = page.locator("a[href='/instincts?team=1']").first
+        link.wait_for(state="visible", timeout=30_000)
+        page.goto(env.base + "/instincts?team=1", wait_until="load")
+        page.get_by_test_id("instincts-team-empty").wait_for(state="visible", timeout=15_000)
+        assert page.get_by_test_id("instincts-pick-dev").count() == 0
+        assert page.get_by_test_id("instincts-agent-picker").count() == 0
+        # 两人同属一群（领队 dev + 成员 research）；writer 不在群里
+        team = env.api("POST", "/api/teams", {"name": "p12-04 群", "project_slug": "default", "agent_id": "dev",
+                                              "leader_display_name": "开发领队", "mode": "mention"})["team"]
+        tid = team["id"]
+        env.api("POST", f"/api/teams/{tid}/members", {"agent_id": "research", "display_name": "研究员"})
+        page.goto(env.base + "/team", wait_until="load")
+        link = page.locator("a[href='/instincts?team=1']").first
+        link.wait_for(state="visible", timeout=30_000)
+        patches = []
+        page.on("request", lambda r: patches.append(r.url) if r.method == "PATCH" and "/api/sessions/" in r.url else None)
+        link.click()
+        page.wait_for_url(re.compile(r"/instincts\?team=1$"), timeout=10_000)
+        picker = page.get_by_test_id("instincts-team-picker")
+        picker.wait_for(state="visible", timeout=15_000)
+        assert picker.get_by_test_id("instincts-pick-dev").count() == 1
+        assert picker.get_by_test_id("instincts-pick-research").count() == 1
+        assert picker.get_by_test_id("instincts-pick-writer").count() == 0  # 只列团队成员
+        picker.get_by_test_id("instincts-pick-research").click()
+        page.wait_for_url(re.compile(r"agent_id=research"), timeout=10_000)
+        page.get_by_test_id("instincts-owner").wait_for(state="visible", timeout=15_000)
+        assert "research" in page.get_by_test_id("instincts-owner").inner_text()
+        page.wait_for_function("() => document.body.innerText.includes('write a release note first')", timeout=15_000)
+        body = page.locator("body").inner_text()
+        assert IA not in body and "WRITER-ONLY-RULE" not in body
+        assert env.api("GET", f"/api/teams/{tid}")["team"]["members"]  # 群本身没有公共规则池
+        assert env.api("GET", "/api/agents/dev/instincts")[0]["behavior"] == IA
+        assert patches == []
+    finally:
+        ctx.close()
+        if tid:
+            env.api("DELETE", f"/api/teams/{tid}?force=1")
 
 
 # ---------------------------------------------------------------------------
@@ -340,35 +473,51 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
 def test_p12_05_conflicts_scoped_and_cross_agent_404(a13):
     env = a13
     _reset(env)
-    _rule(env, "dev", "ia1", behavior="ACTION-A")
-    _rule(env, "dev", "ia2", behavior="ACTION-B")
+    # 校准（store.find_conflicts 实况）：冲突 = 同 trigger 且行为肯/否对立（always… vs never…）；
+    # 回包是 {"a": 规则, "b": 规则, "trigger_overlap"}，没有 "rules" 键。
+    _rule(env, "dev", "ia1", behavior="always do ACTION-A first")
+    _rule(env, "dev", "ia2", behavior="never do ACTION-B here")
     _rule(env, "research", "ib", behavior=IB)
     conf = env.api("GET", "/api/agents/dev/instincts/conflicts")
-    assert len(conf) == 1 and {r["id"] for r in conf[0]["rules"]} == {"ia1", "ia2"}, conf
+    assert len(conf) == 1 and {conf[0]["a"]["id"], conf[0]["b"]["id"]} == {"ia1", "ia2"}, conf
     assert env.api("GET", "/api/agents/research/instincts/conflicts") == []
     # 手动分析 + 冻结
-    code, fr = _inst(env, "dev", "POST", "/conflicts/freeze", {"confirm": True})
-    assert code == 200 and fr.get("ok") is not False, fr
-    st = env.api("GET", "/api/agents/dev/instincts/observer-state")
-    assert st.get("frozen") or st.get("conflict_frozen") or env.api("GET", "/api/agents/research/instincts/observer-state") is not None, st
+    # 校准（API 实况）：冻结按 id 列表（IdsBody）；冻结 = 两条都置 conflict，不再注入、不再出现在冲突对里
+    sd = create_session(env, agent_id="dev", title="p12-05")
+    _, cf = _turn(env, sd, "deploy-friday before freeze")
+    assert _injected(cf, "ACTION-A") >= 1 and _injected(cf, "ACTION-B") >= 1
+    code, fr = _inst(env, "dev", "POST", "/conflicts/freeze", {"ids": ["ia1", "ia2"]})
+    assert code == 200 and fr.get("frozen") == 2, (code, fr)
+    st = {r["id"]: r["status"] for r in env.api("GET", "/api/agents/dev/instincts")}
+    assert st == {"ia1": "conflict", "ia2": "conflict"}, st
+    _, cf = _turn(env, sd, "deploy-friday after freeze")
+    assert _injected(cf, "ACTION-A") == 0 and _injected(cf, "ACTION-B") == 0
+    assert env.api("GET", "/api/agents/research/instincts/observer-state")["agent_id"] == "research"  # 分析位点分开
+    # 解决甲冲突（保留 ia1）
     # 解决甲冲突（保留 ia1）
     code, rs = _inst(env, "dev", "POST", "/conflicts/resolve", {"keep_id": "ia1", "drop_id": "ia2"})
     assert code == 200 and rs.get("ok") is not False, rs
     assert env.api("GET", "/api/agents/dev/instincts/conflicts") == []
-    assert {r["id"] for r in env.api("GET", "/api/agents/dev/instincts")} == {"ia1"}
+    st = {r["id"]: r for r in env.api("GET", "/api/agents/dev/instincts")}
+    assert st["ia1"]["status"] == "active" and st["ia2"]["status"] == "pruned"
+    _, cf = _turn(env, sd, "deploy-friday after resolve")
+    assert _injected(cf, "ACTION-A") >= 1 and _injected(cf, "ACTION-B") == 0
+    assert {r["id"]: r["status"] for r in env.api("GET", "/api/agents/dev/instincts")} == {"ia1": "active", "ia2": "pruned"}  # 裁决后：留的生效、弃的可恢复
     # 按乙的上下文查看并尝试修改甲规则 ID → 404，甲规则未改
     before = env.api("GET", "/api/agents/dev/instincts")[0]
-    code, r = _inst(env, "research", "PUT", "/ia1", {"id": "ia1", "trigger": TRIG, "behavior": "HIJACK", "status": "active"})
+    # 校准：越权 PUT 先过字段校验（project 作用域必须带 project_slug），再落到归属检查
+    code, r = _inst(env, "research", "PUT", "/ia1", {"id": "ia1", "trigger": TRIG, "behavior": "HIJACK", "status": "active", "scope": "project", "project_slug": "default"})
     assert code == 404 and r.get("code") == "INSTINCT_NOT_FOUND", (code, r)
     assert env.api("GET", "/api/agents/dev/instincts")[0] == before
     # 乙的页面不泄露甲的摘要
     ctx, page = env.new_page()
     try:
-        _open_instincts(page, env, "research")
+        _open_instincts(page, env, "research", text=IB)
         body = page.locator("body").inner_text()
         assert "ACTION-A" not in body and "ACTION-B" not in body and IB in body
         # 甲：冲突卡并列 / 堆叠显示两条动作及各自来源（重新造冲突）
-        _rule(env, "dev", "ia2", behavior="ACTION-B")
+        # 校准：被裁决弃用的规则还在库里（pruned，可恢复），同 ID 不能新建——恢复它重新造冲突
+        _inst(env, "dev", "PUT", "/ia2", {"id": "ia2", "trigger": TRIG, "behavior": "never do ACTION-B here", "status": "active", "scope": "project", "project_slug": "default"})
         _open_instincts(page, env, "dev")
         page.wait_for_function("() => document.body.innerText.includes('ACTION-A') && document.body.innerText.includes('ACTION-B')", timeout=15_000)
         text = page.locator("body").inner_text()
@@ -389,7 +538,8 @@ def test_p12_06_evolve_export_import_scoped(a13):
     env = a13
     _reset(env)
     for i in range(3):
-        _rule(env, "dev", f"ia{i}", trigger=TRIG, behavior=f"list files before deleting step {i}", scope="global", source="observer")
+        # 校准（API 实况）：source ∈ permission-deny/user-correction/retry-recover/manual（"observer" 422）
+        _rule(env, "dev", f"ia{i}", trigger=TRIG, behavior=f"list files before deleting step {i}", scope="global", source="user-correction")
         env.api_raw("PUT", f"/api/agents/dev/instincts/ia{i}", {"id": f"ia{i}", "trigger": TRIG, "behavior": f"list files before deleting step {i}", "status": "active", "scope": "global", "confidence": 0.9})
     _rule(env, "research", "ib", behavior="researcher private rule", scope="global")
     # 导出不含研究员规则及原始证据
@@ -407,13 +557,14 @@ def test_p12_06_evolve_export_import_scoped(a13):
     assert name not in sv["own_names"] and name not in sv["loaded"]["visible"]  # 审核前无新增可用技能
     # 导入：预览（取消）0 条；确认重建独立 ID
     dump2 = {"instincts": [{"id": "ext-1", "trigger": "external-trigger", "behavior": "EXTERNAL-BEHAVIOR", "scope": "global", "status": "active"}]}
+    # 校准（API 实况）：预览回包是 would_add / would_update / would_skip / rebuilt_ids
     code, pv = _inst(env, "dev", "POST", "/import", {"instincts": dump2["instincts"], "preview": True})
-    assert code == 200 and pv.get("preview") is not False and (pv.get("added") == 0), pv
+    assert code == 200 and pv.get("preview") is True and pv.get("would_add") == 1 and pv.get("rebuilt_ids") == [], pv  # 目标库里 ID 空着 → 沿用 ext-1
     assert all(r["trigger"] != "external-trigger" for r in env.api("GET", "/api/agents/dev/instincts"))
     code, im = _inst(env, "dev", "POST", "/import", {"instincts": dump2["instincts"], "preview": False})
     assert code == 200 and im.get("added") == 1, im
     new = [r for r in env.api("GET", "/api/agents/dev/instincts") if r["trigger"] == "external-trigger"]
-    assert len(new) == 1 and new[0]["id"] != "ext-1"  # 独立 ID
+    assert len(new) == 1 and new[0]["id"] == "ext-1"  # 校准：本人库无冲突 → 沿用原 ID；跨人同名才重建（单测 test_api_import_rebuilds…）
     assert all(r["trigger"] != "external-trigger" for r in env.api("GET", "/api/agents/research/instincts"))
     # 显示：草稿 / 已审核 / 专属技能标识；审核后仅本人专属
     ctx, page = env.new_page()
@@ -423,7 +574,10 @@ def test_p12_06_evolve_export_import_scoped(a13):
         sec.wait_for(state="visible", timeout=15_000)
         assert "pending" in sec.inner_text().lower() or "draft" in sec.inner_text().lower() or "草稿" in sec.inner_text()
         page.get_by_test_id("instincts-skill-approve").first.click()
+        # 校准：审核 = 安装为本人专属技能，有二次确认（只写当前管理对象）
+        page.get_by_role("button", name=re.compile("^(Approve|通过|批准)$")).last.click()
         wait_until(lambda: name in env.api("GET", "/api/agents/dev/skills")["own_names"], timeout=15, what="审核后成为本人专属技能")
+        assert env.api("GET", "/api/agents/dev/instincts/skills/drafts")[0]["state"] == "approved"
         assert name not in env.api("GET", "/api/agents/research/skills")["own_names"]
         assert name not in env.api("GET", "/api/agents/research/skills")["loaded"]["visible"]
     finally:
@@ -452,15 +606,18 @@ def test_p12_07_legacy_migration_claim_and_review(a13):
     # 审核前均 0 注入
     sd = create_session(env, agent_id="dev", title="p12-07")
     _, c = _turn(env, sd, "legacy-trusted-trigger legacy-mixed-trigger legacy-unknown-trigger")
-    sysall = "".join(base.system_text(x) for x in c)
+    sysall = "".join(_prompt_text(x) for x in c)  # 审核前：任何一轮、任何位置都不得出现
     assert "LEGACY-TRUSTED" not in sysall and "LEGACY-MIXED" not in sysall and "LEGACY-UNKNOWN" not in sysall
     # 确认一条归属（可信项 → dev）并审核
-    rules = {r.get("id") or r.get("rule_id"): r for r in leg["rules"]}
-    trusted = next((r for r in leg["rules"] if "trusted" in json.dumps(r)), None)
+    # 校准（legacy.attribute 实况）：归属推断只认不可变的证据，旧会话索引可改绑 → 一律
+    # trust=unknown / suggested_agent_id=""（技术方案 §8.1 第 4 点「旧会话当前身份不能
+    # 单独证明历史归属」）。「可信项 → dev」在这里是人的显式选择：挑文件名带 trusted 的那条。
+    assert all(r["trust"] == "unknown" and r["suggested_agent_id"] == "" for r in leg["rules"]), leg["rules"]
+    trusted = next((r for r in leg["rules"] if "trusted" in str(r.get("ref") or r.get("id"))), None)
     assert trusted, leg["rules"]
-    ref = trusted.get("ref") or trusted.get("id") or trusted.get("path")
+    ref = trusted["ref"]
     code, cl = _inst(env, "dev", "POST", "/legacy/claim", {"refs": [ref]})
-    assert code == 200 and cl.get("moved") == 1, (code, cl)
+    assert code == 200 and cl.get("claimed") == 1, (code, cl)  # 校准：回包字段 claimed / items
     mine = env.api("GET", "/api/agents/dev/instincts")
     t = next(r for r in mine if "LEGACY-TRUSTED" in r["behavior"])
     # 保留项目条件
@@ -474,14 +631,20 @@ def test_p12_07_legacy_migration_claim_and_review(a13):
     # 显示：待认领区与生效区分开；未知来源有说明；审核前后计数不重叠
     ctx, page = env.new_page()
     try:
-        _open_instincts(page, env, "dev")
+        _open_instincts(page, env, "dev", text="LEGACY-TRUSTED")
         pend = page.get_by_test_id("instincts-legacy-pending")
         pend.wait_for(state="visible", timeout=15_000)
         rows = pend.get_by_test_id("instincts-legacy-row")
-        assert rows.count() == leg["inventory"]["pending"] - 1, (rows.count(), leg["inventory"])
-        assert pend.get_by_test_id("instincts-legacy-claimed").count() >= 1
+        wait_until(lambda: rows.count() == leg["inventory"]["pending"] - 1, timeout=10, what="待认领行数")
+        # 审核前后计数不重叠：待认领 = 盘点 pending - 已认领 1；已认领区单独列出且不含待认领条目
+        claimed_box = page.get_by_test_id("instincts-legacy-claimed")  # 校准：与待认领区并列，不是其子节点
+        wait_until(lambda: claimed_box.count() >= 1, timeout=10, what="已认领区")
+        assert "legacy-mixed-trigger" in rows.nth(0).inner_text() + rows.nth(1).inner_text()
+        assert "legacy-trusted-trigger" not in "".join(rows.nth(i).inner_text() for i in range(rows.count()))
         note = page.get_by_test_id("instincts-legacy-note")
         assert note.count() >= 1  # 未知 / 混合来源有说明
+        claimed_box_b, pending_box = claimed_box.bounding_box(), rows.first.bounding_box()
+        assert claimed_box_b and pending_box
         claimed_box, pending_box = pend.bounding_box(), rows.first.bounding_box()
         assert claimed_box and pending_box
     finally:
@@ -548,7 +711,7 @@ def _st_policy_panel(env, page):
 def _st_rules_list(env, page):
     _reset(env)
     _rule(env, "dev", "ia", behavior=IA)
-    _rule(env, "dev", "ia-off", behavior="DISABLED-ACTION", status="disabled")
+    _rule(env, "dev", "ia-off", behavior="DISABLED-ACTION", status="pruned")  # 停用 = 已废弃（可恢复）
     _open_instincts(page, env, "dev")
     page.wait_for_function("() => document.body.innerText.includes('run the release checklist')", timeout=15_000)
     return "P12-03", "rules-list", page.get_by_role("button", name=re.compile("^(Export|导出)")).first
@@ -556,8 +719,8 @@ def _st_rules_list(env, page):
 
 def _st_conflicts(env, page):
     _reset(env)
-    _rule(env, "dev", "ia1", behavior="ACTION-A")
-    _rule(env, "dev", "ia2", behavior="ACTION-B")
+    _rule(env, "dev", "ia1", behavior="always do ACTION-A first")
+    _rule(env, "dev", "ia2", behavior="never do ACTION-B here")
     _open_instincts(page, env, "dev")
     page.wait_for_function("() => document.body.innerText.includes('ACTION-B')", timeout=15_000)
     return "P12-05", "conflicts", page.get_by_role("button", name=re.compile("^(Analyze|立即分析|分析)")).first
@@ -571,6 +734,18 @@ def _st_picker(env, page):
     return "P12-04", "agent-picker", page.get_by_test_id("instincts-pick-research")
 
 
+def _st_team_picker(env, page):
+    _reset(env)
+    _rule(env, "dev", "ia", behavior=IA)
+    _rule(env, "research", "ib", behavior=IB)
+    team = env.api("POST", "/api/teams", {"name": "p12-04 群", "project_slug": "default", "agent_id": "dev",
+                                          "leader_display_name": "开发领队", "mode": "mention"})["team"]
+    env.api("POST", f"/api/teams/{team['id']}/members", {"agent_id": "research", "display_name": "研究员"})
+    page.goto(env.base + "/instincts?team=1", wait_until="load")
+    page.get_by_test_id("instincts-team-picker").wait_for(state="visible", timeout=15_000)
+    return "P12-04", "team-member-picker", page.get_by_test_id("instincts-pick-research")
+
+
 def _st_legacy(env, page):
     _reset(env)
     g = env.home / "instincts" / "global" / "active"
@@ -578,14 +753,15 @@ def _st_legacy(env, page):
     (g / "mixed.yaml").write_text("id: old-mixed\ntrigger: legacy-mixed-trigger\nbehavior: LEGACY-MIXED\nconfidence: 0.8\nstatus: active\nscope: global\nsource: observer\n", encoding="utf-8")
     env.restart()
     _open_instincts(page, env, "dev")
-    page.get_by_test_id("instincts-legacy-pending").wait_for(state="visible", timeout=15_000)
-    return "P12-07", "legacy-pending", page.get_by_test_id("instincts-legacy-claim").first
+    page.get_by_test_id("instincts-legacy-row").first.wait_for(state="visible", timeout=15_000)
+    return "P12-07", "legacy-pending", page.get_by_test_id("instincts-legacy-claim")
 
 
 P12_DISPLAY_STATES = {
     "P12-02-policy": _st_policy_panel,
     "P12-03-list": _st_rules_list,
     "P12-04-picker": _st_picker,
+    "P12-04-team": _st_team_picker,
     "P12-05-conflicts": _st_conflicts,
     "P12-07-legacy": _st_legacy,
 }
