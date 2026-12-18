@@ -29,7 +29,11 @@ pytestmark = pytest.mark.unit
 
 
 def ctx(**kw) -> SessionCtx:
-    base = dict(session_id="s1", project_slug="default", agent_id=None)
+    # tool_policy = 服务端构造 ctx 时附带的会话策略载体（真实会话 dict）。测试里
+    # 的 "s1" 不在注册表也不落盘：没有载体时 SkillsSection 按「未知 sid」归零
+    # （skills/policy.py REASON_SESSION_UNKNOWN），带上载体才是生产口径。
+    base = dict(session_id="s1", project_slug="default", agent_id=None,
+                tool_policy={"id": "s1", "project_slug": "default"})
     base.update(kw)
     return SessionCtx(**base)
 

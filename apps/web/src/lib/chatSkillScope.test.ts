@@ -30,11 +30,17 @@ function okJson(body: unknown) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("作用域推导", () => {
-  it("已有会话：session_id + 项目来自会话；@提及的角色优先于会话自身角色", () => {
-    const s = chatSkillScope({ id: "s1", agent_id: "dev", project_slug: "default" }, "research");
-    expect(s).toEqual({ project_slug: "default", agent_id: "research", session_id: "s1" });
-    expect(chatSkillScope({ id: "s1", agent_id: "dev" }, null)).toEqual({
-      project_slug: "default", agent_id: "dev", session_id: "s1",
+  it("已有会话：session_id + 项目 + 角色全部来自会话绑定；@提及 / 残留目标不改变作用域（P03）", () => {
+    const session = { id: "s1", agent_id: "dev", project_slug: "default" };
+    const bound = { project_slug: "default", agent_id: "dev", session_id: "s1" };
+    expect(chatSkillScope(session, "research")).toEqual(bound);
+    expect(chatSkillScope(session, null)).toEqual(bound);
+    expect(chatSkillScope(session, "")).toEqual(bound);
+    // 作用域键同样不随 @ 抖动：不会因为点了一下别的角色就重拉清单
+    expect(chatSkillScopeKey(chatSkillScope(session, "research"))).toBe(chatSkillScopeKey(chatSkillScope(session, null)));
+    // 会话自带的项目优先于默认值
+    expect(chatSkillScope({ id: "s2", agent_id: "research", project_slug: "bank" }, "dev")).toEqual({
+      project_slug: "bank", agent_id: "research", session_id: "s2",
     });
   });
 
@@ -45,13 +51,15 @@ describe("作用域推导", () => {
     expect(chatSkillScope(null, "")).toEqual({ project_slug: "default" });
   });
 
-  it("作用域键与 query 稳定且可区分（会话切换 / @角色切换 / 项目切换）", () => {
+  it("作用域键与 query 稳定且可区分（会话切换 / 草稿 @角色切换 / 项目切换）", () => {
     const a = chatSkillScope({ id: "s1", agent_id: "dev" }, null);
-    const b = chatSkillScope({ id: "s1", agent_id: "dev" }, "research");
+    const b = chatSkillScope(null, "research");       // 新建草稿 @research
     const c = chatSkillScope({ id: "s2", agent_id: "dev" }, null);
-    expect(new Set([a, b, c].map(chatSkillScopeKey)).size).toBe(3);
+    const d = chatSkillScope(null, "dev");             // 草稿 @dev ≠ dev 的已有会话
+    expect(new Set([a, b, c, d].map(chatSkillScopeKey)).size).toBe(4);
     expect(chatSkillScopeKey(a)).toBe(chatSkillScopeKey({ ...a }));
-    expect(chatSkillsQuery(b)).toBe("project_slug=default&agent_id=research&session_id=s1");
+    expect(chatSkillsQuery(b)).toBe("project_slug=default&agent_id=research");
+    expect(chatSkillsQuery(a)).toBe("project_slug=default&agent_id=dev&session_id=s1");
   });
 });
 
@@ -113,6 +121,9 @@ describe("工具面板数据路径（session_view → 行）", () => {
       `${BASE}/skills/session_view?session_id=s1&agent_id=dev&project_slug=default`,
     );
     expect(got.recoverable[0].skill.name).toBe("M");
+    // 调用方对已有会话只传会话绑定的角色：传 @ 目标（research）会被服务端忽略并回报
+    await sessionSkillsView("s1", { agent_id: "research", project_slug: "default" });
+    expect(String(fetchMock.mock.calls[1][0])).toContain("session_id=s1");
   });
 
   it("可见项为开、可恢复项为关；被父上限锁住的项不生成行；豁免内置不列出", () => {
@@ -123,6 +134,8 @@ describe("工具面板数据路径（session_view → 行）", () => {
 
   it("空 / 损坏响应 → 空行（不把 undefined 渲染成行）", () => {
     expect(skillRowsFromSessionView(null)).toEqual([]);
+    // 未知 sid：服务端标 session_unresolved，即使带回了候选也不生成行（不回退全量）
+    expect(skillRowsFromSessionView({ ...view, session_unresolved: "unknown" })).toEqual([]);
     expect(skillRowsFromSessionView({ ...view, skills: undefined, recoverable: undefined } as unknown as SessionSkillsView)).toEqual([]);
   });
 });

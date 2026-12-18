@@ -648,7 +648,8 @@ export function Composer({
                 <ToolPolicyPopover
                   key={session.id}
                   sessionId={session.id}
-                  agentId={targetAgent?.id || session.agent_id || undefined}
+                  // P03：面板按会话自身绑定解析，不带 @ 目标（服务端也会忽略）
+                  agentId={session.agent_id || undefined}
                   onMemoryChange={(memory_mode) => g.applySessionPatch(session.id, { memory_mode })}
                   onSkillsChanged={() => void g.reloadSkills()}
                   onClose={() => setPolicyOpen(false)}

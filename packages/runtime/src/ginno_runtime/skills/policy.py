@@ -55,6 +55,9 @@ REASON_CAP = "cap"
 REASON_SESSION_MINIMAL = "session_minimal"
 REASON_SESSION_DISABLED = "session_disabled"
 REASON_PLATFORM = "platform_disabled"
+# 会话 id 给了但服务端找不到（无效 / 已删除）：可选技能归零，不回退全量，
+# 也不借客户端带来的 agent_id 读别人的清单。
+REASON_SESSION_UNKNOWN = "session_unknown"
 # 角色本身无法解析（已删除 / 配置损坏 / 已归档）：可选技能归零，不回退全量。
 REASON_AGENT_INVALID = "agent_invalid"
 
@@ -219,6 +222,9 @@ class SkillScope:
     access_roots: tuple[str, ...] = ()
     # 运行时会话 dict 或落盘 meta：读 tool_policy / skill_cap。
     session: dict | None = None
+    # ``session_id`` 给了却解析不到会话：决策归零（见 REASON_SESSION_UNKNOWN）。
+    # 注意与「没给 session_id」（旧语义）区分——靠 for_session 置位，不手填。
+    session_missing: bool = False
 
     @classmethod
     def for_session(
@@ -233,8 +239,9 @@ class SkillScope:
         """工具闭包 / 斜杠入口用：只拿得到 session_id 时按需解析会话策略。
 
         先查运行时注册表（``server_shared._SESSIONS``，与 turn 同一真源），
-       未加载再回落到落盘 meta。解析失败按「无会话策略」处理并记录——策略查询
-        失败绝不挡技能加载，与旧 use_skill 的容错口径一致。"""
+       未加载再回落到落盘 meta。**sid 给了却查不到 → ``session_missing``，决策
+        归零**（无效 / 已删除的会话不得退回全量）；查询过程抛异常按「无会话策略」
+        处理并记录——策略查询故障不挡技能加载，与旧 use_skill 的容错口径一致。"""
         session: dict | None = None
         if session_id:
             try:
@@ -246,15 +253,54 @@ class SkillScope:
 
                     found = _find_meta(session_id)
                     session = found[0] if found else None
+                missing = session is None
             except Exception:  # noqa: BLE001 — 会话策略查询失败不挡技能
                 log.warning("skill scope: session lookup failed sid=%s", session_id, exc_info=True)
+                missing = False
+        else:
+            missing = False
         return cls(
             agent_id=(agent_id or (session or {}).get("agent_id") or None),
             project_slug=project_slug or (session or {}).get("project_slug") or None,
             skill_dirs=tuple(skill_dirs or (session or {}).get("skill_dirs") or ()),
             access_roots=access_roots,
             session=session,
+            session_missing=missing,
         )
+
+    @classmethod
+    def for_http(
+        cls,
+        *,
+        agent_id: str | None,
+        session_id: str | None,
+        project_slug: str | None = None,
+    ) -> tuple[SkillScope, list[str]]:
+        """HTTP 读面（``/api/skills``、``/api/skills/session_view``）的专用入口。
+
+        一个个人会话固定一个智能体（P03）：会话已创建后，角色与项目只认服务端
+        的可信绑定（运行时注册表 / 落盘 meta），客户端提交的 ``agent_id`` /
+        ``project_slug`` 一律忽略——否则同 sid 传别人的 agent_id 就能读到对方的
+        专属技能、可恢复项与锁定项。团队实例的成员会话同理：其 ``agent_id`` 就是
+        服务端绑定的成员，按它路由。
+
+        没有 ``session_id`` = 新建草稿 / 公共管理：保留显式的 ``agent_id`` /
+        ``project_slug``（草稿 @ 了谁就按谁预览）。
+
+        返回 ``(scope, ignored_params)``：``ignored_params`` 是被会话绑定覆盖掉的
+        参数名（与绑定一致的参数不算冲突，不报）；``session_id`` 查不到时 scope
+        带 ``session_missing``，决策归零。"""
+        if not session_id:
+            return cls.for_session(agent_id=agent_id, session_id=None, project_slug=project_slug), []
+        scope = cls.for_session(agent_id=None, session_id=session_id)
+        if scope.session is None:
+            return scope, [p for p, v in (("agent_id", agent_id), ("project_slug", project_slug)) if v]
+        ignored: list[str] = []
+        if agent_id and agent_id != (scope.agent_id or ""):
+            ignored.append("agent_id")
+        if project_slug and project_slug != (scope.project_slug or ""):
+            ignored.append("project_slug")
+        return scope, ignored
 
     @classmethod
     def from_session(cls, session: dict) -> SkillScope:
@@ -351,6 +397,8 @@ class EffectiveSkillPolicy:
     agent_policy: dict[str, Any] = field(default_factory=dict)
     # "unknown"（角色不存在 / 已归档）/ "corrupt"（策略损坏）/ ""（正常）。
     agent_unresolved: str = ""
+    # "unknown"：scope 带 session_id 却解析不到会话；""（正常）。
+    session_unresolved: str = ""
 
     # ---- 集合 ----
     def visible(self) -> dict[str, SkillEntry]:
@@ -405,6 +453,7 @@ class EffectiveSkillPolicy:
         return {
             "mode": self.mode,
             **({"agent_unresolved": self.agent_unresolved} if self.agent_unresolved else {}),
+            **({"session_unresolved": self.session_unresolved} if self.session_unresolved else {}),
             "visible": self.visible_names(),
             "hidden": dict(sorted(self.hidden.items())),
         }
@@ -589,6 +638,14 @@ def resolve_effective_policy(
             optional[name] = entries[0]
     # mode == "none" → 空集（「选择模式空列表等于零个可选技能」）。
 
+    # 3a) 会话 id 给了却解析不到（无效 / 已删除）：可选技能归零，不回退全量，
+    #     也不借客户端 agent_id 读别人的清单。
+    if scope.session_missing:
+        policy.session_unresolved = "unknown"
+        for name in list(optional):
+            del optional[name]
+            policy.hidden[name] = REASON_SESSION_UNKNOWN
+
     # 3b) 角色层无法解析（未知 / 已归档 / 策略损坏）：可选技能归零，不回退全量。
     unresolved = ""
     if isinstance(agent_policy, dict):
@@ -618,7 +675,9 @@ def resolve_effective_policy(
     for name, entry in merged.items():
         if name in optional or name in policy.exempt or name in policy.hidden:
             continue
-        if unresolved:
+        if scope.session_missing:
+            policy.hidden[name] = REASON_SESSION_UNKNOWN
+        elif unresolved:
             policy.hidden[name] = REASON_AGENT_INVALID
         elif name in deny:
             policy.hidden[name] = REASON_AGENT_DENY
@@ -635,6 +694,8 @@ __all__ = [
     "CORRUPT_AGENT_POLICY",
     "EffectiveSkillPolicy",
     "REASON_AGENT_INVALID",
+    "REASON_SESSION_UNKNOWN",
+    "REASON_SESSION_UNKNOWN",
     "UNRESOLVED_AGENT_POLICY",
     "classify_skill_policy",
     "SKILL_MODES",

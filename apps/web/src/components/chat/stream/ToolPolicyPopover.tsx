@@ -59,7 +59,8 @@ export function ToolPolicyPopover({
   onClose,
 }: {
   sessionId: string;
-  /** 下一轮的执行者（@提及的角色，否则会话自身角色）：技能按同一作用域解析。 */
+  /** 会话自身绑定的角色（个人会话固定身份，P03）：不是 @ 目标。服务端只认
+   *  session_id 的绑定，传别的 agent_id 会被忽略（`ignored_params`）。 */
   agentId?: string;
   onMemoryChange?: (mode: MemoryMode) => void;
   /** 技能开关保存成功后回调（斜杠菜单 / 搜索据此即时刷新，不等下一轮）。 */
