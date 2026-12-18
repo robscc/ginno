@@ -309,6 +309,10 @@ class SkillLoader:
     scope: SkillScope | None = None
     # 无 scope 的旧调用方若只给 agent_id：仍扫描本人专属层（不进策略引擎）。
     agent_id: str = ""
+    # 无项目上下文时仍要核对的「绑定自报的项目来源」（设置页用，P05-03）：
+    # 仅当 project_slug 为空时按这些 slug 扫描项目层——只影响带这些来源的
+    # 绑定能否被解析，不会让别的项目技能混进视图以外的任何运行时入口。
+    extra_project_sources: tuple[str, ...] = ()
 
     def _entries(self, *, include_body: bool) -> list[SkillEntry]:
         """按旧优先级枚举全部可访问来源：builtin < global < agent 专属 <
@@ -329,6 +333,11 @@ class SkillLoader:
             tiers.append((own, False, "agent", agent_id or ""))
         if slug:
             tiers.append((paths.project_skills_dir(slug), False, "project", slug))
+        for extra_slug in (self.extra_project_sources if not slug else ()):
+            # 来源 id 来自已保存的策略字段：拒绝任何能逃出 projects/ 目录的值。
+            if not extra_slug or "/" in extra_slug or "\\" in extra_slug or extra_slug in (".", ".."):
+                continue
+            tiers.append((paths.project_skills_dir(extra_slug), False, "project", extra_slug))
         for root, builtin, tier_scope, source_id in tiers:
             out += [
                 SkillEntry(skill=s, scope=tier_scope, source_id=source_id)

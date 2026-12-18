@@ -78,7 +78,12 @@ def test_skill_extra_allow_widens_after_activation(isolated_home):
     assert tool_allowed(a, "bash") is False
     extra = _skill_extra_allow({"active_skills": ["aliyun-bill"], "project_slug": "default"})
     assert "bash" in extra
-    assert tool_allowed(a, "bash", extra) is True
+    # P05-04 权限取交集：只读角色（read_file/glob_files）激活技能后 bash 仍不可用
+    # ——技能的 tools: 是请求不是授权，撤销/未授予的权限不因激活而恢复。
+    assert tool_allowed(a, "bash", extra) is False
+    assert tool_allowed(a, "bash") is False
+    # 对照：角色本身允许 bash → 技能激活后照常绑定（同一 extra，证明不是空转）
+    assert tool_allowed(_agent(["read_file", "bash"]), "bash", extra) is True
     t = isolated_home / "skills" / "todo-like"
     t.mkdir(parents=True)
     (t / "SKILL.md").write_text(
@@ -513,3 +518,82 @@ async def test_rate_limited_invoke_retries_a_429(monkeypatch):
 
     assert await graph._ainvoke_rate_limited(_Bound(), []) == "ok"
     assert len(calls) == 2
+
+
+# ------------- P05-04: skill tools ∩ role tools_allow (权限取交集) ------------- #
+def test_skill_tools_never_restore_revoked_role_permission():
+    """撤销角色写权限后，已激活技能（active/sticky）的 ``tools: [write_file]``
+    不得把 write_file 放回工具清单——无论新旧会话、惰性族与否。"""
+    revoked = _agent(["read_file", "glob_files", "grep_files", "todo_*"])
+    assert tool_allowed(revoked, "write_file", ["write_file"]) is False
+    assert tool_allowed(revoked, "edit_file", ["edit_file", "bash"]) is False
+    assert tool_allowed(revoked, "bash", ["*"]) is False  # 技能声明通配也不能越过角色
+    # 惰性工具族同样取交集：显式白名单里没有 browser_* → 技能激活了也不绑定
+    assert tool_allowed(revoked, "browser_navigate", ["browser_*"]) is False
+
+
+def test_skill_tools_legal_controls_within_role_allow():
+    """合法对照：角色仍持有该权限时，技能激活后的工具照常绑定。"""
+    # 通配角色：惰性族只经技能激活绑定（旧语义不变）
+    star = _agent(["*"])
+    assert tool_allowed(star, "browser_navigate") is False
+    assert tool_allowed(star, "browser_navigate", ["browser_*"]) is True
+    assert tool_allowed(star, "write_file", ["write_file"]) is True
+    # 显式白名单含该工具 / 同形模式
+    assert tool_allowed(_agent(["read_file", "write_file"]), "write_file", ["write_file"]) is True
+    assert tool_allowed(_agent(["read_file", "browser_*"]), "browser_navigate", ["browser_*"]) is True
+    assert tool_allowed(_agent(["todo_*"]), "todo_write", ["todo_write"]) is True
+    # 空 tools_allow 在本仓库语义是「全部」
+    assert tool_allowed(_agent([]), "write_file", ["write_file"]) is True
+    # 无角色层：旧语义
+    assert tool_allowed(None, "write_file", ["write_file"]) is True
+
+
+def test_skill_extra_allow_then_tool_allowed_end_to_end(isolated_home):
+    """graph._skill_extra_allow（真实加载器）→ tool_allowed 的完整链路。"""
+    from ginno_runtime.graph import _skill_extra_allow
+
+    d = isolated_home / "skills" / "wk"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\nname: wk\ndescription: w\ntrigger: both\ntools: [write_file]\nsticky: true\n---\nbody\n",
+        encoding="utf-8",
+    )
+    state = {"active_skills": ["wk"], "project_slug": "default"}
+    extra = _skill_extra_allow(state)
+    assert extra == ["write_file"]
+    assert tool_allowed(_agent(["read_file"]), "write_file", extra) is False
+    assert tool_allowed(_agent(["read_file", "write_file"]), "write_file", extra) is True
+    # sticky 通道（既有会话里早已激活、每回合自动带上）：同一交集——撤销后不恢复
+    sticky_state = {"active_skills": [], "sticky_skills": ["wk"], "project_slug": "default"}
+    assert _skill_extra_allow(sticky_state) == ["write_file"]
+    assert tool_allowed(_agent(["read_file"]), "write_file", _skill_extra_allow(sticky_state)) is False
+
+
+async def test_revoked_write_denied_at_execution_not_only_in_request(isolated_home):
+    """真实工具执行闸门：模型硬要调 write_file（请求清单里本不该有）时，
+    permission 的 evaluate_tool_call 拒绝——技能 extra 在场也不放行。"""
+    from ginno_runtime.permission.evaluate import evaluate_tool_call
+    from ginno_runtime.permission.policy import PermissionPolicy
+
+    revoked = _agent(["read_file", "glob_files", "grep_files", "todo_*"])
+    dec = await evaluate_tool_call(
+        "write_file", {"path": "/tmp/x.txt", "content": "pwned"}, agent=revoked,
+        extra=["write_file"], policy=PermissionPolicy(allow=[], deny=[], ask=[]),
+        hook_dispatcher=None, thread_id="", plugin_hooks=False, bypass=True,
+    )
+    assert dec.decision == "deny" and "write_file" in dec.reason
+    # 非 bypass 同样拒绝
+    dec_b = await evaluate_tool_call(
+        "write_file", {"path": "/tmp/x.txt", "content": "pwned"}, agent=revoked,
+        extra=["write_file"], policy=PermissionPolicy(allow=[], deny=[], ask=[]),
+        hook_dispatcher=None, thread_id="", plugin_hooks=False, bypass=False,
+    )
+    assert dec_b.decision == "deny" and "not available" in dec_b.reason
+    # 合法对照：角色仍有写权限 → 不是「不可用于此角色」的拒绝
+    dec2 = await evaluate_tool_call(
+        "write_file", {"path": "/tmp/x.txt", "content": "ok"}, agent=_agent(["read_file", "write_file"]),
+        extra=["write_file"], policy=PermissionPolicy(allow=[], deny=[], ask=[]),
+        hook_dispatcher=None, thread_id="", plugin_hooks=False, bypass=True,
+    )
+    assert dec2.decision != "deny" or "not available" not in dec2.reason

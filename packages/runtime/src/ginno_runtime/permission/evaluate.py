@@ -52,7 +52,10 @@ async def evaluate_tool_call(
 ) -> ToolDecision:
     if name in RENDER_TOOL_NAMES:
         return ToolDecision("allow", args)
-    if not bypass and not tool_allowed(agent, name, extra):
+    # 角色 tools_allow ∩ 技能 extra 是能力边界，不是「要不要弹窗问用户」的权限模式：
+    # bypass 只跳过 ask/deny 规则，不跳过它。请求清单里没有的工具（例如角色已撤销、
+    # 技能激活也恢复不了的 write_file），模型硬调时在 bypass 下同样拒绝，否则仍会真执行。
+    if not tool_allowed(agent, name, extra):
         role = agent.name if agent else None
         return ToolDecision(
             "deny",

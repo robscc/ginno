@@ -107,6 +107,37 @@ def test_missing_source_is_kept_as_stale_ref(client, skills, isolated_home):
     assert "K" not in other["loaded"]["visible"]
 
 
+def test_settings_without_project_context_distinguishes_unverified_from_missing(client, skills, isolated_home):
+    """P05-03：设置页不带 project_slug（无项目上下文）时，project 绑定按绑定自报的
+    来源核对——来源在 → 不误报失效；来源真没了 → 才进 stale_refs；恢复后 → 警告消失。
+    带了别的 project_slug 仍按该上下文判定缺失（见上一用例）。"""
+    slug = "proj-y"
+    skill_dir = paths.project_skills_dir(slug)
+    _write_skill(skill_dir, "K", "PROJECT-K")
+    client.put("/api/agents/research/skills", json={"policy": {
+        "mode": "selected", "refs": [{"scope": "project", "source_id": slug, "name": "K"}], "deny": []}})
+    no_ctx = client.get("/api/agents/research/skills").json()
+    assert no_ctx["stale_refs"] == [], no_ctx["stale_refs"]
+    assert _item(no_ctx, "K", "project")["status"] == "visible"
+    assert "K" in no_ctx["loaded"]["visible"]
+    assert _item(no_ctx, "K", "global")["status"] == "shadowed"  # 公共同名 K 被项目版遮蔽，未被换入
+    # 来源目录被卸载：无上下文也判定为真实缺失（目录可核对）
+    (skill_dir / "K" / "SKILL.md").unlink()
+    (skill_dir / "K").rmdir()
+    gone = client.get("/api/agents/research/skills").json()
+    assert gone["stale_refs"] and gone["stale_refs"][0]["name"] == "K"
+    assert "global/local" in gone["stale_refs"][0]["elsewhere"]
+    # 恢复：按原引用生效，不再报失效
+    _write_skill(skill_dir, "K", "PROJECT-K-2")
+    back = client.get("/api/agents/research/skills").json()
+    assert back["stale_refs"] == [] and _item(back, "K", "project")["status"] == "visible"
+    # 来源 id 不能逃出 projects/ 目录：路径形态的 source_id 被忽略
+    client.put("/api/agents/research/skills", json={"policy": {"mode": "selected", "refs": [
+        {"scope": "project", "source_id": "../../skills", "name": "K"}], "deny": []}})
+    esc = client.get("/api/agents/research/skills").json()
+    assert [s["scope"] for s in esc["items"] if s["scope"] == "project"] == []
+
+
 def test_exclusive_crud_and_validation(client, skills):
     r = client.post("/api/agents/research/skills/exclusive", json={
         "name": "draft", "body": "---\nname: draft\ndescription: drafted\n---\n\nsteps\n"})

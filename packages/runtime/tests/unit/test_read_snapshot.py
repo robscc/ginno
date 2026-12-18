@@ -202,6 +202,9 @@ async def test_graph_transport(monkeypatch, isolated_home, browser, caplog):
     paths.ensure_layout()
     if browser:
         tool = reader()
+        # 本用例只验证快照传输：直接注入的 browser_* 工具不受「仅经技能激活」的
+        # 惰性族门控（permission 现在在 bypass 下也执行角色白名单判定）。
+        monkeypatch.setattr("ginno_runtime.graph_prompts._LAZY_TOOL_PREFIXES", ())
         args = dict(tabId=42)
         state = relay.RelayState()
         monkeypatch.setattr(relay, "_state", state)

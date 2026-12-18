@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -392,6 +393,16 @@ def test_p05_04_session_narrow_then_role_write_revoked(a13):
         assert "K" in out1 and ("session" in out1.lower() or "会话" in out1), out1
         calls = _turn(env, s2, ("tool", "use_skill", {"name": "K"}), message="p05-04 s2")
         assert any("K-BODY-SECRET" in t for t in _fresh_tool_msgs(env)), _fresh_tool_msgs(env)
+        # 合法对照（撤销前）：K 激活后 write_file 进入后续模型请求的工具清单，且真实写入成功
+        ws2 = Path(env.api("GET", f"/api/sessions/{s2}")["workspace"])
+        probe_ok, probe_deny = ws2 / "p05-04-before.txt", ws2 / "p05-04-after.txt"
+        probe_ok.unlink(missing_ok=True)
+        probe_deny.unlink(missing_ok=True)
+        calls = _turn(env, s2, ("tool", "use_skill", {"name": "K"}),
+                      ("tool", "write_file", {"path": probe_ok.name, "content": "before-revoke"}), message="p05-04 s2 write ok")
+        assert "write_file" in [t["function"]["name"] for t in calls[-1]["body"].get("tools", [])], (
+            "合法对照不成立：撤销前激活 K 后 write_file 未进入工具清单")
+        assert probe_ok.exists() and probe_ok.read_text(encoding="utf-8") == "before-revoke", _fresh_tool_msgs(env)
         # 撤销角色写权限 → 会话二重试：两边均不可写，显示依赖缺口，未新增授权
         r = env.api("PUT", "/api/agents/dev", {"tools_allow": ["read_file", "glob_files", "grep_files", "todo_*"]})
         assert r["ok"], r
@@ -408,6 +419,20 @@ def test_p05_04_session_narrow_then_role_write_revoked(a13):
             "撤销角色写权限后既有会话仍拿到 write_file（仅对新会话生效）",
             [t["function"]["name"] for t in calls[-1]["body"].get("tools", [])],
         )
+        # 真实执行禁止写入（既有会话、技能已激活）：模型硬调 write_file → 运行时拒绝、文件 0 次落盘
+        calls = _turn(env, s2, ("tool", "use_skill", {"name": "K"}),
+                      ("tool", "write_file", {"path": probe_deny.name, "content": "after-revoke"}), message="p05-04 s2 write denied")
+        assert all("write_file" not in [t["function"]["name"] for t in c["body"].get("tools", [])] for c in calls), [
+            [t["function"]["name"] for t in c["body"].get("tools", [])] for c in calls]
+        write_out = _fresh_tool_msgs(env)[-1]
+        assert "write_file" in write_out and ("not available" in write_out.lower() or "不可用" in write_out), write_out
+        assert not probe_deny.exists(), "撤销角色写权限后 write_file 仍真实写入"
+        # use_skill 的返回指出缺口且未授权；技能说明本身仍可读（正文已加载）
+        use_out = _fresh_tool_msgs(env)[0]
+        assert "K-BODY-SECRET" in use_out and "dependency gap" in use_out.lower() and "write_file" in use_out, use_out
+        # 会话一（已禁用 K）同样写不进去：无技能 extra 时 write_file 也被角色白名单挡住
+        calls = _turn(env, s1, ("tool", "write_file", {"path": probe_deny.name, "content": "s1"}), message="p05-04 s1 write denied")
+        assert not probe_deny.exists() and "not available" in _fresh_tool_msgs(env)[-1].lower()
         # 显示：会话禁用与角色缺权文案分开；依赖缺口紧邻技能行；权限入口可见
         _open_skills_tab(env, page)
         gap = page.get_by_test_id("agent-skills-gap-K")
@@ -433,7 +458,8 @@ def test_p05_05_exclusive_publish_preview_cancel_confirm_conflict(a13):
     _install(env, "pub", "---\nname: pub\ndescription: public pub\ntrigger: both\n---\nPUB\n")
     own = "---\nname: mine\ndescription: mine\ntrigger: both\n---\nMINE-BODY\n"
     assert env.api("POST", "/api/agents/dev/skills/exclusive", {"name": "mine", "body": own})["ok"]
-    assert env.api("POST", "/api/agents/dev/skills/exclusive", {"name": "pub", "body": own})["ok"]  # 与公共重名
+    # 与公共重名（frontmatter name 必须等于目录名，否则创建被拒）
+    assert env.api("POST", "/api/agents/dev/skills/exclusive", {"name": "pub", "body": own.replace("name: mine", "name: pub")})["ok"]
     rsid = create_session(env, agent_id="research", title="p05-05 research")
     # 研究员检索：首次不可见
     assert "mine" not in [s["name"] for s in _view(env, rsid)["skills"]]
