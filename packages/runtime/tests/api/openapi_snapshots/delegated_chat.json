@@ -675,9 +675,47 @@
     "title": "ContactSelection",
     "type": "object"
    },
+   "ContactStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "account_label": {
+      "title": "Account Label",
+      "type": "string"
+     },
+     "binding_ref": {
+      "title": "Binding Ref",
+      "type": "string"
+     },
+     "delivery_status": {
+      "enum": [
+       "idle",
+       "dispatching",
+       "unknown",
+       "accepted",
+       "failed_before_accept",
+       "owner_verified_sent",
+       "owner_verified_not_sent"
+      ],
+      "title": "Delivery Status",
+      "type": "string"
+     },
+     "peer_label": {
+      "title": "Peer Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "binding_ref",
+     "account_label",
+     "peer_label",
+     "delivery_status"
+    ],
+    "title": "ContactStatus",
+    "type": "object"
+   },
    "ContactTarget": {
     "additionalProperties": false,
-    "description": "An additional contact of one mandate, on the same account as the primary binding.",
+    "description": "An independent conversation on the same instance. Adding a contact never authorizes broadcast.",
     "properties": {
      "binding_ref": {
       "minLength": 1,
@@ -703,6 +741,19 @@
       "title": "Binding Ref",
       "type": "string"
      },
+     "delivery_status": {
+      "enum": [
+       "idle",
+       "dispatching",
+       "unknown",
+       "accepted",
+       "failed_before_accept",
+       "owner_verified_sent",
+       "owner_verified_not_sent"
+      ],
+      "title": "Delivery Status",
+      "type": "string"
+     },
      "peer_label": {
       "title": "Peer Label",
       "type": "string"
@@ -726,6 +777,7 @@
      "binding_ref",
      "account_label",
      "peer_label",
+     "delivery_status",
      "sending"
     ],
     "title": "ContactThread",
@@ -915,6 +967,17 @@
       "title": "Approved",
       "type": "boolean"
      },
+     "contact": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact"
+     },
      "evidence": {
       "items": {
        "type": "string"
@@ -946,6 +1009,17 @@
      "reason": {
       "title": "Reason",
       "type": "string"
+     },
+     "recipient_ref": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Recipient Ref"
      },
      "revision": {
       "title": "Revision",
@@ -996,6 +1070,17 @@
        }
       ],
       "title": "At"
+     },
+     "contact": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact"
      },
      "kind": {
       "title": "Kind",
@@ -1383,6 +1468,17 @@
       "title": "Account Label",
       "type": "string"
      },
+     "active_recipient_ref": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Active Recipient Ref"
+     },
      "bucket": {
       "enum": [
        "action",
@@ -1391,6 +1487,20 @@
       ],
       "title": "Bucket",
       "type": "string"
+     },
+     "contacts": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ContactStatus"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contacts"
      },
      "created_at": {
       "anyOf": [
@@ -1531,6 +1641,17 @@
       ],
       "title": "Author",
       "type": "string"
+     },
+     "contact": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact"
      },
      "text": {
       "title": "Text",
@@ -1771,6 +1892,19 @@
       "minLength": 1,
       "title": "Project Slug",
       "type": "string"
+     },
+     "recipient_ref": {
+      "anyOf": [
+       {
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Required for multi-contact start, approve, edit, guide, owner_send, owner_interject and verify_delivery",
+      "title": "Recipient Ref"
      },
      "remind_after": {
       "anyOf": [
@@ -2317,6 +2451,17 @@
      "account_label": {
       "title": "Account Label",
       "type": "string"
+     },
+     "active_recipient_ref": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Active Recipient Ref"
      },
      "active_turn_id": {
       "anyOf": [

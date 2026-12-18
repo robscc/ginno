@@ -9,6 +9,7 @@ import { parseDelegatedTool, projectDelegatedTimeline } from "./timeline";
 import { delegatedChatRows, delegatedEventStamp, delegatedSendState } from "./observeModel";
 import { DelegatedBubbleMenu, DelegatedBubbleMenuItem } from "./DelegatedBubbleMenu";
 import { DelegatedDecisionHandled } from "./DelegatedDecisionCard";
+import { contactAt, displayPeer, pendingDeliveries } from "./sessionState";
 import styles from "./delegated.module.css";
 
 const plain = "whitespace-pre-wrap break-words [overflow-wrap:anywhere]";
@@ -16,7 +17,7 @@ const section = "rounded-lg border border-line bg-card p-3";
 const wide = "ml-auto w-fit max-w-[88%] min-w-0";
 const toggle = "rounded px-1.5 py-0.5 text-xs text-muted hover:bg-hover hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet";
 
-export function ProcessStep({ event, byRef }: { event: DelegatedEvent; byRef: Map<string, DelegatedEvent> }) {
+export function ProcessStep({ event, byRef, peer }: { peer?: string; event: DelegatedEvent; byRef: Map<string, DelegatedEvent> }) {
   const t = useTranslations("delegatedChat");
   const label = event.kind === "receipt" && (event.status === "unknown" || event.status === "failed_before_accept")
     ? `event.${event.status}` : `event.${event.kind}`;
@@ -31,7 +32,7 @@ export function ProcessStep({ event, byRef }: { event: DelegatedEvent; byRef: Ma
   });
   const tool = parseDelegatedTool(event);
   return <li className="grid gap-0.5">
-    <span className="font-medium text-muted">{has(label) ? translate(label) : t("event.operation")}</span>
+    <span className="font-medium text-muted">{has(label) ? translate(label) : t("event.operation")}{peer && ` · ${peer}`}</span>
     {tool ? <>
       <p className={`${plain} text-txt`}><code>{tool.tool}</code>{tool.path ? ` · ${tool.path}` : ""}</p>
       {tool.error && <p className={`${plain} text-red`}>{tool.error}</p>}
@@ -52,7 +53,8 @@ export function ProcessStep({ event, byRef }: { event: DelegatedEvent; byRef: Ma
 
 /** Processing records (model reasoning, tools, send requests/receipts). The caller
  *  renders it only after the user opens "Details" for that message. */
-export function Process({ events, byRef, showEmpty = false }: {
+export function Process({ events, byRef, peerName, showEmpty = false }: {
+  peerName?: (event: DelegatedEvent) => string;
   events: DelegatedEvent[]; byRef: Map<string, DelegatedEvent>; showEmpty?: boolean;
 }) {
   const t = useTranslations("delegatedChat");
@@ -60,7 +62,7 @@ export function Process({ events, byRef, showEmpty = false }: {
   return <div className="mt-1.5 border-l border-line pl-2.5 text-xs" aria-label={t("replyProcess")} data-delegated-process>
     <p className="font-medium text-muted">{t("replyProcess")}</p>
     {events.length ? <ol className="mt-1.5 grid gap-2.5">
-      {events.map((event) => <ProcessStep key={event.seq} event={event} byRef={byRef} />)}
+      {events.map((event) => <ProcessStep key={event.seq} event={event} byRef={byRef} peer={event.contact == null ? undefined : peerName?.(event)} />)}
     </ol> : <p className="mt-1 text-muted">{t("noReplyProcess")}</p>}
   </div>;
 }
@@ -97,7 +99,7 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const active = snapshot.phase === "preparing" || snapshot.phase === "running";
   const { external, local, byRef, replies, current } = projectDelegatedTimeline(snapshot.events,
-    candidate ? snapshot.draft : null, active ? snapshot.active_turn_id : null, snapshot.pending_delivery?.send_key);
+    candidate ? snapshot.draft : null, active ? snapshot.active_turn_id : null, pendingDeliveries(snapshot)[0]?.delivery.send_key);
   const { rows, local: rest } = delegatedChatRows(external, local, replies, snapshot.events);
   // The in-progress turn has no seq of its own; keep its toggle state apart from real rows.
   const pendingSeq = -1;
@@ -115,6 +117,10 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
     return due.map((slot) => <li key={`slot-${slot.seq}`} data-delegated-row data-delegated-slot={slot.seq}
       className="min-w-0">{slot.node}</li>);
   };
+  const peerName = (event: DelegatedEvent) => {
+    const peer = contactAt(snapshot, event.contact);
+    return peer ? displayPeer(snapshot, peer) : t("unknownRecipient");
+  };
   const idle = snapshot.phase === "preparing" ? t("phase.preparing") : snapshot.phase === "running" ? t("phase.running")
     : t("observe.waitingPeer");
   const idleRow = idleText ? <li data-delegated-row data-delegated-idle className="mx-auto w-fit rounded-full border border-line px-3 py-1 text-xs text-muted"
@@ -128,10 +134,10 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
           row.kind === "peer" ? <li key={row.event.seq} tabIndex={-1} data-delegated-row data-delegated-source={row.event.seq}
             data-delegated-bubble="peer" className="mr-auto flex w-fit max-w-[88%] min-w-0 items-start gap-2">
             <span aria-hidden className={`${styles.avatar} flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold`}>
-              {snapshot.peer_label.trim().slice(0, 1) || <User className="size-3.5" />}</span>
+              {peerName(row.event).trim().slice(0, 1) || <User className="size-3.5" />}</span>
             <div className="grid min-w-0 gap-0.5 rounded-2xl rounded-tl-md bg-card2 px-3 py-2">
               <p className="flex flex-wrap items-baseline gap-x-2 text-xs font-medium text-muted">
-                {snapshot.peer_label}<Stamp event={row.event} />
+                {peerName(row.event)}<Stamp event={row.event} />
               </p>
               <p className={`${plain} text-sm text-txt`}>{row.event.text}</p>
               <BubbleMenu snapshot={snapshot} seq={row.event.seq} onQuote={onQuote} onPin={onPin ? () => onPin(row.event.seq) : undefined}
@@ -150,6 +156,7 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
               <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-muted">
                 {owner ? <><UserRound aria-hidden className="size-3.5" />{t("observe.senderOwner")}</>
                   : row.kind === "assistant" ? <><Bot aria-hidden className="size-3.5 text-violet" />{t("aiSender")}</> : t("observe.senderSelf")}
+                {snapshot.contacts && <span>→ {peerName(row.event)}</span>}
                 <Stamp event={row.event} />
               </p>
               <p className={`${plain} mt-0.5 text-sm text-txt`}>{row.event.text}</p>
@@ -169,7 +176,7 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
               </div>
             </div>
             {row.kind === "assistant" && !owner && open.has(row.event.seq) &&
-              <Process events={row.steps} byRef={byRef} showEmpty />}
+              <Process peerName={peerName} events={row.steps} byRef={byRef} showEmpty />}
           </li>;
           })()
           : row.kind === "handled" ? <li key={row.event.seq} data-delegated-row data-delegated-bubble="decision-handled"
@@ -193,7 +200,7 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
             <button type="button" className={toggle} aria-expanded={open.has(pendingSeq)} data-delegated-details
               onClick={() => toggleSeq(pendingSeq)}>{t("observe.details")}</button>
           </div>
-          {open.has(pendingSeq) && <Process events={current} byRef={byRef} showEmpty />}
+          {open.has(pendingSeq) && <Process peerName={peerName} events={current} byRef={byRef} showEmpty />}
         </li>}
         {idleRow}
       </ol> : <p className="text-xs text-muted">{t("noExternal")}</p>}
@@ -201,7 +208,7 @@ export function DelegatedTimeline({ snapshot, candidate, onQuote, onPin, pending
     {!!rest.length && <details className={section} data-delegated-local>
       <summary className="cursor-pointer text-sm font-medium text-txt">{t("localExecution", { count: rest.length })}</summary>
       <ol className="mt-2 grid gap-2.5 text-xs">
-        {rest.map((event) => <ProcessStep key={event.seq} event={event} byRef={byRef} />)}
+        {rest.map((event) => <ProcessStep key={event.seq} event={event} byRef={byRef} peer={event.contact == null ? undefined : peerName?.(event)} />)}
       </ol>
     </details>}
   </>;

@@ -14,12 +14,13 @@
 // 三个操作复用现有动作：「旁听」= openDelegatedLink，「补充要求」= 现有私下指导
 // `guide` 动作（client.act → updateDelegatedChat），「接管」= 现有 `take_over`。
 
+import { RecipientStatus } from "./RecipientStatus";
 import { useId, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { Check, Circle, CircleAlert, Lock } from "lucide-react";
 import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { openDelegatedLink } from "@/lib/delegatedReferences";
-import { canGuideFromSession, type DelegatedSessionState } from "./sessionState";
+import { displayPeer, delegationPeer, canGuideFromSession, type DelegatedSessionState } from "./sessionState";
 import {
   delegatedCardAlert, delegatedCardAlertKey, delegatedCardLatestReply, delegatedCardSteps, delegatedCardTakeover,
   delegatedCardVisible, type DelegatedCardAlert,
@@ -55,7 +56,9 @@ export function DelegatedProgressCard({ snapshot, client, pending }: {
   const [failed, setFailed] = useState(false);
   const [sent, setSent] = useState(false);
   const noteId = useId();
-  const peer = snapshot.peer_label;
+  const peer = delegationPeer(snapshot);
+  const lastContact = snapshot.contacts && [...snapshot.events].reverse().find((event) => event.kind === "outgoing")?.contact;
+  const lastPeer = lastContact == null ? undefined : snapshot.contacts?.[lastContact];
 
   async function guide(event: FormEvent) {
     event.preventDefault();
@@ -82,6 +85,7 @@ export function DelegatedProgressCard({ snapshot, client, pending }: {
       <span className="font-semibold">{peer}</span>
       <span className="text-muted"> · {snapshot.goal}</span>
     </p>
+    <RecipientStatus contacts={snapshot.contacts} />
     {steps && <ol className="grid gap-1" aria-label={t("card.stepsLabel")} data-delegated-card-steps>
       {steps.map((step) => <li key={step.key} data-delegated-card-step={step.state}
         className={`${plain} flex items-start gap-1.5 text-xs text-txt`}>
@@ -93,7 +97,7 @@ export function DelegatedProgressCard({ snapshot, client, pending }: {
       </li>)}
     </ol>}
     {latest && <p className={`${plain} text-xs text-muted`} data-delegated-card-latest>
-      <span className="text-faint">{t("card.latest")}</span> {latest}
+      <span className="text-faint">{t("card.latest")}</span> {lastPeer && `${displayPeer(snapshot, lastPeer)} · `}{latest}
     </p>}
     <div className={`${actions} justify-end`} data-delegated-card-actions>
       <button type="button" className={button} data-delegated-card-action="observe" onClick={() => openDelegatedLink({

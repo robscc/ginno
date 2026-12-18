@@ -146,7 +146,11 @@ def delegated_app(tmp_path, monkeypatch, request):
     for directory in (ginno_home, desktop_home, workspace):
         directory.mkdir()
     shim_db = tmp_path / "shim.sqlite3"
-    shim_script = str(Path(__file__).with_name("_delegated_chat_shim.py"))
+    boundary = outcome in ("recipient_boundary", "recipient_status")
+    if boundary:
+        settings["language"] = "zh-CN"
+    script = "_delegated_recipient_shim.py" if boundary else "_delegated_chat_shim.py"
+    shim_script = str(Path(__file__).with_name(script))
     (ginno_home / "delegated-chat-shims.json").write_text(json.dumps({"instances": [{
         "instance_id": "mock", "command": sys.executable, "args": [shim_script, str(shim_db), outcome],
     }] + [{
@@ -173,7 +177,8 @@ def delegated_app(tmp_path, monkeypatch, request):
                 browser = pw.chromium.launch()
                 page = browser.new_page(viewport={"width": 390, "height": 844} if mobile
                                         else {"width": 1440, "height": 960}, has_touch=mobile, is_mobile=mobile)
-                page.add_init_script("localStorage.setItem('ginno.language', 'en')")
+                language = "zh-CN" if boundary else "en"
+                page.add_init_script(f"localStorage.setItem('ginno.language', '{language}')")
                 capture_socket(page)
                 yield SimpleNamespace(page=page, port=port, sid=sid, model=model, agenda=agenda,
                                       workspace=workspace, db=shim_db)

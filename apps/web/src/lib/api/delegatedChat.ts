@@ -80,6 +80,8 @@ export interface DelegatedProfile {
 }
 
 export interface DelegatedDraft {
+  contact?: number;
+  recipient_ref?: string;
   id: string;
   turn_id?: string | null;
   text: string;
@@ -92,6 +94,7 @@ export interface DelegatedDraft {
 }
 
 export interface DelegatedEvent {
+  contact?: number;
   seq: number;
   kind: string;
   text: string;
@@ -137,7 +140,15 @@ export const delegatedPhases = [
   "unknown", "closing", "finished", "expired", "error",
 ] as const;
 
+export interface DelegatedContactStatus extends Pick<DelegatedBinding, "binding_ref" | "peer_label" | "account_label"> {
+  delivery_status?: "idle" | "dispatching" | "accepted" | "failed_before_accept" | "unknown" | "owner_verified_sent" | "owner_verified_not_sent";
+  sending?: boolean;
+  pending_delivery?: { send_key: string; text: string } | null;
+}
+
 export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
+  active_recipient_ref?: string;
+  contacts?: DelegatedContactStatus[];
   id: string;
   goal: string;
   scope: string;
@@ -148,6 +159,12 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   draft: DelegatedDraft | null;
   question: string | null;
   summary: string | null;
+  close_linkage?: boolean;
+  close_linkage_result?: {
+    todo?: { id: string; title: string; due: string } | null;
+    schedule?: { id: string; name: string; at: string } | null;
+    skipped_schedule?: string | null;
+  } | null;
   events: DelegatedEvent[];
   resources?: string[];
   expires_at?: string | null;
@@ -173,6 +190,7 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
 }
 
 export interface CreateDelegatedChat {
+  close_linkage?: boolean;
   instance_id: string;
   binding_ref: string;
   goal: string;
@@ -201,14 +219,16 @@ export function delegatedBindingConflict(error: unknown): DelegatedBindingConfli
 }
 
 export type DelegatedAction =
-  | { action: "start" | "approve" | "edit"; draft_id: string; text: string; parts?: string[] }
-  | { action: "guide"; text: string }
+  | { action: "start" | "approve" | "edit"; recipient_ref?: string; draft_id: string; text: string; parts?: string[] }
+  | { action: "guide"; text: string; recipient_ref?: string }
   | { action: "guide_from_session"; text: string; source_message_id: string }
   | { action: "regenerate"; draft_id?: string }
   | { action: "set_profile"; profile: DelegatedProfile; save_as?: "contact" | "default" }
+  | { action: "set_followup"; remind_after: number | null }
   | { action: "set_mode"; mode: DelegatedMode }
-  | { action: "take_over" | "resume" | "end" | "authorize_automatic" }
-  | { action: "verify_delivery"; send_key: string; verification: "sent" | "not_sent" };
+  | { action: "take_over" | "resume" | "authorize_automatic" }
+  | { action: "end"; follow_ups?: [{ title: string; due?: string }] }
+  | { action: "verify_delivery"; recipient_ref?: string; send_key: string; verification: "sent" | "not_sent" };
 
 export type DelegatedTrial =
   | { action: "preview"; trial: string; profile: DelegatedProfile }
@@ -359,7 +379,7 @@ export async function sendDelegatedOwnerMessage(host: DelegatedHost, current: De
   request_id: string) {
   checkSnapshot(current, host);
   const snapshot = await jsonStrict<DelegatedSnapshot>(actionUrl(current.id), post({
-    ...command, ...host, request_id, expected_revision: current.revision,
+    ...command, ...(current.contacts ? { recipient_ref: current.binding_ref } : {}), ...host, request_id, expected_revision: current.revision,
   }));
   return checkSnapshot(snapshot, host, current.id);
 }
@@ -384,12 +404,15 @@ export type DelegatedInboxBucket = "action" | "active" | "done";
 export type DelegatedNeedsAction = "decision" | "verify_send" | "confirm_opening" | "review_draft";
 
 export interface DelegatedInboxMessage {
+  contact?: number;
   author: "peer" | "owner" | "delegate";
   text: string;
   at: string | null;
 }
 
 export interface DelegatedInboxItem {
+  contacts?: DelegatedContactStatus[];
+  active_recipient_ref?: string;
   id: string;
   /** The session this mandate belongs to. Every action and the observe window use this, never the open session. */
   session_id: string;

@@ -155,6 +155,61 @@ def test_stop_at_permission_interrupt(client, create_session, ws_conv):
 # --------------------------------------------------------------------------- #
 # (e) double stop from two tabs: exactly one turn.stopped per socket
 # --------------------------------------------------------------------------- #
+def test_stop_with_queued_input_write_keeps_one_user_message(
+    client, create_session, ws_conv, bypass_on, monkeypatch,
+):
+    """Stop while the first checkpoint has been dispatched but has not reached disk."""
+    from threading import Event
+
+    from ginno_runtime.checkpointer import FileCheckpointer
+
+    sid = create_session([
+        script(tool_calls=[script_tool_call("bash", {"command": "sleep 1.5"})]),
+        script(text="done"),
+    ], agent_id="dev")
+    entered, release, finished = Event(), Event(), Event()
+    original = FileCheckpointer.put
+
+    def hold_first_write(self, config, checkpoint, metadata, new_versions):
+        if (config["configurable"]["thread_id"] != sid or metadata["source"] != "input"
+                or entered.is_set()):
+            return original(self, config, checkpoint, metadata, new_versions)
+        entered.set()
+        try:
+            assert release.wait(10), "did not reach stop while the input write was queued"
+            return original(self, config, checkpoint, metadata, new_versions)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(FileCheckpointer, "put", hold_first_write)
+    with ws_conv(sid) as first, ws_conv(sid) as second:
+        try:
+            first.invoke("stop before the first checkpoint")
+            events = first.recv_until("tool.start", "error")
+            assert events[-1]["event"] == "tool.start"
+            assert entered.wait(5)
+            tid = events_of(events, "turn.start")[0]["turn_id"]
+            second.recv_until("turn.start", "error")
+            first.send({"type": "stop"})
+            second.send({"type": "stop"})
+            for socket in (first, second):
+                assert [event["turn_id"] for event in events_of(_drain_stopped(socket), "turn.stopped")] == [tid]
+            _wait_idle(first)
+            history = f"/api/sessions/{sid}/history"
+            stopped = client.get(history).json()["messages"]
+            assert [(m["role"], m["id"]) for m in stopped] == [("user", tid)]
+            assert [b["text"] for b in stopped[0]["blocks"] if b["kind"] == "text"] == ["stop before the first checkpoint"]
+        finally:
+            release.set()
+        assert finished.wait(5)
+        assert client.get(history).json()["messages"] == stopped
+        first.invoke("carry on")
+        assert first.recv_until("message.end", "error")[-1]["event"] == "message.end"
+        after = client.get(history).json()["messages"]
+        assert [m["role"] for m in after] == ["user", "user", "assistant"]
+        assert after[0] == stopped[0]
+
+
 def test_double_stop_from_two_sockets(client, create_session, ws_conv, bypass_on):
     model = [
         script(tool_calls=[script_tool_call("bash", {"command": "sleep 1.5"})]),
@@ -189,6 +244,7 @@ def test_double_stop_from_two_sockets(client, create_session, ws_conv, bypass_on
     # yes) — so assert on what must hold either way: the user turn is there,
     # and no assistant text "done" exists.
     msgs = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert [m["id"] for m in msgs if m["role"] == "user"] == [turn_id], msgs
     assert msgs[0]["role"] == "user", msgs
     assistant_texts = [
         b.get("text")

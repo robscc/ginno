@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Lock, Pause, Send, UserRound } from "lucide-react";
 import {
@@ -8,13 +8,19 @@ import {
   type DelegatedDecisionChoice, type DelegatedOwnerSend, type DelegatedSnapshot,
 } from "@/lib/api/delegatedChat";
 import { delegatedSource, type DelegatedAddress } from "@/lib/delegatedReferences";
-import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
+import { delegatedFinalReport, displayPeer, guidanceRecipient, pendingDeliveries, type DelegatedSessionState } from "./sessionState";
 import { delegatedDecisionView } from "./observeModel";
-import { ownerSendRequestId, type OwnerSendAttempt } from "./ownerSendRequest";
+import { ownerSendRequestId } from "./ownerSendRequest";
+import {
+  clearSubmittedDraft, composerDraftKey, emptyComposerDraft, readComposerDraft, subscribeComposerDrafts, writeComposerDraft,
+} from "./composerDraft";
 import { useFollowScroll } from "./followScroll";
+import { RecipientStatus, VerifyDeliveries } from "./RecipientStatus";
+import { EndControls, LinkageResult } from "./CloseLinkage";
 import { Status } from "./Status";
 import { DelegatedTimeline } from "./DelegatedTimeline";
 import { DraftCard, type Submit } from "./DraftCard";
+import { FollowupControls } from "./FollowupControls";
 import { DelegatedProgress } from "./DelegatedProgress";
 import { DelegatedDecisionCard } from "./DelegatedDecisionCard";
 import { DelegatedBubbleMenu, DelegatedBubbleMenuItem } from "./DelegatedBubbleMenu";
@@ -56,34 +62,42 @@ function Composer({ snapshot, client, pending, canGuide }: {
   snapshot: DelegatedSnapshot; client: DelegatedSessionState; pending: boolean; canGuide: boolean;
 }) {
   const t = useTranslations("delegatedChat");
-  const [text, setText] = useState("");
   const [busy, setBusy] = useState<"owner_send" | "owner_interject" | null>(null);
   const [error, setError] = useState("");
   const [sent, setSent] = useState("");
-  const attempt = useRef<OwnerSendAttempt | null>(null);
   const taken = snapshot.phase === "taken";
+  const recipient = taken ? snapshot : guidanceRecipient(snapshot);
+  const key = composerDraftKey({ ...snapshot, binding_ref: recipient?.binding_ref ?? "" }, taken ? "direct" : "guide");
+  // Select synchronously, including when another window takes over. Never carry input or IME
+  // state across the private/direct boundary, even for the first render after a change.
+  const draft = useSyncExternalStore(subscribeComposerDrafts, () => readComposerDraft(key), emptyComposerDraft);
+  const { text } = draft;
   const tone = taken ? styles.direct : styles.guide;
-  const peer = snapshot.peer_label;
+  const peer = recipient ? displayPeer(snapshot, recipient) : t("unknownRecipient");
   const ready = snapshot.can_owner_send !== false;
-  const locked = busy !== null || !ready;
+  const locked = pending || busy !== null || !ready;
 
   async function guide() {
     const body = text.trim();
-    if (!body || pending || busy) return;
+    if (taken || !canGuide || !recipient || !body || pending || busy || readComposerDraft(key) !== draft) return;
     // The note itself shows up in the chat flow as a private row, so no extra receipt is needed here.
-    if (await client.act(snapshot, { action: "guide", text: body })) setText("");
+    if (await client.act(snapshot, { action: "guide", text: body,
+      ...(snapshot.contacts ? { recipient_ref: recipient.binding_ref } : {}) })) clearSubmittedDraft(key, draft);
   }
   /** owner_send keeps the takeover; owner_interject hands the chat back to Ginno after delivery. */
   async function sendAsMe(command: DelegatedOwnerSend["action"]) {
     const body = text.trim();
-    if (!body || locked) return;
+    const current = client.get().mandates.find((item) => item.id === snapshot.id);
+    if (!taken || !body || locked || current?.phase !== "taken" || current.can_owner_send === false
+      || composerDraftKey(current, "direct") !== key || readComposerDraft(key) !== draft) return;
     setBusy(command); setError(""); setSent("");
     // Same words retried -> same request id, so the server's idempotency check stops a double send.
-    const request_id = ownerSendRequestId(command, body, attempt.current);
-    attempt.current = { command, text: body, id: request_id };
+    const request_id = ownerSendRequestId(command, body, draft.attempt ?? null);
+    const submitted = { text, attempt: { command, text: body, id: request_id } };
+    writeComposerDraft(key, submitted);
     try {
       await sendDelegatedOwnerMessage(client.host, snapshot, { action: command, text: body }, request_id);
-      setText(""); setSent(body);
+      clearSubmittedDraft(key, submitted); setSent(body);
       await client.refresh(undefined, snapshot.id);
     } catch (failure) {
       const detail = failure instanceof Error && failure.message ? failure.message : String(failure);
@@ -94,18 +108,18 @@ function Composer({ snapshot, client, pending, canGuide }: {
   }
   if (snapshot.phase === "expired" || snapshot.phase === "finished") return null;
   const label = taken ? t("observe.directPlaceholder", { peer }) : t("observe.guidePlaceholder");
-  return <form className={`${composerBox} ${tone}`} data-delegated-composer={taken ? "direct" : "guide"}
+  return <form key={key} className={`${composerBox} ${tone}`} data-delegated-composer={taken ? "direct" : "guide"}
     data-delegated-can-send={taken ? String(ready) : undefined}
     onSubmit={(event) => { event.preventDefault(); void (taken ? sendAsMe("owner_send") : guide()); }}>
       <p className="flex items-center gap-1.5 text-xs font-semibold">
         {taken ? <Send aria-hidden className={`size-3.5 ${styles.toneIcon}`} /> : <Lock aria-hidden className={`size-3.5 ${styles.toneIcon}`} />}
-        <span className={styles.toneText}>{taken ? t("observe.directLabel") : t("observe.guideLabel")}</span>
+        <span className={styles.toneText}>{taken ? t("observe.directLabel") : t("observe.guideLabel")}{!taken && snapshot.contacts && ` · ${peer}`}</span>
         <span className="min-w-0 font-normal text-muted">{taken ? t("observe.directHint", { peer }) : t("observe.guideHint")}</span>
       </p>
       <div className="flex items-end gap-2">
         <textarea className="min-h-10 min-w-0 flex-1 rounded-md border border-line2 bg-bg px-2.5 py-1.5 text-sm text-txt focus:border-violet focus:outline-none"
           aria-label={label} placeholder={label} rows={1} value={text} disabled={!taken && (pending || !canGuide)}
-          onChange={(event) => setText(event.target.value)} />
+          onChange={(event) => writeComposerDraft(key, { text: event.target.value })} />
         {taken ? <>
           <button type="button" className={`${toneButton} shrink-0 border border-line2 text-txt`} disabled={locked || !text.trim()}
             aria-label={t("observe.directInterjectButton", { peer })} title={t("observe.directInterjectHint")}
@@ -130,29 +144,21 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
   onQuote: (address: DelegatedAddress) => void; onReview?: () => void; settings: ReactNode; modeField: ReactNode;
 }) {
   const t = useTranslations("delegatedChat");
-  const [confirmEnd, setConfirmEnd] = useState(false);
   const [decisionError, setDecisionError] = useState("");
   const [deciding, setDeciding] = useState(false);
-  const { phase, pending_delivery: delivery } = snapshot;
+  const { phase } = snapshot;
+  const deliveries = pendingDeliveries(snapshot);
   const ended = phase === "expired" || phase === "finished";
-  const canGuide = !ended && phase !== "unknown";
+  const canGuide = !ended && phase !== "unknown" && (!snapshot.contacts || Boolean(
+    guidanceRecipient(snapshot) && (snapshot.draft || snapshot.pending_decision)));
   const draft = snapshot.draft;
   const submit: Submit = (command) => client.act(snapshot, command);
   // The one pending question (from either surface). Answered ones are rendered from
   // the `owner_decision` events in the timeline, so they survive a reload.
   const decision = delegatedDecisionView(snapshot);
   const lastSeq = snapshot.events[snapshot.events.length - 1]?.seq ?? 0;
-  const candidate = delivery ? <section className={`${styles.verify} grid gap-2 rounded-lg p-3`} aria-label={t("verifyDelivery")}>
-    <h3 className="text-sm font-medium text-txt">{t("verifyDelivery")}</h3>
-    <p className="text-xs text-muted">{t("verifyDeliveryHelp")}</p>
-    <p className={`${plain} text-sm text-txt`}>{delivery.text}</p>
-    <div className={actions}>
-      <button type="button" className={button} disabled={pending}
-        onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "sent" })}>{t("verifiedSent")}</button>
-      <button type="button" className={button} disabled={pending}
-        onClick={() => void submit({ action: "verify_delivery", send_key: delivery.send_key, verification: "not_sent" })}>{t("verifiedNotSent")}</button>
-    </div>
-  </section> : draft && !ended ? <div className={`${card} grid gap-2 border-violet/40`} data-delegated-draft>
+  const candidate = deliveries.length ? <VerifyDeliveries snapshot={snapshot} deliveries={deliveries}
+    pending={pending} submit={submit} /> : draft && !ended ? <div className={`${card} grid gap-2 border-violet/40`} data-delegated-draft>
     <DraftCard key={JSON.stringify([draft.id, snapshot.revision, draft.text])} snapshot={snapshot} submit={submit} pending={pending} />
   </div> : undefined;
   const follow = useFollowScroll(lastSeq * 2 + (candidate ? 1 : 0));
@@ -192,16 +198,12 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
               </div>}
               {date && !Number.isNaN(date.getTime()) && <p className="text-muted">{t("deadline")} · {date.toLocaleString()}</p>}
               <p className="text-muted">{snapshot.account_label} · {snapshot.instance_id}</p>
+              <FollowupControls snapshot={snapshot} client={client} pending={pending} />
               {settings}
               {!ended && <div className={actions}>
                 {snapshot.mode === "full_auto" && <button type="button" className={button} disabled={pending || phase === "unknown"}
                   onClick={() => void submit({ action: "set_mode", mode: "review" })}>{t("useReview")}</button>}
-                {confirmEnd ? <>
-                  <button type="button" className={`${button} text-red`} disabled={pending} onClick={() => void submit({ action: "end" })}>
-                    {t("confirmEnd")}
-                  </button>
-                  <button type="button" className={button} onClick={() => setConfirmEnd(false)}>{t("cancelEdit")}</button>
-                </> : <button type="button" className={button} disabled={pending} onClick={() => setConfirmEnd(true)}>{t("end")}</button>}
+                <EndControls key={snapshot.id} enabled={snapshot.close_linkage === true} pending={pending} submit={submit} />
               </div>}
             </div>
           </details>
@@ -222,6 +224,7 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
             idleText={!candidate && !decision && ["waiting", "settling", "closing"].includes(phase) ? t("observe.waitingPeer") : undefined}
             onPin={snapshot.feedback ? (seq) => void client.reportAction(snapshot, { kind: "pin", ref: String(seq) }) : undefined}
             pending={pending} />
+          <RecipientStatus contacts={snapshot.contacts} />
           {snapshot.summary && <div className="grid gap-1 rounded bg-card2 p-2" data-delegated-source={ended ? "result" : undefined} tabIndex={ended ? -1 : undefined}>
             <p className={`${plain} text-sm text-txt`}>{snapshot.summary}</p>
             {ended && <div className="flex justify-end"><DelegatedBubbleMenu label={t("observe.messageMenu")}>
@@ -231,6 +234,7 @@ export function MandateView({ snapshot, client, pending, invalidated, onQuote, o
               }}>{t("quoteResult")}</DelegatedBubbleMenuItem>
             </DelegatedBubbleMenu></div>}
           </div>}
+          {phase === "finished" && snapshot.close_linkage && <LinkageResult result={snapshot.close_linkage_result} />}
           {!draft && phase === "error" && <div><button type="button" className={button} disabled={pending}
             onClick={() => void submit({ action: "regenerate" })}>{t("regenerate")}</button></div>}
         </div>

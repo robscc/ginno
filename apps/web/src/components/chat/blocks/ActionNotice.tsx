@@ -19,14 +19,14 @@ export function Impact({ name, action }: { name: string; action?: unknown }) {
   return text ? <p data-action-impact className="my-1 font-sans text-xs leading-5 text-txt">{text}</p> : null;
 }
 
-export function ActionNotice({ evidence }: { evidence: unknown }) {
+export function ActionNotice({ evidence, hasDiagnostic = false }: { evidence: unknown; hasDiagnostic?: boolean }) {
   const t = useTranslations("chat.actionNotice");
   const result = receipt(evidence);
   if (!result) return null;
   const { code, foreground } = result;
   const text = {
     VERIFIED: t("verified"),
-    REJECTED: t("rejected"),
+    REJECTED: hasDiagnostic ? t("rejectedShort") : t("rejected"),
     DISPATCHED: t("dispatched"),
     VERIFY_UNAVAILABLE: t("unavailable"),
     VERIFY_FAILED: t("failed"),

@@ -1265,7 +1265,20 @@
         "STALE": "Target or access changed or expired. Refresh status.",
         "BUSY": "Request in progress. Refresh status.",
         "CONNECTION": "Status unknown. Check the local root chat connection. Stop and inspect manually. Do not replay.",
-        "IDLE": "Wait for the local root chat and delegates to finish, then refresh."
+        "IDLE": "Wait for the local root chat and delegates to finish, then refresh.",
+        "AX_READ": "Could not read or verify the TextEdit accessibility tree. Check window visibility and any open dialogs.",
+        "TREE_LIMIT": "The window has too many controls or levels, or the control count could not be verified. Check the window layout.",
+        "NO_GRANT": "No valid one-time grant for this window or operation. Check the window and scope.",
+        "IPC_FAILED": "GinnoAX communication failed or timed out. Inspect the window manually. Do not replay.",
+        "BAD_REPLY": "Could not verify the GinnoAX reply. Inspect the window manually. Do not replay.",
+        "BAD_FRAME": "The GinnoAX response was incomplete or too large. Inspect the window manually. Do not replay.",
+        "BAD_PREPARE": "Stopped because the GinnoAX preparation check failed.",
+        "NATIVE_ERROR": "GinnoAX could not complete the request. Inspect the window manually. Do not replay.",
+        "OFFSCREEN": "The target is off screen. Check the window position.",
+        "NO_DISPLAY": "No display was found. Check the desktop.",
+        "STALE_PROCESS": "Could not verify the GinnoAX or runtime process. Check the app bundle and running processes.",
+        "STALE_PREPARE": "Native action confirmation expired. Inspect the window manually. Do not replay.",
+        "FAILED": "No specific failure reason is available. Inspect the window and service manually. Do not replay."
       }
     },
     "actionNotice": {
@@ -1305,7 +1318,8 @@
       "full": "Full",
       "delta": "Delta",
       "reset": "Reset to full",
-      "summary": "Full {full} B → sent {sent} B, saved {saved} B. Content omitted from history."
+      "summary": "Full {full} B → sent {sent} B, saved {saved} B. Content omitted from history.",
+      "rejectedShort": "Blocked · Not sent"
     },
     "resources": {
       "title": "Session resources",

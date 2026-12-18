@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import sys
 import time
@@ -19,6 +20,7 @@ from .hooks import prepare
 from .tools.action_evidence import REJECTED, UNKNOWN, UNVERIFIED, VERIFIED
 from .tools.external_agents import dsh_cua as dsh
 
+log = logging.getLogger("ginno.turn.cua")
 NAMES = {"native": "ginno_computer_use", "dsh": "dsh_computer_use"}
 HINTS = {
     "NOT_INSTALLED": "当前包缺少 GinnoAX，请核对安装包。",
@@ -27,6 +29,18 @@ HINTS = {
     "INVALID_SIGNATURE": "签名无效，请核对安装包。",
     "STALE_APP": "请选择正在运行且未隐藏的系统 TextEdit 进程。",
     "AX_DENIED": "原生辅助功能预检未通过。",
+    "AX_READ": "无法读取或核验文本编辑窗口的辅助功能结构。请核对目标窗口及其对话框。",
+    "TREE_LIMIT": "窗口控件数量或层级超出读取范围，或无法核对控件数量。请检查窗口布局。",
+    "NO_GRANT": "此窗口或操作没有有效的一次性授权。请核对窗口和授权范围。",
+    "IPC_FAILED": "GinnoAX 通信中断、超时或响应无效。请人工核对窗口状态，不要重放。",
+    "BAD_REPLY": "GinnoAX 回执未通过校验，请人工核对窗口状态，不要重放。",
+    "BAD_FRAME": "GinnoAX 响应不完整或过大，请人工核对窗口状态，不要重放。",
+    "BAD_PREPARE": "GinnoAX 的操作确认信息未通过校验，已停止。",
+    "NATIVE_ERROR": "GinnoAX 无法完成请求。请人工核对窗口状态，不要重放。",
+    "OFFSCREEN": "目标区域超出可见屏幕，请检查窗口位置。",
+    "NO_DISPLAY": "没有找到可用显示器，请核对桌面状态。",
+    "STALE_PROCESS": "无法核验 GinnoAX 或运行时进程，请核对安装包和运行状态。",
+    "STALE_PREPARE": "原生操作的确认票据已失效。请核对窗口状态，不要重放。",
     "TCC": "DSH 的辅助功能或录屏预检未通过。",
     "LOCKED": "桌面锁定或状态未知。",
     "UNSUPPORTED": "该平台或提供方不支持。",
@@ -100,7 +114,7 @@ def revision(sid):
     return state.generation if state and state.stage == "granted" else ""
 
 
-def _error(exc, possible=False):
+def _error(exc, s: Session):
     code = (
         exc.code
         if isinstance(exc, prepare.Veto)
@@ -121,11 +135,18 @@ def _error(exc, possible=False):
         "INPUT_BUSY",
     ):
         code = "FAILED"
+    # Only fixed protocol fields and the allowlisted code belong in diagnostics. Never log
+    # the exception, helper response, session ID, window metadata, or authorization tokens.
+    if s.backend == "native":
+        log.warning(
+            "native_cua_failed stage=%s operation=%s code=%s possible=%s",
+            s.stage, s.operation or "none", code, s.possible,
+        )
     return dict(
         stage="closed",
         code=code,
         hint=HINTS.get(code, HINTS["FAILED"]),
-        evidence=(UNKNOWN if possible else REJECTED.with_reason(code)).public(),
+        evidence=(UNKNOWN if s.possible else REJECTED.with_reason(code)).public(),
     )
 
 
@@ -259,7 +280,7 @@ async def _run_command(s, body):
         await close(s)
         if not isinstance(exc, Exception):
             raise
-        return _error(exc, s.possible)
+        return _error(exc, s)
     finally:
         s.task = None
     return s.view()
@@ -319,7 +340,7 @@ async def execute(s, generation):
             s.guard()
             return result
     except Exception as exc:
-        error = _error(exc, s.possible)
+        error = _error(exc, s)
         return error["code"] + " 禁止重放", UNKNOWN if s.possible else REJECTED.with_reason(
             error["code"]
         )

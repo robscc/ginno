@@ -25,6 +25,19 @@ const errorKeys = {
   INVALID_SIGNATURE: "errors.INVALID_SIGNATURE",
   SIGNATURE_UNSUPPORTED: "errors.SIGNATURE_UNSUPPORTED",
   AX_DENIED: "errors.AX_DENIED",
+  AX_READ: "errors.AX_READ",
+  TREE_LIMIT: "errors.TREE_LIMIT",
+  NO_GRANT: "errors.NO_GRANT",
+  IPC_FAILED: "errors.IPC_FAILED",
+  BAD_REPLY: "errors.BAD_REPLY",
+  BAD_FRAME: "errors.BAD_FRAME",
+  BAD_PREPARE: "errors.BAD_PREPARE",
+  NATIVE_ERROR: "errors.NATIVE_ERROR",
+  OFFSCREEN: "errors.OFFSCREEN",
+  NO_DISPLAY: "errors.NO_DISPLAY",
+  STALE_PROCESS: "errors.STALE_PROCESS",
+  STALE_PREPARE: "errors.STALE_PREPARE",
+  FAILED: "errors.FAILED",
   STALE_APP: "errors.STALE_APP",
   NO_APP: "errors.NO_APP",
   MULTIPLE_APPS: "errors.MULTIPLE_APPS",
@@ -47,6 +60,7 @@ const errorKeys = {
 function knownError(code: string): code is keyof typeof errorKeys {
   return Object.hasOwn(errorKeys, code);
 }
+
 
 export function ComputerAccessLink({ sid, connector = false }: { sid?: string | null; connector?: boolean }) {
   const t = useTranslations("chat.computerAccess");
@@ -140,7 +154,9 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
   const locked = !!(busy || running || error);
   const canClose = !busy && !active;
   function close() { if (canClose) { setOpen(false); previous.current?.focus(); } }
-  const code = error || view?.code || view?.result?.split(" ")[0];
+  const result = view?.result?.split(" ")[0];
+  const code = error || view?.code || result;
+  const evidence = receipt(view?.evidence);
   const warning = code && !code.startsWith("OBSERVED") && !code.startsWith("DISPATCHED_") && code !== "SCROLL_POSITION_INCREASED" && code !== "OUTCOME_UNKNOWN";
   const selected = view?.windows?.find(w => w.window === (view.window || target));
   const observe = t("observe");
@@ -160,12 +176,14 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
     </div>
     <p>{t("local")} · <code>{sid}</code> · TextEdit · {backend === "native" ? (t("native")) : "DSH"}</p>
     <div role="status">
-      {error ? null : busy ? (t("pending")) :
-        !view ? (t("checking")) : active ? (t("enabled")) : (t("disabled"))}
-      {(!view?.code || receipt(view?.evidence)?.code !== "REJECTED") && (view?.outcome === "unknown" || (stage === "closed" && !receipt(view?.evidence)) ? (t("unknown")) : <ActionNotice evidence={view?.evidence} />)}
-      {view?.result && <code>{view.result.split(" ")[0]}</code>}
+      {error ? null : busy ? t("pending") :
+        !view ? t("checking") : active ? t("enabled") : t("disabled")}
+      {view?.outcome === "unknown" || (stage === "closed" && !evidence)
+        ? t("unknown")
+        : <ActionNotice evidence={view?.evidence} hasDiagnostic={!!warning} />}
+      {result && !warning && <code>{result}</code>}
     </div>
-    {warning && <p role="alert">{code} · {knownError(code) ? t(errorKeys[code]) : (t("fallback"))}</p>}
+    {warning && <p role="alert"><code>{code}</code> · {knownError(code) ? t(errorKeys[code]) : t("fallback")}</p>}
     {error && <button type="button" className={button} onClick={() => void request("status")}>{t("refresh")}</button>}
     {running && <p>{t("waiting")}</p>}
     {view && !active && !error && <fieldset disabled={locked} className="min-w-0">

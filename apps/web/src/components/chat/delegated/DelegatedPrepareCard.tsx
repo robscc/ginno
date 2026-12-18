@@ -15,7 +15,7 @@
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { DelegatedMode, DelegatedSnapshot } from "@/lib/api/delegatedChat";
-import { exactDraftAction, type DelegatedSessionState } from "./sessionState";
+import { displayPeer, draftRecipient, exactDraftAction, type DelegatedSessionState } from "./sessionState";
 import { modeLabelKey } from "./createDraft";
 import { ModeBoundary } from "./CreateForm";
 import { styles } from "./formStyles";
@@ -34,6 +34,9 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
 }) {
   const t = useTranslations("delegatedChat");
   const draft = snapshot.draft!;
+  const recipient = draftRecipient(snapshot);
+  const peer = recipient ? (snapshot.contacts ? t("oneRecipient", { peer: displayPeer(snapshot, recipient) }) : recipient.peer_label)
+    : t("unknownRecipient");
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.text);
   const [saving, setSaving] = useState(false);
@@ -49,7 +52,7 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
     setSaving(true);
     setFailed(false);
     try {
-      const next = await client.act(snapshot, { action: "edit", draft_id: draft.id, text });
+      const next = await client.act(snapshot, { action: "edit", ...(snapshot.contacts ? { recipient_ref: recipient?.binding_ref } : {}), draft_id: draft.id, text });
       if (!next) setFailed(true);
       else setEditing(false);
     } finally {
@@ -59,15 +62,15 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
 
   return <section id={`delegated-prepare-${snapshot.id}`} tabIndex={-1} data-testid="delegated-prepare-card"
     className="grid gap-2 rounded-xl border border-violet/40 bg-card p-3"
-    aria-label={t("prepare.title", { peer: snapshot.peer_label })}>
+    aria-label={t("prepare.title", { peer })}>
     <header className="flex flex-wrap items-center justify-between gap-1">
-      <h3 className="text-sm font-semibold text-txt">{t("prepare.title", { peer: snapshot.peer_label })}</h3>
+      <h3 className="text-sm font-semibold text-txt">{t("prepare.title", { peer })}</h3>
       <button type="button" className="text-xs text-violet hover:underline" onClick={() => onOpen({ id: snapshot.id })}>
         {t("prepare.openPanel")}
       </button>
     </header>
     <dl className="grid gap-2">
-      <Item label={t("prepare.who")}>{snapshot.peer_label}<span className="text-xs text-muted"> · {snapshot.account_label}</span></Item>
+      <Item label={t("prepare.who")}>{peer}<span className="text-xs text-muted"> · {recipient?.account_label ?? "—"}</span></Item>
       <Item label={t("prepare.goal")}>{snapshot.goal}</Item>
       <Item label={t("prepare.scope")}>{snapshot.scope || t("prepare.scopeEmpty")}</Item>
       <Item label={t("prepare.firstMessage")}>

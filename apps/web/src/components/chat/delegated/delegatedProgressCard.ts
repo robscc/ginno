@@ -1,6 +1,6 @@
 import type { DelegatedProgressStep, DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import { delegatedDecisionView } from "./observeModel";
-import { delegatedEnded } from "./sessionState";
+import { delegatedEnded, pendingDeliveries } from "./sessionState";
 
 // Pure projections for the progress card shown in the OWNING session's chat flow
 // (feat/delegated-progress-card). Nothing here touches React or the backend, so
@@ -35,7 +35,7 @@ export function delegatedCardLatestReply(snapshot: DelegatedSnapshot): string | 
 
 /** Anomaly: a delivery to verify, a broken or unknown mandate, or a deadline that passed. */
 export function delegatedCardError(snapshot: DelegatedSnapshot) {
-  return Boolean(snapshot.pending_delivery) || snapshot.phase === "unknown" || snapshot.phase === "error"
+  return Boolean(pendingDeliveries(snapshot).length) || snapshot.phase === "unknown" || snapshot.phase === "error"
     || snapshot.phase === "expired";
 }
 
@@ -64,7 +64,7 @@ export function delegatedCardAlertKey(snapshot: DelegatedSnapshot): string | nul
   const alert = delegatedCardAlert(snapshot);
   if (!alert) return null;
   if (alert === "error") {
-    if (snapshot.pending_delivery) return "error_delivery";
+    if (pendingDeliveries(snapshot).length) return "error_delivery";
     return snapshot.phase === "expired" ? "error_expired" : snapshot.phase === "unknown" ? "error_unknown" : "error_phase";
   }
   return alert;

@@ -1046,7 +1046,7 @@ export function ChatStream({
         <>
       {session.type === "subagent" && <SubagentTopBar session={session} />}
       {session.type !== "subagent" && onOpenSessionWork && (
-        <SessionProgress key={session.id} session={session} onOpen={onOpenSessionWork} />
+        <SessionProgress key={`progress-${session.id}`} session={session} onOpen={onOpenSessionWork} />
       )}
       {/* V2 P1-2 「沉淀为…」: turn this session into a reusable skill / KB card
           / workflow. Kept out of the subagent and delegation (read-only) views
@@ -1230,7 +1230,7 @@ export function ChatStream({
       )}
 
       {localRoot && <ComputerAccess key={`computer-${session.id}`} sid={session.id} running={running} parked={parked} />}
-      {localRoot && <BrowserAccess key={session.id} sid={session.id} running={running} parked={parked} hasDraft={!!input.trim()}
+      {localRoot && <BrowserAccess key={`browser-${session.id}`} sid={session.id} running={running} parked={parked} hasDraft={!!input.trim()}
         draft={text => {
           setInput(current => current.trim() ? current : text);
           requestAnimationFrame(() => textareaRef.current?.focus());

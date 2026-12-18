@@ -21,7 +21,7 @@ async def handle_turn_stopped(ctx: StreamTurnCtx) -> None:
     # card, no last_error, no completion side effects (memory/title/
     # citations live under the normal-completion branch below).
     await eng._heal_interrupted_turn(
-        ctx.graph, ctx.config, "".join(ctx.seg_text)
+        ctx.graph, ctx.config, "".join(ctx.seg_text), input_state=ctx.input_state,
     )
     eng._log.info(
         "turn_stopped session=%s turn=%s seg_len=%d",

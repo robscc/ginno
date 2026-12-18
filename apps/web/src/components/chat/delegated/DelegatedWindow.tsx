@@ -1,5 +1,6 @@
 "use client";
 
+import { delegationPeer } from "./sessionState";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { openSessionSocket } from "@/lib/api/chat";
@@ -53,7 +54,7 @@ function ListeningWindow({ address }: { address: DelegatedAddress }) {
   const current = surface.state.mandates.find((entry) => entry.id === address.mandate_id);
   const t = useTranslations("delegatedChat");
   useEffect(() => {
-    document.title = `${current ? t("windowTitle", { peer: current.peer_label }) : t("mandates")} · GinnoWork`;
+    document.title = `${current ? t("windowTitle", { peer: delegationPeer(current) }) : t("mandates")} · GinnoWork`;
   }, [current, t]);
   return <DelegatedPanel surface={surface} ownerTitle={title} detached
     onQuote={(source) => returnToOwner({ address: source, action: "quote" })} />;
