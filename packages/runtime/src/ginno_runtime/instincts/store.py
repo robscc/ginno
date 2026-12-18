@@ -29,7 +29,7 @@ from typing import Any
 import yaml
 
 from .. import paths
-from .types import Instinct
+from .types import Instinct, meets_confidence
 
 _STATUS_DIRS = ("active", "pending", "pruned", "evolved", "conflict")
 
@@ -208,11 +208,18 @@ def list_instincts(
                 continue
             if domain and inst.domain != domain:
                 continue
-            if min_confidence is not None and inst.confidence < min_confidence:
+            if not meets_confidence(inst, min_confidence):
                 continue
             out.append(inst)
-    out.sort(key=lambda i: (-i.confidence, i.id))
+    out.sort(key=lambda i: (-_sort_confidence(i), i.id))
     return out
+
+
+def _sort_confidence(inst: Instinct) -> float:
+    """列表排序分数：无分数的人工规则排最前（人的明确要求，不参与分数排序）。"""
+    if inst.confidence is not None:
+        return inst.confidence
+    return 1.0 if inst.source == "manual" else 0.0
 
 
 def iter_agent_ids_with_instincts() -> list[str]:

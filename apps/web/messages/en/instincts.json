@@ -37,20 +37,19 @@
     "loadFail": "Load failed (sidecar down?)",
     "empty": "Nothing yet — 3 denials of the same pattern or 3 user corrections auto-generate a pending rule",
     "edit": "Edit",
-    "delete": "Move to Pruned",
+    "delete": "Disable",
     "filter": {
-      "all": "All statuses",
+      "all": "All statuses (incl. disabled)",
       "pending": "Pending",
       "active": "Active",
-      "pruned": "Pruned",
-      "label": "Rule status",
-      "current": "Current rules"
+      "pruned": "Disabled",
+      "label": "Rule status"
     },
     "status": {
       "pending": "Pending",
       "active": "Active",
       "evolved": "Evolved",
-      "pruned": "Pruned",
+      "pruned": "Disabled",
       "conflict": "Conflict"
     },
     "scope": {
@@ -63,7 +62,9 @@
       "confidence": "Conf.",
       "status": "Status",
       "project": "Project",
-      "observed": "observed"
+      "observed": "observed",
+      "scope": "Scope",
+      "scopeLabel": "Scope"
     },
     "obs": {
       "title": "Observations (read-only, sanitized)",
@@ -80,7 +81,8 @@
       "triggerPh": "e.g. when asked to clean cache dirs or run delete-like commands",
       "behaviorPh": "e.g. list files to delete and confirm first; never rm directly",
       "cancel": "Cancel",
-      "save": "Save"
+      "save": "Save",
+      "noScore": "Hand-written rules carry no confidence score: once active they are injected, and are never auto-decayed or pruned."
     },
     "adopt": "Adopt",
     "conflict": {
@@ -109,7 +111,7 @@
     "analyzeError": "Analysis failed. {error}",
     "deletePermanently": "Delete permanently",
     "confirmDelete": "Permanently delete the rule “{trigger}”? This cannot be undone.",
-    "pruned": "Rule moved to Pruned.",
+    "pruned": "Rule disabled: no longer injected. Restore it any time from the list.",
     "deleted": "Rule deleted.",
     "deleteFailed": "Could not delete the rule. Try again.",
     "ownerLabel": "Managing: {id}",
@@ -121,7 +123,11 @@
     "pick": {
       "title": "Choose an agent",
       "description": "Instincts are isolated per agent: a rule belongs only to the agent that learned it. Choose which agent to manage.",
-      "empty": "No agents yet — create one in Settings first."
+      "empty": "No agents yet — create one in Settings first.",
+      "teamTitle": "Choose a team member",
+      "teamDescription": "Teams have no shared instincts: a rule belongs to one member. Choose whose personal instincts to manage.",
+      "teamEmpty": "The team has no members yet — add a member first.",
+      "teamGroup": "Team: {name}"
     },
     "panel": {
       "policyTitle": "Instinct policy",
@@ -184,6 +190,9 @@
       "rejected": "Rejected: \"{s}\" will not be enabled.",
       "fail": "Review failed",
       "loadFail": "Failed to load skill drafts."
-    }
+    },
+    "manualTag": "Manual",
+    "restore": "Restore",
+    "restored": "Rule restored and active again."
   }
 }

@@ -28,13 +28,19 @@ def _relevance(trigger: str, behavior: str, query: str) -> float:
     return min(1.0, overlap / max(4, len(q) // 2))
 
 
+def _rank_confidence(inst) -> float:
+    """排序用分数：无分数的规则按 0.5 参与相关性排序（只影响先后，不影响是否注入）。"""
+    return inst.confidence if inst.confidence is not None else 0.5
+
+
 def select_for_injection(
     query: str, project_slug: str = "", agent_id: str = "", session_id: str = ""
 ) -> list:
     """按当前配置选出会被注入的条目（build_instinct_context 同口径）。
 
     只从**本人 active** 规则中过滤：项目（project 条目仅同项目触发，global
-    条目不分项目）、置信度门槛、条数上限。身份不明 / 团队实例 / 记忆关闭 /
+    条目不分项目）、置信度门槛（只管有分数的规则；人手写且无分数的规则是
+    明确要求，不拦，见 types.meets_confidence）、条数上限。身份不明 / 团队实例 / 记忆关闭 /
     policy.apply=false → 空列表（零注入，绝不回退到别人的库）。
     """
     cfg = load_instincts_config()
@@ -55,7 +61,7 @@ def select_for_injection(
     if not cands:
         return []
     scored = sorted(
-        ((i.confidence * (0.5 + 0.5 * _relevance(i.trigger, i.behavior, query)), i) for i in cands),
+        ((_rank_confidence(i) * (0.5 + 0.5 * _relevance(i.trigger, i.behavior, query)), i) for i in cands),
         key=lambda t: -t[0],
     )[: cfg.inject_max_n]
     return [i for _s, i in scored]
@@ -89,9 +95,13 @@ def build_instinct_context(
         used: list[str] = []
         budget = cfg.inject_token_budget
         for i in selected:
-            text = f"- [{i.confidence:.1f}] {i.trigger}：{i.behavior}"
-            if i.confidence < 0.6:
-                text += "（低置信，用户当前指令优先）"
+            if i.confidence is None:
+                # 显式人工规则没有分数：不往提示词里编一个。
+                text = f"- {i.trigger}：{i.behavior}"
+            else:
+                text = f"- [{i.confidence:.1f}] {i.trigger}：{i.behavior}"
+                if i.confidence < 0.6:
+                    text += "（低置信，用户当前指令优先）"
             # 注入防御：机器生成正文命中 wrapper 伪造模式 → 拒注该条。
             body = i.trigger + i.behavior
             if any(p.search(body) for p in _INJECTION_PATTERNS):
@@ -107,7 +117,7 @@ def build_instinct_context(
         from .capture import record_injection
 
         record_injection(scope.agent_id, session_id, turn_id, used)
-        head = "历史会话沉淀的行为规则（按置信度排序；与用户当前指令冲突时以用户为准）："
+        head = "历史会话沉淀的行为规则（有分数的按置信度排序，无分数的是用户手写要求；与用户当前指令冲突时以用户为准）："
         return "\n".join([head] + lines)
     except Exception:
         return None

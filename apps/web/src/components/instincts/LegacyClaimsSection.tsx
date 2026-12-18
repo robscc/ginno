@@ -188,7 +188,7 @@ export function LegacyClaimsSection({
                       </span>
                     )}
                     <span>{r.scope === "global" ? t("scope.global") : r.project_slug}</span>
-                    <span>{t("field.confidence")} {r.confidence.toFixed(1)}</span>
+                    <span>{t("field.confidence")} {r.confidence == null ? "—" : r.confidence.toFixed(1)}</span>
                     <span>{t("legacy.evidenceCount", { n: r.evidence_count })}</span>
                     {r.parseable === false && <span className="text-red">{t("legacy.unparseable")}</span>}
                     {r.parseable && !ok && r.trust !== "trusted" && r.claim?.state === "pending" && (
