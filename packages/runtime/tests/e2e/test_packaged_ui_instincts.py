@@ -311,3 +311,178 @@ def test_instinct_prune_delete_and_retry_failed_analysis(tmp_path, monkeypatch):
             browser.close()
     finally:
         harness._stop(proc, log)
+
+
+# ── P12-07 旧库待认领 / P12-06 技能草稿 / 切换竞速（2026-12-19）────────────
+
+LEGACY_TRIGGER = "LEGACY RULE when cleaning the build dir"
+LEGACY_BEHAVIOR = "LEGACY RULE list files first, never rm -rf"
+DEV_ONLY_TRIGGER = "DEV ONLY TRIGGER summarize before deciding"
+
+
+def _seed_legacy_store(home: Path) -> None:
+    """升级前的全局库形态：规则在 instincts/global/<status>/，没有所有者。"""
+    d = home / "instincts" / "global" / "active"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "old.yaml").write_text(
+        f"id: old\ntrigger: {LEGACY_TRIGGER}\nbehavior: {LEGACY_BEHAVIOR}\n"
+        "confidence: 0.9\nstatus: active\nscope: global\nsource: manual\n",
+        encoding="utf-8",
+    )
+    (home / "instincts" / "observations.jsonl").write_text(
+        '{"type":"user_correction","after":"do not do that","session":"s-old"}\n', encoding="utf-8",
+    )
+
+
+def _seed_evolved_draft(home: Path, agent: str = "dev", name: str = "instincts-workflow-p1") -> None:
+    """一份已 evolve 出来的技能草稿（未审核）。"""
+    d = home / "agents" / agent / "instincts" / "drafts" / "skills" / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(
+        "---\n"
+        f"name: {name}\n"
+        "description: draft from three high-confidence rules\n"
+        "trigger: user-invocable\n"
+        "---\n\n# draft\n\nDRAFT BODY: list files before deleting.\n",
+        encoding="utf-8",
+    )
+
+
+def test_packaged_ui_instincts_legacy_claim_draft_review_and_switch_race(tmp_path, monkeypatch):
+    """P12-07 / P12-06 / 切换竞速，真浏览器 + 真 sidecar：
+
+    1. 启动只盘点停用、不搬旧库；页面「旧库待认领」区可见且与生效区分开；
+    2. 认领 → 只进目标人 pending（零注入）→ 审核采纳后才生效；别人认领 409；
+    3. 技能草稿审核前不可用，通过后仅本人专属；
+    4. 切换管理对象时迟到的列表回包不串人（dev 的规则不会出现在 research 页）。
+    """
+    import test_packaged_ui_tasks_overview as harness
+    from playwright.sync_api import expect, sync_playwright
+
+    harness._require_runtime()
+    home = tmp_path
+    (home / "settings.json").write_text(json.dumps(_settings()))
+    _seed_legacy_store(home)
+    legacy_file = home / "instincts" / "global" / "active" / "old.yaml"
+    _seed_evolved_draft(home)
+    port = harness._free_port()
+    proc, log = harness._spawn(tmp_path, port)
+    try:
+        harness._wait_health(port)
+        harness._api(port, "POST", "/api/agents/dev/instincts", {
+            "id": "dev-only", "trigger": DEV_ONLY_TRIGGER, "behavior": "Only dev does this",
+            "scope": "global", "status": "active",
+        })
+        # 1) 启动维护：只写台账，旧库文件原位不动，盘点计数不丢
+        assert legacy_file.exists(), "startup must not move the legacy store"
+        led = json.loads((home / "instincts" / "legacy-quarantine" / "ledger.json").read_text())
+        assert led["state"] == "disabled"
+        state = harness._api(port, "GET", "/api/agents/dev/instincts/observer-state")
+        assert state["legacy"]["rules"] == 1 and state["legacy"]["pending"] == 1, state["legacy"]
+
+        with sync_playwright() as pw:
+            browser, page = harness._new_page(pw)
+            page.goto(f"http://127.0.0.1:{port}/instincts?agent_id=dev")
+            section = page.get_by_test_id("instincts-legacy")
+            expect(section).to_be_visible()
+            expect(section.get_by_test_id("instincts-legacy-note")).to_contain_text("not injected")
+            row = page.get_by_test_id("instincts-legacy-row")
+            expect(row).to_have_count(1)
+            assert row.get_attribute("data-trust") == "unknown"
+            # 待认领区与生效区分开：旧规则不在规则卡片里（零注入）
+            expect(page.get_by_text(LEGACY_TRIGGER, exact=False)).to_have_count(1)
+            assert [r["id"] for r in harness._api(port, "GET", "/api/agents/dev/instincts")] == ["dev-only"]
+
+            # 2) 认领：勾选 → 目标默认当前对象 → 确认
+            claim_btn = page.get_by_test_id("instincts-legacy-claim")
+            assert claim_btn.is_disabled(), "nothing selected → claim disabled"
+            row.get_by_role("checkbox").check()
+            expect(page.get_by_test_id("instincts-legacy-target")).to_have_value("dev")
+            claim_btn.click()
+            dialog = page.get_by_role("dialog")
+            expect(dialog.get_by_text('Claim the 1 selected legacy rules for "dev"', exact=False)).to_be_visible()
+            dialog.get_by_role("button", name="Claim", exact=True).click()
+            expect(page.get_by_text("Claimed: 1 new", exact=False)).to_be_visible()
+            # 待认领 0、已认领 1；规则出现在 dev 的 Pending（仍未注入）
+            expect(page.get_by_test_id("instincts-legacy-pending").locator("[data-testid='instincts-legacy-row']")).to_have_count(0)
+            expect(page.get_by_test_id("instincts-legacy-claimed")).to_contain_text("dev")
+            dev_rules = harness._api(port, "GET", "/api/agents/dev/instincts")
+            claimed = next(r for r in dev_rules if r["id"] == "old")
+            assert claimed["status"] == "pending" and claimed["agent_id"] == "dev"
+            assert claimed["evidence_refs"] == [] and claimed["scope"] == "global"
+            # 别人再认领同一条 → 409；research 库不变
+            import urllib.error
+            import urllib.request
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/agents/research/instincts/legacy/claim",
+                data=json.dumps({"refs": ["global/active/old.yaml"]}).encode(),
+                method="POST", headers={"Content-Type": "application/json"},
+            )
+            try:
+                urllib.request.urlopen(req, timeout=10)
+                raise AssertionError("claiming an already-claimed rule must be 409")
+            except urllib.error.HTTPError as e:
+                payload = json.loads(e.read())
+                detail = payload.get("detail", payload)
+                assert e.code == 409 and detail["code"] == "LEGACY_ALREADY_CLAIMED", (e.code, payload)
+            assert harness._api(port, "GET", "/api/agents/research/instincts") == []
+            # 审核（采纳）后才生效
+            card = page.locator("div.rounded-lg").filter(has_text=LEGACY_TRIGGER).last
+            expect(card).to_contain_text("Pending")
+            card.get_by_role("button", name="Adopt").click()
+            expect(page.locator("div.rounded-lg").filter(has_text=LEGACY_TRIGGER).last).to_contain_text("Active")
+            assert legacy_file.exists(), "claim never touches the legacy file"
+
+            # 3) 技能草稿：审核前不可用 → 通过 → 仅本人专属
+            drafts = page.get_by_test_id("instincts-skill-drafts")
+            expect(drafts).to_be_visible()
+            draft = page.get_by_test_id("instincts-skill-draft")
+            assert draft.get_attribute("data-state") == "draft"
+            expect(draft).to_contain_text("Draft")
+            assert not (home / "agents" / "dev" / "skills" / "instincts-workflow-p1").exists()
+            draft.get_by_test_id("instincts-skill-approve").click()
+            dialog = page.get_by_role("dialog")
+            expect(dialog.get_by_text("private skill", exact=False)).to_be_visible()
+            dialog.get_by_role("button", name="Approve", exact=True).click()
+            expect(page.get_by_text("Approved:", exact=False)).to_be_visible()
+            installed = home / "agents" / "dev" / "skills" / "instincts-workflow-p1" / "SKILL.md"
+            assert installed.exists(), "approved draft must install to agents/<id>/skills"
+            assert not (home / "skills" / "instincts-workflow-p1").exists(), "global skill library untouched"
+            assert not (home / "agents" / "research" / "skills").exists(), "other agent gets nothing"
+            assert page.get_by_test_id("instincts-skill-draft").get_attribute("data-state") == "approved"
+
+            # 4) 切换竞速：dev 的规则列表回包被扣住，期间切到 research 再放开 →
+            #    research 页不得出现 dev 的规则
+            import re
+            import threading
+
+            release = threading.Event()
+
+            def _hold(route):
+                release.wait(8)  # 扣住 dev 的规则列表回包，直到测试放行
+                route.continue_()
+
+            page.route(re.compile(r".*/api/agents/dev/instincts(\?.*)?$"), _hold)
+            page.get_by_test_id("instincts-switch-agent").click()
+            page.get_by_test_id("instincts-pick-research").click()
+            page.wait_for_url("**/instincts?agent_id=research", timeout=5000)
+            expect(page.get_by_test_id("instincts-owner")).to_contain_text("research")
+            page.get_by_test_id("instincts-switch-agent").click()
+            page.get_by_test_id("instincts-pick-dev").click()   # dev 的列表请求被扣住
+            page.wait_for_url("**/instincts?agent_id=dev", timeout=5000)
+            page.get_by_test_id("instincts-switch-agent").click()
+            page.get_by_test_id("instincts-pick-research").click()
+            page.wait_for_url("**/instincts?agent_id=research", timeout=5000)
+            release.set()                                        # 放开 dev 的迟到回包
+            page.wait_for_timeout(1500)
+            expect(page.get_by_test_id("instincts-owner")).to_contain_text("research")
+            body = page.inner_text("body")
+            assert DEV_ONLY_TRIGGER not in body, f"late dev response leaked into research page: {body[:600]}"
+            # research 页上没有任何规则卡片（旧库区是 section，不计入卡片选择器）
+            expect(page.locator("div.rounded-lg").filter(has_text=LEGACY_TRIGGER)).to_have_count(0)
+            expect(page.locator("div.rounded-lg").filter(has_text=DEV_ONLY_TRIGGER)).to_have_count(0)
+            assert harness._api(port, "GET", "/api/agents/research/instincts") == []
+            browser.close()
+    finally:
+        harness._stop(proc, log)

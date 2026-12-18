@@ -30,6 +30,7 @@ export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
     setPolicy(null);
     setState("loading");
     setMsg("");
+    setSaving(false); // 上一个对象在途的保存不再属于本界面
     api
       .getInstinctPolicy(agentId)
       .then((p) => {

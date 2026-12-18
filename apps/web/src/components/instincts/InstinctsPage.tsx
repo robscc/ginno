@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Download, Plus, RefreshCw, Sparkles, Trash2, Upload, Zap } from "lucide-react";
 import {
@@ -25,7 +25,10 @@ import {
   type ObserverState,
 } from "@/lib/runtime";
 import { pushNotice } from "@/lib/notice";
+import { OwnerGuard } from "@/lib/ownerGuard";
 import { ConfirmModal } from "../ConfirmModal";
+import { LegacyClaimsSection } from "./LegacyClaimsSection";
+import { SkillDraftsSection } from "./SkillDraftsSection";
 
 /**
  * 本能管理页 P0（docs/instincts-design.md §11 子集）：条目列表（状态过滤）
@@ -77,16 +80,32 @@ export function InstinctsPage({
   // P12：导入先预览（不落盘），确认后只写入当前管理对象。
   const [pendingImport, setPendingImport] = useState<{ dump: { instincts: Instinct[] }; preview: ImportResult } | null>(null);
 
+  // P12：管理对象作用域守卫——切换角色后，旧对象迟到的回包一律丢弃，
+  // 否则 A 的规则列表/观察流会写进 B 的页面（串人）。
+  const guard = useRef(new OwnerGuard()).current;
+  if (guard.current !== agentId) guard.bind(agentId);
+
   const reload = useCallback(async () => {
+    const live = guard.scope();
     try {
-      setItems(await listInstincts(agentId));
-      setObs(await listObservations(agentId, 30));
-      setConflicts(await listConflicts(agentId).catch(() => []));
-      setClusters(await listEvolveClusters(agentId).catch(() => []));
-      setObsv(await getObserverState(agentId).catch(() => null));
+      const [items, obs, conflicts, clusters, obsv] = await Promise.all([
+        listInstincts(agentId),
+        listObservations(agentId, 30),
+        listConflicts(agentId).catch(() => [] as ConflictPair[]),
+        listEvolveClusters(agentId).catch(() => [] as EvolveCluster[]),
+        getObserverState(agentId).catch(() => null),
+      ]);
+      if (!live()) return; // 等待期间切走了：不把旧对象的数据写进新对象的页面
+      setItems(items);
+      setObs(obs);
+      setConflicts(conflicts);
+      setClusters(clusters);
+      setObsv(obsv);
     } catch {
-      setMsg(t("loadFail"));
+      if (live()) setMsg(t("loadFail"));
     }
+    // guard 是 useRef 持有的稳定实例，不需要进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t, agentId]);
 
   const describeAnalysisError = (error: string) => error === "'list' object has no attribute 'find'"
@@ -117,19 +136,32 @@ export function InstinctsPage({
   };
 
   useEffect(() => {
+    // 换人先清空旧对象的展示，避免新回包到达前短暂显示别人的条目
+    setItems([]);
+    setObs([]);
+    setConflicts([]);
+    setClusters([]);
+    setObsv(null);
+    setEditing(null);
+    setPendingImport(null);
+    setMsg("");
     void reload();
+    return () => guard.bind("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reload]);
 
   async function runImport() {
     const job = pendingImport;
     setPendingImport(null);
     if (!job) return;
+    const live = guard.scope();
     try {
       const r = await importInstincts(agentId, job.dump, false);
+      if (!live()) return;
       setMsg(t("importDone", { a: r.added ?? 0, u: r.updated ?? 0, s: r.skipped ?? 0 }));
       void reload();
     } catch {
-      setMsg(t("importFail"));
+      if (live()) setMsg(t("importFail"));
     }
   }
 
@@ -260,16 +292,11 @@ export function InstinctsPage({
       </header>
       {msg && <div role="status" className="mb-3 text-xs text-muted">{msg}</div>}
 
-      {/* P12：旧全局库已冻结隔离——待审、零注入，不自动分给任何人。 */}
-      {obsv?.legacy && (obsv.legacy.rules ?? 0) > 0 && (
-        <div
-          role="note"
-          data-testid="instincts-legacy-note"
-          className="mb-3 rounded-lg border border-line bg-card2 px-3 py-2 text-xs text-muted"
-        >
-          {t("legacyNotice", { n: obsv.legacy.rules ?? 0 })}
-        </div>
-      )}
+      {/* P12-07：旧库待认领区（与下方生效区分开）——按条预览、指定唯一目标、
+          认领后进入目标人的 pending，审核采纳后才注入。 */}
+      <LegacyClaimsSection agentId={agentId} onChanged={() => void reload()} />
+      {/* P12-06：演化技能草稿——审核前不可激活，通过后仅本人专属。 */}
+      <SkillDraftsSection agentId={agentId} />
 
       {/* P1 冲突区（2026-11-12）：同 trigger 高重叠且行为肯/否对立的对，
           用户裁决（保 A / 保 B）或先冻结；冻结态条目不注入。 */}
@@ -329,7 +356,7 @@ export function InstinctsPage({
                   onClick={async () => {
                     try {
                       const r = await runEvolve(agentId, cl);
-                      setMsg(r.ok ? t("evolve.done", { skill: r.skill ?? "" }) : t("evolve.fail"));
+                      setMsg(r.ok ? t("evolve.done", { skill: r.skill ?? r.name ?? "" }) : t("evolve.fail"));
                       void reload();
                     } catch { setMsg(t("evolve.fail")); }
                   }}

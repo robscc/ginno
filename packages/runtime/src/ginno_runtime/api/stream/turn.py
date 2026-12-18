@@ -287,6 +287,8 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
         restrict_tools=session.get("restrict_tools") or [],
         skill_dirs=session.get("skill_dirs") or [],
         memory_mode=session.get("memory_mode", "native"),
+        # P12-06：专属技能层按固定在会话上的智能体寻址（不信工具入参自报）。
+        agent_id=str(session.get("agent_id") or "") or None,
     )
     router, tool_selector = build_middlewares(session.get("session_id", ""))
     graph = build_graph(
@@ -337,7 +339,8 @@ def _bound_workflow_view(session: dict) -> dict | None:
 
 def _slash_sticky(skill_name: str | None, project_slug: str,
                   skill_dirs: list[str] | None = None,
-                  context: dict | None = None) -> list[str]:
+                  context: dict | None = None,
+                  agent_id: str | None = None) -> list[str]:
     """[skill_name] when a slash-invoked skill declares `sticky: true`, else [].
 
     The sticky_skills channel has an append-only reducer, so this never
@@ -349,7 +352,8 @@ def _slash_sticky(skill_name: str | None, project_slug: str,
 
         sk = SkillLoader(project_slug=project_slug,
                          extra_dirs=tuple(skill_dirs or []),
-                         access_roots=session_access_roots(context or {})).get(skill_name)
+                         access_roots=session_access_roots(context or {}),
+                         agent_id=str(agent_id or "")).get(skill_name)
         return [skill_name] if sk and sk.sticky else []
     except Exception:  # noqa: BLE001 — activation bookkeeping must never block a turn
         return []
@@ -927,7 +931,8 @@ async def _run_stream(
         # reducer: [] is a no-op, and prior entries from earlier turns are
         # never cleared. use_skill activations append from the tools node.
         "sticky_skills": _slash_sticky(skill_name, session["project_slug"],
-                                       session.get("skill_dirs"), session),
+                                       session.get("skill_dirs"), session,
+                                       str(effective_agent or "") or None),
         "pending_tool_calls": [],
         CODE_MODE_TURN_KEY: selected_mode,
         # Only the accepted interactive invoke carries a snapshot. Every new

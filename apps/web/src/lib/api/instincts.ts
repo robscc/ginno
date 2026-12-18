@@ -92,8 +92,105 @@ export interface ObserverState {
   min_observations: number;
   correction_min_observations: number;
   analyze_gap_min: number;
-  /** 旧全局库盘点（P12 冻结隔离，待审，零注入）。 */
-  legacy?: { rules?: number; observations?: number; frozen?: boolean; present?: boolean } | null;
+  /** 旧全局库盘点（P12-07：原位 + 已隔离都计数，待认领、零注入）。 */
+  legacy?: LegacyInventory | null;
+}
+
+export interface LegacyInventory {
+  version?: number;
+  rules?: number;
+  /** 尚未认领（待认领区）。 */
+  pending?: number;
+  /** 已认领（已进入某个智能体的库，不再属于待认领区）。 */
+  claimed?: number;
+  observations?: number;
+  /** 旧库已被显式改名进 legacy-quarantine。 */
+  frozen?: boolean;
+  /** 启动维护已逻辑停用（写台账，未移动数据）。 */
+  disabled?: boolean;
+  in_place?: boolean;
+  present?: boolean;
+}
+
+export type LegacyTrust = "trusted" | "mixed" | "unknown";
+
+/** 一条旧库规则的按条预览。 */
+export interface LegacyRule {
+  /** 稳定引用（相对旧库根的路径），认领时原样回传。 */
+  ref: string;
+  location: "in-place" | "quarantined";
+  parseable: boolean;
+  id: string;
+  trigger: string;
+  behavior: string;
+  confidence: number;
+  domain: string;
+  scope: string;
+  project_slug: string;
+  source: string;
+  legacy_status: string;
+  evidence_count: number;
+  /** trusted = 全部证据指向 suggested_agent_id（只能认领给它）；mixed/unknown 由人指定。 */
+  trust: LegacyTrust;
+  suggested_agent_id: string;
+  attribution: string;
+  claim: { agent_id: string; instinct_id: string; state: "pending" | "done"; at: string } | null;
+}
+
+export interface LegacyOverview {
+  agent_id: string;
+  inventory: LegacyInventory;
+  rules: LegacyRule[];
+}
+
+/** 旧库盘点 + 按条预览（不落盘）。`refs` 给定时只预览这些条目。 */
+export async function getLegacyRules(agentId: string, refs?: string[]): Promise<LegacyOverview> {
+  const qs = refs?.length ? `?refs=${encodeURIComponent(refs.join(","))}` : "";
+  return json(root(agentId, `/legacy${qs}`));
+}
+
+export interface LegacyClaimResult {
+  ok: boolean;
+  agent_id: string;
+  claimed: number;
+  already: number;
+  items: { ref: string; status: "claimed" | "already"; agent_id: string; instinct_id: string }[];
+}
+
+/** 把选中的旧条目认领给**唯一**目标 `targetAgentId`（落到 pending，仍不注入）。
+ *  预览态用 preview=true：只返回会认领哪些、不落盘。 */
+export async function claimLegacyRules(
+  targetAgentId: string,
+  refs: string[],
+): Promise<LegacyClaimResult> {
+  return jsonStrict(root(targetAgentId, "/legacy/claim"), {
+    method: "POST", headers: H, body: JSON.stringify({ refs }),
+  });
+}
+
+export interface SkillDraft {
+  agent_id: string;
+  name: string;
+  state: "draft" | "approved" | "rejected";
+  draft: boolean;
+  installed: boolean;
+  source_ids: string[];
+}
+
+/** 本人的演化技能草稿及审核状态（P12-06）。 */
+export async function listSkillDrafts(agentId: string): Promise<SkillDraft[]> {
+  return json(root(agentId, "/skills/drafts"));
+}
+
+/** 审核草稿：通过 = 安装为本人专属技能（agents/<id>/skills），驳回 = 不安装。 */
+export async function reviewSkillDraft(
+  agentId: string,
+  name: string,
+  approve: boolean,
+): Promise<{ ok: boolean; name: string; state: string; installed: boolean; path?: string }> {
+  return jsonStrict(root(agentId, `/skills/drafts/${encodeURIComponent(name)}/review`), {
+    method: "POST", headers: H, body: JSON.stringify({ approve }),
+  });
 }
 
 export async function getObserverState(agentId: string): Promise<ObserverState> {
@@ -179,7 +276,7 @@ export async function listEvolveClusters(agentId: string): Promise<EvolveCluster
 export async function runEvolve(
   agentId: string,
   cluster: EvolveCluster,
-): Promise<{ ok: boolean; skill?: string; draft?: boolean }> {
+): Promise<{ ok: boolean; name?: string; skill?: string; draft?: boolean }> {
   return jsonStrict(root(agentId, "/evolve"), {
     method: "POST", headers: H,
     body: JSON.stringify({

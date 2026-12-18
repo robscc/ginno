@@ -114,7 +114,7 @@
     "deleteFailed": "Could not delete the rule. Try again.",
     "ownerLabel": "Managing: {id}",
     "switchAgent": "Switch agent",
-    "legacyNotice": "{n} rules learned before this upgrade have no reliable owner. They are quarantined for review and are not injected into any agent. Once you know the owner, use Import to write them here.",
+    "legacyNotice": "{n} rules learned before this upgrade have no reliable owner. They are disabled, waiting to be claimed, and not injected into any agent.",
     "importConfirmTitle": "Import into {id}",
     "importConfirm": "Preview (nothing written yet): {a} to add, {u} to update, {s} skipped. Written only to \"{id}\"; raw evidence is not carried over. Import?",
     "importConfirmOk": "Import",
@@ -136,6 +136,54 @@
       "loading": "Loading…",
       "retry": "Retry",
       "openPage": "Open full page"
+    },
+    "legacy": {
+      "title": "Legacy rules to claim",
+      "titleCount": "Legacy rules to claim ({n})",
+      "frozen": "Quarantined",
+      "inPlace": "Disabled (left in place)",
+      "notice": "{n} rules learned before this upgrade have no reliable owner. They are disabled and not injected into any agent ({o} legacy observations are never migrated). Confirm the owner per rule and claim it for one agent; claimed rules land in that agent's Pending list and only take effect after you review them.",
+      "target": "Claim for",
+      "claimSelected": "Claim {n} selected",
+      "selectRow": "Select this rule",
+      "trust": {
+        "trusted": "Evidence points to one agent",
+        "mixed": "Ownership unclear (evidence spans several agents or sessions are gone)",
+        "unknown": "No ownership evidence"
+      },
+      "suggested": "Can only be claimed for {id}",
+      "evidenceCount": "{n} evidence refs",
+      "unparseable": "Unparseable, cannot be claimed",
+      "claimInterrupted": "Previous claim was interrupted; retry",
+      "claimedTitle": "Already claimed ({n})",
+      "confirmTitle": "Claim into {id}",
+      "confirm": "Claim the {n} selected legacy rules for \"{id}\"? They are added to that agent's library as Pending (not injected); raw evidence is not carried over and the legacy files stay untouched.",
+      "confirmOk": "Claim",
+      "claimDone": "Claimed: {n} new, {a} already claimed. Review them in \"{id}\" → Pending.",
+      "claimFail": "Claim failed (already claimed by someone else, or the evidence points to another agent)",
+      "loadFail": "Failed to load the legacy inventory.",
+      "claimedLine": "{t} → {a} · {i}",
+      "colon": ": "
+    },
+    "drafts": {
+      "title": "Evolved skill drafts",
+      "state": {
+        "draft": "Draft",
+        "approved": "Approved",
+        "rejected": "Rejected"
+      },
+      "sources": "from {n} rules",
+      "privateBadge": "agent-private skill",
+      "approve": "Approve & enable",
+      "reject": "Reject",
+      "hint": "Drafts cannot be activated before review. Approval installs the skill for this agent only; global and project skill libraries are untouched.",
+      "confirmTitle": "Approve skill draft",
+      "confirm": "Install \"{s}\" as a private skill of \"{id}\"? Only this agent can see and use it; other agents and shared skill libraries are not affected.",
+      "confirmOk": "Approve",
+      "approved": "Approved: \"{s}\" is installed as an agent-private skill.",
+      "rejected": "Rejected: \"{s}\" will not be enabled.",
+      "fail": "Review failed",
+      "loadFail": "Failed to load skill drafts."
     }
   }
 }

@@ -116,3 +116,111 @@ def test_evolve_is_per_agent_and_writes_private_draft():
     assert all(store.get_instinct("dev", i).status == "active" for i in ("a", "b"))
     # 身份不明的所有者拒绝演化
     assert evolve_cluster("ghost", "project", "p1", "workflow")["ok"] is False
+
+
+# ── P12-06：草稿审核为本人专属技能 ─────────────────────────────────────────
+
+
+def _evolve_one(agent: str = "dev", tag: str = "") -> dict:
+    for i in (f"a{tag}", f"b{tag}", f"c{tag}"):
+        _mk(i, agent=agent)
+    return evolve_cluster(agent, "project", "p1", "workflow")
+
+
+def _loader(agent: str | None):
+    from ginno_runtime.skills.loader import SkillLoader
+
+    return SkillLoader(project_slug="p1", agent_id=agent or "")
+
+
+def test_draft_is_not_loadable_until_reviewed():
+    """审核前：草稿不在任何技能加载层上——本人、别人、无身份的加载器都看不到。"""
+    from ginno_runtime.instincts.evolve import list_skill_drafts, review_skill_draft
+    from ginno_runtime.skills.loader import load_all_skills
+
+    r = _evolve_one()
+    assert r["ok"] and r["skill"] == r["name"]
+    drafts = list_skill_drafts("dev")
+    assert [d["name"] for d in drafts] == [r["name"]]
+    assert drafts[0]["state"] == "draft" and drafts[0]["installed"] is False
+    assert drafts[0]["source_ids"] == ["a", "b", "c"]
+    for who in ("dev", "dev2", None):
+        assert _loader(who).get(r["name"]) is None, f"unreviewed draft must not load for {who}"
+    assert all(s.name != r["name"] for s in load_all_skills("p1"))  # 公共层也没有
+    assert list_skill_drafts("dev2") == []  # 草稿列表按人隔离
+
+
+def test_review_approve_installs_agent_private_skill_only():
+    from ginno_runtime import paths
+    from ginno_runtime.instincts.evolve import list_skill_drafts, review_skill_draft
+
+    r = _evolve_one()
+    out = review_skill_draft("dev", r["name"], True)
+    assert out["ok"] and out["state"] == "approved" and out["installed"] is True
+    # 落点 = skills 分支约定的 agents/<id>/skills/<name>/SKILL.md，不写公共库
+    target = Path(out["path"])
+    assert target == paths.agent_skills_dir("dev") / r["name"] / "SKILL.md"
+    assert target.exists() and "name:" in target.read_text()
+    assert not (paths.global_skills_dir() / r["name"]).exists()
+    assert not (paths.project_skills_dir("p1") / r["name"]).exists()
+    # 仅本人可见；别人和无身份的加载器都看不到
+    sk = _loader("dev").get(r["name"])
+    assert sk is not None and "when a" in sk.body
+    assert _loader("dev2").get(r["name"]) is None
+    assert _loader(None).get(r["name"]) is None
+    d = list_skill_drafts("dev")[0]
+    assert d["state"] == "approved" and d["installed"] is True
+    # 审核不改源规则：仍是 evolved（由 skill 承载），不回注入
+    assert store.list_instincts("dev", status="active") == []
+
+
+def test_review_reject_then_change_of_mind():
+    from ginno_runtime.instincts.evolve import list_skill_drafts, review_skill_draft
+    from ginno_runtime import paths
+
+    r = _evolve_one()
+    out = review_skill_draft("dev", r["name"], False)
+    assert out["ok"] and out["state"] == "rejected" and out["installed"] is False
+    assert not (paths.agent_skills_dir("dev") / r["name"]).exists()
+    assert _loader("dev").get(r["name"]) is None
+    assert list_skill_drafts("dev")[0]["state"] == "rejected"
+    # 改主意：驳回后可再通过
+    assert review_skill_draft("dev", r["name"], True)["ok"] is True
+    assert _loader("dev").get(r["name"]) is not None
+
+
+def test_review_rejects_bad_names_missing_drafts_and_foreign_owner():
+    from ginno_runtime.instincts.evolve import review_skill_draft
+
+    r = _evolve_one()
+    assert review_skill_draft("dev", "../escape", True)["ok"] is False
+    assert review_skill_draft("dev", "a/b", True)["ok"] is False
+    assert review_skill_draft("dev", "no-such-draft", True)["ok"] is False
+    assert review_skill_draft("dev2", r["name"], True)["ok"] is False  # 别人的草稿不可审
+    # 非法 owner 抛错，不落盘
+    with pytest.raises(store.InstinctOwnerError):
+        review_skill_draft("../x", r["name"], True)
+
+
+def test_skill_draft_api_round_trip():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from ginno_runtime.api import instincts as api_mod
+
+    r = _evolve_one()
+    app = FastAPI()
+    app.include_router(api_mod.agent_router)
+    c = TestClient(app)
+    base = "/api/agents/dev/instincts/skills/drafts"
+    assert [d["name"] for d in c.get(base).json()] == [r["name"]]
+    assert c.get("/api/agents/dev2/instincts/skills/drafts").json() == []
+    bad = c.post(f"{base}/{r['name']}/review", json={"approve": "yes"})
+    assert bad.status_code == 422  # approve 必须是严格布尔，不把字符串当同意
+    assert _loader("dev").get(r["name"]) is None
+    ok = c.post(f"{base}/{r['name']}/review", json={"approve": True})
+    assert ok.status_code == 200 and ok.json()["state"] == "approved"
+    assert c.post(f"/api/agents/dev2/instincts/skills/drafts/{r['name']}/review",
+                  json={"approve": True}).status_code == 404
+    assert c.post("/api/agents/ghost/instincts/skills/drafts/x/review",
+                  json={"approve": True}).status_code == 404
+    assert _loader("dev").get(r["name"]) is not None and _loader("dev2").get(r["name"]) is None

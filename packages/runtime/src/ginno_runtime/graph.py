@@ -168,6 +168,8 @@ def _skill_extra_allow(state: dict | None) -> list[str]:
         project_slug=slug,
         extra_dirs=tuple((state or {}).get("skill_dirs") or []),
         access_roots=session_access_roots(state or {}),
+        # P12-06：本人专属技能（审核通过的演化草稿）只在固定了所有者的会话里可见。
+        agent_id=str((state or {}).get("agent_id") or ""),
     )
     extra: list[str] = []
     seen: set[str] = set()
@@ -1063,6 +1065,7 @@ def build_all_tools(
     *,
     include_browser: bool = True,
     memory_mode: str = "native",
+    agent_id: str | None = None,
 ) -> list:
     """The union toolset shared by the main chat graph and the workflow engine.
 
@@ -1146,7 +1149,8 @@ def build_all_tools(
         )
         + build_skill_tools(project_slug, session_id, primary_path,
                             skill_dirs=skill_dirs,
-                            skill_access_roots=tuple([d["path"] for d in (context_dirs or []) if d.get("path") and not d.get("missing")] + ([workspace] if workspace else [])))
+                            skill_access_roots=tuple([d["path"] for d in (context_dirs or []) if d.get("path") and not d.get("missing")] + ([workspace] if workspace else [])),
+                            agent_id=agent_id)
         # Code Mode repl（code-mode-design.md，原型 opt-in env GINNO_CODE_MODE=1）：
         # 默认 [] 不影响生产；启用后 agent 可一步编排多工具、return-only。
         + build_code_mode_tools(

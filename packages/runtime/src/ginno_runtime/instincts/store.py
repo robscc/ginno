@@ -11,8 +11,10 @@
         quarantine/               解析不明的旧条目（只读展示）
 
 读取一律「所属根 + ID」精确寻址，不做跨目录兜底；跨人 ID 等同不存在。
-旧的全局库（``instincts/global``、``instincts/projects``、根 observations）
-由 ``legacy.py`` 冻结隔离，不再被任何读写路径触达。
+旧的全局库（``instincts/global``、``instincts/projects``、根 observations）由
+``legacy.py`` 盘点停用（启动默认不移动；显式确认才隔离），不再被任何读写路径触达；
+找回走管理页「待认领」按条预览 → 指定唯一目标。审核通过的技能草稿安装到
+``agents/<id>/skills/<name>/SKILL.md``（智能体专属技能层）。
 """
 
 from __future__ import annotations

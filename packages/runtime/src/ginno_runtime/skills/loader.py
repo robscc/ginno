@@ -6,7 +6,10 @@ Skill format (Claude-Code-inspired):
     ~/.ginno/skills/<name>/SKILL.md                  (global, user-installed)
     ~/.ginno/projects/<slug>/skills/<name>/SKILL.md  (project-scoped override)
 
-Precedence on name conflict: builtin < global < project < session (a user copy
+Per-agent private skills (``agents/<id>/skills``) are an opt-in tier: only
+loaders constructed with ``agent_id`` see them (see SkillLoader.agent_id).
+
+Precedence on name conflict: builtin < global < project < agent < session (a user copy
 overrides a built-in without breaking it; built-ins can't be deleted).
 A copy that omits `tools:`/`sticky:` inherits those bindings from the
 built-in it shadows, so an old copy can't orphan a lazy tool family.
@@ -210,11 +213,17 @@ class SkillLoader:
     project_slug: str | None = None
     extra_dirs: tuple[str, ...] = ()
     access_roots: tuple[str, ...] = ()
+    # 智能体专属技能层（agents/<id>/skills）：只有明确给出 agent_id 才扫描——
+    # 没有身份的调用方（设置页、工作流）看不到任何人的私有技能。
+    agent_id: str = ""
 
     def load(self, *, include_body: bool = True) -> list[Skill]:
         from ..tools.path_policy import _DenyPolicy
 
         skills = {s.name: s for s in load_all_skills(self.project_slug, include_body=include_body)}
+        if self.agent_id:
+            _scan_dir(paths.agent_skills_dir(self.agent_id), builtin=False, into=skills,
+                      include_body=include_body)
         builtins = {}
         _scan_dir(paths.builtin_skills_dir(), builtin=True, into=builtins, include_body=False)
         for raw in self.extra_dirs:

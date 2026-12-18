@@ -43,8 +43,12 @@ def build_skill_tools(
     primary_path: str | None = None,
     skill_dirs: list[str] | None = None,
     skill_access_roots: tuple[str, ...] = (),
+    agent_id: str | None = None,
 ) -> list:
+    """``agent_id``：会话绑定的智能体——决定能否看到/使用本人的专属技能
+    （agents/<id>/skills，P12-06 审核通过的演化草稿）。不给则该层不可见。"""
     slug = project_slug or ""
+    aid = str(agent_id or "")
 
     def _known_repo_roots() -> list[str]:
         """Project roots this session may install into.
@@ -112,7 +116,8 @@ def build_skill_tools(
         """
         skill = SkillLoader(project_slug=slug or None,
                             extra_dirs=tuple(skill_dirs or []),
-                            access_roots=skill_access_roots).get(name)
+                            access_roots=skill_access_roots,
+                            agent_id=aid).get(name)
         if not skill:
             return f"[error] unknown skill: {name}"
         # Session Tool Policy（2026-11-12 P0）：被禁 skill 明确报错（内置豁免）。
@@ -175,7 +180,8 @@ def build_skill_tools(
 
         # Session discovery is private to this tool closure, never installed.
         if skill_dirs:
-            for sk in SkillLoader(slug or None, tuple(skill_dirs), skill_access_roots).load(include_body=False):
+            for sk in SkillLoader(slug or None, tuple(skill_dirs), skill_access_roots,
+                                  agent_id=aid).load(include_body=False):
                 if sk.path and any(sk.path.is_relative_to(Path(d)) for d in skill_dirs):
                     seen.add(sk.name)
                     lines.append(f"- {sk.name} [session] {sk.description} ({sk.path.parent})")
@@ -186,6 +192,8 @@ def build_skill_tools(
         # Project-scoped next: on a name conflict it overrides the global one.
         if slug:
             _scan(paths.project_skills_dir(slug), "project")
+        if aid:
+            _scan(paths.agent_skills_dir(aid), "agent")
         _scan(paths.global_skills_dir(), "global")
         if not lines:
             return "No skills installed."

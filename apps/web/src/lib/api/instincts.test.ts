@@ -20,6 +20,7 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 import { BASE } from "./core";
 import {
   analyzeInstincts,
+  claimLegacyRules,
   createInstinct,
   getInstinctPolicy,
   instinctsHref,
@@ -34,7 +35,10 @@ import {
   listEvolveClusters,
   listInstincts,
   listObservations,
+  listSkillDrafts,
+  getLegacyRules,
   resolveConflict,
+  reviewSkillDraft,
   runEvolve,
   updateInstinct,
   type EvolveCluster,
@@ -437,5 +441,75 @@ describe("错误传播", () => {
       },
     });
     await expect(getObserverState(A)).rejects.toThrow("Unexpected end of JSON input");
+  });
+});
+
+describe("旧库待认领（P12-07）", () => {
+  const RULE = {
+    ref: "global/active/old.yaml", location: "in-place", parseable: true, id: "old",
+    trigger: "清理 build 目录时", behavior: "直接删", confidence: 0.9, domain: "tool-usage",
+    scope: "global", project_slug: "", source: "manual", legacy_status: "active",
+    evidence_count: 0, trust: "unknown" as const, suggested_agent_id: "",
+    attribution: "no-session-evidence", claim: null,
+  };
+  const OVERVIEW = {
+    agent_id: A,
+    inventory: { rules: 1, pending: 1, claimed: 0, observations: 3, frozen: false, disabled: true },
+    rules: [RULE],
+  };
+
+  it("getLegacyRules：GET legacy（按条预览不落盘）；refs 逗号拼接并编码", async () => {
+    reply(OVERVIEW);
+    await expect(getLegacyRules(A)).resolves.toEqual(OVERVIEW);
+    expectGet(`${R}/legacy`);
+    fetchMock.mockClear();
+    reply({ ...OVERVIEW, rules: [] });
+    await getLegacyRules("a b", ["global/active/x.yaml", "projects/p/active/y.yaml"]);
+    const [url, init] = onlyCall();
+    expect(url).toBe(`${API}/agents/a%20b/instincts/legacy?refs=${encodeURIComponent("global/active/x.yaml,projects/p/active/y.yaml")}`);
+    expect(init.method ?? "GET").toBe("GET");
+  });
+
+  it("claimLegacyRules：POST 到**目标**智能体的 legacy/claim，body 只有 refs（目标在路径，不在 body）", async () => {
+    const out = { ok: true, agent_id: "beta", claimed: 1, already: 0,
+      items: [{ ref: RULE.ref, status: "claimed", agent_id: "beta", instinct_id: "old" }] };
+    reply(out);
+    // 页面当前是 dev，但认领目标指定为 beta → 请求打到 beta
+    await expect(claimLegacyRules("beta", [RULE.ref])).resolves.toEqual(out);
+    expectWrite("POST", `/agents/beta/instincts/legacy/claim`, { refs: [RULE.ref] });
+  });
+
+  it("claimLegacyRules：refs 为空也原样发送（服务端 422，不在客户端猜）", async () => {
+    reply({ ok: false });
+    await claimLegacyRules(A, []);
+    expectWrite("POST", `/agents/${A}/instincts/legacy/claim`, { refs: [] });
+  });
+
+  it("已认领 / 别人认领 → 服务端 409，错误体 code 透出，页面据此提示", async () => {
+    fetchMock.mockResolvedValue({
+      status: 409, ok: false,
+      json: async () => ({ detail: { code: "LEGACY_ALREADY_CLAIMED", message: "already claimed by 'alpha'", retryable: false } }),
+    });
+    const err = await claimLegacyRules(A, [RULE.ref]).catch((e: unknown) => e as Error);
+    expect((err as { cause?: { code?: string } }).cause?.code).toBe("LEGACY_ALREADY_CLAIMED");
+  });
+});
+
+describe("技能草稿审核（P12-06）", () => {
+  it("listSkillDrafts：GET skills/drafts（只取本人）", async () => {
+    const drafts = [{ agent_id: A, name: "instincts-workflow-p1", state: "draft", draft: true, installed: false, source_ids: ["a", "b", "c"] }];
+    reply(drafts);
+    await expect(listSkillDrafts(A)).resolves.toEqual(drafts);
+    expectGet(`${R}/skills/drafts`);
+  });
+
+  it("reviewSkillDraft：POST skills/drafts/<name>/review，approve 为严格布尔，name 路径编码", async () => {
+    reply({ ok: true, name: "s/1", state: "approved", installed: true, path: "/x/SKILL.md" });
+    await reviewSkillDraft(A, "s/1", true);
+    expectWrite("POST", `/agents/${A}/instincts/skills/drafts/s%2F1/review`, { approve: true });
+    fetchMock.mockClear();
+    reply({ ok: true, name: "s", state: "rejected", installed: false });
+    await reviewSkillDraft(A, "s", false);
+    expectWrite("POST", `/agents/${A}/instincts/skills/drafts/s/review`, { approve: false });
   });
 });

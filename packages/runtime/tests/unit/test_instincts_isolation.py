@@ -264,18 +264,26 @@ def test_legacy_global_store_is_frozen_and_never_injected(isolated_home, monkeyp
     assert list_instincts("alpha") == []
     assert build_instinct_context("清理 build 目录", "demo", "alpha") is None
 
-    rec = legacy.freeze_legacy_store()
+    # 未经确认不移动原始数据（P12-07 主审意见：启动默认只盘点 + 逻辑停用）
+    with pytest.raises(legacy.LegacyClaimError):
+        legacy.freeze_legacy_store()
+    assert (root / "global/active/old.yaml").exists()
+    rec = legacy.freeze_legacy_store(confirm=True)
     assert rec["state"] == "frozen" and len(rec["entries"]) == 3 and rec["migrated"] == 0
     assert not (root / "global").exists() and not (root / "observations.jsonl").exists()
     q = root / legacy.QUARANTINE_DIR / rec["batch"]
     assert (q / "global/active/old.yaml").exists() and (q / "observations.jsonl").exists()
     led = legacy.ledger()
-    assert [e["source"] for e in led["entries"]] == ["global", "projects", "observations.jsonl"]
-    assert all(e["state"] == "quarantined" and e["version"] == 1 for e in led["entries"])
+    batch = led["batches"][-1]
+    assert [e["source"] for e in batch["entries"]] == ["global", "projects", "observations.jsonl"]
+    assert all(e["state"] == "quarantined" and e["version"] == 1 for e in batch["entries"])
+    assert led["state"] == "frozen"
     # 幂等：重复执行不重复计分、台账不变
-    again = legacy.freeze_legacy_store()
+    again = legacy.freeze_legacy_store(confirm=True)
     assert again == rec
     assert legacy.inventory()["frozen"] is True
+    # 主审复现：隔离后盘点不能把已隔离的条目数丢掉（1 → 0 会让页面提示消失）
+    assert legacy.inventory()["rules"] == 2
     # 冻结后仍然零注入、零采样；旧观察流不进入任何人的分析
     assert build_instinct_context("清理 build 目录", "demo", "alpha") is None
     assert not store.observations_path("alpha").exists()
@@ -294,7 +302,7 @@ def test_legacy_observations_do_not_drive_observer(isolated_home, monkeypatch):
     (root / "observations.jsonl").write_text(
         "\n".join(json.dumps({"type": "user_correction", "after": "不要这样做", "reason": "correction-word"})
                   for _ in range(5)) + "\n")
-    legacy.freeze_legacy_store()
+    legacy.freeze_legacy_store(confirm=True)
     called = []
     monkeypatch.setattr("ginno_runtime.instincts.observer._build_observer_model", lambda cfg: called.append(1))
     import asyncio

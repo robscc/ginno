@@ -751,7 +751,8 @@ class SkillsSection:
 
         skills = SkillLoader(project_slug=ctx.project_slug,
                              extra_dirs=tuple(ctx.skill_dirs or []),
-                             access_roots=session_access_roots({"workspace": ctx.workspace, "context_dirs": ctx.context_dirs})).load(include_body=False)
+                             access_roots=session_access_roots({"workspace": ctx.workspace, "context_dirs": ctx.context_dirs}),
+                             agent_id=str(ctx.agent_id or "")).load(include_body=False)
         if not _browser_tools_enabled():
             # The builtin browser skill is the lazy-activation surface for the
             # browser_* toolset; with browser disabled in settings the tools

@@ -118,6 +118,18 @@ class PolicyBody(BaseModel):
     apply: StrictBool | None = None
 
 
+class LegacyClaimBody(BaseModel):
+    refs: list[str] = Field(min_length=1, max_length=200)
+
+
+class LegacyFreezeBody(BaseModel):
+    confirm: StrictBool = False
+
+
+class SkillReviewBody(BaseModel):
+    approve: StrictBool
+
+
 def _validate(body: InstinctBody) -> None:
     if body.domain not in DOMAINS:
         raise _err(422, "INSTINCT_BAD_DOMAIN", f"domain must be one of {DOMAINS}", field="domain")
@@ -472,6 +484,79 @@ def api_import(body: ImportBody, agent_id: str | None = None) -> dict[str, Any]:
     return {"ok": True, "agent_id": aid, "added": added, "updated": updated, "skipped": skipped}
 
 
+# ── 旧库待认领（P12-07）与技能草稿审核（P12-06）─────────────────────────
+
+
+def api_legacy_list(agent_id: str | None = None, refs: str | None = None) -> dict[str, Any]:
+    """旧库盘点 + 按条预览。``refs``（逗号分隔）给定时只返回这些条目。
+
+    旧库没有所有者，列表对所有管理对象是同一份（它是用户自己的历史数据）；
+    认领之后规则正文只进入目标人的库。
+    """
+    from ..instincts import legacy
+
+    aid = _owner(agent_id)
+    inv = legacy.inventory()
+    rules = legacy.list_rules([r for r in (refs or "").split(",") if r] if refs is not None else None)
+    return {"agent_id": aid, "inventory": inv, "rules": rules}
+
+
+def api_legacy_claim(body: LegacyClaimBody, agent_id: str | None = None) -> dict[str, Any]:
+    """把选中的旧条目认领给路径里的**唯一**目标智能体（落到 pending，零注入）。"""
+    from ..instincts import legacy
+
+    aid = _writable(_owner(agent_id))
+    try:
+        return legacy.claim_rules(body.refs, aid)
+    except legacy.LegacyClaimError as e:
+        code = e.code
+        status = 409 if code == "LEGACY_ALREADY_CLAIMED" \
+            else 404 if code == "LEGACY_NOT_FOUND" \
+            else 422 if code in ("LEGACY_TRUSTED_ELSEWHERE", "LEGACY_UNPARSEABLE",
+                                 "LEGACY_REF_INVALID", "LEGACY_ID_EXHAUSTED",
+                                 "LEGACY_REFS_REQUIRED", "LEGACY_TARGET_REQUIRED") \
+            else 400
+        raise _err(status, code, str(e), field="refs", retryable=code == "LEGACY_ID_EXHAUSTED")
+
+
+def api_legacy_freeze(body: LegacyFreezeBody, agent_id: str | None = None) -> dict[str, Any]:
+    """显式物理隔离：把仍在原位的旧库改名进 legacy-quarantine（需 confirm=true）。
+
+    启动默认只盘点 + 逻辑停用，不移动数据；零注入不依赖本操作。
+    """
+    from ..instincts import legacy
+
+    _owner(agent_id)
+    if not body.confirm:
+        raise _err(422, "LEGACY_FREEZE_UNCONFIRMED",
+                   "moving the legacy store into quarantine needs confirm=true", field="confirm")
+    rec = legacy.freeze_legacy_store(confirm=True)
+    return {"ok": True, "batch": rec.get("batch", ""), "moved": len(rec.get("entries") or []),
+            "inventory": legacy.inventory()}
+
+
+def api_skill_drafts(agent_id: str | None = None) -> list[dict[str, Any]]:
+    """本人的演化技能草稿及审核状态（草稿/已通过/已驳回）。"""
+    from ..instincts.evolve import list_skill_drafts
+
+    return list_skill_drafts(_owner(agent_id))
+
+
+def api_skill_review(
+    name: str, body: SkillReviewBody, agent_id: str | None = None
+) -> dict[str, Any]:
+    """审核一份草稿：通过 → 安装为**本人专属**技能（agents/<id>/skills），驳回 → 不安装。"""
+    from ..instincts.evolve import review_skill_draft
+
+    aid = _writable(_owner(agent_id))
+    r = review_skill_draft(aid, name, body.approve)
+    if not r.get("ok"):
+        raise _err(404 if "not found" in r.get("error", "") else 422,
+                   "SKILL_DRAFT_NOT_FOUND" if "not found" in r.get("error", "") else "SKILL_REVIEW_FAILED",
+                   r.get("error") or "review failed", field="name")
+    return r
+
+
 def _now_iso() -> str:
     import datetime
     return datetime.datetime.now().isoformat(timespec="seconds")
@@ -495,6 +580,11 @@ def _register(r: APIRouter) -> None:
     r.post("/evolve")(api_evolve)
     r.get("/export")(api_export)
     r.post("/import")(api_import)
+    r.get("/legacy")(api_legacy_list)
+    r.post("/legacy/claim")(api_legacy_claim)
+    r.post("/legacy/freeze")(api_legacy_freeze)
+    r.get("/skills/drafts")(api_skill_drafts)
+    r.post("/skills/drafts/{name}/review")(api_skill_review)
     r.get("/{instinct_id}")(api_get_instinct)
     r.put("/{instinct_id}")(api_update_instinct)
     r.delete("/{instinct_id}")(api_delete_instinct)
