@@ -14,6 +14,8 @@ export interface SidebarHeaderProps {
   /** 同级双入口（P01）：「智能体｜团队」，团队为原 /team 路由。 */
   space: "agents" | "team";
   teamHref: string;
+  /** 团队待处理徽标（needs/blocked）；由调用方用 useTeamBadge 提供。 */
+  teamBadge?: { needs: number; blocked: number } | null;
   teamLabel: string;
   agentsSpaceLabel: string;
   onAgentsSpace: () => void;
@@ -52,6 +54,7 @@ export function SidebarHeader({
   onGroupViewChange,
   space,
   teamHref,
+  teamBadge,
   teamLabel,
   agentsSpaceLabel,
   onAgentsSpace,
@@ -87,8 +90,25 @@ export function SidebarHeader({
             selected ? "bg-card2 font-medium text-txt" : "text-muted hover:text-txt"
           }`;
           return key === "team" ? (
-            <a key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center`}>
+            <a key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center gap-1`}>
               {label}
+              {/* Beta 标 + 待处理徽标（backlog P1-17）：入口上移后随页签走，口径不变。 */}
+              <span className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1 py-px text-[9px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400">
+                {t("betaBadge")}
+              </span>
+              {teamBadge && teamBadge.needs > 0 && (
+                <span
+                  className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-4 tabular-nums ${
+                    teamBadge.blocked > 0
+                      ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-500"
+                      : "border-violet/40 bg-violet/10 text-violet"
+                  }`}
+                  title={t("navDots.teamNeeds", { n: teamBadge.needs })}
+                  aria-label={t("navDots.teamNeeds", { n: teamBadge.needs })}
+                >
+                  {teamBadge.needs > 99 ? "99+" : teamBadge.needs}
+                </span>
+              )}
             </a>
           ) : (
             <button key={key} role="tab" aria-selected={selected} onClick={onPress} className={cls}>

@@ -18,7 +18,10 @@ def test_composer_agent_row_omits_duplicate_actions(app):
     page, port, sid = app
     open_session(page, port, sid)
 
-    expect(page.get_by_role("button", name="Ask Dev Agent", exact=True)).to_be_visible()
+    # 集成后（agent 方案 P03-01）：个人会话输入区不再有「Ask <角色>」目标按钮，
+    # 换成只读绑定身份徽标；换人只能在其名下独立新建。
+    expect(page.get_by_role("button", name="Ask Dev Agent", exact=True)).to_have_count(0)
+    expect(page.get_by_test_id("composer-bound-agent")).to_be_visible()
     expect(page.get_by_role("button", name="+ New Session", exact=True)).to_have_count(0)
     expect(page.get_by_role("button", name="Summarize into workflow", exact=True)).to_have_count(0)
     expect(page.get_by_title("Back to the landing home; the session is created on first send")).to_be_visible()

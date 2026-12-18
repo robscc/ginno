@@ -34,6 +34,13 @@ describe("双入口与分组（P01）", () => {
     expect(SHELL).toContain('teamHref="/team"');
     expect(SHELL).toContain("resolveInitialGroupView(readStoredGroupView()");
   });
+  it("集成回归：团队入口只有一个（顶部页签），页脚不再重复挂 /team；徽标随页签", () => {
+    // 两个 a[href="/team"] 会让入口、可访问名称与 e2e 选择器重复（集成打包 UI 实测翻车）
+    expect(FOOTER).not.toContain('href="/team"');
+    expect(SHELL.match(/a\[href=\"\/team\"\]|href="\/team"/g)?.length ?? 0).toBeLessThanOrEqual(1);
+    expect(HEADER).toContain("teamBadge && teamBadge.needs > 0");
+    expect(SHELL).toContain("const teamBadge = useTeamBadge()");
+  });
   it("视图切换含 agent/time/project 三项", () => {
     expect(HEADER).toContain('(["agent", "time", "project"] as const).map');
   });

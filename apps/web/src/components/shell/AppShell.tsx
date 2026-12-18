@@ -40,6 +40,7 @@ import type { BulkSkippedItem } from "@/components/shell/SidebarBulkBar";
 import { SidebarConfirmModals } from "@/components/shell/SidebarConfirmModals";
 import { SidebarFooter } from "@/components/shell/SidebarFooter";
 import { SidebarHeader } from "@/components/shell/SidebarHeader";
+import { useTeamBadge } from "@/components/shell/useTeamBadge";
 import { SidebarRunRow } from "@/components/shell/SidebarRunRow";
 import { SidebarSessionList } from "@/components/shell/SidebarSessionList";
 import { SidebarSessionRow } from "@/components/shell/SidebarSessionRow";
@@ -387,6 +388,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const onScheduled = pathname.startsWith("/scheduled");
   const onTasks = pathname.startsWith("/tasks");
   const onTeam = pathname.startsWith("/team");
+  const teamBadge = useTeamBadge(); // 顶部「团队」页签徽标（入口上移后数据源不变）
   const onDelegatedInbox = pathname.startsWith("/delegated-inbox");
 
   // 就地过滤派生（P1-3）：过滤在分组 hook 之前——置顶/天分组/父子/归档全部
@@ -813,6 +815,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
           onGroupViewChange={setGroupView}
           space={pathname.startsWith("/team") ? "team" : "agents"}
           teamHref="/team"
+          teamBadge={teamBadge}
           teamLabel={t("space.team")}
           agentsSpaceLabel={t("space.agents")}
           onAgentsSpace={goHome}
@@ -905,10 +908,10 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         />
 
         <SidebarFooter
+          onTeam={onTeam}
           onDelegatedInbox={onDelegatedInbox}
           delegatedInboxProject={session?.project_slug ?? "default"}
           instinctAgentId={session ? (session.agent_id ?? null) : (g.draftAgentId ?? g.defaultAgentId)}
-          onTeam={onTeam}
           onConnectors={onConnectors}
           onScheduled={onScheduled}
           onTasks={onTasks}

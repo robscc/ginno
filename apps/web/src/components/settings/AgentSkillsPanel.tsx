@@ -355,7 +355,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
   }
 
   return (
-    <section aria-labelledby="agent-skills-title" data-testid="agent-skills" className="mt-5 rounded-xl border border-line bg-card p-4">
+    <section aria-labelledby="agent-skills-title" data-testid="agent-skills" data-agent-id={agentId} className="mt-5 rounded-xl border border-line bg-card p-4">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0">
           <h3 id="agent-skills-title" className="flex items-center gap-2 text-base font-semibold text-txt">{t("title")}</h3>

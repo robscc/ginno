@@ -64,7 +64,7 @@ export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
   };
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6" data-testid="agent-instincts-panel">
+    <div className="mx-auto max-w-3xl px-4 py-6" data-testid="agent-instincts-panel" data-agent-id={agentId}>
       <section
         className="mb-4 rounded-lg border border-line bg-card px-3 py-2.5"
         aria-label={t("panel.policyTitle")}

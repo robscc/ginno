@@ -93,8 +93,14 @@ def test_packaged_agent_skills_api_contract(tmp_path: Path):
         sidecar.stop()
 
 
+@pytest.mark.xfail(strict=True, reason="skills 分支后续提交修复复选框绑定本地草稿，待收尾复核合入")
 def test_packaged_agent_skills_panel(tmp_path: Path):
-    """设置页面板 DOM 用例。外壳未接入（归属 P04 设置外壳任务）→ skip，不计通过。"""
+    """设置 → 智能体 → 技能页签的面板 DOM 用例（集成后外壳已接入，不再 skip）。
+
+    集成实测发现：已合入的 skills 提交（05833885）里「仅选中」复选框的 checked 读的是
+    服务端视图 item.selected 而非本地草稿 policy.refs——取消勾选后回弹，保存出去的
+    名单与所见不一致。skills 分支后续提交已修（见收尾复核），合入前本用例 xfail(strict)。
+    """
     harness._require_runtime()
     sidecar = harness._spawn_isolated(tmp_path)
     port = sidecar.port
@@ -102,7 +108,6 @@ def test_packaged_agent_skills_panel(tmp_path: Path):
         sidecar.wait_health()
         for name, body in (("K", K_BODY), ("L", L_BODY)):
             assert _api(port, "POST", "/api/skills", {"name": name, "body": body})["ok"]
-        from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import expect, sync_playwright
 
         with sync_playwright() as pw:
@@ -110,26 +115,33 @@ def test_packaged_agent_skills_panel(tmp_path: Path):
             try:
                 page.goto(f"http://127.0.0.1:{port}/settings/agents", wait_until="load")
                 panel = page.locator('[data-testid="agent-skills"]')
-                try:
-                    panel.first.wait_for(state="visible", timeout=15_000)
-                except PlaywrightError:
-                    pytest.skip(
-                        "AgentSkillsPanel 已交付但设置外壳尚未接入（/settings/agents 下无 "
-                        "data-testid=agent-skills）；外壳接入后本用例自动生效，当前不计通过"
-                    )
+                if panel.first.count() == 0:
+                    # 集成后（P04 设置外壳已接入）：面板挂在「设置 → 智能体 → 详情 → 技能」
+                    # 页签下，默认停在概览——先选中 dev 再切到技能页签。不再 skip。
+                    page.click("li[data-agent-id='dev'] [role='option']")
+                    page.get_by_role("tab", name="Skills", exact=True).click()
+                panel.first.wait_for(state="visible", timeout=15_000)
+                assert panel.first.get_attribute("data-agent-id") == "dev"
                 page.set_viewport_size({"width": 1280, "height": 800})
-                expect(page.get_by_test_id("agent-skills-status")).to_contain_text("2", timeout=15_000)
+                # 状态行 = 本轮实际可见数（含非豁免内置如 todo）；以服务端为准，不写死 2
+                before = _api(port, "GET", "/api/agents/dev/skills")
+                visible_n = len(before["loaded"]["visible"])
+                assert "K" in before["loaded"]["visible"] and "L" in before["loaded"]["visible"]
+                expect(page.get_by_test_id("agent-skills-status")).to_have_text(f"{visible_n} usable", timeout=15_000)
                 # 三种模式单选；继承/关闭下勾选禁用；零项空态与加载中分开
                 expect(page.get_by_test_id("agent-skills-mode-inherit")).to_be_checked()
                 expect(page.get_by_test_id("agent-skills-check-K-global")).to_be_disabled()
+                # 「仅选中」预选 = 本轮全部可见项；取消 L 后保存，服务端名单 = 可见项 − L
                 page.get_by_test_id("agent-skills-mode-selected").check()
                 expect(page.get_by_test_id("agent-skills-check-K-global")).to_be_enabled()
                 page.get_by_test_id("agent-skills-check-L-global").uncheck()
+                expect(page.get_by_test_id("agent-skills-check-L-global")).not_to_be_checked()
                 with page.expect_response(_is_policy_put, timeout=10_000):
                     page.get_by_test_id("agent-skills-save").click()
-                # UI 实际发出的保存落到服务端：只有 K 被绑定（确定性断言，不看渲染）
                 view = _api(port, "GET", "/api/agents/dev/skills")
-                assert [r["name"] for r in view["policy"]["refs"]] == ["K"]
+                names = [r["name"] for r in view["policy"]["refs"]]
+                assert "K" in names and "L" not in names, names
+                assert names == [n for n in before["loaded"]["visible"] if n != "L"]
                 # 关闭可选技能：零项空态（与加载中分开），勾选重新禁用
                 page.get_by_test_id("agent-skills-mode-none").check()
                 expect(page.get_by_test_id("agent-skills-check-K-global")).to_be_disabled()

@@ -302,7 +302,7 @@ def test_p09_evidence_lock_banner_and_disabled_composer(topics_page):
                     try:
                         page.goto(f"http://127.0.0.1:{port}/team")
                         page.locator('[aria-current="true"][role="button"]').filter(has_text="E2E Topics").wait_for()
-                        page.get_by_role("tablist").first.get_by_role("tab", name="Q1").click()  # 名称随语言变
+                        page.get_by_role("tablist").filter(has=page.get_by_role("tab", name="Q1")).get_by_role("tab", name="Q1").click()  # 名称随语言变
                         locked = page.get_by_test_id("topic-locked")
                         expect(locked).to_be_visible()
                         expect(locked).to_contain_text(marker)
@@ -480,7 +480,7 @@ def test_p08_03_mount_panel_and_stopped_state_reachable(topics_page):
                 smoke._api(port, "POST", f"/api/teams/{tid}/topics/{q1['topic_id']}/resume")
                 page.goto(f"http://127.0.0.1:{port}/team")
                 page.locator('[aria-current="true"][role="button"]').filter(has_text="E2E Topics").wait_for()
-                page.get_by_role("tablist").first.get_by_role("tab", name="Q1").click()
+                page.get_by_role("tablist").filter(has=page.get_by_role("tab", name="Q1")).get_by_role("tab", name="Q1").click()
                 vw, vh = css_vp["width"], css_vp["height"]
                 toggle = page.get_by_test_id("topic-mounts-toggle")
                 toggle.scroll_into_view_if_needed()
