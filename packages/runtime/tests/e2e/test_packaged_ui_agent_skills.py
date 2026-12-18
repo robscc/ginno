@@ -148,13 +148,12 @@ def test_packaged_agent_skills_panel(tmp_path: Path):
                 assert expected_visible >= 3  # K、L 已装 + 豁免 browser
                 expect(page.get_by_test_id("agent-skills-status")).to_contain_text(f"{expected_visible} usable", timeout=15_000)
                 # 窄屏（设置外壳的目录/详情二选一布局）：从目录进入详情后保存按钮可达。
-                # 外壳对「已选中」的行点击不进入窄屏详情态（trySelect 直接 return），
-                # 所以先选另一个角色进入详情态，再返回目录选 dev。
+                # 外壳 P10-01：点行即进入窄屏详情态（narrowDetail），目录与详情互斥显示。
+                # 宽屏下已选中 dev → narrowDetail 已为 true，缩到 390px 后详情直接可见，
+                # 不必再点目录（目录此时 hidden，点了只会超时）。
                 page.set_viewport_size({"width": 390, "height": 844})
-                page.locator("li[data-agent-id='research'] [role='option']").click()
                 page.locator("[data-agent-detail]").wait_for(state="visible", timeout=10_000)
-                page.get_by_role("button", name="Agent directory").click()  # 外壳文案 settings.agents.dir.directoryLabel（英文环境）
-                page.locator("li[data-agent-id='dev'] [role='option']").click()
+                assert page.locator("li[data-agent-id='dev'] [role='option']").is_hidden()
                 page.locator("[data-agent-detail] [role='tab']").filter(has_text="Skills").click()
                 page.get_by_test_id("agent-skills-save").wait_for(state="visible", timeout=10_000)
                 # 可达 = 滚动后完整进入视口（固定/不滚动的布局里滚不动会停在外面）
