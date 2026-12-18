@@ -463,7 +463,12 @@ async def _create_session(
             "model": model,
             "all_tool_names": [t.name for t in all_tools],
             "mcp_tool_names": [t.name for t in mcp_tools],
-            # Context folder mounts (context-folders-design.md)
+            # Context folder mounts (context-folders-design.md). 内存条目同时带
+            # folder ids：GET /api/sessions/{id}/context 与派发前对账
+            # (teams/topics._reconcile_member_session) 对活跃会话读的是内存条目
+            # 的 context_folders——缺这个键会把已挂载的会话报成「无挂载」
+            # （2026-12-19 打包环境实录：创建响应有挂载、GET 立刻返回空）。
+            "context_folders": folder_ids,
             "context_dirs": context_dirs,
             # Session-scoped skill dirs (skill-paths design) — mirrors meta so the
             # WS turn layer can build AgentState.skill_dirs / skills index.

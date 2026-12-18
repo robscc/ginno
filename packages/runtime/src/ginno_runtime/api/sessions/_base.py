@@ -234,6 +234,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         "model": model,
         "all_tool_names": [t.name for t in all_tools],
         "mcp_tool_names": [t.name for t in mcp_tools],
+        "context_folders": folder_ids,
         "context_dirs": context_dirs,
         "primary_folder": primary_id,
         "primary_path": primary_path or "",

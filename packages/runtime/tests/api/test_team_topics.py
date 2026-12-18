@@ -781,14 +781,17 @@ async def test_p08_04_topic_mount_revoke_tightens_existing_sessions(isolated_hom
     q2 = (await teams_api.create_topic_endpoint(tid, teams_api.TopicCreateRequest(title="Q2")))["topic"]
     aid, bid = a["instance_id"], b["instance_id"]
 
-    def _read(sid: str, path: str) -> str:
+    def _reader(sid: str):
         """用该会话**当前**活跃 graph 的挂载集构建文件工具并读文件（与 turn
         层 build_all_tools(context_dirs=session.context_dirs) 同源）。"""
         s = server_shared._SESSIONS[sid]
         tool = next(t for t in build_builtin_tools(
             workspace=str(s.get("workspace") or ""), context_dirs=list(s.get("context_dirs") or []),
             primary_path=s.get("primary_path") or None, session_id=sid) if t.name == "read_file")
-        return str(tool.func(path=path))
+        return tool
+
+    def _read(sid: str, path: str) -> str:
+        return str(_reader(sid).func(path=path))
 
     async def _mount(topic_id: str, mounts: list[dict]) -> dict:
         r = await teams_api.patch_topic_endpoint(tid, topic_id, {"mounts": mounts})
@@ -809,10 +812,15 @@ async def test_p08_04_topic_mount_revoke_tightens_existing_sessions(isolated_hom
     assert _read(sid_b1, str(home / "docs" / "secret.txt")).startswith("[error]")  # 未写给 b
     assert _read(sid_a2, str(home / "docs" / "secret.txt")).startswith("[error]")  # 不跨话题
 
+    active_reader = _reader(sid_a1)
+    old_path = str(home / "docs" / "secret.txt")
+    assert "granted-content" in str(active_reader.func(path=old_path))
+
     # --- 撤销 docs、改授 extra：a 的同一会话立即拒读 docs、可读 extra；重用 sid 不变。
     r = await _mount(q1["topic_id"], [{"folder": extra["id"], "instance_ids": [aid]}])
     reused = await team_topics.ensure_topic_member_session(team_store.list_teams()[0], q1["topic_id"], aid)
     assert reused == sid_a1
+    assert str(active_reader.func(path=old_path)).startswith("[error]")
     assert _read(sid_a1, str(home / "docs" / "secret.txt")).startswith("[error]")
     assert "extra-content" in _read(sid_a1, str(home / "extra" / "note.txt"))
     assert _find_meta(sid_a1)[0]["context_folders"] == [extra["id"]]

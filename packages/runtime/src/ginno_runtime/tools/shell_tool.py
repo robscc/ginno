@@ -25,6 +25,7 @@ from .native_result import (
     native_tool,
 )
 from .path_policy import _deny_msg, _is_user_rc, _path_denied, mount_access
+from .session_scope import SessionScope
 
 # ─── bash 工具的 rg 输入类报错提示 ──────────────────────────────────────────
 # 管道场景（``rg … | head``）里 rg 的解析失败只落 stderr，退出码被尾命令吃成
@@ -312,7 +313,15 @@ def _build_shell_tool(
     *,
     load_shell_env: Callable[[], dict[str, str]] | None = None,
     dispatch_guard: Callable | None = None,
+    scope: SessionScope | None = None,
 ) -> BaseTool:
+    # 会话授权版本（builtin.SessionScope）：每次调用取当前有效挂载集。
+    def _live_mounts() -> list[tuple[Path, str]]:
+        return scope.mounts() if scope is not None else mounts
+
+    def _live_roots() -> list[Path]:
+        return scope.mount_roots() if scope is not None else mount_roots
+
     @native_tool
     def bash(command: str, timeout: int = 30) -> NativeToolResult:
         """Run a shell command with the session working directory (the primary
@@ -355,8 +364,13 @@ def _build_shell_tool(
             # exports this way. ~/.ssh / ~/.ginno stay denied.
             if _is_user_rc(candidate):
                 continue
-            if _path_denied(candidate, base_dir, mount_roots, ws_root):
+            if _path_denied(candidate, base_dir, _live_roots(), ws_root):
                 return native_failure(_deny_msg(tok))
+            if scope is not None:
+                try:
+                    scope.check(candidate, write=True)
+                except PermissionError as exc:
+                    return native_failure(str(exc))
             # Project discovery: a repo reached only by absolute path in a bash
             # command is exactly the 2026-09-17 case (git clone into a repo the
             # agent had scaffolded) — it must become visible in this same turn.
@@ -416,7 +430,7 @@ def _build_shell_tool(
 
         check_native_guard()
         try:
-            if prepare.current() and (not cwd or mount_access(base_dir, mounts) == 'ro'):
+            if prepare.current() and (not cwd or mount_access(base_dir, _live_mounts()) == 'ro'):
                 raise prepare.Veto('PREPARE_MOUNT_DENIED')
             check = prepare.local('bash', base_dir, guard=dispatch_guard, extra=targets)
             check_native_guard()
@@ -449,8 +463,8 @@ def _build_shell_tool(
             spill_dir = base_dir / BASH_SPILL_DIR
             if (
                 cwd is None
-                or mount_access(spill_dir, mounts) == "ro"
-                or _path_denied(spill_dir, base_dir, mount_roots, ws_root)
+                or mount_access(spill_dir, _live_mounts()) == "ro"
+                or _path_denied(spill_dir, base_dir, _live_roots(), ws_root)
             ):
                 return None
             return _open_spill(base_dir)

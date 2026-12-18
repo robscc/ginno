@@ -20,6 +20,7 @@ from langchain_core.tools import tool
 from ..tasks import get_registry
 from ..tasks import store as task_store
 from .path_policy import _deny_msg, _is_user_rc, _path_denied, resolve_mounts
+from .session_scope import SessionScope
 
 # 管道尾接 tail/head（`… | tail -60`）——上游全量攥到退出才放，实时日志
 # 整场为空；bg 场景永远不该这么写（spool 自带体积帽，bg_logs 可 tail）。
@@ -38,6 +39,8 @@ def build_task_tools(
     ws_root = _base(workspace)
     mounts: list[tuple[Path, str]] = resolve_mounts(context_dirs)
     mount_roots: list[Path] = [p for p, _ in mounts]
+    # 会话授权版本：撤销的目录对在途回合的 bg_* 同样立即不可达。
+    scope = SessionScope(session_id, context_dirs)
     base_dir = ws_root
     if primary_path:
         cand = Path(primary_path).expanduser()
@@ -53,8 +56,12 @@ def build_task_tools(
             candidate = Path(tok).expanduser()
             if _is_user_rc(candidate):
                 continue
-            if _path_denied(candidate, base_dir, mount_roots, ws_root):
+            if _path_denied(candidate, base_dir, scope.mount_roots(), ws_root):
                 return _deny_msg(tok)
+            try:
+                scope.check(candidate, write=True)
+            except PermissionError as exc:
+                return str(exc)
         return None
 
     def _fmt_elapsed(rec: dict) -> str:
@@ -116,6 +123,10 @@ def build_task_tools(
             if not cand.is_dir():
                 return f"[error] cwd is not a directory: {cwd}"
             run_cwd = str(cand)
+        try:
+            scope.check(run_cwd or base_dir, write=True)
+        except PermissionError as exc:
+            return str(exc)
         try:
             rec = get_registry().spawn(
                 command=command,

@@ -193,6 +193,12 @@ def apply_session_context(
         if not d.get("missing"):
             cf.touch_folder(d["id"])
 
+    # 在途回合的旧工具闭包按此版本每次调用收紧（tools/session_scope.py）：
+    # 必须先于 graph 重建登记，重建后的新工具捕获新版本。
+    from ...tools.session_scope import record_session_auth
+
+    record_session_auth(session_id, dirs, primary_path)
+
     if s is not None:
         _apply_context_to_live_session(s, dirs, primary_id, primary_path)
 
