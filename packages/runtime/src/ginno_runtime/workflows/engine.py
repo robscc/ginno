@@ -192,6 +192,9 @@ def _append_run_error(run_ctx: dict, run_id: str, exc: BaseException) -> None:
         "run_id": run_id,
         "kind": "error",
         "error": f"{type(exc).__name__}: {exc}",
+        # 结构化错误码（如 AgentArchivedRefused → AGENT_ARCHIVED），便于前端
+        # 与日志按码识别；普通异常不带该字段。
+        "code": getattr(exc, "code", None),
         # current_node is stamped by BaseNode.make_node (None → dropped by
         # append_event); traceback keeps error localization past the one-liner.
         "node_id": run_ctx.get("current_node"),

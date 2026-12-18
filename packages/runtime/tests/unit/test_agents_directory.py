@@ -407,9 +407,11 @@ def test_archived_agent_is_not_executed_and_does_not_fall_back(isolated_home):
     assert registry.get_agent("research").archived_at
     with pytest.raises(registry.AgentArchivedError):
         registry.fork_agent("research", "wf-x-research")
-    # 工作流：显式引用归档角色 → 不以其 persona 执行，回退并给出可见警告
-    agent, warn = ah.resolve_agent("research")
-    assert agent.id != "research" and warn and "research" in warn
+    # 工作流：显式点名归档角色 → 拒绝（不改派、不调模型），错误码可识别
+    with pytest.raises(ah.ArchivedAgentRefused) as ei:
+        ah.resolve_agent("research")
+    assert ei.value.code == "AGENT_ARCHIVED" and ei.value.agent_id == "research"
+    assert ei.value.node_id is None and "Restore the agent" in str(ei.value)
     # 未指定 agent（DSL 缺省 dev）且 dev 也归档 → 仍不落到归档角色
     registry.archive_agent("dev", new_default_id="writer")
     agent2, warn2 = ah.resolve_agent(None)
@@ -542,3 +544,225 @@ def test_draft_from_description_previews_without_creating_or_granting(client, mo
     assert agents_admin._clean_draft({"name": "x", "color": "violet"}, "d")["color"] == "violet"
     assert agents_admin.draft_write_tool("write_file") and agents_admin.draft_write_tool("browser_navigate")
     assert not agents_admin.draft_write_tool("read_file") and not agents_admin.draft_write_tool("todo_list")
+
+
+# --------------------------------------------------------------------------- #
+# 工作流执行边界：点名归档角色的步骤不改派、不调模型；恢复后可续跑
+# --------------------------------------------------------------------------- #
+class _CountingModel:
+    """Plain fake：记录模型调用次数与收到的系统提示（证明用了谁的 persona）。"""
+
+    def __init__(self, text: str = "done"):
+        self.text = text
+        self.calls = 0
+        self.systems: list[str] = []
+
+    def bind_tools(self, tools, **kw):
+        return self
+
+    async def ainvoke(self, messages, *a, **k):
+        self.calls += 1
+        for m in messages:
+            if type(m).__name__ == "SystemMessage":
+                self.systems.append(str(m.content))
+        from langchain_core.messages import AIMessage
+
+        return AIMessage(content=self.text)
+
+
+def _archive_research() -> None:
+    registry.ensure_seeded()
+    registry.set_default_agent("dev")
+    registry.archive_agent("research", new_default_id="dev")
+
+
+def _two_step_wf(extra: dict | None = None) -> dict:
+    return {
+        "name": "archived-step",
+        "entry": "n1",
+        "nodes": [
+            {"id": "n1", "type": "step", "agent": "dev", "goal": "first"},
+            {"id": "n2", "type": "step", "agent": "research", "goal": "second", **(extra or {})},
+            {"id": "n3", "type": "pass"},
+        ],
+        "edges": [{"from": "n1", "to": "n2"}, {"from": "n2", "to": "n3"}],
+    }
+
+
+async def _run(dsl, run_id, model, **kw):
+    from ginno_runtime.workflows import engine
+
+    return [e async for e in engine.run_workflow(
+        dsl, run_id=run_id, model=model, tools=[], project_slug=kw.pop("project_slug", "unit-archived-step"), **kw)]
+
+
+def test_archived_step_fails_without_fallback_or_model_call(isolated_home):
+    _archive_research()
+    model = _CountingModel()
+    events = asyncio_run(_run(_two_step_wf(), "r-arch-1", model))
+    kinds = [e["kind"] for e in events]
+    errs = [e for e in events if e["kind"] == "error"]
+    assert len(errs) == 1 and errs[0].get("code") == "AGENT_ARCHIVED"
+    assert errs[0]["node_id"] == "n2"
+    err = errs[0]["error"]
+    assert "ArchivedAgentRefused" in err and "AGENT_ARCHIVED" in err and "'research'" in err
+    assert "设置 → 智能体" in err and "Restore the agent" in err  # 恢复路径
+    assert model.calls == 1  # 只有 n1；n2 没有调用模型
+    assert [e["node_id"] for e in events if e["kind"] == "node_enter"] == ["n1"]
+    assert [e["node_id"] for e in events if e["kind"] == "warning"] == []  # 无回退警告
+    failed = [e for e in events if e["kind"] == "node_exit" and e.get("status") == "failed"]
+    assert [e["node_id"] for e in failed] == ["n2"]
+    assert kinds[-1] == "node_exit"
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"on_error": "continue"},
+        {"retry": {"max_attempts": 3, "backoff_ms": 0}},
+        {"on_error": "continue", "retry": {"max_attempts": 3, "backoff_ms": 0}},
+    ],
+    ids=["on_error_continue", "retry", "both"],
+)
+def test_archived_step_is_not_softened_by_on_error_or_retry(isolated_home, policy):
+    """归档拒绝发生在 retry / on_error 边界之外：不重试、不软失败成 done。"""
+    _archive_research()
+    model = _CountingModel()
+    events = asyncio_run(_run(_two_step_wf(policy), "r-arch-policy", model))
+    kinds = [e["kind"] for e in events]
+    errs = [e for e in events if e["kind"] == "error"]
+    assert len(errs) == 1 and errs[0].get("code") == "AGENT_ARCHIVED" and not errs[0].get("handled")
+    assert "node_retry" not in kinds and "done" not in kinds and "loop_item_error" not in kinds
+    assert model.calls == 1
+
+
+def test_typo_and_unspecified_agent_keep_fallback(isolated_home):
+    """兼容行为不变：不存在的 id（旧拼写错误）/ 未指定 agent 仍回退 + 警告。"""
+    _archive_research()
+    model = _CountingModel()
+    dsl = {
+        "name": "archived-compat",
+        "entry": "a",
+        "nodes": [
+            {"id": "a", "type": "step", "agent": "reserch-typo", "goal": "x"},  # 不存在的 id
+            {"id": "b", "type": "step", "goal": "y"},  # 未指定 → 默认人
+        ],
+        "edges": [{"from": "a", "to": "b"}],
+    }
+    events = asyncio_run(_run(dsl, "r-arch-compat", model))
+    kinds = [e["kind"] for e in events]
+    assert kinds[-1] == "done" and model.calls == 2
+    warns = [e["message"] for e in events if e["kind"] == "warning"]
+    assert len(warns) == 2 and "reserch-typo" in warns[0]
+
+
+def test_restored_agent_runs_its_own_persona(isolated_home):
+    """恢复后的正向对照：同一 DSL 原样重跑 → done，n2 以 research 的 persona 执行。"""
+    from ginno_runtime.workflows.nodes import agent_helpers as ah
+
+    _archive_research()
+    with pytest.raises(ah.ArchivedAgentRefused):
+        ah.resolve_agent("research")
+    registry.restore_agent("research")
+    assert registry.get_agent("research").archived_at is None
+    model = _CountingModel()
+    events = asyncio_run(_run(_two_step_wf(), "r-arch-restored", model))
+    kinds = [e["kind"] for e in events]
+    assert kinds[-1] == "done" and model.calls == 2
+    research_name = registry.get_agent("research").name
+    assert research_name in model.systems[1] and research_name not in model.systems[0]
+    assert [e["node_id"] for e in events if e["kind"] == "warning"] == []
+
+
+def test_guard_skips_team_member_and_unspecified_nodes(isolated_home):
+    from ginno_runtime.workflows.nodes import agent_helpers as ah
+
+    _archive_research()
+    # team_member 节点不使用 agent 字段 → 不拦
+    ah.guard_archived_agent_ref({"id": "t", "agent": "research", "team_member": {"team_id": "tm1"}})
+    ah.guard_archived_agent_ref({"id": "t", "agent": None})
+    ah.guard_archived_agent_ref({"id": "t", "agent": "ghost-typo"})  # 不存在 → 运行时回退
+    with pytest.raises(ah.ArchivedAgentRefused) as ei:
+        ah.guard_archived_agent_ref({"id": "n2", "agent": "research"})
+    assert ei.value.node_id == "n2"
+
+
+@pytest.mark.api
+def test_workflow_run_refuses_archived_step_and_recovers_via_retry_from_checkpoint(client, monkeypatch):
+    """真实运行回归：n1(dev) → n2(research，已归档) → n3。
+
+    - n2 不改派、不调模型，运行 failed，run.error / error_detail.code 可识别，
+      带恢复路径；失败步骤有节点归属，留下 checkpoint。
+    - 恢复 research 后 retry_from_checkpoint：只重跑 n2 + 后缀，以 research 的
+      persona 执行并到达 done。
+    """
+    from ginno_runtime.workflows import store as wf_store
+
+    class _Model(_CountingModel):
+        pass
+
+    queue: list[_Model] = []
+
+    def _build(*a, **k):
+        m = _Model()
+        queue.append(m)
+        return m
+
+    monkeypatch.setattr("ginno_runtime.api.workflows.build_model", _build)
+    _default_is_dev(client)
+    assert client.post("/api/agents/research/archive", json={}).status_code == 200
+
+    wf = wf_store.create_def({"name": "archived-step", "dsl": _two_step_wf()})
+    run_id = client.post("/api/workflow_runs", json={"workflow_id": wf["id"]}).json()["run"]["id"]
+    aw = client.post(f"/api/workflow_runs/{run_id}/_await").json()
+    run = aw["run"]
+    assert run["status"] == "failed", aw
+    assert "AGENT_ARCHIVED" in (run.get("error") or "") and "'research'" in run["error"]
+    assert "设置 → 智能体" in run["error"]
+    assert (run.get("error_detail") or {}).get("code") == "AGENT_ARCHIVED"
+    assert (run.get("error_detail") or {}).get("node_id") == "n2"
+    steps = {s["id"]: s["status"] for s in run["steps"]}
+    assert steps == {"n1": "done", "n2": "failed", "n3": "pending"}, steps
+    evs = client.get(f"/api/workflow_runs/{run_id}/events").json()["events"]
+    assert [e["node_id"] for e in evs if e["kind"] == "node_enter"] == ["n1"]
+    assert [e for e in evs if e["kind"] == "warning"] == []
+    assert queue[0].calls == 1  # n1 only
+
+    # 未恢复前从 checkpoint 重试：同一拒绝，仍零模型调用（不改派）
+    r = client.post(f"/api/workflow_runs/{run_id}/retry_from_checkpoint")
+    assert r.status_code == 200, r.text
+    still = r.json()["run"]["id"]
+    aw2 = client.post(f"/api/workflow_runs/{still}/_await").json()
+    assert aw2["run"]["status"] == "failed" and queue[1].calls == 0
+    assert "AGENT_ARCHIVED" in (aw2["run"].get("error") or "")
+
+    # 恢复 → 从 checkpoint 重试：n2 以 research persona 执行，运行 done
+    assert client.post("/api/agents/research/restore").status_code == 200
+    r2 = client.post(f"/api/workflow_runs/{still}/retry_from_checkpoint")
+    assert r2.status_code == 200, r2.text
+    rec = r2.json()["run"]["id"]
+    aw3 = client.post(f"/api/workflow_runs/{rec}/_await").json()
+    assert aw3["run"]["status"] == "done", aw3
+    assert queue[2].calls == 1  # 仅 n2；n1 前缀未重跑
+    research_name = registry.get_agent("research").name
+    assert research_name in queue[2].systems[0]
+    evs3 = client.get(f"/api/workflow_runs/{rec}/events").json()["events"]
+    assert [e["node_id"] for e in evs3 if e["kind"] == "node_enter"] == ["n2", "n3"]
+    assert [e for e in evs3 if e["kind"] == "warning"] == []
+
+
+def test_result_cache_replay_cannot_bypass_archived_guard(isolated_home):
+    """派发闸先于结果缓存：命中缓存的步骤点名归档角色时同样拒绝（不回放、不执行）。"""
+    from ginno_runtime.workflows.result_cache import RunResultCache
+
+    registry.ensure_seeded()
+    dsl = _two_step_wf()
+    m1 = _CountingModel()
+    ev1 = asyncio_run(_run(dsl, "r-arch-rc-1", m1, result_cache=RunResultCache("wf-arch-rc")))
+    assert [e["kind"] for e in ev1][-1] == "done" and m1.calls == 2
+    _archive_research()
+    m2 = _CountingModel()
+    ev2 = asyncio_run(_run(dsl, "r-arch-rc-2", m2, result_cache=RunResultCache("wf-arch-rc")))
+    errs = [e for e in ev2 if e["kind"] == "error"]
+    assert len(errs) == 1 and errs[0].get("code") == "AGENT_ARCHIVED" and errs[0]["node_id"] == "n2"
+    assert m2.calls == 0  # n1 命中缓存（证明缓存生效）、n2 既不回放也不调用模型
