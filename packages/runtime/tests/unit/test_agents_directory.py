@@ -179,9 +179,14 @@ def test_archive_blocks_on_dependencies_then_restores(client, monkeypatch):
     from ginno_runtime import schedule_store
 
     task_id = schedule_store.new_task_id()
-    schedule_store.upsert_task({"id": task_id, "name": "t", "agent_id": "research", "enabled": True})
+    # 真实落盘形状：角色在 target.agent_id（scheduler 同源读取），顶层没有 agent_id
+    schedule_store.upsert_task({
+        "id": task_id, "name": "t", "enabled": True,
+        "target": {"type": "prompt", "project_slug": "default", "agent_id": "research", "prompt": "x"},
+    })
     imp = client.get("/api/agents/research/impact").json()
     assert [b["kind"] for b in imp["blocks"]] == ["schedule"]  # 工作流引用只列不阻塞
+    assert [s["id"] for s in imp["schedules"]] == [task_id]
     assert imp["is_default"] is False
     r = client.post("/api/agents/research/archive", json={})
     assert r.status_code == 409 and r.json()["code"] == "AGENT_ARCHIVE_BLOCKED"
@@ -489,6 +494,55 @@ def test_team_add_member_and_schedule_refuse_archived_agent(client, monkeypatch)
     })
     res = asyncio_run(scheduler._run_prompt_target(schedule_store.get_task(task_id), {"run_id": "r-x"}))
     assert res["ok"] is False and res.get("code") == "AGENT_ARCHIVED"
+
+
+@pytest.mark.api
+def test_impact_running_session_comes_from_live_registry(client):
+    """P04-05：在途会话阻塞归档，依据是实时运行注册表（live_running_turns），
+    不是内存会话对象的 status 投影；turn 结束后不再阻塞。"""
+    from ginno_runtime import server_shared as shared
+
+    sid = "sess-running-research"
+    shared._SESSIONS[sid] = {"session_id": sid, "agent_id": "research", "title": "in-flight", "status": "idle"}
+    shared._RUNNING_TURNS[sid] = "turn-1"  # 刚登记、无时间戳 → 活
+    imp = client.get("/api/agents/research/impact").json()
+    assert [b["kind"] for b in imp["blocks"]] == ["running_session"]
+    assert imp["running"][0]["id"] == sid and imp["running"][0]["title"] == "in-flight"
+    r = client.post("/api/agents/research/archive", json={})
+    assert r.status_code == 409 and r.json()["code"] == "AGENT_ARCHIVE_BLOCKED"
+    assert [b["id"] for b in r.json()["blocks"]] == [sid]
+    # 反例：仅 status 字符串写着 running、注册表里没有在途 turn → 不阻塞
+    shared._RUNNING_TURNS.clear()
+    shared._SESSIONS[sid]["status"] = "running"
+    assert client.get("/api/agents/research/impact").json()["blocks"] == []
+    # turn 结束 → 归档放行
+    shared._SESSIONS[sid]["status"] = "idle"
+    assert client.post("/api/agents/research/archive", json={}).status_code == 200
+
+
+@pytest.mark.api
+def test_impact_schedule_uses_target_agent_id(client):
+    """P04-05：定时依赖按 target.agent_id 匹配；禁用 / 删除后不再阻塞，其他角色的不算。"""
+    from ginno_runtime import schedule_store
+
+    def mk(name, agent, enabled=True):
+        tid = schedule_store.new_task_id()
+        schedule_store.upsert_task({
+            "id": tid, "name": name, "enabled": enabled,
+            "target": {"type": "prompt", "project_slug": "default", "agent_id": agent, "prompt": "x"},
+        })
+        return tid
+
+    on, off, other = mk("on-research", "research"), mk("off-research", "research", False), mk("writer", "writer")
+    imp = client.get("/api/agents/research/impact").json()
+    assert sorted(s["id"] for s in imp["schedules"]) == sorted([on, off])
+    assert [b["id"] for b in imp["blocks"]] == [on]
+    assert imp["blocks"][0]["name"] == "on-research"
+    schedule_store.patch_task(on, {"enabled": False})
+    assert client.get("/api/agents/research/impact").json()["blocks"] == []
+    assert client.post("/api/agents/research/archive", json={}).status_code == 200
+    # writer 的盘点只认自己的任务（且 research 归档后其任务仍在盘上）
+    assert [s["id"] for s in client.get("/api/agents/writer/impact").json()["schedules"]] == [other]
 
 
 # ------------------------- P04-04 描述生成草稿 -------------------------

@@ -865,7 +865,21 @@ def test_p04_05_archive_lists_schedule_dependency_and_blocks(a13):
         btn = dlg.get_by_role("button", name="Archive", exact=True).last
         assert btn.is_disabled()
         assert btn.get_attribute("title")  # 禁用操作有原因说明
+        # 服务端同样拒绝（不是只靠前端禁用）
+        code, body = env.api_raw("POST", "/api/agents/research/archive", {})
+        assert code == 409 and body["code"] == "AGENT_ARCHIVE_BLOCKED", (code, body)
+        # 反例：禁用该定时任务后依赖解除 → 阻塞清单为空，归档放行
+        env.api("PATCH", f"/api/schedule/tasks/{tid}", {"enabled": False})
+        imp2 = env.api("GET", "/api/agents/research/impact")
+        assert imp2["blocks"] == [] and [x["id"] for x in imp2["schedules"]] == [tid]  # 仍列出、不阻塞
+        dlg.get_by_role("button", name="Cancel").click()
+        page.get_by_role("button", name="Archive research").click()
+        page.wait_for_selector("[role='dialog'] dl", timeout=10_000)
+        assert page.get_by_role("dialog").locator("[data-archive-blocked='true']").count() == 0
+        page.get_by_role("dialog").get_by_role("button", name="Archive", exact=True).last.click()
+        wait_until(lambda: "research" not in [a["id"] for a in env.api("GET", "/api/agents")], what="解除依赖后归档")
     finally:
+        env.api("DELETE", f"/api/schedule/tasks/{tid}")
         ctx.close()
 
 
@@ -888,6 +902,14 @@ def test_p04_05_archive_lists_running_session_dependency(a13):
         assert any("p04-05 running" in i.inner_text() for i in items.all())
         assert page.get_by_role("dialog").get_by_role("button", name="Archive", exact=True).last.is_disabled()
         page.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+        code, body = env.api_raw("POST", "/api/agents/research/archive", {})
+        assert code == 409 and body["code"] == "AGENT_ARCHIVE_BLOCKED", (code, body)
+        assert [b["id"] for b in body["blocks"]] == [sid], body
+        th.join(timeout=60)
+        env.rec.release("p04-05")
+        # 反例：turn 结束（注册表摘除）后不再阻塞
+        wait_until(lambda: env.api("GET", "/api/agents/research/impact")["blocks"] == [], timeout=30, what="在途结束后阻塞清空")
+        assert env.api("POST", "/api/agents/research/archive", {})["ok"] is True
     finally:
         env.rec.release("p04-05")
         ctx.close()
