@@ -142,3 +142,39 @@ def test_session_create_log_omits_user_title(client, isolated_home, caplog, patc
     assert creates, "session_create 行必须保留"
     assert f"title_len={len(MARK)}" in creates[-1]
     assert MARK not in _log_text(caplog)
+
+
+def test_client_diag_does_not_log_private_detail(caplog, create_session, ws_conv):
+    sid = create_session([script(text="ok")], agent_id="dev")
+    with ws_conv(sid) as conv:
+        for kind in ("bubble_turn_mismatch", MARK):
+            conv.send({"type": "client_diag", "diag_kind": kind,
+                       "detail": {"head": MARK, "event": "text", "file": f"/tmp/{MARK}"}})
+        conv.send({"type": "ping"})
+        assert "pong" in event_names(conv.recv_until("pong", "error"))
+    rows = _records(caplog, "client_diag ")
+    assert len(rows) == 2
+    assert "bubble_turn_mismatch" in rows[0]
+    assert MARK not in _log_text(caplog)
+
+
+@pytest.mark.asyncio
+async def test_search_urls_stay_in_result_not_telemetry(caplog, isolated_home, monkeypatch):
+    from types import SimpleNamespace
+    from ginno_runtime.api.stream import narration
+
+    caplog.set_level("INFO")
+    url = "https://example.org/?q=" + MARK
+    group = {"name": "web_search", "tool_id": "t", "query": MARK,
+             "hits": [{"url": url, "title": MARK, "content": MARK}]}
+    monkeypatch.setattr(narration.server_tools, "glm_server_search_groups", lambda _: [group])
+    messages = []
+
+    async def send(event):
+        messages.append(event)
+
+    await narration._emit_glm_server_search(send, lambda k, v: (k, v), "sess", "turn",
+                                            SimpleNamespace(content=[]), set())
+    assert MARK in str(messages)
+    assert "server_search session=sess turn=turn hits=1" in caplog.text
+    assert MARK not in _log_text(caplog)

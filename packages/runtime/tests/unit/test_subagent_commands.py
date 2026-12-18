@@ -238,13 +238,17 @@ async def test_decompose_tolerates_prefill_echo_and_fences(isolated_home, monkey
     ],
 )
 async def test_decompose_invalid_output_never_issues_plan(
-    isolated_home, monkeypatch, radio, raw, frag
+    isolated_home, monkeypatch, radio, raw, frag, caplog
 ):
+    caplog.set_level("INFO")
     monkeypatch.setattr(
         "ginno_runtime.models.build_model", lambda *a, **k: _text_model(raw)
     )
     reply = await _subagent_async_handler(SLUG, _main_session("S3"), "拆分 任务")
     assert reply.startswith("Split failed: ") and frag in reply
+    if frag == "JSON array":
+        assert "subagent_decompose_invalid" in caplog.text
+        assert raw not in caplog.text
     assert plan_mod.get_pending_plan("S3") is None
     assert _plan_event(radio) is None  # no half-built plan is ever broadcast
 

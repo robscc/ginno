@@ -160,7 +160,7 @@ export function mutateLive(ctx: EngineCtx, sid: string, ev: { event: string; [k:
         ev_turn: evTurn,
         bubble_turn: bubble.turnId,
         session: sid,
-        head: String((ev.content as string) ?? "").slice(0, 40),
+        contentLength: typeof ev.content === "string" ? ev.content.length : 0,
       };
       console.warn("[ginno] stream event landed in another turn's bubble", detail);
       try {
