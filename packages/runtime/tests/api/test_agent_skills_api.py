@@ -363,6 +363,21 @@ def test_unknown_session_id_never_falls_back_to_full(client, create_session, ski
     del sid
 
 
+def test_session_lookup_error_does_not_expose_skills(client, skills, monkeypatch):
+    from ginno_runtime import session_meta
+
+    def broken_index(*args, **kwargs):
+        raise OSError("test index unavailable")
+
+    monkeypatch.setattr(session_meta, "_find_meta", broken_index)
+    query = "?session_id=missing-index&agent_id=research&project_slug=default"
+    assert _names(client.get("/api/skills" + query).json()) <= {"browser"}
+    view = client.get("/api/skills/session_view" + query).json()
+    assert view["session_unresolved"] == "unknown"
+    assert not view["recoverable"] and not view["locked"]
+    assert "K" in _names(client.get("/api/skills").json())
+
+
 def test_no_session_keeps_explicit_draft_target_and_public_management(client, skills):
     """无 sid：公共管理（全量）与显式新建目标（agent_id / project_slug）保持不变。"""
     assert {"K", "L"} <= _names(client.get("/api/skills").json())

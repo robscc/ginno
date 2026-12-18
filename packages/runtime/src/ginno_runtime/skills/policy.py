@@ -240,8 +240,7 @@ class SkillScope:
 
         先查运行时注册表（``server_shared._SESSIONS``，与 turn 同一真源），
        未加载再回落到落盘 meta。**sid 给了却查不到 → ``session_missing``，决策
-        归零**（无效 / 已删除的会话不得退回全量）；查询过程抛异常按「无会话策略」
-        处理并记录——策略查询故障不挡技能加载，与旧 use_skill 的容错口径一致。"""
+        归零**（无效 / 已删除的会话不得退回全量）；查询异常同样拒绝可选技能，避免越过会话限制。"""
         session: dict | None = None
         if session_id:
             try:
@@ -254,9 +253,9 @@ class SkillScope:
                     found = _find_meta(session_id)
                     session = found[0] if found else None
                 missing = session is None
-            except Exception:  # noqa: BLE001 — 会话策略查询失败不挡技能
+            except Exception:  # noqa: BLE001 — 无法验证会话策略时收紧权限
                 log.warning("skill scope: session lookup failed sid=%s", session_id, exc_info=True)
-                missing = False
+                missing = True
         else:
             missing = False
         return cls(
