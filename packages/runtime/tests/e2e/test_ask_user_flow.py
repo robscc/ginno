@@ -74,6 +74,68 @@ def test_question_parks_then_resumes_with_the_chosen_option(create_session, ws_c
     assert out["answer"] == "本仓库 .claude/skills"
 
 
+
+
+def test_fork_while_model_streams(client, create_session, ws_conv, monkeypatch):
+    import asyncio
+    import threading
+
+    from ginno_runtime.checkpointer import FileCheckpointer
+    from ginno_runtime.testing.fake_model import ScriptedChatModel
+
+    started = threading.Event()
+    release = threading.Event()
+    stream = ScriptedChatModel._astream
+
+    async def held(self, *args, **kwargs):
+        started.set()
+        await asyncio.to_thread(release.wait, 15)
+        async for chunk in stream(self, *args, **kwargs):
+            yield chunk
+
+    monkeypatch.setattr(ScriptedChatModel, "_astream", held)
+    sid = create_session([script(text="complete")])
+    with ws_conv(sid) as conv:
+        conv.invoke("still running")
+        try:
+            assert started.wait(8)
+            assert server_shared.turn_gate_busy(sid)
+            result = client.post(f"/api/sessions/{sid}/fork").json()
+            assert result["ok"] and result["copied"] == 0, result
+            assert server_shared.turn_gate_busy(sid)
+        finally:
+            release.set()
+        assert "message.end" in event_names(conv.recv_until("message.end", "error"))
+    assert len(FileCheckpointer("default").fork_messages(result["new_id"])) == 1
+
+
+@pytest.mark.parametrize("prior", [False, True])
+def test_fork_during_question_excludes_unfinished_turn(client, create_session, ws_conv, prior, monkeypatch):
+    from ginno_runtime import checkpointer as ck
+
+    monkeypatch.setattr(ck, "_TAIL_WINDOW_MIN_B", 256)
+    sid = create_session([script(tool_calls=[_ask_call()]), script(text="original finished")])
+    if prior:
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        graph = server_shared._SESSIONS[sid]["graph"]
+        client.portal.call(graph.aupdate_state, {"configurable": {"thread_id": sid}}, {"messages": [
+            HumanMessage(content="old question"), AIMessage(content="old answer"),
+        ]}, "agent")
+    with ws_conv(sid) as conv:
+        conv.invoke("unfinished question")
+        assert "user.question" in event_names(conv.recv_until("user.question", "message.end", "error"))
+        result = client.post(f"/api/sessions/{sid}/fork").json()
+        assert result["ok"], result
+        assert result["copied"] == (2 if prior else 0)
+        child = result["new_id"]
+        assert client.post(f"/api/sessions/{sid}/fork").json()["new_id"] == child
+        conv.respond_answer("Ginno 全局", option_index=0)
+        assert "message.end" in event_names(conv.recv_until("message.end", "error"))
+    copied = ck.FileCheckpointer("default").fork_messages(child)
+    assert [m.content for m in copied[1:]] == (["old question", "old answer"] if prior else [])
+
+
 def test_free_text_answer(create_session, ws_conv):
     model = [script(tool_calls=[_ask_call()]), script(text="ok")]
     sid = create_session(model)

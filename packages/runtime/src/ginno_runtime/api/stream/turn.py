@@ -579,6 +579,8 @@ async def _run_stream(
     graph = session["graph"]
     saver = getattr(graph, "checkpointer", None)
     saved = await saver.aget_tuple(config) if isinstance(saver, FileCheckpointer) else None
+    if isinstance(saver, FileCheckpointer) and turn_id:
+        saver.fork_boundary = (session_id, turn_id, saved.checkpoint["id"] if saved else "")
     initial_mode = session.get("code_mode_initial", session.get("code_mode_enabled")) is True
     previous_mode = checkpoint_code_mode(saved, initial_mode)
     if (native_session and not recovering and saved is not None
@@ -948,6 +950,13 @@ async def _run_stream(
         "context_dirs": list(session.get("context_dirs") or []),
         "primary_path": str(session.get("primary_path") or ""),
     }
+    # Pin the post-compaction, pre-input head by ID only. Retry and resume must not
+    # advance it to a partial checkpoint, even when the human message is compacted away.
+    active_saver = getattr(graph, "checkpointer", None)
+    if (isinstance(active_saver, FileCheckpointer) and turn_id
+            and (active_saver is not saver or microcompact_stats or compaction_stats)):
+        prior = await active_saver.aget_tuple({"configurable": {"thread_id": session_id}})
+        active_saver.fork_boundary = (session_id, turn_id, prior.checkpoint["id"] if prior else "")
     _reset_mid_compact(config)  # 审计 B：新 turn 归零 mid 压缩节流
     return await _stream_graph(graph, config, input_state=input_state)
 

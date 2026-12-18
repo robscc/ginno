@@ -135,7 +135,8 @@ def _heal_fork_tail(copies: list) -> int:
 
 
 async def _seed_fork_history(
-    parent_session_id: str, child_id: str, slug: str, brief_text: str
+    parent_session_id: str, child_id: str, slug: str, brief_text: str, *,
+    checkpoint_id: str | None = None,
 ) -> int:
     """Copy the parent's current checkpoint messages into the child's fresh
     checkpoint (via the child graph's own aupdate_state — the same rewrite
@@ -147,7 +148,7 @@ async def _seed_fork_history(
 
     import asyncio
 
-    msgs = await asyncio.to_thread(FileCheckpointer(slug).fork_messages, parent_session_id)
+    msgs = await asyncio.to_thread(FileCheckpointer(slug).fork_messages, parent_session_id, checkpoint_id)
     copies = [
         _fork_copy(m) for m in msgs if not isinstance(m, SystemMessage)
     ]

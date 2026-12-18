@@ -309,8 +309,13 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
     """
     from .. import server_shared as shared
 
+    seed_options = {}
     if shared.turn_gate_busy(sid):
-        return {"ok": False, "error": "busy"}
+        saver = getattr(session.get("graph"), "checkpointer", None)
+        boundary = getattr(saver, "fork_boundary", None)
+        if not boundary or boundary[:2] != (sid, shared._RUNNING_TURNS.get(sid)):
+            return {"ok": False, "error": "busy"}
+        seed_options["checkpoint_id"] = boundary[2]
 
     # 一会话一副本：已有存活副本 → 幂等返回（防双胞胎）；副本被删 →
     # 稍后用新值覆盖死引用重新 fork（patch 丢 None，无需显式清键）。
@@ -377,7 +382,7 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
     try:
         from ..subagent_scheduler import _seed_fork_history
 
-        copied = await _seed_fork_history(sid, new_id, slug, brief)
+        copied = await _seed_fork_history(sid, new_id, slug, brief, **seed_options)
     except Exception:  # noqa: BLE001 — 种子失败要显式报错（副本没历史不能用）
         from ..server_shared import _log
 
@@ -418,8 +423,7 @@ async def _fork_async_handler(
       而 checkpoint 正是唯一复制源——副本天然只带 clear 后的「眼前所见」。
     - 幂等（一会话一副本）：源 meta 记 ``forked_to_session``，副本存活时
       重复 /fork 返回既有副本；副本被删则重新 fork。
-    - busy-gate（/clear 同口径，带泄漏自愈）：turn 在跑 / 停在确认步骤时
-      拒绝，防止复制到写了一半的 checkpoint。
+    - 运行中只复制当前回合开始前的检查点，无法确认边界时返回 busy。
     - ``/fork <附带消息>`` 的「带话过去」留给 P1——附带内容暂被忽略并提示。
     """
     if not session or not (session.get("session_id") or ""):

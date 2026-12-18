@@ -431,7 +431,7 @@ def _has_full_anchor(entries: list[dict]) -> bool:
     return True
 
 
-def _fork_chain(path: Path) -> list[dict] | None:
+def _fork_chain(path: Path, target: str | None = None) -> list[dict] | None:
     """Read only the head's dependency chain. Fork never resumes pending writes.
 
     Scan backwards in blocks, including oversized lines, stopping at a full anchor.
@@ -439,7 +439,7 @@ def _fork_chain(path: Path) -> list[dict] | None:
     Return None for legacy/segmented chains needing the ordinary reader.
     """
     chain = []
-    wanted = None
+    wanted = target
     last = True
     with path.open("rb") as stream:
         pos = stream.seek(0, os.SEEK_END)
@@ -681,6 +681,8 @@ class FileCheckpointer(BaseCheckpointSaver):
         # lock-free: _write is atomic (temp+rename), so readers always see a
         # complete file.
         self._write_lock = threading.RLock()
+        # (session, UI turn, prior checkpoint). Empty checkpoint denotes a fresh chat.
+        self.fork_boundary: tuple[str, str, str] | None = None
         paths.project_sessions_dir(project_slug).mkdir(parents=True, exist_ok=True)
 
     def _read(self, session_id: str) -> dict[str, Any]:
@@ -1328,15 +1330,22 @@ class FileCheckpointer(BaseCheckpointSaver):
             return None
         return self._tuple_from(record, session_id, entry)
 
-    def fork_messages(self, session_id: str) -> list:
+    def fork_messages(self, session_id: str, target: str | None = None) -> list:
         """Latest committed context only. Never collect earlier turns from old snapshots."""
+        if target == "":
+            return []
         path = existing_checkpoint_path(self.project_slug, session_id)
         if path and path.suffix == ".jsonl" and path.stat().st_size > _TAIL_WINDOW_MIN_B:
-            chain = _fork_chain(path)
+            chain = _fork_chain(path, target)
             if chain:
                 checkpoint = self._reconstruct_checkpoint({"checkpoints": chain}, chain[-1])
                 return checkpoint.get("channel_values", {}).get("messages") or []
-        head = self._cached_head_tuple({"configurable": {"thread_id": session_id}})
+        if target:
+            head = self.get_tuple({"configurable": {"thread_id": session_id, "checkpoint_id": target}})
+            if head is None:
+                raise ValueError("Fork boundary no longer available")
+        else:
+            head = self._cached_head_tuple({"configurable": {"thread_id": session_id}})
         return (head.checkpoint.get("channel_values", {}).get("messages") or []) if head else []
 
     def _cached_head_tuple(self, config: dict) -> Any:
