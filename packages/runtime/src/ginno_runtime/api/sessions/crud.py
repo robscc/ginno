@@ -806,9 +806,10 @@ async def list_sessions(project_slug: str | None = None) -> list[dict]:
     on_disk = _session_meta_list(slug)
     if on_disk:
         # unread 装饰：服务端收件箱语义（session_unread），侧栏紫点的单一事实源
+        ctx = _ListDecor()
         return [
             _with_remote_peer_name(
-                {**public_session_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
+                {**public_session_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}, ctx
             )
             for m in on_disk
         ]
@@ -917,51 +918,80 @@ def _remote_peer_name(slug: str | None) -> str | None:
         return slug
 
 
-def _sync_copy_readonly(session_id: str) -> bool:
-    try:
-        from ...session_sync.authority import readonly_reason
+class _ListDecor:
+    """One batch of session payloads shares these lookups.
 
-        return readonly_reason(str(session_id)) is not None
-    except Exception:  # noqa: BLE001 — the payload must never fail on this
-        return False
+    A session list decorates every row; without a shared context each row paid a
+    full ``_find_meta`` scan (a deep copy of every index row of every project) plus
+    a role-JSON read — quadratic in the number of sessions. The context resolves
+    each source ONCE per batch; verdicts are identical to the per-session path
+    (``readonly_reason`` / ``readonly_reason`` of agents.identity share the row
+    logic with the table built here).
+    """
+
+    def __init__(self) -> None:
+        self._readonly: dict[str, tuple[str, str]] | None = None
+        self._agents: dict[str, bool] = {}
+        self._peers: dict[str, str | None] = {}
+
+    def readonly(self, session_id: str) -> tuple[str, str] | None:
+        if self._readonly is None:
+            try:
+                from ...session_sync.authority import readonly_table
+
+                self._readonly = readonly_table()
+            except Exception:  # noqa: BLE001 — the payload must never fail on this
+                self._readonly = {}
+        return self._readonly.get(str(session_id))
+
+    def agent_exists(self, agent_id: str) -> bool:
+        hit = self._agents.get(agent_id)
+        if hit is None:
+            try:
+                from ...agents import registry
+
+                hit = registry.get_agent(agent_id) is not None
+            except Exception:  # noqa: BLE001
+                hit = False
+            self._agents[agent_id] = hit
+        return hit
+
+    def peer_name(self, slug: str) -> str | None:
+        if slug not in self._peers:
+            self._peers[slug] = _remote_peer_name(slug)
+        return self._peers[slug]
 
 
-def _sync_holder(session_id: str) -> str:
-    """Who executes a conversation we handed off ("" for a plain mirror)."""
-    try:
-        from ...session_sync.authority import holder_name
-
-        return holder_name(str(session_id))
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _with_remote_peer_name(m: dict) -> dict:
+def _with_remote_peer_name(m: dict, ctx: _ListDecor | None = None) -> dict:
     """session 载荷出口统一补 remote_peer_name（非远端会话零成本短路）。
 
     同时补 ``sync_readonly``：跨设备同步来的只读副本。界面据此把输入区置灰并
     说明原因；真正的拦截在服务端（回合与改写历史的命令都会拒）。
+
+    ``ctx``：列表类调用方传入共享的 :class:`_ListDecor`，判定来源与单条路径相同。
     """
+    ctx = ctx or _ListDecor()
     # Judged from the INDEX (the same lookup the turn guard does), not from
     # this dict: for a session loaded in memory the dict is the creation-time
     # entry and never sees fields patched into the index afterwards — so the
     # page would be told "editable" about a copy the server refuses to write.
     _sid = m.get("id")
-    if _sid and not m.get("sync_readonly") and _sync_copy_readonly(_sid):
-        m = {**m, "sync_readonly": True, "sync_readonly_holder": _sync_holder(_sid) or None}
+    if _sid and not m.get("sync_readonly"):
+        verdict = ctx.readonly(_sid)  # ("sync_readonly" | "sync_handoff", holder)
+        if verdict:
+            m = {**m, "sync_readonly": True, "sync_readonly_holder": verdict[1] or None}
     # 个人会话身份只读原因（agent 方案 v1.3 P03）：没有身份的旧会话 / 绑定角色
     # 已删除。与回合守卫同一判定（agents.identity），界面据此置灰输入区并说明
     # 原因；真正的拦截在服务端。
     from ...agents.identity import readonly_reason as _agent_readonly_reason
 
-    ro = _agent_readonly_reason(m)
+    ro = _agent_readonly_reason(m, agent_exists=ctx.agent_exists)
     if ro:
         m = {**m, "agent_readonly": ro}
     slug = m.get("remote_peer")
     if not slug:
         return m
-    out = {**m, "remote_peer_name": _remote_peer_name(slug)}
-    return out
+    return {**m, "remote_peer_name": ctx.peer_name(slug)}
 
 
 @router.get("/api/sessions/{session_id}")
