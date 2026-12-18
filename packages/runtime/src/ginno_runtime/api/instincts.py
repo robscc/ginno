@@ -1,9 +1,20 @@
-"""Instincts REST API（P0，docs/instincts-design.md §10.2 子集）。
+"""Instincts REST API（P0 子集 + P12 按智能体隔离，agent-product-review §8.1 第 3 点）。
 
-列表 / 详情 / 创建 / 编辑 / 删除（软删默认）+ 观察 feed（只读）
-+ observer 状态 / 立即分析（2026-11-15 P0 可见化）。
-P2 evolve：聚类预览 + 沉淀 SKILL.md（instincts/evolve.py）。
-promote/prune-scan 仍留位。
+主入口（P12）：``/api/agents/{agent_id}/instincts`` 下复用 CRUD、observations、
+observer-state、analyze、conflicts、evolve、import、export 子路由，另有
+``policy`` 读写 ``AgentConfig.instinct_policy``（learn / apply）。
+
+兼容入口：``/api/instincts`` 同一组处理函数，但 ``agent_id`` 必须以查询参数
+显式给出——**旧无作用域入口不再返回全库**（缺身份 → 400
+``INSTINCT_AGENT_REQUIRED``）。
+
+不变量：
+- 管理入口按路径里的 agent_id 寻址；该智能体不存在 → 404 ``AGENT_NOT_FOUND``；
+- 规则 ID 只在本人根下解析，跨人 ID 等同不存在（404）；
+- 导入预览不落盘；导入只写目标人、重建冲突 ID、剥离原始证据；混合批次 422；
+- 归档冻结的智能体拒绝一切写入（409）。
+
+错误体统一 ``{code, field, message, retryable}``（放在 HTTPException.detail）。
 """
 
 from __future__ import annotations
@@ -11,8 +22,9 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
+from ..agents.registry import get_agent, update_agent, validate_instinct_policy
 from ..instincts import (
     Instinct,
     delete_instinct,
@@ -21,9 +33,51 @@ from ..instincts import (
     recent_observations,
     save_instinct,
 )
+from ..instincts.store import InstinctOwnerError
 from ..instincts.types import DOMAINS, SOURCES
 
+agent_router = APIRouter(prefix="/api/agents/{agent_id}/instincts", tags=["instincts"])
+# 兼容入口：同一组处理函数，agent_id 改走查询参数（见模块 docstring）。
 router = APIRouter(prefix="/api/instincts", tags=["instincts"])
+
+
+def _err(status: int, code: str, message: str, *, field: str = "", retryable: bool = False):
+    return HTTPException(status_code=status, detail={
+        "code": code, "field": field, "message": message, "retryable": retryable,
+    })
+
+
+def _owner(agent_id: str | None) -> str:
+    """解析并校验管理对象：缺身份 400；不存在 404。"""
+    aid = str(agent_id or "").strip()
+    if not aid:
+        raise _err(400, "INSTINCT_AGENT_REQUIRED",
+                   "instincts are per-agent: specify agent_id", field="agent_id")
+    try:
+        agent = get_agent(aid)
+    except Exception:
+        agent = None
+    if agent is None:
+        raise _err(404, "AGENT_NOT_FOUND", f"agent '{aid}' not found", field="agent_id")
+    return aid
+
+
+def _writable(aid: str) -> str:
+    agent = get_agent(aid)
+    if getattr(agent, "archived_at", None):
+        raise _err(409, "AGENT_ARCHIVED", f"agent '{aid}' is archived; instincts are frozen",
+                   retryable=False)
+    return aid
+
+
+def _get_rule(aid: str, instinct_id: str) -> Instinct:
+    try:
+        inst = get_instinct(aid, instinct_id)
+    except ValueError:
+        inst = None
+    if inst is None:
+        raise _err(404, "INSTINCT_NOT_FOUND", "instinct not found", field="instinct_id")
+    return inst
 
 
 class InstinctBody(BaseModel):
@@ -39,115 +93,11 @@ class InstinctBody(BaseModel):
     evidence: dict[str, Any] | None = None
 
 
-@router.get("")
-def api_list_instincts(
-    scope: str | None = None,
-    project_slug: str | None = None,
-    status: str | None = None,
-    domain: str | None = None,
-    min_confidence: float | None = None,
-) -> list[dict[str, Any]]:
-    return [i.to_yaml_dict() for i in list_instincts(
-        scope=scope, project_slug=project_slug, status=status,
-        domain=domain, min_confidence=min_confidence)]
-
-
-@router.get("/observations")
-def api_observations(limit: int = 50) -> list[dict[str, Any]]:
-    return recent_observations(limit=max(1, min(limit, 500)))
-
-
-# 注意：/observer-state 与 /analyze 必须声明在 /{instinct_id} 之前，
-# 否则被路径参数路由吞掉（FastAPI 按声明顺序匹配）。
-
-
-@router.get("/observer-state")
-def api_observer_state() -> dict[str, Any]:
-    """observer 状态（管理页状态行）：位点/待分析数/上次分析/错误 +
-    模型解析结果与门槛——「总结了什么、为什么没总结」可见化。"""
-    from ..instincts.observer import _load_state, _resolve_observer_provider
-    from ..instincts.store import observations_path
-    from ..instincts.types import load_instincts_config
-
-    cfg = load_instincts_config()
-    st = _load_state()
-    total = 0
-    p = observations_path()
-    if p.exists():
-        try:
-            total = len(p.read_text(encoding="utf-8").splitlines())
-        except Exception:
-            total = 0
-    try:
-        resolved = _resolve_observer_provider(cfg)
-    except Exception:
-        resolved = ""
-    return {
-        "enabled": cfg.enabled,
-        "offset": st["offset"],
-        "total": total,
-        "fresh": max(0, total - min(st["offset"], total)),
-        "last_analyze_ts": st["last_analyze_ts"],
-        "last_error": st["last_error"],
-        "observer_model": cfg.observer_model,
-        "resolved_provider": resolved,
-        "min_observations": cfg.min_observations,
-        "correction_min_observations": cfg.correction_min_observations,
-        "analyze_gap_min": cfg.analyze_gap_min,
-    }
-
-
-@router.post("/analyze")
-async def api_analyze() -> dict[str, Any]:
-    """立即分析（管理页按钮）：模板路径 + observer 强制跑（跳过节流）。"""
-    from ..instincts import maybe_analyze
-    from ..instincts.observer import run_observer
-
-    maybe_analyze()
-    return await run_observer(force=True)
-
-
-@router.post("")
-def api_create_instinct(body: InstinctBody) -> dict[str, Any]:
-    _validate(body)
-    if get_instinct(body.scope, body.project_slug, body.id):
-        raise HTTPException(409, f"instinct '{body.id}' already exists")
-    inst = _to_instinct(body)
-    return save_instinct(inst).to_yaml_dict()
-
-
-@router.get("/{instinct_id}")
-def api_get_instinct(instinct_id: str, scope: str = "project", project_slug: str = "") -> dict[str, Any]:
-    inst = get_instinct(scope, project_slug, instinct_id)
-    if not inst:
-        raise HTTPException(404, "instinct not found")
-    return inst.to_yaml_dict()
-
-
-@router.put("/{instinct_id}")
-def api_update_instinct(instinct_id: str, body: InstinctBody) -> dict[str, Any]:
-    _validate(body)
-    old = get_instinct(body.scope, body.project_slug, instinct_id)
-    if not old:
-        raise HTTPException(404, "instinct not found")
-    inst = _to_instinct(body)
-    inst.created = old.created  # 编辑保创建时间
-    return save_instinct(inst).to_yaml_dict()
-
-
-@router.delete("/{instinct_id}")
-def api_delete_instinct(
-    instinct_id: str, scope: str = "project", project_slug: str = "", hard: bool = False
-) -> dict[str, Any]:
-    if not delete_instinct(scope, project_slug, instinct_id, hard=hard):
-        raise HTTPException(404, "instinct not found")
-    return {"ok": True}
-
-
 class EvolveBody(BaseModel):
     scope: str = "project"
     project_slug: str = ""
     domain: str = "workflow"
+
 
 class IdsBody(BaseModel):
     ids: list[str] = []
@@ -158,45 +108,38 @@ class ResolveBody(BaseModel):
     drop_id: str
 
 
-
-@router.get("/evolve/clusters")
-def api_evolve_clusters() -> list[dict[str, Any]]:
-    """可 evolve 的聚类预览（同域 ≥3 条 active 且 confidence ≥0.7）。"""
-    from ..instincts.evolve import find_clusters
-
-    return find_clusters()
+class ImportBody(BaseModel):
+    instincts: list[dict[str, Any]] = []
+    preview: bool = False
 
 
-@router.post("/evolve")
-def api_evolve(body: EvolveBody) -> dict[str, Any]:
-    """把一个聚类沉淀为 SKILL.md 草稿；源规则置 evolved（不再注入）。"""
-    from ..instincts.evolve import evolve_cluster
-
-    if body.domain not in DOMAINS:
-        raise HTTPException(status_code=400, detail={"ok": False, "error": "bad domain"})
-    r = evolve_cluster(body.scope, body.project_slug, body.domain)
-    if not r.get("ok"):
-        raise HTTPException(status_code=400, detail=r)
-    return r
+class PolicyBody(BaseModel):
+    learn: StrictBool | None = None
+    apply: StrictBool | None = None
 
 
 def _validate(body: InstinctBody) -> None:
     if body.domain not in DOMAINS:
-        raise HTTPException(422, f"domain must be one of {DOMAINS}")
+        raise _err(422, "INSTINCT_BAD_DOMAIN", f"domain must be one of {DOMAINS}", field="domain")
     if body.source not in SOURCES:
-        raise HTTPException(422, f"source must be one of {SOURCES}")
+        raise _err(422, "INSTINCT_BAD_SOURCE", f"source must be one of {SOURCES}", field="source")
     if body.scope not in ("project", "global"):
-        raise HTTPException(422, "scope must be project|global")
+        raise _err(422, "INSTINCT_BAD_SCOPE", "scope must be project|global", field="scope")
     if body.scope == "project" and not body.project_slug:
-        raise HTTPException(422, "project scope requires project_slug")
+        raise _err(422, "INSTINCT_PROJECT_REQUIRED", "project scope requires project_slug",
+                   field="project_slug")
     if not 0.0 <= body.confidence <= 1.0:
-        raise HTTPException(422, "confidence out of range")
+        raise _err(422, "INSTINCT_BAD_CONFIDENCE", "confidence out of range", field="confidence")
+    if body.status not in ("pending", "active", "pruned"):
+        raise _err(422, "INSTINCT_BAD_STATUS", "status must be pending|active|pruned",
+                   field="status")
 
 
-def _to_instinct(body: InstinctBody) -> Instinct:
+def _to_instinct(aid: str, body: InstinctBody) -> Instinct:
     ev = body.evidence or {}
     return Instinct(
         id=body.id,
+        agent_id=aid,  # 所有者只取路径，不信请求体
         trigger=body.trigger,
         behavior=body.behavior,
         confidence=body.confidence,
@@ -215,20 +158,157 @@ def _to_instinct(body: InstinctBody) -> Instinct:
     )
 
 
-# ── P1 收尾：冲突区 + export/import（2026-11-12）──────────────────────
+# ── 处理函数（两个 router 共用）────────────────────────────────────────
 
 
-@router.get("/conflicts")
-def api_conflicts(project_slug: str = "") -> list[dict[str, Any]]:
-    """确定性冲突对扫描（trigger 重叠 ≥0.6 且 behavior 肯定/否定对立）。"""
+def api_list_instincts(
+    agent_id: str | None = None,
+    project_slug: str | None = None,
+    status: str | None = None,
+    domain: str | None = None,
+    min_confidence: float | None = None,
+) -> list[dict[str, Any]]:
+    aid = _owner(agent_id)
+    return [i.to_yaml_dict() for i in list_instincts(
+        aid, project_slug=project_slug, status=status,
+        domain=domain, min_confidence=min_confidence)]
+
+
+def api_observations(agent_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    aid = _owner(agent_id)
+    return recent_observations(aid, limit=max(1, min(limit, 500)))
+
+
+def api_observer_state(agent_id: str | None = None) -> dict[str, Any]:
+    """observer 状态（管理页状态行）：位点/待分析数/上次分析/错误 + 模型解析。"""
+    from ..instincts import legacy
+    from ..instincts.observer import _load_state, _resolve_observer_provider
+    from ..instincts.store import observations_path
+    from ..instincts.types import load_instincts_config
+
+    aid = _owner(agent_id)
+    cfg = load_instincts_config()
+    st = _load_state(aid)
+    total = 0
+    p = observations_path(aid)
+    if p.exists():
+        try:
+            total = len(p.read_text(encoding="utf-8").splitlines())
+        except Exception:
+            total = 0
+    try:
+        resolved = _resolve_observer_provider(cfg)
+    except Exception:
+        resolved = ""
+    agent = get_agent(aid)
+    policy = getattr(agent, "instinct_policy", None) or {}
+    try:
+        inv = legacy.inventory()
+    except Exception:
+        inv = {}
+    return {
+        "agent_id": aid,
+        "enabled": cfg.enabled,
+        "learn": policy.get("learn", True) is not False,
+        "apply": policy.get("apply", True) is not False,
+        "offset": st["offset"],
+        "total": total,
+        "fresh": max(0, total - min(st["offset"], total)),
+        "last_analyze_ts": st["last_analyze_ts"],
+        "last_error": st["last_error"],
+        "observer_model": cfg.observer_model,
+        "resolved_provider": resolved,
+        "min_observations": cfg.min_observations,
+        "correction_min_observations": cfg.correction_min_observations,
+        "analyze_gap_min": cfg.analyze_gap_min,
+        "legacy": inv,
+    }
+
+
+async def api_analyze(agent_id: str | None = None) -> dict[str, Any]:
+    """立即分析（管理页按钮）：模板路径 + observer 强制跑（跳过节流）。只分析本人分区。"""
+    from ..instincts import maybe_analyze
+    from ..instincts.observer import run_observer
+
+    aid = _owner(agent_id)
+    maybe_analyze(aid)
+    return await run_observer(aid, force=True)
+
+
+def api_policy_get(agent_id: str | None = None) -> dict[str, Any]:
+    aid = _owner(agent_id)
+    return {"agent_id": aid, **validate_instinct_policy(getattr(get_agent(aid), "instinct_policy", None),
+                                                         strict=False)}
+
+
+def api_policy_put(agent_id: str | None = None, body: PolicyBody | None = None) -> dict[str, Any]:
+    aid = _writable(_owner(agent_id))
+    cur = validate_instinct_policy(getattr(get_agent(aid), "instinct_policy", None), strict=False)
+    body = body or PolicyBody()
+    if body.learn is not None:
+        cur["learn"] = body.learn
+    if body.apply is not None:
+        cur["apply"] = body.apply
+    try:
+        update_agent(aid, {"instinct_policy": cur})
+    except ValueError as e:
+        raise _err(422, "INSTINCT_POLICY_INVALID", str(e), field="instinct_policy")
+    return {"agent_id": aid, **cur}
+
+
+def api_create_instinct(body: InstinctBody, agent_id: str | None = None) -> dict[str, Any]:
+    aid = _writable(_owner(agent_id))
+    _validate(body)
+    if get_instinct(aid, body.id):
+        raise _err(409, "INSTINCT_EXISTS", f"instinct '{body.id}' already exists", field="id")
+    try:
+        return save_instinct(_to_instinct(aid, body)).to_yaml_dict()
+    except InstinctOwnerError as e:
+        raise _err(409, "INSTINCT_TOMBSTONED", str(e), field="id")
+
+
+def api_get_instinct(instinct_id: str, agent_id: str | None = None) -> dict[str, Any]:
+    return _get_rule(_owner(agent_id), instinct_id).to_yaml_dict()
+
+
+def api_update_instinct(instinct_id: str, body: InstinctBody, agent_id: str | None = None) -> dict[str, Any]:
+    aid = _writable(_owner(agent_id))
+    _validate(body)
+    old = _get_rule(aid, instinct_id)
+    if body.id != old.id:
+        raise _err(422, "INSTINCT_ID_IMMUTABLE", "instinct id cannot change", field="id")
+    inst = _to_instinct(aid, body)
+    inst.created = old.created  # 编辑保创建时间
+    inst.evidence_refs = list(old.evidence_refs or [])
+    try:
+        return save_instinct(inst).to_yaml_dict()
+    except InstinctOwnerError as e:
+        raise _err(409, "INSTINCT_TOMBSTONED", str(e), field="id")
+
+
+def api_delete_instinct(
+    instinct_id: str, agent_id: str | None = None, hard: bool = False
+) -> dict[str, Any]:
+    aid = _writable(_owner(agent_id))
+    try:
+        ok = delete_instinct(aid, instinct_id, hard=hard)
+    except ValueError:
+        ok = False
+    if not ok:
+        raise _err(404, "INSTINCT_NOT_FOUND", "instinct not found", field="instinct_id")
+    return {"ok": True}
+
+
+def api_conflicts(agent_id: str | None = None, project_slug: str = "") -> list[dict[str, Any]]:
+    """确定性冲突对扫描（trigger 重叠 ≥0.6 且 behavior 肯定/否定对立）——仅本人规则。"""
     from ..instincts.store import find_conflicts
 
-    pairs = find_conflicts(project_slug=project_slug)
-    # 附带双方摘要，前端冲突区直接渲染
+    aid = _owner(agent_id)
+    pairs = find_conflicts(aid, project_slug=project_slug)
     out = []
     for p in pairs:
-        a = get_instinct_by_id(p["a"])
-        b = get_instinct_by_id(p["b"])
+        a = get_instinct(aid, p["a"])
+        b = get_instinct(aid, p["b"])
         if a and b:
             out.append({
                 "a": a.to_yaml_dict(), "b": b.to_yaml_dict(),
@@ -237,67 +317,188 @@ def api_conflicts(project_slug: str = "") -> list[dict[str, Any]]:
     return out
 
 
-@router.post("/conflicts/freeze")
-def api_conflicts_freeze(body: IdsBody) -> dict[str, Any]:
-    """把冲突对双方置 conflict（冻结注入），待用户裁决。"""
+def api_conflicts_freeze(body: IdsBody, agent_id: str | None = None) -> dict[str, Any]:
     from ..instincts.store import mark_conflict
 
-    n = mark_conflict(body.ids or [])
+    aid = _writable(_owner(agent_id))
+    ids = [i for i in (body.ids or []) if isinstance(i, str)]
+    n = mark_conflict(aid, ids)
+    if n != len(set(ids)):
+        raise _err(404, "INSTINCT_NOT_FOUND", "some ids are not active rules of this agent",
+                   field="ids")
     return {"ok": True, "frozen": n}
 
 
-@router.post("/conflicts/resolve")
-def api_conflicts_resolve(body: ResolveBody) -> dict[str, Any]:
-    """裁决：keep_id 回 active、drop_id 置 pruned。"""
+def api_conflicts_resolve(body: ResolveBody, agent_id: str | None = None) -> dict[str, Any]:
     from ..instincts.store import resolve_conflict
 
-    ok = resolve_conflict(body.keep_id, body.drop_id)
-    if not ok:
-        raise HTTPException(status_code=404, detail={"ok": False, "error": "not found"})
+    aid = _writable(_owner(agent_id))
+    if not resolve_conflict(aid, body.keep_id, body.drop_id):
+        raise _err(404, "INSTINCT_NOT_FOUND", "keep_id/drop_id not found for this agent",
+                   field="keep_id")
     return {"ok": True}
 
 
-@router.get("/export")
-def api_export() -> dict[str, Any]:
-    """全部条目导出（跨机迁移用；YAML 单文件语义保留为 dict 列表）。"""
+def api_evolve_clusters(agent_id: str | None = None) -> list[dict[str, Any]]:
+    """可 evolve 的聚类预览（本人同域 ≥3 条 active 且 confidence ≥0.7）。"""
+    from ..instincts.evolve import find_clusters
+
+    return find_clusters(_owner(agent_id))
+
+
+def api_evolve(body: EvolveBody, agent_id: str | None = None) -> dict[str, Any]:
+    """把本人的一个聚类沉淀为专属技能草稿；源规则置 evolved（不再注入）。"""
+    from ..instincts.evolve import evolve_cluster
+
+    aid = _writable(_owner(agent_id))
+    if body.domain not in DOMAINS:
+        raise _err(422, "INSTINCT_BAD_DOMAIN", "bad domain", field="domain")
+    r = evolve_cluster(aid, body.scope, body.project_slug, body.domain)
+    if not r.get("ok"):
+        raise _err(400, "INSTINCT_EVOLVE_FAILED", r.get("error") or "evolve failed")
+    return r
+
+
+def api_export(agent_id: str | None = None, include_evidence: bool = False) -> dict[str, Any]:
+    """导出本人的全部条目。默认不含原始证据引用（会话/回合标识）。"""
+    from ..instincts.types import MAX_EVIDENCE_REFS
+
+    aid = _owner(agent_id)
     items = []
-    for st in ("active", "pending", "pruned", "evolved", "conflict"):
-        items.extend(i.to_yaml_dict() for i in list_instincts(status=st))
-    return {"version": 1, "exported_at": _now_iso(), "instincts": items}
+    for i in list_instincts(aid):
+        d = i.to_yaml_dict()
+        if not include_evidence:
+            d.pop("evidence_refs", None)
+        else:
+            d["evidence_refs"] = d.get("evidence_refs", [])[-MAX_EVIDENCE_REFS:]
+        items.append(d)
+    return {"version": 2, "agent_id": aid, "exported_at": _now_iso(), "instincts": items}
 
 
-@router.post("/import")
-def api_import(body: dict[str, Any]) -> dict[str, Any]:
-    """导入（合并语义）：新 id 直接落盘；已有 id 仅当 updated 更新才覆盖。"""
-    incoming = body.get("instincts") or []
-    added = updated = skipped = 0
-    for raw in incoming:
+def _import_id(aid: str, inst: Instinct, taken: set[str], by_origin: dict[str, str]) -> str:
+    """目标库里 ID 空着就沿用；被占（别人/本人的同名规则）则重建为 ``<id>-<hash>``。"""
+    import hashlib
+
+    base = inst.id
+    if base not in taken and get_instinct(aid, base) is None:
+        return base
+    # 本人导出的回灌：沿用原 ID（走「更新或跳过」，重复导入幂等、不产生副本）。
+    if (inst.agent_id or aid) == aid:
+        return base
+    # 同一份导出以前导过：沿用上次重建出的 ID（不产生第二个副本）。
+    key = f"{inst.agent_id or ''}|{base}"
+    if key in by_origin:
+        return by_origin[key]
+    inst.origin_key = key
+    digest = hashlib.sha1(key.encode()).hexdigest()[:6]
+    for n in range(0, 50):
+        cand = f"{base[:56]}-{digest}{'' if n == 0 else n}"
+        if cand not in taken and get_instinct(aid, cand) is None:
+            return cand
+    raise ValueError("cannot allocate import id")
+
+
+def _plan_import(aid: str, raw_items: list[dict[str, Any]]) -> dict[str, Any]:
+    """导入计划（预览与执行共用）：解析 → 混合批次校验 → 重建冲突 ID。"""
+    owners = {
+        str(r.get("agent_id") or "") for r in raw_items if isinstance(r, dict)
+    } - {""}
+    if len(owners) > 1:
+        raise _err(422, "INSTINCT_IMPORT_MIXED",
+                   "batch mixes instincts of several agents; import one agent at a time",
+                   field="instincts")
+    plan: list[tuple[Instinct, str]] = []  # (inst, new_id)
+    taken = {i.id for i in list_instincts(aid)}
+    by_origin = {i.origin_key: i.id for i in list_instincts(aid) if i.origin_key}
+    skipped = 0
+    for raw in raw_items:
         try:
-            inst = Instinct.from_yaml_dict(raw)
+            inst = Instinct.from_yaml_dict(dict(raw) if isinstance(raw, dict) else {})
+            if not inst.id or not inst.trigger or not inst.behavior:
+                raise ValueError("incomplete")
+            inst.id = inst.id[:64]
+            inst.origin_key = ""
+            new_id = _import_id(aid, inst, taken, by_origin)
         except Exception:
             skipped += 1
             continue
-        cur = get_instinct_by_id(inst.id)
+        taken.add(new_id)
+        plan.append((inst, new_id))
+    return {"plan": plan, "skipped": skipped}
+
+
+def api_import(body: ImportBody, agent_id: str | None = None) -> dict[str, Any]:
+    """导入本人的条目。预览（preview=true）只返回计划不落盘。
+
+    只写目标人：所有者强制改写为路径里的 agent_id，原始证据引用一律剥离，
+    与目标库冲突的 ID 重建；同 ID 已存在且不比现有更新 → 跳过（重复导入幂等）。
+    """
+    raw_items = list(body.instincts or [])
+    if len(raw_items) > 2000:
+        raise _err(422, "INSTINCT_IMPORT_TOO_LARGE", "at most 2000 entries per import",
+                   field="instincts")
+    aid = _writable(_owner(agent_id))
+    try:
+        planned = _plan_import(aid, raw_items)
+    except ValueError as e:
+        raise _err(422, "INSTINCT_IMPORT_INVALID", str(e), field="instincts")
+    plan, skipped = planned["plan"], planned["skipped"]
+    add = [(i, nid) for i, nid in plan if nid != i.id or get_instinct(aid, nid) is None]
+    update = [(i, nid) for i, nid in plan if (i, nid) not in add]
+    if body.preview:
+        return {
+            "ok": True, "preview": True, "agent_id": aid,
+            "would_add": len(add), "would_update": len(update), "would_skip": skipped,
+            "rebuilt_ids": [{"from": i.id, "to": nid} for i, nid in plan if nid != i.id],
+        }
+    added = updated = 0
+    for inst, new_id in plan:
+        cur = get_instinct(aid, new_id)
+        if cur is not None and (inst.updated or "") <= (cur.updated or ""):
+            skipped += 1  # 不比现有更新：跳过（重复导入幂等）
+            continue
+        inst.agent_id = aid
+        inst.id = new_id
+        inst.evidence_refs = []  # 原始证据不入库
+        try:
+            save_instinct(inst)
+        except InstinctOwnerError:
+            skipped += 1  # 硬删墓碑：旧 ID 不复活
+            continue
         if cur is None:
-            save_instinct(inst)
             added += 1
-        elif (inst.updated or "") > (cur.updated or ""):
-            save_instinct(inst)
-            updated += 1
         else:
-            skipped += 1
-    return {"ok": True, "added": added, "updated": updated, "skipped": skipped}
-
-
-def get_instinct_by_id(id_: str):
-    """id 全局唯一：扫全部 status 目录定位（active/pending/pruned/…）。"""
-    for st in ("active", "pending", "conflict", "evolved", "pruned"):
-        for i in list_instincts(status=st):
-            if i.id == id_:
-                return i
-    return None
+            updated += 1
+    return {"ok": True, "agent_id": aid, "added": added, "updated": updated, "skipped": skipped}
 
 
 def _now_iso() -> str:
     import datetime
     return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+# ── 注册：静态子路由先于 ``/{instinct_id}``（FastAPI 按声明顺序匹配）────
+
+
+def _register(r: APIRouter) -> None:
+    r.get("")(api_list_instincts)
+    r.post("")(api_create_instinct)
+    r.get("/observations")(api_observations)
+    r.get("/observer-state")(api_observer_state)
+    r.post("/analyze")(api_analyze)
+    r.get("/policy")(api_policy_get)
+    r.put("/policy")(api_policy_put)
+    r.get("/conflicts")(api_conflicts)
+    r.post("/conflicts/freeze")(api_conflicts_freeze)
+    r.post("/conflicts/resolve")(api_conflicts_resolve)
+    r.get("/evolve/clusters")(api_evolve_clusters)
+    r.post("/evolve")(api_evolve)
+    r.get("/export")(api_export)
+    r.post("/import")(api_import)
+    r.get("/{instinct_id}")(api_get_instinct)
+    r.put("/{instinct_id}")(api_update_instinct)
+    r.delete("/{instinct_id}")(api_delete_instinct)
+
+
+_register(agent_router)
+_register(router)

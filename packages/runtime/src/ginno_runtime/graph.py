@@ -238,7 +238,9 @@ def _emit_llm_event(kind, req_id, attempt, meta, *, t0=None, result=None, exc=No
         pass
 
 
-async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None, timing_key=None):
+async def _ainvoke_rate_limited(
+    bound, msgs, *, turn_service_tier=None, timing_key=None, instinct_ctx: dict | None = None,
+):
     """Invoke with rate-limit / stream-stall back-off (see the inner function).
 
     ``timing_key`` (a session id) turns on the latency side channel
@@ -252,13 +254,16 @@ async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None, timing_k
     try:
         return await _ainvoke_rate_limited_inner(
             bound, msgs, turn_service_tier=turn_service_tier, timing_key=timing_key,
+            instinct_ctx=instinct_ctx,
         )
     except BaseException:
         model_timing.abandon(timing_key)
         raise
 
 
-async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, timing_key=None):
+async def _ainvoke_rate_limited_inner(
+    bound, msgs, *, turn_service_tier=None, timing_key=None, instinct_ctx: dict | None = None,
+):
     waited = 0
     stalled = 0
     _instinct_retry: dict | None = None  # instincts L1：记录退避形态，成功后捕获
@@ -304,7 +309,9 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
                 try:
                     from .instincts import observe as _instinct_observe
 
-                    _rcfg = (msgs[0] if not hasattr(msgs, "get") else {}) or {}
+                    # P12：所有者取调用方传入的受信执行上下文（turn 的 agent_id）；
+                    # 没有身份的 retry 事件在 observe 入口即丢弃。
+                    _rcfg = instinct_ctx or {}
                     _instinct_observe(
                         {
                             "type": "retry_recovered",
@@ -313,9 +320,10 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
                             "tool": "llm",
                             "args_repr": "",
                             "static": False,
-                            "session": "",
+                            "agent_id": str(_rcfg.get("agent_id") or ""),
+                            "session": str(_rcfg.get("session_id") or persistent_sid or ""),
                             "project": "",
-                            "turn": "",
+                            "turn": str(_rcfg.get("turn_id") or ""),
                         }
                     )
                 except Exception:
@@ -682,6 +690,11 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
             try:
                 return await _ainvoke_rate_limited(
                     bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier, timing_key=sid,
+                    instinct_ctx={
+                        "agent_id": _turn_agent_id(state, config) or "",
+                        "session_id": sid,
+                        "turn_id": str(((config or {}).get("configurable") or {}).get("turn_id") or ""),
+                    },
                 )
             except Exception as exc:
                 if not pilot or deferred or not entries or not disclosure.explicit_context_limit(exc):
@@ -692,6 +705,11 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
                 prepare_request()
                 return await _ainvoke_rate_limited(
                     bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier, timing_key=sid,
+                    instinct_ctx={
+                        "agent_id": _turn_agent_id(state, config) or "",
+                        "session_id": sid,
+                        "turn_id": str(((config or {}).get("configurable") or {}).get("turn_id") or ""),
+                    },
                 )
 
         prepare_request()
@@ -816,6 +834,7 @@ def _observe_permission_denial(config, name, args):
             "tool": name,
             "args_repr": repr(args),
             "static": False,
+            "agent_id": str(cfg.get("agent_id") or ""),
             "session": str(cfg.get("session_id") or cfg.get("thread_id") or ""),
             "project": str(cfg.get("project_slug") or ""),
             "turn": str(cfg.get("turn_id") or ""),

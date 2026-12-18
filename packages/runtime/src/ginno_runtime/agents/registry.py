@@ -61,6 +61,12 @@ class AgentConfig:
     # section, and connectors registered later default to allowed.
     connectors_deny: list[str] = field(default_factory=list)
     memory_scope: str = "agent"
+    # 本能策略（agent-product-review §8.1 P12）：learn=是否采样/分析本人的
+    # 权限拒绝与纠偏；apply=是否把本人 active 规则注入提示词。缺省全开。
+    # 目录在 agents/<id>/instincts/，复制智能体不带任何样本。
+    instinct_policy: dict[str, bool] = field(
+        default_factory=lambda: {"learn": True, "apply": True}
+    )
     status: str = "idle"  # runtime presence; default idle
 
     def to_dict(self) -> dict[str, Any]:
@@ -360,6 +366,32 @@ def validate_subagent_models(value: Any, strict: bool = True) -> dict[str, dict[
     return out
 
 
+def validate_instinct_policy(value: Any, strict: bool = True) -> dict[str, bool]:
+    """Normalize + validate instinct_policy (P12). 缺省 → 全开。
+
+    strict=True（create/update）：非对象直接抛错；strict=False（_read 手改
+    文件容错）：畸形回落默认、未知键丢弃。只认 learn/apply 两个布尔。"""
+    default = {"learn": True, "apply": True}
+    if value is None or value == {}:
+        return dict(default)
+    if not isinstance(value, dict):
+        if strict:
+            raise ValueError("instinct_policy must be an object with learn/apply")
+        logging.getLogger(__name__).warning(
+            "agent instinct_policy not a dict; ignored value=%r", value
+        )
+        return dict(default)
+    out = dict(default)
+    for key in ("learn", "apply"):
+        if key in value:
+            if not isinstance(value[key], bool):
+                if strict:
+                    raise ValueError(f"instinct_policy.{key} must be a boolean")
+                continue
+            out[key] = value[key]
+    return out
+
+
 def _read(agent_id: str) -> AgentConfig | None:
     p = _agent_path(agent_id)
     if not p.exists():
@@ -372,6 +404,7 @@ def _read(agent_id: str) -> AgentConfig | None:
     # 手改文件可能塞进畸形 subagent_models（非 dict / 未知类型）：容错清洗
     # 而非整个 agent 失效，坏条目丢弃 + 警告。
     cfg.subagent_models = validate_subagent_models(cfg.subagent_models, strict=False)
+    cfg.instinct_policy = validate_instinct_policy(cfg.instinct_policy, strict=False)
     return cfg
 
 
@@ -623,6 +656,8 @@ def create_agent(data: dict[str, Any]) -> AgentConfig:
     data = dict(data)
     if "subagent_models" in data:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
+    if "instinct_policy" in data:
+        data["instinct_policy"] = validate_instinct_policy(data.get("instinct_policy"))
     cfg = AgentConfig(**{k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     if not cfg.id:
         raise ValueError("agent id required")
@@ -640,6 +675,8 @@ def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
     data = dict(data)
     if "subagent_models" in data:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
+    if "instinct_policy" in data:
+        data["instinct_policy"] = validate_instinct_policy(data.get("instinct_policy"))
     merged = existing.to_dict()
     merged.update({k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     # 带着 provider 字段的更新都来自用户编辑 → 刻意绑定(跟随全局默认的语义

@@ -861,8 +861,12 @@ async def _run_stream(
             # (projects.py). Empty for a fresh session → zero-cost.
             projects=projects_mod.known(slug, session_id),
             team_context=_team_memory.turn_context(session_id),
-            # instincts 注入按 project 隔离（docs/instincts-design.md §8）。
+            # instincts 注入按 project 隔离（docs/instincts-design.md §8）；
+            # P12：再按绑定的智能体隔离，所有者取固定 session.agent_id。
             project_slug=slug,
+            agent_id=effective_agent,
+            session_id=session_id,
+            turn_id=str(turn_id or ""),
         )
     finally:
         _citations_mod.CURRENT_TURN_SOURCES.reset(_src_token)

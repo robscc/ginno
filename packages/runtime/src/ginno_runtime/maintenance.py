@@ -686,6 +686,17 @@ def run_startup_maintenance() -> None:
     # instincts 衰减治理（docs/instincts-design.md §9/§6 防停摆）：
     # pending 滞留 14 天过期、active 超 decay_days 降档/<0.3 软删。幂等，
     # 失败不挡启动（decay_scan 内部逐条容错）。
+    # P12 旧库冻结：全局 instincts/{global,projects,observations} 改名进隔离区
+    # 并记台账（幂等；旧规则零注入、不自动迁移）。失败不挡启动——留在原位
+    # 也没有任何读路径会触达它。
+    try:
+        from .instincts.legacy import freeze_legacy_store
+
+        rec = freeze_legacy_store()
+        if rec.get("entries"):
+            _log.info("instincts_legacy_frozen batch=%s items=%d", rec.get("batch"), len(rec["entries"]))
+    except Exception:  # noqa: BLE001
+        _log.exception("instincts_legacy_freeze_failed")
     try:
         from .instincts.capture import decay_scan
 

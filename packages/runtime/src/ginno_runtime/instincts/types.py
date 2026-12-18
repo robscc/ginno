@@ -12,6 +12,9 @@ DOMAINS = ("tool-usage", "code-style", "workflow", "security", "user-preference"
 STATUSES = ("pending", "active", "evolved", "pruned", "conflict")
 SOURCES = ("permission-deny", "user-correction", "retry-recover", "manual")
 
+# 单个智能体本能库内的证据引用上限（导出默认不带；导入一律剥离）。
+MAX_EVIDENCE_REFS = 20
+
 
 @dataclass
 class InstinctsConfig:
@@ -87,6 +90,15 @@ class Instinct:
     trigger: str
     behavior: str
     confidence: float = 0.3
+    # P12（agent-product-review §8.1）：agent_id 是不可变所有者，决定存储
+    # 根目录 agents/<agent_id>/instincts/；project_slug 只是触发条件。
+    agent_id: str = ""
+    revision: int = 1
+    # 导入溯源键 ``<源 agent_id>|<源 id>``（跨人导入重建 ID 时写入；本人规则为空）。
+    # 重复导入同一份导出按它去重，不产生副本。
+    origin_key: str = ""
+    # 原始证据引用（session_id/turn_id/观察时间）——只读审计用，不进注入。
+    evidence_refs: list[dict[str, Any]] = field(default_factory=list)
     domain: str = "tool-usage"
     scope: str = "project"  # project | global
     project_slug: str = ""
@@ -114,6 +126,13 @@ class Instinct:
     def from_yaml_dict(d: dict[str, Any]) -> "Instinct":
         known = {f for f in Instinct.__dataclass_fields__}  # type: ignore[attr-defined]
         clean = {k: v for k, v in d.items() if k in known}
+        refs = clean.get("evidence_refs") or []
+        clean["evidence_refs"] = [dict(r) for r in refs if isinstance(r, dict)][-MAX_EVIDENCE_REFS:]
+        try:
+            clean["revision"] = max(1, int(clean.get("revision") or 1))
+        except (TypeError, ValueError):
+            clean["revision"] = 1
+        clean["agent_id"] = str(clean.get("agent_id") or "")
         ev = clean.get("evidence") or {}
         clean["evidence"] = {
             "observed": int(ev.get("observed", 0)),

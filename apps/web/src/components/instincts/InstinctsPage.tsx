@@ -20,6 +20,7 @@ import {
   updateInstinct,
   type ConflictPair,
   type EvolveCluster,
+  type ImportResult,
   type Instinct,
   type ObserverState,
 } from "@/lib/runtime";
@@ -30,6 +31,9 @@ import { ConfirmModal } from "../ConfirmModal";
  * 本能管理页 P0（docs/instincts-design.md §11 子集）：条目列表（状态过滤）
  * + 新建/编辑抽屉 + 观察事件 feed（只读）。pending 待确认置顶。
  * P1+（冲突区/evolve/promote）留位。
+ *
+ * P12（agent-product-review §8.1）：本能不能按智能体隔离——`agentId` 必填，
+ * 所有请求都打到 /api/agents/{agentId}/instincts。没有「全库」视图。
  */
 
 const CONF_COLOR = (c: number) =>
@@ -46,7 +50,15 @@ const SKIP_REASONS = [
 ] as const;
 type SkipReason = (typeof SKIP_REASONS)[number];
 
-export function InstinctsPage() {
+export function InstinctsPage({
+  agentId,
+  onSwitchAgent,
+}: {
+  /** 管理对象（智能体 ID）。由宿主页面从 ?agent_id= 解析或选人后给出。 */
+  agentId: string;
+  /** 提供时显示「切换智能体」按钮（宿主负责换 URL，不发会话 PATCH）。 */
+  onSwitchAgent?: () => void;
+}) {
   const t = useTranslations("instincts");
   const [items, setItems] = useState<Instinct[]>([]);
   const [obs, setObs] = useState<Record<string, unknown>[]>([]);
@@ -62,18 +74,20 @@ export function InstinctsPage() {
   // P0 可见化（2026-11-15）：分析器状态 + 立即分析
   const [obsv, setObsv] = useState<ObserverState | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  // P12：导入先预览（不落盘），确认后只写入当前管理对象。
+  const [pendingImport, setPendingImport] = useState<{ dump: { instincts: Instinct[] }; preview: ImportResult } | null>(null);
 
   const reload = useCallback(async () => {
     try {
-      setItems(await listInstincts());
-      setObs(await listObservations(30));
-      setConflicts(await listConflicts().catch(() => []));
-      setClusters(await listEvolveClusters().catch(() => []));
-      setObsv(await getObserverState().catch(() => null));
+      setItems(await listInstincts(agentId));
+      setObs(await listObservations(agentId, 30));
+      setConflicts(await listConflicts(agentId).catch(() => []));
+      setClusters(await listEvolveClusters(agentId).catch(() => []));
+      setObsv(await getObserverState(agentId).catch(() => null));
     } catch {
       setMsg(t("loadFail"));
     }
-  }, [t]);
+  }, [t, agentId]);
 
   const describeAnalysisError = (error: string) => error === "'list' object has no attribute 'find'"
     ? t("obsv.legacyError") : error;
@@ -82,7 +96,7 @@ export function InstinctsPage() {
     setAnalyzing(true);
     setMsg("");
     try {
-      const r = await analyzeInstincts();
+      const r = await analyzeInstincts(agentId);
       if (r.ok && !r.error) {
         setMsg(
           r.created || r.reinforced
@@ -106,11 +120,24 @@ export function InstinctsPage() {
     void reload();
   }, [reload]);
 
+  async function runImport() {
+    const job = pendingImport;
+    setPendingImport(null);
+    if (!job) return;
+    try {
+      const r = await importInstincts(agentId, job.dump, false);
+      setMsg(t("importDone", { a: r.added ?? 0, u: r.updated ?? 0, s: r.skipped ?? 0 }));
+      void reload();
+    } catch {
+      setMsg(t("importFail"));
+    }
+  }
+
   async function remove(it: Instinct, permanent: boolean) {
     setConfirmDelete(null);
     setDeleting(true);
     try {
-      const result = await deleteInstinct(it.id, it.scope, it.project_slug, permanent);
+      const result = await deleteInstinct(agentId, it.id, permanent);
       if (!result.ok) throw new Error("delete failed");
       setItems((current) => current.flatMap((entry) => {
         if (entry.id !== it.id || entry.scope !== it.scope || entry.project_slug !== it.project_slug) return [entry];
@@ -141,7 +168,18 @@ export function InstinctsPage() {
             {t("betaBadge")}
           </span>
         </h1>
-        <p className="ml-2 flex-1 truncate text-xs text-faint">{t("subtitle")}</p>
+        <p className="ml-2 min-w-0 flex-1 truncate text-xs text-faint" data-testid="instincts-owner">
+          {t("ownerLabel", { id: agentId })}
+        </p>
+        {onSwitchAgent && (
+          <button
+            onClick={onSwitchAgent}
+            data-testid="instincts-switch-agent"
+            className="shrink-0 rounded-md border border-line px-2 py-1 text-xs text-muted hover:bg-card2"
+          >
+            {t("switchAgent")}
+          </button>
+        )}
         <select
           aria-label={t("filter.label")}
           value={status}
@@ -172,12 +210,12 @@ export function InstinctsPage() {
         </button>
         <button
           onClick={async () => {
-            const dump = await exportInstincts();
+            const dump = await exportInstincts(agentId);
             const blob = new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" });
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = url;
-            a.download = "instincts-export.json";
+            a.download = `instincts-${agentId}-export.json`;
             a.click();
             URL.revokeObjectURL(url);
             setMsg(t("exportDone", { n: dump.instincts.length }));
@@ -199,11 +237,13 @@ export function InstinctsPage() {
             onChange={async (e) => {
               const f = e.target.files?.[0];
               if (!f) return;
+              e.target.value = "";
               try {
-                const dump = JSON.parse(await f.text());
-                const r = await importInstincts(dump);
-                setMsg(t("importDone", { a: r.added, u: r.updated, s: r.skipped }));
-                void reload();
+                const dump = JSON.parse(await f.text()) as { instincts?: Instinct[] };
+                if (!Array.isArray(dump.instincts)) throw new Error("bad dump");
+                // P12：先预览（不落盘）——确认后才写，且只写入当前智能体。
+                const preview = await importInstincts(agentId, { instincts: dump.instincts }, true);
+                setPendingImport({ dump: { instincts: dump.instincts }, preview });
               } catch {
                 setMsg(t("importFail"));
               }
@@ -219,6 +259,17 @@ export function InstinctsPage() {
         </button>
       </header>
       {msg && <div role="status" className="mb-3 text-xs text-muted">{msg}</div>}
+
+      {/* P12：旧全局库已冻结隔离——待审、零注入，不自动分给任何人。 */}
+      {obsv?.legacy && (obsv.legacy.rules ?? 0) > 0 && (
+        <div
+          role="note"
+          data-testid="instincts-legacy-note"
+          className="mb-3 rounded-lg border border-line bg-card2 px-3 py-2 text-xs text-muted"
+        >
+          {t("legacyNotice", { n: obsv.legacy.rules ?? 0 })}
+        </div>
+      )}
 
       {/* P1 冲突区（2026-11-12）：同 trigger 高重叠且行为肯/否对立的对，
           用户裁决（保 A / 保 B）或先冻结；冻结态条目不注入。 */}
@@ -239,19 +290,19 @@ export function InstinctsPage() {
                   <div className="flex shrink-0 gap-1">
                     <button
                       className="rounded border border-line px-1.5 py-0.5 hover:bg-card2"
-                      onClick={async () => { await resolveConflict(c.a.id, c.b.id); void reload(); }}
+                      onClick={async () => { await resolveConflict(agentId, c.a.id, c.b.id); void reload(); }}
                     >
                       {t("conflict.keepA")}
                     </button>
                     <button
                       className="rounded border border-line px-1.5 py-0.5 hover:bg-card2"
-                      onClick={async () => { await resolveConflict(c.b.id, c.a.id); void reload(); }}
+                      onClick={async () => { await resolveConflict(agentId, c.b.id, c.a.id); void reload(); }}
                     >
                       {t("conflict.keepB")}
                     </button>
                     <button
                       className="rounded border border-line px-1.5 py-0.5 text-faint hover:bg-card2"
-                      onClick={async () => { await freezeConflict([c.a.id, c.b.id]); void reload(); }}
+                      onClick={async () => { await freezeConflict(agentId, [c.a.id, c.b.id]); void reload(); }}
                     >
                       {t("conflict.freeze")}
                     </button>
@@ -277,7 +328,7 @@ export function InstinctsPage() {
                   className="rounded border border-violet/40 px-1.5 py-0.5 text-violet hover:bg-violet/10"
                   onClick={async () => {
                     try {
-                      const r = await runEvolve(cl);
+                      const r = await runEvolve(agentId, cl);
                       setMsg(r.ok ? t("evolve.done", { skill: r.skill ?? "" }) : t("evolve.fail"));
                       void reload();
                     } catch { setMsg(t("evolve.fail")); }
@@ -325,7 +376,7 @@ export function InstinctsPage() {
                   <button
                     onClick={async () => {
                       // 一键采纳（P1 体验件）：pending → active，置信度保持。
-                      await updateInstinct(it.id, {
+                      await updateInstinct(agentId, it.id, {
                         id: it.id, trigger: it.trigger, behavior: it.behavior,
                         confidence: it.confidence, domain: it.domain, scope: it.scope,
                         project_slug: it.project_slug, source: it.source,
@@ -375,6 +426,21 @@ export function InstinctsPage() {
         ))}
       </div>
 
+      {pendingImport && (
+        <ConfirmModal
+          title={t("importConfirmTitle")}
+          message={t("importConfirm", {
+            a: pendingImport.preview.would_add ?? 0,
+            u: pendingImport.preview.would_update ?? 0,
+            s: pendingImport.preview.would_skip ?? 0,
+            id: agentId,
+          })}
+          confirmLabel={t("importConfirmOk")}
+          onConfirm={() => void runImport()}
+          onCancel={() => setPendingImport(null)}
+        />
+      )}
+
       {confirmDelete && (
         <ConfirmModal
           title={t("deletePermanently")}
@@ -387,6 +453,7 @@ export function InstinctsPage() {
 
       {(creating || editing) && (
         <Editor
+          agentId={agentId}
           base={editing}
           onClose={() => {
             setCreating(false);
@@ -483,10 +550,12 @@ export function InstinctsPage() {
 }
 
 function Editor({
+  agentId,
   base,
   onClose,
   onSaved,
 }: {
+  agentId: string;
   base: Instinct | null;
   onClose: () => void;
   onSaved: () => void;
@@ -518,8 +587,8 @@ function Editor({
       evidence: base?.evidence ?? null,
     };
     try {
-      if (base) await updateInstinct(base.id, body);
-      else await createInstinct(body);
+      if (base) await updateInstinct(agentId, base.id, body);
+      else await createInstinct(agentId, body);
       onSaved();
     } catch (e) {
       setErr(String(e).slice(0, 120));

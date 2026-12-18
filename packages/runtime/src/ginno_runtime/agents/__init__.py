@@ -17,6 +17,7 @@ from .registry import (
     list_agents,
     set_agent_order,
     update_agent,
+    validate_instinct_policy,
 )
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "get_agent",
     "create_agent",
     "update_agent",
+    "validate_instinct_policy",
     "delete_agent",
     "fork_agent",
     "set_agent_order",

@@ -86,6 +86,11 @@ export interface AgentConfig {
    *  Denylist: [] = all enabled connectors; per-agent can only restrict. */
   connectors_deny?: string[];
   memory_scope: string;
+  /** 本能策略（agent-product-review §8.1 P12）：learn=采样/分析；apply=注入。
+   *  缺省全开；目录在 agents/<id>/instincts/，复制不带样本。 */
+  instinct_policy?: { learn: boolean; apply: boolean };
+  /** 归档时间（有值 = 冻结，只读）；旧数据无此字段。 */
+  archived_at?: string | null;
   status: string;
 }
 

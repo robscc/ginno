@@ -50,7 +50,8 @@
       "pending": "待确认",
       "active": "生效",
       "evolved": "已演化",
-      "pruned": "已废弃"
+      "pruned": "已废弃",
+      "conflict": "冲突"
     },
     "scope": {
       "global": "全局",
@@ -110,6 +111,31 @@
     "confirmDelete": "彻底删除「{trigger}」这条规则？删除后无法恢复。",
     "pruned": "规则已移至「已废弃」。",
     "deleted": "规则已删除。",
-    "deleteFailed": "规则删除失败，请重试。"
+    "deleteFailed": "规则删除失败，请重试。",
+    "ownerLabel": "管理对象：{id}",
+    "switchAgent": "切换智能体",
+    "legacyNotice": "升级前沉淀的 {n} 条旧规则没有可靠归属，已隔离待审、不再注入任何智能体。确认归属后可用「导入」写入当前对象。",
+    "importConfirmTitle": "导入到 {id}",
+    "importConfirm": "预览（尚未写入）：新增 {a}，更新 {u}，跳过 {s}。只写入「{id}」，原始证据不会带入。确认导入？",
+    "importConfirmOk": "确认导入",
+    "pick": {
+      "title": "选择智能体",
+      "description": "本能不能按智能体隔离：规则只属于沉淀它的那个智能体。先选择要管理的智能体。",
+      "empty": "还没有智能体——先在设置里创建一个。"
+    },
+    "panel": {
+      "policyTitle": "本能策略",
+      "learn": "学习",
+      "learnDesc": "从该智能体会话里的权限拒绝与用户纠偏中采样、分析并生成待确认规则",
+      "apply": "应用",
+      "applyDesc": "把该智能体生效中的规则作为低优先级建议注入新回合（与用户当前指令冲突时以用户为准）",
+      "learnOffNote": "已暂停学习：停止采样与分析，已有规则不受影响。",
+      "saving": "保存中…",
+      "saveFail": "保存失败，已恢复原设置。",
+      "loadFail": "本能策略加载失败。",
+      "loading": "加载中…",
+      "retry": "重试",
+      "openPage": "在完整页面中打开"
+    }
   }
 }

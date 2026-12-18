@@ -5,9 +5,13 @@
  * URLSearchParams 过滤（undefined/空串跳过、0 值保留）与 locale 头合并。
  * i18n provider 桩成固定 locale（zh-CN）。
  *
- * 重点分支：listInstincts 参数过滤（含 min_confidence=0 必须发送）、
- * deleteInstinct 的 hard 缺省 false、runEvolve 只发三字段（count 不发）、
- * freezeConflict 空数组、encodeURIComponent 路径段。
+ * P12（agent-product-review §8.1）：本能不能按智能体隔离——每个函数第一个参数
+ * 是 agentId，全部打到 /api/agents/{agentId}/instincts/…；不存在全库入口。
+ *
+ * 重点分支：agentId/规则 id 路径编码、listInstincts 参数过滤（含
+ * min_confidence=0 必须发送）、deleteInstinct 的 hard 缺省 false、runEvolve 只发
+ * 三字段（count 不发）、freezeConflict 空数组、导入 preview 标志、policy 部分更新、
+ * 深链与默认选人纯函数。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +21,10 @@ import { BASE } from "./core";
 import {
   analyzeInstincts,
   createInstinct,
+  getInstinctPolicy,
+  instinctsHref,
+  pickDefaultAgentId,
+  updateInstinctPolicy,
   deleteInstinct,
   exportInstincts,
   freezeConflict,
@@ -114,64 +122,79 @@ function expectWrite(method: "POST" | "PUT" | "DELETE", path: string, body: unkn
   expect(init.headers).toEqual(WRITE_HEADERS);
 }
 
+const A = "dev";
+const R = `${API}/agents/${A}/instincts`;
+
 describe("BASE 回落（node 无 window）", () => {
   it("BASE 为 127.0.0.1:8787/api", () => {
     expect(BASE).toBe(API);
   });
 });
 
+describe("按智能体寻址（P12）", () => {
+  it("agentId 进路径并编码；请求只打该智能体的前缀", async () => {
+    reply([INSTINCT]);
+    await expect(listInstincts("a/b")).resolves.toEqual([INSTINCT]);
+    expectGet(`${API}/agents/a%2Fb/instincts`);
+  });
+
+  it("没有任何不带 agentId 的全库入口（旧 /api/instincts 不再被调用）", async () => {
+    reply([]);
+    await listInstincts(A);
+    const [url] = onlyCall();
+    expect(url).not.toBe(`${API}/instincts`);
+    expect(url.startsWith(R)).toBe(true);
+  });
+});
+
 describe("listInstincts 参数过滤", () => {
   it("不传 params：URL 不带 '?'", async () => {
     reply([INSTINCT]);
-    await expect(listInstincts()).resolves.toEqual([INSTINCT]);
-    expectGet(`${API}/instincts`);
+    await expect(listInstincts(A)).resolves.toEqual([INSTINCT]);
+    expectGet(R);
   });
 
   it("空对象等价于不传", async () => {
     reply([]);
-    await expect(listInstincts({})).resolves.toEqual([]);
-    expectGet(`${API}/instincts`);
+    await expect(listInstincts(A, {})).resolves.toEqual([]);
+    expectGet(R);
   });
 
-  it("全参数：五个过滤项都进 query", async () => {
+  it("全参数：过滤项都进 query", async () => {
     reply([]);
-    await listInstincts({
-      scope: "project",
+    await listInstincts(A, {
       project_slug: "ginno",
       status: "active",
       domain: "language",
       min_confidence: 0.7,
     });
-    expectGetQuery(`${API}/instincts?scope=project&project_slug=ginno&status=active&domain=language&min_confidence=0.7`, {
-      scope: "project",
-      project_slug: "ginno",
-      status: "active",
-      domain: "language",
-      min_confidence: "0.7",
-    });
+    expectGetQuery(
+      `${R}?project_slug=ginno&status=active&domain=language&min_confidence=0.7`,
+      { project_slug: "ginno", status: "active", domain: "language", min_confidence: "0.7" },
+    );
   });
 
   it("undefined 值被跳过", async () => {
     reply([]);
-    await listInstincts({ scope: "global", status: undefined, domain: undefined });
-    expectGetQuery(`${API}/instincts?scope=global`, { scope: "global" });
+    await listInstincts(A, { status: "active", domain: undefined });
+    expectGetQuery(`${R}?status=active`, { status: "active" });
   });
 
   it("空串值被跳过（v !== '' 守卫）", async () => {
     reply([]);
-    await listInstincts({ scope: "", project_slug: "", status: "pending" });
-    expectGetQuery(`${API}/instincts?status=pending`, { status: "pending" });
+    await listInstincts(A, { project_slug: "", status: "pending" });
+    expectGetQuery(`${R}?status=pending`, { status: "pending" });
   });
 
   it("min_confidence=0 必须发送（0 不是 undefined/空串）", async () => {
     reply([]);
-    await listInstincts({ min_confidence: 0 });
-    expectGetQuery(`${API}/instincts?min_confidence=0`, { min_confidence: "0" });
+    await listInstincts(A, { min_confidence: 0 });
+    expectGetQuery(`${R}?min_confidence=0`, { min_confidence: "0" });
   });
 
   it("project_slug 特殊字符经 URLSearchParams 编码", async () => {
     reply([]);
-    await listInstincts({ project_slug: "a b&c" });
+    await listInstincts(A, { project_slug: "a b&c" });
     const [url] = onlyCall();
     expect(Object.fromEntries(new URL(url).searchParams)).toEqual({ project_slug: "a b&c" });
   });
@@ -180,20 +203,23 @@ describe("listInstincts 参数过滤", () => {
 describe("observations / observer", () => {
   it("listObservations：缺省 limit=50", async () => {
     reply([]);
-    await expect(listObservations()).resolves.toEqual([]);
-    expectGetQuery(`${API}/instincts/observations?limit=50`, { limit: "50" });
+    await expect(listObservations(A)).resolves.toEqual([]);
+    expectGetQuery(`${R}/observations?limit=50`, { limit: "50" });
   });
 
   it("listObservations：自定义 limit", async () => {
     const rows = [{ ts: 1, kind: "correction" }];
     reply(rows);
-    await expect(listObservations(10)).resolves.toEqual(rows);
-    expectGetQuery(`${API}/instincts/observations?limit=10`, { limit: "10" });
+    await expect(listObservations(A, 10)).resolves.toEqual(rows);
+    expectGetQuery(`${R}/observations?limit=10`, { limit: "10" });
   });
 
-  it("getObserverState：GET /instincts/observer-state，状态透传", async () => {
+  it("getObserverState：GET observer-state，状态透传", async () => {
     const state = {
+      agent_id: A,
       enabled: true,
+      learn: true,
+      apply: false,
       offset: 10,
       total: 20,
       fresh: 3,
@@ -204,61 +230,58 @@ describe("observations / observer", () => {
       min_observations: 3,
       correction_min_observations: 1,
       analyze_gap_min: 30,
+      legacy: { rules: 2, observations: 4, frozen: true, present: false },
     };
     reply(state);
-    await expect(getObserverState()).resolves.toEqual(state);
-    expectGet(`${API}/instincts/observer-state`);
+    await expect(getObserverState(A)).resolves.toEqual(state);
+    expectGet(`${R}/observer-state`);
   });
 
-  it("analyzeInstincts：POST /instincts/analyze，无 body 但带 Content-Type 头", async () => {
+  it("analyzeInstincts：POST analyze，无 body 但带 Content-Type 头", async () => {
     const result = { ok: true, fresh: 3, created: 1, reinforced: 2, processed: 3 };
     reply(result);
-    await expect(analyzeInstincts()).resolves.toEqual(result);
+    await expect(analyzeInstincts(A)).resolves.toEqual(result);
     const [url, init] = onlyCall();
-    expect(url).toBe(`${API}/instincts/analyze`);
+    expect(url).toBe(`${R}/analyze`);
     expect(init.method).toBe("POST");
     expect(init.body).toBeUndefined();
     expect(init.headers).toEqual(WRITE_HEADERS);
   });
 
   it("analyzeInstincts：skipped 节流响应透传", async () => {
-    const result = { ok: true, skipped: "throttled" };
+    const result = { ok: false, skipped: "learn-disabled" };
     reply(result);
-    await expect(analyzeInstincts()).resolves.toEqual(result);
+    await expect(analyzeInstincts(A)).resolves.toEqual(result);
   });
 });
 
 describe("instinct CRUD", () => {
-  it("createInstinct：POST /instincts，body 原样深比较", async () => {
+  it("createInstinct：POST 前缀根，body 原样深比较", async () => {
     reply(INSTINCT);
-    await expect(createInstinct(BODY)).resolves.toEqual(INSTINCT);
-    expectWrite("POST", "/instincts", BODY);
+    await expect(createInstinct(A, BODY)).resolves.toEqual(INSTINCT);
+    expectWrite("POST", `/agents/${A}/instincts`, BODY);
   });
 
-  it("updateInstinct：PUT /instincts/{id}，body 原样", async () => {
+  it("updateInstinct：PUT /{id}，body 原样", async () => {
     const updated = { ...INSTINCT, behavior: "新行为", updated: "2026-11-15T01:00:00Z" };
     reply(updated);
-    await expect(updateInstinct("i1", BODY)).resolves.toEqual(updated);
-    expectWrite("PUT", "/instincts/i1", BODY);
+    await expect(updateInstinct(A, "i1", BODY)).resolves.toEqual(updated);
+    expectWrite("PUT", `/agents/${A}/instincts/i1`, BODY);
   });
 
   it("updateInstinct：id 含特殊字符须编码", async () => {
     reply(INSTINCT);
-    await updateInstinct("i/1", BODY);
+    await updateInstinct(A, "i/1", BODY);
     const [url] = onlyCall();
-    expect(url).toBe(`${API}/instincts/i%2F1`);
+    expect(url).toBe(`${R}/i%2F1`);
   });
 
   it("deleteInstinct：缺省 hard=false 进 query，DELETE 带双头无 body", async () => {
     reply({ ok: true });
-    await expect(deleteInstinct("i1", "project", "ginno")).resolves.toEqual({ ok: true });
+    await expect(deleteInstinct(A, "i1")).resolves.toEqual({ ok: true });
     const [url, init] = onlyCall();
-    expect(url).toBe(`${API}/instincts/i1?scope=project&project_slug=ginno&hard=false`);
-    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({
-      scope: "project",
-      project_slug: "ginno",
-      hard: "false",
-    });
+    expect(url).toBe(`${R}/i1?hard=false`);
+    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({ hard: "false" });
     expect(init.method).toBe("DELETE");
     expect(init.body).toBeUndefined();
     expect(init.headers).toEqual(WRITE_HEADERS);
@@ -266,111 +289,145 @@ describe("instinct CRUD", () => {
 
   it("deleteInstinct：hard=true 显式覆盖", async () => {
     reply({ ok: true });
-    await deleteInstinct("i1", "global", "", true);
-    const [url, init] = onlyCall();
-    expect(url).toBe(`${API}/instincts/i1?scope=global&project_slug=&hard=true`);
-    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({
-      scope: "global",
-      project_slug: "",
-      hard: "true",
-    });
-    expect(init.method).toBe("DELETE");
+    await deleteInstinct(A, "i1", true);
+    expect(Object.fromEntries(new URL(onlyCall()[0]).searchParams)).toEqual({ hard: "true" });
   });
 
-  it("deleteInstinct：project_slug 编码、id 编码", async () => {
+  it("deleteInstinct：id 编码", async () => {
     reply({ ok: true });
-    await deleteInstinct("i/1", "project", "a b&c");
-    const [url] = onlyCall();
-    expect(url.startsWith(`${API}/instincts/i%2F1?`)).toBe(true);
-    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({
-      scope: "project",
-      project_slug: "a b&c",
-      hard: "false",
-    });
+    await deleteInstinct(A, "i/1");
+    expect(onlyCall()[0].startsWith(`${R}/i%2F1?`)).toBe(true);
   });
 
   it("deleteInstinct：ok=false 响应透传", async () => {
     reply({ ok: false });
-    await expect(deleteInstinct("i1", "global", "")).resolves.toEqual({ ok: false });
+    await expect(deleteInstinct(A, "i1")).resolves.toEqual({ ok: false });
   });
 });
 
 describe("conflicts（冲突裁决）", () => {
-  it("listConflicts：GET /instincts/conflicts，空数组透传", async () => {
+  it("listConflicts：GET conflicts，空数组透传", async () => {
     reply([]);
-    await expect(listConflicts()).resolves.toEqual([]);
-    expectGet(`${API}/instincts/conflicts`);
+    await expect(listConflicts(A)).resolves.toEqual([]);
+    expectGet(`${R}/conflicts`);
   });
 
   it("listConflicts：冲突对透传", async () => {
     const pairs = [{ a: INSTINCT, b: { ...INSTINCT, id: "i2" }, trigger_overlap: 0.8 }];
     reply(pairs);
-    await expect(listConflicts()).resolves.toEqual(pairs);
+    await expect(listConflicts(A)).resolves.toEqual(pairs);
   });
 
   it("freezeConflict：POST body {ids}", async () => {
     reply({ ok: true, frozen: 2 });
-    await expect(freezeConflict(["i1", "i2"])).resolves.toEqual({ ok: true, frozen: 2 });
-    expectWrite("POST", "/instincts/conflicts/freeze", { ids: ["i1", "i2"] });
+    await expect(freezeConflict(A, ["i1", "i2"])).resolves.toEqual({ ok: true, frozen: 2 });
+    expectWrite("POST", `/agents/${A}/instincts/conflicts/freeze`, { ids: ["i1", "i2"] });
   });
 
   it("freezeConflict：空数组原样发送", async () => {
     reply({ ok: true, frozen: 0 });
-    await freezeConflict([]);
-    expectWrite("POST", "/instincts/conflicts/freeze", { ids: [] });
+    await freezeConflict(A, []);
+    expectWrite("POST", `/agents/${A}/instincts/conflicts/freeze`, { ids: [] });
   });
 
   it("resolveConflict：POST body {keep_id, drop_id}", async () => {
     reply({ ok: true });
-    await resolveConflict("i1", "i2");
-    expectWrite("POST", "/instincts/conflicts/resolve", { keep_id: "i1", drop_id: "i2" });
+    await resolveConflict(A, "i1", "i2");
+    expectWrite("POST", `/agents/${A}/instincts/conflicts/resolve`, { keep_id: "i1", drop_id: "i2" });
   });
 });
 
-describe("evolve（蒸馏成 skill）", () => {
-  it("listEvolveClusters：GET /instincts/evolve/clusters", async () => {
+describe("evolve（沉淀成专属技能草稿）", () => {
+  it("listEvolveClusters：GET evolve/clusters", async () => {
     const clusters: EvolveCluster[] = [{ scope: "project", project_slug: "ginno", domain: "git", count: 4 }];
     reply(clusters);
-    await expect(listEvolveClusters()).resolves.toEqual(clusters);
-    expectGet(`${API}/instincts/evolve/clusters`);
+    await expect(listEvolveClusters(A)).resolves.toEqual(clusters);
+    expectGet(`${R}/evolve/clusters`);
   });
 
   it("runEvolve：body 只含 scope/project_slug/domain（count 不发）", async () => {
-    reply({ ok: true, skill: "git-discipline" });
+    reply({ ok: true, skill: "git-discipline", draft: true });
     const cluster: EvolveCluster = { scope: "project", project_slug: "ginno", domain: "git", count: 4 };
-    await expect(runEvolve(cluster)).resolves.toEqual({ ok: true, skill: "git-discipline" });
-    expectWrite("POST", "/instincts/evolve", { scope: "project", project_slug: "ginno", domain: "git" });
+    await expect(runEvolve(A, cluster)).resolves.toEqual({ ok: true, skill: "git-discipline", draft: true });
+    expectWrite("POST", `/agents/${A}/instincts/evolve`, { scope: "project", project_slug: "ginno", domain: "git" });
   });
 });
 
-describe("export / import", () => {
-  it("exportInstincts：GET /instincts/export，dump 透传", async () => {
-    const dump = { version: 1, instincts: [INSTINCT] };
+describe("export / import / policy", () => {
+  it("exportInstincts：GET export，dump 透传", async () => {
+    const dump = { version: 2, agent_id: A, instincts: [INSTINCT] };
     reply(dump);
-    await expect(exportInstincts()).resolves.toEqual(dump);
-    expectGet(`${API}/instincts/export`);
+    await expect(exportInstincts(A)).resolves.toEqual(dump);
+    expectGet(`${R}/export`);
   });
 
-  it("importInstincts：POST /instincts/import，dump 原样作 body", async () => {
+  it("importInstincts：缺省执行（preview=false），清单原样作 body", async () => {
     const dump = { instincts: [INSTINCT] };
     const result = { ok: true, added: 1, updated: 0, skipped: 0 };
     reply(result);
-    await expect(importInstincts(dump)).resolves.toEqual(result);
-    expectWrite("POST", "/instincts/import", dump);
+    await expect(importInstincts(A, dump)).resolves.toEqual(result);
+    expectWrite("POST", `/agents/${A}/instincts/import`, { instincts: [INSTINCT], preview: false });
+  });
+
+  it("importInstincts：preview=true 只改标志（预览不落盘由服务端保证）", async () => {
+    const preview = { ok: true, preview: true, would_add: 2, would_update: 0, would_skip: 0, rebuilt_ids: [] };
+    reply(preview);
+    await expect(importInstincts(A, { instincts: [INSTINCT] }, true)).resolves.toEqual(preview);
+    expectWrite("POST", `/agents/${A}/instincts/import`, { instincts: [INSTINCT], preview: true });
   });
 
   it("importInstincts：空清单原样发送", async () => {
     reply({ ok: true, added: 0, updated: 0, skipped: 0 });
-    await importInstincts({ instincts: [] });
-    expectWrite("POST", "/instincts/import", { instincts: [] });
+    await importInstincts(A, { instincts: [] });
+    expectWrite("POST", `/agents/${A}/instincts/import`, { instincts: [], preview: false });
+  });
+
+  it("getInstinctPolicy：GET policy", async () => {
+    const policy = { agent_id: A, learn: true, apply: false };
+    reply(policy);
+    await expect(getInstinctPolicy(A)).resolves.toEqual(policy);
+    expectGet(`${R}/policy`);
+  });
+
+  it("updateInstinctPolicy：PUT policy，只发改动的那一个键（部分更新）", async () => {
+    const saved = { agent_id: A, learn: false, apply: true };
+    reply(saved);
+    await expect(updateInstinctPolicy(A, { learn: false })).resolves.toEqual(saved);
+    expectWrite("PUT", `/agents/${A}/instincts/policy`, { learn: false });
+  });
+});
+
+describe("深链与默认选人（纯函数）", () => {
+  it("instinctsHref：/instincts?agent_id= 编码", () => {
+    expect(instinctsHref("dev")).toBe("/instincts?agent_id=dev");
+    expect(instinctsHref("a b")).toBe("/instincts?agent_id=a%20b");
+  });
+
+  it("pickDefaultAgentId：取第一个未归档的；全归档/空 → 空串（不猜默认人）", () => {
+    expect(pickDefaultAgentId([{ id: "a" }, { id: "b" }])).toBe("a");
+    expect(pickDefaultAgentId([{ id: "a", archived_at: "2026-12-18" }, { id: "b" }])).toBe("b");
+    expect(pickDefaultAgentId([{ id: "a", archived_at: "2026-12-18" }])).toBe("");
+    expect(pickDefaultAgentId([])).toBe("");
   });
 });
 
 describe("错误传播", () => {
   it("fetch 网络异常 → Promise reject", async () => {
     fetchMock.mockRejectedValue(new Error("sidecar unreachable"));
-    await expect(listInstincts()).rejects.toThrow("sidecar unreachable");
+    await expect(listInstincts(A)).rejects.toThrow("sidecar unreachable");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("跨人 ID → 服务端 404，错误体 code 经 cause 透出", async () => {
+    fetchMock.mockResolvedValue({
+      status: 404,
+      ok: false,
+      json: async () => ({ detail: { code: "INSTINCT_NOT_FOUND", message: "instinct not found" } }),
+    });
+    const err = await updateInstinct(A, "others", BODY).catch((e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("instinct not found");
+    expect((err as { cause?: { code?: string } }).cause?.code).toBe("INSTINCT_NOT_FOUND");
   });
 
   it("响应 body 非法 JSON → r.json() 异常传播", async () => {
@@ -379,6 +436,6 @@ describe("错误传播", () => {
         throw new SyntaxError("Unexpected end of JSON input");
       },
     });
-    await expect(getObserverState()).rejects.toThrow("Unexpected end of JSON input");
+    await expect(getObserverState(A)).rejects.toThrow("Unexpected end of JSON input");
   });
 });

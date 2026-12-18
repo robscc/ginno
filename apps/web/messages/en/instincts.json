@@ -50,7 +50,8 @@
       "pending": "Pending",
       "active": "Active",
       "evolved": "Evolved",
-      "pruned": "Pruned"
+      "pruned": "Pruned",
+      "conflict": "Conflict"
     },
     "scope": {
       "global": "Global",
@@ -110,6 +111,31 @@
     "confirmDelete": "Permanently delete the rule “{trigger}”? This cannot be undone.",
     "pruned": "Rule moved to Pruned.",
     "deleted": "Rule deleted.",
-    "deleteFailed": "Could not delete the rule. Try again."
+    "deleteFailed": "Could not delete the rule. Try again.",
+    "ownerLabel": "Managing: {id}",
+    "switchAgent": "Switch agent",
+    "legacyNotice": "{n} rules learned before this upgrade have no reliable owner. They are quarantined for review and are not injected into any agent. Once you know the owner, use Import to write them here.",
+    "importConfirmTitle": "Import into {id}",
+    "importConfirm": "Preview (nothing written yet): {a} to add, {u} to update, {s} skipped. Written only to \"{id}\"; raw evidence is not carried over. Import?",
+    "importConfirmOk": "Import",
+    "pick": {
+      "title": "Choose an agent",
+      "description": "Instincts are isolated per agent: a rule belongs only to the agent that learned it. Choose which agent to manage.",
+      "empty": "No agents yet — create one in Settings first."
+    },
+    "panel": {
+      "policyTitle": "Instinct policy",
+      "learn": "Learn",
+      "learnDesc": "Sample permission denials and user corrections from this agent's sessions, analyze them and draft rules for review",
+      "apply": "Apply",
+      "applyDesc": "Inject this agent's active rules into new turns as low-priority guidance (the user's current instruction always wins)",
+      "learnOffNote": "Learning paused: sampling and analysis stopped. Existing rules are unaffected.",
+      "saving": "Saving…",
+      "saveFail": "Save failed; previous setting restored.",
+      "loadFail": "Failed to load the instinct policy.",
+      "loading": "Loading…",
+      "retry": "Retry",
+      "openPage": "Open full page"
+    }
   }
 }

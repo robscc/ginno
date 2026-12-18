@@ -387,6 +387,9 @@ def build_turn_context(
     projects: list[dict] | None = None,
     team_context: str = "",
     project_slug: str = "",
+    agent_id: str = "",
+    session_id: str = "",
+    turn_id: str = "",
 ) -> str:
     """The PER-TURN volatile context (plan B1): wiki retrieval for this query,
     attached files, @mentions, discovered project roots, and (for workflow-dev
@@ -413,10 +416,12 @@ def build_turn_context(
             parts.append(wrap_context_section("injected_wiki", wiki_ctx))
     # instincts 注入（P0，docs/instincts-design.md §8）：与 wiki 同层同范式，
     # volatile turn-context，零命中不占位。project_slug 由调用方上下文传入。
+    # P12：只注入绑定智能体本人的规则——agent_id 取自固定 session.agent_id
+    # （调用方传入），为空即身份不明，不注入；turn_id 用于收尾按实际注入 ID 结算。
     try:
         from .instincts.inject import build_instinct_context as _bic
 
-        _ictx = _bic(query, project_slug or "")
+        _ictx = _bic(query, project_slug or "", agent_id, session_id, turn_id)
         if _ictx:
             parts.append(wrap_context_section("instincts", _ictx))
     except Exception:

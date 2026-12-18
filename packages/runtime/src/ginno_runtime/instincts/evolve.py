@@ -1,10 +1,11 @@
-"""Instincts evolve：同域高置信规则聚类 → 起草 SKILL.md（设计 §9，P2）。
+"""Instincts evolve：同域高置信规则聚类 → 起草 SKILL.md（设计 §9，P2；P12 按智能体隔离）。
 
-确定性聚类（无 LLM）：按 (scope, project_slug, domain) 分组，组内
-confidence ≥ 0.7 且 status=active 的规则 ≥ 3 条 → 可 evolve。产物落
-``~/.ginno/skills/<name>/SKILL.md``（与 distill kind=skill 同一落点），
-源 instinct 置 ``status=evolved`` + ``evolved_to=<skill name>``（不再注入，
-由 skill 承载）。幂等：已 evolved 的不重复参与；同名 skill 追加后缀。
+确定性聚类（无 LLM）：在**单个智能体**的库内按 (scope, project_slug, domain)
+分组，组内 confidence ≥ 0.7 且 status=active 的规则 ≥ 3 条 → 可 evolve。产物是
+**本人专属技能草稿**，落 ``agents/<id>/instincts/drafts/skills/<name>/SKILL.md``
+——不进公共技能库、不自动启用；审核后按当前技能策略启用。源 instinct 置
+``status=evolved`` + ``evolved_to=<skill name>``（不再注入，由 skill 承载）。
+幂等：已 evolved 的不重复参与；同名草稿追加后缀。
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import time
 from collections import defaultdict
 from typing import Any
 
-from .. import paths
 from . import store
 from .types import Instinct
 
@@ -27,16 +27,17 @@ def _slug(text: str) -> str:
     return s[:48] or "instincts"
 
 
-def find_clusters() -> list[dict[str, Any]]:
-    """扫描可 evolve 的聚类（只读，管理页预览用）。"""
+def find_clusters(agent_id: str) -> list[dict[str, Any]]:
+    """扫描某智能体可 evolve 的聚类（只读，管理页预览用）。"""
     groups: dict[tuple, list[Instinct]] = defaultdict(list)
-    for inst in store.list_instincts(status="active", min_confidence=MIN_CONFIDENCE):
+    for inst in store.list_instincts(agent_id, status="active", min_confidence=MIN_CONFIDENCE):
         groups[(inst.scope, inst.project_slug, inst.domain)].append(inst)
     out = []
     for (scope, slug, domain), members in sorted(groups.items()):
         if len(members) >= MIN_CLUSTER:
             out.append(
                 {
+                    "agent_id": agent_id,
                     "scope": scope,
                     "project_slug": slug,
                     "domain": domain,
@@ -80,25 +81,31 @@ def _skill_md(name: str, domain: str, members: list[Instinct]) -> str:
     return "\n".join(lines)
 
 
-def evolve_cluster(scope: str, project_slug: str, domain: str) -> dict[str, Any]:
-    """把一个聚类沉淀为 SKILL.md 草稿；源规则置 evolved。"""
+def evolve_cluster(agent_id: str, scope: str, project_slug: str, domain: str) -> dict[str, Any]:
+    """把本人的一个聚类沉淀为专属技能**草稿**；源规则置 evolved。"""
+    from .scope import resolve_scope
+
+    if resolve_scope(agent_id) is None:
+        return {"ok": False, "error": "unknown owner"}
     members = [
         m
         for m in store.list_instincts(
-            scope=scope, project_slug=project_slug, domain=domain,
+            agent_id, project_slug=project_slug, domain=domain,
             status="active", min_confidence=MIN_CONFIDENCE,
         )
+        if m.scope == scope
     ]
     if len(members) < MIN_CLUSTER:
         return {"ok": False, "error": f"cluster too small ({len(members)} < {MIN_CLUSTER})"}
 
     base = _slug(f"instincts-{domain}-{project_slug or 'global'}")
     name = base
-    target = paths.global_skills_dir() / name / "SKILL.md"
+    drafts = store.drafts_root(agent_id) / "skills"
+    target = drafts / name / "SKILL.md"
     n = 2
     while target.exists():
         name = f"{base}-{n}"
-        target = paths.global_skills_dir() / name / "SKILL.md"
+        target = drafts / name / "SKILL.md"
         n += 1
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -115,5 +122,6 @@ def evolve_cluster(scope: str, project_slug: str, domain: str) -> dict[str, Any]
         "ok": True,
         "name": name,
         "path": str(target),
+        "draft": True,
         "evolved_ids": [m.id for m in members],
     }
