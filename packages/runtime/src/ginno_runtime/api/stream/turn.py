@@ -30,9 +30,10 @@ from ...code_mode import contract as code_mode_contract
 from ...exec_access import MOUNT_KEY
 from ...graph import build_all_tools, build_graph, build_turn_context
 from ...lang import t
-from ...session_sync import authority as _sync_authority
 from ...agents.identity import guard_session_agent
 from ...server_shared import _log, _push_session_event, spawn_bg
+from ...session_sync import authority as _sync_authority
+from ...skills.policy import SkillScope
 from ...world_state import (
     TURN_CONTEXT_PREFIX,
     UPDATE_MSG_PREFIX,
@@ -339,22 +340,64 @@ def _bound_workflow_view(session: dict) -> dict | None:
 
 def _slash_sticky(skill_name: str | None, project_slug: str,
                   skill_dirs: list[str] | None = None,
-                  context: dict | None = None) -> list[str]:
+                  context: dict | None = None,
+                  scope: SkillScope | None = None) -> list[str]:
     """[skill_name] when a slash-invoked skill declares `sticky: true`, else [].
 
     The sticky_skills channel has an append-only reducer, so this never
-    disturbs entries accumulated from earlier turns."""
+    disturbs entries accumulated from earlier turns. ``scope``（统一入口）给定
+    时按同一份技能决策重验：被关闭的技能不进入 sticky 通道。"""
     if not skill_name:
         return []
     try:
         from ...skills.loader import SkillLoader, session_access_roots
 
-        sk = SkillLoader(project_slug=project_slug,
-                         extra_dirs=tuple(skill_dirs or []),
-                         access_roots=session_access_roots(context or {})).get(skill_name)
+        if scope is not None:
+            sk = SkillLoader(scope=scope).get(skill_name)
+        else:
+            sk = SkillLoader(project_slug=project_slug,
+                             extra_dirs=tuple(skill_dirs or []),
+                             access_roots=session_access_roots(context or {})).get(skill_name)
         return [skill_name] if sk and sk.sticky else []
     except Exception:  # noqa: BLE001 — activation bookkeeping must never block a turn
         return []
+
+
+def _slash_sticky_refs(skill_name: str | None, sticky: list[str],
+                       scope: SkillScope | None) -> dict[str, str]:
+    """sticky 激活记录的来源标识（scope␟source_id␟正文摘要），供读取时重验。"""
+    if not sticky or scope is None:
+        return {}
+    try:
+        from ...skills.loader import SkillLoader
+        from ...skills.policy import sticky_ref_of
+
+        sk = SkillLoader(scope=scope).get(skill_name or "")
+        return {sk.name: sticky_ref_of(sk)} if sk else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _skill_policy_snapshot(session: dict, agent_id: str | None) -> dict | None:
+    """本轮技能策略快照（统一运行时入口）：按 actor、来源、子任务上限与会话
+    策略一次解析，写进 AgentState 供图内 sticky 重验 / extra_allow / shell
+    handoff 共用——展示（context breakdown）与运行读同一结果。"""
+    try:
+        from ...skills.loader import SkillLoader
+        from ...skills.policy import SkillScope
+
+        scope = SkillScope.for_session(
+            agent_id=agent_id or None,
+            session_id=session.get("session_id") or session.get("id"),
+            project_slug=session.get("project_slug") or None,
+            skill_dirs=session.get("skill_dirs") or [],
+        )
+        if scope.session is None:
+            scope.session = session
+        return SkillLoader(scope=scope).policy().to_snapshot()
+    except Exception:  # noqa: BLE001 — 快照失败不挡 turn（图内回落角色层重验）
+        _log.warning("skill policy snapshot failed sid=%s", session.get("session_id"), exc_info=True)
+        return None
 
 
 def _sync_rewrite_into_content(
@@ -769,6 +812,7 @@ async def _run_stream(
                     restrict_tools=session.get("restrict_tools") or [],
                     skill_dirs=list(session.get("skill_dirs") or []),
                     memory_mode=session.get("memory_mode", "native"),
+                    agent_id=session.get("agent_id"),
                 )
             ]
         return SessionCtx(
@@ -781,7 +825,8 @@ async def _run_stream(
             context_dirs=list(session.get("context_dirs") or []),
             primary_path=str(session.get("primary_path") or ""),
             skill_dirs=list(session.get("skill_dirs") or []),
-            tool_policy=dict(session.get("tool_policy") or {}),
+            # 整个会话 dict 作为策略载体（角色上限 / 子任务上限 / 会话禁用同源）。
+            tool_policy=session,
         )
 
     # Microcompact — clear stale tool outputs (rung below E3) BEFORE E3
@@ -966,6 +1011,14 @@ async def _run_stream(
             )
         )
 
+    # 斜杠技能的 sticky 激活按统一技能决策重验（被关闭的技能不进通道）。
+    _skill_scope = SkillScope.from_session(session)
+    _skill_scope.agent_id = effective_agent or _skill_scope.agent_id
+    if _skill_scope.session is None:
+        _skill_scope.session = session
+    _sticky_now = _slash_sticky(skill_name, session["project_slug"],
+                                session.get("skill_dirs"), session, _skill_scope)
+
     input_state = {
         "messages": messages,
         "workspace": session["workspace"],
@@ -976,8 +1029,10 @@ async def _run_stream(
         # todo) also enter the session-persistent sticky channel. Append-only
         # reducer: [] is a no-op, and prior entries from earlier turns are
         # never cleared. use_skill activations append from the tools node.
-        "sticky_skills": _slash_sticky(skill_name, session["project_slug"],
-                                       session.get("skill_dirs"), session),
+        "sticky_skills": _sticky_now,
+        "sticky_skill_refs": _slash_sticky_refs(skill_name, _sticky_now, _skill_scope),
+        # 本轮技能策略快照（每轮覆盖）：图内只读它，不再各自判断。
+        "skill_policy": _skill_policy_snapshot(session, effective_agent),
         "pending_tool_calls": [],
         CODE_MODE_TURN_KEY: selected_mode,
         # Only the accepted interactive invoke carries a snapshot. Every new

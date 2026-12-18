@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from ..lang import t
 from ..skills.loader import SkillLoader
+from ..skills.policy import SkillScope
 from ._base import BuiltinCommand
 
 
@@ -25,9 +26,12 @@ def _help_handler(project_slug: str | None = None, session=None, args=None) -> s
     for name in sorted(BUILTINS):
         c = BUILTINS[name]
         lines.append(f"- `/{name}` — {t(*c.description)}")
+    # 带 session 时走统一技能决策：被角色/会话关闭的技能不出现在 /help 清单。
+    scope = SkillScope.from_session(session) if session else None
+    loader = SkillLoader(scope=scope) if scope is not None else SkillLoader(project_slug=project_slug)
     skills = [
         s
-        for s in SkillLoader(project_slug=project_slug).load()
+        for s in loader.load(include_body=False)
         if s.trigger in ("user-invocable", "both")
     ]
     if skills:

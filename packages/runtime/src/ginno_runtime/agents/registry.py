@@ -35,6 +35,7 @@ from ginno_runtime import jsonx as json
 from .. import paths
 from .. import providers as prov_mod
 from .. import settings_store
+from ..skills.policy import validate_skill_policy
 from .memory import ensure_agent_memory
 
 
@@ -71,6 +72,12 @@ class AgentConfig:
     # P04-06 乐观并发：每次 update +1；PUT 携带 expected_revision 不匹配即 409，
     # 防老客户端 / 多窗口全量覆盖。老文件缺省 0。
     revision: int = 0
+    # 独立技能策略（agent-product-review v1.3 §5 / P05）：
+    #   {"mode": "inherit"|"selected"|"none", "refs": [{scope, source_id, name}],
+    #    "deny": [name]}
+    # 缺省/空 = inherit（已有配置默认继承全部）。selected 精确绑定来源，来源
+    # 缺失即拒绝、不回退同名；deny 为角色级关闭。校验见 validate_skill_policy。
+    skill_policy: dict[str, Any] = field(default_factory=dict)
     status: str = "idle"  # runtime presence; default idle
 
     def to_dict(self) -> dict[str, Any]:
@@ -447,6 +454,14 @@ def validate_subagent_models(value: Any, strict: bool = True) -> dict[str, dict[
     return out
 
 
+def _with_skill_policy(data: dict[str, Any]) -> dict[str, Any]:
+    """create/update 入口的 skill_policy 严格校验（非法 mode/ref 直接抛 ValueError）。"""
+    if "skill_policy" in data:
+        data = dict(data)
+        data["skill_policy"] = validate_skill_policy(data.get("skill_policy"))
+    return data
+
+
 def _read(agent_id: str) -> AgentConfig | None:
     p = _agent_path(agent_id)
     if not p.exists():
@@ -459,6 +474,7 @@ def _read(agent_id: str) -> AgentConfig | None:
     # 手改文件可能塞进畸形 subagent_models（非 dict / 未知类型）：容错清洗
     # 而非整个 agent 失效，坏条目丢弃 + 警告。
     cfg.subagent_models = validate_subagent_models(cfg.subagent_models, strict=False)
+    cfg.skill_policy = validate_skill_policy(cfg.skill_policy, strict=False)
     return cfg
 
 
@@ -728,6 +744,7 @@ def create_agent(data: dict[str, Any], *, _allow_taken_dir: bool = False) -> Age
     taken = _agent_path(agent_id).exists() if _allow_taken_dir else id_is_taken(agent_id)
     if taken:
         raise ValueError(f"agent {agent_id} already exists")
+    data = _with_skill_policy(data)
     cfg = AgentConfig(**{k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     validate_model_binding(cfg.provider, cfg.model)
     _write(cfg)
@@ -748,6 +765,7 @@ def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
     if "subagent_models" in data:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
     data.pop("archived_at", None)  # 归档/恢复只走专用端点
+    data = _with_skill_policy(data)
     merged = existing.to_dict()
     merged.update({k: v for k, v in data.items() if k in AgentConfig.__dataclass_fields__})
     merged["revision"] = int(existing.revision or 0) + 1
@@ -796,6 +814,12 @@ def fork_agent(src_id: str, new_id: str, name: str | None = None) -> AgentConfig
     existing = _read(new_id)
     if existing is not None:
         return existing  # 幂等：同一 run 重试直接复用已有 fork
+    # 专属技能只属于原角色：复制出的角色不带对「别人的」专属目录的绑定，
+    # 其余来源的绑定深拷贝后重新校验（来源缺失在运行时按缺失拒绝）。
+    policy = validate_skill_policy(data.get("skill_policy"), strict=False)
+    if policy.get("refs"):
+        policy["refs"] = [dict(r) for r in policy["refs"] if r.get("scope") != "agent"]
+        data["skill_policy"] = policy
     try:
         return create_agent(data, _allow_taken_dir=True)
     except ValueError:

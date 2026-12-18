@@ -219,6 +219,7 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         # skill-paths design: restart rebuild restores session skill dirs.
         skill_dirs=meta.get("skill_dirs") or [],
         memory_mode=meta.get("memory_mode", "native"),
+        agent_id=meta.get("agent_id"),
     )
     router, tool_selector = build_middlewares(session_id)
     code_mode_initial = meta.get("code_mode_enabled") is True
@@ -273,6 +274,10 @@ def _ensure_session(session_id: str) -> dict[str, Any] | None:
         # turn layer keeps injecting AgentState.skill_dirs / skills index.
         "skill_dirs": meta.get("skill_dirs") or [],
     }
+    if meta.get("skill_cap") is not None:
+        # 子任务技能上限（meta 真源）：键缺席 = 未设；[] = 上限为零个——不能被
+        # 旧接口的真值判断当成「全部」。
+        s["skill_cap"] = meta["skill_cap"]
     if exec_mount:
         s[MOUNT_KEY] = exec_mount
     if sub_depth is not None:

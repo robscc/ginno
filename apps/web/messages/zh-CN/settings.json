@@ -299,6 +299,122 @@
       "loading": "正在读取设置…",
       "loadFailed": "无法读取设置。",
       "integerRange": "请输入 {min}–{max} 之间的整数。"
+    },
+    "agentSkills": {
+      "title": "技能",
+      "subtitle": "该智能体可加载的可选技能。会话只能继续收紧，不能放宽。",
+      "status": {
+        "loading": "正在加载技能…",
+        "loadFailed": "无法读取技能。",
+        "ready": "可用 {n} 个"
+      },
+      "retry": "重试",
+      "mode": {
+        "label": "技能选择",
+        "inherit": "继承全部",
+        "selected": "仅选中",
+        "none": "关闭可选技能",
+        "inheritHint": "全部可用技能，包括之后新安装的。",
+        "selectedHint": "只用下方绑定的技能。来源缺失即拒绝，不会换成同名技能。",
+        "noneHint": "零个可选技能。豁免的内置项仍在下方单列。"
+      },
+      "lockNote": "该模式下不能手动勾选。",
+      "empty": {
+        "selected": "未选择任何技能，该智能体的可选技能为零个。",
+        "none": "可选技能已关闭。",
+        "available": "任何来源都没有找到技能。"
+      },
+      "builtin": "内置（豁免）",
+      "builtinHint": "不受该策略约束，但仍受平台与工具开关限制。",
+      "optional": "可选技能",
+      "hiddenCount": "已关闭 {n} 个",
+      "statusVisible": "可用",
+      "statusExempt": "豁免",
+      "statusHidden": "已关闭",
+      "statusShadowed": "被遮蔽",
+      "reason": {
+        "agent_deny": "已被该智能体关闭",
+        "agent_none": "可选技能已关闭",
+        "not_selected": "未选中",
+        "missing": "绑定的来源已缺失，需要重绑；未自动替换。",
+        "version": "绑定版本已不一致，需要重绑。",
+        "ambiguous": "绑定了多个来源，请只保留一个绑定。",
+        "cap": "超出从父任务继承的技能上限",
+        "session_minimal": "不可用：会话工具策略为精简模式",
+        "session_disabled": "已被会话工具策略禁用",
+        "platform_disabled": "其工具集已在设置中关闭",
+        "shadowed": "被更高优先级的来源遮蔽"
+      },
+      "gaps": "工具依赖缺口：{tools}。不会自动授权。",
+      "toolsHint": "请调整该智能体的工具白名单或会话的上下文管理。",
+      "source": {
+        "builtin": "内置",
+        "global": "公共库",
+        "project": "项目",
+        "session": "挂载",
+        "agent": "专属"
+      },
+      "version": "版本 {v}",
+      "digest": "摘要 {d}",
+      "sameName": "同名来源：{list}",
+      "stale": {
+        "title": "需要重绑",
+        "hint": "选择已保留；重绑或移除前该技能保持不可用。",
+        "elsewhere": "其它来源存在同名：{list}",
+        "rebind": "改绑到 {source}",
+        "remove": "移除绑定"
+      },
+      "exclusive": {
+        "title": "专属技能",
+        "hint": "只属于该智能体。未发布前其它智能体看不到。",
+        "empty": "还没有专属技能。",
+        "new": "新建专属技能",
+        "name": "技能名",
+        "body": "SKILL.md",
+        "template": "---\nname: \ndescription: \ntrigger: both\n---\n\n",
+        "save": "保存",
+        "cancel": "取消",
+        "edit": "编辑",
+        "delete": "删除",
+        "deleteTitle": "删除专属技能？",
+        "deleteMsg": "仅从该智能体移除「{name}」。绑定了它的会话会提示来源缺失。",
+        "invalid": "无效：{error}"
+      },
+      "publish": {
+        "action": "发布到公共库",
+        "title": "发布预览",
+        "sourceLabel": "专属原件",
+        "targetLabel": "公共副本",
+        "originExclusive": "专属",
+        "originPublic": "公共副本",
+        "files": "{n} 个文件",
+        "sensitive": "发现敏感内容，发布前请核对。",
+        "sensitiveNone": "未发现敏感内容。",
+        "kinds": {
+          "private_key": "私钥",
+          "api_key": "API 密钥",
+          "bearer_token": "Bearer 令牌",
+          "password": "密码或密钥",
+          "home_path": "个人路径"
+        },
+        "conflict": "公共库已有同名技能。除非主动选择，否则不会覆盖。",
+        "overwrite": "覆盖公共副本（自动保留备份）",
+        "affected": "发布后这些智能体会看到它：{names}",
+        "confirm": "发布",
+        "cancel": "取消",
+        "success": "已发布到公共库。",
+        "conflictError": "重名冲突，未覆盖任何内容。",
+        "failed": "发布失败：{error}"
+      },
+      "save": "保存",
+      "saved": "已保存",
+      "unsaved": "有未保存的修改",
+      "saveFailed": "保存失败：{error}",
+      "reasonLabel": "原因",
+      "deny": {
+        "turnOff": "对本角色关闭",
+        "allow": "对本角色开启"
+      }
     }
   }
 }

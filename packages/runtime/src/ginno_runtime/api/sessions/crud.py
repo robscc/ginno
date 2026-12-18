@@ -312,6 +312,7 @@ async def _create_session(
 
     # Session Tool Policy（2026-11-12 P0）：显式传入优先；subagent/worker
     # 继承父会话（子不宽于父）；普通会话缺省 all（现状零变化）。
+    from ...skills.policy import parent_skill_cap
     from ...tool_policy import filter_mcp_tools, inherit
 
     parent_meta = None
@@ -334,7 +335,13 @@ async def _create_session(
     # 载荷、工具集不因 depth 收紧。所以这里显式跳过 subagent 处理。
     is_team_member = req.type == "team-member"
     sub_depth: int | None = None
+    # 子任务技能上限（agent-product-review v1.3 §8.3 / P14-05）：派发时按父会话
+    # 解析可选技能集合并固化到子会话 meta["skill_cap"]——父之后放宽不扩大子，
+    # 子只能继续收紧。[] 是「上限为零个」，与「未设上限」（键缺席）严格区分；
+    # 团队成员不是子任务，不设上限。
+    skill_cap: list[str] | None = None
     if req.parent_session_id and not is_team_member:
+        skill_cap = parent_skill_cap(parent_meta, parent_session_id=req.parent_session_id)
         sub_depth = subagent_depth_of(parent_meta or {}) + 1
         if sub_depth > SUBAGENT_MAX_DEPTH:
             return {
@@ -386,6 +393,7 @@ async def _create_session(
             restrict_tools=req.restrict_tools,
             skill_dirs=skill_dirs,
             memory_mode=memory_mode,
+            agent_id=agent_id,
         )
         router, tool_selector = build_middlewares(session_id)
         graph = build_graph(
@@ -443,6 +451,8 @@ async def _create_session(
         # so the use_skill tool binds the same dirs.
         if skill_dirs:
             meta["skill_dirs"] = skill_dirs
+        if skill_cap is not None:
+            meta["skill_cap"] = skill_cap
         if req.channel:
             meta["channel"] = req.channel
         if is_team_member:
@@ -525,7 +535,14 @@ async def _create_session(
             # Type-registry tightening survives graph rebuilds via this entry
             # (turn.py's WorldState roster re-reads it too).
             "restrict_tools": [p for p in (req.restrict_tools or []) if isinstance(p, str) and p.strip()],
+            # 会话工具策略进内存条目：技能入口按 session_id 解析会话层禁用，
+            # 不等首次重建才生效（子会话继承的父禁用同理）。
+            "tool_policy": meta.get("tool_policy"),
         }
+        if skill_cap is not None:
+            # 子任务技能上限（P14-05）：与 meta 同源；键缺席 = 未设上限，
+            # [] = 上限为零个——两者严格区分，不能用真值判断。
+            s_entry["skill_cap"] = skill_cap
         if is_team_member:
             # 内存条目也带 parent 链（团队树遍历/删除用），但**不**进 subagent 反向
             # 索引 _SESSION_CHILDREN——那是 subagent 调度器（stop 级联、完成门）专用，
