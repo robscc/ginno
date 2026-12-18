@@ -527,3 +527,23 @@ def test_head_tuple_cache_hit_and_invalidate(isolated_home):
     assert t3 is not t1
     msgs = (t3.checkpoint.get("channel_values") or {}).get("messages") or []
     assert len(msgs) == 1
+
+def test_fork_only_reads_active_chain(isolated_home, monkeypatch):
+    from ginno_runtime import checkpointer as ck
+
+    (isolated_home / "settings.json").write_text(json.dumps({"context": {"checkpoint_mode": "delta"}}))
+    cp = FileCheckpointer(project_slug="p")
+    old = cp.put(_cfg(), _checkpoint_with_messages(None, [_msg("old" * 10000, "old")]), {}, {})
+    live = [_msg("[conversation summary] compressed", "summary"), _msg("keep" * 2000, "keep")]
+    base = cp.put(old, _checkpoint_with_messages(old, live), {}, {})
+    live.append(_msg("[compact] mid-turn summary", "mid"))
+    tip = cp.put(base, _checkpoint_with_messages(base, live), {}, {})
+    cp.put(tip, _checkpoint_with_messages(tip, [*live, _msg("discard", "discard")]), {}, {})
+    assert cp.truncate_to("s1", tip["configurable"]["checkpoint_id"])
+    path = _log(isolated_home)
+    with path.open("ab") as f:
+        f.write(b'{"op":"cp"')
+    monkeypatch.setattr(ck, "_TAIL_WINDOW_MIN_B", 127)
+    monkeypatch.setattr(ck, "_TAIL_WINDOW_MAX_B", 254)
+    monkeypatch.setattr(ck, "_read_log", lambda *_: pytest.fail("read entire log"))
+    assert [m.id for m in cp.fork_messages("s1")] == ["summary", "keep", "mid"]

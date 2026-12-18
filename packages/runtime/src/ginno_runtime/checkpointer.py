@@ -431,6 +431,59 @@ def _has_full_anchor(entries: list[dict]) -> bool:
     return True
 
 
+def _fork_chain(path: Path) -> list[dict] | None:
+    """Read only the head's dependency chain. Fork never resumes pending writes.
+
+    Scan backwards in blocks, including oversized lines, stopping at a full anchor.
+    A truncate at the tip selects its target instead of the discarded suffix.
+    Return None for legacy/segmented chains needing the ordinary reader.
+    """
+    chain = []
+    wanted = None
+    last = True
+    with path.open("rb") as stream:
+        pos = stream.seek(0, os.SEEK_END)
+        fragments = []
+        while pos:
+            size = min(pos, _TAIL_WINDOW_MIN_B)
+            pos -= size
+            stream.seek(pos)
+            parts = stream.read(size).split(b"\n")
+            for i in range(len(parts) - 1, -1, -1):
+                if i == 0 and pos:
+                    fragments.append(parts[i])
+                    break
+                raw = parts[i]
+                if fragments:
+                    raw = b"".join([raw, *reversed(fragments)])
+                    fragments.clear()
+                if not raw.strip():
+                    continue
+                try:
+                    event = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    if not last:
+                        raise
+                    last = False  # Same torn-tail tolerance as _fold_events.
+                    continue
+                last = False
+                if not isinstance(event, dict):
+                    continue
+                if event.get("op") == "truncate" and wanted is None:
+                    wanted = event.get("to")
+                if event.get("op") != "cp" or not event.get("checkpoint_id"):
+                    continue
+                if wanted is not None and event["checkpoint_id"] != wanted:
+                    continue
+                chain.append(event)
+                if event.get("mode") != "delta" or "checkpoint" in event:
+                    return chain[::-1]
+                wanted = event.get("base")
+                if not wanted:
+                    return None
+    return None
+
+
 def _read_tail(path: Path, early_out: dict[str, list] | None = None) -> list[dict]:
     """尾部窗口 fold（热路径读）。结构见上方设计注释。"""
     import os as _os
@@ -1274,6 +1327,17 @@ class FileCheckpointer(BaseCheckpointSaver):
         if not entry:
             return None
         return self._tuple_from(record, session_id, entry)
+
+    def fork_messages(self, session_id: str) -> list:
+        """Latest committed context only. Never collect earlier turns from old snapshots."""
+        path = existing_checkpoint_path(self.project_slug, session_id)
+        if path and path.suffix == ".jsonl" and path.stat().st_size > _TAIL_WINDOW_MIN_B:
+            chain = _fork_chain(path)
+            if chain:
+                checkpoint = self._reconstruct_checkpoint({"checkpoints": chain}, chain[-1])
+                return checkpoint.get("channel_values", {}).get("messages") or []
+        head = self._cached_head_tuple({"configurable": {"thread_id": session_id}})
+        return (head.checkpoint.get("channel_values", {}).get("messages") or []) if head else []
 
     def _cached_head_tuple(self, config: dict) -> Any:
         """get_tuple 无 id 热路径的物化缓存（P0）。stat 相同 → 直接返回。"""
