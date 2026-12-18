@@ -262,12 +262,25 @@ export async function createSession(req: {
   remote_peer?: string;
   /** 创建幂等键（P02-02）：同键重试返回同一会话，不再建第二个。 */
   create_key?: string;
-}) {
-  return json<SessionMeta & { ok?: boolean; error?: string }>(`${BASE}/sessions`, {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ project_slug: "default", ...req }),
-  });
+}): Promise<
+    | (SessionMeta & { ok?: boolean; error?: string; code?: string })
+    | (Partial<SessionMeta> & { ok: false; error: string; code?: string })
+  > {
+  try {
+    return await jsonStrict<SessionMeta>(`${BASE}/sessions`, {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ project_slug: "default", ...req }),
+    });
+  } catch (e) {
+    // 非 2xx（422 目标失效 / 409 幂等键冲突…）归一成 {ok:false, error, code}：原先
+    // 宽松版把 FastAPI 错误体原样返回，调用方既拿不到可读原因也分不清结局。
+    // 网络层异常（fetch 自己抛的，没有 ginnoStatus）继续上抛，走「连不上运行时」。
+    const err = e as Error & { ginnoStatus?: number };
+    if (err.ginnoStatus === undefined) throw e;
+    const detail = (err.cause ?? null) as { code?: string; error?: string } | null;
+    return { ok: false, error: err.message, code: detail?.code ?? detail?.error };
+  }
 }
 
 export async function patchSession(id: string, patch: Partial<SessionMeta> & { expected_provider?: string; expected_model?: string }) {

@@ -40,6 +40,10 @@ export interface SidebarHeaderProps {
   totalCount: number;
   /** 会话分组/归档区等滚动内容（放在滚动视口内、主操作与筛选 chips 之后）。 */
   children: React.ReactNode;
+  /** 滚动视口的 ref 与滚动回调（P01-01 双入口往返：应用壳按空间记忆/恢复滚动
+   *  位置——窄屏侧栏 display:none 时浏览器会把 scrollTop 归零）。 */
+  scrollRef?: React.Ref<HTMLDivElement>;
+  onScroll?: React.UIEventHandler<HTMLDivElement>;
 }
 
 /**
@@ -72,6 +76,8 @@ export function SidebarHeader({
   filteredCount,
   totalCount,
   children,
+  scrollRef,
+  onScroll,
 }: SidebarHeaderProps) {
   const t = useTranslations("shell");
   return (
@@ -158,7 +164,7 @@ export function SidebarHeader({
         </span>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2.5 pb-2">
+      <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-2.5 pb-2">
         {/* primary actions first (open-experience prototype) */}
         <div className="mb-1 space-y-0.5 border-b border-line pb-2.5">
           <button onClick={onNewSession} className="nav-item" title={t("nav.newSessionHint")}>

@@ -170,6 +170,7 @@
       "adjusted": "Thinking adjusted to {level} for this model",
       "persistentReset": "Persistent reasoning turned off",
       "persistentFailed": "Persistent reasoning was not confirmed. Check model support and runtime version.",
+      "createConflict": "This draft no longer matches the session created earlier. Retry to start a fresh one.",
       "thinkingModelAria": "Thinking for {model}",
       "thinkingReset": "Thinking effort returned to Auto",
       "thinkingUnsupported": "This provider declares no thinking-effort support"

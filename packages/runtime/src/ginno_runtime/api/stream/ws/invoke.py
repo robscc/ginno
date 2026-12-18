@@ -103,10 +103,8 @@ def _plan_requested_agent(msg: dict) -> str | None:
     return msg.get("agent_id") if msg.get("agent_id") is not None else None
 
 
-async def _reject_turn_agent(
-    ws, session_id: str, turn_id: str, code: str, msg: dict, session: dict
-) -> None:
-    """身份冲突/失效：零写入拒绝——error + message.end 收口，composer 解锁。"""
+def identity_error_payload(code: str, msg: dict, session: dict) -> dict:
+    """身份拒绝的 error 帧载荷（invoke 与 steer 共用同一文案与键）。"""
     from ....agents.identity import UNBOUND_CODE
 
     requested = msg.get("agent_id") or ""
@@ -132,11 +130,17 @@ async def _reject_turn_agent(
         )
         key = "stream.agent_unavailable"
         params = {"agent": bound or requested}
+    return {"code": code, "message": message, "i18n_key": key, "params": params}
+
+
+async def _reject_turn_agent(
+    ws, session_id: str, turn_id: str, code: str, msg: dict, session: dict
+) -> None:
+    """身份冲突/失效：零写入拒绝——error + message.end 收口，composer 解锁。"""
     _log.info("invoke_rejected session=%s turn=%s code=%s bound=%s requested=%s",
-              session_id, turn_id, code, bound, requested)
+              session_id, turn_id, code, session.get("agent_id") or "", msg.get("agent_id") or "")
     await ws.send_text(_ev("error", {
-        "code": code, "message": message, "i18n_key": key, "params": params,
-        "frame_session": session_id,
+        **identity_error_payload(code, msg, session), "frame_session": session_id,
     }, turn_id))
     await ws.send_text(_ev("message.end", {}, turn_id))
 

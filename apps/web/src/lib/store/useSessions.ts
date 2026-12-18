@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import * as api from "../runtime";
 import { markNoticeReadByKey, pushNotice } from "../notice";
+import { noteCreateKeyConflict } from "../createKey";
 import type { ScheduleRun, SessionMeta } from "../types";
 
 // Last active session, restored on boot (open-experience redesign). Only real
@@ -268,6 +269,10 @@ export function useSessions({
         }
         // server returned ok:false (e.g. no provider enabled / missing key)
         setSessionErrorRef.current(s?.error || "Failed to create session: enable a model provider in Settings → Model API");
+        if (s?.code === "create_key_conflict") {
+          noteCreateKeyConflict();
+          setSessionErrorRef.current(t("createConflict"));
+        }
       } catch {
         setSessionErrorRef.current("Failed to create session: cannot reach the runtime (is the sidecar running?)");
       } finally {

@@ -46,15 +46,23 @@ describe("send()：个人会话身份固定（agent 方案 P03-01/03）", () => 
   });
 });
 describe("createAndSend：P02-02 双击与首条重试", () => {
-  it("创建请求带幂等键：同目标复用（模块级记忆，组件重挂载不丢）、成功作废、创建中状态可见", () => {
-    expect(SRC).toContain('import { forgetCreateKey, takeCreateKey } from "@/lib/createKey"');
-    expect(SRC).toMatch(/takeCreateKey\(\s*agentId, peerSlug,\s*resolveDraftAgentId\(\{ target: null, draftAgentId: null, agents: g\.agents \}\),\s*\)/);
+  it("创建请求带幂等键：按草稿复用（模块级记忆，组件重挂载不丢）、成功作废、创建中状态可见", () => {
+    expect(SRC).toContain('import { createKeyConflict, forgetCreateKey, takeCreateKey } from "@/lib/createKey"');
+    // 键按草稿指纹记：槽 / 目标 / 创建载荷 / 正文与附件都参与，正文只进本地指纹
+    expect(SRC).toMatch(/const memo = takeCreateKey\(draft\)/);
+    expect(SRC).toMatch(/slot: g\.draftAgentId \? draftSlotOf\(g\.draftAgentId\) : HOME_SLOT/);
+    expect(SRC).toMatch(/defaultAgentId: resolveDraftAgentId\(\{ target: null, draftAgentId: null, agents: g\.agents \}\)/);
+    expect(SRC).toMatch(/text: payload\.text,/);
+    // 创建载荷只算一次：newSession 下发的与参与指纹的是同一份 → 重试原样重放
+    expect(SRC).toContain("create_key: memo.key,\n        ...createOpts,");
+    expect(SRC).toMatch(/request: createOpts,/);
     // 重试按记忆里的目标下发（首次未加载角色列表 = null → 服务端默认人），不另起目标
     expect(SRC).toContain("g.newSession(memo.agentId ?? undefined, {");
-    expect(SRC).toMatch(/create_key: createKey/);
     // 创建成功才作废：失败重试沿用同一键 → 服务端返回同一 sid
-    expect(SRC).toContain("forgetCreateKey();");
-    expect(SRC.indexOf("const memo = takeCreateKey(") < SRC.indexOf("forgetCreateKey();")).toBe(true);
+    expect(SRC).toContain("forgetCreateKey(draft);");
+    expect(SRC.indexOf("const memo = takeCreateKey(") < SRC.indexOf("forgetCreateKey(draft);")).toBe(true);
+    // 服务端 409（同键不同创建意图）：作废这份草稿的键，下次重试另起创建
+    expect(SRC).toMatch(/if \(createKeyConflict\(\)\) forgetCreateKey\(draft\);/);
     expect(SRC).not.toContain("createKeyRef");
     // ref 只挡重复提交，不触发渲染；另给 Composer 一个可见的 creating 状态
     expect(SRC).toContain("if (homeCreatingRef.current) return;");

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Focus, PanelLeft, PanelRight } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { GoalEditor } from "@/components/shell/GoalChip";
 import { pushNotice } from "@/lib/notice";
@@ -370,6 +370,17 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   // 窄屏的面板切换（会话 / 聊天 / 详情）在团队空间同样提供（P01-01：两个入口
   // 同级可达——否则 390px 下进了团队就再也没有侧栏，回不到「智能体」入口）。
   const onTeamSpace = pathname.startsWith("/team");
+  // 侧栏滚动位置按空间记忆（P01-01：个人 ↔ 团队往返「滚动位置不跳到顶端」）。
+  // 窄屏下侧栏会 display:none，浏览器把 scrollTop 归零——所以离开前记下，回到
+  // 该空间且侧栏可见时再恢复。隐藏期间触发的滚动事件（归零）一律忽略。
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
+  const sidebarScrollTop = useRef<Record<"agents" | "team", number>>({ agents: 0, team: 0 });
+  const sidebarSpace = onTeamSpace ? "team" : "agents";
+  const onSidebarScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.offsetParent === null) return; // display:none 的归零不是用户滚动
+    sidebarScrollTop.current[sidebarSpace] = el.scrollTop;
+  }, [sidebarSpace]);
   const layout = useWorkspaceLayout(!sidebarCollapsed);
   const single = layout.mode === "single";
   const drawer = layout.mode === "drawer";
@@ -378,6 +389,15 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const homeVisible = g.ready && onWorkspace && !g.activeSessionId && !g.activeRunId && !g.activeScheduleRunId
     && !expanded && (!single || narrowPane === "chat");
   const showSidebar = !single && !focused && !expanded && !sidebarCollapsed;
+  useLayoutEffect(() => {
+    const el = sidebarScrollRef.current;
+    // 侧栏此刻不可见（窄屏收起）时无处恢复：等它重新可见、本 effect 再跑。
+    if (!el || el.offsetParent === null) return;
+    const top = sidebarScrollTop.current[sidebarSpace];
+    if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+    // 只在「空间 / 面板 / 侧栏可见性」切换时恢复；列表增删不干预用户当前滚动。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sidebarSpace, narrowPane, onWorkspace, onTeamSpace, showSidebar, single]);
   const showRight = !focused && (single ? narrowPane === "details" : expanded || (drawer ? drawerOpen : g.rightPanelOpen));
   const rightMax = Math.min(layout.rightMax, panelWidthMax(g.rightTab));
   const rightWidth = single || expanded ? layout.viewport
@@ -816,6 +836,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
           teamLabel={t("space.team")}
           agentsSpaceLabel={t("space.agents")}
           onAgentsSpace={returnFromTeam}
+          scrollRef={sidebarScrollRef}
+          onScroll={onSidebarScroll}
           filterQuery={sidebarFilter}
           onFilterQueryChange={setSidebarFilter}
           filteredCount={filteredSessions.length}

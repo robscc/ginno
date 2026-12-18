@@ -170,6 +170,7 @@
       "adjusted": "已按模型能力将思考强度调整为{level}",
       "persistentReset": "已退出持续推理",
       "persistentFailed": "服务端未确认持续推理，请检查模型支持和运行时版本。",
+      "createConflict": "这份草稿与先前创建的会话不一致，已另起新建，请重试。",
       "thinkingModelAria": "{model} 的思考强度",
       "thinkingReset": "思考强度已恢复为自动",
       "thinkingUnsupported": "该服务商声明不支持思考档位"

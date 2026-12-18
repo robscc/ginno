@@ -198,6 +198,39 @@ def test_ws_conflicting_target_zero_writes_then_legal_turn_runs(create_session, 
     assert len(starts) == 1 and starts[0]["agent_id"] == "dev"
 
 
+def test_steer_with_conflicting_target_is_rejected_before_enqueue(create_session, ws_conv, client):
+    """P03-03「运行中追加指令」：steer 带冲突身份 → error 帧拒绝，入队 0 条、
+    历史 0 条、模型 0 次；绑定身份（或不带身份）的 steer 照常入队（对照）。"""
+    from ginno_runtime import server_shared
+
+    sid = create_session(script(text="ok"), agent_id="dev")
+    # 让 steer 有可吸收的运行中回合（这里只验证入队前的身份守卫，不跑真回合）
+    server_shared._RUNNING_TURNS[sid] = "turn-live"
+    server_shared.steer_clear(sid)
+    try:
+        with ws_conv(sid) as conv:
+            conv.send({"type": "steer", "steer_id": "steer-conflict", "message": "交给研究员",
+                       "agent_id": "research"})
+            ev = conv.recv()
+            assert ev["event"] == "error", ev
+            assert ev["code"] == "SESSION_AGENT_LOCKED"
+            assert ev["i18n_key"] == "stream.session_agent_locked"
+            assert ev["params"]["requested"] == "research" and ev["params"]["bound"] == "dev"
+            # steer 不是回合：拒绝不发 message.end（那会让前端误判运行中回合已结束）
+            conv.send({"type": "steer", "steer_id": "steer-ok", "message": "还是你来做",
+                       "agent_id": "dev"})
+            names = [e["event"] for e in conv.recv_until("steer.accepted", "error")]
+            assert "steer.accepted" in names and "error" not in names, names
+        queued = server_shared.steer_drain(sid)
+        assert [q["steer_id"] for q in queued] == ["steer-ok"], queued
+        assert not [m for m in client.get(f"/api/sessions/{sid}/history").json().get("messages", [])
+                    if m.get("role") == "user"]
+        assert client.get(f"/api/sessions/{sid}").json()["agent_id"] == "dev"
+    finally:
+        server_shared._RUNNING_TURNS.pop(sid, None)
+        server_shared.steer_clear(sid)
+
+
 def test_bound_agent_deleted_session_is_read_only(create_session, ws_conv, client):
     """P03：身份缺失/归档时只读——恢复原身份后才能续聊。"""
     model = script(text="ok")
@@ -339,3 +372,77 @@ def test_create_key_survives_restart_lookup(client, patch_build_model):
     server._SESSIONS.pop(sid, None)  # 内存条目没了，只剩磁盘索引
     again = _post(client, agent_id="dev", create_key="web-restart1")
     assert again.json()["id"] == sid and again.json()["reused"] is True
+
+
+def test_create_key_rejects_changed_payload(client, patch_build_model):
+    patch_build_model(script(text="ok"))
+    first = _post(client, create_key="web-different", title="alpha")
+    assert first.status_code == 200
+    second = _post(client, create_key="web-different", title="beta")
+    assert second.status_code == 409
+    assert second.json()["code"] == "create_key_conflict"
+    replay = _post(client, create_key="web-different", title="alpha")
+    assert replay.json()["id"] == first.json()["id"]
+
+
+def test_create_key_rejects_changed_mount_model_and_project(client, patch_build_model):
+    """幂等键校验覆盖整份创建意图：挂载、模型、项目任一不同 → 409；等价写法（目录
+    换序 / 多余空白）仍视为同一创建。"""
+    patch_build_model(script(text="ok"))
+    from ginno_runtime import context_folders as cf
+
+    library = paths.home() / "library"
+    for name in ("alpha", "beta"):
+        d = library / name
+        d.mkdir(parents=True)
+        cf.add_folder(str(d), name=name)
+    ids = sorted(f["id"] for f in cf.load_library())
+    body = {"agent_id": "dev", "create_key": "web-intent", "context_folders": ids, "primary_folder": ids[0]}
+    first = _post(client, **body)
+    assert first.status_code == 200
+    # 等价写法：目录换序 + 空白 → 重放同一会话
+    same = _post(client, **{**body, "context_folders": [f" {ids[1]} ", ids[0]]})
+    assert same.json()["id"] == first.json()["id"] and same.json()["reused"] is True
+    # 换挂载 / 换主目录 / 换模型 / 换项目 → 都是另一份创建意图
+    for change in ({"context_folders": [ids[1]]}, {"primary_folder": ids[1]},
+                   {"model": "other-model", "provider": "custom"}, {"project_slug": "other"}):
+        r = _post(client, **{**body, **change})
+        assert r.status_code == 409, change
+        assert r.json()["code"] == "create_key_conflict"
+    # 落盘的只有摘要，没有载荷原文（标题等不随键另存一份）
+    idx = next(paths.home().glob("projects/default/sessions/_index.json"))
+    row = next(m for m in json.loads(idx.read_text()) if m.get("create_key") == "web-intent")
+    assert len(row["create_digest"]) == 64 and "intent" not in json.dumps(row.get("create_intent", ""))
+
+
+def test_create_key_concurrent_same_key_creates_once(client, patch_build_model, monkeypatch):
+    """并发两个同键同意图请求：只创建 1 个会话，两个响应指向同一 sid。"""
+    patch_build_model(script(text="ok"))
+    import asyncio
+
+    from ginno_runtime import paths as _paths
+    from ginno_runtime.api.sessions import crud
+    from ginno_runtime.mcp import session as session_mcp
+
+    async def _yielding_ensure(self):
+        await asyncio.sleep(0)  # 把「查键」与「落盘」之间让出一个调度点
+
+    monkeypatch.setattr(session_mcp.SessionMCP, "ensure", _yielding_ensure)
+    body = {
+        "project_slug": "default", "workspace": "/tmp/gw", "agent_id": "dev",
+        "create_key": "web-concurrent", "title": "并发同键",
+        "mcp_servers": [{"name": "m", "transport": "streamable-http", "url": "https://example.com/mcp"}],
+    }
+
+    async def both():
+        return await asyncio.gather(
+            crud._create_session(crud.CreateSessionRequest(**body)),
+            crud._create_session(crud.CreateSessionRequest(**body)),
+        )
+
+    r1, r2 = asyncio.run(both())
+    assert r1["id"] == r2["id"], (r1.get("id"), r2.get("id"))
+    rows = [m for m in client.get("/api/sessions").json() if m.get("title") == "并发同键"]
+    assert len(rows) == 1, rows
+    assert rows[0]["id"] == r1["id"]
+    assert not _paths.home().joinpath("projects/other").exists()

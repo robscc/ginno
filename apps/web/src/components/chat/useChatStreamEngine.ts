@@ -123,6 +123,8 @@ export interface EngineDeps {
   input: string;
   attachments: Attachment[];
   fileAttachments: FileAttachment[];
+  /** composer 当前的手选目标（首页「问 X」chip / peer:<slug>）；只用于草稿槽存取。 */
+  target: string | null;
   setTranscript: (sid: string | null, rows: ChatMsg[], history: HistoryLoadStatus) => void;
   setRuns: (v: WorkflowRun[] | ((p: WorkflowRun[]) => WorkflowRun[])) => void;
   setLiveId: (v: string | null | ((p: string | null) => string | null)) => void;
@@ -191,7 +193,7 @@ const EMPTY_RUNS: WorkflowRun[] = [];
 export function useChatStreamEngine(deps: EngineDeps) {
   const {
     g, steerQ, session, onUsageChange, onContextChange, propose,
-    input, attachments, fileAttachments,
+    input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
@@ -294,7 +296,9 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // `files` joined the draft with steer-attachments v2: a recalled steer whose
   // session is not the displayed one parks its file chips here too, so switching
   // back restores them instead of dropping them on the floor.
-  const draftCacheRef    = useRef<Record<string, { input: string; attachments: Attachment[]; files?: FileAttachment[]; mentions?: ResolvedMention[]; mounts?: { ids: string[]; primary: string | null } }>>({});
+  // target（首页手选的执行方 chip）随草稿槽走（P01-01/P02-01：往返后草稿的手选
+  // 身份仍在）；发送成功后由 createAndSend 清掉——那份草稿已被消费。
+  const draftCacheRef    = useRef<Record<string, { input: string; attachments: Attachment[]; files?: FileAttachment[]; mentions?: ResolvedMention[]; target?: string | null; mounts?: { ids: string[]; primary: string | null } }>>({});
   // Resolved @mentions picked from the autocomplete menu, keyed by session id.
   // Pruned on every input change (edited-away token → dropped mention) and
   // sent along with the invoke payload as the authoritative structured list.
@@ -354,7 +358,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // 子模块共用的 ctx：每 render 组装一次，闭包语义与拆分前逐 render 重建一致。
   const ctx: EngineCtx = {
     g, steerQ, session, onUsageChange, onContextChange, propose,
-    input, attachments, fileAttachments,
+    input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
@@ -794,6 +798,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
           mentionsRef.current[isDraftSlot(prevSlot) ? "" : prevSlot] ?? [],
           input,
         ),
+        ...(isDraftSlot(prevSlot) ? { target } : {}),
       };
       setInput("");
       setAttachments([]);
@@ -860,6 +865,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         setInput(own?.input ?? "");
         setAttachments(own?.attachments ?? []);
         setFileAttachments(own?.files ?? []);
+        setTarget(own?.target ?? null);
         return;
       }
       const draft = draftCacheRef.current[HOME_SLOT];
@@ -868,6 +874,8 @@ export function useChatStreamEngine(deps: EngineDeps) {
         setAttachments(draft.attachments);
         setFileAttachments(draft.files ?? []);
       }
+      // 手选身份随草稿恢复；已发送的草稿由 createAndSend 清掉 target → 回到默认目标。
+      if (draft) setTarget(draft.target ?? null);
       return;
     }
 

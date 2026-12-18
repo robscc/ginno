@@ -317,7 +317,7 @@ export function ChatStream({
     mapHistory, loadHistory, retryInitialHistory, hasOlderHistory, historyRevision,
   } = useChatStreamEngine({
     g, steerQ, session, onUsageChange, onContextChange, propose,
-    input, attachments, fileAttachments,
+    input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
@@ -444,7 +444,7 @@ export function ChatStream({
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
     uploadOneDoc, attachOne, waitForSocketOpen,
-    compactionRef,
+    compactionRef, draftCacheRef,
   });
 
   // Session goal (goal-design.md) — drives the stop=pause button and the
