@@ -299,6 +299,92 @@ def test_p14_invalid_override_falls_back_with_reason(isolated_home, monkeypatch)
     assert registry.get_agent("dev").subagent_models["researcher"] == {"provider": "p2", "model": "M3"}
 
 
+def test_p14_ghost_provider_override_rejected_without_partial_write(client, isolated_home, monkeypatch):
+    """P14-04：显式覆盖指向幽灵供应商必须保存失败且零写入；已存失效值照常
+    展示、未改字段（整表原样回传 / 省略字段 / 复制）不受牵连。"""
+    _providers(monkeypatch)
+    _seed_type(isolated_home, model="p1/M2")
+    registry.ensure_seeded()
+    path = registry._agent_path("dev")
+    raw0 = path.read_bytes()
+    before = registry.get_agent("dev").to_dict()
+
+    # 新引入幽灵供应商 → 400；同一请求里的 name 也不落盘，文件逐字节不变
+    r = client.put("/api/agents/dev", json={
+        "name": "Dev Broken",
+        "subagent_models": {"researcher": {"provider": "ghost", "model": "M9"}},
+    })
+    # 与「未知类型」同一失败契约：{ok:false, error}（前端据此把原因显示为保存反馈）
+    assert r.status_code == 200 and r.json()["ok"] is False, (r.status_code, r.text)
+    assert "unknown provider" in r.text and "ghost" in r.text, r.text
+    assert path.read_bytes() == raw0
+    assert registry.get_agent("dev").to_dict() == before
+
+    # 一条合法 + 一条幽灵：合法那条也不落盘（不部分写入）
+    r = client.put("/api/agents/dev", json={"subagent_models": {
+        "researcher": {"provider": "p2", "model": "M3"},
+        "reviewer": {"provider": "ghost", "model": ""},
+    }})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert path.read_bytes() == raw0
+
+    # 新建角色同样拒绝
+    r = client.post("/api/agents", json={
+        "name": "Ghost User", "subagent_models": {"researcher": {"provider": "ghost", "model": "M9"}},
+    })
+    assert r.status_code == 422 and not registry.get_agent("ghost-user"), r.text
+
+    # 供应商随后被删 → 已存值保留并按失效展示
+    assert registry.update_agent(
+        "dev", {"subagent_models": {"researcher": {"provider": "p2", "model": "M3"}}}
+    ).subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}
+    full = prov_mod.load_providers()
+    monkeypatch.setattr(prov_mod, "load_providers", lambda: {k: v for k, v in full.items() if k != "p2"})
+    monkeypatch.setattr(prov_mod, "get_config", lambda pid, *a, **k: full.get(pid) if pid != "p2" else None)
+    cfg = registry.get_agent("dev")
+    assert cfg.subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}  # 读路径不清洗
+    row = next(x for x in client.get(
+        "/api/agents/dev/subagent-models", params={"parent_provider": "p1", "parent_model": "M1"},
+    ).json()["rows"] if x["type"] == "researcher")
+    assert row["override"] == {"provider": "p2", "model": "M3"}
+    assert row["invalid_reason"] and row["effective"] == {"provider": "p1", "model": "M2", "source": "type"}
+    res = _resolve(monkeypatch, "dev", ("p1", "M1"))
+    assert (res.provider, res.model, res.source) == ("p1", "M2", "type") and res.reason
+
+    # 省略字段（只改名）→ 放行
+    assert registry.update_agent("dev", {"name": "Dev Renamed"}).name == "Dev Renamed"
+    # UI 整表回传：已存失效值原样带回 → 放行；改名字段一并保存
+    assert registry.update_agent("dev", {
+        "name": "Dev Renamed 2",
+        "subagent_models": {"researcher": {"provider": "p2", "model": "M3"}},
+    }).name == "Dev Renamed 2"
+    # 复制角色勾选绑定：源角色的已存失效值原样复制，不被卡死
+    copy = registry.clone_agent("dev", copy_subagent_models=True)
+    assert copy.subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}
+    # 把那一行改成另一个幽灵 / 改模型 → 拒绝；恢复继承（移除）→ 放行
+    with pytest.raises(ValueError, match="unknown provider"):
+        registry.update_agent("dev", {"subagent_models": {"researcher": {"provider": "ghost2", "model": "M3"}}})
+    with pytest.raises(ValueError, match="unknown provider"):
+        registry.update_agent("dev", {"subagent_models": {"researcher": {"provider": "p2", "model": "M4"}}})
+    assert registry.get_agent("dev").name == "Dev Renamed 2"
+    assert registry.update_agent("dev", {"subagent_models": {}}).subagent_models == {}
+
+    # 已存失效值由「先存后删供应商」产生：直接落盘还原（等价于供应商被删后的磁盘状态）
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    on_disk["subagent_models"] = {"researcher": {"provider": "p2", "model": "M3"}}
+    path.write_text(json.dumps(on_disk, ensure_ascii=False), encoding="utf-8")
+
+    # 供应商目录读失败：拒绝而非当作全部合法
+    monkeypatch.setattr(prov_mod, "load_providers", _boom_registry)
+    with pytest.raises(ValueError, match="provider registry unavailable"):
+        registry.update_agent("dev", {"subagent_models": {"researcher": {"provider": "p1", "model": "M1"}}})
+    assert registry.get_agent("dev").subagent_models == {"researcher": {"provider": "p2", "model": "M3"}}
+
+
+def _boom_registry():
+    raise RuntimeError("providers down")
+
+
 def test_p14_spawn_uses_same_resolver(isolated_home, monkeypatch):
     """派发路径与预览同源：旧入口 _agent_type_model_override（scheduler 导出）
     与 resolve_subagent_model 给出同一结果。"""

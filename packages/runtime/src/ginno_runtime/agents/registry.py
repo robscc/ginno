@@ -467,11 +467,48 @@ def validate_model_binding(provider: str | None, model: str | None) -> None:
         )
 
 
-def validate_subagent_models(value: Any, strict: bool = True) -> dict[str, dict[str, str]]:
+def _binding_unchanged(stored: Any, name: str, provider: str, model: str) -> bool:
+    """新提交的绑定与磁盘上已存的逐字段相同（供应商 + 模型都未改）。"""
+    if not isinstance(stored, dict):
+        return False
+    for key in (name, name.lower()):
+        prev = stored.get(key)
+        if isinstance(prev, dict) and (
+            str(prev.get("provider") or "").strip() == provider
+            and str(prev.get("model") or "").strip() == model
+        ):
+            return True
+    return False
+
+
+def _require_known_provider(name: str, provider: str) -> None:
+    """P14-04：显式覆盖不得指向未配置的供应商（幽灵供应商）。
+
+    以前只校验「模型 ∈ 供应商 models[]」，而供应商本身不存在时整段校验被
+    跳过，``{"provider": "ghost"}`` 照常落盘，到派发时才失效。供应商目录
+    读失败同样拒绝（≠ 当作「全部未知」或「全部合法」）。"""
+    from .. import providers as prov_mod
+
+    try:
+        known = prov_mod.load_providers()
+    except Exception as e:  # noqa: BLE001 — 目录读失败 ≠ 空表
+        raise ValueError(f"provider registry unavailable: {e}") from e
+    if provider not in known:
+        raise ValueError(f"subagent_models[{name!r}] references unknown provider {provider!r}")
+
+
+def validate_subagent_models(
+    value: Any, strict: bool = True, unchanged: dict | None = None,
+) -> dict[str, dict[str, str]]:
     """Normalize + validate the per-type override map (design §2.1).
 
-    strict=True（create/update API 路径）：未知类型名 / 非法绑定直接抛错，
-    拼写错误当场暴露。strict=False（_read 手改文件容错）：坏条目丢弃 +
+    ``unchanged``：该角色磁盘上已存的绑定表。与已存值逐字段相同的条目视为
+    「未改字段」——即使其供应商事后被删（幽灵）也放行：UI 整表保存会把已存
+    失效值原样带回，行内已按失效展示（P14-03），不能因为别处改了名字就把
+    保存整体卡死。新增或改动的条目仍按 strict 全量校验。
+
+    strict=True（create/update API 路径）：未知类型名 / 非法绑定 / 幽灵供应商
+    直接抛错，拼写错误当场暴露。strict=False（_read 手改文件容错）：坏条目丢弃 +
     警告，不让一个畸形字段废掉整个 agent。返回清洗后的 map；null 条目 =
     UI 的 Inherit 项，规范化为缺席（缺席即继承）。"""
     if not value:
@@ -516,6 +553,8 @@ def validate_subagent_models(value: Any, strict: bool = True) -> dict[str, dict[
             model = str(binding.get("model") or "").strip()
             if not provider:
                 raise ValueError(f"subagent_models[{name!r}].provider is required")
+            if strict and not _binding_unchanged(unchanged, name, provider, model):
+                _require_known_provider(name, provider)
             validate_model_binding(provider, model)
             out[name] = {"provider": provider, "model": model}
         except ValueError as e:
@@ -830,13 +869,17 @@ def get_agent(agent_id: str) -> AgentConfig | None:
     return _read(agent_id)
 
 
-def create_agent(data: dict[str, Any], *, _allow_taken_dir: bool = False) -> AgentConfig:
+def create_agent(
+    data: dict[str, Any], *, _allow_taken_dir: bool = False, _subagent_models_validated: bool = False,
+) -> AgentConfig:
     """新建配置。``_allow_taken_dir`` 仅供 fork_agent：工作流 fork 的私有目录可能
-    先于配置被创建 / 配置被删而目录残留，这条幂等路径只看配置 JSON 是否存在。"""
+    先于配置被创建 / 配置被删而目录残留，这条幂等路径只看配置 JSON 是否存在。
+    ``_subagent_models_validated`` 仅供 clone_agent：绑定表已按「源角色已存值」
+    校验过（P14-08 复制已存失效值），这里不再按无已存值的严格口径重判。"""
     data = dict(data)
     data.pop("archived_at", None)  # 新建恒为可用；归档只能走 archive_agent
     data.pop("revision", None)
-    if "subagent_models" in data:
+    if "subagent_models" in data and not _subagent_models_validated:
         data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
     agent_id = validate_agent_id(data.get("id") or generate_agent_id(data.get("name")))
     data["id"] = agent_id
@@ -866,7 +909,11 @@ def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
     if existing.archived_at:
         raise AgentArchivedError(agent_id)
     if "subagent_models" in data:
-        data["subagent_models"] = validate_subagent_models(data.get("subagent_models"))
+        # 校验先于一切写入：任一条目非法即整次拒绝（不部分落盘）；
+        # 与已存值相同的条目放行（未改字段兼容）。
+        data["subagent_models"] = validate_subagent_models(
+            data.get("subagent_models"), unchanged=existing.subagent_models,
+        )
     data.pop("archived_at", None)  # 归档/恢复只走专用端点
     data = _with_skill_policy(data)
     if "memory_policy" in data:
@@ -1130,9 +1177,10 @@ def clone_agent(
     )
     if copy_subagent_models:
         data["subagent_models"] = validate_subagent_models(
-            {k: dict(v) for k, v in (src.subagent_models or {}).items()}
+            {k: dict(v) for k, v in (src.subagent_models or {}).items()},
+            unchanged=src.subagent_models,  # 源角色已存的失效值原样复制（P14-08）
         )
-    return create_agent(data)
+    return create_agent(data, _subagent_models_validated=True)
 
 
 def _all_connector_ids() -> list[str]:
