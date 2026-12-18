@@ -202,19 +202,22 @@ async def handle_plaza_route(
 ) -> bool:
     session_id = conn.session_id
     from ....teams import store as _team_store
-    from ....teams.route import route_targets
+    from ....teams.route import resolve_route, suggestion_notice
 
     _found_team = _team_store.team_of_session(session_id)
     if _found_team and _found_team[1] is None:
         _team, _ = _found_team
-        _targets = route_targets(_team)
+        _route = resolve_route(_team, user_text)
+        _targets = _route["targets"]
+        _why = _route["reason"]
         team_id = str(_team.get("id"))
         targets = {iid: {
             "instance_id": iid,
             "agent_id": (_team_store.get_member(team_id, iid) or {}).get("agent_id", ""),
         } for iid in _targets}
-        # 点名模式无目标 = 仅公告：仍要把消息落进公共流（零调用）。
-        _announce = not _targets and str(_team.get("mode") or "") == "mention"
+        # 点名模式无目标 = 仅公告；自由模式无主持人 = 只给建议。两者都要把消息
+        # 落进公共流（零调用）——不能让用户的话凭空消失。
+        _announce = _why in ("mention_announce", "free_suggest")
         receipts = (
             await _plaza_receipts(session_id, team_id, user_text, turn_id, targets)
             if (targets or _announce) else []
@@ -231,7 +234,7 @@ async def handle_plaza_route(
                 },
                 turn_id,
             )
-        if not _targets and str(_team.get("mode") or "") == "moderator":
+        if _why == "moderator_missing":
             # 主持模式但主持人缺席（被移除 / 未选）：不静默换人，提示改选。
             from ....lang import t
             await _push_session_event(
@@ -244,7 +247,17 @@ async def handle_plaza_route(
                 )},
                 turn_id,
             )
-        elif not _targets and str(_team.get("mode") or "") == "mention":
+        elif _why == "free_suggest":
+            # 自由模式无主持人：不广播（零投递），给可见的建议响应者；notice 带
+            # 结构化 suggestions 供前端渲染可点击的 @ 快捷方式。
+            await _push_session_event(
+                session_id,
+                "notice",
+                {"message": suggestion_notice(_route["suggestions"]),
+                 "suggestions": _route["suggestions"], "kind": "free_suggest"},
+                turn_id,
+            )
+        elif _why == "mention_announce":
             pass  # 点名模式：无目标 = 仅公告，消息已落公共流，不调用任何人。
         elif not _targets:
             # 空团队：广场无对话功能，提示先加成员（不起 turn）。

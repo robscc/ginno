@@ -1267,6 +1267,9 @@ export interface TopicDelivery {
   generation: number;
   created?: number;
   late_result?: string | null;
+  /** 显式重试的关联（P09-03）：本条重试自哪条 failed；旧条目被哪条接手。 */
+  retry_of?: string;
+  retried_by?: string;
 }
 
 /** 话题（团队下的一条公共消息流）。旧群只有隐式默认话题 main。 */
@@ -1281,6 +1284,9 @@ export interface TeamTopic {
   budget: { max_responses: number; max_hop: number; used: number };
   /** 成员在本话题的专属工作会话（按需创建；空上下文）。 */
   member_sessions?: Record<string, { active_sid: string; sids: string[] }>;
+  /** 新话题的独立工作目录（默认空）；挂载只认 mounts 里明确写给该成员的条目。 */
+  workspace?: string;
+  mounts?: Array<{ folder: string; instance_ids: string[] }>;
   implicit?: boolean;
   deliveries?: TopicDelivery[];
   created?: number;

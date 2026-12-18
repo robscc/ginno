@@ -180,17 +180,31 @@ export function TopicBar({
   );
 }
 
-/** 回执面板：逐人状态 + 原因。待核实 / 等待审批有独立文字说明，无重发按钮。 */
+/** 回执面板：逐人状态 + 原因。待核实 / 等待审批有独立文字说明；**没有自动重发**，
+ *  只有 failed（确定没发）的行给用户一个显式「重试」——runtime 用新动作键投递并
+ *  用 retry_of 关联旧记录（P09-03）；stalled / stopped / delivered 没有重试入口。 */
 export function TopicDeliveries({
   topic,
   onClose,
+  onRetry,
 }: {
   topic: TeamTopic;
   onClose: () => void;
+  onRetry?: (deliveryId: string) => Promise<boolean>;
 }) {
   const tc = useTranslations("chat");
   useEscClose(onClose, true);
+  const [retrying, setRetrying] = useState<string | null>(null);
   const rows = [...(topic.deliveries ?? [])].reverse();
+  const retry = async (deliveryId: string) => {
+    if (!onRetry || retrying) return;
+    setRetrying(deliveryId);
+    try {
+      await onRetry(deliveryId);
+    } finally {
+      setRetrying(null);
+    }
+  };
   return (
     <section
       aria-label={tc("team.topic.receiptsTitle")}
@@ -243,6 +257,19 @@ export function TopicDeliveries({
                 )}
                 {kind === "stopped" && d.late_result && (
                   <span className="text-[11px] text-muted">{tc("team.topic.lateRecorded")}</span>
+                )}
+                {d.retry_of && (
+                  <span className="text-[11px] text-faint">{tc("team.topic.retryOf")}</span>
+                )}
+                {kind === "failed" && !d.retried_by && onRetry && (
+                  <button
+                    onClick={() => void retry(d.delivery_id)}
+                    disabled={retrying !== null}
+                    data-testid="topic-retry"
+                    className="min-h-7 rounded-md border border-line px-2 text-[11px] text-muted hover:border-violet/50 hover:text-violet focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet disabled:opacity-50"
+                  >
+                    {tc("team.topic.retry")}
+                  </button>
                 )}
               </li>
             );

@@ -16,7 +16,9 @@
 硬纪律（P09 验收）：
 
 1. **同一动作键同一载荷只投一次**：``reserve```` 在锁内查台账，重放返回原回执；
-   同键不同载荷拒绝（409 语义），**不另扣预算**。
+   同键不同载荷拒绝（409 语义），**不另扣预算**。重放**不区分上次结果**——failed
+   也只回原回执（断线重放不代表用户意图，不得自动再执行）；要再试走
+   :func:`retry_delivery`（``retry:`` 新动作键 + ``retry_of`` 关联旧记录）。
 2. **blocked 零投递 / stalled 零自动重发**：沿用 deliver 的三态回执，这里只记账。
 3. **停止边界**：stop 递增 ``generation``、撤销待派发、请求取消在途；迟到的
    成员结果只落记录（delivery→stopped + 成员记录），不进公共流、不激活下一人。
@@ -27,6 +29,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 import uuid
 
@@ -101,16 +104,124 @@ def create_topic(team_id: str, title: str, main_session_id: str) -> dict | None:
             "state": "active", "paused_reason": "", "generation": 1,
             "budget": {"max_responses": store.DEFAULT_MAX_RESPONSES,
                        "max_hop": store.DEFAULT_MAX_HOP, "used": 0},
-            "member_sessions": {}, "created": time.time(), "updated": time.time(),
+            "member_sessions": {},
+            # 目录与挂载默认**空**：成员会话不继承团队共享目录 / 其它话题的挂载，
+            # 只认本话题里明确写给该成员的挂载（P08-03 不跨话题授权）。
+            "workspace": _new_topic_workspace(data, tid),
+            "mounts": [],
+            "created": time.time(), "updated": time.time(),
         }
         data.setdefault("topics", []).append(tp)
         return tp
 
-    _data, out = store.mutate_team(team_id, _fn)
+    data, out = store.mutate_team(team_id, _fn)
     if isinstance(out, store.Reject):
         _log.warning("team_topic_rejected team=%s reason=%s", team_id, out.reason)
         return None
+    if out.get("workspace"):
+        try:
+            from pathlib import Path
+
+            Path(out["workspace"]).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            _log.warning("team_topic_workspace_mkdir_failed team=%s topic=%s", team_id, tid)
     return out
+
+
+def _new_topic_workspace(team: dict, topic_id: str) -> str:
+    """新话题的独立工作目录：``<团队共享目录>/topics/<topic_id>``（团队没有共享
+    目录则留空，由会话侧回落到各成员自己的目录）。"""
+    base = str(((team or {}).get("shared_workspace") or {}).get("workspace") or "").rstrip("/")
+    return f"{base}/topics/{topic_id}" if base else ""
+
+
+def topic_workspace(team: dict, tp: dict | None) -> str:
+    """话题成员会话的工作目录。默认话题（旧群）沿用团队共享目录；其它话题用
+    自己的独立目录（升级前建的话题没有 ``workspace`` 字段 → 现算并按需创建）。"""
+    if tp is None or tp.get("topic_id") == store.DEFAULT_TOPIC_ID:
+        # 默认话题（含旧群的隐式默认话题）= 团队共享目录。
+        return str(((team or {}).get("shared_workspace") or {}).get("workspace") or "")
+    ws = str(tp.get("workspace") or _new_topic_workspace(team, str(tp.get("topic_id") or "")))
+    if ws:
+        try:
+            from pathlib import Path
+
+            Path(ws).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return ""
+    return ws
+
+
+def member_context_folders(team: dict, tp: dict | None, instance_id: str) -> tuple[list[str], str | None]:
+    """ ``(context_folder_ids, primary_folder)``：成员在该话题的会话能挂哪些目录。
+
+    * 默认话题（旧群）：团队级 ``shared_workspace`` 原样继承（升级前行为）；
+    * 其它话题：只认 ``tp.mounts[]`` 里**明确写给这个实例**的条目——没写就没有，
+       写给别的成员的也不可见（不跨成员、不跨话题）。
+    """
+    sw = (team or {}).get("shared_workspace") or {}
+    if tp is None or tp.get("topic_id") == store.DEFAULT_TOPIC_ID:
+        return list(sw.get("context_folders") or []), sw.get("primary_folder") or None
+    allowed = set(sw.get("context_folders") or [])
+    out: list[str] = []
+    for m in tp.get("mounts") or []:
+        fid = str(m.get("folder") or "")
+        if fid and fid in allowed and instance_id in (m.get("instance_ids") or []) and fid not in out:
+            out.append(fid)
+    return out, None
+
+
+def set_topic_mounts(team_id: str, topic_id: str, mounts: list[dict]) -> dict:
+    """给话题挂载目录：每条 ``{folder, instance_ids}``，目录必须是团队已授权的
+    上下文目录，成员必须是本团队在编实例且至少一个（不许「写给所有人」）。"""
+    from pathlib import Path
+
+    team = store.get_team(team_id) or {}
+    allowed = set(((team.get("shared_workspace") or {}).get("context_folders") or []))
+    members = {str(m.get("instance_id")) for m in team.get("members") or []}
+    clean: list[dict] = []
+    for m in mounts or []:
+        fid = str((m or {}).get("folder") or "").strip()
+        iids = [str(x).strip() for x in ((m or {}).get("instance_ids") or []) if str(x).strip()]
+        if not fid or fid not in allowed:
+            return {"ok": False, "reason": "unknown_folder",
+                    "error": t(f"Folder {fid!r} is not authorized for this team",
+                               f"目录 {fid!r} 未授权给本团队")}
+        bad = [x for x in iids if x not in members]
+        if bad:
+            return {"ok": False, "reason": "unknown_member",
+                    "error": t(f"No member instance {bad[0]}", f"没有成员实例 {bad[0]}")}
+        if not iids:
+            return {"ok": False, "reason": "no_member",
+                    "error": t("A mount must name at least one member instance",
+                               "挂载必须明确写给至少一个成员实例")}
+        clean.append({"folder": fid, "instance_ids": sorted(set(iids))})
+    if topic_id == store.DEFAULT_TOPIC_ID:
+        return {"ok": False, "reason": "default_topic",
+                "error": t("The default topic inherits the team workspace; mount per-topic instead",
+                           "默认话题沿用团队共享目录，请新建话题后按话题挂载")}
+    tp = store.get_topic(team, topic_id)
+    if tp is None:
+        return {"ok": False, "reason": "unknown_topic", "error": t("Unknown topic", "话题不存在")}
+
+    def _fn(data: dict) -> dict:
+        for x in data.get("topics") or []:
+            if x.get("topic_id") == topic_id:
+                x["mounts"] = clean
+                x["updated"] = time.time()
+                return x
+        raise store.Reject("unknown_topic", t("Unknown topic", "话题不存在"))
+
+    data, out = store.mutate_team(team_id, _fn)
+    if isinstance(out, store.Reject):
+        return {"ok": False, "reason": out.reason, "error": out.message}
+    ws = topic_workspace(data, out)
+    if ws:
+        try:
+            Path(ws).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    return {"ok": True, "topic": out}
 
 
 def patch_topic(team_id: str, topic_id: str, patch: dict) -> dict | None:
@@ -240,11 +351,14 @@ def reserve(
     root_id: str = "",
     reply_to: str = "",
     chain: list[str] | None = None,
+    retry_of: str = "",
 ) -> dict:
     """锁内：幂等检查 → 阻塞/停止检查 → 预算预占 → 落 pending 投递。
 
     返回 ``{ok, replay?, delivery?, reason?, error?}``。``replay`` 表示同键
     同载荷的重放：调用方应返回原回执，不再投递、不再扣预算。
+    ``retry_of`` 只由 :func:`retry_delivery` 传入（显式重试：动作键以 ``retry:``
+    开头，不经上面的重放短路）。
     """
     body_hash = _hash(body)
     seq = uuid.uuid4().hex[:6]
@@ -261,20 +375,22 @@ def reserve(
             raise store.Reject("no_topic_session", t("This topic has no public stream", "该话题没有公共流"))
 
         idem = data.setdefault("idempotency", {})
-        prior = idem.get(action_key)
-        if prior is not None:
-            if prior.get("body_hash") != body_hash or prior.get("topic_id") != topic_id:
-                raise store.Reject(
-                    "idempotency_conflict",
-                    t("This action key was already used with different content",
-                      "该操作键已用于不同内容"),
-                )
-            prior_d = [d for d in data.get("deliveries") or []
-                       if d.get("action_key") == action_key and d.get("target_instance") == target_instance]
-            # 确定没发（failed：blocked 原子拒绝等）的投递，修复后**同一动作重试**
-            # 允许再试一次（新记录）；delivered / stalled / stopped 一律回原回执。
-            if prior_d and not all(d.get("state") == "failed" for d in prior_d):
-                return {"ok": True, "replay": True, "deliveries": prior_d}
+        if not action_key.startswith("retry:"):
+            # 断线重放 / 客户端重试（同一动作键）：**无论上次结果如何**都只回原回执。
+            # failed 也不自动再执行——「确定没发」是当时的判断，重放方并不代表用户
+            # 的明确意图；要再试必须走 retry_delivery（新动作键 + retry_of 关联旧记录）。
+            prior = idem.get(action_key)
+            if prior is not None:
+                if prior.get("body_hash") != body_hash or prior.get("topic_id") != topic_id:
+                    raise store.Reject(
+                        "idempotency_conflict",
+                        t("This action key was already used with different content",
+                          "该操作键已用于不同内容"),
+                    )
+                prior_d = [d for d in data.get("deliveries") or []
+                           if d.get("action_key") == action_key and d.get("target_instance") == target_instance]
+                if prior_d:
+                    return {"ok": True, "replay": True, "deliveries": prior_d}
 
         member = next((m for m in data.get("members") or []
                        if m.get("instance_id") == target_instance), None)
@@ -346,6 +462,8 @@ def reserve(
             "seq": seq,
             "action_key": action_key,
             "body_hash": body_hash,
+            # 正文截短留档：显式重试（retry_delivery）据此重新投递原消息。
+            "body": (body or "")[:4000],
             "generation": gen,
             "chain": [*ancestry, target_instance],
             "created": time.time(),
@@ -358,6 +476,12 @@ def reserve(
         idem[action_key] = {"body_hash": body_hash, "topic_id": topic_id,
                            "delivery_ids": [*(idem.get(action_key, {}).get("delivery_ids") or []),
                                             delivery["delivery_id"]]}
+        if retry_of:
+            delivery["retry_of"] = retry_of
+            old_d = next((d for d in ledger if d.get("delivery_id") == retry_of), None)
+            if old_d is not None:
+                # 新旧互相关联：旧记录可查「已被哪次重试接手」。
+                old_d["retried_by"] = delivery["delivery_id"]
         return {"ok": True, "delivery": delivery, "topic": dict(tp)}
 
     data, out = store.mutate_team(team_id, _fn)
@@ -473,9 +597,13 @@ def _replay_result(team: dict, deliveries: list[dict], instance_id: str) -> dict
         return {"ok": False, "receipt": "failed", "reason": "no_receipt",
                 "instance_id": instance_id}
     state = str(d.get("state") or "stalled")
+    failed = state not in ("delivered", "stalled")
     return {
-        "ok": state == "delivered", "receipt": state if state in ("delivered", "stalled") else "failed",
-        "reason": "replayed", "replay": True, "instance_id": instance_id,
+        "ok": state == "delivered", "receipt": "failed" if failed else state,
+        # failed 的重放带回**原拒绝原因**（agent_blocked 等），并标 retryable：
+        # 重放本身零投递，再试必须由用户显式发起（retry_delivery）。
+        "reason": (str(d.get("reason") or "failed") if failed else "replayed"),
+        "retryable": failed, "replay": True, "instance_id": instance_id,
         "session_id": d.get("target_sid"), "delivery_id": d.get("delivery_id"),
         "evidence_id": d.get("evidence_id", ""),
     }
@@ -493,13 +621,16 @@ async def ensure_topic_member_session(team: dict, topic_id: str, instance_id: st
     member = store.get_member(str(team["id"]), instance_id) or {}
     from ..api.sessions import CreateSessionRequest, create_session  # lazy: cycle
 
+    folders, primary = member_context_folders(team, tp, instance_id)
     resp = await create_session(CreateSessionRequest(
         project_slug=str(team.get("project_slug") or "default"),
-        workspace=str((team.get("shared_workspace") or {}).get("workspace") or ""),
+        workspace=topic_workspace(team, tp),
         agent_id=str(member.get("agent_id") or ""),
         title=f"{member.get('display_name') or member.get('agent_id')} · {tp.get('title') or topic_id}",
         type="team-member",
-        # 话题目录独立：不继承其它话题的挂载，只带团队共享 workspace。
+        # 话题目录独立、挂载默认空：只有本话题里明确写给该成员的挂载才带进来。
+        context_folders=folders,
+        primary_folder=primary,
         parent_session_id=str(tp.get("main_session_id") or "") or None,
     ))
     if not resp.get("ok"):
@@ -528,6 +659,7 @@ async def deliver_tracked(
     reply_to: str = "",
     chain: list[str] | None = None,
     client: str = "main",
+    retry_of: str = "",
 ) -> dict:
     """带去重 / 预算 / 回执台账的投递。返回 :func:`deliver` 的回执 + delivery_id。"""
     from .deliver import deliver
@@ -536,7 +668,8 @@ async def deliver_tracked(
     if team is None:
         return {"ok": False, "receipt": "failed", "reason": "unknown_team"}
     r = reserve(team_id, topic_id, target_instance, body=text, action_key=action_key,
-                sender=sender, hop=hop, root_id=root_id, reply_to=reply_to, chain=chain)
+                sender=sender, hop=hop, root_id=root_id, reply_to=reply_to, chain=chain,
+                retry_of=retry_of)
     if not r.get("ok"):
         return {**r, "receipt": "failed", "instance_id": target_instance}
     if r.get("replay"):
@@ -561,6 +694,69 @@ async def deliver_tracked(
                     "reason": str(result.get("reason") or "")})
     return {**result, "delivery_id": d["delivery_id"], "topic_id": topic_id,
             "target_label": d.get("target_label")}
+
+
+def _retry_action_key(team: dict, delivery_id: str, request_id: str = "") -> str:
+    """显式重试的动作键：``retry:<旧 delivery_id>:<request_id>``。
+
+    ``request_id`` 由客户端每次点击生成（uuid）：同一次点击的重放（断线重连 /
+    客户端重试）键相同 → 被幂等台账合并成一次；用户真的再点一次才是新键。
+    没给 request_id 时退化为「第几次重试」序号——只保证并发合并，不保证
+    跨请求合并。"""
+    rid = re.sub(r"[^A-Za-z0-9_-]", "", str(request_id or ""))[:64]
+    if not rid:
+        rid = str(sum(1 for d in (team or {}).get("deliveries") or []
+                      if d.get("retry_of") == delivery_id))
+    return f"retry:{delivery_id}:{rid}"
+
+
+async def retry_delivery(team_id: str, delivery_id: str, client: str = "main",
+                         request_id: str = "") -> dict:
+    """用户**明确**重试一条 failed 投递：新动作键（``retry:`` 前缀，不吃重放短路）、
+    新投递记录 ``retry_of=旧 id``，旧记录标 ``retried_by``。非 failed 一律拒绝——
+    stalled 要先到成员工作台核实，delivered / stopped 没有重试语义；已被一次
+    **成功**重试接手的旧记录也不重复重试（``already_retried``）。
+
+    重试是用户的动作：``sender="user"``、hop 0（不沿用成员间的转交链）。
+    """
+    team = store.get_team(team_id)
+    if team is None:
+        return {"ok": False, "receipt": "failed", "reason": "unknown_team"}
+    old = next((d for d in team.get("deliveries") or [] if d.get("delivery_id") == delivery_id), None)
+    if old is None:
+        return {"ok": False, "receipt": "failed", "reason": "unknown_delivery",
+                "error": t("No such delivery", "没有这条投递")}
+    if old.get("state") != "failed":
+        return {"ok": False, "receipt": "failed", "reason": "not_retryable",
+                "error": t("Only deliveries that certainly did not send can be retried",
+                           "只有确定没发出的投递可以重试")}
+    # 同一次点击的重放（request_id 相同 → 动作键相同）：先查幂等台账回原回执，
+    # 不走到下面的 already_retried 拒绝（那是对「新一次点击」说的）。
+    key = _retry_action_key(team, delivery_id, request_id)
+    if key in (team.get("idempotency") or {}):
+        prior_d = [d for d in team.get("deliveries") or [] if d.get("action_key") == key]
+        if prior_d:
+            return {**_replay_result(team, prior_d, str(old.get("target_instance") or "")),
+                    "retry_of": delivery_id}
+    taken = next((d for d in team.get("deliveries") or []
+                  if d.get("delivery_id") == old.get("retried_by")), None)
+    if taken is not None and taken.get("state") != "failed":
+        return {"ok": False, "receipt": "failed", "reason": "already_retried",
+                "delivery_id": taken.get("delivery_id"), "retry_of": delivery_id,
+                "error": t("This delivery was already retried", "这条投递已重试过")}
+    body = str(old.get("body") or "")
+    if not body:
+        return {"ok": False, "receipt": "failed", "reason": "no_body",
+                "error": t("The original message was not stored; send it again instead",
+                           "原消息正文未留档，请重新发送")}
+    result = await deliver_tracked(
+        team_id, str(old.get("topic_id") or store.DEFAULT_TOPIC_ID),
+        str(old.get("target_instance") or ""), body,
+        action_key=key, client=client,
+        retry_of=delivery_id,
+    )
+    result["retry_of"] = delivery_id
+    return result
 
 
 def _is_moderator(team: dict, member: dict) -> bool:

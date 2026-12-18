@@ -14,23 +14,54 @@ const SHELL = read("./TeamShell.tsx");
 const TOPICS = read("./TeamTopics.tsx");
 const MODE = read("./TeamModeSelect.tsx");
 const REPLY = read("../chat/TeamReplyCard.tsx");
+const COMPOSER = read("../chat/stream/Composer.tsx");
+const CHAT_STREAM = read("../chat/ChatStream.tsx");
 const ZH = JSON.parse(read("../../../messages/zh-CN/chat.json")).chat.team;
 const EN = JSON.parse(read("../../../messages/en/chat.json")).chat.team;
 
 describe("TeamShell 话题接线", () => {
   it("对话列渲染激活话题的公共流会话，而不是固定团队主会话", () => {
     expect(SHELL).toContain("plazaSessionId(team, activeTopicId)");
-    expect(SHELL).toContain("<ChatStream session={plazaSession} />");
+    expect(SHELL).toMatch(/<ChatStream\s+session=\{plazaSession\}/);
     expect(SHELL).not.toContain("<ChatStream session={mainSession} />");
   });
 
-  it("主视图挂话题条与模式选择；停止 / 暂停时遮住发送区并给续开", () => {
+  it("主视图挂话题条与模式选择；停止 / 暂停时提示条 + 续开，且 Composer 硬禁用", () => {
     expect(SHELL).toContain("<TopicBar");
     expect(SHELL).toContain("<TeamModeSelect");
     expect(SHELL).toContain('view.kind === "main" && (');
     expect(SHELL).toContain('data-testid="topic-locked"');
     expect(SHELL).toContain('data-testid="topic-resume-inline"');
     expect(SHELL).toContain('topicAcceptsInput(activeTopic)');
+    // P09：锁必须真的传到 Composer（不是只盖一层遮罩）；提示条不再 absolute 盖住发送区。
+    expect(SHELL).toMatch(/inputLockedReason=\{\s*topicLocked/);
+    const locked = SHELL.slice(SHELL.indexOf('data-testid="topic-locked"'), SHELL.indexOf("inputLockedReason="));
+    expect(locked).not.toContain("absolute inset-x-0 bottom-0");
+  });
+
+  it("Composer 硬锁：readOnly + Enter 直接返回 + 发送 / 附件 / 语音禁用 + 程序 send 不发", () => {
+    expect(CHAT_STREAM).toContain("inputLockedReason?: string");
+    expect(CHAT_STREAM).toContain("inputLockedReason={inputLockedReason}");
+    expect(COMPOSER).toContain("const hardLocked = !!inputLockedReason;");
+    expect(COMPOSER).toContain("if (hardLocked) return;\n    if (voice.blocked()) return;");
+    expect(COMPOSER).toContain("if (hardLocked) return; // 硬锁：Enter 零请求");
+    expect(COMPOSER).toContain("readOnly={hardLocked}");
+    expect(COMPOSER).toContain("composer-input-locked");
+    expect(COMPOSER).toContain('data-testid={hardLocked ? "composer-send-locked"');
+    expect(COMPOSER).toContain("disabled={remoteSession || hardLocked}");
+    expect(COMPOSER).toContain("disabled={voiceBusy || hardLocked}");
+    expect(COMPOSER).toContain("!hardLocked && !lockedMirror && !isHome && running");
+  });
+
+  it("显式重试只给 failed 行：新动作 + request_id，回面板刷新", () => {
+    expect(SHELL).toContain("api.retryTeamDelivery(team.id, deliveryId, crypto.randomUUID())");
+    expect(SHELL).toContain("onRetry={retryDelivery}");
+    expect(TOPICS).toContain('kind === "failed" && !d.retried_by && onRetry');
+    expect(TOPICS).toContain('data-testid="topic-retry"');
+    for (const k of ["retry", "retryOf"]) {
+      expect(ZH.topic[k as keyof typeof ZH.topic]).toBeTruthy();
+      expect(EN.topic[k as keyof typeof EN.topic]).toBeTruthy();
+    }
   });
 
   it("停止走 stopTeamTopic、续开走 resumeTeamTopic，均回拉团队数据", () => {
@@ -58,6 +89,7 @@ describe("话题条 / 回执面板 / 模式选择的可访问性与纪律", () =
     }
     expect(TOPICS).toContain("team.topic.unconfirmedHint");
     expect(TOPICS).toContain("team.topic.blockedHint");
+    // 唯一的投递动作是 failed 行的显式重试（经 TeamShell 的 onRetry），面板本身不碰 api。
     expect(TOPICS).not.toMatch(/deliverToMember|onResend|api\./);
   });
 

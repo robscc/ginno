@@ -844,7 +844,7 @@
       "topic": {
         "tabsLabel": "话题",
         "newTopic": "新话题",
-        "newTopicHint": "新话题从空上下文开始，只带团队共享信息",
+        "newTopicHint": "新话题从空上下文、空目录开始；要给某位成员目录，须在本话题里明确挂载给它",
         "newTopicPlaceholder": "话题标题",
         "create": "创建",
         "cancel": "取消",
@@ -859,6 +859,8 @@
         "receiptsTitle": "回执",
         "receiptsHint": "逐人显示已送达 / 等待审批 / 待核实；待核实请到成员工作台核实，不提供重发",
         "noDeliveries": "本话题还没有投递",
+        "retry": "重试",
+        "retryOf": "↳ 重试记录",
         "from": "来自 {name}",
         "hop": "转交 {hop} 层",
         "unconfirmedHint": "可能已生效，先到成员工作台核实；不会自动重发",

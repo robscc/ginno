@@ -131,7 +131,7 @@ def _topic_with_deliveries(team: dict, tp: dict, member_rows: list[dict] | None 
         **{k: d.get(k) for k in (
             "delivery_id", "root_id", "reply_to", "topic_id", "sender", "target_instance",
             "target_sid", "hop", "state", "evidence_id", "seq", "reason", "generation",
-            "created", "late_result",
+            "created", "late_result", "retry_of", "retried_by",
         )},
         "target_label": d.get("target_label") or by_label.get(d.get("target_instance"), ""),
         "sender_label": (by_label.get(d.get("sender"), "") if d.get("sender") != "user" else "user"),
@@ -944,10 +944,22 @@ async def create_topic_endpoint(team_id: str, req: TopicCreateRequest) -> dict:
 
 @router.patch("/api/teams/{team_id}/topics/{topic_id}")
 async def patch_topic_endpoint(team_id: str, topic_id: str, data: dict) -> dict:
+    """改标题 / 挂载目录。``mounts=[{folder, instance_ids}]``：目录必须是团队已授权
+    的上下文目录，且必须明确写给本团队在编实例——只对该成员在**本话题**新建的
+    会话生效，不跨话题、不跨成员。"""
     from ..teams import topics as _team_topics
 
     if _topic_or_none(team_id, topic_id) is None:
         return {"ok": False, "error": "not found", "code": "UNKNOWN_TOPIC"}
+    if "mounts" in (data or {}):
+        r = _team_topics.set_topic_mounts(team_id, topic_id, list(data.get("mounts") or []))
+        if not r.get("ok"):
+            return JSONResponse(status_code=422, content={
+                "ok": False, "code": "INVALID_MOUNT", "reason": r.get("reason"),
+                "retryable": False, "error": r.get("error")})
+        if not (data.get("title") or "").strip():
+            await _broadcast(team_id)
+            return {"ok": True, "topic": _topic_payload(team_id, topic_id)}
     tp = _team_topics.patch_topic(team_id, topic_id, data)
     if tp is None:
         return JSONResponse(status_code=422, content={
@@ -1026,6 +1038,21 @@ async def list_topic_deliveries_endpoint(team_id: str, topic_id: str) -> dict:
     if tp is None:
         return {"ok": False, "error": "not found", "code": "UNKNOWN_TOPIC"}
     return {"ok": True, "deliveries": tp["deliveries"], "topic": {k: v for k, v in tp.items() if k != "deliveries"}}
+
+
+@router.post("/api/teams/{team_id}/deliveries/{delivery_id}/retry")
+async def retry_delivery_endpoint(team_id: str, delivery_id: str, data: dict | None = None,
+                                  client: str = "main") -> dict:
+    """用户显式重试一条 failed 投递（P09-03）：新动作键 + ``retry_of`` 关联旧记录。
+    body 可带 ``request_id``（客户端每次点击一个 uuid）：同一点击的重放被幂等
+    台账合并。非 failed → 拒绝。"""
+    from ..teams import topics as _team_topics
+
+    result = await _team_topics.retry_delivery(
+        team_id, delivery_id, client=client, request_id=str((data or {}).get("request_id") or ""))
+    team_status.refresh_team(team_id, client)
+    await _broadcast(team_id, client)
+    return result
 
 
 @router.post("/api/teams/{team_id}/deliver")

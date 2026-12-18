@@ -321,6 +321,24 @@ export function TeamShell() {
     [team, activeTopic, refresh, tc, setNotice],
   );
 
+  // 显式重试一条 failed 投递（P09-03）：新动作键 + retry_of 关联旧记录；每次点击一个
+  // request_id，客户端重放被幂等台账合并。非 failed 行没有按钮（见 TopicDeliveries）。
+  const retryDelivery = useCallback(
+    async (deliveryId: string) => {
+      if (!team || !activeTopic) return false;
+      try {
+        const r = await api.retryTeamDelivery(team.id, deliveryId, crypto.randomUUID());
+        if (!r.ok || r.receipt === "failed") setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+        return r.receipt === "delivered";
+      } catch {
+        setNotice(tc("team.patchFailed"));
+        return false;
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
   const patchMode = useCallback(
     async (patch: { mode?: ModeChoice; moderator_instance_id?: string }) => {
       if (!team) return;
@@ -945,44 +963,64 @@ export function TeamShell() {
                   <div className="relative flex min-h-0 flex-1 flex-col">
                     {/* 回执面板（P09-04）：逐人三态，无盲重发。 */}
                     {receiptsOpen && activeTopic ? (
-                      <TopicDeliveries topic={activeTopic} onClose={() => setReceiptsOpen(false)} />
+                      <TopicDeliveries
+                        topic={activeTopic}
+                        onClose={() => setReceiptsOpen(false)}
+                        onRetry={retryDelivery}
+                      />
                     ) : null}
-                    <ChatStream session={plazaSession} />
-                    {/* 停止 / 暂停：讨论不再接受新投递。遮住发送区并给出原因与续开；
-                        runtime 侧同样零投递（这里是可见的禁用，不是唯一闸门）。 */}
+                    {/* 停止 / 暂停：讨论不再接受新投递。 Composer **硬禁用**（键盘 / 点击 /
+                        程序提交零请求，见 stream/Composer 的 inputLockedReason），提示条放在
+                        流上方而不是盖住发送区——用户能看到输入框是禁用的、原因是什么，查阅 /
+                        续开 / 切话题照常；runtime 侧同样零投递（这里不是唯一闸门）。 */}
                     {topicLocked && (
                       <div
                         role="status"
                         data-testid="topic-locked"
-                        className="absolute inset-x-0 bottom-0 z-10 border-t border-yellow-500/40 bg-base/95 px-4 py-3 text-xs backdrop-blur"
+                        data-lock-state={activeTopic?.state ?? ""}
+                        className="border-b border-yellow-500/40 bg-yellow-500/10 px-4 py-2.5 text-xs"
                       >
-                        <div className="font-medium text-yellow-500">
-                          {activeTopic?.state === "stopped"
-                            ? tc("team.topic.lockedStopped")
-                            : tc("team.topic.lockedPaused")}
-                        </div>
-                        <div className="mt-0.5 text-muted">
-                          {activeTopic?.state === "stopped"
-                            ? tc("team.topic.lockedStoppedHint")
-                            : tc("team.topic.lockedPausedHint")}
-                        </div>
-                        <div className="mt-2 flex gap-2">
-                          <button
-                            onClick={() => void topicAction("resume")}
-                            className="min-h-9 rounded-md border border-violet/60 bg-violet/10 px-3 text-xs font-medium text-violet hover:bg-violet/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
-                            data-testid="topic-resume-inline"
-                          >
-                            {tc("team.topic.resume")}
-                          </button>
-                          <button
-                            onClick={() => setReceiptsOpen(true)}
-                            className="min-h-9 rounded-md border border-line px-3 text-xs text-muted hover:border-violet/50 hover:text-violet focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
-                          >
-                            {tc("team.topic.receiptsTitle")}
-                          </button>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-yellow-500">
+                              {activeTopic?.state === "stopped"
+                                ? tc("team.topic.lockedStopped")
+                                : tc("team.topic.lockedPaused")}
+                            </div>
+                            <div className="mt-0.5 text-muted">
+                              {activeTopic?.state === "stopped"
+                                ? tc("team.topic.lockedStoppedHint")
+                                : tc("team.topic.lockedPausedHint")}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 gap-2">
+                            <button
+                              onClick={() => void topicAction("resume")}
+                              className="min-h-9 rounded-md border border-violet/60 bg-violet/10 px-3 text-xs font-medium text-violet hover:bg-violet/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+                              data-testid="topic-resume-inline"
+                            >
+                              {tc("team.topic.resume")}
+                            </button>
+                            <button
+                              onClick={() => setReceiptsOpen(true)}
+                              className="min-h-9 rounded-md border border-line px-3 text-xs text-muted hover:border-violet/50 hover:text-violet focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+                            >
+                              {tc("team.topic.receiptsTitle")}
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
+                    <ChatStream
+                      session={plazaSession}
+                      inputLockedReason={
+                        topicLocked
+                          ? activeTopic?.state === "stopped"
+                            ? tc("team.topic.lockedStopped")
+                            : tc("team.topic.lockedPaused")
+                          : undefined
+                      }
+                    />
                   </div>
                 ) : (
                   <div className="flex flex-1 items-center justify-center text-xs text-faint">

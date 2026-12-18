@@ -28,7 +28,7 @@ const row = (over: Partial<TeamMemberRow>): TeamMemberRow => ({
   ...over,
 });
 
-const topic = (over: Partial<TeamTopic>): TeamTopic => ({
+const topic = (over: Partial<TeamTopic> = {}): TeamTopic => ({
   topic_id: "tp_1",
   title: "话题",
   main_session_id: "s-tp",

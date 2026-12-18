@@ -786,6 +786,17 @@ export async function resumeTeamTopic(teamId: string, topicId: string) {
   );
 }
 
+/** 用户显式重试一条 failed 投递：新动作键 + retry_of 关联旧记录；非 failed 拒绝。 */
+export async function retryTeamDelivery(teamId: string, deliveryId: string, requestId: string) {
+  return json<{
+    ok: boolean; receipt?: string; reason?: string; replay?: boolean;
+    delivery_id?: string; retry_of?: string; error?: string;
+  }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/deliveries/${encodeURIComponent(deliveryId)}/retry`,
+    { method: "POST", headers: H, body: JSON.stringify({ request_id: requestId }) },
+  );
+}
+
 export async function fetchTopicDeliveries(teamId: string, topicId: string) {
   return json<{ ok: boolean; deliveries?: import("../types").TopicDelivery[]; error?: string }>(
     `${BASE}/teams/${encodeURIComponent(teamId)}/topics/${encodeURIComponent(topicId)}/deliveries`,

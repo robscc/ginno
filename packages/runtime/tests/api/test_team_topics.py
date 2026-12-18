@@ -4,9 +4,11 @@
 
 * P08-01 移除成员只删成员关系，原 Agent / 另一群 / 个人历史不动，署名墓碑保留
 * P08-02 同身份多实例精确寻址：只投指定 instance_id；话题间工作记录隔离
+* P08-03 话题成员会话独立目录默认空；挂载必须明确写给成员且不跨话题（跨群隐私留集成）
 * P09-01 点名模式：无目标仅公告；文本里的 @instance / 引用不投递
 * P09-02 主持 / 自由 / 旧群路由；主持人缺席不静默换人
-* P09-03 同一动作键重复请求实际投递一次；同键不同正文拒绝；预算不重复扣
+* P09-03 同一动作键重复请求实际投递一次；同键不同正文拒绝；预算不重复扣；
+  failed 同键重放不自动再执行，显式重试 = 新动作键 + retry_of 关联旧记录
 * P09-04 多人部分失败逐人回执；blocked 零投递；stalled 零自动重发
 * P09-05 停止后零新执行、迟到结果只落记录、续开不重放
 * P14-09 团队成员派子任务：沿用成员角色模型覆盖 + 受团队收紧项限制
@@ -15,6 +17,8 @@
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -211,8 +215,11 @@ def test_p09_route_modes(client, patch_build_model):
     # 主持人也缺席（负责人降级）→ 空：调用方提示改选，不静默换人。
     client.patch(f"/api/teams/{tid}/members/{b['instance_id']}", json={"role": "member"})
     assert route.route_targets(team_store.get_team(tid)) == []
-    # 自由：有主持人交给主持人，否则全体成员；空团队为空。
+    # 自由：有主持人交给主持人；没有主持人**不广播**（只给建议，见下方专项用例）。
     assert client.patch(f"/api/teams/{tid}", json={"mode": "free"}).json()["ok"]
+    # 无主持人：零目标 + free_suggest（不再广播全部成员）。
+    assert route.resolve_route(team_store.get_team(tid), "x")["reason"] == "free_suggest"
+    assert client.patch(f"/api/teams/{tid}/members/{b['instance_id']}", json={"role": "leader"}).json()["ok"]
     assert route.route_targets(team_store.get_team(tid)) == [b["instance_id"]]
     # 非法模式 422；主持人必须是编制里的实例。
     assert client.patch(f"/api/teams/{tid}", json={"mode": "chaos"}).status_code == 422
@@ -550,3 +557,188 @@ def test_p14_09_team_dispatch_uses_member_agent_and_limits(client, patch_build_m
     assert client.patch(f"/api/teams/{team['id']}/members/{a['instance_id']}",
                         json={"deny_tools": ["write_file"]}).json()["ok"]
     assert sched._team_member_limits(a["session_id"])["deny_tools"] == ["write_file"]
+
+
+# --------------------------------------------------------------------------- #
+# P09-03 补：failed 不因重放自动执行；显式重试关联旧记录
+# --------------------------------------------------------------------------- #
+def test_p09_03_failed_replay_does_not_reexecute_explicit_retry_links_old(
+    client, patch_build_model, no_turn,
+):
+    patch_build_model(_model("unused"))
+    team = _create_team(client, "研发群", mode="mention")
+    a = _add(client, team["id"], "dev", "开发")
+    tid = team["id"]
+    body = {"instance_id": a["instance_id"], "text": "盘点依赖", "action_key": f"plaza:turn-1:{a['instance_id']}"}
+    # 首次：成员在等待审批 → blocked 原子拒绝（确定没发）。
+    server_shared._PENDING_RESUME.add(a["session_id"])
+    server_shared._PENDING_KIND[a["session_id"]] = "permission"
+    try:
+        r1 = client.post(f"/api/teams/{tid}/deliver", json=body).json()
+        assert r1["receipt"] == "failed" and r1["reason"] == "agent_blocked" and len(no_turn) == 0
+    finally:
+        server_shared._PENDING_RESUME.discard(a["session_id"])
+    # 断线重放（同键同载荷）：阻塞已解除，**仍不得自动执行**——只回原回执 + retryable。
+    r2 = client.post(f"/api/teams/{tid}/deliver", json=body).json()
+    assert r2["replay"] is True and r2["delivery_id"] == r1["delivery_id"]
+    assert r2["receipt"] == "failed" and r2["reason"] == "agent_blocked" and r2["retryable"] is True
+    assert len(no_turn) == 0
+    rows = client.get(f"/api/teams/{tid}/topics/main/deliveries").json()["deliveries"]
+    assert len(rows) == 1 and rows[0]["state"] == "failed"
+    assert "body" not in rows[0]  # 正文留档只在编制文件里，不随载荷外发
+
+    # 显式重试：新动作键、新记录，retry_of / retried_by 互相关联；这次真正执行一次。
+    rt = client.post(f"/api/teams/{tid}/deliveries/{r1['delivery_id']}/retry",
+                     json={"request_id": "click-1"}).json()
+    assert rt["receipt"] == "delivered" and len(no_turn) == 1
+    assert rt["delivery_id"] != r1["delivery_id"] and rt["retry_of"] == r1["delivery_id"]
+    rows = client.get(f"/api/teams/{tid}/topics/main/deliveries").json()["deliveries"]
+    assert len(rows) == 2
+    old = next(x for x in rows if x["delivery_id"] == r1["delivery_id"])
+    new = next(x for x in rows if x["delivery_id"] == rt["delivery_id"])
+    assert new["retry_of"] == old["delivery_id"] and old["retried_by"] == new["delivery_id"]
+    assert new["state"] == "delivered" and old["state"] == "failed"
+    team = team_store.get_team(tid)
+    assert team_topics._retry_action_key(team, r1["delivery_id"], "click-1") in team["idempotency"]
+    # 同一次点击的重放：同键 → 合并，不执行第二次。
+    rt2 = client.post(f"/api/teams/{tid}/deliveries/{r1['delivery_id']}/retry",
+                      json={"request_id": "click-1"}).json()
+    assert rt2["replay"] is True and rt2["delivery_id"] == rt["delivery_id"] and len(no_turn) == 1
+    # 已被成功重试接手 / 非 failed：拒绝重试。
+    rt3 = client.post(f"/api/teams/{tid}/deliveries/{r1['delivery_id']}/retry",
+                      json={"request_id": "click-2"}).json()
+    assert rt3["receipt"] == "failed" and rt3["reason"] == "already_retried"
+    rt4 = client.post(f"/api/teams/{tid}/deliveries/{rt['delivery_id']}/retry",
+                      json={"request_id": "click-3"}).json()
+    assert rt4["reason"] == "not_retryable" and len(no_turn) == 1
+
+
+# --------------------------------------------------------------------------- #
+# P09-02 补：自由模式无主持人不广播，按职责给可见建议
+# --------------------------------------------------------------------------- #
+def test_p09_02_free_mode_without_moderator_suggests_instead_of_broadcast(
+    client, ws_conv, patch_build_model, no_turn,
+):
+    patch_build_model(_model("unused"))
+    team = _create_team(client, "自由群", mode="free")
+    legal = _add(client, team["id"], "legal", "法务", duty="合同审查 法务合规")
+    fe = _add(client, team["id"], "dev", "前端", duty="前端开发 React")
+    tid = team["id"]
+    t_now = team_store.get_team(tid)
+    # 路由：零目标；建议按职责相关度排序（合同 → 法务）。
+    r = route.resolve_route(t_now, "帮忙审一下采购合同的付款条款")
+    assert r["targets"] == [] and r["reason"] == "free_suggest"
+    assert [x["instance_id"] for x in r["suggestions"]] == [legal["instance_id"], fe["instance_id"]]
+    assert r["suggestions"][0]["duty"] == "合同审查 法务合规" and r["suggestions"][0]["score"] == 1  # 「合同」
+    assert r["suggestions"][1]["score"] == 0
+    # 英文职责词整词命中。
+    r2 = route.resolve_route(t_now, "the React bundle is too large")
+    assert r2["targets"] == [] and r2["suggestions"][0]["instance_id"] == fe["instance_id"]
+    # 有主持人仍是主持人路由，无建议。
+    assert client.patch(f"/api/teams/{tid}", json={"moderator_instance_id": fe["instance_id"]}).json()["ok"]
+    r3 = route.resolve_route(team_store.get_team(tid), "合同")
+    assert r3 == {"targets": [fe["instance_id"]], "suggestions": [], "reason": ""}
+    assert client.patch(f"/api/teams/{tid}", json={"moderator_instance_id": ""}).json()["ok"]
+
+    # 广场：无点名消息 → 零投递、零 team.delivered、一条带结构化建议的 notice，消息仍落公共流。
+    sid = team["main_session_id"]
+    with ws_conv(sid) as conv:
+        conv.send({"type": "invoke", "turn_id": "f1", "message": "帮忙审一下采购合同的付款条款"})
+        events = conv.recv_until("message.end", "error")
+    assert not [e for e in events if e["event"] == "team.delivered"]
+    assert len(no_turn) == 0
+    notices = [e for e in events if e["event"] == "notice"]
+    assert len(notices) == 1, events
+    payload = notices[0]  # 事件字段平铺
+    assert payload["kind"] == "free_suggest"
+    assert [x["instance_id"] for x in payload["suggestions"]] == [legal["instance_id"], fe["instance_id"]]
+    assert "法务" in payload["message"]
+    rows = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+    assert [x["role"] for x in rows] == ["user"]
+    # 点名后照常投递一次。
+    with ws_conv(sid) as conv:
+        conv.send({"type": "invoke", "turn_id": "f2", "message": "审一下 @legal",
+                   "mentions": [{"kind": "instance", "id": legal["instance_id"]}]})
+        events = conv.recv_until("message.end", "error")
+    assert [c[0] for c in no_turn] == [legal["instance_id"]]
+    # 旧群（无 mode）无负责人仍广播——升级前行为不变。
+    legacy = _create_team(client, "旧群")
+    _add(client, legacy["id"], "dev", "开发")
+    assert route.resolve_route(team_store.get_team(legacy["id"]), "x")["targets"]
+    assert route.resolve_route(team_store.get_team(legacy["id"]), "x")["reason"] == ""
+
+
+# --------------------------------------------------------------------------- #
+# P08-03：话题成员会话独立目录默认空；挂载明确写给成员、不跨话题
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_p08_03_topic_session_independent_dir_and_explicit_mounts(isolated_home, patch_build_model):
+    patch_build_model(_model("unused"))
+    from ginno_runtime import context_folders as cf
+    from ginno_runtime.api import teams as teams_api
+    from ginno_runtime.api.sessions import CreateSessionRequest, create_session
+    from ginno_runtime.session_meta import _find_meta
+
+    home = isolated_home
+    shared_dir = home / "team-ws"
+    shared_dir.mkdir()
+    main = await create_session(CreateSessionRequest(project_slug="default", workspace="", title="👥 群", type="team"))
+    assert main.get("ok"), main
+    (home / "docs").mkdir()
+    folder = cf.add_folder(str(home / "docs"))
+    await teams_api.create_team_endpoint(teams_api.CreateTeamRequest(
+        name="群", project_slug="default", main_session_id=main["id"], mode="mention",
+        workspace=str(shared_dir), context_folders=[folder["id"]]))
+    team = team_store.list_teams()[0]
+    tid = team["id"]
+    assert team["shared_workspace"]["context_folders"] == [folder["id"]]
+    a = (await teams_api.add_member_endpoint(tid, teams_api.AddMemberRequest(agent_id="dev", display_name="开发")))["member"]
+    b = (await teams_api.add_member_endpoint(tid, teams_api.AddMemberRequest(agent_id="writer", display_name="写作")))["member"]
+
+    tp = (await teams_api.create_topic_endpoint(tid, teams_api.TopicCreateRequest(title="Q1")))["topic"]
+    assert tp["mounts"] == []
+    topic_dir = shared_dir / "topics" / tp["topic_id"]
+    assert tp["workspace"] == str(topic_dir) and topic_dir.is_dir()
+    team = team_store.get_team(tid)
+
+    # 默认话题（旧群兼容）：成员会话沿用团队共享目录 + 团队挂载。
+    folders, primary = team_topics.member_context_folders(team, team_store.get_topic(team, "main"), a["instance_id"])
+    assert folders == [folder["id"]] and primary is None
+    assert team_topics.topic_workspace(team, team_store.get_topic(team, "main")) == str(shared_dir)
+    # 新话题：默认空——不继承团队挂载，也不继承别的成员的。
+    q1 = team_store.get_topic(team, tp["topic_id"])
+    assert team_topics.topic_workspace(team, q1) == str(topic_dir)
+    assert team_topics.member_context_folders(team, q1, a["instance_id"]) == ([], None)
+
+    # 挂载校验：目录必须团队已授权；成员必须明确、在编；默认话题不能按话题挂。
+    assert team_topics.set_topic_mounts(tid, tp["topic_id"], [{"folder": "nope", "instance_ids": [a["instance_id"]]}])["reason"] == "unknown_folder"
+    assert team_topics.set_topic_mounts(tid, tp["topic_id"], [{"folder": folder["id"], "instance_ids": ["ai_ghost"]}])["reason"] == "unknown_member"
+    assert team_topics.set_topic_mounts(tid, tp["topic_id"], [{"folder": folder["id"], "instance_ids": []}])["reason"] == "no_member"
+    assert team_topics.set_topic_mounts(tid, "main", [{"folder": folder["id"], "instance_ids": [a["instance_id"]]}])["reason"] == "default_topic"
+    r = await teams_api.patch_topic_endpoint(tid, tp["topic_id"], {"mounts": [{"folder": "nope", "instance_ids": [a["instance_id"]]}]})
+    assert r.status_code == 422 and json.loads(r.body)["code"] == "INVALID_MOUNT"
+    # 合法挂载只写给 a：a 的新会话带它，b 的新会话不带；默认话题不受影响。
+    r = await teams_api.patch_topic_endpoint(tid, tp["topic_id"], {"mounts": [{"folder": folder["id"], "instance_ids": [a["instance_id"]]}]})
+    assert r["ok"] and r["topic"]["mounts"] == [{"folder": folder["id"], "instance_ids": [a["instance_id"]]}]
+    team = team_store.get_team(tid)
+    q1 = team_store.get_topic(team, tp["topic_id"])
+    assert team_topics.member_context_folders(team, q1, a["instance_id"]) == ([folder["id"]], None)
+    assert team_topics.member_context_folders(team, q1, b["instance_id"]) == ([], None)
+    assert team_topics.member_context_folders(team, team_store.get_topic(team, "main"), b["instance_id"]) == ([folder["id"]], None)
+
+    # 真建会话：a 在 Q1 的会话只挂 [docs]；b 为空（会话文件目录本就各自独立，
+    # create_session 不采用 req.workspace——这里断言的是授权面：context_folders）。
+    # 话题目录默认空，建会话不往里写任何东西。成员默认会话不动。
+    sid_a = await team_topics.ensure_topic_member_session(team, tp["topic_id"], a["instance_id"])
+    sid_b = await team_topics.ensure_topic_member_session(team, tp["topic_id"], b["instance_id"])
+    meta_a, meta_b = _find_meta(sid_a)[0], _find_meta(sid_b)[0]
+    assert meta_a["context_folders"] == [folder["id"]]
+    assert meta_b["context_folders"] == []
+    assert meta_a["workspace"] != meta_b["workspace"]  # 各自独立的会话文件目录
+    assert list(topic_dir.iterdir()) == []
+    assert meta_a["parent_session_id"] == tp["main_session_id"]
+    assert meta_a["type"] == "team-member"
+    assert team_store.get_member(tid, a["instance_id"])["session_id"] == a["session_id"]
+    # 升级前建的话题（无 workspace 字段）→ 现算独立目录，不回落团队共享目录。
+    q1.pop("workspace")
+    assert team_topics.topic_workspace(team, q1) == str(topic_dir)

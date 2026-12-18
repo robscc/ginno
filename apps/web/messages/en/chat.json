@@ -844,7 +844,7 @@
       "topic": {
         "tabsLabel": "Topics",
         "newTopic": "New topic",
-        "newTopicHint": "A new topic starts from an empty context with only team-shared information",
+        "newTopicHint": "A new topic starts from an empty context and an empty directory; to give a member a folder, mount it to that member in this topic",
         "newTopicPlaceholder": "Topic title",
         "create": "Create",
         "cancel": "Cancel",
@@ -859,6 +859,8 @@
         "receiptsTitle": "Receipts",
         "receiptsHint": "Per member: delivered / waiting on approval / unverified; verify in the member workspace — no resend",
         "noDeliveries": "No deliveries in this topic yet",
+        "retry": "Retry",
+        "retryOf": "↳ retry of an earlier delivery",
         "from": "from {name}",
         "hop": "hand-off {hop}",
         "unconfirmedHint": "May have been applied — check the member workspace first; never resent automatically",

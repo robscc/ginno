@@ -109,6 +109,7 @@ export function ChatStream({
   onSocketLive,
   onOpenSessionWork,
   homeCover,
+  inputLockedReason,
 }: {
   session: SessionMeta | null;
   onUsageChange?: (u: SessionUsage) => void;
@@ -118,6 +119,8 @@ export function ChatStream({
   onSocketLive?: (live: boolean) => void;
   onOpenSessionWork?: (target: SessionWorkTarget, trigger: HTMLButtonElement) => void;
   homeCover?: React.ReactNode;
+  /** 外部硬锁 Composer（团队空间停止 / 暂停）：见 stream/Composer 的 inputLockedReason。 */
+  inputLockedReason?: string;
 }) {
   const g = useGinno();
   const router = useRouter();
@@ -915,7 +918,8 @@ export function ChatStream({
     && !session.channel && !session.parent_session_id && !session.workflow_id && !isRemoteSession(session) && !isSyncReadonly(session);
   const composerBoxEl = (
     <Composer
-            compacting={compacting}
+      inputLockedReason={inputLockedReason}
+      compacting={compacting}
       g={g}
       session={session}
       isHome={isHome}
