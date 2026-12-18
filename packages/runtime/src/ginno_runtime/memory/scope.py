@@ -92,6 +92,21 @@ class MemoryScope:
         return ("team" if self.is_team else "agent") if self.capture else None
 
     @property
+    def direct_save(self) -> bool:
+        """``write_target="agent"``: an explicit ``memory_save`` in a personal
+        session writes straight into the bound agent's private store. Every
+        other scope / ``write_target="review"`` keeps explicit saves as
+        candidates (private pool → distil → user accepts)."""
+        return self.identity_ok and self.mode == MODE_NATIVE and not self.is_team and self.policy["write_target"] == "agent"
+
+    @property
+    def auto_save(self) -> bool:
+        """``capture="auto-save"`` may auto-apply a distilled draft to the agent's
+        own private memory. Needs ``write_target="agent"`` too ("review" = never
+        auto-applied) and never applies to a team scope."""
+        return self.direct_save and self.policy["capture"] == "auto-save"
+
+    @property
     def hindsight_write(self) -> bool:
         if self.is_team and self.team_archived:
             return False
@@ -108,6 +123,9 @@ class MemoryScope:
             passive_capture=self.passive_capture,
             hindsight_write=self.hindsight_write,
             capture_target=self.capture_target,
+            write_target=str(self.policy["write_target"]),
+            direct_save=self.direct_save,
+            auto_save=self.auto_save,
             team_role=self.team_role,
         )
         return out

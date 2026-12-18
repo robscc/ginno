@@ -42,7 +42,8 @@ DEFAULT_MEMORY_POLICY: dict[str, Any] = {
     "read_private": True,
     "read_global": True,
     "capture": "auto",
-    "write_target": "agent",
+    # 默认先审：显式保存与被动采集都只成为候选，经提炼待审由用户接受。
+    "write_target": "review",
     "team_private": False,
     "hindsight_write": False,
 }

@@ -179,3 +179,40 @@ def test_obsidian_recall_uses_semantic_results_and_reuses_turn_source(session_to
         assert len(citations.peek_turn_sources("memory-session")) == 1
     finally:
         citations.end_turn_sources("memory-session")
+
+
+@pytest.mark.asyncio
+async def test_memory_save_follows_write_target(session_tools, monkeypatch):
+    """write_target 必须有运行时差异（此前只存不用）：
+    review（默认）→ 只进本人候选池，条目零写入；agent → 直接成为本人私有条目。"""
+    from ginno_runtime.agents import registry as agents_reg
+    from ginno_runtime.memory.scope import resolve_scope
+    from ginno_runtime.memory.store import agent_store
+
+    config = {"configurable": {"agent_id": "dev"}}
+    assert agents_reg.get_agent("dev").to_dict()["memory_policy"]["write_target"] == "review"  # 默认先审
+    scope = resolve_scope(SID, actor_agent_id="dev")
+    assert scope.direct_save is False and scope.auto_save is False
+    queued = await session_tools["memory_save"].ainvoke({"text": "Prefers Jasmine tea"}, config)
+    assert queued["status"] == "queued" and queued["target"] == "agent" and "entry_id" not in queued
+    assert [e["content"] for e in read_pool("dev")] == ["Prefers Jasmine tea"]
+    assert agent_store("dev").entries() == []
+
+    agents_reg.update_agent("dev", {"memory_policy": {"write_target": "agent", "capture": "auto-save"}})
+    scope = resolve_scope(SID, actor_agent_id="dev")
+    assert scope.direct_save is True and scope.auto_save is True
+    assert scope.to_dict()["write_target"] == "agent"
+    saved = await session_tools["memory_save"].ainvoke({"text": "No sugar"}, config)
+    assert saved["ok"] and saved["status"] == "saved" and saved["target"] == "agent"
+    entry = agent_store("dev").get(saved["entry_id"])
+    assert entry is not None and entry.text == "No sugar" and entry.actor == "agent" and entry.source_session == SID
+    assert [e["content"] for e in read_pool("dev")] == ["Prefers Jasmine tea"]  # 直接保存不经过候选池
+    assert session_tools["memory_recall"].invoke({"query": "sugar"}, config)["hits"][0]["scope"] == "private"
+    assert agent_store("writer").entries() == []  # 他人零写入
+
+    # 团队范围 / 身份不明：write_target=agent 也不得直写
+    from ginno_runtime.server_shared import _SESSIONS
+
+    _SESSIONS["mem-team-main"] = {"agent_id": "dev", "type": "team"}
+    assert resolve_scope("mem-team-main", actor_agent_id="dev").direct_save is False
+    assert resolve_scope("mem-ghost", actor_agent_id="ghost-agent").direct_save is False

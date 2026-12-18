@@ -891,6 +891,8 @@
       "promptFirstTaskDelivered": "The first task was delivered to the main session.",
       "promptFirstTaskNotDelivered": "The first task was not delivered — send it again from the main session.",
       "memberCount": "{count} members",
+      "memoryReview": "Memory review",
+      "memoryReviewTitle": "Review memory candidates from team turns and manage the private entries members may read",
       "backToMain": "Back to main session",
       "mainSessionMissing": "Main session unavailable",
       "mainMissingBanner": "Main session deleted — team collaboration is unavailable",

@@ -212,3 +212,120 @@ def test_non_native_turn_does_not_feed_local_memory(client, create_session, ws_c
         frames = conv.recv_until("message.end", "error")
     assert frames[-1]["event"] == "message.end"
     assert client.get("/api/memory").json()["pool_count"] == 0
+
+
+# ---- write_target × capture=auto-save：真实回合 finalize 自动保存（P06 默认先审） ----
+# 模型一律本地假模型（monkeypatch ginno_runtime.models.build_model），零外部请求。
+
+def _dev_policy(monkeypatch, **policy):
+    import ginno_runtime.memory.agent_drafts as agent_drafts
+    from ginno_runtime.agents import registry as agents_reg
+
+    agents_reg.ensure_seeded()
+    agents_reg.update_agent("dev", {"memory_policy": policy})
+    monkeypatch.setattr(agent_drafts, "MIN_DRAFT_SAMPLES", 1)
+    _set_knowledge(auto_summarize=True, pool_flush_threshold=1)
+
+
+def _fake_distill_model(monkeypatch, reply):
+    import ginno_runtime.models
+    from ginno_runtime.testing.fake_model import ScriptedChatModel
+
+    monkeypatch.setattr(ginno_runtime.models, "build_model", lambda *a, **k: ScriptedChatModel(scripts=[reply]))
+
+
+def _run_turn(client, create_session, ws_conv, reply):
+    sid = create_session([script(text=reply)])
+    with ws_conv(sid) as conv:
+        conv.invoke("hello")
+        conv.recv_until("message.end", "error")
+    return sid
+
+
+def _wait(pred, timeout=10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        out = pred()
+        if out:
+            return out
+        time.sleep(0.1)
+    return pred()
+
+
+def test_auto_save_turn_writes_private_entry_and_clears_pool(client, create_session, ws_conv, monkeypatch):
+    """capture=auto-save × write_target=agent：回合结束 → 私有池到阈值 → 假模型提炼成功
+    → 直接成为 dev 的私有条目（actor=distill、auto_saved），样本池清空；全局池零写入。"""
+    from ginno_runtime.memory import pool_count, read_pool
+    from ginno_runtime.memory.agent_drafts import list_agent_drafts
+    from ginno_runtime.memory.scope import resolve_scope
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _fake_distill_model(monkeypatch, script(text="- 用户偏好乌龙茶，不加糖"))
+    sid = _run_turn(client, create_session, ws_conv, "assistant reply about tea")
+    assert resolve_scope(sid, actor_agent_id="dev").auto_save is True
+
+    entries = _wait(lambda: agent_store("dev").entries() or None)
+    assert [e.text for e in entries] == ["- 用户偏好乌龙茶，不加糖"]
+    assert entries[0].actor == "distill"
+    drafts = list_agent_drafts("dev")
+    assert [d["status"] for d in drafts] == ["accepted"] and drafts[0]["auto_saved"] is True
+    assert drafts[0]["entry_id"] == entries[0].id
+    assert read_pool("dev") == [] and read_pool() == [] and pool_count() == 0
+    assert client.get(f"/api/agents/dev/memories").json()["entries"][0]["text"] == "- 用户偏好乌龙茶，不加糖"
+
+
+def test_auto_save_turn_model_failure_leaves_draft_pending(client, create_session, ws_conv, monkeypatch):
+    """auto-save 提炼调用失败（假模型抛错）→ 条目零写入，草稿留在待审区等人工接受。"""
+    from ginno_runtime.testing.fake_model import script_raise
+
+    from ginno_runtime.memory import read_pool
+    from ginno_runtime.memory.agent_drafts import list_agent_drafts
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _fake_distill_model(monkeypatch, script_raise(RuntimeError("provider down")))
+    _run_turn(client, create_session, ws_conv, "reply that should stay pending")
+
+    pending = _wait(lambda: list_agent_drafts("dev", status="pending") or None)
+    assert pending and "reply that should stay pending" in pending[0]["text"]
+    assert agent_store("dev").entries() == [] and "auto_saved" not in pending[0]
+    assert [e["content"] for e in read_pool("dev")] == ["reply that should stay pending"]
+
+
+def test_auto_save_turn_nothing_to_keep_leaves_draft_pending(client, create_session, ws_conv, monkeypatch):
+    """假模型判定没有值得长期保留的内容（NOTHING）→ 不写条目，草稿留待审。"""
+    from ginno_runtime.memory.agent_drafts import list_agent_drafts
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _fake_distill_model(monkeypatch, script(text="NOTHING"))
+    _run_turn(client, create_session, ws_conv, "small talk only")
+    pending = _wait(lambda: list_agent_drafts("dev", status="pending") or None)
+    assert pending and agent_store("dev").entries() == []
+
+
+def test_auto_save_never_applies_when_write_target_is_review(client, create_session, ws_conv, monkeypatch):
+    """默认 write_target=review：即便 capture=auto-save，提炼结果也不自动应用——
+    模型调用压根不发生（计数 0），草稿留待审。"""
+    calls = []
+    from ginno_runtime.testing.fake_model import ScriptedChatModel
+
+    import ginno_runtime.models
+    from ginno_runtime.memory.agent_drafts import list_agent_drafts
+    from ginno_runtime.memory.scope import resolve_scope
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save")  # 不传 write_target → 默认 review
+    model = ScriptedChatModel(scripts=[script(text="- would be auto applied")])
+
+    def _build(*a, **k):
+        calls.append(1)
+        return model
+    monkeypatch.setattr(ginno_runtime.models, "build_model", _build)
+    sid = _run_turn(client, create_session, ws_conv, "reviewed before saving")
+    assert resolve_scope(sid, actor_agent_id="dev").auto_save is False
+    pending = _wait(lambda: list_agent_drafts("dev", status="pending") or None)
+    assert pending and agent_store("dev").entries() == []
+    time.sleep(0.5)
+    assert calls == [] and pending[0]["status"] == "pending"

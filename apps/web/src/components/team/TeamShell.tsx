@@ -28,6 +28,7 @@ import { AddMemberModal } from "./AddMemberModal";
 import { NewTeamModal } from "./NewTeamModal";
 import { TeamFromPromptModal, type TeamCreateMeta } from "./TeamFromPromptModal";
 import { TeamMemoryModal } from "./TeamMemoryModal";
+import { TeamMemoryReviewModal } from "./TeamMemoryReviewModal";
 import { DeliveryBriefCard } from "./DeliveryBriefCard";
 import { fmtTokens, useTeamUsage, type TeamUsage } from "./useTeamUsage";
 import { useEscClose } from "./useEscClose";
@@ -75,6 +76,9 @@ export function TeamShell() {
   // 记忆分层（§5.4）：TEAM.md 编辑（团队级）与 notes.md 编辑（实例级）。
   const [mdEditorFor, setMdEditorFor] = useState<string | null>(null);
   const [notesEditorFor, setNotesEditorFor] = useState<string | null>(null);
+  // P06/P08：团队记忆审核（候选接受/拒绝 + 私有条目授权）。按 team.id 重挂载，
+  // 切换团队后旧团队的回包不会落进新弹窗。
+  const [memReviewOpen, setMemReviewOpen] = useState(false);
   // 团队 uuid 复制反馈（对齐 session TurnIdChip 的「✓ 已复制」模式）
   const [idCopied, setIdCopied] = useState(false);
   // 总览过滤（设计稿视图 2：全部 / 仅活跃 / 需要我）+ 未读横幅收起
@@ -580,6 +584,15 @@ export function TeamShell() {
           <span className="text-xs text-faint">
             {tc("team.memberCount", { count: team.member_rows?.length ?? 0 })}
           </span>
+          {/* 记忆审核入口：团队回合的候选与私有条目授权只在这里处理 */}
+          <button
+            onClick={() => setMemReviewOpen(true)}
+            data-testid="team-memory-review-open"
+            className="rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-violet/40 hover:text-violet"
+            title={tc("team.memoryReviewTitle")}
+          >
+            🧠 {tc("team.memoryReview")}
+          </button>
           {/* P2-3：共享工作区必须可见——空配置时成员会各写各的目录，
               团队协作语义不成立，这里给出可补救的提示。 */}
           {wsPath ? (
@@ -996,6 +1009,14 @@ export function TeamShell() {
         <TeamFromPromptModal
           onClose={() => setPromptOpen(false)}
           onCreated={handlePromptCreated}
+        />
+      )}
+      {memReviewOpen && team && (
+        <TeamMemoryReviewModal
+          key={team.id}
+          team={team}
+          onClose={() => setMemReviewOpen(false)}
+          onChanged={() => void refresh()}
         />
       )}
       {mdEditorFor && (

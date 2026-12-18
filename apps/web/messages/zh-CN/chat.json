@@ -891,6 +891,8 @@
       "promptFirstTaskDelivered": "首个任务已投递到主会话。",
       "promptFirstTaskNotDelivered": "首个任务未投递成功，可在主会话重新发送。",
       "memberCount": "{count} 成员",
+      "memoryReview": "记忆审核",
+      "memoryReviewTitle": "审核团队回合产生的记忆候选，并管理成员可读取的私有条目",
       "backToMain": "返回主会话",
       "mainSessionMissing": "主会话不可用",
       "mainMissingBanner": "主会话已删除，团队协作不可用",
