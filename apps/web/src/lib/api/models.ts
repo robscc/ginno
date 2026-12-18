@@ -133,7 +133,8 @@ async function agentCall<T>(input: string, init?: RequestInit): Promise<T> {
   const b = (body ?? {}) as Record<string, unknown>;
   const detail = (b.detail && typeof b.detail === "object" ? b.detail : b) as Record<string, unknown>;
   if (r.status !== undefined && !r.ok) {
-    return { ...detail, ok: false, status: r.status, error: (detail.error as string) ?? (detail.message as string) } as T;
+    const error = typeof b.detail === "string" ? b.detail : (detail.error as string) ?? (detail.message as string);
+    return { ...detail, ok: false, status: r.status, error } as T;
   }
   return { ...detail, ...(detail.ok === undefined ? { ok: r.status === undefined || r.ok } : {}) } as T;
 }

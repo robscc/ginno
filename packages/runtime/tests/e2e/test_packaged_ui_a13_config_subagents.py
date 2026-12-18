@@ -231,6 +231,39 @@ def test_p14_03_provider_default_then_invalid_fallbacks(a13):
 
 
 @case("P14-04")
+def test_p14_04_save_error_is_associated_with_rejected_type(a13):
+    env = a13
+    reset_agents(env)
+    ctx, page = env.new_page()
+    _open_subagents_tab(env, page)
+    row = page.locator("li[data-subagent-type='researcher']")
+    pick = row.locator("select")
+    original = pick.input_value()
+    pick.select_option(value=_binding_value(page, "researcher", "M1") if 'M1' not in original else "")
+    endpoint = re.compile(r".*/api/agents/dev$")
+
+    def stale_binding(route):
+        if route.request.method != "PUT":
+            return route.continue_()
+        body = route.request.post_data_json
+        body["subagent_models"]["researcher"] = {"provider": "ghost", "model": "M9"}
+        route.continue_(post_data=json.dumps(body))
+
+    page.route(endpoint, stale_binding)
+    try:
+        page.locator("[data-agent-save]").click()
+        row.locator('[role="alert"]').wait_for(timeout=5000)
+        assert "ghost" in row.locator('[role="alert"]').inner_text()
+        assert pick.get_attribute("aria-invalid") == "true"
+        assert page.locator('li[data-subagent-type] [aria-invalid="true"]').count() == 1
+        pick.select_option(value=original)
+        assert row.locator('[role="alert"]').count() == 0
+    finally:
+        page.unroute(endpoint, stale_binding)
+        ctx.close()
+
+
+@case("P14-04")
 def test_p14_04_type_table_load_failure_keeps_bindings(a13):
     env = a13
     reset_agents(env, bindings={"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}})

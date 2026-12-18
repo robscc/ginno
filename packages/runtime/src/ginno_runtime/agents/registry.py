@@ -555,7 +555,10 @@ def validate_subagent_models(
                 raise ValueError(f"subagent_models[{name!r}].provider is required")
             if strict and not _binding_unchanged(unchanged, name, provider, model):
                 _require_known_provider(name, provider)
-            validate_model_binding(provider, model)
+                try:
+                    validate_model_binding(provider, model)
+                except AgentModelBindingError as exc:
+                    raise AgentModelBindingError(f"subagent_models[{name!r}]: {exc}") from exc
             out[name] = {"provider": provider, "model": model}
         except ValueError as e:
             if strict:

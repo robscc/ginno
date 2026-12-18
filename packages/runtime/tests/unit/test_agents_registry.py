@@ -277,8 +277,12 @@ def test_validate_subagent_models_enforces_binding(isolated_home, monkeypatch):
         registry.prov_mod, "get_config", lambda pid: {"name": pid, "models": ["m1"]}
     )
     _known_provider(monkeypatch)
-    with pytest.raises(registry.AgentModelBindingError):
-        registry.validate_subagent_models({"explore": {"provider": "p1", "model": "m2"}})
+    stale = {"explore": {"provider": "p1", "model": "m2"}}
+    with pytest.raises(registry.AgentModelBindingError, match=r"subagent_models\['explore'\]"):
+        registry.validate_subagent_models(stale)
+    # 模型已从供应商目录中移除，旧绑定仍需可见，允许用户只保存其他字段。
+    assert registry.validate_subagent_models(stale, strict=False) == stale
+    assert registry.validate_subagent_models(stale, unchanged=stale) == stale
 
 
 def test_update_agent_persists_and_merges_subagent_models(isolated_home, monkeypatch):

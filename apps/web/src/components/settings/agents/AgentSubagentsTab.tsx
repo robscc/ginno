@@ -151,6 +151,9 @@ export function SubagentsTab({
         {preview.rows.map((r) => {
           const v = state.draft[r.type] ?? "";
           const saved = !!agent.subagent_models?.[r.type];
+          const rowError = feedback && !feedback.ok && feedback.text.includes(`subagent_models['${r.type}']`)
+            ? feedback.text : null;
+          const errorId = `subagent-binding-${r.type}-error`;
           const dirtyRow = v !== encodeSubBinding(agent.subagent_models?.[r.type]);
           return (
             <li key={r.type} className="rounded-lg border border-line px-3 py-2" data-subagent-type={r.type}>
@@ -163,6 +166,11 @@ export function SubagentsTab({
                   {td("toolScope")}: {r.tools_allow.length ? r.tools_allow.join(", ") : td("unlimited")}
                 </span>
               </div>
+              {rowError && (
+                <p id={errorId} role="alert" className="mt-1 break-words text-xs text-red">
+                  {rowError}
+                </p>
+              )}
               {r.invalid_reason && (
                 <p className="mt-1 text-xs text-amber-600" role="status">
                   {td("invalidReason", { reason: r.invalid_reason, fallback: sourceLabel(r) })}
@@ -173,6 +181,8 @@ export function SubagentsTab({
                   <span>{r.type_model ? td("typeDefault", { model: r.type_model }) : td("noTypeDefault")}</span>
                   <select
                     aria-label={`${r.type} ${td("pick")}`}
+                    aria-invalid={rowError ? true : undefined}
+                    aria-describedby={rowError ? errorId : undefined}
                     disabled={readOnly}
                     value={v}
                     onChange={(e) => setRow(r.type, e.target.value)}
