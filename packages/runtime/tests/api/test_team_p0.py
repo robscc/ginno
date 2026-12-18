@@ -662,7 +662,8 @@ def test_plaza_broadcast_retry_keeps_reply_and_instance(client, ws_conv, patch_b
     a, b = [_add_member(client, team["id"], "dev")["instance_id"] for _ in range(2)]
     calls = []
 
-    async def send(team_id, instance_id, text):
+    async def send(team_id, instance_id, text, **_kw):
+        # v1.3 起经 deliver_tracked 调用，多带 topic_id / delivery_id / client。
         calls.append(instance_id)
         if instance_id == a:
             assert await delivery.post_reply(team_id, a, "early reply")

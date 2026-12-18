@@ -810,7 +810,14 @@ export function ChatStream({
     const others = g.projectArtifacts.filter(
       (a) => !ownIds.has(a.id) && (!a.session_id || a.session_id !== session?.id),
     );
-    const team = session?.type === "team" ? g.teams.find((t) => t.main_session_id === session.id) : undefined;
+    // v1.3 话题：话题公共流主会话（type=team）也属于该团队——按 main 或 topics 命中。
+    const team = session?.type === "team"
+      ? g.teams.find(
+          (t) =>
+            t.main_session_id === session.id ||
+            (t.topics ?? []).some((tp) => tp.main_session_id === session.id),
+        )
+      : undefined;
     const teamMembers = team?.member_rows;
     // @ 产物可见范围（独立空间）：团队主会话只见本团队产物——主会话 + 全部
     // 成员会话（含多会话）；无 session 归属的项目级产物保留。其他会话不变。

@@ -66,7 +66,8 @@ export function TeamReplyCard({
   const agent = g.agents.find((a) => a.id === agentId) ?? null;
   // 回帖卡的颜色取成员对应 agent 的色；查不到用中性蓝。
   const hex = agentHex(agent?.color ?? "blue");
-  const name = meta.display_name || agent?.name || tc("stream.fallbackAgent");
+  // P08-02：署名优先用「昵称 ·短ID」（同身份多实例可区分），缺省回落旧字段。
+  const name = meta.instance_label || meta.display_name || agent?.name || tc("stream.fallbackAgent");
   const hasInner = blocks.some((b) => b.kind !== "ref");
 
   const openWorkspace = () => {
@@ -101,6 +102,19 @@ export function TeamReplyCard({
         >
           {tc("team.replyBadge")}
         </span>
+        {meta.stopped && (
+          <span
+            className="rounded-full border border-yellow-500/40 bg-yellow-500/10 px-1.5 py-0.5 text-[10px] text-yellow-500"
+            title={tc("team.stoppedReplyHint")}
+          >
+            {tc("team.stoppedReplyBadge")}
+          </span>
+        )}
+        {meta.hop ? (
+          <span className="rounded-full border border-line px-1.5 py-0.5 text-[10px] text-faint">
+            {tc("team.hopBadge", { hop: meta.hop })}
+          </span>
+        ) : null}
       </div>
 
       <div className="rounded-xl border border-line bg-card text-sm leading-relaxed text-txt">

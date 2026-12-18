@@ -330,7 +330,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # 把消息投递给该成员自己的 session。放在 busy check 之前：
         # 投递目标是另一个 session，主会话自身忙不忙与它无关。
         # 非团队会话（found is None）走原路径，行为完全不变。
-        if plan.agent_override:
+        if plan.agent_override or plan.team_instances:
             # ── AgentTeam 投递分支（agent-team-design.md §5.2 步骤 2）──
             # 在**团队主会话**里 @agent 不再是「本轮换 persona」，而是把消息
             # 投递给该成员自己的 session。有回执 = 已投递完（routing 内收
@@ -342,7 +342,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # 协作广场里**不 @ 任何人**的消息不再由主会话自跑 turn，而是经
         # teams.route 决定响应成员。已路由（或空团队提示）= 已收口；非广场
         # 会话返回 False，走下方正常 turn 路径。
-        if not plan.agent_override and user_text.strip():
+        if not plan.agent_override and not plan.team_instances and user_text.strip():
             if await handle_plaza_route(conn, msg, turn_id, user_text):
                 return
 
