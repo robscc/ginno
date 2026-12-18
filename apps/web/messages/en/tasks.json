@@ -18,6 +18,25 @@
     "exit0": "Exit 0",
     "exitN": "Exit {n}",
     "notifyFinished": "\"{name}\" finished · exit {exit} · ran {dur}",
-    "notifyStopped": "\"{name}\" stopped after {dur}"
+    "notifyStopped": "\"{name}\" stopped after {dur}",
+    "globalRunning": "{n} running globally",
+    "showing": "Showing {from}–{to} of {total}",
+    "clearFilters": "Clear filters",
+    "statusRunning": "Running",
+    "statusDone": "Finished",
+    "filterBar": "Filters",
+    "emptyFiltered": "No tasks match the current filters.",
+    "pagePrev": "Previous",
+    "pageNext": "Next",
+    "originSystem": "System",
+    "originUnknown": "Unknown agent",
+    "originTeamUnassigned": "Team · unassigned",
+    "originTeamMissing": "Team disbanded",
+    "originAgentMissing": "Agent removed",
+    "originArchived": "Archived",
+    "originSnapshot": "Name at launch",
+    "originFilterBy": "Show only tasks started by {name}",
+    "originLabel": "Started by",
+    "showingFiltered": "Showing {shown} / {total}"
   }
 }

@@ -25,6 +25,7 @@ import uuid
 from typing import Any
 
 from ..held_resources import Lease
+from . import origin as task_origin
 from . import store
 
 _log = logging.getLogger("ginno.tasks")
@@ -244,6 +245,7 @@ class TaskRegistry:
             "exit_code": None, "command": "", "detached": False, "pid": None,
             "created_at": now, "cwd": "", "mode": "run", "timeout_s": None, "ended_at": None,
         }
+        task_origin.stamp(entry)
         with self._lock:
             records = store.read_index()
             records[entry["id"]] = entry
@@ -321,6 +323,7 @@ class TaskRegistry:
 
     def adopt_shell(self, record: dict, stop: threading.Event, worker: asyncio.Task) -> dict:
         """The original collector retains the pipes, deadline and process ownership."""
+        record = task_origin.stamp(dict(record))
         task = Task(record)
         with self._lock:
             if sum(t.record.get("status") == store.STATUS_RUNNING for t in self._tasks.values()) >= store.config()["max_concurrent"]:
@@ -394,6 +397,8 @@ class TaskRegistry:
                 "truncated": False,
                 "watch_muted": False,
             }
+            # 发起身份在创建点从可信的 origin_session 固化（P13 §8.2）。
+            task_origin.stamp(record)
             task = Task(record)
             # detached wrapper 会在进程退出时写 exit_code 文件——目录必须
             # 先于 Popen 存在（无输出的短命令退出时 append_log 还没跑过）。
@@ -770,8 +775,34 @@ class TaskRegistry:
             if rec.get("id") not in seen:
                 items.append(dict(rec))
                 seen.add(rec.get("id"))
+        self._backfill_origin(items)
         items.sort(key=lambda r: (r.get("status") != store.STATUS_RUNNING, -(r.get("started_at") or 0)))
         return items
+
+    def _backfill_origin(self, items: list[dict]) -> None:
+        """历史兼容（P13 §8.2）：缺 ``origin_kind`` 的旧记录按 origin_session
+        批量补全一次并持久化；解析不到就留 ``unknown``，绝不猜测。"""
+        pending = [r for r in items if r.get("origin_kind") not in task_origin.ORIGIN_KINDS]
+        if not pending:
+            return
+        catalog = task_origin.OriginCatalog()
+        resolved: dict[str, dict] = {}
+        for rec in pending:
+            rec.update(catalog.resolve(rec.get("origin_session")))
+            resolved[str(rec.get("id"))] = {k: rec.get(k) for k in task_origin.ORIGIN_KEYS}
+        with self._lock:
+            for tid, fields in resolved.items():
+                t = self._tasks.get(tid)
+                if t is not None:
+                    t.record.update(fields)
+            records = store.read_index()
+            changed = False
+            for tid, fields in resolved.items():
+                if tid in records and records[tid].get("origin_kind") not in task_origin.ORIGIN_KINDS:
+                    records[tid] = {**records[tid], **fields}
+                    changed = True
+            if changed:
+                store.write_index(records)
 
 
 _REGISTRY: TaskRegistry | None = None

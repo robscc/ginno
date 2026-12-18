@@ -1,0 +1,161 @@
+"""API tests: ``GET /api/tasks`` 的发起身份标签与筛选（P13-01/02/05/06）。
+
+* 历史形状不变：不带参数仍是裸数组（侧栏全局运行数按此口径）；
+* ``agent_id`` / ``status`` 服务端先筛选再分页，``running_total`` 与
+  ``origins`` 恒为全局口径（筛选不影响全局计数）；
+* 行与详情附 ``origin`` 标签视图，且不比原始 record 多出任何路径/日志/
+  源会话标题字段（公共查看不扩大控制）；
+* 系统与历史来源缺失的任务不被误标为默认人。
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ginno_runtime import session_meta
+from ginno_runtime.agents import registry as agent_registry
+from ginno_runtime.tasks import get_registry
+from ginno_runtime.tasks import store as task_store
+
+pytestmark = pytest.mark.api
+
+_NOW = time.time()
+
+
+def _agent(agent_id: str, name: str) -> None:
+    if agent_registry.get_agent(agent_id) is None:
+        agent_registry.create_agent({"id": agent_id, "name": name})
+
+
+def _session(sid: str, agent_id: str) -> None:
+    session_meta._session_meta_upsert("default", {
+        "id": sid, "title": f"title-{sid}", "agent_id": agent_id, "created": _NOW, "updated": _NOW,
+    })
+
+
+def _spawn(sid: str | None) -> dict:
+    return get_registry().spawn(command="sleep 30", title=f"task-{sid}", cwd=None,
+                                origin_session=sid, origin_turn=None, notify=False)
+
+
+def _wait_terminal(client: TestClient, task_id: str, timeout_s: float = 8.0) -> dict:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        rec = client.get(f"/api/tasks/{task_id}").json()
+        if rec.get("status") != "running":
+            return rec
+        time.sleep(0.05)
+    raise AssertionError(f"task {task_id} did not settle")
+
+
+@pytest.fixture
+def seeded(client: TestClient) -> dict[str, str]:
+    """devo 1 运行；reso 1 运行 + 1 完成；系统 1 运行；历史缺失 1 完成。"""
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    _session("s-devo", "devo")
+    _session("s-reso", "reso")
+    dev = _spawn("s-devo")
+    res_run = _spawn("s-reso")
+    res_done = _spawn("s-reso")
+    get_registry().stop(res_done["id"])
+    _wait_terminal(client, res_done["id"])
+    sys_rec = get_registry().register_external({"title": "sys"})  # 无发起会话 → system
+    legacy = {"id": "t_legacy01", "status": "finished", "exit_code": 0, "started_at": _NOW - 50,
+              "ended_at": _NOW - 40, "origin_session": "s-deleted-long-ago"}
+    task_store.write_index({**task_store.read_index(), legacy["id"]: legacy})
+    return {"dev": dev["id"], "res_run": res_run["id"], "res_done": res_done["id"],
+            "sys": sys_rec["id"], "legacy": legacy["id"]}
+
+
+def test_legacy_shape_unchanged_and_counts_global(client: TestClient, seeded):
+    legacy = client.get("/api/tasks")
+    assert legacy.status_code == 200
+    rows = legacy.json()
+    assert isinstance(rows, list) and len(rows) == 5
+    ids = [r["id"] for r in rows]
+    assert set(ids[:3]) == {seeded["sys"], seeded["res_run"], seeded["dev"]}  # running 置顶
+    assert all("origin" not in r for r in rows), "历史形状不得附加视图键"
+    # 侧栏口径：全局运行 3（devo + reso + system），与筛选无关
+    assert sum(1 for r in rows if r["status"] == "running") == 3
+
+
+def test_filter_by_agent_then_status_with_global_counts(client: TestClient, seeded):
+    page = client.get("/api/tasks", params={"agent_id": "reso"}).json()
+    assert page["ok"] and page["total"] == 2
+    assert {t["id"] for t in page["tasks"]} == {seeded["res_run"], seeded["res_done"]}
+    assert page["running_total"] == 3, "筛选不得改变全局运行数"
+    assert page["all_total"] == 5
+
+    running = client.get("/api/tasks", params={"agent_id": "reso", "status": "running"}).json()
+    assert [t["id"] for t in running["tasks"]] == [seeded["res_run"]]
+    assert running["total"] == 1 and running["running_total"] == 3
+
+    done = client.get("/api/tasks", params={"status": "done"}).json()
+    assert {t["id"] for t in done["tasks"]} == {seeded["res_done"], seeded["legacy"]}
+    assert done["total"] == 2 and done["running_total"] == 3
+
+    cleared = client.get("/api/tasks", params={"status": "running"}).json()
+    assert cleared["total"] == 3 and cleared["running_total"] == 3
+
+    # 分组分面不受筛选影响：deo/reso 各自的全局计数
+    facets = {(f["filter"], f["filter_id"]): f for f in page["origins"]}
+    assert facets[("agent", "reso")]["total"] == 2 and facets[("agent", "reso")]["running"] == 1
+    assert facets[("agent", "devo")]["total"] == 1
+    assert facets[("kind", "system")]["running"] == 1
+    assert facets[("kind", "unknown")]["total"] == 1
+
+    assert client.get("/api/tasks", params={"status": "bogus"}).status_code == 422
+    sys_only = client.get("/api/tasks", params={"kind": "system"}).json()
+    assert [t["id"] for t in sys_only["tasks"]] == [seeded["sys"]]
+    unknown_only = client.get("/api/tasks", params={"kind": "unknown"}).json()
+    assert {t["id"] for t in unknown_only["tasks"]} == {seeded["legacy"]}
+
+
+def test_filter_before_pagination_and_dedupe_by_id(client: TestClient, seeded):
+    # 全部 5 条按 running 置顶；reso 的完成记录在第 2 页——先筛选再分页不误报空
+    all_p2 = client.get("/api/tasks", params={"offset": 4, "limit": 4}).json()
+    assert all_p2["total"] == 5 and len(all_p2["tasks"]) == 1
+    only = client.get("/api/tasks", params={"agent_id": "reso", "offset": 4, "limit": 4}).json()
+    assert only["total"] == 2 and len(only["tasks"]) == 0 and only["offset"] == 4
+    reso_page = client.get("/api/tasks", params={"agent_id": "reso", "offset": 1, "limit": 1}).json()
+    assert reso_page["total"] == 2 and [t["id"] for t in reso_page["tasks"]] == [seeded["res_done"]]
+    assert len({t["id"] for t in client.get("/api/tasks", params={"limit": 500}).json()["tasks"]}) == 5
+
+
+def test_rows_and_detail_carry_origin_without_extra_sources(client: TestClient, seeded):
+    page = client.get("/api/tasks", params={"agent_id": "devo"}).json()
+    row = page["tasks"][0]
+    raw = next(r for r in client.get("/api/tasks").json() if r["id"] == row["id"])
+    assert set(row) == set(raw) | {"origin"}, "筛选视图只允许多出 origin 键"
+    assert row["origin"] == {
+        "kind": "agent", "agent_id": "devo", "agent_name": "开发助手", "name_source": "live",
+        "agent_missing": False, "agent_archived": False, "short_id": "devo",
+        "name_duplicate": False, "member_id": None, "team_id": None, "team_name": None,
+        "team_missing": False,
+    }
+    detail = client.get(f"/api/tasks/{seeded['res_done']}").json()
+    assert detail["origin"]["kind"] == "agent" and detail["origin"]["agent_id"] == "reso"
+    assert "lines" not in detail and "session_title" not in detail
+
+    sys_view = client.get(f"/api/tasks/{seeded['sys']}").json()["origin"]
+    assert sys_view["kind"] == "system" and sys_view["agent_id"] is None
+    legacy_view = client.get(f"/api/tasks/{seeded['legacy']}").json()["origin"]
+    assert legacy_view["kind"] == "unknown", "历史来源缺失不得标成当前默认人"
+
+
+def test_filtering_does_not_widen_control(client: TestClient, seeded):
+    """公共入口能看到任务，但日志/停止/删除仍只走既有端点与既有门禁。"""
+    tid = seeded["dev"]
+    page = client.get("/api/tasks", params={"agent_id": "devo"}).json()
+    assert page["tasks"][0]["id"] == tid
+    # 列表/详情响应里没有任何日志内容；日志只经既有 /logs 端点
+    assert "lines" not in client.get(f"/api/tasks/{tid}").json()
+    logs = client.get(f"/api/tasks/{tid}/logs").json()
+    assert set(logs) == {"status", "lines", "total"}
+    stopped = client.post(f"/api/tasks/{tid}/stop")
+    assert stopped.status_code == 200 and stopped.json()["task"]["origin_agent_id"] == "devo"

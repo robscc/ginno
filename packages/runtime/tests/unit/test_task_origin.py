@@ -1,0 +1,311 @@
+"""Unit: 后台任务发起身份（agent-product-review 技术方案 §8.2 · P13）。
+
+覆盖 P13-01/03/04/05/06 的 runtime 侧断言：
+
+* 四类来源按真实来源固化（成员+团队 / 团队·未指定 / 系统 / 未知），系统与
+  历史缺失绝不误标为当前默认人；
+* 身份在创建点从可信 ``origin_session`` 固化，改名后仍指向同 ID，快照不动；
+* 旧记录仅在来源唯一时批量补全并持久化，重启后标签保留；
+* 显示侧同名附短 ID、角色/团队失效回退快照；
+* ``check_session_control`` / 任务归属不变（公共查看不扩大控制）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from ginno_runtime import session_meta
+from ginno_runtime.agents import registry as agent_registry
+from ginno_runtime.tasks import get_registry, reset_registry
+from ginno_runtime.tasks import origin as task_origin
+from ginno_runtime.tasks import store as task_store
+from ginno_runtime.teams import store as team_store
+
+pytestmark = pytest.mark.unit
+
+_NOW = time.time()
+
+
+@pytest.fixture(autouse=True)
+def _fresh(isolated_home: Path):
+    reset_registry()
+    yield
+    reset_registry()
+
+
+def _agent(agent_id: str, name: str) -> None:
+    if agent_registry.get_agent(agent_id) is None:
+        agent_registry.create_agent({"id": agent_id, "name": name})
+
+
+def _session(sid: str, *, agent_id: str | None = None, type: str = "", **kw) -> None:
+    meta = {"id": sid, "title": f"title-{sid}", "type": type, "created": _NOW, "updated": _NOW}
+    meta.update(kw)
+    if agent_id:
+        meta["agent_id"] = agent_id
+    session_meta._session_meta_upsert("default", meta)
+
+
+def _team(name: str, main_sid: str, members: list[tuple[str, str, str]]) -> str:
+    """members: [(agent_id, session_id, display_name)]。"""
+    team = team_store.create_team(name, "default", main_sid)
+    assert team is not None
+    for agent_id, sid, display in members:
+        _session(sid, agent_id=agent_id, type="team-member", parent_session_id=main_sid)
+        assert team_store.add_member(team["id"], agent_id, sid, display_name=display) is not None
+    return str(team["id"])
+
+
+# --------------------------------------------------------------------------- #
+# P13-03 来源分类
+# --------------------------------------------------------------------------- #
+
+def test_resolve_classifies_real_sources_without_guessing():
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    _session("s-devo", agent_id="devo")
+    _session("s-sub", type="subagent", parent_session_id="s-devo")  # 子会话没记 agent
+    _session("s-orphan")  # 会话在、但没有智能体
+    _session("s-main")
+    _team("研发群", "s-main", [("reso", "s-member", "研究員一号")])
+
+    assert task_origin.resolve_from_session("s-devo") == {
+        "origin_kind": "agent", "origin_agent_id": "devo",
+        "origin_agent_name_snapshot": "开发助手",
+        "origin_team_id": None, "origin_team_name_snapshot": None, "origin_member_id": None,
+    }
+    # 子任务优先实际发起身份：沿 parent_session_id 一跳到父会话的智能体
+    sub = task_origin.resolve_from_session("s-sub")
+    assert sub["origin_kind"] == "agent" and sub["origin_agent_id"] == "devo"
+
+    member = task_origin.resolve_from_session("s-member")
+    assert member["origin_kind"] == "member"
+    assert member["origin_agent_id"] == "reso"
+    assert member["origin_agent_name_snapshot"] == "研究員一号"
+    assert member["origin_team_name_snapshot"] == "研发群"
+    assert member["origin_member_id"]
+
+    team_only = task_origin.resolve_from_session("s-main")
+    assert team_only["origin_kind"] == "team"
+    assert team_only["origin_agent_id"] is None  # 未指定成员 → 不借主会话 persona
+    assert team_only["origin_team_name_snapshot"] == "研发群"
+
+    assert task_origin.resolve_from_session(None)["origin_kind"] == "system"
+    # 会话已删 / 会话无智能体 → 未知；绝不落到默认人（dev 是目录里第一个角色）
+    assert task_origin.resolve_from_session("s-gone")["origin_kind"] == "unknown"
+    assert task_origin.resolve_from_session("s-orphan") == {
+        "origin_kind": "unknown", "origin_agent_id": None,
+        "origin_agent_name_snapshot": None, "origin_team_id": None,
+        "origin_team_name_snapshot": None, "origin_member_id": None,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# P13-01/04 创建点固化 + 改名后仍指向同 ID
+# --------------------------------------------------------------------------- #
+
+def _spawn(sid: str | None, cmd: str = "sleep 30") -> dict:
+    return get_registry().spawn(command=cmd, title=cmd, cwd=None, origin_session=sid, origin_turn=None)
+
+
+def test_spawn_stamps_origin_and_survives_rename(isolated_home: Path):
+    _agent("devo", "开发助手")
+    _session("s-devo", agent_id="devo")
+    rec = _spawn("s-devo")
+    assert rec["origin_kind"] == "agent" and rec["origin_agent_id"] == "devo"
+    assert rec["origin_agent_name_snapshot"] == "开发助手"
+    assert task_store.read_index()[rec["id"]]["origin_agent_id"] == "devo"
+
+    # 改名：快照是发起时的名字，显示侧按 ID 解析到最新名称
+    agent_registry.update_agent("devo", {"name": "开发助手二号"})
+    view = task_origin.OriginCatalog().view(rec)
+    assert rec["origin_agent_name_snapshot"] == "开发助手"
+    assert view["agent_id"] == "devo" and view["agent_name"] == "开发助手二号"
+    assert view["name_source"] == "live"
+
+    system = _spawn(None)
+    assert system["origin_kind"] == "system" and system["origin_agent_id"] is None
+    unknown = _spawn("s-gone")
+    assert unknown["origin_kind"] == "unknown"
+
+
+def test_external_and_shell_handoff_are_stamped():
+    _agent("reso", "研究员")
+    _session("s-reso", agent_id="reso")
+    reg = get_registry()
+    ext = reg.register_external({"origin_session": "s-reso", "title": "mcp"})
+    assert ext["origin_kind"] == "agent" and ext["origin_agent_id"] == "reso"
+    sys_ext = reg.register_external({"title": "sys"})
+    assert sys_ext["origin_kind"] == "system"
+
+    # shell 接管：transfer() 构造的 record 经 adopt_shell 固化（与 shell_handoff.transfer 同形）
+    import threading
+
+    rec = {"id": "t_sh01", "source": "shell_handoff", "title": "make", "command": "make",
+           "cwd": "/tmp", "pid": 99999999, "origin_session": "s-reso", "origin_turn": "turn1",
+           "tool_use_id": "c1", "notify": False, "status": "running", "mode": "run",
+           "started_at": _NOW, "created_at": _NOW, "ended_at": None, "exit_code": None,
+           "timeout_s": None, "detached": False}
+
+    async def scenario():
+        handed = reg.adopt_shell(dict(rec), threading.Event(), asyncio.ensure_future(asyncio.sleep(0.01)))
+        assert handed["origin_kind"] == "agent" and handed["origin_agent_id"] == "reso"
+        assert reg.get("t_sh01")["origin_agent_id"] == "reso"
+        assert task_store.read_index()["t_sh01"]["origin_agent_id"] == "reso"
+        reg.finish_shell_handoff("t_sh01", "stopped", None)
+
+    asyncio.run(scenario())
+
+
+# --------------------------------------------------------------------------- #
+# P13-03/04 历史兼容：批量补全 + 重启保留
+# --------------------------------------------------------------------------- #
+
+def _legacy_index() -> None:
+    idx = {
+        "t_old1": {"id": "t_old1", "status": "finished", "exit_code": 0, "started_at": _NOW - 50,
+                   "ended_at": _NOW - 40, "origin_session": "s-devo"},
+        "t_old2": {"id": "t_old2", "status": "finished", "exit_code": 0, "started_at": _NOW - 30,
+                   "ended_at": _NOW - 20, "origin_session": "s-deleted"},
+        "t_old3": {"id": "t_old3", "status": "finished", "exit_code": 0, "started_at": _NOW - 10,
+                   "ended_at": _NOW - 5},
+    }
+    task_store.write_index(idx)
+    for tid, rec in idx.items():
+        task_store.write_meta(tid, rec)
+
+
+def test_backfill_only_when_source_unique_then_persists(monkeypatch):
+    _agent("devo", "开发助手")
+    _session("s-devo", agent_id="devo")
+    _legacy_index()
+    reg = get_registry()
+    items = {r["id"]: r for r in reg.list()}
+    assert items["t_old1"]["origin_kind"] == "agent" and items["t_old1"]["origin_agent_id"] == "devo"
+    assert items["t_old2"]["origin_kind"] == "unknown"  # 来源会话已删：保留未知
+    assert items["t_old3"]["origin_kind"] == "system"  # 从来没有会话：纯系统
+    # 持久化：index 与 meta 都带上，重启不重算
+    idx = task_store.read_index()
+    assert idx["t_old1"]["origin_agent_id"] == "devo"
+    assert idx["t_old2"]["origin_kind"] == "unknown"
+    assert idx["t_old3"]["origin_kind"] == "system"
+
+    calls = []
+    monkeypatch.setattr(task_origin, "resolve_from_session",
+                        lambda *a, **k: calls.append(1) or task_origin.unknown_origin())
+    assert {r["id"]: r for r in reg.list()}["t_old1"]["origin_agent_id"] == "devo"
+    assert calls == []  # 已固化：不再解析
+
+
+def test_restart_keeps_origin_fields_on_claimed_records():
+    _agent("reso", "研究员")
+    _session("s-member", agent_id="reso", type="team-member")
+    team = team_store.create_team("研发群", "default", "s-main")
+    team_store.add_member(team["id"], "reso", "s-member", display_name="研究員一号")
+    rec = {**task_origin.resolve_from_session("s-member"), "id": "t_run", "status": "running",
+           "detached": False, "pid": 99999999, "started_at": _NOW - 10, "origin_session": "s-member"}
+    task_store.write_index({"t_run": rec})
+    task_store.write_meta("t_run", rec)
+
+    async def scenario():
+        reg = get_registry()
+        reg.start()
+        try:
+            listed = {r["id"]: r for r in reg.list()}
+            after = listed["t_run"]  # 非 detached 不认领：只在 index，经 list() 可见
+            assert after["status"] == "interrupted"
+            assert after["origin_kind"] == "member" and after["origin_agent_id"] == "reso"
+            assert after["origin_team_name_snapshot"] == "研发群"
+            assert reg.list()[0]["origin_agent_id"] == "reso"
+        finally:
+            await reg.stop_all()
+
+    asyncio.run(scenario())
+
+
+# --------------------------------------------------------------------------- #
+# P13-04 重名与失效
+# --------------------------------------------------------------------------- #
+
+def test_view_duplicate_names_short_id_and_missing_fallback():
+    _agent("z1", "研究员")
+    _agent("z2", "研究员")
+    catalog = task_origin.OriginCatalog()
+    base = {"origin_kind": "agent", "origin_agent_name_snapshot": "研究员"}
+    v1 = catalog.view({**base, "origin_agent_id": "z1"})
+    v2 = catalog.view({**base, "origin_agent_id": "z2"})
+    assert v1["name_duplicate"] and v2["name_duplicate"]
+    assert v1["short_id"] == "z1" and v2["short_id"] == "z2"
+    assert v1["agent_name"] == v2["agent_name"] == "研究员"
+
+    # 角色移除 → 回退快照 + missing；团队解散 → 回退团队名快照
+    team_store.create_team("研发群", "default", "s-main-x")
+    team = team_store.list_teams()[0]
+    agent_registry.delete_agent("z1")
+    member_rec = {"origin_kind": "member", "origin_agent_id": "z1", "origin_member_id": "ai_x",
+                  "origin_agent_name_snapshot": "研究員一号", "origin_team_id": team["id"],
+                  "origin_team_name_snapshot": "研发群"}
+    gone = task_origin.OriginCatalog().view(member_rec)
+    assert gone["agent_missing"] and gone["agent_name"] == "研究員一号"
+    assert gone["name_source"] == "snapshot" and gone["team_name"] == "研发群"
+    team_store.delete_team(team["id"])
+    catalog2 = task_origin.OriginCatalog()
+    gone2 = catalog2.view(member_rec)
+    assert gone2["team_missing"] and gone2["team_name"] == "研发群"
+
+    # 归档标记来自角色目录（归档后保留标签）
+    archived = SimpleNamespace(id="z2", name="研究员", to_dict=lambda: {"name": "研究员", "archived": True})
+    v = task_origin.view({**base, "origin_agent_id": "z2"}, {"z2": archived}, {}, None)
+    assert v["agent_archived"] is True
+
+    unknown = catalog.view({"id": "x"})
+    assert unknown["kind"] == "unknown" and unknown["agent_name"] is None
+    assert unknown["name_source"] == "none"
+
+
+def test_facets_and_filter_keys_count_globally():
+    catalog = task_origin.OriginCatalog()
+    recs = [
+        {"status": "running", "origin_kind": "agent", "origin_agent_id": "devo"},
+        {"status": "finished", "origin_kind": "agent", "origin_agent_id": "devo"},
+        {"status": "running", "origin_kind": "system"},
+        {"status": "running", "origin_kind": "team", "origin_team_id": "t_abc"},
+    ]
+    fs = {(f["filter"], f["filter_id"]): f for f in task_origin.facets(recs, catalog)}
+    assert fs[("agent", "devo")]["running"] == 1 and fs[("agent", "devo")]["total"] == 2
+    assert fs[("kind", "system")]["total"] == 1
+    assert fs[("team", "t_abc")]["total"] == 1
+    assert len(fs) == 3
+
+
+# --------------------------------------------------------------------------- #
+# P13-05 公共查看不扩大控制
+# --------------------------------------------------------------------------- #
+
+def test_visibility_does_not_widen_control():
+    _agent("devo", "开发助手")
+    _agent("reso", "研究员")
+    _session("s-devo", agent_id="devo")
+    _session("s-reso", agent_id="reso")
+    reg = get_registry()
+    rec = _spawn("s-devo")
+    tid = rec["id"]
+    # 另一会话（研究员）看得到任务，但控制门禁仍按 origin_session 拒绝
+    assert reg.try_get(tid)["origin_agent_id"] == "devo"
+    with pytest.raises(ValueError):
+        reg.check_session_control(tid, "s-reso")
+    with pytest.raises(ValueError):
+        reg.check_session_control(tid, None)
+    reg.check_session_control(tid, "s-devo")
+    # 标签视图不携带路径/命令/源会话标题等敏感来源
+    view = task_origin.OriginCatalog().view(reg.try_get(tid))
+    assert set(view) == {
+        "kind", "agent_id", "agent_name", "name_source", "agent_missing", "agent_archived",
+        "short_id", "name_duplicate", "member_id", "team_id", "team_name", "team_missing",
+    }
+    reg.stop(tid)
