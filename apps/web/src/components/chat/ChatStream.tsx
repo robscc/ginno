@@ -247,6 +247,27 @@ export function ChatStream({
   const [compactionState, setCompaction] = useState<SessionCompaction | null>(null);
   const compaction = compactionState?.sessionId === session?.id ? compactionState?.activity : undefined;
   const compacting = !!compaction;
+  // 压缩结束（自动压缩 / 手动 /compact 都会发 context.compacting done）后：
+  // 圆环与压缩建议卡此前要等下一轮 usage 帧或切会话才更新，压缩完还挂着
+  // 「接近压缩阈值」。这里立刻按持久用量重取上下文口径并让建议重拉一次。
+  const [contextReload, setContextReload] = useState(0);
+  const wasCompactingRef = useRef(false);
+  useEffect(() => {
+    const was = wasCompactingRef.current;
+    wasCompactingRef.current = compacting;
+    const sid = session?.id;
+    if (!was || compacting || !sid) return;
+    setContextReload((n) => n + 1);
+    void api
+      .getSessionUsage(sid)
+      .then((r) => {
+        const ctx = (r as { context?: ContextState | null } | null)?.context;
+        if (ctx) onContextChange?.(ctx);
+      })
+      .catch(() => {
+        /* 下一次 usage 帧会校正 */
+      });
+  }, [compacting, session?.id, onContextChange]);
   const [wsStatus, setWsStatus] = useState<"connecting" | "live" | "reconnecting" | "offline">("connecting");
   // Command/mention autocomplete: open menu (items + active index + trigger).
   const [menu, setMenu] = useState<{ items: MenuItem[]; active: number; trigger: Trigger } | null>(null);
@@ -438,6 +459,7 @@ export function ChatStream({
   const { suggestBusy, visibleSuggestions, dismissSuggestion, runSuggestionAction } =
     useSuggestions({
       g, session, running, target, attemptSend, showComposerHint, setModelOpen, reportDistill,
+      reloadKey: contextReload,
     });
 
   // A pending ask_user card parks the turn on an interrupt exactly like a

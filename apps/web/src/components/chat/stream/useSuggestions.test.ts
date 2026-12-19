@@ -95,3 +95,21 @@ describe("useSuggestions 接线：visibleSuggestions 走 filterVisibleSuggestion
     );
   });
 });
+
+describe("useSuggestions 接线：压缩完成后按 reloadKey 重拉建议", () => {
+  const CHAT = readFileSync(
+    fileURLToPath(new URL("../ChatStream.tsx", import.meta.url)),
+    "utf8",
+  );
+
+  it("hook 监听 reloadKey 重新拉取 /suggestions", () => {
+    expect(SRC).toContain("reloadKey?: number;");
+    expect(SRC).toContain("}, [reloadKey, suggestSid]);");
+  });
+
+  it("ChatStream 在压缩结束（compacting true→false）时重取上下文并递增 reloadKey", () => {
+    expect(CHAT).toContain("reloadKey: contextReload,");
+    expect(CHAT).toContain("api\n      .getSessionUsage(sid)");
+    expect(CHAT).toContain("setContextReload((n) => n + 1);");
+  });
+});

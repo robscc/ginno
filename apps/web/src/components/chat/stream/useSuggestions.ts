@@ -28,6 +28,7 @@ export function useSuggestions({
   showComposerHint,
   setModelOpen,
   reportDistill,
+  reloadKey = 0,
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
@@ -40,6 +41,8 @@ export function useSuggestions({
     r: { ok?: boolean; path?: string; detail?: { error?: string } },
     kind: "skill" | "kb",
   ) => void;
+  /** 父组件显式要求重拉（历史压缩完成后清掉/刷新 context.pressure 卡）。 */
+  reloadKey?: number;
 }) {
   const tc = useTranslations("chat");
   const router = useRouter();
@@ -120,6 +123,29 @@ export function useSuggestions({
       cancelled = true;
     };
   }, [running, suggestSid]);
+
+  // Suggestions, load 3/3: explicit refresh from the parent — history
+  // compaction finishing (auto turn-start compaction or manual /compact) must
+  // not leave the pre-compaction context.pressure card on screen until the
+  // next turn ends.
+  useEffect(() => {
+    if (!reloadKey || !suggestSid) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const r = await api.getSuggestions(suggestSid);
+        if (cancelled) return;
+        setSuggestions(
+          r.excluded === "automation" || !Array.isArray(r.suggestions) ? [] : r.suggestions,
+        );
+      } catch {
+        /* keep whatever is on screen */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey, suggestSid]);
 
   // ── V2 P2-1 suggestions: actions + dismissal ───────────────────────────
   /** Dismiss one card for THIS session only; the key includes the session id so
