@@ -408,3 +408,25 @@ def test_drain_observes_current_batch_after_full_history(monkeypatch, real: Env)
     _turn(real, SID, 1, '我喜欢乌龙茶不加糖')
     rows = _drain()
     assert len(rows) == 1 and rows[0]['skipped'] == ''
+
+
+def test_isolated_home_shutdown_cancels_memory_work_before_home_switch(tmp_path, monkeypatch):
+    from conftest import isolated_home
+
+    monkeypatch.setattr("conftest._redirect_native_host_dirs", lambda *args: None)
+    first = tmp_path / 'first'
+    second = tmp_path / 'second'
+    with monkeypatch.context() as patch:
+        fixture = isolated_home.__wrapped__(first, patch)
+        assert next(fixture) == first
+        assert p1_auto.queue_auto_turn(A, 'old-session', 'old-message')
+        timer = p1_auto._AUTO_TIMER
+        assert timer is not None
+        fixture.close()
+    monkeypatch.setenv('GINNO_HOME', str(second))
+    try:
+        assert timer.finished.is_set() and not p1_auto.auto_turn_pending(A)
+        p1_auto.drain_auto_turns()
+        assert not (second / 'agents').exists()
+    finally:
+        p1_auto._reset_schedule_state()
