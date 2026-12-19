@@ -66,7 +66,6 @@ AUTO_PASS_INTERVAL_S = 60.0        # 调度 tick 30s 一次；自动提炼每 60
 ENTRY_SWEEP_INTERVAL_S = 86400.0   # 条目保管每天最多一轮
 MAX_ARCHIVE_RUNS_PER_PASS = 3      # 每轮每 agent 最多对 3 个归档会话调模型（资源上限）
 MAX_IDLE_SAMPLES = 200             # 空闲提炼一次最多带最近 200 条池样本
-PROOF_POLICY_OFF = "off"        # 采集时策略已是 off / 全局关 → 样本不可用于任何自动路径
 ARCHIVE_MIN_SHORT_FACT_CHARS = 8  # 短会话「明确可提炼事实」判定的最短用户文本
 # 短会话（系统自动归档本就 ≤2 条消息）里，用户**明确要求记住 / 纠正偏好**的说法。只是保守的
 # 「值得花一次模型调用」闸门：真正的识别仍由 propose_facts 完成，结果一律进待审。
@@ -316,7 +315,7 @@ def idle_state(agent_id: str, *, now: float | None = None) -> dict:
         return _blocked("disabled")
     if not enabled:
         return _blocked("disabled")
-    if policy["capture_mode"] == CAPTURE_MODE_OFF or not policy["auto_distill_pool"]:
+    if not _auto_allowed(policy):
         state["auto_off"] = True
         return _blocked("disabled")
     rows = _own_sessions(agent_id, include_archived=True)
@@ -334,7 +333,7 @@ def idle_state(agent_id: str, *, now: float | None = None) -> dict:
         return _blocked("running")
     if now < due_at:
         return _blocked("not_due")
-    if len(read_pool(agent_id)) < MIN_AUTO_SAMPLES:
+    if len(_pool_turns(agent_id, read_pool(agent_id))) < MIN_AUTO_SAMPLES:
         return _blocked("pool_too_small")
     if _distill_running(agent_id):
         return _blocked("distill_in_progress")
@@ -366,7 +365,7 @@ def _proven_pair(sample: dict) -> dict | None:
     umid = sample.get("user_message_id")
     if not isinstance(proof, dict) or not umid:
         return None
-    if not proof.get("global") or str(proof.get("policy") or PROOF_POLICY_OFF) == PROOF_POLICY_OFF:
+    if not proof.get("global") or proof.get("policy") not in {"auto", "auto-save"}:
         return None
     if str(proof.get("mode") or "") != MODE_NATIVE:
         return None
@@ -383,45 +382,22 @@ def _proven_pair(sample: dict) -> dict | None:
     }
 
 
-def _sample_usable(sample: dict) -> bool:
-    """带 了证明但证明不成立（采集时其实不允许）的样本一律不进自动提炼；完全没有证明的旧样本
-    只以「无配对」的形式参与（与升级前行为一致）。"""
-    proof = sample.get("capture_proof")
-    if not isinstance(proof, dict) or not proof:
-        return True
-    return bool(proof.get("global")) and str(proof.get("policy") or "") != PROOF_POLICY_OFF \
-        and str(proof.get("mode") or "") == MODE_NATIVE
-
-
-def _orphan_turn(sample: dict, at: float) -> dict:
-    return {
-        "turn_id": f"pool:{sample.get('id') or int(at)}", "user_message_id": None, "user_text": "",
-        "assistant_text": sanitize_for_memory(str(sample.get("content") or "")), "at": at,
-        "session_id": str(sample.get("session_id") or ""),
-        "pool_ids": [str(sample.get("id") or "")],
-    }
-
-
 def _pool_turns(agent_id: str, samples: list[dict]) -> list[dict]:
-    """把私有池样本折成 propose_facts 的回合：**只按样本自带的证据配对**（``_proven_pair``）。
-
-    * 有可信证据 → 带成对的用户消息（``user_message_id`` / ``turn_id`` = 历史投影里的用户行 id）；
-    * 没有证据（升级前的旧样本、非回合入口写入）→ 只带助手文本，不猜用户消息。
-
-    不读任何会话 checkpoint：相同回复对应不同用户消息、新旧模式切换都不会配错。"""
-    samples = sorted(samples, key=lambda s: float(s.get("timestamp") or 0))
-    if len(samples) > MAX_IDLE_SAMPLES:
-        samples = samples[-MAX_IDLE_SAMPLES:]
+    """Only pair proven samples from sessions that still allow native capture."""
     turns: list[dict] = []
-    for sample in samples:
+    allowed: dict[str, bool] = {}
+    for sample in sorted(samples, key=lambda s: float(s.get("timestamp") or 0), reverse=True):
         sid = str(sample.get("session_id") or "")
-        if not _sample_usable(sample):
-            continue
         pair = _proven_pair(sample)
-        if pair is not None:
+        if not sid or pair is None:
+            continue
+        if sid not in allowed:
+            allowed[sid] = _own_personal_native(sid, agent_id)
+        if allowed[sid]:
             turns.append({**pair, "session_id": sid, "pool_ids": [str(sample.get("id") or "")]})
-        else:
-            turns.append(_orphan_turn(sample, float(sample.get("timestamp") or 0)))
+            if len(turns) >= MAX_IDLE_SAMPLES:
+                break
+    turns.reverse()
     return turns
 
 
@@ -500,7 +476,7 @@ async def _idle_distill_inner(agent_id: str, *, now: float | None = None, emit: 
     if len(samples) < MIN_AUTO_SAMPLES:
         return None
     turns = _pool_turns(agent_id, samples)
-    if not turns:
+    if len(turns) < MIN_AUTO_SAMPLES:
         return None
     kinds = [str(k) for k in ((_config(agent_id) or {}).get("auto_kinds") or []) if k] or None
     result = await _propose(agent_id, trigger=TRIGGER_IDLE, turns=turns, key=_attempt_key(base), kinds=kinds)
@@ -568,7 +544,8 @@ def _own_personal_native(session_id: str, agent_id: str) -> bool:
 
 
 def _auto_allowed(policy: dict) -> bool:
-    return policy["capture_mode"] != CAPTURE_MODE_OFF and bool(policy["auto_distill_pool"])
+    return (policy["capture_mode"] != CAPTURE_MODE_OFF and bool(policy["auto_distill_pool"])
+            and policy["policy"].get("capture") in {"auto", "auto-save"})
 
 
 async def maybe_archive_distill_async(agent_id: str) -> list[dict]:

@@ -48,7 +48,7 @@
     `GET /api/agents/{id}/memories` 管理页仍列出这些条目并带真实 `kind/state/reason`（归档可恢复），不显示成默认生效。
 13. **自动路径只认采集证据**（集成修订）：finalize 采集时把可信的用户行 id、用户原文与采集许可证明写进私有池样本
     （`user_message_id / user_text / capture_proof`）和会话级 `p1/capture-evidence.json`。空闲提炼**只按证据配对**（不比时间窗、不比文本），
-    证明不成立的样本不进模型；归档提炼只处理「开启之后新归档、原生模式、有证据」的会话，且只提炼到最后一条被证明允许采集的消息。
+    证明不成立的样本不进模型；归档提炼只处理「开启之后新归档、原生模式、有证据」的会话，且逐条核对采集证明，仅提炼明确允许的消息。
     缺证据 = 不配对 / 不提炼，没有例外。
 
 ## 1. 既有机制核实（基线 commit `65a3a1e1` 实读，供各组对照，勿重复造）
@@ -244,7 +244,7 @@ def maybe_archive_distill(agent_id: str) -> list[dict]:
     """会话归档触发（不是条目到期）。三道闸（集成修订）都过才读 checkpoint、调模型：
     ① 策略闸：有效采集模式不是 off、全局自动提炼开；② 开关闸：p1_config.archive_distill 显式打开（默认关），
     且会话在开启**之后**归档——关→开那一刻由 set_p1_config 调 snapshot_archive_baseline 给已归档会话打 "pre-enable"，
-    不倒扫历史；③ 证据闸：会话有 p1/capture-evidence.json，且只提炼到最后一条被证明允许采集的用户消息（proven_turns）。
+    不倒扫历史；③ 证据闸：会话有 p1/capture-evidence.json，且逐条核对采集证明，仅提炼明确允许的用户消息（proven_turns）。
     回合数 ≥ MIN_AUTO_SAMPLES，或短会话含明确事实（_has_explicit_fact）→ propose_facts(trigger="archive",
     idempotency_key=f"archive:{session_id}")，成功后写标记 .memory/p1/archived-done.json {session_id: run_id|None|"pre-enable"}；
     hindsight / off 会话打 None（mode_not_native），无证据打 None 且不读 checkpoint。被取消归档的会话自然不在扫描范围。
@@ -490,6 +490,6 @@ test_hindsight_modes.py test_session_scope.py test_event_contract.py test_startu
 4. **`archive_after_days` 默认 0**：自动归档条目会让「为什么没生效」更难解释，P1 默认关，由用户显式开。
 5. **池样本的来源证据**（集成修订，取代原「没有 message_id」）：finalize 调 `capture_turn(..., user_message_id=ctx.ui_turn_id,
    user_text=ctx.turn_text)` 时，样本带 `user_message_id / user_text / capture_proof`，并写会话级 `p1/capture-evidence.json`；
-   自动提炼只按它配对（红线 13）。升级前的旧样本没有证据：仍可参与提炼，但**不配对**。原始说明：
+   自动提炼只按它配对（红线 13）。升级前的旧样本没有证据：空闲任务跳过并保留样本。原始说明：
    从池提炼的提案 `sources[].message_id = null`，回源退化为按 `turn_id` 定位（§6）。给 `append_to_pool` 补 `turn_id/message_id` 属于范围外改动，由 api/core 组另提，不强制。
 6. **`turn_not_found` 与 `session_not_found` 的边界**：会话存在但不是本人的 → `session_not_found`（404），不返回 `not_personal_session`；只有**已通过本人身份核验**的团队会话才返回 `not_personal_session`（403）。实践中 own_sessions 不列团队会话，所以后者主要防直调。

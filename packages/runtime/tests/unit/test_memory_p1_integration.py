@@ -294,6 +294,7 @@ def test_archive_trigger_full_policy(live, monkeypatch) -> None:
     assert reads == []
     # 有证据（停在第 2 条用户消息）：只提炼前 2 个回合——第 3 个回合没有采集证明，不重放
     _session("s_ev", msgs=_messages(*TEXTS), archived=True, updated=300.0)
+    note_capture_evidence(A, "s_ev", "u1")
     note_capture_evidence(A, "s_ev", "u2")
     live.facts = [_candidate("用户要求项目统一使用 pnpm", kind="constraint", turn_id="u2")]
     out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
@@ -405,6 +406,7 @@ def test_idle_pairs_by_evidence_and_respects_native_draft(live, monkeypatch) -> 
     p2 = _seeded_sample("s_pool", "u2", TEXTS[1][0], TEXTS[1][1], at=1002.0)
     orphan = pool.append_to_pool("s_pool", A, "升级前的旧样本，没有采集证据", target="agent") and \
         next(e["id"] for e in pool.read_pool(A) if e["id"] not in {p1, p2})
+    _seeded_sample("s_pool", "u3", TEXTS[2][0], TEXTS[2][1], at=1003.0)
     live.facts = [_candidate("用户希望始终用中文回答", turn_id="u1")]
     reads: list[str] = []
     real_get = FileCheckpointer.get_tuple
@@ -415,8 +417,8 @@ def test_idle_pairs_by_evidence_and_respects_native_draft(live, monkeypatch) -> 
     by_id = {t["pool_ids"][0]: t for t in live.calls[0]["turns"]}
     assert by_id[p1]["turn_id"] == "u1" and by_id[p1]["user_text"] == TEXTS[0][0]
     assert "turn_id" in by_id[p1]
-    assert by_id[p2]["turn_id"] == "u2" and by_id[orphan]["user_message_id"] is None
-    assert {e["id"] for e in pool.read_pool(A)} == set()                          # 真实完成的运行结算清池
+    assert by_id[p2]["turn_id"] == "u2" and orphan not in by_id
+    assert {e["id"] for e in pool.read_pool(A)} == {orphan}  # 未授权样本不消费
     assert p1_core.list_proposals(A, status="pending")[0].trigger == "idle"
     # 第二批：原生阈值提炼已产出待审草稿 → 空闲提炼不动
     for n, (u, a) in enumerate(TEXTS):
@@ -457,7 +459,7 @@ def test_capture_turn_records_evidence_and_proven_turns(live) -> None:
     assert capture_turn(scope, "s_main", "没有文本的回合", user_message_id="u10", user_text=[{"type": "image_url", "image_url": {"url": "x"}}]) is True
     assert pool.read_pool(A)[-1]["user_text"] == ""                                   # 无文本：证据只留 id
     turns = [{"user_message_id": "u1"}, {"user_message_id": "u2"}, {"user_message_id": "u3"}]
-    assert proven_turns({"user_message_id": "u2"}, turns) == turns[:2]
+    assert proven_turns({"user_message_id": "u2"}, turns) == turns[1:2]
     assert proven_turns({}, turns) == [] and proven_turns({"user_message_id": "zz"}, turns) == []
 
 
@@ -496,3 +498,21 @@ def test_policy_three_modes_snapshot(live) -> None:
 def test_no_real_user_data_touched(isolated_home) -> None:
     """全部读写都落在隔离 HOME，不在用户真实数据目录下。"""
     assert str(paths.home()).startswith(str(isolated_home)) and paths.home() != Path.home()
+
+
+def test_archive_requires_individual_turn_evidence(live):
+    turns = [{"user_message_id": f"u{n}"} for n in range(5)]
+    for uid in ("u1", "u3", "u3"):
+        note_capture_evidence(A, "s_main", uid)
+    proof = read_capture_evidence(A, "s_main")
+    assert proven_turns(proof, turns) == [turns[1], turns[3]]
+    assert proven_turns({"user_message_id": "u3"}, turns) == [turns[3]]
+
+
+def test_explicit_only_disables_automation(live):
+    agents_reg.update_agent(A, {"memory_policy": {"capture": "review", "write_target": "review"}})
+    policy = p1_auto.effective_policy(A)
+    assert policy["capture_mode"] == "review"
+    p1_core.set_p1_config(A, {"idle_distill": True})
+    assert not p1_auto._auto_allowed(policy)
+    assert p1_auto.idle_state(A).get("auto_off") is True

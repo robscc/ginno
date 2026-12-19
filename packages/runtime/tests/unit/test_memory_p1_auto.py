@@ -250,7 +250,7 @@ def _idle_ready(env: Env, *, minutes: int = 30) -> float:
     env.core.config.update({"idle_distill": True, "idle_minutes": minutes})
     env.session("s-idle", updated=T0)
     for n in range(3):
-        env.sample("s-idle", f"answer number {n} from the assistant", at=T0 + 10 + n)
+        env.sample("s-idle", f"answer number {n} from the assistant", at=T0 + 10 + n, user_id=f"a{n}", proof=GOOD_PROOF)
     return T0 + minutes * MIN
 
 
@@ -274,12 +274,12 @@ def test_idle_state_blocked_priority(env: Env, monkeypatch) -> None:
     # 5 到点但池太小
     st = p1_auto.idle_state(A, now=T0 + 30 * MIN)
     assert st["blocked"] == "pool_too_small"
-    env.sample("s-run", "a captured assistant answer text", at=T0)
+    env.sample("s-run", "a captured assistant answer text", at=T0, user_id="first", proof=GOOD_PROOF)
     st = p1_auto.idle_state(A, now=T0 + 30 * MIN)
     assert st["blocked"] == "pool_too_small" and st["due"] is False
     # 6 distill_in_progress
     for n in range(2):
-        env.sample("s-run", f"another assistant answer {n} long enough", at=T0)
+        env.sample("s-run", f"another assistant answer {n} long enough", at=T0, user_id=f"q{n}", proof=GOOD_PROOF)
     env.core.running = True
     assert p1_auto.idle_state(A, now=T0 + 30 * MIN)["blocked"] == "distill_in_progress"
     # 7 due
@@ -318,6 +318,7 @@ def test_idle_distill_pairs_only_by_capture_evidence_then_settles_pool(env: Env)
     """配对只认样本自带的证据（采集时写入的用户行 id + 采集许可证明）：不读 checkpoint、不比时间、不比文本。"""
     now = _idle_ready(env)
     env.history.turn_calls.clear()
+    env.session("s-pair")
     paired_1 = env.sample("s-pair", "好的，之后我都用中文回答你的问题", at=T0 + 90,
                           user_id="s-pair-u1", user_text="请以后都用中文回复", proof=dict(GOOD_PROOF))
     paired_2 = env.sample("s-pair", "统一放在 tests/unit 目录下面", at=T0 + 150,
@@ -334,26 +335,23 @@ def test_idle_distill_pairs_only_by_capture_evidence_then_settles_pool(env: Env)
     assert len(pool.read_pool(A)) == 10
 
     result = asyncio.run(p1_auto.maybe_idle_distill(A, now=now))
-    assert result["ok"] is True and result["reused"] is False and result["samples"] == 7
+    assert result["ok"] is True and result["reused"] is False and result["samples"] == 5
     assert len(env.core.calls) == 1 and env.history.turn_calls == []      # 空闲提炼不读任何 checkpoint
     call = env.core.calls[0]
     assert call["trigger"] == "idle" and call["key"] == f"idle:{A}:{int(T0 + 30 * MIN)}"
     assert call["kinds"] == list(DEFAULT_P1_CONFIG["auto_kinds"])
     by_id = {t["pool_ids"][0]: t for t in call["turns"]}
-    assert set(by_id) == {paired_1, paired_2, legacy, orphan} | idle_orphans   # 证明不成立的样本不进模型
+    assert set(by_id) == {paired_1, paired_2} | (idle_orphans - {orphan})   # 证明不成立的样本不进模型
     assert by_id[paired_1] == {
         "turn_id": "s-pair-u1", "user_message_id": "s-pair-u1", "user_text": "请以后都用中文回复",
         "assistant_text": "好的，之后我都用中文回答你的问题", "at": T0 + 90, "session_id": "s-pair",
         "pool_ids": [paired_1],
     }
     assert by_id[paired_2]["user_text"] == "测试脚本放哪" and by_id[paired_2]["turn_id"] == "s-pair-u2"
-    assert by_id[legacy]["turn_id"] == f"pool:{legacy}" and by_id[legacy]["user_text"] == ""
-    assert by_id[legacy]["user_message_id"] is None                       # 没有证据 → 不配对，哪怕文本完全相同
-    assert by_id[orphan]["turn_id"] == f"pool:{orphan}" and by_id[orphan]["user_message_id"] is None
-    # 真实完成的运行结算：带去的样本出池；证明不成立的 3 条原样保留（不重放、也不静默丢弃）
+    assert legacy not in by_id and orphan not in by_id
     assert len(env.events) == 1
     left = {e["id"] for e in pool.read_pool(A)}
-    assert left == {off, hind, glob}
+    assert left == {off, hind, glob, legacy, orphan}
     assert env.events == [{"agent_id": A, "draft": True, "action": "propose", "proposal_id": "p1", "session_id": None}]
     # 重复触发：可用样本已空 → pool_too_small，零模型调用
     assert asyncio.run(p1_auto.maybe_idle_distill(A, now=now + MIN)) is None
@@ -381,9 +379,7 @@ def test_idle_pairing_same_reply_different_user_messages_and_mode_switches(env: 
     assert p1_auto._proven_pair({**base, "user_message_id": "u", "user_text": "q",
                                  "capture_proof": {**GOOD_PROOF, "mode": "hindsight"}}) is None
     assert p1_auto._proven_pair({**base, "user_message_id": "u", "user_text": "q",
-                                 "capture_proof": {**GOOD_PROOF, "policy": "review"}}) is not None  # 先审期采集的证据仍可信
-    assert p1_auto._sample_usable({**base, "capture_proof": {**GOOD_PROOF, "policy": "off"}}) is False
-    assert p1_auto._sample_usable(base) is True
+                                 "capture_proof": {**GOOD_PROOF, "policy": "review"}}) is None  # review 只允许显式操作
 
 
 def test_idle_skips_while_native_draft_pending_and_keeps_pool(env: Env, monkeypatch) -> None:
@@ -518,7 +514,9 @@ def _archived(env: Env, sid: str, *, turns: int = 3, memory_mode: str = "native"
     if evidence and evidence != "none" and agent_id == A:
         from ginno_runtime.memory.capture import note_capture_evidence
 
-        note_capture_evidence(A, sid, evidence)
+        ids = [row["user_message_id"] for row in rows]
+        for uid in ids[:ids.index(evidence) + 1] if evidence in ids else [evidence]:
+            note_capture_evidence(A, sid, uid)
 
 
 def test_archive_is_off_by_default_and_never_backfills_history(env: Env) -> None:
@@ -801,7 +799,8 @@ async def test_auto_pass_runs_archive_idle_entries_per_agent(env: Env, monkeypat
     from ginno_runtime.memory.capture import note_capture_evidence
 
     # o-1：启用之后新归档、原生模式、带采集证据（停在第 3 条用户消息）的会话
-    note_capture_evidence(OTHER, "o-1", "o-1-u3")
+    for row in env.history.turns["o-1"]:
+        note_capture_evidence(OTHER, "o-1", row["user_message_id"])
 
     out = await p1_auto.auto_pass(now=now)
     assert out["ok"] is True and out["errors"] == []

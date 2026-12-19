@@ -65,6 +65,8 @@ def capture_turn(scope: MemoryScope, session_id: str, text: str, *, cited: bool 
         global_capture = bool(load_knowledge_config().capture)
     except Exception:  # noqa: BLE001 — 配置读不出 = 无法证明被允许，不写证据
         global_capture = False
+    if user_message_id and (not global_capture or not scope.passive_capture):
+        return False
     proof = {"policy": str(scope.policy.get("capture") or ""), "global": global_capture,
              "mode": scope.mode, "at": time.time()}
     written = append_to_pool(
@@ -97,10 +99,10 @@ def _plain_user_text(value: object) -> str | None:
 def note_capture_evidence(agent_id: str | None, session_id: str, user_message_id: str) -> dict:
     """Record "passive capture was **allowed** when this user message was answered".
 
-    ``agents/<id>/.memory/p1/capture-evidence.json`` = ``{session_id: {"user_message_id", "count", "at"}}``.
-    The archive trigger only distils turns **up to and including** the last proven message id of a
-    session, so messages answered while capture was off / hindsight / not permitted are never
-    replayed later. Small per-session metadata; no checkpoint access."""
+    Store only exact IDs within the bounded history window.
+    """
+    from .p1_contract import MAX_HISTORY_TURNS_PER_SESSION
+
     if not agent_id or not session_id or not user_message_id:
         return {}
     from .store import _lock, agent_store
@@ -115,8 +117,12 @@ def note_capture_evidence(agent_id: str | None, session_id: str, user_message_id
         if not isinstance(data, dict):
             data = {}
         row = data.get(session_id) if isinstance(data.get(session_id), dict) else {}
-        data[session_id] = {"user_message_id": str(user_message_id), "count": int(row.get("count") or 0) + 1,
-                            "at": time.time()}
+        ids = _proven_ids(row)
+        if user_message_id not in ids:
+            ids.append(user_message_id)
+        ids = ids[-MAX_HISTORY_TURNS_PER_SESSION:]
+        data[session_id] = {"user_message_id": user_message_id, "user_message_ids": ids,
+                            "count": len(ids), "at": time.time()}
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -137,14 +143,15 @@ def read_capture_evidence(agent_id: str, session_id: str) -> dict:
         return {}
 
 
+def _proven_ids(evidence: dict) -> list[str]:
+    ids = evidence.get("user_message_ids", [evidence.get("user_message_id")])
+    return [uid for uid in ids if isinstance(uid, str) and uid] if isinstance(ids, list) else []
+
+
 def proven_turns(evidence: dict, turns: list[dict]) -> list[dict]:
-    """Turns a capture-evidence row still vouches for: everything up to and including the turn
-    whose ``user_message_id`` matches. Later turns were answered without proof → excluded."""
-    last = str(evidence.get("user_message_id") or "")
-    for i, turn in enumerate(turns):
-        if str(turn.get("user_message_id") or "") == last:
-            return turns[: i + 1]
-    return []
+    # A later opt-in never authorizes earlier turns or gaps in collection.
+    allowed = set(_proven_ids(evidence))
+    return [turn for turn in turns if turn.get("user_message_id") in allowed]
 
 
 def maybe_auto_distill_private(scope: MemoryScope, cfg, *, threshold: int | None = None) -> bool:
