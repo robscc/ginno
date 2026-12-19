@@ -1237,6 +1237,7 @@ export function ChatStream({
             onWindowEndChange={onWindowEndChange}
             hasOlderHistory={hasOlderHistory}
             loadHistory={loadHistory}
+            sendSessionText={(sid, text) => attemptSend(sid, { text, images: [], files: [], mentions: [], agentId: null })}
             delegationActions={delegatedClient && delegated ? {
               mandates: delegated.surface.state.mandates,
               guide: (selection) => setGuidance({ client: delegatedClient, selection }),

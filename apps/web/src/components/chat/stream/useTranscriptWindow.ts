@@ -318,7 +318,12 @@ export function useTranscriptWindow({
       pendingMessage.current = request;
       void loadHistory(sessionId, id, { signal: controller.signal }).then((host) => {
         if (pendingMessage.current !== request) return;
-        if (!host) { pendingMessage.current = null; return; }
+        if (!host) {
+          // 回源目标不在历史里（已压缩/已删）：按契约 §6 回落到最新，而不是停在原地
+          pendingMessage.current = null;
+          window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: sessionId }));
+          return;
+        }
         request.id = host.id;
         request.block = host.block;
         request.until = Date.now() + 3000;

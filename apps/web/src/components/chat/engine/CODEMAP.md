@@ -64,7 +64,7 @@
 | version.propose | workflow 版本提案弹层数据源 | proposeRef[sid] |
 | todos.changed | 刷 TODO 面板 | ctx.g.reloadTodos |
 | skills.changed | 刷 slash 菜单技能表 | ctx.g.reloadSkills |
-| memory.changed | 刷 Memory 角标 | ctx.g.reloadMemoryBadge |
+| memory.changed | 刷 Memory 角标 + 转发 `ginno:memory-changed`（记忆 P1：面板刷新、聊天内联「已记住」） | ctx.g.reloadMemoryBadge |
 | agents.changed | 刷 picker/mention 列表 | ctx.g.reloadAgents |
 | providers.changed | 设置保存后刷新服务商与模型档位列表 | ctx.g.reloadProviders |
 | session.model_changed | 模型热切回流：patch 会话条目 + 轻提示 toast（不进收件箱） | applySessionPatch(provider/model/thinking_effort)；pushNotice(model) |
