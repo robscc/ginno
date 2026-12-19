@@ -29,6 +29,7 @@ import * as api from "@/lib/runtime";
 import { isDesktop } from "@/lib/desktop";
 import { pushNotice } from "@/lib/notice";
 import { ConfirmModal, hasOpenConfirmModal } from "@/components/ConfirmModal";
+import { PANEL_PAD_X, PanelHeader } from "./PanelHeader";
 import { FILE_MISSING_EVENT } from "@/components/chat/FileViewer";
 import type { Artifact, ArtifactMeta } from "@/lib/types";
 import { filterByText } from "@/lib/sessionTextFilter";
@@ -994,13 +995,36 @@ export function ArtifactsPanel() {
         onMouseEnter={(e) => scheduleOpen(a, e.currentTarget)}
         onMouseLeave={scheduleClose}
         title={clickable ? t("clickPreview") : t("hoverMeta")}
-        className={`group flex items-center gap-2 rounded-lg px-2 py-2 text-sm transition-colors ${
+        data-clickable={clickable ? "true" : "false"}
+        className={`group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 transition-colors ${
           flashing.has(a.id) ? "bg-violet/15 ring-1 ring-violet/40" : "hover:bg-card/50"
         } ${clickable ? "cursor-pointer" : ""} ${failed ? "opacity-60" : ""}`}
       >
         <Ic className="h-4 w-4 shrink-0 text-violet" />
-        <span className="truncate text-txt">{a.name}</span>
-        {a.ref && <span className="truncate text-xs text-faint">{a.ref}</span>}
+        {/* 文件名 = 独立的键盘可点预览入口（原生 button，Tab/Enter 直达预览）；
+            行容器的 onClick 只服务鼠标/触屏整行点击。 */}
+        {clickable ? (
+          <button
+            type="button"
+            title={t("clickPreview")}
+            aria-label={t("previewName", { name: a.name })}
+            data-testid="artifact-preview"
+            onClick={(e) => {
+              e.stopPropagation();
+              clearTimers();
+              setInspectorPinned(false);
+              setInspectorEditing(false);
+              setHover(null);
+              void openArtifact(a);
+            }}
+            className="min-h-[var(--ui-action-h,28px)] min-w-0 truncate rounded text-left text-txt hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
+          >
+            {a.name}
+          </button>
+        ) : (
+          <span className="min-w-0 truncate text-txt">{a.name}</span>
+        )}
+        {a.ref && <span className="min-w-0 truncate text-xs text-faint" title={a.ref}>{a.ref}</span>}
         {a.origin === "remote" && (
           <span className="shrink-0 rounded-full bg-violet/10 px-1.5 py-0.5 text-[10px] text-violet">
             {t("remoteBadge")}
@@ -1021,7 +1045,7 @@ export function ArtifactsPanel() {
                 setInspectorPinned(true);
                 showInspector(a, e.currentTarget.closest<HTMLElement>("[data-artifact-row]") ?? e.currentTarget);
               }}
-              className="rounded-md p-1 text-muted hover:bg-card2 hover:text-txt opacity-0 focus:opacity-100 group-hover:opacity-100">
+              className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100">
               <Info className="h-3.5 w-3.5" />
             </button>
           )}
@@ -1030,9 +1054,9 @@ export function ArtifactsPanel() {
               onClick={(e) => void runFileAction(e, a, "openExternal")}
               disabled={busyId !== null}
               title={t("openExternal")}
-              className={`rounded-md p-1 text-muted hover:bg-card2 hover:text-txt ${
-                busyId === a.id ? "visible" : "invisible group-hover:visible"
-              }`}
+              aria-label={t("openExternal")}
+              data-testid="artifact-open-external"
+              className={`flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 ${busyId === a.id ? "opacity-100" : ""}`}
             >
               {busyId === a.id ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1047,7 +1071,8 @@ export function ArtifactsPanel() {
               disabled={busyId !== null}
               title={t("reveal")}
               aria-label={t("reveal")}
-              className="rounded-md p-1 text-muted hover:bg-card2 hover:text-txt invisible group-hover:visible"
+              data-testid="artifact-reveal"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
             >
               <FolderOpen className="h-3.5 w-3.5" />
             </button>
@@ -1057,11 +1082,9 @@ export function ArtifactsPanel() {
               onClick={(e) => void runFileAction(e, a, "download")}
               disabled={busyId !== null}
               title={t("download")}
-              className={`rounded-md p-1 text-muted hover:bg-card2 hover:text-txt ${
-                doneId === a.id
-                  ? "visible"
-                  : "invisible group-hover:visible"
-              }`}
+              aria-label={t("download")}
+              data-testid="artifact-download"
+              className={`flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 ${doneId === a.id ? "opacity-100" : ""}`}
             >
               {doneId === a.id ? (
                 <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -1081,7 +1104,8 @@ export function ArtifactsPanel() {
             }}
             aria-label={t("deleteAria", { name: a.name })}
             title={t("removeHint")}
-            className="rounded-md p-1 text-muted hover:bg-card2 hover:text-red invisible group-hover:visible"
+            data-testid="artifact-delete"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:text-red"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -1110,15 +1134,14 @@ export function ArtifactsPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center px-4 pb-2 pt-4">
-        <Boxes className="mr-2 h-4 w-4 text-muted" />
-        <span className="text-sm font-semibold text-txt">{t("title")}</span>
-        <span className="ml-2 rounded-full bg-card2 px-2 py-0.5 text-[11px] text-muted">
-          {g.ready ? visibleItems.length : "–"}
-        </span>
-      </div>
+      <PanelHeader
+        icon={<Boxes className="h-4 w-4 shrink-0 text-muted" />}
+        title={t("title")}
+        count={g.ready ? visibleItems.length : undefined}
+        countLabel={t("itemsCount", { n: visibleItems.length })}
+      />
       {/* P3-1 视图切换：当前会话 / 全部（选择写入 localStorage） */}
-      <div className="px-4 pb-2">
+      <div className={`pb-2 ${PANEL_PAD_X}`}>
         <div
           role="group"
           aria-label={t("scope.label")}
@@ -1175,7 +1198,7 @@ export function ArtifactsPanel() {
         </div>
       </div>
       <div
-        className="flex-1 space-y-1 overflow-y-auto px-3"
+        className={`flex-1 space-y-0.5 overflow-y-auto py-1 ${PANEL_PAD_X}`}
         onScroll={() => {
           clearTimers();
           if (!inspectorEditing) setHover(null);

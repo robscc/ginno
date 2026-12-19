@@ -15,6 +15,7 @@ import {
   retryWorkflowRun,
   retryWorkflowRunFromCheckpoint,
 } from "@/lib/runtime";
+import { PANEL_HEAD_MIN, PANEL_PAD_X, UI_FONT } from "./PanelHeader";
 
 const TERMINAL = new Set(["done", "failed", "cancelled", "interrupted"]);
 
@@ -66,9 +67,9 @@ export function WorkflowPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center px-4 pb-2 pt-4">
+      <div className={`flex items-center pb-2 pt-1 ${PANEL_PAD_X}`} style={{ minHeight: PANEL_HEAD_MIN }}>
         <Workflow className="mr-2 h-4 w-4 text-muted" />
-        <span className="text-sm font-semibold text-txt">{t("title")}</span>
+        <span className="font-semibold text-txt" style={{ fontSize: UI_FONT }}>{t("title")}</span>
         <span className="ml-2 rounded-full bg-card2 px-2 py-0.5 text-[11px] text-muted">{runs.length}</span>
         {active && (
           <span className="ml-auto flex items-center gap-1.5 text-[11px] text-blue">
@@ -114,7 +115,7 @@ export function WorkflowPanel() {
           </div>
         )}
       </div>
-      <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto px-3">
+      <div ref={listRef} className={`flex-1 space-y-3 overflow-y-auto ${PANEL_PAD_X}`}>
         {runs.length === 0 && (
           <div className="px-1 py-6 text-center text-xs text-faint">{t("empty")}</div>
         )}
@@ -150,7 +151,7 @@ export function WorkflowPanel() {
         ))}
       </div>
       {g.workflows.length > 0 && (
-        <div className="border-t border-line px-4 py-2 text-[11px] text-faint">
+        <div className={`border-t border-line py-2 text-[11px] text-faint ${PANEL_PAD_X}`}>
           {t("definitions", {
             n: g.workflows.length,
             names: g.workflows.map((w) => w.name).join(", "),

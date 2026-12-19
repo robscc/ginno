@@ -20,6 +20,7 @@ import {
 import { useGinno } from "@/lib/store";
 import { useLocale } from "next-intl";
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { PANEL_PAD_X, PanelHeader } from "./PanelHeader";
 import { emptyTasksOverview } from "@/lib/api/tasksOverview";
 import {
   formatNextFireAt,
@@ -136,29 +137,26 @@ export function TasksOverviewPanel() {
 
   return (
     <div className="flex h-full flex-col" data-testid="tasks-overview-panel">
-      <div className="flex items-center px-4 pb-2 pt-4">
-        <span className="text-sm font-semibold text-txt">{t("title")}</span>
-        {total > 0 && (
-          <span
-            className="ml-2 rounded-full bg-card2 px-2 py-0.5 text-[11px] tabular-nums text-muted"
-            data-testid="tasks-overview-total"
+      <PanelHeader
+        title={t("title")}
+        count={total > 0 ? total : undefined}
+        countLabel={t("totalLabel", { n: total })}
+        actions={
+          <button
+            onClick={() => void refreshTasksOverview()}
+            title={t("refresh")}
+            aria-label={t("refresh")}
+            data-testid="tasks-overview-refresh"
+            className="flex min-h-[var(--ui-action-h,28px)] items-center gap-1 rounded-md px-2 text-[11px] text-muted transition-colors hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
           >
-            {total}
-          </span>
-        )}
-        <button
-          onClick={() => void refreshTasksOverview()}
-          title={t("refresh")}
-          aria-label={t("refresh")}
-          className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted transition-colors hover:bg-card2 hover:text-txt"
-        >
-          <RefreshCw className="h-3 w-3" /> {t("refresh")}
-        </button>
-      </div>
+            <RefreshCw className="h-3 w-3" /> {t("refresh")}
+          </button>
+        }
+      />
 
       {stopError && (
         <div
-          className="mx-4 mb-2 rounded-md border border-red/40 bg-red/10 px-2.5 py-1.5 text-[11px] text-red"
+          className={`mb-2 ${PANEL_PAD_X} rounded-md border border-red/40 bg-red/10 px-2.5 py-1.5 text-[11px] text-red`}
           data-testid="tasks-overview-stop-error"
         >
           {stopError}
@@ -166,7 +164,7 @@ export function TasksOverviewPanel() {
       )}
       {firstLoading && (
         <div
-          className="mx-4 mb-2 rounded-md border border-line bg-card2 px-2.5 py-1.5 text-[11px] text-faint"
+          className={`mb-2 ${PANEL_PAD_X} rounded-md border border-line bg-card2 px-2.5 py-1.5 text-[11px] text-faint`}
           data-testid="tasks-overview-loading"
         >
           {t("loading")}
@@ -174,7 +172,7 @@ export function TasksOverviewPanel() {
       )}
       {neverLoaded && (
         <div
-          className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-md border border-red/40 bg-red/10 px-2.5 py-1.5 text-[11px] text-red"
+          className={`mb-2 ${PANEL_PAD_X} flex items-center justify-between gap-2 rounded-md border border-red/40 bg-red/10 px-2.5 py-1.5 text-[11px] text-red`}
           data-testid="tasks-overview-load-error"
         >
           <span>{t("firstLoadFailed")}</span>
@@ -188,7 +186,7 @@ export function TasksOverviewPanel() {
       )}
       {showStale && (
         <div
-          className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-md border border-line bg-card2 px-2.5 py-1.5 text-[11px] text-faint"
+          className={`mb-2 ${PANEL_PAD_X} flex items-center justify-between gap-2 rounded-md border border-line bg-card2 px-2.5 py-1.5 text-[11px] text-faint`}
           data-testid="tasks-overview-stale"
         >
           <span>{t("loadFailed")}</span>
@@ -201,7 +199,7 @@ export function TasksOverviewPanel() {
         </div>
       )}
 
-      <div className="flex-1 space-y-4 px-3 pb-4">
+      <div className={`flex-1 space-y-4 pb-4 ${PANEL_PAD_X}`}>
         {showEmpty && (
           <div
             className="px-1 py-12 text-center text-xs text-faint"
@@ -244,7 +242,7 @@ export function TasksOverviewPanel() {
                         {grp.items.length}
                       </span>
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="space-y-0.5">
                       {grp.items.map((h) => {
                         const jump = handleJumpTarget(h);
                         const stopping = stoppingIds.has(handleKey(h));
@@ -261,7 +259,7 @@ export function TasksOverviewPanel() {
                              停止按钮——可交互元素不嵌套，Tab 序 = 视觉序。 */
                           <div
                             key={handleKey(h)}
-                            className={`flex items-start gap-2.5 rounded-lg border border-line bg-card px-3 py-2.5 ${
+                            className={`flex items-start gap-2 rounded-md px-2 py-2 transition-colors hover:bg-card/60 ${
                               stopping ? "pointer-events-none opacity-45" : ""
                             }`}
                             data-testid={`tasks-overview-item-${h.kind}`}
@@ -289,12 +287,12 @@ export function TasksOverviewPanel() {
                                   onClick={() => openHandle(h)}
                                   title={h.title}
                                   aria-label={t("openTitle", { title: h.title })}
-                                  className="block w-full truncate rounded text-left text-[12.5px] text-txt transition-colors hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-blue"
+                                  className="block w-full truncate rounded text-left text-[12.5px] leading-5 text-txt transition-colors hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-blue"
                                 >
                                   {h.title}
                                 </button>
                               ) : (
-                                <div className="truncate text-[12.5px] text-txt" title={h.title}>
+                                <div className="truncate text-[12.5px] leading-5 text-txt" title={h.title}>
                                   {h.title}
                                 </div>
                               )}
@@ -318,10 +316,10 @@ export function TasksOverviewPanel() {
                               }}
                               disabled={stopDisabled}
                               title={stopDisabled ? stopHint : t(`stopBtn.${grp.kind}`)}
-                              className={`shrink-0 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                              className={`flex min-h-[var(--ui-action-h,28px)] shrink-0 items-center rounded-md px-2 text-[11px] transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet ${
                                 stopDisabled
-                                  ? "cursor-not-allowed border-line text-faint"
-                                  : "border-red/40 text-red hover:border-red/70 hover:bg-red/10"
+                                  ? "cursor-not-allowed text-faint"
+                                  : "text-muted hover:bg-red/10 hover:text-red"
                               }`}
                               data-testid={`tasks-overview-stop-${h.kind}`}
                             >
