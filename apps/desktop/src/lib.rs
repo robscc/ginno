@@ -45,6 +45,7 @@ mod common;
 mod delegated_chat;
 mod dev_swap;
 mod image_save;
+mod instance;
 mod keep_awake;
 mod menu;
 mod notify;
@@ -316,6 +317,26 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             voice_shortcut::install(app.handle().clone());
+            // 单实例保护（release）：已有活着的 Ginno（同 GINNO_HOME）时，
+            // 这次启动不再 spawn 第二套壳/sidecar——它的 kill_stale_sidecar()
+            // 会 SIGTERM 掉旧实例活着的 runtime，旧壳 watcher 又重生，两边
+            // 抢 8787 把前端卡在启动页（2026-12-19 实案）。改为唤醒已有窗口
+            // 后直接退出。锁文件在 ginno_home_path 下，并排实例互不干扰；
+            // dev 构建不启用（tauri dev 热重启会短暂重叠）。
+            #[cfg(not(debug_assertions))]
+            match crate::instance::claim(app.handle()) {
+                crate::instance::InstanceClaim::Primary(lock) => {
+                    app.manage(lock);
+                }
+                crate::instance::InstanceClaim::Secondary => {
+                    shell_log(
+                        app,
+                        "another Ginno instance is already running — activating it and exiting",
+                    );
+                    crate::instance::activate_running();
+                    std::process::exit(0);
+                }
+            }
             // G1 无头热更新 watcher（L3+L4）：企微 y 授权后壳在无 webview 的
             // 情况下也能 finish（含壳重启窗口的冷启动补执行）。
             crate::dev_swap::spawn_unattended_watcher(app.handle().clone());
@@ -697,6 +718,9 @@ pub fn run() {
             // hold the port (kill_stale_sidecar would reclaim it on the next
             // start, but a clean exit is cleaner).
             tauri::RunEvent::Exit => {
+                // 先放单实例锁：⌘Q 后立刻重新打开的新实例可以马上接管，
+                // 不必等这里把旧 sidecar 优雅收尾（最长 6s）跑完。
+                crate::instance::release(app_handle);
                 persist_pin_geo(app_handle);
                 if let Some(state) = app_handle.try_state::<RuntimeProcess>() {
                     if let Ok(mut guard) = state.0.lock() {
