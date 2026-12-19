@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from test_packaged_ui_a13_shell_nav import footer_entry
 import test_packaged_ui_delegated_chat as chat
 from _delegated_recipient_shim import PEERS
 from test_packaged_ui_delegated_chat import delegated_app  # noqa: F401
@@ -78,7 +79,8 @@ def test_verify_exact_recipient(delegated_app, outcome):  # noqa: F811
         page.goto(root, wait_until="load")
         if mobile:
             page.get_by_role("button", name=re.compile("^(会话|Sessions)$")).first.click()
-        page.locator("[data-delegated-inbox-nav]").click()
+        footer_entry(page, "/delegated-inbox").click()
+        page.wait_for_url("**/delegated-inbox")
         row = page.locator(f'[data-delegated-inbox-row="{mid}"]')
         expect(row).to_have_attribute("data-delegated-bucket", "action")
         expect(row.locator("[data-delegated-inbox-peer]")).to_have_text(f"王宁 · {REFS[1]}")

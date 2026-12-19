@@ -15,6 +15,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
+from test_packaged_ui_a13_shell_nav import footer_entry
 import test_packaged_ui_tasks_overview as harness
 # The sidecar/shim/browser fixture is shared with the base delegated-chat suite.
 from test_packaged_ui_delegated_chat import (  # noqa: F401
@@ -45,7 +46,7 @@ def open_inbox(app, size):
         # Narrow layouts hide the sidebar behind the "Sessions" pane switch on the workspace.
         app.page.goto(app.url_root, wait_until="load")
         app.page.get_by_role("button", name="Sessions", exact=True).click()
-    entry = app.page.locator("[data-delegated-inbox-nav]")
+    entry = footer_entry(app.page, "/delegated-inbox")
     expect(entry).to_be_visible()
     entry.click()
     expect(app.page).to_have_url(re.compile(r"/delegated-inbox$"))
@@ -168,11 +169,13 @@ def test_inbox_lists_mandates_across_sessions_and_acts_on_their_own_session(dele
     assert {row["id"]: row["bucket"] for row in server["items"]} == {mid_a: "action", mid_b: "active"}
     assert {row["id"]: row["session_id"] for row in server["items"]} == {mid_a: sid_a, mid_b: sid_b}
     # Badge = "needs me" count.
+    expect(footer_entry(app.page, "/delegated-inbox")).to_be_visible()
     badge = app.page.locator("[data-delegated-inbox-nav] [data-delegated-inbox-badge]")
     expect(badge).to_have_text("1")
 
     # Entry + every row button hit-test at 1440×900.
     samples = {"entry": hit(app.page, "[data-delegated-inbox-nav]")}
+    app.page.keyboard.press("Escape")
     for name in ("observe", "decide", "take_over", "end-confirm"):
         samples[name] = hit(app.page, f'[data-delegated-inbox-row="{mid_a}"] [data-delegated-inbox-action="{name}"]')
     assert all(sample["hit"] for sample in samples.values()), samples
@@ -202,7 +205,9 @@ def test_inbox_lists_mandates_across_sessions_and_acts_on_their_own_session(dele
     # The inbox re-groups once the event arrives (no polling: the next inbox GET is the refresh).
     expect(view.locator(f'[data-delegated-inbox-row="{mid_a}"]')).to_have_attribute("data-delegated-bucket", "active", timeout=10_000)
     expect(view.locator(f'[data-delegated-inbox-row="{mid_a}"] [data-delegated-inbox-action="decide"]')).to_have_count(0)
+    expect(footer_entry(app.page, "/delegated-inbox")).to_be_visible()
     expect(badge).to_have_count(0)
+    app.page.keyboard.press("Escape")
     assert counts(view) == {"action": 0, "active": 2, "done": 0}
     # …and the owning session sees the same question as handled.
     after = harness._api(app.port, "GET", f"{BASE}/{mid_a}?{urlencode(host(sid_a))}")
@@ -268,7 +273,7 @@ def test_inbox_entry_and_row_buttons_are_reachable_on_a_narrow_screen(delegated_
     app.page.set_viewport_size(VIEWPORTS["mobile"])
     # Sidebar on a narrow screen lives behind the "Sessions" pane switch.
     app.page.get_by_role("button", name="Sessions", exact=True).click()
-    entry = app.page.locator("[data-delegated-inbox-nav]")
+    entry = footer_entry(app.page, "/delegated-inbox")
     expect(entry).to_be_visible()
     entry_sample = hit(app.page, "[data-delegated-inbox-nav]")
     assert entry_sample["hit"], entry_sample
@@ -302,6 +307,7 @@ def test_inbox_is_empty_with_one_line_of_guidance(delegated_app):  # noqa: F811
     expect(view.get_by_text("No delegated chats yet", exact=True)).to_be_visible()
     expect(view.get_by_text(re.compile("tell Ginno in one sentence"))).to_be_visible()
     expect(view.locator("[data-delegated-inbox-row]")).to_have_count(0)
+    expect(footer_entry(app.page, "/delegated-inbox")).to_be_visible()
     expect(app.page.locator("[data-delegated-inbox-nav] [data-delegated-inbox-badge]")).to_have_count(0)
     expect(app.page.locator("[data-delegated-inbox-nav]")).to_contain_text("Delegated Chats")
 
