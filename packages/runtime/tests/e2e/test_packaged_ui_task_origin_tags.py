@@ -620,3 +620,42 @@ def test_packaged_ui_task_origin_list_leaks_no_logs(tmp_path):
         assert logs["lines"] == ["SECRET-LOG-LINE build ok"], "既有日志端点行为不变"
     finally:
         _stop(sidecar)
+
+
+@pytest.mark.parametrize(('locale', 'first', 'last'), [
+    ('zh-CN', '显示 1–50 条，共 60', '显示 51–60 条，共 60'),
+    ('en', 'Showing 1–50 of 60', 'Showing 51–60 of 60'),
+])
+def test_task_page_range_translation(tmp_path, monkeypatch, locale, first, last):
+    """The header and footer must format the same range, including a partial last page."""
+    _require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    monkeypatch.setattr(harness, '_settings', lambda: {**_BASE_SETTINGS, 'language': locale})
+    _seed_agents(tmp_path)
+    sidecar = _spawn_isolated(tmp_path)
+    try:
+        sidecar.wait_health()
+        _seed_tasks(tmp_path, dev_sid='dev', member_sid='member', team_id='team')
+        path = tmp_path / 'tasks' / 'index.json'
+        tasks = json.loads(path.read_text())
+        for i in range(55):
+            tid = f't_page{i:04d}'
+            tasks[tid] = {**tasks['t_res0001'], 'id': tid}
+        path.write_text(json.dumps(tasks))
+        with sync_playwright() as pw:
+            browser, page = _new_page(pw, width=922, height=720, locale=locale, theme='dark')
+            try:
+                _open_tasks(page, sidecar.port)
+                header = page.get_by_test_id('task-result-count')
+                footer = page.get_by_test_id('task-pagination').locator('[aria-live]')
+                expect(footer).to_have_text(first)
+                expect(header).to_have_text(first)
+                page.get_by_test_id('task-page-next').click()
+                expect(header).to_have_text(last)
+                expect(footer).to_have_text(last)
+                expect(_rows(page)).to_have_count(10)
+            finally:
+                browser.close()
+    finally:
+        _stop(sidecar)
