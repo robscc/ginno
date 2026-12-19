@@ -138,7 +138,8 @@ async def call(url: str, bank: str, name: str, args: dict) -> dict:
                                "content": [part.text for part in reply.content if part.type == "text"]})
 
 
-def build_hindsight_tools(project: str) -> list:
+def build_hindsight_tools(project: str, *, allow_write: bool = True) -> list:
+    """``allow_write=False`` (团队实例默认、策略 hindsight_write=false) 不暴露 retain。"""
     async def invoke(name, args):
         try:
             url, bank = target(project)
@@ -172,4 +173,4 @@ def build_hindsight_tools(project: str) -> list:
             return data
         return {"ok": True} if data.get("status") == "completed" else {"ok": False, "error": "retain_incomplete"}
 
-    return [memory_recall, hindsight_retain]
+    return [memory_recall, hindsight_retain] if allow_write else [memory_recall]

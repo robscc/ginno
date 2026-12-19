@@ -230,6 +230,8 @@ export async function forkSession(session_id: string) {
     new_id?: string;
     copied?: number;
     existing?: boolean;
+    /** P03-04：源会话回合进行中，副本只含完整回合（边界 checkpoint）。 */
+    partial?: boolean;
     error?: string;
   }>(`${BASE}/sessions/${encodeURIComponent(session_id)}/fork`, { method: "POST" });
 }
@@ -260,12 +262,27 @@ export async function createSession(req: {
   /** 远端会话（remote-session-design.md R1/R3）：挂 peer slug → 整个会话
    *  在该远端 ginno 节点执行，本地只是显示层。缺省/null = 本地。 */
   remote_peer?: string;
-}) {
-  return json<SessionMeta & { ok?: boolean; error?: string }>(`${BASE}/sessions`, {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ project_slug: "default", ...req }),
-  });
+  /** 创建幂等键（P02-02）：同键重试返回同一会话，不再建第二个。 */
+  create_key?: string;
+}): Promise<
+    | (SessionMeta & { ok?: boolean; error?: string; code?: string })
+    | (Partial<SessionMeta> & { ok: false; error: string; code?: string })
+  > {
+  try {
+    return await jsonStrict<SessionMeta>(`${BASE}/sessions`, {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ project_slug: "default", ...req }),
+    });
+  } catch (e) {
+    // 非 2xx（422 目标失效 / 409 幂等键冲突…）归一成 {ok:false, error, code}：原先
+    // 宽松版把 FastAPI 错误体原样返回，调用方既拿不到可读原因也分不清结局。
+    // 网络层异常（fetch 自己抛的，没有 ginnoStatus）继续上抛，走「连不上运行时」。
+    const err = e as Error & { ginnoStatus?: number };
+    if (err.ginnoStatus === undefined) throw e;
+    const detail = (err.cause ?? null) as { code?: string; error?: string } | null;
+    return { ok: false, error: err.message, code: detail?.code ?? detail?.error };
+  }
 }
 
 export async function patchSession(id: string, patch: Partial<SessionMeta> & { expected_provider?: string; expected_model?: string }) {
@@ -718,12 +735,93 @@ export async function markTeamMemberSeen(
 /** @投递（§5.2）。返回三态回执；stalled 时不要自动重发（§5.3.3）。 */
 export async function deliverToMember(
   teamId: string,
-  req: { instance_id?: string; agent_id?: string; text: string; wait?: boolean },
+  req: {
+    instance_id?: string; agent_id?: string; text: string; wait?: boolean;
+    /** v1.3：话题（缺省 main）与幂等键（同键同载荷返回原回执）。 */
+    topic_id?: string; action_key?: string;
+  },
   client = "main",
 ) {
   return json<import("../types").DeliverReceipt>(
     `${BASE}/teams/${encodeURIComponent(teamId)}/deliver?client=${encodeURIComponent(client)}`,
     { method: "POST", headers: H, body: JSON.stringify(req) },
+  );
+}
+
+// ---- AgentTeam 团队空间 v1.3（P08–P09：话题 / 模式 / 停止 / 回执台账）----
+
+export async function patchTeamMemberLimits(
+  teamId: string, instanceId: string,
+  patch: { duty?: string; restrict_tools?: string[]; deny_tools?: string[] },
+) {
+  return json<{ ok: boolean; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(instanceId)}`,
+    { method: "PATCH", headers: H, body: JSON.stringify(patch) },
+  );
+}
+
+export async function listTeamTopics(teamId: string) {
+  return json<{ ok: boolean; topics?: import("../types").TeamTopic[]; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/topics`,
+  );
+}
+
+export async function createTeamTopic(teamId: string, title: string) {
+  return json<{ ok: boolean; topic?: import("../types").TeamTopic; code?: string; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/topics`,
+    { method: "POST", headers: H, body: JSON.stringify({ title }) },
+  );
+}
+
+/** PATCH 话题：改标题 / 全量替换挂载（``mounts``，每条必须明确写给本团队在编实例）。 */
+export async function patchTeamTopic(
+  teamId: string,
+  topicId: string,
+  patch: { title?: string; mounts?: Array<{ folder: string; instance_ids: string[] }> },
+) {
+  return json<{ ok: boolean; topic?: import("../types").TeamTopic; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/topics/${encodeURIComponent(topicId)}`,
+    { method: "PATCH", headers: H, body: JSON.stringify(patch) },
+  );
+}
+
+export async function deleteTeamTopic(teamId: string, topicId: string) {
+  return json<{ ok: boolean; code?: string; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/topics/${encodeURIComponent(topicId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 停止讨论：待派发撤销、在途请求取消、迟到结果只落记录。幂等。 */
+export async function stopTeamTopic(teamId: string, topicId: string) {
+  return json<{ ok: boolean; topic?: import("../types").TeamTopic; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/topics/${encodeURIComponent(topicId)}/stop`,
+    { method: "POST" },
+  );
+}
+
+/** 续开：新一代 + 重置预算；不重放旧动作。 */
+export async function resumeTeamTopic(teamId: string, topicId: string) {
+  return json<{ ok: boolean; topic?: import("../types").TeamTopic; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/topics/${encodeURIComponent(topicId)}/resume`,
+    { method: "POST" },
+  );
+}
+
+/** 用户显式重试一条 failed 投递：新动作键 + retry_of 关联旧记录；非 failed 拒绝。 */
+export async function retryTeamDelivery(teamId: string, deliveryId: string, requestId: string) {
+  return json<{
+    ok: boolean; receipt?: string; reason?: string; replay?: boolean;
+    delivery_id?: string; retry_of?: string; error?: string;
+  }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/deliveries/${encodeURIComponent(deliveryId)}/retry`,
+    { method: "POST", headers: H, body: JSON.stringify({ request_id: requestId }) },
+  );
+}
+
+export async function fetchTopicDeliveries(teamId: string, topicId: string) {
+  return json<{ ok: boolean; deliveries?: import("../types").TopicDelivery[]; error?: string }>(
+    `${BASE}/teams/${encodeURIComponent(teamId)}/topics/${encodeURIComponent(topicId)}/deliveries`,
   );
 }
 

@@ -41,7 +41,8 @@
       "hotSwapCancel": "Cancel hot swap (kill build; nothing swapped)",
       "hotSwapCancelConfirm": "Cancel the running hot swap? The build process will be killed (nothing swapped yet).",
       "hotSwapFailed": "Hot-swap failed",
-      "delegatedInbox": "Delegated Chats"
+      "delegatedInbox": "Delegated Chats",
+      "instinctsForHint": "Instincts of {id}"
     },
     "navDots": {
       "connectorError": "Connector error",
@@ -54,7 +55,8 @@
     },
     "view": {
       "time": "Time",
-      "project": "Projects"
+      "project": "Projects",
+      "agent": "Agents"
     },
     "groups": {
       "today": "Today",
@@ -64,7 +66,9 @@
       "pinned": "Pinned",
       "archived": "Archived ({count})",
       "archivedHint": "Expand/collapse archived sessions",
-      "ungrouped": "Ungrouped"
+      "ungrouped": "Ungrouped",
+      "unassigned": "Unassigned",
+      "showMore": "Show {count} more"
     },
     "filter": {
       "clear": "Clear filter",
@@ -82,6 +86,7 @@
       "quickBadge": "Quick Chat session (from the Floating Window)",
       "unreadHint": "New unread replies — open to read",
       "statusPrefix": "Status: {status}",
+      "modelBadge": "Actual model: {model}",
       "moreNested": "{count} more nested subtasks",
       "activeKids": "{count} subtasks/runs in progress",
       "collapse": "Collapse subtasks",
@@ -112,7 +117,8 @@
       "fork": "Fork",
       "forkHint": "Copy this session into a new one (fork from {sid})",
       "forkBusy": "The AI is still replying — fork again later",
-      "forkFailed": "Fork failed, please retry"
+      "forkFailed": "Fork failed, please retry",
+      "forkedPartial": "Session copied — only finished turns were included; the turn still in progress was not."
     },
     "run": {
       "fallbackName": "Workflow",
@@ -209,7 +215,10 @@
       "footer": "↑↓ select · Enter open · Esc close",
       "sections": {
         "sessions": "Sessions",
-        "messages": "Message snippets"
+        "messages": "Message snippets",
+        "personal": "Personal conversations",
+        "remote": "Remote conversations",
+        "team": "Teams"
       },
       "noSessionHits": "No matching session titles",
       "noMessageHits": "No matching messages",
@@ -222,6 +231,16 @@
         "user": "User",
         "assistant": "Assistant",
         "tool": "tool"
+      },
+      "scopeLabel": "Search scope",
+      "scopes": {
+        "personal": "Personal",
+        "all": "All spaces"
+      },
+      "spaces": {
+        "personal": "Personal",
+        "remote": "Remote",
+        "team": "Team"
       }
     },
     "contextActivity": {
@@ -371,6 +390,11 @@
         "warn": "Risk",
         "star": "Star"
       }
+    },
+    "space": {
+      "label": "Space",
+      "agents": "Agents",
+      "team": "Teams"
     }
   }
 }

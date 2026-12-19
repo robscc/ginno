@@ -15,8 +15,8 @@
 //
 // 状态一律来自 runtime teams.status（§5.9 唯一权威来源），本页不自己判态。
 
-import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ArchiveRestore, Loader2, PanelRight, PenLine, Plus, RefreshCw, Sparkles, Trash2, Users, WifiOff, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArchiveRestore, Loader2, PanelLeft, PanelRight, PenLine, Plus, RefreshCw, Sparkles, Trash2, Users, WifiOff, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { t } from "@/i18n/provider";
 import { useGinno } from "@/lib/store";
@@ -28,10 +28,21 @@ import { AddMemberModal } from "./AddMemberModal";
 import { NewTeamModal } from "./NewTeamModal";
 import { TeamFromPromptModal, type TeamCreateMeta } from "./TeamFromPromptModal";
 import { TeamMemoryModal } from "./TeamMemoryModal";
+import { TeamMemoryReviewModal } from "./TeamMemoryReviewModal";
 import { DeliveryBriefCard } from "./DeliveryBriefCard";
 import { fmtTokens, useTeamUsage, type TeamUsage } from "./useTeamUsage";
 import { useEscClose } from "./useEscClose";
 import { useTeamList, useTeamListSync } from "./useTeamList";
+import { TopicBar, TopicDeliveries, TopicMounts } from "./TeamTopics";
+import { TeamModeSelect, type ModeChoice } from "./TeamModeSelect";
+import {
+  DEFAULT_TOPIC_ID,
+  activeTopicOf,
+  plazaSessionId,
+  topicAcceptsInput,
+  topicMountsEditable,
+  type TopicMount,
+} from "./teamTopicHelpers";
 import { useTeamMemberNavigation, useTeamPinFollow, type TeamView } from "./useTeamMemberNavigation";
 
 function fmtAway(s: number): string {
@@ -55,6 +66,8 @@ const DIGEST_COLLAPSE_KEY = (teamId: string) => `ginno-team-digest-collapsed:${t
 const LAST_VIEW_KEY = (teamId: string) => `ginno-team-last-view:${teamId}`;
 /** P1-19 成员面板开合的手动覆盖（"1"/"0"；无记录 = 随窗口宽度自动）。 */
 const PANEL_OPEN_KEY = "ginno-team-panel-open";
+/** v1.3：每个团队记住上次激活的话题（切团队回来还在原话题）。 */
+const LAST_TOPIC_KEY = (teamId: string) => `ginno-team-last-topic:${teamId}`;
 
 export function TeamShell() {
   const g = useGinno();
@@ -75,6 +88,9 @@ export function TeamShell() {
   // 记忆分层（§5.4）：TEAM.md 编辑（团队级）与 notes.md 编辑（实例级）。
   const [mdEditorFor, setMdEditorFor] = useState<string | null>(null);
   const [notesEditorFor, setNotesEditorFor] = useState<string | null>(null);
+  // P06/P08：团队记忆审核（候选接受/拒绝 + 私有条目授权）。按 team.id 重挂载，
+  // 切换团队后旧团队的回包不会落进新弹窗。
+  const [memReviewOpen, setMemReviewOpen] = useState(false);
   // 团队 uuid 复制反馈（对齐 session TurnIdChip 的「✓ 已复制」模式）
   const [idCopied, setIdCopied] = useState(false);
   // 总览过滤（设计稿视图 2：全部 / 仅活跃 / 需要我）+ 未读横幅收起
@@ -89,6 +105,10 @@ export function TeamShell() {
   const [panelOverride, setPanelOverride] = useState<boolean | null>(null);
   // P2-4：新建团队引导卡按团队 id 记录「已读」（localStorage，跨启动保留）
   const [guideDismissed, setGuideDismissed] = useState<Record<string, boolean>>({});
+  // v1.3 团队空间：激活话题（按团队持久化）+ 回执面板开合。
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
+  const [receiptsOpen, setReceiptsOpen] = useState(false);
+  const [mountsOpen, setMountsOpen] = useState(false);
 
   const teamList = useTeamList(tc, setNotice);
   const { teams, teamId, setTeamId, team, loaded, offline, refresh } = teamList;
@@ -198,6 +218,30 @@ export function TeamShell() {
   }, []);
 
   const panelOpen = panelOverride ?? wide;
+
+  // ---- 窄屏团队列表抽屉（<640px，与 AppShell 侧栏同一断点 max-sm）----
+  // 左栏常驻时固定 176px 且 shrink-0：390 视口只剩 214px 给对话列，150% / 200%
+  // 放大（260 / 195 CSS px）时话题公共流被整列挤出视口——而页面根是
+  // overflow-hidden 的 flex 列，document.scrollWidth 不会变，旧断言查不出来。
+  // <sm 时左栏改为覆盖式抽屉（默认收起，对话列独占全宽）；≥sm 布局与交互不变。
+  // 断点用 Tailwind 的 max-sm / sm:（纯 CSS 媒体查询，无首屏 SSR 错位）。
+  const [teamsDrawerOpen, setTeamsDrawerOpen] = useState(false);
+  const teamsDrawerToggleRef = useRef<HTMLButtonElement | null>(null);
+  const closeTeamsDrawer = useCallback((restoreFocus = false) => {
+    setTeamsDrawerOpen(false);
+    if (restoreFocus) teamsDrawerToggleRef.current?.focus();
+  }, []);
+  useEscClose(() => closeTeamsDrawer(true), teamsDrawerOpen);
+  // 视口变宽到 ≥sm 时抽屉态失去意义：清掉，避免回到窄屏时残留一张打开的遮罩。
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 640px)");
+    const apply = () => {
+      if (mq.matches) setTeamsDrawerOpen(false);
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
   const setPanel = useCallback((open: boolean) => {
     setPanelOverride(open);
     try {
@@ -243,6 +287,126 @@ export function TeamShell() {
       setCreateNotice(meta);
     },
     [refresh, g, setTeamId],
+  );
+
+  // ---- v1.3 话题：激活（持久化）/ 新建 / 停止 / 续开 / 模式 ----
+  // v1.3：公共流 = 激活话题的主会话（旧群 / 旧 runtime 没有话题数据 → 团队主会话）。
+  const activeTopic = activeTopicOf(team, activeTopicId);
+  const plazaSid = plazaSessionId(team, activeTopicId);
+  const topicLocked = !topicAcceptsInput(activeTopic);
+  useEffect(() => {
+    // 切团队时恢复该团队上次的话题；无效（已删）时 activeTopicOf 回落默认话题。
+    if (!teamId) return;
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(LAST_TOPIC_KEY(teamId));
+    } catch {
+      /* 存储不可用 */
+    }
+    setActiveTopicId(saved);
+    setReceiptsOpen(false);
+    setMountsOpen(false);
+  }, [teamId]);
+
+  const activateTopic = useCallback(
+    (topicId: string) => {
+      setActiveTopicId(topicId);
+      setReceiptsOpen(false);
+      setMountsOpen(false);
+      try {
+        if (teamId) localStorage.setItem(LAST_TOPIC_KEY(teamId), topicId);
+      } catch {
+        /* 存储不可用——本次会话内仍然生效 */
+      }
+    },
+    [teamId],
+  );
+
+  const createTopic = useCallback(
+    async (title: string): Promise<boolean> => {
+      if (!team) return false;
+      try {
+        const r = await api.createTeamTopic(team.id, title);
+        if (!r.ok || !r.topic) {
+          setNotice(r.error || tc("team.topic.createFailed"));
+          return false;
+        }
+        await Promise.all([refresh(), g.reloadSessions()]);
+        activateTopic(r.topic.topic_id);
+        return true;
+      } catch {
+        setNotice(tc("team.topic.createFailed"));
+        return false;
+      }
+    },
+    [team, refresh, g, activateTopic, tc, setNotice],
+  );
+
+  const topicAction = useCallback(
+    async (action: "stop" | "resume") => {
+      if (!team || !activeTopic) return;
+      try {
+        const r =
+          action === "stop"
+            ? await api.stopTeamTopic(team.id, activeTopic.topic_id)
+            : await api.resumeTeamTopic(team.id, activeTopic.topic_id);
+        if (!r.ok) setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+      } catch {
+        setNotice(tc("team.patchFailed"));
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
+  // 话题目录授权（P08-03）：全量替换 mounts 后回拉；勾选态只读最新团队数据，
+  // 失败不留本地乐观状态。runtime 侧同步收紧成员在本话题已登记的会话。
+  const patchTopicMounts = useCallback(
+    async (mounts: TopicMount[]) => {
+      if (!team || !activeTopic || !topicMountsEditable(activeTopic)) return false;
+      try {
+        const r = await api.patchTeamTopic(team.id, activeTopic.topic_id, { mounts });
+        if (!r.ok) setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+        return r.ok;
+      } catch {
+        setNotice(tc("team.patchFailed"));
+        return false;
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
+  // 显式重试一条 failed 投递（P09-03）：新动作键 + retry_of 关联旧记录；每次点击一个
+  // request_id，客户端重放被幂等台账合并。非 failed 行没有按钮（见 TopicDeliveries）。
+  const retryDelivery = useCallback(
+    async (deliveryId: string) => {
+      if (!team || !activeTopic) return false;
+      try {
+        const r = await api.retryTeamDelivery(team.id, deliveryId, crypto.randomUUID());
+        if (!r.ok || r.receipt === "failed") setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+        return r.receipt === "delivered";
+      } catch {
+        setNotice(tc("team.patchFailed"));
+        return false;
+      }
+    },
+    [team, activeTopic, refresh, tc, setNotice],
+  );
+
+  const patchMode = useCallback(
+    async (patch: { mode?: ModeChoice; moderator_instance_id?: string }) => {
+      if (!team) return;
+      try {
+        const r = await api.patchTeam(team.id, patch);
+        if (!r.ok) setNotice(r.error || tc("team.patchFailed"));
+        await refresh();
+      } catch {
+        setNotice(tc("team.patchFailed"));
+      }
+    },
+    [team, refresh, tc, setNotice],
   );
 
   // ---- 团队管理动作 ----
@@ -306,8 +470,9 @@ export function TeamShell() {
       (id ? g.sessions.find((s) => s.id === id) ?? null : null),
     [g.sessions],
   );
+  // v1.3：公共流会话 = 激活话题的主会话（旧群 / 旧 runtime 没有话题数据 → 团队主会话）。
+  const plazaSession = sessionById(plazaSid);
 
-  const mainSession = sessionById(team?.main_session_id);
   const memberSession =
     view.kind === "member" ? sessionById(view.sessionId) : null;
   // P2-13：brief 卡需要成员行（display_name / 状态跃迁触发补拉）。
@@ -359,6 +524,7 @@ export function TeamShell() {
           setTeamId(t.id);
           setView({ kind: "main" });
           setMenuId(null);
+          setTeamsDrawerOpen(false); // 窄屏抽屉：选中即收起（桌面为空操作）
         }}
         onKeyDown={(e) => {
           // P2-17：键盘选中团队行。只响应行自身聚焦时的按键——行内按钮
@@ -369,6 +535,7 @@ export function TeamShell() {
             setTeamId(t.id);
             setView({ kind: "main" });
             setMenuId(null);
+            setTeamsDrawerOpen(false);
           }
         }}
       >
@@ -510,15 +677,37 @@ export function TeamShell() {
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
+    <div className="relative flex min-h-0 min-w-0 flex-1">
       {/* 左栏：团队列表（本空间的导航与会话管理入口）。P1-19：窄窗口
           收窄到 176px，给对话列多让 32px。 */}
-      <aside className="flex w-44 shrink-0 flex-col border-r border-line bg-panel xl:w-52">
+      {teamsDrawerOpen && (
+        /* 抽屉遮罩：点空白收起并把焦点还给开关（与成员面板抽屉同款）。 */
+        <button
+          className="absolute inset-0 z-30 bg-black/40 sm:hidden"
+          onClick={() => closeTeamsDrawer(true)}
+          aria-label={tc("team.closeTeamsDrawer")}
+          data-testid="team-teams-backdrop"
+        />
+      )}
+      <aside
+        id="ginno-team-list"
+        data-testid="team-teams-aside"
+        className={`w-56 max-w-[85vw] shrink-0 flex-col border-r border-line bg-panel shadow-xl sm:static sm:z-auto sm:w-44 sm:shadow-none sm:flex xl:w-52 ${
+          teamsDrawerOpen ? "absolute inset-y-0 left-0 z-40 flex" : "hidden"
+        }`}
+      >
         <div className="flex items-center gap-2 px-3 py-2.5">
           <Users className="h-3.5 w-3.5 shrink-0 text-violet" />
-          <span className="flex-1 text-xs font-medium text-muted">
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted">
             {tc("team.teamsTitle", { count: activeTeams.length })}
           </span>
+          <button
+            onClick={() => closeTeamsDrawer(true)}
+            className="rounded-md p-1 text-faint hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet sm:hidden"
+            aria-label={tc("team.closeTeamsDrawer")}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
           <button
             onClick={() => setNewTeamOpen(true)}
             className="rounded-md border border-line px-1.5 py-0.5 text-xs text-muted transition-colors hover:border-violet/50 hover:text-violet"
@@ -547,12 +736,28 @@ export function TeamShell() {
       </aside>
 
       {/* 右侧：顶栏 + 主区 */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
-          <span className="text-sm font-semibold">{team.name}</span>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        {/* 顶栏：条目一律不换行（按钮文字折成三行会撑破 48px 栏高、上下溢出——1280 下
+            记忆审核入口曾因此高 51px 且顶部越出视口 2px）；放不下时整条换到下一行。 */}
+        <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-panel px-3 py-2 sm:px-4">
+          {/* 左组自身也换行：条目都不折行（shrink-0），放不下时整项落到下一行——
+              否则记忆审核入口会被推出视口右缘（390 下 x=357 宽 103）。 */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" data-testid="team-header-main">
+          <button
+            ref={teamsDrawerToggleRef}
+            onClick={() => setTeamsDrawerOpen(true)}
+            className="rounded-md p-1 text-muted hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet sm:hidden"
+            aria-label={tc("team.openTeamsDrawer")}
+            aria-expanded={teamsDrawerOpen}
+            aria-controls="ginno-team-list"
+            data-testid="team-teams-toggle"
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+          <span data-testid="team-name" className="min-w-0 truncate text-sm font-semibold">{team.name}</span>
           {/* 视图 tab（设计稿三视图之二：主会话 / 团队总览；成员工作台从
               面板/总览卡进入，返回按钮保留） */}
-          <div className="ml-1 flex items-center gap-1 rounded-lg border border-line p-0.5">
+          <div className="flex shrink-0 items-center gap-1 rounded-lg border border-line p-0.5">
             {(["main", "overview"] as const).map((k) => (
               <button
                 key={k}
@@ -570,16 +775,25 @@ export function TeamShell() {
           {/* 团队 uuid（2026-10-14 用户需求）：排障对日志用，点击复制 */}
           <button
             onClick={() => void copyTeamId(team.id)}
-            className={`rounded px-1 py-0.5 font-mono text-[10px] transition-colors hover:bg-card2 hover:text-muted ${
+            className={`max-w-[180px] shrink-0 truncate rounded px-1 py-0.5 font-mono text-[10px] transition-colors hover:bg-card2 hover:text-muted ${
               idCopied ? "text-green" : "text-faint"
             }`}
             title={tc("team.idCopyTitle", { id: team.id })}
           >
             {idCopied ? tc("team.idCopied") : team.id}
           </button>
-          <span className="text-xs text-faint">
+          <span className="shrink-0 whitespace-nowrap text-xs text-faint">
             {tc("team.memberCount", { count: team.member_rows?.length ?? 0 })}
           </span>
+          {/* 记忆审核入口：团队回合的候选与私有条目授权只在这里处理 */}
+          <button
+            onClick={() => setMemReviewOpen(true)}
+            data-testid="team-memory-review-open"
+            className="shrink-0 whitespace-nowrap rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-violet/40 hover:text-violet"
+            title={tc("team.memoryReviewTitle")}
+          >
+            🧠 {tc("team.memoryReview")}
+          </button>
           {/* P2-3：共享工作区必须可见——空配置时成员会各写各的目录，
               团队协作语义不成立，这里给出可补救的提示。 */}
           {wsPath ? (
@@ -601,7 +815,7 @@ export function TeamShell() {
           {team.has_team_md && (
             <button
               onClick={() => setMdEditorFor(team.id)}
-              className="rounded-full border border-line px-2 py-0.5 text-[10px] text-faint transition-colors hover:border-violet/40 hover:text-violet"
+              className="shrink-0 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-[10px] text-faint transition-colors hover:border-violet/40 hover:text-violet"
               title={tc("team.teamMdChipTitle")}
             >
               👥 TEAM.md
@@ -611,7 +825,7 @@ export function TeamShell() {
           {view.kind === "member" && (
             <button
               onClick={() => setView({ kind: "main" })}
-              className="ml-2 flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs text-muted transition-colors hover:border-violet/50 hover:text-violet"
+              className="ml-2 flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line px-2 py-1 text-xs text-muted transition-colors hover:border-violet/50 hover:text-violet"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               {tc("team.backToMain")}
@@ -620,14 +834,15 @@ export function TeamShell() {
 
           <button
             onClick={() => setPromptOpen(true)}
-            className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-muted transition-colors hover:border-violet/50 hover:text-violet"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line px-2 py-1 text-[11px] text-muted transition-colors hover:border-violet/50 hover:text-violet"
             title={tc("team.promptTitle")}
           >
             <Sparkles className="h-3.5 w-3.5" />
             {tc("team.promptCreate")}
           </button>
 
-          <div className="ml-auto flex items-center gap-2">
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {team.rollup?.needs_action && (
               <span className="rounded-full border border-yellow-500/40 bg-yellow-500/10 px-2 py-0.5 text-[11px] text-yellow-500">
                 {team.rollup.blocked > 0
@@ -640,7 +855,7 @@ export function TeamShell() {
             <button
               onClick={() => setPanel(!panelOpen)}
               aria-pressed={panelOpen}
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] transition-colors ${
                 panelOpen
                   ? "border-violet/50 bg-violet/10 text-violet"
                   : "border-line text-muted hover:border-violet/50 hover:text-violet"
@@ -648,12 +863,32 @@ export function TeamShell() {
               title={tc("team.togglePanel")}
             >
               <PanelRight className="h-3.5 w-3.5" />
-              <span className="tabular-nums">
+              <span className="whitespace-nowrap tabular-nums">
                 {team.member_rows?.length ?? team.members?.length ?? 0}
               </span>
             </button>
           </div>
         </div>
+
+        {/* v1.3 团队空间（P08–P09）：话题条 + 交流模式。只在主视图显示——成员工作台
+            与总览是「看」，不改讨论。 */}
+        {view.kind === "main" && (
+          <>
+            <TopicBar
+              team={team}
+              topic={activeTopic}
+              onActivate={activateTopic}
+              onCreate={createTopic}
+              onStop={() => topicAction("stop")}
+              onResume={() => topicAction("resume")}
+              receiptsOpen={receiptsOpen}
+              onToggleReceipts={() => setReceiptsOpen((v) => !v)}
+              mountsOpen={mountsOpen}
+              onToggleMounts={() => setMountsOpen((v) => !v)}
+            />
+            <TeamModeSelect team={team} onChange={patchMode} />
+          </>
+        )}
 
         {/* P2-18：操作失败的内联错误条（替代 alert，可手动关闭）。 */}
         {notice && (
@@ -832,8 +1067,78 @@ export function TeamShell() {
                       </button>
                     </div>
                   )}
-                {mainSession ? (
-                  <ChatStream session={mainSession} />
+                {plazaSession ? (
+                  <div className="relative flex min-h-0 flex-1 flex-col">
+                    {/* 回执面板（P09-04）：逐人三态，无盲重发。 */}
+                    {mountsOpen && activeTopic && topicMountsEditable(activeTopic) ? (
+                      <TopicMounts
+                        team={team}
+                        topic={activeTopic}
+                        onClose={() => setMountsOpen(false)}
+                        onPatchMounts={patchTopicMounts}
+                      />
+                    ) : null}
+                    {receiptsOpen && activeTopic ? (
+                      <TopicDeliveries
+                        topic={activeTopic}
+                        onClose={() => setReceiptsOpen(false)}
+                        onRetry={retryDelivery}
+                      />
+                    ) : null}
+                    {/* 停止 / 暂停：讨论不再接受新投递。 Composer **硬禁用**（键盘 / 点击 /
+                        程序提交零请求，见 stream/Composer 的 inputLockedReason），提示条放在
+                        流上方而不是盖住发送区——用户能看到输入框是禁用的、原因是什么，查阅 /
+                        续开 / 切话题照常；runtime 侧同样零投递（这里不是唯一闸门）。 */}
+                    {topicLocked && (
+                      <div
+                        role="status"
+                        data-testid="topic-locked"
+                        data-lock-state={activeTopic?.state ?? ""}
+                        className="border-b border-yellow-500/40 bg-yellow-500/10 px-4 py-2.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-yellow-500">
+                              {activeTopic?.state === "stopped"
+                                ? tc("team.topic.lockedStopped")
+                                : tc("team.topic.lockedPaused")}
+                            </div>
+                            <div className="mt-0.5 text-muted">
+                              {activeTopic?.state === "stopped"
+                                ? tc("team.topic.lockedStoppedHint")
+                                : tc("team.topic.lockedPausedHint")}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 gap-2">
+                            <button
+                              onClick={() => void topicAction("resume")}
+                              className="min-h-9 rounded-md border border-violet/60 bg-violet/10 px-3 text-xs font-medium text-violet hover:bg-violet/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+                              data-testid="topic-resume-inline"
+                            >
+                              {tc("team.topic.resume")}
+                            </button>
+                            <button
+                              onClick={() => setReceiptsOpen(true)}
+                              className="min-h-9 rounded-md border border-line px-3 text-xs text-muted hover:border-violet/50 hover:text-violet focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+                            >
+                              {tc("team.topic.receiptsTitle")}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <ChatStream
+                      session={plazaSession}
+                      plazaTeam={team}
+                      inputLockedReason={
+                        topicLocked
+                          ? activeTopic?.state === "stopped"
+                            ? tc("team.topic.lockedStopped")
+                            : tc("team.topic.lockedPaused")
+                          : undefined
+                      }
+                    />
+                  </div>
                 ) : (
                   <div className="flex flex-1 items-center justify-center text-xs text-faint">
                     {tc("team.mainSessionMissing")}
@@ -996,6 +1301,14 @@ export function TeamShell() {
         <TeamFromPromptModal
           onClose={() => setPromptOpen(false)}
           onCreated={handlePromptCreated}
+        />
+      )}
+      {memReviewOpen && team && (
+        <TeamMemoryReviewModal
+          key={team.id}
+          team={team}
+          onClose={() => setMemReviewOpen(false)}
+          onChanged={() => void refresh()}
         />
       )}
       {mdEditorFor && (

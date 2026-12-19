@@ -11,19 +11,23 @@ import {
   Settings as SettingsIcon,
   TerminalSquare,
   Workflow as WorkflowIcon,
-  Users,
 } from "lucide-react";
 import { UnseenBadge } from "@/components/scheduled/UnseenBadge";
 import { NoticeBell } from "@/components/notice/NoticeBell";
-import { BASE, listTasks, TASK_TERMINAL, type TaskRecord } from "@/lib/runtime";
+import { instinctsHref } from "@/components/shell/instinctsHref";
+import { listTasks, TASK_TERMINAL, type TaskRecord } from "@/lib/runtime";
 import { notifyTaskTransitions } from "@/lib/store/notifications";
 import { DelegatedInboxNav } from "@/components/chat/delegated/DelegatedInboxNav";
 
 export interface SidebarFooterProps {
+  /** 当前在团队空间：本能入口不带个人 id（先选成员）。团队入口本身在 SidebarHeader。 */
+  onTeam: boolean;
   onDelegatedInbox: boolean;
   /** 代聊收件箱按项目列委托：当前会话所属项目（无会话时为 default）。 */
   delegatedInboxProject: string;
-  onTeam: boolean;
+  /** 本能入口标注所属人（agent 方案 P12）：个人空间带当前智能体 id；团队空间
+   *  由本能页先选成员（这里不带 id）。 */
+  instinctAgentId?: string | null;
   onConnectors: boolean;
   onScheduled: boolean;
   onTasks: boolean;
@@ -40,11 +44,13 @@ export interface SidebarFooterProps {
   scheduleUnseen: { total: number; error: number; missed: number };
 }
 
-/** 侧栏页脚导航（团队/连接器/代聊/定时任务/后台任务/KB/工作流/设置 + 版权行）。 */
+/** 侧栏页脚导航（连接器/代聊/定时任务/后台任务/KB/本能/工作流/设置 + 版权行）。
+ *  团队入口在 SidebarHeader 顶部页签（P01），这里不重复。 */
 export function SidebarFooter({
+  instinctAgentId,
+  onTeam,
   onDelegatedInbox,
   delegatedInboxProject,
-  onTeam,
   onConnectors,
   onScheduled,
   onTasks,
@@ -81,77 +87,10 @@ export function SidebarFooter({
       clearInterval(id);
     };
   }, []);
-  // AgentTeam 全局徽标（backlog P1-17，设计 §5.3.1 三级上卷的导航层）：
-  // GET /api/teams/badge 直读持久化态（零刷新，廉价），与 Dock 的 badge.rs
-  // 同口径——只有 blocked / done 未读冒泡，working 止于团队行。轮询节奏
-  // 照上方后台任务的 5s 先例；失败保持旧值（sidecar 未起不闪徽标）。
-  const [teamBadge, setTeamBadge] = useState<{
-    needs: number;
-    blocked: number;
-    done_unread: number;
-  } | null>(null);
-  useEffect(() => {
-    let alive = true;
-    const poll = async () => {
-      try {
-        const r = await fetch(`${BASE}/teams/badge`);
-        const d = (await r.json()) as {
-          ok?: boolean;
-          needs?: number;
-          blocked?: number;
-          done_unread?: number;
-        };
-        if (alive && d.ok) {
-          // 空闲治理（2026-11-15）：5s 轮询数值不变保引用 bailout，避免
-          // 每 5s 新对象触发重渲染。
-          const needs = d.needs ?? 0;
-          const blocked = d.blocked ?? 0;
-          const done_unread = d.done_unread ?? 0;
-          setTeamBadge((prev) =>
-            prev &&
-            prev.needs === needs &&
-            prev.blocked === blocked &&
-            prev.done_unread === done_unread
-              ? prev
-              : { needs, blocked, done_unread },
-          );
-        }
-      } catch {
-        /* sidecar 未起——徽标保持 */
-      }
-    };
-    void poll();
-    const id = setInterval(poll, 5000);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, []);
   return (
     <div className="border-t border-line px-2.5 py-3">
-      <Link href="/team" className={`nav-item ${onTeam ? "nav-item-active" : ""}`}>
-        <Users className="h-4 w-4 shrink-0" />
-        <span className="truncate">{t("nav.team")}</span>
-        {/* needs_action 徽标（backlog P1-17）：blocked+done 未读合计，与
-            团队行徽标同视觉语言——有 blocked 用黄（等你回答），纯 done 未读
-            用紫（好消息不飘红，UnseenBadge 同款纪律）。0 不渲染。 */}
-        {teamBadge && teamBadge.needs > 0 && (
-          <span
-            className={`ml-auto shrink-0 rounded-full border px-1.5 text-[10px] leading-4 tabular-nums ${
-              teamBadge.blocked > 0
-                ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-500"
-                : "border-violet/40 bg-violet/10 text-violet"
-            }`}
-            title={t("navDots.teamNeeds", { n: teamBadge.needs })}
-          >
-            {teamBadge.needs > 99 ? "99+" : teamBadge.needs}
-          </span>
-        )}
-        {/* Beta 标（2026-11-05）：AgentTeam 功能未达稳定，入口明示。 */}
-        <span className={`${teamBadge && teamBadge.needs > 0 ? "" : "ml-auto"} shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1 py-px text-[9px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400`}>
-          {t("betaBadge")}
-        </span>
-      </Link>
+      {/* 团队入口已上移到侧栏顶部「智能体｜团队」页签（agent 产品方案 P01）；
+          徽标与 Beta 标随之迁移（SidebarHeader），页脚不再重复挂 /team 链接。 */}
       <Link href="/connectors" className={`nav-item ${onConnectors ? "nav-item-active" : ""}`}>
         <Cable className="h-4 w-4 shrink-0" />
         <span className="truncate">{t("nav.connectors")}</span>
@@ -208,7 +147,11 @@ export function SidebarFooter({
       </Link>
       {/* 本能（instincts，docs/instincts-design.md）：行为规则沉淀层。
           BETA 标（2026-11-10 用户点名）：P0 仅确定性捕获+模板规则。 */}
-      <Link href="/instincts" className={`nav-item ${onInstincts ? "nav-item-active" : ""}`}>
+      <Link
+        href={instinctsHref({ agentId: instinctAgentId, onTeam })}
+        title={instinctAgentId && !onTeam ? t("nav.instinctsForHint", { id: instinctAgentId }) : undefined}
+        className={`nav-item ${onInstincts ? "nav-item-active" : ""}`}
+      >
         <Sparkles className="h-4 w-4 shrink-0" />
         <span className="truncate">{t("nav.instincts")}</span>
         <span className="ml-auto shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1 py-px text-[9px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400">

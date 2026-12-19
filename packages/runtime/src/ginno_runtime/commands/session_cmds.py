@@ -406,7 +406,9 @@ async def fork_session_core(sid: str, slug: str, meta: dict, session: dict) -> d
         "channel_forked src=%s child=%s channel=%s messages=%d",
         sid, new_id, channel or "-", copied,
     )
-    return {"ok": True, "new_id": new_id, "copied": copied}
+    # partial：源会话回合进行中，副本种子取最近一个**完整回合**的边界 checkpoint
+    # （P03-04）——未配对的工具消息不进副本；调用方据此在提示里注明。
+    return {"ok": True, "new_id": new_id, "copied": copied, "partial": bool(seed_options)}
 
 async def _fork_async_handler(
     project_slug: str | None = None, session=None, args=None

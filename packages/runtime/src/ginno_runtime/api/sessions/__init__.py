@@ -42,6 +42,8 @@ from . import _base  # noqa: F401 — fanout 目标（模块对象）
 
 # ---- 定义名 re-export（保持 ginno_runtime.api.sessions.<name> 全量可用）------
 from ._base import (  # noqa: F401,E402
+    AGENT_ARCHIVED_EN,
+    AGENT_ARCHIVED_ZH,
     _agent_icon,
     _build_model_with_fallback,
     _default_title,
@@ -49,6 +51,7 @@ from ._base import (  # noqa: F401,E402
     _first_agent_id,
     _stored_effort,
     is_channel_session,
+    archived_session_agent,
 )
 from .crud import (  # noqa: F401,E402
     CreateSessionRequest,

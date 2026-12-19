@@ -12,6 +12,7 @@ import {
 import * as api from "./runtime";
 import type { SynthesisCaseSummary } from "./runtime";
 import { loadNotifyPrefs } from "./notifyPrefs";
+import { createScopedSkillsLoader, type ChatSkillScope } from "./chatSkillScope";
 import type { AgentConfig, Artifact, ArtifactPatch, Goal, GoalStatus, Plan, Providers, SessionMeta, SkillSummary, SubagentSpawnEvent, SubagentStatusEvent, Team, Todo, WorkflowDef, WorkflowRun } from "./types";
 import { useRightPanel, type RightTab } from "./store/useRightPanel";
 import {
@@ -151,7 +152,7 @@ interface GinnoState {
   closePreview: () => void;
   notifyPreviewInvalidate: (fileId: string) => void;
   reloadAgents: () => Promise<void>;
-  reloadSkills: () => Promise<void>;
+  reloadSkills: (scope?: ChatSkillScope) => Promise<void>;
   reloadMemoryBadge: () => Promise<void>;
   reloadSessions: () => Promise<void>;
   reloadTodos: () => Promise<void>;
@@ -196,9 +197,23 @@ interface GinnoState {
       project_slug?: string;
       type?: "quick";
       replaceMissingSessionId?: string;
+      /** 创建幂等键（P02-02）：首页首条消息重试时复用，服务端按键返回同一会话。 */
+      create_key?: string;
     },
   ) => Promise<SessionMeta | null>;
-  setSessionAgent: (id: string, agentId: string) => void;
+  /** 首页草稿的目标智能体（P02 入口指定）：null = 用户默认。只影响下一次
+   *  懒创建，不改任何已有会话——个人会话创建后身份固定（P03）。 */
+  draftAgentId: string | null;
+  setDraftAgentId: (id: string | null) => void;
+  /** 侧栏组名 / ＋：回到首页并以该智能体为草稿目标（各自的草稿槽独立）。 */
+  openAgentDraft: (agentId: string) => void;
+  /** 智能体首页（P02-04）：非空 = 落地页渲染 agents/AgentHome（职责 / 技能摘要 /
+   *  快捷任务 / 最近工作），其下仍是该人的草稿 composer；首次发送前不建会话。 */
+  agentHomeId: string | null;
+  openAgentHome: (agentId: string) => void;
+  closeAgentHome: () => void;
+  /** 用户默认智能体 id（设置 default_agent_id），无则首位。 */
+  defaultAgentId: string | null;
   // 失败不再静默：返回结果交调用方落侧栏提示（被引用 → references）。
   removeSession: (
     id: string,
@@ -282,6 +297,11 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [agents, setAgents] = useState<AgentConfig[]>([]);
+  // 首页草稿的目标人（agent 方案 P02）：入口指定 > 用户默认。草稿槽按人隔离，
+  // 切换入口不丢未发草稿（useChatStreamEngine 的 slot 以此派生）。
+  const [draftAgentId, setDraftAgentId] = useState<string | null>(null);
+  const defaultAgentId =
+    agents.find((a) => a.is_default)?.id ?? agents[0]?.id ?? null;
   const [skills, setSkills] = useState<SkillSummary[]>([]);
 
   const panelApi = useRightPanel();
@@ -372,7 +392,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     setActiveSession,
     reloadSessions,
     newSession,
-    setSessionAgent,
     removeSession,
     renameSession,
     pinSession,
@@ -475,11 +494,20 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
       /* sidecar down */
     }
   }, []);
-  const reloadSkills = useCallback(async () => {
+  // 技能清单按「当前对话作用域」加载（chatSkillScope.ts）：斜杠菜单 / 搜索只列
+  // 出该角色在该会话里可用的技能。带作用域的调用记住作用域，之后无参调用
+  // （skills.changed / agents.changed / 权限面板保存）沿用它；旧请求迟到由
+  // 序号守卫丢弃，不串人。
+  const skillsLoaderRef = useRef(createScopedSkillsLoader((sc) => api.listSkills(sc.project_slug, sc)));
+  const skillsScopeRef = useRef<ChatSkillScope | null>(null);
+  const reloadSkills = useCallback(async (scope?: ChatSkillScope) => {
+    if (scope) skillsScopeRef.current = scope;
     try {
-      // The web app is single-project ("default") — same convention as
-      // listArtifacts. The server still merges project-scoped overrides.
-      setSkills(await api.listSkills("default"));
+      // 无作用域（尚未进入任何对话）= 公共库全量；服务器仍合并项目级覆盖。
+      const res = skillsScopeRef.current
+        ? await skillsLoaderRef.current.load(skillsScopeRef.current)
+        : { key: "", skills: await api.listSkills("default") };
+      if (res) setSkills(res.skills);
     } catch {
       /* sidecar down */
     }
@@ -546,8 +574,31 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     reloadProjectArtifacts,
   ]);
 
+  // 入口意图（技术方案 §4.1）：回首页 + 记下本次草稿的目标人。不触碰任何
+  // 已有会话——个人会话身份固定，换人只能在其名下独立新建（P03）。
+  const [agentHomeId, setAgentHomeId] = useState<string | null>(null);
+  const openAgentDraft = useCallback((agentId: string) => {
+    setDraftAgentId(agentId);
+    setAgentHomeId(null);
+    setActiveSession(null);
+  }, [setActiveSession]);
+  // 组名点击：进入该智能体首页（同时把它设为草稿目标，＋/开始对话不换人）。
+  const openAgentHome = useCallback((agentId: string) => {
+    setDraftAgentId(agentId);
+    setAgentHomeId(agentId);
+    setActiveSession(null);
+  }, [setActiveSession]);
+  const closeAgentHome = useCallback(() => setAgentHomeId(null), []);
+
   const value: GinnoState = {
     agents,
+    draftAgentId,
+    setDraftAgentId,
+    openAgentDraft,
+    agentHomeId,
+    openAgentHome,
+    closeAgentHome,
+    defaultAgentId,
     skills,
     sessions,
     todos,
@@ -638,7 +689,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     removeArtifact,
     patchArtifact,
     newSession,
-    setSessionAgent,
     removeSession,
     treeCollapsed,
     setTreeCollapsed,

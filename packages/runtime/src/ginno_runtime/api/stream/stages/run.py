@@ -341,9 +341,9 @@ async def _emit_turn_start(ctx: StreamTurnCtx) -> None:
         _aid = (ctx.config.get("configurable") or {}).get("agent_id")
         _ag = eng.agents_reg.get_agent(_aid) if _aid else None
         eng._log.info(
-            "turn_start session=%s turn=%s agent=%s text=%r",
+            "turn_start session=%s turn=%s agent=%s text_len=%d",
             ctx.session_id, ctx.turn_id, _aid,
-            ((ctx.config.get("configurable") or {}).get("user_text") or "")[:120],
+            len((ctx.config.get("configurable") or {}).get("user_text") or ""),
         )
         _ts_payload = {
             "turn_id": ctx.ui_turn_id,

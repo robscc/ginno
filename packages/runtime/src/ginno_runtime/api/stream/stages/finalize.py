@@ -26,6 +26,8 @@ E1 ask_budget token reset（编排器内联登记，run.py）            121-126
 
 from __future__ import annotations
 
+import asyncio
+
 from .. import engine as eng
 from .... import model_timing
 from ..outcome import TurnOutcome
@@ -100,15 +102,33 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
     _clean_text = strip_citation_block(_final_text)
     if ctx.turn_text:
         from ....knowledge.config import load_knowledge_config
-        from ....memory import append_to_pool
 
         _mem_cfg = load_knowledge_config()
         if _mem_cfg.capture and ctx.memory_mode == "native":
-            append_to_pool(
-                ctx.session_id, ctx.agent_id, _clean_text,
-                cited=any(source.get("status") == "verified" for source in _sources),
-            )
-            eng._maybe_auto_distill(_mem_cfg)
+            # 采集去向由 MemoryScope 决定：个人 → 绑定智能体私有池；团队 →
+            # 候选文件；off / 策略关闭 / 身份不明 → 零写入。旧「无身份落全局池
+            # + 全局自动提炼」路径已收回：证据不足不采集、不写入。
+            from ....memory.capture import capture_turn, maybe_auto_distill_private
+            from ....memory.scope import resolve_scope
+
+            _cited = any(source.get("status") == "verified" for source in _sources)
+            _scope = resolve_scope(ctx.session_id, actor_agent_id=ctx.agent_id, memory_mode=ctx.memory_mode)
+            if _scope.passive_capture and capture_turn(_scope, ctx.session_id, _clean_text, cited=_cited, turn_id=ctx.turn_id):
+                # 私有池到阈值 → 只生成本人的待审草稿（不自动应用）；团队候选不自动提炼。
+                # 个人显式开启 capture=auto-save 且 write_target=agent 时才自动接受
+                # （仍只进本人私有记忆，不发布不共享；write_target=review 永不自动应用）。
+                try:
+                    if _mem_cfg.auto_summarize and await asyncio.to_thread(maybe_auto_distill_private, _scope, _mem_cfg):
+                        from ....server_shared import _push_global_event
+
+                        await _push_global_event("memory.changed", {"draft": True})
+                        if _scope.auto_save:  # capture=auto-save × write_target=agent × 个人会话
+                            from ....memory.agent_drafts import auto_save_private
+
+                            if await auto_save_private(_scope.agent_id):
+                                await _push_global_event("memory.changed", {"draft": False})
+                except Exception:  # noqa: BLE001 — hygiene must never break a turn
+                    eng._log.exception("private_auto_distill_failed session=%s", ctx.session_id)
     # Capture and template analysis may scan the observations on disk.
     # Offload those operations, then run the LLM observer on the turn loop.
     from ....instincts import capture_correction_signal, maybe_analyze, maybe_run_observer
@@ -117,18 +137,27 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
     _utext = str(_turn_fields.get("user_text") or "")
     _project_slug = str(_turn_fields.get("project_slug") or "")
     _session_id = ctx.session_id
+    # P12：本能采样/分析/归因都绑定到固定 session.agent_id（ctx.agent_id 由
+    # 服务端从执行上下文派生）。身份不明（空）→ 采样、分析、归因全部跳过。
+    _instinct_agent = ctx.agent_id or ""
+    _instinct_turn = str(_turn_fields.get("turn_id") or ctx.turn_id or "")
 
     def _capture_instincts() -> None:
-        _corr = capture_correction_signal(_utext, _session_id)
+        _corr = capture_correction_signal(
+            _utext, _instinct_agent, _session_id, turn_id=_instinct_turn,
+        )
         try:
             from ....instincts.capture import note_injection_feedback
 
-            note_injection_feedback(_utext, project_slug=_project_slug, had_correction=bool(_corr))
+            note_injection_feedback(
+                _utext, _instinct_agent, session_id=_session_id, turn_id=_instinct_turn,
+                had_correction=bool(_corr),
+            )
         except Exception:
             pass
-        maybe_analyze(session_id=_session_id)
+        maybe_analyze(_instinct_agent, _project_slug, _session_id)
 
-    maybe_run_observer(_session_id, prepare=_capture_instincts)
+    maybe_run_observer(_instinct_agent, _session_id, prepare=_capture_instincts)
     # LLM subject title (title_gen): armed by _touch_session_title on
     # the first invoke, fired by the first turn that completes without
     # an interrupt. Background + best-effort — failure keeps the

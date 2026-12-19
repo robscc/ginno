@@ -123,6 +123,8 @@ export interface EngineDeps {
   input: string;
   attachments: Attachment[];
   fileAttachments: FileAttachment[];
+  /** composer 当前的手选目标（首页「问 X」chip / peer:<slug>）；只用于草稿槽存取。 */
+  target: string | null;
   setTranscript: (sid: string | null, rows: ChatMsg[], history: HistoryLoadStatus) => void;
   setRuns: (v: WorkflowRun[] | ((p: WorkflowRun[]) => WorkflowRun[])) => void;
   setLiveId: (v: string | null | ((p: string | null) => string | null)) => void;
@@ -175,13 +177,38 @@ export interface EngineDeps {
 // 文件回执要按 slot 归还，不能串会话）。
 export const HOME_SLOT = "__home__";
 
+// Limit persistence to the current tab and existing personal session. No attachment
+// bytes, directory grants, or routing targets go into web storage.
+function saveTabText(id: string, text: string) {
+  try {
+    const key = `ginno.unsent.v1:${id}`;
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+  } catch { /* Quota or storage disabled: in-memory drafts still work. */ }
+}
+
+function readTabText(id: string): string {
+  try { return sessionStorage.getItem(`ginno.unsent.v1:${id}`) ?? ""; }
+  catch { return ""; }
+}
+
+/** 首页草稿槽 id：未选人 = HOME_SLOT；从某人名下进入 = 按人隔离的槽。 */
+export function draftSlotOf(agentId: string | null | undefined): string {
+  return agentId ? `draft:${agentId}` : HOME_SLOT;
+}
+
+/** 是否首页草稿槽（HOME_SLOT 或按人隔离的 draft:<id>）——不是任何真实会话。 */
+export function isDraftSlot(slot: string | null | undefined): boolean {
+  return slot === HOME_SLOT || (typeof slot === "string" && slot.startsWith("draft:"));
+}
+
 const EMPTY_MESSAGES: ChatMsg[] = [];
 const EMPTY_RUNS: WorkflowRun[] = [];
 
 export function useChatStreamEngine(deps: EngineDeps) {
   const {
     g, steerQ, session, onUsageChange, onContextChange, propose,
-    input, attachments, fileAttachments,
+    input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
@@ -284,7 +311,15 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // `files` joined the draft with steer-attachments v2: a recalled steer whose
   // session is not the displayed one parks its file chips here too, so switching
   // back restores them instead of dropping them on the floor.
-  const draftCacheRef    = useRef<Record<string, { input: string; attachments: Attachment[]; files?: FileAttachment[]; mentions?: ResolvedMention[] }>>({});
+  // target（首页手选的执行方 chip）随草稿槽走（P01-01/P02-01：往返后草稿的手选
+  // 身份仍在）；发送成功后由 createAndSend 清掉——那份草稿已被消费。
+  const draftCacheRef    = useRef<Record<string, {
+    input: string; attachments: Attachment[]; files?: FileAttachment[]; mentions?: ResolvedMention[];
+    target?: string | null; mounts?: { ids: string[]; primary: string | null };
+    /** 首页待上传的延迟附件（文档 / 路径），随草稿槽存取（P03-05）。 */
+    pendingDocs?: Array<{ file: File; tmpId: string }>;
+    pendingPaths?: Array<{ path: string; tmpId: string }>;
+  }>>({});
   // Resolved @mentions picked from the autocomplete menu, keyed by session id.
   // Pruned on every input change (edited-away token → dropped mention) and
   // sent along with the invoke payload as the authoritative structured list.
@@ -344,7 +379,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // 子模块共用的 ctx：每 render 组装一次，闭包语义与拆分前逐 render 重建一致。
   const ctx: EngineCtx = {
     g, steerQ, session, onUsageChange, onContextChange, propose,
-    input, attachments, fileAttachments,
+    input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
@@ -470,6 +505,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         clearSteerQueue(id);
         delete serverRunningRef.current[id];
         delete compactionRef.current[id];
+        saveTabText(id, "");
         delete draftCacheRef.current[id]; delete pingTimerRef.current[id];
         delete watchTimerRef.current[id]; delete reconnTimerRef.current[id];
         delete lastSeenRef.current[id];   delete reconcileTimerRef.current[id];
@@ -763,12 +799,23 @@ export function useChatStreamEngine(deps: EngineDeps) {
 
   // When the active session changes: save draft, restore draft, connect socket,
   // load history, and sync display state from refs → React state.
+  // 首页草稿槽（agent 方案 P01-01/P02：切换入口不丢未发草稿）：没选人时是
+  // 唯一的 HOME_SLOT；侧栏从某人名下进入时是按人隔离的 `draft:<agentId>` 槽，
+  // 文本、附件与待挂载目录都随槽走，互不串。
+  const draftSlot = session?.id ?? (g.draftAgentId ? draftSlotOf(g.draftAgentId) : HOME_SLOT);
+  const tabDraftId = session && (!session.type || session.type === "main") && !session.remote_peer
+    ? session.id : null;
+  // Run before the slot transition below. During a switch input still belongs
+  // to the previous slot, so never write it into the destination session.
+  useEffect(() => {
+    if (tabDraftId && prevSlotRef.current === tabDraftId) saveTabText(tabDraftId, input);
+  }, [tabDraftId, input]);
   useEffect(() => {
     const sid = session?.id ?? null;
     // Draft slots include the landing home so ⌘N → type → open session → ⌘N
     // round-trips keep the text.
     const prevSlot = prevSlotRef.current;
-    const nextSlot = sid ?? HOME_SLOT;
+    const nextSlot = draftSlot;
 
     // Save outgoing draft (before any early return)
     if (prevSlot && prevSlot !== nextSlot) {
@@ -777,10 +824,20 @@ export function useChatStreamEngine(deps: EngineDeps) {
         attachments,
         files: fileAttachments,
         mentions: pruneMentions(
-          mentionsRef.current[prevSlot === HOME_SLOT ? "" : prevSlot] ?? [],
+          mentionsRef.current[isDraftSlot(prevSlot) ? "" : prevSlot] ?? [],
           input,
         ),
+        ...(isDraftSlot(prevSlot) ? { target } : {}),
       };
+      // 首页槽 → 另一首页槽：待上传的延迟附件跟着旧草稿回旧槽，不串进另一人的
+      // 新草稿（P03-05：从研究员名下新建不带原附件）。落进会话时不在这里存——
+      // 它们随用户进入该会话（下方 isDraftSlot(prevSlot) && sid 分支）。
+      if (isDraftSlot(nextSlot)) {
+        draftCacheRef.current[prevSlot].pendingDocs = pendingDocsRef.current;
+        draftCacheRef.current[prevSlot].pendingPaths = pendingPathsRef.current;
+        pendingDocsRef.current = [];
+        pendingPathsRef.current = [];
+      }
       setInput("");
       setAttachments([]);
       setFileAttachments([]); // file chips belong to their session's draft, never leak across
@@ -789,7 +846,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
       // Deferred home attachments follow the user into the session they land
       // in: start the uploads now so the chips flip to ready instead of
       // blocking sends forever (they can only flush into a real session).
-      if (prevSlot === HOME_SLOT && sid) {
+      if (isDraftSlot(prevSlot) && sid) {
         const docs = pendingDocsRef.current;
         pendingDocsRef.current = [];
         const natives = pendingPathsRef.current;
@@ -803,7 +860,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
           ...docs.map((d) => d.tmpId),
           ...natives.map((n) => n.tmpId),
         ]);
-        const home = draftCacheRef.current[HOME_SLOT];
+        const home = draftCacheRef.current[prevSlot];
         if (home?.files?.length && pendingIds.size) {
           const moving = home.files.filter((f) => pendingIds.has(f.id));
           const d = draftCacheRef.current[sid] ?? (draftCacheRef.current[sid] = {
@@ -839,12 +896,28 @@ export function useChatStreamEngine(deps: EngineDeps) {
       setStreamAgent(null);
       setServerRunning(false);
       setCompaction(null);
+      if (draftSlot !== HOME_SLOT) {
+        // 按人隔离的草稿槽：没有草稿就是干净的新草稿（不带入别人的文本、
+        // 附件或目录——P03-05「原会话、草稿、附件、目录不随之带入」）。
+        const own = draftCacheRef.current[draftSlot];
+        setInput(own?.input ?? "");
+        setAttachments(own?.attachments ?? []);
+        setFileAttachments(own?.files ?? []);
+        setTarget(own?.target ?? null);
+        pendingDocsRef.current = own?.pendingDocs ?? [];
+        pendingPathsRef.current = own?.pendingPaths ?? [];
+        return;
+      }
       const draft = draftCacheRef.current[HOME_SLOT];
       if (draft) {
         setInput(draft.input);
         setAttachments(draft.attachments);
         setFileAttachments(draft.files ?? []);
+        pendingDocsRef.current = draft.pendingDocs ?? [];
+        pendingPathsRef.current = draft.pendingPaths ?? [];
       }
+      // 手选身份随草稿恢复；已发送的草稿由 createAndSend 清掉 target → 回到默认目标。
+      if (draft) setTarget(draft.target ?? null);
       return;
     }
 
@@ -869,6 +942,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // Restore draft if any (mentions re-pruned against the restored text so a
     // token the user deleted before switching stays deleted)
     const draft = draftCacheRef.current[sid];
+    if (!draft && tabDraftId) setInput(readTabText(tabDraftId));
     if (draft) {
       setInput(draft.input);
       setAttachments(draft.attachments);
@@ -879,8 +953,12 @@ export function useChatStreamEngine(deps: EngineDeps) {
     }
 
     syncDisplay(sid);
+  // draftSlot 进依赖：首页内切换草稿人（侧栏组名 / 首页「问 X」chip）也走同一份
+  // 「存回旧槽、从新槽恢复」。此前只盯 session.id，dev → research 两段首页草稿
+  // 之间不触发，原附件 / 文本被带进另一人的新草稿（P03-05 独立另开，qa-shell 复核）。
+  // 会话内 draftSlot 恒等于 session.id，不会多跑。
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id]);
+  }, [session?.id, draftSlot]);
 
   /** Transient, visible feedback in the composer (never a silent no-op). */
   function showComposerHint(msg: string) {

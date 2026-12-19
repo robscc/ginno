@@ -567,7 +567,7 @@ async def _gen_subagent_title(child_id: str, report: str) -> None:
         _NS._touch_in_memory(child_id, {"subagent": sa, "title": title})
         await _NS._push_session_event(child_id, "session_title", {"title": title})
         _NS._log.info(
-            "subagent_titled session=%s title=%r", child_id, title,
+            "subagent_titled session=%s title_len=%d", child_id, len(title or ""),
         )
     except Exception:
         # Best-effort: the goal[:40] placeholder stays truthful.

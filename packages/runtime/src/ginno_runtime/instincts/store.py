@@ -1,33 +1,94 @@
-"""Instincts 存储：YAML 一文件一条 + 状态目录（docs/instincts-design.md §4.2）。"""
+"""Instincts 存储（P12：按智能体隔离，agent-product-review 技术方案 §8.1）。
+
+布局（每个智能体一个根，互不可见）::
+
+    agents/<agent_id>/instincts/
+        observations.jsonl        观察流（本分区独享）
+        observer-state.json       分析位点（本分区独享）
+        rules/<status>/<id>.yaml  规则，一文件一条
+        drafts/skills/<name>/     演化出的专属技能草稿（审核后才启用）
+        tombstones/<id>.json      硬删墓碑，禁止旧导入/旧草稿复活
+        quarantine/               解析不明的旧条目（只读展示）
+
+读取一律「所属根 + ID」精确寻址，不做跨目录兜底；跨人 ID 等同不存在。
+旧的全局库（``instincts/global``、``instincts/projects``、根 observations）由
+``legacy.py`` 盘点停用（启动默认不移动；显式确认才隔离），不再被任何读写路径触达；
+找回走管理页「待认领」按条预览 → 指定唯一目标。审核通过的技能草稿安装到
+``agents/<id>/skills/<name>/SKILL.md``（智能体专属技能层）。
+"""
 
 from __future__ import annotations
 
+import json
+import re
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import yaml
 
-from ..paths import home
-from .types import Instinct
+from .. import paths
+from .types import Instinct, meets_confidence
 
 _STATUS_DIRS = ("active", "pending", "pruned", "evolved", "conflict")
 
+_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
-def instincts_root() -> "Any":
-    return home() / "instincts"
+# 每个智能体一把进程内写锁（锁按 agent_id 分区，键有界：只按已存在的 agent 建键）。
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
 
 
-def instincts_dir_for(scope: str, project_slug: str, status: str = "active") -> Any:
-    """scope=global → instincts/global/<status>/；project → instincts/projects/<slug>/<status>/。"""
+class InstinctOwnerError(ValueError):
+    """agent_id 缺失或非法——没有所有者的本能不允许落盘。"""
+
+
+def check_agent_id(agent_id: str) -> str:
+    """校验 agent_id 形态（防路径穿越）；空/非法抛 InstinctOwnerError。"""
+    aid = str(agent_id or "").strip()
+    if not _AGENT_ID_RE.match(aid) or ".." in aid:
+        raise InstinctOwnerError("instinct owner agent_id is missing or invalid")
+    return aid
+
+
+def lock_for(agent_id: str) -> threading.RLock:
+    with _LOCKS_GUARD:
+        lk = _LOCKS.get(agent_id)
+        if lk is None:
+            lk = _LOCKS[agent_id] = threading.RLock()
+        return lk
+
+
+def agent_instincts_root(agent_id: str) -> Path:
+    """``agents/<agent_id>/instincts``（不保证存在）。"""
+    return paths.agents_dir() / check_agent_id(agent_id) / "instincts"
+
+
+def instincts_dir_for(agent_id: str, status: str = "active") -> Path:
+    """``agents/<agent_id>/instincts/rules/<status>/``。"""
     if status not in _STATUS_DIRS:
         raise ValueError(f"unknown status: {status}")
-    if scope == "global":
-        return instincts_root() / "global" / status
-    return instincts_root() / "projects" / (project_slug or "default") / status
+    return agent_instincts_root(agent_id) / "rules" / status
 
 
-def observations_path() -> Any:
-    return instincts_root() / "observations.jsonl"
+def observations_path(agent_id: str) -> Path:
+    return agent_instincts_root(agent_id) / "observations.jsonl"
+
+
+def drafts_root(agent_id: str) -> Path:
+    return agent_instincts_root(agent_id) / "drafts"
+
+
+def _tombstone_path(agent_id: str, id_: str) -> Path:
+    return agent_instincts_root(agent_id) / "tombstones" / f"{_safe_id(id_)}.json"
+
+
+def _safe_id(id_: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", str(id_ or "")).strip(".-")[:64]
+    if not s:
+        raise ValueError("instinct id must contain alphanumerics")
+    return s
 
 
 def _now() -> str:
@@ -39,109 +100,151 @@ def _dump(inst: Instinct) -> str:
     return yaml.safe_dump(d, allow_unicode=True, sort_keys=False)
 
 
-def _load(path: Any) -> Instinct:
+def _load(path: Path) -> Instinct:
     d = yaml.safe_load(path.read_text() or "{}")
     return Instinct.from_yaml_dict(d or {})
 
 
+def new_revision() -> int:
+    return int(datetime.now(timezone.utc).timestamp() * 1000) % 10**10
+
+
 def save_instinct(inst: Instinct) -> Instinct:
-    """新建或更新（更新时目录随 status 变化迁移；pruned 软删同机制）。"""
-    inst.updated = _now()
-    if not inst.created:
-        inst.created = inst.updated
-    target_dir = instincts_dir_for(inst.scope, inst.project_slug, inst.status)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    # 状态迁移：把旧状态目录里的同名文件挪走（save 主动调，先扫四目录）。
-    for st in _STATUS_DIRS:
-        if st == inst.status:
-            continue
-        old = instincts_dir_for(inst.scope, inst.project_slug, st) / f"{inst.id}.yaml"
-        if old.exists():
-            old.unlink()
-    (target_dir / f"{inst.id}.yaml").write_text(_dump(inst), encoding="utf-8")
+    """新建或更新（更新时目录随 status 变化迁移；pruned 软删同机制）。
+
+    所有者取 ``inst.agent_id``；条目 ID 在本所有者根下唯一。更新时
+    revision+1（新建取毫秒时间戳），硬删墓碑阻止旧 ID 复活。
+    """
+    aid = check_agent_id(inst.agent_id)
+    inst.id = _safe_id(inst.id)
+    with lock_for(aid):
+        old = get_instinct(aid, inst.id)
+        if old is None and _tombstone_path(aid, inst.id).exists():
+            raise InstinctOwnerError(f"instinct '{inst.id}' was permanently deleted")
+        inst.updated = _now()
+        if old is not None:
+            inst.created = old.created
+            inst.revision = int(old.revision or 1) + 1
+            if not inst.evidence_refs:
+                inst.evidence_refs = list(old.evidence_refs or [])
+        else:
+            inst.created = inst.created or inst.updated
+            inst.revision = inst.revision if inst.revision > 1 else new_revision()
+        target_dir = instincts_dir_for(aid, inst.status)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{inst.id}.yaml"
+        tmp = target.with_suffix(".yaml.tmp")
+        tmp.write_text(_dump(inst), encoding="utf-8")
+        # 先落新状态目录、再删旧目录：list_instincts / get_instincts 不持锁，软删
+        # （active → pruned）若先删后写，并发读者会看到条目瞬时「不存在」（2026-12-19
+        # P12-03 打包实测：UI 停用后轮询列表短暂为空）。两份并存的一瞬按 _STATUS_DIRS
+        # 顺序取到旧状态，仍优于凭空消失。
+        tmp.replace(target)
+        for st in _STATUS_DIRS:
+            if st == inst.status:
+                continue
+            old_file = instincts_dir_for(aid, st) / f"{inst.id}.yaml"
+            if old_file.exists():
+                old_file.unlink()
     return inst
 
 
-def delete_instinct(scope: str, project_slug: str, id_: str, hard: bool = False) -> bool:
-    """默认软删（移 pruned/）；hard=True 物理删除。"""
-    for st in _STATUS_DIRS:
-        p = instincts_dir_for(scope, project_slug, st) / f"{id_}.yaml"
-        if not p.exists():
-            continue
-        if not hard:
-            inst = _load(p)
-            inst.status = "pruned"
-            save_instinct(inst)
-        else:
-            p.unlink()
-        return True
+def delete_instinct(agent_id: str, id_: str, hard: bool = False) -> bool:
+    """默认软删（移 pruned/）；hard=True 物理删除并写墓碑。"""
+    aid = check_agent_id(agent_id)
+    with lock_for(aid):
+        for st in _STATUS_DIRS:
+            p = instincts_dir_for(aid, st) / f"{_safe_id(id_)}.yaml"
+            if not p.exists():
+                continue
+            if not hard:
+                inst = _load(p)
+                inst.status = "pruned"
+                save_instinct(inst)
+            else:
+                p.unlink()
+                tomb = _tombstone_path(aid, id_)
+                tomb.parent.mkdir(parents=True, exist_ok=True)
+                tomb.write_text(
+                    json.dumps({"id": id_, "deleted_at": _now()}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            return True
     return False
 
 
-def get_instinct(scope: str, project_slug: str, id_: str) -> Instinct | None:
+def get_instinct(agent_id: str, id_: str) -> Instinct | None:
+    """按所属根 + ID 精确寻址；不存在（含跨人 ID）返回 None。"""
+    aid = check_agent_id(agent_id)
     for st in _STATUS_DIRS:
-        p = instincts_dir_for(scope, project_slug, st) / f"{id_}.yaml"
+        p = instincts_dir_for(aid, st) / f"{_safe_id(id_)}.yaml"
         if p.exists():
-            return _load(p)
+            inst = _load(p)
+            inst.agent_id = aid  # 所有者以目录为准，不信正文自报
+            return inst
     return None
 
 
 def list_instincts(
+    agent_id: str,
     *,
-    scope: str | None = None,
-    project_slug: str | None = None,
     status: str | None = None,
+    project_slug: str | None = None,
     domain: str | None = None,
     min_confidence: float | None = None,
 ) -> list[Instinct]:
-    """跨 global + 各 project 扫描（管理页/API 用；注入走 inject 模块的精简路径）。"""
-    roots = []
-    g = instincts_root() / "global"
-    if g.exists():
-        roots.append(("global", "", g))
-    proj_root = instincts_root() / "projects"
-    if proj_root.exists():
-        for d in sorted(proj_root.iterdir()):
-            if d.is_dir():
-                roots.append(("project", d.name, d))
+    """列出某智能体的条目（管理页/API 用）。没有 agent_id 就没有列表——不做全库扫描。"""
+    aid = check_agent_id(agent_id)
     out: list[Instinct] = []
-    for sc, slug, root in roots:
-        if scope and sc != scope:
+    for st in _STATUS_DIRS:
+        if status and st != status:
             continue
-        if project_slug and slug != project_slug:
+        d = instincts_dir_for(aid, st)
+        if not d.exists():
             continue
-        for st in _STATUS_DIRS:
-            if status and st != status:
+        for f in sorted(d.glob("*.yaml")):
+            try:
+                inst = _load(f)
+            except Exception:
                 continue
-            d = root / st
-            if not d.exists():
+            inst.agent_id = aid
+            if project_slug and inst.project_slug != project_slug:
                 continue
-            for f in sorted(d.glob("*.yaml")):
-                try:
-                    inst = _load(f)
-                except Exception:
-                    continue
-                if domain and inst.domain != domain:
-                    continue
-                if min_confidence is not None and inst.confidence < min_confidence:
-                    continue
-                out.append(inst)
-    out.sort(key=lambda i: (-i.confidence, i.id))
+            if domain and inst.domain != domain:
+                continue
+            if not meets_confidence(inst, min_confidence):
+                continue
+            out.append(inst)
+    out.sort(key=lambda i: (-_sort_confidence(i), i.id))
     return out
 
-# ── 冲突检测（§6「矛盾→conflict」冻结，P1 收尾）──────────────────────
-# 确定性（零 LLM）：同 scope+project+domain 的 active 条目中，trigger
-# 归一化后 token 集重叠 ≥0.6 且 behavior 一方强肯定、一方强否定 → 冲突。
-# 双方置 status=conflict（inject 只取 active → 天然冻结）；管理页冲突区
-# 供用户裁决（保留一方 → 另一方 pruned，保留方回 active）。
+
+def _sort_confidence(inst: Instinct) -> float:
+    """列表排序分数：无分数的人工规则排最前（人的明确要求，不参与分数排序）。"""
+    if inst.confidence is not None:
+        return inst.confidence
+    return 1.0 if inst.source == "manual" else 0.0
+
+
+def iter_agent_ids_with_instincts() -> list[str]:
+    """有本能根目录的智能体 ID（衰减治理等分区批处理用）。"""
+    root = paths.agents_dir()
+    if not root.exists():
+        return []
+    return sorted(p.parent.name for p in root.glob("*/instincts") if p.is_dir())
+
+
+# ── 冲突检测（§6「矛盾→conflict」冻结）────────────────────────────────
+# 确定性（零 LLM）：同一智能体内 scope+project+domain 的 active 条目中，
+# trigger 归一化后 token 集重叠 ≥0.6 且 behavior 一方强肯定、一方强否定 → 冲突。
+# 只在本人分区内找冲突；别人的规则对本人不可见，也就不可能「冲突」。
 
 _POS = ("always", "use ", "prefer", "要 ", "应该", "务必", "直接用", "prefer")
 _NEG = ("never", "avoid", "don't", "do not", "不要", "禁止", "避免", "别用", "stop using")
 
 
 def _norm_tokens(text: str) -> set[str]:
-    import re as _re
-    return set(w for w in _re.split(r"[^\w\u4e00-\u9fff]+", text.lower()) if len(w) > 1)
+    return set(w for w in re.split(r"[^\w\u4e00-\u9fff]+", text.lower()) if len(w) > 1)
 
 
 def _polarity(behavior: str) -> int:
@@ -154,10 +257,12 @@ def _polarity(behavior: str) -> int:
     return 0
 
 
-def find_conflicts(project_slug: str = "") -> list[dict[str, Any]]:
-    """扫描 active 条目返回冲突对 [{a, b, trigger_overlap}]；不落盘。"""
-    items = [i for i in list_instincts(status="active")
-             if not project_slug or i.project_slug == project_slug]
+def find_conflicts(agent_id: str, project_slug: str = "") -> list[dict[str, Any]]:
+    """扫描本人的 active 条目返回冲突对 [{a, b, trigger_overlap}]；不落盘。"""
+    items = [
+        i for i in list_instincts(agent_id, status="active")
+        if not project_slug or i.project_slug == project_slug
+    ]
     out: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, str]] = set()
     for x in range(len(items)):
@@ -180,44 +285,33 @@ def find_conflicts(project_slug: str = "") -> list[dict[str, Any]]:
     return out
 
 
-def mark_conflict(ids: list[str]) -> int:
-    """把给定 id 的 active 条目置 conflict（返回成功数）。
-
-    id 全局唯一（文件名）：扫所有 scope/project 的 active 目录定位。
-    """
-    n = 0
-    paths = list(instincts_root().glob("global/active/*.yaml")) + list(
-        instincts_root().glob("projects/*/active/*.yaml")
-    )
-    for yaml_path in paths:
-        if yaml_path.stem not in ids:
-            continue
-        inst = _load(yaml_path)
-        if inst.status != "active":
-            continue
-        inst.status = "conflict"
-        inst.updated = _now()
+def _set_status(agent_id: str, id_: str, status: str) -> bool:
+    with lock_for(agent_id):
+        inst = get_instinct(agent_id, id_)
+        if inst is None:
+            return False
+        inst.status = status
         save_instinct(inst)
-        n += 1
+        return True
+
+
+def mark_conflict(agent_id: str, ids: list[str]) -> int:
+    """把给定 id 的 active 条目置 conflict（返回成功数）。只认本人 active 条目。"""
+    aid = check_agent_id(agent_id)
+    active = {i.id for i in list_instincts(aid, status="active")}
+    n = 0
+    for id_ in ids:
+        if id_ in active and _set_status(aid, id_, "conflict"):
+            n += 1
     return n
 
 
-def resolve_conflict(keep_id: str, drop_id: str) -> bool:
-    """用户裁决冲突对：keep 回 active、drop 置 pruned。返回是否成功。"""
-    ok = False
-    paths = list(instincts_root().glob("global/conflict/*.yaml")) + list(
-        instincts_root().glob("projects/*/conflict/*.yaml")
-    )
-    for yaml_path in paths:
-        inst = _load(yaml_path)
-        if inst.id == keep_id:
-            inst.status = "active"
-            inst.updated = _now()
-            save_instinct(inst)
-            ok = True
-        elif inst.id == drop_id:
-            inst.status = "pruned"
-            inst.updated = _now()
-            save_instinct(inst)
-            ok = True
-    return ok
+def resolve_conflict(agent_id: str, keep_id: str, drop_id: str) -> bool:
+    """用户裁决冲突对：keep 回 active、drop 置 pruned。任一跨人 ID 即失败。"""
+    aid = check_agent_id(agent_id)
+    keep = get_instinct(aid, keep_id)
+    drop = get_instinct(aid, drop_id)
+    if keep is None or drop is None:
+        return False
+    ok = _set_status(aid, keep_id, "active")
+    return _set_status(aid, drop_id, "pruned") and ok

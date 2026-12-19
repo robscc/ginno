@@ -201,6 +201,12 @@ describe("agents", () => {
     expect(bodyOf(init)).toEqual({ name: "Agent", provider: "prov_1" });
   });
 
+  it("保留模型绑定校验返回的字符串 detail，供对应类型行展示", async () => {
+    const detail = "subagent_models['reviewer']: invalid model";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 400, json: async () => ({ detail }) }));
+    expect(await updateAgent("dev", {})).toMatchObject({ ok: false, status: 400, error: detail });
+  });
+
   it("updateAgent：PUT /agents/{id} + body", async () => {
     const mock = stubFetch({ ok: true, agent: AGENT });
     await updateAgent("a1", { model: "m2" });

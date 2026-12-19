@@ -63,23 +63,19 @@ def _agent_ids() -> list[dict[str, str]]:
 
 
 def _agent_memory(agent_id: str) -> tuple[str, int, int]:
-    """(text, chars, entry_count) for one agent's private memory."""
-    base = paths.agents_dir() / agent_id
-    idx = base / "MEMORY.md"
-    text = ""
-    if idx.exists():
-        try:
-            text = idx.read_text(encoding="utf-8").strip()
-        except OSError:
-            text = ""
-    entries = 0
-    md = base / "memory"
-    if md.exists():
-        try:
-            entries = len([p for p in md.glob("*.md") if p.is_file()])
-        except OSError:
-            entries = 0
-    return text, len(text), entries
+    """(text, chars, entry_count) for one agent's private memory.
+
+    Text = the index as injected (user words + rebuildable entries block);
+    entry_count excludes tombstoned entries (P06: deleted ≠ in effect).
+    """
+    from .store import MemoryStoreError, agent_store
+
+    try:
+        store = agent_store(agent_id)
+    except MemoryStoreError:
+        return "", 0, 0
+    text = store.read_index().strip()
+    return text, len(text), len(store.entries())
 
 
 def render_injected(global_text: str, agent_text: str, budget: int) -> tuple[str, bool]:

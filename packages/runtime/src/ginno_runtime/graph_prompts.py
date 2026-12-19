@@ -27,8 +27,8 @@ def tool_allowed(agent, tool_name: str, extra_allow: list[str] | None = None) ->
     if tool_name in WORKFLOW_TOOL_NAMES or tool_name in ARTIFACT_TOOL_NAMES:
         return True
     # use_skill is how the model auto-invokes a matching skill. Every role
-    # can call it; the skill's own `tools:` frontmatter then widens the
-    # allowlist for the rest of the turn (see extra_allow). Management
+    # can call it; the skill's own `tools:` frontmatter then binds its tools
+    # for the rest of the turn (see extra_allow) — within tools_allow. Management
     # tools (install/uninstall) stay gated by tools_allow so a read-only
     # agent cannot rewrite ~/.ginno/skills.
     if tool_name == "use_skill":
@@ -51,7 +51,10 @@ def tool_allowed(agent, tool_name: str, extra_allow: list[str] | None = None) ->
             if _conn_reg().tool_denied(tool_name, denied):
                 return False
     if extra_allow and any(fnmatch.fnmatch(tool_name, p) for p in extra_allow):
-        return True
+        # 权限取交集（P05-04）：技能的 ``tools:`` 只能在角色 tools_allow 之内生效，
+        # 不能把用户撤销的权限加回来。``["*"]``（或空 = 全部）的角色保留「技能
+        # 激活才绑定惰性工具族」的旧语义；显式白名单缺这项 → 技能激活了也不给。
+        return _within_role_allow(agent, tool_name)
     # Lazy toolset families (browser-skill design): these tool prefixes bind
     # ONLY through skill activation — extra_allow, which carries the family
     # once a `sticky: true` skill (browser, todo) has been activated via
@@ -60,6 +63,11 @@ def tool_allowed(agent, tool_name: str, extra_allow: list[str] | None = None) ->
     # otherwise ride every session that merely has the features enabled.
     if tool_name.startswith(_LAZY_TOOL_PREFIXES):
         return False
+    return _within_role_allow(agent, tool_name)
+
+
+def _within_role_allow(agent, tool_name: str) -> bool:
+    """角色 tools_allow 的唯一判法：无角色 / ``["*"]`` / 空 = 全部；否则 fnmatch。"""
     if not agent:
         return True
     allow = agent.tools_allow or ["*"]
@@ -387,6 +395,9 @@ def build_turn_context(
     projects: list[dict] | None = None,
     team_context: str = "",
     project_slug: str = "",
+    agent_id: str = "",
+    session_id: str = "",
+    turn_id: str = "",
 ) -> str:
     """The PER-TURN volatile context (plan B1): wiki retrieval for this query,
     attached files, @mentions, discovered project roots, and (for workflow-dev
@@ -413,10 +424,12 @@ def build_turn_context(
             parts.append(wrap_context_section("injected_wiki", wiki_ctx))
     # instincts 注入（P0，docs/instincts-design.md §8）：与 wiki 同层同范式，
     # volatile turn-context，零命中不占位。project_slug 由调用方上下文传入。
+    # P12：只注入绑定智能体本人的规则——agent_id 取自固定 session.agent_id
+    # （调用方传入），为空即身份不明，不注入；turn_id 用于收尾按实际注入 ID 结算。
     try:
         from .instincts.inject import build_instinct_context as _bic
 
-        _ictx = _bic(query, project_slug or "")
+        _ictx = _bic(query, project_slug or "", agent_id, session_id, turn_id)
         if _ictx:
             parts.append(wrap_context_section("instincts", _ictx))
     except Exception:

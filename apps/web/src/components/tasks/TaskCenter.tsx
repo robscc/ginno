@@ -5,20 +5,48 @@
  * 视图的惯例，见设计文档 §12 偏差记录）。Running 置顶 + Recent 分组；选中
  * 任务展开日志视图（offset 增量跟随）。无 New Task 入口（评审决策 3）。
  *
- * 打开期间 2s 轮询（任务天然跨 session，无 per-task WS 可订阅）。
+ * 公共任务中心与智能体标签（agent-product-review P13 §8.2）：
+ * - 列表默认是全部获准查看的任务（跨会话/智能体/团队同一范围）；每行与详情
+ *   带「发起智能体」标签，点标签按稳定身份（agent_id / team_id）筛选，显式
+ *   清除回到全部；筛选只过滤本列表，状态分组与排序不变；
+ * - 筛选与分页都在服务端完成（先筛选再分页）；头部把「全局运行数」与「列表
+ *   结果数」分开标注——侧栏运行数量仍按全局口径（SidebarFooter 未改）；
+ * - 列表可见性不授予额外权限：停止/删除/日志仍走既有端点与门禁。
+ *
+ * 打开期间 2s 轮询（任务天然跨 session，无 per-task WS 可订阅）。失败保留上
+ * 次数据（断线不误显空态），重连后按任务 ID 去重。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Loader2, RefreshCw, Square, TerminalSquare, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Loader2, RefreshCw, Square, TerminalSquare, Trash2, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import {
-  listTasks,
+  listTasksPage,
   removeTask,
   stopTask,
   taskLogs,
-  TASK_TERMINAL,
+  type TaskOriginFacet,
+  type TaskPage,
   type TaskRecord,
 } from "@/lib/runtime";
+import {
+  buildTaskQuery,
+  dedupeTasks,
+  facetCountLabel,
+  facetFilter,
+  groupTasks,
+  hasAnyFilter,
+  isFacetActive,
+  isTaskOriginActive,
+  originLabel,
+  TASK_PAGE_SIZE,
+  taskOriginFilter,
+  toggleOriginFilter,
+  type OriginFilter,
+  type StatusFilter,
+  type Tr,
+} from "@/lib/taskCenter";
+import { TaskOriginFacetChip, TaskOriginTag } from "./TaskOriginTag";
 
 function fmtElapsed(startedAt: number | null | undefined): string {
   if (!startedAt) return "";
@@ -36,19 +64,18 @@ function statusColor(t: TaskRecord): string {
   return "var(--st-skipped)";
 }
 
-// 非 hook 场景下 tr 的宽松类型（与 blocks/i18n.ts 的 cast 一致）：避免把
-// ReturnType<typeof useTranslations> 穿过 props 导致过度类型实例化（TS2589）。
-type Tr = (key: string, values?: Record<string, string | number>) => string;
-
 function statusLabel(tr: Tr, t: TaskRecord): string {
   if (t.status === "finished") return t.exit_code === 0 ? tr("exit0") : tr("exitN", { n: t.exit_code ?? "?" });
   return tr(t.status === "running" ? "running" : t.status === "stopped" ? "stopped"
     : t.status === "timeout" ? "timeout" : t.status === "interrupted" ? "interrupted" : "failedStart");
 }
 
-/** 单任务行 + 展开的日志视图（跟随到底部，offset 增量拉取）。 */
-function TaskRow({ task, selected, onSelect, tr }: {
+/** 单任务行 + 展开的日志视图（跟随到底部，offset 增量拉取）。
+ * 行头不是一个大 button：主区域（选择/展开）与发起人标签是兄弟 button，
+ * 避免 button 嵌套，键盘可分别到达。 */
+function TaskRow({ task, selected, onSelect, originActive, onOriginClick, tr }: {
   task: TaskRecord; selected: boolean; onSelect: () => void;
+  originActive: boolean; onOriginClick: () => void;
   tr: Tr;
 }) {
   const [lines, setLines] = useState<string[]>([]);
@@ -85,30 +112,44 @@ function TaskRow({ task, selected, onSelect, tr }: {
   const running = task.status === "running";
 
   return (
-    <div className={`mb-1.5 overflow-hidden rounded-xl border bg-card ${selected ? "border-violet" : "border-line"}`}>
-      <button onClick={onSelect} className="flex w-full items-center gap-2.5 px-3 py-2 text-left">
-        {selected ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint" />}
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${running ? "animate-pulse" : ""}`}
-          style={{ background: statusColor(task) }}
-        />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-semibold">{task.title || task.id}</div>
-          <div className="truncate font-mono text-[11px] text-faint">$ {task.command}</div>
-        </div>
-        <div className="shrink-0 text-right">
-          <div className="font-mono text-[10.5px] tabular-nums text-faint">
-            {running ? fmtElapsed(task.started_at) : task.dur || ""}
+    <div
+      className={`mb-1.5 overflow-hidden rounded-xl border bg-card ${selected ? "border-violet" : "border-line"}`}
+      data-testid="task-row"
+      data-task-id={task.id}
+    >
+      <div className="flex items-center gap-2 pr-3">
+        <button onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-3 text-left" aria-expanded={selected}>
+          {selected ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint" />}
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${running ? "animate-pulse" : ""}`}
+            style={{ background: statusColor(task) }}
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-semibold">{task.title || task.id}</div>
+            <div className="truncate font-mono text-[11px] text-faint">$ {task.command}</div>
           </div>
-          <div className="text-[10.5px]" style={{ color: statusColor(task) }}>{statusLabel(tr, task)}</div>
+        </button>
+        <div className="flex min-w-0 shrink-0 flex-col items-end gap-1">
+          <div className="shrink-0 text-right">
+            <div className="font-mono text-[10.5px] tabular-nums text-faint">
+              {running ? fmtElapsed(task.started_at) : task.dur || ""}
+            </div>
+            <div className="text-[11px]" style={{ color: statusColor(task) }}>{statusLabel(tr, task)}</div>
+          </div>
+          <TaskOriginTag origin={task.origin} active={originActive} onClick={onOriginClick} tr={tr} />
         </div>
-      </button>
+      </div>
       {selected && (
         <div className="border-t border-line">
           <pre ref={logRef} className="max-h-56 overflow-y-auto whitespace-pre-wrap break-all bg-base/40 px-3 py-2 font-mono text-[10.5px] leading-relaxed text-muted">
             {lines.length ? lines.join("\n") : tr("noOutput")}
           </pre>
-          <div className="flex items-center gap-2 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-faint">
+              {tr("originLabel")}
+              <TaskOriginTag origin={task.origin} onClick={onOriginClick} active={originActive} tr={tr} />
+            </span>
             {running ? (
               <button
                 disabled={busy}
@@ -140,19 +181,28 @@ function TaskRow({ task, selected, onSelect, tr }: {
 
 export function TaskCenter() {
   const tr = useTranslations("tasks");
-  // 穿 props 的宽松形态（与 blocks/i18n.ts 的 cast 同理）：严格 Translator 的
-  // 字面量 key 参数无法逆变赋给 Tr，转型一次。
   const trLoose = tr as unknown as Tr;
-  const [tasks, setTasks] = useState<TaskRecord[] | null>(null);
+  const [page, setPage] = useState<TaskPage | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [origin, setOrigin] = useState<OriginFilter>(null);
+  const [status, setStatus] = useState<StatusFilter>(null);
+  const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  const seq = useRef(0);
 
   const refresh = useCallback(async () => {
+    const mine = ++seq.current;
+    setLoading(true);
     try {
-      setTasks(await listTasks());
+      const next = await listTasksPage(buildTaskQuery({ origin, status }, offset, TASK_PAGE_SIZE));
+      if (mine !== seq.current) return; // 迟到响应（筛选已变）不覆盖新结果
+      setPage({ ...next, tasks: dedupeTasks(next.tasks) });
     } catch {
-      /* sidecar 未起——保留上次数据 */
+      /* sidecar 未起/断线——保留上次数据，不误显空态 */
+    } finally {
+      if (mine === seq.current) setLoading(false);
     }
-  }, []);
+  }, [origin, status, offset]);
 
   useEffect(() => {
     void refresh();
@@ -160,49 +210,199 @@ export function TaskCenter() {
     return () => clearInterval(id);
   }, [refresh]);
 
-  const running = (tasks || []).filter((t) => !TASK_TERMINAL.has(t.status));
-  const recent = (tasks || []).filter((t) => TASK_TERMINAL.has(t.status));
+  const tasks = page?.tasks ?? null;
+  const { running, recent } = groupTasks(tasks ?? []);
+  const filters = { origin, status };
+  const filtered = hasAnyFilter(filters);
+  const facets = page?.origins ?? [];
+  const total = page?.total ?? 0;
+  const allTotal = page?.all_total ?? 0;
+  const runningTotal = page?.running_total ?? 0;
+  const shown = tasks?.length ?? 0;
+  const hasPrev = offset > 0;
+  const hasNext = offset + TASK_PAGE_SIZE < total;
+
+  const clickFacet = (f: TaskOriginFacet) => {
+    setOffset(0);
+    setOrigin((cur) => toggleOriginFilter(cur, facetFilter(f)));
+  };
+  const clickRowOrigin = (t: TaskRecord) => {
+    setOffset(0);
+    setOrigin((cur) => toggleOriginFilter(cur, taskOriginFilter(t)));
+  };
+
+  const clearFilters = () => { setOffset(0); setOrigin(null); setStatus(null); };
 
   return (
-    <div className="mx-auto max-w-3xl px-6 py-8">
-      <div className="mb-4 flex items-center gap-2">
-        <TerminalSquare className="h-5 w-5 text-violet" />
+    <div className="mx-auto max-w-3xl px-6 py-8" data-testid="task-center">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <TerminalSquare className="h-5 w-5 shrink-0 text-violet" />
         <h1 className="text-lg font-semibold text-txt">{tr("title")}</h1>
-        <span className="rounded-full border border-line bg-card px-2 py-0.5 text-[11px] text-muted">
-          {running.length} / {tasks?.length ?? 0}
+        {/* 全局运行数（与侧栏徽标同口径）与列表结果数分开标注 */}
+        <span
+          data-testid="task-global-running"
+          title={tr("globalRunning", { n: runningTotal })}
+          className="rounded-full border border-line bg-card px-2 py-0.5 text-[11px] text-muted"
+        >
+          {tr("globalRunning", { n: runningTotal })}
         </span>
-        <button onClick={() => void refresh()} className="ml-auto rounded-md p-1.5 text-faint hover:text-txt" title={tr("refresh")}>
-          <RefreshCw className="h-4 w-4" />
+        {tasks ? (
+          <span
+            data-testid="task-result-count"
+            className={`rounded-full border border-line bg-card px-2 py-0.5 text-[11px] text-muted ${filtered ? "border-violet text-txt" : ""}`}
+            aria-live="polite"
+          >
+            {filtered
+              ? tr("showingFiltered", { shown: total, total: allTotal })
+              : total > TASK_PAGE_SIZE
+                ? tr("showing", { shown: `${offset + 1}–${offset + shown}`, total })
+                : `${running.length} / ${total}`}
+          </span>
+        ) : null}
+        <button
+          onClick={() => void refresh()}
+          className="ml-auto rounded-md p-1.5 text-faint hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+          title={tr("refresh")} aria-label={tr("refresh")}
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
         </button>
       </div>
 
+      {/* 筛选条：发起人分面 + 状态条件 + 显式清除；flex-wrap 窄屏换行，不裁切 */}
+      {tasks && (facets.length > 0 || filtered) && (
+        <div
+          className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-card px-3 py-2"
+          role="group"
+          aria-label={tr("filterBar")}
+          data-testid="task-filter-bar"
+        >
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">{tr("originLabel")}</span>
+          {facets.map((f) => {
+            const label = originLabel(f, trLoose);
+            return (
+              <TaskOriginFacetChip
+                key={`${f.filter}:${f.filter_id}`}
+                name={f.filter === "team" && f.team_name ? f.team_name : label.name}
+                total={f.total}
+                active={isFacetActive(f, filters)}
+                onClick={() => clickFacet(f)}
+                title={label.full}
+              />
+            );
+          })}
+          <span className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
+          {(["running", "done"] as const).map((s) => (
+            <button
+              key={s}
+              type="button"
+              data-testid={`task-status-${s}`}
+              aria-pressed={status === s}
+              onClick={() => { setOffset(0); setStatus((cur) => (cur === s ? null : s)); }}
+              className={`rounded-full border px-2.5 py-1 text-[12px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet ${
+                status === s ? "border-violet bg-violet/15 text-txt" : "border-line bg-card text-muted hover:border-violet hover:text-txt"
+              }`}
+            >
+              {s === "running" ? tr("statusRunning") : tr("statusDone")}
+              {s === "running" && !origin ? (
+                <span className="ml-1.5 rounded-full bg-base px-1.5 font-mono text-[10.5px] tabular-nums text-muted">{facetCountLabel(runningTotal) || "0"}</span>
+              ) : null}
+            </button>
+          ))}
+          {filtered && (
+            <button
+              type="button"
+              data-testid="task-origin-clear"
+              onClick={clearFilters}
+              className="ml-auto inline-flex items-center gap-1 rounded-md border border-line2 px-2 py-1 text-[11px] text-muted hover:border-violet hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+              title={tr("clearFilters")}
+            >
+              <X className="h-3 w-3" /> {tr("clearFilters")}
+            </button>
+          )}
+        </div>
+      )}
+
       {!tasks ? (
-        <div className="flex items-center gap-2 py-16 text-sm text-faint">
+        <div className="flex items-center gap-2 py-16 text-sm text-faint" role="status">
           <Loader2 className="h-4 w-4 animate-spin" /> {tr("loading")}
         </div>
       ) : tasks.length === 0 ? (
-        <div className="py-16 text-center text-sm text-faint">{tr("empty")}</div>
+        <div className="py-16 text-center text-sm text-faint" role="status" data-testid={filtered ? "task-empty-filtered" : "task-empty"}>
+          {filtered ? tr("emptyFiltered") : tr("empty")}
+          {filtered ? (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="ml-2 rounded-md border border-line2 px-2 py-1 text-[12px] text-muted hover:border-violet hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+            >
+              {tr("clearFilters")}
+            </button>
+          ) : null}
+        </div>
       ) : (
-        <>
+        <div aria-busy={loading} data-testid="task-list">
           {running.length > 0 && (
             <>
-              <div className="px-1 pb-1.5 pt-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
+              <div className="px-1 pb-1.5 pt-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
                 {tr("runningGroup")} · {running.length}
               </div>
               {running.map((t) => (
-                <TaskRow key={t.id} task={t} tr={trLoose} selected={selected === t.id} onSelect={() => setSelected(selected === t.id ? null : t.id)} />
+                <TaskRow
+                  key={t.id}
+                  task={t}
+                  tr={trLoose}
+                  selected={selected === t.id}
+                  onSelect={() => setSelected(selected === t.id ? null : t.id)}
+                  originActive={isTaskOriginActive(t, filters)}
+                  onOriginClick={() => clickRowOrigin(t)}
+                />
               ))}
             </>
           )}
           {recent.length > 0 && (
             <>
-              <div className="px-1 pb-1.5 pt-4 text-[11px] font-semibold uppercase tracking-wider text-faint">{tr("recentGroup")}</div>
+              <div className="px-1 pb-1.5 pt-4 text-[11px] font-semibold uppercase tracking-wider text-muted">{tr("recentGroup")}</div>
               {recent.map((t) => (
-                <TaskRow key={t.id} task={t} tr={trLoose} selected={selected === t.id} onSelect={() => setSelected(selected === t.id ? null : t.id)} />
+                <TaskRow
+                  key={t.id}
+                  task={t}
+                  tr={trLoose}
+                  selected={selected === t.id}
+                  onSelect={() => setSelected(selected === t.id ? null : t.id)}
+                  originActive={isTaskOriginActive(t, filters)}
+                  onOriginClick={() => clickRowOrigin(t)}
+                />
               ))}
             </>
           )}
-        </>
+        </div>
+      )}
+
+      {/* 分页区：与筛选栏数量同步；跨页时可见 */}
+      {(hasPrev || hasNext) && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted" data-testid="task-pagination">
+          <span aria-live="polite">{tr("showing", { from: offset + 1, to: offset + shown, total })}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="task-page-prev"
+              disabled={!hasPrev}
+              onClick={() => setOffset(Math.max(0, offset - TASK_PAGE_SIZE))}
+              className="inline-flex items-center gap-1 rounded-md border border-line2 px-2 py-1 hover:border-violet hover:text-txt disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" /> {tr("pagePrev")}
+            </button>
+            <button
+              type="button"
+              data-testid="task-page-next"
+              disabled={!hasNext}
+              onClick={() => setOffset(offset + TASK_PAGE_SIZE)}
+              className="inline-flex items-center gap-1 rounded-md border border-line2 px-2 py-1 hover:border-violet hover:text-txt disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
+            >
+              {tr("pageNext")} <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

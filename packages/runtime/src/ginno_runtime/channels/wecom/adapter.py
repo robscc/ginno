@@ -534,8 +534,8 @@ class WeComChannelAdapter(ChannelAdapter):
         if session is None:
             await self._finish_stream(req_id, stream_id, "⚠️ 会话创建失败，请稍后重试")
             return
-        shared._log.info("wecom_voice_ok chat=%s len=%d text=%r",
-                         chat_key, len(text), text[:80])
+        # P11-03 D5：语音转写正文属用户内容，日志只记长度。
+        shared._log.info("wecom_voice_ok chat=%s len=%d", chat_key, len(text))
         await self._run_text_turn(req_id, chat_key, session, stream_id, text,
                                   usage_source="wecom_voice", userid=userid)
 

@@ -11,6 +11,7 @@ import {
   getShellHandoff,
   getTask,
   listTasks,
+  listTasksPage,
   removeTask,
   stopTask,
   taskLogs,
@@ -211,5 +212,23 @@ describe("shell handoff client", () => {
     expect(await transferShellHandoff("s/1", "c 2", "turn 1")).toEqual({ ok: true, task_id: "t1" });
     const [url, init] = mock.mock.calls[1] as unknown as [string, RequestInit];
     expect([init.method, url]).toEqual(["POST", `${BASE}/tasks/shell-handoff/s%2F1/c%202?turn_id=turn%201`]);
+  });
+});
+
+describe("listTasksPage（P13 标签筛选：服务端先筛选再分页）", () => {
+  it("把 agent/team/kind/status/offset/limit 编进 query；零值 offset=0 必须发送", async () => {
+    const mock = stubFetch({ ok: true, tasks: [], total: 0, all_total: 5, offset: 0, limit: 20, running_total: 3, origins: [] });
+    const page = await listTasksPage({ agentId: "res", status: "running", offset: 0, limit: 20 });
+    const [url] = mock.mock.calls[0] as [string];
+    expect(url).toBe(`${BASE}/tasks?agent_id=res&status=running&offset=0&limit=20`);
+    expect(page.running_total).toBe(3);
+    await listTasksPage({ teamId: "t_abc", kind: "system" });
+    expect((mock.mock.calls[1] as [string])[0]).toBe(`${BASE}/tasks?team_id=t_abc&kind=system`);
+  });
+
+  it("listTasks() 保持历史形状（侧栏全局计数不受筛选影响）", async () => {
+    const mock = stubFetch([{ ...TASK }]);
+    expect(await listTasks()).toHaveLength(1);
+    expect((mock.mock.calls[0] as [string])[0]).toBe(`${BASE}/tasks`);
   });
 });

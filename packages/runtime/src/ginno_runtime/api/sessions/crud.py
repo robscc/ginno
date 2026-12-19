@@ -8,6 +8,10 @@ list/page/search 共用 meta 索引 + unread/tags 装饰。路径注册顺序在
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import re
 import time
 import uuid
 from contextlib import AsyncExitStack
@@ -50,6 +54,7 @@ from ...subagent_scheduler import SUBAGENT_MAX_DEPTH
 from ..config import _agent_lookup
 from ._base import (
     _build_model_with_fallback,
+    _first_agent_id,
     _agent_icon,
     _default_title,
     router,
@@ -66,6 +71,9 @@ class CreateSessionRequest(BaseModel):
     # Session kind (docs/floating-window-design.md §1.1): "quick" marks sessions
     # created by the floating quick-chat window; None/absent = regular session.
     type: str | None = None
+    # 创建幂等键（agent 方案 v1.3 P02-02）：客户端为首条消息的建会话请求生成，
+    # 同键重试返回同一会话（不再建第二个）。只接受 [A-Za-z0-9_-]，≤128。
+    create_key: str | None = None
     # 渠道来源标记（wecom-connector-design.md / dingtalk-connector-design.md）：
     # 由 channels.ensure_channel_session 写入，值如 "wecom"/"dingtalk"。与
     # type="channel" 成对出现——前端据此渲染只读视图（对话在 IM 侧进行）。
@@ -127,6 +135,14 @@ def _validate_skill_paths(paths: list[str], context: dict | None = None) -> list
 
 def _resolve_provider_model(req: CreateSessionRequest) -> tuple[str, str, str | None]:
     agent = _agent_lookup(req.agent_id)
+    # P04-05 / P02-03：显式指定的目标已归档 → 拒绝创建并保留草稿，不静默换成
+    # 默认人。未指明身份时 _first_agent_id 已排除归档角色。
+    if req.agent_id and agent is not None and getattr(agent, "archived_at", None):
+        raise HTTPException(
+            status_code=409,
+            detail={"ok": False, "code": "AGENT_ARCHIVED", "error": "agent is archived",
+                    "agent_id": agent.id},
+        )
     providers = prov_mod.load_providers()
 
     def _enabled(pid: str | None) -> bool:
@@ -172,7 +188,103 @@ def _resolve_thinking_effort(
     return resolve_model_effort(cfg, model, agent.thinking_effort if agent else None) or "auto"
 
 
+def _bind_create_agent(req: "CreateSessionRequest", agent_id: str | None) -> str | None:
+    """个人会话创建时的身份落定（agent 技术方案 §2/§3，P02）。
+
+    个人入口（本地、无父会话、非团队/子代理/定时等特殊类型）：
+
+    - 显式指定的目标必须存在，否则 422 ``AGENT_UNAVAILABLE``——绝不静默换成
+      别人（旧实现 ``_agent_lookup`` 查不到就当没传，落到默认人）。
+    - 未指定时读设置 ``default_agent_id``，缺失再回退列表首位；创建即落盘，
+      之后不可变（见 ``agents.identity.guard_session_agent`` 与 PATCH 锁）。
+
+    子代理 / 团队成员 / 远端 / 工作流运行等特殊会话沿用各自的身份来源。
+    """
+    from ...agents.identity import default_agent_id
+
+    personal_entry = (
+        not req.parent_session_id
+        and not req.remote_peer
+        and not req.channel
+        and req.type in (None, "main", "quick", "channel", "delegation")
+    )
+    if not personal_entry:
+        return agent_id
+    if req.agent_id:
+        if _agent_lookup(req.agent_id) is None:
+            raise HTTPException(
+                status_code=422,
+                detail={"ok": False, "code": "AGENT_UNAVAILABLE",
+                        "error": f"agent '{req.agent_id}' is unavailable; pick another agent"},
+            )
+        return req.agent_id
+    return default_agent_id() or _first_agent_id()
+
+
 # ---- sessions CRUD ----
+
+_CREATE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _find_by_create_key(create_key: str) -> tuple[dict, str] | None:
+    """按创建幂等键找已落盘的会话（P02-02）；没有返回 None。"""
+    for slug_dir in paths.home().glob("projects/*/sessions/_index.json"):
+        slug = slug_dir.parent.parent.name
+        for m in _session_meta_list(slug):
+            if m.get("create_key") == create_key:
+                return m, slug
+    return None
+
+
+def _create_intent(req: CreateSessionRequest, agent_id: str | None) -> dict:
+    """规范化后的**创建意图**（P02-02 幂等键的「同一创建」判定依据）。
+
+    只收决定「这是哪一次创建」的有效载荷：项目、落定的角色、远端节点、
+    标题、挂载目录、模型与档位等。不收任何对话正文；env / MCP headers 等
+    敏感值不进摘要（MCP 只取服务器名）。列表排序、空白归一，保证「同一意图
+    的等价写法」重放成立。
+    """
+    folders = sorted({f.strip() for f in (req.context_folders or []) if f and f.strip()})
+    return {
+        "v": 1,
+        "project_slug": req.project_slug,
+        "agent_id": agent_id or None,
+        "remote_peer": (req.remote_peer or "").strip() or None,
+        "title": (req.title or "").strip() or None,
+        "context_folders": folders,
+        "primary_folder": req.primary_folder if req.primary_folder in folders else None,
+        "provider": req.provider or req.model_provider or None,
+        "model": req.model or req.model_name or None,
+        "memory_mode": req.memory_mode,
+        "type": req.type or None,
+        "workflow_id": req.workflow_id or None,
+        "thinking_effort": req.thinking_effort or None,
+        "reasoning_mode": req.reasoning_mode,
+        "service_tier": req.service_tier,
+        "skill_paths": sorted(req.skill_paths),
+        "mcp_servers": sorted(s.name for s in req.mcp_servers),
+    }
+
+
+def _create_digest(req: CreateSessionRequest, agent_id: str | None) -> str:
+    """创建意图摘要（sha256）：落盘只存这一串，不存载荷本身。"""
+    canon = json.dumps(_create_intent(req, agent_id), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+# 同一创建键的串行锁：「查键 → 建会话 → 落盘」是一段临界区。单事件循环里创建
+# 路径基本同步，但 MCP scope 启动等 await 点会让两个同键请求交错——都查不到
+# 键、都建一个。按键加锁后同键并发只创建一次，其余等第一个落盘后重放。
+_CREATE_KEY_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _create_key_lock(create_key: str) -> asyncio.Lock:
+    if len(_CREATE_KEY_LOCKS) > 256:
+        # 回收已无人持有的锁（等价键的创建是低频事件，表不该只增不减）。
+        for k, lk in list(_CREATE_KEY_LOCKS.items()):
+            if not lk.locked() and not getattr(lk, "_waiters", None):
+                _CREATE_KEY_LOCKS.pop(k, None)
+    return _CREATE_KEY_LOCKS.setdefault(create_key, asyncio.Lock())
 
 
 class CreateSessionResult(BaseModel):
@@ -227,7 +339,24 @@ async def _create_session(
     req: CreateSessionRequest, *, exec_mount: dict | None = None, exec_session_id: str | None = None,
     inherit_thinking_effort: bool = False,
 ) -> dict:
+    if req.create_key and exec_session_id is None:
+        async with _create_key_lock(req.create_key):
+            return await _create_session_locked(
+                req, exec_mount=exec_mount, inherit_thinking_effort=inherit_thinking_effort,
+            )
+    return await _create_session_locked(
+        req, exec_mount=exec_mount, exec_session_id=exec_session_id, inherit_thinking_effort=inherit_thinking_effort,
+    )
+
+
+async def _create_session_locked(
+    req: CreateSessionRequest, *, exec_mount: dict | None = None, exec_session_id: str | None = None,
+    inherit_thinking_effort: bool = False,
+) -> dict:
     _validate_env_keys(req.env_passthrough)
+    if req.create_key is not None and not _CREATE_KEY_RE.match(req.create_key):
+        raise HTTPException(422, detail={"ok": False, "code": "invalid_create_key",
+                                         "error": "create_key must match [A-Za-z0-9_-]{1,128}"})
     refs = session_mcp.validate_servers(req.mcp_servers)
     trust_dir = (
         session_mcp.validate_trust_dir(req.mcp_trust_dir, refs)
@@ -236,6 +365,30 @@ async def _create_session(
     if refs and (req.remote_peer or req.channel or req.type in {"channel", "delegation"}):
         raise session_mcp.SessionMCPError(422, "local_executable_session_required")
     provider, model_name, agent_id = _resolve_provider_model(req)
+    agent_id = _bind_create_agent(req, agent_id)
+    # 创建幂等（P02-02）：同键且**同一创建意图** → 返回已建的那个会话（同一
+    # sid），不重建、不触发 SessionStart；同键换了意图（角色、远端、标题、
+    # 挂载、模型…任一不同）→ 409，绝不把另一份草稿接到旧会话上。意图按
+    # 规范化摘要比对（_create_intent），摘要随会话落盘，重启后原载荷仍可重放。
+    create_digest = _create_digest(req, agent_id) if (req.create_key and exec_session_id is None) else None
+    if req.create_key and exec_session_id is None:
+        replay = _find_by_create_key(req.create_key)
+        if replay is not None:
+            rmeta = replay[0]
+            stored = rmeta.get("create_digest")
+            same_intent = (
+                stored == create_digest if stored
+                # 摘要引入前落盘的会话：退回只比角色与远端的旧口径
+                else (
+                    (rmeta.get("agent_id") or None) == (agent_id or None)
+                    and (rmeta.get("remote_peer") or None) == ((req.remote_peer or "").strip() or None)
+                )
+            )
+            if not same_intent:
+                raise HTTPException(409, detail={"ok": False, "code": "create_key_conflict",
+                                                 "error": "create_key was already used for a different session request"})
+            _log.info("session_create_reused session=%s create_key=%s", rmeta.get("id"), req.create_key)
+            return _with_remote_peer_name({**public_session_meta(rmeta), "ok": True, "reused": True})
     # 思考档位(设计 §2):解析链显式 > agent 默认;落盘值恒 "auto"|档位,
     # build 时 "auto" 归 None(跟随 provider 配置)。
     cfg = prov_mod.load_providers().get(provider)
@@ -269,11 +422,18 @@ async def _create_session(
 
     # Session Tool Policy（2026-11-12 P0）：显式传入优先；subagent/worker
     # 继承父会话（子不宽于父）；普通会话缺省 all（现状零变化）。
+    from ...skills.policy import parent_skill_cap
     from ...tool_policy import filter_mcp_tools, inherit
 
     parent_meta = None
     if req.parent_session_id:
         parent_meta, _ = _find_meta(req.parent_session_id) or ({}, None)
+        if parent_meta and req.parent_session_id in shared._SESSIONS:
+            # 活跃父会话以内存条目为准（撤销/挂载即时更新，与 meta 同步）。
+            live_parent = shared._SESSIONS[req.parent_session_id]
+            parent_meta = {**parent_meta, "context_folders": list(live_parent.get("context_folders") or [])}
+            if "revoked_context_folders" in live_parent:
+                parent_meta = {**parent_meta, "revoked_context_folders": list(live_parent["revoked_context_folders"])}
     _tp_src: dict = {"tool_policy": req.tool_policy} if getattr(req, "tool_policy", None) else {}
     memory_mode = req.memory_mode or (parent_meta or {}).get("memory_mode") or "native"
     if parent_meta is not None and not _tp_src:
@@ -291,7 +451,13 @@ async def _create_session(
     # 载荷、工具集不因 depth 收紧。所以这里显式跳过 subagent 处理。
     is_team_member = req.type == "team-member"
     sub_depth: int | None = None
+    # 子任务技能上限（agent-product-review v1.3 §8.3 / P14-05）：派发时按父会话
+    # 解析可选技能集合并固化到子会话 meta["skill_cap"]——父之后放宽不扩大子，
+    # 子只能继续收紧。[] 是「上限为零个」，与「未设上限」（键缺席）严格区分；
+    # 团队成员不是子任务，不设上限。
+    skill_cap: list[str] | None = None
     if req.parent_session_id and not is_team_member:
+        skill_cap = parent_skill_cap(parent_meta, parent_session_id=req.parent_session_id)
         sub_depth = subagent_depth_of(parent_meta or {}) + 1
         if sub_depth > SUBAGENT_MAX_DEPTH:
             return {
@@ -343,6 +509,7 @@ async def _create_session(
             restrict_tools=req.restrict_tools,
             skill_dirs=skill_dirs,
             memory_mode=memory_mode,
+            agent_id=agent_id,
         )
         router, tool_selector = build_middlewares(session_id)
         graph = build_graph(
@@ -392,6 +559,9 @@ async def _create_session(
         # channel…）仍由各自分支显式覆盖。
         meta["type"] = req.type or "main"
         meta["memory_mode"] = memory_mode
+        if req.create_key and exec_session_id is None:
+            meta["create_key"] = req.create_key
+            meta["create_digest"] = create_digest
         if _tp_src:
             meta["tool_policy"] = _tp_src["tool_policy"]
         # skill-paths design: session-scoped skill dirs → meta["skill_dirs"]
@@ -400,6 +570,8 @@ async def _create_session(
         # so the use_skill tool binds the same dirs.
         if skill_dirs:
             meta["skill_dirs"] = skill_dirs
+        if skill_cap is not None:
+            meta["skill_cap"] = skill_cap
         if req.channel:
             meta["channel"] = req.channel
         if is_team_member:
@@ -413,6 +585,18 @@ async def _create_session(
             meta["type"] = "subagent"
             meta["parent_session_id"] = req.parent_session_id
             meta["depth"] = sub_depth
+            # 目录授权来源（P07-02 × P14-07）：与父会话当前授权重合的目录记为
+            # 「继承」，父级撤销时级联收紧；其余是子会话自己的授权，不受父级影响。
+            meta["inherited_context_folders"] = [
+                fid for fid in folder_ids
+                if fid in {str(f) for f in (parent_meta or {}).get("context_folders") or []}
+            ]
+            # 父会话明确撤销过的目录不会随新建的子代理「复活」（P07 × P14）：撤销根
+            # 随继承带下来；本次明确授予的目录除外。
+            from ...tools.session_scope import REVOKED_KEY, revoked_roots_after
+
+            meta[REVOKED_KEY] = revoked_roots_after(
+                [], [], folder_ids, (parent_meta or {}).get(REVOKED_KEY) or [])
             meta["subagent"] = req.subagent or {
                 "goal": "",
                 "constraints": "",
@@ -431,12 +615,12 @@ async def _create_session(
             meta[session_env.META_KEY] = req.env_passthrough.copy()
         _session_meta_upsert(req.project_slug, meta)
         _log.info(
-            "session_create session=%s agent=%s provider=%s model=%s title=%r folders=%d",
+            "session_create session=%s agent=%s provider=%s model=%s title_len=%d folders=%d",
             session_id,
             agent_id,
             provider,
             model_name,
-            title,
+            len(title or ""),
             len(folder_ids),
         )
         s_entry = {
@@ -463,7 +647,12 @@ async def _create_session(
             "model": model,
             "all_tool_names": [t.name for t in all_tools],
             "mcp_tool_names": [t.name for t in mcp_tools],
-            # Context folder mounts (context-folders-design.md)
+            # Context folder mounts (context-folders-design.md). 内存条目同时带
+            # folder ids：GET /api/sessions/{id}/context 与派发前对账
+            # (teams/topics._reconcile_member_session) 对活跃会话读的是内存条目
+            # 的 context_folders——缺这个键会把已挂载的会话报成「无挂载」
+            # （2026-12-19 打包环境实录：创建响应有挂载、GET 立刻返回空）。
+            "context_folders": folder_ids,
             "context_dirs": context_dirs,
             # Session-scoped skill dirs (skill-paths design) — mirrors meta so the
             # WS turn layer can build AgentState.skill_dirs / skills index.
@@ -482,7 +671,14 @@ async def _create_session(
             # Type-registry tightening survives graph rebuilds via this entry
             # (turn.py's WorldState roster re-reads it too).
             "restrict_tools": [p for p in (req.restrict_tools or []) if isinstance(p, str) and p.strip()],
+            # 会话工具策略进内存条目：技能入口按 session_id 解析会话层禁用，
+            # 不等首次重建才生效（子会话继承的父禁用同理）。
+            "tool_policy": meta.get("tool_policy"),
         }
+        if skill_cap is not None:
+            # 子任务技能上限（P14-05）：与 meta 同源；键缺席 = 未设上限，
+            # [] = 上限为零个——两者严格区分，不能用真值判断。
+            s_entry["skill_cap"] = skill_cap
         if is_team_member:
             # 内存条目也带 parent 链（团队树遍历/删除用），但**不**进 subagent 反向
             # 索引 _SESSION_CHILDREN——那是 subagent 调度器（stop 级联、完成门）专用，
@@ -491,6 +687,8 @@ async def _create_session(
         if sub_depth is not None:
             s_entry["parent_session_id"] = req.parent_session_id
             s_entry["depth"] = sub_depth
+            s_entry["inherited_context_folders"] = list(meta["inherited_context_folders"])
+            s_entry["revoked_context_folders"] = list(meta["revoked_context_folders"])
             # reverse index for the scheduler's tree walks (server_shared)
             shared.subagent_link_child(req.parent_session_id or "", session_id)
         if exec_mount is not None:
@@ -608,9 +806,10 @@ async def list_sessions(project_slug: str | None = None) -> list[dict]:
     on_disk = _session_meta_list(slug)
     if on_disk:
         # unread 装饰：服务端收件箱语义（session_unread），侧栏紫点的单一事实源
+        ctx = _ListDecor()
         return [
             _with_remote_peer_name(
-                {**public_session_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}
+                {**public_session_meta(m), "unread": _session_is_unread(m), **_tags_fields(m)}, ctx
             )
             for m in on_disk
         ]
@@ -719,43 +918,80 @@ def _remote_peer_name(slug: str | None) -> str | None:
         return slug
 
 
-def _sync_copy_readonly(session_id: str) -> bool:
-    try:
-        from ...session_sync.authority import readonly_reason
+class _ListDecor:
+    """One batch of session payloads shares these lookups.
 
-        return readonly_reason(str(session_id)) is not None
-    except Exception:  # noqa: BLE001 — the payload must never fail on this
-        return False
+    A session list decorates every row; without a shared context each row paid a
+    full ``_find_meta`` scan (a deep copy of every index row of every project) plus
+    a role-JSON read — quadratic in the number of sessions. The context resolves
+    each source ONCE per batch; verdicts are identical to the per-session path
+    (``readonly_reason`` / ``readonly_reason`` of agents.identity share the row
+    logic with the table built here).
+    """
+
+    def __init__(self) -> None:
+        self._readonly: dict[str, tuple[str, str]] | None = None
+        self._agents: dict[str, bool] = {}
+        self._peers: dict[str, str | None] = {}
+
+    def readonly(self, session_id: str) -> tuple[str, str] | None:
+        if self._readonly is None:
+            try:
+                from ...session_sync.authority import readonly_table
+
+                self._readonly = readonly_table()
+            except Exception:  # noqa: BLE001 — the payload must never fail on this
+                self._readonly = {}
+        return self._readonly.get(str(session_id))
+
+    def agent_exists(self, agent_id: str) -> bool:
+        hit = self._agents.get(agent_id)
+        if hit is None:
+            try:
+                from ...agents import registry
+
+                hit = registry.get_agent(agent_id) is not None
+            except Exception:  # noqa: BLE001
+                hit = False
+            self._agents[agent_id] = hit
+        return hit
+
+    def peer_name(self, slug: str) -> str | None:
+        if slug not in self._peers:
+            self._peers[slug] = _remote_peer_name(slug)
+        return self._peers[slug]
 
 
-def _sync_holder(session_id: str) -> str:
-    """Who executes a conversation we handed off ("" for a plain mirror)."""
-    try:
-        from ...session_sync.authority import holder_name
-
-        return holder_name(str(session_id))
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _with_remote_peer_name(m: dict) -> dict:
+def _with_remote_peer_name(m: dict, ctx: _ListDecor | None = None) -> dict:
     """session 载荷出口统一补 remote_peer_name（非远端会话零成本短路）。
 
     同时补 ``sync_readonly``：跨设备同步来的只读副本。界面据此把输入区置灰并
     说明原因；真正的拦截在服务端（回合与改写历史的命令都会拒）。
+
+    ``ctx``：列表类调用方传入共享的 :class:`_ListDecor`，判定来源与单条路径相同。
     """
+    ctx = ctx or _ListDecor()
     # Judged from the INDEX (the same lookup the turn guard does), not from
     # this dict: for a session loaded in memory the dict is the creation-time
     # entry and never sees fields patched into the index afterwards — so the
     # page would be told "editable" about a copy the server refuses to write.
     _sid = m.get("id")
-    if _sid and not m.get("sync_readonly") and _sync_copy_readonly(_sid):
-        m = {**m, "sync_readonly": True, "sync_readonly_holder": _sync_holder(_sid) or None}
+    if _sid and not m.get("sync_readonly"):
+        verdict = ctx.readonly(_sid)  # ("sync_readonly" | "sync_handoff", holder)
+        if verdict:
+            m = {**m, "sync_readonly": True, "sync_readonly_holder": verdict[1] or None}
+    # 个人会话身份只读原因（agent 方案 v1.3 P03）：没有身份的旧会话 / 绑定角色
+    # 已删除。与回合守卫同一判定（agents.identity），界面据此置灰输入区并说明
+    # 原因；真正的拦截在服务端。
+    from ...agents.identity import readonly_reason as _agent_readonly_reason
+
+    ro = _agent_readonly_reason(m, agent_exists=ctx.agent_exists)
+    if ro:
+        m = {**m, "agent_readonly": ro}
     slug = m.get("remote_peer")
     if not slug:
         return m
-    out = {**m, "remote_peer_name": _remote_peer_name(slug)}
-    return out
+    return {**m, "remote_peer_name": ctx.peer_name(slug)}
 
 
 @router.get("/api/sessions/{session_id}")

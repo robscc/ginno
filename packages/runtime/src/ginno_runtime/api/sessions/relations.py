@@ -17,7 +17,7 @@ from ... import server_shared as shared
 from ...classifier.middlewares import build_middlewares
 from ...graph import build_all_tools, build_graph
 from ...server_shared import _SESSIONS, _log, _push_session_event
-from ...session_meta import _find_meta, _session_meta_patch
+from ...session_meta import _find_meta, _session_meta_children, _session_meta_patch
 from ...session_relations import Relation, RelationError, unlink
 from ._base import router
 
@@ -46,6 +46,8 @@ async def fork_session_endpoint(session_id: str) -> dict:
         out["copied"] = r["copied"]
     if r.get("existing"):
         out["existing"] = True
+    if r.get("partial"):
+        out["partial"] = True  # 源会话回合进行中：副本只含完整回合（P03-04）
     return out
 
 
@@ -123,6 +125,7 @@ def _apply_context_to_live_session(
     slug = s.get("project_slug") or "default"
     workspace = str(s.get("workspace") or "")
     s["context_dirs"] = dirs
+    s["context_folders"] = [d["id"] for d in dirs if d.get("id")]
     s["primary_folder"] = primary_id
     s["primary_path"] = primary_path or ""
     from ...tool_policy import filter_mcp_tools as _ftp
@@ -142,6 +145,7 @@ def _apply_context_to_live_session(
         restrict_tools=s.get("restrict_tools") or [],
         skill_dirs=s.get("skill_dirs") or [],
         memory_mode=s.get("memory_mode", "native"),
+        agent_id=s.get("agent_id"),
     )
     router, tool_selector = build_middlewares(s.get("session_id", ""))
     s["graph"] = build_graph(
@@ -161,11 +165,88 @@ def _apply_context_to_live_session(
     s["mcp_tool_names"] = [t.name for t in mcp_tools]
 
 
+INHERITED_KEY = "inherited_context_folders"
+
+
+def _child_inherited_folders(meta: dict, parent_ids: set[str]) -> tuple[list[str], list[str]]:
+    """子代理（继承父目录）在父授权变为 ``parent_ids`` 后的新挂载集。
+
+    ``own``（子会话自己授权的目录，不在 ``inherited_context_folders`` 里）原样保留；
+    继承来的目录只保留父级**仍然授权**的那些——只收紧，父级新增的目录不会流到子代。
+    升级前建的子会话没有该键：无法区分继承与自授，按「全部继承」保守处理。"""
+    cur = [str(f) for f in (meta.get("context_folders") or [])]
+    raw = meta.get(INHERITED_KEY)
+    inherited = set(cur) if raw is None else {str(f) for f in raw}
+    keep_set = {f for f in cur if f in inherited and f in parent_ids}
+    new = [f for f in cur if f not in inherited or f in keep_set]  # 保持原顺序
+    return new, [f for f in cur if f in keep_set]
+
+
+def cascade_inherited_context(slug: str, session_id: str, parent_dir_ids: set[str]) -> list[dict]:
+    """父会话目录授权变化后，同步到**直接**子代理会话（多级靠递归：子会话应用后
+    再以它的新授权级联孙会话，结果在此摊平）。每条返回 ``{session_id, changed, ok, error}``；
+    非 subagent 的子会话（team-member 的话题挂载、托管执行）不在此处治理。"""
+    from ...session_meta import is_readonly_sync_copy
+
+    out: list[dict] = []
+    for meta in _session_meta_children(slug, session_id):
+        child_id = str(meta.get("id") or "")
+        if meta.get("type") != "subagent" or not child_id:
+            continue
+        if meta.get(MOUNT_KEY) or is_readonly_sync_copy(meta):
+            continue
+        cur = [str(f) for f in (meta.get("context_folders") or [])]
+        new, inherited = _child_inherited_folders(meta, parent_dir_ids)
+        changed = new != cur or meta.get(INHERITED_KEY) is None
+        if not changed:
+            out.append({"session_id": child_id, "changed": False, "ok": True, "error": ""})
+            # 本身没变也要往下走：上次同步失败的孙会话靠这次重试补齐。
+            out.extend(cascade_inherited_context(slug, child_id, set(cur)))
+            continue
+        # 目录库里已没有的 id（missing 标记）顺手剔除：apply_session_context 拒绝未知 id，
+        # 留着只会让每次父级变更都报一次假失败；剔除是收紧，不是扩权。
+        new = [fid for fid in new if cf.get_folder(fid) is not None]
+        primary = meta.get("primary_folder") if meta.get("primary_folder") in new else None
+        r = apply_session_context(child_id, new, primary, _inherited=[fid for fid in inherited if fid in new])
+        # 子会话自己已生效（applied）即算成功；它下面没同步到的孙会话摊平带出。
+        out.append({"session_id": child_id, "changed": True,
+                    "ok": bool(r.get("ok") or r.get("applied")),
+                    "error": "" if (r.get("ok") or r.get("applied")) else str(r.get("error") or "")})
+        out.extend(r.get("cascade") or [])
+    return out
+
+
+def _record_persisted_revokes(session_id, s, found, folder_ids, dirs) -> None:
+    """明确撤销的目录按会话持久记录（真实路径）：授权缓存是进程内存，重启后 /
+    子会话级联未触达时按空挂载集新建的工具没有「可失去」的挂载，会重新读到该目录。
+    只记本次授权集里**被移除**的目录；被重新授予的目录从记录里移除。"""
+    from ...tools.session_scope import (
+        REVOKED_KEY,
+        persisted_revoked_roots,
+        revoked_roots_after,
+        set_persisted_revoked_roots,
+    )
+
+    prev = (s or {}).get("context_folders") or [str(f) for f in (found[0] if found else {}).get("context_folders") or []]
+    prev_dirs = (s or {}).get("context_dirs") or []
+    # 与工具侧同一取法（活跃条目没有该键时回落到落盘 meta）。
+    cur = persisted_revoked_roots(session_id)
+    roots = revoked_roots_after(prev, prev_dirs, folder_ids, cur)
+    if roots != list(cur or []):
+        _session_meta_patch(s["project_slug"] if s else found[1], session_id, {REVOKED_KEY: roots})
+    set_persisted_revoked_roots(session_id, roots)
+
+
 def apply_session_context(
-    session_id: str, folder_ids: list[str], primary_id: str | None
+    session_id: str, folder_ids: list[str], primary_id: str | None,
+    *, _inherited: list[str] | None = None,
 ) -> dict:
     """Persist a session's mount set and rebuild its live graph (shared by
-    ``PUT /api/sessions/{id}/context`` and the ``/mount`` builtin command)."""
+    ``PUT /api/sessions/{id}/context`` and the ``/mount`` builtin command).
+
+    subagent 子会话：``_inherited=None``（直接对该会话授权）保留仍在挂载集里的
+    继承标记，新加的目录算它自己的授权；级联调用传入收紧后的继承集。任一子代理
+    同步失败时返回 ``ok=False``（``applied=True`` 表示本会话已生效）——不误报成功。"""
     s = _SESSIONS.get(session_id)
     found = None if s else _find_meta(session_id)
     if s is None and found is None:
@@ -173,6 +254,7 @@ def apply_session_context(
     if (s or found[0]).get(MOUNT_KEY):
         return {"ok": False, "error": "Managed execution has a fixed workspace."}
     slug = s["project_slug"] if s else found[1]
+    is_subagent = ((found[0] if found else None) or s or {}).get("type") == "subagent"
 
     folder_ids = [fid for fid in (folder_ids or []) if isinstance(fid, str) and fid]
     unknown = [fid for fid in folder_ids if cf.get_folder(fid) is None]
@@ -181,19 +263,36 @@ def apply_session_context(
     if primary_id and primary_id not in folder_ids:
         primary_id = None  # primary must be one of the mounts
 
+    patch: dict = {"context_folders": folder_ids, "primary_folder": primary_id or ""}
+    if is_subagent:
+        if _inherited is None:
+            prev = (s or {}).get(INHERITED_KEY)
+            if prev is None:
+                prev = (found[0] if found else {}).get(INHERITED_KEY)
+            prev_ids = {str(f) for f in (prev or [])}
+            _inherited = [fid for fid in folder_ids if fid in prev_ids]
+        patch[INHERITED_KEY] = list(_inherited)
     # "" clears a stale primary (_session_meta_patch drops None values).
-    _session_meta_patch(
-        slug,
-        session_id,
-        {"context_folders": folder_ids, "primary_folder": primary_id or ""},
-    )
+    _session_meta_patch(slug, session_id, patch)
     dirs, primary_path = cf.resolve_session_dirs(folder_ids, primary_id)
+    _record_persisted_revokes(session_id, s, found, folder_ids, dirs)
     for d in dirs:
         if not d.get("missing"):
             cf.touch_folder(d["id"])
 
+    # 在途回合的旧工具闭包按此版本每次调用收紧（tools/session_scope.py）：
+    # 必须先于 graph 重建登记，重建后的新工具捕获新版本。
+    from ...tools.session_scope import record_session_auth
+
+    record_session_auth(session_id, dirs, primary_path)
+
     if s is not None:
+        s[INHERITED_KEY] = list(_inherited or [])
         _apply_context_to_live_session(s, dirs, primary_id, primary_path)
+
+    # 继承目录的子代理跟着收紧（多级递归）；失败逐条带回，不误报成功。
+    cascade = cascade_inherited_context(slug, session_id, {d["id"] for d in dirs if d.get("id")})
+    failed = [c for c in cascade if not c["ok"]]
 
     # Let connected clients refresh their mount chip without a full refetch.
     try:
@@ -215,11 +314,16 @@ def apply_session_context(
         primary_id,
     )
     return {
-        "ok": True,
+        "ok": not failed,
+        "applied": True,
+        **({"error": "descendant_sync_failed"} if failed else {}),
+        "cascade": cascade,
+        "failed": failed,
         "session": {
             "id": session_id,
             "context_folders": folder_ids,
             "primary_folder": primary_id,
+            INHERITED_KEY: list(_inherited or []),
         },
         "context_dirs": dirs,
         "primary_path": primary_path,

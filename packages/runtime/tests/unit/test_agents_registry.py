@@ -53,9 +53,14 @@ def test_create_and_get(isolated_home):
     assert registry.get_agent("qa").name == "QA Agent"
 
 
-def test_create_requires_id(isolated_home):
+def test_create_requires_valid_id(isolated_home):
+    # P04-01：空 id → 服务端生成；非法/保留 id 才拒绝。
     with pytest.raises(ValueError):
-        registry.create_agent({"id": "", "name": "no id"})
+        registry.create_agent({"id": "../etc", "name": "traversal"})
+    with pytest.raises(ValueError):
+        registry.create_agent({"id": "subagents", "name": "reserved"})
+    made = registry.create_agent({"id": "", "name": "auto id"})
+    assert made.id and registry.get_agent(made.id).name == "auto id"
 
 
 def test_create_duplicate_raises(isolated_home):
@@ -223,8 +228,36 @@ def _seed_type(home, name="explore", fm_model=None):
     st._DIR_STATE = None
 
 
-def test_validate_subagent_models_roundtrip(isolated_home):
+def _known_provider(monkeypatch, pid="p1", models=("m1",)):
+    """P14-04：显式覆盖的供应商必须是已配置项（幽灵供应商直接拒绝）——用例里的
+    p1 先登记进供应商目录。"""
+    monkeypatch.setattr(
+        registry.prov_mod, "load_providers",
+        lambda: {pid: {"id": pid, "enabled": True, "models": list(models)}},
+    )
+
+
+def test_validate_subagent_models_rejects_ghost_provider(isolated_home, monkeypatch):
+    """P14-04：供应商不存在时不能因为「模型 ∈ models[]」无从校验就放行。"""
     _seed_type(isolated_home, "explore")
+    _known_provider(monkeypatch)
+    with pytest.raises(ValueError, match="unknown provider 'p2'"):
+        registry.validate_subagent_models({"explore": {"provider": "p2", "model": "m1"}})
+    # 已存值原样回传（未改字段）放行；供应商目录读失败 → 拒绝而非放行
+    same = {"explore": {"provider": "p2", "model": "m1"}}
+    assert registry.validate_subagent_models(same, unchanged=same) == same
+
+    def _boom():
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(registry.prov_mod, "load_providers", _boom)
+    with pytest.raises(ValueError, match="provider registry unavailable"):
+        registry.validate_subagent_models({"explore": {"provider": "p1", "model": "m1"}})
+
+
+def test_validate_subagent_models_roundtrip(isolated_home, monkeypatch):
+    _seed_type(isolated_home, "explore")
+    _known_provider(monkeypatch)
     out = registry.validate_subagent_models(
         {"explore": {"provider": "p1", "model": "m1"}, "ghost": None}
     )
@@ -243,14 +276,20 @@ def test_validate_subagent_models_enforces_binding(isolated_home, monkeypatch):
     monkeypatch.setattr(
         registry.prov_mod, "get_config", lambda pid: {"name": pid, "models": ["m1"]}
     )
-    with pytest.raises(registry.AgentModelBindingError):
-        registry.validate_subagent_models({"explore": {"provider": "p1", "model": "m2"}})
+    _known_provider(monkeypatch)
+    stale = {"explore": {"provider": "p1", "model": "m2"}}
+    with pytest.raises(registry.AgentModelBindingError, match=r"subagent_models\['explore'\]"):
+        registry.validate_subagent_models(stale)
+    # 模型已从供应商目录中移除，旧绑定仍需可见，允许用户只保存其他字段。
+    assert registry.validate_subagent_models(stale, strict=False) == stale
+    assert registry.validate_subagent_models(stale, unchanged=stale) == stale
 
 
-def test_update_agent_persists_and_merges_subagent_models(isolated_home):
+def test_update_agent_persists_and_merges_subagent_models(isolated_home, monkeypatch):
     registry.ensure_seeded()
     _seed_type(isolated_home, "explore")
     _seed_type(isolated_home, "researcher")
+    _known_provider(monkeypatch)
     registry.update_agent(
         "dev", {"subagent_models": {"explore": {"provider": "p1", "model": "m1"}}}
     )

@@ -20,10 +20,27 @@ from langchain_core.tools import tool
 from ..tasks import get_registry
 from ..tasks import store as task_store
 from .path_policy import _deny_msg, _is_user_rc, _path_denied, resolve_mounts
+from .session_scope import SessionScope
 
 # 管道尾接 tail/head（`… | tail -60`）——上游全量攥到退出才放，实时日志
 # 整场为空；bg 场景永远不该这么写（spool 自带体积帽，bg_logs 可 tail）。
 _PIPE_HOLD_RE = re.compile(r"\|\s*(tail|head)\b")
+
+# bg_logs 的授权口径与 bg_stop/bg_remove（registry.check_session_control）、
+# 快照/增量分支（read_snapshot.logs）同一条：只有发起会话能经工具读日志。
+# 公共任务中心（本机用户 REST）不受此限——P13-05：公共查看不扩大控制。
+LOGS_NOT_OWNER = (
+    "[error] Logs require the originating session. The task is listed for "
+    "everyone, but its output belongs to the session that started it; the "
+    "user can open it in the task center."
+)
+
+
+def _log_access_denied(record: dict, session_id: str | None) -> str | None:
+    """非发起会话（含无会话）经工具读日志 → 拒绝文案；发起会话 → None。"""
+    if not session_id or record.get("origin_session") != session_id:
+        return LOGS_NOT_OWNER
+    return None
 
 
 def build_task_tools(
@@ -38,6 +55,8 @@ def build_task_tools(
     ws_root = _base(workspace)
     mounts: list[tuple[Path, str]] = resolve_mounts(context_dirs)
     mount_roots: list[Path] = [p for p, _ in mounts]
+    # 会话授权版本：撤销的目录对在途回合的 bg_* 同样立即不可达。
+    scope = SessionScope(session_id, context_dirs)
     base_dir = ws_root
     if primary_path:
         cand = Path(primary_path).expanduser()
@@ -53,8 +72,12 @@ def build_task_tools(
             candidate = Path(tok).expanduser()
             if _is_user_rc(candidate):
                 continue
-            if _path_denied(candidate, base_dir, mount_roots, ws_root):
+            if _path_denied(candidate, base_dir, scope.mount_roots(), ws_root):
                 return _deny_msg(tok)
+            try:
+                scope.check(candidate, write=True)
+            except PermissionError as exc:
+                return str(exc)
         return None
 
     def _fmt_elapsed(rec: dict) -> str:
@@ -84,8 +107,8 @@ def build_task_tools(
         quick commands (< ~1 min); use this for builds, long test suites, dev
         servers, watchers, training runs.
 
-        Lifecycle: bg_list lists all tasks, bg_logs peeks at output anytime,
-        bg_stop stops one, bg_remove deletes a finished one. Output is spooled
+        Lifecycle: bg_list lists all tasks, bg_logs peeks at output anytime
+        (own tasks only), bg_stop stops one, bg_remove deletes a finished one. Output is spooled
         to ~/.ginno/tasks/<id>/output.log (head-dropped past the size cap).
 
         Use mode="server" for processes that never exit on their own (dev
@@ -117,6 +140,10 @@ def build_task_tools(
                 return f"[error] cwd is not a directory: {cwd}"
             run_cwd = str(cand)
         try:
+            scope.check(run_cwd or base_dir, write=True)
+        except PermissionError as exc:
+            return str(exc)
+        try:
             rec = get_registry().spawn(
                 command=command,
                 title=name or command.split("\n")[0][:40],
@@ -136,7 +163,8 @@ def build_task_tools(
         lines = [
             f"task={rec['id']} status=running pid={rec.get('pid')}",
             # 2026-11-16：不返回 raw path（agent 会拿去 read_file → 撞 home
-            # deny）。bg_logs 直接走 task_store，不经权限层。
+            # deny）。bg_logs 直接走 task_store，不经路径权限层；按发起会话
+            # 授权（P13-05：公共可见 ≠ 日志可读）。
             f"output: bg_logs({rec['id']})",
         ]
         # 管道尾部的 tail/head 会把输出攥到进程退出才放——实时日志整场为空
@@ -163,7 +191,7 @@ def build_task_tools(
     @tool
     def bg_list() -> str:
         """List every background task (all sessions), running first: id,
-        status, elapsed/exit, command."""
+        status, elapsed/exit, command. Metadata only — no log content."""
         rows = get_registry().list()
         if not rows:
             return "No background tasks."
@@ -190,11 +218,18 @@ def build_task_tools(
         append `append` rows, join with newline. If patch.header exists, first
         remove the old header and finally prepend patch.header as line one.
         Missing context? Force fresh.
-        Reduce tail if over 16 KiB. Omit both options for legacy plain text."""
+        Reduce tail if over 16 KiB. Omit both options for legacy plain text.
+        Only the session that started the task may read its log (any mode);
+        other sessions get an error and no content."""
         reg = get_registry()
         rec = reg.try_get(task_id)
         if rec is None:
             return f"[error] unknown task: {task_id} (bg_list to see ids)", None
+        # 五条读取路径（tail / full / snapshot / since 增量）共用一道门：
+        # 日志正文属于发起会话，别的会话看得到任务行但读不到内容。
+        denied = _log_access_denied(rec, session_id)
+        if denied:
+            return denied, None
         if snapshot or since is not None:
             from .read_snapshot import logs
 

@@ -407,6 +407,24 @@ export function markNoticeReadByKey(dedupeKey: string) {
   emitInbox();
 }
 
+/** 待确认问题（待办）条目的 dedupeKey 前缀（handlers/05-workers 投递）。 */
+export const TODO_PREFIX = "worker.pending_questions-";
+
+/** 待办被处理（用户回答 / 批准 / 该会话起了新 turn）后才清——单纯「已读」
+ *  （P01-04：打开会话、通知面板点一下）不清待办。幂等。 */
+export function markSessionTodosResolved(sessionId: string): void {
+  let changed = false;
+  inbox = inbox.map((e) => {
+    if (e.readAt !== null || !e.dedupeKey?.startsWith(TODO_PREFIX)) return e;
+    if (e.actionMeta?.kind !== "session" || e.actionMeta.id !== sessionId) return e;
+    changed = true;
+    return { ...e, readAt: Date.now() };
+  });
+  if (!changed) return;
+  saveNoticebox();
+  emitInbox();
+}
+
 /** 当前 badge 口径的未读数（countInBadge:false 的投影条目不计，§3.3）。 */
 export function noticeRevision(dedupeKey: string): number | undefined {
   return inbox.find((entry) => entry.dedupeKey === dedupeKey)?.revision;
@@ -422,6 +440,11 @@ export function subscribeNotices(l: Listener): () => void {
   return () => {
     listeners = listeners.filter((x) => x !== l);
   };
+}
+
+/** 收件箱条目快照（只读；存储顺序 = 到达顺序，最新在末尾）。 */
+export function inboxEntries(): readonly InboxEntry[] {
+  return [...inbox];
 }
 
 /** 收件箱订阅（最新在前，滚动窗口 ≤100 条）。 */

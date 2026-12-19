@@ -27,7 +27,8 @@ from typing import Any
 from .. import agents as agents_reg
 from .. import artifacts as art_store
 from ..lang import t
-from ..skills.loader import SkillLoader, wrap_skill_body
+from ..skills.loader import SkillLoader, session_access_roots, wrap_skill_body
+from ..skills.policy import SkillScope
 from .registry import BUILTINS
 
 _log = logging.getLogger("ginno.commands")
@@ -64,6 +65,10 @@ class TurnPlan:
     # 全部已解析的 @agent（backlog P1-9）：团队广场支持「@dev @writer 各自做 X」
     # 并行投递。agent_override 保留为首个，供非团队会话的 persona 覆盖语义不变。
     agent_overrides: list[str] = field(default_factory=list)
+    # 团队成员**实例**点名（v1.3 P08-02）：同身份多实例按 instance_id 精确寻址。
+    # 只接受结构化 mentions 里的 kind="instance"（文本里的 @instance: 不解析——
+    # 引用 / 粘贴的 @ 永远不会触发投递）。与 agent_overrides 同时出现时实例优先。
+    team_instances: list[str] = field(default_factory=list)
     files_extra: list[dict] = field(default_factory=list)  # [{"artifact_id": id}]
     skill_name: str | None = None
     # Mod-registered slash command (design §5.3 command.run): ``(name, tail)``.
@@ -72,40 +77,71 @@ class TurnPlan:
     mod_command: tuple[str, str] | None = None
 
 
-def _user_invocable_skill_names(project_slug: str | None) -> set[str]:
+def _skill_loader(project_slug: str | None, scope: SkillScope | None = None) -> SkillLoader:
+    """斜杠入口的加载器：带 scope 即走统一策略（被关闭的技能不再是候选），
+    不带 scope 保持旧的「builtin/global/project 全量」语义（mods/渠道预判等
+    只关心是不是内置命令的调用方）。"""
+    if scope is not None:
+        return SkillLoader(scope=scope)
+    return SkillLoader(project_slug=project_slug)
+
+
+def _user_invocable_skill_names(project_slug: str | None, scope: SkillScope | None = None) -> set[str]:
     return {
         s.name
-        for s in SkillLoader(project_slug=project_slug).load()
+        for s in _skill_loader(project_slug, scope).load()
         if s.user_invocable()
     }
 
 
-def parse_slash(text: str, project_slug: str | None) -> tuple[str, str] | None:
+def parse_slash(
+    text: str, project_slug: str | None, scope: SkillScope | None = None
+) -> tuple[str, str] | None:
     """Return ``(name, tail)`` if the text starts with a KNOWN command/skill.
 
     Membership-gated: an unknown ``/word`` (e.g. a filesystem path) returns
-    ``None`` and the message passes through untouched.
+    ``None`` and the message passes through untouched. A skill the agent /
+    session policy turned off is NOT a member (see :func:`denied_slash`).
     """
     m = _SLASH_RE.match(text or "")
     if not m:
         return None
     name = m.group(1)
-    if name in BUILTINS or name in _user_invocable_skill_names(project_slug):
+    if name in BUILTINS or name in _user_invocable_skill_names(project_slug, scope):
         return name, (m.group(2) or "").strip()
     return None
 
 
-def substitute_skill(text: str, project_slug: str | None) -> tuple[str, str | None]:
+def denied_slash(text: str, scope: SkillScope) -> str | None:
+    """``/<skill>`` 命中了一个被策略关闭的技能 → 拒绝文案（点名技能与原因）；
+    否则 None（不是斜杠、是内置命令、或技能可用/根本不存在）。"""
+    m = _SLASH_RE.match(text or "")
+    if not m:
+        return None
+    name = m.group(1)
+    if name in BUILTINS:
+        return None
+    policy = SkillLoader(scope=scope).policy()
+    if policy is None or policy.is_visible(name) or not policy.is_candidate(name):
+        return None
+    return policy.denial(name)
+
+
+def substitute_skill(
+    text: str, project_slug: str | None, scope: SkillScope | None = None
+) -> tuple[str, str | None]:
     """Replace a leading ``/<skill-name>`` with the SKILL.md body.
 
     Returns ``(new_text, skill_name)`` — unchanged text and ``None`` when the
     first token is not a user-invocable skill. Honors ``skill.trigger``:
-    model-invocable-only skills are NOT slash-callable.
+    model-invocable-only skills are NOT slash-callable. A policy-excluded skill
+    returns unchanged text WITHOUT reading its body (resolve_turn surfaces the
+    denial as a notice instead).
     """
     m = _SLASH_RE.match(text or "")
     if not m:
         return text, None
-    skill = SkillLoader(project_slug=project_slug).get(m.group(1))
+    skill = _skill_loader(project_slug, scope).get(m.group(1))
     if not skill or not skill.body:
         return text, None
     if not skill.user_invocable():
@@ -280,6 +316,21 @@ def resolve_mentions(
                 add("agent", agent.id, agent.name, agent)
             else:
                 _log.warning("mention: agent id %s not found", mid)
+        elif kind == "instance":
+            # 团队成员实例：只认**当前会话所在团队**的编制，跨群 / 非广场不可寻址。
+            from ..teams import store as _team_store
+
+            located = _team_store.team_of_session(cur_session_id) if cur_session_id else None
+            member = (
+                _team_store.get_member(str(located[0].get("id")), str(mid))
+                if located and located[1] is None else None
+            )
+            if member:
+                from ..teams.store import member_label
+
+                add("instance", str(member["instance_id"]), member_label(member), member)
+            else:
+                _log.warning("mention: instance id %s not a member of this team", mid)
         elif kind in ("session", "result"):
             # @result 引用任意会话的结论（2026-11-05）：linked 未命中时全库
             # 兜底；@session 投递语义保持 linked-only。
@@ -333,18 +384,23 @@ def resolve_turn(msg: dict, session: dict) -> TurnPlan:
     """Full pipeline: builtin → mentions → skill substitution → TurnPlan."""
     text = msg.get("message", "") or ""
     slug = session.get("project_slug") or "default"
+    # 统一运行时入口（agent-product-review v1.3 §5）：斜杠候选与 use_skill、索引
+    # 共用同一份技能决策——角色策略 / 子任务上限 / 会话禁用一次解析。
+    scope = SkillScope.from_session(session)
+    # 斜杠展开只看静态层（builtin/global/project/专属）：会话挂载的 skill_dirs
+    # 不参与展开，用户原文保留、经 use_skill 按需加载（既有契约，见
+    # test_skill_paths）。static_scope = 同一决策但去掉会话挂载目录。
+    static_scope = SkillScope(agent_id=scope.agent_id, project_slug=scope.project_slug,
+                              access_roots=scope.access_roots, session=scope.session)
 
     # 1) Built-in commands short-circuit (no agent resolution, no persistence).
-    cmd = parse_slash(text, slug)
+    cmd = parse_slash(text, slug, static_scope)
     # Session skill invocations keep the original user text. The model loads
     # instructions through use_skill; never persist a skill body as user input.
     if session.get("skill_dirs"):
-        from ..skills.loader import session_access_roots
-
         match = _SLASH_RE.match(text)
         selected = SkillLoader(
-            project_slug=slug, extra_dirs=tuple(session["skill_dirs"]),
-            access_roots=session_access_roots(session),
+            scope=scope,
         ).get(match.group(1)) if match else None
         if selected and selected.user_invocable() and selected.name not in BUILTINS:
             cmd = (selected.name, (match.group(2) or "").strip())
@@ -360,6 +416,14 @@ def resolve_turn(msg: dict, session: dict) -> TurnPlan:
         return TurnPlan(
             text=text, builtin_reply=builtin.handler(slug, session, tail)
         )
+
+    # 1.4) A slash that names a skill the policy turned off is refused with a
+    # reason (never silently falls through to the model, to a mod command of
+    # the same name, or to a same-named skill from another source).
+    if cmd is None:
+        denied = denied_slash(text, scope)
+        if denied:
+            return TurnPlan(text=text, builtin_reply=denied)
 
     # 1.5) Mod-registered slash command (design §5.3): only when neither the
     # builtin registry nor a user-invocable skill matched (both keep priority).
@@ -384,7 +448,7 @@ def resolve_turn(msg: dict, session: dict) -> TurnPlan:
     # 3) Skill substitution on the raw text (tokens in the tail survive).
     # substitute_skill 的 loader 只扫 builtin/global/project 三层静态目录，
     # 会话级技能不参与斜杠展开——用户原文保留，经 use_skill 按需加载。
-    new_text, skill_name = substitute_skill(text, slug)
+    new_text, skill_name = substitute_skill(text, slug, static_scope)
 
     # 4) Assemble the plan.
     plan = TurnPlan(text=new_text, agent_override=agent_override, skill_name=skill_name)
@@ -392,9 +456,16 @@ def resolve_turn(msg: dict, session: dict) -> TurnPlan:
     plan.agent_overrides = list(dict.fromkeys(
         str(r["id"]) for r in resolved if r["kind"] == "agent" and r.get("id")
     ))
+    plan.team_instances = list(dict.fromkeys(
+        str(r["id"]) for r in resolved if r["kind"] == "instance" and r.get("id")
+    ))
+    # 被精确点名的实例所属身份，不再按 agent_id 兜底解析到「第一个实例」。
+    _precise = {_obj.get("agent_id") for r in resolved if r["kind"] == "instance"
+                for _obj in [r["_obj"]]}
+    plan.agent_overrides = [a for a in plan.agent_overrides if a not in _precise]
     for r in resolved:
         kind = r["kind"]
-        if kind == "agent":
+        if kind in ("agent", "instance"):
             continue  # routing-only — no persona context injection
         if kind == "artifact":
             art = r["_obj"] or {}

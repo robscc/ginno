@@ -69,6 +69,7 @@ from .path_policy import (
     mount_access,
     resolve_mounts,
 )
+from .session_scope import SessionScope
 from .shell_tool import BASH_SPILL_DIR, _build_shell_tool
 
 # A runaway glob (e.g. ``**`` under a huge tree) used to stream the entire
@@ -495,13 +496,23 @@ def build_builtin_tools(
         if not path.resolve().is_relative_to(mount["path"]):
             raise PermissionError(f"{DENIED} The path is outside the authorized directory.")
 
-    guard = check_dispatch_path if mount is not None else None
+    # 会话级授权版本（session_scope.py）：会话的工具在每次调用时按最新授权
+    # 收紧——撤销的目录在在途回合的旧闭包里也立即不可达。
+    scope = SessionScope(session_id, context_dirs)
+
+    def guard(path: Path, *, write: bool = False) -> None:
+        if mount is not None:
+            check_dispatch_path(path, write=write)
+        scope.check(path, write=write)
+
+    dispatch_guard = guard if (mount is not None or scope.active) else None
     read_file, write_file, edit_file = _build_file_tools(
-        base_dir, mount_roots, ws_root, mounts, session_id, _observe, dispatch_guard=guard,
+        base_dir, mount_roots, ws_root, mounts, session_id, _observe, dispatch_guard=dispatch_guard, scope=scope,
     )
-    glob_files, grep_files = _build_search_tools(base_dir, mount_roots, ws_root, dispatch_guard=guard)
+    glob_files, grep_files = _build_search_tools(base_dir, mount_roots, ws_root, dispatch_guard=dispatch_guard,
+                                                 scope=scope)
     bash = _build_shell_tool(base_dir, mount_roots, ws_root, mounts, _observe,
-                             load_shell_env=load_shell_env, dispatch_guard=guard)
+                             load_shell_env=load_shell_env, dispatch_guard=dispatch_guard, scope=scope)
     return [read_file, write_file, glob_files, grep_files, edit_file, bash]
 
 
@@ -536,6 +547,7 @@ def _build_file_tools(
     session_id: str | None,
     _observe: Callable[[Path], str],
     *, dispatch_guard: Callable | None = None,
+    scope: SessionScope,
 ) -> tuple[BaseTool, BaseTool, BaseTool]:
     def _ro_write_msg(p: str) -> str:
         return t(
@@ -565,7 +577,7 @@ def _build_file_tools(
             if dispatch_guard is not None:
                 p = p.resolve()
                 dispatch_guard(p)
-            if _path_denied(p, base_dir, mount_roots, ws_root):
+            if _path_denied(p, base_dir, scope.mount_roots(), ws_root):
                 return native_failure(_deny_msg(path))
         except (OSError, RuntimeError, ValueError) as exc:
             return native_failure(f"[error] cannot resolve {path}: {type(exc).__name__}: {exc}")
@@ -644,9 +656,9 @@ def _build_file_tools(
             if dispatch_guard is not None:
                 p = p.resolve()
                 dispatch_guard(p, write=True)
-            if _path_denied(p, base_dir, mount_roots, ws_root):
+            if _path_denied(p, base_dir, scope.mount_roots(), ws_root):
                 return write_failure(_deny_msg(path))
-            if mount_access(p, mounts) == "ro":
+            if mount_access(p, scope.mounts()) == "ro":
                 return write_failure(_ro_write_msg(path))
             bytes_written = len(content.encode("utf-8"))
         except (OSError, RuntimeError, ValueError) as e:
@@ -690,9 +702,9 @@ def _build_file_tools(
                 dispatch_guard(p, write=True)
         except (OSError, RuntimeError, ValueError) as exc:
             return f"[error] {exc}", REJECTED
-        if _path_denied(p, base_dir, mount_roots, ws_root):
+        if _path_denied(p, base_dir, scope.mount_roots(), ws_root):
             return _deny_msg(path), REJECTED
-        if mount_access(p, mounts) == "ro":
+        if mount_access(p, scope.mounts()) == "ro":
             return _ro_write_msg(path), REJECTED
         with _path_rw_lock(p).write_guard():
             try:
@@ -733,9 +745,10 @@ def _build_search_tools(
     mount_roots: list[Path],
     ws_root: Path,
     *, dispatch_guard: Callable | None = None,
+    scope: SessionScope,
 ) -> tuple[BaseTool, BaseTool]:
-    # Explicit roots may resolve within the workspace or any mounted directory.
-    search_roots = [ws_root, *mount_roots]
+    # Explicit roots may resolve within the workspace or any mounted directory
+    # (live: computed per call so a revoked mount stops being a valid root).
 
     def _resolve_search_root(root: str) -> Path | str:
         """Validate an explicit glob/grep root: it must sit inside the session
@@ -748,14 +761,14 @@ def _build_search_tools(
             real = os.path.realpath(rp)
         except OSError:
             real = str(rp)
-        for rr in search_roots:
+        for rr in scope.search_roots(ws_root):
             try:
                 rr_real = os.path.realpath(rr)
             except OSError:
                 continue
             if _inside(real, rr_real):
                 return rp
-        avail = ", ".join(str(rr) for rr in search_roots)
+        avail = ", ".join(str(rr) for rr in scope.search_roots(ws_root))
         return t(
             f"[error] root {root!r} is outside this session's reachable "
             f"directories (working dir/mounted dirs: {avail})",
@@ -793,7 +806,7 @@ def _build_search_tools(
                 return native_failure(guarded)
             if _protected_search_root(search_root):
                 return native_failure(_deny_msg(str(search_root)))
-            policy = _deny_policy(base_dir, mount_roots, ws_root)
+            policy = _deny_policy(base_dir, scope.mount_roots(), ws_root)
             hits: list[str] = []
             truncated = False
             budget_note = ""
@@ -910,7 +923,7 @@ def _build_search_tools(
                 hits, partial_note = rg_hits
                 return _grep_result(header, hits, partial_note)
             # --- Python fallback (no rg on PATH, or rg failed) ---
-            policy = _deny_policy(base_dir, mount_roots, ws_root)
+            policy = _deny_policy(base_dir, scope.mount_roots(), ws_root)
             out: list[str] = []
             _t0 = time.monotonic()
             _dirs_seen = 0

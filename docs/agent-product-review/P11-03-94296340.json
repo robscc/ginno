@@ -1,0 +1,56 @@
+{
+  "full": {
+    "build": "94296340",
+    "agents": 100,
+    "sessions": 10001,
+    "cold_start_s": 3.8,
+    "samples_other": 20,
+    "p95_agents_list_s": 0.769,
+    "p95_search_s": 0.132,
+    "total_via_page_api": 10001,
+    "telemetry_contains_body_marker": false,
+    "usage_ledger_contains_session_id": true,
+    "sessions_list_first_s": 0.172,
+    "samples_list": 20,
+    "list_samples_s": [
+      0.1721,
+      0.192,
+      0.1891,
+      0.2459,
+      0.1331,
+      0.1992,
+      0.2569,
+      0.1301,
+      0.2051,
+      0.2619,
+      0.131,
+      0.2052,
+      0.2597,
+      0.1299,
+      0.2062,
+      0.2072,
+      0.175,
+      0.2049,
+      0.2003,
+      0.2477
+    ],
+    "p95_sessions_list_s": 0.26,
+    "display": {
+      "page_load_s": 1.57,
+      "sessions_loaded_s": 0.01,
+      "page_api_requests": 35,
+      "private_requests_distinct_agents": [],
+      "sessions_list_requests_during_load": 2
+    },
+    "recovery": {
+      "total_via_page_api": 10001,
+      "sessions_loaded_s": 0.01,
+      "group_count_sum": 10001
+    },
+    "small": {
+      "sessions": 0,
+      "p95_sessions_list_s": 0.0112
+    }
+  },
+  "problems": []
+}
