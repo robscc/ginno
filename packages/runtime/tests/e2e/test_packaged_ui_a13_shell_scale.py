@@ -39,6 +39,9 @@ pytestmark = pytest.mark.e2e
 
 N_AGENTS = 100
 N_SESSIONS = 10_000
+# 全量库（100 角色 / 10001 会话）性能预算；超出即判失败，不再只记不判
+LIST_BUDGET_S = 5.0
+SIDEBAR_BUDGET_S = 30.0
 PRIVATE_RE = re.compile(r"/api/agents/([^/?]+)/(?:memories|memory|instincts|skills)")
 GROUP = "qa000"
 
@@ -139,6 +142,7 @@ def _boot_sidecar_only(tmp_path: Path, home: Path):
 
 
 def _perf_json(perf: dict) -> None:
+    """全量库和缩减库分别写入，避免并行覆盖或读到上次的报告。"""
     nav._EVIDENCE.mkdir(parents=True, exist_ok=True)
     filename = "P11-03_perf.json" if "full" in perf else "P11-03_reduced.json"
     (nav._EVIDENCE / filename).write_text(json.dumps(perf, ensure_ascii=False, indent=2))
@@ -266,7 +270,10 @@ def test_p11_03_scale_100_agents_10k_sessions_and_p11_02_recovery(tmp_path, reco
             problems.append("full: 遥测（logs/、usage/、stderr）里出现用户正文标记")
         perf["usage_ledger_contains_session_id"] = real["id"] in tele  # 观察：usage 按会话记账，不计失败
         # 列表接口放最后：它会把事件循环占满，期间其它请求都排队
-        nav.API_TIMEOUT = 60.0
+        # 硬门槛：列表接口 5s、侧栏加载 30s（LIST_BUDGET_S / SIDEBAR_BUDGET_S）。
+        # 修复 O(n²)（crud.py 逐行 _find_meta 线性扫描，46be836d）前实测 274s / 260s，
+        # 修复后 0.22s / 0.01s——门槛留 >20 倍余量，只拦「退化回逐行扫描」级回归。
+        nav.API_TIMEOUT = LIST_BUDGET_S + 5.0
         t = time.perf_counter()
         try:
             n = len(shell.api("/api/sessions?project_slug=default"))
@@ -282,11 +289,13 @@ def test_p11_03_scale_100_agents_10k_sessions_and_p11_02_recovery(tmp_path, reco
             perf["p95_sessions_list_s"] = round(_p95(samples), 3) if len(samples) == 20 else None
             if n != N_SESSIONS + 1:
                 problems.append(f"full: 会话列表 {n} ≠ {N_SESSIONS + 1}")
+            if perf["sessions_list_first_s"] > LIST_BUDGET_S:
+                problems.append(f"full: 会话列表 {perf['sessions_list_first_s']}s 超预算 {LIST_BUDGET_S}s（1 万会话，页面首屏依赖它）")
         except (TimeoutError, urllib.error.URLError) as e:
-            perf["sessions_list_first_s"] = f">60 (timeout: {type(e).__name__})"
+            perf["sessions_list_first_s"] = f">{nav.API_TIMEOUT:.0f} (timeout: {type(e).__name__})"
             perf["p95_sessions_list_s"] = None
             perf["samples_list"] = 0
-            problems.append("full: GET /api/sessions?project_slug=default 60s 未返回（1 万会话，页面首屏依赖它）")
+            problems.append(f"full: GET /api/sessions?project_slug=default {LIST_BUDGET_S + 5:.0f}s 未返回（1 万会话，页面首屏依赖它）")
     finally:
         side.stop()
     nav.API_TIMEOUT = 90.0
@@ -296,6 +305,9 @@ def test_p11_03_scale_100_agents_10k_sessions_and_p11_02_recovery(tmp_path, reco
     shell = next(gen)
     try:
         perf["display"] = _check_display(shell.page, rows, N_SESSIONS // N_AGENTS, N_SESSIONS + 1, problems, "full", shell.port)
+        loaded = perf["display"].get("sessions_loaded_s")
+        if loaded is not None and loaded > SIDEBAR_BUDGET_S:
+            problems.append(f"full: 侧栏分组 {loaded}s 才加载完，超预算 {SIDEBAR_BUDGET_S}s")
     finally:
         gen.close()
     for k, v in perf.items():

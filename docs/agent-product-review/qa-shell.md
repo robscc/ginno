@@ -144,3 +144,84 @@ D4 单点复现（不需要浏览器）：对 1 万行 `_index.json` 的库起 s
 
 仍未覆盖（本轮未动）：D4 / D5（P11-03 性能与日志正文）、P07-01 窄屏成员工作台转录（窄屏无直达入口）、
 P03-03 的拒绝文案在页面上的显示（冲突只能由旧客户端发起，页面是旁观方，文案在 error 帧）。
+
+## 9. 汇总验证（2026-12-19，`test/agent13-shell-verified` @ `9bb09bf0`）
+
+三条修复分支在 `302b9352` 上逐支合并（logprivacy → scale → shellui，零冲突），独立重建 runtime。
+本节是 **21 个产品 ID 的当前权威状态**；§2 / §4 保留为修复前基线，§8 是 shellui 分支单独复验。
+
+| 项 | 值 |
+|---|---|
+| 汇总分支 | `test/agent13-shell-verified` @ `9bb09bf0`（工作树 `/Volumes/ext2/ginno-agent13-shell-verified`，从 `302b9352` 新建） |
+| 合入提交 | logprivacy `bfd6414a` + `a2dda962`；scale `46be836d`；shellui `d8628b62`；合并提交 `f2e8b07f`（scale）、`9bb09bf0`（shellui） |
+| 被测 bundle | 本工作树 `make runtime` 重建，`build-info.json` → `fingerprint 9bb09bf0`（非 dirty），`built_at 2026-12-19T00:02:34Z` |
+| 平台 / 隔离 | macOS 24.6.0 arm64，Chromium（Playwright）；HOME=GINNO_HOME=tmp，端口 `bind(0)`；私有 `--basetemp=dist/qa-tmp/*`；未触碰其它工作树的 sidecar（按 PID 停） |
+| 证据目录 | `packages/runtime/dist/qa-evidence/shell-verified/`（dist 被 git 忽略）：105 张截图（文件名含 `9bb09bf0`）+ `P11-03_perf.json` + 4 份 JUnit + `pytest-shell.log` |
+| JUnit | `junit-shell.xml`（15 用例，0 失败 / 0 错误 / 0 跳过，683.75s）；`junit-scale-rerun.xml`（加硬门槛后复跑 2 用例，78.56s）；`junit-existing.xml`（55，183.7s）；`junit-existing2.xml`（23，154.5s） |
+
+### 9.1 21 个产品 ID 逐项状态
+
+功能 / 显示均指**本指纹 bundle 上的实际运行**。「不重复」= 既有打包用例本轮重跑仍绿（见「测试」列）。
+
+| ID | 产品项 | 测试 | 功能 | 显示 | 缺口 | 证据 |
+|---|---|---|---|---|---|---|
+| P01-01 | 双入口与草稿 | test_packaged_ui_agent_identity（13/13 重跑通过） | 通过 | 通过（1280/390 往返） | 中英·浅深·200% 矩阵未做 | `junit-existing.xml` |
+| P01-02 | 分组与隐藏子树 | 同上 + `_scale.py` 全量库（100 组 + 尾组 qa099 40 字名可达） | 通过 | 通过：全量库展开 qa000 组 100 行，首/中/尾行标题与 API 同 ID 一致；`P11-03_9bb09bf0_*_full-row-{000,050,099}.png`、`…_full-tail-group.png` | 矩阵未做；上千行单组未测（侧栏未虚拟化） | `junit-shell.xml`、截图 |
+| P01-03 | 搜索与远端 | test_packaged_ui_agent_identity（重跑） | 通过；全量库搜索 P95 0.112–0.138s（n=20） | 部分 | 矩阵未做 | `junit-existing.xml`、`P11-03_perf.json` |
+| P01-04 | 九入口 | `test_p01_04_nine_entries…[light/dark × zh-CN/en]` 4/4 | 通过 | 通过：1280×800 / 390×844 × 浅/深 × 中/英 × 100%/200% 共 32 格溢出 0px；64 张截图 | — | `junit-shell.xml`、`P01-04_9bb09bf0_*.png`（64） |
+| P01-05 | 首装与升级偏好 | test_packaged_ui_product_ux（重跑通过） | 通过 | 部分 | 矩阵未做 | `junit-existing2.xml` |
+| P02-01 | 目标优先级 | test_packaged_ui_agent_identity + vitest draftTarget | 通过 | 通过 | 不重复 | `junit-existing.xml`、vitest 2759/2759 |
+| P02-02 | 双击与首条重试 | test_session_agent_identity + test_packaged_ui_agent_identity | 通过 | 通过 | 不重复 | `junit-existing.xml` |
+| P02-03 | 目标失效 | `test_p02_03_archived_draft_target…` | 通过：归档角色建会话 0 次、模型 0 次，草稿保留，重新选择后可建 | 通过：横幅给出失效原因与重新选择指引（中英）；`P02-03_9bb09bf0_*.png` | — | `junit-shell.xml` |
+| P02-04 | 首页与模型覆盖 | `test_p02_04_home_lists_only_own_sessions…`（D1 已修） | 通过：网关记录 `model=m2` / `m3-…` | 通过：zh-CN 下快捷任务为中文（D1 修复后）；`P02-04_9bb09bf0_*.png`（5） | — | `junit-shell.xml`、`AgentHome.quickLang.test.tsx` 2/2 |
+| P03-01 | 个人会话固定身份 | test_packaged_ui_agent_identity 等（重跑） | 通过 | 通过 | 不重复 | `junit-existing.xml` |
+| P03-02 | 旧客户端改绑 | test_sessions_api / test_goal_continuation / test_packaged_ui_agent_identity | 通过 | 通过 | 不重复 | `junit-existing.xml` |
+| P03-03 | 冲突执行路径 | `test_p03_03_conflicting_legacy_target…` | 通过：旧 WS 目标与运行中 steer 均 `SESSION_AGENT_LOCKED`、历史 0 写入；旁观页面无其它角色头像/空白回答 | 通过（只读标识与草稿不动）；`P03-03_9bb09bf0_*.png`（2） | 拒绝文案在页面上的显示未取（冲突由旧客户端发起，文案在 error 帧） | `junit-shell.xml` |
+| P03-04 | 运行中复制 | `test_p03_04_fork_while_tool_pending…` | 通过：新 sid、同 agent_id、仅 2 个完整回合、无工具卡；原会话独自完成第 3 轮 | 通过；`P03-04_9bb09bf0_*.png`（2） | — | `junit-shell.xml` |
+| P03-05 | 独立另开 | `test_p03_05_new_under_other_agent…` | 通过：不带原文本/附件/挂载，返回后完整恢复 | 通过；`P03-05_9bb09bf0_*.png`（2） | — | `junit-shell.xml` |
+| P07-01 | 公共知识库 | `test_p07_01_public_knowledge…` + `…_team_member_retrieves…` 2/2 | 通过：个人两角色 + 团队成员检索结果逐字一致；私有/本能诱饵 0 命中 | 通过：/kb 列表无私有字样；1280 成员工作台工具卡可读来源标题；`P07-01_9bb09bf0_*.png`（5） | 窄屏成员工作台转录（窄屏无直达入口） | `junit-shell.xml` |
+| P07-02 | 目录与撤销 | test_session_agent_identity（重跑） | 通过 | 部分 | 不重复 | `junit-existing.xml` |
+| P10-01 | 键盘与窄屏 | `test_p10_01_keyboard_only…[zh-CN/en]` 2/2（D2/D3 已修） | 通过：仅 Tab 可达，焦点环可见，Enter 打开，Esc 关闭 | 通过：搜索弹窗 / 窄屏通知 Esc 后焦点回触发项（zh/en × 1280/390 × 100%/200% 全 8 格）；16 张截图 | — | `junit-shell.xml`、`P10-01_9bb09bf0_*.png` |
+| P10-02 | 断线和空态 | test_packaged_ui_agents_directory（重跑） | 通过 | 通过（桌面） | 矩阵未做 | `junit-existing.xml` |
+| P11-01 | 升级两次 | test_agent_p11_upgrade 3/3（源码级，重跑） | 通过 | 无 UI 断言 | 仍为源码级 | `junit-existing.xml` |
+| P11-02 | 中断恢复与回退 | `_scale.py` 全量库阶段 3 | 通过：留半写 tmp 后重启，分页总数 10001 = 分组计数合计 10001，展开 100 行无重复/无空标题，无「保存成功」提示 | 通过：`P11-02_9bb09bf0_1280x800_light_zh-CN_recovered.png` | 「恢复中」瞬态与旧客户端降级提示未取显示证据 | `junit-shell.xml` |
+| P11-03 | 性能与日志 | `_scale.py` 全量 + 缩减 2/2（D4/D5 已修，本轮加硬门槛） | **通过**：见 §9.2 | 通过：全量库侧栏 0.01s 加载完，首/中/尾行对应，私有数据按角色请求数 0 | `/api/agents` 100 角色 P95 0.74s（随角色数线性）；页面加载 35 次 `/api/` | `junit-shell.xml`、`junit-scale-rerun.xml`、`P11-03_perf.json` |
+
+汇总：21 个 ID 中 **21 个功能通过**；显示 15 个本轮有本指纹留证（含截图）、6 个沿用既有用例（部分矩阵未做）；**0 个未通过**。§4 的 D1–D5 全部关闭。
+
+### 9.2 P11-03 实测（`P11-03_perf.json`，构建 9bb09bf0；两轮一致）
+
+| 指标 | 修复前（cbc90c54，§3） | 修复后（9bb09bf0） | 门槛 |
+|---|---|---|---|
+| 冷启动 | 5.02 s | 4.19 s / 3.78 s | — |
+| `GET /api/sessions?project_slug=default`（10001 会话） | **274 s**（客户端 60s 超时） | **0.22 s / 0.18 s** | 5 s（硬断言，`LIST_BUDGET_S`） |
+| 侧栏分组计数加载到 10001 | **260.7 s** | **0.01 s**（页面 load 1.78s） | 30 s（硬断言，`SIDEBAR_BUDGET_S`） |
+| `GET /api/agents` P95（100 角色） | 0.819 s | 0.735 s / 0.744 s | 观察 |
+| `GET /api/sessions/search` P95 | 0.116 s | 0.138 s / 0.112 s | — |
+| 页面加载期间 `/api/` 请求 | 183 次 | 35 次 | — |
+| 小库列表 P95 | 0.014 s | 0.0115–0.0132 s | — |
+| `logs/sidecar.log` 含正文标记 | **是**（`text='请记住 PERFBODY-…'`） | **否**：`invoke … text_len=23`、`turn_start … text_len=23`，`PERFBODY` 命中 0（4 个 home 全查） | 0 命中 |
+| usage 账本含会话 ID | 是 | 是（按会话记账，非正文/路径；不计失败） | 观察 |
+
+源码级回归：`tests/api/test_session_list_scale.py`（7 条，`find_meta` 调用 0 次、列表行与单条接口逐字段等价）、
+`tests/e2e/test_log_privacy.py`（打包 sidecar，7 条）。
+
+### 9.3 本轮修复（汇总分支自身）
+
+| # | 现象 | 根因 | 修复 | 验证 |
+|---|---|---|---|---|
+| T1 | `P11-03_perf.json` 只剩缩减库数据，全量库实测被抹掉 | `_perf_json` 整文件覆盖，全量用例先跑、缩减库后跑 | 按顶层键合并写入 | 复跑后 `full` / `reduced` 并存（§9.2 两列数字均取自该文件） |
+| T2 | 列表接口 O(n²) 若回归，全量用例只在 >60s 处失败；10s 级退化静默通过 | 用例只「记录不判」 | `LIST_BUDGET_S=5` / `SIDEBAR_BUDGET_S=30` 硬断言，超预算计入 problems | 修复前 274s / 260s 必红；修复后 0.18s / 0.01s 绿 |
+
+### 9.4 复现
+
+```bash
+cd /Volumes/ext2/ginno-agent13-shell-verified && make runtime          # fingerprint 9bb09bf0
+cd packages/runtime
+GINNO_QA_EVIDENCE_DIR=$PWD/dist/qa-evidence/shell-verified GINNO_QA_BUILD=9bb09bf0 \
+.venv/bin/python -m pytest tests/e2e/test_packaged_ui_a13_shell_*.py -q -p no:cacheprovider \
+  --basetemp=dist/qa-tmp/pytest-shell -o junit_family=xunit1 --junitxml=dist/qa-evidence/shell-verified/junit-shell.xml -o timeout=1200
+#  15 passed, 11m23s（scale 全量用例 ~61s；p01_04 四格各 ~100–144s）
+.venv/bin/ruff check src tests                                            # All checks passed!
+cd ../../apps/web && pnpm exec tsc --noEmit && pnpm exec vitest run           # 186 files / 2759 tests passed
+```
