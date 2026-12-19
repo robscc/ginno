@@ -142,7 +142,9 @@ def _boot(tmp_path, *, lang="zh-CN", theme="light", viewport=(1280, 800), settin
 def _shot(page, case: str, lang: str, theme: str, viewport: str, state: str, extra: str = "") -> Path:
     """按 用例ID_构建_视口_主题_语言_状态 命名截图，返回路径（供报告引用）。"""
     _EVIDENCE.mkdir(parents=True, exist_ok=True)
-    build = os.environ.get("GINNO_QA_BUILD", "cbc90c54")
+    # Always label evidence with the runtime used by this browser.
+    build_info = RUNTIME_BIN.parent / "_internal" / "build-info.json"
+    build = json.loads(build_info.read_text(encoding="utf-8"))["fingerprint"]
     name = f"{case}_{build}_{viewport}_{theme}_{lang}_{state}{('_' + extra) if extra else ''}.png"
     path = _EVIDENCE / name
     page.screenshot(path=str(path))
