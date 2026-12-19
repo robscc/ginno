@@ -127,8 +127,8 @@ describe("产物：文件名是独立键盘入口，悬停操作可聚焦、触�
   });
 
   it("长路径不撑横向滚动：名称与路径都可收缩并截断", () => {
-    expect(row).toContain('className={`group flex min-w-0 items-center');
-    expect(row).toMatch(/<span className="min-w-0 truncate text-xs text-faint" title=\{a\.ref\}>/);
+    expect(row).toContain('className={`${rowStyles.row} group flex min-w-0 items-center');
+    expect(row).toContain('className={`${rowStyles.path} min-w-0 truncate text-xs text-faint`} title={a.ref}');
   });
 });
 

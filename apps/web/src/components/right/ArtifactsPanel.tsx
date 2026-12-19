@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import rowStyles from "./ArtifactRow.module.css";
 import {
   AlertTriangle,
   Boxes,
@@ -996,7 +997,7 @@ export function ArtifactsPanel() {
         onMouseLeave={scheduleClose}
         title={clickable ? t("clickPreview") : t("hoverMeta")}
         data-clickable={clickable ? "true" : "false"}
-        className={`group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 transition-colors ${
+        className={`${rowStyles.row} group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 transition-colors ${
           flashing.has(a.id) ? "bg-violet/15 ring-1 ring-violet/40" : "hover:bg-card/50"
         } ${clickable ? "cursor-pointer" : ""} ${failed ? "opacity-60" : ""}`}
       >
@@ -1017,14 +1018,14 @@ export function ArtifactsPanel() {
               setHover(null);
               void openArtifact(a);
             }}
-            className="min-h-[var(--ui-action-h,28px)] min-w-0 truncate rounded text-left text-txt hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
+            className={`${rowStyles.name} min-h-[var(--ui-action-h,28px)] min-w-0 truncate rounded text-left text-txt hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet`}
           >
             {a.name}
           </button>
         ) : (
           <span className="min-w-0 truncate text-txt">{a.name}</span>
         )}
-        {a.ref && <span className="min-w-0 truncate text-xs text-faint" title={a.ref}>{a.ref}</span>}
+        {a.ref && <span className={`${rowStyles.path} min-w-0 truncate text-xs text-faint`} title={a.ref}>{a.ref}</span>}
         {a.origin === "remote" && (
           <span className="shrink-0 rounded-full bg-violet/10 px-1.5 py-0.5 text-[10px] text-violet">
             {t("remoteBadge")}
@@ -1035,7 +1036,7 @@ export function ArtifactsPanel() {
             {t("invalid")}
           </span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+        <span className={`${rowStyles.actions} ml-auto flex shrink-0 items-center gap-0.5`}>
           {clickable && a.origin !== "remote" && (
             <button type="button" title={t("meta.details")} aria-label={t("meta.details")}
               onClick={(e) => {

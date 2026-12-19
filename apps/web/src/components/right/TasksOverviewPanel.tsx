@@ -147,7 +147,7 @@ export function TasksOverviewPanel() {
             title={t("refresh")}
             aria-label={t("refresh")}
             data-testid="tasks-overview-refresh"
-            className="flex min-h-[var(--ui-action-h,28px)] items-center gap-1 rounded-md px-2 text-[11px] text-muted transition-colors hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
+            className="[@media(pointer:coarse)]:min-h-[var(--ui-touch-target,44px)] [@media(pointer:coarse)]:min-w-[var(--ui-touch-target,44px)] flex min-h-[var(--ui-action-h,28px)] items-center gap-1 rounded-md px-2 text-[11px] text-muted transition-colors hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
           >
             <RefreshCw className="h-3 w-3" /> {t("refresh")}
           </button>
@@ -287,7 +287,7 @@ export function TasksOverviewPanel() {
                                   onClick={() => openHandle(h)}
                                   title={h.title}
                                   aria-label={t("openTitle", { title: h.title })}
-                                  className="block w-full truncate rounded text-left text-[12.5px] leading-5 text-txt transition-colors hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-blue"
+                                  className="[@media(pointer:coarse)]:min-h-[var(--ui-touch-target,44px)] [@media(pointer:coarse)]:min-w-[var(--ui-touch-target,44px)] block w-full truncate rounded text-left text-[12.5px] leading-5 text-txt transition-colors hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-blue"
                                 >
                                   {h.title}
                                 </button>
@@ -316,7 +316,7 @@ export function TasksOverviewPanel() {
                               }}
                               disabled={stopDisabled}
                               title={stopDisabled ? stopHint : t(`stopBtn.${grp.kind}`)}
-                              className={`flex min-h-[var(--ui-action-h,28px)] shrink-0 items-center rounded-md px-2 text-[11px] transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet ${
+                              className={`[@media(pointer:coarse)]:min-h-[var(--ui-touch-target,44px)] [@media(pointer:coarse)]:min-w-[var(--ui-touch-target,44px)] flex min-h-[var(--ui-action-h,28px)] shrink-0 items-center rounded-md px-2 text-[11px] transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet ${
                                 stopDisabled
                                   ? "cursor-not-allowed text-faint"
                                   : "text-muted hover:bg-red/10 hover:text-red"

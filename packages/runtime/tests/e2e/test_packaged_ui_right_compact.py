@@ -228,15 +228,12 @@ def test_artifacts_name_is_keyboard_preview_entry_and_narrow_widths(app, tmp_pat
     preview_btn = row.get_by_test_id('artifact-preview')
     preview_btn.focus()
     expect(preview_btn).to_be_focused()
-    page.keyboard.press('Enter')
-    page.wait_for_function('() => true')
-    page.wait_for_function('(p) => performance.getEntriesByType("resource").some(e => e.name.includes(p))',
-                           arg=preview_path, timeout=10_000)
+    with page.expect_response(lambda res: urlsplit(res.url).path == preview_path) as response:
+        page.keyboard.press('Enter')
+    assert response.value.ok
     page.keyboard.press('Escape')
-    # 一次 Enter 只发一次预览：再等一轮渲染后计数不增。
-    before = len(previews)
     row.wait_for(state='visible')
-    assert len(previews) - before <= 0 or len(previews) <= 2, previews
+    assert len(previews) == 1, previews
 
     # 悬停操作可聚焦：键盘聚焦后可见（opacity 1），且带可读名称、≥28px。
     page.mouse.move(0, 0)
@@ -270,7 +267,7 @@ def test_artifacts_name_is_keyboard_preview_entry_and_narrow_widths(app, tmp_pat
         tpage = ctx.new_page()
         tpage.add_init_script("window.localStorage.setItem('ginno.language', 'en')")
         tpage.goto(base, wait_until='load')
-        _prefs(tpage, {tab: 380 for tab in ORDER}, ORDER)
+        _prefs(tpage, {tab: 280 for tab in ORDER}, ORDER)
         tpage.set_viewport_size({'width': 1500, 'height': 900})
         _open_session(tpage, base, sid)
         _click_tab(tpage, 'Artifacts')
@@ -279,6 +276,13 @@ def test_artifacts_name_is_keyboard_preview_entry_and_narrow_widths(app, tmp_pat
         assert tpage.evaluate('matchMedia("(hover: none)").matches') is True
         for testid in ('artifact-open-external', 'artifact-reveal', 'artifact-download', 'artifact-delete'):
             assert trow.get_by_test_id(testid).evaluate('el => getComputedStyle(el).opacity') == '1', testid
+        assert abs(_edge(tpage.locator(aside_sel))['w'] - 280) <= 2
+        assert trow.evaluate('el => el.scrollWidth <= el.clientWidth')
+        buttons = trow.locator('button').evaluate_all(
+            'els => els.map(el => [el.getBoundingClientRect().width, el.getBoundingClientRect().height])'
+        )
+        assert len(buttons) == 6 and all(min(size) >= 44 for size in buttons), buttons
+        assert _edge(trow.get_by_test_id('artifact-preview'))['w'] >= 100
     finally:
         ctx.close()
 

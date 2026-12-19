@@ -22,7 +22,7 @@ function allowed(row: Resource) {
   if (row.state === "quarantined" && row.actions.includes("retry")) return "retry";
 }
 
-const button = "min-h-[var(--ui-action-h,28px)] rounded px-2 font-medium text-violet hover:underline focus-visible:outline focus-visible:outline-violet disabled:opacity-50";
+const button = "[@media(pointer:coarse)]:min-h-[var(--ui-touch-target,44px)] min-h-[var(--ui-action-h,28px)] rounded px-2 font-medium text-violet hover:underline focus-visible:outline focus-visible:outline-violet disabled:opacity-50";
 // 资源摘要默认展开（有持有/待核对资源时必须直接可见、可键盘到达）；用户收起后
 // 仅在资源清空时回到折叠态，避免下一条资源悄悄藏在收起的摘要后。
 const EXPAND_KEY = "ginno:right:resources:expanded";
@@ -95,7 +95,7 @@ export function SessionResources({ sessionId }: { sessionId: string }) {
       aria-controls={`session-resources-list-${sessionId}`}
       data-testid="session-resources-toggle"
       onClick={() => setExpanded((v) => { try { localStorage.setItem(EXPAND_KEY, v ? "0" : "1"); } catch {} return !v; })}
-      className="flex w-full items-center gap-1 rounded text-left text-muted hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
+      className="[@media(pointer:coarse)]:min-h-[var(--ui-touch-target,44px)] flex w-full items-center gap-1 rounded text-left text-muted hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
     >
       {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
       <span className="min-w-0 flex-1 truncate">{tr("summary", { n: rows.length })}</span>
