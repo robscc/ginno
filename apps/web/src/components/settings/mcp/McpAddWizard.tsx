@@ -67,7 +67,7 @@ export function McpAddWizard({
     if (!p) return;
     setTpl(key);
     setTransport(p.transport);
-    setName(p.name);
+    setName(p.nameKey ? t(p.nameKey as never) : p.name);
     if (p.transport === "stdio") {
       setCommand(p.command ?? "");
       setArgsText(p.args ?? "");

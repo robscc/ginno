@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocale } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { BASE, H } from "@/lib/api/core";
 import { Impact } from "../blocks/ActionNotice";
@@ -15,28 +15,28 @@ const openEvent = "ginno:browser-access";
 
 // AppShell keeps the chat and its local WebSocket mounted on the Connectors route.
 export function BrowserAccessLink({ sid, connector = false }: { sid?: string | null; connector?: boolean }) {
-  const zh = useLocale().startsWith("zh");
+  const t = useTranslations("chat.browserAccess");
   const router = useRouter();
   return <button type="button" disabled={!sid} className="rounded-md px-2 py-1 text-xs text-muted hover:text-txt focus-visible:ring-2 focus-visible:ring-violet"
     onClick={() => {
       if (connector) router.push("/");
       window.dispatchEvent(new CustomEvent(openEvent, { detail: sid }));
     }}>
-    {!sid ? (zh ? "打开本机会话管理授权" : "Open a local chat to manage access")
-      : connector ? (zh ? "在当前会话管理浏览器授权" : "Manage browser access in current chat")
-      : (zh ? "浏览器授权" : "Browser access")}
+    {!sid ? (t("openLocal"))
+      : connector ? (t("manageCurrent"))
+      : (t("title"))}
   </button>;
 }
 
 export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
   sid: string; running: boolean; parked: boolean; hasDraft: boolean; draft: (text: string) => void;
 }) {
-  const zh = useLocale().startsWith("zh");
+  const t = useTranslations("chat.browserAccess");
   const [view, setView] = useState<Access>();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [updated, setUpdated] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef<HTMLElement | null>(null);
   const focus = useRef(false);
@@ -48,7 +48,7 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
     const current = ++revision.current;
     setBusy(true);
     setError(false);
-    setNotice("");
+    setUpdated(false);
     try {
       const response = await fetch(`${BASE}/sessions/${encodeURIComponent(sid)}/cua-access/${method}`, {
         method: "POST", headers: { ...H, "X-Cua-Session": sid }, body: JSON.stringify(body),
@@ -61,7 +61,7 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
       if (pending.length) setOpen(true);
       if (body) {
         focus.current = true;
-        setNotice(zh ? "授权已更新。未执行任何操作。" : "Access updated. No action was run.");
+        setUpdated(true);
       }
     } catch {
       if (current === revision.current) {
@@ -74,7 +74,7 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
         setBusy(false);
       }
     }
-  }, [sid, zh]);
+  }, [sid]);
 
   useEffect(() => {
     if (!running) void request("list");
@@ -109,9 +109,9 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
     previous.current?.focus();
   }
   const label = {
-    allow: zh ? "始终允许" : "Always allow", deny: zh ? "始终拒绝" : "Always deny",
-    session: zh ? "本会话允许" : "Allow for session", ask: zh ? "清除持久设置" : "Clear persistent rule",
-    revoke: zh ? "撤销会话授权" : "Revoke session access",
+    allow: t("alwaysAllow"), deny: t("alwaysDeny"),
+    session: t("allowSession"), ask: t("clearRule"),
+    revoke: t("revoke"),
   };
   const control = (decision: keyof typeof label, target: Card | Resource) => {
     const immediate = decision === "deny" || decision === "revoke";
@@ -119,7 +119,7 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
       onClick={() => "request_id" in target
         ? void request("decide", { request_id: target.request_id, decision })
         : void request("manage", { resource: target.resource, generation: target.generation, decision })}>
-      {decision === "ask" && !('request_id' in target) && !target.session ? (zh ? "恢复再次询问" : "Ask again") : label[decision]}
+      {decision === "ask" && !('request_id' in target) && !target.session ? (t("askAgain")) : label[decision]}
     </button>;
   };
   return <section data-browser-access={sid} aria-labelledby="access-heading" aria-busy={busy}
@@ -127,30 +127,30 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
     className="mx-auto mb-2 max-h-[42vh] w-full max-w-3xl shrink-0 overflow-y-auto rounded-xl border border-line bg-card p-3 text-xs leading-5 text-txt [overflow-wrap:anywhere]">
     <div className="flex flex-wrap items-center gap-2">
       <h3 id="access-heading" ref={heading} tabIndex={-1} className="mr-auto text-sm font-semibold focus-visible:ring-2 focus-visible:ring-violet">
-        {zh ? "浏览器授权" : "Browser access"}
+        {t("title")}
       </h3>
-      <button type="button" className={button} disabled={busy} onClick={() => void request("list")}>{zh ? "刷新" : "Refresh"}</button>
-      <button type="button" className={button} onClick={close}>{zh ? "收起" : "Close"}</button>
+      <button type="button" className={button} disabled={busy} onClick={() => void request("list")}>{t("refresh")}</button>
+      <button type="button" className={button} onClick={close}>{t("close")}</button>
     </div>
-    <p>{zh ? "根会话与其标准委派任务" : "Root chat and its standard delegates"} · <code>{sid}</code></p>
-    <p>{zh ? "连接授权可查看标签来源。站点授权允许读取页面和操作已登录账号，仍需遵守工具审批。持久设置适用于本机所有会话。" : "Connection access reveals tab origins. Site access permits reading pages and acting on signed-in accounts. Tool approvals still apply. Persistent rules affect all local chats."}</p>
-    {running && <p role="status">{zh ? "等待当前任务和委派结束后再允许。" : "Wait for this turn and delegates to finish before granting access."}</p>}
-    {error && <p role="alert">{zh ? "状态未确认。请在本机根会话保持连接，等待任务结束后刷新。过期请求需重新观察。" : "Status unconfirmed. Stay connected in the local root chat, then refresh after tasks finish. Observe again for expired requests."}</p>}
-    <p role="status">{busy ? (zh ? "正在核对…" : "Checking…") : notice}</p>
+    <p>{t("scope")} · <code>{sid}</code></p>
+    <p>{t("explanation")}</p>
+    {running && <p role="status">{t("waiting")}</p>}
+    {error && <p role="alert">{t("unknown")}</p>}
+    <p role="status">{busy ? (t("checking")) : updated ? t("updated") : null}</p>
     {view?.pending.map(card => <article key={card.request_id} className="mt-2 border-t border-line pt-2">
-      <strong>{zh ? "待授权" : "Access requested"} · {card.tool} {card.action} {card.tab_id != null && `#${card.tab_id}`}</strong>
+      <strong>{t("requested")} · {card.tool} {card.action} {card.tab_id != null && `#${card.tab_id}`}</strong>
       <Impact name={card.tool} action={card.action} />
       {card.resources.map(key => <div key={key}>
-        {card.missing.includes(key) ? (zh ? "本次授权" : "Grant applies to") : (zh ? "已有授权" : "Already allowed")} · <code dir="ltr">{key}</code>
+        {card.missing.includes(key) ? (t("grant")) : (t("existing"))} · <code dir="ltr">{key}</code>
       </div>)}
       <div className="mt-2 flex flex-wrap gap-2">{control("session", card)}{control("allow", card)}{control("deny", card)}</div>
     </article>)}
-    {view && !view.pending.length && <p>{zh ? "当前没有待授权请求。" : "No pending requests."}</p>}
+    {view && !view.pending.length && <p>{t("empty")}</p>}
     {view && <button type="button" className={`${button} my-2`} disabled={running || busy || hasDraft} onClick={() => {
       setOpen(false);
-      draft(zh ? "仅重新观察浏览器标签来源，先报告当前目标和状态。不要点击、输入、导航或重放之前的动作。" : "Only inspect browser tab origins and report the current target and state. Do not click, type, navigate or replay prior actions.");
-    }}>{zh ? "起草只读检查请求（不发送）" : "Draft a read-only check (no send)"}</button>}
-    {view && hasDraft && <p>{zh ? "请先保留或清空现有草稿。" : "Save or clear your current draft first."}</p>}
+      draft(t("inspectPrompt"));
+    }}>{t("draftCheck")}</button>}
+    {view && hasDraft && <p>{t("keepDraft")}</p>}
     {view?.resources.map(row => <article key={row.resource} className="mt-2 border-t border-line pt-2">
       <code dir="ltr">{row.resource}</code>
       <p>{row.decision !== "ask" && label[row.decision]} {row.session && label.session}</p>

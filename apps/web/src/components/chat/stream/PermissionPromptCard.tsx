@@ -3,7 +3,7 @@
 // PermissionPromptCard — 权限请求横幅。
 
 import { Impact } from "../blocks/ActionNotice";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import type { PermissionPrompt } from "../streamCore";
 
 export function PermissionPromptCard({
@@ -14,7 +14,6 @@ export function PermissionPromptCard({
   onRespond: (decision: "allow" | "deny", target?: PermissionPrompt["target"]) => void;
 }) {
   const tc = useTranslations("chat");
-  const zh = useLocale().startsWith("zh");
   const resources = permission.browserResources;
   return (
     <div className="mx-auto w-full max-w-3xl px-6">
@@ -24,8 +23,8 @@ export function PermissionPromptCard({
           {permission.target ? tc("codeMode.approvalTool") : tc("permission.toolLabel")} <code className="font-mono text-txt">{permission.tool}</code>
         </div>
         {resources && <div className="mb-2 max-h-24 overflow-auto text-xs text-txt [overflow-wrap:anywhere]">
-          {resources.length ? (zh ? "仅批准本次操作，资源授权不变" : "Approve this action only. Resource access stays unchanged.")
-            : (zh ? "资源身份已失效，请拒绝并重新观察。" : "Resource identity unavailable. Deny and observe again.")}
+          {resources.length ? (tc("permission.approveOnly"))
+            : (tc("permission.identityUnavailable"))}
           {resources.map(key => <code key={key} dir="ltr" className="block">{key}</code>)}
         </div>}
         <Impact name={permission.tool} action={(permission.args as { action?: unknown } | null)?.action} />
