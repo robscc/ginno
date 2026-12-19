@@ -119,3 +119,39 @@ def test_context_state_carries_threshold(isolated_home, window):
     st2 = usage.context_state(100_000, "custom", "m")
     assert st2["threshold"] == 150_000  # 200k×0.75 < 500k
     assert st2["compact_pct"] == pytest.approx(66.7, abs=0.1)
+
+
+def test_context_ignores_compaction_request_usage(isolated_home, window):
+    """压缩摘要请求的 input 是被压前的整段 transcript，不是当前上下文。
+
+    空摘要提前 return 的压缩不会落 context_baseline：旧实现用
+    latest_record 会把最后那条 source="compaction" 的大 input 当成当前
+    上下文，压完仍提示接近压缩阈值。
+    """
+    window(100_000)
+    now = time.time()
+    _rec("s1", 10_000, ts=now - 60)  # 真实对话上下文很小
+    usage_store.record(
+        input_tokens=95_000, output_tokens=0, provider="custom", model="m",
+        session_id="s1", source="compaction", ts=now,
+    )
+
+    assert suggestions._context_suggestion(_meta()) is None
+
+
+def test_context_uses_post_compaction_baseline(isolated_home, window):
+    """压缩完成后以 context_baseline 为当前水位（与 TopBar 圆环同口径）。"""
+    window(100_000)
+    now = time.time()
+    _rec("s1", 80_000, ts=now - 60)  # 压缩前：80k ≥ 0.85×75k，本会预警
+    assert suggestions._context_suggestion(_meta()) is not None
+    usage_store.record(
+        input_tokens=95_000, output_tokens=0, provider="custom", model="m",
+        session_id="s1", source="compaction", ts=now - 10,
+    )
+    usage_store.record(
+        input_tokens=10_000, output_tokens=0, provider="custom", model="m",
+        session_id="s1", source="context_baseline", ts=now,
+    )
+
+    assert suggestions._context_suggestion(_meta()) is None
