@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -21,18 +22,23 @@ router = APIRouter()
 
 # 私有记忆管理 / 提炼审核 / 实际注入清单挂在同一入口，避免再改 server.py。
 from .agent_memory import router as _agent_memory_router  # noqa: E402
+from .agent_memory_p1 import router as _agent_memory_p1_router  # noqa: E402
 from .team_memory import router as _team_memory_router  # noqa: E402
 
 router.include_router(_agent_memory_router)
+router.include_router(_agent_memory_p1_router)
 router.include_router(_team_memory_router)
 
 
-async def _notify_memory_changed(draft: bool) -> None:
-    """Tell every open UI that memory state changed (badge + panel refresh)."""
+async def _notify_memory_changed(draft: bool, **extra: Any) -> None:
+    """Tell every open UI that memory state changed (badge + panel refresh).
+
+    ``extra`` 是记忆 P1 追加的可选字段（agent_id / action / entry_id …），旧调用不传、旧客户端忽略。
+    """
     from ..server_shared import _push_global_event
 
     try:
-        await _push_global_event("memory.changed", {"draft": draft})
+        await _push_global_event("memory.changed", {"draft": draft, **extra})
     except Exception:
         pass
 

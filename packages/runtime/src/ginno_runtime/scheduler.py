@@ -1314,6 +1314,14 @@ async def _tick() -> None:
     # Deliberately not a user schedule: it never appears in schedules.json and
     # keeps working when scheduled tasks as a whole are switched off.
     await _maybe_nightly_dream()
+    # 记忆 P1 自动触发（docs/memory-p1/contract.md §2.3）：归档会话提炼、空闲提炼、
+    # 条目保管。与 dream 同为内置动作，内部自带 60s 节流；失败不影响用户任务。
+    try:
+        from .memory.p1_auto import scheduler_tick
+
+        await scheduler_tick()
+    except Exception:  # noqa: BLE001 — 单个内置动作失败不终止 tick
+        _log.exception("memory_p1_auto_tick_failed")
     # 日志保留期清理(maintenance.cleanup_old_logs):内部每日自限流,startup
     # 之外长驻进程也按天清一次。放 dream 旁边同为内置动作,不占用户任务表。
     try:

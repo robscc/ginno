@@ -37,10 +37,13 @@ export function onSkillsChanged(ctx: EngineCtx, sid: string) {
   void ctx.g.reloadSkills();
 }
 
-export function onMemoryChanged(ctx: EngineCtx, sid: string) {
+export function onMemoryChanged(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // Memory refinery transition (auto-draft ready, applied, discarded) —
   // refresh the Memory tab badge; the panel itself refetches on open.
   ctx.g.reloadMemoryBadge();
+  // 记忆 P1（docs/memory-p1/contract.md §5）：不新增事件类型，转发给 window，
+  // 由设置页面板与聊天内联「已记住」各自监听。
+  window.dispatchEvent(new CustomEvent("ginno:memory-changed", { detail: ev }));
 }
 
 export function onAgentsChanged(ctx: EngineCtx, sid: string) {
