@@ -81,6 +81,24 @@ def opt_out_of_default_mcp(home: str | os.PathLike[str]) -> Path | None:
     return cfg
 
 
+def require_test_home(env: dict | None = None) -> str:
+    """Check the test data root before constructing any checkpoint writer."""
+    env = dict(os.environ) if env is None else env
+    gh = env.get("GINNO_HOME")
+    if not gh:
+        raise RuntimeError(
+            "测试启动 sidecar 必须显式设置 GINNO_HOME（否则会读写用户真实的 ~/.ginno）；"
+            "参见 _sidecar.guard_test_home"
+        )
+    real_data_dir = os.path.join(_REAL_HOME, ".ginno")
+    if os.path.realpath(gh) == os.path.realpath(real_data_dir):
+        raise RuntimeError(
+            f"测试不得把 GINNO_HOME 指向用户真实数据目录 {real_data_dir}；"
+            "参见 _sidecar.guard_test_home"
+        )
+    return gh
+
+
 def guard_test_home(env: dict | None) -> dict:
     """测试起 sidecar 的兜底隔离：返回新 env，不改入参。
 
@@ -106,18 +124,7 @@ def guard_test_home(env: dict | None) -> dict:
     每起一个 sidecar 就拉起一个无头 Chrome。测试自己写了配置的不会被碰。
     """
     env = dict(os.environ if env is None else env)
-    gh = env.get("GINNO_HOME")
-    if not gh:
-        raise RuntimeError(
-            "测试启动 sidecar 必须显式设置 GINNO_HOME（否则会读写用户真实的 ~/.ginno）；"
-            "参见 _sidecar.guard_test_home"
-        )
-    real_data_dir = os.path.join(_REAL_HOME, ".ginno")
-    if os.path.realpath(gh) == os.path.realpath(real_data_dir):
-        raise RuntimeError(
-            f"测试不得把 GINNO_HOME 指向用户真实数据目录 {real_data_dir}；"
-            "参见 _sidecar.guard_test_home"
-        )
+    gh = require_test_home(env)
     opt_out_of_default_mcp(gh)
     home = env.get("HOME")
     if home and os.path.realpath(home) != _REAL_HOME:

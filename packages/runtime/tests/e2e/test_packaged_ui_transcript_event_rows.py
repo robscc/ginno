@@ -56,6 +56,9 @@ def open_session(page, port, sid):
 
 
 def save_messages(sid, messages):
+    from _sidecar import require_test_home
+
+    require_test_home()
     FileCheckpointer("default").put(
         {"configurable": {"thread_id": sid, "project_slug": "default"}},
         {
@@ -2436,3 +2439,17 @@ def test_document_urls_open_externally_without_file_registration(app):
     with page.expect_response("**/api/files/ensure-registered", timeout=5000):
         page.get_by_role("button", name="Local note", exact=True).click()
     assert paths[-1]["path"] == "notes.md"
+
+
+@pytest.mark.parametrize("use_real_path", [False, True])
+def test_save_messages_requires_isolation(monkeypatch, use_real_path):
+    import _sidecar
+    from pathlib import Path
+
+    if use_real_path:
+        monkeypatch.setenv("GINNO_HOME", str(Path(_sidecar._REAL_HOME) / ".ginno"))
+    else:
+        monkeypatch.delenv("GINNO_HOME", raising=False)
+    monkeypatch.setitem(save_messages.__globals__, "FileCheckpointer", lambda *a: pytest.fail("unsafe seed"))
+    with pytest.raises(RuntimeError, match="GINNO_HOME"):
+        save_messages("isolation-probe", [])
