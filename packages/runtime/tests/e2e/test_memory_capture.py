@@ -264,7 +264,8 @@ def _wait(pred, timeout=10.0):
 # → p1_core.automate_turns → 条目 / 变更记录 → HTTP 撤销。只把模型抽取（``p1_core._run_extraction``）
 # 换成假实现；数据全部是隔离 HOME 里的合成数据，不接真实服务。
 
-TEA = {"kind": "preference", "text": "用户偏好乌龙茶，不加糖", "confidence": 0.95, "role": "user", "excerpt": "hello"}
+TEA_INPUT = "我喜欢乌龙茶不加糖"
+TEA = {"kind": "preference", "text": "用户偏好乌龙茶，不加糖", "confidence": 0.95, "role": "user", "excerpt": TEA_INPUT}
 
 
 def _fake_extraction(monkeypatch, facts, calls: list | None = None):
@@ -323,7 +324,7 @@ def test_auto_save_single_turn_writes_private_entry_and_is_undoable_over_http(cl
     _fake_extraction(monkeypatch, [TEA], calls)
     events: list[dict] = []
     _capture_memory_events(monkeypatch, events)
-    sid = _run_turn(client, create_session, ws_conv, "assistant reply about tea")
+    sid = _run_turn(client, create_session, ws_conv, "assistant reply about tea", TEA_INPUT)
     samples = read_pool("dev")
     assert len(samples) == 1 and p1_auto.auto_turn_pending("dev") is True and calls == []   # 入队不调模型
     proof = samples[0]["capture_proof"]
@@ -342,6 +343,7 @@ def test_auto_save_single_turn_writes_private_entry_and_is_undoable_over_http(cl
     assert (rec["trigger"], rec["run_id"], rec["entry_ids"], rec["saved_count"], rec["undo_of"]) == (
         "automatic", out[-1]["run_id"], [entries[0].id], 1, None)
     srcs = client.get(f"/api/agents/dev/memories/{entries[0].id}/sources").json()["sources"]
+    assert srcs[0]["excerpt"] == TEA_INPUT
     assert srcs and srcs[0]["role"] == "user" and srcs[0]["session_id"] == sid
     assert [(e["draft"], e.get("action"), e.get("saved_count")) for e in events] == [
         (False, "auto_saved", 1)]   # 通知只报条数，不带正文
@@ -379,7 +381,7 @@ def test_auto_save_undo_refuses_after_user_edit(client, create_session, ws_conv,
     _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
     _reset_loop()
     _fake_extraction(monkeypatch, [TEA])
-    _run_turn(client, create_session, ws_conv, "reply about tea")
+    _run_turn(client, create_session, ws_conv, "reply about tea", TEA_INPUT)
     _drain()
     entry = agent_store("dev").entries()[0]
     patched = client.patch(f"/api/agents/dev/memories/{entry.id}", json={"text": "用户改过的内容"})
@@ -460,3 +462,17 @@ def test_auto_save_turn_with_opt_out_or_secret_is_never_captured(client, create_
     # 对照：普通回合照常采集并入队（正常自动回合不被这道闸误伤）
     _run_turn(client, create_session, ws_conv, "ok", "hello")
     assert len(read_pool("dev")) == 1 and p1_auto.auto_turn_pending("dev") is True
+
+
+def test_unrelated_greeting_cannot_support_automatic_tea_preference(client, create_session, ws_conv, monkeypatch):
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _reset_loop()
+    calls = []
+    _fake_extraction(monkeypatch, [{**TEA, "excerpt": "hello"}], calls)
+    _run_turn(client, create_session, ws_conv, "assistant reply about tea", "hello")
+    _drain()
+    assert calls == [1]
+    assert not agent_store("dev").entries()
+    assert not _auto_changes("auto_saved")
