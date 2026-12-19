@@ -103,9 +103,9 @@ def _turn(env: Env, sid: str, n: int, user: str, reply: str = "好的。") -> st
 
 def _drain() -> list[dict]:
     """同步跑一轮循环，只返回**这一次**新产出的结果摘要（``_AUTO_RESULTS`` 是跨用例的有界列表）。"""
-    before = len(p1_auto._AUTO_RESULTS)
-    p1_auto.drain_auto_turns()
-    return p1_auto._AUTO_RESULTS[before:]
+    # The bounded buffer evicts old rows. Its length need not grow on append.
+    before = list(p1_auto._AUTO_RESULTS)
+    return [row for row in p1_auto.drain_auto_turns() if not any(row is old for old in before)]
 
 
 def _changes(action: str) -> list[core.ChangeRecord]:
@@ -400,3 +400,11 @@ def test_other_agent_and_team_sessions_never_auto_save(monkeypatch, real: Env) -
     assert _changes(C.CHANGE_AUTO_SAVED) == []
     assert [r.action for r in core.list_changes(OTHER, limit=50) if r.action == C.CHANGE_AUTO_SAVED] == [
         C.CHANGE_AUTO_SAVED]
+
+
+def test_drain_observes_current_batch_after_full_history(monkeypatch, real: Env):
+    monkeypatch.setattr(p1_auto, '_AUTO_RESULTS', [{'prior': True} for _ in range(50)])
+    _extract(monkeypatch, [[TEA]])
+    _turn(real, SID, 1, '我喜欢乌龙茶不加糖')
+    rows = _drain()
+    assert len(rows) == 1 and rows[0]['skipped'] == ''
