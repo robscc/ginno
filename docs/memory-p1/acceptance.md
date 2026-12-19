@@ -1,14 +1,29 @@
 # 记忆 P1 端到端验收记录（2026-12-19）
 
+## 修复和复测
+
+| 构建 | 测试范围 | 结果 |
+|---|---|---|
+| `2d52cce0` | 打包 Chromium，真实前后端与本地可记录 HTTP 模型网关 | 8 通过，0 失败，0 跳过。8 次健康检查均返回对应指纹且运行时未过期 |
+| `2d52cce0` | 聊天、设置及旧面板兼容 | 25 通过，0 失败，0 跳过 |
+| `2d52cce0` | 前端全量、非打包 Runtime | 前端 2867 通过。Runtime 6956 通过，缺少 Playwright MCP 和 bubblewrap 的两条跳过 |
+| `3bf5eb32` | 自动提炼去重、原生记忆及权限专项 | 184 通过，含新增的归档与空闲任务交叉去重测试 |
+
+复测中，重复内容不再误标待审。四条真实输入的样本正文长度分别为 22、14、13、17 个字符，均与对应合成消息相符。空闲调度触发后能在当前智能体窗口看到待审通知。历史多选测试使用两个不同会话并核对来源 ID。四种显示组合和原文失效提示都通过。
+
+复查自动提炼输出时发现空闲与归档任务重复提交了同一事实，4 条不同内容产生 5 个待审项。`3bf5eb32` 在自动提炼时复用已有待审项，追加来源并增加唯一性断言。外部供应商的提炼质量、实际 Hindsight 服务和 WKWebView 尚未验证。
+
+## 初测记录（保留失败证据）
+
 > 范围：`feat/memory-p1` 集成提交 **04f52d3d**（五组合入）的 packaged 产物。
 > 结论先行：**8 个用例 6 通过、2 失败、0 跳过**。两条失败都是产品缺陷（不是测试问题），
-> 已在本文「未通过项」列明根因证据，待产品修复后在新包上复跑。
+> 已在本文「未通过项」列明根因证据，后续复测结果见文首。
 
 ## 1. 验收环境（实测，非推断）
 
 | 项 | 实测值 | 来源 |
 |---|---|---|
-| 工作目录 / 分支 / 提交 | `/Volumes/ext2/ginno-memory-p1` · `feat/memory-p1` · `04f52d3d68b004a2d50eb81bac0d5c823cd52425` | `git log -1` |
+| 工作目录 / 分支 / 提交 | `feat/memory-p1` · `04f52d3d68b004a2d50eb81bac0d5c823cd52425` | `git log -1` |
 | sidecar 构建指纹 | `/api/health.build.fingerprint = 04f52d3d`，`built_at 2026-12-19T06:06:26Z`，`runtime_stale=false`，`version 0.7.0` | `.artifacts/memory-p1/fingerprint.json`（每个用例启动后采集） |
 | runtime bundle | `packages/runtime/dist/ginno-runtime/ginno-runtime`，Mach-O arm64，mtime 2026-12-19 14:07:00（晚于提交 14:06:17） | `ls -la` |
 | web bundle | `apps/web/out`：集成提交新增的 6 个前端字符串（`复用上次运行结果` / `no backfill` / `data-skipped-sessions` / `A distill is already running` / `Kinds extracted by auto-distill` / `reused earlier run`）全部在 `_next/static/chunks` 中命中；`_internal/web_messages` 与 `apps/web/messages` `diff -rq` 无差异 | `grep -l` / `diff -rq` |
