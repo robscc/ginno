@@ -164,6 +164,8 @@
       "removedToast": "Removed “{name}”",
       "advanced": "Advanced — edit raw config (mcp.json)",
       "advancedNote": "putMcp → reloadMcp — the registry is fully rebuilt. registry.py accepts type or transport; streamable_http spellings are normalized to streamable-http.",
+      "menuMore": "More actions for {name}",
+      "menuLabel": "More actions",
       "menuEdit": "Edit configuration",
       "menuTools": "Manage tools",
       "menuPerms": "Permissions",
@@ -1245,6 +1247,8 @@
         "extraBodyInvalid": "extra_body is not valid JSON — check the syntax",
         "switchManual": "Switch to manual entry"
       },
+      "editAria": "Edit {name}",
+      "expandAria": "Expand editor for {name}",
       "collapseCard": "Collapse",
       "asrChip": "ASR",
       "asrChipTitle": "Speech-to-text config: not used for chat; channels address it by id"

@@ -164,6 +164,8 @@
       "removedToast": "已移除「{name}」",
       "advanced": "高级 — 直接编辑 mcp.json",
       "advancedNote": "putMcp → reloadMcp — registry 会整体重建。registry.py 同时接受 type 或 transport；streamable_http 等拼写会归一化为 streamable-http。",
+      "menuMore": "「{name}」的更多操作",
+      "menuLabel": "更多操作",
       "menuEdit": "编辑配置",
       "menuTools": "管理工具",
       "menuPerms": "权限",
@@ -1245,6 +1247,8 @@
         "extraBodyInvalid": "extra_body 不是合法 JSON，请检查格式",
         "switchManual": "改用手动填模型"
       },
+      "editAria": "编辑「{name}」",
+      "expandAria": "展开编辑「{name}」",
       "collapseCard": "收起",
       "asrChip": "语音识别",
       "asrChipTitle": "语音转写配置：不参与对话，供语音渠道按 id 调用"
