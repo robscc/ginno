@@ -421,10 +421,16 @@ def test_with_remote_peer_name_payload_exits(monkeypatch):
         lambda self, slug: rec if slug == "vps" else None,
     )
     # 非远端会话：原样（浅拷贝）、绝不加 remote_peer_name 键
-    m = {"id": "s1", "remote_peer": None}
+    m = {"id": "s1", "remote_peer": None, "agent_id": "dev"}
     out = s._with_remote_peer_name(m)
-    assert out == {"id": "s1", "remote_peer": None}
-    assert "remote_peer_name" not in out
+    assert out == {"id": "s1", "remote_peer": None, "agent_id": "dev"}
+    assert "remote_peer_name" not in out and "agent_readonly" not in out
+    # 个人会话身份只读原因（v1.3 P03）随载荷下发：升级前没有身份的旧会话
+    m_legacy = {"id": "s0", "remote_peer": None}
+    assert s._with_remote_peer_name(m_legacy)["agent_readonly"] == "SESSION_AGENT_UNBOUND"
+    # 无主体的特殊执行上下文（如定时影子）不受个人身份锁影响
+    m_sched = {"id": "s4", "remote_peer": None, "type": "scheduled"}
+    assert "agent_readonly" not in s._with_remote_peer_name(m_sched)
     # 远端会话：补键且不吞其它字段（get_session/create/list 三出口共用）
     m2 = {"id": "s2", "remote_peer": "vps", "title": "t"}
     out2 = s._with_remote_peer_name(m2)

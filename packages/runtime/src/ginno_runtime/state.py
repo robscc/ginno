@@ -12,6 +12,10 @@ from .service_tier import TurnServiceTier
 from .tool_disclosure import DisclosureState
 
 
+def _merge_refs(left: dict[str, str] | None, right: dict[str, str] | None) -> dict[str, str]:
+    return {**(left or {}), **(right or {})}
+
+
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
     workspace: str
@@ -26,6 +30,10 @@ class AgentState(TypedDict):
     # neither ever resets — unlike active_skills, which the WS layer clears
     # every turn.
     sticky_skills: Annotated[list[str], operator.add]
+    # 激活来源重验（agent-product-review v1.3 §5）：name → "scope␟source_id␟正文
+    # 摘要"。sticky 是追加式通道，读取时按此校验来源未变、策略未关闭——被关闭
+    # 的技能不因旧记录复活。合并 reducer（同名后者胜）；旧 checkpoint 无此键。
+    sticky_skill_refs: Annotated[dict[str, str], _merge_refs]
     pending_tool_calls: list[dict]
     approval_scopes: NotRequired[dict[str, str | None]]
     dispatch_stamps: NotRequired[dict[str, str]]
@@ -48,6 +56,11 @@ class AgentState(TypedDict):
     # a mid-session MCP reload can be detected and announced (plan A7). Set by
     # the WS layer every invoke; persists across steps like other channels.
     mcp_tool_names: list[str]
+    # 本轮技能策略快照（agent-product-review v1.3 §5，统一运行时入口）：turn
+    # 入口按 actor / 来源 / 子任务上限 / 会话策略一次解析，图内 sticky 重验、
+    # extra_allow 与 shell handoff 只读它。缺省（非 turn 入口/旧 checkpoint）→
+    # 按状态里的角色现场解析。每轮覆盖（last value wins）。
+    skill_policy: NotRequired[dict | None]
     # Session-scoped skill directories (skill-paths design): SKILL.md roots
     # beyond the three fixed discovery tiers, passed at session creation
     # (CreateSessionRequest.skill_paths). Last-value-wins per turn, refreshed

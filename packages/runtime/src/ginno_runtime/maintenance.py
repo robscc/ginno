@@ -18,7 +18,6 @@ import os
 import time
 from collections import Counter
 
-from . import agents as agents_reg
 from . import artifacts as art_store
 from . import paths
 from .server_shared import _log
@@ -50,14 +49,6 @@ def _project_slugs() -> list[str]:
         return []
 
 
-def _default_agent_id() -> str | None:
-    try:
-        lst = agents_reg.list_agents()
-    except Exception:  # noqa: BLE001 — agent registry broken: nothing to backfill with
-        return None
-    return lst[0].id if lst else None
-
-
 # ---- per-project index hygiene ------------------------------------------- #
 
 
@@ -87,15 +78,9 @@ def _heal_session_metas(slug: str) -> None:
         changed = True
         _log.info("maintenance_workspace_healed session=%s old=%r", sid, ws)
 
-    # DATA-03 — pre-agent-binding sessions fall back to the first agent, which
-    # is what opening them already resolves to implicitly; persisting it makes
-    # the list/search/API agree.
-    default_agent = _default_agent_id()
-    if default_agent:
-        for m in metas:
-            if not str(m.get("agent_id") or "").strip():
-                m["agent_id"] = default_agent
-                changed = True
+    # DATA-03（2026-12 撤销）：不再给升级前没有身份的旧个人会话回填默认人。
+    # v1.3 起这类会话只读（agents.identity.UNBOUND_CODE）——自动补绑等于让
+    # 默认人接管别人的历史。续聊请在某个智能体名下新建。
 
     # DATA-04 — error badges older than a week are archaeology, not status.
     # (A successful turn already clears last_error; this only ages out sessions
@@ -686,6 +671,20 @@ def run_startup_maintenance() -> None:
     # instincts 衰减治理（docs/instincts-design.md §9/§6 防停摆）：
     # pending 滞留 14 天过期、active 超 decay_days 降档/<0.3 软删。幂等，
     # 失败不挡启动（decay_scan 内部逐条容错）。
+    # P12-07 旧库处置：启动**只盘点 + 逻辑停用**（写台账，不移动原始数据）；
+    # 旧规则零注入（没有任何读路径触达旧目录）、不自动迁移，找回走管理页
+    # 「待认领」按条预览 → 指定唯一目标。物理隔离（改名进 legacy-quarantine）
+    # 只在用户显式确认时做。幂等；失败不挡启动。
+    try:
+        from .instincts.legacy import disable_legacy_store, inventory
+
+        disable_legacy_store()
+        inv = inventory()
+        if inv.get("rules") or inv.get("observations"):
+            _log.info("instincts_legacy_disabled rules=%d observations=%d pending=%d",
+                      inv.get("rules", 0), inv.get("observations", 0), inv.get("pending", 0))
+    except Exception:  # noqa: BLE001
+        _log.exception("instincts_legacy_disable_failed")
     try:
         from .instincts.capture import decay_scan
 

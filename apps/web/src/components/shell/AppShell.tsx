@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Focus, PanelLeft, PanelRight } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { GoalEditor } from "@/components/shell/GoalChip";
 import { pushNotice } from "@/lib/notice";
@@ -40,13 +40,15 @@ import type { BulkSkippedItem } from "@/components/shell/SidebarBulkBar";
 import { SidebarConfirmModals } from "@/components/shell/SidebarConfirmModals";
 import { SidebarFooter } from "@/components/shell/SidebarFooter";
 import { SidebarHeader } from "@/components/shell/SidebarHeader";
+import { useTeamBadge } from "@/components/shell/useTeamBadge";
 import { SidebarRunRow } from "@/components/shell/SidebarRunRow";
 import { SidebarSessionList } from "@/components/shell/SidebarSessionList";
 import { SidebarSessionRow } from "@/components/shell/SidebarSessionRow";
 import { useShellActivity } from "@/components/shell/useShellActivity";
 import { useRuntimeStale, useShellSessionUsage } from "@/components/shell/useShellSessionStatus";
 import { useSessionGrouping } from "@/components/shell/useSessionGrouping";
-import type { TimeGroup } from "@/components/shell/useSessionGrouping";
+import type { GroupView, TimeGroup } from "@/components/shell/useSessionGrouping";
+import { GROUP_VIEW_KEY, readStoredGroupView, resolveInitialGroupView } from "@/lib/sidebarViewPrefs";
 import type {
   FolderEntry,
   SessionMeta,
@@ -55,7 +57,6 @@ import type {
 
 // 侧栏偏好（均 localStorage 持久化；读写都吞异常，隐私模式/无 storage 时退回默认）。
 const ARCHIVED_OPEN_KEY = "ginno-sidebar-archived-open";
-const GROUP_VIEW_KEY = "ginno-sidebar-group-view";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -190,10 +191,14 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   // "New session" = go home; the session itself is created on first send.
   const [searchOpen, setSearchOpen] = useState(false);
+  // 上次从 ⌘K 打开的结果（P01-03）：返回再打开时恢复关键词与焦点行。只在内存。
+  const searchMemoryRef = useRef<{ q: string; scope: "personal" | "all"; key: string } | null>(null);
   // ── 侧栏组织方式（P1-1/P1-2/P1-4）────────────────────────────────────────
   // 分组视图（时间/项目）与「已归档」折叠态都持久化。首帧用默认值避免 SSR/
   // 水合不一致，挂载后再读 storage；写入跳过首轮，免得默认值覆盖已存偏好。
-  const [groupView, setGroupView] = useState<"time" | "project">("time");
+  const [groupView, setGroupView] = useState<GroupView>("time");
+  // 智能体视图里被展开（显示全部行）的组（P01-02：初显 5 条，展开更多）。
+  const [expandedAgentGroups, setExpandedAgentGroups] = useState<Set<string>>(() => new Set());
   const [archivedOpen, setArchivedOpen] = useState(false);
   // P0-2 归档检索：已归档区展开时的本地搜索框，200ms 防抖后走
   // /api/search?scope=archived（标题命中 + 消息片段命中）。关键词本身留在
@@ -206,7 +211,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       sidebarPrefsLoaded.current = true;
       try {
         if (localStorage.getItem(ARCHIVED_OPEN_KEY) === "1") setArchivedOpen(true);
-        if (localStorage.getItem(GROUP_VIEW_KEY) === "project") setGroupView("project");
+        // P01-05：升级保留已存视图（含旧版项目视图）；首装默认智能体，老用户
+        // 未存偏好时保持原时间视图。
+        setGroupView(resolveInitialGroupView(readStoredGroupView(), g.sessions.length > 0));
       } catch {
         /* storage unavailable */
       }
@@ -218,6 +225,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     } catch {
       /* storage unavailable */
     }
+    // 首帧一次性读取：老用户判定用的会话数只在挂载时看一眼。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [archivedOpen, groupView]);
 
   // 项目视图的 id → 名称映射：切到项目视图时按需拉一次文件夹库并缓存
@@ -306,11 +315,20 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   }, [openSession]);
 
   const goHome = () => {
+    // 全局新建/⌘N 以用户默认人为预选（P02）；入口指定的草稿人只在组名/＋进入时设置。
+    g.setDraftAgentId(null);
+    g.closeAgentHome();
     setNarrowPane("chat");
     setActiveSessionForNav(null);
     if (pathname !== "/") router.push("/");
   };
   const onNewSession = goHome;
+  // 从团队空间返回个人（P01-01 双入口）：恢复离开前的选中项与草稿人。不是
+  // 「全局新建」——不清 draftAgentId（那会把某人名下的草稿换成默认人）。
+  const returnFromTeam = () => {
+    setNarrowPane("chat");
+    if (pathname !== "/") router.push("/");
+  };
 
   const openRaceSession = async (source: SessionMeta, signal: AbortSignal) => {
     if (source.type !== "scheduled") {
@@ -351,6 +369,20 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   } = useShellActivity(g, router, pathname, openSession);
 
   const onWorkspace = pathname === "/";
+  // 窄屏的面板切换（会话 / 聊天 / 详情）在团队空间同样提供（P01-01：两个入口
+  // 同级可达——否则 390px 下进了团队就再也没有侧栏，回不到「智能体」入口）。
+  const onTeamSpace = pathname.startsWith("/team");
+  // 侧栏滚动位置按空间记忆（P01-01：个人 ↔ 团队往返「滚动位置不跳到顶端」）。
+  // 窄屏下侧栏会 display:none，浏览器把 scrollTop 归零——所以离开前记下，回到
+  // 该空间且侧栏可见时再恢复。隐藏期间触发的滚动事件（归零）一律忽略。
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
+  const sidebarScrollTop = useRef<Record<"agents" | "team", number>>({ agents: 0, team: 0 });
+  const sidebarSpace = onTeamSpace ? "team" : "agents";
+  const onSidebarScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.offsetParent === null) return; // display:none 的归零不是用户滚动
+    sidebarScrollTop.current[sidebarSpace] = el.scrollTop;
+  }, [sidebarSpace]);
   const layout = useWorkspaceLayout(!sidebarCollapsed);
   const single = layout.mode === "single";
   const drawer = layout.mode === "drawer";
@@ -359,6 +391,15 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const homeVisible = g.ready && onWorkspace && !g.activeSessionId && !g.activeRunId && !g.activeScheduleRunId
     && !expanded && (!single || narrowPane === "chat");
   const showSidebar = !single && !focused && !expanded && !sidebarCollapsed;
+  useLayoutEffect(() => {
+    const el = sidebarScrollRef.current;
+    // 侧栏此刻不可见（窄屏收起）时无处恢复：等它重新可见、本 effect 再跑。
+    if (!el || el.offsetParent === null) return;
+    const top = sidebarScrollTop.current[sidebarSpace];
+    if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+    // 只在「空间 / 面板 / 侧栏可见性」切换时恢复；列表增删不干预用户当前滚动。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sidebarSpace, narrowPane, onWorkspace, onTeamSpace, showSidebar, single]);
   const showRight = !focused && (single ? narrowPane === "details" : expanded || (drawer ? drawerOpen : g.rightPanelOpen));
   const rightMax = Math.min(layout.rightMax, panelWidthMax(g.rightTab));
   const rightWidth = single || expanded ? layout.viewport
@@ -378,6 +419,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const onScheduled = pathname.startsWith("/scheduled");
   const onTasks = pathname.startsWith("/tasks");
   const onTeam = pathname.startsWith("/team");
+  const teamBadge = useTeamBadge(); // 顶部「团队」页签徽标（入口上移后数据源不变）
   const onDelegatedInbox = pathname.startsWith("/delegated-inbox");
 
   // 就地过滤派生（P1-3）：过滤在分组 hook 之前——置顶/天分组/父子/归档全部
@@ -413,15 +455,44 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     archivedMonthGroups,
     archiveCandidates,
     selectedArchivedIds,
+    agentGroups,
   } = useSessionGrouping({
     sessions: filteredSessions,
     workflowRuns: g.workflowRuns,
+    agents: g.agents,
     agentFilter,
     folders,
     groupView,
     selected,
     ungroupedLabel: t("groups.ungrouped"),
   });
+
+  // 组名 / ＋（P02）：回首页并以该智能体为草稿目标；各自的草稿槽独立，
+  // 不创建会话、不改任何已有会话。
+  const openAgentDraft = useCallback((agentId: string | null) => {
+    if (agentId) g.openAgentDraft(agentId);
+    else goHome();
+    if (pathname !== "/") router.push("/");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g, pathname, router]);
+  // 组名：智能体首页（P02-04）——职责 / 快捷任务 / 最近工作，首次发送前不建会话。
+  const openAgentHome = useCallback((agentId: string | null) => {
+    if (!agentId) {
+      goHome(); // 未分配组（历史身份缺失）没有首页，回通用首页
+      return;
+    }
+    g.openAgentHome(agentId);
+    setNarrowPane("chat");
+    if (pathname !== "/") router.push("/");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g, pathname, router]);
+  const toggleAgentGroup = useCallback((key: string) => {
+    setExpandedAgentGroups((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, []);
 
   // 天分组标题的本地化展示名（内部 key 保持英文，分组/比较逻辑不受影响）。
   const groupLabel: Record<TimeGroup, string> = {
@@ -618,6 +689,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       if (r?.ok && r.new_id) {
         await g.reloadSessions();
         openSession(r.new_id);
+        // P03-04：源会话回合进行中时副本只含完整回合——提示里注明，避免用户
+        // 以为进行中的那轮也复制过来了。
+        if (r.partial) pushNotice("info", t("session.forkedPartial"));
       } else if (r?.error === "busy") {
         pushNotice("error", t("session.forkBusy"));
       } else {
@@ -633,13 +707,23 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   // A drawer opens on an explicit action (including links to files and notices).
   // Resizing an inline panel into drawer mode leaves the composer accessible.
   useEffect(() => setDrawerOpen(false), [layout.mode, onWorkspace]);
+  // 窄屏（single）右栏是整屏「详情」面板：记下打开前的面板与焦点元素（通知铃等触发项），
+  // 关闭时回到原面板并把焦点还给仍可见的触发项（P10-01；此前 Esc 后一律回「聊天」，
+  // 铃铛随「会话」面板隐藏，焦点落到面板切换按钮——qa-shell D3）。
+  const narrowRightOrigin = useRef<{ pane: "sessions" | "chat"; trigger: HTMLElement | null } | null>(null);
   useEffect(() => {
     if (!onWorkspace || lastRightRequest.current === rightPanelOpenRequest) return;
     lastRightRequest.current = rightPanelOpenRequest;
     setFocusMode(false);
-    if (single) setNarrowPane("details");
+    if (single) {
+      narrowRightOrigin.current = {
+        pane: narrowPane === "sessions" ? "sessions" : "chat",
+        trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      };
+      setNarrowPane("details");
+    }
     if (drawer) setDrawerOpen(true);
-  }, [drawer, onWorkspace, rightPanelOpenRequest, single]);
+  }, [drawer, narrowPane, onWorkspace, rightPanelOpenRequest, single]);
 
   const openSessionWork = (target: SessionWorkTarget, trigger: HTMLButtonElement) => {
     sessionWorkOrigin.current = { sessionId: target.sessionId, trigger };
@@ -655,17 +739,24 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     if (sessionWorkOrigin.current?.sessionId !== g.activeSessionId) sessionWorkOrigin.current = null;
   }, [g.activeSessionId]);
 
-  const closeRight = useCallback(() => {
+  // toPane：用户显式点了某个面板按钮（如「聊天」）时回该面板，否则回打开前的面板。
+  const closeRight = useCallback((toPane?: "sessions" | "chat") => {
     setDetailsExpanded(false);
     setSessionWorkTarget(null);
-    if (single) setNarrowPane("chat");
-    else if (drawer) setDrawerOpen(false);
+    const back = narrowRightOrigin.current;
+    narrowRightOrigin.current = null;
+    if (single) {
+      setNarrowPane(toPane === "sessions" || toPane === "chat" ? toPane : (back?.pane ?? "chat"));
+    } else if (drawer) setDrawerOpen(false);
     else setRightPanelOpen(false);
     const origin = sessionWorkOrigin.current;
     sessionWorkOrigin.current = null;
     const restoreFocus = () => {
-      const trigger = origin?.sessionId === g.activeSessionId ? origin?.trigger : null;
+      const trigger = origin?.sessionId === g.activeSessionId
+        ? origin?.trigger
+        : (single ? back?.trigger : null);
       const fallback = single ? narrowChatRef.current : detailsToggleRef.current;
+      // 触发项已隐藏（面板收起）时不抢焦点，落到可见的兜底按钮。
       (trigger?.getClientRects().length ? trigger : fallback)?.focus({ preventScroll: true });
     };
     // In single-pane and expanded mode the chat trigger is hidden until the commit.
@@ -749,13 +840,13 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   if (pathname === "/pin") return <>{children}</>;
 
   return (
-    <div data-workspace-shell className={`relative flex h-screen w-full overflow-hidden bg-base text-txt ${onWorkspace ? "max-sm:pt-14" : ""}`}>
-      {onWorkspace && <nav aria-label={t("workspacePane.label")}
+    <div data-workspace-shell className={`relative flex h-screen w-full overflow-hidden bg-base text-txt ${onWorkspace || onTeamSpace ? "max-sm:pt-14" : ""}`}>
+      {(onWorkspace || onTeamSpace) && <nav aria-label={t("workspacePane.label")}
         className="absolute inset-x-0 top-0 flex h-14 items-center gap-2 border-b border-line bg-panel px-2 sm:hidden">
         {(["sessions", "chat", "details"] as const).map((pane) => <button key={pane} type="button"
           ref={pane === "chat" ? narrowChatRef : undefined}
           aria-pressed={narrowPane === pane} onClick={() => {
-            if (pane === "chat" && narrowPane === "details") closeRight();
+            if (pane === "chat" && narrowPane === "details") closeRight("chat");
             else setNarrowPane(pane);
           }}
           className="min-h-11 flex-1 rounded-lg px-2 text-sm text-muted aria-pressed:bg-card aria-pressed:text-txt">
@@ -763,16 +854,25 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </button>)}
       </nav>}
       {/* left nav */}
+      {/* 团队空间窄屏：切到「会话」面板时显示侧栏（双入口可达），其余面板收起。 */}
       <aside id="workspace-sessions" data-workspace-pane="sessions"
         className={`min-h-0 shrink-0 select-none flex-col border-r border-line bg-panel ${
           onWorkspace
             ? `${(single ? narrowPane === "sessions" : showSidebar) ? "flex" : "hidden"} ${narrowPane !== "sessions" ? "max-sm:hidden" : ""}`
-            : "flex max-sm:hidden"
+            : `flex ${onTeamSpace && narrowPane === "sessions" ? "" : "max-sm:hidden"}`
         }`}
         style={{ width: single ? "100%" : layout.left }}>
         <SidebarHeader
           groupView={groupView}
           onGroupViewChange={setGroupView}
+          space={pathname.startsWith("/team") ? "team" : "agents"}
+          teamHref="/team"
+          teamBadge={teamBadge}
+          teamLabel={t("space.team")}
+          agentsSpaceLabel={t("space.agents")}
+          onAgentsSpace={returnFromTeam}
+          scrollRef={sidebarScrollRef}
+          onScroll={onSidebarScroll}
           filterQuery={sidebarFilter}
           onFilterQueryChange={setSidebarFilter}
           filteredCount={filteredSessions.length}
@@ -802,6 +902,13 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             pinnedSessions={pinnedSessions}
             sessionGroups={sessionGroups}
             projectGroups={projectGroups}
+            agentGroups={agentGroups}
+            expandedAgentGroups={expandedAgentGroups}
+            onToggleAgentGroup={toggleAgentGroup}
+            onOpenAgentDraft={openAgentDraft}
+            onOpenAgentHome={openAgentHome}
+            unassignedLabel={t("groups.unassigned")}
+            agents={g.agents}
             groupView={groupView}
             groupLabel={groupLabel}
             childrenOf={childrenOf}
@@ -855,9 +962,10 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         />
 
         <SidebarFooter
+          onTeam={onTeam}
           onDelegatedInbox={onDelegatedInbox}
           delegatedInboxProject={session?.project_slug ?? "default"}
-          onTeam={onTeam}
+          instinctAgentId={session ? (session.agent_id ?? null) : (g.draftAgentId ?? g.defaultAgentId)}
           onConnectors={onConnectors}
           onScheduled={onScheduled}
           onTasks={onTasks}
@@ -882,7 +990,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         })}
         onReset={() => layout.setLeftPreference(SESSION_WIDTH_DEFAULT)}
       />}
-      <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${onWorkspace && single && narrowPane === "sessions" ? "hidden" : ""}`}>
+      <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${(onWorkspace || onTeamSpace) && single && narrowPane === "sessions" ? "hidden" : ""}`}>
         {!onWorkspace && <Link href="/" className="shrink-0 border-b border-line px-4 py-2.5 text-sm text-muted sm:hidden">
           {t("layout.backToWorkspace")}
         </Link>}
@@ -1038,6 +1146,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <SessionSearchModal
           onClose={() => setSearchOpen(false)}
           onOpen={openSession}
+          memory={searchMemoryRef.current}
+          onRemember={(m) => { searchMemoryRef.current = m; }}
         />
       )}
 

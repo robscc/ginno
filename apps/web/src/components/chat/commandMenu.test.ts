@@ -15,12 +15,12 @@ describe("mention display tokens (2026-11-10 显示形态化)", () => {
   });
 
   it("每个 mention kind 都有显示 emoji", () => {
-    for (const k of ["agent", "artifact", "session", "result"]) {
+    for (const k of ["agent", "artifact", "session", "result", "instance"]) {
       // 必须是真实的 emoji，而不是 mentionDisplayToken 的通用回退 "🔗"
       expect(MENTION_DISPLAY_EMOJI[k]).toMatch(/^\p{Extended_Pictographic}$/u);
       expect(MENTION_DISPLAY_EMOJI[k]).not.toBe("🔗");
     }
-    expect(Object.keys(MENTION_DISPLAY_EMOJI).sort()).toEqual(["agent", "artifact", "result", "session"]);
+    expect(Object.keys(MENTION_DISPLAY_EMOJI).sort()).toEqual(["agent", "artifact", "instance", "result", "session"]);
   });
 
   it("display token = emoji + label + 尾空格", () => {
@@ -146,19 +146,21 @@ describe("团队 @ 菜单：blocked 禁选（P1-12）", () => {
         member({ instance_id: "b", agent_id: "writer", display_name: "文书", status: "idle" }),
       ],
     });
+    // v1.3 P08-02：成员候选按 **instance_id** 寻址（id 不再是 agent_id）。
     const byId = Object.fromEntries(items.map((i) => [i.id, i]));
-    expect(byId["dev"].disabled).toBe(true);
-    expect(byId["writer"].disabled).toBeFalsy();
+    expect(byId["a"].disabled).toBe(true);
+    expect(byId["b"].disabled).toBeFalsy();
+    expect(byId["dev"]).toBeUndefined();
   });
 
-  it("团队菜单只含成员与本团队产物，不含工作流/记忆", () => {
+  it("团队菜单只含成员实例与本团队产物，不含工作流/记忆", () => {
     const items = buildMenuItems(mentionTrigger as never, {
       skills: [],
       agents: [],
       artifacts: [],
       teamMembers: [member()],
     });
-    expect(items.every((i) => i.kind === "agent" || i.kind === "artifact")).toBe(true);
+    expect(items.every((i) => i.kind === "instance" || i.kind === "artifact")).toBe(true);
   });
 
   it("insert token 用 display_name 而非 agent_id（P1-13 的根因之一）", () => {
@@ -168,8 +170,26 @@ describe("团队 @ 菜单：blocked 禁选（P1-12）", () => {
       artifacts: [],
       teamMembers: [member({ agent_id: "dev", display_name: "开发" })],
     });
-    expect(items[0].insert).toBe("@agent:开发 ");
+    expect(items[0].insert).toBe("@instance:开发 ");
     expect(items[0].insert).not.toContain("dev");
+  });
+
+  it("同身份多实例：候选标签带短 ID、id 各自是 instance_id（P08-02）", () => {
+    const items = buildMenuItems(mentionTrigger as never, {
+      skills: [],
+      agents: [],
+      artifacts: [],
+      teamMembers: [
+        member({ instance_id: "ai_aaaa1111", short_id: "1111", display_name: "研究员" }),
+        member({ instance_id: "ai_bbbb2222", short_id: "2222", display_name: "研究员" }),
+      ],
+    });
+    expect(items.map((i) => i.id)).toEqual(["ai_aaaa1111", "ai_bbbb2222"]);
+    expect(items[0].label).toBe("研究员 ·1111");
+    expect(items[1].label).toBe("研究员 ·2222");
+    expect(items[0].insert).not.toBe(items[1].insert);
+    expect(items[0].detail).toContain("#1111");
+    expect(MENTION_DISPLAY_EMOJI.instance).toBeTruthy();
   });
 });
 

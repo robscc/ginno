@@ -333,6 +333,19 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
               )}
               {/* fork / 子代理类型徽标（P3 范围 3）：仅子会话行渲染 */}
               {isSub && <SubagentKindBadges sub={s.subagent} />}
+              {/* 子会话行的实际模型（P14-07：类型、状态、实际模型在侧栏一行可读）。
+                  子会话的 provider/model 是派发时按「覆盖 → 类型默认 → 父会话」
+                  解析后落到会话上的，所以这里读会话自身的 model 即实际打到的那一个。
+                  长模型名截断（全名在 title），不撑破窄侧栏；用 text-muted（text-faint
+                  在 10px 过不了正文 4.5:1 对比度门槛）。 */}
+              {isSub && s.model && (
+                <span
+                  className="min-w-0 max-w-[96px] shrink-0 truncate text-[10px] text-muted"
+                  title={t("session.modelBadge", { model: s.model })}
+                >
+                  {s.model}
+                </span>
+              )}
               {/* 悬浮速聊窗创建的 quick 会话角标（floating-window-design.md §1.1） */}
               {s.type === "quick" && (
                 <span title={t("session.quickBadge")} className="shrink-0 text-[10px] text-yellow">

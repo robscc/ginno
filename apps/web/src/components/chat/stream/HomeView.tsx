@@ -22,6 +22,7 @@ export function HomeView({
   onDismiss,
   onChipFill,
   onOpenGoal,
+  agentHome,
 }: {
   cover?: ReactNode;
   agents: ReturnType<typeof useGinno>["agents"];
@@ -36,6 +37,9 @@ export function HomeView({
   onDismiss: () => void;
   onChipFill: (fill: string) => void;
   onOpenGoal?: () => void;
+  /** 智能体首页（P02-04）：有值时替换通用问候区（职责 / 快捷任务 / 最近工作），
+   *  composer 仍在下方——首页只是落地页的一种，首次发送前不建会话。 */
+  agentHome?: ReactNode;
 }) {
   const tc = useTranslations("chat");
   // Null on the first render so it matches the static export (see landingGreeting); the clock only
@@ -45,13 +49,21 @@ export function HomeView({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-7 pt-5 sm:px-6">
       <div className="my-auto flex w-full flex-none flex-col items-center">
-        {cover}
-        <div className="mt-4 text-center text-[26px] font-semibold tracking-tight text-txt">
-          {landingGreeting(hour)}
-        </div>
-        <div className="mt-2 text-center text-[13px] text-faint">
-          {tc("home.tagline")}
-        </div>
+        {agentHome ? (
+          <div className="w-full" data-agent-home-slot>
+            {agentHome}
+          </div>
+        ) : (
+          <>
+            {cover}
+            <div className="mt-4 text-center text-[26px] font-semibold tracking-tight text-txt">
+              {landingGreeting(hour)}
+            </div>
+            <div className="mt-2 text-center text-[13px] text-faint">
+              {tc("home.tagline")}
+            </div>
+          </>
+        )}
         {showFirstRun && (
           <div className="mt-6 w-full max-w-[760px]">
             <FirstRunCards

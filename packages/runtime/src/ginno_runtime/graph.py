@@ -80,6 +80,7 @@ from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .server_shared import _SESSIONS, _TURN_IMAGE_BASELINE, steer_drain, steer_messages
 from .reasoning_mode import persistent_chat, record_response
 from .service_tier import request_options
+from .skills.policy import sticky_ref_of, sticky_skill_allowed
 from .state import AgentState
 from .tokens import estimate_messages_tokens
 from .tools.artifact_tools import ALL_ARTIFACT_TOOLS
@@ -147,12 +148,17 @@ def _resolve_agent(agent_id: str | None):
 def _skill_extra_allow(state: dict | None) -> list[str]:
     """Union of `tools:` declared by currently active skills.
 
-    A skill that needs bash/write (e.g. aliyun-bill) can therefore run even
-    when the persona is a read-only analyst — but only after use_skill (or
-    a slash invoke) has put the skill on active_skills this turn.
+    This is a *request*, not a grant: ``tool_allowed`` intersects it with the
+    role's tools_allow (P05-04, 权限取交集). A skill needs bash/write
+    (e.g. aliyun-bill) → its tools bind only after use_skill (or a slash
+    invoke) put it on active_skills this turn **and** the role still allows
+    them; a revoked permission is never restored by activating a skill.
     """
     names = list((state or {}).get("active_skills") or [])
     names += [n for n in (state or {}).get("sticky_skills") or [] if n not in names]
+    # 统一入口重验（agent-product-review v1.3 §5）：追加式 sticky 通道里已被
+    # 角色/会话策略关闭或来源变更的技能不再放宽工具——关闭后实际生效 0 次。
+    names = [n for n in names if sticky_skill_allowed(n, state)]
     if not names:
         return []
     # Lazy toolset activation (browser-skill design, generalized): a skill
@@ -162,12 +168,14 @@ def _skill_extra_allow(state: dict | None) -> list[str]:
     # connectors_deny still outranks all of this (tool_allowed checks it
     # BEFORE extra_allow).
     slug = (state or {}).get("project_slug") or None
-    from .skills.loader import SkillLoader, session_access_roots
+    from .skills.loader import SkillLoader, SkillScope, session_access_roots
 
     loader = SkillLoader(
         project_slug=slug,
         extra_dirs=tuple((state or {}).get("skill_dirs") or []),
         access_roots=session_access_roots(state or {}),
+        # 无快照时按状态里的角色解析；有快照时上面已按快照过滤。
+        scope=SkillScope.from_state(state or {}) if (state or {}).get("agent_id") else None,
     )
     extra: list[str] = []
     seen: set[str] = set()
@@ -238,7 +246,9 @@ def _emit_llm_event(kind, req_id, attempt, meta, *, t0=None, result=None, exc=No
         pass
 
 
-async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None, timing_key=None):
+async def _ainvoke_rate_limited(
+    bound, msgs, *, turn_service_tier=None, timing_key=None, instinct_ctx: dict | None = None,
+):
     """Invoke with rate-limit / stream-stall back-off (see the inner function).
 
     ``timing_key`` (a session id) turns on the latency side channel
@@ -252,13 +262,16 @@ async def _ainvoke_rate_limited(bound, msgs, *, turn_service_tier=None, timing_k
     try:
         return await _ainvoke_rate_limited_inner(
             bound, msgs, turn_service_tier=turn_service_tier, timing_key=timing_key,
+            instinct_ctx=instinct_ctx,
         )
     except BaseException:
         model_timing.abandon(timing_key)
         raise
 
 
-async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, timing_key=None):
+async def _ainvoke_rate_limited_inner(
+    bound, msgs, *, turn_service_tier=None, timing_key=None, instinct_ctx: dict | None = None,
+):
     waited = 0
     stalled = 0
     _instinct_retry: dict | None = None  # instincts L1：记录退避形态，成功后捕获
@@ -304,7 +317,9 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
                 try:
                     from .instincts import observe as _instinct_observe
 
-                    _rcfg = (msgs[0] if not hasattr(msgs, "get") else {}) or {}
+                    # P12：所有者取调用方传入的受信执行上下文（turn 的 agent_id）；
+                    # 没有身份的 retry 事件在 observe 入口即丢弃。
+                    _rcfg = instinct_ctx or {}
                     _instinct_observe(
                         {
                             "type": "retry_recovered",
@@ -313,9 +328,10 @@ async def _ainvoke_rate_limited_inner(bound, msgs, *, turn_service_tier=None, ti
                             "tool": "llm",
                             "args_repr": "",
                             "static": False,
-                            "session": "",
+                            "agent_id": str(_rcfg.get("agent_id") or ""),
+                            "session": str(_rcfg.get("session_id") or persistent_sid or ""),
                             "project": "",
-                            "turn": "",
+                            "turn": str(_rcfg.get("turn_id") or ""),
                         }
                     )
                 except Exception:
@@ -682,6 +698,11 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
             try:
                 return await _ainvoke_rate_limited(
                     bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier, timing_key=sid,
+                    instinct_ctx={
+                        "agent_id": _turn_agent_id(state, config) or "",
+                        "session_id": sid,
+                        "turn_id": str(((config or {}).get("configurable") or {}).get("turn_id") or ""),
+                    },
                 )
             except Exception as exc:
                 if not pilot or deferred or not entries or not disclosure.explicit_context_limit(exc):
@@ -692,6 +713,11 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
                 prepare_request()
                 return await _ainvoke_rate_limited(
                     bound, [sys_msg, *rendered_history, *tail], turn_service_tier=tier, timing_key=sid,
+                    instinct_ctx={
+                        "agent_id": _turn_agent_id(state, config) or "",
+                        "session_id": sid,
+                        "turn_id": str(((config or {}).get("configurable") or {}).get("turn_id") or ""),
+                    },
                 )
 
         prepare_request()
@@ -816,6 +842,7 @@ def _observe_permission_denial(config, name, args):
             "tool": name,
             "args_repr": repr(args),
             "static": False,
+            "agent_id": str(cfg.get("agent_id") or ""),
             "session": str(cfg.get("session_id") or cfg.get("thread_id") or ""),
             "project": str(cfg.get("project_slug") or ""),
             "turn": str(cfg.get("turn_id") or ""),
@@ -1044,8 +1071,14 @@ def build_all_tools(
     *,
     include_browser: bool = True,
     memory_mode: str = "native",
+    agent_id: str | None = None,
 ) -> list:
     """The union toolset shared by the main chat graph and the workflow engine.
+
+    ``agent_id`` anchors the skill tools (use_skill / list_skills) to the
+    session's agent so they resolve the same skill policy as the index, the
+    slash menu and sticky activation (agent-product-review v1.3 §5). Callers
+    without an agent (listing endpoints) keep the legacy unscoped behaviour.
 
     ``workspace`` / ``project_slug`` are bound into the file and skill tools
     at construction (plan F1) — sessions pass their own values; callers
@@ -1127,11 +1160,13 @@ def build_all_tools(
         )
         + build_skill_tools(project_slug, session_id, primary_path,
                             skill_dirs=skill_dirs,
-                            skill_access_roots=tuple([d["path"] for d in (context_dirs or []) if d.get("path") and not d.get("missing")] + ([workspace] if workspace else [])))
+                            skill_access_roots=tuple([d["path"] for d in (context_dirs or []) if d.get("path") and not d.get("missing")] + ([workspace] if workspace else [])),
+                            agent_id=agent_id)
         # Code Mode repl（code-mode-design.md，原型 opt-in env GINNO_CODE_MODE=1）：
         # 默认 [] 不影响生产；启用后 agent 可一步编排多工具、return-only。
         + build_code_mode_tools(
             workspace, context_dirs=context_dirs, primary_path=primary_path, load_shell_env=load_shell_env,
+            session_id=session_id,
         )
         # [] without a session_id (workflow engine / listing endpoints): no
         # socket to answer over, and a workflow has its own `human` node.
@@ -1427,16 +1462,22 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatch
             # gated in tool_allowed) stays bound for the rest of the session
             # after ONE activation. The channel is APPEND-only (operator.add),
             # so the reducer accumulates; send just the new names.
-            from .skills.loader import SkillLoader as _Loader, session_access_roots
+            from .skills.loader import SkillLoader as _Loader, SkillScope as _Scope, session_access_roots
 
             loader = _Loader(
                 project_slug=state.get("project_slug") or None,
                 extra_dirs=tuple(state.get("skill_dirs") or []),
                 access_roots=session_access_roots(state),
+                scope=_Scope.from_state(state),
             )
             sticky_now = [n for n in activated if (sk := loader.get(n)) and sk.sticky]
             if sticky_now:
                 update["sticky_skills"] = sticky_now
+                # 记录激活时的来源与正文摘要：sticky 为追加式通道，读取时按此重验。
+                update["sticky_skill_refs"] = {
+                    n: sticky_ref_of(sk) for n in sticky_now
+                    if (sk := loader.get(n)) is not None
+                }
         return update
 
     return tools_node

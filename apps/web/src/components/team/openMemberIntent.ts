@@ -12,6 +12,9 @@ export interface OpenMemberIntent {
   teamId?: string;
   instanceId: string;
   sessionId: string;
+  /** 目标视图（P01-03 跨空间搜索跳到团队的原话题）：缺省 = 成员工作台；
+   *  "main" = 团队主会话（话题本身），不标记任何成员已读。 */
+  view?: "main";
 }
 
 const KEY = "ginno-team-open-member-intent";
@@ -32,7 +35,7 @@ export function consumeOpenMemberIntent(): OpenMemberIntent | null {
     sessionStorage.removeItem(KEY);
     const p = JSON.parse(raw) as Partial<OpenMemberIntent> | null;
     return p && p.instanceId && p.sessionId
-      ? { teamId: p.teamId, instanceId: p.instanceId, sessionId: p.sessionId }
+      ? { teamId: p.teamId, instanceId: p.instanceId, sessionId: p.sessionId, ...(p.view ? { view: p.view } : {}) }
       : null;
   } catch {
     return null;

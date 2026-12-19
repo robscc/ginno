@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Download, Plus, RefreshCw, Sparkles, Trash2, Upload, Zap } from "lucide-react";
 import {
@@ -20,20 +20,37 @@ import {
   updateInstinct,
   type ConflictPair,
   type EvolveCluster,
+  type ImportResult,
   type Instinct,
   type ObserverState,
 } from "@/lib/runtime";
 import { pushNotice } from "@/lib/notice";
+import { OwnerGuard } from "@/lib/ownerGuard";
 import { ConfirmModal } from "../ConfirmModal";
+import { LegacyClaimsSection } from "./LegacyClaimsSection";
+import { SkillDraftsSection } from "./SkillDraftsSection";
 
 /**
  * 本能管理页 P0（docs/instincts-design.md §11 子集）：条目列表（状态过滤）
  * + 新建/编辑抽屉 + 观察事件 feed（只读）。pending 待确认置顶。
  * P1+（冲突区/evolve/promote）留位。
+ *
+ * P12（agent-product-review §8.1）：本能不能按智能体隔离——`agentId` 必填，
+ * 所有请求都打到 /api/agents/{agentId}/instincts。没有「全库」视图。
  */
 
-const CONF_COLOR = (c: number) =>
-  c >= 0.9 ? "text-green" : c >= 0.7 ? "text-violet" : c >= 0.5 ? "text-amber" : "text-faint";
+const CONF_COLOR = (c: number | null) =>
+  c == null ? "text-faint"
+  : c >= 0.9 ? "text-green" : c >= 0.7 ? "text-violet" : c >= 0.5 ? "text-amber" : "text-faint";
+
+/** 人手写且没有分数的规则（P12-03「手写规则不虚构置信度」）：不显示分数，标「手写」；
+ *  生效即注入（不受学习门槛约束），也不会被自动衰减 / 修剪。 */
+const isUnscoredManual = (x: Pick<Instinct, "source" | "confidence">) =>
+  x.source === "manual" && x.confidence == null;
+
+/** 列表排序分数：无分数的手写规则排最前；缺分数的学习条目排最后。 */
+const sortConfidence = (x: Instinct) =>
+  x.confidence != null ? x.confidence : x.source === "manual" ? 1 : 0;
 
 // observer 跳过原因（与 runtime run_observer 的 skipped 值一一对应）；
 // as const 收窄成字面量联合，满足 next-intl 的 key 类型检查。
@@ -46,11 +63,20 @@ const SKIP_REASONS = [
 ] as const;
 type SkipReason = (typeof SKIP_REASONS)[number];
 
-export function InstinctsPage() {
+export function InstinctsPage({
+  agentId,
+  onSwitchAgent,
+}: {
+  /** 管理对象（智能体 ID）。由宿主页面从 ?agent_id= 解析或选人后给出。 */
+  agentId: string;
+  /** 提供时显示「切换智能体」按钮（宿主负责换 URL，不发会话 PATCH）。 */
+  onSwitchAgent?: () => void;
+}) {
   const t = useTranslations("instincts");
   const [items, setItems] = useState<Instinct[]>([]);
   const [obs, setObs] = useState<Record<string, unknown>[]>([]);
-  const [status, setStatus] = useState("current");
+  // 缺省显示全部状态：停用（已废弃）的规则留在列表里带状态标识，恢复按钮就在旁边。
+  const [status, setStatus] = useState("");
   const [editing, setEditing] = useState<Instinct | null>(null);
   const [creating, setCreating] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Instinct | null>(null);
@@ -62,18 +88,36 @@ export function InstinctsPage() {
   // P0 可见化（2026-11-15）：分析器状态 + 立即分析
   const [obsv, setObsv] = useState<ObserverState | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  // P12：导入先预览（不落盘），确认后只写入当前管理对象。
+  const [pendingImport, setPendingImport] = useState<{ dump: { instincts: Instinct[] }; preview: ImportResult } | null>(null);
+
+  // P12：管理对象作用域守卫——切换角色后，旧对象迟到的回包一律丢弃，
+  // 否则 A 的规则列表/观察流会写进 B 的页面（串人）。
+  const guard = useRef(new OwnerGuard()).current;
+  if (guard.current !== agentId) guard.bind(agentId);
 
   const reload = useCallback(async () => {
+    const live = guard.scope();
     try {
-      setItems(await listInstincts());
-      setObs(await listObservations(30));
-      setConflicts(await listConflicts().catch(() => []));
-      setClusters(await listEvolveClusters().catch(() => []));
-      setObsv(await getObserverState().catch(() => null));
+      const [items, obs, conflicts, clusters, obsv] = await Promise.all([
+        listInstincts(agentId),
+        listObservations(agentId, 30),
+        listConflicts(agentId).catch(() => [] as ConflictPair[]),
+        listEvolveClusters(agentId).catch(() => [] as EvolveCluster[]),
+        getObserverState(agentId).catch(() => null),
+      ]);
+      if (!live()) return; // 等待期间切走了：不把旧对象的数据写进新对象的页面
+      setItems(items);
+      setObs(obs);
+      setConflicts(conflicts);
+      setClusters(clusters);
+      setObsv(obsv);
     } catch {
-      setMsg(t("loadFail"));
+      if (live()) setMsg(t("loadFail"));
     }
-  }, [t]);
+    // guard 是 useRef 持有的稳定实例，不需要进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t, agentId]);
 
   const describeAnalysisError = (error: string) => error === "'list' object has no attribute 'find'"
     ? t("obsv.legacyError") : error;
@@ -82,7 +126,7 @@ export function InstinctsPage() {
     setAnalyzing(true);
     setMsg("");
     try {
-      const r = await analyzeInstincts();
+      const r = await analyzeInstincts(agentId);
       if (r.ok && !r.error) {
         setMsg(
           r.created || r.reinforced
@@ -103,14 +147,40 @@ export function InstinctsPage() {
   };
 
   useEffect(() => {
+    // 换人先清空旧对象的展示，避免新回包到达前短暂显示别人的条目
+    setItems([]);
+    setObs([]);
+    setConflicts([]);
+    setClusters([]);
+    setObsv(null);
+    setEditing(null);
+    setPendingImport(null);
+    setMsg("");
     void reload();
+    return () => guard.bind("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reload]);
+
+  async function runImport() {
+    const job = pendingImport;
+    setPendingImport(null);
+    if (!job) return;
+    const live = guard.scope();
+    try {
+      const r = await importInstincts(agentId, job.dump, false);
+      if (!live()) return;
+      setMsg(t("importDone", { a: r.added ?? 0, u: r.updated ?? 0, s: r.skipped ?? 0 }));
+      void reload();
+    } catch {
+      if (live()) setMsg(t("importFail"));
+    }
+  }
 
   async function remove(it: Instinct, permanent: boolean) {
     setConfirmDelete(null);
     setDeleting(true);
     try {
-      const result = await deleteInstinct(it.id, it.scope, it.project_slug, permanent);
+      const result = await deleteInstinct(agentId, it.id, permanent);
       if (!result.ok) throw new Error("delete failed");
       setItems((current) => current.flatMap((entry) => {
         if (entry.id !== it.id || entry.scope !== it.scope || entry.project_slug !== it.project_slug) return [entry];
@@ -125,30 +195,40 @@ export function InstinctsPage() {
     }
   }
 
-  const sorted = items.filter((item) => status === "current" ? item.status !== "pruned" : !status || item.status === status);
+  const sorted = items.filter((item) => !status || item.status === status);
   sorted.sort((a, b) => {
-    const rank = (x: Instinct) => (x.status === "pending" ? 0 : x.status === "active" ? 1 : 2);
-    return rank(a) - rank(b) || b.confidence - a.confidence;
+    const rank = (x: Instinct) => (x.status === "pending" ? 0 : x.status === "active" ? 1 : 2); // 停用 / 已演化排在后面
+    return rank(a) - rank(b) || sortConfidence(b) - sortConfidence(a);
   });
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <header className="mb-4 flex items-center gap-2">
+      <header className="mb-4 flex flex-wrap items-center gap-2">
         <Sparkles className="h-4 w-4 text-violet" aria-hidden />
-        <h1 className="text-base font-semibold">
+        <h1 className="text-[1rem] font-semibold">
           {t("title")}{" "}
           <span className="ml-1 rounded bg-violet/15 px-1 py-px align-middle text-[10px] font-medium text-violet">
             {t("betaBadge")}
           </span>
         </h1>
-        <p className="ml-2 flex-1 truncate text-xs text-faint">{t("subtitle")}</p>
+        <p className="ml-2 min-w-[10rem] flex-1 truncate text-xs text-faint" data-testid="instincts-owner">
+          {t("ownerLabel", { id: agentId })}
+        </p>
+        {onSwitchAgent && (
+          <button
+            onClick={onSwitchAgent}
+            data-testid="instincts-switch-agent"
+            className="shrink-0 rounded-md border border-line px-2 py-1 text-xs text-muted hover:bg-card2"
+          >
+            {t("switchAgent")}
+          </button>
+        )}
         <select
           aria-label={t("filter.label")}
           value={status}
           onChange={(e) => setStatus(e.target.value)}
           className="rounded-md border border-line bg-card2 px-2 py-1 text-xs"
         >
-          <option value="current">{t("filter.current")}</option>
           <option value="">{t("filter.all")}</option>
           <option value="pending">{t("filter.pending")}</option>
           <option value="active">{t("filter.active")}</option>
@@ -172,12 +252,12 @@ export function InstinctsPage() {
         </button>
         <button
           onClick={async () => {
-            const dump = await exportInstincts();
+            const dump = await exportInstincts(agentId);
             const blob = new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" });
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = url;
-            a.download = "instincts-export.json";
+            a.download = `instincts-${agentId}-export.json`;
             a.click();
             URL.revokeObjectURL(url);
             setMsg(t("exportDone", { n: dump.instincts.length }));
@@ -199,11 +279,13 @@ export function InstinctsPage() {
             onChange={async (e) => {
               const f = e.target.files?.[0];
               if (!f) return;
+              e.target.value = "";
               try {
-                const dump = JSON.parse(await f.text());
-                const r = await importInstincts(dump);
-                setMsg(t("importDone", { a: r.added, u: r.updated, s: r.skipped }));
-                void reload();
+                const dump = JSON.parse(await f.text()) as { instincts?: Instinct[] };
+                if (!Array.isArray(dump.instincts)) throw new Error("bad dump");
+                // P12：先预览（不落盘）——确认后才写，且只写入当前智能体。
+                const preview = await importInstincts(agentId, { instincts: dump.instincts }, true);
+                setPendingImport({ dump: { instincts: dump.instincts }, preview });
               } catch {
                 setMsg(t("importFail"));
               }
@@ -219,6 +301,12 @@ export function InstinctsPage() {
         </button>
       </header>
       {msg && <div role="status" className="mb-3 text-xs text-muted">{msg}</div>}
+
+      {/* P12-07：旧库待认领区（与下方生效区分开）——按条预览、指定唯一目标、
+          认领后进入目标人的 pending，审核采纳后才注入。 */}
+      <LegacyClaimsSection agentId={agentId} onChanged={() => void reload()} />
+      {/* P12-06：演化技能草稿——审核前不可激活，通过后仅本人专属。 */}
+      <SkillDraftsSection agentId={agentId} />
 
       {/* P1 冲突区（2026-11-12）：同 trigger 高重叠且行为肯/否对立的对，
           用户裁决（保 A / 保 B）或先冻结；冻结态条目不注入。 */}
@@ -239,19 +327,19 @@ export function InstinctsPage() {
                   <div className="flex shrink-0 gap-1">
                     <button
                       className="rounded border border-line px-1.5 py-0.5 hover:bg-card2"
-                      onClick={async () => { await resolveConflict(c.a.id, c.b.id); void reload(); }}
+                      onClick={async () => { await resolveConflict(agentId, c.a.id, c.b.id); void reload(); }}
                     >
                       {t("conflict.keepA")}
                     </button>
                     <button
                       className="rounded border border-line px-1.5 py-0.5 hover:bg-card2"
-                      onClick={async () => { await resolveConflict(c.b.id, c.a.id); void reload(); }}
+                      onClick={async () => { await resolveConflict(agentId, c.b.id, c.a.id); void reload(); }}
                     >
                       {t("conflict.keepB")}
                     </button>
                     <button
                       className="rounded border border-line px-1.5 py-0.5 text-faint hover:bg-card2"
-                      onClick={async () => { await freezeConflict([c.a.id, c.b.id]); void reload(); }}
+                      onClick={async () => { await freezeConflict(agentId, [c.a.id, c.b.id]); void reload(); }}
                     >
                       {t("conflict.freeze")}
                     </button>
@@ -277,8 +365,8 @@ export function InstinctsPage() {
                   className="rounded border border-violet/40 px-1.5 py-0.5 text-violet hover:bg-violet/10"
                   onClick={async () => {
                     try {
-                      const r = await runEvolve(cl);
-                      setMsg(r.ok ? t("evolve.done", { skill: r.skill ?? "" }) : t("evolve.fail"));
+                      const r = await runEvolve(agentId, cl);
+                      setMsg(r.ok ? t("evolve.done", { skill: r.skill ?? r.name ?? "" }) : t("evolve.fail"));
                       void reload();
                     } catch { setMsg(t("evolve.fail")); }
                   }}
@@ -303,8 +391,11 @@ export function InstinctsPage() {
             className="rounded-lg border border-line bg-card px-3 py-2.5"
           >
             <div className="flex items-center gap-2">
-              <span className={`text-xs font-semibold ${CONF_COLOR(it.confidence)}`}>
-                {it.confidence.toFixed(1)}
+              <span
+                className={`text-xs font-semibold ${CONF_COLOR(it.confidence)}`}
+                data-testid={isUnscoredManual(it) ? "instincts-rule-manual" : "instincts-rule-score"}
+              >
+                {isUnscoredManual(it) ? t("manualTag") : (it.confidence ?? 0).toFixed(1)}
               </span>
               <span
                 className={`rounded px-1 py-px text-[10px] ${
@@ -325,7 +416,7 @@ export function InstinctsPage() {
                   <button
                     onClick={async () => {
                       // 一键采纳（P1 体验件）：pending → active，置信度保持。
-                      await updateInstinct(it.id, {
+                      await updateInstinct(agentId, it.id, {
                         id: it.id, trigger: it.trigger, behavior: it.behavior,
                         confidence: it.confidence, domain: it.domain, scope: it.scope,
                         project_slug: it.project_slug, source: it.source,
@@ -344,21 +435,55 @@ export function InstinctsPage() {
                 >
                   {t("edit")}
                 </button>
-                <button
-                  onClick={() => it.status === "pruned" ? setConfirmDelete(it) : void remove(it, false)}
-                  disabled={deleting}
-                  title={t(it.status === "pruned" ? "deletePermanently" : "delete")}
-                  aria-label={t(it.status === "pruned" ? "deletePermanently" : "delete")}
-                  className="rounded p-1 text-faint hover:bg-red/10 hover:text-red disabled:opacity-50"
-                >
-                  <Trash2 className="h-3 w-3" aria-hidden />
-                </button>
+                {it.status === "pruned" ? (
+                  <>
+                    {/* 停用 = 软删至已废弃（可恢复）：停用后不注入，恢复即回到生效。 */}
+                    <button
+                      onClick={async () => {
+                        await updateInstinct(agentId, it.id, {
+                          id: it.id, trigger: it.trigger, behavior: it.behavior,
+                          confidence: it.confidence, domain: it.domain, scope: it.scope,
+                          project_slug: it.project_slug, source: it.source,
+                          status: "active", evidence: it.evidence,
+                        });
+                        pushNotice("success", t("restored"));
+                        void reload();
+                      }}
+                      data-testid="instincts-rule-restore"
+                      title={t("restore")}
+                      aria-label={t("restore")}
+                      className="rounded bg-green/15 px-1.5 py-0.5 text-[11px] text-green hover:bg-green/25"
+                    >
+                      {t("restore")}
+                    </button>
+                    <button
+                      onClick={() => setConfirmDelete(it)}
+                      disabled={deleting}
+                      title={t("deletePermanently")}
+                      aria-label={t("deletePermanently")}
+                      className="rounded p-1 text-faint hover:bg-red/10 hover:text-red disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => void remove(it, false)}
+                    disabled={deleting}
+                    data-testid="instincts-rule-disable"
+                    title={t("delete")}
+                    aria-label={t("delete")}
+                    className="rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-amber/10 hover:text-amber disabled:opacity-50"
+                  >
+                    {t("delete")}
+                  </button>
+                )}
               </span>
             </div>
             <div className="mt-1 text-[13px] leading-snug">
               <span className="text-muted">{t("field.trigger") + "："}</span>
               {it.trigger}
-              {(it.evidence?.observed ?? 0) >= 8 && it.confidence >= 0.8 && it.status === "active" && (
+              {(it.evidence?.observed ?? 0) >= 8 && (it.confidence ?? 0) >= 0.8 && it.status === "active" && (
                 <span className="ml-1.5 rounded bg-violet/15 px-1 py-px align-middle text-[10px] text-violet">
                   {t("promoteBadge")}
                 </span>
@@ -375,6 +500,21 @@ export function InstinctsPage() {
         ))}
       </div>
 
+      {pendingImport && (
+        <ConfirmModal
+          title={t("importConfirmTitle")}
+          message={t("importConfirm", {
+            a: pendingImport.preview.would_add ?? 0,
+            u: pendingImport.preview.would_update ?? 0,
+            s: pendingImport.preview.would_skip ?? 0,
+            id: agentId,
+          })}
+          confirmLabel={t("importConfirmOk")}
+          onConfirm={() => void runImport()}
+          onCancel={() => setPendingImport(null)}
+        />
+      )}
+
       {confirmDelete && (
         <ConfirmModal
           title={t("deletePermanently")}
@@ -387,6 +527,7 @@ export function InstinctsPage() {
 
       {(creating || editing) && (
         <Editor
+          agentId={agentId}
           base={editing}
           onClose={() => {
             setCreating(false);
@@ -483,10 +624,12 @@ export function InstinctsPage() {
 }
 
 function Editor({
+  agentId,
   base,
   onClose,
   onSaved,
 }: {
+  agentId: string;
   base: Instinct | null;
   onClose: () => void;
   onSaved: () => void;
@@ -495,8 +638,11 @@ function Editor({
   const [id, setId] = useState(base?.id ?? "");
   const [trigger, setTrigger] = useState(base?.trigger ?? "");
   const [behavior, setBehavior] = useState(base?.behavior ?? "");
-  const [confidence, setConfidence] = useState(base?.confidence ?? 0.7);
+  // 手写规则默认不给分数（null）；学习条目 / 已有分数的规则才显示并回传分数。
+  const [confidence, setConfidence] = useState<number | null>(base?.confidence ?? null);
   const [status, setStatus] = useState<string>(base?.status ?? "pending");
+  // 作用域随规则保留：编辑全局规则不得悄悄变成项目规则（否则别的项目不再触发）。
+  const [scope, setScope] = useState<"project" | "global">(base?.scope ?? "project");
   const [slug, setSlug] = useState(base?.project_slug ?? "default");
   const [err, setErr] = useState("");
 
@@ -510,16 +656,16 @@ function Editor({
       trigger: trigger.trim(),
       behavior: behavior.trim(),
       confidence,
-      domain: "tool-usage",
-      scope: "project" as const,
-      project_slug: slug.trim() || "default",
+      domain: base?.domain ?? "tool-usage",
+      scope,
+      project_slug: scope === "global" ? "" : slug.trim() || "default",
       source: base?.source ?? "manual",
       status,
       evidence: base?.evidence ?? null,
     };
     try {
-      if (base) await updateInstinct(base.id, body);
-      else await createInstinct(body);
+      if (base) await updateInstinct(agentId, base.id, body);
+      else await createInstinct(agentId, body);
       onSaved();
     } catch (e) {
       setErr(String(e).slice(0, 120));
@@ -564,18 +710,24 @@ function Editor({
                 className="w-full rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[12px] disabled:opacity-50"
               />
             </div>
-            <div className="w-24">
-              <label className="mb-1 block text-faint">{t("field.confidence")}</label>
-              <input
-                type="number"
-                step="0.1"
-                min="0.3"
-                max="0.9"
-                value={confidence}
-                onChange={(e) => setConfidence(Number(e.target.value))}
-                className="w-full rounded-md border border-line bg-panel px-2 py-1.5"
-              />
-            </div>
+            {confidence != null ? (
+              <div className="w-24">
+                <label className="mb-1 block text-faint">{t("field.confidence")}</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="1"
+                  value={confidence}
+                  onChange={(e) => setConfidence(Number(e.target.value))}
+                  className="w-full rounded-md border border-line bg-panel px-2 py-1.5"
+                />
+              </div>
+            ) : (
+              <div className="flex w-44 items-end pb-1 text-[10px] leading-snug text-faint" data-testid="instincts-editor-no-score">
+                {t("editor.noScore")}
+              </div>
+            )}
             <div className="w-28">
               <label className="mb-1 block text-faint">{t("field.status")}</label>
               <select
@@ -589,6 +741,19 @@ function Editor({
               </select>
             </div>
             {!base && (
+              <div className="w-28">
+                <label className="mb-1 block text-faint">{t("field.scopeLabel")}</label>
+                <select
+                  value={scope}
+                  onChange={(e) => setScope(e.target.value as "project" | "global")}
+                  className="w-full rounded-md border border-line bg-panel px-2 py-1.5"
+                >
+                  <option value="project">{t("scope.project")}</option>
+                  <option value="global">{t("scope.global")}</option>
+                </select>
+              </div>
+            )}
+            {scope === "project" && (
               <div className="w-28">
                 <label className="mb-1 block text-faint">{t("field.project")}</label>
                 <input

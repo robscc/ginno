@@ -109,6 +109,13 @@ export function onTeamReply(ctx: EngineCtx, sid: string, ev: ServerEvent) {
         member_session_id: (ev.member_session_id as string) || "",
         display_name: (ev.display_name as string) || "",
         truncated: Boolean(ev.truncated),
+        // v1.3：署名标签 / 话题 / 回复关联 / 停止标记（P08-02、P09-05）。
+        instance_label: (ev.instance_label as string) || undefined,
+        topic_id: (ev.topic_id as string) || undefined,
+        delivery_id: (ev.delivery_id as string) || undefined,
+        reply_to: (ev.reply_to as string) || undefined,
+        hop: typeof ev.hop === "number" ? ev.hop : undefined,
+        stopped: Boolean(ev.stopped),
       },
     },
   ];

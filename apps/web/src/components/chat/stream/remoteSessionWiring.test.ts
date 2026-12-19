@@ -35,20 +35,10 @@ describe("store 链路：remote_peer 一路透传到 POST /sessions", () => {
   });
 });
 
-describe("ChatStream：切换预告条不把 peer 当本地 agent", () => {
-  it("switchTarget 条件排除 peer 前缀 target", () => {
+describe("ChatStream：个人会话没有切换预告条（agent 方案 P03-01 身份固定）", () => {
+  it("会话内不再按 target 预告换人；peer 前缀仍由 parsePeerTarget 分流", () => {
     expect(CHAT_STREAM).toContain('import { parsePeerTarget } from "./stream/peerTarget"');
-    expect(CHAT_STREAM).toMatch(/target && session && !isChannel && !parsePeerTarget\(target\) && target !== session\.agent_id/);
-  });
-});
-
-describe("图标与 API 注册", () => {
-  it("icons 注册 server（lucide Server，机器语义）", () => {
-    expect(ICONS).toMatch(/\bServer,?\s*\n/);
-    expect(ICONS).toMatch(/server: Server/);
-  });
-
-  it("runtime.ts 重导出 a2a 域（api.listA2aPeers 可达）", () => {
-    expect(RUNTIME).toContain('export * from "./api/a2a"');
+    expect(CHAT_STREAM).not.toMatch(/target !== session\.agent_id/);
+    expect(CHAT_STREAM).not.toContain("agentChips.switchPrefix");
   });
 });

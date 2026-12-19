@@ -540,8 +540,10 @@ def test_task_or_404_falls_back_to_index(monkeypatch):
     from ginno_runtime.api import tasks as tasks_api
 
     class _Reg:
-        def try_get(self, task_id):
-            return None
+        """与 TaskRegistry.lookup 同形：内存 miss → 回落 index。"""
+
+        def lookup(self, task_id):
+            return tasks_api.task_store.read_index().get(task_id)
 
     monkeypatch.setattr(tasks_api, "get_registry", lambda: _Reg())
     monkeypatch.setattr(

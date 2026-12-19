@@ -27,7 +27,7 @@ from .. import providers as prov_mod
 from .. import server_shared as shared
 from .. import settings_store
 from ..api import env_settings as env_settings_api
-from ..agents.registry import AgentModelBindingError
+from ..agents.registry import AgentArchivedError, AgentModelBindingError, AgentRevisionConflict
 from ..lang import t
 from ..mcp.registry import MCPRegistry
 from ..model_history import model_endpoint
@@ -50,9 +50,26 @@ _SKILL_FILES_LOCK = Lock()
 
 
 @router.get("/api/skills")
-def list_skills(project_slug: str | None = None) -> list[dict]:
+def list_skills(
+    project_slug: str | None = None,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+) -> list[dict]:
+    """技能清单。不带 agent/session = 公共库全量（设置 → 技能 管理页）；
+    带了则走与索引 / use_skill / 斜杠相同的技能决策（P05 统一入口）——被角色
+    策略、子任务上限或会话禁用关闭的技能不再列出，斜杠菜单 / 搜索据此同步。"""
     with _SKILL_FILES_LOCK:
-        skills = SkillLoader(project_slug=project_slug).load()
+        if agent_id or session_id:
+            from ..skills.policy import SkillScope
+
+            # 已有会话：角色 / 项目只认服务端绑定，客户端 agent_id / project_slug
+            # 被忽略（P03 会话不可切换）；未知 sid → 空清单，不回退全量。
+            scope, _ignored = SkillScope.for_http(
+                agent_id=agent_id, session_id=session_id, project_slug=project_slug,
+            )
+            skills = SkillLoader(scope=scope).load()
+        else:
+            skills = SkillLoader(project_slug=project_slug).load()
     return [
         {
             "name": s.name,
@@ -63,6 +80,56 @@ def list_skills(project_slug: str | None = None) -> list[dict]:
         }
         for s in skills
     ]
+
+
+@router.get("/api/skills/session_view")
+def session_skills_view(
+    session_id: str,
+    project_slug: str | None = None,
+    agent_id: str | None = None,
+) -> dict:
+    """聊天「上下文管理」面板的数据源（P05）：同一技能决策，分三组返回。
+
+    - ``skills``：当前可见（开关显示为开）；
+    - ``recoverable``：仅被**本会话**禁用 / 精简模式挡住、面板可以重新打开的项；
+    - ``locked``：被角色策略 / 子任务上限 / 平台开关挡住的项——即使本会话的
+      ``skills_disabled`` 里还有同名条目，面板也不展示开关：展示了也放不开父上限。
+
+    会话已创建：角色与项目取会话自身的可信绑定，``agent_id`` / ``project_slug``
+    与之冲突时被忽略并记入 ``ignored_params``；``session_id`` 查不到 →
+    ``session_unresolved="unknown"``，三组全空。没有 ``session_id``（新建草稿）时
+    按显式 ``agent_id`` 预览。"""
+    with _SKILL_FILES_LOCK:
+        from ..skills.policy import SkillScope
+
+        # 已有会话：角色 / 项目只认服务端绑定（P03 会话不可切换）；客户端传了
+        # 冲突的 agent_id / project_slug 记进 ignored_params 回报，不采信。
+        scope, ignored = SkillScope.for_http(
+            agent_id=agent_id, session_id=session_id, project_slug=project_slug,
+        )
+        policy = SkillLoader(scope=scope).policy()
+
+    def _row(name: str) -> dict:
+        entry = policy.merged.get(name)
+        sk = entry.skill if entry else None
+        return {"name": name, "description": sk.description if sk else "",
+                "trigger": sk.trigger if sk else "", "tools": sk.allowed_tools if sk else [],
+                "builtin": bool(sk.builtin) if sk else False}
+
+    recoverable = policy.session_recoverable()
+    locked = {n: r for n, r in policy.hidden.items() if n not in recoverable}
+    if policy.session_unresolved:
+        locked = {}  # 会话都定位不到：不回报任何候选名单，面板按空处理
+    return {
+        "ok": True,
+        "scope": {"agent_id": scope.agent_id, "session_id": session_id, "project_slug": scope.project_slug},
+        "skills": [_row(n) for n in policy.visible_names()],
+        "recoverable": [{"skill": _row(n), "reason": r} for n, r in sorted(recoverable.items())],
+        "locked": [{"name": n, "reason": r} for n, r in sorted(locked.items())],
+        "agent_unresolved": policy.agent_unresolved,
+        "session_unresolved": policy.session_unresolved,
+        "ignored_params": ignored,
+    }
 
 
 @router.get("/api/skills/{name}/body")
@@ -1101,21 +1168,37 @@ def provider_search_probe(provider_id: str) -> dict:
 # ---- agents ----
 
 
+def _agent_err(status: int, code: str, message: str, **extra) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"ok": False, "code": code, "error": message, **extra})
+
+
+def _agent_row(a) -> dict:
+    """配置 + 目录派生字段（is_default：P04-02 默认与排序解耦）。"""
+    from .agents_admin import _serialize
+
+    return _serialize(a)
+
+
 @router.get("/api/agents")
-async def list_agents_endpoint() -> list[dict]:
-    return [a.to_dict() for a in agents_reg.list_agents()]
+async def list_agents_endpoint(include_archived: bool = False) -> list[dict]:
+    """可用智能体；``?include_archived=1`` 含归档（目录「显示已归档」）。
+    每行附 ``is_default`` / ``archived``。"""
+    return [_agent_row(a) for a in agents_reg.list_agents(include_archived=include_archived)]
 
 
 @router.get("/api/agents/{agent_id}")
 async def get_agent_endpoint(agent_id: str) -> dict:
     """Read one agent. Unknown id → 404 JSON (the GET used to fall through to
-    the SPA catch-all and answer 200 HTML)."""
-    agent = agents_reg.get_agent(agent_id)
+    the SPA catch-all and answer 200 HTML). 归档角色仍可读（只读详情）。"""
+    try:
+        agent = agents_reg.get_agent(agent_id)
+    except ValueError:
+        agent = None
     if agent is None:
         raise HTTPException(
-            status_code=404, detail={"ok": False, "error": "unknown agent"}
+            status_code=404, detail={"ok": False, "code": "AGENT_NOT_FOUND", "error": "unknown agent"}
         )
-    return agent.to_dict()
+    return _agent_row(agent)
 
 
 @router.get("/api/subagent_types")
@@ -1170,27 +1253,54 @@ async def update_subagent_type_endpoint(name: str, data: dict) -> dict:
 
 @router.post("/api/agents")
 async def create_agent_endpoint(data: dict) -> dict:
+    """新建（P04-01）：id 省略时服务端生成稳定 ID；ID 冲突 409（兼容老客户端
+    的 {ok:false} 仍保留在 body）。模板 / 复制走同一校验，复制见
+    POST /api/agents/{id}/clone。"""
     try:
         agent = agents_reg.create_agent(data).to_dict()
     except AgentModelBindingError as e:
         # decision Q3: hard constraint violations are a real 400
         raise HTTPException(status_code=400, detail=str(e))
     except ValueError as e:
-        return {"ok": False, "error": str(e)}
+        code = "AGENT_EXISTS" if "already exists" in str(e) else "AGENT_INVALID"
+        return _agent_err(409 if code == "AGENT_EXISTS" else 422, code, str(e))
     await _push_global_event("agents.changed", {})
-    return {"ok": True, "agent": agent}
+    return {"ok": True, "agent": _agent_row(agents_reg.get_agent(agent["id"]))}
 
 
 @router.put("/api/agents/{agent_id}")
 async def update_agent_endpoint(agent_id: str, data: dict) -> dict:
+    """保存（P04-01 / P04-06）。body 可带 ``expected_revision``：与磁盘不符
+    → 409 AGENT_REVISION_CONFLICT（附 current 配置，前端展示新旧差异）；
+    归档角色 → 409 AGENT_ARCHIVED。未传的字段保持原值（老客户端全量 PUT
+    兼容）。成功响应附 revision、saved_at 与受影响会话数。"""
+    from ..agents.impact import _sessions
+
+    expected = data.get("expected_revision")
     try:
-        agent = agents_reg.update_agent(agent_id, data).to_dict()
+        agent = agents_reg.update_agent(agent_id, data)
+    except AgentRevisionConflict as e:
+        return _agent_err(
+            409, "AGENT_REVISION_CONFLICT", str(e),
+            current_revision=e.current, current=_agent_row(agents_reg.get_agent(agent_id)),
+        )
+    except AgentArchivedError:
+        return _agent_err(409, "AGENT_ARCHIVED", f"agent {agent_id} is archived")
     except AgentModelBindingError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     await _push_global_event("agents.changed", {})
-    return {"ok": True, "agent": agent}
+    import time as _time
+
+    return {
+        "ok": True,
+        "agent": _agent_row(agent),
+        "revision": agent.revision,
+        "expected_revision": expected,
+        "saved_at": _time.time(),
+        "affected_sessions": len(_sessions(agent_id)),
+    }
 
 
 @router.delete("/api/agents/{agent_id}")
@@ -1209,6 +1319,7 @@ async def reorder_agents_endpoint(data: dict) -> dict:
     order = data.get("order")
     if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
         return {"ok": False, "error": "order must be a list of agent ids"}
+    # 排序与默认解耦（P04-02）：重排不改默认人；含归档 id 的全集校验用可用集合。
     # 必须恰好覆盖当前 agent 集合（无缺、无重、无幽灵）——防并发增删
     # 期间的漂移顺序写进 settings
     current = {a.id for a in agents_reg.list_agents()}

@@ -77,15 +77,48 @@ export function AgentChips({
   // 整行隐藏——留着只会诱导「切了等于换会话」的非法操作。
   if (session?.remote_peer) return null;
 
+  // 个人会话身份固定（agent 方案 P03-01）：会话内不渲染选择器，只读展示绑定
+  // 身份——没有「切换 / 邀请 / 移交」动作。换人只能在其名下独立新建。
+  if (session) {
+    const bound = g.agents.find((a) => a.id === session.agent_id) ?? null;
+    // 只读身份（v1.3 P03）：升级前没有身份的旧会话 / 绑定角色已删除——不显示
+    // 选择器，也不冒充别的角色，只说明现状。
+    if (session.agent_readonly || !bound) {
+      const unbound = !session.agent_id || session.agent_readonly === "SESSION_AGENT_UNBOUND";
+      return (
+        <span
+          data-testid={session.agent_readonly ? "composer-agent-readonly-badge" : undefined}
+          title={tc(unbound ? "agentChips.unboundTitle" : "agentChips.unavailableTitle", { id: session.agent_id ?? "" })}
+          className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted"
+        >
+          {tc(unbound ? "agentChips.unbound" : "agentChips.unavailable", { id: session.agent_id ?? "" })}
+        </span>
+      );
+    }
+    return (
+      <span
+        data-testid="composer-bound-agent"
+        title={tc("agentChips.boundTitle", { name: bound.name })}
+        className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted"
+      >
+        <Icon name={bound.icon} className="h-3.5 w-3.5" style={{ color: agentHex(bound.color) }} />
+        {tc("agentChips.bound", { name: bound.name })}
+      </span>
+    );
+  }
+
   return (
     <>
       {g.agents.map((a) => {
-        const sel = (target ?? session?.agent_id) === a.id;
+        const sel = target === a.id;
         const hex = agentHex(a.color);
         const rec = recAgentId === a.id && !sel;
         return (
           <button
             key={a.id}
+            type="button"
+            aria-pressed={sel}
+            data-agent-chip={a.id}
             onClick={() => onSelect(sel ? null : a.id)}
             className={
               sel

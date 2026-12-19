@@ -404,6 +404,16 @@ def global_skills_dir() -> Path:
     return home() / "skills"
 
 
+def agent_skills_dir(agent_id: str) -> Path:
+    """Per-agent private skills (``agents/<id>/skills``) — agent-product-review §8.1.
+
+    Tier between project and session skills. Only written by an explicit review
+    (instincts evolve drafts land here after approval); never by install_skills,
+    which keeps targeting the global/project trees.
+    """
+    return agents_dir() / agent_id / "skills"
+
+
 def builtin_skills_dir() -> Path:
     """Skills shipped inside the runtime package (lowest precedence tier).
 

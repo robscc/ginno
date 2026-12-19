@@ -32,8 +32,9 @@ export function onTodosChanged(ctx: EngineCtx, sid: string) {
 
 export function onSkillsChanged(ctx: EngineCtx, sid: string) {
   // A turn (install_skills tool, bash) or the Settings page mutated
-  // ~/.ginno/skills — refresh the slash menu's skill list live.
-  ctx.g.reloadSkills();
+  // ~/.ginno/skills — refresh the slash menu's skill list live (reloads under
+  // the conversation's current scope).
+  void ctx.g.reloadSkills();
 }
 
 export function onMemoryChanged(ctx: EngineCtx, sid: string) {
@@ -43,8 +44,11 @@ export function onMemoryChanged(ctx: EngineCtx, sid: string) {
 }
 
 export function onAgentsChanged(ctx: EngineCtx, sid: string) {
-  // Agent CRUD in Settings — keep the picker/mention list in sync.
-  ctx.g.reloadAgents();
+  // Agent CRUD in Settings — keep the picker/mention list in sync. A saved
+  // skill policy (Settings → Agents → Skills) changes the slash menu too:
+  // reload under the conversation's current scope.
+  void ctx.g.reloadAgents();
+  void ctx.g.reloadSkills();
 }
 
 export function onProvidersChanged(ctx: EngineCtx) {

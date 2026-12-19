@@ -15,13 +15,46 @@
 
 from __future__ import annotations
 
+import uuid
+
 from langchain_core.tools import tool
 
 from ginno_runtime import jsonx as json
 
 from ..lang import t
+from ..teams import store as team_store
 
 TEAM_TOOL_NAMES = {"list_members", "deliver_to_member", "assign_task"}
+# v1.3 P09：成员互相交流（仅新交流模式的群；旧群不注册，行为不变）。
+MEMBER_TOOL_NAMES = {"list_members", "send_to_member"}
+
+_MEMBER_LIST_DOC_EN = """List this team's member instances: instance_id, group
+        label (nickname ·short id), agent, semantic status
+        (blocked/unknown/error/working/waiting/done/idle), a human-readable
+        detail line, and which one is you — plus the discussion mode and the
+        remaining response budget of your current topic. This reads the SAME
+        server-side status the user's team panel reads.
+        """
+
+_SEND_DOC_EN = """Address other member instances of this team with a self-contained
+        message (the ONLY way member-to-member communication happens — plain @ or
+        quotes inside text never deliver anything). The sender is always you;
+        targets are addressed by instance_id (see list_members), never by agent
+        id. Each addressed member runs one turn in this topic; its reply is
+        posted to the topic's public stream with your hand-off as its context.
+
+        Limits (any one pauses the discussion until the user resumes it):
+        response budget per discussion, hand-off depth, no self-addressing,
+        no repeated hand-off edge, no cycles, and members blocked on an
+        approval/question are never delivered to. Returns one receipt per
+        target: delivered / stalled (do NOT resend) / failed (with reason).
+
+        Args:
+            target_instance_ids: Instance ids to address (1..N, no duplicates).
+            body: Self-contained message text (required).
+            reply_to: Optional delivery_id you are answering (from your inbound
+                delivery); defaults to the delivery that addressed you.
+        """
 
 _LIST_DOC_EN = """List this team's member instances: instance_id, display name,
         agent, semantic status (blocked/unknown/error/working/waiting/done/idle)
@@ -130,12 +163,17 @@ def build_team_tools(session_id: str | None) -> list:
     if meta_type not in ("team", "team-member"):
         return []
     if meta_type == "team-member":
-        # 成员会话：只有**领队**才配拿工具集。
         located = team_store.team_of_session(session_id)
         if located is None:
             return []
         _t, _m = located
-        if _m is None or not _is_leader(_t, _m):
+        if _m is None:
+            return []
+        if not _is_leader(_t, _m):
+            # v1.3 P09：非领队成员在新交流模式（点名/主持/自由）下拿
+            # 「成员工具集」（只读名单 + 结构化点名）；旧群（mode 空）仍为 []。
+            if str(_t.get("mode") or "") in team_store.MODES:
+                return _build_member_tools(session_id)
             return []
 
     def _team() -> tuple[str, dict | None]:
@@ -150,6 +188,19 @@ def build_team_tools(session_id: str | None) -> list:
             if not _is_leader(team, member):
                 return "", None
         return str(team.get("id") or ""), team
+
+    async def _tracked(team_id: str, iid: str, text: str) -> dict:
+        """领队分派：走带台账的统一入口（话题 / 去重 / 预算 / 回执落账）。"""
+        from ..teams import topics as team_topics
+
+        team = team_store.get_team(team_id) or {}
+        topic = (team_store.topic_of_member_session(team, _me_iid(session_id), session_id)
+                 if _me_iid(session_id) else {}) or {}
+        return await team_topics.deliver_tracked(
+            team_id, str(topic.get("topic_id") or team_store.DEFAULT_TOPIC_ID), iid, text,
+            action_key=f"tool:{session_id}:{uuid.uuid4().hex[:12]}",
+            sender=_me_iid(session_id) or "user",
+        )
 
     async def list_members(
         wait: bool = False,
@@ -193,7 +244,26 @@ def build_team_tools(session_id: str | None) -> list:
             )}
             for r in rows
         ]
-        return json.dumps({"count": len(slim), "members": slim}, ensure_ascii=False)
+        from ..teams import topics as team_topics
+
+        me = _me_iid(session_id)
+        topic = (team_store.topic_of_member_session(team_store.get_team(team_id) or team, me, session_id)
+                 if me else None) or {}
+        tp = team_store.get_topic(team_store.get_team(team_id) or team, str(topic.get("topic_id") or "")) or {}
+        for row in slim:
+            m = next((x for x in (team.get("members") or []) if x.get("instance_id") == row["instance_id"]), {})
+            row["label"] = team_store.member_label(m)
+        return json.dumps({
+            "count": len(slim), "members": slim,
+            "me": me,
+            "mode": str(team.get("mode") or ""),
+            "topic": {
+                "topic_id": str(topic.get("topic_id") or team_store.DEFAULT_TOPIC_ID),
+                "title": str(topic.get("title") or ""),
+                "state": str(tp.get("state") or "active"),
+                "budget": dict(tp.get("budget") or {}),
+            },
+        }, ensure_ascii=False)
 
     async def _resolve_target(instance_id: str, agent_id: str) -> tuple[str, str]:
         """(instance_id, error)。两者都空或都解析不到 → error 非空。"""
@@ -244,7 +314,9 @@ def build_team_tools(session_id: str | None) -> list:
         iid, err = await _resolve_target(instance_id, agent_id)
         if err:
             return err
-        result = await team_deliver.deliver(team_id, iid, text or "")
+        from ..teams import topics as team_topics
+
+        result = await _tracked(team_id, iid, text or "")
         return json.dumps(result, ensure_ascii=False)
 
     async def assign_task(
@@ -283,7 +355,7 @@ def build_team_tools(session_id: str | None) -> list:
             brief += "\n" + t("Constraints: ", "约束：") + constraints.strip()
         if (acceptance or "").strip():
             brief += "\n" + t("Acceptance criteria: ", "验收标准：") + acceptance.strip()
-        result = await team_deliver.deliver(team_id, iid, brief)
+        result = await _tracked(team_id, iid, brief)
         return json.dumps(result, ensure_ascii=False)
 
     # 语言先解析再装饰（同 build_subagent_tools 的约定：langchain 在装饰
@@ -292,3 +364,85 @@ def build_team_tools(session_id: str | None) -> list:
     deliver_to_member.__doc__ = t(_DELIVER_DOC_EN, deliver_to_member.__doc__)
     assign_task.__doc__ = t(_ASSIGN_DOC_EN, assign_task.__doc__)
     return [tool(list_members), tool(deliver_to_member), tool(assign_task)]
+
+
+def _me_iid(session_id: str) -> str:
+    """运行态发件人：本会话对应的成员实例（不能由调用方自称）。"""
+    located = team_store.team_of_session(session_id)
+    return str((located[1] or {}).get("instance_id") or "") if located and located[1] else ""
+
+
+def _build_member_tools(session_id: str) -> list:
+    """成员工具集（v1.3 P09）：只读名单 + 结构化 ``send_to_member``。
+
+    与领队工具同一纪律：不复制状态 / 投递逻辑——名单读 ``teams.status``，
+    点名走 ``teams.topics.send_to_member``（与用户 @ 同一条去重 / 预算 /
+    回执通道）。权限默认 ask：用户批准的正是「成员要点名同事」这件事。
+    """
+    from ..teams import topics as team_topics
+
+    async def list_members() -> str:
+        """列出本团队成员实例：instance_id、群内标签（昵称 ·短ID）、agent、
+        语义态与展示说明，以及自己在当前话题的讨论预算。读的是与用户团队
+        面板同一个服务端状态。"""
+        team_id, team = _team_of(session_id)
+        if not team_id:
+            return t("[error] This session is no longer a team member session.",
+                     "[error] 本会话已不是团队成员会话。")
+        from ..teams import status as team_status
+
+        team_status.refresh_team(team_id)
+        team_now = team_store.get_team(team_id) or team
+        rows = team_status.team_payload(team_now)["member_rows"]
+        me = _me_iid(session_id)
+        topic = team_topics.topic_of_member_session(team_now, me, session_id) or {}
+        tp = team_store.get_topic(team_now, str(topic.get("topic_id") or "")) or {}
+        slim = [{
+            "instance_id": r.get("instance_id"),
+            "label": team_store.member_label(next(
+                (m for m in team_now.get("members") or [] if m.get("instance_id") == r["instance_id"]), {})),
+            "agent_id": r.get("agent_id"), "status": r.get("status"),
+            "status_detail": r.get("status_detail"), "is_me": r.get("instance_id") == me,
+        } for r in rows]
+        return json.dumps({
+            "count": len(slim), "members": slim, "me": me,
+            "mode": str(team_now.get("mode") or ""),
+            "topic": {"topic_id": str(topic.get("topic_id") or team_store.DEFAULT_TOPIC_ID),
+                      "title": str(topic.get("title") or ""),
+                      "state": str(tp.get("state") or "active"),
+                      "budget": dict(tp.get("budget") or {})},
+        }, ensure_ascii=False)
+
+    async def send_to_member(
+        target_instance_ids: list[str] | None = None, body: str = "", reply_to: str = "",
+    ) -> str:
+        """结构化点名本团队的其他成员实例（成员之间**唯一**的交流通道——正文里
+        的 @ 或引用不会投递任何东西）。发件人恒为你自己；目标按 instance_id
+        寻址（见 list_members）。每个目标在本话题各跑一个 turn，其回帖带你的
+        转交作为上文进入公共流。
+
+        任一触顶即暂停讨论、等用户续开：响应预算、转交深度；不可点名自己、
+        同一条转交边不可重复、不可成环；停在审批/提问上的成员不会被投递。
+        逐目标返回回执：delivered / stalled（**不要自动重发**）/ failed（带原因）。
+
+        Args:
+            target_instance_ids: 要点名的实例 id（1..N，不重复）。
+            body: 自足的消息正文（必填）。
+            reply_to: 可选，你在答复的那条投递的 delivery_id；缺省为点名你的那条。
+        """
+        result = await team_topics.send_to_member(session_id, target_instance_ids or [], body or "", reply_to or "")
+        return json.dumps(result, ensure_ascii=False)
+
+    list_members.__doc__ = t(_MEMBER_LIST_DOC_EN, list_members.__doc__)
+    send_to_member.__doc__ = t(_SEND_DOC_EN, send_to_member.__doc__)
+    return [tool(list_members), tool(send_to_member)]
+
+
+def _team_of(session_id: str) -> tuple[str, dict | None]:
+    located = team_store.team_of_session(session_id)
+    if located is None:
+        return "", None
+    team, member = located
+    if member is None:
+        return "", None
+    return str(team.get("id") or ""), team

@@ -113,6 +113,24 @@ def _running_members(team: dict) -> int:
     return n
 
 
+def cancel_queued(team_id: str, topic_id: str, generation: int | None = None) -> int:
+    """撤销某话题（某代）的待派发（P09-05 停止边界）。返回撤销条数。"""
+    queue = _QUEUES.get(team_id) or []
+    keep, dropped = [], 0
+    for entry in queue:
+        if entry.get("topic_id") == topic_id and (
+            generation is None or entry.get("generation") in (None, generation)
+        ):
+            dropped += 1
+            continue
+        keep.append(entry)
+    if keep:
+        _QUEUES[team_id] = keep
+    else:
+        _QUEUES.pop(team_id, None)
+    return dropped
+
+
 def clear_queue(team_id: str) -> None:
     _QUEUES.pop(team_id, None)
     _STARTING.pop(team_id, None)
@@ -133,13 +151,39 @@ async def _drain_queue(team_id: str) -> None:
         # 成员已被移除 → 丢弃这条（failed 语义，无人可通知也不再有回执通道）。
         if store.get_member(team_id, entry["instance_id"]) is None:
             continue
+        # P09-05 停止边界：排队期间讨论被停止 / 续开（generation 变了）→
+        # 这条待派发作废，不再自动激活任何人。只对带 generation 的条目生效
+        # （老路径的条目没有 → 行为不变）。
+        if entry.get("generation") is not None:
+            from . import topics as team_topics
+
+            state, gen = team_topics.state_of(team, entry.get("topic_id") or store.DEFAULT_TOPIC_ID)
+            if state != "active" or gen != entry["generation"]:
+                if entry.get("delivery_id"):
+                    team_topics.finalize(team_id, entry["delivery_id"], "stopped")
+                _log.info("team_deliver_queue_cancelled team=%s instance=%s topic=%s",
+                          team_id, entry["instance_id"], entry.get("topic_id"))
+                continue
         _log.info(
             "team_deliver_drained team=%s instance=%s queued=%d",
             team_id, entry["instance_id"], len(queue),
         )
         # 走完整 deliver：此刻额度已空，正常路径是新开 turn。
-        await deliver(team_id, entry["instance_id"], entry["text"],
-                     client=entry.get("client") or "main")
+        drained = await deliver(team_id, entry["instance_id"], entry["text"],
+                                client=entry.get("client") or "main",
+                                topic_id=entry.get("topic_id") or store.DEFAULT_TOPIC_ID,
+                                delivery_id=entry.get("delivery_id") or "",
+                                _generation=entry.get("generation"))
+        if entry.get("delivery_id"):
+            # 台账：排队 → 已送达 / 待核实 / 确定失败（证据同回执）。
+            from . import topics as _team_topics
+
+            _team_topics.finalize(
+                team_id, entry["delivery_id"], str(drained.get("receipt") or "stalled"),
+                evidence_id=str(drained.get("steer_id") or drained.get("session_id") or ""),
+                extra={"target_sid": drained.get("session_id") or "",
+                       "reason": str(drained.get("reason") or "")},
+            )
         team = store.get_team(team_id) or team
     if not queue:
         _QUEUES.pop(team_id, None)
@@ -200,6 +244,9 @@ async def post_reply(
     truncated: bool = False,
     *,
     source_session_id: str = "",
+    topic: dict | None = None,
+    delivery: dict | None = None,
+    stopped: bool = False,
 ) -> bool:
     """把成员的产出作为**回帖**写进主会话 checkpoint（§5.2 步骤 6）。
 
@@ -215,7 +262,9 @@ async def post_reply(
     member = store.get_member(team_id, instance_id)
     if member is None:
         return False
-    main_sid = str(team.get("main_session_id") or "")
+    # P09 话题：公共流 = 该投递所在话题的主会话；没有投递记录（用户直接在
+    # 成员工作台起 turn / 旧群）→ 团队主会话（= 默认话题），行为不变。
+    main_sid = str((topic or {}).get("main_session_id") or team.get("main_session_id") or "")
     slug = str(team.get("project_slug") or "default")
     agent_id = str(member.get("agent_id") or "")
 
@@ -247,7 +296,14 @@ async def post_reply(
         _log.warning("team_reply_no_session team=%s main=%s", team_id, main_sid)
         return False
 
-    reply_id = f"team-reply-{instance_id}-{uuid.uuid4().hex[:8]}"
+    # P09-03：回帖 id 按 delivery_id 确定 → 同一回执事件重复到达时
+    # add_messages 原位替换，公共流里永远只有一条。
+    _did = str((delivery or {}).get("delivery_id") or "")
+    reply_id = (f"team-reply-{_did}" if _did
+                else f"team-reply-{instance_id}-{uuid.uuid4().hex[:8]}")
+    if stopped:
+        body = t("(Stopped: a late member result was recorded in the member's work log only)",
+                 "（已停止：迟到的成员结果只记录在成员工作记录里）")
     msg = AIMessage(
         content=body,
         id=reply_id,
@@ -262,6 +318,13 @@ async def post_reply(
                 "member_session_id": _src_sid,
                 "display_name": member.get("display_name") or agent_id,
                 "truncated": truncated,
+                # P08-02 / P09：署名带昵称 + 短 ID；回帖可定位到话题与上文。
+                "instance_label": store.member_label(member),
+                "topic_id": str((topic or {}).get("topic_id") or store.DEFAULT_TOPIC_ID),
+                "delivery_id": _did,
+                "reply_to": str((delivery or {}).get("reply_to") or ""),
+                "hop": int((delivery or {}).get("hop") or 0),
+                "stopped": bool(stopped),
             },
         },
     )
@@ -294,6 +357,12 @@ async def post_reply(
             "text": body,
             "truncated": truncated,
             "member_session_id": _src_sid,
+            "instance_label": store.member_label(member),
+            "topic_id": str((topic or {}).get("topic_id") or store.DEFAULT_TOPIC_ID),
+            "delivery_id": _did,
+            "reply_to": str((delivery or {}).get("reply_to") or ""),
+            "hop": int((delivery or {}).get("hop") or 0),
+            "stopped": bool(stopped),
         },
     )
     _log.info(
@@ -367,7 +436,9 @@ async def record_plaza_message(
         return None
 
 
-async def _run_member_turn(team_id: str, instance_id: str, text: str) -> None:
+async def _run_member_turn(team_id: str, instance_id: str, text: str,
+                          topic_id: str = store.DEFAULT_TOPIC_ID,
+                          delivery_id: str = "", target_sid: str = "") -> None:
     """跑成员的一个 turn。
 
     复用 subagent 调度器的 ``_run_managed_turn``（它已经把 managed turn 的
@@ -389,7 +460,15 @@ async def _run_member_turn(team_id: str, instance_id: str, text: str) -> None:
         # 编制已变（解散/移除）→ 释放预约位，否则额度永久少一个。
         _release(team_id, instance_id)
         return
+    # 与启动回执使用同一条已选会话。话题失效时绝不回退成员默认会话。
     sid = str(member.get("session_id") or "")
+    if topic_id != store.DEFAULT_TOPIC_ID:
+        topic = store.get_topic(team, topic_id) or {}
+        ms = (topic.get("member_sessions") or {}).get(instance_id) or {}
+        sid = str(ms.get("active_sid") or "")
+    if not sid or (target_sid and target_sid != sid):
+        _release(team_id, instance_id)
+        return
     stop_evt = _TURN_STOP_setdefault(sid)
     store.patch_member(team_id, instance_id, {
         "status": "working",
@@ -407,6 +486,7 @@ async def _run_member_turn(team_id: str, instance_id: str, text: str) -> None:
             sid, text,
             {"ginno_team_delivery": {
                 "team_id": team_id, "instance_id": instance_id,
+                "topic_id": topic_id, "delivery_id": delivery_id,
             }},
             stop_evt,
         )
@@ -447,6 +527,9 @@ async def deliver(
     text: str,
     client: str = "main",
     wait: bool = True,
+    topic_id: str = store.DEFAULT_TOPIC_ID,
+    delivery_id: str = "",
+    _generation: int | None = None,
 ) -> dict:
     """投递一条消息给成员实例。返回三态回执（纪律 2）。
 
@@ -478,6 +561,35 @@ async def deliver(
         return {"ok": False, "receipt": "failed", "reason": "no_session",
                 "error": t("This member has no bound session",
                            "该成员没有绑定 session")}
+
+    # ── P09 话题：非默认话题用成员在**该话题**的专属会话（空上下文，不混入
+    # 其它话题的工作记录）；停止 / 暂停 / 代际不符 → 零投递。──
+    from . import topics as team_topics
+
+    if topic_id != store.DEFAULT_TOPIC_ID:
+        _tp = store.get_topic(team, topic_id)
+        if _tp is None:
+            return {"ok": False, "receipt": "failed", "reason": "unknown_topic",
+                    "instance_id": instance_id,
+                    "error": t("Unknown topic", "话题不存在")}
+        _ms = ((_tp.get("member_sessions") or {}).get(instance_id) or {})
+        sid = str(_ms.get("active_sid") or "")
+        if not sid:
+            return {"ok": False, "receipt": "failed", "reason": "no_topic_session",
+                    "instance_id": instance_id,
+                    "error": t("This member has no session in this topic yet",
+                               "该成员在本话题还没有工作会话")}
+    _state, _gen = team_topics.state_of(team, topic_id)
+    if _state != "active":
+        return {"ok": False, "receipt": "failed", "reason": f"topic_{_state}",
+                "instance_id": instance_id, "session_id": sid,
+                "error": t("Discussion is stopped or paused; resume to continue",
+                           "讨论已停止或暂停，续开后才能继续")}
+    if _generation is not None and _generation != _gen:
+        return {"ok": False, "receipt": "failed", "reason": "topic_stale",
+                "instance_id": instance_id, "session_id": sid,
+                "error": t("The discussion moved on; this delivery was cancelled",
+                           "讨论已进入新一代，这条投递已取消")}
 
     # ── 纪律 1：blocked 时原子拒绝，一个字都不发 ──
     if sid in _PENDING_RESUME:
@@ -515,6 +627,7 @@ async def deliver(
             "origin": "team",
             "extra_kwargs": {"ginno_team_delivery": {
                 "team_id": team_id, "instance_id": instance_id,
+                "topic_id": topic_id, "delivery_id": delivery_id,
             }},
         })
         # 纪律 3：证据 = steer 队列里确实有这个 id。
@@ -543,6 +656,7 @@ async def deliver(
     if _running_members(team) >= store.max_concurrent_running():
         _QUEUES.setdefault(team_id, []).append({
             "instance_id": instance_id, "text": text, "client": client,
+            "topic_id": topic_id, "generation": _gen, "delivery_id": delivery_id,
         })
         store.patch_member(team_id, instance_id, {
             "status_detail": t("Queued (team concurrency is full)",
@@ -577,7 +691,12 @@ async def deliver(
     # 取代 50ms 盲轮询——慢启动 turn 不再被固定窗口误报 stalled。
     ack_fut = asyncio.get_running_loop().create_future()
     server_shared._TURN_START_ACKS[sid] = ack_fut
-    spawn_bg(_run_member_turn(team_id, instance_id, text))
+    # 老路径（默认话题、无台账）保持三参调用——测试 / 外部 patch 的签名契约不变。
+    if topic_id == store.DEFAULT_TOPIC_ID and not delivery_id:
+        spawn_bg(_run_member_turn(team_id, instance_id, text))
+    else:
+        spawn_bg(_run_member_turn(team_id, instance_id, text,
+                                  topic_id=topic_id, delivery_id=delivery_id, target_sid=sid))
     try:
         started = await _await_turn_start(sid)
     finally:
@@ -621,7 +740,7 @@ async def _await_turn_start(session_id: str, timeout_s: float | None = None) -> 
 
 
 async def resolve_agent_mention(
-    main_session_id: str, agent_id: str, text: str
+    main_session_id: str, agent_id: str, text: str, action_key: str = "",
 ) -> dict | None:
     """@agent 在**团队主会话**里的投递解析（§5.2 步骤 2）。
 
@@ -647,4 +766,13 @@ async def resolve_agent_mention(
                         "deliver to joined members.",
                        f"「{agent_id}」不是本团队成员。@ 只能投递给已加入的成员。"),
         }
-    return await deliver(team_id, str(target.get("instance_id")), text)
+    # v1.3：走带台账的统一入口（去重 / 预算 / 回执落账），话题 = 这条广场
+    # 会话所属话题（旧群主会话 = 默认话题）。无动作键时每次调用都是新动作。
+    from . import topics as team_topics
+
+    topic = store.topic_of_session(team, main_session_id) or {}
+    return await team_topics.deliver_tracked(
+        team_id, str(topic.get("topic_id") or store.DEFAULT_TOPIC_ID),
+        str(target.get("instance_id")), text,
+        action_key=action_key or f"mention:{uuid.uuid4().hex[:12]}",
+    )

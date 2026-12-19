@@ -223,10 +223,11 @@ async def run_receive_loop(conn: WsConn) -> None:
             # foreign turn's bubble) and it lands in sidecar.log where it
             # can actually be read. Rare by construction — see the guard in
             # useChatStreamEngine.
-            _log.warning(
-                "client_diag session=%s kind=%s detail=%s",
-                session_id, msg.get("diag_kind"), str(msg.get("detail"))[:400],
-            )
+            # Older clients include a message excerpt in detail. Never log the payload.
+            diag_kind = msg.get("diag_kind")
+            if diag_kind not in ("bubble_turn_mismatch", "frame_owner_mismatch"):
+                diag_kind = "other"
+            _log.warning("client_diag session=%s kind=%s", session_id, diag_kind)
         elif kind == "retry_from_checkpoint":
             await handle_retry_from_checkpoint(conn, msg)
         else:

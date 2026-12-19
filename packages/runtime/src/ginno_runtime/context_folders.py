@@ -77,19 +77,44 @@ def _atomic_write(p: Path, text: str) -> None:
     os.replace(tmp, p)
 
 
+#: 目录库修订号：库内「id → access」映射每变一次（移除 / 降级 / 新增）加一。
+#: 在途文件工具（tools/session_scope.SessionScope）构建时记下它，调用时不一致
+#: 就按当前库重新核对构建时挂载——库移除的目录立即视为已撤销，库降级立即只读。
+LIB_REVISION: int = 0
+_LIB_SNAPSHOT: dict[str, str] = {}
+
+
+def library_revision() -> tuple[int, dict[str, str]]:
+    """``(修订号, {folder_id: access})``——常驻内存快照，读它零 IO。"""
+    return LIB_REVISION, _LIB_SNAPSHOT
+
+
+def _note_library(folders: list[dict]) -> None:
+    global LIB_REVISION
+    snap = {str(f.get("id")): str(f.get("access") or DEFAULT_ACCESS) for f in folders if f.get("id")}
+    if snap != _LIB_SNAPSHOT:
+        _LIB_SNAPSHOT.clear()
+        _LIB_SNAPSHOT.update(snap)
+        LIB_REVISION += 1
+
+
 def load_library() -> list[dict]:
     p = folders_path()
     if not p.exists():
+        _note_library([])
         return []
     try:
         data = json.loads(p.read_text() or "{}")
     except json.JSONDecodeError:
         return []
     folders = data.get("folders")
-    return folders if isinstance(folders, list) else []
+    folders = folders if isinstance(folders, list) else []
+    _note_library(folders)
+    return folders
 
 
 def _save_library(folders: list[dict]) -> None:
+    _note_library(folders)
     _atomic_write(
         folders_path(),
         json.dumps({"folders": folders}, indent=2, ensure_ascii=False),

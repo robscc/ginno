@@ -218,6 +218,7 @@ def test_raw_envelope_expandable(app):
     body_text = page.locator("body").inner_text()
     assert ENVELOPE.splitlines()[0] in body_text, "raw envelope not expandable"
     # 收起后 raw 再度隐藏
-    page.get_by_role("button", name="收起").first.click()
+    # 精确匹配：侧栏 / 详情栏的「展开或收起…」也含「收起」，子串匹配会点错按钮
+    page.get_by_role("button", name="收起", exact=True).first.click()
     page.wait_for_timeout(300)
     assert "转达方式" not in page.locator("body").inner_text()

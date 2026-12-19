@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import * as api from "../runtime";
 import { markNoticeReadByKey, pushNotice } from "../notice";
+import { noteCreateKeyConflict } from "../createKey";
 import type { ScheduleRun, SessionMeta } from "../types";
 
 // Last active session, restored on boot (open-experience redesign). Only real
@@ -221,6 +222,8 @@ export function useSessions({
         project_slug?: string;
         type?: "quick";
         replaceMissingSessionId?: string;
+        /** 创建幂等键（P02-02）：首页首条消息重试时复用，服务端按键返回同一会话。 */
+        create_key?: string;
       },
     ) => {
       if (creatingRef.current) return null;
@@ -242,6 +245,7 @@ export function useSessions({
           remote_peer: opts?.remote_peer,
           project_slug: opts?.project_slug ?? "default",
           type: opts?.type,
+          create_key: opts?.create_key,
         });
         if (s && s.ok !== false && s.id) {
           // A legacy runtime may silently ignore unknown POST fields. Keep the draft unsent.
@@ -265,6 +269,16 @@ export function useSessions({
         }
         // server returned ok:false (e.g. no provider enabled / missing key)
         setSessionErrorRef.current(s?.error || "Failed to create session: enable a model provider in Settings → Model API");
+        if (s?.code === "create_key_conflict") {
+          noteCreateKeyConflict();
+          setSessionErrorRef.current(t("createConflict"));
+        }
+        // P02-03 目标失效：服务端 422 只带 code（message 缺失 → 上面会落成「HTTP 422」）。
+        // 给出可读的失效原因与「重新选择」指引；文本/附件仍在草稿里，不回退默认人。
+        // 归档的角色走 409 AGENT_ARCHIVED，与删除（422 AGENT_UNAVAILABLE）同一处理。
+        if (s?.code === "AGENT_UNAVAILABLE" || s?.code === "AGENT_ARCHIVED") {
+          setSessionErrorRef.current(t("agentUnavailable"));
+        }
       } catch {
         setSessionErrorRef.current("Failed to create session: cannot reach the runtime (is the sidecar running?)");
       } finally {
@@ -274,21 +288,6 @@ export function useSessions({
     },
     [t],
   );
-
-  const setSessionAgent = useCallback((id: string, agentId: string) => {
-    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, agent_id: agentId } : s)));
-    api
-      .patchSession(id, { agent_id: agentId })
-      .then((r) => {
-        // reconcile with the server-computed title (auto titles follow the agent)
-        if (r?.session) {
-          setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, ...r.session } : s)));
-        }
-      })
-      .catch(() => {
-        /* ignore */
-      });
-  }, []);
 
   const removeSession = useCallback(async (id: string, opts?: { cascade?: boolean }) => {
     // optimistic remove; if it was active, land on home (lazy creation will
@@ -452,7 +451,6 @@ export function useSessions({
     setActiveSession,
     reloadSessions,
     newSession,
-    setSessionAgent,
     removeSession,
     renameSession,
     pinSession,

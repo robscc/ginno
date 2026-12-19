@@ -22,7 +22,8 @@
     },
     "mentions": {
       "artifactDesc": "Reference an artifact file as context for this turn",
-      "agentDesc": "Let this agent answer the current turn",
+      "instanceDesc": "Member instance (precise addressing by nickname ·short id)",
+"agentDesc": "Let this agent answer the current turn",
       "sessionDesc": "Deliver this prompt to that session (idle→new turn, busy→steer)",
       "resultDesc": "Cite the session's last assistant reply as context"
     },

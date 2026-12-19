@@ -30,8 +30,10 @@ from ...code_mode import contract as code_mode_contract
 from ...exec_access import MOUNT_KEY
 from ...graph import build_all_tools, build_graph, build_turn_context
 from ...lang import t
-from ...session_sync import authority as _sync_authority
+from ...agents.identity import guard_session_agent
 from ...server_shared import _log, _push_session_event, spawn_bg
+from ...session_sync import authority as _sync_authority
+from ...skills.policy import SkillScope
 from ...world_state import (
     TURN_CONTEXT_PREFIX,
     UPDATE_MSG_PREFIX,
@@ -40,6 +42,7 @@ from ...world_state import (
     sync_world_state,
 )
 from ..files import _compact_schema, _heal_workspace_ref
+from ..sessions import AGENT_ARCHIVED_EN, AGENT_ARCHIVED_ZH, archived_session_agent
 from .heal import _heal_interrupted_turn
 from .outcome import TurnOutcome
 # 批次 5-2 起的分流入口（legacy 路已删，staged 为唯一引擎路径）。
@@ -287,6 +290,8 @@ def _maybe_refresh_session_graph(session: dict, *, code_mode_enabled: bool | Non
         restrict_tools=session.get("restrict_tools") or [],
         skill_dirs=session.get("skill_dirs") or [],
         memory_mode=session.get("memory_mode", "native"),
+        # P12-06：专属技能层按固定在会话上的智能体寻址（不信工具入参自报）。
+        agent_id=str(session.get("agent_id") or "") or None,
     )
     router, tool_selector = build_middlewares(session.get("session_id", ""))
     graph = build_graph(
@@ -337,22 +342,64 @@ def _bound_workflow_view(session: dict) -> dict | None:
 
 def _slash_sticky(skill_name: str | None, project_slug: str,
                   skill_dirs: list[str] | None = None,
-                  context: dict | None = None) -> list[str]:
+                  context: dict | None = None,
+                  scope: SkillScope | None = None) -> list[str]:
     """[skill_name] when a slash-invoked skill declares `sticky: true`, else [].
 
     The sticky_skills channel has an append-only reducer, so this never
-    disturbs entries accumulated from earlier turns."""
+    disturbs entries accumulated from earlier turns. ``scope``（统一入口）给定
+    时按同一份技能决策重验：被关闭的技能不进入 sticky 通道。"""
     if not skill_name:
         return []
     try:
         from ...skills.loader import SkillLoader, session_access_roots
 
-        sk = SkillLoader(project_slug=project_slug,
-                         extra_dirs=tuple(skill_dirs or []),
-                         access_roots=session_access_roots(context or {})).get(skill_name)
+        if scope is not None:
+            sk = SkillLoader(scope=scope).get(skill_name)
+        else:
+            sk = SkillLoader(project_slug=project_slug,
+                             extra_dirs=tuple(skill_dirs or []),
+                             access_roots=session_access_roots(context or {})).get(skill_name)
         return [skill_name] if sk and sk.sticky else []
     except Exception:  # noqa: BLE001 — activation bookkeeping must never block a turn
         return []
+
+
+def _slash_sticky_refs(skill_name: str | None, sticky: list[str],
+                       scope: SkillScope | None) -> dict[str, str]:
+    """sticky 激活记录的来源标识（scope␟source_id␟正文摘要），供读取时重验。"""
+    if not sticky or scope is None:
+        return {}
+    try:
+        from ...skills.loader import SkillLoader
+        from ...skills.policy import sticky_ref_of
+
+        sk = SkillLoader(scope=scope).get(skill_name or "")
+        return {sk.name: sticky_ref_of(sk)} if sk else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _skill_policy_snapshot(session: dict, agent_id: str | None) -> dict | None:
+    """本轮技能策略快照（统一运行时入口）：按 actor、来源、子任务上限与会话
+    策略一次解析，写进 AgentState 供图内 sticky 重验 / extra_allow / shell
+    handoff 共用——展示（context breakdown）与运行读同一结果。"""
+    try:
+        from ...skills.loader import SkillLoader
+        from ...skills.policy import SkillScope
+
+        scope = SkillScope.for_session(
+            agent_id=agent_id or None,
+            session_id=session.get("session_id") or session.get("id"),
+            project_slug=session.get("project_slug") or None,
+            skill_dirs=session.get("skill_dirs") or [],
+        )
+        if scope.session is None:
+            scope.session = session
+        return SkillLoader(scope=scope).policy().to_snapshot()
+    except Exception:  # noqa: BLE001 — 快照失败不挡 turn（图内回落角色层重验）
+        _log.warning("skill policy snapshot failed sid=%s", session.get("session_id"), exc_info=True)
+        return None
 
 
 def _sync_rewrite_into_content(
@@ -392,6 +439,39 @@ def _reset_mid_compact(config: dict) -> None:
         )
     except Exception:  # noqa: BLE001 — best-effort
         pass
+
+
+async def _reject_identity(
+    session_id: str, turn_id: str | None, code: str, session: dict, requested: str | None
+) -> None:
+    """身份冲突/失效的统一拒绝：notice(kind=error) + message.end，零写入。"""
+    bound = session.get("agent_id") or ""
+    if code == "SESSION_AGENT_UNBOUND":
+        message = (
+            "This conversation was created before agents existed and has no agent, so it is "
+            "read-only. Start a new conversation under an agent to continue the work."
+        )
+        key, params = "stream.session_agent_unbound", {"requested": requested or ""}
+    elif code == "SESSION_AGENT_LOCKED":
+        message = (
+            f"This conversation belongs to '{bound}'; its agent can't be switched "
+            f"(requested '{requested or ''}'). Start a new conversation under that agent instead."
+        )
+        key, params = "stream.session_agent_locked", {"bound": bound, "requested": requested or ""}
+    else:
+        message = (
+            f"Agent '{bound or requested or ''}' is unavailable, so this conversation is "
+            "read-only. Restore the agent to continue."
+        )
+        key, params = "stream.agent_unavailable", {"agent": bound or requested or ""}
+    _log.warning("turn_rejected_identity session=%s turn=%s code=%s bound=%s requested=%s",
+                 session_id, turn_id, code, bound, requested)
+    await _push_session_event(
+        session_id, "notice",
+        {"message": message, "i18n_key": key, "params": params, "kind": "error"},
+        turn_id,
+    )
+    await _push_session_event(session_id, "message.end", {}, turn_id)
 
 
 async def _run_stream(
@@ -488,6 +568,23 @@ async def _run_stream(
         await _push_session_event(_rsid, "message.end", {}, _rtid)
         return TurnOutcome.FAILED
 
+    # ── 归档角色只读（P04-05）────────────────────────────────────────────
+    # 会话绑定的角色已归档 → 不跑图、不换人：发一条明确错误并补 message.end
+    # 解锁 composer。放在顶部使全部调用方（界面 / 定时续跑 / 团队投递 / 注入）
+    # 自动生效；graph._resolve_agent 对归档 id 仍返回配置（只读查看需要）。
+    _arc = archived_session_agent(session, agent_id)
+    if _arc:
+        _rtid = ((config or {}).get("configurable") or {}).get("turn_id")
+        await _push_session_event(
+            _rsid, "notice",
+            {"message": t(AGENT_ARCHIVED_EN, AGENT_ARCHIVED_ZH),
+             "i18n_key": "stream.agent_archived_readonly", "kind": "error",
+             "code": "AGENT_ARCHIVED", "agent_id": _arc},
+            _rtid,
+        )
+        await _push_session_event(_rsid, "message.end", {}, _rtid)
+        return TurnOutcome.FAILED
+
     # ── 远端会话路由（remote-session-design.md R1，定案 #2 单点收口）────────
     # 会话挂 remote_peer 时，本轮在远端 peer 执行，本地不跑图。放在函数最顶部，
     # 使全部 6 个调用方（ws 交互/deliver、subagent runner、tasks inject、
@@ -570,7 +667,15 @@ async def _run_stream(
     session_id = session.get("session_id", "")
     slug = session["project_slug"]
     turn_id = ((config or {}).get("configurable") or {}).get("turn_id")
-    effective_agent = agent_id or session.get("agent_id") or ""
+    # 身份守卫（agent 技术方案 §4.3，P03-03）：全部入口（HTTP/WS/steer/续跑/
+    # 重试/定时/渠道/工具执行）共用同一判定——冲突目标、失效身份与没有身份的
+    # 旧会话在写入、入队、记忆注入和模型调用之前拒绝，默认人不得接管。
+    effective_agent, _agent_err = guard_session_agent(session, agent_id)
+    if _agent_err:
+        await _reject_identity(session_id, turn_id, _agent_err, session, agent_id)
+        return TurnOutcome.FAILED
+    if not effective_agent:
+        effective_agent = ""
     native_session = code_mode_contract.native_session_enabled(
         session.get("type"), remote_peer=session.get("remote_peer"), channel=session.get("channel"),
         restricted_exec=session.get(MOUNT_KEY) is not None,
@@ -715,6 +820,7 @@ async def _run_stream(
                     restrict_tools=session.get("restrict_tools") or [],
                     skill_dirs=list(session.get("skill_dirs") or []),
                     memory_mode=session.get("memory_mode", "native"),
+                    agent_id=session.get("agent_id"),
                 )
             ]
         return SessionCtx(
@@ -727,7 +833,8 @@ async def _run_stream(
             context_dirs=list(session.get("context_dirs") or []),
             primary_path=str(session.get("primary_path") or ""),
             skill_dirs=list(session.get("skill_dirs") or []),
-            tool_policy=dict(session.get("tool_policy") or {}),
+            # 整个会话 dict 作为策略载体（角色上限 / 子任务上限 / 会话禁用同源）。
+            tool_policy=session,
         )
 
     # Microcompact — clear stale tool outputs (rung below E3) BEFORE E3
@@ -861,8 +968,12 @@ async def _run_stream(
             # (projects.py). Empty for a fresh session → zero-cost.
             projects=projects_mod.known(slug, session_id),
             team_context=_team_memory.turn_context(session_id),
-            # instincts 注入按 project 隔离（docs/instincts-design.md §8）。
+            # instincts 注入按 project 隔离（docs/instincts-design.md §8）；
+            # P12：再按绑定的智能体隔离，所有者取固定 session.agent_id。
             project_slug=slug,
+            agent_id=effective_agent,
+            session_id=session_id,
+            turn_id=str(turn_id or ""),
         )
     finally:
         _citations_mod.CURRENT_TURN_SOURCES.reset(_src_token)
@@ -912,6 +1023,14 @@ async def _run_stream(
             )
         )
 
+    # 斜杠技能的 sticky 激活按统一技能决策重验（被关闭的技能不进通道）。
+    _skill_scope = SkillScope.from_session(session)
+    _skill_scope.agent_id = effective_agent or _skill_scope.agent_id
+    if _skill_scope.session is None:
+        _skill_scope.session = session
+    _sticky_now = _slash_sticky(skill_name, session["project_slug"],
+                                session.get("skill_dirs"), session, _skill_scope)
+
     input_state = {
         "messages": messages,
         "workspace": session["workspace"],
@@ -922,8 +1041,10 @@ async def _run_stream(
         # todo) also enter the session-persistent sticky channel. Append-only
         # reducer: [] is a no-op, and prior entries from earlier turns are
         # never cleared. use_skill activations append from the tools node.
-        "sticky_skills": _slash_sticky(skill_name, session["project_slug"],
-                                       session.get("skill_dirs"), session),
+        "sticky_skills": _sticky_now,
+        "sticky_skill_refs": _slash_sticky_refs(skill_name, _sticky_now, _skill_scope),
+        # 本轮技能策略快照（每轮覆盖）：图内只读它，不再各自判断。
+        "skill_policy": _skill_policy_snapshot(session, effective_agent),
         "pending_tool_calls": [],
         CODE_MODE_TURN_KEY: selected_mode,
         # Only the accepted interactive invoke carries a snapshot. Every new
@@ -993,6 +1114,18 @@ async def _run_resume(ws: WebSocket | None, graph, config: dict, resume_value: d
         )
         await _push_session_event(_ro_sid, "message.end", {}, _ro_tid)
         return TurnOutcome.FAILED
+    # 身份守卫同样覆盖恢复路径（P03-03 重连重放 / 回答待确认问题）：只读的
+    # 会话不得经 resume 续跑；判定与回合入口同一函数。
+    _id_conf = (config or {}).get("configurable") or {}
+    _id_session = shared._SESSIONS.get(_id_conf.get("thread_id", ""))
+    if _id_session is not None:
+        _, _id_err = guard_session_agent(_id_session, _id_conf.get("agent_id"))
+        if _id_err:
+            await _reject_identity(
+                _id_conf.get("thread_id", ""), _id_conf.get("turn_id"),
+                _id_err, _id_session, _id_conf.get("agent_id"),
+            )
+            return TurnOutcome.FAILED
     # Vibe Island notch:用户已回答/批准,立刻清掉「待批准」提醒(后续 tool
     # 事件/Stop 也会清,这里只是清得更早)。开关关闭时 no-op,绝不抛。
     _sid = ((config or {}).get("configurable") or {}).get("thread_id", "")

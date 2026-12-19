@@ -98,6 +98,53 @@ async def reject_compacting_invoke(conn: WsConn, turn_id: str) -> bool:
     return True
 
 
+def _plan_requested_agent(msg: dict) -> str | None:
+    """旧客户端可能随 invoke 携带的目标（显式 agent_id / mention 路由）。"""
+    return msg.get("agent_id") if msg.get("agent_id") is not None else None
+
+
+def identity_error_payload(code: str, msg: dict, session: dict) -> dict:
+    """身份拒绝的 error 帧载荷（invoke 与 steer 共用同一文案与键）。"""
+    from ....agents.identity import UNBOUND_CODE
+
+    requested = msg.get("agent_id") or ""
+    bound = session.get("agent_id") or ""
+    if code == UNBOUND_CODE:
+        message = (
+            "This conversation was created before agents existed and has no agent, so it is "
+            "read-only. Start a new conversation under an agent to continue the work."
+        )
+        key = "stream.session_agent_unbound"
+        params = {"requested": requested}
+    elif code == "SESSION_AGENT_LOCKED":
+        message = (
+            f"This conversation belongs to '{bound}'; its agent can't be switched "
+            f"(requested '{requested}'). Start a new conversation under that agent instead."
+        )
+        key = "stream.session_agent_locked"
+        params = {"bound": bound, "requested": requested}
+    else:
+        message = (
+            f"Agent '{bound or requested}' is unavailable, so this conversation is "
+            "read-only. Restore the agent to continue."
+        )
+        key = "stream.agent_unavailable"
+        params = {"agent": bound or requested}
+    return {"code": code, "message": message, "i18n_key": key, "params": params}
+
+
+async def _reject_turn_agent(
+    ws, session_id: str, turn_id: str, code: str, msg: dict, session: dict
+) -> None:
+    """身份冲突/失效：零写入拒绝——error + message.end 收口，composer 解锁。"""
+    _log.info("invoke_rejected session=%s turn=%s code=%s bound=%s requested=%s",
+              session_id, turn_id, code, session.get("agent_id") or "", msg.get("agent_id") or "")
+    await ws.send_text(_ev("error", {
+        **identity_error_payload(code, msg, session), "frame_session": session_id,
+    }, turn_id))
+    await ws.send_text(_ev("message.end", {}, turn_id))
+
+
 async def handle_invoke(conn: WsConn, msg: dict) -> None:
     ws = conn.ws
     session_id = conn.session_id
@@ -118,6 +165,21 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                 },
             )
         )
+        return
+    # Archived-agent read-only gate (P04-05): the session's role is archived →
+    # history stays readable but no new turn runs, and we never swap in another
+    # agent. Same frame shape as the channel gate above; _run_stream repeats the
+    # check for every in-process caller (schedule / team / inject).
+    _arc = sessions_mod.archived_session_agent(session, msg.get("agent_id"))
+    if _arc:
+        _tid = msg.get("turn_id") or str(uuid.uuid4())
+        await ws.send_text(_ev("error", {
+            "code": "AGENT_ARCHIVED", "agent_id": _arc,
+            "message": sessions_mod.AGENT_ARCHIVED_EN,
+            "message_zh": sessions_mod.AGENT_ARCHIVED_ZH,
+            "i18n_key": "stream.agent_archived_readonly",
+        }, _tid))
+        await ws.send_text(_ev("message.end", {}, _tid))
         return
     try:
         user_text = msg.get("message", "")
@@ -152,14 +214,26 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                 del raw_env
         _imgs = msg.get("images") or []
         _log.info(
-            "invoke session=%s turn=%s agent=%s imgs=%d text=%r",
+            "invoke session=%s turn=%s agent=%s imgs=%d text_len=%d",
             session_id,
             turn_id,
             msg.get("agent_id") or session.get("agent_id"),
             len([i for i in _imgs if isinstance(i, dict) and i.get("data")]),
-            (user_text or "")[:120],
+            len(user_text or ""),
         )
+        # P11-03 D5：日志不记用户正文/附件路径，只记长度——会话存档语义不变。
         # Slash commands + @mentions → TurnPlan (docs §commands).
+        # 个人会话身份锁（agent 技术方案 §4.3/§4.4，P03-03）：冲突目标在任何
+        # 写入、入队、记忆注入和模型调用之前拒绝；绑定角色失效同样只读。
+        # 旧版没有身份的会话在此被拒（只读，见 guard_session_agent）。
+        from ....agents.identity import guard_session_agent
+
+        turn_agent, agent_err = guard_session_agent(
+            session, _plan_requested_agent(msg)
+        )
+        if agent_err:
+            await _reject_turn_agent(ws, session_id, turn_id, agent_err, msg, session)
+            return
         plan = _commands.resolve_turn(msg, session)
         if plan.deliveries:
             # @session 投递短路（at-session-design §5.1）：prompt 属于目标会话，
@@ -330,7 +404,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # 把消息投递给该成员自己的 session。放在 busy check 之前：
         # 投递目标是另一个 session，主会话自身忙不忙与它无关。
         # 非团队会话（found is None）走原路径，行为完全不变。
-        if plan.agent_override:
+        if plan.agent_override or plan.team_instances:
             # ── AgentTeam 投递分支（agent-team-design.md §5.2 步骤 2）──
             # 在**团队主会话**里 @agent 不再是「本轮换 persona」，而是把消息
             # 投递给该成员自己的 session。有回执 = 已投递完（routing 内收
@@ -342,7 +416,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # 协作广场里**不 @ 任何人**的消息不再由主会话自跑 turn，而是经
         # teams.route 决定响应成员。已路由（或空团队提示）= 已收口；非广场
         # 会话返回 False，走下方正常 turn 路径。
-        if not plan.agent_override and user_text.strip():
+        if not plan.agent_override and not plan.team_instances and user_text.strip():
             if await handle_plaza_route(conn, msg, turn_id, user_text):
                 return
 
@@ -405,6 +479,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
         # _run_stream inline, which blocked ALL messages). The
         # loop vars (msg/plan/turn_id/user_text) are rebound by
         # later iterations, so bind them as defaults NOW.
+        _resolved_turn_agent: list = [turn_agent]
         async def _turn_job(
             _msg=msg, _text=user_text, _tid=turn_id, _plan=plan, _tier=turn_service_tier
         ) -> None:
@@ -416,12 +491,10 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
                 await _touch_session_title(
                     session["project_slug"], session_id, session, _text, _tid
                 )
-                turn_agent = (
-                    _plan.agent_override
-                    or _msg.get("agent_id")
-                    or session.get("agent_id")
-                    or _first_agent_id()
-                )
+                # 目标已在 handle_invoke 入口经身份守卫解析：有主体的个人会话
+                # 恒为绑定身份（旧会话只读，进不到这里）；团队/远端/无主体的
+                # 特殊执行上下文沿用原路由，仍可按请求目标更新。
+                turn_agent = _resolved_turn_agent[0]
                 if turn_agent != session.get("agent_id"):
                     session["agent_id"] = turn_agent
                     _session_meta_patch(

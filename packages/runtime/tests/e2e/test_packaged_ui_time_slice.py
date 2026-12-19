@@ -288,9 +288,11 @@ def test_packaged_ui_time_slice_mount(tmp_path):
             page.wait_for_function(f"{_rows_js()} >= 5", timeout=20000)
 
             # 滚动稳定探针：分片进行中把视口置到中段，记录中央消息行。
+            # 注意：顶栏 LinkedSessionsChip 关闭态 <dialog> 内也有同 class 的 0 高滚动容器，
+            # 不能用 querySelector 取第一个——按 clientHeight 取真正的对话记录容器。
             probe = page.evaluate(
                 """() => {
-                    const sc = document.querySelector('.overflow-y-auto.overscroll-contain');
+                    const sc = [...document.querySelectorAll('.overflow-y-auto.overscroll-contain')].sort((a, b) => b.clientHeight - a.clientHeight)[0];
                     const rows = document.querySelectorAll('[data-msg-id]').length;
                     sc.scrollTop = 300;
                     // 同步触发 scroll 事件 → stickRef 立即翻 false：否则
@@ -319,7 +321,7 @@ def test_packaged_ui_time_slice_mount(tmp_path):
             after = page.evaluate(
                 """(id) => {
                     const row = document.querySelector('[data-msg-id="' + CSS.escape(id) + '"]');
-                    const sc = document.querySelector('.overflow-y-auto.overscroll-contain');
+                    const sc = [...document.querySelectorAll('.overflow-y-auto.overscroll-contain')].sort((a, b) => b.clientHeight - a.clientHeight)[0];
                     return {
                         top: row ? row.getBoundingClientRect().top : null,
                         scrollTop: sc.scrollTop,
@@ -444,7 +446,7 @@ def test_packaged_ui_time_slice_mount(tmp_path):
                   page.evaluate("() => window.__rowsTl || []"))
             # 贴底恢复：热切换落定后必须停在底部（stickRef 重置语义不回归）。
             away = page.evaluate(
-                """() => { const sc = document.querySelector('.overflow-y-auto.overscroll-contain');
+                """() => { const sc = [...document.querySelectorAll('.overflow-y-auto.overscroll-contain')].sort((a, b) => b.clientHeight - a.clientHeight)[0];
                     return sc.scrollHeight - sc.scrollTop - sc.clientHeight; }"""
             )
             assert away < 80, f"warm switch must land pinned to bottom, away={away}px"

@@ -188,7 +188,7 @@ async def decompose_task(session: dict, task: str) -> list[dict]:
     )
     data = _extract_json_array(raw)
     if data is None:
-        _log.info("subagent_decompose_invalid session=%s raw=%r", session.get("session_id"), raw[:200])
+        _log.info("subagent_decompose_invalid session=%s raw_len=%d", session.get("session_id"), len(raw))
         raise ValueError(
             t(
                 "Model output could not be parsed as a subtask JSON array; please retry",

@@ -7,6 +7,7 @@ import { X, Check, ArrowDown, Link2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { useRouter } from "next/navigation";
 import { useSteerQueue } from "@/lib/steerQueue";
+import { chatSkillScope } from "@/lib/chatSkillScope";
 import { loadToolLabels } from "@/lib/toolLabels";
 import * as api from "@/lib/runtime";
 import { getLinkedSessions } from "@/lib/api/sessions";
@@ -49,7 +50,8 @@ import { CHAT_COL } from "./columnWidth";
 import { ProposeCard, SubagentTopBar } from "./streamCards";
 import { SessionProgress } from "./SessionProgress";
 import type { SessionWorkTarget } from "./sessionWork";
-import { useChatStreamEngine, HOME_SLOT } from "./useChatStreamEngine";
+import { useChatStreamEngine, HOME_SLOT, draftSlotOf, isDraftSlot } from "./useChatStreamEngine";
+import { resolveDraftAgentId } from "@/lib/draftTarget";
 import { HISTORY_LOADING, type HistoryLoadStatus } from "./engine/history";
 import { useComposerFiles } from "./useComposerFiles";
 import { useRunActions } from "./useRunActions";
@@ -70,6 +72,7 @@ import { BtwDock } from "./stream/BtwDock";
 import { AgentChips } from "./stream/AgentChips";
 import { parsePeerTarget } from "./stream/peerTarget";
 import { HomeView } from "./stream/HomeView";
+import AgentHome from "@/components/settings/agents/AgentHome";
 import { useComposerResize } from "./stream/useComposerResize";
 import { useComposerSend } from "./stream/useComposerSend";
 import { useSuggestions } from "./stream/useSuggestions";
@@ -109,6 +112,8 @@ export function ChatStream({
   onSocketLive,
   onOpenSessionWork,
   homeCover,
+  inputLockedReason,
+  plazaTeam,
 }: {
   session: SessionMeta | null;
   onUsageChange?: (u: SessionUsage) => void;
@@ -118,6 +123,9 @@ export function ChatStream({
   onSocketLive?: (live: boolean) => void;
   onOpenSessionWork?: (target: SessionWorkTarget, trigger: HTMLButtonElement) => void;
   homeCover?: React.ReactNode;
+  /** 外部硬锁 Composer（团队空间停止 / 暂停）：见 stream/Composer 的 inputLockedReason。 */
+  inputLockedReason?: string;
+  plazaTeam?: import("@/lib/types").Team;
 }) {
   const g = useGinno();
   const router = useRouter();
@@ -216,6 +224,19 @@ export function ChatStream({
   const [fileAttachments, setFileAttachments] = useState<FileAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [target, setTarget] = useState<string | null>(null);
+  // 技能清单随「当前对话作用域」刷新（P05）：会话 / @角色 / 项目变化即重新拉取，
+  // 斜杠菜单与搜索只见该角色在该会话里可用的技能；新建草稿按 @的角色解析。
+  // 刷新键用作用域键而非对象，避免每次渲染重复请求。
+  const skillScope = useMemo(
+    () => chatSkillScope(session, target),
+    // 只跟身份键走：session 对象每次 patch 都是新引用，按引用依赖会每条消息重拉清单。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session?.id, session?.agent_id, session?.project_slug, target],
+  );
+  useEffect(() => {
+    void g.reloadSkills(skillScope);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skillScope]);
   const [permission, setPermission] = useState<PermissionPrompt | null>(null);
   const [propose, setPropose] = useState<VersionPropose | null>(null);
   // Last `turn.state` probe answer: the server says a turn runs/parks for
@@ -316,7 +337,7 @@ export function ChatStream({
     mapHistory, loadHistory, retryInitialHistory, hasOlderHistory, historyRevision,
   } = useChatStreamEngine({
     g, steerQ, session, onUsageChange, onContextChange, propose,
-    input, attachments, fileAttachments,
+    input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
     setFileAttachments, setComposerHint, setProposeResult, setModBands, setModAsks,
@@ -360,6 +381,25 @@ export function ChatStream({
     targetAgent, homeEffective, homeModelSource, modelChipLabel,
     thinkingEffort, pickModelAndThinking,
   } = modelPick;
+
+  // 首页草稿的待挂载目录按人隔离（P03-05：从另一人名下新建不带原目录，返回
+  // 后原目录仍在）：切槽时存回旧槽、从新槽恢复。与 useChatStreamEngine 的
+  // 文本/附件草稿槽同一键。
+  const draftSlot = session?.id ?? draftSlotOf(g.draftAgentId);
+  const prevMountSlotRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevMountSlotRef.current;
+    if (prev && prev !== draftSlot) {
+      const d = (draftCacheRef.current[prev] ??= { input: "", attachments: [] });
+      d.mounts = pendingMounts;
+    }
+    prevMountSlotRef.current = draftSlot;
+    if (isDraftSlot(draftSlot)) {
+      setPendingMounts(draftCacheRef.current[draftSlot]?.mounts ?? { ids: [], primary: null });
+    }
+    // pendingMounts 故意不进依赖：只在槽切换时搬运，用户改目录不触发写回。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftSlot]);
 
   // V2 P2-3 首启引导（仅首页、且还没有任何会话）。
   const {
@@ -413,7 +453,7 @@ export function ChatStream({
   const steerItems = session ? steerQ.itemsFor(session.id) : [];
 
   // Composer 发送管线（输入历史 / parked 分派 / steering 排队 / 首页懒建）。
-  const { send, historyFor, inputHistoryRef } = useComposerSend({
+  const { send, historyFor, inputHistoryRef, creating: homeCreating } = useComposerSend({
     g, session, delegatedQuotes: delegated?.quotes, clearDelegatedQuotes: delegated?.clearQuotes, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
@@ -424,7 +464,7 @@ export function ChatStream({
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
     uploadOneDoc, attachOne, waitForSocketOpen,
-    compactionRef,
+    compactionRef, draftCacheRef,
   });
 
   // Session goal (goal-design.md) — drives the stop=pause button and the
@@ -810,8 +850,15 @@ export function ChatStream({
     const others = g.projectArtifacts.filter(
       (a) => !ownIds.has(a.id) && (!a.session_id || a.session_id !== session?.id),
     );
-    const team = session?.type === "team" ? g.teams.find((t) => t.main_session_id === session.id) : undefined;
-    const teamMembers = team?.member_rows;
+    // v1.3 话题：话题公共流主会话（type=team）也属于该团队——按 main 或 topics 命中。
+    const team = session?.type === "team"
+      ? plazaTeam ?? g.teams.find(
+          (t) =>
+            t.main_session_id === session.id ||
+            (t.topics ?? []).some((tp) => tp.main_session_id === session.id),
+        )
+      : undefined;
+    const teamMembers = session?.type === "team" ? team?.member_rows ?? [] : undefined;
     // @ 产物可见范围（独立空间）：团队主会话只见本团队产物——主会话 + 全部
     // 成员会话（含多会话）；无 session 归属的项目级产物保留。其他会话不变。
     const teamSessionIds = new Set<string>([
@@ -908,7 +955,8 @@ export function ChatStream({
     && !session.channel && !session.parent_session_id && !session.workflow_id && !isRemoteSession(session) && !isSyncReadonly(session);
   const composerBoxEl = (
     <Composer
-            compacting={compacting}
+      inputLockedReason={inputLockedReason}
+      compacting={compacting}
       g={g}
       session={session}
       isHome={isHome}
@@ -944,6 +992,7 @@ export function ChatStream({
       mentionsRef={mentionsRef}
       historyFor={historyFor}
       inputHistoryRef={inputHistoryRef}
+      homeCreating={homeCreating}
       send={send}
       stopTurn={stopTurn}
       sendBtw={(text) => { if (session) sendBtw(session.id, text); }}
@@ -954,30 +1003,30 @@ export function ChatStream({
     />
   );
 
-  // C+ 方案①/④：chip「推荐」标签由草稿关键词派生（render 期，同 sel 模式）；
-  // 切换预告条在 target 指向另一个 agent 时出现——发送后 target 自动清零，
-  // 无需额外清理。agentChipsEl 抽成变量：composerBoxEl 是单实例双 key 槽，
-  // chip 行不能挪进去（会把 session-only 按钮拖进 home），两槽各渲染一份。
-  const switchTarget =
-    target && session && !isChannel && !parsePeerTarget(target) && target !== session.agent_id
-      ? agentById(target)
-      : null;
+  // 个人会话身份固定（agent 方案 P03-01）：会话内没有角色选择器——输入区只
+  // 读展示绑定身份；@名称 只是文本。chips 只在首页出现，用于选择**新会话**的
+  // 目标人（显式选择 > 入口指定 > 用户默认）。团队广场仍走成员投递。
+  // 首页：显式暂选（含 peer:<slug>）优先，否则显示草稿目标人（入口/默认）的选中态。
+  const chipsTarget = session
+    ? session.agent_id ?? null
+    : (target ?? resolveDraftAgentId({ target, draftAgentId: g.draftAgentId, agents: g.agents }));
 
   const agentChipsEl = (
     <AgentChips
       g={g}
       session={session}
-      target={isChannel ? null : target}
+      target={isChannel ? null : chipsTarget}
       input={input}
       onSelect={(id) => {
-        // 渠道会话没有「发送」可承载切换：chip 点击立即换绑（PATCH 落库，
-        // 渠道下一条消息 run_channel_turn 现读 session.agent_id 即生效）。
-        // 点当前 agent（onSelect(null)）是取消暂选，不是解绑——忽略。
-        if (isChannel && session) {
-          if (id) g.setSessionAgent(session.id, id);
+        if (!session) {
+          // 首页：本次显式选择成为草稿目标（发送时 target > 入口指定 > 默认）。不改
+          // draftAgentId / 草稿槽：chip 只换「这条草稿发给谁」，已输入的文本、附件、
+          // 挂载仍是同一份（P01-01：手选身份随草稿在 ⌘N / 会话往返后保留）。按人
+          // 隔离的草稿槽只由「从某人名下进入」（侧栏组名 / 首页「开始对话」）切换。
+          setTarget(id);
           return;
         }
-        setTarget(id);
+        // 会话内（含渠道会话）不提供换人：旧实现这里 PATCH 换绑，现已锁定。
       }}
       onDeliver={(agentId) => {
         // P1-20：广场 chip = 插入 @mention 投递，不换 persona。
@@ -1022,7 +1071,7 @@ export function ChatStream({
   );
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-chat-session={session?.id}>
       {isHome ? (
         <HomeView
           cover={homeCover}
@@ -1041,6 +1090,26 @@ export function ChatStream({
             requestAnimationFrame(() => textareaRef.current?.focus());
           }}
           onOpenGoal={onOpenGoal}
+          agentHome={
+            g.agentHomeId && g.agents.some((a) => a.id === g.agentHomeId) ? (
+              <AgentHome
+                agentId={g.agentHomeId}
+                onNew={() => {
+                  // 开始对话 = 回到该人的草稿 composer（不换人、不建会话）
+                  g.setDraftAgentId(g.agentHomeId);
+                  g.closeAgentHome();
+                  requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+                }}
+                onQuickTask={(text) => {
+                  // 快捷任务 = 预填可编辑草稿；仍是用户点发送才创建会话（P02）
+                  g.setDraftAgentId(g.agentHomeId);
+                  g.closeAgentHome();
+                  setInput(text);
+                  requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+                }}
+              />
+            ) : null
+          }
         />
       ) : (
         <>
@@ -1052,7 +1121,7 @@ export function ChatStream({
           / workflow. Kept out of the subagent and delegation (read-only) views
           ——渠道会话同属只读家族。 */}
       {session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
-        <div className={`${CHAT_COL} mb-1 flex flex-wrap justify-end`}>
+        <div className={`${CHAT_COL} mb-1 flex shrink-0 flex-wrap justify-end`}>
           {localRoot && <ComputerAccessLink sid={session.id} />}
           {localRoot && <BrowserAccessLink sid={session.id} />}
           <DistillMenu busy={distillBusy} onPick={pickDistill} />
@@ -1080,7 +1149,7 @@ export function ChatStream({
           </button>
         </div>
       )}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className={`relative flex flex-1 flex-col ${plazaTeam ? "min-h-32" : "min-h-0"}`}>
       <FindBar state={sessionFind} />
       <div
         ref={scrollRef}
@@ -1309,27 +1378,6 @@ export function ChatStream({
               onAction={(s) => void runSuggestionAction(s)}
               onDismiss={dismissSuggestion}
             />
-          )}
-          {switchTarget && (
-            <div className="mb-2 flex items-center gap-2 rounded-lg border border-line2 bg-card px-3 py-2 text-xs">
-              <span
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ background: agentHex(switchTarget.color) }}
-              />
-              <span className="flex-1 text-muted">
-                {tc("agentChips.switchPrefix")}{" "}
-                <span className="font-medium" style={{ color: agentHex(switchTarget.color) }}>
-                  {switchTarget.name}
-                </span>{" "}
-                {tc("agentChips.switchSuffix")}
-              </span>
-              <button
-                onClick={() => setTarget(null)}
-                className="shrink-0 rounded-md border border-line2 px-2 py-0.5 text-[11px] text-muted transition-colors hover:text-txt"
-              >
-                {tc("agentChips.undo")}
-              </button>
-            </div>
           )}
           {session.type !== "delegation" && (
             <div className="mb-2 flex flex-wrap gap-2 empty:hidden">{agentChipsEl}</div>
