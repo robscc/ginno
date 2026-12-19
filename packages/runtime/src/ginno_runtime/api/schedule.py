@@ -7,6 +7,7 @@
 - GET  /api/schedule/runs             — 执行记录分页 + 过滤（同 run_id 去重）
 - POST /api/schedule/runs/seen        — 标记已读（单条 / 一键全部，schedule-unseen）
 - POST /api/schedule/runs/{id}/fork   — 影子会话 fork 为普通会话（schedule-followup-design）
+- DELETE /api/schedule/runs/{id}     — 删执行记录并连带删影子会话（running 中 → 409）
 - GET  /api/schedule/timeline         — 当天 runs + 剩余计划点
 - WS   /api/ws/schedule               — run_started/run_finished/task_updated/missed/runs_seen
 """
@@ -257,6 +258,35 @@ def get_schedule_run(run_id: str) -> dict:
     if not run:
         raise HTTPException(status_code=404, detail="run not found")
     return run
+
+
+@router.delete("/api/schedule/runs/{run_id}")
+async def delete_schedule_run(run_id: str) -> dict:
+    """删除一条执行记录，并连带删除它的影子会话（不可撤销，前端二次确认）。
+
+    - 不存在 → 404；running / caught_up → 409（终态行在执行结束后才追加，
+      现在删了也会回来）。
+    - 先删记录再删会话：记录是「 这次执行存在过」的唯一凭据，会话删除失败时
+      记录已不在、至少不会留下一条「打开 → 404」的死链。
+    - 由它 fork 出来的普通会话不受影响（forked_session_id 只是指针）。
+    返回最新未读摘要并发 ``runs_seen``，侧栏红点 / 页签角标即时刷新。
+    """
+    run = store.get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="run not found")
+    if run.get("status") in ("running", "caught_up"):
+        raise HTTPException(status_code=409, detail="run is still running")
+    from .sessions.delegations import delete_session  # 懒导入避免 api 包环
+
+    store.delete_run(run_id)
+    session_deleted = False
+    sid = run.get("session_id")
+    if sid:
+        await delete_session(str(sid), force=True)
+        session_deleted = True
+    summary = store.unseen_summary()
+    scheduler.schedule_events().emit("runs_seen", {"unseen": summary, "all": False})
+    return {"ok": True, "session_deleted": session_deleted, "unseen": summary}
 
 
 @router.post("/api/schedule/runs/{run_id}/fork")

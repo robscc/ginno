@@ -98,6 +98,15 @@ export async function listScheduleRuns(
   return json(`${BASE}/schedule/runs${s ? `?${s}` : ""}`);
 }
 
+/** 删除一条执行记录并连带删除它的影子会话（不可撤销，调用方二次确认）。
+ *  严格版：404 / 409（running 中）/ 5xx 都抛 Error(detail)，行保留可对账。
+ *  返回 `session_deleted`（是否真的删了影子会话）与最新未读摘要。 */
+export async function deleteScheduleRun(
+  runId: string,
+): Promise<{ ok?: boolean; session_deleted?: boolean; unseen?: unknown }> {
+  return jsonStrict(`${BASE}/schedule/runs/${encodeURIComponent(runId)}`, { method: "DELETE" });
+}
+
 export async function getScheduleRun(runId: string, signal?: AbortSignal): Promise<import("../types").ScheduleRun> {
   return jsonStrict(`${BASE}/schedule/runs/${encodeURIComponent(runId)}`, { signal });
 }
