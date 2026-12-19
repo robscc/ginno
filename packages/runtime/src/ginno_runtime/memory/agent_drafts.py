@@ -187,30 +187,3 @@ async def distill_text(samples: list[dict]) -> str:
     if not out or out.startswith("NOTHING") or len(out) > 4000:
         return ""
     return out
-
-
-async def auto_save_private(agent_id: str) -> bool:
-    """Explicit ``capture: auto-save`` path: distil the freshly built pending
-    draft with the summarizer model and write it to the agent's private store.
-    Returns True only when an entry was written; otherwise the draft stays
-    pending. Never raises."""
-    pending = list_agent_drafts(agent_id, status=PENDING)
-    if not pending:
-        return False
-    meta = pending[0]
-    ids = set(meta.get("sample_ids") or [])
-    samples = [e for e in read_pool(agent_id) if str(e.get("id") or f"{e.get('timestamp')}:{e.get('session_id')}") in ids]
-    try:
-        text = await distill_text(samples)
-    except Exception:  # noqa: BLE001 — 自动路径绝不抛；留在待审区
-        return False
-    if not text:
-        return False
-    result = accept_agent_draft(agent_id, str(meta["id"]), content=text)
-    if result.get("ok"):
-        store = agent_store(agent_id)
-        saved = _load(store, str(meta["id"]))  # accept 已改写状态；在其结果上打标，不回写旧副本
-        if saved:
-            saved["auto_saved"] = True
-            _save(store, saved)
-    return bool(result.get("ok"))

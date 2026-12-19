@@ -10,6 +10,10 @@
 被动采集（回合结束）一律走这里且默认先审。工具 ``memory_save`` 的去向看
 ``scope.direct_save``：个人 ``write_target=agent`` → 直接进本人私有记忆；
 否则同样走这里成为候选（个人 → 私有池；团队实例 → 候选文件）。
+
+全自动（``capture=auto-save`` × ``write_target=agent`` × 本人个人原生会话）：每个采集成功的
+回合经 ``queue_auto_turn`` 交给 ``p1_auto`` 的后台短延迟合批循环提炼，不等私有池阈值。
+这里只做 O(1) 入队，绝不调模型、绝不阻塞回合。
 """
 
 from __future__ import annotations
@@ -62,13 +66,25 @@ def capture_turn(scope: MemoryScope, session_id: str, text: str, *, cited: bool 
     from ..knowledge.config import load_knowledge_config
 
     try:
-        global_capture = bool(load_knowledge_config().capture)
+        cfg = load_knowledge_config()
+        global_capture, auto_summarize = bool(cfg.capture), bool(cfg.auto_summarize)
     except Exception:  # noqa: BLE001 — 配置读不出 = 无法证明被允许，不写证据
-        global_capture = False
+        global_capture, auto_summarize = False, False
     if user_message_id and (not global_capture or not scope.passive_capture):
         return False
-    proof = {"policy": str(scope.policy.get("capture") or ""), "global": global_capture,
-             "mode": scope.mode, "at": time.time()}
+    if user_message_id and scope.auto_save:
+        # 全自动个人回合：池样本会无人审核地进入提炼。用户明确说「别记这个」、疑似凭证 / 个人敏感信息、
+        # 对助手下指令的注入文本，在这里就不落池、不写证据、不入队（与 p1_core.allow_automatic_input 同一规则；
+        # 先审策略不经这里——那些回合只产待审提案，由用户自己决定）。
+        from .p1_core import allow_automatic_input
+
+        if not allow_automatic_input(user_text or "", text):
+            _log.info("auto_turn_capture_rejected session=%s", session_id)
+            return False
+    # 采集证明：这一刻「就是全自动」才成立——策略 capture=auto-save × write_target=agent、全局采集开着、
+    # 全局自动提炼开着、会话是原生模式。缺任一字段的旧样本不算证明（自动路径只认四项齐全）。
+    proof = {"policy": str(scope.policy.get("capture") or ""), "write_target": str(scope.policy.get("write_target") or ""),
+             "global": global_capture, "auto_summarize": auto_summarize, "mode": scope.mode, "at": time.time()}
     written = append_to_pool(
         session_id, scope.agent_id, text, cited=cited, tags=tags, target="agent",
         user_message_id=user_message_id if user_message_id else None,
@@ -77,10 +93,39 @@ def capture_turn(scope: MemoryScope, session_id: str, text: str, *, cited: bool 
     )
     if written and user_message_id:
         try:
-            note_capture_evidence(scope.agent_id, session_id, user_message_id)
+            note_capture_evidence(scope.agent_id, session_id, user_message_id,
+                                  auto=bool(scope.auto_save) and auto_summarize and global_capture)
         except Exception:  # noqa: BLE001 — 证据只是加速器，写失败不影响已落盘的样本
             _log.debug("capture_evidence_write_failed", exc_info=True)
     return written
+
+
+# ------------------------------------------------------- fully automatic ----
+
+def queue_auto_turn(scope: MemoryScope, session_id: str, user_message_id: str | None) -> bool:
+    """把一个**采集成功**的全自动回合交给后台合批循环（短延迟后提炼，单回合也提炼）。
+
+    只收 ``scope.auto_save``（capture=auto-save × write_target=agent × 本人个人原生会话）且带
+    用户行 id 的回合；稳定 ID = 用户行 id（同一回合重复入队幂等）。O(1) 入队后立即返回，
+    模型调用在独立后台线程里跑：不阻塞聊天，也不占用 scheduler 的 tick。"""
+    if not user_message_id or not scope.auto_save or scope.session_id != session_id:
+        return False
+    if not scope.passive_capture:
+        return False
+    try:
+        from ..knowledge.config import load_knowledge_config
+
+        if not load_knowledge_config().auto_summarize:
+            return False   # 全局自动提炼关着：没有后台提炼，自动保存无从发生（面板显示被降级为先审）
+    except Exception:  # noqa: BLE001 — 配置读不出 = 无法证明被允许，不入队
+        return False
+    try:
+        from . import p1_auto
+
+        return p1_auto.queue_auto_turn(scope.agent_id, session_id, str(user_message_id))
+    except Exception:  # noqa: BLE001 — 自动路径绝不打断回合
+        _log.debug("auto_turn_queue_failed", exc_info=True)
+        return False
 
 
 def _plain_user_text(value: object) -> str | None:
@@ -96,10 +141,15 @@ def _plain_user_text(value: object) -> str | None:
     return str(value) or None
 
 
-def note_capture_evidence(agent_id: str | None, session_id: str, user_message_id: str) -> dict:
+def note_capture_evidence(agent_id: str | None, session_id: str, user_message_id: str,
+                         *, auto: bool = False) -> dict:
     """Record "passive capture was **allowed** when this user message was answered".
 
-    Store only exact IDs within the bounded history window.
+    Store only exact IDs within the bounded history window. ``auto=True`` 另把这条用户行 id 记进
+    ``auto_ids``：采集那一刻就是全自动（capture=auto-save × write_target=agent × 全局采集 × 全局自动提炼）。
+    调用方只在四项齐全时传 ``auto=True``（与池样本 ``capture_proof`` 同条件）。只有
+    ``auto_ids`` 里的回合才允许被**自动写入**；先审期间采集的回合不因后来切到全自动而被倒灌，
+    升级前没有 ``auto_ids`` 的证据行同样不触发自动写入。
     """
     from .p1_contract import MAX_HISTORY_TURNS_PER_SESSION
 
@@ -121,7 +171,12 @@ def note_capture_evidence(agent_id: str | None, session_id: str, user_message_id
         if user_message_id not in ids:
             ids.append(user_message_id)
         ids = ids[-MAX_HISTORY_TURNS_PER_SESSION:]
+        auto_ids = _auto_ids(row)
+        if auto and user_message_id not in auto_ids:
+            auto_ids.append(user_message_id)
+        auto_ids = [uid for uid in auto_ids if uid in ids][-MAX_HISTORY_TURNS_PER_SESSION:]
         data[session_id] = {"user_message_id": user_message_id, "user_message_ids": ids,
+                            "auto_ids": auto_ids,
                             "count": len(ids), "at": time.time()}
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
@@ -148,6 +203,12 @@ def _proven_ids(evidence: dict) -> list[str]:
     return [uid for uid in ids if isinstance(uid, str) and uid] if isinstance(ids, list) else []
 
 
+def _auto_ids(evidence: dict) -> list[str]:
+    """采集时就是全自动的用户行 id（证据行的 ``auto_ids``；旧行没有 → 空）。"""
+    ids = evidence.get("auto_ids")
+    return [uid for uid in ids if isinstance(uid, str) and uid] if isinstance(ids, list) else []
+
+
 def proven_turns(evidence: dict, turns: list[dict]) -> list[dict]:
     # A later opt-in never authorizes earlier turns or gaps in collection.
     allowed = set(_proven_ids(evidence))
@@ -168,6 +229,8 @@ def maybe_auto_distill_private(scope: MemoryScope, cfg, *, threshold: int | None
     from .agent_drafts import MIN_DRAFT_SAMPLES, build_agent_draft, list_agent_drafts
     from .pool import read_pool
 
+    if scope.auto_save:
+        return False   # 全自动的池样本只由回合循环（p1_auto.queue_auto_turn）消费：不再有第二条自动应用路径
     limit = max(int(threshold or getattr(cfg, "pool_flush_threshold", 0) or 30), MIN_DRAFT_SAMPLES)
     if len(read_pool(scope.agent_id)) < limit:
         return False

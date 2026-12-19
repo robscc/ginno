@@ -537,7 +537,9 @@
         "agent_not_found": "智能体不存在",
         "network": "无法连接运行时，请稍后再试",
         "other": "记住失败，请稍后再试"
-      }
+      },
+      "autoSaved": "已自动保存 {count} 条记忆",
+      "autoSavedPending": "已自动保存 {count} 条记忆，{pending} 条待审"
     },
     "handoff": {
       "takesOver": "{name} 接手"

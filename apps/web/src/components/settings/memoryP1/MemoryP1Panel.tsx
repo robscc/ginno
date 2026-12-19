@@ -10,17 +10,22 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  getP1Config, listChanges, listHistorySessionsPage, listProposals, getFactStatus, reviewProposal, saveP1Config,
+  getP1Config, listChanges, listHistorySessionsPage, listProposals, getFactStatus, reviewProposal, saveP1Config, undoAutoSaved,
   type ChangeRecord, type FactStatus, type HistorySession, type MemoryP1Config, type Proposal,
 } from "@/lib/api/memoryP1";
-import { createRequestGuard, errorText, eventConcernsAgent, isCode, langOf, type Lang } from "@/lib/memoryP1Panel";
+import { saveMemoryPolicyFields } from "@/lib/api/agentMemory";
+import { patchSession } from "@/lib/api/sessions";
+import {
+  autoMemoryFields, createRequestGuard, errorText, eventConcernsAgent, isCode, langOf, newUndoRequestId, type Lang,
+} from "@/lib/memoryP1Panel";
+import { AutoMemoryCard } from "./AutoMemoryCard";
 import { useLocale } from "next-intl";
 import { ChangesCard } from "./ChangesCard";
 import { ConfigCard } from "./ConfigCard";
 import { HistoryCard } from "./HistoryCard";
 import { ProposalsCard, type ReviewCall } from "./ProposalsCard";
 import { StatusCard, btn, card, label } from "./StatusCard";
-import { p1t } from "./strings";
+import { fmt, p1t } from "./strings";
 
 export interface MemoryP1PanelProps {
   agentId: string;
@@ -28,13 +33,15 @@ export interface MemoryP1PanelProps {
   /** P1 侧写盘成功（审核接受 / 取代 / 合并、归档 / 恢复）后通知父面板重拉条目列表：
    *  取代 / 归档会改既有条目的 state，父列表不刷新就会继续显示「生效中」。 */
   onWritten?: () => void;
+  /** 全自动开关保存成功后通知父面板重拉「记忆边界」里的策略下拉（两处显示同一份服务端策略） */
+  onPolicyChanged?: () => void;
 }
 
 type Section = "status" | "proposals" | "changes" | "config" | "history";
 type Load = Record<Section, "loading" | "ready" | "failed">;
 const INIT_LOAD: Load = { status: "loading", proposals: "loading", changes: "loading", config: "loading", history: "loading" };
 
-export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: MemoryP1PanelProps) {
+export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten, onPolicyChanged }: MemoryP1PanelProps) {
   const lang: Lang = langOf(useLocale());
   const t = p1t(lang);
   const guard = useRef(createRequestGuard());
@@ -52,6 +59,8 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: Me
   const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  /** Hindsight → 原生：切换成功并刷新历史后，对应行显示回执 */
+  const [switchedNative, setSwitchedNative] = useState<ReadonlySet<string>>(() => new Set());
   const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string } | null>(null);
   const [stale, setStale] = useState<{ proposalId: string; currentRevision: number } | null>(null);
   const [configConflict, setConfigConflict] = useState(false);
@@ -92,7 +101,7 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: Me
     const token = currentGuard.begin();
     setLoad(INIT_LOAD);
     setStatus(null); setProposals([]); setChanges([]); setConfig(null); setSessions([]); setHasMoreHistory(false); setSelected(new Set()); setNotice(null); setStale(null);
-    setConfigConflict(false); setConfigSaved(false); setUnavailable(false);
+    setConfigConflict(false); setConfigSaved(false); setUnavailable(false); setSwitchedNative(new Set());
     void loadSection(["status", "proposals", "changes", "config", "history"], token);
     return () => { currentGuard.begin(); };
   }, [agentId, loadSection]);
@@ -148,6 +157,41 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: Me
         setNotice({ kind: "alert", text: errorText(err, lang) });
       }
     } finally { end(); }
+  };
+
+  /** 全自动开关：一次 PUT 两字段（capture / write_target），服务端按现有策略合并其余键；成功后重拉状态。 */
+  const toggleAuto = async (on: boolean) => {
+    begin();
+    try {
+      await saveMemoryPolicyFields(agentId, autoMemoryFields(on));
+      onPolicyChanged?.();
+      setNotice({ kind: "status", text: on ? t.autoOn : t.autoHintOff });
+      await afterWrite();
+    } catch (err) {
+      setNotice({ kind: "alert", text: `${t.autoSwitchFailed}：${errorText(err, lang)}` });
+    } finally { end(); }
+  };
+
+  /** 撤销一次自动保存 / 自动纠正：没被动过的条目删除 / 还原旧正文；改动过的服务端 409，如实提示不覆盖。 */
+  const undoAutoSave = async (change: ChangeRecord) => {
+    begin();
+    try {
+      const r = await undoAutoSaved(agentId, change.id, newUndoRequestId());
+      const count = r.removed.length + r.restored.length;
+      const restored = r.restored.length ? ` ${t.undoRestored}` : "";
+      setNotice({ kind: "status", text: `${fmt(t.undoDone, { removed: count })}${restored}` });
+      await afterWrite();
+    } catch (err) {
+      setNotice({ kind: "alert", text: errorText(err, lang) });
+    } finally { end(); }
+  };
+
+  /** Hindsight 会话 → 原生：只 PATCH 这个会话的 memory_mode；项目 Hindsight 设置不动、不导入、不双写。 */
+  const switchNative = async (sessionId: string) => {
+    const r = await patchSession(sessionId, { memory_mode: "native" });
+    if (!r.ok) throw new Error(r.error || r.code || "patch failed");
+    const token = guard.current.begin();
+    void loadSection(["history", "status"], token);
   };
 
   const saveConfig = async (patch: Partial<MemoryP1Config>, version: number) => {
@@ -223,14 +267,23 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: Me
     <section aria-label={t.panelTitle} data-testid="mem-p1-panel" data-agent-id={agentId} data-busy={busy} className="mt-4 space-y-4">
       <h2 className="text-base font-semibold text-txt">{t.panelTitle}</h2>
       {notice && <p role={notice.kind} data-testid="mem-p1-notice" className={notice.kind === "alert" ? "text-xs text-danger" : "text-xs text-txt"}>{notice.text}</p>}
-      {sectionState("status", t.statusFailed, status && <StatusCard status={status} lang={lang} now={Date.now() / 1000} />)}
+      {sectionState("status", t.statusFailed, status && (
+        <>
+          <AutoMemoryCard status={status} lang={lang} busy={busy} onToggle={(on) => void toggleAuto(on)} />
+          <StatusCard status={status} lang={lang} now={Date.now() / 1000} />
+        </>
+      ))}
       {sectionState("proposals", t.proposalsFailed,
         <ProposalsCard proposals={proposals} lang={lang} busy={busy} stale={stale} onReview={(c) => void review(c)} />)}
-      {sectionState("changes", t.changesFailed, <ChangesCard changes={changes} hasMore={hasMore} lang={lang} busy={busy} onLoadMore={() => void loadMore()} />)}
+      {sectionState("changes", t.changesFailed,
+        <ChangesCard agentId={agentId} changes={changes} hasMore={hasMore} lang={lang} busy={busy} onLoadMore={() => void loadMore()}
+          onUndo={(c) => void undoAutoSave(c)} onError={(e) => setNotice({ kind: "alert", text: errorText(e, lang) })} />)}
       {sectionState("history", t.historyFailed,
         <HistoryCard agentId={agentId} sessions={sessions} selected={selected} cap={cap} lang={lang} busy={busy}
           onSelectionChange={setSelected} onDistilled={() => { void afterWrite(); }}
-          hasMore={hasMoreHistory} loadingMore={loadingMoreHistory} onLoadMore={() => void loadMoreHistory()} />)}
+          hasMore={hasMoreHistory} loadingMore={loadingMoreHistory} onLoadMore={() => void loadMoreHistory()}
+          onSwitchNative={switchNative} switched={switchedNative}
+          onSwitched={(sid) => setSwitchedNative((prev) => new Set([...prev, sid]))} />)}
       {sectionState("config", t.configFailed, config && (
         <div className="relative">
           <ConfigCard config={config} lang={lang} busy={busy} conflict={configConflict} onSave={(p, v) => void saveConfig(p, v)} />

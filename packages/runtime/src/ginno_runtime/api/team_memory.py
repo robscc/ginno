@@ -20,7 +20,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from ..memory import team_candidates
-from ..memory.scope import grant_ids
+from ..memory.scope import grant_ids, grant_map
 from ..memory.store import agent_store
 from ..teams import store as team_store
 
@@ -39,10 +39,14 @@ def _bad(code: str, message: str, status: int = 400, **extra) -> HTTPException:
 
 
 def _grant_view(team_id: str, label: str, owner_agent_id: str, record: dict | None) -> dict:
-    ids = grant_ids(record)
-    live = {e.id for e in agent_store(owner_agent_id).entries()} if owner_agent_id else set()
-    return {"scope": label, "agent_id": owner_agent_id, "entries": [i for i in ids if i in live],
-            "stale_entries": [i for i in ids if i not in live]}
+    grants = grant_map(record)
+    live = {e.id: e.revision for e in agent_store(owner_agent_id).entries()} if owner_agent_id else {}
+    # entries = 此刻真正生效的授权（条目现存 **且** 版本与授权时一致）；其余进 stale_entries：
+    # 已删除，或条目更新过、旧授权按版本失效（需重新授权）。核验列表反映实际授权情况。
+    effective = [i for i in grants if i in live and live[i] == grants[i]]
+    return {"scope": label, "agent_id": owner_agent_id, "entries": effective,
+            "stale_entries": [i for i in grants if i not in effective],
+            "grant_revisions": {i: grants[i] for i in grants if i in live}}
 
 
 @router.get("/api/teams/{team_id}/memory-candidates")
@@ -75,11 +79,13 @@ def review_memory_candidates(team_id: str, data: dict) -> dict:
 def _set_grant(record: dict | None, entries: list, owner_agent_id: str) -> dict:
     if record is None:
         raise _bad("member_not_found", "member instance not found", 404)
-    live = {e.id for e in agent_store(owner_agent_id).entries()}
-    unknown = sorted(set(entries) - live)
+    live = {e.id: e.revision for e in agent_store(owner_agent_id).entries()}
+    unknown = sorted(set(entries) - set(live))
     if unknown:
         raise _bad("unknown_entries", "entries must be live memory ids of this member's agent", 422, ids=unknown)
-    return {"private_memory": {"entries": list(dict.fromkeys(entries))}}
+    # 授权绑定**内容版本**：记下授权时条目的 revision。条目之后被个人纠正（id 不变、
+    # 内容换掉）旧授权即失效——读取时逐条校验 revision，须重新授权才放行新内容。
+    return {"private_memory": {"entries": [{"id": i, "revision": live[i]} for i in dict.fromkeys(entries)]}}
 
 
 @router.put("/api/teams/{team_id}/members/{instance_id}/private-memory")

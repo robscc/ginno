@@ -41,28 +41,42 @@ from .memory import ensure_agent_memory
 
 MEMORY_CAPTURE_VALUES = ("auto", "review", "auto-save", "off")
 MEMORY_WRITE_TARGETS = ("agent", "review")
+# 全自动记忆（2026-12-19）：新建智能体与新装默认 capture=auto-save × write_target=agent——
+# 复用既有双开关，不新增策略字段。生效仍受全局采集开关、个人会话、身份核验约束。
 DEFAULT_MEMORY_POLICY: dict[str, Any] = {
     "read_private": True,
     "read_global": True,
-    "capture": "auto",
-    # 默认先审：显式保存与被动采集都只成为候选，经提炼待审由用户接受。
-    "write_target": "review",
+    "capture": "auto-save",
+    # 可靠新事实与「唯一对象 + 本人原句」的纠正提炼后直接存入本人私有记忆（memory/p1_core.automate_turns），
+    # 其余进待审；每次自动落库可撤销。
+    "write_target": "agent",
     "team_private": False,
     "hindsight_write": False,
 }
+# 旧默认（先审）。只用于「老配置」：文件里没有 memory_policy（或只写了部分键）的智能体
+# 按它补齐——老用户已明确选择的关闭 / 仅显式 / 先审原样保留，不随新默认悄悄迁移。
+LEGACY_MEMORY_POLICY: dict[str, Any] = {
+    **DEFAULT_MEMORY_POLICY,
+    "capture": "auto",
+    "write_target": "review",
+}
 
 
-def validate_memory_policy(value: Any, *, strict: bool = True) -> dict[str, Any]:
+def validate_memory_policy(
+    value: Any, *, strict: bool = True, defaults: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Normalize ``memory_policy``; unknown keys rejected, bad values → ValueError (strict)
-    or default (lenient read)."""
+    or default (lenient read). ``defaults`` 决定缺省键 / 坏值回落到哪一套：新建用
+    ``DEFAULT_MEMORY_POLICY``（全自动），读老文件 / 局部更新用调用方传入的既有策略。"""
+    base = DEFAULT_MEMORY_POLICY if defaults is None else {**LEGACY_MEMORY_POLICY, **defaults}
     if value is None or value == {}:
-        return dict(DEFAULT_MEMORY_POLICY)
+        return dict(base)
     if not isinstance(value, dict):
         if strict:
             raise ValueError("memory_policy must be an object")
-        return dict(DEFAULT_MEMORY_POLICY)
+        return dict(base)
     out: dict[str, Any] = {}
-    for key, default in DEFAULT_MEMORY_POLICY.items():
+    for key, default in base.items():
         raw = value.get(key, default)
         if key in ("read_private", "read_global", "team_private", "hindsight_write"):
             if not isinstance(raw, bool):
@@ -88,11 +102,16 @@ def validate_memory_policy(value: Any, *, strict: bool = True) -> dict[str, Any]
     return out
 
 
-def _memory_policy_from(data: dict[str, Any]) -> dict[str, Any]:
-    """New field wins; otherwise map the legacy ``memory_scope``."""
+def _memory_policy_from(data: dict[str, Any], *, existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    """New field wins; otherwise map the legacy ``memory_scope``.
+
+    老文件（没有 ``memory_policy``）按 ``LEGACY_MEMORY_POLICY``（先审）补齐，不迁到新默认；
+    ``existing`` 给出时（局部更新）缺省键回落到智能体现有策略。"""
     if "memory_policy" in data:
-        return validate_memory_policy(data.get("memory_policy"), strict=False)
-    policy = dict(DEFAULT_MEMORY_POLICY)
+        # 只写了部分键的文件：缺的键按老默认（先审）补——这种文件只可能出自全自动出现之前
+        return validate_memory_policy(data.get("memory_policy"), strict=False,
+                                      defaults=LEGACY_MEMORY_POLICY if existing is None else existing)
+    policy = dict(LEGACY_MEMORY_POLICY if existing is None else existing)
     legacy = str(data.get("memory_scope") or "agent")
     if legacy in ("global", "shared"):
         policy["read_private"] = False
@@ -891,6 +910,7 @@ def create_agent(
         raise ValueError(f"agent {agent_id} already exists")
     data = _with_skill_policy(data)
     if "memory_policy" in data:
+        # 新建：未写的键取新默认（全自动）
         data["memory_policy"] = validate_memory_policy(data.get("memory_policy"))
     if "instinct_policy" in data:
         data["instinct_policy"] = validate_instinct_policy(data.get("instinct_policy"))
@@ -920,9 +940,10 @@ def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
     data.pop("archived_at", None)  # 归档/恢复只走专用端点
     data = _with_skill_policy(data)
     if "memory_policy" in data:
-        data["memory_policy"] = validate_memory_policy(data.get("memory_policy"))
+        # 局部更新：没写的键保持这个智能体现有的值（老用户的关闭 / 仅显式 / 先审不被新默认覆盖）
+        data["memory_policy"] = validate_memory_policy(data.get("memory_policy"), defaults=existing.memory_policy)
     elif "memory_scope" in data and data["memory_scope"] != existing.memory_scope:
-        data["memory_policy"] = _memory_policy_from(data)
+        data["memory_policy"] = _memory_policy_from(data, existing=existing.memory_policy)
     if "instinct_policy" in data:
         data["instinct_policy"] = validate_instinct_policy(data.get("instinct_policy"))
     merged = existing.to_dict()

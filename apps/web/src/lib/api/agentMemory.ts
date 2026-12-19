@@ -15,9 +15,8 @@ import { BASE, H, jsonStrict } from "./core";
 export interface MemoryPolicy {
   read_private: boolean;
   read_global: boolean;
-  /** auto = 采集并可自动应用草稿（仅个人）；review = 采集但必须人工接受；off = 不采集 */
-  /** auto = 被动采集 → 提炼草稿先审（默认）；auto-save = 提炼成功即存入本人私有记忆；
-   *  review = 不被动采集，只有显式 memory_save 进候选；off = 不采集 */
+  /** auto = 被动采集 → 提炼草稿先审（老智能体默认）；auto-save = 新记忆提炼成功即存入本人私有记忆
+   *  （新建 / 新装默认；纠正与冲突仍待审）；review = 不被动采集，只有显式 memory_save 进候选；off = 不采集 */
   capture: "auto" | "review" | "auto-save" | "off";
   /** agent = 显式 memory_save 直接进本人私有记忆（且允许 auto-save 自动应用）；
    *  review（默认）= 显式保存与提炼结果都只做候选，人工接受后才成为记忆 */
@@ -28,11 +27,13 @@ export interface MemoryPolicy {
   hindsight_write: boolean;
 }
 
+/** 与服务端 DEFAULT_MEMORY_POLICY 一致（2026-12-19 起新建智能体 / 新装默认全自动）；只用于补缺键，
+ *  老智能体的策略由服务端原样返回，不会经这里被改写。 */
 export const DEFAULT_MEMORY_POLICY: MemoryPolicy = {
   read_private: true,
   read_global: true,
-  capture: "auto",
-  write_target: "review",
+  capture: "auto-save",
+  write_target: "agent",
   team_private: false,
   hindsight_write: false,
 };
@@ -172,6 +173,16 @@ export async function saveMemoryPolicy(agentId: string, policy: MemoryPolicy) {
   return r.agent;
 }
 
+/** 只提交要改的几个策略字段（全自动开关：capture + write_target），服务端按该智能体现有策略合并其余键——
+ *  老用户的关闭 / 仅显式 / 先审不会被默认值覆盖。一次请求，两字段。 */
+export async function saveMemoryPolicyFields(agentId: string, fields: Partial<MemoryPolicy>) {
+  const r = await call<{ ok: boolean; error?: string; agent?: AgentWithPolicy }>(agentUrl(agentId), {
+    method: "PUT", body: JSON.stringify({ memory_policy: fields }),
+  });
+  if (!r.ok) throw new ApiError(r.error || "save rejected", 422);
+  return r.agent;
+}
+
 /** 把服务端返回的策略补齐为完整对象（缺键回退默认，老 agent 文件没有该字段）。 */
 export function normalizePolicy(raw?: Partial<MemoryPolicy> | null): MemoryPolicy {
   const out: Record<string, unknown> = { ...DEFAULT_MEMORY_POLICY };
@@ -266,8 +277,8 @@ export function policyWarnings(policy: MemoryPolicy, zh: boolean): string[] {
       : "Auto-save needs write target \"own memory\": with \"review\" nothing is applied automatically.");
   }
   if (policy.capture === "auto-save" && policy.write_target === "agent") {
-    out.push(zh ? "提炼成功的内容会直接进入本人私有记忆，不经审核。"
-      : "Successfully distilled facts go straight into this agent's private memory without review.");
+    out.push(zh ? "全新的记忆提炼成功后直接进入本人私有记忆；纠正和冲突仍进待审。每次自动保存都可撤销。"
+      : "Brand-new distilled facts go straight into this agent's private memory; corrections and conflicts still wait for review. Every automatic save can be undone.");
   }
   if (policy.team_private && !policy.read_private) {
     out.push(zh ? "团队实例可读私有记忆，但本人会话已关闭私有读取。" : "Team instances may read private memory while this agent's own sessions cannot.");

@@ -144,17 +144,21 @@ describe("normalizePolicy / policyWarnings（纯逻辑）", () => {
     expect(normalizePolicy({ capture: "sometimes", read_private: "yes", write_target: 3, team_private: true } as never))
       .toEqual({ ...DEFAULT_MEMORY_POLICY, team_private: true });
   });
-  it("提示只在互斥组合时出现", () => {
-    expect(policyWarnings(DEFAULT_MEMORY_POLICY, true)).toEqual([]);
-    expect(policyWarnings({ ...DEFAULT_MEMORY_POLICY, capture: "off", write_target: "agent" }, true)).toHaveLength(1);
-    expect(policyWarnings({ ...DEFAULT_MEMORY_POLICY, capture: "off" }, true)).toHaveLength(0); // review 下没有「仍按策略写入」的矛盾
-    expect(policyWarnings({ ...DEFAULT_MEMORY_POLICY, team_private: true, read_private: false }, false)).toHaveLength(1);
+  it("提示只在互斥组合时出现（以老的先审策略为基线）", () => {
+    const legacy = { ...DEFAULT_MEMORY_POLICY, capture: "auto" as const, write_target: "review" as const };
+    expect(policyWarnings(legacy, true)).toEqual([]);
+    expect(policyWarnings({ ...legacy, capture: "off", write_target: "agent" }, true)).toHaveLength(1);
+    expect(policyWarnings({ ...legacy, capture: "off" }, true)).toHaveLength(0); // review 下没有「仍按策略写入」的矛盾
+    expect(policyWarnings({ ...legacy, team_private: true, read_private: false }, false)).toHaveLength(1);
   });
-  it("默认先审：write_target 默认 review；auto-save 的两条去向提示", () => {
-    expect(DEFAULT_MEMORY_POLICY.write_target).toBe("review");
+  it("新建 / 新装默认全自动：auto-save × agent，提示说明纠正冲突仍待审且可撤销", () => {
+    expect(DEFAULT_MEMORY_POLICY).toMatchObject({ capture: "auto-save", write_target: "agent" });
+    expect(policyWarnings(DEFAULT_MEMORY_POLICY, true)).toEqual([expect.stringContaining("仍进待审")]);
+    expect(policyWarnings(DEFAULT_MEMORY_POLICY, false)).toEqual([expect.stringContaining("can be undone")]);
+  });
+  it("auto-save 的两条去向提示", () => {
     const as = { ...DEFAULT_MEMORY_POLICY, capture: "auto-save" as const };
-    expect(policyWarnings(as, true)).toEqual([expect.stringContaining("不会自动应用")]);
-    expect(policyWarnings({ ...as, write_target: "agent" }, true)).toEqual([expect.stringContaining("不经审核")]);
+    expect(policyWarnings({ ...as, write_target: "review" }, true)).toEqual([expect.stringContaining("不会自动应用")]);
     expect(policyWarnings({ ...as, capture: "auto" }, true)).toEqual([]);
   });
 });

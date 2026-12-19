@@ -112,6 +112,7 @@ def test_agent_memory_panel_crud_policy_and_review(app, request, tmp_path):  # n
     policy = panel.get_by_test_id("agent-memory-policy")
     save = policy.get_by_test_id("mem-policy-save")
     expect(save).to_be_disabled()
+    assert harness._api(port, "GET", POLICY_URL)["memory_policy"]["capture"] == "auto-save"
     policy.get_by_test_id("mem-read-global").uncheck()
     policy.get_by_test_id("mem-write-target").select_option("review")
     expect(save).to_be_enabled()
@@ -119,7 +120,7 @@ def test_agent_memory_panel_crud_policy_and_review(app, request, tmp_path):  # n
     expect(panel.get_by_role("status").filter(has_text="已保存")).to_be_visible()
     saved = harness._api(port, "GET", POLICY_URL)["memory_policy"]
     assert saved["read_global"] is False and saved["write_target"] == "review"
-    assert saved["read_private"] is True and saved["team_private"] is False and saved["capture"] == "auto"
+    assert saved["read_private"] is True and saved["team_private"] is False and saved["capture"] == "auto-save"
     expect(save).to_be_disabled()  # 已保存：无脏数据不可重复提交
 
     # 7. 提炼待审：样本不足 → 生成按钮禁用；写入 3 条样本 → 生成 → 接受只写 dev

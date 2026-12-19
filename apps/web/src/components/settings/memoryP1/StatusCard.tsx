@@ -5,8 +5,8 @@
  */
 import type { FactStatus } from "@/lib/api/memoryP1";
 import {
-  blockerLabel, captureModeLabel, factKindLabel, formatEpoch, hindsightStateLabel, idleBlockedLabel, ineffectiveReasonLabel, minutesUntil,
-  reasonRows, type Lang,
+  blockerLabel, captureModeLabel, factKindLabel, formatEpoch, hindsightStateLabel, idleBlockedLabel, ineffectiveReasonLabel, isAutoTrigger,
+  minutesUntil, reasonRows, triggerLabel, type Lang,
 } from "@/lib/memoryP1Panel";
 import { fmt, p1t } from "./strings";
 
@@ -24,6 +24,8 @@ export function StatusCard({ status, lang, now }: { status: FactStatus; lang: La
   const reason = explicit ? t.explicitHint : hints[policy.capture_mode];
   const reasons = reasonRows(status.reasons).filter((r) => r.count > 0);
   const idle = status.idle;
+  // 区分后台自动（空闲 / 归档触发的提炼）与手动提炼（聊天记住、历史提炼、手动池提炼）
+  const lastOrigin = isAutoTrigger(status.last_distill_trigger) ? t.originAuto : status.last_distill_trigger ? t.originManual : "";
   const idleIn = minutesUntil(idle.due_at, now);
   return (
     <div className={card} data-testid="mem-p1-status">
@@ -86,7 +88,9 @@ export function StatusCard({ status, lang, now }: { status: FactStatus; lang: La
 
       {/* 上次提炼 */}
       <p className={`${label} mt-3`} data-testid="mem-last-distill" data-trigger={status.last_distill_trigger ?? undefined}>
-        {`${t.lastDistill}：${status.last_distilled_at ? `${formatEpoch(status.last_distilled_at, lang)} · ${t.trigger} ${status.last_distill_trigger}` : t.neverDistilled}`}
+        {`${t.lastDistill}：${status.last_distilled_at
+          ? `${formatEpoch(status.last_distilled_at, lang)} · ${t.trigger} ${triggerLabel(status.last_distill_trigger, lang)}${lastOrigin ? `（${lastOrigin}）` : ""}`
+          : t.neverDistilled}`}
       </p>
 
       {/* 空闲自动提炼 */}

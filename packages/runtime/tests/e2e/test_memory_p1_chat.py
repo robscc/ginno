@@ -560,7 +560,10 @@ def test_real_api_policy_modes_drive_hints_and_switch(chat: ChatEnv):
     chat.seed()
     chat.open()
     btn = chat.user_button()
-    expect(btn).to_have_attribute("data-mode", "review")                 # 默认 capture=auto × write_target=review
+    expect(btn).to_have_attribute("data-mode", "auto-save")
+    _set_policy(chat, "auto", "review")
+    chat.open()
+    expect(chat.user_button()).to_have_attribute("data-mode", "review")
     assert "先进待审" in (btn.get_attribute("title") or "")
     _set_policy(chat, "auto-save", "agent")
     chat.open()                                                          # 重开会话 → 重新取策略

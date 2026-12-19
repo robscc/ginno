@@ -12,7 +12,7 @@ from threading import Lock
 from typing import Any
 
 from .scope import MemoryScope
-from .store import MemoryStore, Selection, agent_store, select_entries, global_store
+from .store import MemoryEntry, MemoryStore, Selection, agent_store, select_entries, global_store
 
 _LAST: dict[str, dict[str, Any]] = {}
 _LOCK = Lock()
@@ -38,17 +38,63 @@ def ineffective_states(store: MemoryStore) -> dict[str, str]:
     return out
 
 
-def granted_entries(scope: MemoryScope) -> list:
+def granted_entries(scope: MemoryScope, store: MemoryStore | None = None) -> list:
     """The bound agent's live (non-legacy, non-deleted, **effective**) entries that
     this team session was explicitly granted. Empty for personal scopes."""
     from .store import agent_store
 
-    ids = set(scope.private_grant)
-    if not scope.is_team or not ids:
+    want = _current_grant(scope)
+    if not scope.is_team or not want:
         return []
+    store = store or agent_store(scope.agent_id)
+    dead = ineffective_states(store)
+    # 逐个校验版本：只放行 id 与 revision 都与授权一致的有效条目。
+    return [e for e in _matching(store, want) if e.id not in dead and not e.legacy]
+
+
+def _current_grant(scope: MemoryScope) -> tuple[tuple[str, int], ...]:
+    """该 scope 所持、且仍在名册**现行**授权里的 (条目, 版本)。
+
+    scope 是某一时刻的快照；撤销 / 重新授权只改名册。这里重新查名册：已撤销的
+    条目不再生效；重新授权到新版本的条目也不会被持旧版本的旧 scope 放行。"""
+    from ..session_meta import _resolve_session_meta
+    from .scope import _resolve_team, grant_map
+
+    held = scope.granted_entries
+    if not held or not scope.session_id or not scope.team_id:
+        return ()
+    try:
+        session = _resolve_session_meta(scope.session_id)
+        session = dict(session) if isinstance(session, dict) else {}
+        team, member, role, deny = _resolve_team(session, scope.session_id)
+    except Exception:  # noqa: BLE001 — 名册 / 会话登记读不出 → 不放行
+        return ()
+    if deny or str((team or {}).get("id") or "") != scope.team_id or role != scope.team_role:
+        return ()
+    # 与 resolve_scope 同一取法：成员实例取成员记录，主会话 / 子树取团队记录
+    live = grant_map(member if member is not None else team)
+    return tuple((eid, rev) for eid, rev in held if live.get(eid) == rev)
+
+
+def _matching(store: MemoryStore, want: tuple[tuple[str, int], ...]) -> list[MemoryEntry]:
+    by_id = {eid: rev for eid, rev in want}
+    return [e for e in store.entries() if e.id in by_id and e.revision == by_id[e.id]]
+
+
+def _grant_skipped(scope: MemoryScope) -> list[dict[str, str]]:
+    """Manifest rows for granted ids that did not reach the prompt."""
     store = agent_store(scope.agent_id)
     dead = ineffective_states(store)
-    return [e for e in store.entries() if e.id in ids and e.id not in dead and not e.legacy]
+    out: list[dict[str, str]] = []
+    for eid, rev in scope.granted_entries:
+        entry = store.get(eid)
+        if entry is None:
+            out.append({"entry_id": eid, "reason": "deleted"})
+        elif entry.revision != rev:
+            out.append({"entry_id": eid, "reason": "entry_updated"})
+        elif eid in dead:
+            out.append({"entry_id": eid, "reason": dead[eid]})
+    return out
 
 
 def _selection(scope: MemoryScope, budget: int) -> Selection:
@@ -65,10 +111,10 @@ def _selection(scope: MemoryScope, budget: int) -> Selection:
         chosen, skipped, truncated = select_entries(store, budget, exclude=dead)
     else:
         index_text, skipped = "", []
-        granted = {e.id: e for e in granted_entries(scope)}
-        chosen = [e for e in store.entries() if e.id in granted and e.id not in dead]
-        # 被授权但已归档 / 被取代的条目同样只报原因，不进提示词
-        skipped.extend({"entry_id": eid, "reason": dead[eid]} for eid in sorted(set(scope.private_grant)) if eid in dead)
+        # 单次读取：这里校验过的对象就是进提示词的对象，校验后不再按 id 二次读取
+        chosen = granted_entries(scope, store)
+        # 被授权但已删除 / 已更新（旧授权失效）/ 已归档 / 被取代的条目同样只报原因，不进提示词
+        skipped.extend(_grant_skipped(scope))
         if not chosen:
             skipped.append({"scope": "agent", "reason": "no_granted_entries"})
         truncated = False

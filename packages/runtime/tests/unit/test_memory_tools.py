@@ -25,6 +25,8 @@ def session_tools(isolated_home):
     from ginno_runtime.server_shared import _SESSIONS
 
     agents_reg.ensure_seeded()
+    # 这组用例验证「先审」写入去向下的工具语义（显式保存进候选、提炼进待审）；全自动见 test_memory_p1_auto_integration.py
+    agents_reg.update_agent("dev", {"memory_policy": dict(agents_reg.LEGACY_MEMORY_POLICY)})
     _SESSIONS[SID] = {"agent_id": "dev", "type": "main"}
     return {tool.name: tool for tool in build_memory_tools(SID)}
 
