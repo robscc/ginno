@@ -221,6 +221,9 @@ export function TaskCenter() {
   const shown = tasks?.length ?? 0;
   const hasPrev = offset > 0;
   const hasNext = offset + TASK_PAGE_SIZE < total;
+  const pageRange = hasPrev || hasNext
+    ? tr("showing", { from: offset + 1, to: offset + shown, total })
+    : null;
 
   const clickFacet = (f: TaskOriginFacet) => {
     setOffset(0);
@@ -254,9 +257,7 @@ export function TaskCenter() {
           >
             {filtered
               ? tr("showingFiltered", { shown: total, total: allTotal })
-              : total > TASK_PAGE_SIZE
-                ? tr("showing", { shown: `${offset + 1}–${offset + shown}`, total })
-                : `${running.length} / ${total}`}
+              : pageRange ?? `${running.length} / ${total}`}
           </span>
         ) : null}
         <button
@@ -379,9 +380,9 @@ export function TaskCenter() {
       )}
 
       {/* 分页区：与筛选栏数量同步；跨页时可见 */}
-      {(hasPrev || hasNext) && (
+      {pageRange !== null && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted" data-testid="task-pagination">
-          <span aria-live="polite">{tr("showing", { from: offset + 1, to: offset + shown, total })}</span>
+          <span aria-live="polite">{pageRange}</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
