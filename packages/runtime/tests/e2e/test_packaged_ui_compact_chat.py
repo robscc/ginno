@@ -161,6 +161,24 @@ def test_compact_chat_composer(tmp_path, monkeypatch, width, height):
                         menu.get_attribute("id"),
                     )
                     expect(menu.locator("button:has(svg.lucide-keyboard)")).to_be_visible()
+                    policy = menu.locator("button:has(svg.lucide-boxes)")
+                    policy.focus()
+                    page.keyboard.press("Enter")
+                    panel = page.locator("[data-tool-policy]")
+                    expect(panel).to_be_visible()
+                    expect(menu).to_have_count(0)
+                    expect(panel.get_by_role("textbox").first).to_be_visible()
+                    assert panel.evaluate("""el => {
+                        const r = el.getBoundingClientRect();
+                        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 &&
+                          r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x+8, r.y+8));
+                    }"""), panel.bounding_box()
+                    page.keyboard.press("Escape")
+                    expect(panel).to_have_count(0)
+                    expect(more).to_be_focused()
+                    more.press("Enter")
+                    expect(menu).to_be_visible()
+                    expect(panel).to_have_count(0)
                     page.keyboard.press("Escape")
                     expect(menu).to_have_count(0)
                     assert more.get_attribute("aria-expanded") == "false"

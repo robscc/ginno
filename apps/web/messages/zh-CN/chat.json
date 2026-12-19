@@ -93,7 +93,7 @@
       "createRetry": "重试",
       "moreTitle": "更多输入选项",
       "moreAria": "更多输入选项",
-      "moreHint": "输入框较窄：斜杠命令、上下文目录、工具、思考与服务档位收在这里"
+      "moreHint": "斜杠命令和当前可用的工具设置"
     },
     "mods": {
       "promptBlocked": "本轮输入已被 mod 拦截。",

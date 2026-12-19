@@ -263,6 +263,29 @@ export function Composer({
       saving={modelSaving} fallbackFocus={textareaRef} onPick={(tier) => void pickServiceTier(tier)} />
   );
   const policySession = session;
+  const policyDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!policyOpen || !narrow) return;
+    const dialog = policyDialog.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, [policyOpen, narrow, policySession?.id]);
+  const closePolicy = () => {
+    policyDialog.current?.close();
+    setPolicyOpen(false);
+    if (narrow) composerBoxRef.current?.querySelector<HTMLButtonElement>('[data-testid="composer-more"]')?.focus();
+  };
+  const policyPanel = policySession && policyOpen && (
+    <ToolPolicyPopover
+      key={policySession.id}
+      sessionId={policySession.id}
+      agentId={policySession.agent_id || undefined}
+      onMemoryChange={(memory_mode) => g.applySessionPatch(policySession.id, { memory_mode })}
+      onSkillsChanged={() => void g.reloadSkills()}
+      onClose={closePolicy}
+    />
+  );
+
 
   {/* 上下文管理（Tool Policy P1，2026-11-12 拍板入口在输入框）：
       黑名单勾选 MCP/skills，下一轮生效。仅 session 存在时显示。 */}
@@ -273,25 +296,17 @@ export function Composer({
         aria-label={ctp("title")}
         aria-expanded={policyOpen}
         className={
-          "rounded-md p-1.5 transition-colors hover:bg-card2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet " +
+          ACTION_BTN + " transition-colors hover:bg-card2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet " +
           (policyOpen ? "text-txt" : "text-muted")
         }
         title={ctp("title")}
       >
         <Boxes className="h-4 w-4" />
       </button>
-      {policyOpen && (
+      {!narrow && policyPanel && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setPolicyOpen(false)} />
-          <ToolPolicyPopover
-            key={policySession.id}
-            sessionId={policySession.id}
-            // P03：面板按会话自身绑定解析，不带 @ 目标（服务端也会忽略）
-            agentId={policySession.agent_id || undefined}
-            onMemoryChange={(memory_mode) => g.applySessionPatch(policySession.id, { memory_mode })}
-            onSkillsChanged={() => void g.reloadSkills()}
-            onClose={() => setPolicyOpen(false)}
-          />
+          <div className="fixed inset-0 z-40" onClick={closePolicy} />
+          {policyPanel}
         </>
       )}
     </div>
@@ -319,7 +334,7 @@ export function Composer({
     data-testid={remoteSession ? "composer-slash-remote" : undefined}
     title={hardLocked ? inputLockedReason : remoteSession ? tc("composer.remoteSlashTitle") : tc("composer.slashTitle")}
     aria-label={tc("composer.slashAria")}
-    className="rounded-md p-1.5 hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint"
+    className={`${ACTION_BTN} hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint`}
     >
     <Keyboard className="h-4 w-4" />
   </button>;
@@ -347,6 +362,17 @@ export function Composer({
         dragOver || g.composerDragOver ? "border-violet/70 ring-2 ring-violet/30" : "border-line"
       }`}
     >
+      {narrow && policyPanel && (
+        <dialog
+          ref={policyDialog}
+          aria-label={ctp("title")}
+          className="m-auto max-w-[calc(100vw-24px)] rounded-xl bg-card p-0 text-txt backdrop:bg-black/40 [&>[data-tool-policy]]:static [&>[data-tool-policy]]:mb-0"
+          onCancel={(event) => { event.preventDefault(); closePolicy(); }}
+          onClick={(event) => { if (event.target === event.currentTarget) closePolicy(); }}
+        >
+          {policyPanel}
+        </dialog>
+      )}
       <div
         onPointerDown={onResizeStart}
         title={tc("composer.resizeTitle")}
@@ -718,7 +744,7 @@ export function Composer({
                 ? tc("composer.remoteAttachTitle")
                 : tc("composer.addAttachmentsTitle")
             }
-            className="rounded-md p-1.5 transition-colors hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint"
+            className={`${ACTION_BTN} transition-colors hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint`}
           >
             <Paperclip className="h-4 w-4" />
           </button>

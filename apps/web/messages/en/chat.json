@@ -93,7 +93,7 @@
       "createRetry": "Retry",
       "moreTitle": "More input options",
       "moreAria": "More input options",
-      "moreHint": "Narrow input box: slash commands, context folders, tools, thinking and service tier are collected here"
+      "moreHint": "Slash commands and available tool settings"
     },
     "mods": {
       "promptBlocked": "This prompt was blocked by a mod.",

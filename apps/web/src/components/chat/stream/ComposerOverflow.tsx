@@ -1,15 +1,14 @@
 "use client";
 
 // ComposerOverflow — 窄输入区的「更多」（docs/design/ui-style.md 工作区 2：
-// 「空间不足时收起低频动作」）。斜杠、上下文目录、工具策略、思考与服务档位
-// 在容器变窄时收进一个弹层；原控件原样搬进去，不复制逻辑。
+// 「空间不足时收起低频动作」）。工具策略在菜单外打开，避免受滚动容器裁剪。
 //
 // 键盘：触发器 Enter / Space / ↓ 打开，弹层内 ↑↓ 在各控件间移动，Esc / Tab
 // 关闭并把焦点还给触发器；嵌套的浮层（工具策略面板，data-nested-popup）不算
 // 点到外面。打开状态：触发器 aria-expanded + 按下态底色。
 // 只收入口型按钮；带当前状态的项（挂载 / 模型 / 思考 / 服务档位）不进来。
 
-import { Children, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Ellipsis } from "lucide-react";
 import { usePicker } from "./Picker";
 import { ACTION_BTN } from "./uiCompact";
@@ -43,8 +42,10 @@ export function ComposerOverflow({ label, hint, children }: {
         <Ellipsis className="h-4 w-4" aria-hidden="true" />
       </button>
       {picker.popup(
-        <div role="presentation" className="flex flex-col gap-1">
-          {Children.map(children, (child) => child)}
+        <div role="presentation" className="flex flex-col gap-1" onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest("button")) picker.close();
+        }}>
+          {children}
           <p className="border-t border-line px-2 pb-1 pt-2 text-xs text-muted">{hint}</p>
         </div>,
         label,
