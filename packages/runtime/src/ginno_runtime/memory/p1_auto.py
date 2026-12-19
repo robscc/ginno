@@ -50,12 +50,12 @@ from .p1_contract import (
     DEFAULT_P1_CONFIG,
     FACT_STATE_ARCHIVED,
     FACT_STATE_EFFECTIVE,
-    MAX_HISTORY_SESSIONS_PER_RUN,
     MAX_HISTORY_TURNS_PER_SESSION,
     MIN_AUTO_SAMPLES,
     TRIGGER_ARCHIVE,
     TRIGGER_IDLE,
 )
+from .capture import proven_turns, read_capture_evidence
 from .pool import clear_pool, read_pool, sanitize_for_memory
 from .scope import MODE_NATIVE, resolve_scope
 from .store import MemoryStoreError, _lock, agent_store, valid_agent_id
@@ -66,11 +66,17 @@ AUTO_PASS_INTERVAL_S = 60.0        # 调度 tick 30s 一次；自动提炼每 60
 ENTRY_SWEEP_INTERVAL_S = 86400.0   # 条目保管每天最多一轮
 MAX_ARCHIVE_RUNS_PER_PASS = 3      # 每轮每 agent 最多对 3 个归档会话调模型（资源上限）
 MAX_IDLE_SAMPLES = 200             # 空闲提炼一次最多带最近 200 条池样本
-MAX_PAIR_SESSIONS = MAX_HISTORY_SESSIONS_PER_RUN  # 成对时最多回读 20 个会话的历史
-PAIR_TURN_SCAN = 1000              # 成对回读每个会话最多看最近 1000 个回合
-PAIR_WINDOW_S = 6 * 3600           # 池样本时间与回合用户消息时间的最大间距
-PAIR_MIN_OVERLAP_CHARS = 12        # 文本互含判定的最短公共长度
-PAIR_PREFIX_CHARS = 40             # 互含失败时的前缀判定长度
+PROOF_POLICY_OFF = "off"        # 采集时策略已是 off / 全局关 → 样本不可用于任何自动路径
+ARCHIVE_MIN_SHORT_FACT_CHARS = 8  # 短会话「明确可提炼事实」判定的最短用户文本
+# 短会话（系统自动归档本就 ≤2 条消息）里，用户**明确要求记住 / 纠正偏好**的说法。只是保守的
+# 「值得花一次模型调用」闸门：真正的识别仍由 propose_facts 完成，结果一律进待审。
+_EXPLICIT_FACT = re.compile(
+    r"记住|请?以后|今后|从今往后|以后请|务必|一律|统一(用|按|走)|必须(用|按|走)|不要(再)?用|别再|请始终|"
+    r"\balways\b|\bnever\b|\bfrom now on\b|\bremember\b|\bprefer(?:rence)?s?\b|\bdo not\b|\bdon't\b",
+    re.I,
+)
+BASELINE_MARK = "pre-enable"     # 启用归档提炼之前就已归档的会话：只打标、不倒扫
+DONE_NO_RUN: str | None = None   # 检查过、无需提炼
 DISTILL_TIMEOUT_S = 300.0          # 单次提炼（含模型调用）的等待上限
 SYNC_WAIT_S = 600.0                # 同步包装等待异步完成的上限
 ARCHIVE_TAG = "auto-archive"       # 条目保管写 changes 的 request_id 前缀
@@ -79,7 +85,6 @@ ARCHIVE_TAG = "auto-archive"       # 条目保管写 changes 的 request_id 前�
 _RETRY_SKIPPED = ("model_unavailable", "distill_in_progress")
 
 _PASS_GUARD = threading.Lock()
-_WS = re.compile(r"\s+")
 _LAST_PASS_AT = 0.0        # 最近一轮自动巡检（进程内；重启归零 → 启动后首个 tick 即巡检）
 _LAST_ENTRY_SWEEP_AT = 0.0  # 最近一轮条目保管（同上）
 
@@ -149,7 +154,9 @@ def _config(agent_id: str) -> dict | None:
 def _own_sessions(agent_id: str, *, include_archived: bool = True) -> list[dict] | None:
     """本人个人会话行（api 组 ``own_sessions`` 同一口径）；api 不可用 → None。"""
     try:
-        rows = _history().own_sessions(agent_id, include_archived=include_archived)
+        # ``with_counts=False``：调度每 tick 都会走这里，只读会话索引的轻量元数据；
+        # 回合计数要逐会话读 checkpoint（上限 200 个），只有设置页列表（HTTP）才现算。
+        rows = _history().own_sessions(agent_id, include_archived=include_archived, with_counts=False)
     except ImportError:
         return None
     except Exception:  # noqa: BLE001
@@ -158,7 +165,12 @@ def _own_sessions(agent_id: str, *, include_archived: bool = True) -> list[dict]
     return [r for r in rows if isinstance(r, dict) and r.get("session_id")]
 
 
-async def _session_turns(session_id: str, agent_id: str, *, limit: int = PAIR_TURN_SCAN) -> list[dict]:
+def _auto_on(agent_id: str) -> bool:
+    """自动提炼的两个总闸：有效采集模式不是 off，且全局自动提炼开着。"""
+    return _auto_allowed(effective_policy(agent_id))
+
+
+async def _session_turns(session_id: str, agent_id: str, *, limit: int = MAX_HISTORY_TURNS_PER_SESSION) -> list[dict]:
     """一个会话的回合（api 组 ``session_turns`` 同一投影，保证 message_id 与前端一致）。
 
     身份核验不过 / 会话读不出 → 空列表：单个会话失败不拖累其它会话。
@@ -326,93 +338,90 @@ def idle_state(agent_id: str, *, now: float | None = None) -> dict:
         return _blocked("pool_too_small")
     if _distill_running(agent_id):
         return _blocked("distill_in_progress")
+    if _native_draft_pending(agent_id):
+        return _blocked("draft_pending")  # 同一批池样本已是原生待审草稿：不重复提炼、不清池
     state["due"] = True
     return state
 
 
-def _norm(text: str) -> str:
-    return _WS.sub("", sanitize_for_memory(text or "")).lower()
-
-
-def _same_text(sample_text: str, turn_text: str) -> bool:
-    """池样本是不是这个回合的助手回复：去空白小写后互含（短的一侧至少 12 字），
-    或双方都有 40 字且前 40 字一致。"""
-    a, b = _norm(sample_text), _norm(turn_text)
-    if not a or not b:
-        return False
-    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
-    if len(short) >= PAIR_MIN_OVERLAP_CHARS and short in long_:
-        return True
-    return len(a) >= PAIR_PREFIX_CHARS and len(b) >= PAIR_PREFIX_CHARS and a[:PAIR_PREFIX_CHARS] == b[:PAIR_PREFIX_CHARS]
-
-
-def _match_turn(sample: dict, turns: list[dict], used: set[str]) -> dict | None:
-    """在会话回合里找这条池样本所属的真实回合：时间窗内、助手文本吻合、且未被别的样本占用。"""
+def _native_draft_pending(agent_id: str) -> bool:
+    """原生私有池阈值提炼已产出**待审草稿**（``maybe_auto_distill_private`` → ``build_agent_draft``）。
+    这批池样本正等用户审核，P1 空闲提炼不得把它们再送一次模型，更不能把它们清出池。"""
     try:
-        ts = float(sample.get("timestamp") or 0)
+        from .agent_drafts import list_agent_drafts
+
+        return bool(list_agent_drafts(agent_id, status="pending"))
+    except Exception:  # noqa: BLE001 — 读不出草稿状态 = 按有草稿处理（宁可不动池）
+        _log.exception("p1_native_draft_check_failed agent=%s", agent_id)
+        return True
+
+
+def _proven_pair(sample: dict) -> dict | None:
+    """池样本自带的**可信**配对证据（采集时由 finalize 写入，契约 §9.5）。
+
+    只有 ``user_message_id`` 与 ``capture_proof`` 齐全、且证明写明「采集时全局开关开着、策略不是
+    off、会话是原生模式」才返回成对回合（用户行 id == turn_id，用户原文来自样本自身，不读
+    checkpoint、不比时间窗、不比文本）。缺任何一项 → ``None``：**没有证据就不配对**。"""
+    proof = sample.get("capture_proof")
+    umid = sample.get("user_message_id")
+    if not isinstance(proof, dict) or not umid:
+        return None
+    if not proof.get("global") or str(proof.get("policy") or PROOF_POLICY_OFF) == PROOF_POLICY_OFF:
+        return None
+    if str(proof.get("mode") or "") != MODE_NATIVE:
+        return None
+    try:
+        at = float(sample.get("timestamp") or 0)
     except (TypeError, ValueError):
-        return None
-    content = str(sample.get("content") or "")
-    hits: list[tuple[float, dict]] = []
-    for turn in turns:
-        tid = str(turn.get("turn_id") or "")
-        if not tid or tid in used or turn.get("user_message_id") is None:
-            continue
-        try:
-            at = float(turn.get("at") or 0)
-        except (TypeError, ValueError):
-            continue
-        if not -5.0 <= ts - at <= PAIR_WINDOW_S:
-            continue
-        if _same_text(content, str(turn.get("assistant_text") or "")):
-            hits.append((at, turn))
-    if not hits:
-        return None
-    before = [h for h in hits if h[0] <= ts] or hits
-    return max(before, key=lambda h: h[0])[1]
+        at = 0.0
+    return {
+        "turn_id": str(umid),
+        "user_message_id": str(umid),
+        "user_text": sanitize_for_memory(str(sample.get("user_text") or "")),
+        "assistant_text": sanitize_for_memory(str(sample.get("content") or "")),
+        "at": at,
+    }
 
 
-async def _pool_turns(agent_id: str, samples: list[dict]) -> list[dict]:
-    """把私有池样本折成 propose_facts 的回合：能对上真实回合的带**成对**用户消息
-    （user_message_id / turn_id = 历史投影里的用户行 id），对不上的只带助手文本。
-    每个回合带 ``session_id`` 与 ``pool_ids``。"""
+def _sample_usable(sample: dict) -> bool:
+    """带 了证明但证明不成立（采集时其实不允许）的样本一律不进自动提炼；完全没有证明的旧样本
+    只以「无配对」的形式参与（与升级前行为一致）。"""
+    proof = sample.get("capture_proof")
+    if not isinstance(proof, dict) or not proof:
+        return True
+    return bool(proof.get("global")) and str(proof.get("policy") or "") != PROOF_POLICY_OFF \
+        and str(proof.get("mode") or "") == MODE_NATIVE
+
+
+def _orphan_turn(sample: dict, at: float) -> dict:
+    return {
+        "turn_id": f"pool:{sample.get('id') or int(at)}", "user_message_id": None, "user_text": "",
+        "assistant_text": sanitize_for_memory(str(sample.get("content") or "")), "at": at,
+        "session_id": str(sample.get("session_id") or ""),
+        "pool_ids": [str(sample.get("id") or "")],
+    }
+
+
+def _pool_turns(agent_id: str, samples: list[dict]) -> list[dict]:
+    """把私有池样本折成 propose_facts 的回合：**只按样本自带的证据配对**（``_proven_pair``）。
+
+    * 有可信证据 → 带成对的用户消息（``user_message_id`` / ``turn_id`` = 历史投影里的用户行 id）；
+    * 没有证据（升级前的旧样本、非回合入口写入）→ 只带助手文本，不猜用户消息。
+
+    不读任何会话 checkpoint：相同回复对应不同用户消息、新旧模式切换都不会配错。"""
     samples = sorted(samples, key=lambda s: float(s.get("timestamp") or 0))
     if len(samples) > MAX_IDLE_SAMPLES:
         samples = samples[-MAX_IDLE_SAMPLES:]
-    latest: dict[str, float] = {}
-    for sample in samples:
-        sid = str(sample.get("session_id") or "")
-        latest[sid] = max(latest.get(sid, 0.0), float(sample.get("timestamp") or 0))
-    scan = {sid for sid, _ in sorted(latest.items(), key=lambda kv: -kv[1])[:MAX_PAIR_SESSIONS]}
-    cache: dict[str, list[dict]] = {}
     turns: list[dict] = []
-    used: set[str] = set()
     for sample in samples:
         sid = str(sample.get("session_id") or "")
-        if sid and sid in scan and sid not in cache:
-            cache[sid] = await _session_turns(sid, agent_id)
-        match = _match_turn(sample, cache.get(sid, []), used) if sid else None
-        try:
-            at = float(sample.get("timestamp") or 0)
-        except (TypeError, ValueError):
-            at = 0.0
-        if match is not None:
-            used.add(str(match.get("turn_id")))
-            turns.append({
-                "turn_id": str(match.get("turn_id")),
-                "user_message_id": match.get("user_message_id"),
-                "user_text": str(match.get("user_text") or ""),
-                "assistant_text": sanitize_for_memory(str(match.get("assistant_text") or "")),
-                "at": float(match.get("at") or at),
-                "session_id": sid,
-                "pool_ids": [str(sample.get("id") or "")],
-            })
+        if not _sample_usable(sample):
+            continue
+        pair = _proven_pair(sample)
+        if pair is not None:
+            turns.append({**pair, "session_id": sid, "pool_ids": [str(sample.get("id") or "")]})
         else:
-            turns.append({
-                "turn_id": f"pool:{sample.get('id') or int(at)}", "user_message_id": None, "user_text": "",
-                "assistant_text": sanitize_for_memory(str(sample.get("content") or "")), "at": at,
-                "session_id": sid, "pool_ids": [str(sample.get("id") or "")],
-            })
+            turns.append(_orphan_turn(sample, float(sample.get("timestamp") or 0)))
     return turns
 
 
@@ -490,11 +499,14 @@ async def _idle_distill_inner(agent_id: str, *, now: float | None = None, emit: 
     samples = read_pool(agent_id)
     if len(samples) < MIN_AUTO_SAMPLES:
         return None
-    turns = await _pool_turns(agent_id, samples)
+    turns = _pool_turns(agent_id, samples)
+    if not turns:
+        return None
     kinds = [str(k) for k in ((_config(agent_id) or {}).get("auto_kinds") or []) if k] or None
     result = await _propose(agent_id, trigger=TRIGGER_IDLE, turns=turns, key=_attempt_key(base), kinds=kinds)
     _settle_key(base, result)
-    if _finished(result):
+    if _finished(result) and result.get("ok"):
+        # 只清这次真正带去、且被运行消费的样本；证明不成立的样本原样留在池里（不重放、也不静默丢弃）
         clear_pool(agent_id=agent_id, entry_ids={i for turn in turns for i in turn["pool_ids"] if i})
         if emit:
             await _notify_proposals(agent_id, result, session_id=None)
@@ -508,7 +520,10 @@ def _first_proposal_id(result: dict) -> str | None:
 
 
 async def _notify_proposals(agent_id: str, result: dict, *, session_id: str | None) -> None:
-    if result.get("proposals"):
+    """只有**运行成功且有提案**才算「有变更」：失败（``ok`` 非 True / ``error``）、被跳过（模型不可用、
+    没提取出东西、样本太少）都不发成功通知。复用旧运行仍有提案时照发——那是重启前没来得及
+    通知的真实变更，补发一次。"""
+    if result.get("ok") and not result.get("error") and not result.get("skipped") and result.get("proposals"):
         await _notify_changed(agent_id, True, action="propose", proposal_id=_first_proposal_id(result),
                               session_id=session_id)
 
@@ -557,7 +572,7 @@ def _auto_allowed(policy: dict) -> bool:
 
 
 async def maybe_archive_distill_async(agent_id: str) -> list[dict]:
-    """会话归档触发（契约 §2.3）。采集 / 自动提炼关闭、api 不可用或已有一轮在跑 → []。"""
+    """会话归档触发（契约 §2.3）。采集 / 自动提炼关闭、归档提炼未启用、api 不可用或已有一轮在跑 → []。"""
     if not valid_agent_id(agent_id):
         return []
     with _pass_guard() as held:
@@ -566,9 +581,46 @@ async def maybe_archive_distill_async(agent_id: str) -> list[dict]:
         return await _archive_distill_inner(agent_id)
 
 
+def snapshot_archive_baseline(agent_id: str) -> list[str]:
+    """归档提炼从关 → 开的那一刻调用：把**此刻已归档**的本人会话全部打上 ``pre-enable`` 标记。
+
+    归档触发只处理「启用之后新归档」的会话，不默认倒扫历史（历史会话里的回合很可能是在采集关闭 /
+    Hindsight 模式下产生的，没有采集证据）。只读会话索引，不读 checkpoint。返回被标记的会话 id。"""
+    rows = _own_sessions(agent_id, include_archived=True)
+    marked: list[str] = []
+    done = _read_done(agent_id)
+    for row in rows or []:
+        sid = str(row.get("session_id") or "")
+        if sid and row.get("archived") and sid not in done:
+            _mark_done(agent_id, sid, BASELINE_MARK)
+            marked.append(sid)
+    return marked
+
+
+def _has_explicit_fact(turns: list[dict]) -> bool:
+    """短会话是否值得提炼：用户消息里有**明确**的偏好 / 约束 / 纠正说法（见 ``_EXPLICIT_FACT``）。
+
+    系统自动归档的会话本就 ≤2 条消息，永远够不到 ``MIN_AUTO_SAMPLES``；没有这道闸门它们只会
+    空转，有了它「有明确可提炼事实」的短会话也能产出待审候选（是否真是事实仍由模型 + 审核决定）。"""
+    for turn in turns:
+        text = str(turn.get("user_text") or "").strip()
+        if len(text) >= ARCHIVE_MIN_SHORT_FACT_CHARS and _EXPLICIT_FACT.search(text):
+            return True
+    return False
+
+
 async def _archive_distill_inner(agent_id: str, *, emit: bool = True) -> list[dict]:
+    """归档触发（契约 §2.3）。三道闸都要过才会读 checkpoint、调模型：
+
+    1. 策略闸：有效采集模式不是 off（仅显式 = 不自动）、全局自动提炼开着；
+    2. 开关闸：P1 配置 ``archive_distill`` 显式打开（默认关），且该会话在启用**之后**归档
+       （启用前已归档的已由 ``snapshot_archive_baseline`` 打 ``pre-enable`` 标记）；
+    3. 证据闸：会话有采集证据（``capture-evidence.json``），且只提炼到最后一条**被证明允许采集**
+       的用户消息为止——采集关闭 / Hindsight 期间的消息不会被重放。
+    """
     policy = effective_policy(agent_id)
-    rows = _own_sessions(agent_id, include_archived=True) if _auto_allowed(policy) else None
+    cfg = _config(agent_id)
+    rows = _own_sessions(agent_id, include_archived=True) if _auto_allowed(policy) and (cfg or {}).get("archive_distill") else None
     if not rows:
         return []
     done = _read_done(agent_id)
@@ -580,14 +632,25 @@ async def _archive_distill_inner(agent_id: str, *, emit: bool = True) -> list[di
         if not row.get("archived") or sid in done:
             continue
         if row.get("memory_mode", MODE_NATIVE) != MODE_NATIVE:
-            continue  # hindsight 不自动双写；off 不采集也不提炼
-        if _retry_exhausted(f"archive:{sid}"):
+            _mark_done(agent_id, sid, DONE_NO_RUN)  # hindsight 不自动双写；off 不采集也不提炼
+            out.append({"session_id": sid, "ok": True, "skipped": "mode_not_native", "samples": 0})
             continue
-        if not _own_personal_native(sid, agent_id):
+        if _retry_exhausted(f"archive:{sid}") or not _own_personal_native(sid, agent_id):
             continue
-        turns = await _session_turns(sid, agent_id, limit=MAX_HISTORY_TURNS_PER_SESSION)
-        if len(turns) < MIN_AUTO_SAMPLES:
-            _mark_done(agent_id, sid, None)   # 检查过、无需提炼：不再每个 tick 重读 checkpoint
+        evidence = read_capture_evidence(agent_id, sid)
+        if not evidence.get("user_message_id"):
+            _mark_done(agent_id, sid, DONE_NO_RUN)   # 没有采集证据：不读 checkpoint、不倒扫
+            out.append({"session_id": sid, "ok": True, "skipped": "no_capture_evidence", "samples": 0})
+            continue
+        all_turns = await _session_turns(sid, agent_id, limit=MAX_HISTORY_TURNS_PER_SESSION)
+        turns = proven_turns(evidence, all_turns)
+        if not turns:
+            _mark_done(agent_id, sid, DONE_NO_RUN)   # 被证明的消息已不在历史里（已压缩 / 已删）
+            out.append({"session_id": sid, "ok": True, "skipped": "evidence_not_in_history", "samples": 0})
+            continue
+        short = len(turns) < MIN_AUTO_SAMPLES
+        if short and not _has_explicit_fact(turns):
+            _mark_done(agent_id, sid, DONE_NO_RUN)   # 检查过、无需提炼：不再每个 tick 重读 checkpoint
             out.append({"session_id": sid, "ok": True, "skipped": "too_few_turns", "samples": len(turns)})
             continue
         if runs >= MAX_ARCHIVE_RUNS_PER_PASS:
@@ -595,7 +658,7 @@ async def _archive_distill_inner(agent_id: str, *, emit: bool = True) -> list[di
         runs += 1
         result = await _propose(
             agent_id, trigger=TRIGGER_ARCHIVE, turns=turns, key=_attempt_key(f"archive:{sid}"),
-            kinds=[str(k) for k in ((_config(agent_id) or {}).get("auto_kinds") or []) if k] or None,
+            kinds=[str(k) for k in ((cfg or {}).get("auto_kinds") or []) if k] or None,
         )
         _settle_key(f"archive:{sid}", result)
         if result.get("ok"):
@@ -657,8 +720,8 @@ async def _replay_events(result: Any) -> None:
 
 
 def maybe_archive_distill(agent_id: str) -> list[dict]:
-    """会话归档触发（契约 §2.3 同步签名）。扫描本人已归档且未打标记的个人原生会话，
-    回合数 ≥ MIN_AUTO_SAMPLES 的逐会话提炼；被取消归档的会话不在扫描范围。"""
+    """会话归档触发（契约 §2.3 同步签名）。只处理「归档提炼启用后新归档」、原生模式、
+    有采集证据的本人个人会话；回合数 ≥ MIN_AUTO_SAMPLES，或短会话含明确可提炼事实。"""
     if not valid_agent_id(agent_id):
         return []
     def _run(*, emit: bool = True) -> Any:

@@ -131,8 +131,10 @@ export interface FactStatus {
     due: boolean;
     last_activity_at: number | null;
     due_at: number | null;
-    /** 不提炼的原因：disabled | not_due | running | pool_too_small | distill_in_progress */
-    blocked: "" | "disabled" | "not_due" | "running" | "pool_too_small" | "distill_in_progress";
+    /** 不提炼的原因：disabled | not_due | running | pool_too_small | distill_in_progress | draft_pending */
+    blocked: "" | "disabled" | "not_due" | "running" | "pool_too_small" | "distill_in_progress" | "draft_pending";
+    /** 采集模式为 off 或全局自动提炼关闭：空闲提炼按 disabled 处理（服务端推导） */
+    auto_off?: boolean;
   };
   /** 实际采集模式与阻断原因（auto 组 effective_policy 推导，core 不自行推导） */
   policy: EffectivePolicy;
@@ -168,6 +170,8 @@ export interface MemoryP1Config {
   idle_minutes: number;
   /** 0 = 不自动归档；否则生效条目超过 N 天未更新自动归档 */
   archive_after_days: number;
+  /** 会话归档触发提炼（默认关）。开启只处理「启用之后」新归档的会话，且只产待审提案 */
+  archive_distill: boolean;
   /** 自动提炼提取的类别 */
   auto_kinds: FactKind[];
 }
@@ -178,7 +182,8 @@ export interface HistorySession {
   title: string;
   project_slug: string;
   updated: number;
-  turns: number;
+  /** 有 id 的用户消息数；null = 本页未统计（调度路径 / 分页中间态不读 checkpoint） */
+  turns: number | null;
   archived: boolean;
   memory_mode: "native" | "hindsight" | "off";
   /** 会话级阻断："" = 可提炼；其余不可选入历史提炼并给出原因 */
@@ -221,7 +226,7 @@ export interface CaptureRequest {
 }
 
 export type CaptureResult =
-  | { ok: true; target: "agent"; entry: MemoryFact; request_id: string | null }
+  | { ok: true; target: "agent"; entry: MemoryFact; request_id: string | null; reused?: boolean }
   | { ok: true; target: "review"; proposals: Proposal[]; fallback: boolean; request_id: string | null }
   | { ok: true; target: "hindsight"; bank: string; request_id: string | null };
 
@@ -236,6 +241,8 @@ export interface DistillResult {
   skipped: "" | "model_unavailable" | "nothing_extracted" | "too_few_samples" | "distill_in_progress";
   /** 同 idempotency_key 重跑命中已有运行时 true，proposals 为那次的结果 */
   reused: boolean;
+  /** 所选会话里因会话记忆 off / Hindsight / 读不出而被跳过的（不进提炼，照实报告） */
+  skipped_session_ids?: string[];
 }
 
 /** 所有新端点的错误体：{code, message, ...extra}（沿用 agent_memory.py 的形状） */
@@ -344,6 +351,20 @@ export function listHistorySessions(agentId: string, opts?: { project_slug?: str
   if (opts?.include_archived !== undefined) sp.set("include_archived", String(opts.include_archived));
   const q = sp.toString() ? `?${sp}` : "";
   return p1<{ ok: true; sessions: HistorySession[] }>(`${agentUrl(agentId)}/memory/history/sessions${q}`).then((r) => r.sessions);
+}
+
+export interface HistorySessionPage { sessions: HistorySession[]; has_more: boolean; offset: number }
+
+/** 本人历史会话的一页（``limit`` ≤ 200，``offset`` 翻页；按 updated 倒序，翻页不重不漏）。 */
+export function listHistorySessionsPage(agentId: string, opts?: { project_slug?: string; include_archived?: boolean; limit?: number; offset?: number }) {
+  const sp = new URLSearchParams();
+  if (opts?.project_slug) sp.set("project_slug", opts.project_slug);
+  if (opts?.include_archived !== undefined) sp.set("include_archived", String(opts.include_archived));
+  if (opts?.limit !== undefined) sp.set("limit", String(opts.limit));
+  if (opts?.offset) sp.set("offset", String(opts.offset));
+  const q = sp.toString() ? `?${sp}` : "";
+  return p1<{ ok: true; sessions: HistorySession[]; has_more: boolean; offset: number }>(`${agentUrl(agentId)}/memory/history/sessions${q}`)
+    .then((r) => ({ sessions: r.sessions, has_more: r.has_more, offset: r.offset }));
 }
 
 export function getSessionTurns(agentId: string, sessionId: string) {

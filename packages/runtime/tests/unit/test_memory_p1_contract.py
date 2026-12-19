@@ -76,7 +76,7 @@ def test_doc_mentions_every_route_and_function() -> None:
                   "/memory/history/sessions", "/memory/distill", "/memory/config", "/memory/hindsight/import",
                   "/memories/{entry_id}/sources"):
         assert route in doc, f"文档缺路由 {route}"
-    for fn in ("propose_facts", "review_proposal", "fact_status", "own_sessions", "session_turns",
+    for fn in ("propose_facts", "review_proposal", "apply_capture", "ineffective_entry_ids", "fact_status", "own_sessions", "session_turns",
                "resolve_turn_source", "idle_state", "maybe_idle_distill", "effective_policy", "maybe_archive_distill",
                "record_change", "set_fact_state", "set_p1_config", "import_hindsight"):
         assert fn in doc, f"文档缺函数 {fn}"

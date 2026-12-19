@@ -1,6 +1,6 @@
 # 智能体记忆 P0/P1 共享契约（contract v1）
 
-> 状态：**基线**（2026-12-19）。并行开发组（core / api / auto / panel / chat）开工前必读；
+> 状态：**基线 + 集成修订**（2026-12-19，五组合入 `feat/memory-p1` 时随代码同步；修订处标「集成修订」）。并行开发组（core / api / auto / panel / chat）开工前必读；
 > 本文给出**唯一**的函数签名、文件归属、HTTP 路由/JSON/错误码、TS 类型、事件、
 > 定位参数与测试选择器。各组的实现必须逐字遵循本文；需要偏离时先改本文再改代码。
 >
@@ -33,11 +33,23 @@
 4. **自动保存须双开关**：`capture="auto-save"` **且** `write_target="agent"`（`MemoryScope.auto_save`），且只对已绑定本人身份的个人会话生效。
 5. **原生采集/直写只允许「已绑定本人身份的个人会话」**：`scope.identity_ok and mode==native and not is_team`。`off` / 团队 / 身份不明 / 会话绑定与执行者不一致（`identity_mismatch`）一律拒绝，**没有 P1 旁路**。
 6. **Hindsight 不自动双写**：`memory_mode=hindsight` 的会话，原生记忆既不注入也不采集。用户在聊天里点「记住」时由客户端先弹选择（原生 / Hindsight），选原生须显式 `native_confirm:true`，选 Hindsight 走既有 `hindsight_retain` 工具语义且要求 `memory_policy.hindsight_write=true`。明确的单次导入走 `POST …/memory/hindsight/import`。
-7. 手动单条（聊天「记住」）**不需要满 3 条**；所有自动路径（池 / 空闲 / 历史 / 归档）样本数 `< MIN_AUTO_SAMPLES` 一律不跑。
+7. 手动路径（聊天「记住」、设置页 / 聊天「立即分析」的历史提炼、归档触发）**不需要满 3 条**——1 个有效回合也可提炼；
+   全自动路径（池 / 空闲）样本数 `< MIN_AUTO_SAMPLES` 一律不跑。原生池阈值 `pool_flush_threshold=30`（下限 `MIN_DRAFT_SAMPLES=3`）不变。
+   **集成修订**：归档触发的短会话（系统自动归档本就 ≤2 条消息）在用户消息含明确偏好 / 约束 / 纠正说法时才值得花一次模型调用
+   （`p1_auto._has_explicit_fact`），否则按 `too_few_turns` 跳过；结果一律进待审。
 8. 纠正（`correction`）与冲突（`conflict`）提案**不可自动接受**，也不可被 `auto_save` 路径接受；只有用户 `review` 能落库。
 9. 隐私：条目正文与 excerpt 一律过 `memory.pool.sanitize_for_memory`；excerpt ≤ 280 字；面板与事件不携带会话全文。
 10. 删除 = 墓碑（`MemoryStore.delete` + `state.tombstones`），不复活、不恢复授权；P1 侧车记录随墓碑惰性清除。
 11. 并发幂等：写操作带 `If-Match: "<revision>"`（`412 revision_conflict` / `409 memory_changed`）；提炼按 `idempotency_key` 复用；变更记录按 `request_id + action` 去重。
+    **集成修订**：聊天「记住」的直写落点与审核 `accept` 共用同一条应用路径 `p1_core.apply_capture`——提案随条目一起变 `accepted`，
+    同 `request_id` 重放按变更记录回放（`CaptureResult.reused=true`），不会第二次写条目、也不会留下 pending 提案。
+12. **只让有效条目生效**（集成修订）：`state != effective`（archived / superseded）的条目在个人注入、团队授权注入、`memory_recall`
+    检索里于**预算与授权之前**排除，只以 skipped 行（reason=`archived` / `superseded`）解释；状态从侧车表一次批量加载。
+    `GET /api/agents/{id}/memories` 管理页仍列出这些条目并带真实 `kind/state/reason`（归档可恢复），不显示成默认生效。
+13. **自动路径只认采集证据**（集成修订）：finalize 采集时把可信的用户行 id、用户原文与采集许可证明写进私有池样本
+    （`user_message_id / user_text / capture_proof`）和会话级 `p1/capture-evidence.json`。空闲提炼**只按证据配对**（不比时间窗、不比文本），
+    证明不成立的样本不进模型；归档提炼只处理「开启之后新归档、原生模式、有证据」的会话，且只提炼到最后一条被证明允许采集的消息。
+    缺证据 = 不配对 / 不提炼，没有例外。
 
 ## 1. 既有机制核实（基线 commit `65a3a1e1` 实读，供各组对照，勿重复造）
 
@@ -149,6 +161,19 @@ def fact_status(agent_id: str) -> dict:
 `fact_status` 内部调用 `p1_auto.effective_policy(agent_id)` 与 `p1_auto.idle_state(agent_id)`（§2.3），
 **core 不自己推导采集模式和空闲**。
 
+```python
+# —— 集成修订：直写落点与只读辅助 ——
+def apply_capture(agent_id: str, proposal: dict | Proposal, *, request_id: str | None = None,
+                  store: MemoryStore | None = None) -> dict:
+    """聊天「记住」直写分支的唯一落库入口，与 review_proposal(accept) 共用 _accept + _resolve：
+    correction / conflict / duplicate → {"ok": False, "code": "invalid_action"}；同 request_id 重放 / 提案已 accepted
+    → {"ok": True, "entry", "reused": True}（不再写）；否则建条目 + 提案 accepted + changes(capture)。"""
+
+def ineffective_entry_ids(agent_id: str) -> set[str]:
+    """侧车 state != effective 的条目 id（一次读 p1/entries.json）；inject / recall 的读路径用它整批排除。
+    fact_of(store, entry, records=None) 的 records 传入已批量加载的侧车表可避免逐条重读。"""
+```
+
 ### 2.2 api 组 —— `api/agent_memory_p1.py`（路由）+ `memory/p1_history.py`（历史读取与定位）
 
 路由以 `router = APIRouter()` 定义，并在 `api/memory.py` 顶部与 `_agent_memory_router` 并列 `include_router`（该文件仅加这一行）。
@@ -156,12 +181,14 @@ def fact_status(agent_id: str) -> dict:
 ```python
 # memory/p1_history.py
 def own_sessions(agent_id: str, *, project_slug: str | None = None, include_archived: bool = True,
-                 limit: int = 200) -> list[dict]:
+                 limit: int = 200, with_counts: bool = True, offset: int = 0) -> list[dict]:
     """本人历史会话 = 各项目会话索引里 meta.agent_id == agent_id 的个人类型会话
     （PERSONAL_SESSION_TYPES；team/team-member 一律不列）。每行 = HistorySession 的 dict 形式 + 会话级阻断：
       capture_blocker ∈ ""|mode_hindsight|mode_off|identity_unverified
     身份核验：对每个 sid 调 resolve_scope(sid, actor_agent_id=agent_id)，要求 scope.identity_ok 且
-    scope.agent_id == agent_id 且 not scope.is_team，否则不列（不泄露他人会话）。按 updated 倒序。"""
+    scope.agent_id == agent_id 且 not scope.is_team，否则不列（不泄露他人会话）。按 updated 倒序。
+    集成修订：``with_counts=False`` 时 ``turns`` 为 None（不逐会话读 checkpoint——调度每 tick 走的自动路径只用这份轻量元数据）；
+    ``offset`` 为分页起点（排序后跳过前 offset 条），HTTP 层多取一条换算 ``has_more``。"""
 
 async def session_turns(session_id: str, agent_id: str, *, limit: int = MAX_HISTORY_TURNS_PER_SESSION) -> list[dict]:
     """把会话历史折成回合：一条用户消息 + 同回合的助手回复（工具/系统消息不进提炼）。
@@ -199,25 +226,32 @@ def idle_state(agent_id: str, *, now: float | None = None) -> dict:
     """活动时间 = 该 agent 名下个人会话 meta 的最大 updated（own_sessions 同一口径，含已归档）。
     返回 {"enabled": p1_config.idle_distill, "minutes": p1_config.idle_minutes,
           "last_activity_at": float|None, "due_at": last_activity_at + minutes*60 或 None, "due": bool,
-          "blocked": ""|disabled|not_due|running|pool_too_small|distill_in_progress}
+          "blocked": ""|disabled|not_due|running|pool_too_small|distill_in_progress|draft_pending, "auto_off": bool}
     blocked 优先级从左到右：disabled → (无活动) not_due → running(有进行中回合: server_shared._RUNNING_TURNS
-    中存在属于该 agent 的 sid) → not_due(未到 due_at) → pool_too_small(池样本 < MIN_AUTO_SAMPLES) → distill_in_progress。"""
+    中存在属于该 agent 的 sid) → not_due(未到 due_at) → pool_too_small(池样本 < MIN_AUTO_SAMPLES) → distill_in_progress
+    → draft_pending。``auto_off=true`` 表示采集模式为 off（仅显式）或全局自动提炼关闭，按 disabled 处理。
+    集成修订：``draft_pending`` = 原生私有池阈值提炼已产出待审草稿，同一批样本不重复送模型、不清池。"""
 
 async def maybe_idle_distill(agent_id: str, *, now: float | None = None) -> dict | None:
     """生产触发入口（调度器/回合结束钩子调用，绝不在请求线程里调模型）。
     idle_state(agent_id)["due"] 为 false → 返回 None 且零写入；否则读私有池样本 → propose_facts(
         trigger="idle", idempotency_key=f"idle:{agent_id}:{int(due_at)}")。
-    永不直接生效：即使 capture_mode == "auto-save" 也不调用 auto_save_private（P1 自动路径一律只产提案）。"""
+    永不直接生效：即使 capture_mode == "auto-save" 也不调用 auto_save_private（P1 自动路径一律只产提案）。
+    集成修订：``_pool_turns`` 只按样本自带的采集证据配对（红线 13），不读 checkpoint；运行真正完成后只清掉这次带去且被消费的样本，
+    证明不成立的样本原样留在池里。只有「运行成功且有提案」才发 ``memory.changed(action=propose)``。"""
 
 def maybe_archive_distill(agent_id: str) -> list[dict]:
-    """会话归档触发（不是条目到期）。扫描 own_sessions(agent_id, include_archived=True) 中 archived 且尚无
-    p1 归档提炼标记的会话；回合数 ≥ MIN_AUTO_SAMPLES 的，逐会话 session_turns → propose_facts(
-        trigger="archive", idempotency_key=f"archive:{session_id}")，成功后写标记
-    .memory/p1/archived-done.json {session_id: run_id}。被取消归档的会话自然不在扫描范围。
+    """会话归档触发（不是条目到期）。三道闸（集成修订）都过才读 checkpoint、调模型：
+    ① 策略闸：有效采集模式不是 off、全局自动提炼开；② 开关闸：p1_config.archive_distill 显式打开（默认关），
+    且会话在开启**之后**归档——关→开那一刻由 set_p1_config 调 snapshot_archive_baseline 给已归档会话打 "pre-enable"，
+    不倒扫历史；③ 证据闸：会话有 p1/capture-evidence.json，且只提炼到最后一条被证明允许采集的用户消息（proven_turns）。
+    回合数 ≥ MIN_AUTO_SAMPLES，或短会话含明确事实（_has_explicit_fact）→ propose_facts(trigger="archive",
+    idempotency_key=f"archive:{session_id}")，成功后写标记 .memory/p1/archived-done.json {session_id: run_id|None|"pre-enable"}；
+    hindsight / off 会话打 None（mode_not_native），无证据打 None 且不读 checkpoint。被取消归档的会话自然不在扫描范围。
     调用点：调度器既有维护周期（与 maintenance 同一入口），不改 delegations.py / maintenance.py。"""
 ```
 
-p1_config 里的 `archive_after_days` 是**条目**保管策略（生效条目超过 N 天未更新 → `set_fact_state(archived)`，
+p1_config 里的 `archive_distill: bool`（默认 False）是**会话归档触发**的开关；`archive_after_days` 是**条目**保管策略（生效条目超过 N 天未更新 → `set_fact_state(archived)`，
 默认 0 = 关），与 `trigger="archive"` 无关，由 auto 组在维护周期里执行，归档条目写 `changes(action="archive")`。
 
 ## 3. TypeScript（`apps/web/src/lib/api/memoryP1.ts`）
@@ -279,9 +313,9 @@ export interface EffectivePolicy {
 | `GET /memory/proposals` | `?status=pending\|accepted\|rejected\|merged\|superseded` | `{ok:true, proposals: Proposal[], pending: int}` | api |
 | `POST /memory/proposals/{proposal_id}/review` | `{action, text?, merge_into?, force?, request_id?}` | `{ok:true, proposal, entry?, superseded_ids, revision}` | api |
 | `GET /memory/changes` | `?limit=50&before_id=` | `{ok:true, changes: ChangeRecord[], has_more: bool}` | api |
-| `GET /memory/history/sessions` | `?project_slug=&include_archived=true` | `{ok:true, sessions: HistorySession[]}` | api |
+| `GET /memory/history/sessions` | `?project_slug=&include_archived=true&limit=200&offset=0` | `{ok:true, sessions: HistorySession[], has_more: bool, offset: int}`（集成修订：分页；`turns` 只对返回页现算） | api |
 | `GET /memory/history/sessions/{session_id}/turns` | `?limit=` | `{ok:true, turns: HistoryTurn[]}` | api |
-| `POST /memory/distill` | `{trigger:"history"\|"pool", session_ids?: string[], kinds?: FactKind[], idempotency_key?: string, request_id?}` | `DistillResult` | api |
+| `POST /memory/distill` | `{trigger:"history"\|"pool", session_ids?: string[], kinds?: FactKind[], idempotency_key?: string, request_id?}` | `DistillResult`（+`skipped_session_ids: string[]`：会话记忆 off / Hindsight / 读不出而被跳过的，集成修订）；有效采集模式为 off → 403 `capture_off` | api |
 | `GET /memory/config` | — | `{ok:true, config: MemoryP1Config}` | api |
 | `PUT /memory/config` | `MemoryP1Config`（部分字段）+ `If-Match: "<version>"` 可选 | `{ok:true, config}` | api |
 | `POST /memory/hindsight/import` | `{session_id, bank?, confirm}` | `{ok:true, proposals: Proposal[], bank}` | api |
@@ -323,6 +357,8 @@ export interface EffectivePolicy {
 | `nothing_to_distill` | 422 | 私有池为空（`trigger="pool"`） |
 
 错误体：`{"detail": {"code", "message", ...extra}}`（FastAPI `HTTPException` 原样），与 `api/agent_memory.py` 一致；客户端解包 `body.detail`。
+  集成修订：桌面 / 隔离 sidecar 经 `server._unwrap_structured_http_error` 后**线上实际是扁平的** `{"code", "message", ...extra}`；
+  客户端（`unpackErrorBody` / 聊天 `errorKeyOf`）同时认 `code` / `body.code` / `body.detail.code` / `detail.code`。
 
 ### 4.3 `POST /memory/capture` 的判定顺序（api 组逐条实现，顺序不可换）
 
@@ -335,7 +371,8 @@ export interface EffectivePolicy {
 7. `resolve_turn_source`（404 `turn_not_found`）；带 `excerpt` 时做子串校验（422 `excerpt_mismatch`）。
 8. `propose_facts(agent_id, trigger="chat", turns=[turn], idempotency_key=request_id 或新 ulid)`。
 9. 落点：恰 1 条 `kind == "new"` 且 `scope.direct_save` 为 true（个人会话 × `write_target=agent`）→ `target:"agent"` 直接建条目
-   （沿用原生 `memory_save` 直写语义：`actor="user"`、`source_session/turn_id` 取 SourceRef）；
+   （集成修订：经 `p1_core.apply_capture` —— 与审核 `accept` 共用 `_accept` + `_resolve`，条目 `actor="user"`、`source_session/turn_id`
+   与 `sources` 取提案；同 `request_id` 重放返回同一条目且 `reused:true`）；
    否则 → `target:"review"`，`proposals` 为全部提案，`fallback:true` 表示「策略是 review，想直写也不行」。
    `kind ∈ conflict|correction|duplicate` 一律 `target:"review"`（即使 direct_save）。
 10. 写 `changes(action="capture")`，推送 `memory.changed`（§5），返回 `request_id` 回显。
@@ -366,8 +403,15 @@ export interface EffectivePolicy {
 - 前端转发：`handlers/index.ts` 注册表与 `onMemoryChanged` 的角标刷新保持不动；chat 组在 `onMemoryChanged` 里**追加一行**
   `window.dispatchEvent(new CustomEvent("ginno:memory-changed", { detail: ev }))`；panel 组在面板内监听 `ginno:memory-changed`。
   不新增事件类型 → `handleDispatch.test.ts` 的 94 用例清单与 `test_event_contract.py` 快照都不需要更新。
-- 聊天内提示：`captureFromMessage` 的调用方自己生成 `request_id`；toast 以 HTTP 结果为准。收到 `memory.changed` 且 `action == "capture"`、
-  `session_id == 当前会话`、`request_id` 不是自己的 → 给对应回合追加「已记住」内联标记（`[data-testid="msg-remembered"]`），不弹 toast。
+- 聊天内提示：`captureFromMessage` 的调用方自己生成 `request_id`；toast 以 HTTP 结果为准。收到 `memory.changed` 且 `session_id == 当前会话`、
+  `request_id` 不是自己的 → 给对应回合追加内联标记，不弹 toast：`action == "capture"` 且已落条目 → 「已记住」
+  （`[data-testid="msg-remembered"]`）；`action == "capture"` 进待审或 `action == "propose"`（自动提炼 / 别的窗口）且带 `turn_id`
+  → 「已加入待审」（`[data-testid="msg-remember-pending"]`）。集成修订：自动变更通知不只处理 capture。
+- **聊天有两个记忆入口**（集成修订）：单条「记住」+ 当前会话「立即分析」（`[data-testid="msg-analyze-session-btn"]` →
+  `POST …/memory/distill trigger="history"` 只选当前会话；Hindsight 会话不显示，会话记忆 off 禁用）。提示以 HTTP 结果为准：
+  进待审的条数 / 没有提炼出内容 / **运行没完成（模型不可用、已有提炼在跑）不报成功** / 被策略拒绝的原因（带「去设置」）。
+- **回源到不存在的消息**（集成修订）：按 §6 回落到最新之外，必须明确提示「原始消息已不在历史中……这不是该记忆的原始来源」
+  （`chat.remember.sourceMissing`），不能让用户把高亮的最新消息误当成原始来源。
 
 ## 6. 消息定位参数（回源）
 
@@ -402,7 +446,9 @@ export function locateSource(ref: SourceRef): void {
 | 历史多选 | `[data-testid="mem-history-session"][data-session-id="<sid>"]`；`mem-history-distill`、`mem-history-select-visible` |
 | 空闲 / 归档配置 | `mem-p1-idle-enabled`、`mem-p1-idle-minutes`、`mem-p1-archive-days`、`mem-p1-config-save` |
 | 回源 | 条目内 `[data-testid="mem-source"][data-session-id][data-message-id]` |
-| 聊天「记住」 | `[data-testid="msg-remember"][data-turn-id][data-role]`；已记住 `[data-testid="msg-remembered"]` |
+| 聊天「记住」 | `[data-testid="msg-remember"][data-turn-id][data-role]`；已记住 `[data-testid="msg-remembered"]`；待审 `[data-testid="msg-remember-pending"]` |
+| 聊天「立即分析当前会话」 | `[data-testid="msg-analyze-session"][data-mode]` + `[data-testid="msg-analyze-session-btn"]` |
+| 归档提炼开关 / 历史翻页 | `mem-p1-archive-distill`、`mem-history-more` |
 | Hindsight 目标选择 | `[data-testid="mem-target-choice"]`，`mem-target-native` / `mem-target-hindsight` |
 
 Python 测试文件归属：core → `tests/unit/test_memory_p1_core.py`；api → `tests/unit/test_memory_p1_api.py`；auto → `tests/unit/test_memory_p1_auto.py`；
@@ -442,5 +488,8 @@ test_hindsight_modes.py test_session_scope.py test_event_contract.py test_startu
 2. **`hindsight_choose_target` 用 409 而非 3xx**：客户端封装把 3xx 当重定向，409 与既有 `memory_changed` 一致。
 3. **全局 `KnowledgeConfig.capture=false` 时聊天「记住」也被拒**（`capture_off`）：全局开关是总闸，不绕；面板用 `mem-capture-blocker` 提示去哪里打开。
 4. **`archive_after_days` 默认 0**：自动归档条目会让「为什么没生效」更难解释，P1 默认关，由用户显式开。
-5. **池样本没有 `message_id`**：从池提炼的提案 `sources[].message_id = null`，回源退化为按 `turn_id` 定位（§6）。给 `append_to_pool` 补 `turn_id/message_id` 属于范围外改动，由 api/core 组另提，不强制。
+5. **池样本的来源证据**（集成修订，取代原「没有 message_id」）：finalize 调 `capture_turn(..., user_message_id=ctx.ui_turn_id,
+   user_text=ctx.turn_text)` 时，样本带 `user_message_id / user_text / capture_proof`，并写会话级 `p1/capture-evidence.json`；
+   自动提炼只按它配对（红线 13）。升级前的旧样本没有证据：仍可参与提炼，但**不配对**。原始说明：
+   从池提炼的提案 `sources[].message_id = null`，回源退化为按 `turn_id` 定位（§6）。给 `append_to_pool` 补 `turn_id/message_id` 属于范围外改动，由 api/core 组另提，不强制。
 6. **`turn_not_found` 与 `session_not_found` 的边界**：会话存在但不是本人的 → `session_not_found`（404），不返回 `not_personal_session`；只有**已通过本人身份核验**的团队会话才返回 `not_personal_session`（403）。实践中 own_sessions 不列团队会话，所以后者主要防直调。

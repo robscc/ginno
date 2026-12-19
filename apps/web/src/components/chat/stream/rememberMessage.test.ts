@@ -9,8 +9,11 @@ import {
   buildUserIdByTurn,
   canRememberMessage,
   derivePolicy,
+  analyzeFeedbackOf,
+  buildAnalyzeSessionBody,
   errorKeyOf,
   feedbackFor,
+  markForEvent,
   hindsightWriteAllowed,
   isOwnRequest,
   markOwnRequest,
@@ -36,8 +39,18 @@ beforeEach(() => setRememberClientForTests(null));
 afterEach(() => setRememberClientForTests(null));
 
 describe("resolveRememberClient — 只认 panel 组的共享客户端，不自带实现", () => {
-  it("memoryP1.ts 没有 captureFromMessage 时为 null（未合入）", () => {
-    expect(resolveRememberClient(memoryP1 as unknown as Record<string, unknown>)).toBeNull();
+  it("共享客户端已合入：真实 memoryP1 解析出 capture / status / distill 三个函数；没有 window 级注入口", () => {
+    const real = resolveRememberClient(memoryP1 as unknown as Record<string, unknown>);
+    expect(real?.captureFromMessage).toBe(memoryP1.captureFromMessage);
+    expect(typeof real?.getFactStatus).toBe("function");
+    expect(typeof real?.distillHistory).toBe("function");
+    expect((globalThis as { __ginnoRememberClient?: unknown }).__ginnoRememberClient).toBeUndefined();
+    expect(rememberMessageSource().includes("__ginnoRememberClient")).toBe(false);
+    expect(rememberMessageSource().includes("setRememberClientForTests(client: RememberClient | null)")).toBe(true);  // 仅测试缝保留
+  });
+  it("模块没有 captureFromMessage 时为 null（运行时缺路由）", () => {
+    expect(resolveRememberClient({} as Record<string, unknown>)).toBeNull();
+    expect(resolveRememberClient({ getFactStatus: vi.fn() })).toBeNull();
   });
   it("有 captureFromMessage 即可用；getFactStatus 可缺省", () => {
     const captureFromMessage = vi.fn();
@@ -145,6 +158,12 @@ describe("errorKeyOf — 错误码映射", () => {
     expect(errorKeyOf({ status: 409, body: { detail: { code: "hindsight_choose_target" } } })).toBe("hindsight_choose_target");
     expect(errorKeyOf({ detail: { code: "excerpt_mismatch" } })).toBe("excerpt_mismatch");
   });
+  it("扁平错误体 {body:{code}}（runtime 把 dict detail 原样展开）与未知码并存时只认已知码", () => {
+    expect(errorKeyOf({ status: 403, code: "http_error", body: { code: "capture_off", message: "off" } })).toBe("capture_off");
+    expect(errorKeyOf({ body: { code: "not_a_code", detail: "x" } })).toBe("other");
+    expect(errorKeyOf({ body: { detail: { code: "invalid_action" } } })).toBe("other");  // 不在聊天错误表里 → other
+    expect(errorKeyOf({ code: 500, body: { code: "empty_selection" } })).toBe("empty_selection");
+  });
   it("网络异常与未知 → network / other；不把任意字符串当错误码", () => {
     expect(errorKeyOf(new TypeError("fetch failed"))).toBe("network");
     expect(errorKeyOf({ code: "not_a_code" })).toBe("other");
@@ -185,13 +204,62 @@ describe("reduceRemember — 状态机", () => {
   });
 });
 
+function rememberMessageSource(): string {
+  // 源码级守卫：临时注入口已移除（e2e 一律走真实共享客户端）
+  return readSource();
+}
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+function readSource(): string {
+  return readFileSync(join(process.cwd(), "src/components/chat/stream/rememberMessage.ts"), "utf8");
+}
+
+describe("markForEvent — 自动变更通知同时处理 capture 与 propose", () => {
+  const saved = { action: "capture", draft: false, entry_id: "e1", proposal_id: null, session_id: "s1", turn_id: "t1", request_id: "r1" };
+  it("capture 已落条目 → saved；capture 进待审（draft + proposal）→ pending", () => {
+    expect(markForEvent(saved, "s1", null)).toEqual({ turnId: "t1", kind: "saved" });
+    expect(markForEvent({ ...saved, draft: true, entry_id: null, proposal_id: "p1" }, "s1", null)).toEqual({ turnId: "t1", kind: "pending" });
+  });
+  it("propose（自动提炼 / 别的窗口）能定位到本会话回合 → pending；定位不到 → null", () => {
+    expect(markForEvent({ ...saved, action: "propose", entry_id: null, proposal_id: "p9" }, "s1", null)).toEqual({ turnId: "t1", kind: "pending" });
+    expect(markForEvent({ ...saved, action: "propose", entry_id: null, proposal_id: "p9", turn_id: null }, "s1", null)).toBeNull();
+    expect(markForEvent({ ...saved, action: "propose", entry_id: null, proposal_id: null }, "s1", null)).toBeNull();
+    expect(markForEvent({ ...saved, action: "propose" }, "s2", null)).toBeNull();
+  });
+  it("review / reject / accept 等不涉及具体回合语义的动作不标记", () => {
+    for (const action of ["accept", "reject", "merge", "supersede", "archive", "restore"]) {
+      expect(markForEvent({ ...saved, action, proposal_id: "p1" }, "s1", null)).toBeNull();
+    }
+  });
+  it("自己发的请求不重复标记", () => {
+    markOwnRequest("mine-2");
+    expect(markForEvent({ ...saved, request_id: "mine-2" }, "s1", null)).toBeNull();
+    expect(markForEvent({ ...saved, request_id: "x" }, "s1", "x")).toBeNull();
+  });
+});
+
+describe("立即分析当前会话 — 请求体与结果提示", () => {
+  it("请求体：trigger=history、只含当前会话、带 request_id", () => {
+    expect(buildAnalyzeSessionBody("s 1", "rc_abc")).toEqual({ trigger: "history", session_ids: ["s 1"], request_id: "rc_abc" });
+  });
+  it("结果提示：进待审条数 / 没有提炼出内容 / 模型不可用不算完成", () => {
+    expect(analyzeFeedbackOf({ proposals: [{ kind: "new" }, { kind: "conflict" }, { kind: "duplicate" }], skipped: "" }))
+      .toEqual({ key: "analyzeDone", count: 2, skippedSessions: 0 });
+    expect(analyzeFeedbackOf({ proposals: [], skipped: "nothing_extracted" })).toMatchObject({ key: "analyzeNothing", count: 0 });
+    expect(analyzeFeedbackOf({ proposals: [], skipped: "model_unavailable" })).toMatchObject({ key: "analyzeFailed", count: 0 });
+    expect(analyzeFeedbackOf({ proposals: [], skipped: "too_few_samples" }).key).toBe("analyzeFailed");
+    expect(analyzeFeedbackOf({ proposals: [{ kind: "new" }], skipped: "", skipped_session_ids: ["s2"] }).skippedSessions).toBe(1);
+  });
+});
+
 describe("shouldMarkRemembered — 事件只打内联标记，自己的请求不重复", () => {
   const ev = { action: "capture", draft: false, entry_id: "e1", session_id: "s1", turn_id: "t1", request_id: "r1" };
   it("满足 action/会话/非自己 → 返回回合键", () => {
     expect(shouldMarkRemembered(ev, "s1", null)).toBe("t1");
   });
   it("待审和无落库条目的事件不能标记已记住", () => {
-    expect(shouldMarkRemembered({ ...ev, draft: true }, "s1", null)).toBeNull();
+    expect(shouldMarkRemembered({ ...ev, draft: true, entry_id: null, proposal_id: "p1" }, "s1", null)).toBeNull();
     expect(shouldMarkRemembered({ ...ev, entry_id: null }, "s1", null)).toBeNull();
   });
   it("非 capture 动作 / 别的会话 / 无 turn_id → 不标记", () => {

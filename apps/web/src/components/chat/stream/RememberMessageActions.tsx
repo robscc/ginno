@@ -33,6 +33,7 @@ import {
   REMEMBER_IDLE,
   selectedExcerpt,
   turnKeyOf,
+  analyzeFeedbackOf,
   type RememberClient,
   type RememberPolicy,
   type RememberRole,
@@ -110,14 +111,17 @@ export function useRememberPolicy(input: PolicyInput): RememberPolicy {
 // ── 单行操作条 ──
 
 export function RememberMessageActions({
-  message, context, userIdByTurn, rememberedTurns, onRemembered, align,
+  message, context, userIdByTurn, rememberedTurns, pendingTurns, onRemembered, onPending, align,
 }: {
   message: ChatMsg;
   context: RememberContext;
   userIdByTurn: ReadonlyMap<string, string>;
-  /** 已记住的回合键（自己的成功请求 + 其它端的 capture 事件） */
+  /** 已记住（已落条目）的回合键：自己的成功请求 + 其它端的 capture 事件 */
   rememberedTurns: ReadonlySet<string>;
+  /** 已加入待审的回合键：先审落点 / 自动提炼提案 */
+  pendingTurns: ReadonlySet<string>;
   onRemembered: (turnKey: string) => void;
+  onPending: (turnKey: string) => void;
   align?: "right";
 }) {
   const { tr } = useChatT();
@@ -139,6 +143,7 @@ export function RememberMessageActions({
   const busy = state.phase === "busy";
   // 「已记住」每回合只标一处：落在该回合的用户行（助手行点「记住」也标到同一处）
   const remembered = role === "user" && !!turnKey && rememberedTurns.has(turnKey);
+  const pending = role === "user" && !!turnKey && !remembered && pendingTurns.has(turnKey);
   const choiceOpen = state.phase === "choose";
 
   // 落点选择打开时把焦点交给第一项；Esc 关闭后（按钮重新启用时）把焦点还给「记住」按钮（键盘路径）。
@@ -185,6 +190,7 @@ export function RememberMessageActions({
       const feedback = feedbackFor({ result, mode: context.policy.mode });
       dispatch({ type: "succeeded", feedback });
       if (result.target === "agent" && result.entry?.id) onRemembered(turnKey);
+      else if (result.target === "review" && (result.proposals ?? []).length > 0) onPending(turnKey);
       toast("success", feedback.key, feedback.count);
     } catch (err) {
       const key = errorKeyOf(err);
@@ -222,7 +228,7 @@ export function RememberMessageActions({
 
   if (!turnKey) return null;
   const showButton = blocker !== "not_personal" && blocker !== "empty" && !!text.trim();
-  if (!showButton && !remembered) return null;
+  if (!showButton && !remembered && !pending) return null;
   const blockerTitle: Record<string, string> = {
     unavailable: t("disabledUnavailable"), no_agent: t("disabledNoAgent"), memory_off: t("disabledSessionOff"),
   };
@@ -238,6 +244,11 @@ export function RememberMessageActions({
       {remembered && (
         <span data-testid="msg-remembered" data-turn-id={turnKey} className="inline-flex items-center gap-1 text-faint">
           <BookmarkCheck aria-hidden className="size-3" />{t("remembered")}
+        </span>
+      )}
+      {pending && (
+        <span data-testid="msg-remember-pending" data-turn-id={turnKey} className="inline-flex items-center gap-1 text-faint">
+          <Bookmark aria-hidden className="size-3" />{t("pending")}
         </span>
       )}
       {showButton && (
@@ -282,3 +293,63 @@ export function RememberMessageActions({
 }
 
 export type { RememberState };
+
+// ── 当前会话「立即分析」入口 ──
+
+/**
+ * 聊天里的第二个记忆入口（契约 §0「设置页多选本人历史会话提炼」在聊天内的单会话形态）：
+ * 把**当前会话**整体送提炼（``POST …/memory/distill`` trigger=history，只选本会话），结果一律进待审。
+ * 与单条「记住」并列存在：单条是精确采集，整会话是「立即分析」。
+ *  - Hindsight 会话不显示（原生提炼不适用，去设置里做单次导入）；会话记忆 off → 禁用并说明；
+ *  - 没有可分析的用户消息 / 助手正在回复 / 非个人会话 / 未绑定智能体 → 不显示；
+ *  - 提示以 HTTP 结果为准：进待审的条数、没有提炼出内容、模型不可用（不算完成）、被策略拒绝的原因。
+ */
+export function AnalyzeSessionBar({ context, analyzableTurns, running }: {
+  context: RememberContext; analyzableTurns: number; running: boolean;
+}) {
+  const { tr } = useChatT();
+  const t = (key: string, values?: Record<string, string | number>) => tr(`remember.${key}`, values);
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const distill = context.client?.distillHistory;
+  const visible = !!context.client && !!context.agentId && !!context.sessionId && context.memoryMode !== "hindsight"
+    && context.sessionType !== "team" && context.sessionType !== "team-member";
+  if (!visible || (analyzableTurns === 0 && !busy)) return null;
+  const blocker = rememberBlocker({ hasClient: !!context.client, agentId: context.agentId, sessionType: context.sessionType,
+    memoryMode: context.memoryMode, text: "x" });
+  const disabled = busy || running || blocker !== "" || !distill;
+  const title = blocker === "memory_off" ? t("disabledSessionOff")
+    : blocker === "no_agent" ? t("disabledNoAgent")
+    : !distill ? t("disabledUnavailable") : t("analyzeTitle");
+  const analyze = async () => {
+    if (disabled || !context.client || !context.agentId || !distill) return;
+    const requestId = newRequestId();
+    markOwnRequest(requestId);
+    setBusy(true);
+    try {
+      const result = await distill(context.agentId, [context.sessionId], { request_id: requestId });
+      const feedback = analyzeFeedbackOf(result);
+      pushNotice(feedback.key === "analyzeFailed" ? "warn" : feedback.count > 0 ? "success" : "info",
+        t(feedback.key, { count: feedback.count }), { source: "general", inbox: false, dedupeKey: `remember:${requestId}` });
+    } catch (err) {
+      const key = errorKeyOf(err);
+      pushNotice("error", t(`errors.${key}`), {
+        source: "general", inbox: false, dedupeKey: `remember:${requestId}`,
+        ...(key === "capture_off" && context.agentId ? {
+          action: { label: t("goSettings"), onClick: () => router.push(SETTINGS_MEMORY_PATH(context.agentId as string)) },
+        } : {}),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="my-2 flex justify-center" data-testid="msg-analyze-session" data-mode={context.policy.mode} data-blocker={blocker || undefined}>
+      <button type="button" data-testid="msg-analyze-session-btn" disabled={disabled} onClick={() => void analyze()} title={title} aria-label={title}
+        className="rounded-full border border-line bg-card px-3 py-1 text-[11px] text-muted transition-colors hover:bg-elev hover:text-violet focus-visible:outline focus-visible:outline-violet disabled:cursor-not-allowed disabled:opacity-50">
+        <Bookmark aria-hidden className={`mr-1 inline size-3 ${busy ? "animate-pulse" : ""}`} />
+        {busy ? t("busy") : t("analyzeAction")}
+      </button>
+    </div>
+  );
+}

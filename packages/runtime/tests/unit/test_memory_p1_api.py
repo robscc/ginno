@@ -86,6 +86,16 @@ class FakeCore:
         return {"ok": True, "run_id": "run_1", "proposals": list(self.proposals), "samples": len(turns),
                 "skipped": "", "reused": False}
 
+    def apply_capture(self, agent_id, proposal, *, request_id=None, store=None):
+        """契约替身：与 review accept 共用落库（真实实现见 p1_core.apply_capture 的集成测试）。"""
+        self._call("apply_capture", agent_id=agent_id, proposal=proposal, request_id=request_id)
+        if proposal.get("kind") in ("conflict", "correction", "duplicate"):
+            return {"ok": False, "code": "invalid_action"}
+        entry = store.create(str(proposal["text"]), source_session="s_main", turn_id="u1", actor="user")
+        self.records.append({"action": "capture", "entry_id": entry.id, "proposal_id": proposal["id"],
+                             "session_id": "s_main", "detail": "", "request_id": request_id})
+        return {"ok": True, "entry": self.fact_of(store, entry), "reused": False}
+
     def review_proposal(self, agent_id, proposal_id, action, *, text=None, merge_into=None, force=False, request_id=None):
         override = self._call("review_proposal", agent_id=agent_id, proposal_id=proposal_id, action=action,
                               text=text, merge_into=merge_into, force=force, request_id=request_id)
@@ -439,8 +449,10 @@ def test_capture_direct_write_only_for_single_new_with_direct_save(client: TestC
     assert (entry.text, entry.actor, entry.source_session, entry.turn_id) == ("用户偏好中文回答", "user", "s_main", "u1")
     assert body["entry"]["id"] == entry.id
     assert fakes[0].records[0]["action"] == "capture" and fakes[0].records[0]["entry_id"] == entry.id
-    assert events[0][1] == {"draft": False, "agent_id": "dev", "action": "capture", "entry_id": entry.id, "proposal_id": None,
+    assert events[0][1] == {"draft": False, "agent_id": "dev", "action": "capture", "entry_id": entry.id, "proposal_id": "p_1",
                             "session_id": "s_main", "turn_id": "u1", "request_id": "req-3"}
+    # 落库只经共用应用路径 apply_capture（与审核 accept 同一条路），路由自己不再直接 create
+    assert [n for n, _ in fakes[0].calls if n == "apply_capture"] == ["apply_capture"]
     # conflict / correction 即使 direct_save 也只能进审核；两条 new 也不是「恰 1 条」
     for proposals in ([{"id": "p_9", "kind": "conflict", "text": "y"}], fakes[0].proposals * 2):
         fakes[0].proposals = proposals
@@ -671,8 +683,9 @@ def test_hindsight_import_requires_confirm_and_own_session(client: TestClient, f
     assert client.post(f"{BASE}/memory/hindsight/import", json={"session_id": "s_other", "confirm": True}).status_code == 404
     assert client.post(f"{BASE}/memory/hindsight/import", json={"confirm": True}).status_code == 404
     assert fakes[0].calls == []
-    from ginno_runtime.memory.hindsight import bank_for
+    from ginno_runtime.memory.hindsight import target as hindsight_target
 
+    bank_for = lambda project: hindsight_target(project)[1]  # noqa: E731 — 与 core 读库同一口径
     r = client.post(f"{BASE}/memory/hindsight/import", json={"session_id": "s_proj", "confirm": True, "request_id": "ri"})
     assert r.status_code == 200 and r.json() == {"ok": True, "proposals": [], "bank": bank_for("other")}
     assert fakes[0].calls[0][1] == {"agent_id": "dev", "session_id": "s_proj", "bank": bank_for("other"),
@@ -680,9 +693,14 @@ def test_hindsight_import_requires_confirm_and_own_session(client: TestClient, f
     assert events == [("memory.changed", {"draft": False, "agent_id": "dev", "action": "import_hindsight", "entry_id": None,
                                           "proposal_id": None, "session_id": "s_proj", "turn_id": None, "request_id": "ri"})]
     fakes[0].results["import_hindsight"] = {"ok": False, "code": "hindsight_unavailable"}
-    r = client.post(f"{BASE}/memory/hindsight/import", json={"session_id": "s_main", "confirm": True, "bank": "b"})
+    r = client.post(f"{BASE}/memory/hindsight/import", json={"session_id": "s_main", "confirm": True,
+                                                           "bank": bank_for("default")})
     assert r.status_code == 503 and _err(r)["code"] == "hindsight_unavailable"
     assert len(events) == 1  # 失败不推送
+    # bank 只能是这条会话所属项目的库：换一个 bank = 跨项目读取 → 422，且不进 core
+    fakes[0].calls.clear()
+    r = client.post(f"{BASE}/memory/hindsight/import", json={"session_id": "s_main", "confirm": True, "bank": "other-project-bank"})
+    assert r.status_code == 422 and _err(r)["code"] == "invalid_action" and fakes[0].calls == []
 
 
 # -------------------------------------------------------------- entries ----

@@ -769,9 +769,11 @@ def test_fact_status_counts_and_fields(isolated_home, monkeypatch):
         status["counts"]["by_kind"][C.FACT_KIND_PREFERENCE] == 3
         and status["counts"]["by_kind"][C.FACT_KIND_FACT] == 0
     )
+    # 每个原因各 2 次 = 条目自身 1 次 + 注入清单 skipped 1 次：归档 / 被取代的条目现在**真的**
+    # 不进提示词（inject 在预算前排除），清单与条目状态一致，不再是「只显示已归档、实际仍注入」。
     assert {r["reason"]: r["count"] for r in status["reasons"]} == {
-        C.REASON_ARCHIVED: 1,
-        C.REASON_SUPERSEDED: 1,
+        C.REASON_ARCHIVED: 2,
+        C.REASON_SUPERSEDED: 2,
     }
     assert (
         status["last_distilled_at"] == pytest.approx(status["last_distilled_at"], abs=1)

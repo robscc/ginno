@@ -144,7 +144,7 @@ describe("HistoryCard", () => {
 });
 
 describe("ConfigCard", () => {
-  const config: MemoryP1Config = { version: 2, idle_distill: false, idle_minutes: 30, archive_after_days: 0, auto_kinds: ["preference", "decision"] };
+  const config: MemoryP1Config = { version: 2, idle_distill: false, idle_minutes: 30, archive_after_days: 0, archive_distill: false, auto_kinds: ["preference", "decision"] };
   const noop = () => {};
   it("空闲开关 / 分钟 / 天数 / 类别勾选齐全；初始无脏数据 → 保存禁用；关闭时空闲分钟禁用", () => {
     const html = render(<ConfigCard config={config} lang="zh" busy={false} conflict onSave={noop} />);

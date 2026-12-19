@@ -441,13 +441,20 @@ class Selection:
         }
 
 
-def select_entries(store: MemoryStore, budget: int) -> tuple[list[MemoryEntry], list[dict[str, Any]], bool]:
-    """Pick entries by pinned → updated, stop at budget. Returns (chosen, skipped, truncated)."""
+def select_entries(store: MemoryStore, budget: int, *, exclude: set[str] | None = None) -> tuple[list[MemoryEntry], list[dict[str, Any]], bool]:
+    """Pick entries by pinned → updated, stop at budget. Returns (chosen, skipped, truncated).
+
+    ``exclude`` = ``{entry_id: reason}`` for entries that must not take effect (archived /
+    superseded, decided by the caller from a bulk-loaded state table). They are dropped
+    **before** the budget is consumed and reported as skipped with that reason."""
     chosen: list[MemoryEntry] = []
     skipped: list[dict[str, Any]] = []
     used = 0
     truncated = False
     for entry in store.entries():
+        if exclude and entry.id in exclude:
+            skipped.append({"entry_id": entry.id, "reason": exclude[entry.id]})
+            continue
         size = len(entry.text) + len(entry.summary) + 24
         if entry.legacy:
             skipped.append({"entry_id": entry.id, "reason": "legacy_unparsed"})

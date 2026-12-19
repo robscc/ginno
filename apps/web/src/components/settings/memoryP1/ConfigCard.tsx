@@ -24,12 +24,13 @@ export function ConfigCard({ config, lang, busy, conflict, onSave }: ConfigCardP
   const [idleEnabled, setIdleEnabled] = useState(config.idle_distill);
   const [minutes, setMinutes] = useState(String(config.idle_minutes));
   const [days, setDays] = useState(String(config.archive_after_days));
+  const [archiveDistill, setArchiveDistill] = useState(config.archive_distill);
   const [kinds, setKinds] = useState<FactKind[]>(config.auto_kinds);
-  useEffect(() => { setIdleEnabled(config.idle_distill); setMinutes(String(config.idle_minutes)); setDays(String(config.archive_after_days)); setKinds(config.auto_kinds); }, [config]);
+  useEffect(() => { setIdleEnabled(config.idle_distill); setMinutes(String(config.idle_minutes)); setDays(String(config.archive_after_days)); setKinds(config.auto_kinds); setArchiveDistill(config.archive_distill); }, [config]);
 
   const minutesVal = parseIdleMinutes(minutes);
   const daysVal = parseArchiveDays(days);
-  const dirty = idleEnabled !== config.idle_distill || minutesVal !== config.idle_minutes || daysVal !== config.archive_after_days
+  const dirty = idleEnabled !== config.idle_distill || archiveDistill !== config.archive_distill || minutesVal !== config.idle_minutes || daysVal !== config.archive_after_days
     || kinds.length !== config.auto_kinds.length || kinds.some((k) => !config.auto_kinds.includes(k));
   const invalid = minutesVal === null || daysVal === null || (idleEnabled && kinds.length === 0);
   return (
@@ -52,6 +53,11 @@ export function ConfigCard({ config, lang, busy, conflict, onSave }: ConfigCardP
             aria-invalid={daysVal === null} onChange={(e) => setDays(e.target.value)} />
           {daysVal === null && <span role="alert" className="text-xs text-danger" data-testid="mem-p1-archive-days-invalid">{t.invalidDays}</span>}
         </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" data-testid="mem-p1-archive-distill" className="h-4 w-4 accent-primary" checked={archiveDistill} disabled={busy}
+            onChange={(e) => setArchiveDistill(e.target.checked)} />{t.archiveDistill}
+        </label>
+        <p className={`${label} pl-6`} data-testid="mem-p1-archive-distill-hint">{t.archiveDistillHint}</p>
         <fieldset className="flex flex-col gap-1" data-testid="mem-p1-auto-kinds">
           <legend className="text-xs text-muted">{t.autoKinds}</legend>
           {FACT_KINDS.map((k) => (
@@ -63,7 +69,7 @@ export function ConfigCard({ config, lang, busy, conflict, onSave }: ConfigCardP
         </fieldset>
       </div>
       <button type="button" data-testid="mem-p1-config-save" className={`${btn} mt-3`} disabled={busy || !dirty || invalid}
-        onClick={() => { onSave({ idle_distill: idleEnabled, idle_minutes: minutesVal ?? config.idle_minutes, archive_after_days: daysVal ?? 0, auto_kinds: kinds }, config.version); }}>
+        onClick={() => { onSave({ idle_distill: idleEnabled, idle_minutes: minutesVal ?? config.idle_minutes, archive_after_days: daysVal ?? 0, archive_distill: archiveDistill, auto_kinds: kinds }, config.version); }}>
         {t.saveConfig}
       </button>
       {conflict && <span role="alert" className="ml-2 text-xs text-amber-700 night:text-amber-400" data-testid="mem-p1-config-conflict">{t.configConflict}</span>}

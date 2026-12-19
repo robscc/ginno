@@ -125,13 +125,16 @@ def _count_turns(session_id: str) -> int:
 
 
 def own_sessions(agent_id: str, *, project_slug: str | None = None, include_archived: bool = True,
-                 limit: int = 200) -> list[dict]:
+                 limit: int = 200, with_counts: bool = True, offset: int = 0) -> list[dict]:
     """本人历史会话 = 各项目会话索引里 meta.agent_id == agent_id 的个人类型会话。
 
     每行 = HistorySession 的 dict 形式 + 会话级阻断 ``capture_blocker``。按 updated 倒序。
     身份核验：``resolve_scope(sid, actor_agent_id=agent_id)`` 要求 ``identity_ok``、
     ``scope.agent_id == agent_id`` 且非团队，否则**不列**（不泄露他人会话）。
-    """
+
+    ``with_counts=False`` 时 ``turns`` 为 ``None``：不逐会话读 checkpoint（调度器每 tick 走的
+    自动路径只要会话级轻量元数据；设置页列表才现算回合数）。
+    ``offset``：分页起点（排序后跳过前 offset 条），与 ``limit`` 一起由 HTTP 层换算 ``has_more``。"""
     out: list[dict] = []
     for meta, slug in _index_rows():
         if project_slug and slug != project_slug:
@@ -152,9 +155,14 @@ def own_sessions(agent_id: str, *, project_slug: str | None = None, include_arch
             "capture_blocker": _blocker(meta),
         })
     out.sort(key=lambda row: (-row["updated"], row["session_id"]))
-    out = out[: max(0, int(limit))]
-    for row in out:
-        row["turns"] = _count_turns(row["session_id"])
+    # 分页：先跳过 offset 条再取 limit 条（排序在分页之前，翻页不会重 / 漏）
+    out = out[max(0, int(offset)) : max(0, int(offset)) + max(0, int(limit))]
+    if not with_counts:
+        for row in out:
+            row["turns"] = None
+    if with_counts:
+        for row in out:
+            row["turns"] = _count_turns(row["session_id"])
     return out
 
 

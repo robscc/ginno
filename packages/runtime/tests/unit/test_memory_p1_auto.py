@@ -91,10 +91,12 @@ class FakeHistory:
         self.turns: dict[str, list[dict]] = {}
         self.turn_calls: list[tuple[str, int]] = []
         self.own_calls = 0
+        self.with_counts: list[bool] = []
 
     def own_sessions(self, agent_id: str, *, project_slug: str | None = None, include_archived: bool = True,
-                     limit: int = 200) -> list[dict]:
+                     limit: int = 200, with_counts: bool = True) -> list[dict]:
         self.own_calls += 1
+        self.with_counts.append(with_counts)
         out = [dict(r) for r in self.rows if r["agent_id"] == agent_id and (include_archived or not r.get("archived"))]
         return sorted(out, key=lambda r: -float(r.get("updated") or 0))[:limit]
 
@@ -127,14 +129,20 @@ class Env:
         self.history.rows = [r for r in self.history.rows if r["session_id"] != sid] + [row]
         return row
 
-    def sample(self, sid: str, text: str, *, at: float, agent_id: str = A) -> str:
+    def sample(self, sid: str, text: str, *, at: float, agent_id: str = A, user_id: str | None = None,
+               user_text: str = "", proof: dict | None = None) -> str:
+        """一条私有池样本。``user_id`` + ``proof`` = 采集时留下的可信配对证据（finalize 写入）。"""
         before = {e["id"] for e in pool.read_pool(agent_id)}
-        assert pool.append_to_pool(sid, agent_id, text, target="agent")
+        assert pool.append_to_pool(sid, agent_id, text, target="agent", user_message_id=user_id,
+                                   user_text=user_text, capture_proof=proof)
         new = [e for e in pool.read_pool(agent_id) if e["id"] not in before]
         assert len(new) == 1
         entry = new[0]
         _rewrite_sample(entry, timestamp=at)
         return entry["id"]
+
+
+GOOD_PROOF = {"policy": "auto", "global": True, "mode": "native", "at": T0}
 
 
 def _rewrite_sample(entry: dict, **patch) -> None:
@@ -232,6 +240,12 @@ def test_effective_policy_unreadable_settings_means_off(env: Env, monkeypatch) -
 
 # ------------------------------------------------------------------ idle ----
 
+def agent_store_entries(agent_id: str):
+    from ginno_runtime.memory.store import agent_store
+
+    return [e.id for e in agent_store(agent_id).entries()]
+
+
 def _idle_ready(env: Env, *, minutes: int = 30) -> float:
     env.core.config.update({"idle_distill": True, "idle_minutes": minutes})
     env.session("s-idle", updated=T0)
@@ -240,7 +254,7 @@ def _idle_ready(env: Env, *, minutes: int = 30) -> float:
     return T0 + minutes * MIN
 
 
-def test_idle_state_blocked_priority(env: Env) -> None:
+def test_idle_state_blocked_priority(env: Env, monkeypatch) -> None:
     now = T0 + 10 * 365 * 86400
     # 1 disabled：默认关
     assert p1_auto.idle_state(A, now=now)["blocked"] == "disabled"
@@ -272,6 +286,15 @@ def test_idle_state_blocked_priority(env: Env) -> None:
     env.core.running = False
     st = p1_auto.idle_state(A, now=T0 + 30 * MIN)
     assert st["blocked"] == "" and st["due"] is True and st["enabled"] is True and st["minutes"] == 30
+    # 8 draft_pending：原生待审草稿在，同一批样本不重复提炼
+    from ginno_runtime.memory import agent_drafts
+
+    real = agent_drafts.list_agent_drafts
+    monkeypatch.setattr(agent_drafts, "list_agent_drafts", lambda *a, **k: [{"id": "d", "status": "pending"}])
+    try:
+        assert p1_auto.idle_state(A, now=T0 + 30 * MIN)["blocked"] == "draft_pending"
+    finally:
+        monkeypatch.setattr(agent_drafts, "list_agent_drafts", real)
     # 已归档会话的活动也算（同一口径）
     env.session("s-old", updated=T0 + 5 * MIN, archived=True)
     assert p1_auto.idle_state(A, now=T0 + 30 * MIN)["due"] is False
@@ -291,41 +314,48 @@ def test_idle_respects_capture_and_resource_switches(env: Env) -> None:
     assert st["due"] is False and st["auto_off"] is True and env.core.calls == []
 
 
-def test_idle_distill_pairs_real_turns_then_settles_pool(env: Env, monkeypatch) -> None:
+def test_idle_distill_pairs_only_by_capture_evidence_then_settles_pool(env: Env) -> None:
+    """配对只认样本自带的证据（采集时写入的用户行 id + 采集许可证明）：不读 checkpoint、不比时间、不比文本。"""
     now = _idle_ready(env)
-    env.session("s-pair", updated=T0)
-    env.history.turns["s-pair"] = [
-        _turn("s-pair", "请以后都用中文回复", "好的，之后我都用中文回答你的问题", at=T0 + 60, n=1),
-        _turn("s-pair", "测试脚本放哪", "统一放在 tests/unit 目录下面", at=T0 + 120, n=2),
-    ]
-    paired_1 = env.sample("s-pair", "好的，之后我都用中文回答你的问题", at=T0 + 90)
-    paired_2 = env.sample("s-pair", "统一放在 tests/unit 目录下面", at=T0 + 150)
+    env.history.turn_calls.clear()
+    paired_1 = env.sample("s-pair", "好的，之后我都用中文回答你的问题", at=T0 + 90,
+                          user_id="s-pair-u1", user_text="请以后都用中文回复", proof=dict(GOOD_PROOF))
+    paired_2 = env.sample("s-pair", "统一放在 tests/unit 目录下面", at=T0 + 150,
+                          user_id="s-pair-u2", user_text="测试脚本放哪", proof=dict(GOOD_PROOF))
+    legacy = env.sample("s-pair", "好的，之后我都用中文回答你的问题", at=T0 + 91)   # 升级前的旧样本：无证据
+    off = env.sample("s-off", "captured while capture was off", at=T0 + 5,
+                     user_id="s-off-u1", user_text="q", proof={**GOOD_PROOF, "policy": "off"})
+    hind = env.sample("s-h", "captured in a hindsight session", at=T0 + 6,
+                      user_id="s-h-u1", user_text="q", proof={**GOOD_PROOF, "mode": "hindsight"})
+    glob = env.sample("s-g", "captured while the global switch was off", at=T0 + 7,
+                      user_id="s-g-u1", user_text="q", proof={**GOOD_PROOF, "global": False})
     orphan = env.sample("s-idle", "an older answer without a resolvable user turn", at=T0 + 11)
-    assert len(pool.read_pool(A)) == 6
+    idle_orphans = {e["id"] for e in pool.read_pool(A) if e["session_id"] == "s-idle"}
+    assert len(pool.read_pool(A)) == 10
 
-    async def _go():
-        return await p1_auto.maybe_idle_distill(A, now=now)
-
-    result = asyncio.run(_go())
-    assert result["ok"] is True and result["reused"] is False and result["samples"] == 6
-    assert len(env.core.calls) == 1
+    result = asyncio.run(p1_auto.maybe_idle_distill(A, now=now))
+    assert result["ok"] is True and result["reused"] is False and result["samples"] == 7
+    assert len(env.core.calls) == 1 and env.history.turn_calls == []      # 空闲提炼不读任何 checkpoint
     call = env.core.calls[0]
     assert call["trigger"] == "idle" and call["key"] == f"idle:{A}:{int(T0 + 30 * MIN)}"
     assert call["kinds"] == list(DEFAULT_P1_CONFIG["auto_kinds"])
     by_id = {t["pool_ids"][0]: t for t in call["turns"]}
-    assert len(call["turns"]) == 6 and {paired_1, paired_2, orphan} <= set(by_id)
+    assert set(by_id) == {paired_1, paired_2, legacy, orphan} | idle_orphans   # 证明不成立的样本不进模型
     assert by_id[paired_1] == {
         "turn_id": "s-pair-u1", "user_message_id": "s-pair-u1", "user_text": "请以后都用中文回复",
-        "assistant_text": "好的，之后我都用中文回答你的问题", "at": T0 + 60, "session_id": "s-pair",
+        "assistant_text": "好的，之后我都用中文回答你的问题", "at": T0 + 90, "session_id": "s-pair",
         "pool_ids": [paired_1],
     }
     assert by_id[paired_2]["user_text"] == "测试脚本放哪" and by_id[paired_2]["turn_id"] == "s-pair-u2"
-    assert by_id[orphan]["turn_id"] == f"pool:{orphan}" and by_id[orphan]["user_text"] == ""
-    assert by_id[orphan]["user_message_id"] is None and by_id[orphan]["session_id"] == "s-idle"
-    # 真实完成的运行结算：带去的样本全部出池，事件 action=propose / draft=True
-    assert pool.read_pool(A) == []
+    assert by_id[legacy]["turn_id"] == f"pool:{legacy}" and by_id[legacy]["user_text"] == ""
+    assert by_id[legacy]["user_message_id"] is None                       # 没有证据 → 不配对，哪怕文本完全相同
+    assert by_id[orphan]["turn_id"] == f"pool:{orphan}" and by_id[orphan]["user_message_id"] is None
+    # 真实完成的运行结算：带去的样本出池；证明不成立的 3 条原样保留（不重放、也不静默丢弃）
+    assert len(env.events) == 1
+    left = {e["id"] for e in pool.read_pool(A)}
+    assert left == {off, hind, glob}
     assert env.events == [{"agent_id": A, "draft": True, "action": "propose", "proposal_id": "p1", "session_id": None}]
-    # 重复触发：池已空 → pool_too_small，零模型调用
+    # 重复触发：可用样本已空 → pool_too_small，零模型调用
     assert asyncio.run(p1_auto.maybe_idle_distill(A, now=now + MIN)) is None
     assert len(env.core.calls) == 1
     # 永不直写：即使策略是 auto-save × agent
@@ -333,29 +363,43 @@ def test_idle_distill_pairs_real_turns_then_settles_pool(env: Env, monkeypatch) 
     assert agent_store_entries(A) == []
 
 
-def agent_store_entries(agent_id: str):
-    from ginno_runtime.memory.store import agent_store
+def test_idle_pairing_same_reply_different_user_messages_and_mode_switches(env: Env) -> None:
+    """相同回复对应不同用户消息：各配各的；新旧模式切换后旧证据（off / hindsight）不配对。"""
+    base = {"session_id": "s", "timestamp": T0, "content": "好的，明白了"}
+    a = p1_auto._proven_pair({**base, "id": "a", "user_message_id": "u-a", "user_text": "用 pnpm",
+                              "capture_proof": dict(GOOD_PROOF)})
+    b = p1_auto._proven_pair({**base, "id": "b", "user_message_id": "u-b", "user_text": "用 npm",
+                              "capture_proof": dict(GOOD_PROOF)})
+    assert a["turn_id"] == "u-a" and a["user_text"] == "用 pnpm"
+    assert b["turn_id"] == "u-b" and b["user_text"] == "用 npm"
+    assert p1_auto._proven_pair(base) is None                                        # 无证据
+    assert p1_auto._proven_pair({**base, "user_message_id": "u", "user_text": "q"}) is None   # 有 id 无证明
+    assert p1_auto._proven_pair({**base, "user_message_id": "u", "user_text": "q",
+                                 "capture_proof": {**GOOD_PROOF, "policy": "off"}}) is None  # 采集时策略 off
+    assert p1_auto._proven_pair({**base, "user_message_id": "u", "user_text": "q",
+                                 "capture_proof": {**GOOD_PROOF, "global": False}}) is None  # 采集时全局关
+    assert p1_auto._proven_pair({**base, "user_message_id": "u", "user_text": "q",
+                                 "capture_proof": {**GOOD_PROOF, "mode": "hindsight"}}) is None
+    assert p1_auto._proven_pair({**base, "user_message_id": "u", "user_text": "q",
+                                 "capture_proof": {**GOOD_PROOF, "policy": "review"}}) is not None  # 先审期采集的证据仍可信
+    assert p1_auto._sample_usable({**base, "capture_proof": {**GOOD_PROOF, "policy": "off"}}) is False
+    assert p1_auto._sample_usable(base) is True
 
-    return [e.id for e in agent_store(agent_id).entries()]
 
+def test_idle_skips_while_native_draft_pending_and_keeps_pool(env: Env, monkeypatch) -> None:
+    """已有原生待审草稿：空闲提炼不重复送模型、不清池（blocked=draft_pending）；草稿处理后才恢复。"""
+    from ginno_runtime.memory import agent_drafts
 
-def test_idle_pairing_matches_text_and_time_not_position(env: Env) -> None:
-    t = _turn("s", "问题", "  Answer   With\nMixed Case  and spacing here ", at=T0, n=3)
-    sample = {"id": "x1", "session_id": "s", "timestamp": T0 + 20,
-              "content": "answer with mixed case and spacing here"}
-    assert p1_auto._match_turn(sample, [t], set()) is t
-    assert p1_auto._match_turn(sample, [t], {"s-u3"}) is None            # 一个回合只配一条样本
-    assert p1_auto._match_turn({**sample, "timestamp": T0 + 7 * 3600}, [t], set()) is None  # 超出时间窗
-    assert p1_auto._match_turn({**sample, "content": "完全无关的另一段回答内容"}, [t], set()) is None
-    assert p1_auto._match_turn({**sample, "content": "short"}, [t], set()) is None  # 过短不判互含
-    assert p1_auto._match_turn(sample, [{**t, "user_message_id": None}], set()) is None  # 回源不到的回合不配对
-    long_a = "x" * 60 + " 甲"
-    hit = p1_auto._match_turn({**sample, "content": long_a}, [{**t, "assistant_text": "x" * 60 + " 乙"}], set())
-    assert hit is not None and hit["turn_id"] == "s-u3"       # 互含失败 → 前 40 字一致也算同一回合
-    # 多个候选：取样本时间之前最近的一个
-    earlier = _turn("s", "q0", "answer with mixed case and spacing here", at=T0 - 100, n=1)
-    assert p1_auto._match_turn(sample, [earlier, t], set()) is t
-    assert p1_auto._match_turn({**sample, "timestamp": T0 - 50}, [earlier, t], set()) is earlier
+    now = _idle_ready(env)
+    before = {e["id"] for e in pool.read_pool(A)}
+    monkeypatch.setattr(agent_drafts, "list_agent_drafts", lambda *a, **k: [{"id": "d1", "status": "pending"}])
+    st = p1_auto.idle_state(A, now=now)
+    assert st["due"] is False and st["blocked"] == "draft_pending"
+    assert asyncio.run(p1_auto.maybe_idle_distill(A, now=now)) is None
+    assert env.core.calls == [] and {e["id"] for e in pool.read_pool(A)} == before and env.events == []
+    # 草稿被接受 / 拒绝后恢复
+    monkeypatch.setattr(agent_drafts, "list_agent_drafts", lambda *a, **k: [])
+    assert p1_auto.idle_state(A, now=now)["due"] is True
 
 
 def test_idle_retryable_skip_keeps_pool_and_silent(env: Env) -> None:
@@ -458,10 +502,82 @@ def test_idle_auto_save_policy_still_only_proposes(env: Env) -> None:
 
 # --------------------------------------------------------------- archive ----
 
+def _enable_archive(env: Env) -> None:
+    env.core.config["archive_distill"] = True
+
+
 def _archived(env: Env, sid: str, *, turns: int = 3, memory_mode: str = "native", agent_id: str = A,
-              updated: float = T0) -> None:
+              updated: float = T0, evidence: str | None = "last", user_prefix: str = "q") -> None:
+    """一条已归档会话。``evidence`` = 采集证据落在第几条用户消息（``"last"`` / ``"none"`` / 指定 id）。"""
+    _enable_archive(env)
     env.session(sid, updated=updated, archived=True, memory_mode=memory_mode, agent_id=agent_id)
-    env.history.turns[sid] = [_turn(sid, f"q{n}", f"a{n} " + "x" * 20, at=T0 + n, n=n) for n in range(turns)]
+    rows = [_turn(sid, f"{user_prefix}{n}", f"a{n} " + "x" * 20, at=T0 + n, n=n) for n in range(turns)]
+    env.history.turns[sid] = rows
+    if evidence == "last":
+        evidence = rows[-1]["user_message_id"]
+    if evidence and evidence != "none" and agent_id == A:
+        from ginno_runtime.memory.capture import note_capture_evidence
+
+        note_capture_evidence(A, sid, evidence)
+
+
+def test_archive_is_off_by_default_and_never_backfills_history(env: Env) -> None:
+    """默认关：已归档会话一个都不碰（不读 checkpoint、不调模型、不打标记）。"""
+    _archived(env, "s-a")
+    env.core.config["archive_distill"] = False
+    assert asyncio.run(p1_auto.maybe_archive_distill_async(A)) == []
+    assert env.core.calls == [] and env.history.turn_calls == [] and env.history.own_calls == 0
+    assert not p1_auto._done_path(A).exists()
+
+
+def test_archive_enable_snapshots_already_archived_sessions(env: Env) -> None:
+    """开启那一刻已归档的会话打 ``pre-enable`` 基线标记：只处理启用之后新归档的会话。"""
+    _archived(env, "s-old", updated=T0 - 500)
+    _archived(env, "s-old2", updated=T0 - 400)
+    env.core.config["archive_distill"] = False
+    assert sorted(p1_auto.snapshot_archive_baseline(A)) == ["s-old", "s-old2"]
+    assert p1_auto.snapshot_archive_baseline(A) == []                      # 幂等
+    _enable_archive(env)
+    assert asyncio.run(p1_auto.maybe_archive_distill_async(A)) == []       # 历史归档不倒扫
+    assert env.history.turn_calls == [] and env.core.calls == []
+    _archived(env, "s-new", updated=T0 + 50)                               # 启用之后新归档
+    out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
+    assert [r["session_id"] for r in out] == ["s-new"] and [c["key"] for c in env.core.calls] == ["archive:s-new"]
+    done = json.loads(p1_auto._done_path(A).read_text(encoding="utf-8"))
+    assert done == {"s-old": "pre-enable", "s-old2": "pre-enable", "s-new": "r1"}
+
+
+def test_archive_only_distils_turns_proven_collectable(env: Env) -> None:
+    """只提炼到最后一条「被证明允许采集」的用户消息：之后的回合（采集关闭期间）不重放；
+    完全没有证据的会话不读 checkpoint、直接打标。"""
+    _archived(env, "s-a", turns=5, evidence="s-a-u2")     # 证据停在第 3 条用户消息
+    _archived(env, "s-none", evidence="none")
+    out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
+    assert sorted((r["session_id"], r.get("skipped")) for r in out) == [("s-a", ""), ("s-none", "no_capture_evidence")]
+    call = env.core.calls[0]
+    assert call["trigger"] == "archive" and [t["turn_id"] for t in call["turns"]] == ["s-a-u0", "s-a-u1", "s-a-u2"]
+    assert env.history.turn_calls == [("s-a", 200)]       # 无证据的会话不读 checkpoint
+    assert json.loads(p1_auto._done_path(A).read_text(encoding="utf-8")) == {"s-none": None, "s-a": "r1"}
+    # 证据指向的消息已不在历史里（被压缩）：按无证据处理
+    _archived(env, "s-gone", evidence="vanished-message-id")
+    out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
+    assert [(r["session_id"], r.get("skipped")) for r in out] == [("s-gone", "evidence_not_in_history")]
+    assert env.history.turn_calls[-1] == ("s-gone", 200)
+
+
+def test_archive_short_session_with_explicit_fact_distils(env: Env) -> None:
+    """系统自动归档的短会话（≤2 条消息）：有明确可提炼事实 → 照样产出待审候选；寒暄则跳过。"""
+    _archived(env, "s-short", turns=1, user_prefix="请以后一律用 pnpm，不要再用 npm 了。问题：")
+    _archived(env, "s-chat", turns=2, user_prefix="问题")
+    out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
+    assert sorted((r["session_id"], r.get("skipped")) for r in out) == [("s-chat", "too_few_turns"), ("s-short", "")]
+    call = env.core.calls[0]
+    assert call["trigger"] == "archive" and call["key"] == "archive:s-short" and len(call["turns"]) == 1
+    assert call["turns"][0]["user_text"].startswith("请以后一律用 pnpm")
+    done = json.loads(p1_auto._done_path(A).read_text(encoding="utf-8"))
+    assert done == {"s-chat": None, "s-short": "r1"}
+    assert env.events == [{"agent_id": A, "draft": True, "action": "propose", "proposal_id": "p1", "session_id": "s-short"}]
+    assert agent_store_entries(A) == []                  # 永不直写：即使 auto-save 也只产提案
 
 
 def test_archive_distills_once_and_marks_done(env: Env) -> None:
@@ -489,13 +605,16 @@ def test_archive_skips_hindsight_off_other_agent_and_short(env: Env) -> None:
     _archived(env, "s-h", memory_mode="hindsight")     # Hindsight 项目模式：不自动双写
     _archived(env, "s-o", memory_mode="off")           # 会话关闭记忆
     _archived(env, "s-x", agent_id=OTHER)            # 绑定到别的 agent：身份不一致
-    _archived(env, "s-short", turns=2)                 # 回合数不足
+    _archived(env, "s-short", turns=2, user_prefix="问题")   # 回合数不足且无明确事实
     _archived(env, "s-ok")
     out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
-    assert [(r["session_id"], r.get("skipped")) for r in out] == [("s-short", "too_few_turns"), ("s-ok", "")]
+    assert sorted((r["session_id"], r.get("skipped")) for r in out) == [
+        ("s-h", "mode_not_native"), ("s-o", "mode_not_native"), ("s-ok", ""), ("s-short", "too_few_turns"),
+    ]
     assert [c["key"] for c in env.core.calls] == ["archive:s-ok"]
-    assert env.history.turn_calls == [("s-short", 200), ("s-ok", 200)]
-    assert json.loads(p1_auto._done_path(A).read_text(encoding="utf-8")) == {"s-short": None, "s-ok": "r1"}
+    assert env.history.turn_calls == [("s-short", 200), ("s-ok", 200)]      # hindsight / off 不读 checkpoint
+    assert json.loads(p1_auto._done_path(A).read_text(encoding="utf-8")) == {
+        "s-short": None, "s-ok": "r1", "s-h": None, "s-o": None}
     # 短会话已打「检查过」标记：下一轮不再重读 checkpoint
     assert asyncio.run(p1_auto.maybe_archive_distill_async(A)) == []
     assert len(env.history.turn_calls) == 2
@@ -516,6 +635,9 @@ def test_archive_skips_team_session_even_if_listed(env: Env, monkeypatch) -> Non
 
 def test_archive_respects_capture_and_resource_switches(env: Env) -> None:
     _archived(env, "s-a")
+    env.core.config["archive_distill"] = False
+    assert asyncio.run(p1_auto.maybe_archive_distill_async(A)) == [] and env.history.own_calls == 0
+    _enable_archive(env)
     _set_policy(A, "off")
     assert asyncio.run(p1_auto.maybe_archive_distill_async(A)) == [] and env.history.own_calls == 0
     _set_policy(A, "auto")
@@ -675,7 +797,12 @@ async def test_auto_pass_runs_archive_idle_entries_per_agent(env: Env, monkeypat
     env.core.config["archive_after_days"] = 30
     _ensure_agent(OTHER)
     env.session("o-1", agent_id=OTHER, updated=T0 - 10 * 86400, archived=True)
-    env.history.turns["o-1"] = [_turn("o-1", "q", "a" + "z" * 20, at=T0)] * 3
+    env.history.turns["o-1"] = [_turn("o-1", "q", "a" + "z" * 20, at=T0, n=n) for n in range(1, 4)]
+    from ginno_runtime.memory.capture import note_capture_evidence
+
+    # o-1：启用之后新归档、原生模式、带采集证据（停在第 3 条用户消息）的会话
+    note_capture_evidence(OTHER, "o-1", "o-1-u3")
+
     out = await p1_auto.auto_pass(now=now)
     assert out["ok"] is True and out["errors"] == []
     assert sorted(r["session_id"] for r in out["archive"]) == ["o-1", "s-arc"]
@@ -713,6 +840,42 @@ def test_wiring_single_call_points() -> None:
     assert sched.count("from .memory.p1_auto import") == 1 and "await scheduler_tick()" in sched
     assert maint.count("from .memory.p1_auto import") == 1 and "startup_sweep()" in maint
     assert "p1_auto" not in (root / "api" / "stream" / "stages" / "finalize.py").read_text(encoding="utf-8")
+    # finalize 只把可信来源证据交给采集入口（契约 §9.5）：用户行 id + 用户原文
+    fin = (root / "api" / "stream" / "stages" / "finalize.py").read_text(encoding="utf-8")
+    assert "user_message_id=_user_row_id" in fin and "user_message_id=ctx.ui_turn_id or None" not in fin
+
+
+def test_scheduler_paths_never_count_turns(env: Env) -> None:
+    """调度每 tick 走的自动路径只要会话级轻量元数据：``own_sessions(with_counts=False)``，
+    不逐会话读 checkpoint 统计回合（201 条会话也是 0 次 checkpoint 读取）。"""
+    _idle_ready(env)
+    _enable_archive(env)
+    for n in range(200):
+        env.session(f"s-{n}", updated=T0 - n, archived=bool(n % 2))
+    asyncio.run(p1_auto.maybe_idle_distill(A, now=T0 + 30 * MIN))
+    asyncio.run(p1_auto.maybe_archive_distill_async(A))
+    assert len(env.history.with_counts) == 2 and env.history.with_counts == [False, False]
+    # 真实 p1_history：201 条已登记会话下 with_counts=False 不触发回合计数（不读 checkpoint）
+    from ginno_runtime.memory import p1_history
+    from ginno_runtime.session_meta import _session_meta_upsert
+
+    calls: list[str] = []
+    real_count = p1_history._count_turns
+    p1_history._count_turns = lambda sid: calls.append(sid) or 0  # type: ignore[assignment]
+    try:
+        for n in range(201):
+            sid = f"real-{n}"
+            _session_meta_upsert("default", {"id": sid, "title": sid, "agent_id": A, "type": "main",
+                                             "memory_mode": "native", "updated": T0 - n, "archived": bool(n % 2),
+                                             "project_slug": "default"})
+        rows = p1_history.own_sessions(A, with_counts=False, limit=500)
+        assert len(rows) >= 201 and calls == []
+        real = [r for r in rows if r["session_id"].startswith("real-")]
+        assert len(real) == 201 and all(r["turns"] is None for r in real)
+        rows = p1_history.own_sessions(A, limit=500)
+        assert calls.count("real-5") == 1 and len([c for c in calls if c.startswith("real-")]) == 201
+    finally:
+        p1_history._count_turns = real_count  # type: ignore[assignment]
 
 
 def test_helpers_do_not_touch_team_or_global_pools(env: Env) -> None:
@@ -756,4 +919,5 @@ async def test_memory_changed_event_falls_back_until_api_passthrough_lands(monke
     await p1_auto._notify_changed(A, False, action="archive", entry_id="e1")
     assert pushed[1:] == [("memory.changed", {"draft": False, "agent_id": A, "action": "archive", "entry_id": "e1",
                                               "proposal_id": None, "session_id": None, "turn_id": None, "request_id": None})]
-    assert inspect.signature(orig).parameters.keys() == {"draft"}  # 守卫：透传落地后本用例的两段断言需对调
+    # 集成后 api 组的透传已落地：真实签名带 **extra（契约 §5）；上面第二段只是旧签名的兼容兜底
+    assert set(inspect.signature(orig).parameters.keys()) == {"draft", "extra"}

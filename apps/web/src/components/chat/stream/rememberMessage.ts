@@ -3,20 +3,22 @@
 // 分层：这里没有任何 React / DOM 依赖，状态机、错误映射、事件判定都在本文件，
 // 由 Vitest 直接覆盖；RememberMessageActions.tsx 只负责把状态渲染出来。
 //
-// 客户端：唯一入口是 panel 组追加到 @/lib/api/memoryP1.ts 的 captureFromMessage /
-// getFactStatus（契约 §3.2）。本模块**按名字在运行期解析**它们——未合入时按钮
-// 进入 unavailable 态而不是编译失败；这里不复制任何 API 实现。测试替身经
-// setRememberClientForTests 注入。
+// 客户端：唯一入口是 @/lib/api/memoryP1.ts 的共享客户端 captureFromMessage / getFactStatus /
+// distillHistory（契约 §3.2），运行期按名字解析——运行时缺路由时按钮进入 unavailable 态而不是
+// 编译失败；这里不复制任何 API 实现，也没有 window 级注入口。Vitest 替身经
+// setRememberClientForTests 注入（仅测试）。
 
 import type { CaptureRequest, CaptureResult, FactStatus, MemoryP1ErrorCode } from "@/lib/api/memoryP1";
 import * as memoryP1 from "@/lib/api/memoryP1";
 
 export type RememberRole = "user" | "assistant";
 
-/** 契约 §3.2 里聊天用到的两个客户端函数（panel 组提供） */
+/** 契约 §3.2 里聊天用到的共享客户端函数 */
 export interface RememberClient {
   captureFromMessage(agentId: string, body: CaptureRequest): Promise<CaptureResult>;
   getFactStatus?(agentId: string, opts?: { session_id?: string }): Promise<FactStatus>;
+  /** 「立即分析当前会话」：POST …/memory/distill trigger=history */
+  distillHistory?(agentId: string, sessionIds: string[], opts?: { request_id?: string }): Promise<import("@/lib/api/memoryP1").DistillResult>;
 }
 
 let testClient: RememberClient | null = null;
@@ -26,17 +28,14 @@ export function setRememberClientForTests(client: RememberClient | null): void {
   testClient = client;
 }
 
-/** 解析共享客户端：只认 memoryP1.ts 里真实存在的函数，缺任一即 null */
+/** 解析共享客户端：只认 memoryP1.ts 里真实存在的函数，缺 captureFromMessage 即 null */
 export function resolveRememberClient(mod: Record<string, unknown> = memoryP1 as unknown as Record<string, unknown>): RememberClient | null {
   if (testClient) return testClient;
-  // e2e 注入口（与 window.__ginnoOpenSession 同类测试缝）：packaged UI 用例在共享客户端
-  // 未合入时注入临时替身；生产环境没有任何代码写这个字段。
-  const injected = (globalThis as { __ginnoRememberClient?: RememberClient }).__ginnoRememberClient;
-  if (injected && typeof injected.captureFromMessage === "function") return injected;
   const capture = mod.captureFromMessage;
   if (typeof capture !== "function") return null;
   const client: RememberClient = { captureFromMessage: capture as RememberClient["captureFromMessage"] };
   if (typeof mod.getFactStatus === "function") client.getFactStatus = mod.getFactStatus as NonNullable<RememberClient["getFactStatus"]>;
+  if (typeof mod.distillHistory === "function") client.distillHistory = mod.distillHistory as NonNullable<RememberClient["distillHistory"]>;
   return client;
 }
 
@@ -155,7 +154,7 @@ export interface RememberFeedback {
 export type RememberErrorKey =
   | "capture_off" | "memory_off" | "not_personal_session" | "identity_denied" | "session_not_found"
   | "turn_not_found" | "excerpt_mismatch" | "hindsight_write_denied" | "hindsight_unavailable"
-  | "distill_in_progress" | "agent_not_found" | "hindsight_choose_target" | "network" | "other";
+  | "distill_in_progress" | "agent_not_found" | "hindsight_choose_target" | "empty_selection" | "network" | "other";
 
 export interface RememberState {
   phase: RememberPhase;
@@ -188,19 +187,22 @@ export function feedbackFor(input: RememberFeedbackInput): RememberFeedback {
   return { key: "nothingExtracted", settings: input.mode !== "auto-save" };
 }
 
-/** 任意异常 → 稳定错误 key。兼容 MemoryP1Error{code} / ApiError{code} / FastAPI detail 包裹 */
+/** 任意异常 → 稳定错误 key。兼容四种错误体形状（同一服务端在不同层会产出不同的包裹）：
+ *  MemoryP1Error{code} · {body:{code}}（扁平体：server 把 dict detail 原样展开）·
+ *  {body:{detail:{code}}}（标准 FastAPI / TestClient）· {detail:{code}}。 */
 export function errorKeyOf(err: unknown): RememberErrorKey {
-  const e = err as { code?: unknown; body?: { code?: unknown; detail?: { code?: unknown } }; detail?: { code?: unknown }; name?: unknown } | null;
-  const code = e?.code ?? e?.body?.code ?? e?.body?.detail?.code ?? e?.detail?.code;
-  if (typeof code === "string" && code in ERROR_KEYS) return code as RememberErrorKey;
+  const e = err as { code?: unknown; body?: { code?: unknown; detail?: { code?: unknown } }; detail?: { code?: unknown }; name?: unknown };
+  const code = [e?.code, e?.body?.code, e?.body?.detail?.code, e?.detail?.code]
+    .find((c) => typeof c === "string" && c in ERROR_KEYS);
+  if (typeof code === "string") return code as RememberErrorKey;
   if (e?.name === "TypeError" || e?.name === "AbortError") return "network";
   return "other";
 }
 
-const ERROR_KEYS: Record<string, true> = {
+export const ERROR_KEYS: Record<string, true> = {
   capture_off: true, memory_off: true, not_personal_session: true, identity_denied: true, session_not_found: true,
   turn_not_found: true, excerpt_mismatch: true, hindsight_write_denied: true, hindsight_unavailable: true,
-  distill_in_progress: true, agent_not_found: true, hindsight_choose_target: true,
+  distill_in_progress: true, agent_not_found: true, hindsight_choose_target: true, empty_selection: true,
 };
 
 export function reduceRemember(state: RememberState, action: RememberAction): RememberState {
@@ -239,21 +241,46 @@ export interface MemoryChangedDetail {
   request_id?: string | null;
 }
 
+/** 回合上的内联标记：已保存进记忆 / 已加入待审 */
+export type RememberMark = { turnId: string; kind: "saved" | "pending" };
+
 /**
- * 收到事件要不要给回合打内联「已记住」：
- *  - action == "capture"；
- *  - 是当前会话；
- *  - 不是自己发的（自己的以 HTTP 结果为准，避免重复提示）；
- *  - 有可定位的 turn_id。
+ * 收到 memory.changed 要不要给回合打内联标记（「已记住」或「已加入待审」）：
+ *  - 当前会话、有可定位的 turn_id、不是自己发的（自己的以 HTTP 结果为准）；
+ *  - capture 且已落条目 → saved；capture 进了待审（提案）或 propose（自动提炼 / 别的窗口记住）
+ *    → pending。自动变更通知不只处理 capture：只要能定位到本会话的具体回合就标记。
  * 永远不弹 toast（契约 §5）。
  */
-export function shouldMarkRemembered(ev: Partial<MemoryChangedDetail>, currentSessionId: string | null | undefined, ownRequestId: string | null): string | null {
-  if (ev.action !== "capture" || ev.draft || !ev.entry_id) return null;
-  if (!currentSessionId || ev.session_id !== currentSessionId) return null;
-  if (!ev.turn_id) return null;
+export function markForEvent(ev: Partial<MemoryChangedDetail>, currentSessionId: string | null | undefined, ownRequestId: string | null): RememberMark | null {
+  if (!currentSessionId || ev.session_id !== currentSessionId || !ev.turn_id) return null;
   if (isOwnRequest(ev.request_id)) return null;
   if (ownRequestId && ev.request_id && ev.request_id === ownRequestId) return null;
-  return ev.turn_id;
+  if (ev.action === "capture" && ev.entry_id) return { turnId: ev.turn_id, kind: "saved" };
+  if ((ev.action === "capture" || ev.action === "propose") && ev.proposal_id) return { turnId: ev.turn_id, kind: "pending" };
+  return null;
+}
+
+/** 兼容旧名：只问「是否已保存」 */
+export function shouldMarkRemembered(ev: Partial<MemoryChangedDetail>, currentSessionId: string | null | undefined, ownRequestId: string | null): string | null {
+  const mark = markForEvent(ev, currentSessionId, ownRequestId);
+  return mark?.kind === "saved" ? mark.turnId : null;
+}
+
+/** 「立即分析当前会话」请求体：trigger=history、只选当前会话（1 个有效回合也可提炼） */
+export function buildAnalyzeSessionBody(sessionId: string, requestId: string) {
+  return { trigger: "history" as const, session_ids: [sessionId], request_id: requestId };
+}
+
+export interface AnalyzeFeedback { key: "analyzeDone" | "analyzeNothing" | "analyzeFailed"; count: number; skippedSessions: number }
+
+/** 立即分析结果 → 提示。被跳过的运行（模型不可用等）不算「分析完成」 */
+export function analyzeFeedbackOf(result: { proposals?: Array<{ kind: string }>; skipped?: string; skipped_session_ids?: string[] }): AnalyzeFeedback {
+  const proposals = result.proposals ?? [];
+  const count = proposals.filter((p) => p.kind !== "duplicate").length;
+  const skippedSessions = (result.skipped_session_ids ?? []).length;
+  // 运行根本没完成（模型不可用 / 已有提炼在跑 / 没有可用回合）→ 不算「分析完成」；跑完但没提取出内容 → nothing
+  if (count === 0 && result.skipped && result.skipped !== "nothing_extracted") return { key: "analyzeFailed", count: 0, skippedSessions };
+  return count > 0 ? { key: "analyzeDone", count, skippedSessions } : { key: "analyzeNothing", count: 0, skippedSessions };
 }
 
 // 自己发出的 request_id：服务端会把自己的 capture 事件也广播回来，按它去重

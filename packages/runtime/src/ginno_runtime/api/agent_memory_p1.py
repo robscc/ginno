@@ -42,6 +42,7 @@ from ..memory.p1_history import (
     locate_turn,
     own_sessions,
     session_turns,
+    _count_turns,
 )
 from ..memory.pool import read_pool
 from ..memory.store import MemoryStoreError, MemoryStore, agent_store, valid_agent_id
@@ -256,14 +257,14 @@ async def capture_memory(agent_id: str, data: dict | None = None) -> dict:
     direct = (len(proposals) == 1 and proposals[0].get("kind") == "new" and scope.direct_save
               and bool(str(proposals[0].get("text") or "").strip()))
     if direct:
-        text = str(proposals[0]["text"]).strip()[:4000]
-        entry = _run(store.create, text, source_session=source["session_id"],
-                     turn_id=source["turn_id"], actor="user")
-        _core().record_change(agent_id, "capture", entry_id=entry.id, session_id=session_id,
-                              detail=text[:120], request_id=request_id)
-        fact = _as_dict(_core().fact_of(store, entry))
-        await _notify(False, agent_id, "capture", entry_id=entry.id, **session_ref)
-        return {"ok": True, "target": "agent", "entry": fact, "request_id": request_id}
+        # 共用幂等应用路径（p1_core.apply_capture）：与审核 accept 同一条 _accept + _resolve，
+        # 提案随条目一起变 accepted；同 request_id 重放按变更记录回放，不第二次写条目。
+        applied = _unwrap(_core().apply_capture(agent_id, proposals[0], request_id=request_id, store=store))
+        fact = applied["entry"]
+        await _notify(False, agent_id, "capture", entry_id=fact.get("id"), proposal_id=proposals[0].get("id"),
+                      **session_ref)
+        return {"ok": True, "target": "agent", "entry": fact, "request_id": request_id,
+                "reused": bool(applied.get("reused"))}
 
     proposal_id = proposals[0].get("id") if len(proposals) == 1 else None
     _core().record_change(agent_id, "capture", proposal_id=proposal_id, session_id=session_id,
@@ -367,10 +368,19 @@ def list_changes(agent_id: str, limit: int = Query(default=50, ge=1, le=200),
 
 @router.get("/api/agents/{agent_id}/memory/history/sessions")
 def history_sessions(agent_id: str, project_slug: str | None = None,
-                     include_archived: bool = True) -> dict:
+                     include_archived: bool = True, limit: int = Query(default=200, ge=1, le=200),
+                     offset: int = Query(default=0, ge=0)) -> dict:
+    """本人历史会话（分页）：按 updated 倒序，``offset`` / ``limit`` 翻页；多取一条判断 ``has_more``。
+    回合计数只对返回的这一页现算（不在列表里的会话不读 checkpoint）。"""
     _store(agent_id)
-    rows = _run(own_sessions, agent_id, project_slug=project_slug or None, include_archived=bool(include_archived))
-    return {"ok": True, "sessions": rows}
+    rows = _run(own_sessions, agent_id, project_slug=project_slug or None, include_archived=bool(include_archived),
+                limit=limit + 1, offset=offset, with_counts=False)
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    if rows:
+        for row in rows:
+            row["turns"] = _run(_count_turns, row["session_id"])
+    return {"ok": True, "sessions": rows, "has_more": has_more, "offset": offset}
 
 
 @router.get("/api/agents/{agent_id}/memory/history/sessions/{session_id}/turns")
@@ -395,6 +405,11 @@ async def distill_memory(agent_id: str, data: dict | None = None) -> dict:
     trigger = str(body.get("trigger") or "")
     if trigger not in (TRIGGER_HISTORY, TRIGGER_POOL):
         _fail("invalid_action", "trigger must be history or pool")
+    # 与 capture §4.3 第 6 步同闸：有效采集模式为 off（仅显式 / 策略关 / 全局关 / 智能体归档）时，
+    # 手动提炼同样不采集——「仅显式」指用户自己写条目，不是把历史批量送进模型。
+    policy = _unwrap(_auto().effective_policy(agent_id))
+    if policy.get("capture_mode") == "off":
+        _fail("capture_off", blocker=policy.get("blocker") or "")
     kinds = body.get("kinds")
     if kinds is not None and (not isinstance(kinds, list) or any(k not in FACT_KINDS for k in kinds)):
         _fail("invalid_action", "kinds must be a list of fact kinds")
@@ -459,6 +474,8 @@ async def distill_memory(agent_id: str, data: dict | None = None) -> dict:
         _core().record_change(agent_id, "distill", session_id=(session_ids[0] if len(session_ids) == 1 else None),
                               detail=f"{result.get('run_id', '')} {len(result.get('proposals') or [])} proposals"[:120],
                               request_id=request_id or str(result.get("run_id") or _new_key()))
+    # 事件只用于刷新面板（上次提炼时间）。draft 只在真的产出待审提案时为 true；
+    # 被跳过的运行（模型不可用 / 已有提炼在跑 / 样本太少）带 skipped 原样返回，前端据此不报成功。
     await _notify(bool(result.get("proposals")), agent_id, "distill",
                   proposal_id=(result["proposals"][0].get("id") if result.get("proposals") else None),
                   session_id=session_ids[0] if len(session_ids) == 1 else None, request_id=request_id)
@@ -514,9 +531,14 @@ async def import_hindsight(agent_id: str, data: dict | None = None) -> dict:
     if not session_id:
         _fail("session_not_found")
     meta = _own_session(agent_id, session_id)
-    from ..memory.hindsight import bank_for
+    from ..memory.hindsight import target as hindsight_target
 
-    bank = str(body.get("bank") or "") or bank_for(str(meta.get("project_slug") or "default"))
+    # 与 core.import_hindsight 同一口径（hindsight.target(project)）：只读这条会话所属项目的库
+    bound_bank = str(hindsight_target(str(meta.get("project_slug") or "default"))[1] or "")
+    bank = str(body.get("bank") or "") or bound_bank
+    if bank != bound_bank:
+        # 只允许读「这条会话所属项目」的 Hindsight 库：换一个 bank 等于跨项目读取
+        _fail("invalid_action", "bank must be the session's project bank")
     if body.get("confirm") is not True:
         _fail("confirm_required")
     request_id = (str(body["request_id"]) if body.get("request_id") is not None else None) or None

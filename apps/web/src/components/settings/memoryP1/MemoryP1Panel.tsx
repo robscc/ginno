@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  getP1Config, listChanges, listHistorySessions, listProposals, getFactStatus, reviewProposal, saveP1Config,
+  getP1Config, listChanges, listHistorySessionsPage, listProposals, getFactStatus, reviewProposal, saveP1Config,
   type ChangeRecord, type FactStatus, type HistorySession, type MemoryP1Config, type Proposal,
 } from "@/lib/api/memoryP1";
 import { createRequestGuard, errorText, eventConcernsAgent, isCode, langOf, type Lang } from "@/lib/memoryP1Panel";
@@ -22,13 +22,19 @@ import { ProposalsCard, type ReviewCall } from "./ProposalsCard";
 import { StatusCard, btn, card, label } from "./StatusCard";
 import { p1t } from "./strings";
 
-export interface MemoryP1PanelProps { agentId: string; refreshKey?: number }
+export interface MemoryP1PanelProps {
+  agentId: string;
+  refreshKey?: number;
+  /** P1 侧写盘成功（审核接受 / 取代 / 合并、归档 / 恢复）后通知父面板重拉条目列表：
+   *  取代 / 归档会改既有条目的 state，父列表不刷新就会继续显示「生效中」。 */
+  onWritten?: () => void;
+}
 
 type Section = "status" | "proposals" | "changes" | "config" | "history";
 type Load = Record<Section, "loading" | "ready" | "failed">;
 const INIT_LOAD: Load = { status: "loading", proposals: "loading", changes: "loading", config: "loading", history: "loading" };
 
-export default function MemoryP1Panel({ agentId, refreshKey = 0 }: MemoryP1PanelProps) {
+export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: MemoryP1PanelProps) {
   const lang: Lang = langOf(useLocale());
   const t = p1t(lang);
   const guard = useRef(createRequestGuard());
@@ -42,6 +48,8 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0 }: MemoryP1Panel
   const [hasMore, setHasMore] = useState(false);
   const [config, setConfig] = useState<MemoryP1Config | null>(null);
   const [sessions, setSessions] = useState<HistorySession[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string } | null>(null);
@@ -57,10 +65,12 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0 }: MemoryP1Panel
     // 只对 which 里的分区发请求（工厂惰性建 promise）
     const jobs: Record<Section, [() => Promise<unknown>, (v: unknown) => void]> = {
       status: [() => getFactStatus(agentId), (v) => setStatus(v as FactStatus)],
-      proposals: [() => listProposals(agentId, "pending"), (v) => { setProposals((v as { proposals: Proposal[] }).proposals); setStale(null); }],
+      // 刷新提案列表时不清 stale：review 的 409 分支先 setStale 再 afterWrite（会重拉提案），
+      // 在这里清掉会把「记忆已被修改 + 强制勾选」提示立刻擦掉（此前被 e2e 的 skip 掩盖，未被发现）。
+      proposals: [() => listProposals(agentId, "pending"), (v) => { setProposals((v as { proposals: Proposal[] }).proposals); }],
       changes: [() => listChanges(agentId, { limit: 50 }), (v) => { const r = v as { changes: ChangeRecord[]; has_more: boolean }; setChanges(r.changes); setHasMore(r.has_more); }],
       config: [() => getP1Config(agentId), (v) => setConfig(v as MemoryP1Config)],
-      history: [() => listHistorySessions(agentId, { include_archived: true }), (v) => setSessions(v as HistorySession[])],
+      history: [() => listHistorySessionsPage(agentId, { include_archived: true }), (v) => { const page = v as { sessions: HistorySession[]; has_more: boolean }; setSessions(page.sessions); setHasMoreHistory(page.has_more); }],
     };
     await Promise.all(which.map(async (k) => {
       const [start, apply] = jobs[k];
@@ -80,7 +90,7 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0 }: MemoryP1Panel
   useEffect(() => {
     const token = guard.current.begin();
     setLoad(INIT_LOAD);
-    setStatus(null); setProposals([]); setChanges([]); setConfig(null); setSessions([]); setSelected(new Set()); setNotice(null); setStale(null);
+    setStatus(null); setProposals([]); setChanges([]); setConfig(null); setSessions([]); setHasMoreHistory(false); setSelected(new Set()); setNotice(null); setStale(null);
     setConfigConflict(false); setConfigSaved(false); setUnavailable(false);
     void loadSection(["status", "proposals", "changes", "config", "history"], token);
     return () => { guard.current.begin(); };
@@ -116,6 +126,7 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0 }: MemoryP1Panel
   const begin = () => { trigger.current = document.activeElement as HTMLElement | null; setBusy(true); setNotice(null); };
   const end = () => { setBusy(false); trigger.current?.focus(); };
   const afterWrite = async () => {
+    onWritten?.();                                   // 父列表先重拉（与下面的分区刷新并行）
     const token = guard.current.begin();
     await loadSection(["status", "proposals", "changes"], token);
   };
@@ -168,6 +179,24 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0 }: MemoryP1Panel
     void loadSection(["status", "proposals", "changes", "config", "history"], token);
   };
 
+  /** 历史会话翻页：按 offset 续接（服务端 updated 倒序，翻页不重不漏）。 */
+  const loadMoreHistory = async () => {
+    if (loadingMoreHistory) return;
+    setLoadingMoreHistory(true);
+    const token = guard.current.begin();
+    try {
+      const page = await listHistorySessionsPage(agentId, { include_archived: true, offset: sessions.length });
+      if (guard.current.isCurrent(token)) {
+        setSessions((prev) => [...prev, ...page.sessions.filter((s) => !prev.some((p) => p.session_id === s.session_id))]);
+        setHasMoreHistory(page.has_more);
+      }
+    } catch (err) {
+      if (guard.current.isCurrent(token)) setNotice({ kind: "alert", text: errorText(err, lang) });
+    } finally {
+      setLoadingMoreHistory(false);
+    }
+  };
+
   const sectionState = (k: Section, failedText: string, node: ReactNode) => (
     load[k] === "loading" ? <p role="status" className={`${label} mt-2`} data-testid={`mem-p1-${k}-loading`}>{t.panelLoading}</p>
       : load[k] === "failed" ? (
@@ -199,7 +228,8 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0 }: MemoryP1Panel
       {sectionState("changes", t.changesFailed, <ChangesCard changes={changes} hasMore={hasMore} lang={lang} busy={busy} onLoadMore={() => void loadMore()} />)}
       {sectionState("history", t.historyFailed,
         <HistoryCard agentId={agentId} sessions={sessions} selected={selected} cap={cap} lang={lang} busy={busy}
-          onSelectionChange={setSelected} onDistilled={() => { void afterWrite(); }} />)}
+          onSelectionChange={setSelected} onDistilled={() => { void afterWrite(); }}
+          hasMore={hasMoreHistory} loadingMore={loadingMoreHistory} onLoadMore={() => void loadMoreHistory()} />)}
       {sectionState("config", t.configFailed, config && (
         <div className="relative">
           <ConfigCard config={config} lang={lang} busy={busy} conflict={configConflict} onSave={(p, v) => void saveConfig(p, v)} />

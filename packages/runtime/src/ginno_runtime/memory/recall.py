@@ -63,6 +63,20 @@ def read_memory_file(path: Path) -> str:
         return ""
 
 
+def _drop_ineffective(blocks: list[MemoryBlock], agent_id: str | None) -> list[MemoryBlock]:
+    """Remove private index rows of entries whose P1 state is not ``effective`` (archived / superseded)."""
+    if not isinstance(agent_id, str) or not agent_id:
+        return blocks
+    from .inject import ineffective_states
+    from .store import agent_store
+
+    dead = ineffective_states(agent_store(agent_id))
+    if not dead:
+        return blocks
+    tags = tuple(f"[{eid}]" for eid in dead)
+    return [b for b in blocks if not any(tag in b.entry.summary for tag in tags)]
+
+
 def recall_memory(
     query: str, agent_id: str | None, limit: int, *, include_global: bool = True, include_private: bool = True,
 ) -> list[dict]:
@@ -78,6 +92,9 @@ def recall_memory(
     if include_private and isinstance(agent_id, str) and re.fullmatch(r"[\w-]+", agent_id):
         private = paths.agent_memory_index_path(agent_id)
         blocks += memory_blocks(read_memory_file(private), "private", private)
+    # 只让有效条目生效：私有索引的受管块里每条目一行 ``- [id] summary``，archived / superseded 的条目
+    # 行不参与检索（状态一次批量加载；全局块与本无关）。
+    blocks = _drop_ineffective(blocks, agent_id if include_private else None)
     entries = [block.entry for block in blocks]
     semantic = score_in_memory(cfg, entries, query) if entries else None
     hits = WikiRetriever(entries).retrieve(

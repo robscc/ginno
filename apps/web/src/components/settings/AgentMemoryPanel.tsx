@@ -340,7 +340,7 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
 
           {/* P1（docs/memory-p1/contract.md）：状态卡 / 提案审核 / 变更记录 / 历史多选提炼 / 自动策略。
               旧功能（边界 / 条目 / 草稿）原样保留；P1 面板自行加载，刷新由 refreshKey 与 memory.changed 驱动。 */}
-          <MemoryP1Panel agentId={agentId} refreshKey={refreshKey} />
+          <MemoryP1Panel agentId={agentId} refreshKey={refreshKey} onWritten={() => { void refreshList(); }} />
 
           <div className="rounded-xl border border-line bg-card p-4" data-testid="agent-memory-review">
             <div className="flex flex-wrap items-center gap-2">

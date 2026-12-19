@@ -113,7 +113,13 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
 
             _cited = any(source.get("status") == "verified" for source in _sources)
             _scope = resolve_scope(ctx.session_id, actor_agent_id=ctx.agent_id, memory_mode=ctx.memory_mode)
-            if _scope.passive_capture and capture_turn(_scope, ctx.session_id, _clean_text, cited=_cited, turn_id=ctx.turn_id):
+            # 来源证据（记忆 P1 §9.5）：带上这条回复所答的用户行 id 与原文——采集时就定下可信配对，
+            # 自动提炼不再靠时间窗 / 文本相似度猜；没有它们（非回合入口）就不配对。
+            _user_row_id = ctx.ui_turn_id or None
+            if _scope.passive_capture and capture_turn(
+                _scope, ctx.session_id, _clean_text, cited=_cited, turn_id=ctx.turn_id,
+                user_message_id=_user_row_id, user_text=(ctx.turn_text if _user_row_id else None),
+            ):
                 # 私有池到阈值 → 只生成本人的待审草稿（不自动应用）；团队候选不自动提炼。
                 # 个人显式开启 capture=auto-save 且 write_target=agent 时才自动接受
                 # （仍只进本人私有记忆，不发布不共享；write_target=review 永不自动应用）。

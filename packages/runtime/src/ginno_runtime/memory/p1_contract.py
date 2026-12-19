@@ -136,6 +136,7 @@ DEFAULT_P1_CONFIG: dict[str, Any] = {
     "idle_distill": False,      # 空闲自动提炼：默认关
     "idle_minutes": 30,         # 距本人最近一次会话活动多久算空闲
     "archive_after_days": 0,    # >0：生效条目超过 N 天未更新自动归档
+    "archive_distill": False,   # 会话归档触发提炼：默认关；开启只处理「启用之后」新归档的会话
     "auto_kinds": list(DEFAULT_AUTO_KINDS),
 }
 P1_CONFIG_BOUNDS: dict[str, tuple[int, int]] = {"idle_minutes": (5, 24 * 60), "archive_after_days": (0, 365)}

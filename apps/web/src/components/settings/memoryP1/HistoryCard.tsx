@@ -20,9 +20,13 @@ export interface HistoryCardProps {
   onSelectionChange: (next: Set<string>) => void;
   onDistilled: (r: DistillResult) => void;
   onRequestGuard?: () => boolean;
+  /** 还有更早的会话可翻页 */
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
-export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSelectionChange, onDistilled, onRequestGuard }: HistoryCardProps) {
+export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSelectionChange, onDistilled, onRequestGuard, hasMore, loadingMore, onLoadMore }: HistoryCardProps) {
   const t = p1t(lang);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<DistillResult | null>(null);
@@ -72,7 +76,7 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
                     onClick={() => window.dispatchEvent(new CustomEvent("ginno:open-session", { detail: { id: s.session_id } }))}
                     title={s.session_id}>{s.title || s.session_id}</button>
                   <p className={`${label} break-all`}>
-                    <span data-testid="mem-history-turns">{fmt(t.turns, { n: s.turns })}</span> · {s.project_slug} · {s.memory_mode}
+                    <span data-testid="mem-history-turns">{s.turns === null ? "" : fmt(t.turns, { n: s.turns })}</span> · {s.project_slug} · {s.memory_mode}
                     {s.archived ? ` · ${t.archivedTag}` : ""}{why ? ` · ${why}` : ""}
                   </p>
                 </div>
@@ -88,7 +92,12 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
         <button type="button" data-testid="mem-history-distill" data-count={ids.length} className={`${btn} ml-auto`} disabled={running || busy || ids.length === 0}
           onClick={() => void distill()}>{running ? t.distilling : t.distill}</button>
       </div>
-      {result && <p role="status" data-testid="mem-history-result" data-skipped={result.skipped} className="mt-2 text-xs text-txt">{distillSummary(result, lang)}</p>}
+      {hasMore && onLoadMore && (
+        <button type="button" data-testid="mem-history-more" className={`${btn} mt-1`} disabled={loadingMore || busy || running} onClick={onLoadMore}>
+          {loadingMore ? t.historyLoading : t.loadMoreHistory}
+        </button>
+      )}
+      {result && <p role="status" data-testid="mem-history-result" data-skipped={result.skipped} data-skipped-sessions={(result.skipped_session_ids ?? []).length} className="mt-2 text-xs text-txt">{distillSummary(result, lang)}</p>}
       {error && <p role="alert" data-testid="mem-history-error" className="mt-2 text-xs text-danger">{error}</p>}
       {distillable.length > cap && <p className={`${label} mt-1`}>{fmt(t.selectCap, { n: cap })}</p>}
     </div>

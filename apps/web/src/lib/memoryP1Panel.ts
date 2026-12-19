@@ -46,7 +46,8 @@ const zh: Dict = {
   "action.supersede": "取代", "action.edit": "编辑", "action.pin": "置顶", "action.archive": "归档", "action.restore": "恢复",
   "action.delete": "删除", "action.import_hindsight": "从 Hindsight 导入", "action.distill": "提炼",
   "idle.disabled": "空闲自动提炼已关闭", "idle.not_due": "未到空闲时间", "idle.running": "有会话正在运行", "idle.pool_too_small": "样本不足（至少 3 条）",
-  "idle.distill_in_progress": "已有提炼在进行",
+  "idle.distill_in_progress": "已有提炼在进行", "idle.draft_pending": "样本已是待审草稿，处理后再自动提炼",
+  "skipped_sessions": "有 {n} 个会话未提炼（会话记忆关闭 / Hindsight 模式 / 读取失败）",
   "hindsight.connected": "已连接", "hindsight.missing": "项目库不存在", "hindsight.unavailable": "不可达", "hindsight.invalid_config": "配置无效",
   "skip.model_unavailable": "模型不可用，没有产生提案", "skip.nothing_extracted": "没有提炼出可记忆的内容", "skip.too_few_samples": "样本不足（至少 3 条），未运行提炼",
   "skip.distill_in_progress": "已有提炼在进行，请稍后",
@@ -79,7 +80,8 @@ const en: Dict = {
   "action.supersede": "Supersede", "action.edit": "Edit", "action.pin": "Pin", "action.archive": "Archive", "action.restore": "Restore",
   "action.delete": "Delete", "action.import_hindsight": "Import from Hindsight", "action.distill": "Distill",
   "idle.disabled": "Idle auto-distill is off", "idle.not_due": "Not due yet", "idle.running": "A session is running", "idle.pool_too_small": "Not enough samples (need 3)",
-  "idle.distill_in_progress": "A distill is already running",
+  "idle.distill_in_progress": "A distill is already running", "idle.draft_pending": "These samples are already a pending draft; handle it first",
+  "skipped_sessions": "{n} session(s) were skipped (memory off / Hindsight mode / unreadable)",
   "hindsight.connected": "Connected", "hindsight.missing": "Bank missing", "hindsight.unavailable": "Unavailable", "hindsight.invalid_config": "Invalid config",
   "skip.model_unavailable": "Model unavailable; nothing proposed", "skip.nothing_extracted": "Nothing worth remembering was extracted", "skip.too_few_samples": "Not enough samples (need 3); distill not run",
   "skip.distill_in_progress": "A distill is already running; try again later",
@@ -129,9 +131,10 @@ export function countProposals(proposals: Proposal[]): Record<ProposalKind, numb
 
 // ---- 历史多选 ----
 
-/** 可选入提炼的会话：无会话级阻断且有回合 */
+/** 可选入提炼的会话：无会话级阻断且有回合（``turns`` 为 null = 未统计，按「可能有」放行，
+ * 服务端会对没有有效回合的会话如实返回 too_few_samples / 跳过） */
 export function distillableSessions(sessions: HistorySession[]): HistorySession[] {
-  return sessions.filter((s) => s.capture_blocker === "" && s.turns > 0);
+  return sessions.filter((s) => s.capture_blocker === "" && s.turns !== 0);
 }
 
 export function toggleId(set: ReadonlySet<string>, id: string, cap: number): Set<string> {
@@ -206,14 +209,16 @@ export function minutesUntil(dueAt: number | null | undefined, now: number): num
 // ---- 结果 / 错误 → 人话 ----
 
 export function distillSummary(r: DistillResult, lang: Lang): string {
-  if (r.skipped) return distillSkipLabel(r.skipped, lang);
+  const skippedSessions = (r.skipped_session_ids ?? []).length;
+  const tail = skippedSessions ? ` · ${pick(lang, "skipped_sessions").replace("{n}", String(skippedSessions))}` : "";
+  if (r.skipped) return distillSkipLabel(r.skipped, lang) + tail;
   const counts = countProposals(r.proposals);
   const n = counts.new + counts.conflict + counts.correction;
   const parts: string[] = [];
   const fmt = (k: ProposalKind) => `${proposalKindLabel(k, lang)} ${counts[k]}`;
   for (const k of ["conflict", "correction", "new"] as const) if (counts[k]) parts.push(fmt(k));
   const head = lang === "en" ? `${r.samples} samples → ${n} proposal${n === 1 ? "" : "s"}` : `${r.samples} 条样本 → ${n} 条提案`;
-  return [head, ...parts].join(lang === "en" ? " · " : " · ") + (r.reused ? (lang === "en" ? " · reused earlier run" : " · 复用上次运行结果") : "");
+  return [head, ...parts].join(lang === "en" ? " · " : " · ") + (r.reused ? (lang === "en" ? " · reused earlier run" : " · 复用上次运行结果") : "") + tail;
 }
 
 export function errorText(err: unknown, lang: Lang): string {

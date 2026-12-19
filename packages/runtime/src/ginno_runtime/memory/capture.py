@@ -14,10 +14,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import logging
+import time
 
 from .pool import append_to_pool
 from .scope import MemoryScope
+
+_log = logging.getLogger("ginno.memory.capture")
 
 
 def candidate_path(scope: MemoryScope):
@@ -40,13 +44,107 @@ def append_team_candidate(scope: MemoryScope, session_id: str, text: str, *, cit
 
 
 def capture_turn(scope: MemoryScope, session_id: str, text: str, *, cited: bool = False,
-                 tags: list[str] | None = None, turn_id: str | None = None) -> bool:
-    """Route one sanitized turn into the scope's write target. Returns False when nothing was written."""
+                 tags: list[str] | None = None, turn_id: str | None = None,
+                 user_message_id: str | None = None, user_text: str | None = None) -> bool:
+    """Route one sanitized turn into the scope's write target. Returns False when nothing was written.
+
+    ``user_message_id`` / ``user_text`` are the trusted provenance of this reply (the finalize
+    stage passes the turn's own user row id and text). When given, they are stored on the private
+    pool sample together with a ``capture_proof`` — the policy under which the sample was allowed
+    — and a per-session capture evidence marker is written for the archive trigger
+    (``memory/p1/capture-evidence.json``). Automatic paths use that evidence instead of guessing.
+    """
     if not scope.capture or not text.strip():
         return False
+    user_text = _plain_user_text(user_text)
     if scope.is_team:
         return append_team_candidate(scope, session_id, text, cited=cited, tags=tags, turn_id=turn_id)
-    return append_to_pool(session_id, scope.agent_id, text, cited=cited, tags=tags, target="agent")
+    from ..knowledge.config import load_knowledge_config
+
+    try:
+        global_capture = bool(load_knowledge_config().capture)
+    except Exception:  # noqa: BLE001 — 配置读不出 = 无法证明被允许，不写证据
+        global_capture = False
+    proof = {"policy": str(scope.policy.get("capture") or ""), "global": global_capture,
+             "mode": scope.mode, "at": time.time()}
+    written = append_to_pool(
+        session_id, scope.agent_id, text, cited=cited, tags=tags, target="agent",
+        user_message_id=user_message_id if user_message_id else None,
+        user_text=user_text if user_message_id else None,
+        capture_proof=proof if user_message_id else None,
+    )
+    if written and user_message_id:
+        try:
+            note_capture_evidence(scope.agent_id, session_id, user_message_id)
+        except Exception:  # noqa: BLE001 — 证据只是加速器，写失败不影响已落盘的样本
+            _log.debug("capture_evidence_write_failed", exc_info=True)
+    return written
+
+
+def _plain_user_text(value: object) -> str | None:
+    """用户原文 → 纯文本。回合文本可能是多模态内容（``[{"type":"text",...},...]``），
+    只取 text 片段拼接；其它类型 / 空串 → None（不写证据，也不让类型错误打断回合）。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, (list, tuple)):
+        parts = [str(p.get("text") or "") for p in value if isinstance(p, dict) and p.get("type") == "text"]
+        return "".join(parts) or None
+    return str(value) or None
+
+
+def note_capture_evidence(agent_id: str | None, session_id: str, user_message_id: str) -> dict:
+    """Record "passive capture was **allowed** when this user message was answered".
+
+    ``agents/<id>/.memory/p1/capture-evidence.json`` = ``{session_id: {"user_message_id", "count", "at"}}``.
+    The archive trigger only distils turns **up to and including** the last proven message id of a
+    session, so messages answered while capture was off / hindsight / not permitted are never
+    replayed later. Small per-session metadata; no checkpoint access."""
+    if not agent_id or not session_id or not user_message_id:
+        return {}
+    from .store import _lock, agent_store
+
+    store = agent_store(agent_id)
+    path = store.work_dir / "p1" / "capture-evidence.json"
+    with _lock(f"p1:{store.key}"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        row = data.get(session_id) if isinstance(data.get(session_id), dict) else {}
+        data[session_id] = {"user_message_id": str(user_message_id), "count": int(row.get("count") or 0) + 1,
+                            "at": time.time()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+        return dict(data[session_id])
+
+
+def read_capture_evidence(agent_id: str, session_id: str) -> dict:
+    """The capture-evidence row of one session (``{}`` when none / unreadable)."""
+    from .store import agent_store
+
+    try:
+        store = agent_store(agent_id)
+        data = json.loads((store.work_dir / "p1" / "capture-evidence.json").read_text(encoding="utf-8") or "{}")
+        row = data.get(session_id) if isinstance(data, dict) else None
+        return dict(row) if isinstance(row, dict) else {}
+    except Exception:  # noqa: BLE001 — 没有证据就按没有处理
+        return {}
+
+
+def proven_turns(evidence: dict, turns: list[dict]) -> list[dict]:
+    """Turns a capture-evidence row still vouches for: everything up to and including the turn
+    whose ``user_message_id`` matches. Later turns were answered without proof → excluded."""
+    last = str(evidence.get("user_message_id") or "")
+    for i, turn in enumerate(turns):
+        if str(turn.get("user_message_id") or "") == last:
+            return turns[: i + 1]
+    return []
 
 
 def maybe_auto_distill_private(scope: MemoryScope, cfg, *, threshold: int | None = None) -> bool:

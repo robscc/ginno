@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import threading
@@ -27,6 +28,8 @@ from ..atomic_json import write_json, write_text
 from . import p1_contract as C
 from .pool import sanitize_for_memory
 from .store import MemoryEntry, MemoryStore, _lock, agent_store
+
+_log = logging.getLogger("ginno.memory.p1_core")
 
 __all__ = [
     "MemoryFact",
@@ -241,8 +244,9 @@ def _trim_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sources[:tail] + sources[-tail:]
 
 
-def fact_of(store: MemoryStore, entry: MemoryEntry) -> MemoryFact:
-    rec = _load_entries(store).get(entry.id) or {}
+def fact_of(store: MemoryStore, entry: MemoryEntry, records: dict | None = None) -> MemoryFact:
+    """条目 + 侧车记录合并成对外形状。``records`` 传入已批量加载的侧车表可避免逐条重读（N+1）。"""
+    rec = (_load_entries(store) if records is None else records).get(entry.id) or {}
     legacy = bool(entry.legacy)
     state = str(rec.get("state") or C.FACT_STATE_EFFECTIVE)
     if legacy and state == C.FACT_STATE_EFFECTIVE:
@@ -291,10 +295,26 @@ def gc_sidecars(store: MemoryStore) -> list[str]:
 
 def list_facts(agent_id: str) -> list[MemoryFact]:
     store = agent_store(agent_id)
-    facts = [fact_of(store, e) for e in store.entries()]
+    records = _load_entries(store)  # 侧车状态一次读入，逐条 fact_of 复用（不逐条重读文件）
+    facts = [fact_of(store, e, records) for e in store.entries()]
     gc_sidecars(store)
     live = {f.id for f in facts}
     return [f for f in facts if f.id in live]
+
+
+def ineffective_entry_ids(agent_id: str) -> set[str]:
+    """**不应生效**的条目 id：侧车 state 不是 ``effective``（archived / superseded / …）。
+
+    生产读路径（个人注入、团队授权注入、检索）在预算与授权之前先按它排除——只让有效条目
+    进提示词。侧车表一次读入；没有侧车记录的条目视为 effective（与 ``fact_of`` 同口径）。"""
+    store = agent_store(agent_id)
+    dead = set(store.tombstones())
+    records = _load_entries(store)
+    return {
+        eid
+        for eid, rec in records.items()
+        if eid not in dead and str((rec or {}).get("state") or C.FACT_STATE_EFFECTIVE) != C.FACT_STATE_EFFECTIVE
+    }
 
 
 def entry_sources(agent_id: str, entry_id: str) -> list[dict[str, Any]]:
@@ -438,6 +458,8 @@ def _validate_config(cfg: dict[str, Any]) -> list[str]:
         val = cfg.get(key)
         if not isinstance(val, int) or isinstance(val, bool) or not low <= val <= high:
             errors.append(key)
+    if not isinstance(cfg.get("archive_distill"), bool):
+        errors.append("archive_distill")
     kinds = cfg.get("auto_kinds")
     allowed = set(C.DEFAULT_AUTO_KINDS) | {C.FACT_KIND_FACT}
     if (
@@ -471,6 +493,8 @@ def set_p1_config(agent_id: str, patch: dict, *, expected_version: int | None = 
             }
         merged = {**current, **{k: v for k, v in patch.items() if k != "version"}}
         errors = _validate_config(merged)
+        if not errors and any(current.get(k) != v for k, v in merged.items() if k != "version"):
+            merged["version"] = int(current.get("version") or 0) + 1   # 真有改动才升版本：If-Match 才有意义
         if errors:
             return {
                 "ok": False,
@@ -479,7 +503,16 @@ def set_p1_config(agent_id: str, patch: dict, *, expected_version: int | None = 
             }
         _config_path(store).parent.mkdir(parents=True, exist_ok=True)
         write_json(_config_path(store), merged)
-        return {"ok": True, "config": merged}
+    if merged.get("archive_distill") and not current.get("archive_distill"):
+        # 关 → 开：先把此刻已归档的会话打上基线标记，归档触发只处理「启用之后」新归档的会话
+        try:
+            _load_p1_auto().snapshot_archive_baseline(agent_id)
+        except Exception:  # noqa: BLE001 — 基线写不出时宁可关掉开关，也不倒扫历史
+            _log.exception("p1_archive_baseline_failed agent=%s", agent_id)
+            with _lock(f"p1:{store.key}"):
+                write_json(_config_path(store), {**merged, "archive_distill": False})
+            return {"ok": False, "code": "invalid_config", "detail": "archive baseline could not be written"}
+    return {"ok": True, "config": merged}
 
 
 # --------------------------------------------------------------------------- #
@@ -552,6 +585,69 @@ def set_fact_state(
             "entry": fact_of(store, store.get(entry_id)).to_dict(),
             "revision": store.revision,
         }
+
+
+# --------------------------------------------------------------------------- #
+# 聊天「记住」的落库（与审核共用同一条应用路径）
+# --------------------------------------------------------------------------- #
+
+
+def apply_capture(
+    agent_id: str,
+    proposal: dict | Proposal,
+    *,
+    request_id: str | None = None,
+    store: MemoryStore | None = None,
+) -> dict:
+    """``POST …/memory/capture`` 直写分支的唯一落库入口。
+
+    与 ``review_proposal(action="accept")`` **共用** ``_accept``（建条目 + 写 kind / sources /
+    reason_ref 侧车）与 ``_resolve``（提案 → accepted），所以：
+
+    * 提案状态随条目一起推进，不会留下「条目已生效、提案仍 pending」的残留候选；
+    * 幂等：同 ``request_id`` 重放时按变更记录 ``(request_id, "capture", proposal_id)`` 找到
+      上次建的条目原样返回（``reused=True``），**不再第二次写条目**；
+    * correction / conflict / duplicate 永不在这里落库（调用方负责，这里再拦一次）。
+
+    返回 ``{"ok": True, "entry": dict, "reused": bool}`` 或 ``{"ok": False, "code"}``。
+    """
+    store = store or agent_store(agent_id)
+    if not isinstance(proposal, Proposal):
+        proposal = Proposal.from_dict(proposal)
+    if proposal.kind in (C.PROPOSAL_CORRECTION, C.PROPOSAL_CONFLICT, C.PROPOSAL_DUPLICATE):
+        return {"ok": False, "code": "invalid_action", "detail": "correction/conflict must go through review"}
+    with _lock(f"p1:{store.key}"):
+        if request_id:
+            row = next(
+                (
+                    r
+                    for r in list_changes(agent_id, limit=10_000)
+                    if r.request_id == request_id and r.action == C.CHANGE_CAPTURE and r.proposal_id == proposal.id
+                ),
+                None,
+            )
+            if row is not None:
+                entry = fact_of(store, store.get(row.entry_id)).to_dict() if row.entry_id and _fact_exists(store, row.entry_id) else None
+                if entry is not None:
+                    return {"ok": True, "entry": entry, "reused": True}
+        pending = (_load_proposals(store).get(proposal.id) or {}).get("status")
+        if pending == C.PROPOSAL_ACCEPTED:
+            rid = (_load_proposals(store).get(proposal.id) or {}).get("entry_id")
+            if rid and _fact_exists(store, rid):
+                return {"ok": True, "entry": fact_of(store, store.get(rid)).to_dict(), "reused": True}
+        res = _accept(store, agent_id, proposal, None, request_id)
+        if not res.get("ok"):
+            return res
+        _resolve(store, proposal, C.PROPOSAL_ACCEPTED, entry_id=res["entry"]["id"])
+        record_change(
+            agent_id,
+            C.CHANGE_CAPTURE,
+            entry_id=res["entry"]["id"],
+            proposal_id=proposal.id,
+            detail=str(res["entry"].get("text") or "")[:120],
+            request_id=request_id,
+        )
+        return {"ok": True, "entry": res["entry"], "reused": False}
 
 
 # --------------------------------------------------------------------------- #
@@ -1076,10 +1172,11 @@ def propose_facts(
         if not manual and samples < C.MIN_AUTO_SAMPLES:
             return _finish(store, run_key, trigger, samples, [], "too_few_samples", [])
 
+        records_now = _load_entries(store)
         existing = [
             (e.id, e.text)
             for e in store.entries()
-            if str((_load_entries(store).get(e.id) or {}).get("state") or C.FACT_STATE_EFFECTIVE)
+            if str((records_now.get(e.id) or {}).get("state") or C.FACT_STATE_EFFECTIVE)
             == C.FACT_STATE_EFFECTIVE
         ][:50]
         raw = _run_extraction(want, turns, existing)
@@ -1381,30 +1478,12 @@ def _load_p1_auto():
 
 
 def _auto_policy(agent_id: str) -> dict:
-    """采集模式与空闲状态由 auto 组推导；模块缺失时给保守缺省。"""
-    try:
-        p1_auto = _load_p1_auto()
-        return {"policy": p1_auto.effective_policy(agent_id), "idle": p1_auto.idle_state(agent_id)}
-    except Exception:  # noqa: BLE001 — 合并前 worktree 可能还没有 p1_auto
-        return {
-            "policy": {
-                "capture_mode": C.CAPTURE_MODE_REVIEW,
-                "blocker": "",
-                "reason": "",
-                "policy": {},
-                "global_capture": True,
-                "auto_distill_pool": True,
-                "pool_threshold": 30,
-            },
-            "idle": {
-                "enabled": False,
-                "minutes": 30,
-                "due": False,
-                "last_activity_at": None,
-                "due_at": None,
-                "blocked": "disabled",
-            },
-        }
+    """采集模式与空闲状态由 auto 组推导（契约 §2.1：core 不自己推导采集模式和空闲）。
+
+    五组合并后不再吞异常：auto 不可用就是真故障，交给调用方 / 日志，而不是悄悄回退成
+    「review + disabled」——那会把「自动提炼其实坏了」显示成「一切正常只是没开」。"""
+    p1_auto = _load_p1_auto()
+    return {"policy": p1_auto.effective_policy(agent_id), "idle": p1_auto.idle_state(agent_id)}
 
 
 def _agent_session_ids(agent_id: str, project_slug: str | None = None) -> list[str]:
@@ -1523,7 +1602,7 @@ def fact_status(agent_id: str, *, session_id: str | None = None) -> dict:
         "last_distill_trigger": last_trigger,
         "idle": {
             k: idle.get(k)
-            for k in ("enabled", "minutes", "due", "last_activity_at", "due_at", "blocked")
+            for k in ("enabled", "minutes", "due", "last_activity_at", "due_at", "blocked", "auto_off")
         },
         "hindsight": {
             "auto_write": False,

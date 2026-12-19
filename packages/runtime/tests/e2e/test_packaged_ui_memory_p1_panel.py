@@ -5,8 +5,8 @@
 用隔离 sidecar（临时 GINNO_HOME + GINNO_FAKE_LLM=1，绝不碰 8787 与真实数据），断言打在确定性的
 服务端状态上（条目数 / revision / 配置值 / 变更记录 / 事件 detail），不做视觉或时序类检查。
 
-前置（docs/memory-p1/contract.md §8）：P1 路由由 api / core / auto 组实现；本分支若
-``GET /api/agents/dev/memory/status`` 还 404，则显式 skip（原因写明），不假装通过。
+前置（docs/memory-p1/contract.md §8）：P1 路由与面板已由五组实现并合入——缺路由 / 缺组件一律
+**严格失败**（不再 skip）：skip 会把回归藏成「没跑」。
 侧车夹具直接按契约的数据目录落盘（``agents/dev/.memory/p1/*.json``），不改任何运行时文件。
 """
 
@@ -53,11 +53,12 @@ def _panel(page, port):
     panel = page.get_by_test_id("mem-p1-panel")
     try:
         panel.wait_for(state="visible", timeout=8_000)
-    except Exception:  # noqa: BLE001 — playwright TimeoutError：面板未挂载
-        pytest.skip("MemoryP1Panel 未挂载到 /settings/agents/memory?agent=<id>（待集成方挂载）")
+    except Exception:  # noqa: BLE001 — playwright TimeoutError：面板未挂载 = 回归
+        pytest.fail("MemoryP1Panel 未挂载到 /settings/agents/memory?agent=<id>（AgentMemoryPanel 应渲染 <MemoryP1Panel>）")
     expect(panel).to_have_attribute("data-agent-id", "dev")
     if panel.get_attribute("data-unavailable") == "true":
-        pytest.skip("面板报告 runtime 不支持记忆 P1（mem-p1-unavailable）：api/core/auto 组合入后此用例自动生效")
+        pytest.fail(f"面板报告 runtime 不支持记忆 P1（mem-p1-unavailable）：GET {P1}/status 应为 200，"
+                    f"实际 {_raw(port, 'GET', f'{P1}/status')[0]}")
     return panel
 
 
@@ -94,7 +95,7 @@ def _entries(port: int) -> list[dict]:
 def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_path):  # noqa: F811
     page, port, _sid = app
     if not _p1_ready(port):
-        pytest.skip("P1 路由未就绪（GET /memory/status 非 200）：api/core/auto 组实现后此用例自动生效")
+        pytest.fail(f"P1 路由未就绪：GET {P1}/status 返回 {_raw(port, 'GET', f'{P1}/status')[0]}")
 
     # 夹具：一条既有条目（冲突目标）+ 两条待审提案（new / conflict）+ 一次未 skipped 的 idle 运行 + 一条变更记录
     old = _raw(port, "POST", MEM, {"text": "DEV-OLD-喜欢先列清单再动手"})[1]["entry"]
@@ -177,32 +178,52 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
     opened = page.evaluate("() => window.__ginnoP1Opens")
     assert opened == [{"id": _sid, "messageId": "DEV-MSG-1"}], opened
 
-    # 6. 本人历史多选：行数与服务端一致；阻断行不可选；选中数驱动提炼按钮
+    # 回源按设计切回工作区（AppShell 的 ginno:open-session → router.push("/")）：步骤 6 起回到设置页继续。
+    # 先给本会话补 1 个有效回合：手动提炼不受 3 回合下限限制（契约红线 7），单回合会话必须可选、可提炼。
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from test_packaged_ui_transcript_event_rows import save_messages
+
+    save_messages(_sid, [HumanMessage(content="以后请一律用 pnpm 管理依赖", id="DEV-U-1"),
+                         AIMessage(content="好的，统一用 pnpm。", id="DEV-A-1")])
+    page.goto(f"http://127.0.0.1:{port}/settings/agents/memory?agent=dev", wait_until="load")
+    panel = _panel(page, port)
+    _wait_idle(page)
+    # 5b. 取代后的旧条目在重新打开的管理页列表里仍是 superseded（GET /memories 带真实 state，不显示默认生效）
+    expect(page.locator(f'[data-testid="mem-fact-meta"][data-fact-id="{old["id"]}"]')).to_have_attribute("data-state", "superseded", timeout=10_000)
+    assert next(e for e in _entries(port) if e["id"] == old["id"])["state"] == "superseded"
+
+    # 6. 本人历史多选：行数与服务端一致；阻断行不可选；单回合会话可选；选中数驱动提炼按钮；提炼结果如实报告
     history = panel.get_by_test_id("mem-p1-history")
     server_sessions = _raw(port, "GET", f"{P1}/history/sessions?include_archived=true")[1]["sessions"]
     rows = history.get_by_test_id("mem-history-session")
     expect(rows).to_have_count(len(server_sessions), timeout=10_000)
     distill = history.get_by_test_id("mem-history-distill")
-    if len(server_sessions) == 0:
-        expect(distill).to_be_disabled()
-        expect(history.get_by_test_id("mem-history-empty")).to_be_visible()
-    else:
-        expect(distill).to_be_disabled()
-        selectable = [s["session_id"] for s in server_sessions if s["capture_blocker"] == "" and s["turns"] > 0]
-        for s in server_sessions:
-            row = rows.locator(f'[data-session-id="{s["session_id"]}"]')
-            expect(row).to_have_attribute("data-blocked", "true" if s["session_id"] not in selectable else "false")
-        if selectable:
-            history.locator(f'[data-testid="mem-history-session"][data-session-id="{selectable[0]}"] [data-testid="mem-history-check"]').check()
-            expect(history).to_have_attribute("data-selected", "1")
-            expect(distill).to_be_enabled()
-            distill.click()
-            result = history.get_by_test_id("mem-history-result")
-            expect(result).to_be_visible(timeout=60_000)
-            assert result.get_attribute("data-skipped") in {"", "model_unavailable", "nothing_extracted", "too_few_samples", "distill_in_progress"}
-        else:
-            history.get_by_test_id("mem-history-select-visible").click()
-            expect(history).to_have_attribute("data-selected", "0")
+    # 归档提炼开关：默认关；打开只影响「开启之后新归档」的会话（契约 §2.3 开关闸）
+    config_archive = panel.get_by_test_id("mem-p1-archive-distill")
+    expect(config_archive).not_to_be_checked()
+    selectable = [s["session_id"] for s in server_sessions if s["capture_blocker"] == "" and (s["turns"] or 0) > 0]
+    assert _sid in selectable, server_sessions                      # 单回合 = 可提炼
+    me = next(s for s in server_sessions if s["session_id"] == _sid)
+    assert me["turns"] == 1
+    for s_ in server_sessions:
+        row = history.locator(f'[data-testid="mem-history-session"][data-session-id="{s_["session_id"]}"]')
+        expect(row).to_have_attribute("data-blocked", "true" if s_["session_id"] not in selectable else "false")
+    expect(history.locator(f'[data-testid="mem-history-session"][data-session-id="{_sid}"] [data-testid="mem-history-turns"]')).to_contain_text("1")
+    expect(distill).to_be_disabled()
+    history.locator(f'[data-testid="mem-history-session"][data-session-id="{_sid}"] [data-testid="mem-history-check"]').check()
+    expect(history).to_have_attribute("data-selected", "1")
+    expect(distill).to_be_enabled()
+    distill.click()
+    result = history.get_by_test_id("mem-history-result")
+    expect(result).to_be_visible(timeout=60_000)
+    # GINNO_FAKE_LLM 的剧本模型给不出抽取 JSON：如实报告「模型不可用」，不报成功、不产生提案
+    assert result.get_attribute("data-skipped") in {"", "model_unavailable", "nothing_extracted", "too_few_samples", "distill_in_progress"}
+    assert result.get_attribute("data-skipped-sessions") == "0"          # 原生单回合会话不会被跳过
+    assert "进入待审" not in (result.inner_text() or "") or result.get_attribute("data-skipped") == ""
+    if len(selectable) > 1:
+        history.get_by_test_id("mem-history-select-visible").click()
+        expect(history.get_by_test_id("mem-history-selected")).to_contain_text(str(min(len(selectable), 20)))
 
     # 7. 自动策略：开空闲 + 分钟 10 → 保存 → 服务端配置精确更新且 version+1；
     #    另一窗口先改 → 面板再保存 → 412 → 提示冲突、以服务端为准、不覆盖
@@ -217,7 +238,19 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
     expect(panel.get_by_test_id("mem-p1-config-saved")).to_be_visible(timeout=10_000)
     saved = _raw(port, "GET", f"{P1}/config")[1]["config"]
     assert saved["idle_distill"] is True and saved["idle_minutes"] == 10 and saved["version"] == v0 + 1
-    other = _raw(port, "PUT", f"{P1}/config", {"idle_minutes": 45}, {"If-Match": f'"{saved["version"]}"'})
+    assert saved["archive_distill"] is False                      # 未勾选 → 不随保存打开
+    config_archive.check()
+    assert _raw(port, "GET", f"{P1}/config")[1]["config"]["archive_distill"] is False   # 勾选不等于保存
+    save.click()
+    expect(panel.get_by_test_id("mem-p1-config-saved")).to_be_visible(timeout=10_000)
+    on = _raw(port, "GET", f"{P1}/config")[1]["config"]
+    assert on["archive_distill"] is True and on["version"] == v0 + 2
+    archived_now = _raw(port, "GET", f"{P1}/history/sessions?include_archived=true")[1]["sessions"]
+    done = tmp_path / "agents" / "dev" / ".memory" / "p1" / "archived-done.json"
+    marks = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
+    # 基线：开启之前就已归档的本人会话被标记 pre-enable（不倒扫）；没有已归档会话时标记表为空 / 不存在
+    assert all(marks.get(x["session_id"]) == "pre-enable" for x in archived_now if x["archived"]), (marks, archived_now)
+    other = _raw(port, "PUT", f"{P1}/config", {"idle_minutes": 45}, {"If-Match": f'"{on["version"]}"'})
     assert other[0] == 200 and other[1]["config"]["idle_minutes"] == 45
     config.get_by_test_id("mem-p1-idle-minutes").fill("20")
     save.click()
@@ -245,7 +278,7 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
 def test_memory_p1_panel_english(app, request, tmp_path):  # noqa: F811
     page, port, _sid = app
     if not _p1_ready(port):
-        pytest.skip("P1 路由未就绪（GET /memory/status 非 200）")
+        pytest.fail(f"P1 路由未就绪：GET {P1}/status 返回 {_raw(port, 'GET', f'{P1}/status')[0]}")
     panel = _panel(page, port)
     _wait_idle(page)
     expect(panel.get_by_role("heading", name="Memory status & distillation")).to_be_visible()
@@ -259,7 +292,7 @@ def test_memory_p1_panel_cross_agent_race(app, request, tmp_path):  # noqa: F811
     """dev 的响应被扣住不回 → 切到 writer → 再放行 dev 的响应：writer 面板不得出现 dev 的内容。"""
     page, port, _sid = app
     if not _p1_ready(port):
-        pytest.skip("P1 路由未就绪（GET /memory/status 非 200）")
+        pytest.fail(f"P1 路由未就绪：GET {P1}/status 返回 {_raw(port, 'GET', f'{P1}/status')[0]}")
     held: list = []
 
     def hold(route):
@@ -282,7 +315,7 @@ def test_memory_p1_panel_cross_agent_race(app, request, tmp_path):  # noqa: F811
     except AssertionError:
         for r in held:
             r.abort()
-        pytest.skip("页面未随 pushState 切换 agent（设置页按 location.search 仅在挂载时读取）")
+        pytest.fail("页面未随 pushState 切换 agent：SettingsView 应经 useSearchParams 跟随 ?agent= 变化")
     page.get_by_test_id("mem-capture-mode").wait_for(state="visible", timeout=15_000)
     writer_status = _raw(port, "GET", "/api/agents/writer/memory/status")
     writer_counts = page.get_by_test_id("mem-fact-counts").get_attribute("data-effective")
