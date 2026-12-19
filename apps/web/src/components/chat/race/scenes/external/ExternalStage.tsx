@@ -14,7 +14,7 @@ import {
 } from "./protocol";
 
 /** `renderer` selects the protocol variant: canvas2d (v1) gets a 2D context, webgl (v2) an offscreen canvas. */
-export type ExternalStageProps = SceneStageProps & { sceneId: string; renderer: "canvas2d" | "webgl"; code?: string };
+export type ExternalStageProps = SceneStageProps & { sceneId: string; renderer: "canvas2d" | "webgl"; code?: string; onSnapshot?: (canvas: HTMLCanvasElement) => void };
 
 type Incoming = Record<string, unknown>;
 
@@ -23,7 +23,7 @@ type Incoming = Record<string, unknown>;
  * the clock, the canvas and the markers; the sandbox only answers with frames.
  * Any contract breach or timeout unmounts the sandbox and reports onFailure.
  */
-export function ExternalStage({ riders, selected, animate, onSelect, onFailure, sceneId, renderer, code }: ExternalStageProps) {
+export function ExternalStage({ riders, selected, animate, onSelect, onFailure, sceneId, renderer, code, onSnapshot }: ExternalStageProps) {
   const loading = code === undefined;
   const t = useTranslations("chat.race");
   const host = useRef<HTMLDivElement>(null);
@@ -173,6 +173,10 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
       }
       context.drawImage(bitmap, 0, 0, width, height);
       bitmap.close();
+      if (onSnapshot) {
+        onSnapshot(surface);
+        return;
+      }
       for (const [handle, { x, y }] of positions) {
         const marker = markers.current.get(sessions.get(handle) ?? "");
         if (!marker) continue;
@@ -256,9 +260,7 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
       window.removeEventListener("message", onMessage);
       if (booted) send({ type: "destroy" });
     };
-    // `code` is the only thing that defines a sandbox instance; it carries the scene id.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [code]);
+  }, [code, renderer, onSnapshot]);
 
   useEffect(() => { update.current?.(riders, selected, animate); }, [riders, selected, animate]);
 
@@ -268,10 +270,10 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
       data-scene={sceneId} data-state="loading" />;
   }
   return (
-    <div ref={host} className={styles.stage} data-testid="session-race-stage" data-renderer="sandbox"
+    <div ref={host} className={onSnapshot ? styles.snapshot : styles.stage} data-testid={onSnapshot ? "scene-snapshot" : "session-race-stage"} data-renderer="sandbox"
       data-source="external" data-scene={sceneId}>
       <canvas ref={canvas} aria-hidden="true" />
-      <div className={styles.markers} role="group" aria-label={t("externalTrack")}>
+      {!onSnapshot && <div className={styles.markers} role="group" aria-label={t("externalTrack")}>
         {riders.map(({ session, state, number }) => (
           <button
             key={session.id}
@@ -288,7 +290,7 @@ export function ExternalStage({ riders, selected, animate, onSelect, onFailure, 
             {String(number).padStart(2, "0")}
           </button>
         ))}
-      </div>
+      </div>}
       {alive && (
         <iframe ref={sandbox} sandbox="allow-scripts" srcDoc={FRAME_DOCUMENT} title="" aria-hidden="true" tabIndex={-1}
           style={{ position: "absolute", width: 0, height: 0, border: 0, visibility: "hidden" }} />

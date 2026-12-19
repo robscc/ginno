@@ -13,6 +13,7 @@ import {
   BUILTIN_SCENES as builtinScenes, DEFAULT_SCENE_ID, pageFor, readSceneId, rememberScene, resolveScene, sceneLabel,
   type RaceSceneDef,
 } from "./scenes/registry";
+import { ExternalStage } from "./scenes/external/ExternalStage";
 import { externalSceneDef } from "./scenes/types";
 import { SceneGalleryPanel } from "./gallery/SceneGalleryPanel";
 import {
@@ -86,6 +87,33 @@ function useRefreshRaceSessions(reloadSessions: () => Promise<void>) {
   }, [reloadSessions]);
 }
 
+// Keep the sandbox outside the cover button. Only a validated still frame survives
+// the preview, so an idle homepage holds no plugin worker or WebGL context.
+function WebGLCover({ scene, riders, code, expanded }: {
+  scene: RaceSceneDef; riders: readonly RaceRider[]; code?: string; expanded: boolean;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const capture = useCallback((source: HTMLCanvasElement) => {
+    const target = canvas.current;
+    const context = target?.getContext("2d");
+    if (!target || !context) return setState("failed");
+    target.width = source.width;
+    target.height = source.height;
+    context.drawImage(source, 0, 0);
+    setState("ready");
+  }, []);
+  if (state === "failed") return <SceneThumbnail scene={scene} riders={riders} />;
+  return <>
+    <canvas className={`${styles.thumbnail} ${styles.preview}`} ref={canvas} aria-hidden="true" data-preview={state} />
+    {!expanded && code && state === "loading" && createPortal(
+      <ExternalStage sceneId={scene.id} renderer="webgl" code={code} riders={riders} selected={undefined}
+        animate={false} onSelect={() => {}} onFailure={() => setState("failed")} onSnapshot={capture} />,
+      document.body,
+    )}
+  </>;
+}
+
 function SceneThumbnail({ scene, riders }: { scene: RaceSceneDef; riders: readonly RaceRider[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -151,7 +179,7 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
   }, [sceneId, changeScene]);
   useEffect(() => {
     const info = external.find(entry => entry.id === sceneId);
-    if (!expanded || !info || codes[info.id] !== undefined) return;
+    if (!info || (!expanded && info.renderer !== "webgl") || codes[info.id] !== undefined) return;
     let live = true;
     getExternalSceneCode(info.id).then(
       code => { if (live) setCodes(current => ({ ...current, [info.id]: code })); },
@@ -172,6 +200,8 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
     try { localStorage.setItem(BIBS_KEY, JSON.stringify(numbers)); } catch { /* storage unavailable */ }
   }, [numbers, remembered]);
 
+  const preview = scene.source === "external" && scene.renderer === "webgl";
+  const visible = riders.slice(0, scene.maxActors);
   const counts: Partial<Record<RaceState, number>> = {};
   for (const rider of riders) counts[rider.state] = (counts[rider.state] ?? 0) + 1;
   const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(day.start * 1000);
@@ -195,7 +225,10 @@ export function SessionRace({ sessions, activity, reloadSessions, onOpen }: {
           </span>
           {activityStatus === "stale" && <span className={styles.stale}>{t("stale")}</span>}
         </span>
-        <SceneThumbnail scene={scene} riders={riders} />
+        {preview && codes[scene.id] !== "" ? (
+          <WebGLCover expanded={expanded} scene={scene} code={codes[scene.id]} riders={visible}
+            key={JSON.stringify([scene.id, ...visible.map(r => [r.session.id, r.state, r.number])])} />
+        ) : <SceneThumbnail scene={scene} riders={riders} />}
         <span className={styles.coverAction} aria-hidden="true"><ArrowUpRight size={16} /></span>
       </button>
       {expanded && trigger.current && (

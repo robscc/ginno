@@ -39,6 +39,9 @@
 .coverCount { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .coverCount::before, .marker::before, .number::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background-color: var(--rider-color); flex: none; }
 .stale { color: #7a500c; font-size: 11px; }
+.snapshot { position: fixed; top: 0; left: 0; width: 384px; height: 192px; visibility: hidden; pointer-events: none; }
+.snapshot canvas { display: block; width: 100%; height: 100%; }
+.cover .preview { right: 0; top: 0; height: 100%; object-fit: cover; mask-image: linear-gradient(90deg, transparent, black 18%); }
 .thumbnail { position: absolute; pointer-events: none; z-index: 0; right: 3%; top: -6%; width: 42%; height: 112%; }
 .coverAction { position: absolute; top: 9px; right: 9px; z-index: 2; display: grid; place-content: center; width: 25px; height: 25px; color: #375140; border: 1px solid #a8b79b; border-radius: 50%; background-color: #eff0ddd9; }
 
@@ -127,6 +130,7 @@
   .cover { min-height: 96px; }
   .coverCopy { width: 78%; padding: 9px 12px; }
   .thumbnail { right: 0; width: 24%; }
+  .cover .preview { width: 36%; object-fit: contain; mask-image: radial-gradient(ellipse closest-side, black 76%, transparent 130%); }
   .coverStats { column-gap: 7px; }
   .markers { display: none; }
 }

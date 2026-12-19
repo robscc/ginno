@@ -74,7 +74,7 @@ export function externalSceneDef(
       running: "#1fa5b0", waiting: "#d0921c", failed: "#d64550", finished: "#5b7fd6", idle: "#8a8fa3",
     },
     Stage: (props: SceneStageProps) => createElement(Stage, { ...props, sceneId: info.id, renderer: info.renderer, code }),
-    // External code never runs in the app realm, so the cover shows the roster abstractly.
+    // Host-only fallback for 2D scenes and failed WebGL snapshots.
     drawThumbnail(context, width, height, entries) {
       context.fillStyle = "#18223c";
       context.fillRect(0, 0, width, height);
