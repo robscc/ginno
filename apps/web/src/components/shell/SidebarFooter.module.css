@@ -20,13 +20,14 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+/* 菜单以整个页脚定位，角标以各自的入口定位。 */
 .cell {
-  position: relative;
   min-width: 0;
 }
 
 /* 入口：图标在上、文字在下，高 44px（鼠标与触控同一命中范围）。 */
 .entry {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -149,8 +150,15 @@
 
 /* 触控环境：菜单行与铃铛命中范围 ≥44px。 */
 @media (pointer: coarse) {
-  .menuItem {
+  .menu :global(.nav-item),
+  .meta button {
+    min-width: 44px;
     min-height: 44px;
+  }
+
+  .meta button {
+    display: grid;
+    place-items: center;
   }
 }
 

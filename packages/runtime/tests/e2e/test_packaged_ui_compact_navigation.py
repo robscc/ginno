@@ -154,7 +154,6 @@ def test_uix01_sizes_across_sidebar_widths_viewports_and_languages(tmp_path, lan
                 # 「更多」菜单向上展开，五项完整落在视口内
                 page.locator(MORE).click()
                 page.locator(MENU).wait_for(state="visible", timeout=5_000)
-                page.locator(MENU).wait_for(state="visible", timeout=5_000)
                 mb = page.evaluate("() => { const b = document.querySelector('[data-sidebar-more-menu]').getBoundingClientRect(); return {top: b.top, bottom: b.bottom, n: document.querySelectorAll('[data-sidebar-more-menu] a.nav-item').length}; }")
                 assert mb["n"] == 5 and mb["top"] >= 0 and mb["bottom"] <= height + 1, (key, "菜单越出视口", mb, height)
                 nav._close_more(page)
@@ -321,5 +320,36 @@ def test_uix03_font_sizes_and_skins_keep_entries_readable(tmp_path, theme, size)
                 nav._shot(page, "UIX-03", "zh-CN", theme, "1280x820", f"font-{size}")
         # 偏好仍持久化（本用例没改过它以外的键）
         assert json.loads(page.evaluate("() => localStorage.getItem('ginno-font-prefs')"))["size"] == size
+    finally:
+        gen.close()
+
+
+@pytest.mark.parametrize("lang", ["zh-CN", "en"])
+@pytest.mark.parametrize("touch", [False, True])
+def test_footer_menu_uses_sidebar_width_and_preserves_labels(tmp_path, lang, touch):
+    gen = nav._boot(tmp_path, lang=lang, viewport=(1280, 820))
+    shell = next(gen)
+    page = shell.page
+    try:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": touch})
+        assert page.evaluate("matchMedia('(pointer: coarse)').matches") == touch
+        for width in (200, 288, 400):
+            _set_sidebar_width(page, width)
+            page.reload(wait_until="load")
+            page.locator(MORE).wait_for(state="visible")
+            nav._open_more(page)
+            menu = page.locator(MENU)
+            footer = page.locator("[data-sidebar-footer]")
+            box = menu.bounding_box()
+            assert abs(box["width"] - footer.bounding_box()["width"]) <= 2, (width, box)
+            labels = menu.locator("a .truncate").evaluate_all(
+                "els => els.map(e => [e.textContent, e.scrollWidth, e.clientWidth])")
+            assert len(labels) == 5 and all(text and 0 < sw <= cw + 1 for text, sw, cw in labels), labels
+            if touch:
+                targets = footer.locator("a, button").evaluate_all(
+                    "els => els.map(e => [e.offsetWidth, e.offsetHeight])")
+                assert len(targets) >= 10 and min(map(min, targets)) >= 44, targets
+            nav._close_more(page)
     finally:
         gen.close()
