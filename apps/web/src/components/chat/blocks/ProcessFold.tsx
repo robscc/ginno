@@ -100,7 +100,7 @@ export function ProcessFold({
       data-process-fold={folded ? "" : undefined}
       data-process-active={active ? "" : undefined}
       data-operation-state={folded ? state : undefined}
-      className={folded ? "my-2 min-w-0 rounded-lg border border-line bg-base/40" : "min-w-0"}>
+      className={folded ? "my-2 min-w-0 rounded-lg bg-card2/50" : "min-w-0"}>
       {folded && (
         <button ref={button} type="button" aria-expanded={open} aria-controls={id}
           title={[title, successTitle, failureTitle, statsTitle].filter(Boolean).join(" · ")}
@@ -109,7 +109,7 @@ export function ProcessFold({
             anchor.current = button.current?.getBoundingClientRect().top ?? null;
             setChoice(!open);
           }}
-          className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-left text-xs text-muted hover:bg-card2/50 focus-visible:outline-violet">
+          className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-muted hover:bg-card2/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
           <ChevronRight aria-hidden className={`h-3 w-3 shrink-0 motion-safe:transition-transform ${open ? "rotate-90" : ""}`} />
           {state === "running" && (running
             ? <Loader2 aria-hidden className="h-3 w-3 shrink-0 animate-spin text-amber-500" />
@@ -148,7 +148,7 @@ export function ProcessFold({
         </button>
       )}
       <div ref={list} id={id} hidden={folded && !open}
-        className={folded ? "max-h-72 min-w-0 overflow-y-auto overscroll-contain border-t border-line px-2 py-1" : undefined}>
+        className={folded ? "max-h-72 min-w-0 overflow-y-auto overscroll-contain border-t border-line/70 px-2 py-1" : undefined}>
         {(!folded || open) && children}
       </div>
     </section>

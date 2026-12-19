@@ -90,7 +90,10 @@
       "agentUnboundHint": "只读 · 这段对话创建于智能体功能之前，没有绑定智能体，只能查看历史。要继续这项工作，请从某个智能体名下新建对话。",
       "agentUnavailableHint": "只读 · 这段对话绑定的智能体已被删除，恢复它之后才能继续。",
       "creating": "正在创建对话……",
-      "createRetry": "重试"
+      "createRetry": "重试",
+      "moreTitle": "更多输入选项",
+      "moreAria": "更多输入选项",
+      "moreHint": "斜杠命令和当前可用的工具设置"
     },
     "mods": {
       "promptBlocked": "本轮输入已被 mod 拦截。",
