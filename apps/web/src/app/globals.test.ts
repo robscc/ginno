@@ -149,7 +149,7 @@ describe("桌面紧凑尺寸令牌与焦点规则", () => {
     expect(globalsCss).toMatch(/^\s*\.ui-action \{/m);
     expect(globalsCss).toMatch(/^\s*\.ui-action-icon \{/m);
     expect(globalsCss).toMatch(/^\s*\.ui-panel-pad \{/m);
-    expect(globalsCss).toMatch(/@media \(pointer: coarse\) \{\s*\.ui-action \{\s*min-height: var\(--ui-touch-target\)/);
+    expect(globalsCss).toMatch(/@media \(pointer: coarse\) \{\s*\.ui-action, \.ui-control, \.ui-action-icon \{\s*min-height: var\(--ui-touch-target\)/);
     const field = globalsCss.match(/^  \.field \{\n\s*(@apply[^;]*);/m)?.[1] ?? "";
     expect(field).toContain("text-sm text-txt outline-none");
     expect(field).not.toContain("--ui-");

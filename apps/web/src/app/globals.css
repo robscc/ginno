@@ -55,7 +55,7 @@
      * --ui-panel-pad：面板标题与列表共用边距（12px）
      * --ui-font：导航与控件文字 13px，行高 20px；跟随三档根字号缩放
      * --ui-touch-target：触屏常用动作最小目标（44px），当前仅 coarse 指针下
-       抬高 .ui-action 的命中高度——鼠标环境不放大。
+       为三类控件保留完整点击区域——鼠标环境不放大。
      字号与密度独立：这里不动 body 字号，也不改 .field / .nav-item。 */
   --ui-control-h: 32px;
   --ui-action-h: 28px;
@@ -196,7 +196,7 @@ body {
     padding-inline: var(--ui-panel-pad);
   }
   @media (pointer: coarse) {
-    .ui-action {
+    .ui-action, .ui-control, .ui-action-icon {
       min-height: var(--ui-touch-target);
       min-width: var(--ui-touch-target);
     }

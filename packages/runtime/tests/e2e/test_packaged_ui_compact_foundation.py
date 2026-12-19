@@ -211,6 +211,25 @@ def test_tokens_scale_with_font_tiers_and_no_global_override(page):
         assert float(t["plainMinH"][:-2]) == 0, t
 
 
+def test_coarse_pointer_controls_keep_full_hit_area(page):
+    desktop, base = page
+    touch = desktop.context.browser.new_page(has_touch=True, viewport={"width": 390, "height": 844})
+    try:
+        _open(touch, base, "light")
+        assert touch.evaluate("matchMedia('(pointer: coarse)').matches")
+        sizes = touch.evaluate("""() => ['ui-control','ui-action','ui-action-icon'].map(cls => {
+            const el = document.createElement('button');
+            el.className = cls;
+            el.textContent = 'X';
+            document.body.append(el);
+            const {width, height} = el.getBoundingClientRect();
+            return [width, height];
+        })""")
+        assert all(min(size) >= 44 for size in sizes), sizes
+    finally:
+        touch.close()
+
+
 def test_keyboard_focus_rules(page):
     """键盘焦点：裸按钮有品牌紫描边；自带环的控件无双环；.field 与 tabindex=-1 标题无外框。"""
     pg, base = page
