@@ -1,0 +1,243 @@
+"use client";
+/**
+ * MemoryP1Panel — 一个智能体的记忆 P1 面板容器（docs/memory-p1/contract.md §3/§7，panel 组）。
+ *
+ * props `{ agentId, refreshKey? }`；自行读取：status / pending proposals / changes / config / 历史会话。
+ * 刷新时机（事件只是加速器）：打开时、window focus、`ginno:memory-changed`（agent_id 匹配或旧 payload 无 agent_id）、
+ * 父面板 refreshKey 变化。
+ * 跨智能体竞态：每次加载领序号（createRequestGuard），切换 agentId 后旧响应一律丢弃；写操作结束后同样校验。
+ * 可访问性：状态 role=status / 错误 role=alert；操作结束焦点回到触发元素；全部原生控件可键盘操作。
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  getP1Config, listChanges, listHistorySessionsPage, listProposals, getFactStatus, reviewProposal, saveP1Config,
+  type ChangeRecord, type FactStatus, type HistorySession, type MemoryP1Config, type Proposal,
+} from "@/lib/api/memoryP1";
+import { createRequestGuard, errorText, eventConcernsAgent, isCode, langOf, type Lang } from "@/lib/memoryP1Panel";
+import { useLocale } from "next-intl";
+import { ChangesCard } from "./ChangesCard";
+import { ConfigCard } from "./ConfigCard";
+import { HistoryCard } from "./HistoryCard";
+import { ProposalsCard, type ReviewCall } from "./ProposalsCard";
+import { StatusCard, btn, card, label } from "./StatusCard";
+import { p1t } from "./strings";
+
+export interface MemoryP1PanelProps {
+  agentId: string;
+  refreshKey?: number;
+  /** P1 侧写盘成功（审核接受 / 取代 / 合并、归档 / 恢复）后通知父面板重拉条目列表：
+   *  取代 / 归档会改既有条目的 state，父列表不刷新就会继续显示「生效中」。 */
+  onWritten?: () => void;
+}
+
+type Section = "status" | "proposals" | "changes" | "config" | "history";
+type Load = Record<Section, "loading" | "ready" | "failed">;
+const INIT_LOAD: Load = { status: "loading", proposals: "loading", changes: "loading", config: "loading", history: "loading" };
+
+export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: MemoryP1PanelProps) {
+  const lang: Lang = langOf(useLocale());
+  const t = p1t(lang);
+  const guard = useRef(createRequestGuard());
+  const [load, setLoad] = useState<Load>(INIT_LOAD);
+  /** runtime 不带 P1 路由（旧 sidecar）：status 404 → 整块折叠成一行说明，不堆五个错误 */
+  const [unavailable, setUnavailable] = useState(false);
+  const [errs, setErrs] = useState<Partial<Record<Section, unknown>>>({});
+  const [status, setStatus] = useState<FactStatus | null>(null);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [changes, setChanges] = useState<ChangeRecord[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [config, setConfig] = useState<MemoryP1Config | null>(null);
+  const [sessions, setSessions] = useState<HistorySession[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string } | null>(null);
+  const [stale, setStale] = useState<{ proposalId: string; currentRevision: number } | null>(null);
+  const [configConflict, setConfigConflict] = useState(false);
+  const [configSaved, setConfigSaved] = useState(false);
+  const trigger = useRef<HTMLElement | null>(null);
+
+  /** 分区加载：某个分区失败不拖垮其它分区；序号守卫丢弃旧 agent 的响应。 */
+  const loadSection = useCallback(async (which: Section[], token: number) => {
+    setLoad((l) => ({ ...l, ...Object.fromEntries(which.map((k) => [k, "loading"])) }));
+    setErrs((e) => { const n = { ...e }; for (const k of which) delete n[k]; return n; });
+    // 只对 which 里的分区发请求（工厂惰性建 promise）
+    const jobs: Record<Section, [() => Promise<unknown>, (v: unknown) => void]> = {
+      status: [() => getFactStatus(agentId), (v) => setStatus(v as FactStatus)],
+      // 刷新提案列表时不清 stale：review 的 409 分支先 setStale 再 afterWrite（会重拉提案），
+      // 在这里清掉会把「记忆已被修改 + 强制勾选」提示立刻擦掉（此前被 e2e 的 skip 掩盖，未被发现）。
+      proposals: [() => listProposals(agentId, "pending"), (v) => { setProposals((v as { proposals: Proposal[] }).proposals); }],
+      changes: [() => listChanges(agentId, { limit: 50 }), (v) => { const r = v as { changes: ChangeRecord[]; has_more: boolean }; setChanges(r.changes); setHasMore(r.has_more); }],
+      config: [() => getP1Config(agentId), (v) => setConfig(v as MemoryP1Config)],
+      history: [() => listHistorySessionsPage(agentId, { include_archived: true }), (v) => { const page = v as { sessions: HistorySession[]; has_more: boolean }; setSessions(page.sessions); setHasMoreHistory(page.has_more); }],
+    };
+    await Promise.all(which.map(async (k) => {
+      const [start, apply] = jobs[k];
+      try {
+        const v = await start();
+        if (guard.current.isCurrent(token)) { apply(v); setLoad((l) => ({ ...l, [k]: "ready" })); }
+      } catch (err) {
+        if (!guard.current.isCurrent(token)) return;
+        setErrs((e) => ({ ...e, [k]: err }));
+        setLoad((l) => ({ ...l, [k]: "failed" }));
+        if (k === "status" && (err as { status?: number }).status === 404) setUnavailable(true);
+      }
+    }));
+  }, [agentId]);
+
+  // 切换智能体：清空全部旧状态后整页重载；卸载 / 再切换时作废在途序号。
+  useEffect(() => {
+    const currentGuard = guard.current;
+    const token = currentGuard.begin();
+    setLoad(INIT_LOAD);
+    setStatus(null); setProposals([]); setChanges([]); setConfig(null); setSessions([]); setHasMoreHistory(false); setSelected(new Set()); setNotice(null); setStale(null);
+    setConfigConflict(false); setConfigSaved(false); setUnavailable(false);
+    void loadSection(["status", "proposals", "changes", "config", "history"], token);
+    return () => { currentGuard.begin(); };
+  }, [agentId, loadSection]);
+
+  // 父面板刷新条目列表（编辑 / 置顶 / 删除 / 归档）后静默刷新状态相关分区；首轮跳过。
+  const firstKey = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === firstKey.current) return;
+    const token = guard.current.begin();
+    void loadSection(["status", "proposals", "changes"], token);
+  }, [refreshKey, loadSection]);
+
+  useEffect(() => {
+    const onChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!eventConcernsAgent(detail, agentId)) return;
+      const token = guard.current.begin();
+      void loadSection(["status", "proposals", "changes"], token);
+    };
+    const onFocus = () => {
+      const token = guard.current.begin();
+      void loadSection(["status", "proposals", "changes", "config"], token);
+    };
+    window.addEventListener("ginno:memory-changed", onChanged as EventListener);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("ginno:memory-changed", onChanged as EventListener);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [agentId, loadSection]);
+
+  const begin = () => { trigger.current = document.activeElement as HTMLElement | null; setBusy(true); setNotice(null); };
+  const end = () => { setBusy(false); trigger.current?.focus(); };
+  const afterWrite = async () => {
+    onWritten?.();                                   // 父列表先重拉（与下面的分区刷新并行）
+    const token = guard.current.begin();
+    await loadSection(["status", "proposals", "changes"], token);
+  };
+
+  const review = async ({ proposal, action, body }: ReviewCall) => {
+    begin();
+    try {
+      await reviewProposal(agentId, proposal.id, action, body);
+      setStale(null);
+      setNotice({ kind: "status", text: `${t.proposalsTitle}：${t[action]}` });
+      await afterWrite();
+    } catch (err) {
+      if (isCode(err, "memory_changed")) {
+        setStale({ proposalId: proposal.id, currentRevision: (err as { body: { current_revision?: number } }).body.current_revision ?? proposal.base_revision });
+        setNotice({ kind: "alert", text: errorText(err, lang) });
+        await afterWrite();
+      } else {
+        setNotice({ kind: "alert", text: errorText(err, lang) });
+      }
+    } finally { end(); }
+  };
+
+  const saveConfig = async (patch: Partial<MemoryP1Config>, version: number) => {
+    begin(); setConfigConflict(false); setConfigSaved(false);
+    try {
+      setConfig(await saveP1Config(agentId, patch, version));
+      setConfigSaved(true);
+    } catch (err) {
+      if (isCode(err, "revision_conflict")) {
+        setConfigConflict(true);
+        try { setConfig(await getP1Config(agentId)); } catch { /* 下次刷新再试 */ }
+      } else {
+        setNotice({ kind: "alert", text: errorText(err, lang) });
+      }
+    } finally { end(); }
+  };
+
+  const loadMore = async () => {
+    const last = changes[changes.length - 1];
+    if (!last) return;
+    const token = guard.current.begin();
+    try {
+      const r = await listChanges(agentId, { limit: 50, before_id: last.id });
+      if (guard.current.isCurrent(token)) { setChanges((c) => [...c, ...r.changes]); setHasMore(r.has_more); }
+    } catch (err) { setNotice({ kind: "alert", text: errorText(err, lang) }); }
+  };
+
+  const retry = () => {
+    const token = guard.current.begin();
+    void loadSection(["status", "proposals", "changes", "config", "history"], token);
+  };
+
+  /** 历史会话翻页：按 offset 续接（服务端 updated 倒序，翻页不重不漏）。 */
+  const loadMoreHistory = async () => {
+    if (loadingMoreHistory) return;
+    setLoadingMoreHistory(true);
+    const token = guard.current.begin();
+    try {
+      const page = await listHistorySessionsPage(agentId, { include_archived: true, offset: sessions.length });
+      if (guard.current.isCurrent(token)) {
+        setSessions((prev) => [...prev, ...page.sessions.filter((s) => !prev.some((p) => p.session_id === s.session_id))]);
+        setHasMoreHistory(page.has_more);
+      }
+    } catch (err) {
+      if (guard.current.isCurrent(token)) setNotice({ kind: "alert", text: errorText(err, lang) });
+    } finally {
+      setLoadingMoreHistory(false);
+    }
+  };
+
+  const sectionState = (k: Section, failedText: string, node: ReactNode) => (
+    load[k] === "loading" ? <p role="status" className={`${label} mt-2`} data-testid={`mem-p1-${k}-loading`}>{t.panelLoading}</p>
+      : load[k] === "failed" ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-danger" data-testid={`mem-p1-${k}-error`}>
+          <span>{failedText}{errs[k] ? `：${errorText(errs[k], lang)}` : ""}</span>
+          <button type="button" className={btn} onClick={retry}>{t.retry}</button>
+        </div>
+      ) : node
+  );
+
+  if (unavailable) {
+    return (
+      <section aria-label={t.panelTitle} data-testid="mem-p1-panel" data-agent-id={agentId} data-unavailable="true" className="mt-4">
+        <h2 className="text-base font-semibold text-txt">{t.panelTitle}</h2>
+        <p data-testid="mem-p1-unavailable" className={`${label} mt-1`}>{t.unavailable}</p>
+      </section>
+    );
+  }
+
+  const cap = status?.contract.limits.max_history_sessions_per_run ?? 20;
+
+  return (
+    <section aria-label={t.panelTitle} data-testid="mem-p1-panel" data-agent-id={agentId} data-busy={busy} className="mt-4 space-y-4">
+      <h2 className="text-base font-semibold text-txt">{t.panelTitle}</h2>
+      {notice && <p role={notice.kind} data-testid="mem-p1-notice" className={notice.kind === "alert" ? "text-xs text-danger" : "text-xs text-txt"}>{notice.text}</p>}
+      {sectionState("status", t.statusFailed, status && <StatusCard status={status} lang={lang} now={Date.now() / 1000} />)}
+      {sectionState("proposals", t.proposalsFailed,
+        <ProposalsCard proposals={proposals} lang={lang} busy={busy} stale={stale} onReview={(c) => void review(c)} />)}
+      {sectionState("changes", t.changesFailed, <ChangesCard changes={changes} hasMore={hasMore} lang={lang} busy={busy} onLoadMore={() => void loadMore()} />)}
+      {sectionState("history", t.historyFailed,
+        <HistoryCard agentId={agentId} sessions={sessions} selected={selected} cap={cap} lang={lang} busy={busy}
+          onSelectionChange={setSelected} onDistilled={() => { void afterWrite(); }}
+          hasMore={hasMoreHistory} loadingMore={loadingMoreHistory} onLoadMore={() => void loadMoreHistory()} />)}
+      {sectionState("config", t.configFailed, config && (
+        <div className="relative">
+          <ConfigCard config={config} lang={lang} busy={busy} conflict={configConflict} onSave={(p, v) => void saveConfig(p, v)} />
+          {configSaved && <span role="status" data-testid="mem-p1-config-saved" className="ml-2 text-xs text-txt">{t.configSaved}</span>}
+        </div>
+      ))}
+      {load.status === "ready" && !status && <div className={card} data-testid="mem-p1-empty"><p className={label}>{t.statusMissing}</p></div>}
+    </section>
+  );
+}

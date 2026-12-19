@@ -64,13 +64,27 @@ def _run(fn, *args, **kw):
         raise HTTPException(status_code=exc.status, detail=exc.payload()) from None
 
 
+def _rows_with_state(store: MemoryStore, entries: list) -> list[dict]:
+    """管理页列表行 = 条目字段 + **真实** P1 状态（kind / state / reason / reason_ref / sources）。
+
+    归档 / 被取代的条目照样列出（可恢复），但带真实 state，不显示成默认生效；
+    侧车表整批加载一次（不逐条读文件）。侧车读不出时退回条目自身字段（不伪造状态）。"""
+    try:
+        from ..memory.p1_core import _load_entries, fact_of
+
+        records = _load_entries(store)
+    except Exception:  # noqa: BLE001
+        return [e.to_dict() for e in entries]
+    return [fact_of(store, e, records).to_dict() for e in entries]
+
+
 @router.get("/api/agents/{agent_id}/memories")
 def list_memories(
     agent_id: str, response: Response, limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0),
     if_none_match: str | None = Header(default=None),
 ) -> dict:
     store = _store(agent_id)
-    rows = [e.to_dict() for e in store.entries()]
+    rows = _rows_with_state(store, store.entries())
     pool_entries = len(read_pool(agent_id))
     etag = f'"a-{agent_id}-{store.revision}-{pool_entries}"'
     response.headers["ETag"] = etag

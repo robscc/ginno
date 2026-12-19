@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef } from "react";
+import { Suspense, useRef } from "react";
+import { useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { SettingsNav } from "./SettingsNav";
 import styles from "./SettingsView.module.css";
@@ -34,14 +35,21 @@ import { SettingsCorruptBanner } from "./SettingsCorruptBanner";
 const AGENT_QUERY = "agent";
 
 /** 深链里的目标智能体（?agent=<id>）；非法 id 不渲染面板。 */
-function readAgentParam(): string | null {
-  const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-  const id = (params.get("agent") ?? "").trim();
+function readAgentParam(params: ReadonlyURLSearchParams | null): string | null {
+  const id = ((params ?? new URLSearchParams(typeof window === "undefined" ? "" : window.location.search)).get("agent") ?? "").trim();
   return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) ? id : null;
 }
 
+/** 深链里的智能体记忆面板：经 ``useSearchParams`` 取 ?agent=，同一页面实例里切换 ?agent=
+ *  （路由跳转 / history.pushState，Next 14.1+ 两者都会更新）时面板跟着换智能体。
+ *  包在 Suspense 里（静态构建对 useSearchParams 的要求）；首屏 fallback 为空，与原先 SSR 不渲染面板一致。 */
+function AgentMemoryDeepLink() {
+  const agentParam = readAgentParam(useSearchParams());
+  return agentParam ? <AgentMemoryPanel agentId={agentParam} /> : null;
+}
+
 function TabPanel({ tab }: { tab: string }) {
-  const agentParam = tab === "memory" ? readAgentParam() : null;
+  const agentParam = tab === "memory" ? readAgentParam(null) : null;
   switch (tab) {
     case "voice":
       return <VoiceSettings />;
@@ -64,7 +72,9 @@ function TabPanel({ tab }: { tab: string }) {
       return (
         <>
           <MemorySettings />
-          {agentParam && <AgentMemoryPanel agentId={agentParam} />}
+          <Suspense fallback={agentParam ? <AgentMemoryPanel agentId={agentParam} /> : null}>
+            <AgentMemoryDeepLink />
+          </Suspense>
         </>
       );
     case "instincts":

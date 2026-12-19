@@ -5,10 +5,11 @@
 // 错误卡与 assistant 气泡的整段 map。委派卡折叠、handoff 分隔与「最后一条
 // 可重试」判定也随渲染段搬到这里（同一 render 期计算，行为不变）。
 
-import { Fragment, useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import type { HistoryTarget } from "@/lib/api/sessions";
 import type { MutableRefObject, RefObject } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
+import { pushNotice } from "@/lib/notice";
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import {
@@ -44,6 +45,16 @@ import { useMarkdownFileLinks } from "./useMarkdownFileLinks";
 import type { SessionMeta } from "@/lib/types";
 import { useTranscriptWindow } from "./useTranscriptWindow";
 import type { HistoryReadOptions } from "../engine/history";
+import { AnalyzeSessionBar, RememberMessageActions, useRememberPolicy, type RememberContext } from "./RememberMessageActions";
+import {
+  addRememberedTurn,
+  automaticReviewKey,
+  buildUserIdByTurn,
+  canRememberMessage,
+  markForEvent,
+  resolveRememberClient,
+  type MemoryChangedDetail,
+} from "./rememberMessage";
 
 function isIndependentEvent(block: Block): block is Extract<Block, { kind: "task_event" | "plan_update" }> {
   return block.kind === "task_event" || block.kind === "plan_update";
@@ -113,6 +124,7 @@ export function TranscriptList({
   hasOlderHistory,
   loadHistory,
   delegationActions,
+  sendSessionText,
 }: {
   messages: ChatMsg[];
   projection: ReturnType<typeof useTranscriptProjection>;
@@ -148,6 +160,8 @@ export function TranscriptList({
   hasOlderHistory: boolean;
   loadHistory: (sid: string, target?: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
   delegationActions?: { mandates: DelegatedSnapshot[]; guide: (selection: SessionGuidance) => void };
+  /** 「记住」选 Hindsight 方向时发送一次性 `/remember` 消息（契约 §4.3，走既有发送管线） */
+  sendSessionText?: (sessionId: string, text: string) => void;
 }) {
   const g = useGinno();
   const tc = useTranslations("chat");
@@ -198,6 +212,62 @@ export function TranscriptList({
     });
   }
 
+  // ── 记忆 P1「记住」（契约 §5/§6）──
+  // 回合键 = 用户行 id（历史投影里 id == turnId）；助手行按所属回合回传。
+  const userIdByTurn = useMemo(() => buildUserIdByTurn(messages), [messages]);
+  const rememberClient = useMemo(() => resolveRememberClient(), []);
+  const currentSessionId = session?.id ?? null;
+  const rememberPolicy = useRememberPolicy({ agentId: session?.agent_id ?? null, sessionId: currentSessionId ?? "", client: rememberClient });
+  const [rememberedKeys, setRememberedTurns] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingKeys, setPendingTurns] = useState<ReadonlySet<string>>(() => new Set());
+  const prefix = `${currentSessionId ?? ""}:`;
+  const inSession = useCallback((keys: ReadonlySet<string>) =>
+    new Set([...keys].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))), [prefix]);
+  const rememberedTurns = useMemo(() => inSession(rememberedKeys), [inSession, rememberedKeys]);
+  const pendingTurns = useMemo(() => inSession(pendingKeys), [inSession, pendingKeys]);
+  // 自动变更通知：别的端 / 别的窗口的 capture（已落条目）与 propose（进待审，含自动提炼）都只给对应回合
+  // 打内联标记，不弹 toast（toast 以自己的 HTTP 结果为准）。
+  useEffect(() => {
+    const onChanged = (event: Event) => {
+      const ev = (event as CustomEvent<Partial<MemoryChangedDetail>>).detail ?? {};
+      const reviewKey = automaticReviewKey(ev, session?.agent_id);
+      if (reviewKey && session?.type === "main") {
+        pushNotice("info", tc("remember.autoReview"), { source: "general", dedupeKey: reviewKey });
+      }
+      const mark = markForEvent(ev, currentSessionId, null);
+      if (!mark) return;
+      const add = mark.kind === "saved" ? setRememberedTurns : setPendingTurns;
+      add((prev) => addRememberedTurn(prev, prefix + mark.turnId));
+    };
+    window.addEventListener("ginno:memory-changed", onChanged);
+    return () => window.removeEventListener("ginno:memory-changed", onChanged);
+  }, [currentSessionId, prefix, session?.agent_id, session?.type, tc]);
+  const onRemembered = useCallback((turn: string) => setRememberedTurns((prev) => addRememberedTurn(prev, prefix + turn)), [prefix]);
+  const onPending = useCallback((turn: string) => setPendingTurns((prev) => addRememberedTurn(prev, prefix + turn)), [prefix]);
+  // 当前会话可分析的用户回合数（有 id 的用户行）：0 时不出「立即分析」入口
+  const analyzableTurns = useMemo(
+    () => new Set(messages.filter((m) => m.role === "user" && (m.turnId ?? m.id)).map((m) => m.turnId ?? m.id)).size, [messages]);
+  const sessionAgentId = session?.agent_id ?? null;
+  const sessionType = session?.type;
+  const memoryMode = session?.memory_mode;
+  const rememberContext = useMemo<RememberContext>(() => ({
+    sessionId: currentSessionId ?? "",
+    agentId: sessionAgentId,
+    agentName: g.agents.find((a) => a.id === sessionAgentId)?.name ?? "",
+    sessionType,
+    memoryMode,
+    client: rememberClient,
+    policy: rememberPolicy,
+    sendText: sendSessionText,
+  }), [currentSessionId, sessionAgentId, sessionType, memoryMode, g.agents, rememberClient, rememberPolicy, sendSessionText]);
+  const rememberActions = (m: ChatMsg, align?: "right") => {
+    if (m.teamReply || !currentSessionId) return null;
+    const key = m.role === "user" ? (m.turnId ?? m.id) : (userIdByTurn.get(m.turnId ?? "") ?? m.turnId);
+    if (!canRememberMessage(m, liveId) && !(key && (rememberedTurns.has(key) || pendingTurns.has(key)))) return null;
+    return <RememberMessageActions message={m} context={rememberContext} userIdByTurn={userIdByTurn}
+      rememberedTurns={rememberedTurns} pendingTurns={pendingTurns} onRemembered={onRemembered} onPending={onPending} align={align} />;
+  };
+
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState(false);
   const { rendered, earlier, later, move, moveAfterLoad } = useTranscriptWindow({
@@ -208,6 +278,8 @@ export function TranscriptList({
 
   return (
     <>
+      {/* 记忆 P1：当前会话「立即分析」入口（与单条「记住」并列；契约 §4.1 distill trigger=history） */}
+      <AnalyzeSessionBar context={rememberContext} analyzableTurns={analyzableTurns} running={liveId !== null} />
       {(earlier > 0 || hasOlderHistory) && (
         <div className="my-3 flex justify-center">
           <button type="button" className={historyButton} data-testid="load-earlier"
@@ -422,6 +494,7 @@ export function TranscriptList({
               </div>
             </div>
             {delegationActions && <DelegatedMessageActions {...delegationActions} message={m} align="right" />}
+            {rememberActions(m, "right")}
             {m.status === "failed" && (
               <div className="selectable text-[10px] text-red/80">
                 {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}
@@ -553,6 +626,7 @@ export function TranscriptList({
             />
             )}
             {m.id !== liveId && delegationActions && <DelegatedMessageActions {...delegationActions} message={m} />}
+            {rememberActions(m)}
             </div>
           </Fragment>
         );

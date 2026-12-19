@@ -22,6 +22,9 @@ import {
   rejectAgentDraft, saveMemoryPolicy, shareAgentMemory, updateAgentMemory,
   type AgentDraft, type MemoryEntry, type MemoryPolicy,
 } from "@/lib/api/agentMemory";
+import { EntryP1Meta } from "./memoryP1/EntryP1Meta";
+import MemoryP1Panel from "./memoryP1/MemoryP1Panel";
+import { errorText, langOf } from "@/lib/memoryP1Panel";
 
 export interface AgentMemoryPanelProps { agentId: string }
 
@@ -118,6 +121,8 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string } | null>(null);
   const lastAction = useRef<HTMLElement | null>(null);
+  /** P1 面板刷新钩子：条目列表每刷新一次 +1（编辑/置顶/删除后状态计数同步） */
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -173,9 +178,13 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
   const refreshList = async () => {
     const [list, ds] = await Promise.all([listAgentMemories(agentId), listAgentDrafts(agentId), refreshShared()]);
     setEntries(list.entries); setPoolEntries(list.pool_entries ?? 0); setRevision(list.revision); setDrafts(ds.drafts ?? []);
+    setRefreshKey((k) => k + 1);
   };
 
   const pending = drafts.find((d) => d.status === "pending") ?? null;
+  const lang = langOf(useLocale());
+  const onP1Changed = () => { void refreshList().catch(() => setState("failed")); };
+  const onP1Error = (err: unknown) => setNotice({ kind: "alert", text: errorText(err, lang) });
 
   const label = "text-xs text-muted";
   const btn = "inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line2 px-3 text-xs text-txt hover:bg-card2 disabled:opacity-50";
@@ -269,6 +278,8 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
                             <span className="mr-2">{t.rev} {en.revision}</span>
                             {en.source_session && <span className="mr-2 font-mono">{t.source}: {en.source_session}</span>}
                           </p>
+                          {/* P1：有效状态 / 类别 / 不生效原因 / 归档恢复 / 来源回源（契约 §7） */}
+                          <EntryP1Meta agentId={agentId} entry={en} lang={lang} busy={busy} onChanged={onP1Changed} onError={onP1Error} />
                         </div>
                         <div className="flex flex-wrap gap-1">
                           <button type="button" className={btn} disabled={busy || en.legacy} onClick={() => setEditing({ id: en.id, text: en.text, revision: en.revision })}>{t.edit}</button>
@@ -326,6 +337,10 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
               </ul>
             )}
           </div>
+
+          {/* P1（docs/memory-p1/contract.md）：状态卡 / 提案审核 / 变更记录 / 历史多选提炼 / 自动策略。
+              旧功能（边界 / 条目 / 草稿）原样保留；P1 面板自行加载，刷新由 refreshKey 与 memory.changed 驱动。 */}
+          <MemoryP1Panel agentId={agentId} refreshKey={refreshKey} onWritten={() => { void refreshList(); }} />
 
           <div className="rounded-xl border border-line bg-card p-4" data-testid="agent-memory-review">
             <div className="flex flex-wrap items-center gap-2">

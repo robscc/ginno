@@ -52,6 +52,7 @@ def _pool_dir(agent_id: str | None = None) -> Path:
 def append_to_pool(
     session_id: str, agent_id: str | None, text: str, cited: bool = False, *, tags: list[str] | None = None,
     target: str | None = None,
+    user_message_id: str | None = None, user_text: str | None = None, capture_proof: dict[str, Any] | None = None,
 ) -> bool:
     """Append a sanitized assistant turn to the pool.
 
@@ -63,6 +64,19 @@ def append_to_pool(
     (``agents/<id>/.memory/pool``) so it can never distill into the global
     MEMORY.md. ``target=None`` keeps the legacy global pool for callers that
     predate scoping (and for legacy tests); runtime paths always pass a scope.
+
+    P1 provenance (only written when the caller can vouch for it, i.e. the
+    finalize stage that owns the turn):
+
+    * ``user_message_id`` — the id of the user row this reply answers
+      (``== HumanMessage.id ==`` the history projection's row id). Automatic
+      distillation pairs a sample with its user message **only** by this id,
+      never by time window or text similarity.
+    * ``user_text`` — sanitized user text of that row, so pairing needs no
+      checkpoint read.
+    * ``capture_proof`` — ``{"policy": <memory_policy.capture>, "global": bool}``
+      captured when the sample was written: proof that passive capture was
+      allowed **at that moment**. Samples without it are never auto-paired.
     """
     sanitized = sanitize_for_memory(text)
     if not sanitized:
@@ -80,6 +94,11 @@ def append_to_pool(
         }
         if tags:
             entry["tags"] = tags
+        # 可信来源证据（契约 §9.5）：只由采集入口写入；读路径不猜测、不回填
+        if user_message_id:
+            entry["user_message_id"] = str(user_message_id)
+            entry["user_text"] = sanitize_for_memory(user_text or "")
+            entry["capture_proof"] = dict(capture_proof) if capture_proof else {}
         pool_file = _pool_dir(agent_id if private else None) / f"{time.time_ns()}-{secrets.token_hex(8)}.jsonl"
         write_text(pool_file, json.dumps(entry, ensure_ascii=False) + "\n", replace=False)
         return True

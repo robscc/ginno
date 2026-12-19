@@ -12,6 +12,8 @@ import {
 } from "@/lib/transcriptSlices";
 import type { foldReportRows } from "../blocks/reportFold";
 import { failedTurnBannerVisible, type ChatMsg } from "../streamCore";
+import { pushNotice } from "@/lib/notice";
+import { useChatT } from "@/components/chat/blocks/i18n";
 
 const WINDOW_ROWS = 80;
 const WINDOW_STEP = 60;
@@ -59,6 +61,10 @@ export function useTranscriptWindow({
   onWindowEndChange: (hasLater: boolean) => void;
   loadHistory: (sid: string, target: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
 }) {
+  // 回源回落提示的文案（chat.remember.sourceMissing）；hook 内取，与消息操作条同一 catalog
+  const { tr } = useChatT();
+  const trRef = useRef(tr);      // 供 layoutEffect 里的回源回落提示取文案（不进依赖数组）
+  trRef.current = tr;
   // Absorbed reports use their host row, and obsolete failure banners are hidden.
   const indices = useMemo(() => folded.rows.flatMap((row, i) =>
     folded.absorbed.has(i) || (row.error && !failedTurnBannerVisible(messages, i)) ? [] : [i],
@@ -318,7 +324,14 @@ export function useTranscriptWindow({
       pendingMessage.current = request;
       void loadHistory(sessionId, id, { signal: controller.signal }).then((host) => {
         if (pendingMessage.current !== request) return;
-        if (!host) { pendingMessage.current = null; return; }
+        if (!host) {
+          // 回源目标不在历史里（已压缩/已删）：按契约 §6 回落到最新，而不是停在原地。
+          // 回落必须**明说**：不提示的话用户会把「高亮的最新消息」误当成记忆的原始来源。
+          pendingMessage.current = null;
+          window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: sessionId }));
+          pushNotice("warn", trRef.current("remember.sourceMissing"), { source: "general", inbox: false, dedupeKey: `remember:source-missing:${sessionId}` });
+          return;
+        }
         request.id = host.id;
         request.block = host.block;
         request.until = Date.now() + 3000;

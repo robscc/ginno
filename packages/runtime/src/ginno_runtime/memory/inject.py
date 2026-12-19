@@ -12,22 +12,43 @@ from threading import Lock
 from typing import Any
 
 from .scope import MemoryScope
-from .store import Selection, agent_store, select_entries, global_store
+from .store import MemoryStore, Selection, agent_store, select_entries, global_store
 
 _LAST: dict[str, dict[str, Any]] = {}
 _LOCK = Lock()
 _MAX_TRACKED = 64
 
 
+def ineffective_states(store: MemoryStore) -> dict[str, str]:
+    """``{entry_id: skipped_reason}`` for entries whose P1 sidecar state is not ``effective``.
+
+    Loaded in **one** read of ``p1/entries.json`` (no per-entry reads, no checkpoint access).
+    Entries without a sidecar record count as effective, same as ``p1_core.fact_of``."""
+    if not getattr(store, "agent_id", None):
+        return {}
+    try:
+        from .p1_core import _load_entries
+    except ImportError:  # p1 sidecar not present: nothing is archived
+        return {}
+    out: dict[str, str] = {}
+    for eid, rec in _load_entries(store).items():
+        state = str((rec or {}).get("state") or "effective")
+        if state != "effective":
+            out[eid] = "archived" if state == "archived" else "superseded"
+    return out
+
+
 def granted_entries(scope: MemoryScope) -> list:
-    """The bound agent's live (non-legacy, non-deleted) entries that this
-    team session was explicitly granted. Empty for personal scopes."""
+    """The bound agent's live (non-legacy, non-deleted, **effective**) entries that
+    this team session was explicitly granted. Empty for personal scopes."""
     from .store import agent_store
 
     ids = set(scope.private_grant)
     if not scope.is_team or not ids:
         return []
-    return [e for e in agent_store(scope.agent_id).entries() if e.id in ids and not e.legacy]
+    store = agent_store(scope.agent_id)
+    dead = ineffective_states(store)
+    return [e for e in store.entries() if e.id in ids and e.id not in dead and not e.legacy]
 
 
 def _selection(scope: MemoryScope, budget: int) -> Selection:
@@ -36,13 +57,18 @@ def _selection(scope: MemoryScope, budget: int) -> Selection:
     A team session never gets the index words: only the bodies of the entries
     granted to it in this team, in the same pinned → updated order."""
     store = agent_store(scope.agent_id)
+    # 只让有效条目生效：archived / superseded 等在预算与授权**之前**排除（状态一次批量加载），
+    # 它们不占预算、不出现在提示词里，只以 skipped 行解释原因。
+    dead = ineffective_states(store)
     if not scope.is_team:
         index_text = store.user_index().strip()
-        chosen, skipped, truncated = select_entries(store, budget)
+        chosen, skipped, truncated = select_entries(store, budget, exclude=dead)
     else:
         index_text, skipped = "", []
         granted = {e.id: e for e in granted_entries(scope)}
-        chosen = [e for e in store.entries() if e.id in granted]
+        chosen = [e for e in store.entries() if e.id in granted and e.id not in dead]
+        # 被授权但已归档 / 被取代的条目同样只报原因，不进提示词
+        skipped.extend({"entry_id": eid, "reason": dead[eid]} for eid in sorted(set(scope.private_grant)) if eid in dead)
         if not chosen:
             skipped.append({"scope": "agent", "reason": "no_granted_entries"})
         truncated = False
