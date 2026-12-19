@@ -216,18 +216,21 @@ export function TranscriptList({
   const rememberClient = useMemo(() => resolveRememberClient(), []);
   const currentSessionId = session?.id ?? null;
   const rememberPolicy = useRememberPolicy({ agentId: session?.agent_id ?? null, sessionId: currentSessionId ?? "", client: rememberClient });
-  const [rememberedTurns, setRememberedTurns] = useState<ReadonlySet<string>>(() => new Set());
+  const [rememberedKeys, setRememberedTurns] = useState<ReadonlySet<string>>(() => new Set());
+  const prefix = `${currentSessionId ?? ""}:`;
+  const rememberedTurns = useMemo(() => new Set([...rememberedKeys]
+    .filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))), [rememberedKeys, prefix]);
   // 其它端/其它窗口的 capture 事件：只给对应回合打内联标记，不弹 toast（toast 以自己的 HTTP 结果为准）
   useEffect(() => {
     const onChanged = (event: Event) => {
       const ev = (event as CustomEvent<Partial<MemoryChangedDetail>>).detail ?? {};
       const turn = shouldMarkRemembered(ev, currentSessionId, null);
-      if (turn) setRememberedTurns((prev) => addRememberedTurn(prev, turn));
+      if (turn) setRememberedTurns((prev) => addRememberedTurn(prev, prefix + turn));
     };
     window.addEventListener("ginno:memory-changed", onChanged);
     return () => window.removeEventListener("ginno:memory-changed", onChanged);
-  }, [currentSessionId]);
-  const onRemembered = useCallback((turn: string) => setRememberedTurns((prev) => addRememberedTurn(prev, turn)), []);
+  }, [currentSessionId, prefix]);
+  const onRemembered = useCallback((turn: string) => setRememberedTurns((prev) => addRememberedTurn(prev, prefix + turn)), [prefix]);
   const sessionAgentId = session?.agent_id ?? null;
   const sessionType = session?.type;
   const memoryMode = session?.memory_mode;

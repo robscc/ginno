@@ -186,9 +186,13 @@ describe("reduceRemember — 状态机", () => {
 });
 
 describe("shouldMarkRemembered — 事件只打内联标记，自己的请求不重复", () => {
-  const ev = { action: "capture", session_id: "s1", turn_id: "t1", request_id: "r1" };
+  const ev = { action: "capture", draft: false, entry_id: "e1", session_id: "s1", turn_id: "t1", request_id: "r1" };
   it("满足 action/会话/非自己 → 返回回合键", () => {
     expect(shouldMarkRemembered(ev, "s1", null)).toBe("t1");
+  });
+  it("待审和无落库条目的事件不能标记已记住", () => {
+    expect(shouldMarkRemembered({ ...ev, draft: true }, "s1", null)).toBeNull();
+    expect(shouldMarkRemembered({ ...ev, entry_id: null }, "s1", null)).toBeNull();
   });
   it("非 capture 动作 / 别的会话 / 无 turn_id → 不标记", () => {
     expect(shouldMarkRemembered({ ...ev, action: "propose" }, "s1", null)).toBeNull();

@@ -138,7 +138,7 @@ export function RememberMessageActions({
   });
   const busy = state.phase === "busy";
   // 「已记住」每回合只标一处：落在该回合的用户行（助手行点「记住」也标到同一处）
-  const remembered = role === "user" && ((!!turnKey && rememberedTurns.has(turnKey)) || (state.phase === "done" && state.feedback?.key !== "hindsightSent"));
+  const remembered = role === "user" && !!turnKey && rememberedTurns.has(turnKey);
   const choiceOpen = state.phase === "choose";
 
   // 落点选择打开时把焦点交给第一项；Esc 关闭后（按钮重新启用时）把焦点还给「记住」按钮（键盘路径）。
@@ -184,7 +184,7 @@ export function RememberMessageActions({
       }));
       const feedback = feedbackFor({ result, mode: context.policy.mode });
       dispatch({ type: "succeeded", feedback });
-      onRemembered(turnKey);
+      if (result.target === "agent" && result.entry?.id) onRemembered(turnKey);
       toast("success", feedback.key, feedback.count);
     } catch (err) {
       const key = errorKeyOf(err);

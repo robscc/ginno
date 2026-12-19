@@ -248,7 +248,7 @@ export interface MemoryChangedDetail {
  * 永远不弹 toast（契约 §5）。
  */
 export function shouldMarkRemembered(ev: Partial<MemoryChangedDetail>, currentSessionId: string | null | undefined, ownRequestId: string | null): string | null {
-  if (ev.action !== "capture") return null;
+  if (ev.action !== "capture" || ev.draft || !ev.entry_id) return null;
   if (!currentSessionId || ev.session_id !== currentSessionId) return null;
   if (!ev.turn_id) return null;
   if (isOwnRequest(ev.request_id)) return null;

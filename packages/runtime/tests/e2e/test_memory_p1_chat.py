@@ -310,6 +310,7 @@ def test_remember_review_mode_reports_fallback_and_links_settings(chat: ChatEnv)
     chat.user_button().click()
     toast = chat.toast(chat.t["review"])
     expect(toast).to_be_visible()
+    expect(chat.page.locator("[data-testid=msg-remembered]")).to_have_count(0)
     toast.get_by_role("button", name=chat.t["settings"]).click()
     chat.page.wait_for_url(f"**/settings/agents/memory?agent={AGENT_ID}")
     assert len(chat.capture_requests) == 1
