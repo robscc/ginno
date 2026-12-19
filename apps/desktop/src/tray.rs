@@ -1,8 +1,9 @@
-//! Menu-bar tray (decision Q4: tray icon + Dock stays). Left click opens
-//! the dropdown menu (user request 2026-11-21: was right-click-only with
-//! left toggling the pin window; the pin toggle stays reachable as the
-//! menu's first item, so nothing is lost); the menu offers explicit
-//! entries + quit. Between "Open Main Window" and "Quit" sits the
+//! Menu-bar tray (decision Q4: tray icon + Dock stays). On macOS the LEFT
+//! click opens the native rich panel (`tray_panel`, objc2/AppKit — design:
+//! 「菜单栏富面板 objc2+AppKit 技术方案」); right click / ctrl-click still
+//! opens this NSMenu, so the pin toggle (menu's first item) and every other
+//! entry stay reachable. On other platforms left click keeps opening the
+//! menu (user request 2026-11-21). Between "Open Main Window" and "Quit" sits the
 //! pinned-sessions quick-nav section:
 //! every sidebar-pinned session (≤8, from /api/badge via badge.rs's 5s poll)
 //! gets a menu item that shows+focuses the main window and makes the webview
@@ -126,9 +127,26 @@ pub(crate) fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id("ginno-tray")
         .tooltip("Ginno")
         .menu(&menu)
-        // 左键直接弹菜单（2026-11-21 用户需求）；macOS 上设 true 后左键点击
-        // 由系统消费弹菜单，不再派发 Click 事件——悬浮窗开关保留为菜单第一项。
-        .show_menu_on_left_click(true)
+        // macOS：左键交给原生富面板（tray_panel），系统不再自弹菜单；
+        // 右键 / ⌃点击仍弹 NSMenu（悬浮窗开关仍是菜单第一项）。
+        // 其它平台：左键直接弹菜单（2026-11-21 用户需求）。
+        .show_menu_on_left_click(!cfg!(target_os = "macos"))
+        .on_tray_icon_event(|tray, event| {
+            // 只处理左键「按下」：抬起不重复触发（连点去抖在 tray_panel 状态机里）。
+            #[cfg(target_os = "macos")]
+            if let tauri::tray::TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Left,
+                button_state: tauri::tray::MouseButtonState::Down,
+                ..
+            } = event
+            {
+                crate::tray_panel::toggle(tray.app_handle());
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (tray, event);
+            }
+        })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             if let Some(sid) = id.strip_prefix(SESS_PREFIX) {

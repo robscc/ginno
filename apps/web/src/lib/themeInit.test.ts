@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readThemePreference, setThemePreference, THEME_KEY, watchTheme } from "./themeInit";
+import { invoke } from "@tauri-apps/api/core";
+import { readThemePreference, setThemePreference, shellThemeArgs, THEME_KEY, watchTheme } from "./themeInit";
+
+// 菜单栏原生面板的主题上报（2026-12-19）：壳读不到 webview 的 class / localStorage。
+vi.mock("./desktop", () => ({ isDesktop: () => true }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
 
 let storage: Map<string, string>;
 let system: EventTarget & { matches: boolean };
@@ -106,5 +111,30 @@ describe("theme preference", () => {
     browser.matchMedia.mockImplementation(() => { throw new Error("no matchMedia"); });
     stop = watchTheme();
     expect(classes.has("light")).toBe(false);
+  });
+});
+
+describe("shell theme report", () => {
+  it("passes preference AND system lightness (pixel is light-based but must arrive as pixel)", () => {
+    expect(shellThemeArgs("pixel-desktop", true)).toEqual({ preference: "pixel-desktop", systemIsLight: true });
+    expect(shellThemeArgs("system", false)).toEqual({ preference: "system", systemIsLight: false });
+  });
+
+  it("reports on apply, on preference change and on system change", () => {
+    // 上报是同步发起的；前一个用例的调用也会留在记录里，所以断言「包含」。
+    vi.mocked(invoke).mockClear();
+    const reported = (preference: string, systemIsLight: boolean) =>
+      expect(vi.mocked(invoke).mock.calls).toContainEqual([
+        "tray_panel_shell_set_theme",
+        { preference, systemIsLight },
+      ]);
+    system.matches = false;
+    setThemePreference("pixel-desktop");
+    stop = watchTheme();
+    reported("pixel-desktop", false);
+    setThemePreference("dark");
+    reported("dark", false);
+    systemTheme(true);
+    reported("dark", true);
   });
 });

@@ -40,6 +40,17 @@
 
 mod autostart;
 mod badge;
+
+/// 前端把「主题偏好 + 系统是否浅色」上报给壳，供菜单栏原生面板（tray_panel）
+/// 选皮肤。必须两项都传：像素皮肤恒为浅色底，但偏好要原样到达，否则会被压成
+/// 浅色（主题偏好存在 webview localStorage，壳自己读不到）。
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn tray_panel_shell_set_theme(preference: String, system_is_light: bool) {
+    if let Some(p) = tray_panel::ThemePreference::parse(&preference) {
+        tray_panel::set_theme(p, system_is_light);
+    }
+}
 mod code_cmds;
 mod common;
 mod delegated_chat;
@@ -55,6 +66,8 @@ mod shell_ui;
 mod sidecar;
 mod tray;
 mod tray_anim;
+#[cfg(target_os = "macos")]
+mod tray_panel;
 #[cfg(target_os = "macos")]
 mod voice_shortcut;
 
@@ -147,6 +160,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             autostart::ginno_autostart_is_enabled,
             autostart::ginno_autostart_set,
+            tray_panel_shell_set_theme,
             pin::pin_toggle,
             pin::pin_set_mode,
             pin::pin_get_mode,

@@ -1,3 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
+import { isDesktop } from "./desktop";
+
 export const THEME_KEY = "ginno-theme";
 const SYSTEM_THEME_QUERY = "(prefers-color-scheme: light)";
 
@@ -40,6 +43,20 @@ export function setThemePreference(preference: ThemePreference): void {
   listeners.forEach((listener) => listener());
 }
 
+/** 上报给壳的参数（纯函数，便于测试钉住「偏好 + 系统明暗」两项都传）。 */
+export function shellThemeArgs(
+  preference: ThemePreference,
+  systemIsLight: boolean,
+): { preference: ThemePreference; systemIsLight: boolean } {
+  return { preference, systemIsLight };
+}
+
+function reportShellTheme(args: { preference: ThemePreference; systemIsLight: boolean }): void {
+  if (!isDesktop()) return;
+  // 失败（旧壳不认该 command / 非 Tauri 桥）→ 面板按系统外观取皮肤，吞掉即可。
+  void invoke("tray_panel_shell_set_theme", args).catch(() => {});
+}
+
 export function watchTheme(): () => void {
   let media: MediaQueryList | undefined;
   try {
@@ -53,6 +70,9 @@ export function watchTheme(): () => void {
     const classes = document.documentElement.classList;
     classes.toggle("light", theme === "light");
     classes.toggle("pixel-desktop", preference === "pixel-desktop");
+    // 菜单栏原生面板（Rust/AppKit）读不到这里的 class / localStorage：
+    // 把偏好 + 系统是否浅色一起上报，由壳侧归约成皮肤。
+    reportShellTheme(shellThemeArgs(preference, media?.matches ?? false));
   };
   const syncStorage = (event: StorageEvent) => {
     if (event.key !== THEME_KEY && event.key !== null) return;
