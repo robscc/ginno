@@ -249,14 +249,7 @@ def test_context_of_session_skips_sideband_records(client):
 def test_context_no_sawtooth_after_manual_compact(
     create_session, ws_conv, client, isolated_home
 ):
-    """ContextRing 锯齿（2026-11-07）复现·端到端：真实跑「两轮对话 + 手动
-    /compact」。压缩总结直连 model.ainvoke（input=被压全量）record 进 store
-    但命令 turn 不跑 graph、没有对话 record → 压缩 record 成为最后一条。
-    修复前 GET /usage 的 context = 被压全量（≈压缩前占用，用户实测 360k/
-    600k=60%），切会话 seed 高值、下轮 WS usage 帧又替换回低值（78k=13%）
-    → 环交替闪烁。修复后 context 口径 = 最近一次对话调用，两源一致。
-    回复文本刻意长：避免 graph 的退化回复 nudge 在同 turn 重调模型、
-    额外消费 script 槽位。"""
+    """压缩启动回执早于写回。圆环应从对话真值切换到新基线，排除摘要请求。"""
     (isolated_home / "settings.json").write_text(
         json.dumps({"context": {"compact_keep_turns": 1}})
     )
@@ -281,24 +274,27 @@ def test_context_no_sawtooth_after_manual_compact(
         ev1 = conv.recv_until("message.end", "error")
         conv.invoke("第二个问题")
         ev2 = conv.recv_until("message.end", "error")
+        url = f"/api/sessions/{sid}/usage"
+        assert client.get(url).json()["context"]["tokens"] == 5_200
         conv.invoke("/compact")
         events = conv.recv_until("message.end", "error")
         assert events_of(events, "notice"), "compact must have replied"
-        # /compact 的命令 turn 不跑 graph → 不发 usage 帧（这正是压缩 record
-        # 成为「最后一条」、旧口径取到假值的原因）
-        assert not events_of(events, "usage")
+        # message.end 确认命令已受理。等待同一回合的压缩完成通知后再读 API。
+        outcome = conv.recv_until("notice", "error")
+        assert outcome[-1].get("compaction_outcome") == "saved", outcome[-1]
+        assert outcome[-1]["turn_id"] == events[-1]["turn_id"]
+        assert not events_of(events + outcome, "usage")
         ws_ctx = [e["context"]["tokens"]
                   for evs in (ev1, ev2) for e in events_of(evs, "usage")
                   if e.get("context")]
     # WS 帧口径（engine _turn_ctx_tokens）：turn 内平滑后的对话真值
     assert ws_ctx == [5_000, 5_200], f"unexpected usage frames: {ws_ctx}"
 
-    # API 口径（_context_of_session）：压缩 record（120k）不得顶替对话真值
-    data = client.get(f"/api/sessions/{sid}/usage").json()
-    assert data["context"]["tokens"] == 5_200, (
-        f"GET /usage context must mirror the last conversation call, "
-        f"not the compaction full-history input: {data['context']}"
-    )
+    rows = usage_store.query_requests(session_id=sid)["rows"]
+    assert [r["input_tokens"] for r in rows if r["source"] == "compaction"] == [120_000]
+    baseline, = [r["input_tokens"] for r in rows if r["source"] == "context_baseline"]
+    assert 0 < baseline < 5_200
+    assert client.get(url).json()["context"]["tokens"] == baseline
 
 
 def test_provider_name_decorated(client):
