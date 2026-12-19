@@ -134,6 +134,8 @@ export interface FactStatus {
     /** 不提炼的原因：disabled | not_due | running | pool_too_small | distill_in_progress */
     blocked: "" | "disabled" | "not_due" | "running" | "pool_too_small" | "distill_in_progress";
   };
+  /** 实际采集模式与阻断原因（auto 组 effective_policy 推导，core 不自行推导） */
+  policy: EffectivePolicy;
   hindsight: {
     /** 本会话默认项目的 Hindsight 项目库边界说明：原生私有条目不自动写入 */
     auto_write: false;
@@ -179,6 +181,20 @@ export interface HistorySession {
   turns: number;
   archived: boolean;
   memory_mode: "native" | "hindsight" | "off";
+  /** 会话级阻断："" = 可提炼；其余不可选入历史提炼并给出原因 */
+  capture_blocker: "" | "mode_hindsight" | "mode_off" | "identity_unverified";
+}
+
+/** 面板「实际采集模式」的唯一来源：服务端 effective_policy */
+export interface EffectivePolicy {
+  capture_mode: CaptureMode;
+  blocker: CaptureBlocker;
+  /** 服务端给的中文一句话 */
+  reason: string;
+  policy: { capture: "auto" | "review" | "auto-save" | "off"; write_target: "agent" | "review"; hindsight_write: boolean };
+  global_capture: boolean;
+  auto_distill_pool: boolean;
+  pool_threshold: number;
 }
 
 /** 一个回合 = 一条用户消息 + 同 turn 的助手回复（工具消息不进提炼） */
@@ -241,3 +257,155 @@ export type MemoryP1ErrorCode =
   | "hindsight_choose_target" | "hindsight_write_denied" | "hindsight_unavailable"
   | "idle_distill_disabled" | "distill_in_progress" | "nothing_to_distill"
   | "revision_conflict" | "memory_changed" | "entry_deleted";
+
+// ============================================================================
+// §3.2 客户端函数（panel 组追加）。请求走 lib/api 既有封装（BASE + X-Ginno-Language），
+// 非 2xx 统一抛 MemoryP1Error{status, code, body}——调用方按 code 分支，不解析字符串。
+// ============================================================================
+
+import { BASE, H, jsonStrict } from "./core";
+import type { MemoryEntry } from "./agentMemory";
+
+/** http_error = 非 JSON / 无 code 的错误体（网络层失败 status 为 0） */
+export type MemoryP1ClientCode = MemoryP1ErrorCode | "http_error";
+export type MemoryP1ClientErrorBody = Partial<Omit<MemoryP1ErrorBody, "code">> & { code?: MemoryP1ClientCode };
+
+export class MemoryP1Error extends Error {
+  readonly status: number;
+  readonly code: MemoryP1ClientCode;
+  /** 解包后的错误体（FastAPI 的 detail；无 detail 时为整个 body） */
+  readonly body: MemoryP1ClientErrorBody;
+  constructor(status: number, code: MemoryP1ClientCode, body: MemoryP1ClientErrorBody, message: string) {
+    super(message);
+    this.name = "MemoryP1Error";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+
+const agentUrl = (agentId: string) => `/agents/${encodeURIComponent(agentId)}`;
+
+/** 解包错误体：{detail:{code,message}} → {code,message,...}；无 detail 取整个 body。 */
+export function unpackErrorBody(raw: unknown): MemoryP1ClientErrorBody {
+  const body = (raw ?? {}) as { detail?: unknown } & Record<string, unknown>;
+  if (typeof body.detail === "string") return { code: "http_error", message: body.detail };
+  const d = (typeof body.detail === "object" && body.detail !== null ? body.detail : body) as Partial<MemoryP1ErrorBody>;
+  const code = typeof d.code === "string" ? d.code : "http_error";
+  return { ...d, code: code as MemoryP1ClientCode };
+}
+
+async function p1<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const headers = { ...(init.body ? H : {}), ...(init.headers ?? {}) };
+  try {
+    return await jsonStrict<T>(`${BASE}${url}`, { ...init, headers });
+  } catch (err) {
+    const e = err as Error & { ginnoStatus?: number; cause?: unknown };
+    const body = unpackErrorBody(e.cause);
+    throw new MemoryP1Error(e.ginnoStatus ?? 0, body.code ?? "http_error", body, e.message || "request failed");
+  }
+}
+
+export function captureFromMessage(agentId: string, body: CaptureRequest): Promise<CaptureResult> {
+  return p1<CaptureResult>(`${agentUrl(agentId)}/memory/capture`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function getFactStatus(agentId: string, opts?: { session_id?: string }): Promise<FactStatus> {
+  const q = opts?.session_id ? `?session_id=${encodeURIComponent(opts.session_id)}` : "";
+  return p1<{ ok: true; status: FactStatus }>(`${agentUrl(agentId)}/memory/status${q}`).then((r) => r.status);
+}
+
+export function listProposals(agentId: string, status?: ProposalStatus) {
+  const q = status ? `?status=${encodeURIComponent(status)}` : "";
+  return p1<{ ok: true; proposals: Proposal[]; pending: number }>(`${agentUrl(agentId)}/memory/proposals${q}`);
+}
+
+export interface ReviewResult { ok: true; proposal: Proposal; entry: MemoryFact | null; superseded_ids: string[]; revision: number }
+
+export function reviewProposal(
+  agentId: string, proposalId: string, action: ProposalAction,
+  body: { text?: string; merge_into?: string; force?: boolean; request_id?: string } = {},
+): Promise<ReviewResult> {
+  return p1<ReviewResult>(`${agentUrl(agentId)}/memory/proposals/${encodeURIComponent(proposalId)}/review`,
+    { method: "POST", body: JSON.stringify({ action, ...body }) });
+}
+
+export function listChanges(agentId: string, opts?: { limit?: number; before_id?: string }) {
+  const sp = new URLSearchParams();
+  if (opts?.limit !== undefined) sp.set("limit", String(opts.limit));
+  if (opts?.before_id) sp.set("before_id", opts.before_id);
+  const q = sp.toString() ? `?${sp}` : "";
+  return p1<{ ok: true; changes: ChangeRecord[]; has_more: boolean }>(`${agentUrl(agentId)}/memory/changes${q}`);
+}
+
+export function listHistorySessions(agentId: string, opts?: { project_slug?: string; include_archived?: boolean }) {
+  const sp = new URLSearchParams();
+  if (opts?.project_slug) sp.set("project_slug", opts.project_slug);
+  if (opts?.include_archived !== undefined) sp.set("include_archived", String(opts.include_archived));
+  const q = sp.toString() ? `?${sp}` : "";
+  return p1<{ ok: true; sessions: HistorySession[] }>(`${agentUrl(agentId)}/memory/history/sessions${q}`).then((r) => r.sessions);
+}
+
+export function getSessionTurns(agentId: string, sessionId: string) {
+  return p1<{ ok: true; turns: HistoryTurn[] }>(`${agentUrl(agentId)}/memory/history/sessions/${encodeURIComponent(sessionId)}/turns`).then((r) => r.turns);
+}
+
+export function distillHistory(agentId: string, sessionIds: string[], opts?: { kinds?: FactKind[]; request_id?: string }) {
+  return p1<DistillResult>(`${agentUrl(agentId)}/memory/distill`, {
+    method: "POST",
+    body: JSON.stringify({ trigger: "history", session_ids: sessionIds, kinds: opts?.kinds, request_id: opts?.request_id }),
+  });
+}
+
+export function distillPool(agentId: string) {
+  return p1<DistillResult>(`${agentUrl(agentId)}/memory/distill`, { method: "POST", body: JSON.stringify({ trigger: "pool" }) });
+}
+
+export function getP1Config(agentId: string) {
+  return p1<{ ok: true; config: MemoryP1Config }>(`${agentUrl(agentId)}/memory/config`).then((r) => r.config);
+}
+
+/** PUT 带 If-Match: "<version>"；version 不一致 → 412 revision_conflict（带 current_revision） */
+export function saveP1Config(agentId: string, patch: Partial<MemoryP1Config>, expectedVersion?: number) {
+  const headers: Record<string, string> = expectedVersion !== undefined ? { "If-Match": `"${expectedVersion}"` } : {};
+  return p1<{ ok: true; config: MemoryP1Config }>(`${agentUrl(agentId)}/memory/config`, { method: "PUT", headers, body: JSON.stringify(patch) })
+    .then((r) => r.config);
+}
+
+export function importHindsight(agentId: string, body: { session_id: string; bank?: string; confirm: true }) {
+  return p1<{ ok: true; proposals: Proposal[]; bank: string }>(`${agentUrl(agentId)}/memory/hindsight/import`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function getEntrySources(agentId: string, entryId: string) {
+  return p1<{ ok: true; entry_id: string; sources: SourceRef[] }>(`${agentUrl(agentId)}/memories/${encodeURIComponent(entryId)}/sources`).then((r) => r.sources);
+}
+
+export function setFactState(agentId: string, entryId: string, state: "archived" | "effective", revision?: number) {
+  const headers: Record<string, string> = revision !== undefined ? { "If-Match": `"${revision}"` } : {};
+  return p1<{ ok: true; entry: MemoryFact }>(`${agentUrl(agentId)}/memories/${encodeURIComponent(entryId)}/${state === "archived" ? "archive" : "restore"}`,
+    { method: "POST", headers }).then((r) => r.entry);
+}
+
+/** 既有 GET …/memories 列表里的条目；api 组若在行上附带 P1 字段则可直接读，缺省走 factOfEntry */
+export type MemoryEntryP1 = MemoryEntry & Partial<Pick<MemoryFact, "kind" | "state" | "reason" | "reason_ref" | "sources">>;
+
+/** 与 core `fact_of` 同一规则：没有侧车记录的非 legacy 条目 = kind:"fact", state:"effective" */
+export function factOfEntry(entry: MemoryEntryP1): MemoryFact {
+  return {
+    ...entry,
+    kind: entry.kind ?? "fact",
+    state: entry.state ?? "effective",
+    dedupe_key: "",
+    sources: entry.sources ?? [],
+    reason: entry.reason ?? "",
+    reason_ref: entry.reason_ref ?? null,
+    archived_at: null,
+    last_used: null,
+  };
+}
+
+/** 回源定位（§6）：message_id 优先，退化用 turn_id 当用户行 id；由 chat 组监听 ginno:open-session 完成滚动高亮 */
+export function locateSource(ref: SourceRef): void {
+  const target = ref.message_id || ref.turn_id;
+  window.dispatchEvent(new CustomEvent("ginno:open-session", { detail: { id: ref.session_id, messageId: target } }));
+}
