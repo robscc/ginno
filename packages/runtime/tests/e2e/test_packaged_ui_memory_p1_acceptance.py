@@ -405,7 +405,7 @@ def test_chat_capture_kinds_dedup_conflict_correction_and_sources(acc: Env):
     acc.gw.facts["t-conf"] = [fact("decision", "决定测试框架不要使用 vitest", "t-conf", "我们决定测试框架不要使用 vitest")]
     notices_before = set(acc.page.locator('[aria-live="polite"], [aria-live="assertive"]').all_inner_texts())
     acc.button("t-conf").click()
-    acc.page.wait_for_timeout(4000)
+    acc.marks("pending", 1, "t-conf")
     conf = [p for p in acc.proposals() if p["kind"] == "conflict"]
     assert len(conf) == 1, {"proposals": [(p["kind"], p["text"], p["related_entry_ids"], p["status"]) for p in acc.api("GET", f"{P1}/proposals")["proposals"]],
                             "entries": [(e["kind"], e["text"]) for e in acc.entries().values()],
@@ -515,15 +515,19 @@ def test_analyze_session_history_multiselect_and_real_notifications(acc: Env):
     shots.append(acc.shot("02-foreign-capture-marks"))
 
     # 设置页历史多选：真实列表、勾选、提炼；第二次运行如实复用/报告
+    second = acc.new_session("第二个历史会话")
+    acc.seed(second, [("b1", "我偏好文档用英文编写", "收到")])
+    acc.gw.facts["b1"] = [fact("preference", "用户偏好英文文档", "b1", "我偏好文档用英文编写")]
     acc.panel()
     history = acc.page.get_by_test_id("mem-p1-history")
     rows = history.get_by_test_id("mem-history-session")
-    expect(rows).to_have_count(1, timeout=15_000)
+    expect(rows).to_have_count(2, timeout=15_000)
     row = history.locator(f'[data-testid="mem-history-session"][data-session-id="{sid}"]')
     expect(row).to_have_attribute("data-blocked", "false")
     expect(history.get_by_test_id("mem-history-distill")).to_be_disabled()
-    history.locator('[data-testid="mem-history-check"]').check()
-    expect(history).to_have_attribute("data-selected", "1")
+    row.get_by_test_id("mem-history-check").check()
+    history.locator(f'[data-session-id="{second}"]').get_by_test_id("mem-history-check").check()
+    expect(history).to_have_attribute("data-selected", "2")
     history.get_by_test_id("mem-history-distill").click()
     result = history.get_by_test_id("mem-history-result")
     expect(result).to_be_visible(timeout=60_000)
@@ -533,24 +537,25 @@ def test_analyze_session_history_multiselect_and_real_notifications(acc: Env):
     # 第二次运行：a1 / a2 仍是 new（待审 +2）；a3 已有生效条目 → duplicate（rejected、不进待审）
     earlier = {p["id"] for p in props}
     by_turn = {p["sources"][0]["message_id"]: p for p in props2 if p["trigger"] == "history" and p["id"] not in earlier}
-    assert sorted(by_turn) == ["a1", "a2", "a3"], by_turn
+    assert sorted(by_turn) == ["a1", "a2", "a3", "b1"], by_turn
+    assert by_turn["b1"]["sources"][0]["session_id"] == second
     assert by_turn["a3"]["kind"] == "duplicate" and by_turn["a3"]["status"] == "rejected", by_turn["a3"]
-    # 待审 = 立即分析 3 + 外部先审 capture 1（a1，正文不同 → new）+ 本次历史提炼 2 = 6；duplicate 不计入
-    assert len(acc.proposals()) == 6, [(p["kind"], p["status"], p["text"]) for p in props2]
+    # 待审 = 立即分析 3 + 外部先审 capture 1（a1，正文不同 → new）+ 本次历史提炼 3 = 7；duplicate 不计入
+    assert len(acc.proposals()) == 7, [(p["kind"], p["status"], p["text"]) for p in props2]
     expect(acc.page.get_by_test_id("mem-last-distill")).to_have_attribute("data-trigger", "history")
     shots.append(acc.shot("03-history-distilled"))
 
     # 窄屏 + 放大 + 深色：勾选框与提炼按钮完整在视口内、键盘可操作
     acc.page.set_viewport_size({"width": 390, "height": 780})
     acc.page.evaluate("() => { document.documentElement.style.fontSize = '20px'; }")
-    chk = history.locator('[data-testid="mem-history-check"]')
+    chk = row.locator('[data-testid="mem-history-check"]')
     chk.scroll_into_view_if_needed()
     expect(chk).to_be_in_viewport(ratio=1)
     chk.focus()
     acc.page.keyboard.press("Space")
-    expect(history).to_have_attribute("data-selected", "0")
-    acc.page.keyboard.press("Space")
     expect(history).to_have_attribute("data-selected", "1")
+    acc.page.keyboard.press("Space")
+    expect(history).to_have_attribute("data-selected", "2")
     distill = history.get_by_test_id("mem-history-distill")
     distill.scroll_into_view_if_needed()
     expect(distill).to_be_in_viewport(ratio=1)
@@ -775,11 +780,19 @@ def test_auto_idle_and_archive_distill(acc: Env):
     idle = acc.api("GET", f"{P1}/status?session_id=" + sid)["status"]["idle"]
     assert idle["enabled"] is True and idle["due"] is True and idle["blocked"] == "", (idle, [(m["id"], m.get("type"), m.get("updated")) for m in items if m.get("agent_id") == AGENT])
 
+    acc.open(sid)
+    expect(acc.button(uid)).to_be_visible(timeout=20_000)
+    acc.page.evaluate("""() => {
+        window.__reviewNotices = [];
+        new MutationObserver(() => {
+            if (document.body.innerText.includes('自动提炼完成')) window.__reviewNotices.push(true);
+        }).observe(document.body, {subtree: true, childList: true, characterData: true});
+    }""")
     # 调度每 30s 一个 tick、自动巡检 60s 节流：等到 idle 与 archive 两次运行都落盘
     def runs() -> dict:
         return json.loads((p1_dir / "runs.json").read_text(encoding="utf-8")) if (p1_dir / "runs.json").exists() else {}
     wait_until(lambda: {k.split(":")[0] for k in runs()} >= {"idle", "archive"}, timeout=130, what="空闲 + 归档自动提炼运行")
-    time.sleep(2)
+    acc.page.wait_for_function("window.__reviewNotices.length > 0", timeout=10000)
     triggers = {k.split(":")[0]: v for k, v in runs().items()}
     assert triggers["idle"]["trigger"] == "idle" and triggers["idle"]["skipped"] == "" and triggers["idle"]["samples"] == 4, triggers
     assert triggers["archive"]["trigger"] == "archive" and f"archive:{arch}" in runs(), triggers
@@ -828,5 +841,5 @@ def test_auto_idle_and_archive_distill(acc: Env):
     # 契约红线 13：finalize 必须把用户原文写进池样本，自动提炼按证据配对出的回合必须带用户原文。
     # 旧包 04f52d3d 上恒为空串——根因：stages/run.py:327 的 ctx.turn_text 是**助手**文本累加器（list[str]），
     # finalize.py:121 把它当 user_text 传入；capture._plain_user_text 对 list[str] 取不到 type=="text" 片段 → ""。
-    # 不在本验收里改产品代码，保持红色并如实报告。
+    assert sample_user_texts == {tid: facts[0]["excerpt"] for tid, facts in acc.gw.facts.items()}
     assert user_texts_in_prompt == texts + ["以后请别再用 npm 装依赖"], (user_texts_in_prompt, sample_user_texts)

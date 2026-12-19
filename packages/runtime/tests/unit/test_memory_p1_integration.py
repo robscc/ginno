@@ -560,3 +560,26 @@ def test_idle_retains_too_few_samples(live, monkeypatch):
     monkeypatch.setattr(p1_auto, '_propose', insufficient)
     asyncio.run(p1_auto.maybe_idle_distill(A))
     assert len(pool.read_pool(A)) == 3
+
+
+def test_capture_input_uses_only_exact_user_row():
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage, HumanMessage
+    from ginno_runtime.api.stream.stages.finalize import _capture_input
+
+    messages = [HumanMessage(content="context"), AIMessage(id="u", content="wrong"),
+                HumanMessage(id="u", content=[{"type": "image_url", "image_url": "private"},
+                                              {"type": "text", "text": "actual question"}]),
+                HumanMessage(id="modctx-u", content="injected")]
+    ctx = SimpleNamespace(ui_turn_id="u", input_state={"messages": messages}, turn_text=["reply"])
+    assert _capture_input(ctx) == ("u", "actual question")
+    ctx.ui_turn_id = "unknown"
+    assert _capture_input(ctx) == (None, None)
+    ctx.input_state = None
+    assert _capture_input(ctx) == (None, None)
+
+
+def test_auto_notice_requires_a_pending_proposal():
+    duplicate = {"id": "dup", "kind": "duplicate", "status": "rejected"}
+    assert p1_auto._first_proposal_id({"proposals": [duplicate]}) is None
+    assert p1_auto._first_proposal_id({"proposals": [duplicate, {"id": "p", "status": "pending"}]}) == "p"

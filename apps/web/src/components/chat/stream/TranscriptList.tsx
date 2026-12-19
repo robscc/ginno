@@ -9,6 +9,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import type { HistoryTarget } from "@/lib/api/sessions";
 import type { MutableRefObject, RefObject } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
+import { pushNotice } from "@/lib/notice";
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import {
@@ -47,6 +48,7 @@ import type { HistoryReadOptions } from "../engine/history";
 import { AnalyzeSessionBar, RememberMessageActions, useRememberPolicy, type RememberContext } from "./RememberMessageActions";
 import {
   addRememberedTurn,
+  automaticReviewKey,
   buildUserIdByTurn,
   canRememberMessage,
   markForEvent,
@@ -228,6 +230,10 @@ export function TranscriptList({
   useEffect(() => {
     const onChanged = (event: Event) => {
       const ev = (event as CustomEvent<Partial<MemoryChangedDetail>>).detail ?? {};
+      const reviewKey = automaticReviewKey(ev, session?.agent_id);
+      if (reviewKey && session?.type === "main") {
+        pushNotice("info", tc("remember.autoReview"), { source: "general", dedupeKey: reviewKey });
+      }
       const mark = markForEvent(ev, currentSessionId, null);
       if (!mark) return;
       const add = mark.kind === "saved" ? setRememberedTurns : setPendingTurns;
@@ -235,7 +241,7 @@ export function TranscriptList({
     };
     window.addEventListener("ginno:memory-changed", onChanged);
     return () => window.removeEventListener("ginno:memory-changed", onChanged);
-  }, [currentSessionId, prefix]);
+  }, [currentSessionId, prefix, session?.agent_id, session?.type, tc]);
   const onRemembered = useCallback((turn: string) => setRememberedTurns((prev) => addRememberedTurn(prev, prefix + turn)), [prefix]);
   const onPending = useCallback((turn: string) => setPendingTurns((prev) => addRememberedTurn(prev, prefix + turn)), [prefix]);
   // 当前会话可分析的用户回合数（有 id 的用户行）：0 时不出「立即分析」入口

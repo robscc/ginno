@@ -10,6 +10,7 @@ import {
   canRememberMessage,
   derivePolicy,
   analyzeFeedbackOf,
+  automaticReviewKey,
   buildAnalyzeSessionBody,
   errorKeyOf,
   feedbackFor,
@@ -329,4 +330,14 @@ describe("newRequestId / SETTINGS_MEMORY_PATH", () => {
     expect(SETTINGS_MEMORY_PATH("dev")).toBe("/settings/agents/memory?agent=dev");
     expect(SETTINGS_MEMORY_PATH("a b")).toBe("/settings/agents/memory?agent=a%20b");
   });
+});
+
+
+it("自动提炼只通知对应智能体，排除手动请求和已定位事件", () => {
+  const ev = { action: "propose", draft: true, proposal_id: "p1", agent_id: "dev" };
+  expect(automaticReviewKey(ev, "dev")).toBe("memory-review:dev:p1");
+  expect(automaticReviewKey(ev, "other")).toBeNull();
+  expect(automaticReviewKey({ ...ev, request_id: "own" }, "dev")).toBeNull();
+  expect(automaticReviewKey({ ...ev, turn_id: "visible" }, "dev")).toBeNull();
+  expect(automaticReviewKey({ ...ev, draft: false }, "dev")).toBeNull();
 });

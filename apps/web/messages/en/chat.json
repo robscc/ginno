@@ -491,6 +491,7 @@
       "copied": "Copied"
     },
     "remember": {
+      "autoReview": "New memory suggestions are ready for review in agent settings.",
       "action": "Remember",
       "busy": "Remembering…",
       "remembered": "Remembered",

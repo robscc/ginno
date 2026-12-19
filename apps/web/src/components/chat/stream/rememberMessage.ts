@@ -233,6 +233,7 @@ export type RememberAction =
 
 /** memory.changed 的 P1 扩展字段（契约 §5） */
 export interface MemoryChangedDetail {
+  agent_id?: string;
   draft?: boolean;
   action?: string;
   entry_id?: string | null;
@@ -240,6 +241,13 @@ export interface MemoryChangedDetail {
   session_id?: string | null;
   turn_id?: string | null;
   request_id?: string | null;
+}
+
+/** Background proposals have no originating chat request or target row. */
+export function automaticReviewKey(ev: MemoryChangedDetail, agentId?: string | null): string | null {
+  if (!agentId || ev.agent_id !== agentId || ev.action !== "propose" || !ev.draft ||
+      ev.request_id || ev.turn_id || !ev.proposal_id) return null;
+  return `memory-review:${agentId}:${ev.proposal_id}`;
 }
 
 /** 回合上的内联标记：已保存进记忆 / 已加入待审 */

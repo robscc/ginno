@@ -490,16 +490,22 @@ async def _idle_distill_inner(agent_id: str, *, now: float | None = None, emit: 
 
 
 def _first_proposal_id(result: dict) -> str | None:
-    proposals = result.get("proposals") or []
-    first = proposals[0] if proposals else None
-    return str(first.get("id")) if isinstance(first, dict) else (str(first) if first else None)
+    for proposal in result.get("proposals") or []:
+        if isinstance(proposal, dict):
+            if proposal.get("kind") == "duplicate" or proposal.get("status", "pending") != "pending":
+                continue
+            if proposal.get("id"):
+                return str(proposal["id"])
+        elif proposal:
+            return str(proposal)
+    return None
 
 
 async def _notify_proposals(agent_id: str, result: dict, *, session_id: str | None) -> None:
     """只有**运行成功且有提案**才算「有变更」：失败（``ok`` 非 True / ``error``）、被跳过（模型不可用、
     没提取出东西、样本太少）都不发成功通知。复用旧运行仍有提案时照发——那是重启前没来得及
     通知的真实变更，补发一次。"""
-    if result.get("ok") and not result.get("error") and not result.get("skipped") and result.get("proposals"):
+    if result.get("ok") and not result.get("error") and not result.get("skipped") and _first_proposal_id(result):
         await _notify_changed(agent_id, True, action="propose", proposal_id=_first_proposal_id(result),
                               session_id=session_id)
 
@@ -691,7 +697,7 @@ async def _replay_events(result: Any) -> None:
     if not isinstance(result, list):
         return
     for row in result:
-        if isinstance(row, dict) and row.get("agent_id") and row.get("proposals"):
+        if isinstance(row, dict) and row.get("agent_id") and row.get("proposal_id"):
             await _notify_changed(row["agent_id"], True, action="propose", session_id=row.get("session_id"),
                                   proposal_id=row.get("proposal_id"))
 

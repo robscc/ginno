@@ -70,6 +70,20 @@ async def post_stream_flush(ctx: StreamTurnCtx) -> None:
     await ctx.safe_send(ctx.emit("skills.changed", {}))
 
 
+def _capture_input(ctx: StreamTurnCtx) -> tuple[str | None, str | None]:
+    """Match the user row explicitly, never an injected context or an assistant delta."""
+    from langchain_core.messages import HumanMessage
+    from ....memory.capture import _plain_user_text
+
+    messages = (ctx.input_state or {}).get("messages") or []
+    for message in messages:
+        if ctx.ui_turn_id and isinstance(message, HumanMessage) and message.id == ctx.ui_turn_id:
+            text = _plain_user_text(message.content)
+            if text and text.strip():
+                return ctx.ui_turn_id, text
+    return None, None
+
+
 async def finalize_completed(ctx: StreamTurnCtx) -> None:
     """legacy engine.py:1182-1433 — 正常完成分支(not saw_interrupt)。"""
     # Prose stranded behind muted narration (see _ZAI_MUTED) is only
@@ -115,10 +129,10 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             _scope = resolve_scope(ctx.session_id, actor_agent_id=ctx.agent_id, memory_mode=ctx.memory_mode)
             # 来源证据（记忆 P1 §9.5）：带上这条回复所答的用户行 id 与原文——采集时就定下可信配对，
             # 自动提炼不再靠时间窗 / 文本相似度猜；没有它们（非回合入口）就不配对。
-            _user_row_id = ctx.ui_turn_id or None
+            _user_row_id, _user_text = _capture_input(ctx)
             if _scope.passive_capture and capture_turn(
                 _scope, ctx.session_id, _clean_text, cited=_cited, turn_id=ctx.turn_id,
-                user_message_id=_user_row_id, user_text=(ctx.turn_text if _user_row_id else None),
+                user_message_id=_user_row_id, user_text=_user_text,
             ):
                 # 私有池到阈值 → 只生成本人的待审草稿（不自动应用）；团队候选不自动提炼。
                 # 个人显式开启 capture=auto-save 且 write_target=agent 时才自动接受

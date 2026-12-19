@@ -491,6 +491,7 @@
       "copied": "已复制"
     },
     "remember": {
+      "autoReview": "自动提炼完成，请在智能体记忆设置中审核新候选。",
       "action": "记住",
       "busy": "正在记住…",
       "remembered": "已记住",
