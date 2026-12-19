@@ -60,6 +60,7 @@ from contextlib import AsyncExitStack
 from ....tools.ask_tools import reset_ask_budget
 from .. import engine as eng
 from .... import model_timing
+from .... import server_shared as shared
 from ....checkpointer import CODE_MODE_TURN_KEY
 from ..outcome import TurnOutcome
 from . import closeout
@@ -125,6 +126,10 @@ def _setup_identity(ctx: StreamTurnCtx, stack: AsyncExitStack) -> None:
     # Heartbeat stamp for turn_gate_busy's staleness self-heal (see
     # server_shared): every turn execution re-arms here.
     eng._RUNNING_TURNS_AT[ctx.session_id] = eng.time.time()
+    # In-flight stats for the turn_state probe (see server_shared
+    # _LIVE_TURN_CTX); replaced per turn execution, cleared with ①. Via the
+    # module itself: `eng` only re-exports a fixed name list.
+    shared._LIVE_TURN_CTX[ctx.session_id] = ctx
     # The task executing this turn — the live-task signal for every entry
     # point, not just the WS invoke (_TURN_TASKS). This chokepoint is always
     # awaited inline by the turn's own task (no wait_for/create_task wrapper

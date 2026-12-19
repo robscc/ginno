@@ -12,6 +12,7 @@ import {
   mutateLive,
   adoptOrphanStream,
   markDelivered,
+  seedLiveTurnMeta,
   upsertTurnMeta,
 } from "../liveBubble";
 import { isWatching, replyMerge } from "../notifyOut";
@@ -37,6 +38,8 @@ export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     ctx.syncDisplay(sid);
   }
   if (ev.running) {
+    // 中途接入的客户端用探针携带的权威计量预置 turn-meta（见 seedLiveTurnMeta）。
+    seedLiveTurnMeta(ctx, sid, ev.turn_id, ev.turn_meta);
     if (ev.reasoning_summaries || ev.reasoning_summary) {
       adoptOrphanStream(ctx, sid);
       mutateLive(ctx, sid, ev);

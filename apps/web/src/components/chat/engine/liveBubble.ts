@@ -195,3 +195,53 @@ export function stripFromLive(ctx: EngineCtx, sid: string, chunk: string) {
     return msg;
   });
 }
+
+/** turn.state 探针携带的进行中 turn 权威计量（2026-12-19 子代理「1m42s·⚡3次」：
+ *  做了 37 步的子代理只显示接入后的 3 次调用）。live turn-meta 由前端从
+ *  turn.start / usage 帧累加，视图中途接入（强制刷新、晚打开子代理会话）没收到
+ *  本轮开头的帧，耗时与 token 都从接入时刻起算。服务端快照是权威基数——探针
+ *  应答与已发帧同序（应答之前到达的帧都已计入快照），所以是替换而非相加；
+ *  之后的 usage 帧在基数上继续累加。
+ *
+ *  只认领已存在的气泡（同 turnId 的历史行，或已建的 live 气泡），不为一条尚无
+ *  气泡的 turn 凭空建空壳——下一帧到达时 ensureLive 自会建气泡；已定格（无
+ *  t0Ms）的 meta 不覆盖。 */
+export function seedLiveTurnMeta(
+  ctx: EngineCtx,
+  sid: string,
+  turnId: unknown,
+  meta: unknown,
+) {
+  if (!meta || typeof meta !== "object") return;
+  const m = meta as Record<string, unknown>;
+  if (typeof m.started_at !== "number" || !Number.isFinite(m.started_at)) return;
+  const rows = ctx.storeRef.current[sid] ?? [];
+  let liveId = ctx.liveBySessionRef.current[sid];
+  if (!liveId || !rows.some((row) => row.id === liveId)) {
+    if (typeof turnId !== "string" || !turnId) return;
+    const owner = [...rows].reverse().find(
+      (row) => row.role === "assistant" && row.turnId === turnId,
+    );
+    if (!owner) return;
+    liveId = owner.id;
+  }
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const bubble = rows.find((row) => row.id === liveId);
+  const tm = bubble?.blocks.find((b) => b.kind === "turn_meta") as
+    | { kind: "turn_meta"; t0Ms?: number }
+    | undefined;
+  if (tm && typeof tm.t0Ms !== "number") return;
+  const was = ctx.liveBySessionRef.current[sid];
+  ctx.liveBySessionRef.current[sid] = liveId; // upsert 以 liveId 定位
+  upsertTurnMeta(ctx, sid, {
+    t0Ms: Math.round(m.started_at * 1000),
+    inputTokens: num(m.input_tokens) ?? 0,
+    outputTokens: num(m.output_tokens) ?? 0,
+    calls: num(m.calls) ?? 0,
+    cacheReadTokens: num(m.cache_read_tokens) ?? 0,
+    cacheCreationTokens: num(m.cache_creation_tokens) ?? 0,
+    reasoningTokens: num(m.reasoning_tokens) ?? 0,
+    ...(num(m.context_tokens) !== undefined ? { contextTokens: num(m.context_tokens) } : {}),
+  });
+  ctx.liveBySessionRef.current[sid] = was ?? null;
+}

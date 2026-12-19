@@ -52,6 +52,13 @@ def test_midturn_reconnect_keeps_receiving_stream(
 
     model = [
         # a slow tool holds the turn open long enough to abandon + reconnect
+        script(
+            tool_calls=[script_tool_call("bash", {"command": "sleep 1.5; echo MARK"})],
+            usage={"input_tokens": 120, "output_tokens": 35, "total_tokens": 155},
+        ),
+        # A second slow tool: a tool-call response's usage is counted once its
+        # tool batch has run (toolloop emit_usage), so probing during the
+        # SECOND tool deterministically sees exactly the first call tallied.
         script(tool_calls=[script_tool_call("bash", {"command": "sleep 1.5; echo MARK"})]),
         script(text="all done"),
     ]
@@ -61,6 +68,8 @@ def test_midturn_reconnect_keeps_receiving_stream(
         conv1.invoke("run the slow tool")
         first = conv1.recv_until("tool.start", "error")
         assert [e["event"] for e in first][-1] == "tool.start"
+        second = conv1.recv_until("tool.start", "error")
+        assert [e["event"] for e in second][-1] == "tool.start"
 
         # The client abandons this socket mid-turn and reconnects. NOTE: the
         # abandoned socket stays OPEN here — closing the TestClient context
@@ -78,6 +87,12 @@ def test_midturn_reconnect_keeps_receiving_stream(
             assert not events_of(rest, "error")
             states = events_of(rest, "turn.state")
             assert states and states[0]["running"] is True
+            # 2026-12-19：中途接入的客户端拿到进行中 turn 的权威计量——计时与
+            # 用量不从「接入时刻 / 0」起算（子代理 37 步只显示「1m42s·3次」）。
+            meta = states[0]["turn_meta"]
+            assert time.time() - 30 < meta["started_at"] <= time.time()
+            assert meta["calls"] == 1 and meta["input_tokens"] == 120
+            assert meta["output_tokens"] == 35
             tool_ends = events_of(rest, "tool.end")
             assert any("MARK" in e["content"] for e in tool_ends)
             assert rest[-1]["event"] == "message.end"
@@ -97,6 +112,8 @@ def test_turn_state_false_when_idle(create_session, ws_conv):
         conv.send({"type": "turn_state"})
         state = conv.recv_until("turn.state")[-1]
         assert state["running"] is False
+        # not running → no stats payload at all (client keeps its tally)
+        assert "turn_meta" not in state
 
 
 def test_turn_state_true_from_the_moment_invoke_is_accepted(create_session, ws_conv, monkeypatch):
@@ -130,6 +147,9 @@ def test_turn_state_true_from_the_moment_invoke_is_accepted(create_session, ws_c
         state = conv.recv_until("turn.state", "error")[-1]
         assert state["event"] == "turn.state", state
         assert state["running"] is True, state
+        # accepted but the engine chokepoint has not registered a ctx yet:
+        # running without stats is the documented shape (not an error).
+        assert "turn_meta" not in state
         # And the turn still completes normally on that same socket.
         assert events_of(conv.recv_until("message.end", "error"), "message.end")
 
