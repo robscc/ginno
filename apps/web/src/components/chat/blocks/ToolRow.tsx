@@ -8,13 +8,15 @@ export function ToolRow({ state, children, ...props }: ComponentProps<"div"> & {
   return (
     <div
       {...props}
-      data-operation-state={state === "success" || state === "running" ? undefined : state}
-      className={`group relative my-1.5 min-w-0 overflow-hidden rounded-lg border bg-base/40 font-mono text-xs transition-colors hover:border-line2 ${
-        state === "failed" ? "border-red-500/30" : "border-line"
+      data-tool-row=""
+      data-operation-state={state === "success" ? undefined : state}
+      // 紧凑桌面（ui-style.md）：组内记录不再各带一层边框和成功色条——状态由
+      // 全局左侧状态边（globals.css [data-operation-state]）和行尾符号表达，
+      // 行与行之间只用一条细分隔线；失败仍保留红色边框与原因。
+      className={`group relative min-w-0 overflow-hidden py-0.5 pl-0.5 font-mono text-xs transition-colors hover:bg-card2/40 [&:where([data-block-idx]+[data-block-idx]>&)]:border-t [&:where([data-block-idx]+[data-block-idx]>&)]:border-line/70 ${
+        state === "failed" ? "border-y border-red-500/30 bg-red-500/[0.04]" : ""
       }`}
     >
-      {state === "success" && <span aria-hidden className="absolute inset-y-1 left-1 w-0.5 rounded-full bg-emerald-500/50" />}
-      {state === "running" && <span aria-hidden className="absolute inset-y-1 left-1 w-0.5 animate-pulse rounded-full bg-amber-500/70" />}
       {children}
     </div>
   );
@@ -52,7 +54,7 @@ export function ToolRowStatus({ state, decorative }: { state: ToolRowState; deco
     : state === "waiting" ? "bg-amber-500/15 text-amber-500"
     : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
   return (
-    <span aria-hidden={decorative || undefined} className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none ${style}`}>
+    <span aria-hidden={decorative || undefined} className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none ${state === "success" ? "bg-transparent text-emerald-600/70 dark:text-emerald-400/70" : style}`}>
       {state === "failed" ? "✗" : state === "interrupted" ? "–" : state === "waiting" ? "…" : "✓"}
     </span>
   );

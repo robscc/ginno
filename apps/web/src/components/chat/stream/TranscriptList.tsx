@@ -484,7 +484,7 @@ export function TranscriptList({
               />
               <div
                 data-message-bubble="user"
-                className={`max-w-[78%] rounded-2xl rounded-tr-md border px-4 py-2.5 text-sm leading-relaxed ${
+                className={`max-w-[78%] rounded-xl rounded-tr-md border px-3.5 py-2 text-sm leading-relaxed ${
                   m.status === "failed"
                     ? "border-red/40 bg-card2/60 text-muted"
                     : "border-line bg-card2 text-txt"
