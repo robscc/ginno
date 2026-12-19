@@ -363,7 +363,7 @@ export interface EffectivePolicy {
 ### 4.3 `POST /memory/capture` 的判定顺序（api 组逐条实现，顺序不可换）
 
 1. `_store(agent_id)`（404 `agent_not_found`）。
-2. `resolve_scope(session_id, actor_agent_id=agent_id, memory_mode=<请求未带时取会话 meta>)`。会话不存在 / 不可读 → 404 `session_not_found`。
+2. `resolve_scope(session_id, actor_agent_id=agent_id)`。只读取服务端会话模式，忽略请求体的 `memory_mode`。会话不存在 / 不可读 → 404 `session_not_found`。
 3. `scope.identity_ok` 为 false → 403 `identity_denied`；`scope.is_team` → 403 `not_personal_session`。
 4. `mode == "off"` → 403 `memory_off`；`mode == "hindsight"` 且 `native_confirm != true` → 409 `hindsight_choose_target`。
 5. `mode == "hindsight"` 且 `native_confirm == true` → 进入第 6 步（用户显式选择原生，允许一次）。

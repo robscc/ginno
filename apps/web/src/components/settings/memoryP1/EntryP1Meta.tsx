@@ -52,9 +52,9 @@ export function EntryP1Meta({ agentId, entry, lang, busy, onChanged, onError }: 
   return (
     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" data-testid="mem-fact-meta" data-fact-id={entry.id} data-state={fact.state} data-kind={fact.kind}>
       <span data-testid="mem-fact-state" data-state={fact.state} className={`rounded px-2 py-0.5 ${fact.state === "effective" ? "bg-card2 text-txt" : "text-amber-700 night:text-amber-400"}`}>
-        {t.entryState}：{factStateLabel(fact.state, lang)}
+        {t.entryState}{lang === "zh" ? "：" : ": "}{factStateLabel(fact.state, lang)}
       </span>
-      <span className={label}>{t.entryKind}：{factKindLabel(fact.kind, lang)}</span>
+      <span className={label}>{t.entryKind}{lang === "zh" ? "：" : ": "}{factKindLabel(fact.kind, lang)}</span>
       {fact.reason && (
         <span data-testid="mem-fact-reason" data-reason={fact.reason} className="text-amber-700 night:text-amber-400">
           {ineffectiveReasonLabel(fact.reason, lang)}{fact.reason_ref ? ` → ${fact.reason_ref}` : ""}

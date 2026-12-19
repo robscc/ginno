@@ -38,6 +38,14 @@ const render = (node: React.ReactElement) => renderToStaticMarkup(node);
 
 describe("StatusCard", () => {
   const html = render(<StatusCard status={status} lang="zh" now={1_700_000_000} />);
+  it("仅显式记住与自动采集先审分别显示", () => {
+    const explicit: FactStatus = { ...status, policy: { ...status.policy, blocker: "",
+      policy: { ...status.policy.policy, capture: "review" } } };
+    expect(render(<StatusCard status={explicit} lang="zh" now={0} />)).toContain("仅显式记住");
+    const en = render(<StatusCard status={explicit} lang="en" now={0} />);
+    expect(en).toContain("Explicit requests only");
+    expect(en).not.toContain(status.policy.reason);
+  });
   it("实际采集模式 + 阻断原因（含 data-mode / data-blocker）与服务端解释", () => {
     expect(html).toContain('data-testid="mem-capture-mode" data-mode="review"');
     expect(html).toContain('data-testid="mem-capture-blocker" data-blocker="write_target_review"');

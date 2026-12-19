@@ -227,7 +227,7 @@ export interface CaptureRequest {
 
 export type CaptureResult =
   | { ok: true; target: "agent"; entry: MemoryFact; request_id: string | null; reused?: boolean }
-  | { ok: true; target: "review"; proposals: Proposal[]; fallback: boolean; request_id: string | null }
+  | { ok: true; target: "review"; skipped?: DistillResult["skipped"]; proposals: Proposal[]; fallback: boolean; request_id: string | null }
   | { ok: true; target: "hindsight"; bank: string; request_id: string | null };
 
 export interface DistillResult {

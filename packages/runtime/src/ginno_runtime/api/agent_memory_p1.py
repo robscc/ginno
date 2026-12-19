@@ -220,7 +220,7 @@ async def capture_memory(agent_id: str, data: dict | None = None) -> dict:
     from ..memory.scope import MODE_HINDSIGHT, MODE_OFF, resolve_scope
 
     _own_session(agent_id, session_id)  # 2（不存在 / 不可读 → 404 session_not_found）
-    scope = resolve_scope(session_id, actor_agent_id=agent_id, memory_mode=body.get("memory_mode") or None)
+    scope = resolve_scope(session_id, actor_agent_id=agent_id)
     if not scope.identity_ok or scope.agent_id != agent_id:  # 3
         _fail("identity_denied")
     if scope.is_team:
@@ -266,6 +266,9 @@ async def capture_memory(agent_id: str, data: dict | None = None) -> dict:
         return {"ok": True, "target": "agent", "entry": fact, "request_id": request_id,
                 "reused": bool(applied.get("reused"))}
 
+    if not proposals or result.get("skipped") or all(p.get("kind") == "duplicate" for p in proposals):
+        return {"ok": True, "target": "review", "proposals": proposals, "fallback": not scope.direct_save,
+                "skipped": result.get("skipped") or "", "request_id": request_id}
     proposal_id = proposals[0].get("id") if len(proposals) == 1 else None
     _core().record_change(agent_id, "capture", proposal_id=proposal_id, session_id=session_id,
                           detail=str((proposals[0].get("text") if proposals else "") or "")[:120], request_id=request_id)

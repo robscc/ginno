@@ -178,6 +178,7 @@ export function feedbackFor(input: RememberFeedbackInput): RememberFeedback {
   const { result } = input;
   if (result.target === "agent") return { key: "savedAgent", settings: false };
   if (result.target === "hindsight") return { key: "hindsightSent", settings: false };
+  if (result.skipped === "model_unavailable") return { key: "analyzeFailed", settings: false };
   const proposals = result.proposals ?? [];
   const needsReview = proposals.filter((p) => p.kind === "conflict" || p.kind === "correction").length;
   const pending = proposals.filter((p) => p.kind === "new").length;

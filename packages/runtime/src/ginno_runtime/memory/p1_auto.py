@@ -481,7 +481,7 @@ async def _idle_distill_inner(agent_id: str, *, now: float | None = None, emit: 
     kinds = [str(k) for k in ((_config(agent_id) or {}).get("auto_kinds") or []) if k] or None
     result = await _propose(agent_id, trigger=TRIGGER_IDLE, turns=turns, key=_attempt_key(base), kinds=kinds)
     _settle_key(base, result)
-    if _finished(result) and result.get("ok"):
+    if _finished(result) and result.get("skipped") != "too_few_samples":
         # 只清这次真正带去、且被运行消费的样本；证明不成立的样本原样留在池里（不重放、也不静默丢弃）
         clear_pool(agent_id=agent_id, entry_ids={i for turn in turns for i in turn["pool_ids"] if i})
         if emit:

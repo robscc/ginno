@@ -484,7 +484,7 @@ def test_supersede_marks_old_and_creates_new(isolated_home, monkeypatch):
     monkeypatch.setattr(
         core,
         "_run_extraction",
-        lambda *a: [_cand("用户已改用 Zed 编辑器", kind="correction", corrects=old)],
+        lambda *a: [_cand("用户已改用 Zed 编辑器", kind="correction", turn_id="t2", corrects=old)],
     )
     p = core.propose_facts(
         AGENT, trigger="history", turns=[_turn("t2", "换 Zed 了")], idempotency_key="sup"
@@ -501,7 +501,7 @@ def test_supersede_marks_old_and_creates_new(isolated_home, monkeypatch):
 
 def test_accepting_correction_supersedes_corrected_entry(isolated_home, monkeypatch):
     old = _seed("用户使用 VS Code 编辑器")
-    _fake(monkeypatch, [_cand("用户已改用 Zed 编辑器", kind="correction", corrects=old)])
+    _fake(monkeypatch, [_cand("用户已改用 Zed 编辑器", kind="correction", turn_id="t2", corrects=old)])
     p = core.propose_facts(
         AGENT, trigger="history", turns=[_turn("t2", "换 Zed 了")], idempotency_key="c"
     )["proposals"][0]
@@ -890,7 +890,7 @@ def test_real_extraction_parses_model_json_and_filters(isolated_home, monkeypatc
     assert kinds[C.FACT_KIND_CORRECTION]["related_entry_ids"] == [eid]
     assert kinds[C.FACT_KIND_CORRECTION]["confidence"] == 0.85
     assert kinds[C.FACT_KIND_CORRECTION]["sources"][0]["turn_id"] == "t2"
-    assert kinds[C.FACT_KIND_CORRECTION]["sources"][0]["excerpt"] == "换 Zed"
+    assert kinds[C.FACT_KIND_CORRECTION]["sources"][0]["excerpt"] == ""  # 模型改写了原话，不展示虚构摘录
 
 
 def test_real_extraction_sanitize_is_applied_to_turn_text(isolated_home, monkeypatch):
@@ -945,3 +945,26 @@ async def test_import_hindsight_works_inside_running_event_loop(isolated_home, m
     monkeypatch.setattr(core, "_hindsight_read", lambda bank, project: ["用户每周五发版"])
     res = core.import_hindsight(AGENT, session_id="s1", confirm=True)
     assert res["ok"] and len(res["proposals"]) == 1
+
+
+def test_status_does_not_wait_for_extraction_workers(isolated_home, monkeypatch):
+    from threading import Event
+
+    async def ready(project):
+        return {"state": "connected"}
+
+    monkeypatch.setattr(core, "hindsight_status", ready)
+    gate = Event()
+    calls = [core._MODEL_EXECUTOR.submit(gate.wait, 15) for _ in range(2)]
+    try:
+        assert core.fact_status(AGENT)["hindsight"]["state"] == "connected"
+        assert all(not call.done() for call in calls)
+    finally:
+        gate.set()
+
+
+def test_malformed_extraction_is_not_empty_success(isolated_home, monkeypatch):
+    fake = ScriptedChatModel(scripts=[script(text="bad response")])
+    monkeypatch.setattr("ginno_runtime.memory.summarize.build_model", lambda *a, **k: fake)
+    result = core.propose_facts(AGENT, trigger="chat", turns=[_turn("u1", "以后请用中文")], idempotency_key="malformed")
+    assert result["skipped"] == "model_unavailable"

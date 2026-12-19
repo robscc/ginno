@@ -88,12 +88,13 @@ export default function MemoryP1Panel({ agentId, refreshKey = 0, onWritten }: Me
 
   // 切换智能体：清空全部旧状态后整页重载；卸载 / 再切换时作废在途序号。
   useEffect(() => {
-    const token = guard.current.begin();
+    const currentGuard = guard.current;
+    const token = currentGuard.begin();
     setLoad(INIT_LOAD);
     setStatus(null); setProposals([]); setChanges([]); setConfig(null); setSessions([]); setHasMoreHistory(false); setSelected(new Set()); setNotice(null); setStale(null);
     setConfigConflict(false); setConfigSaved(false); setUnavailable(false);
     void loadSection(["status", "proposals", "changes", "config", "history"], token);
-    return () => { guard.current.begin(); };
+    return () => { currentGuard.begin(); };
   }, [agentId, loadSection]);
 
   // 父面板刷新条目列表（编辑 / 置顶 / 删除 / 归档）后静默刷新状态相关分区；首轮跳过。

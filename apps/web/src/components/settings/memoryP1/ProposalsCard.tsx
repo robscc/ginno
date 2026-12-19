@@ -57,13 +57,13 @@ export function ProposalsCard({ proposals, lang, busy, stale, onReview }: Propos
               className="rounded-lg border border-line bg-card2 p-3 text-sm text-txt">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span data-testid="mem-proposal-kind" className={`rounded px-2 py-0.5 ${p.kind === "conflict" || p.kind === "correction" ? "text-amber-700 night:text-amber-400" : "text-muted"}`}>{proposalKindLabel(p.kind, lang)}</span>
-                <span className={label}>{t.pkind}：{factKindLabel(p.fact_kind, lang)}</span>
-                <span className={label}>{t.pfrom}：{p.trigger}</span>
-                <span className={label}>{t.conf}：{Math.round(p.confidence * 100)}%</span>
+                <span className={label}>{t.pkind}{lang === "zh" ? "：" : ": "}{factKindLabel(p.fact_kind, lang)}</span>
+                <span className={label}>{t.pfrom}{lang === "zh" ? "：" : ": "}{p.trigger}</span>
+                <span className={label}>{t.conf}{lang === "zh" ? "：" : ": "}{Math.round(p.confidence * 100)}%</span>
                 <span className="font-mono text-muted" data-testid="mem-proposal-id">{p.id}</span>
               </div>
               {p.related_entry_ids.length > 0 && (
-                <p className={`${label} mt-1`} data-testid="mem-proposal-related">{t.relatedTitle}：{p.related_entry_ids.join(", ")}</p>
+                <p className={`${label} mt-1`} data-testid="mem-proposal-related">{t.relatedTitle}{lang === "zh" ? "：" : ": "}{p.related_entry_ids.join(", ")}</p>
               )}
               {isStale && (
                 <p role="alert" className="mt-2 text-xs text-amber-700 night:text-amber-400" data-testid="mem-proposal-stale">

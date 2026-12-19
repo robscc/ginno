@@ -310,6 +310,7 @@ def test_archive_trigger_full_policy(live, monkeypatch) -> None:
     # 短会话（系统自动归档 ≤2 条消息）含明确事实 → 产候选；寒暄 → 跳过
     _session("s_short", msgs=_messages(("请记住以后一律用 pnpm，不要再用 npm", "好的")), archived=True, updated=400.0)
     note_capture_evidence(A, "s_short", "u1")
+    live.facts = [_candidate("用户要求统一使用 pnpm", kind="constraint", turn_id="u1")]
     _session("s_chat", msgs=_messages(("你好", "你好！")), archived=True, updated=401.0)
     note_capture_evidence(A, "s_chat", "u1")
     out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
@@ -341,6 +342,7 @@ def test_archive_trigger_full_policy(live, monkeypatch) -> None:
     out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
     assert [(o["session_id"], o["skipped"], o["proposals"]) for o in out] == [("s_fail", "model_unavailable", 0)]
     assert pushed == [] and "s_fail" not in json.loads(p1_auto._done_path(A).read_text(encoding="utf-8"))
+    live.facts = [_candidate("用户指定周三为部署窗口", kind="decision", turn_id="u3")]
     live.down = False
     out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
     assert out[0]["skipped"] == "" and [e for e, _ in pushed] == ["memory.changed"] and pushed[0][1]["action"] == "propose"
@@ -516,3 +518,45 @@ def test_explicit_only_disables_automation(live):
     p1_core.set_p1_config(A, {"idle_distill": True})
     assert not p1_auto._auto_allowed(policy)
     assert p1_auto.idle_state(A).get("auto_off") is True
+
+
+@pytest.mark.parametrize(('mode', 'expected'), [('off', 403), ('hindsight', 409)])
+def test_capture_ignores_mode_override(live, mode, expected):
+    _session('s_mode', msgs=_messages(TEXTS[0]), memory_mode=mode, updated=10.0)
+    response = _capture(TestClient(server_app()), session_id='s_mode', memory_mode='native')
+    assert response.status_code == expected
+    assert not live.calls
+
+
+def test_capture_model_failure_is_not_empty_success(live, events):
+    live.down = True
+    result = _capture(TestClient(server_app())).json()
+    assert result.get('skipped') == 'model_unavailable'
+    assert not events and not p1_core.list_changes(A)
+
+
+def test_capture_unknown_turn_and_fabricated_excerpt(live):
+    live.facts = [_candidate('用户偏好简短邮件', turn_id='missing'),
+                  {**_candidate('用户偏好中文答复'), 'excerpt': '虚构摘录'}]
+    result = _capture(TestClient(server_app())).json()
+    assert result['target'] == 'agent'
+    assert result['entry']['sources'][0]['excerpt'] == ''
+    assert len(agent_store(A).entries()) == 1
+
+
+def test_hindsight_timeout_is_degraded_status(live, monkeypatch):
+    def timeout(*args, **kwargs):
+        raise TimeoutError
+    monkeypatch.setattr(p1_core, '_run', timeout)
+    assert p1_core.fact_status(A)['hindsight']['state'] == 'unavailable'
+
+
+def test_idle_retains_too_few_samples(live, monkeypatch):
+    monkeypatch.setattr(p1_auto, 'idle_state', lambda *a, **kw: {'due': True, 'due_at': 20})
+    for i in range(3):
+        _seeded_sample('s_main', f'u{i}', '测试提问', '示例回答内容满足样本长度要求')
+    async def insufficient(*a, **kw):
+        return {'ok': True, 'skipped': 'too_few_samples'}
+    monkeypatch.setattr(p1_auto, '_propose', insufficient)
+    asyncio.run(p1_auto.maybe_idle_distill(A))
+    assert len(pool.read_pool(A)) == 3

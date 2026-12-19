@@ -190,8 +190,8 @@ export function RememberMessageActions({
       const feedback = feedbackFor({ result, mode: context.policy.mode });
       dispatch({ type: "succeeded", feedback });
       if (result.target === "agent" && result.entry?.id) onRemembered(turnKey);
-      else if (result.target === "review" && (result.proposals ?? []).length > 0) onPending(turnKey);
-      toast("success", feedback.key, feedback.count);
+      else if (result.target === "review" && (result.proposals ?? []).some((p) => p.status === "pending")) onPending(turnKey);
+      toast(feedback.key === "analyzeFailed" ? "warn" : "success", feedback.key, feedback.count);
     } catch (err) {
       const key = errorKeyOf(err);
       if (key === "hindsight_choose_target") {

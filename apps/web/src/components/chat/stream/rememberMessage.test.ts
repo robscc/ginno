@@ -141,6 +141,10 @@ describe("feedbackFor — toast 以 HTTP 结果为准", () => {
     expect(feedbackFor({ result: { ok: true, target: "review", proposals: [proposal("new"), proposal("conflict"), proposal("correction")], fallback: false, request_id: "r" }, mode: "auto-save" }))
       .toEqual({ key: "needConfirm", count: 2, settings: true });
   });
+  it("模型不可用时明确提示分析失败", () => {
+    expect(feedbackFor({ result: { ok: true, target: "review", proposals: [], skipped: "model_unavailable",
+      fallback: false, request_id: "r" }, mode: "review" }).key).toBe("analyzeFailed");
+  });
   it("只有 duplicate → nothingNew；空 → nothingExtracted", () => {
     expect(feedbackFor({ result: { ok: true, target: "review", proposals: [proposal("duplicate")], fallback: false, request_id: "r" }, mode: "review" }).key).toBe("nothingNew");
     expect(feedbackFor({ result: { ok: true, target: "review", proposals: [], fallback: false, request_id: "r" }, mode: "auto-save" })).toEqual({ key: "nothingExtracted", settings: false });

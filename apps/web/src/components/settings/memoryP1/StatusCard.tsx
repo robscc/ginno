@@ -18,6 +18,11 @@ export function StatusCard({ status, lang, now }: { status: FactStatus; lang: La
   const t = p1t(lang);
   const policy = status.policy;
   const blocker = policy.blocker;
+  const explicit = policy.capture_mode !== "off" && policy.policy.capture === "review";
+  const modeLabel = explicit ? (lang === "en" ? "Explicit requests only" : "仅显式记住") : captureModeLabel(policy.capture_mode, lang);
+  const reason = explicit
+    ? (lang === "en" ? "Automatic collection, idle and archive processing are off." : "仅在你明确要求时记住，不自动采集或在空闲、归档时提炼。")
+    : lang === "zh" ? policy.reason : (blocker ? blockerLabel(blocker, lang) : modeLabel);
   const reasons = reasonRows(status.reasons).filter((r) => r.count > 0);
   const idle = status.idle;
   const idleIn = minutesUntil(idle.due_at, now);
@@ -30,10 +35,10 @@ export function StatusCard({ status, lang, now }: { status: FactStatus; lang: La
         <span className={label}>{t.captureMode}</span>
         <span data-testid="mem-capture-mode" data-mode={policy.capture_mode}
           className={`rounded px-2 py-0.5 text-xs ${policy.capture_mode === "off" ? "text-danger" : policy.capture_mode === "review" ? "bg-card2 text-txt" : "bg-card2 text-txt"}`}>
-          {captureModeLabel(policy.capture_mode, lang)}
+          {modeLabel}
         </span>
       </div>
-      <p className={`${label} mt-1`} data-testid="mem-capture-reason">{policy.reason}</p>
+      <p className={`${label} mt-1`} data-testid="mem-capture-reason">{reason}</p>
       {blocker && (
         <p role="status" data-testid="mem-capture-blocker" data-blocker={blocker} className="mt-1 text-xs text-amber-700 night:text-amber-400">
           {`${t.captureBlocker}：${blockerLabel(blocker, lang)}`}
@@ -41,7 +46,7 @@ export function StatusCard({ status, lang, now }: { status: FactStatus; lang: La
         </p>
       )}
       <p className={`${label} mt-1`} data-testid="mem-p1-policy-line">
-        {`${t.policyLine}：${policy.policy.capture} → ${policy.policy.write_target} · ${t.poolLine}：${policy.auto_distill_pool ? "✓" : "✗"} (${policy.pool_threshold})`}
+        {`${t.policyLine}：${policy.policy.capture} → ${policy.policy.write_target} · ${t.poolLine}：${!explicit && policy.capture_mode !== "off" && policy.auto_distill_pool ? "✓" : "✗"} (${policy.pool_threshold})`}
       </p>
 
       {/* Hindsight 边界：auto_write 恒 false（契约钉住） */}

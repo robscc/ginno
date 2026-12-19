@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import re
@@ -156,7 +157,9 @@ class ChangeRecord:
 
 _RUNNING: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
-_MODEL_EXECUTOR: list = []  # 惰性创建的后台线程池（提炼模型调用用）
+_MODEL_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="p1-extract")
+_STATUS_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="p1-status")
+
 
 
 def _p1_dir(store: MemoryStore) -> Path:
@@ -1028,13 +1031,12 @@ async def _extract(
     raw = text_of_content(getattr(response, "content", ""))
     match = re.search(r"\{.*\}", raw, re.S)
     if not match:
-        return []
-    try:
-        data = json.loads(match.group(0))
-    except (json.JSONDecodeError, ValueError):
-        return []
+        raise ValueError("missing extraction result")
+    data = json.loads(match.group(0))
     facts = data.get("facts") if isinstance(data, dict) else None
-    return [f for f in (facts or []) if isinstance(f, dict)]
+    if not isinstance(facts, list) or (facts and not any(isinstance(f, dict) for f in facts)):
+        raise ValueError("invalid extraction result")
+    return [f for f in facts if isinstance(f, dict)]
 
 
 def _run_extraction(
@@ -1042,19 +1044,13 @@ def _run_extraction(
 ) -> list[dict] | None:
     """同步包装：在工作线程里跑独立事件循环（propose_facts 可能被 async 路由直接调用）。
     返回 None = 模型不可用。"""
-    import concurrent.futures
-
-    if not _MODEL_EXECUTOR:
-        _MODEL_EXECUTOR.append(
-            concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="p1-extract")
-        )
+    future = _MODEL_EXECUTOR.submit(
+        lambda: asyncio.run(asyncio.wait_for(_extract(kinds, turns, existing), timeout=115))
+    )
     try:
-        return (
-            _MODEL_EXECUTOR[0]
-            .submit(lambda: asyncio.run(_extract(kinds, turns, existing)))
-            .result(timeout=120)
-        )
+        return future.result(timeout=120)
     except Exception:  # noqa: BLE001 — 模型/网络任何失败都只表现为 model_unavailable
+        future.cancel()
         return None
 
 
@@ -1075,6 +1071,9 @@ def _sources_for(turn: dict, role: str, excerpt: str) -> list[dict[str, Any]]:
     message_id = turn.get("message_id") or (
         turn.get("user_message_id") if role == "user" else turn.get("assistant_message_id")
     )
+    original = str(turn.get(f"{role}_text") or (turn.get("content") if role == "user" else "") or "")
+    if excerpt not in original:
+        excerpt = ""
     ref = SourceRef(
         session_id=turn.get("session_id"),
         turn_id=turn.get("turn_id") or turn.get("id") or None,
@@ -1197,10 +1196,13 @@ def propose_facts(
                     confidence = float(cand.get("confidence"))
                 except (TypeError, ValueError):
                     continue
-                if kind not in want or confidence < C.EXTRACT_MIN_CONFIDENCE or not text:
+                if kind not in want or not C.EXTRACT_MIN_CONFIDENCE <= confidence <= 1 or not text:
                     continue
                 why = _reject_reason(text, turns)
                 if why:
+                    continue
+                turn = _turn_of(cand, turns)
+                if turn is None or cand.get("role", "user") not in ("user", "assistant"):
                     continue
                 # 同一批内重复：合并来源，不重复建提案
                 k = _dedupe_key(text)
@@ -1210,7 +1212,7 @@ def propose_facts(
                         [
                             *prev.sources,
                             *_sources_for(
-                                _turn_of(cand, turns),
+                                turn,
                                 str(cand.get("role") or "user"),
                                 str(cand.get("excerpt") or "")[:280],
                             ),
@@ -1218,7 +1220,6 @@ def propose_facts(
                     )
                     prev.sources = merge
                     continue
-                turn = _turn_of(cand, turns)
                 pkind, related = _classify(
                     text,
                     store,
@@ -1289,12 +1290,17 @@ def propose_facts(
             _RUNNING.discard(agent_id)
 
 
-def _turn_of(cand: dict, turns: list[dict]) -> dict:
+def _turn_of(cand: dict, turns: list[dict]) -> dict | None:
     tid = str(cand.get("turn_id") or "")
-    for t in turns:
-        if tid and str(t.get("turn_id") or t.get("id") or "") == tid:
-            return t
-    return turns[0] if turns else {}
+    if not tid:
+        return None
+    matches = [t for t in turns if str(t.get("turn_id") or t.get("id") or "") == tid]
+    if len(matches) > 1:
+        # Different sessions can share a turn id. Only a unique exact quote can disambiguate it.
+        quote = str(cand.get("excerpt") or "")
+        key = "assistant_text" if cand.get("role") == "assistant" else "user_text"
+        matches = [t for t in matches if quote and quote in str(t.get(key) or "")]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _finish(
@@ -1346,7 +1352,6 @@ def _hindsight_project(session_id: str) -> str | None:
 
 def _hindsight_read(bank: str | None, project: str | None) -> list[str] | None:
     """在工作线程里跑独立事件循环调 Hindsight recall；None = 不可用。"""
-    import concurrent.futures
 
     from . import hindsight
 
@@ -1368,25 +1373,28 @@ def _hindsight_read(bank: str | None, project: str | None) -> list[str] | None:
                 out.append(text[:700])
         return out
 
-    if not _MODEL_EXECUTOR:
-        _MODEL_EXECUTOR.append(
-            concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="p1-extract")
-        )
+    future = _MODEL_EXECUTOR.submit(lambda: asyncio.run(asyncio.wait_for(_read(), timeout=95)))
     try:
-        return _MODEL_EXECUTOR[0].submit(lambda: asyncio.run(_read())).result(timeout=100)
-    except Exception:  # noqa: BLE001
+        return future.result(timeout=100)
+    except Exception:
+        future.cancel()
         return None
 
 
 def _run(fn, timeout: float):
-    """在工作线程里执行无参函数并等待结果（供 async 外部函数复用）。"""
-    import concurrent.futures
+    future = _STATUS_EXECUTOR.submit(fn)
+    try:
+        return future.result(timeout=timeout)
+    except TimeoutError:
+        future.cancel()
+        raise
 
-    if not _MODEL_EXECUTOR:
-        _MODEL_EXECUTOR.append(
-            concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="p1-extract")
-        )
-    return _MODEL_EXECUTOR[0].submit(fn).result(timeout=timeout)
+
+def _read_status(project: str | None) -> dict:
+    try:
+        return _run(lambda: asyncio.run(asyncio.wait_for(hindsight_status(project), timeout=3)), 4)
+    except TimeoutError:
+        return {"state": "unavailable"}
 
 
 async def hindsight_status(project: str | None) -> dict:
@@ -1410,7 +1418,7 @@ def import_hindsight(
         return {"ok": False, "code": "confirm_required"}
     store = agent_store(agent_id)
     project = _hindsight_project(session_id)
-    status = _run(lambda: asyncio.run(hindsight_status(project)), 10)
+    status = _read_status(project)
     if status.get("state") != "connected":
         return {"ok": False, "code": "hindsight_unavailable"}
     target_bank = str(status.get("bank") or bank or "")
@@ -1588,7 +1596,7 @@ def fact_status(agent_id: str, *, session_id: str | None = None) -> dict:
             last_at, last_trigger = float(r.get("at") or 0), str(r.get("trigger") or "")
             break
     project = _hindsight_project(session_id) if session_id else None
-    hind = _run(lambda: asyncio.run(hindsight_status(project)), 10)
+    hind = _read_status(project)
     reason_list = [
         {"reason": r, "count": reasons[r]} for r in C.INEFFECTIVE_REASONS if r in reasons
     ]
