@@ -176,10 +176,26 @@ fn last_data() -> Option<UsageOverview> {
 }
 
 unsafe fn current_skin() -> Skin {
-    if let Some(s) = *SKIN.lock().unwrap_or_else(|p| p.into_inner()) {
-        return s;
+    // 优先级：验收强制 > 前端上报 > 系统外观。
+    forced_skin()
+        .or_else(|| *SKIN.lock().unwrap_or_else(|p| p.into_inner()))
+        .unwrap_or_else(|| palette::system_skin(system_is_light()))
+}
+
+/// 验收用强制皮肤：`GINNO_TRAY_PANEL_SKIN=dark|light|pixel`。真机验收矩阵要
+/// 逐套皮肤截图，而主题偏好存在 webview 的 localStorage 里，自动化改它很绕；
+/// 用环境变量启动即可。仅影响本面板；非法值忽略。
+fn forced_skin() -> Option<Skin> {
+    parse_forced_skin(&std::env::var("GINNO_TRAY_PANEL_SKIN").ok()?)
+}
+
+fn parse_forced_skin(v: &str) -> Option<Skin> {
+    match v.trim() {
+        "dark" => Some(Skin::Dark),
+        "light" => Some(Skin::Light),
+        "pixel" => Some(Skin::Pixel),
+        _ => None,
     }
-    palette::system_skin(system_is_light())
 }
 
 /// `NSApp.effectiveAppearance` 是否为浅色。Accessory 应用可能拿到
@@ -957,6 +973,15 @@ mod tests {
             content_height(Palette::of(Skin::Pixel)),
             blurred + SHADOW_OFFSET
         );
+    }
+
+    #[test]
+    fn l1_28_forced_skin_env_parsing() {
+        assert_eq!(parse_forced_skin("dark"), Some(Skin::Dark));
+        assert_eq!(parse_forced_skin(" light "), Some(Skin::Light));
+        assert_eq!(parse_forced_skin("pixel"), Some(Skin::Pixel));
+        assert_eq!(parse_forced_skin(""), None);
+        assert_eq!(parse_forced_skin("pixel-desktop"), None); // 只认皮肤名，不认偏好名
     }
 
     #[test]

@@ -57,6 +57,9 @@ HTTP 在后台线程，回主线程才碰 NSView；`Retained` 不跨线程。
 
 未上报主题前按 `NSApp.effectiveAppearance`（名字含 `Dark` 判暗）取暗 / 亮，不会回退到像素。
 
+验收用强制皮肤：以 `GINNO_TRAY_PANEL_SKIN=dark|light|pixel` 启动可强制面板皮肤
+（优先级最高，仅影响本面板），用于真机矩阵逐套截图。
+
 ## 5. 前端接口
 
 `invoke("tray_panel_shell_set_theme", { preference, systemIsLight })`，由
