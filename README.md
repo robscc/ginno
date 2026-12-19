@@ -108,6 +108,7 @@ Requires: Node ≥ 20 · pnpm ≥ 9 · Python ≥ 3.11 (via `uv`) · Rust (Tauri
 | | |
 |---|---|
 | [User guide](docs/user-guide.md) | full walkthrough of every feature |
+| [UI design guide](docs/design/ui-style.md) | desktop layout, typography, controls and accessibility (Chinese) |
 | [FAQ](docs/faq.md) · [Troubleshooting](docs/troubleshooting.md) | common questions · known failure modes & fixes |
 | [Upgrade guide](docs/upgrade-guide.md) | moving between versions — your `~/.ginno` data survives |
 | [How it compares](docs/comparison.md) | vs Claude Code / Cline / Open WebUI / LangGraph Studio |

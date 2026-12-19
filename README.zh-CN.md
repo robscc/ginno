@@ -104,6 +104,7 @@ pnpm dev                           # 一键起 web + runtime + 桌面壳
 | | |
 |---|---|
 | [产品使用说明](docs/user-guide.md) | 全功能走查 |
+| [界面设计规范](docs/design/ui-style.md) | 桌面布局、排版、控件与无障碍验收 |
 | [常见问题](docs/faq.md) · [故障排查](docs/troubleshooting.md) | 高频问答 · 已知故障与修复 |
 | [升级指南](docs/upgrade-guide.md) | 版本间升级——`~/.ginno` 数据不受影响 |
 | [同类产品对比](docs/comparison.md) | vs Claude Code / Cline / Open WebUI / LangGraph Studio |
