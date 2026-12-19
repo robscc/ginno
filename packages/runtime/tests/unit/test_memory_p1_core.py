@@ -968,3 +968,15 @@ def test_malformed_extraction_is_not_empty_success(isolated_home, monkeypatch):
     monkeypatch.setattr("ginno_runtime.memory.summarize.build_model", lambda *a, **k: fake)
     result = core.propose_facts(AGENT, trigger="chat", turns=[_turn("u1", "以后请用中文")], idempotency_key="malformed")
     assert result["skipped"] == "model_unavailable"
+
+
+def test_idle_after_archive_does_not_duplicate_pending_fact(isolated_home, monkeypatch):
+    fact = _cand("用户要求使用 pnpm 安装依赖")
+    first = _propose(monkeypatch, [fact], trigger="archive", key="archive")
+    turns = [_turn(f"t{i}", "合成回合") for i in range(1, 4)]
+    second = _propose(monkeypatch, [fact], turns, trigger="idle", key="idle")
+    assert second["proposals"] == []
+    pending = core.list_proposals(AGENT, status="pending")
+    assert [p.id for p in pending] == [first["proposals"][0]["id"]]
+    assert len(pending[0].sources) == 1
+    assert len(core.list_changes(AGENT)) == 1

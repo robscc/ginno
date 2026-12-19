@@ -1189,6 +1189,13 @@ def propose_facts(
             base_revision = store.revision
             created: list[Proposal] = []
             seen: dict[str, int] = {}
+            # The same fact may be proposed by both archive and idle jobs.
+            pending = {}
+            if trigger in (C.TRIGGER_IDLE, C.TRIGGER_ARCHIVE):
+                for item in proposals.values():
+                    if item.get("status") == C.PROPOSAL_PENDING:
+                        pending[(_dedupe_key(item["text"]), item["kind"],
+                                 tuple(item.get("related_entry_ids") or []))] = item
             for cand in raw:
                 kind = str(cand.get("kind") or "")
                 text = _clean_candidate_text(str(cand.get("text") or ""))
@@ -1219,6 +1226,7 @@ def propose_facts(
                         ]
                     )
                     prev.sources = merge
+                    proposals[prev.id] = prev.to_dict()
                     continue
                 pkind, related = _classify(
                     text,
@@ -1230,6 +1238,14 @@ def propose_facts(
                 )
                 if pkind == C.PROPOSAL_CORRECTION and kind != C.FACT_KIND_CORRECTION:
                     kind = C.FACT_KIND_CORRECTION
+                sources = _sources_for(
+                    turn, str(cand.get("role") or "user"), str(cand.get("excerpt") or "")[:280]
+                )
+                previous = pending.get((k, pkind, tuple(related)))
+                if previous is not None:
+                    refs = previous.get("sources") or []
+                    previous["sources"] = _trim_sources(refs + [ref for ref in sources if ref not in refs])
+                    continue
                 prop = Proposal(
                     id=_new_id("prop"),
                     agent_id=agent_id,
@@ -1241,9 +1257,7 @@ def propose_facts(
                     else C.PROPOSAL_PENDING,
                     trigger=trigger,
                     confidence=round(confidence, 3),
-                    sources=_sources_for(
-                        turn, str(cand.get("role") or "user"), str(cand.get("excerpt") or "")[:280]
-                    ),
+                    sources=sources,
                     related_entry_ids=related,
                     base_revision=base_revision,
                     run_id=run_id,

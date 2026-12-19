@@ -806,6 +806,7 @@ def test_auto_idle_and_archive_distill(acc: Env):
     samples = [json.loads(ln) for txt in pool_files.values() for ln in txt.splitlines() if ln.strip()]
     sample_user_texts = {x["user_message_id"]: x.get("user_text") for x in samples}
     props = acc.api("GET", f"{P1}/proposals")["proposals"]
+    assert len(props) == len({p["text"] for p in props}) == 4
     assert {p["trigger"] for p in props} == {"idle", "archive"} and all(p["status"] == "pending" for p in props), props
     assert all(s["message_id"] in acc.gw.facts for p in props for s in p["sources"] if p["trigger"] == "idle"), props
     assert acc.entries() == {}, "自动路径永不直写（auto-save 模式下也只产提案）"
