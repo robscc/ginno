@@ -95,7 +95,7 @@ export function RunConfirmation({ workflow, initialOverride, onClose, onRefresh,
       className="m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto rounded-xl border border-line2 bg-card p-0 text-txt shadow-2xl backdrop:bg-black/50">
       <div className="space-y-4 p-4 sm:p-5">
         <header>
-          <h2 id={titleId} ref={heading} tabIndex={-1} className="text-base font-semibold">{t("title")}</h2>
+          <h2 id={titleId} ref={heading} tabIndex={-1} className="text-[1rem] font-semibold text-txt">{t("title")}</h2>
           <p className="mt-1 break-words text-xs text-muted">{t("version", { name: workflow.name, version })}</p>
         </header>
         <fieldset disabled={busy || error === "stale" || error === "startFailed"} className="min-w-0">

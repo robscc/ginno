@@ -147,7 +147,7 @@ export function ImageSaveDialog({ source, trigger, onClose }: {
       onKeyDown={e => { if (["Escape", "ArrowLeft", "ArrowRight"].includes(e.key)) e.stopPropagation(); }}
       className="m-auto w-[492px] max-w-[calc(100%_-_24px)] max-h-[calc(100dvh_-_24px)] overflow-auto rounded-xl border border-line2 bg-card p-0 text-txt shadow-2xl backdrop:bg-black/60"
     >
-      <h2 id={titleId} className="border-b border-line px-5 py-3.5 text-base font-semibold">{conflict ? t("conflictTitle") : t("title")}</h2>
+      <h2 id={titleId} className="border-b border-line px-5 py-3.5 text-[1rem] font-semibold text-txt">{conflict ? t("conflictTitle") : t("title")}</h2>
       {conflict && folder && image ? (
         <>
           <p id={descId} className="break-all px-5 py-4 text-sm text-muted">{t("conflict", { name: `${conflict}.${image.extension}` })}</p>
