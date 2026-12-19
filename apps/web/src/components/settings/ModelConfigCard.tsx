@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronUp, AudioLines, Layers, Plug, Sparkles, Star, Trash2 } from "lucide-react";
 import type { ModelConfig, ModelProtocol } from "@/lib/types";
@@ -12,6 +12,8 @@ import { hostOf, PROTOCOL_LABEL, protocolBadge, relTimeParts } from "./modelConf
 // 动画，与 agent 卡逐字同一手感。所有写操作仍走父组件回调（PUT 是全量替换，
 // 列表归父级所有）。头行右侧按钮区整体 stopPropagation：点按钮不触发展开。
 // 铅笔按钮已移除——点击卡片即编辑（agents 语义）。
+// 键盘入口（ui-style「模型名用独立按钮打开编辑」）：模型名是真正的 <button>，
+// Enter/Space 打开；右侧开关/按钮区 stopPropagation 不触发展开；展开态 Esc 收起。
 
 // 协议 → 图标：色取协议徽标色（protocolBadge），与 agent 卡的 hex+"22" chip 同手法。
 const PROTOCOL_ICON: Record<ModelProtocol, typeof Plug> = {
@@ -104,6 +106,19 @@ export function ModelConfigCard({
   const models = cfg.models ?? [];
   const chips = models.slice(0, 4); // 收起卡更矮，预览前 4 个 + "+N"（原 6）
   const Icon = isAsr ? AudioLines : (PROTOCOL_ICON[cfg.protocol] ?? Plug);
+  const nameBtn = useRef<HTMLButtonElement>(null);
+  // 展开态 Esc 收起并把焦点还给模型名按钮。
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      onClose();
+      nameBtn.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   return (
     <div
@@ -120,9 +135,22 @@ export function ModelConfigCard({
         >
           <Icon className="h-3.5 w-3.5" />
         </span>
-        <span className="truncate font-medium text-txt" title={cfg.name}>
+        <button
+          ref={nameBtn}
+          type="button"
+          data-model-edit={cfg.id}
+          aria-expanded={open}
+          aria-label={open ? t("collapseCard") : t("expandAria", { name: cfg.name || cfg.id })}
+          title={cfg.name}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (open) onClose();
+            else onOpen();
+          }}
+          className="min-h-[var(--ui-action-h)] truncate rounded-md px-1 text-left font-medium text-txt outline-none hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
+        >
           {cfg.name || cfg.id}
-        </span>
+        </button>
         {isAsr && (
           <span
             className="rounded-full border px-1.5 py-px text-[10px]"
@@ -151,7 +179,8 @@ export function ModelConfigCard({
           {open && (
             <button
               onClick={onClose}
-              className="text-xs text-faint hover:text-violet"
+              aria-label={t("collapseCard")}
+              className="flex min-h-[var(--ui-action-h)] min-w-[var(--ui-action-h)] items-center justify-center rounded-md text-xs text-faint hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
               title={t("collapseCard")}
             >
               <ChevronUp className="h-3.5 w-3.5" />

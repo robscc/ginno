@@ -59,7 +59,7 @@ function Shell({
 }
 
 const Check = ({ label, k, v, set }: { label: string; k: string; v: boolean; set: (v: boolean) => void }) => (
-  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-txt">
+  <label className="flex min-h-[var(--ui-control-h)] cursor-pointer items-center gap-2 text-[var(--ui-font)] text-txt">
     <input type="checkbox" className="h-4 w-4" checked={v} onChange={(e) => set(e.target.checked)} data-clone-opt={k} />
     {label}
   </label>
@@ -204,7 +204,7 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
             data-new-agent-mode={m}
             type="button"
             onClick={() => setMode(m)}
-            className={`min-h-11 rounded-lg border px-3 text-sm ${mode === m ? "border-violet/50 bg-violet/10 text-violet" : "border-line text-muted"}`}
+            className={`min-h-[var(--ui-control-h)] rounded-lg border px-3 text-sm ${mode === m ? "border-violet/50 bg-violet/10 text-violet" : "border-line text-muted"}`}
           >
             {t(m)}
           </button>
@@ -213,7 +213,7 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
       {mode === "template" && (
         <label className="mt-3 block text-xs text-muted">
           {t("template")}
-          <select className="field mt-1 min-h-11" value={template} onChange={(e) => pickTemplate(e.target.value)}>
+          <select className="field mt-1 min-h-[var(--ui-control-h)]" value={template} onChange={(e) => pickTemplate(e.target.value)}>
             {AGENT_TEMPLATE_KEYS.map((k) => (
               <option key={k} value={k}>{t(`templates.${k}`)}</option>
             ))}
@@ -239,7 +239,7 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
               onClick={() => void generate()}
               disabled={genBusy || !job.trim()}
               data-agent-generate
-              className="min-h-11 rounded-lg border border-violet/50 px-3 text-sm text-violet disabled:opacity-50"
+              className="min-h-[var(--ui-control-h)] rounded-lg border border-violet/50 px-3 text-sm text-violet disabled:opacity-50"
             >
               {genBusy ? t("generating") : t("generate")}
             </button>
@@ -256,7 +256,7 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
               <p className="mb-1 text-[11px] text-faint">{t("permissionsNote")}</p>
               {draft.suggested_tools.length === 0 && <p className="text-[11px] text-faint">{t("noSuggestions")}</p>}
               {draft.suggested_tools.map((s) => (
-                <label key={s.tool} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-txt">
+                <label key={s.tool} className="flex min-h-[var(--ui-control-h)] cursor-pointer items-center gap-2 text-[var(--ui-font)] text-txt">
                   <input
                     type="checkbox"
                     className="h-4 w-4"
@@ -276,11 +276,11 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
       <div className="mt-3 grid grid-cols-2 gap-2">
         <label className="block text-xs text-muted">
           {t("nameLabel")}
-          <input autoFocus={mode !== "describe"} className="field mt-1 min-h-11" value={name} data-agent-name onChange={(e) => setName(e.target.value)} />
+          <input autoFocus={mode !== "describe"} className="field mt-1 min-h-[var(--ui-control-h)]" value={name} data-agent-name onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="block text-xs text-muted">
           {t("idLabel")}
-          <input className="field mt-1 min-h-11" value={id} onChange={(e) => setId(e.target.value.toLowerCase())} aria-invalid={!!idErr} aria-describedby={`${uid}-id`} />
+          <input className="field mt-1 min-h-[var(--ui-control-h)]" value={id} onChange={(e) => setId(e.target.value.toLowerCase())} aria-invalid={!!idErr} aria-describedby={`${uid}-id`} />
         </label>
       </div>
       <p id={`${uid}-id`} className={`mt-1 text-[11px] ${idErr ? "text-red" : "text-faint"}`}>
@@ -288,7 +288,7 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
       </p>
       <label className="mt-2 block text-xs text-muted">
         {t("duties")}
-        <input className="field mt-1 min-h-11" value={duties} onChange={(e) => setDuties(e.target.value)} />
+        <input className="field mt-1 min-h-[var(--ui-control-h)]" value={duties} onChange={(e) => setDuties(e.target.value)} />
       </label>
       {mode !== "blank" && (
         <label className="mt-2 block text-xs text-muted">
@@ -299,10 +299,10 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
       {extraFields}
       {msg && <p className="mt-2 text-xs text-red" role="alert">{msg.text}</p>}
       <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <button type="button" onClick={onClose} data-new-agent-cancel className="min-h-11 rounded-lg border border-line px-4 text-sm text-txt">
+        <button type="button" onClick={onClose} data-new-agent-cancel className="min-h-[var(--ui-control-h)] rounded-lg border border-line px-4 text-[var(--ui-font)] text-txt">
           {cancelLabel}
         </button>
-        <button type="button" onClick={() => void submit()} disabled={busy || !!idErr || !name.trim()} data-new-agent-submit className="min-h-11 rounded-lg bg-violet px-4 text-sm font-medium text-white disabled:opacity-50">
+        <button type="button" onClick={() => void submit()} disabled={busy || !!idErr || !name.trim()} data-new-agent-submit className="min-h-[var(--ui-control-h)] rounded-lg bg-violet px-4 text-[var(--ui-font)] font-medium text-white disabled:opacity-50">
           {busy ? submittingLabel : submitLabel}
         </button>
       </div>
@@ -354,11 +354,11 @@ export function CloneAgentDialog({
       <div className="mt-3 grid grid-cols-2 gap-2">
         <label className="block text-xs text-muted">
           {t("nameLabel")}
-          <input autoFocus className="field mt-1 min-h-11" value={name} onChange={(e) => setName(e.target.value)} />
+          <input autoFocus className="field mt-1 min-h-[var(--ui-control-h)]" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="block text-xs text-muted">
           {t("idLabel")}
-          <input className="field mt-1 min-h-11" value={id} onChange={(e) => setId(e.target.value.toLowerCase())} />
+          <input className="field mt-1 min-h-[var(--ui-control-h)]" value={id} onChange={(e) => setId(e.target.value.toLowerCase())} />
         </label>
       </div>
       <div className="mt-3 flex flex-col gap-1">
@@ -370,10 +370,10 @@ export function CloneAgentDialog({
       <p className="mt-2 text-[11px] leading-relaxed text-faint">{t("privacy")}</p>
       {msg && <p className="mt-2 text-xs text-red" role="alert">{msg.text}</p>}
       <div className="mt-4 flex justify-end gap-2">
-        <button type="button" onClick={onClose} className="min-h-11 rounded-lg border border-line px-4 text-sm text-txt">
+        <button type="button" onClick={onClose} className="min-h-[var(--ui-control-h)] rounded-lg border border-line px-4 text-[var(--ui-font)] text-txt">
           {useTranslations("ui")("common.cancel")}
         </button>
-        <button type="button" onClick={() => void submit()} disabled={busy || !!idErr} className="min-h-11 rounded-lg bg-violet px-4 text-sm font-medium text-white disabled:opacity-50">
+        <button type="button" onClick={() => void submit()} disabled={busy || !!idErr} className="min-h-[var(--ui-control-h)] rounded-lg bg-violet px-4 text-[var(--ui-font)] font-medium text-white disabled:opacity-50">
           {busy ? t("confirm") + "…" : t("confirm")}
         </button>
       </div>
@@ -461,9 +461,9 @@ export function ArchiveAgentDialog({
             <dt className="text-faint">{t("workflows")}</dt><dd>{impact.workflows.map((x) => x.name).join("、") || "—"}</dd>
           </dl>
           {needDefault && (
-            <label className="flex min-h-11 flex-col gap-1 text-xs text-muted">
+            <label className="flex min-h-[var(--ui-control-h)] flex-col gap-1 text-xs text-muted">
               {t("defaultReplace")}
-              <select className="field min-h-11" value={newDefault} onChange={(e) => setNewDefault(e.target.value)} disabled={!others.length} data-archive-replacement>
+              <select className="field min-h-[var(--ui-control-h)]" value={newDefault} onChange={(e) => setNewDefault(e.target.value)} disabled={!others.length} data-archive-replacement>
                 {/* 显式占位：不预选任何人，选项显示与「确认禁用」一致 */}
                 <option value="">{t("pickReplacement")}</option>
                 {others.map((o) => (
@@ -474,13 +474,13 @@ export function ArchiveAgentDialog({
           )}
           <p className="text-[11px] text-faint">{t("note")}</p>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="min-h-11 rounded-lg border border-line px-4 text-sm text-txt">{t("cancel")}</button>
+            <button type="button" onClick={onClose} className="min-h-[var(--ui-control-h)] rounded-lg border border-line px-4 text-[var(--ui-font)] text-txt">{t("cancel")}</button>
             <button
               type="button"
               disabled={blocked || busy || (needDefault && !newDefault)}
               onClick={() => void submit()}
               title={blocked ? t("blockedTitle") : undefined}
-              className="min-h-11 rounded-lg bg-red px-4 text-sm font-medium text-white disabled:opacity-50"
+              className="min-h-[var(--ui-control-h)] rounded-lg bg-red px-4 text-[var(--ui-font)] font-medium text-white disabled:opacity-50"
             >
               {t("confirm")}
             </button>
@@ -532,10 +532,10 @@ export function RevisionConflictDialog({
       </table>
       <p className="mt-2 text-[11px] text-faint">{tc("unsavedBody", { name: agent.name })}</p>
       <div className="mt-4 flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className="min-h-11 rounded-lg border border-line px-4 text-sm text-txt">
+        <button type="button" onClick={onCancel} className="min-h-[var(--ui-control-h)] rounded-lg border border-line px-4 text-[var(--ui-font)] text-txt">
           {tc("cancel")}
         </button>
-        <button type="button" autoFocus onClick={onReload} className="min-h-11 rounded-lg bg-violet px-4 text-sm font-medium text-white">
+        <button type="button" autoFocus onClick={onReload} className="min-h-[var(--ui-control-h)] rounded-lg bg-violet px-4 text-[var(--ui-font)] font-medium text-white">
           {t("reload")}
         </button>
       </div>

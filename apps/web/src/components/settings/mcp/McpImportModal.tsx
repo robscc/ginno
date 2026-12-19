@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { X } from "lucide-react";
 import {
@@ -27,6 +27,15 @@ export function McpImportModal({
   onToast: (msg: string, tone?: "ok" | "err" | "warn") => void;
 }) {
   useEscClose(onClose);
+  // 焦点管理：挂载时记住触发控件、焦点进弹窗；卸载时若触发控件仍在文档里则归还。
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus();
+    return () => {
+      if (prev && prev.isConnected) prev.focus();
+    };
+  }, []);
   const t = useTranslations("settings.mcp");
   const [text, setText] = useState("");
   const [parsed, setParsed] = useState<ParsedServer[] | null>(null);
@@ -56,7 +65,7 @@ export function McpImportModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-5">
-      <div className="max-h-[88vh] w-[min(640px,94vw)] overflow-auto rounded-xl border border-line2 bg-panel shadow-2xl">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={t("impTitle")} tabIndex={-1} className="max-h-[88vh] w-[min(640px,94vw)] overflow-auto rounded-xl border border-line2 bg-panel shadow-2xl outline-none">
         <div className="flex items-center border-b border-line px-5 py-3.5">
           <h3 className="text-[15px] font-semibold text-txt">{t("impTitle")}</h3>
           <button
