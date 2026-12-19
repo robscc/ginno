@@ -51,7 +51,7 @@ export function DelegatedGuideDialog({ ownerTitle, selection, mandates, client, 
     className="w-[min(92vw,30rem)] rounded-xl border border-line bg-panel p-4 text-txt shadow-xl backdrop:bg-black/40">
     <form className="grid gap-3" onSubmit={(event) => void apply(event)}>
       <div className="grid gap-1">
-        <h2 id="delegated-guide-title" className="text-base font-semibold">{t("useInDelegation")}</h2>
+        <h2 id="delegated-guide-title" className="text-[1rem] font-semibold text-txt">{t("useInDelegation")}</h2>
         <p className="break-words text-xs text-muted">{t("ownerLabel", { title: ownerTitle })}</p>
       </div>
       <label className="grid gap-1 text-xs text-muted">{t("chooseMandate")}

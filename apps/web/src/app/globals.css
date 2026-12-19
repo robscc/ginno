@@ -48,6 +48,22 @@
   --tab-mod: #d19a66;
   --diff-accent: #4a9eff;
   --diff-accent-rgb: 74 158 255;
+  /* ---- 桌面紧凑尺寸令牌（ui-style.md「尺寸与排版」，2026-12-19 设计 1/5）----
+     只提供变量和 opt-in 类，不做全局按钮覆盖：各模块迁移时按需取用。
+     * --ui-control-h：主按钮 / 单行表单基准高（32px）
+     * --ui-action-h：常规按钮、图标按钮（28px；点击区域下限）
+     * --ui-panel-pad：面板标题与列表共用边距（12px）
+     * --ui-font：导航与控件文字 13px，行高 20px；跟随三档根字号缩放
+     * --ui-touch-target：触屏常用动作最小目标（44px），当前仅 coarse 指针下
+       抬高 .ui-action 的命中高度——鼠标环境不放大。
+     字号与密度独立：这里不动 body 字号，也不改 .field / .nav-item。 */
+  --ui-control-h: 32px;
+  --ui-action-h: 28px;
+  --ui-panel-pad: 12px;
+  --ui-font: 0.8125rem;
+  --ui-touch-target: 44px;
+  /* 键盘焦点环：品牌紫 2px 实线，外隔一圈 --base 底色；亮暗主题对 --base/--card 都 ≥3:1 */
+  --ui-focus-ring: 0 0 0 2px rgb(var(--base)), 0 0 0 4px rgb(var(--accent));
 }
 
 html.light {
@@ -139,6 +155,56 @@ body {
   }
   .pill {
     @apply inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium;
+  }
+}
+
+/* 焦点规则（基础层，零特异性）：凡是组件自己没有声明焦点样式的可交互元素，
+   键盘聚焦时统一用品牌紫描边（tabindex="-1" 的程序化聚焦容器如弹窗标题除外）。放在 @layer base 且用 :where()，组件里已有的
+   `outline-none` / `focus:ring-*` 工具类、.field 的 focus 边框、以及
+   focus-within 包裹环（输入框本体 outline-none）都保持原样，不会出现双环。 */
+@layer base {
+  :where(button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"], [role="checkbox"], a[href], summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid rgb(var(--accent));
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* 单行主按钮 / 表单控件：高 --ui-control-h，控件文字用 --ui-font，颜色钉 --txt。 */
+  .ui-control {
+    @apply inline-flex items-center gap-1.5 rounded-md font-medium text-txt transition-colors;
+    min-height: var(--ui-control-h);
+    padding-inline: var(--ui-panel-pad);
+    font-size: var(--ui-font);
+    line-height: 1.25rem;
+  }
+  /* 常规 / 图标按钮：高 --ui-action-h（鼠标），触屏不低于 --ui-touch-target。 */
+  .ui-action {
+    @apply ui-control;
+    min-height: var(--ui-action-h);
+    padding-inline: 0.625rem;
+  }
+  /* 图标按钮：正方形命中区域（≥28px），可读名称由 aria-label 提供 */
+  .ui-action-icon {
+    @apply ui-action;
+    justify-content: center;
+    min-width: var(--ui-action-h);
+    padding-inline: 0.375rem;
+  }
+  /* 面板标题 / 列表共用边距 */
+  .ui-panel-pad {
+    padding-inline: var(--ui-panel-pad);
+  }
+  @media (pointer: coarse) {
+    .ui-action {
+      min-height: var(--ui-touch-target);
+      min-width: var(--ui-touch-target);
+    }
+  }
+  /* opt-in：给自带样式的元素套统一焦点环（清掉浏览器默认 outline 后再画） */
+  .ui-focus-ring:focus-visible {
+    outline: none;
+    box-shadow: var(--ui-focus-ring);
   }
 }
 

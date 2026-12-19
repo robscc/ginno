@@ -47,6 +47,28 @@ const config: Config = {
         xl: "0.9rem",
         "2xl": "1.1rem",
       },
+      // 桌面紧凑尺寸令牌（globals.css :root 定义，见 ui-style.md「尺寸与排版」）。
+      // 以工具类形态暴露：`h-ui-control` / `min-h-ui-action` / `p-ui-panel` /
+      // `text-ui-font`。语义明确——`text-ui-font` 只出字号不出颜色（对比 `text-base`
+      // 会附带 color:var(--base)）。不改默认 fontSize / spacing，不缩小正文字号。
+      fontSize: {
+        "ui-font": ["var(--ui-font)", { lineHeight: "1.25rem" }],
+      },
+      spacing: {
+        "ui-control": "var(--ui-control-h)",
+        "ui-action": "var(--ui-action-h)",
+        "ui-panel": "var(--ui-panel-pad)",
+        "ui-touch": "var(--ui-touch-target)",
+      },
+      minHeight: {
+        "ui-control": "var(--ui-control-h)",
+        "ui-action": "var(--ui-action-h)",
+        "ui-touch": "var(--ui-touch-target)",
+      },
+      minWidth: {
+        "ui-action": "var(--ui-action-h)",
+        "ui-touch": "var(--ui-touch-target)",
+      },
     },
   },
   plugins: [
