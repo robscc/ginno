@@ -524,3 +524,72 @@ def test_schedule_keeps_extended_effort_for_runtime_validation(client):
     url = f"/api/schedule/tasks/{task['id']}"
     assert client.patch(url, json={"name": "改名"}).json()["thinking_effort"] == "ultra"
     assert client.patch(url, json={"thinking_effort": "MAX"}).json()["thinking_effort"] == "max"
+
+
+# ---- DELETE /api/schedule/runs/{id}（删记录 + 连带影子会话）-------------------
+def _rec(rid: str, st: str, **extra) -> None:
+    now = time.time()
+    store.record_run({
+        "run_id": rid, "task_id": "st-1", "task_name": "T", "target_type": "prompt",
+        "trigger": "schedule", "status": st,
+        "scheduled_at": now, "started_at": now, "finished_at": now, **extra,
+    })
+
+
+def test_delete_run_endpoint_404_409_and_removes_row(client):
+    assert client.delete("/api/schedule/runs/sr-nope").status_code == 404
+    _rec("sr-run", "running")
+    _rec("sr-catch", "caught_up")
+    _rec("sr-ok", "ok")
+    for rid in ("sr-run", "sr-catch"):
+        r = client.delete(f"/api/schedule/runs/{rid}")
+        assert r.status_code == 409 and r.json()["detail"] == "run is still running"
+        assert store.get_run(rid) is not None  # 409 不动数据
+    r = client.delete("/api/schedule/runs/sr-ok")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and body["session_deleted"] is False
+    assert isinstance(body["unseen"], dict)
+    ids = [x["run_id"] for x in client.get("/api/schedule/runs").json()["rows"]]
+    assert "sr-ok" not in ids and {"sr-run", "sr-catch"} <= set(ids)
+
+
+def test_delete_run_endpoint_deletes_shadow_session_with_force(client, monkeypatch):
+    from ginno_runtime.api.sessions import delegations
+
+    calls: list[tuple] = []
+    seen_events: list[dict] = []
+
+    async def fake_delete(session_id, cascade=False, force=False):
+        calls.append((session_id, cascade, force))
+        return {"ok": True}
+
+    monkeypatch.setattr(delegations, "delete_session", fake_delete)
+    bus = scheduler.schedule_events()
+    listener = lambda name, payload: seen_events.append(payload)  # noqa: E731
+    bus.subscribe(listener)
+    try:
+        _rec("sr-shadow", "ok", session_id="sess-shadow-1")
+        _rec("sr-forked", "ok", session_id="sess-shadow-2", forked_session_id="sess-normal")
+        r = client.delete("/api/schedule/runs/sr-shadow")
+        assert r.status_code == 200 and r.json()["session_deleted"] is True
+        r = client.delete("/api/schedule/runs/sr-forked")
+        assert r.status_code == 200 and r.json()["session_deleted"] is True
+    finally:
+        bus.unsubscribe(listener)
+    # force=True 跳过引用守卫；cascade 不变；只删影子会话，fork 出的普通会话不在调用里
+    assert calls == [("sess-shadow-1", False, True), ("sess-shadow-2", False, True)]
+    assert len(seen_events) == 2
+    assert all(e["all"] is False and isinstance(e["unseen"], dict) for e in seen_events)
+    assert store.get_run("sr-shadow") is None
+
+
+def test_delete_run_endpoint_without_session_skips_session_delete(client, monkeypatch):
+    from ginno_runtime.api.sessions import delegations
+
+    async def boom(*a, **k):  # pragma: no cover — 不该被调用
+        raise AssertionError("delete_session must not be called")
+
+    monkeypatch.setattr(delegations, "delete_session", boom)
+    _rec("sr-nosess", "error", session_id=None)
+    assert client.delete("/api/schedule/runs/sr-nosess").json()["session_deleted"] is False
