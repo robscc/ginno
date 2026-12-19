@@ -763,3 +763,35 @@ def test_distill_checks_mode_beyond_first_200(client, fakes, synth, events, monk
     assert response.json().get("skipped_session_ids") == ["s_hind", "s_off"]
     assert reads == ["s_old"]
     assert [t["session_id"] for t in fakes[0].calls[0][1]["turns"]] == ["s_old"]
+
+
+@pytest.mark.parametrize("trigger", ["chat", "history"])
+def test_extraction_outside_event_loop(client, fakes, synth, events, monkeypatch, trigger):
+    import asyncio
+
+    real = fakes[0].propose_facts
+    seen = []
+
+    def probe(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            seen.append("worker")
+        else:
+            seen.append("loop")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fakes[0], "propose_facts", probe)
+    response = (_capture(client) if trigger == "chat" else
+                _distill(client, trigger="history", session_ids=["s_main"]))
+    assert response.status_code == 200
+    assert seen == ["worker"]
+
+
+def test_capture_excerpt_only_forwards_selection(client, fakes, synth, events):
+    response = _capture(client, turn_id="u1", excerpt="以后都用中文")
+    assert response.status_code == 200
+    turn, = fakes[0].calls[0][1]["turns"]
+    assert turn["assistant_text"] == ""
+    assert turn["user_text"] == "以后都用中文"
+    assert turn["session_id"] == "s_main"

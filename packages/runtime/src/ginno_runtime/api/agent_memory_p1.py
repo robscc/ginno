@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import uuid
 from typing import Any
@@ -233,15 +234,17 @@ async def capture_memory(agent_id: str, data: dict | None = None) -> dict:
     if policy.get("capture_mode") == "off":
         _fail("capture_off", blocker=policy.get("blocker") or "")
 
-    turn, source, full_text = _run(locate_turn, session_id, turn_id, role, agent_id)  # 7
+    turn, source, full_text = await asyncio.to_thread(_run, locate_turn, session_id, turn_id, role, agent_id)  # 7
     _run(check_excerpt, full_text, body.get("excerpt"))
 
+    turn = {**turn, "session_id": session_id}
     if body.get("excerpt"):  # 只记选中片段：子串已校验，提炼正文与 excerpt 改用选区
         picked = str(body["excerpt"])
-        turn = {**turn, ("user_text" if role == "user" else "assistant_text"): picked}
+        turn = {**turn, "user_text": picked if role == "user" else "",
+                "assistant_text": picked if role == "assistant" else ""}
         source = {**source, "excerpt": picked[:280]}
 
-    result = _unwrap(_core().propose_facts(  # 8
+    result = _unwrap(await asyncio.to_thread(_core().propose_facts,  # 8
         agent_id, trigger="chat", turns=[turn], idempotency_key=request_id or _new_key(),
         kinds=body.get("kinds"), request_id=request_id))
     if result.get("skipped") == "distill_in_progress":
@@ -444,7 +447,7 @@ async def distill_memory(agent_id: str, data: dict | None = None) -> dict:
             except Exception:  # noqa: BLE001 — checkpoint 损坏等：跳过并报告
                 skipped_sessions.append(sid)
 
-    result = dict(_unwrap(_core().propose_facts(
+    result = dict(_unwrap(await asyncio.to_thread(_core().propose_facts,
         agent_id, trigger=trigger, turns=turns, idempotency_key=idempotency_key,
         kinds=kinds, request_id=request_id)))
     result["ok"] = True
@@ -517,7 +520,7 @@ async def import_hindsight(agent_id: str, data: dict | None = None) -> dict:
     if body.get("confirm") is not True:
         _fail("confirm_required")
     request_id = (str(body["request_id"]) if body.get("request_id") is not None else None) or None
-    result = dict(_unwrap(_core().import_hindsight(
+    result = dict(_unwrap(await asyncio.to_thread(_core().import_hindsight,
         agent_id, session_id=session_id, bank=bank, confirm=True, request_id=request_id)))
     proposals = [_as_dict(p) for p in (result.get("proposals") or [])]
     await _notify(bool(proposals), agent_id, "import_hindsight", session_id=session_id,
