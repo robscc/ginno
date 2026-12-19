@@ -603,7 +603,8 @@ def test_distill_history_reads_selected_sessions_and_reports_partial_failure(cli
     assert kw["trigger"] == "history" and kw["kinds"] == ["preference"] and kw["request_id"] == "req-d"
     assert kw["idempotency_key"] == "distill:history:req-d"
     assert [t["turn_id"] for t in kw["turns"]] == ["u1", "u2", "u3", "u1"]  # s_main(3) + s_old(1)；重复勾选只算一次
-    assert all(set(t) == {"turn_id", "user_message_id", "user_text", "assistant_text", "at"} for t in kw["turns"])
+    assert [t["session_id"] for t in kw["turns"]] == ["s_main"] * 3 + ["s_old"]
+    assert all(set(t) == {"session_id", "turn_id", "user_message_id", "user_text", "assistant_text", "at"} for t in kw["turns"])
     assert body["proposals"] == [] and body["skipped"] == "" and body["reused"] is False
     assert fakes[0].records[0]["action"] == "distill" and fakes[0].records[0]["request_id"] == "req-d"
     assert events == [("memory.changed", {"draft": False, "agent_id": "dev", "action": "distill", "entry_id": None,
@@ -742,3 +743,23 @@ def test_no_real_user_data_touched(isolated_home) -> None:
     """隔离：所有写入都落在 $GINNO_HOME（tmp），不碰 ~/.ginno。"""
     assert str(paths.home()) == str(isolated_home)
     assert paths.home() != paths.Path.home() / ".ginno"
+
+
+def test_distill_checks_mode_beyond_first_200(client, fakes, synth, events, monkeypatch):
+    from ginno_runtime.memory import p1_history
+
+    for i in range(198):
+        _session(f"recent_{i}", updated=2500.0)
+    reads = []
+    load = p1_history._load_turns
+
+    def tracked(sid, agent_id):
+        reads.append(sid)
+        return load(sid, agent_id)
+
+    monkeypatch.setattr(p1_history, "_load_turns", tracked)
+    response = _distill(client, trigger="history", session_ids=["s_hind", "s_off", "s_old"])
+    assert response.status_code == 200
+    assert response.json().get("skipped_session_ids") == ["s_hind", "s_off"]
+    assert reads == ["s_old"]
+    assert [t["session_id"] for t in fakes[0].calls[0][1]["turns"]] == ["s_old"]

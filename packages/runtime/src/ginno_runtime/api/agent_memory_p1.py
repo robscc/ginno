@@ -416,18 +416,29 @@ async def distill_memory(agent_id: str, data: dict | None = None) -> dict:
             _fail("too_many_sessions", ids=session_ids[:MAX_HISTORY_SESSIONS_PER_RUN])
         # 混选：非本人 / 团队 / 身份不明的会话与其不存在同形 → 整次拒绝并列出被拒 id，
         # 不静默丢弃（否则用户以为那些会话也被提炼了）。
-        foreign = [sid for sid in session_ids if not _is_own(agent_id, sid)]
+        from ..memory.p1_history import _blocker, _find_own
+
+        # 权限只取自所选会话的可信元数据，列表分页不参与授权。
+        blockers = {}
+        foreign = []
+        for sid in session_ids:
+            try:
+                meta, _ = _find_own(agent_id, sid)
+            except MemoryStoreError:
+                foreign.append(sid)
+            else:
+                blockers[sid] = _blocker(meta)
         if foreign:
             _fail("session_not_found", ids=foreign)
         turns = []
         skipped_sessions = []
-        blockers = {row["session_id"]: row["capture_blocker"] for row in own_sessions(agent_id)}
         for sid in session_ids:
-            if blockers.get(sid):  # memory_mode=off / hindsight 的会话不进原生提炼
+            if blockers[sid]:  # memory_mode=off / hindsight 的会话不进原生提炼
                 skipped_sessions.append(sid)
                 continue
             try:
-                turns.extend(await session_turns(sid, agent_id))
+                rows = await session_turns(sid, agent_id)
+                turns.extend({**row, "session_id": sid} for row in rows)
             except MemoryStoreError:
                 skipped_sessions.append(sid)  # 单条读不出不拖垮整次；照实报告
             except Exception:  # noqa: BLE001 — checkpoint 损坏等：跳过并报告
@@ -465,13 +476,6 @@ def _pool_turn(sample: dict) -> dict:
         "session_id": str(sample.get("session_id") or ""),
         "pool_ids": [str(sample["id"])] if sample.get("id") else [],
     }
-
-
-def _is_own(agent_id: str, session_id: str) -> bool:
-    from ..memory.p1_history import _verify
-    from ..session_meta import _resolve_session_meta
-
-    return _verify(agent_id, _resolve_session_meta(session_id)) is None
 
 
 # ------------------------------------------------------------------ config ----
