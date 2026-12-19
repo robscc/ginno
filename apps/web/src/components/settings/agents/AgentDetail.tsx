@@ -109,7 +109,7 @@ export function AgentDetail({
   return (
     <div className="flex min-h-0 flex-col" data-agent-detail={agent.id} data-agent-archived={archived ? "true" : "false"}>
       <header className="sticky top-0 z-10 border-b border-line bg-base px-[var(--ui-page-pad,24px)] pb-[var(--ui-panel-pad)] pt-[var(--ui-panel-pad)]">
-        <div className="flex min-h-[var(--ui-control-h)] flex-wrap items-center gap-3">
+        <div className="flex min-h-[var(--ui-control-h)] items-center gap-3">
           <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg" style={{ background: hex + "22", color: hex }}>
             <AgentIcon name={agent.icon} className="h-5 w-5" />
           </span>
@@ -121,20 +121,20 @@ export function AgentDetail({
           </div>
           {agent.is_default && <span className="rounded-full border border-violet/40 bg-violet/10 px-1.5 py-px text-[10px] text-violet">{t("defaultBadge")}</span>}
           {archived && <span className="rounded-full border border-line px-1.5 py-px text-[10px] text-muted">{t("archivedBadge")}</span>}
-          <button type="button" disabled={archived} onClick={onStartChat} className="min-h-[var(--ui-control-h)] shrink-0 whitespace-nowrap rounded-lg bg-violet px-4 text-[var(--ui-font)] font-medium text-white hover:opacity-90 disabled:opacity-50">
+          <button type="button" disabled={archived} onClick={onStartChat} className="min-h-[var(--ui-control-h)] whitespace-nowrap rounded-lg bg-violet max-sm:whitespace-normal px-4 text-[var(--ui-font)] font-medium text-white hover:opacity-90 disabled:opacity-50">
             {t("startChat")}
           </button>
-          <div className="relative flex shrink-0 items-center gap-1">
+          <div className="relative flex items-center gap-1">
             {!archived && !agent.is_default && (
-              <button type="button" onClick={onSetDefault} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs text-txt hover:border-violet/30">{t("setDefault")}</button>
+              <button type="button" onClick={onSetDefault} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-txt hover:border-violet/30">{t("setDefault")}</button>
             )}
             {!archived && (
-              <button type="button" onClick={onClone} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs text-txt hover:border-violet/30">{t("clone")}</button>
+              <button type="button" onClick={onClone} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-txt hover:border-violet/30">{t("clone")}</button>
             )}
             {archived ? (
-              <button type="button" onClick={onRestore} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs text-txt hover:border-violet/30">{t("restore")}</button>
+              <button type="button" onClick={onRestore} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-txt hover:border-violet/30">{t("restore")}</button>
             ) : (
-              <button type="button" onClick={onArchive} aria-label={`${t("archive")} ${agent.name}`} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs text-red hover:border-red/40">{t("archive")}</button>
+              <button type="button" onClick={onArchive} aria-label={`${t("archive")} ${agent.name}`} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-red hover:border-red/40">{t("archive")}</button>
             )}
           </div>
         </div>
