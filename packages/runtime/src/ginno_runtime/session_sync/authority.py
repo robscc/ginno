@@ -198,10 +198,37 @@ def readonly_reason(session_id: str) -> str | None:
     found = _find_meta(session_id)
     if not found:
         return None
-    meta = found[0]
+    verdict = _verdict(found[0])
+    return verdict[0] if verdict else None
+
+
+def readonly_table() -> dict[str, tuple[str, str]]:
+    """Every session id of this device that is read-only → ``(reason, holder)``.
+
+    Batch twin of :func:`readonly_reason` + :func:`holder_name`: ONE pass over the
+    project indexes instead of a full ``_find_meta`` scan per session. The session
+    list used to call it per row (10k sessions × a deep copy of 10k index rows),
+    which is what made ``/api/sessions`` quadratic. Same verdicts: the per-session
+    functions and this table share :func:`_verdict`.
+    """
+    from ..session_meta import _session_meta_list
+
+    out: dict[str, tuple[str, str]] = {}
+    for slug in project_slugs():
+        for m in _session_meta_list(slug):
+            verdict = _verdict(m)
+            if verdict:
+                out[str(m.get("id"))] = verdict
+    return out
+
+
+def _verdict(meta: dict | None) -> tuple[str, str] | None:
+    """``(reason, holder)`` for one index row, or None when it is writable."""
+    if not meta or not meta.get("id"):
+        return None
     if is_readonly_meta(meta):
-        return "sync_readonly"
+        return ("sync_readonly", "")
     a = authority_of(meta)
     if a and a.get("writable") is False:
-        return "sync_handoff"
+        return ("sync_handoff", str(a.get("holder") or ""))
     return None
