@@ -290,6 +290,45 @@ _EXEC_TURN_TASKS: dict[tuple[str, str], asyncio.Task[Any]] = {}
 # all re-register there). Feeds turn_gate_busy's staleness self-heal: a turn
 # registered long ago with no live task is a leaked entry, not a busy session.
 _RUNNING_TURNS_AT: dict[str, float] = {}
+
+# The ctx of the turn registered in `_RUNNING_TURNS` (written at the same
+# chokepoint as `_RUNNING_TURNS_AT`, cleared with it). Feeds the `turn_state`
+# reconnect probe with the in-flight turn's authoritative stats (start time +
+# accumulated usage) so a client attaching mid-turn — force-refresh, or opening
+# a subagent's session late — no longer counts the turn from zero (2026-12-19:
+# a subagent 37 tool ops deep showed "1m42s · 3 calls"). No stored start
+# timestamp: `ctx._mods_t0` survives internal retries while
+# `_RUNNING_TURNS_AT` is re-armed, so the wall-clock origin is derived from
+# `_mods_t0` at read time (same basis as the finalized `elapsed_s`).
+_LIVE_TURN_CTX: dict[str, Any] = {}
+
+
+def live_turn_meta(session_id: str) -> dict | None:
+    """In-flight turn stats snapshot for the ``turn_state`` probe.
+
+    ``None`` when no turn is running for the session or its ctx is unknown
+    (entries armed outside the engine — remote/lastwords). Best-effort and
+    pure memory: a torn read only means the client keeps its own tally.
+    """
+    ctx = _LIVE_TURN_CTX.get(session_id)
+    if ctx is None or session_id not in _RUNNING_TURNS:
+        return None
+    elapsed = max(0.0, time.monotonic() - getattr(ctx, "_mods_t0", time.monotonic()))
+    u = getattr(ctx, "_turn_usage", None) or {}
+    meta: dict = {
+        "started_at": time.time() - elapsed,
+        "input_tokens": int(u.get("input_tokens") or 0),
+        "output_tokens": int(u.get("output_tokens") or 0),
+        "calls": int(u.get("calls") or 0),
+        "cache_read_tokens": int(u.get("cache_read_tokens") or 0),
+        "reasoning_tokens": int(u.get("reasoning_tokens") or 0),
+    }
+    # Optional keys mirror finalize's turns.jsonl record: absent when unset.
+    if u.get("last_input_tokens"):
+        meta["context_tokens"] = int(u["last_input_tokens"])
+    if u.get("cache_creation_tokens"):
+        meta["cache_creation_tokens"] = int(u["cache_creation_tokens"])
+    return meta
 # A registered turn with no live task and no update for this long is treated as
 # stale and healed away. Generous on purpose: the longest legitimate turns are
 # hour-scale tool runs (bench/workflow); false healing re-arms on the next turn
@@ -324,6 +363,7 @@ def heal_stale_running_turn(session_id: str, age: float, via: str = "gate") -> N
     )
     _RUNNING_TURNS.pop(session_id, None)
     _RUNNING_TURNS_AT.pop(session_id, None)
+    _LIVE_TURN_CTX.pop(session_id, None)
 
 
 def running_turn_alive(

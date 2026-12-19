@@ -16,7 +16,7 @@ import asyncio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from .... import jsonx as json
-from ....server_shared import _RUNNING_TURNS, _ev, _log
+from ....server_shared import _RUNNING_TURNS, _ev, _log, live_turn_meta
 from ..reasoning_summary import active_summaries, active_summary
 from .control import (
     handle_plan_cancel,
@@ -135,12 +135,18 @@ async def run_receive_loop(conn: WsConn) -> None:
                 if msg.get("include_reasoning_summaries", True) else []
             )
             try:
+                _running = session_id in _RUNNING_TURNS
+                # 中途接入的客户端（强制刷新 / 晚打开子代理会话）没有收到本轮
+                # 开头的事件：把进行中 turn 的权威计量随探针下发，前端以此预置
+                # turn-meta，再在基数上继续累加（2026-12-19 子代理「1m42s·3次」）。
+                _meta = live_turn_meta(session_id) if _running else None
                 await ws.send_text(
                     _ev(
                         "turn.state",
                         {
-                            "running": session_id in _RUNNING_TURNS,
+                            "running": _running,
                             "turn_id": turn_id,
+                            **({"turn_meta": _meta} if _meta else {}),
                             "compacting": compaction is not None,
                             **({
                                 "compaction_stage": compaction["stage"],

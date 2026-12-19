@@ -22,6 +22,7 @@ from ....server_shared import (
     _RUNNING_TURNS_AT,
     _TURN_STOP,
     _TURN_TASKS,
+    _LIVE_TURN_CTX,
     _log,
     _push_session_event,
     _turn_lock,
@@ -159,6 +160,7 @@ async def _stop_force_watchdog(
     if reg_live:
         _RUNNING_TURNS.pop(session_id, None)
         _RUNNING_TURNS_AT.pop(session_id, None)
+        _LIVE_TURN_CTX.pop(session_id, None)
     if _MANAGED_TURNS.get(session_id) == turn_id:
         _MANAGED_TURNS.pop(session_id, None)
     # A wedged turn never reaches its finally — drop the pre-set stop
