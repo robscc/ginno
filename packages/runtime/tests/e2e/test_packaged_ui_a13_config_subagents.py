@@ -515,9 +515,11 @@ def test_p14_07_child_session_under_parent_row_result_once(a13):
         assert env.api("GET", f"/api/sessions/{sid}")["agent_id"] == "dev"
         assert [a["id"] for a in env.api("GET", "/api/agents")] == ["dev", "research", "writer"]  # 不创建个人智能体
         # 显示：子任务缩进显示在父行下（父行下方、左缘更靠右）；类型 / 状态 / 实际模型可读；只一份结果卡
-        wait_until(lambda: page.get_by_text("Independent task", exact=False).count() >= 1, timeout=20, what="子会话行出现")
-        parent_row = page.get_by_text("SPAWNTOKEN-researcher delegate", exact=False).first
-        child_row = page.get_by_text("Independent task", exact=False).first
+        sidebar = page.locator("#workspace-sessions")
+        parent_row = sidebar.get_by_text("SPAWNTOKEN-researcher delegate", exact=True)
+        child_row = sidebar.get_by_text("Independent task", exact=False)
+        child_row.wait_for(state="visible", timeout=20_000)
+        assert child_row.count() == 1
         pb, cb = parent_row.bounding_box(), child_row.bounding_box()
         assert cb["y"] > pb["y"] and cb["x"] > pb["x"] + 4, (pb, cb)
         assert page.get_by_test_id("subagent-result-card").count() <= 1

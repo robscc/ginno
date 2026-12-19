@@ -181,7 +181,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
   const isUnread = (child: SessionMeta) => !isCurrent(child) && (child.unread || unreadSessions[child.id] !== undefined);
   const unreadDot = <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet" title={t("session.unreadHint")} />;
   const expanded = treeCollapsed[s.id] === undefined
-    ? !doneOnly || childRows.some(isCurrent) || selectMode || !!subGroupFold[`${s.id}:done`]
+    ? !doneOnly || childRows.length === 1 || childRows.some(isCurrent) || selectMode || !!subGroupFold[`${s.id}:done`]
     : !treeCollapsed[s.id];
   const summary = doneOnly ? `${subStatusLabel("done")} · ${childRows.length}`
     : activeKids ? t("session.activeKids", { count: activeKids }) : "";
@@ -224,7 +224,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
         } ${dimmed ? "opacity-60" : ""} ${activity ? "relative pr-8" : running ? "relative" : ""}`}
         style={{
           ...(sel ? { background: "rgba(99,102,241,0.14)" } : undefined),
-          ...(depth > 0 ? { paddingLeft: `${Math.min(8 + depth * 10, 38)}px` } : undefined),
+          ...(depth > 0 ? { paddingLeft: `${Math.min(12 + depth * 12, 48)}px` } : undefined),
         }}
       >
         {/* 运行中左边缘强调条（§2）：余光可辨、不抢标题空间。2026-11-17 用户
