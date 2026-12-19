@@ -1,8 +1,9 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { BotOff, Check, ChevronDown, Square, Trash2 } from "lucide-react";
+import { BotOff, Check, ChevronDown, CircleAlert, CircleDot, Hourglass, Square, SquareMinus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import styles from "./SidebarSessionRow.module.css";
 import { SessionActivityIndicator } from "./SessionActivityIndicator";
 import { RowFanMenu } from "@/components/shell/RowFanMenu";
 import { SessionContextMenu } from "@/components/shell/SessionContextMenu";
@@ -16,13 +17,18 @@ import { foldLabels } from "@/lib/sessionTags";
 import { SessionTagIcon } from "@/components/shell/sessionTagIcons";
 import {
   SUBAGENT_BUCKET_ORDER,
-  SUBAGENT_STATUS_META,
-  DuckStatusIcon,
-  SubagentKindBadges,
   subagentSessionBucket,
-  subagentSessionLive,
   useStatusLabel,
 } from "@/components/chat/blocks";
+
+const taskIcons = {
+  done: [Check, "text-muted"],
+  failed: [CircleAlert, "text-red"],
+  stopped: [SquareMinus, "text-muted"],
+  waiting: [Hourglass, "text-yellow"],
+  summarizing: [Hourglass, "text-muted"],
+  running: [CircleDot, "text-[var(--st-running)]"],
+} as const;
 
 export interface SidebarSessionRowProps {
   s: SessionMeta;
@@ -37,7 +43,7 @@ export interface SidebarSessionRowProps {
   selected: Set<string>;
   unreadSessions: Record<string, number>;
   /** 运行中 turn 的会话 id 集（running-indicator-design §1，/api/running
-   *  5s 轮询，AppShell 持有）。子会话行不叠加（已有状态 emoji 强标识）。 */
+   *  5s 轮询，AppShell 持有）。子会话行不叠加（已有独立的状态图标）。 */
   runningIds?: ReadonlySet<string>;
   compactingIds?: ReadonlySet<string>;
   blockedGoalIds?: ReadonlySet<string>;
@@ -144,8 +150,15 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
   const compacting = !!compactingIds?.has(s.id);
   const activity = waiting ? "waiting" : compacting ? "compacting" : null;
   const running = !!runningIds?.has(s.id) && !isSub && !activity;
-  const subStatus = s.subagent?.status;
-  const subMeta = subStatus ? SUBAGENT_STATUS_META[subStatus] : null;
+  // The live event can carry summarizing even though persisted metadata never does.
+  const subStatus: string | undefined = s.subagent?.status;
+  const subT = useTranslations("chat.subagent");
+  const taskTitle = s.title || (isSub && s.subagent?.goal) || t("session.untitled");
+  const time = relTime(s.updated ?? s.created);
+  const isTask = isSub || s.type === "delegation";
+  const taskStatus = isSub ? subStatus : isTask ? subagentSessionBucket(s) : undefined;
+  const [StatusIcon, taskColor] = taskStatus && Object.hasOwn(taskIcons, taskStatus)
+    ? taskIcons[taskStatus as keyof typeof taskIcons] : taskIcons.running;
   // 右键菜单锚点 + 行级「标签与图标」面板开合（onUnread 态取任一未读源：
   // 服务端 s.unread（含 forced）或本地 turn 结束计数——都未读时菜单显示
   // 「标为已读」，清除走 clearSessionUnread 全链）。
@@ -153,18 +166,26 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
   const [ctxTagsOpen, setCtxTagsOpen] = useState(false);
   const unreadNow = !!s.unread || unreadSessions[s.id] !== undefined;
 
-  const subActive = subStatus === "running" || subStatus === "waiting";
+  const subActive = subStatus === "running" || subStatus === "waiting" || subStatus === "summarizing";
   const runRows = runsOf.get(s.id) ?? [];
   const hasKids = childRows.length > 0 || runRows.length > 0;
-  const activeKids =
-    childRows.filter(
-      (c) => c.subagent?.status === "running" || c.subagent?.status === "waiting",
-    ).length +
-    runRows.filter((r) => r.status === "running" || r.status === "paused").length;
-  // 默认展开有子会话的子树——已完成的子会话继续留在列表里可供回看
-  // （用户反馈 2026-10-01：全部跑完后子树自动折叠、子会话像消失了一样）；
-  // 折叠只在用户点过 chevron 后生效（覆盖持久化在 store）。
-  const expanded = treeCollapsed[s.id] === undefined ? hasKids : !treeCollapsed[s.id];
+  const groups = !childRows.length ? [] : SUBAGENT_BUCKET_ORDER.map((bucket) => ({
+    bucket, rows: childRows.filter((child) => subagentSessionBucket(child) === bucket),
+  })).filter(({ rows }) => rows.length);
+  const activeKids = (groups.find(({ bucket }) => bucket === "running")?.rows.length ?? 0)
+    + runRows.filter((r) => r.status === "running" || r.status === "paused").length;
+  // Keep the completed count discoverable in the parent. A single click shows the rows.
+  const doneOnly = !runRows.length && groups.length === 1 && groups[0].bucket === "done"
+    && childRows.every((child) => !childrenOf.get(child.id)?.length && !runsOf.get(child.id)?.length);
+  const isCurrent = (child: SessionMeta) => child.id === activeSessionId;
+  const isUnread = (child: SessionMeta) => !isCurrent(child) && (child.unread || unreadSessions[child.id] !== undefined);
+  const unreadDot = <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet" title={t("session.unreadHint")} />;
+  const expanded = treeCollapsed[s.id] === undefined
+    ? !doneOnly || childRows.some(isCurrent) || selectMode || !!subGroupFold[`${s.id}:done`]
+    : !treeCollapsed[s.id];
+  const summary = doneOnly ? `${subStatusLabel("done")} · ${childRows.length}`
+    : activeKids ? t("session.activeKids", { count: activeKids }) : "";
+  const toggleLabel = [expanded ? t("session.collapse") : t("session.expand"), summary].filter(Boolean).join(" · ");
   const openChild = () => {
     // 多选模式下行点击 = 勾选；打开会话要退出多选后再点。
     if (selectMode) {
@@ -198,12 +219,12 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
           setCtxTagsOpen(false);
           setCtxAnchor({ x: e.clientX, y: e.clientY });
         }}
-        className={`nav-item group ${sel ? "text-txt" : ""} ${
-          isSub && !subActive && !sel ? "opacity-60" : ""
+        className={`nav-item group ${styles.row} ${sel ? "text-txt" : ""} ${
+          isTask ? "gap-1 py-1.5 pr-1" : "gap-1.5 py-1.5"
         } ${dimmed ? "opacity-60" : ""} ${activity ? "relative pr-8" : running ? "relative" : ""}`}
         style={{
           ...(sel ? { background: "rgba(99,102,241,0.14)" } : undefined),
-          ...(depth > 0 ? { paddingLeft: `${10 + depth * 16}px` } : undefined),
+          ...(depth > 0 ? { paddingLeft: `${Math.min(8 + depth * 10, 38)}px` } : undefined),
         }}
       >
         {/* 运行中左边缘强调条（§2）：余光可辨、不抢标题空间。2026-11-17 用户
@@ -259,7 +280,8 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                 e.stopPropagation();
                 onStartRename(s);
               }}
-              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              title={[taskTitle, isTask && s.subagent?.agent_type, isTask && s.model, time].filter(Boolean).join(" · ")}
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left focus-visible:ring-2 focus-visible:ring-violet"
             >
               {/* 多选勾选框（P1-4）：纯指示器，点击事件由整行承接。 */}
               {selectMode && (
@@ -272,19 +294,13 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                   <Check className="h-3 w-3" />
                 </span>
               )}
-              {/* 会话行归属：行首图标即 agent 图标（按 agent 色着色），取代原先的
-                  agent 名文字标签 —— 归属一眼可见、不占标题宽度。子会话行例外：
-                  persona 是继承父会话的（永远是 Dev Agent），标它没有信息量——
-                  子会话行仍用状态 emoji + SubagentKindBadges 表达身份。 */}
-              {isSub && subMeta ? (
-                // 子会话行：状态 emoji 取代会话图标（subagent-design.md §6.1）
-                <span
-                  className="shrink-0 text-[11px] leading-none"
-                  title={t("session.statusPrefix", { status: subStatusLabel(subStatus) })}
-                >
-                  {subMeta.glyph}
+              {isTask ? (
+                <span className={`shrink-0 self-start pt-1 ${taskColor}`}
+                  title={t("session.statusPrefix", { status: subStatusLabel(taskStatus) })}>
+                  <StatusIcon aria-hidden className="h-3 w-3" />
+                  <span className="sr-only">{subStatusLabel(taskStatus)}</span>
                 </span>
-              ) : !isSub && s.label_icon ? (
+              ) : s.label_icon ? (
                 // 2026-11-05 用户反馈：会话设了 label icon 时，行首用 label
                 // icon 替代 agent 鸭——手动分类的视觉优先于 agent 归属
                 // （归属仍在 ⋯ 菜单/详情可见）。
@@ -296,12 +312,30 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                   <AgentIcon name={rowAgent?.icon} className="h-4 w-4" />
                 </span>
               )}
-              <span className="truncate">{s.title || t("session.untitled")}</span>
+              {isTask ? (
+                <span className="min-w-0 flex-1">
+                  <span className={`${styles.taskTitle} block truncate text-[13px] leading-5 text-txt`} title={taskTitle}>{taskTitle}</span>
+                  <span className={`${styles.details} flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted`}>
+                    {s.subagent?.mode === "fork" && (
+                      <span className="truncate text-violet" title={subT("forkTitle")}>{subT("forkBadge")}</span>
+                    )}
+                    {s.subagent?.agent_type && (
+                      <span className="truncate" title={subT("typeTitle", { type: s.subagent.agent_type })}>
+                        {s.subagent.agent_type}
+                      </span>
+                    )}
+                    {s.model && (
+                      <span className="truncate" title={t("session.modelBadge", { model: s.model })}>{s.model}</span>
+                    )}
+                    <span className={`${styles.time} ml-auto shrink-0 tabular-nums`}>{time}</span>
+                  </span>
+                </span>
+              ) : <span className={`${styles.taskTitle} min-w-0 truncate`}>{taskTitle}</span>}
               {/* label chips：标题右、靠右收敛之前；最多 2 个 + "+N" 折叠，
                   hover title 展示全量；子会话行不渲染；无标签不占位。 */}
-              {!isSub && (s.labels?.length ?? 0) > 0 && (
+              {!isTask && (s.labels?.length ?? 0) > 0 && (
                 <span
-                  className="flex shrink-0 items-center gap-1"
+                  className={`${styles.labels} flex max-w-[35%] shrink-0 items-center gap-1`}
                   title={(s.labels ?? []).join(", ")}
                 >
                   {foldLabels(s.labels).shown.map((l) => (
@@ -331,21 +365,6 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                   <BotOff className="h-3 w-3" />
                 </span>
               )}
-              {/* fork / 子代理类型徽标（P3 范围 3）：仅子会话行渲染 */}
-              {isSub && <SubagentKindBadges sub={s.subagent} />}
-              {/* 子会话行的实际模型（P14-07：类型、状态、实际模型在侧栏一行可读）。
-                  子会话的 provider/model 是派发时按「覆盖 → 类型默认 → 父会话」
-                  解析后落到会话上的，所以这里读会话自身的 model 即实际打到的那一个。
-                  长模型名截断（全名在 title），不撑破窄侧栏；用 text-muted（text-faint
-                  在 10px 过不了正文 4.5:1 对比度门槛）。 */}
-              {isSub && s.model && (
-                <span
-                  className="min-w-0 max-w-[96px] shrink-0 truncate text-[10px] text-muted"
-                  title={t("session.modelBadge", { model: s.model })}
-                >
-                  {s.model}
-                </span>
-              )}
               {/* 悬浮速聊窗创建的 quick 会话角标（floating-window-design.md §1.1） */}
               {s.type === "quick" && (
                 <span title={t("session.quickBadge")} className="shrink-0 text-[10px] text-yellow">
@@ -359,7 +378,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                   title={t("session.channelBadge", {
                     channel: s.channel === "wecom" ? "WeCom" : s.channel === "dingtalk" ? "DingTalk" : "",
                   })}
-                  className="shrink-0 rounded border border-line2 px-1 text-[9px] leading-4 text-faint"
+                  className={`${styles.channel} shrink-0 rounded border border-line2 px-1 text-[10px] leading-4 text-muted`}
                 >
                   {s.channel === "wecom" ? "WeCom" : s.channel === "dingtalk" ? "DingTalk" : "IM"}
                 </span>
@@ -376,7 +395,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
               {/* 未读小圆点：turn 在别处跑完、还没回来读过 → 标题右侧紫点，
                   打开该会话即清除（会话行选中态本身意味着已读）。内存乐观层
                   或服务端装饰（s.unread，session_unread 单一事实源）任一命中。 */}
-              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 empty:hidden">
                 {blockedGoalIds?.has(s.id) && <SessionActivityIndicator activity="goal-blocked" />}
                 {running && (
                   <span
@@ -385,30 +404,10 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                     title={statusT("running")}
                   />
                 )}
-                {(unreadSessions[s.id] !== undefined || s.unread) && !sel && (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-violet"
-                    title={t("session.unreadHint")}
-                  />
-                )}
-                <span className="text-[10px] text-faint">
-                  {relTime(s.updated ?? s.created)}
-                </span>
+                {(unreadSessions[s.id] !== undefined || s.unread) && !sel && unreadDot}
+                {!isTask && !summary && <span className={`${styles.time} text-[11px] text-muted`}>{time}</span>}
               </span>
             </button>
-            {/* 父行徽标：运行中子代理/运行数量（设计 §6.1 的「● 2 agents」） */}
-            {hasKids && activeKids > 0 && (
-              <span
-                className="flex shrink-0 items-center gap-1 rounded-full border border-line2 px-1.5 text-[10px] leading-4 text-muted"
-                title={t("session.activeKids", { count: activeKids })}
-              >
-                <span
-                  className="h-1.5 w-1.5 animate-pulse rounded-full"
-                  style={{ background: "var(--st-running)" }}
-                />
-                {activeKids}
-              </span>
-            )}
             {/* 行内动作（展开/置顶/改名/删除）在多选模式下整体隐去，避免
                 误触单条删除；子会话的停止/清除同理。 */}
             <span className={`flex shrink-0 items-center gap-0.5 ${selectMode ? "hidden" : ""}`}>
@@ -419,10 +418,14 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                     // 存的是「新的折叠态」：当前展开 → 收起（true）。
                     onSetTreeCollapsed(s.id, expanded);
                   }}
-                  aria-label={expanded ? t("session.collapse") : t("session.expand")}
-                  title={expanded ? t("session.collapse") : t("session.expand")}
-                  className="rounded p-1 text-muted hover:bg-card2 hover:text-txt"
+                  aria-label={toggleLabel}
+                  aria-expanded={expanded}
+                  title={toggleLabel}
+                  className="flex min-h-7 min-w-7 items-center justify-center gap-1 rounded px-1 text-xs tabular-nums text-muted hover:bg-card2 hover:text-txt focus-visible:ring-2 focus-visible:ring-violet"
                 >
+                  {!expanded && childRows.some(isUnread) && unreadDot}
+                  {doneOnly ? <><Check aria-hidden className="h-3 w-3" />{childRows.length}</>
+                    : activeKids > 0 && <><CircleDot aria-hidden className="h-3 w-3 text-[var(--st-running)]" />{activeKids}</>}
                   <ChevronDown
                     className={`h-3.5 w-3.5 transition-transform ${expanded ? "" : "-rotate-90"}`}
                   />
@@ -445,7 +448,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                     }}
                     aria-label={t("session.stop")}
                     title={t("session.stopHint")}
-                    className="rounded p-1 text-muted opacity-0 transition-opacity hover:bg-card2 hover:text-yellow group-hover:opacity-100"
+                    className={`${styles.action} rounded p-1.5 text-muted opacity-0 focus-visible:opacity-100 transition-opacity hover:bg-card2 hover:text-yellow group-hover:opacity-100`}
                   >
                     <Square className="h-3 w-3" />
                   </button>
@@ -457,7 +460,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                     }}
                     aria-label={t("session.clearSub")}
                     title={t("session.clearSubHint")}
-                    className="rounded p-1 text-muted opacity-0 transition-opacity hover:bg-card2 hover:text-red group-hover:opacity-100"
+                    className={`${styles.action} rounded p-1.5 text-muted opacity-0 focus-visible:opacity-100 transition-opacity hover:bg-card2 hover:text-red group-hover:opacity-100`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -504,31 +507,27 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
       </div>
       {hasKids && expanded && (
         <div className="space-y-0.5">
-          {/* 子会话三档分节收纳（2026-10-12）：运行中 → 失败 → 成功，空节不
-              渲染；运行中/失败默认展开，成功默认收起（节头计数保证收起仍可
-              见——不是 2026-10-01 那种「跑完即消失」）。单子会话不分节。
-              孙代递归不受影响：节内行仍走 SidebarSessionRow(depth+1)。 */}
-          {childRows.length > 1
-            ? SUBAGENT_BUCKET_ORDER.map((bk) => {
-                const group = childRows.filter((c) => subagentSessionBucket(c) === bk);
-                if (!group.length) return null;
-                const key = `${s.id}:${bk}`;
-                const open = subGroupFold[key] ?? bk !== "done";
+          {childRows.length > 1 && !doneOnly
+            ? groups.map(({ bucket, rows }) => {
+                const key = `${s.id}:${bucket}`;
+                const open = subGroupFold[key] ?? (bucket !== "done" || rows.some(isCurrent));
+                const label = subStatusLabel(bucket);
+                const [, color] = taskIcons[bucket];
                 return (
-                  <div key={bk} style={depth > 0 ? { marginLeft: `${depth * 16}px` } : undefined}>
+                  <div key={bucket}>
                     <button
                       onClick={() => onToggleSubGroupFold(key, open)}
-                      title={t("session.statusPrefix", { status: subStatusLabel(bk) })}
-                      className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-[10px] text-faint transition-colors hover:bg-card2/40 hover:text-muted"
+                      aria-expanded={open}
+                      aria-label={`${label} · ${rows.length}`}
+                      style={{ paddingLeft: `${Math.min(6 + depth * 10, 36)}px` }}
+                      className="flex min-h-7 w-full items-center gap-1.5 rounded text-xs text-muted hover:bg-card2/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet"
                     >
-                      <ChevronDown
-                        className={`h-3 w-3 shrink-0 transition-transform ${open ? "" : "-rotate-90"}`}
-                      />
-                      <DuckStatusIcon status={bk} live={group.some(subagentSessionLive)} className="shrink-0" />
-                      <span>{subStatusLabel(bk)}</span>
-                      <span>· {group.length}</span>
+                      <ChevronDown aria-hidden className={`h-3 w-3 shrink-0 ${open ? "" : "-rotate-90"}`} />
+                      <span className={color}>{label}</span>
+                      <span className="tabular-nums">{rows.length}</span>
+                      {!open && rows.some(isUnread) && unreadDot}
                     </button>
-                    {open && group.map(renderChildRow)}
+                    {open && rows.map(renderChildRow)}
                   </div>
                 );
               })

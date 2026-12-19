@@ -57,6 +57,81 @@ def app(tmp_path, monkeypatch):
         smoke._stop(proc, log)
 
 
+@pytest.mark.parametrize("width", [200, 288, 360])
+def test_sidebar_task_title_and_completed_summary(app, width):
+    from uuid import uuid4
+
+    from playwright.sync_api import expect
+
+    from test_packaged_ui_transcript_event_rows import capture_socket, send_frame, wait_for_session_socket
+
+    from ginno_runtime.session_meta import _session_meta_upsert
+
+    page, port, base = app
+    capture_socket(page)
+    page.add_init_script(f"localStorage.setItem('ginno-sidebar-width', '{width}')")
+    ids = {}
+    for title, statuses in [("Design audit", ["running", "failed", "done"]), ("Installation", ["done", "done"])]:
+        parent = smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": "", "agent_id": "dev", "title": title,
+        })
+        smoke._api(port, "PATCH", f"/api/sessions/{parent['id']}", {"pinned": True})
+        for i, status in enumerate(statuses):
+            name = f"{title} {i} check mobile layout and keyboard navigation"
+            ids[title, i] = parent["id"], uuid4().hex
+            _session_meta_upsert("default", {
+                **parent, "id": ids[title, i][1], "type": "subagent", "title": name,
+                "parent_session_id": parent["id"], "depth": 1, "model": "provider/long-model-name-2026",
+                "subagent": {"status": status, "goal": name, "origin": "agent", "agent_type": "implementer"},
+            })
+    page.goto(base)
+    task = page.get_by_text("Design audit 0 check mobile layout and keyboard navigation", exact=True)
+    expect(task).to_be_visible()
+    expect(page.locator("#workspace-sessions")).to_have_css("width", f"{width}px")
+    row = page.locator(".nav-item").filter(has=task)
+    # Geometry is relative to the row so a wide viewport cannot hide a collapsed title.
+    assert task.bounding_box()["width"] > row.bounding_box()["width"] * 0.5
+    model = row.get_by_title("Actual model: provider/long-model-name-2026")
+    expect(model).to_be_visible()
+    assert model.bounding_box()["y"] > task.bounding_box()["y"]
+    assert row.evaluate("r => r.scrollWidth <= r.clientWidth")
+    expect(page.get_by_text("Design audit 1 check mobile layout and keyboard navigation", exact=True)).to_be_visible()
+    completed = page.get_by_text("Installation 1 check mobile layout and keyboard navigation", exact=True)
+    parent = page.locator(".nav-item").filter(has=page.get_by_text("Installation", exact=True))
+    toggle = parent.get_by_role("button", name="Expand subtasks")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(toggle).to_contain_text("2")
+    expect(completed).to_have_count(0)
+    toggle.press("Enter")
+    expect(completed).to_be_visible()
+    page.reload()
+    expect(completed).to_be_visible()
+    parent.get_by_role("button", name="Collapse subtasks").click()
+    expect(completed).to_have_count(0)
+    expect(task).to_be_visible()
+    expect(row.get_by_role("button", name="Stop subtask")).to_have_count(1)
+    expect(parent.get_by_role("button", name="Expand subtasks")).to_have_accessible_name(
+        "Expand subtasks · Completed · 2"
+    )
+    row.get_by_role("button", name="Stop subtask").focus()
+    page.keyboard.press("Shift+Tab")
+    expect(row.get_by_role("button").first).to_be_focused()
+    assert task.evaluate("e => e.scrollWidth <= e.clientWidth")
+    if width == 288:
+        owner, child = ids["Design audit", 0]
+        page.locator("#workspace-sessions").get_by_text("Design audit", exact=True).click()
+        wait_for_session_socket(page, owner, require_turn_state=True)
+        send_frame(page, owner, "subagent.status", session_id=child, parent_session_id=owner, status="summarizing")
+        expect(row.get_by_title("Status: Compressing report")).to_be_visible()
+        expect(row.get_by_role("button", name="Clear finished subtask")).to_have_count(0)
+        send_frame(page, owner, "subagent.status", session_id=child, parent_session_id=owner, status="done")
+        group = page.get_by_role("button", name="Completed · 2", exact=True)
+        expect(group).to_have_attribute("aria-expanded", "false")
+        expect(group.get_by_title("New unread replies — open to read")).to_be_visible()
+        group.click()
+        expect(row.get_by_title("Status: Completed")).to_be_visible()
+
+
 def test_subagent_status_recovers_without_a_finish_event(app):
     from collections import Counter
     from uuid import uuid4
