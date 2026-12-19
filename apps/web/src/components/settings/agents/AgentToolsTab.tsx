@@ -177,4 +177,3 @@ export function AgentToolsTab({
     </fieldset>
   );
 }
-
