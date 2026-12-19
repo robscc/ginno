@@ -534,7 +534,9 @@
         "agent_not_found": "Agent not found",
         "network": "Cannot reach the runtime — try again later",
         "other": "Could not remember — try again later"
-      }
+      },
+      "autoSaved": "Auto-saved {count} memories",
+      "autoSavedPending": "Auto-saved {count} memories, {pending} to review"
     },
     "handoff": {
       "takesOver": "{name} takes over"

@@ -470,6 +470,7 @@ A_TURNS = [("a1", "以后请一律用 uv 管理 Python 依赖", "好，用 uv。
 
 @pytest.mark.parametrize("acc", [{"lang": "zh-CN", "theme": "dark", "viewport": (1440, 900)}], indirect=True)
 def test_analyze_session_history_multiselect_and_real_notifications(acc: Env):
+    acc.set_policy("auto", "review")
     sid = acc.new_session("立即分析")
     acc.seed(sid, A_TURNS)
     acc.gw.facts = {t[0]: [fact("constraint", f"用户要求一律使用 uv 管理 Python 依赖（{t[0]}）", t[0], t[1])] for t in A_TURNS}
@@ -478,7 +479,7 @@ def test_analyze_session_history_multiselect_and_real_notifications(acc: Env):
     acc.open(sid)
     acc.page.locator('[data-msg-id="a1"]').wait_for(state="visible", timeout=20_000)
     bar = acc.page.locator('[data-testid="msg-analyze-session"]')
-    expect(bar).to_have_attribute("data-mode", "review", timeout=15_000)      # 默认：自动采集、先进待审
+    expect(bar).to_have_attribute("data-mode", "review", timeout=15_000)      # 显式设置自动采集、先进待审
     expect(acc.button("a1")).to_have_attribute("data-mode", "review")
 
     # 整段当前会话立即分析：一次请求带上全部 3 个回合 → 3 条待审 → 如实提示条数
@@ -735,7 +736,7 @@ def test_guards_cross_person_team_off_and_hindsight(acc: Env):
 def test_auto_idle_and_archive_distill(acc: Env):
     """真实聊天框连发 3 个回合 → 私有池样本带采集证据；空闲到点后调度自动提炼（只产待审）；
     归档一个有明确偏好说法的会话 → 归档触发提炼一次；Hindsight 会话归档零调用（不双写）。"""
-    acc.set_policy("auto-save", "agent")
+    acc.set_policy("auto", "review")
     p1_dir = acc.tmp / "agents" / AGENT / ".memory" / "p1"
     sid = acc.new_session("自动提炼")
     acc.open(sid)
@@ -749,7 +750,7 @@ def test_auto_idle_and_archive_distill(acc: Env):
     evidence = json.loads((p1_dir / "capture-evidence.json").read_text(encoding="utf-8"))
     assert evidence[sid]["user_message_id"] == uid and evidence[sid]["count"] == 3, evidence
     status = acc.api("GET", f"{P1}/status")["status"]
-    assert status["policy"]["capture_mode"] == "auto-save" and status["policy"]["auto_distill_pool"] is True, status["policy"]
+    assert status["policy"]["capture_mode"] == "review" and status["policy"]["auto_distill_pool"] is True, status["policy"]
     assert status["idle"]["enabled"] is False and status["idle"]["blocked"] == "disabled", status["idle"]
 
     # 归档对象：另一个原生会话 1 个真实回合（含明确偏好说法）+ 一个 Hindsight 会话（合成）
@@ -809,7 +810,7 @@ def test_auto_idle_and_archive_distill(acc: Env):
     assert len(props) == len({p["text"] for p in props}) == 4
     assert {p["trigger"] for p in props} == {"idle", "archive"} and all(p["status"] == "pending" for p in props), props
     assert all(s["message_id"] in acc.gw.facts for p in props for s in p["sources"] if p["trigger"] == "idle"), props
-    assert acc.entries() == {}, "自动路径永不直写（auto-save 模式下也只产提案）"
+    assert acc.entries() == {}, "先审模式下空闲和归档提炼都只产提案"
     assert acc.api("GET", MEM)["pool_entries"] == 0, "空闲提炼完成后清掉本次消费的池样本"
     done = json.loads((p1_dir / "archived-done.json").read_text(encoding="utf-8"))
     assert done.get(arch) == runs()[f"archive:{arch}"]["run_id"], done

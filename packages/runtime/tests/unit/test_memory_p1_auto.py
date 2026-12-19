@@ -120,6 +120,12 @@ class Env:
         monkeypatch.setattr(p1_auto, "_notify_changed", _notify)
         agents_reg.ensure_seeded()
         _ensure_agent(A)
+        # 这组用例钉的是「先审」策略下自动触发本身的行为（只产提案）；全自动落库另有
+        # test_memory_p1_auto_apply.py / test_memory_p1_auto_integration.py。新建智能体默认已是全自动，
+        # 所以显式写回老策略。
+        agents_reg.update_agent(A, {"memory_policy": dict(agents_reg.LEGACY_MEMORY_POLICY)})
+        _ensure_agent(OTHER)
+        agents_reg.update_agent(OTHER, {"memory_policy": dict(agents_reg.LEGACY_MEMORY_POLICY)})
 
     def session(self, sid: str, *, agent_id: str = A, updated: float = T0, archived: bool = False,
                 memory_mode: str = "native", **extra) -> dict:
@@ -582,7 +588,7 @@ def test_archive_distills_once_and_marks_done(env: Env) -> None:
     _archived(env, "s-a")
     out = asyncio.run(p1_auto.maybe_archive_distill_async(A))
     assert out == [{"session_id": "s-a", "ok": True, "run_id": "r1", "samples": 3, "skipped": "", "reused": False,
-                    "proposals": 1, "proposal_id": "p1"}]
+                    "proposals": 1, "proposal_id": "p1"}]   # 先审策略：没有自动落库
     call = env.core.calls[0]
     assert call["trigger"] == "archive" and call["key"] == "archive:s-a"
     assert [t["turn_id"] for t in call["turns"]] == ["s-a-u0", "s-a-u1", "s-a-u2"]

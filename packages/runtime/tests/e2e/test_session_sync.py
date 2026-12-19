@@ -83,6 +83,11 @@ class Device:
     def __init__(self, tmp: Path, name: str, model: str, offers: list[str] | None = None):
         self.home = tmp / name
         self.home.mkdir(parents=True)
+        # The fake model log counts every request. Keep the independent memory
+        # extractor out of sync-only assertions even when an offline peer delays exit.
+        (self.home / "settings.json").write_text(
+            json.dumps({"knowledge": {"auto_summarize": False}}), encoding="utf-8",
+        )
         self.cwd = tmp / f"{name}-ws"
         self.cwd.mkdir()
         self.port = _free_port()

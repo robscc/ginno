@@ -304,7 +304,8 @@ def test_legacy_memory_scope_maps_to_policy_and_bad_values_rejected(isolated_hom
     data = json.loads(p.read_text(encoding="utf-8"))
     data["memory_policy"] = {"capture": "sometimes", "future_field": 1}
     p.write_text(json.dumps(data), encoding="utf-8")
-    assert agents_reg.get_agent(B).memory_policy == agents_reg.DEFAULT_MEMORY_POLICY
+    # 全是坏值的文件按老默认（先审）回落：证据不足不自动保存，也不迁到全自动
+    assert agents_reg.get_agent(B).memory_policy == agents_reg.LEGACY_MEMORY_POLICY
     with pytest.raises(ValueError):
         agents_reg.update_agent(A, {"memory_policy": {"capture": "sometimes"}})
     with pytest.raises(ValueError):
@@ -410,6 +411,7 @@ def test_private_auto_distill_only_builds_pending_drafts_for_the_agent(isolated_
 
     agents_reg.ensure_seeded()
     monkeypatch.setattr(agent_drafts, "MIN_DRAFT_SAMPLES", 2)
+    agents_reg.update_agent(A, {"memory_policy": dict(agents_reg.LEGACY_MEMORY_POLICY)})   # 先审：阈值路径才起草
     cfg = SimpleNamespace(pool_flush_threshold=1)
     personal = resolve_scope(_register("s-ad", A), actor_agent_id=A)
     assert maybe_auto_distill_private(personal, cfg) is False  # 样本不足

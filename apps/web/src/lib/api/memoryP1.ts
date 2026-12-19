@@ -16,12 +16,13 @@ export type FactState = "effective" | "superseded" | "conflict" | "archived";
 export type ProposalKind = "new" | "duplicate" | "conflict" | "correction";
 export type ProposalStatus = "pending" | "accepted" | "rejected" | "merged" | "superseded";
 export type ProposalAction = "accept" | "reject" | "merge" | "supersede";
-export type DistillTrigger = "chat" | "history" | "idle" | "archive" | "pool";
+/** automatic = 后台自动的统一标签（变更记录 / 事件用），区分「后台自动」与旧的手动提炼；提炼运行仍记具体触发 */
+export type DistillTrigger = "chat" | "history" | "idle" | "archive" | "pool" | "automatic";
 /** 实际采集模式（effective_policy.capture_mode）：策略 × 全局开关推导后的真实行为 */
 export type CaptureMode = "off" | "review" | "auto-save";
 /** 采集被压低/阻断的原因；"" = 无阻断。前四个 agent 级，后五个会话级 */
 export type CaptureBlocker =
-  | "" | "policy_capture_off" | "global_capture_off" | "write_target_review" | "agent_archived"
+  | "" | "policy_capture_off" | "global_capture_off" | "write_target_review" | "global_auto_off" | "agent_archived"
   | "mode_hindsight" | "mode_off" | "team_session" | "identity_unverified" | "legacy_unbound";
 /** 为什么没有进入提示词（注入清单 skipped.reason 与面板逐条原因共用） */
 export type IneffectiveReason =
@@ -30,7 +31,8 @@ export type IneffectiveReason =
 /** 变更记录动作 = 事件 memory.changed 的 reason */
 export type ChangeAction =
   | "capture" | "propose" | "accept" | "reject" | "merge" | "supersede"
-  | "edit" | "pin" | "archive" | "restore" | "delete" | "import_hindsight" | "distill";
+  | "edit" | "pin" | "archive" | "restore" | "delete" | "import_hindsight" | "distill"
+  | "auto_saved" | "undo_auto_saved";
 
 export const FACT_KINDS: readonly FactKind[] = ["fact", "preference", "constraint", "decision", "correction"];
 export const PROPOSAL_ACTIONS: readonly ProposalAction[] = ["accept", "reject", "merge", "supersede"];
@@ -106,6 +108,18 @@ export interface ChangeRecord {
   detail: string;
   /** 发起方传的请求 id；同 request_id + action 只记一条（并发幂等） */
   request_id: string | null;
+  /** auto_saved / undo_auto_saved 恒为 "automatic"（后台自动）；其余为 ""。
+   *  一条 auto_saved 记录 = 一个落库条目（撤销以条目为单位），saved_count 恒为 1、pending_count 恒为 0 */
+  trigger?: DistillTrigger | "";
+  /** 后台自动所属的提炼运行 id；其余为 "" */
+  run_id?: string;
+  /** auto_saved：这条记录落库的那一个条目；undo_auto_saved：被删除的条目（纠正还原时为空） */
+  entry_ids?: string[];
+  /** auto_saved：落库条数（恒 1）/ 留在待审的条数（恒 0；整批待审数由事件带） */
+  saved_count?: number;
+  pending_count?: number;
+  /** undo_auto_saved：被撤销的那条 auto_saved 记录 id */
+  undo_of?: string | null;
 }
 
 export interface FactStatus {
@@ -151,6 +165,8 @@ export interface FactStatus {
     proposal_kinds: ProposalKind[];
     proposal_actions: ProposalAction[];
     triggers: DistillTrigger[];
+    /** P1 提炼运行里属于后台自动的触发：idle / archive（pool 是手动提炼） */
+    auto_triggers: DistillTrigger[];
     ineffective_reasons: IneffectiveReason[];
     change_actions: ChangeAction[];
     limits: {
@@ -263,7 +279,7 @@ export type MemoryP1ErrorCode =
   | "capture_off" | "memory_off" | "not_personal_session" | "identity_denied"
   | "hindsight_choose_target" | "hindsight_write_denied" | "hindsight_unavailable"
   | "idle_distill_disabled" | "distill_in_progress" | "nothing_to_distill"
-  | "revision_conflict" | "memory_changed" | "entry_deleted";
+  | "revision_conflict" | "memory_changed" | "entry_deleted" | "change_not_found";
 
 // ============================================================================
 // §3.2 客户端函数（panel 组追加）。请求走 lib/api 既有封装（BASE + X-Ginno-Language），
@@ -395,6 +411,32 @@ export function saveP1Config(agentId: string, patch: Partial<MemoryP1Config>, ex
 
 export function importHindsight(agentId: string, body: { session_id: string; bank?: string; confirm: true }) {
   return p1<{ ok: true; proposals: Proposal[]; bank: string }>(`${agentUrl(agentId)}/memory/hindsight/import`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export interface UndoAutoSavedResult {
+  ok: true;
+  /** 这次撤销写下的 undo_auto_saved 变更记录 id（reused 时为 null） */
+  change_id: string | null;
+  /** 被撤销的那条 auto_saved 记录 id */
+  undo_of: string;
+  /** 自动保存的撤销：已删除（墓碑）的条目 */
+  removed: string[];
+  /** 自动纠正的撤销：正文已还原为旧版本的条目 */
+  restored: string[];
+  /** 兼容字段：服务端总是 []（条目被改过时整个请求 409 memory_changed，不会部分撤销） */
+  skipped: string[];
+  /** deleted / restored；同 request_id 重放或已被撤销过 → reused=true、action="none"，没有第二次写入 */
+  reused: boolean;
+  action: "deleted" | "restored" | "none";
+  /** restored 时的条目（撤销纠正后回到旧版本的正文）；deleted / reused 时为 null */
+  entry: MemoryFact | null;
+}
+
+/** 撤销一次自动保存 / 自动纠正（全自动唯一的撤销入口）。``request_id`` 是幂等键（调用方生成，可省略）；
+ *  条目在自动落库后被改过 → 409 memory_changed（不覆盖用户改动）；不是 auto_saved 记录 → 404 / 422 */
+export function undoAutoSaved(agentId: string, changeId: string, requestId?: string): Promise<UndoAutoSavedResult> {
+  return p1<UndoAutoSavedResult>(`${agentUrl(agentId)}/memory/changes/${encodeURIComponent(changeId)}/undo`,
+    { method: "POST", body: JSON.stringify(requestId ? { request_id: requestId } : {}) });
 }
 
 export function getEntrySources(agentId: string, entryId: string) {

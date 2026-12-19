@@ -182,8 +182,25 @@ def test_only_effective_entries_reach_prompt_granted_recall_and_listing(live, mo
                             reason_ref="proposal:p_old")
     client = TestClient(server_app())
     personal = MemoryScope(session_id="", mode=MODE_NATIVE, agent_id=A, identity_ok=True)
-    team = replace(personal, team_id="team-1", private_grant=(keep, gone, superseded),
-                   policy={**personal.policy, "team_private": True})
+    # 团队 scope 走真实名册 + 真实授权（授权绑定内容版本，读取时会回查名册上的现行授权，
+    # 手工拼一个无会话的团队 scope 已不再代表生产链路）
+    from ginno_runtime.memory.scope import grant_map, resolve_scope
+    from ginno_runtime.server_shared import _SESSIONS
+    from ginno_runtime.teams import store as team_store
+
+    _SESSIONS["p1-team-main"] = {"agent_id": A, "type": "team"}
+    group = team_store.create_team("p1-team", "default", "p1-team-main")
+    _SESSIONS["p1-team-m"] = {"agent_id": A, "type": "team-member", "parent_session_id": "p1-team-main"}
+    inst = team_store.add_member(str(group["id"]), A, "p1-team-m")
+    assert inst is not None
+    team_store.patch_member(str(group["id"]), str(inst["instance_id"]),
+                            {"private_memory": {"entries": [{"id": keep, "revision": 1}, {"id": gone, "revision": 1},
+                                                            {"id": superseded, "revision": 1}]}})
+    agents_reg.ensure_seeded()
+    agents_reg.update_agent(A, {"memory_policy": {"team_private": True}})  # 角色级总开关 × 显式授权
+    team = resolve_scope("p1-team-m", actor_agent_id=A)
+    assert team.identity_ok and team.is_team and team.read_private and len(team.private_grant) == 3
+    assert grant_map({"private_memory": {"entries": [keep]}}) == {keep: 1}  # 旧数据（裸 id）= 版本 1
 
     def _assert_injection(expect_keep: bool, expect_gone: bool) -> None:
         text, _g, manifest = inject.build_injection(personal, 100000)
@@ -263,8 +280,10 @@ def test_archive_restore_and_correction_show_real_state(live) -> None:
 
 def test_archive_trigger_full_policy(live, monkeypatch) -> None:
     """归档触发：默认关 → 开启打基线不倒扫 → 只处理启用后新归档 + 有采集证据 + 原生模式；
-    只提炼到被证明的消息为止；短会话有明确事实也产候选；全程只产提案。"""
+    只提炼到被证明的消息为止；短会话有明确事实也产候选；「先审」策略下全程只产提案
+    （全自动策略下的落库与撤销见 test_memory_p1_auto_apply.py 与 e2e test_memory_capture.py）。"""
     client = TestClient(server_app())
+    agents_reg.update_agent(A, {"memory_policy": dict(agents_reg.LEGACY_MEMORY_POLICY)})  # 本用例钉先审策略
     cfg = client.get(f"{BASE}/memory/config").json()["config"]
     assert cfg["archive_distill"] is False
     _session("s_before", msgs=_messages(*TEXTS), archived=True, updated=100.0)
@@ -450,7 +469,23 @@ def test_capture_turn_records_evidence_and_proven_turns(live) -> None:
     assert capture_turn(scope, "s_main", "好的，之后都用中文", user_message_id="u1", user_text=TEXTS[0][0]) is True
     sample = pool.read_pool(A)[-1]
     assert sample["user_message_id"] == "u1" and sample["user_text"] == TEXTS[0][0]
-    assert sample["capture_proof"] == {"policy": "auto", "global": True, "mode": "native", "at": sample["capture_proof"]["at"]}
+    # 采集证明四项齐全才构成「采集那一刻就是全自动」：先审（auto × review）的样本 policy 不是 auto-save，
+    # write_target 也不是 agent → 自动路径不认，只能走先审提案（不倒灌）
+    assert sample["capture_proof"] == {"policy": "auto", "write_target": "review", "global": True, "auto_summarize": True,
+                                       "mode": "native", "at": sample["capture_proof"]["at"]}
+    assert p1_auto._auto_proof(sample) is False
+    # 真实旧样本：升级前只有 policy=auto-save（controls 早期写法）、缺 write_target / auto_summarize → 不算证明
+    legacy = {**sample, "capture_proof": {"policy": "auto-save", "global": True, "mode": "native", "at": 1.0}}
+    assert p1_auto._auto_proof(legacy) is False
+    half = {**sample, "capture_proof": {"policy": "auto-save", "write_target": "agent", "global": True, "auto_summarize": False,
+                                        "mode": "native", "at": 1.0}}
+    assert p1_auto._auto_proof(half) is False
+    review_hist = {**sample, "capture_proof": {"policy": "auto-save", "write_target": "review", "global": True,
+                                               "auto_summarize": True, "mode": "native", "at": 1.0}}
+    assert p1_auto._auto_proof(review_hist) is False
+    full = {**sample, "capture_proof": {"policy": "auto-save", "write_target": "agent", "global": True,
+                                        "auto_summarize": True, "mode": "native", "at": 1.0}}
+    assert p1_auto._auto_proof(full) is True
     assert read_capture_evidence(A, "s_main")["user_message_id"] == "u1"
     assert capture_turn(scope, "s_main", "没有来源的回复") is True
     assert "user_message_id" not in pool.read_pool(A)[-1] and "capture_proof" not in pool.read_pool(A)[-1]

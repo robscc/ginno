@@ -286,10 +286,14 @@ def test_capture_policy_default_reviews_and_explicit_auto_save(isolated_home, mo
     import asyncio
 
     agents_reg.ensure_seeded()
-    assert agents_reg.get_agent(A).memory_policy["capture"] == "auto"  # 默认
+    # 新装默认全自动（2026-12-19）：auto-save × agent；下面的「先审」语义显式写老策略来验证
+    assert agents_reg.get_agent(A).memory_policy["capture"] == "auto-save"
+    assert agents_reg.get_agent(A).memory_policy["write_target"] == "agent"
+    agents_reg.update_agent(A, {"memory_policy": dict(agents_reg.LEGACY_MEMORY_POLICY)})
     sid = _register("auto", A, type="main")
     s = resolve_scope(sid, actor_agent_id=A)
     assert s.capture and s.passive_capture  # auto = 采集回合，提炼后先审（没有任何自动应用）
+    assert not s.auto_save
     agents_reg.update_agent(A, {"memory_policy": {"capture": "review"}})
     s = resolve_scope(sid, actor_agent_id=A)
     assert s.capture and not s.passive_capture  # review = 不被动采集回合，显式 memory_save 仍可
@@ -297,42 +301,19 @@ def test_capture_policy_default_reviews_and_explicit_auto_save(isolated_home, mo
     assert [e["content"] for e in pool.read_pool(A)] == ["explicit save"]  # 显式保存仍进本人私有池待审
     pool.clear_pool(agent_id=A)
 
-    # auto-save：LLM 提炼成结论后自动写入**本人私有**记忆；原文不入；失败留在待审区
+    # auto-save：自动写入**只有一条路**——回合循环 → p1_core.automate_turns（见 test_memory_p1_auto_integration.py）。
+    # 旧的「池阈值 → 草稿 → auto_save_private 自动接受」已拆除：全自动下池样本不再被阈值路径自动应用，
+    # 原文不入本人记忆；团队 / 全局零写入。
     monkeypatch.setattr(agent_drafts, "MIN_DRAFT_SAMPLES", 2)
-    agents_reg.update_agent(A, {"memory_policy": {"capture": "auto-save"}})
+    agents_reg.update_agent(A, {"memory_policy": {"capture": "auto-save", "write_target": "agent"}})
     s = resolve_scope(sid, actor_agent_id=A)
-    assert s.passive_capture
-
-    class Fake:
-        def __init__(self, text):
-            self.content = text
-
-        async def ainvoke(self, _msgs):
-            if isinstance(self.content, Exception):
-                raise self.content
-            return self
-
-    calls = []
-
-    def fake_build(*_a, **_k):
-        return Fake(calls.pop(0))
-
-    monkeypatch.setattr("ginno_runtime.models.build_model", fake_build)
-    monkeypatch.setattr("ginno_runtime.knowledge.config.load_knowledge_config",
-                        lambda: SimpleNamespace(summarize_model="x", summarize_model_id="", semantic_weight=0.0))
+    assert s.passive_capture and s.auto_save
     pool.append_to_pool(sid, A, "raw one", target="agent")
     pool.append_to_pool(sid, A, "raw two", target="agent")
-    assert maybe_auto_distill_private(s, SimpleNamespace(pool_flush_threshold=1)) is True
-    calls.append(RuntimeError("llm down"))
-    assert asyncio.run(agent_drafts.auto_save_private(A)) is False
-    assert agent_store(A).entries() == [] and len(agent_drafts.list_agent_drafts(A, status="pending")) == 1
-    calls.append("- dev prefers checklists before executing multi-step tasks")
-    assert asyncio.run(agent_drafts.auto_save_private(A)) is True
-    entries = agent_store(A).entries()
-    assert [e.text for e in entries] == ["- dev prefers checklists before executing multi-step tasks"]
-    assert entries[0].actor == "distill" and pool.read_pool(A) == []
-    assert agent_drafts.list_agent_drafts(A, status="pending") == []
-    assert agent_drafts.list_agent_drafts(A, status="accepted")[0]["auto_saved"] is True
+    assert maybe_auto_distill_private(s, SimpleNamespace(pool_flush_threshold=1)) is False
+    assert agent_store(A).entries() == [] and agent_drafts.list_agent_drafts(A, status="pending") == []
+    assert not hasattr(agent_drafts, "auto_save_private")   # 第二套自动应用实现不存在
+    pool.clear_pool(agent_id=A)
     # 不发布、不共享：全局 MEMORY.md 与全局草稿队列零写入
     global_text = paths.memory_index_path().read_text(encoding="utf-8") if paths.memory_index_path().exists() else ""
     assert "checklists" not in global_text and "raw one" not in global_text

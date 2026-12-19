@@ -47,8 +47,12 @@ class MemoryScope:
     # '' | main | member | subtree — 会话在团队里的位置（名册验证过才有值）
     team_role: str = ""
     team_archived: bool = False
-    # 本群用户显式授权给该会话读取的私有条目 id（成员实例 / 主会话各自一份）
+    # 本群用户显式授权给该会话读取的私有条目 id（成员实例 / 主会话各自一份）。
+    # 能否读到正文以 ``private_grant_revisions`` 为准：授权绑定**内容版本**（条目
+    # revision），条目被个人纠正（id 不变、内容原地更新、revision+1）后旧授权
+    # 自动失效，须重新授权。``private_grant`` 只用于展示 / 清单。
     private_grant: tuple[str, ...] = ()
+    private_grant_revisions: dict[str, int] | None = None
     project: str = "default"
     identity_ok: bool = False
     policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_MEMORY_POLICY))
@@ -64,8 +68,17 @@ class MemoryScope:
             return False
         if self.is_team:
             # 角色级总开关 × 本群显式授权条目：缺一不可，绝不跨群。
-            return bool(self.policy["team_private"]) and bool(self.private_grant)
+            granted = self.granted_entries if self.private_grant_revisions is not None else self.private_grant
+            return bool(self.policy["team_private"]) and bool(granted)
         return bool(self.policy["read_private"])
+
+    @property
+    def granted_entries(self) -> tuple[tuple[str, int], ...]:
+        """``((entry_id, revision), ...)``：该 scope 所持的（条目, 版本）授权。"""
+        revs = self.private_grant_revisions
+        if revs is None:  # 旧式 scope（手工构造，只有 id）：等同版本 1
+            return tuple((i, 1) for i in self.private_grant)
+        return tuple((i, revs[i]) for i in self.private_grant if i in revs)
 
     @property
     def read_global(self) -> bool:
@@ -116,6 +129,7 @@ class MemoryScope:
         out = asdict(self)
         out["reasons"] = list(self.reasons)
         out["private_grant"] = list(self.private_grant)
+        out["private_grant_revisions"] = dict(self.private_grant_revisions) if self.private_grant_revisions is not None else None
         out.update(
             read_private=self.read_private,
             read_global=self.read_global,
@@ -136,6 +150,30 @@ def _deny(session_id: str, mode: str, *reasons: str, **kw: Any) -> MemoryScope:
     return MemoryScope(session_id=session_id, mode=mode, identity_ok=False, reasons=reasons, **kw)
 
 
+def grant_map(obj: dict | None) -> dict[str, int]:
+    """``{entry_id: revision}``：授权绑定的内容版本。
+
+    新形态 ``{"private_memory": {"entries": [{"id": ..., "revision": n}, ...]}}``。
+    旧数据只有裸 id 串（无版本）：按版本 1 处理——条目只要被编辑过（revision>1）
+    就不再匹配，**旧授权不会自动放行更新后的内容**；从未编辑过的老条目照常可读。
+    """
+    if not isinstance(obj, dict):
+        return {}
+    raw = obj.get("private_memory")
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
+        return {}
+    out: dict[str, int] = {}
+    for e in raw["entries"]:
+        if isinstance(e, str) and e:
+            out[e] = 1
+        elif isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]:
+            try:
+                out[e["id"]] = max(int(e.get("revision") or 1), 1)
+            except (TypeError, ValueError):
+                out[e["id"]] = 1
+    return out
+
+
 def grant_ids(obj: dict | None) -> tuple[str, ...]:
     """User-granted private entry ids on one team / member record.
 
@@ -143,12 +181,7 @@ def grant_ids(obj: dict | None) -> tuple[str, ...]:
     counts. A bare boolean (``private_memory: true``) grants nothing —
     「指定成员 + 所选条目」是硬要求。
     """
-    if not isinstance(obj, dict):
-        return ()
-    raw = obj.get("private_memory")
-    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
-        return ()
-    return tuple(dict.fromkeys(str(e) for e in raw["entries"] if isinstance(e, str) and e))
+    return tuple(dict.fromkeys(grant_map(obj)))
 
 
 class _Broken:
@@ -281,6 +314,7 @@ def resolve_scope(session_id: str | None, actor_agent_id: str | None = None,
     team_id = instance_id = team_role = ""
     archived = False
     grant: tuple[str, ...] = ()
+    grant_revs: dict[str, int] = {}
     if sid:
         team, member, team_role, deny = _resolve_team(session, sid)
         if deny:
@@ -289,8 +323,8 @@ def resolve_scope(session_id: str | None, actor_agent_id: str | None = None,
             team_id = str(team.get("id") or "")
             instance_id = str((member or {}).get("instance_id") or "")
             archived = bool(team.get("archived"))
-            grant = grant_ids(member) if member is not None else grant_ids(team)
-            if grant:
+            wanted = grant_map(member) if member is not None else grant_map(team)
+            if wanted:
                 # 只保留该角色现存的条目：删除（墓碑）后授权自动失效，不复活。
                 from .store import MemoryStoreError, agent_store
 
@@ -298,7 +332,8 @@ def resolve_scope(session_id: str | None, actor_agent_id: str | None = None,
                     live_ids = {e.id for e in agent_store(agent_id).entries()}
                 except MemoryStoreError:
                     live_ids = set()
-                grant = tuple(i for i in grant if i in live_ids)
+                wanted = {i: r for i, r in wanted.items() if i in live_ids}
+            grant, grant_revs = tuple(wanted), wanted
             roster_agent = str((member or {}).get("agent_id") or "")
             if team_role == "member" and roster_agent and roster_agent != agent_id:
                 # 名册记着这个实例属于谁；会话被换绑到别的角色 → 拒绝（不读任何一方的私有记忆）。
@@ -312,6 +347,7 @@ def resolve_scope(session_id: str | None, actor_agent_id: str | None = None,
     return MemoryScope(
         session_id=sid, mode=mode, agent_id=agent_id, actor_agent_id=actor, team_id=team_id,
         instance_id=instance_id, team_role=team_role, team_archived=archived, private_grant=grant,
+        private_grant_revisions=grant_revs,
         project=project or session.get("project") or "default",
         identity_ok=True, policy=policy, reasons=tuple(reasons),
     )

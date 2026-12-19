@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ChangeRecord, FactStatus, HistorySession, MemoryP1Config, Proposal, SourceRef } from "@/lib/api/memoryP1";
+import { AutoMemoryCard } from "./AutoMemoryCard";
 import { ChangesCard } from "./ChangesCard";
 import { ConfigCard } from "./ConfigCard";
 import { EntryP1Meta } from "./EntryP1Meta";
@@ -25,7 +26,7 @@ const status: FactStatus = {
   idle: { enabled: true, minutes: 30, due: false, last_activity_at: 1_700_000_000, due_at: 1_700_001_800, blocked: "not_due" },
   hindsight: { auto_write: false, state: "connected", bank: "proj" },
   policy: { capture_mode: "review", blocker: "write_target_review", reason: "写入去向是先审", policy: { capture: "auto-save", write_target: "review", hindsight_write: false }, global_capture: true, auto_distill_pool: true, pool_threshold: 30 },
-  contract: { version: 1, fact_kinds: [], fact_states: [], proposal_kinds: [], proposal_actions: [], triggers: [], ineffective_reasons: [], change_actions: [],
+  contract: { version: 1, fact_kinds: [], fact_states: [], proposal_kinds: [], proposal_actions: [], triggers: [], auto_triggers: [], ineffective_reasons: [], change_actions: [],
     limits: { max_sources_per_entry: 4, max_history_sessions_per_run: 20, max_history_turns_per_session: 50, min_auto_samples: 3 } },
 };
 
@@ -114,13 +115,118 @@ describe("ProposalsCard", () => {
 describe("ChangesCard", () => {
   const changes: ChangeRecord[] = [{ id: "c1", agent_id: "dev", at: 1_700_000_000, action: "capture", entry_id: null, proposal_id: "p1", session_id: "s1", detail: "记住了", request_id: "r1" }];
   it("行 data-action 与时间 datetime；hasMore → 加载更多", () => {
-    const html = render(<ChangesCard changes={changes} hasMore lang="zh" busy={false} onLoadMore={() => {}} />);
+    const html = render(<ChangesCard agentId="dev" changes={changes} hasMore lang="zh" busy={false} onLoadMore={() => {}} />);
     expect(html).toContain('data-action="capture"');
     expect(html).toMatch(/datetime="2023-11-14T22:13:20(\.000Z)?"/i);
     expect(html).toContain('data-testid="mem-changes-more"');
   });
   it("空 → 提示", () => {
-    expect(render(<ChangesCard changes={[]} hasMore={false} lang="en" busy={false} onLoadMore={() => {}} />)).toContain("No changes yet");
+    expect(render(<ChangesCard agentId="dev" changes={[]} hasMore={false} lang="en" busy={false} onLoadMore={() => {}} />)).toContain("No changes yet");
+  });
+});
+
+describe("AutoMemoryCard（全自动开关）", () => {
+  const noop = () => {};
+  const auto = { ...status, policy: { ...status.policy, capture_mode: "auto-save" as const, blocker: "" as const,
+    policy: { capture: "auto-save" as const, write_target: "agent" as const, hindsight_write: false } } };
+  it("开着：role=switch aria-checked=true，不出一键启用；真实模式一致（data-mismatch=false）", () => {
+    const html = render(<AutoMemoryCard status={auto} lang="zh" busy={false} onToggle={noop} />);
+    expect(html).toMatch(/role="switch"[^>]*data-testid="mem-auto-switch"[^>]*aria-checked="true"|data-testid="mem-auto-switch"[^>]*role="switch"[^>]*aria-checked="true"/);
+    expect(html).toContain('data-testid="mem-auto-card" data-on="true" data-mode="auto-save"');
+    expect(html).toContain('data-testid="mem-auto-effective" data-mismatch="false"');
+    expect(html).toContain('data-testid="mem-auto-effective-mode">自动保存<');
+    expect(html).not.toContain('data-testid="mem-auto-enable"');
+    expect(html).not.toContain('data-testid="mem-auto-blocked"');
+  });
+  it("关着（老用户先审）：aria-checked=false + 一键启用按钮；真实模式照实显示「仅显式」/「先审」", () => {
+    const off = { ...status, policy: { ...status.policy, capture_mode: "off" as const, blocker: "policy_capture_off" as const,
+      policy: { capture: "off" as const, write_target: "agent" as const, hindsight_write: false } } };
+    const html = render(<AutoMemoryCard status={off} lang="zh" busy={false} onToggle={noop} />);
+    expect(html).toContain('aria-checked="false"');
+    expect(html).toContain('data-testid="mem-auto-enable"');
+    expect(html).toContain('data-testid="mem-auto-effective" data-mismatch="true"');
+    expect(html).not.toContain('data-testid="mem-auto-blocked"'); // 开关本来就是关的：不提示「开了没生效」
+    const review = { ...status, policy: { ...status.policy, capture_mode: "review" as const, blocker: "" as const,
+      policy: { capture: "review" as const, write_target: "review" as const, hindsight_write: false } } };
+    expect(render(<AutoMemoryCard status={review} lang="en" busy={false} onToggle={noop} />)).toContain("Explicit requests only");
+  });
+  it("开着但没生效：data-mismatch=true + mem-auto-blocked 给出阻断原因（中英）", () => {
+    const blocked = { ...auto, policy: { ...auto.policy, capture_mode: "off" as const, blocker: "global_capture_off" as const } };
+    const html = render(<AutoMemoryCard status={blocked} lang="zh" busy={false} onToggle={noop} />);
+    expect(html).toContain('data-testid="mem-auto-effective" data-mismatch="true"');
+    expect(html).toContain('data-testid="mem-auto-blocked"');
+    expect(html).toContain("全局记忆设置里的总开关已关闭");
+    expect(render(<AutoMemoryCard status={blocked} lang="en" busy={false} onToggle={noop} />)).toContain("The global memory switch is off");
+  });
+  it("生效限制：个人会话 / 全局开关 / 样本池阈值 / Hindsight 边界 + 手动提炼说明；busy 时开关禁用", () => {
+    const html = render(<AutoMemoryCard status={auto} lang="zh" busy onToggle={noop} />);
+    expect(html).toContain('data-testid="mem-auto-limit-personal"');
+    expect(html).toContain('data-testid="mem-auto-limit-global"');
+    expect(html).toContain('data-testid="mem-auto-limit-pool"');
+    expect(html).toContain("样本池攒到 30 条");
+    expect(html).toContain('data-testid="mem-auto-limit-hindsight"');
+    expect(html).toContain("不会把原生记忆写进去");
+    expect(html).toContain('data-testid="mem-auto-manual-note"');
+    expect(html).toMatch(/data-testid="mem-auto-switch"[^>]*disabled=""/);
+    expect(render(<AutoMemoryCard status={auto} lang="en" busy={false} onToggle={noop} />)).toContain("Switch a session to native");
+  });
+});
+
+describe("ChangesCard（后台自动保存的记录）", () => {
+  const auto: ChangeRecord = { id: "chgA", agent_id: "dev", at: 1_700_000_000, action: "auto_saved", entry_id: "e1", proposal_id: null, session_id: "s1",
+    detail: "automatic idle saved 2 pending 1", request_id: "auto:run1", trigger: "automatic", run_id: "run1", entry_ids: ["e1", "e2"], saved_count: 2, pending_count: 1, undo_of: null };
+  const noop = () => {};
+  it("带「后台自动」标签、落库 / 待审条数、data-run-id，可撤销时出撤销按钮；不渲染 detail 正文", () => {
+    const html = render(<ChangesCard agentId="dev" changes={[auto]} hasMore={false} lang="zh" busy={false} onLoadMore={noop} onUndo={noop} />);
+    expect(html).toContain('data-action="auto_saved"');
+    expect(html).toContain('data-change-id="chgA"');
+    expect(html).toContain('data-trigger="automatic" data-run-id="run1"');
+    expect(html).toContain('data-testid="mem-change-origin"');
+    expect(html).toContain("后台自动");
+    expect(html).toContain('data-testid="mem-change-auto-counts" data-saved="2" data-pending="1"');
+    expect(html).toContain("后台自动保存 2 条 · 待审 1");
+    expect(html).toContain('data-testid="mem-change-undo"');
+    expect(html).toContain('data-testid="mem-change-sources-toggle"');
+    expect(html).not.toContain("automatic idle saved");
+    expect(render(<ChangesCard agentId="dev" changes={[auto]} hasMore={false} lang="en" busy={false} onLoadMore={noop} onUndo={noop} />)).toContain("Background auto-save: 2 saved · 1 pending");
+  });
+  it("没有 onUndo（旧面板用法）或已撤销 → 不出撤销按钮，并标「已撤销」", () => {
+    expect(render(<ChangesCard agentId="dev" changes={[auto]} hasMore={false} lang="zh" busy={false} onLoadMore={noop} />)).not.toContain('data-testid="mem-change-undo"');
+    const undone: ChangeRecord = { ...auto, id: "chgU", action: "undo_auto_saved", entry_id: "e1", entry_ids: ["e1"], undo_of: "chgA", saved_count: 0, pending_count: 0 };
+    const html = render(<ChangesCard agentId="dev" changes={[auto, undone]} hasMore={false} lang="zh" busy={false} onLoadMore={noop} onUndo={noop} />);
+    expect(html).not.toContain('data-testid="mem-change-undo"');
+    expect(html).toContain('data-testid="mem-change-undone"');
+    expect(html).toContain('data-testid="mem-change-undo-counts"');
+    expect(html).toContain("已撤销自动保存：1 条");
+  });
+  it("手动记录不带「后台自动」标签，也没有撤销 / 来源按钮", () => {
+    const manual: ChangeRecord = { id: "c1", agent_id: "dev", at: 1, action: "capture", entry_id: null, proposal_id: "p1", session_id: "s1", detail: "记住了", request_id: "r1" };
+    const html = render(<ChangesCard agentId="dev" changes={[manual]} hasMore={false} lang="zh" busy={false} onLoadMore={noop} onUndo={noop} />);
+    expect(html).not.toContain('data-testid="mem-change-origin"');
+    expect(html).not.toContain('data-testid="mem-change-undo"');
+    expect(html).toContain("记住了");
+  });
+});
+
+describe("HistoryCard（Hindsight 会话切换为原生）", () => {
+  const noop = () => {};
+  const sessions: HistorySession[] = [
+    { session_id: "s_h", title: "Hindsight 会话", project_slug: "p", updated: 2, turns: 4, archived: false, memory_mode: "hindsight", capture_blocker: "mode_hindsight" },
+    { session_id: "s_ok", title: "原生会话", project_slug: "p", updated: 1, turns: 4, archived: false, memory_mode: "native", capture_blocker: "" },
+  ];
+  it("Hindsight 行出「切换为原生记忆」+ 边界说明；原生行不出", () => {
+    const html = render(<HistoryCard agentId="dev" sessions={sessions} selected={new Set()} cap={20} lang="zh" busy={false} onSelectionChange={noop} onDistilled={noop} onSwitchNative={async () => {}} />);
+    expect(html).toContain('data-testid="mem-hindsight-row"');
+    expect(html).toContain('data-testid="mem-hindsight-switch-native"');
+    expect(html).toContain("切换为原生记忆");
+    expect(html).toContain("项目 Hindsight 设置不变");
+    expect(html.match(/data-testid="mem-hindsight-switch-native"/g)).toHaveLength(1);
+    expect(render(<HistoryCard agentId="dev" sessions={sessions} selected={new Set()} cap={20} lang="en" busy={false} onSelectionChange={noop} onDistilled={noop} onSwitchNative={async () => {}} />)).toContain("Switch to native memory");
+  });
+  it("没有 onSwitchNative（运行时不支持）→ 只说明不可选，不出切换按钮", () => {
+    const html = render(<HistoryCard agentId="dev" sessions={sessions} selected={new Set()} cap={20} lang="zh" busy={false} onSelectionChange={noop} onDistilled={noop} />);
+    expect(html).not.toContain('data-testid="mem-hindsight-switch-native"');
+    expect(html).toContain("会话使用 Hindsight 项目库");
   });
 });
 
