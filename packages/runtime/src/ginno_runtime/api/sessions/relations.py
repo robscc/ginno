@@ -46,6 +46,8 @@ async def fork_session_endpoint(session_id: str) -> dict:
         out["copied"] = r["copied"]
     if r.get("existing"):
         out["existing"] = True
+    if r.get("partial"):
+        out["partial"] = True  # 源会话回合进行中：副本只含完整回合（P03-04）
     return out
 
 

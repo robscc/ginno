@@ -230,6 +230,8 @@ export async function forkSession(session_id: string) {
     new_id?: string;
     copied?: number;
     existing?: boolean;
+    /** P03-04：源会话回合进行中，副本只含完整回合（边界 checkpoint）。 */
+    partial?: boolean;
     error?: string;
   }>(`${BASE}/sessions/${encodeURIComponent(session_id)}/fork`, { method: "POST" });
 }
