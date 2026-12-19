@@ -319,7 +319,8 @@ jobs:
     needs: web
     runs-on: ubuntu-latest
     # Product UX, workspace, and transcript suites run serially in this job.
-    timeout-minutes: 32
+    # Run 50420443226 reached 90% of the last suite at 31 min. Allow runner variance.
+    timeout-minutes: 50
     steps:
       - name: Check smoke path decision
         env:
