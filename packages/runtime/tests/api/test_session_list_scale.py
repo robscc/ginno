@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 import pytest
 
 from ginno_runtime import session_meta
@@ -46,20 +48,25 @@ def _seed(n: int = N) -> list[dict]:
 @pytest.fixture()
 def _counted(monkeypatch):
     """记录全量索引扫描与角色文件读取的次数。"""
+    # TestClient propagates context into its request task. The lifespan scheduler
+    # runs concurrently and also resolves agents, but outside this request.
+    counting = ContextVar("count_session_list", default=False)
     calls = {"find_meta": 0, "get_agent": 0}
     real_find, real_get = session_meta._find_meta, registry.get_agent
 
     def find(sid):
-        calls["find_meta"] += 1
+        if counting.get():
+            calls["find_meta"] += 1
         return real_find(sid)
 
     def get(aid):
-        calls["get_agent"] += 1
+        if counting.get():
+            calls["get_agent"] += 1
         return real_get(aid)
 
     monkeypatch.setattr(session_meta, "_find_meta", find)
     monkeypatch.setattr(registry, "get_agent", get)
-    return calls
+    return counting, calls
 
 
 def test_authority_table_matches_per_session_lookup(client):
@@ -76,8 +83,12 @@ def test_authority_table_matches_per_session_lookup(client):
 
 def test_session_list_does_not_scan_the_index_per_row(client, _counted):
     _seed(50)
-    calls = _counted
-    listed = client.get("/api/sessions?project_slug=default").json()
+    counting, calls = _counted
+    token = counting.set(True)
+    try:
+        listed = client.get("/api/sessions?project_slug=default").json()
+    finally:
+        counting.reset(token)
     assert len(listed) == 50
     # 每行一次全量扫描（旧实现 = 50 次 _find_meta，每个角色一次文件读）必须归零：
     # 只读表一次建表 + 每个不同角色恰读一次（dev / ghost-agent）。
