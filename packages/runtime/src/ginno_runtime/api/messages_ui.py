@@ -924,6 +924,13 @@ def _team_receipt_ui(envelope: dict) -> dict:
     }
 
 
+def _live_turn_ids() -> set[str]:
+    """经活性验证的运行中 turn 会话 id（懒导入避免 api 包环）。"""
+    from ..server_shared import live_running_turns
+
+    return set(live_running_turns(via="history"))
+
+
 def _messages_to_ui(
     messages: list[Any],
     agent_id: str | None,
@@ -1114,6 +1121,31 @@ def _messages_to_ui(
         acc_imgs = set()
         acc_img_blocks = []
         acc_last_ai_id = None
+
+    # 运行中 turn 的悬挂工具调用（2026-12-19「刷新后看不到运行中命令」事故）：
+    # checkpoint 在 agent_node 结束即落盘，工具仍在执行时 ToolMessage 还不存在，
+    # 旧版把它输出成 pending=false + 空内容——刷新后正在跑的命令显示为已结束。
+    # 悬挂调用只可能位于 transcript 的最后一条对话消息（带 tool_calls 的
+    # AIMessage，其后没有新的用户/助手消息），且仅当本会话 turn 此刻确实在跑；
+    # 崩溃遗留、或已被后续消息越过的悬挂调用保持非 pending。
+    last_tool_call_index = max(
+        (
+            i
+            for i, msg in enumerate(messages)
+            if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None)
+        ),
+        default=-1,
+    )
+    last_dialogue_index = max(
+        (i for i, msg in enumerate(messages) if isinstance(msg, (AIMessage, HumanMessage))),
+        default=-1,
+    )
+    live_inflight = (
+        last_tool_call_index >= 0
+        and last_tool_call_index == last_dialogue_index
+        and bool(session_id)
+        and session_id in _live_turn_ids()
+    )
 
     def start_turn() -> None:
         flush_assistant()
@@ -1375,7 +1407,12 @@ def _messages_to_ui(
                             preview = _replay_edit_diff(nm, args, project_slug, session_id)
                     step.append({
                         "kind": "tool", "id": tid, "name": nm, "content": res,
-                        "pending": False, "argsPreview": _tool_args_preview(nm, args),
+                        "pending": (
+                            live_inflight
+                            and message_index == last_tool_call_index
+                            and tid not in results
+                        ),
+                        "argsPreview": _tool_args_preview(nm, args),
                         **({"failed": True} if failed else {}),
                         **({"evidence": receipt} if receipt else {}),
                         **({"backgroundTaskId": background_tools[tid]} if tid in background_tools else {}),
