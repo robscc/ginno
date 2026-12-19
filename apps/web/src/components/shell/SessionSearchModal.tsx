@@ -210,6 +210,27 @@ export function SessionSearchModal({
     );
   };
 
+  // P10-01：记下打开弹窗前的焦点（侧栏「搜索会话」按钮 / ⌘K 时的输入框）。直接关闭
+  // （Esc、点遮罩）时焦点回到它；选中结果跳转会话时不回——那时触发项可能已随面板收起。
+  // 只在卸载且弹窗确已离开 DOM 时恢复（StrictMode 的模拟卸载不抢输入框焦点），且触发项
+  // 仍可见才聚焦，隐藏元素不抢焦点（qa-shell D2）。
+  const originRef = useRef<HTMLElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const restoreOriginOnClose = useRef(true);
+  useEffect(() => {
+    originRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current; // 本次挂载的弹窗节点：卸载后用它判断弹窗确已离开 DOM
+    return () => {
+      const origin = originRef.current;
+      requestAnimationFrame(() => {
+        if (!restoreOriginOnClose.current || !origin) return;
+        if (dialog && dialog.isConnected) return;
+        if (origin.isConnected && origin.getClientRects().length > 0) {
+          origin.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, []);
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
@@ -264,13 +285,18 @@ export function SessionSearchModal({
     onOpen(sid, messageId);
   };
   const remember = (item: Hit) => onRemember?.({ q: needle, scope, key: hitKey(item) });
-  const pickSession = (sid: string, item: Hit) => {
+  // 选中结果 = 跳到目标会话，焦点交给目标页，不回触发项。
+  const leaveFor = (item: Hit) => {
+    restoreOriginOnClose.current = false;
     remember(item);
+  };
+  const pickSession = (sid: string, item: Hit) => {
+    leaveFor(item);
     openSid(sid);
     onClose();
   };
   const pickMessage = (hit: SearchMessageHit, item: Hit) => {
-    remember(item);
+    leaveFor(item);
     openSid(hit.session_id, hit.message_id);
     onClose();
   };
@@ -296,6 +322,7 @@ export function SessionSearchModal({
       onClick={closePlain}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-label={tr("search.dialogLabel")}
         className="w-[560px] max-w-[90vw] overflow-hidden rounded-xl border border-line bg-card shadow-2xl"

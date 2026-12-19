@@ -117,7 +117,8 @@
       "fork": "复制会话",
       "forkHint": "复制本会话为新会话（fork from {sid}）",
       "forkBusy": "AI 正在回复，稍后再复制",
-      "forkFailed": "复制会话失败，请稍后再试"
+      "forkFailed": "复制会话失败，请稍后再试",
+      "forkedPartial": "已复制会话：只包含已完成的回合，进行中的那一轮未复制。"
     },
     "run": {
       "fallbackName": "工作流",

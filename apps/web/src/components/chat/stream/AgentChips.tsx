@@ -115,6 +115,9 @@ export function AgentChips({
         return (
           <button
             key={a.id}
+            type="button"
+            aria-pressed={sel}
+            data-agent-chip={a.id}
             onClick={() => onSelect(sel ? null : a.id)}
             className={
               sel

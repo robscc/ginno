@@ -12,6 +12,7 @@
 
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
+import { useLocaleCtx } from "@/i18n/provider";
 import { AgentIcon } from "@/components/icons";
 import { useGinno } from "@/lib/store";
 import { agentHex } from "@/lib/theme";
@@ -61,7 +62,9 @@ export default function AgentHome({
   const agent = g.agents.find((a) => a.id === agentId) ?? null;
   const hex = agentHex(agent?.color);
   const recent = recentSessionsOf(g.sessions, agentId);
-  const locale = typeof navigator !== "undefined" && navigator.language.startsWith("zh") ? "zh" : "en";
+  // 快捷任务文案跟随应用 locale（设置里的语言，auto 已展开），不读 navigator.language：
+  // 应用语言 zh-CN、浏览器 en-US 时曾整排英文（qa-shell D1）。
+  const quickLang = useLocaleCtx().locale === "zh-CN" ? "zh" : "en";
 
   if (!agent) {
     // 身份失效 / 归档 / 被删：明确提示，不静默换成默认人（P02-03）。
@@ -109,11 +112,11 @@ export default function AgentHome({
             <li key={q.key}>
               <button
                 type="button"
-                onClick={() => (onQuickTask ? onQuickTask(locale === "zh" ? q.zh : q.en) : onNew())}
+                onClick={() => (onQuickTask ? onQuickTask(quickLang === "zh" ? q.zh : q.en) : onNew())}
                 data-quick-key={q.key}
                 className="min-h-11 w-full rounded-lg border border-line px-3 py-2 text-left text-[13px] leading-relaxed text-muted transition-colors hover:border-violet/30 hover:text-txt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
               >
-                {locale === "zh" ? q.zh : q.en}
+                {quickLang === "zh" ? q.zh : q.en}
               </button>
             </li>
           ))}

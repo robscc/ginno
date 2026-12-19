@@ -117,7 +117,8 @@
       "fork": "Fork",
       "forkHint": "Copy this session into a new one (fork from {sid})",
       "forkBusy": "The AI is still replying — fork again later",
-      "forkFailed": "Fork failed, please retry"
+      "forkFailed": "Fork failed, please retry",
+      "forkedPartial": "Session copied — only finished turns were included; the turn still in progress was not."
     },
     "run": {
       "fallbackName": "Workflow",
