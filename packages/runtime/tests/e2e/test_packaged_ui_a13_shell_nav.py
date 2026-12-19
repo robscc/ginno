@@ -4,7 +4,8 @@
 在 dist sidecar + 真实 Chromium 上补断言；证据表里已有充分证据的条目不重复。
 
 1. P01-04 九入口：个人 / 团队两空间的页脚入口顺序、文案、图标、等高、版权与测试版
-   标识；逐个点开可达且只有一个选中态；通知入口有可访问名称。1280×800 与
+   标识（新设计 2/5 起：四常驻 + 「更多」菜单，低频项经菜单点开）；逐个点开可达且只有一个
+   选中态；通知入口有可访问名称。1280×800 与
    390×844、中英、浅深、100% / 200% 四维矩阵，逐格截图留证。
 2. P10-01 键盘与窄屏：只用 Tab/Enter 到达入口，焦点环可见；通知弹层 Esc 关闭后焦点
    回到触发项；⌘K 搜索弹窗 Esc 关闭；200% 缩放下最后一个入口仍可到达。
@@ -167,36 +168,99 @@ def _footer(page):
     return page.locator("aside a.nav-item")
 
 
+_ENTRY_JS = """() => [...document.querySelectorAll("aside [data-sidebar-entry]")].map(a => [
+    a.getAttribute('href'), a.innerText.split('\\n')[0],
+    (a.querySelector('svg')?.getAttribute('class') || '').split(' ').find(c => c.startsWith('lucide-') && c !== 'lucide') || '',
+    Math.round(a.getBoundingClientRect().height * 10) / 10])"""
+
+
 def _footer_rows(page) -> list:
-    return page.evaluate("""() => [...document.querySelectorAll('aside a.nav-item')].map(a => [
+    """页脚入口行：常驻四项（含「更多」按钮）+ 展开时的菜单项。字段同旧页脚。"""
+    return page.evaluate(_ENTRY_JS)
+
+
+# ---- 新设计 2/5 紧凑页脚（docs/design/ui-style.md「工作区」）-----------------------------
+# 原八行入口不变，只是位置变了：任务｜知识库｜更多｜设置 四个高频文字入口常驻一行，
+# 连接器/代聊/定时任务/本能/工作流 五个低频入口收进「更多」菜单。顺序、文案、图标、
+# 等高、选中态、版权与通知铃的断言强度不降，只是分「常驻」与「菜单」两段查。
+DIRECT_KEYS = ["tasks", "kb", "more", "settings"]
+DIRECT_ICONS = ["square-terminal", "book-open", "chevron-up", "settings"]
+DIRECT_LABELS = {
+    "zh-CN": ["任务", "知识库", "更多", "设置"],
+    "en": ["Tasks", "Library", "More", "Settings"],
+}
+MORE_MENU = "aside [data-sidebar-more-menu]"
+MORE_BUTTON = "aside [data-sidebar-entry='more']"
+MORE_NAV_INDEX = [0, 1, 2, 5, 6]  # 菜单五项对应 NAV_PATHS / NAV_ICONS / NAV_LABELS 的下标
+
+
+def _open_more(page) -> None:
+    """展开「更多」菜单（已展开则不动）。"""
+    btn = page.locator(MORE_BUTTON)
+    if btn.get_attribute("aria-expanded") != "true":
+        btn.click()
+    page.locator(MORE_MENU).wait_for(state="visible", timeout=5_000)
+
+
+def footer_entry(page, href: str):
+    """页脚入口链接定位器（供其它用例复用）：低频入口住在「更多」菜单里，未展开时先展开。
+    href 为前缀匹配（本能入口带 ?agent= / ?team=1 查询串）。"""
+    link = page.locator(f"aside [data-sidebar-footer] a[href^='{href}']").first
+    if page.locator(f"aside [data-sidebar-more-menu] a[href^='{href}']").count() == 0:
+        btn = page.locator(MORE_BUTTON)
+        if btn.get_attribute("aria-expanded") != "true":
+            btn.click()
+        page.locator(MORE_MENU).wait_for(state="visible", timeout=5_000)
+    return link
+
+
+def _close_more(page) -> None:
+    if page.locator(MORE_MENU).count():
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+
+
+def _assert_compact_entries(page, lang: str, where: str) -> None:
+    labels = NAV_LABELS[lang]
+    nav = page.locator("aside:has(a.nav-item)")
+    # 常驻四入口：顺序、文案、图标、等高、命中范围 ≥44px、同一行（顶边一致）
+    direct = page.evaluate("""() => [...document.querySelectorAll('[data-sidebar-footer-row] > a, [data-sidebar-footer-row] > div > button')]
+        .filter(e => e.offsetParent !== null).map(e => [
+        e.getAttribute('data-sidebar-entry'), e.innerText.split('\\n')[0],
+        (e.querySelector('svg')?.getAttribute('class') || '').split(' ').find(c => c.startsWith('lucide-') && c !== 'lucide') || '',
+        Math.round(e.getBoundingClientRect().height * 10) / 10, Math.round(e.getBoundingClientRect().top)])""")
+    assert [r[0] for r in direct] == DIRECT_KEYS, (where, direct)
+    for i, (key, text, icon, h, top) in enumerate(direct):
+        assert text.startswith(DIRECT_LABELS[lang][i]), (where, i, text)  # 「更多」可带待办角标
+        assert icon == f"lucide-{DIRECT_ICONS[i]}", (where, i, icon)
+        assert h >= 44, (where, "入口命中范围 <44px", key, h)
+    assert max(r[4] for r in direct) - min(r[4] for r in direct) <= 1, (where, "入口不在同一行", direct)
+    # 菜单收起时不渲染菜单项（低频入口不占会话列表空间）
+    assert page.locator(MORE_MENU).count() == 0, (where, "菜单默认应收起")
+    _open_more(page)
+    rows = page.evaluate("""() => [...document.querySelectorAll('aside [data-sidebar-more-menu] a.nav-item')].map(a => [
         a.getAttribute('href'), a.innerText.split('\\n')[0],
         (a.querySelector('svg')?.getAttribute('class') || '').split(' ').find(c => c.startsWith('lucide-') && c !== 'lucide') || '',
         Math.round(a.getBoundingClientRect().height * 10) / 10])""")
-
-
-def _assert_nine_entries(page, lang: str, where: str) -> None:
-    rows = _footer_rows(page)
-    assert len(rows) == 8, (where, rows)
-    labels = NAV_LABELS[lang]
+    assert len(rows) == 5, (where, rows)
     for i, (href, text, icon, _h) in enumerate(rows):
-        path = NAV_PATHS[i]
-        assert href == path or (path == "/instincts" and href.startswith("/instincts")), (where, i, href)
+        ni = MORE_NAV_INDEX[i]
+        assert href == NAV_PATHS[ni] or (ni == 5 and href.startswith("/instincts")), (where, i, href)
         # 本能项的测试版徽标是行内元素（en 下与文字同一行），只比对前缀
-        assert (text.startswith(labels[i]) if i == 5 else text == labels[i]), (where, i, text)
-        assert icon == f"lucide-{NAV_ICONS[i]}", (where, i, icon)
+        assert (text.startswith(labels[ni]) if ni == 5 else text == labels[ni]), (where, i, text)
+        assert icon == f"lucide-{NAV_ICONS[ni]}", (where, i, icon)
     heights = [r[3] for r in rows]
     assert max(heights) - min(heights) <= 1, (where, "入口不等高", heights)
-    # 本能带测试版标识；页脚保留版权；通知铃是第 9 个入口，带可访问名称（含未读数）
-    nav = page.locator("aside:has(a.nav-item)")
-    instinct = nav.locator("a.nav-item").nth(5)
+    # 菜单带语义角色；本能带测试版标识；页脚保留版权；通知铃带可访问名称（含未读数）
+    assert page.locator(MORE_MENU).get_attribute("role") == "menu", (where, "菜单角色")
+    instinct = page.locator(MORE_MENU).locator("a.nav-item").nth(3)
     assert BETA[lang].upper() in instinct.inner_text().upper(), (where, instinct.inner_text())  # DOM 为「Beta」+ CSS 大写
-    footer_text = nav.locator("a.nav-item").first.locator("xpath=ancestor::div[1]").inner_text()
+    footer_text = page.locator("[data-sidebar-footer]").inner_text()
     assert "© 2026 GinnoWork" in footer_text, (where, footer_text)
     bell = nav.locator(f"button[aria-label^='{BELL_PREFIX[lang]}']")
     assert bell.count() == 1, (where, "通知入口", bell.count())
     assert "0" in bell.get_attribute("aria-label")  # 零计数仍有可访问名称
-
-
+    _close_more(page)
 def _open_sessions_pane(page) -> None:
     """窄屏应用壳顶部「会话 / 聊天 / 详情」切换；页脚在「会话」面板里（第 1 个按钮）。"""
     pane = page.locator("nav[aria-label]")
@@ -215,14 +279,36 @@ def _back_to_workspace(page, lang: str, width: int) -> None:
 
 
 def _click_entry(page, index: int) -> None:
-    link = page.locator("aside a.nav-item").nth(index)
+    """按原八入口下标点开：常驻项直接点，其余经「更多」菜单（低频新路径）。"""
     _open_sessions_pane(page)
+    direct = {3: "tasks", 4: "kb", 7: "settings"}
+    if index in direct:
+        link = page.locator(f"aside [data-sidebar-entry='{direct[index]}']")
+        assert link.get_attribute("href") == NAV_PATHS[index], (index, link.get_attribute("href"))
+    else:
+        _open_more(page)
+        # 本能入口带查询串（?agent= / ?team=1），按前缀匹配
+        link = page.locator(f"aside [data-sidebar-more-menu] a.nav-item[href^='{NAV_PATHS[index]}']")
     link.scroll_into_view_if_needed()
     link.click()
     page.wait_for_url(lambda url: url.startswith(_entry_url(page, index)), timeout=15_000)
-    active = page.locator("aside a.nav-item.nav-item-active")
-    assert active.count() == 1, index
-    assert active.first.get_attribute("href").startswith(NAV_PATHS[index])
+    if index in direct:
+        current = [direct[index]]
+    else:
+        # 导航后菜单收起，不残留弹层；低频页打开时「更多」自己呈现选中态
+        page.wait_for_timeout(300)
+        assert page.locator(MORE_MENU).count() == 0, (index, "导航后「更多」菜单应收起")
+        current = ["more"]
+        # 菜单项只在展开时渲染：重新展开后选中态落在对应项（且只有一项）。
+        # 窄屏子页是整屏页，侧栏不可见无法展开——此时由下方 aria-current 断言覆盖。
+        if (page.viewport_size or {}).get("width", 1280) >= 640:
+            _open_more(page)
+            active = page.locator("aside a.nav-item.nav-item-active")
+            assert active.count() == 1, index
+            assert active.first.get_attribute("href").startswith(NAV_PATHS[index])
+            _close_more(page)
+    got = page.evaluate("""() => [...document.querySelectorAll("aside [data-sidebar-entry][aria-current='page']")].map(e => e.getAttribute('data-sidebar-entry'))""")
+    assert got == current, (index, got)
 
 
 def _entry_url(page, index: int) -> str:
@@ -235,76 +321,80 @@ def _port(page) -> str:
     return page.url.split("/")[2].split(":")[1]
 
 
-# ---- P01-04 九入口 -----------------------------------------------------------------
+# ---- P01-04 九入口（2026-12-19 起为「四常驻 + 更多菜单」，契约见 _assert_compact_entries） -----------------------------------------------------------------
 
 
 @pytest.mark.parametrize("lang", ["zh-CN", "en"])
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_p01_04_nine_entries_in_order_reachable_in_both_spaces(tmp_path, lang, theme):
+@pytest.mark.parametrize("viewport", VIEWPORTS, ids=[v[2] for v in VIEWPORTS])
+@pytest.mark.parametrize("zoom", ZOOMS, ids=[z[1] for z in ZOOMS])
+def test_p01_04_nine_entries_in_order_reachable_in_both_spaces(tmp_path, lang, theme, viewport, zoom):
+    """语言 × 主题 × 视口 × 缩放 = 16 个独立用例（每个自带隔离 sidecar，单例远低于 120s 兜底）。"""
     _require_runtime()
-    for width, height, vname in VIEWPORTS:
-        for zoom, zname in ZOOMS:
-            gen = _boot(tmp_path / f"{lang}-{theme}-{vname}-{zname}", lang=lang, theme=theme,
-                        viewport=(width, height))
-            page = next(gen).page
-            try:
-                page.locator("aside a.nav-item").first.wait_for(state="attached", timeout=30_000)
-                assert page.evaluate("() => document.documentElement.lang") == lang
-                cls = page.evaluate("() => document.documentElement.className")
-                assert ("light" in cls) == (theme == "light"), cls
+    width, height, vname = viewport
+    zoom, zname = zoom
+    gen = _boot(tmp_path / f"{lang}-{theme}-{vname}-{zname}", lang=lang, theme=theme,
+                viewport=(width, height))
+    page = next(gen).page
+    try:
+        page.locator("aside [data-sidebar-entry='tasks']").first.wait_for(state="attached", timeout=30_000)
+        assert page.evaluate("() => document.documentElement.lang") == lang
+        cls = page.evaluate("() => document.documentElement.className")
+        assert ("light" in cls) == (theme == "light"), cls
+        _set_zoom(page, zoom)
+        _open_sessions_pane(page)
+        _assert_compact_entries(page, lang, "personal")
+        assert _overflow(page) <= 1, ("personal", vname, zname, _overflow(page))
+        # 200% 缩放：最后一个常驻入口（设置）仍可滚到并完整落在视口内
+        last = page.locator("aside [data-sidebar-entry='settings']")
+        last.scroll_into_view_if_needed()
+        box = last.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (vname, zname, box)
+        _shot(page, "P01-04", lang, theme, vname, "initial", zname)
+
+        # 团队空间：同一组入口，文案与图标一致
+        tabs = page.get_by_role("tablist").filter(has_text=AGENT_TAB[lang])
+        team = tabs.get_by_role("tab").filter(has_text=TEAM_TAB[lang])
+        team.click()
+        page.wait_for_url(lambda url: url.rstrip("/").endswith("/team"), timeout=15_000)
+        assert team.get_attribute("aria-selected") == "true"
+        assert BETA[lang].upper() in team.inner_text().upper()
+        page.wait_for_timeout(600)
+        _open_sessions_pane(page)
+        _assert_compact_entries(page, lang, "team")
+        assert _overflow(page) <= 1, ("team", vname, zname)
+        _shot(page, "P01-04", lang, theme, vname, "team", zname)
+
+        # 逐个点开：URL 命中、只此一项选中、页面有内容、无横向溢出
+        for space in ("personal", "team"):
+            if space == "personal":
+                page.goto(f"http://127.0.0.1:{_port(page)}/", wait_until="load")
+                page.wait_for_timeout(500)
                 _set_zoom(page, zoom)
-                _open_sessions_pane(page)
-                _assert_nine_entries(page, lang, "personal")
-                assert _overflow(page) <= 1, ("personal", vname, zname, _overflow(page))
-                # 200% 缩放：最后一个入口（设置）仍可滚到并完整落在视口内
-                last = page.locator("aside a.nav-item").last
-                last.scroll_into_view_if_needed()
-                box = last.bounding_box()
-                assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (vname, zname, box)
-                _shot(page, "P01-04", lang, theme, vname, "initial", zname)
-
-                # 团队空间：同一组入口，文案与图标一致
-                tabs = page.get_by_role("tablist").filter(has_text=AGENT_TAB[lang])
-                team = tabs.get_by_role("tab").filter(has_text=TEAM_TAB[lang])
-                team.click()
-                page.wait_for_url(lambda url: url.rstrip("/").endswith("/team"), timeout=15_000)
-                assert team.get_attribute("aria-selected") == "true"
-                assert BETA[lang].upper() in team.inner_text().upper()
-                page.wait_for_timeout(600)
-                _open_sessions_pane(page)
-                _assert_nine_entries(page, lang, "team")
-                assert _overflow(page) <= 1, ("team", vname, zname)
-                _shot(page, "P01-04", lang, theme, vname, "team", zname)
-
-                # 逐个点开：URL 命中、只此一项选中、页面有内容、无横向溢出
-                for space in ("personal", "team"):
-                    if space == "personal":
-                        page.goto(f"http://127.0.0.1:{_port(page)}/", wait_until="load")
-                        page.wait_for_timeout(500)
-                        _set_zoom(page, zoom)
-                    for i in range(8):
-                        _click_entry(page, i)
-                        page.wait_for_timeout(500)
-                        main = page.evaluate(
-                            "() => (document.querySelector('main') || document.body).innerText.trim().length")
-                        assert main > 0, (space, i, NAV_PATHS[i])
-                        assert _overflow(page) <= 1, (space, i, vname, zname, _overflow(page))
-                        if i == 4:  # 知识库页留一张「操作后」
-                            _shot(page, "P01-04", lang, theme, vname, f"after-{space}-kb", zname)
-                        _back_to_workspace(page, lang, width)
-                        if width < 640:
+            for i in range(8):
+                _click_entry(page, i)
+                page.wait_for_timeout(500)
+                main = page.evaluate(
+                    "() => (document.querySelector('main') || document.body).innerText.trim().length")
+                assert main > 0, (space, i, NAV_PATHS[i])
+                assert _overflow(page) <= 1, (space, i, vname, zname, _overflow(page))
+                if i == 4:  # 知识库页留一张「操作后」
+                    _shot(page, "P01-04", lang, theme, vname, f"after-{space}-kb", zname)
+                _back_to_workspace(page, lang, width)
+                if width < 640:
+                    _set_zoom(page, zoom)
+                    _open_sessions_pane(page)
+                    if space == "team":
+                        # 观察（非断言）：窄屏「返回工作区」固定回到个人空间，团队空间需重新点页签
+                        team_tab = page.get_by_role("tablist").get_by_role("tab").nth(1)
+                        if team_tab.get_attribute("aria-selected") != "true":
+                            team_tab.click()
+                            page.wait_for_url(lambda url: url.rstrip("/").endswith("/team"), timeout=15_000)
                             _set_zoom(page, zoom)
                             _open_sessions_pane(page)
-                            if space == "team":
-                                # 观察（非断言）：窄屏「返回工作区」固定回到个人空间，团队空间需重新点页签
-                                team_tab = page.get_by_role("tablist").get_by_role("tab").nth(1)
-                                if team_tab.get_attribute("aria-selected") != "true":
-                                    team_tab.click()
-                                    page.wait_for_url(lambda url: url.rstrip("/").endswith("/team"), timeout=15_000)
-                                    _set_zoom(page, zoom)
-                                    _open_sessions_pane(page)
-            finally:
-                gen.close()
+    finally:
+        gen.close()
+
 
 
 # ---- P10-01 键盘与窄屏 -------------------------------------------------------------
@@ -335,7 +425,7 @@ def test_p10_01_keyboard_only_reaches_entries_focus_ring_and_esc_returns(tmp_pat
             gen = _boot(tmp_path / f"kb-{lang}-{vname}-{zname}", lang=lang, viewport=(width, height))
             page = next(gen).page
             try:
-                page.locator("aside a.nav-item").first.wait_for(state="attached", timeout=30_000)
+                page.locator("aside [data-sidebar-entry='tasks']").first.wait_for(state="attached", timeout=30_000)
                 _set_zoom(page, zoom)
                 _open_sessions_pane(page)
                 # 只用键盘到达「知识库」入口：焦点环可见，Enter 打开

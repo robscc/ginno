@@ -1,0 +1,117 @@
+/* 侧栏搜索行（新设计 2/5）：就地筛选输入 + 全局搜索入口合并到一行。
+ * 键入只筛选当前列表；右侧入口（⌘K）搜索全部会话。局部样式，不碰全局。 */
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--ui-control-h, 32px);
+  padding: 2px 4px 2px 8px;
+  border: 1px solid rgb(var(--line));
+  border-radius: 8px;
+  background: rgb(var(--card));
+  transition: border-color 150ms;
+}
+
+.row:focus-within {
+  border-color: rgb(var(--accent));
+}
+
+.icon {
+  flex-shrink: 0;
+  color: rgb(var(--faint));
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: calc(var(--ui-control-h, 32px) - 6px);
+  background: transparent;
+  font-size: var(--ui-font, 0.8125rem);
+  line-height: 18px;
+  color: rgb(var(--txt));
+  outline: none;
+}
+
+.input::placeholder {
+  color: rgb(var(--faint));
+}
+
+.count {
+  flex-shrink: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  color: rgb(var(--faint));
+  font-variant-numeric: tabular-nums;
+}
+
+.clear {
+  flex-shrink: 0;
+  min-width: var(--ui-action-h, 28px);
+  min-height: var(--ui-action-h, 28px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: rgb(var(--faint));
+}
+
+.clear:hover {
+  background: rgb(var(--card2));
+  color: rgb(var(--txt));
+}
+
+.clear:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: -2px;
+}
+
+/* 全局搜索入口：同一行右侧，鼠标 ≥28px、触控 44px。 */
+.global {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--ui-action-h, 28px);
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: var(--ui-font, 0.8125rem);
+  line-height: 18px;
+  color: rgb(var(--muted));
+  transition: background-color 150ms, color 150ms;
+}
+
+.global:hover {
+  background: rgb(var(--card2));
+  color: rgb(var(--txt));
+}
+
+.global:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: -2px;
+}
+
+.globalLabel {
+  white-space: nowrap;
+}
+
+.kbd {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  color: rgb(var(--faint));
+}
+
+@media (pointer: coarse) {
+  .global {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+
+  .clear {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

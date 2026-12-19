@@ -42,7 +42,12 @@
       "hotSwapCancelConfirm": "Cancel the running hot swap? The build process will be killed (nothing swapped yet).",
       "hotSwapFailed": "Hot-swap failed",
       "delegatedInbox": "Delegated Chats",
-      "instinctsForHint": "Instincts of {id}"
+      "instinctsForHint": "Instincts of {id}",
+      "more": "More",
+      "moreHint": "Connectors, Delegated Chats, Scheduled Tasks, Instincts and Workflows",
+      "morePending": "{n} pending",
+      "tasksShort": "Tasks",
+      "kbShort": "Library"
     },
     "navDots": {
       "connectorError": "Connector error",

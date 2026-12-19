@@ -1,0 +1,175 @@
+/* 侧栏页脚（新设计 2/5，docs/design/ui-style.md「工作区」）：七行纵向入口改为
+ * 一行四个高频文字入口——任务｜知识库｜更多｜设置；低频入口收进「更多」菜单。
+ * 全部局部样式，不动全局 .nav-item。尺寸走设计令牌回退值；入口高 44px（触控目标）。 */
+
+.footer {
+  position: relative;
+  border-top: 1px solid rgb(var(--line));
+  padding: var(--ui-panel-pad, 12px) 8px 6px;
+  font-size: var(--ui-font, 0.8125rem);
+}
+
+/* 一行四格；侧栏 ≤240px 时折成 2×2，文字不截断。 */
+.row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.rowNarrow {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cell {
+  position: relative;
+  min-width: 0;
+}
+
+/* 入口：图标在上、文字在下，高 44px（鼠标与触控同一命中范围）。 */
+.entry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  padding: 3px 2px;
+  border-radius: 8px;
+  color: rgb(var(--muted));
+  font-size: var(--ui-font, 0.8125rem);
+  line-height: 18px;
+  transition: background-color 150ms, color 150ms;
+}
+
+.entry:hover {
+  background: rgb(var(--card));
+  color: rgb(var(--txt));
+}
+
+.entry:active {
+  background: rgb(var(--card2));
+}
+
+.entryActive {
+  background: rgb(var(--card2));
+  color: rgb(var(--txt));
+}
+
+.entry:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: -2px;
+}
+
+.label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 角标：右上角小胶囊，图标上方偏移。 */
+.badge {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  margin-left: 6px;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: rgb(var(--accent));
+  background: rgb(var(--accent) / 0.12);
+}
+
+.badgeAlert {
+  color: rgb(239 68 68);
+  background: rgb(239 68 68 / 0.14);
+}
+
+/* 「更多」菜单：从页脚向上弹出，盖在会话列表上；宽度同页脚。 */
+.menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  z-index: 40;
+  margin-bottom: 4px;
+  padding: 4px;
+  border: 1px solid rgb(var(--line));
+  border-radius: 8px;
+  background: rgb(var(--panel));
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--ui-control-h, 32px);
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: rgb(var(--muted));
+  font-size: var(--ui-font, 0.8125rem);
+  transition: background-color 150ms, color 150ms;
+}
+
+/* 菜单里的外链组件（代聊入口）仍带全局 .nav-item：统一到同一行高与内边距，保证五项等高。 */
+.menu :global(.nav-item) {
+  gap: 10px;
+  min-height: var(--ui-control-h, 32px);
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: var(--ui-font, 0.8125rem);
+  line-height: 18px;
+}
+
+.menuItem:hover,
+.menuItem:focus-visible {
+  background: rgb(var(--card));
+  color: rgb(var(--txt));
+}
+
+.menuItem:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: -2px;
+}
+
+.menuItemActive {
+  background: rgb(var(--card2));
+  color: rgb(var(--txt));
+}
+
+/* 触控环境：菜单行与铃铛命中范围 ≥44px。 */
+@media (pointer: coarse) {
+  .menuItem {
+    min-height: 44px;
+  }
+}
+
+/* 版权 + 通知铃：一行，不占会话列表空间。 */
+.meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  padding: 0 4px 0 8px;
+}
+
+.copyright {
+  font-size: 10px;
+  color: rgb(var(--faint));
+}
+
+@media (pointer: coarse) {
+  .meta {
+    min-height: 44px;
+  }
+}

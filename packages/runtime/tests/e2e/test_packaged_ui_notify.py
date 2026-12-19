@@ -36,6 +36,7 @@ import subprocess
 import time
 
 import pytest
+import test_packaged_ui_a13_shell_nav as nav
 import test_packaged_ui_tasks_overview as smoke
 
 pytestmark = pytest.mark.e2e
@@ -384,7 +385,8 @@ def test_schedule_notification_bridge_marks_seen_and_route_change_closes_replay(
 
     page, port = app
     base = f"http://127.0.0.1:{port}"
-    page.locator('a[href="/scheduled"]').click()
+    # 定时任务入口住在侧栏页脚「更多」菜单里（新设计 2/5）：先展开再点，路由与订阅断言不变
+    nav.footer_entry(page, "/scheduled").click()
     page.get_by_role("button", name="Runs", exact=True).click()
     # AppShell 和执行记录页各有一条订阅。等 snapshot 才能确认服务端已订阅。
     _wait_schedule_subscriptions(page, 2)
