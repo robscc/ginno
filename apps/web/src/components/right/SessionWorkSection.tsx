@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import { PlanBoard } from "@/components/chat/PlanBoard";
 import { SubagentBoard } from "@/components/chat/SubagentBoard";
+import { PANEL_HEAD_MIN, PANEL_PAD_X, UI_FONT } from "./PanelHeader";
 import { sessionSubagents, type SessionWorkTarget } from "@/components/chat/sessionWork";
 
 export function SessionWorkSection({ sessionId, reveal, onReveal }: {
@@ -33,8 +34,8 @@ export function SessionWorkSection({ sessionId, reveal, onReveal }: {
 
   if (!plans.length && !subagents.length) return null;
   return (
-    <section ref={section} aria-label={t("sessionWork")} data-session-work={sessionId} className="space-y-2 border-b border-line px-3 pb-3 pt-4">
-      <h2 className="px-1 text-sm font-semibold text-txt">{t("sessionWork")}</h2>
+    <section ref={section} aria-label={t("sessionWork")} data-session-work={sessionId} className={`space-y-2 border-b border-line pb-3 ${PANEL_PAD_X}`}>
+      <h2 className="pt-1 font-semibold text-txt" style={{ minHeight: PANEL_HEAD_MIN, fontSize: UI_FONT }}>{t("sessionWork")}</h2>
       <PlanBoard sessionId={sessionId} reveal={reveal} />
       {subagents.length > 0 && <SubagentBoard sessionId={sessionId} reveal={reveal?.planId ? null : reveal} />}
     </section>

@@ -8,6 +8,7 @@ import { useGinno } from "@/lib/store";
 import type { MemoryDraft } from "@/lib/types";
 import { MemoryDraftModal } from "./MemoryDraftModal";
 import { PromoteModal } from "./PromoteModal";
+import { PANEL_HEAD_MIN, PANEL_PAD_X, UI_FONT } from "./PanelHeader";
 
 /** Memory sections: MEMORY.md is grouped by `## 主题`; each group is a
  * promotion unit (Gate 3). Content before the first heading forms an
@@ -98,9 +99,9 @@ export function MemoryPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center px-4 pb-2 pt-4">
+      <div className={`flex items-center pb-2 pt-1 ${PANEL_PAD_X}`} style={{ minHeight: PANEL_HEAD_MIN }}>
         <Brain className="mr-2 h-4 w-4 text-muted" />
-        <span className="text-sm font-semibold text-txt">{t("title")}</span>
+        <span className="font-semibold text-txt" style={{ fontSize: UI_FONT }}>{t("title")}</span>
         {poolCount > 0 && (
           <span className="ml-2 rounded-full bg-violet/20 px-2 py-0.5 text-[11px] text-violet">
             {t("pool", { n: poolCount })}
@@ -120,7 +121,7 @@ export function MemoryPanel() {
       {draft && (
         <button
           onClick={() => setDraftOpen(true)}
-          className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-violet/40 bg-violet/10 px-3 py-2 text-left text-xs text-txt hover:bg-violet/20"
+          className={`mx-[var(--ui-panel-pad,12px)] mb-2 flex items-center gap-2 rounded-lg border border-violet/40 bg-violet/10 px-3 py-2 text-left text-xs text-txt hover:bg-violet/20`}
         >
           <span className="inline-block h-2 w-2 shrink-0 animate-pulse-finite rounded-full bg-violet" />
           {draft.operation === "forget" ? t("forgetBanner") : t("draftBanner", { n: draft.pool_entries ?? 0 })}
@@ -128,9 +129,9 @@ export function MemoryPanel() {
         </button>
       )}
 
-      {msg && <div className="px-4 pb-2 text-xs text-violet">{msg}</div>}
+      {msg && <div className={`pb-2 text-xs text-violet ${PANEL_PAD_X}`}>{msg}</div>}
 
-      <div className="flex-1 overflow-y-auto px-4 pb-4">
+      <div className={`flex-1 overflow-y-auto pb-4 ${PANEL_PAD_X}`}>
         {sections.length ? (
           <div className="space-y-2">
             {sections.map((s, i) => (

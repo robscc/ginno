@@ -7,6 +7,7 @@ import { Check, Sparkles, X } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import type { SynthesisCaseSummary } from "@/lib/runtime";
 import { SynthesisCaseDrawer } from "./SynthesisCaseDrawer";
+import { PANEL_HEAD_MIN, PANEL_PAD_X, UI_FONT } from "./PanelHeader";
 
 /**
  * Right-panel 总结 tab: 「总结成流程」的 synthesis cases — realtime status for
@@ -37,9 +38,9 @@ export function SynthesisPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center px-4 pb-2 pt-4">
+      <div className={`flex items-center pb-2 pt-1 ${PANEL_PAD_X}`} style={{ minHeight: PANEL_HEAD_MIN }}>
         <Sparkles className="mr-2 h-4 w-4 text-muted" />
-        <span className="text-sm font-semibold text-txt">{t("title")}</span>
+        <span className="font-semibold text-txt" style={{ fontSize: UI_FONT }}>{t("title")}</span>
         <span className="ml-2 rounded-full bg-card2 px-2 py-0.5 text-[11px] text-muted">{cases.length}</span>
         {active && (
           <span className="ml-auto flex items-center gap-1.5 text-[11px] text-blue">
@@ -47,7 +48,7 @@ export function SynthesisPanel() {
           </span>
         )}
       </div>
-      <div className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-3">
+      <div className={`flex-1 space-y-1.5 overflow-y-auto pb-3 ${PANEL_PAD_X}`}>
         {cases.length === 0 && (
           <div className="px-1 py-6 text-center text-xs text-faint">{t("empty")}</div>
         )}
@@ -55,7 +56,7 @@ export function SynthesisPanel() {
           <CaseRow key={c.synthesis_id} c={c} onOpen={() => setOpenCase(c.synthesis_id)} />
         ))}
       </div>
-      <div className="border-t border-line px-4 py-2 text-[11px] text-faint">
+      <div className={`border-t border-line py-2 text-[11px] text-faint ${PANEL_PAD_X}`}>
         <Link href="/settings/data/synthesis-quality" className="hover:text-txt">
           {t("qualityLink")}
         </Link>

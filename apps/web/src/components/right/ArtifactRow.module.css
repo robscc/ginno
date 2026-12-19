@@ -1,0 +1,28 @@
+/* Keep the filename ahead of the optional path when actions occupy most of a row. */
+.row {
+  container-type: inline-size;
+}
+.row > .name {
+  flex: 1 1 auto;
+}
+.row > .path {
+  max-width: 33%;
+}
+@container (max-width: 335px) {
+  .path { display: none; }
+}
+@media (pointer: coarse) {
+  .row {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .row > .actions {
+    flex: 1 0 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .row button {
+    min-width: var(--ui-touch-target, 44px);
+    min-height: var(--ui-touch-target, 44px);
+  }
+}

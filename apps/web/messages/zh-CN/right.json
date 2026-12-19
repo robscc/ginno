@@ -224,7 +224,8 @@
       },
       "confirmBodyPause": "「{title}」仅暂停，可随时在设置页恢复。",
       "confirmBodyIrreversible": "「{title}」将立即停止，此操作不可撤销。",
-      "badgeEntry": "共 {n} 项任务，点击打开「运行」面板"
+      "badgeEntry": "共 {n} 项任务，点击打开「运行」面板",
+      "totalLabel": "共 {n} 项进行中"
     },
     "workflow": {
       "title": "工作流运行",
@@ -330,7 +331,8 @@
       "remoteNotice": "「{name}」是远端产物（{path}），文件在远端节点上，本机无法直接打开",
       "remoteBadge": "远端",
       "filterPlaceholder": "过滤产物（名称/拼音/kind）",
-      "noMatch": "无匹配「{q}」的产物"
+      "noMatch": "无匹配「{q}」的产物",
+      "previewName": "预览 {name}"
     },
     "synthesis": {
       "title": "总结历史",
@@ -368,6 +370,9 @@
       "empty": "没有通知",
       "unread": "未读",
       "sessionKind": "会话"
+    },
+    "resources": {
+      "summary": "{n} 项资源需要留意"
     }
   }
 }
