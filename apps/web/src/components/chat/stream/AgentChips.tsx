@@ -9,6 +9,7 @@ import { Icon } from "@/components/icons";
 import type { useGinno } from "@/lib/store";
 import type { SessionMeta } from "@/lib/types";
 import { useA2aPeers } from "@/lib/useA2aPeers";
+import { useLocale } from "next-intl";
 import { recommendAgentId } from "../streamCore";
 import { peerEndpointHint, peerTargetValue } from "./peerTarget";
 
@@ -29,7 +30,7 @@ export function AgentChips({
   onDeliver?: (agentId: string) => void;
 }) {
   const tc = useTranslations("chat");
-  const recAgentId = recommendAgentId(input, new Set(g.agents.map((a) => a.id)));
+  const recAgentId = recommendAgentId(input, new Set(g.agents.map((a) => a.id)), useLocale().startsWith("zh"));
   // 远端 peer 候选（remote-session-design.md R3 定案 #10）：只在首页拉取
   // ——peer 是「新建对话的执行方」，会话建立后归属已定（定案 #11 不可中途
   // 切换），会话内不需要这份列表。

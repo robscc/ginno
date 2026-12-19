@@ -389,6 +389,7 @@ check-filename-case:
 ## check: i18n catalog 一致性检查（i18n-design.md §10.2；app 的前置依赖，构建即拦截）
 check: check-filename-case
 	python3 $(ROOT)/scripts/check_i18n.py
+	python3 $(ROOT)/scripts/check_i18n_hardcode.py
 
 .PHONY: smoke
 ## smoke: 全流程确定性冒烟（odw-comparison P2-④）——fake LLM 下 server 装配

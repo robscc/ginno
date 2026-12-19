@@ -1,6 +1,5 @@
 "use client";
 
-import { useLocale } from "next-intl";
 import { ActionNotice, Impact, SnapshotNotice } from "./ActionNotice";
 import { receipt } from "../actionEvidence";
 import { ConfirmModal } from "@/components/ConfirmModal";
@@ -30,7 +29,6 @@ const LONG_OUTPUT_CHARS = 600;
 /** 接管等待卡(browser-companion §7.2 M3):browser_handoff 阻塞期间替换
  * 工具气泡。只交回当前会话指定的标签。 */
 function BrowserHandoffCard({ sessionId, preview }: { sessionId?: string; preview?: string }) {
-  const zh = useLocale().startsWith("zh");
   const tabId = Number(/^tabId=(\d+)$/.exec(preview ?? "")?.[1]);
   const [failed, setFailed] = useState(false);
   const [released, setReleased] = useState(false);
@@ -41,8 +39,8 @@ function BrowserHandoffCard({ sessionId, preview }: { sessionId?: string; previe
       <div className="font-medium text-txt">{tc("browserHandoff.title")}</div>
       <div className="mt-0.5 text-faint">
         {Number.isSafeInteger(tabId) && <strong>#{tabId} · </strong>}
-        {zh ? "只在浏览器内完成登录或确认，勿发送密码和验证码。交回后先观察页面，避免重复提交。" : "Sign in or confirm only in the browser. Never send passwords or codes. Inspect the page after returning control to avoid duplicate submissions."}
-        {(failed || !sessionId || !Number.isSafeInteger(tabId)) && <p role="alert">{zh ? "未确认交回，请在连接器中检查接管状态。" : "Return unconfirmed. Check takeover status in Connectors."}</p>}
+        {tc("browserHandoff.hint")}
+        {(failed || !sessionId || !Number.isSafeInteger(tabId)) && <p role="alert">{tc("browserHandoff.unconfirmed")}</p>}
       </div>
       <button
         disabled={sending || failed || released || !sessionId || !Number.isSafeInteger(tabId)}
