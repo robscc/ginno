@@ -14,6 +14,7 @@ import re
 import pytest
 
 import test_packaged_ui_a13_config as base
+import test_packaged_ui_a13_shell_nav as nav
 from test_packaged_ui_a13_config import (  # noqa: F401
     A13Env,
     all_cells,
@@ -427,7 +428,8 @@ def test_p12_04_team_entry_picks_member_first(a13):
     try:
         # 没有团队：团队入口提示先添加成员，不回退到全部角色
         page.goto(env.base + "/team", wait_until="load")
-        link = page.locator("a[href='/instincts?team=1']").first
+        # 本能入口住在侧栏页脚「更多」菜单里（新设计 2/5）：先展开再取链接，href 断言不变
+        link = nav.footer_entry(page, "/instincts?team=1")
         link.wait_for(state="visible", timeout=30_000)
         page.goto(env.base + "/instincts?team=1", wait_until="load")
         page.get_by_test_id("instincts-team-empty").wait_for(state="visible", timeout=15_000)
@@ -439,7 +441,8 @@ def test_p12_04_team_entry_picks_member_first(a13):
         tid = team["id"]
         env.api("POST", f"/api/teams/{tid}/members", {"agent_id": "research", "display_name": "研究员"})
         page.goto(env.base + "/team", wait_until="load")
-        link = page.locator("a[href='/instincts?team=1']").first
+        # 本能入口住在侧栏页脚「更多」菜单里（新设计 2/5）：先展开再取链接，href 断言不变
+        link = nav.footer_entry(page, "/instincts?team=1")
         link.wait_for(state="visible", timeout=30_000)
         patches = []
         page.on("request", lambda r: patches.append(r.url) if r.method == "PATCH" and "/api/sessions/" in r.url else None)

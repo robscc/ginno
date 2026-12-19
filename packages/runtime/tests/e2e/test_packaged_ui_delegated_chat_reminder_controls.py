@@ -1,6 +1,7 @@
 """One owner-only reminder, through the Chinese observe panel and a live inbox."""
 
 import pytest
+from test_packaged_ui_a13_shell_nav import footer_entry
 import test_packaged_ui_tasks_overview as harness
 from playwright.sync_api import expect
 from test_packaged_ui_delegated_chat import (
@@ -97,6 +98,7 @@ def test_owner_reminder_controls(handoff_app, size):  # noqa: F811
     expect(row).to_contain_text("对方未回复，该跟进了")
     badge = inbox.locator("[data-delegated-inbox-nav] [data-delegated-inbox-badge]")
     if size[0] == 1440:
+        expect(footer_entry(inbox, "/delegated-inbox")).to_be_visible()
         expect(badge).to_have_text("1")
     expect(status).to_contain_text("已提醒")
     fired = _wait_mandate(app, lambda item: item["id"] == mid and item["followup"]["pending"])
@@ -107,6 +109,8 @@ def test_owner_reminder_controls(handoff_app, size):  # noqa: F811
     expect(status).to_contain_text("15 分钟")
     expect(row).to_have_attribute("data-delegated-bucket", "active", timeout=12_000)
     expect(row).not_to_contain_text("对方未回复，该跟进了")
+    if size[0] == 1440:
+        expect(footer_entry(inbox, "/delegated-inbox")).to_be_visible()
     expect(badge).to_have_count(0)
     click("取消提醒")
     expect(status).to_have_text("未开启")

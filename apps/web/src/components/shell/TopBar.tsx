@@ -76,7 +76,9 @@ export function TopBar({
 
 
   return (
-    <header data-session-topbar className="flex min-h-14 min-w-0 shrink-0 select-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-5 py-1.5">
+    // 标题栏单行基准 48px（新设计 2/5，docs/design/ui-style.md）：控件 32px + 上下 8px；
+    // 内容换行或大字时按内容增高。
+    <header data-session-topbar style={{ minHeight: "var(--ui-titlebar-h, 48px)" }} className="flex min-w-0 shrink-0 select-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-4 py-1.5">
       <div className="flex min-w-[min(100%,12rem)] flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
         {/* 身份区(topbar-unification.md §2.4):agent 纯图标、标题左侧,名称进
             tooltip——侧栏行同款「图标+颜色」识别,让出的宽度全给标题。 */}
