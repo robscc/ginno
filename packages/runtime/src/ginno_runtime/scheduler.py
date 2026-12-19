@@ -717,6 +717,16 @@ async def _run_prompt_target(task: dict, row: dict) -> dict:
         # _resolve_thinking_effort 的 agent 默认链。
         thinking_effort=str(task.get("thinking_effort") or "") or None,
     )
+    # 归档角色不再自动执行（P04-05）：启用中的任务本就阻塞归档；这里兜住
+    # 「归档后任务才被重新启用」的窗口，记一次失败运行而不是抛 409 进 runner。
+    _tgt_agent = str((task.get("target") or {}).get("agent_id") or "")
+    if _tgt_agent and _sessions_api.archived_session_agent(None, _tgt_agent):
+        return {
+            "ok": False,
+            "code": "AGENT_ARCHIVED",
+            "error": t(f"agent '{_tgt_agent}' is archived", f"角色「{_tgt_agent}」已归档"),
+            "text": "",
+        }
     if req.thinking_effort is not None:
         provider, model_name, _agent_id = _sessions_api._resolve_provider_model(req)
         cfg = prov_mod.load_providers().get(provider)

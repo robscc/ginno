@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRightCircle, Bot, FileText, MessageSquareQuote, Sparkles, Terminal } from "lucide-react";
+import { ArrowRightCircle, Bot, FileText, MessageSquareQuote, Sparkles, Terminal, UserRound } from "lucide-react";
 import type { MenuItem } from "./commandMenu";
 
 const KIND_ICON: Record<MenuItem["kind"], typeof Terminal> = {
@@ -10,6 +10,7 @@ const KIND_ICON: Record<MenuItem["kind"], typeof Terminal> = {
   skill: Sparkles,
   artifact: FileText,
   agent: Bot,
+  instance: UserRound,
   session: ArrowRightCircle,
   result: MessageSquareQuote,
 };
@@ -19,6 +20,7 @@ const KIND_COLOR: Record<MenuItem["kind"], string> = {
   skill: "#a78bfa",
   artifact: "#60a5fa",
   agent: "#34d399",
+  instance: "#34d399",
   session: "#fbbf24",
   result: "#f472b6",
 };

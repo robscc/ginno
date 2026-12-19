@@ -179,7 +179,11 @@ def _receipt(call: str, task_id: str, status: str = store.STATUS_RUNNING) -> Too
 def _skill_allows(state: dict) -> bool:
     from ..skills.loader import SkillLoader, session_access_roots
 
+    from ..skills.policy import sticky_skill_allowed
+
     names = set(state.get("active_skills") or ()) | set(state.get("sticky_skills") or ())
+    # 已被角色/会话策略关闭的技能不再约束 shell handoff（它已不生效）。
+    names = {n for n in names if sticky_skill_allowed(n, state)}
     if not names:
         return True
     loader = SkillLoader(project_slug=state.get("project_slug"), extra_dirs=tuple(state.get("skill_dirs") or ()),

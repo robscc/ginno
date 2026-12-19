@@ -533,8 +533,8 @@ def steer_channel_turn(session: dict, text: str) -> bool:
         },
     )
     shared._log.info(
-        "channel_steer session=%s turn=%s text=%r",
-        session_id, shared._RUNNING_TURNS.get(session_id), text[:120],
+        "channel_steer session=%s turn=%s text_len=%d",
+        session_id, shared._RUNNING_TURNS.get(session_id), len(text or ""),
     )
     return True
 

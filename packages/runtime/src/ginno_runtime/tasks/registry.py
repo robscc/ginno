@@ -25,6 +25,7 @@ import uuid
 from typing import Any
 
 from ..held_resources import Lease
+from . import origin as task_origin
 from . import store
 
 _log = logging.getLogger("ginno.tasks")
@@ -244,6 +245,7 @@ class TaskRegistry:
             "exit_code": None, "command": "", "detached": False, "pid": None,
             "created_at": now, "cwd": "", "mode": "run", "timeout_s": None, "ended_at": None,
         }
+        task_origin.stamp(entry)
         with self._lock:
             records = store.read_index()
             records[entry["id"]] = entry
@@ -321,6 +323,7 @@ class TaskRegistry:
 
     def adopt_shell(self, record: dict, stop: threading.Event, worker: asyncio.Task) -> dict:
         """The original collector retains the pipes, deadline and process ownership."""
+        record = task_origin.stamp(dict(record))
         task = Task(record)
         with self._lock:
             if sum(t.record.get("status") == store.STATUS_RUNNING for t in self._tasks.values()) >= store.config()["max_concurrent"]:
@@ -394,6 +397,8 @@ class TaskRegistry:
                 "truncated": False,
                 "watch_muted": False,
             }
+            # 发起身份在创建点从可信的 origin_session 固化（P13 §8.2）。
+            task_origin.stamp(record)
             task = Task(record)
             # detached wrapper 会在进程退出时写 exit_code 文件——目录必须
             # 先于 Popen 存在（无输出的短命令退出时 append_log 还没跑过）。
@@ -752,13 +757,39 @@ class TaskRegistry:
         return t
 
     def get(self, task_id: str) -> dict:
-        t = self._get(task_id)
-        return dict(t.record)
-
-    def try_get(self, task_id: str) -> dict | None:
+        """仅活任务（内存）；缺 origin 的记录顺带补全。"""
         with self._lock:
             t = self._tasks.get(task_id)
-        return dict(t.record) if t else None
+            rec = dict(t.record) if t else None
+        if rec is None:
+            raise KeyError(f"unknown task: {task_id}")
+        self._backfill_origin([rec])
+        return rec
+
+    def try_get(self, task_id: str) -> dict | None:
+        """仅活任务（内存）——语义不变：index 里的历史任务不算「存在」。"""
+        with self._lock:
+            t = self._tasks.get(task_id)
+            rec = dict(t.record) if t else None
+        if rec is not None:
+            self._backfill_origin([rec])
+        return rec
+
+    def lookup(self, task_id: str) -> dict | None:
+        """REST 详情读取：活任务（内存）优先，终态/重启前历史任务回落 index。
+
+        与 ``list()`` 走同一条来源补全（``_backfill_origin``）：详情先于
+        列表被访问时，旧记录拿到的 origin 字段与随后列表里的完全一致。
+        """
+        rec = self.try_get(task_id)
+        if rec is not None:
+            return rec
+        rec = store.read_index().get(task_id)
+        if rec is None:
+            return None
+        rec = dict(rec)
+        self._backfill_origin([rec])
+        return rec
 
     def list(self) -> list[dict]:
         """活任务（内存，最新状态）+ 历史终态（index；重启后任务中心的
@@ -770,8 +801,55 @@ class TaskRegistry:
             if rec.get("id") not in seen:
                 items.append(dict(rec))
                 seen.add(rec.get("id"))
+        self._backfill_origin(items)
         items.sort(key=lambda r: (r.get("status") != store.STATUS_RUNNING, -(r.get("started_at") or 0)))
         return items
+
+    def _backfill_origin(self, items: list[dict]) -> None:
+        """历史兼容（P13 §8.2）：缺 ``origin_kind`` 的旧记录补全一次并持久化。
+
+        旧记录没有任务创建时的身份证据：只认结构性归属（团队主会话/成员
+        实例，且团队/实例 ``created`` 不晚于任务 ``started_at``——名册可重挂，
+        单看「现在在名册里」不算证据），个人会话与无来源一律 ``unknown``
+        （``origin.resolve_legacy``）。
+
+        并发纪律：解析在锁外做（读 agents/teams/会话索引）；落盘在
+        ``self._lock`` 内重读 index 后**只合并 origin 字段**，不整行覆盖——
+        与终态写入/外部更新等其它 index 写入方串行，不会用过期快照踩掉
+        它们的字段。内存 record 与 index 行各自复核「仍缺 origin_kind」才写：
+        已固化的身份（创建点 stamp 或先到的补全）绝不被后到的结果覆盖；
+        调用方手里的副本在锁内对齐到最终值，列表与详情一致。
+        """
+        pending = [r for r in items if r.get("origin_kind") not in task_origin.ORIGIN_KINDS]
+        if not pending:
+            return
+        catalog = task_origin.OriginCatalog()
+        resolved = {str(r.get("id")): catalog.resolve_legacy(r.get("origin_session"), started_at=r.get("started_at"))
+            for r in pending}
+        keys = task_origin.ORIGIN_KEYS
+        with self._lock:
+            records = store.read_index()
+            changed = False
+            for rec in pending:
+                tid = str(rec.get("id"))
+                fields = resolved[tid]
+                t = self._tasks.get(tid)
+                row = records.get(tid)
+                t_stale = t is not None and t.record.get("origin_kind") not in task_origin.ORIGIN_KINDS
+                row_stale = row is not None and row.get("origin_kind") not in task_origin.ORIGIN_KINDS
+                if t_stale:
+                    t.record.update(fields)
+                if row_stale:
+                    records[tid] = {**row, **fields}
+                    changed = True
+                # 副本以内存 record 为准（创建点 stamp 优先于补全），否则取合并后的 index 行
+                source = t.record if t is not None else (records.get(tid) if row_stale else row)
+                if source is not None:
+                    rec.update({k: source.get(k) for k in keys})
+                else:
+                    rec.update(fields)
+            if changed:
+                store.write_index(records)
 
 
 _REGISTRY: TaskRegistry | None = None

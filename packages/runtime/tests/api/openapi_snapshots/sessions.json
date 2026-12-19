@@ -118,6 +118,17 @@
       "title": "Context Folders",
       "type": "array"
      },
+     "create_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Create Key"
+     },
      "env_passthrough": {
       "additionalProperties": {
        "maxLength": 1024,

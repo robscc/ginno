@@ -50,7 +50,7 @@ export function SettingsNav({ active, onReselect }: { active: string; onReselect
           ))}
         </select>
       </div>
-      <nav className={`${styles.sidebar} w-48 shrink-0 overflow-y-auto border-r border-line px-3 py-5`}>
+      <nav data-settings-nav className={`${styles.sidebar} w-48 shrink-0 overflow-y-auto border-r border-line px-3 py-5`}>
         <div className="mb-3 flex items-center gap-2 px-3">
           <span className="min-w-0 truncate text-sm font-semibold text-txt">{t("title")}</span>
           {warnings > 0 && (

@@ -1,7 +1,60 @@
 "use client";
 
 import { hiddenSessionIds } from "@/lib/sessionVisibility";
-import type { FolderEntry, SessionMeta, WorkflowRun } from "@/lib/types";
+import type { AgentConfig, FolderEntry, SessionMeta, WorkflowRun } from "@/lib/types";
+
+export type GroupView = "agent" | "time" | "project";
+
+/** 智能体视图每组默认展示条数（P01-02：初显 5 条，展开后全部）。 */
+export const AGENT_GROUP_PREVIEW = 5;
+
+/** 没有本地身份的主行（升级前的旧会话/历史身份缺失）落到的组。 */
+export const UNASSIGNED_GROUP = "__unassigned__";
+
+export interface AgentGroup {
+  /** 稳定键：本地 agent id / `peer:<name>` / UNASSIGNED_GROUP。 */
+  key: string;
+  agentId: string | null;
+  peerName: string | null;
+  /** 展示名：角色名 / 远端节点名 / 「未分配」由调用方本地化。 */
+  name: string;
+  color?: string;
+  icon?: string;
+  rows: SessionMeta[];
+}
+
+/** 智能体视图分组（纯计算）：组序 = 用户排序，其后远端节点组（按名），最后
+ * 「未分配」。空组保留（它就是「在这个人名下开始」的入口）。 */
+export function computeAgentGroups(rows: SessionMeta[], agents: AgentConfig[]): AgentGroup[] {
+  const byKey = new Map<string, SessionMeta[]>();
+  for (const s of rows) {
+    const key = agentGroupKeyOf(s);
+    const list = byKey.get(key) ?? [];
+    list.push(s);
+    byKey.set(key, list);
+  }
+  const out: AgentGroup[] = [];
+  for (const a of agents) {
+    out.push({
+      key: a.id, agentId: a.id, peerName: null, name: a.name,
+      color: a.color, icon: a.icon, rows: byKey.get(a.id) ?? [],
+    });
+  }
+  for (const key of [...byKey.keys()].filter((k) => k.startsWith("peer:")).sort()) {
+    const name = key.slice(5);
+    out.push({ key, agentId: null, peerName: name, name, color: "cyan", rows: byKey.get(key)! });
+  }
+  if (byKey.has(UNASSIGNED_GROUP)) {
+    out.push({ key: UNASSIGNED_GROUP, agentId: null, peerName: null, name: "", rows: byKey.get(UNASSIGNED_GROUP)! });
+  }
+  return out;
+}
+
+/** 主行的归属（P01：远端优先于本地残留 agent_id，历史身份缺失进未分配）。 */
+export function agentGroupKeyOf(s: SessionMeta): string {
+  if (s.remote_peer || s.remote_peer_name) return `peer:${s.remote_peer_name || s.remote_peer}`;
+  return s.agent_id || UNASSIGNED_GROUP;
+}
 
 // 最近 7 天的时间分组窗口。自动归档的会话有新活动时也按这个窗口回到正常分组。
 export const SIDEBAR_ACTIVE_WINDOW = 7 * 86400;
@@ -16,7 +69,9 @@ export interface SessionGroupingInput {
   /** C+ 方案③：侧栏按 agent 筛选会话（null = 全部）。 */
   agentFilter: string | null;
   folders: FolderEntry[] | null;
-  groupView: "time" | "project";
+  groupView: GroupView;
+  /** 智能体视图的分组顺序（用户排序，P01：分组按用户排序）。 */
+  agents: AgentConfig[];
   /** 归档区多选：普通选中集合（只有落在归档子集里的才归 restore/delete 用）。 */
   selected: Set<string>;
   /** 项目视图里「未分组」的本地化展示名。 */
@@ -39,6 +94,8 @@ export interface SessionGrouping {
   archivedMonthGroups: Array<[string, SessionMeta[]]>;
   sessionGroups: Array<[TimeGroup, SessionMeta[]]>;
   projectGroups: Array<[string, SessionMeta[]]>;
+  /** 智能体视图：按归属分组的主行（置顶不在组内重复，置顶区单独呈现）。 */
+  agentGroups: AgentGroup[];
   archiveCandidates: SessionMeta[];
 }
 
@@ -53,6 +110,7 @@ export function useSessionGrouping({
   agentFilter,
   folders,
   groupView,
+  agents,
   selected,
   ungroupedLabel,
 }: SessionGroupingInput): SessionGrouping {
@@ -188,6 +246,8 @@ export function useSessionGrouping({
     return entries;
   })();
 
+  const agentGroups = groupView === "agent" ? computeAgentGroups(activeUnpinned, agents) : [];
+
   // P1-1 一键归档的候选：Earlier 里超过 14 天无活动、还没归档的非置顶会话。
   const archiveCandidates = activeUnpinned.filter(
     (s) => s.archived !== true && nowSec - (s.updated ?? 0) > ARCHIVE_ALL_AFTER,
@@ -209,6 +269,7 @@ export function useSessionGrouping({
     archivedMonthGroups,
     sessionGroups,
     projectGroups,
+    agentGroups,
     archiveCandidates,
   };
 }

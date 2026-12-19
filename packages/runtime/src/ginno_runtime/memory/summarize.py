@@ -821,6 +821,9 @@ async def create_draft(trigger: str = "manual", provider: str | None = None) -> 
             )
             return {"ok": False, "error": "summarization returned empty", "pool_entries": len(pool)}
 
+        from .pool import pool_is_mixed
+
+        mixed_origin = pool_is_mixed(pool)
         cutoff = max(float(e.get("timestamp") or 0) for e in pool)
         draft_id = f"{int(time.time())}-{secrets.token_hex(2)}"
         meta = {
@@ -831,7 +834,10 @@ async def create_draft(trigger: str = "manual", provider: str | None = None) -> 
             "model": model_label,
             "pool_entries": len(pool),
             "pool_cutoff": cutoff,
-            "requires_review": trigger == "agent",
+            "requires_review": trigger == "agent" or mixed_origin,
+            # 旧全局池里混有带 agent_id 的轮次（P06 之前的采集）→ 冻结自动应用，
+            # 只能人工按来源审核（技术方案 §6）。
+            "mixed_origin": mixed_origin,
             "budget": budget,
             "chars": len(new_memory),
             "previous": existing,

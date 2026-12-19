@@ -3,7 +3,7 @@
 
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
-import { pushNotice } from "@/lib/notice";
+import { pushNotice, TODO_PREFIX } from "@/lib/notice";
 import { shouldNotify } from "@/lib/notifyHub";
 import { isWatching, replyMerge } from "../notifyOut";
 
@@ -98,7 +98,13 @@ export function onWorkerQuestions(ctx: EngineCtx, sid: string, ev: ServerEvent) 
     pushNotice(
       "info",
       ctx.i18nRef.current.tr("worker.questionNotice", { title, n: qs.length }),
-      { dedupeKey: `worker.pending_questions-${qidKey}` },
+      {
+        dedupeKey: `${TODO_PREFIX}${qidKey}`,
+        // 归属会话（P01-04）：铃铛据此与「会话未读」去重；点条目跳回该会话；
+        // 处理（回答 / 批准 / 新 turn）后才清，单纯已读不清。
+        kind: "session",
+        actionMeta: { kind: "session", id: sid },
+      },
     );
   }
 }

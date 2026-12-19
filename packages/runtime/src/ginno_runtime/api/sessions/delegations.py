@@ -140,6 +140,11 @@ async def delete_session(
             )
     s = _SESSIONS.pop(session_id, None)
     slug = s["project_slug"] if s else None
+    # 授权版本缓存随会话删除清理（tools/session_scope）：被删会话（含级联的
+    # 子代理）不再有新工具构建，在途回合的旧工具仍按各自构建时的授权收紧。
+    from ...tools.session_scope import forget_session
+
+    forget_session(session_id)
     # 代码面板实时 diff 的 session 基线随会话删除清理（design §6.1，内存 map，
     # 不清理就是唯一的常驻增长点）。
     try:
@@ -186,6 +191,8 @@ async def delete_session(
             from ...subagent_scheduler import delete_subagent_tree
 
             cascade = await delete_subagent_tree(slug, session_id)
+            for gone in cascade:
+                forget_session(str(gone))
             if cascade:
                 removed = True
         except Exception:

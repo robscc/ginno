@@ -77,7 +77,9 @@ def test_agent_prompt_edit_announced(create_session, ws_conv, client):
     assert any("persona prompt" in b and not b.startswith(UPDATE_MSG_PREFIX) for b in blocks)
 
 
-def test_agent_switch_announced(create_session, ws_conv, client):
+def test_agent_switch_rejected_no_context_update(create_session, ws_conv, client):
+    """P03-03：个人会话的身份锁定后，WS 携带冲突目标零写入、零执行，也不再
+    有「Switched to」的上下文变更播报（身份根本没变）。"""
     from conftest import script
 
     sid = create_session([script(text="你好"), script(text="切换了")], agent_id="dev")
@@ -87,10 +89,9 @@ def test_agent_switch_announced(create_session, ws_conv, client):
     with ws_conv(sid) as conv:
         conv.invoke("do research", agent_id="research")
         events = conv.recv_until("message.end", "error")
-    ups = events_of(events, "context.updated")
-    assert len(ups) == 1
-    summary = ups[0]["changes"][0]["summary"]
-    assert "Switched to" in summary and "Research Agent" in summary
+    assert events_of(events, "context.updated") == []
+    assert events_of(events, "error")[0]["code"] == "SESSION_AGENT_LOCKED"
+    assert client.get(f"/api/sessions/{sid}").json()["agent_id"] == "dev"
 
 
 def test_permission_toggle_announced(create_session, ws_conv, client, isolated_home):

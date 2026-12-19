@@ -73,6 +73,8 @@ FOREIGN_PREFIX_PATHS = {
     "/api/sessions/{session_id}/plans/{plan_id}/confirm",
     # api/usage.py
     "/api/sessions/{session_id}/usage",
+    # api/agent_memory.py（私有记忆实际注入清单）
+    "/api/sessions/{session_id}/memory-usage",
 }
 
 

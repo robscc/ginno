@@ -143,12 +143,10 @@ async def _emit_glm_server_search(
             emit("tool.end", {"id": tid, "content": _truncate_for_ws(content)})
         )
         _log.info(
-            "server_search session=%s turn=%s engine=%s hits=%d urls=%s",
+            "server_search session=%s turn=%s hits=%d",
             session_id,
             turn_id,
-            grp["name"],
             len(grp["hits"]),
-            ",".join(h["url"] for h in grp["hits"])[:400],
         )
 
 

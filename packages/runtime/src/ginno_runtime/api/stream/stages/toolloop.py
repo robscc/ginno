@@ -263,11 +263,10 @@ async def _updates_agent(ctx: StreamTurnCtx, delta) -> None:
                 # this line there is nothing in the log to
                 # tell server search from parametric recall.
                 eng._log.info(
-                    "server_search session=%s turn=%s hits=%d urls=%s",
+                    "server_search session=%s turn=%s hits=%d",
                     ctx.session_id,
                     ctx.turn_id,
                     len(registered),
-                    ",".join(s["identity"] for s in registered)[:400],
                 )
             ctx._SERVER_SEARCH_BUFFER.clear()
         # Z.ai/GLM gateway server-side search — register the

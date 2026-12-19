@@ -261,6 +261,19 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   setSchedTextLocale(locale);
   setTasksTextLocale(locale);
 
+  // A settings window publishes its successful save through the shared mirror.
+  // Never PATCH from a receiving window or let an older startup GET undo it.
+  useEffect(() => {
+    const syncLanguage = (event: StorageEvent) => {
+      if (event.key !== LANGUAGE_LS_KEY || event.storageArea !== window.localStorage ||
+          event.newValue === null || event.newValue !== window.localStorage.getItem(LANGUAGE_LS_KEY)) return;
+      savedRevision.current += 1;
+      setLanguageSetting(normalizeLanguageSetting(event.newValue));
+    };
+    window.addEventListener("storage", syncLanguage);
+    return () => window.removeEventListener("storage", syncLanguage);
+  }, []);
+
   const applyLocale = useCallback(async (v: LanguageSetting) => {
     const { patchSettings } = await import("@/lib/runtime");
     await patchSettings({ language: v });

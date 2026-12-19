@@ -125,6 +125,7 @@ markers = [
     "unit: pure unit tests (no FastAPI, no graph)",
     "api: HTTP API integration tests (FastAPI TestClient)",
     "e2e: full LangGraph + WebSocket end-to-end tests",
+    "a13_case(ids): agent acceptance case identifiers",
 ]
 # Starlette's TestClient prints an httpx deprecation notice; keep it a non-fatal warning.
 filterwarnings = [

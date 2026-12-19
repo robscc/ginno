@@ -41,7 +41,8 @@
       "hotSwapCancel": "取消热更新（kill 构建，未切换零风险）",
       "hotSwapCancelConfirm": "取消进行中的热更新？构建进程将被终止（尚未切换，零风险）。",
       "hotSwapFailed": "热更新失败",
-      "delegatedInbox": "代聊"
+      "delegatedInbox": "代聊",
+      "instinctsForHint": "查看 {id} 的本能"
     },
     "navDots": {
       "connectorError": "连接器出错",
@@ -54,7 +55,8 @@
     },
     "view": {
       "time": "时间",
-      "project": "项目"
+      "project": "项目",
+      "agent": "智能体"
     },
     "groups": {
       "today": "今天",
@@ -64,7 +66,9 @@
       "pinned": "置顶",
       "archived": "已归档 ({count})",
       "archivedHint": "展开/收起已归档会话",
-      "ungrouped": "未分组"
+      "ungrouped": "未分组",
+      "unassigned": "未分配",
+      "showMore": "展开更多（{count}）"
     },
     "filter": {
       "clear": "清除筛选",
@@ -82,6 +86,7 @@
       "quickBadge": "速聊会话（来自悬浮速聊窗）",
       "unreadHint": "有未读的新回复，点开查看",
       "statusPrefix": "状态：{status}",
+      "modelBadge": "实际模型：{model}",
       "moreNested": "还有 {count} 个更深层子任务",
       "activeKids": "{count} 个子任务/运行进行中",
       "collapse": "收起子任务",
@@ -112,7 +117,8 @@
       "fork": "复制会话",
       "forkHint": "复制本会话为新会话（fork from {sid}）",
       "forkBusy": "AI 正在回复，稍后再复制",
-      "forkFailed": "复制会话失败，请稍后再试"
+      "forkFailed": "复制会话失败，请稍后再试",
+      "forkedPartial": "已复制会话：只包含已完成的回合，进行中的那一轮未复制。"
     },
     "run": {
       "fallbackName": "工作流",
@@ -209,7 +215,10 @@
       "footer": "↑↓ 选择 · Enter 打开 · Esc 关闭",
       "sections": {
         "sessions": "会话",
-        "messages": "消息片段"
+        "messages": "消息片段",
+        "personal": "个人会话",
+        "remote": "远端会话",
+        "team": "团队"
       },
       "noSessionHits": "没有匹配的会话标题",
       "noMessageHits": "没有匹配的消息",
@@ -222,6 +231,16 @@
         "user": "用户",
         "assistant": "助手",
         "tool": "tool"
+      },
+      "scopeLabel": "搜索范围",
+      "scopes": {
+        "personal": "个人",
+        "all": "跨空间"
+      },
+      "spaces": {
+        "personal": "个人",
+        "remote": "远端",
+        "team": "团队"
       }
     },
     "contextActivity": {
@@ -371,6 +390,11 @@
         "warn": "风险",
         "star": "收藏"
       }
+    },
+    "space": {
+      "label": "空间",
+      "agents": "智能体",
+      "team": "团队"
     }
   }
 }

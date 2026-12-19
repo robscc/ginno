@@ -1,0 +1,276 @@
+/**
+ * 私有记忆管理 API（agent-product-review 技术方案 v1.3 §3/§6）。
+ *
+ * 一个智能体一个面板：条目 CRUD（If-Match 版本）、显式分享、旧文件导入、
+ * 提炼待审草稿 accept/reject、记忆边界策略 memory_policy。
+ *
+ * 纪律：
+ * - 读改写型调用一律 `jsonStrict`（非 2xx 抛错，挂 ginnoStatus / cause 结构化体），
+ *   绝不把错误体当文档写回。
+ * - 保存策略走 PUT /api/agents/{id}，只提交 memory_policy（服务端合并其余字段）。
+ * - 前端不生成 entry_id / revision / 时间——全部由 sidecar 生成。
+ */
+import { BASE, H, jsonStrict } from "./core";
+
+export interface MemoryPolicy {
+  read_private: boolean;
+  read_global: boolean;
+  /** auto = 采集并可自动应用草稿（仅个人）；review = 采集但必须人工接受；off = 不采集 */
+  /** auto = 被动采集 → 提炼草稿先审（默认）；auto-save = 提炼成功即存入本人私有记忆；
+   *  review = 不被动采集，只有显式 memory_save 进候选；off = 不采集 */
+  capture: "auto" | "review" | "auto-save" | "off";
+  /** agent = 显式 memory_save 直接进本人私有记忆（且允许 auto-save 自动应用）；
+   *  review（默认）= 显式保存与提炼结果都只做候选，人工接受后才成为记忆 */
+  write_target: "agent" | "review";
+  /** 团队实例是否可读该智能体的私有记忆（默认 false：团队默认隔离） */
+  team_private: boolean;
+  /** 团队实例是否允许写 Hindsight 项目 Bank（默认 false） */
+  hindsight_write: boolean;
+}
+
+export const DEFAULT_MEMORY_POLICY: MemoryPolicy = {
+  read_private: true,
+  read_global: true,
+  capture: "auto",
+  write_target: "review",
+  team_private: false,
+  hindsight_write: false,
+};
+
+export interface MemoryEntry {
+  id: string;
+  text: string;
+  revision: number;
+  created: number;
+  updated: number;
+  source_session: string | null;
+  turn_id: string | null;
+  actor: string;
+  pinned: boolean;
+  summary: string;
+  /** 无 frontmatter 的旧文件：只读，需显式「导入」后才能编辑 */
+  legacy?: boolean;
+}
+
+export interface MemoryList {
+  ok: boolean;
+  agent_id: string;
+  revision: number;
+  total: number;
+  entries: MemoryEntry[];
+  pool_entries: number;
+}
+
+export interface AgentDraft {
+  id: string;
+  agent_id: string;
+  created_at: number;
+  status: "pending" | "accepted" | "rejected";
+  pool_entries: number;
+  text: string;
+  chars: number;
+}
+
+export interface AgentWithPolicy {
+  id: string;
+  name: string;
+  memory_policy?: Partial<MemoryPolicy>;
+  memory_scope?: string;
+}
+
+export class ApiError extends Error {
+  status?: number;
+  code?: string;
+  currentRevision?: number;
+  constructor(message: string, status?: number, cause?: unknown) {
+    super(message, { cause });
+    this.status = status;
+    const body = cause as { code?: string; current_revision?: number } | undefined;
+    this.code = body?.code;
+    this.currentRevision = body?.current_revision;
+  }
+}
+
+async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
+  // Content-Type 只跟请求体走（GET 不带），避免无谓的 CORS 预检。
+  const headers = { ...(init.body ? H : {}), ...(init.headers ?? {}) };
+  try {
+    return await jsonStrict<T>(`${BASE}${url}`, { ...init, headers });
+  } catch (err) {
+    const e = err as Error & { ginnoStatus?: number; cause?: unknown };
+    throw new ApiError(e.message || "request failed", e.ginnoStatus, e.cause);
+  }
+}
+
+const agentUrl = (agentId: string) => `/agents/${encodeURIComponent(agentId)}`;
+
+export function listAgentMemories(agentId: string, limit = 50, offset = 0) {
+  return call<MemoryList>(`${agentUrl(agentId)}/memories?limit=${limit}&offset=${offset}`);
+}
+
+export function createAgentMemory(agentId: string, text: string, pinned = false) {
+  return call<{ ok: boolean; entry: MemoryEntry }>(`${agentUrl(agentId)}/memories`, {
+    method: "POST", body: JSON.stringify({ text, pinned }),
+  });
+}
+
+/** If-Match 用服务端 revision；冲突时抛 ApiError(409, code=revision_conflict)。 */
+export function updateAgentMemory(agentId: string, entryId: string, patch: { text?: string; pinned?: boolean }, revision?: number) {
+  const headers: Record<string, string> = {};
+  if (revision !== undefined) headers["If-Match"] = `"${revision}"`;
+  return call<{ ok: boolean; entry: MemoryEntry }>(`${agentUrl(agentId)}/memories/${entryId}`, {
+    method: "PATCH", headers, body: JSON.stringify(patch),
+  });
+}
+
+export function deleteAgentMemory(agentId: string, entryId: string, revision?: number) {
+  const headers: Record<string, string> = {};
+  if (revision !== undefined) headers["If-Match"] = `"${revision}"`;
+  return call<{ ok: boolean; deleted: string }>(`${agentUrl(agentId)}/memories/${entryId}`, { method: "DELETE", headers });
+}
+
+export function shareAgentMemory(agentId: string, entryId: string, revision?: number) {
+  const headers: Record<string, string> = {};
+  if (revision !== undefined) headers["If-Match"] = `"${revision}"`;
+  return call<{ ok: boolean; shared: boolean; duplicate: boolean }>(`${agentUrl(agentId)}/memories/${entryId}/share`, {
+    method: "POST", headers, body: JSON.stringify({ confirm: true }),
+  });
+}
+
+export function importAgentMemory(agentId: string, entryId: string) {
+  return call<{ ok: boolean; entry: MemoryEntry }>(`${agentUrl(agentId)}/memories/${entryId}/import`, { method: "POST" });
+}
+
+export function listAgentDrafts(agentId: string) {
+  return call<{ ok: boolean; drafts: AgentDraft[] }>(`${agentUrl(agentId)}/drafts`);
+}
+
+export function buildAgentDraft(agentId: string) {
+  return call<{ ok: boolean; draft?: AgentDraft; draft_exists?: boolean; pool_entries?: number; message?: string }>(
+    `${agentUrl(agentId)}/drafts`, { method: "POST" });
+}
+
+export function acceptAgentDraft(agentId: string, draftId: string, content?: string) {
+  return call<{ ok: boolean; entry_id?: string; cleared?: number; error?: string }>(
+    `${agentUrl(agentId)}/drafts/${draftId}/accept`, { method: "POST", body: JSON.stringify(content ? { content } : {}) });
+}
+
+export function rejectAgentDraft(agentId: string, draftId: string) {
+  return call<{ ok: boolean; pool_entries?: number }>(`${agentUrl(agentId)}/drafts/${draftId}/reject`, { method: "POST" });
+}
+
+export function getAgentWithPolicy(agentId: string) {
+  return call<AgentWithPolicy>(agentUrl(agentId));
+}
+
+/** 只提交 memory_policy；服务端合并其余字段并严格校验（坏值 → ok:false，原值不变）。 */
+export async function saveMemoryPolicy(agentId: string, policy: MemoryPolicy) {
+  const r = await call<{ ok: boolean; error?: string; agent?: AgentWithPolicy }>(agentUrl(agentId), {
+    method: "PUT", body: JSON.stringify({ memory_policy: policy }),
+  });
+  if (!r.ok) throw new ApiError(r.error || "save rejected", 422);
+  return r.agent;
+}
+
+/** 把服务端返回的策略补齐为完整对象（缺键回退默认，老 agent 文件没有该字段）。 */
+export function normalizePolicy(raw?: Partial<MemoryPolicy> | null): MemoryPolicy {
+  const out: Record<string, unknown> = { ...DEFAULT_MEMORY_POLICY };
+  if (!raw || typeof raw !== "object") return out as unknown as MemoryPolicy;
+  for (const key of Object.keys(DEFAULT_MEMORY_POLICY)) {
+    const v = raw[key as keyof MemoryPolicy];
+    if (v === undefined || v === null) continue;
+    const current = out[key];
+    if (typeof current === "boolean" && typeof v === "boolean") out[key] = v;
+    else if (key === "capture" && ["auto", "review", "auto-save", "off"].includes(v as string)) out[key] = v;
+    else if (key === "write_target" && ["agent", "review"].includes(v as string)) out[key] = v;
+  }
+  return out as unknown as MemoryPolicy;
+}
+
+// ---- 团队记忆（api/team_memory.py：候选审核 + 私有条目授权）----
+// 读改写一律 jsonStrict（经 call）：非 2xx 抛 ApiError，错误体绝不当作文档。
+
+export interface TeamMemoryCandidate {
+  id: string;
+  session_id: string;
+  agent_id: string;
+  instance_id: string;
+  team_id: string;
+  team_role: string;
+  timestamp: number;
+  content: string;
+  cited: boolean;
+  tags?: string[];
+  turn_id?: string;
+}
+
+export interface TeamMemoryCandidates {
+  ok: boolean;
+  team_id: string;
+  total: number;
+  candidates: TeamMemoryCandidate[];
+}
+
+export interface TeamPrivateMemoryGrant {
+  /** "main" 或 "member:<instance_id>" */
+  scope: string;
+  agent_id: string;
+  entries: string[];
+  /** 已授权但条目已被删除：不再生效，仅提示 */
+  stale_entries: string[];
+}
+
+export function listTeamMemoryCandidates(teamId: string) {
+  return call<TeamMemoryCandidates>(`/teams/${encodeURIComponent(teamId)}/memory-candidates`);
+}
+
+/** 调用方（弹窗）负责确认步骤；accept 一律带 confirm:true，target="team" 才进 TEAM.md。 */
+export function reviewTeamMemoryCandidates(
+  teamId: string, ids: string[], action: "accept" | "reject", target: "notes" | "team" = "notes",
+) {
+  return call<{ ok: boolean; resolved: Array<{ id: string; action: string; target: string }>; pending: number }>(
+    `/teams/${encodeURIComponent(teamId)}/memory-candidates/review`,
+    { method: "POST", body: JSON.stringify({ ids, action, target, confirm: action === "accept" }) },
+  );
+}
+
+export function listTeamPrivateMemoryGrants(teamId: string) {
+  return call<{ ok: boolean; grants: TeamPrivateMemoryGrant[]; hint?: string }>(
+    `/teams/${encodeURIComponent(teamId)}/private-memory`,
+  );
+}
+
+/** 每群每实例明确选择条目；传 [] 即撤销。PUT 体自带 confirm:true（点击保存即确认）。 */
+export function setMemberPrivateMemory(teamId: string, instanceId: string, entries: string[]) {
+  return call<{ ok: boolean; instance_id: string; granted: string[] }>(
+    `/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(instanceId)}/private-memory`,
+    { method: "PUT", body: JSON.stringify({ entries, confirm: true }) },
+  );
+}
+
+export function setMainPrivateMemory(teamId: string, entries: string[]) {
+  return call<{ ok: boolean; granted: string[] }>(
+    `/teams/${encodeURIComponent(teamId)}/private-memory`,
+    { method: "PUT", body: JSON.stringify({ entries, confirm: true }) },
+  );
+}
+
+/** 两条互斥约束的展示提示（服务端不强制，面板提示用）。 */
+export function policyWarnings(policy: MemoryPolicy, zh: boolean): string[] {
+  const out: string[] = [];
+  if (policy.capture === "off" && policy.write_target === "agent") {
+    out.push(zh ? "采集已关闭：自动提炼不会产生草稿，memory_save 仍按策略写入。" : "Capture is off: no drafts will be produced; memory_save still follows policy.");
+  }
+  if (policy.capture === "auto-save" && policy.write_target === "review") {
+    out.push(zh ? "自动保存需要写入去向为「本人记忆」：当前只做候选，提炼结果不会自动应用。"
+      : "Auto-save needs write target \"own memory\": with \"review\" nothing is applied automatically.");
+  }
+  if (policy.capture === "auto-save" && policy.write_target === "agent") {
+    out.push(zh ? "提炼成功的内容会直接进入本人私有记忆，不经审核。"
+      : "Successfully distilled facts go straight into this agent's private memory without review.");
+  }
+  if (policy.team_private && !policy.read_private) {
+    out.push(zh ? "团队实例可读私有记忆，但本人会话已关闭私有读取。" : "Team instances may read private memory while this agent's own sessions cannot.");
+  }
+  return out;
+}

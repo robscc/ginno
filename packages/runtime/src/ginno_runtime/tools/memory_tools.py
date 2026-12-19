@@ -15,7 +15,7 @@ from ..knowledge.indexer import get_indexer
 from ..knowledge.retriever import WikiRetriever
 from ..knowledge.semantic import get_semantic_index
 from ..lang import t
-from ..memory.pool import append_to_pool, sanitize_for_memory
+from ..memory.pool import sanitize_for_memory
 from ..memory.recall import recall_memory
 from ..memory.summarize import create_draft, create_forget_draft
 
@@ -25,6 +25,29 @@ async def _notify(draft: bool) -> None:
     from ..api.memory import _notify_memory_changed
 
     await _notify_memory_changed(draft=draft)
+
+
+def _scope_for(session_id: str | None, mode: str, project: str, config: RunnableConfig | None):
+    """Scope per call (policy/team/pool state may change between turns)."""
+    from ..memory.scope import resolve_scope
+
+    actor = ((config or {}).get("configurable") or {}).get("agent_id") if config else None
+    return resolve_scope(session_id, actor_agent_id=actor, memory_mode=mode, project=project)
+
+
+def _recall(scope, query: str, limit: int) -> list:
+    """One retrieval decision for prompt and tools: personal scopes search the
+    agent's index, team scopes only their granted entries."""
+    from ..memory.recall import recall_granted
+
+    if not scope.read_private:
+        return recall_memory(query, None, limit, include_global=scope.read_global)
+    if scope.is_team:
+        return recall_granted(scope, query, limit, include_global=scope.read_global)
+    return recall_memory(query, scope.agent_id, limit, include_global=scope.read_global)
+
+
+_DENIED_SAVE = {"ok": False, "error": "identity_denied"}
 
 
 def build_memory_tools(session_id: str | None, mode: str = "native", project: str = "default") -> list:
@@ -37,12 +60,13 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
         query = query.strip()
         if not query:
             return {"ok": False, "error": "query_required"}
-        agent_id = (config.get("configurable") or {}).get("agent_id") or ""
+        scope = _scope_for(session_id, mode, project, config)
         try:
-            return {"ok": True, "hits": recall_memory(query[:1000], agent_id, min(max(limit, 1), 10))}
+            hits = _recall(scope, query[:1000], min(max(limit, 1), 10))
         except (OSError, UnicodeError):
             log.warning("could not read approved memory", exc_info=True)
             return {"ok": False, "error": "memory_unavailable"}
+        return {"ok": True, "hits": hits, "private_readable": scope.read_private}
 
     @tool
     def obsidian_recall(query: str, limit: int = 5) -> dict:
@@ -83,14 +107,20 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
     if mode == "hindsight":
         from ..memory.hindsight import build_hindsight_tools
 
-        return [obsidian_recall, *build_hindsight_tools(project)]
+        # 项目 Bank 写入 = 身份已核验 + 策略显式允许。个人默认允许显式 retain，
+        # 团队默认关闭；身份不明一律不暴露 retain（证据不足不写入）。
+        _scope = _scope_for(session_id, mode, project, None)
+        _allow_write = bool(_scope.hindsight_write or (_scope.identity_ok and not _scope.is_team))
+        return [obsidian_recall, *build_hindsight_tools(project, allow_write=_allow_write)]
     if not session_id:
         return [memory_recall, obsidian_recall]
 
     @tool
     async def memory_save(text: str, config: RunnableConfig, tags: list[str] | None = None) -> dict:
-        """Queue a durable fact or preference the user explicitly asked to
-        remember. The Review flow decides when it becomes approved memory.
+        """Save a durable fact or preference the user explicitly asked to
+        remember. Where it lands follows the bound agent's ``write_target``:
+        ``agent`` → straight into its private memory; ``review`` (default) →
+        the private review pool, applied only after the user accepts.
         """
         text = text.strip()
         if not text or len(text) > 4000:
@@ -98,16 +128,39 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
         labels = list(dict.fromkeys(
             clean for tag in (tags or [])[:12] if (clean := " ".join(sanitize_for_memory(tag).split())[:40])
         ))
-        agent_id = (config.get("configurable") or {}).get("agent_id")
+        scope = _scope_for(session_id, mode, project, config)
+        if not scope.identity_ok or not scope.capture:
+            # 身份不明 / 采集关闭：不写任何池（旧「无身份落全局池」路径已收回）。
+            return {"ok": False, "error": "capture_off" if scope.identity_ok else "identity_denied"}
+        if scope.direct_save:
+            from ..memory.store import agent_store, MemoryStoreError
+
+            try:
+                entry = await asyncio.to_thread(
+                    agent_store(scope.agent_id).create, text, source_session=session_id, actor="agent",
+                )
+            except MemoryStoreError as exc:
+                return {"ok": False, "error": exc.code}
+            await _notify(draft=False)
+            return {"ok": True, "status": "saved", "target": "agent", "entry_id": entry.id,
+                    "message": t("Saved to this agent's private memory.", "已存入本人私有记忆。")}
         try:
-            saved = await asyncio.to_thread(append_to_pool, session_id, agent_id, text, tags=labels)
+            from ..memory.capture import capture_turn
+
+            saved = await asyncio.to_thread(capture_turn, scope, session_id, text, tags=labels)
         except OSError:
             log.warning("could not queue memory", exc_info=True)
             return {"ok": False, "error": "memory_unavailable"}
         if not saved:
             return {"ok": False, "error": "no_memory_text"}
+        if scope.identity_ok and scope.is_team:
+            await _notify(draft=False)
+            return {"ok": True, "status": "queued", "target": "team",
+                    "message": t("Queued as a candidate instance note (team review).", "已加入实例笔记候选，待团队审核。")}
         await _notify(draft=False)
-        return {"ok": True, "status": "queued", "message": t("Queued for memory review.", "已加入记忆提炼队列。")}
+        return {"ok": True, "status": "queued", "target": "agent",
+                "message": t("Saved as a candidate; it becomes memory only after review.",
+                             "已存为候选，审核接受后才成为记忆。")}
 
     @tool
     async def memory_forget(memory_id: str) -> dict:
@@ -127,10 +180,28 @@ def build_memory_tools(session_id: str | None, mode: str = "native", project: st
         return result
 
     @tool
-    async def memory_summarize() -> dict:
+    async def memory_summarize(config: RunnableConfig) -> dict:
         """Create a draft from pending memories for the user to review. Never
         applies the draft. Reuses the existing pending draft, if one exists.
         """
+        scope = _scope_for(session_id, mode, project, config)
+        if not scope.identity_ok:
+            return dict(_DENIED_SAVE)  # 身份不明：不生成任何（含全局）草稿
+        if not scope.is_team:
+            # 私有池只提炼进该智能体自己的待审区，绝不进全局草稿队列。
+            from ..memory.agent_drafts import build_agent_draft
+
+            result = await asyncio.to_thread(build_agent_draft, scope.agent_id)
+            if result.get("draft"):
+                if not result.get("draft_exists"):
+                    await _notify(draft=True)
+                return {"ok": True, "id": result["draft"]["id"], "status": "pending_review"}
+            return {"ok": True, "status": "no_draft", "pool_entries": result.get("pool_entries", 0),
+                    "message": result.get("message")}
+        if scope.is_team:
+            return {"ok": False, "error": "team_candidates_review_only",
+                    "message": t("Team turns become instance-note candidates; review them in the team settings.",
+                                 "团队回合只进实例笔记候选，请在团队设置里审核。")}
         result = await create_draft(trigger="agent")
         if result.get("ok") and result.get("id"):
             if not result.get("draft_exists"):

@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Bell } from "lucide-react";
-import { subscribeUnreadCount } from "@/lib/notice";
+import { subscribeInbox, subscribeUnreadCount, type InboxEntry } from "@/lib/notice";
+import { bellTotal } from "@/lib/noticeBell";
 import { useGinno } from "@/lib/store";
 
 /**
@@ -19,8 +20,11 @@ export function NoticeBell() {
   const t = useTranslations("shell.topbar");
   const [noticeUnread, setNoticeUnread] = useState(0);
   useEffect(() => subscribeUnreadCount(setNoticeUnread), []);
-  const sessionUnread = Object.keys(g.unreadSessions).length;
-  const total = noticeUnread + sessionUnread;
+  const [entries, setEntries] = useState<InboxEntry[]>([]);
+  useEffect(() => subscribeInbox(setEntries), []);
+  // P01-04 去重：同一件事（如待确认问题）既有会话未读又有指向它的徽标通知时
+  // 只计一次。
+  const total = bellTotal(noticeUnread, Object.keys(g.unreadSessions), entries);
 
   const openInbox = () => {
     g.setRightTab("notice", { manual: true });

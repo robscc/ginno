@@ -337,17 +337,18 @@ def test_memory_mention_empty_skipped(create_session, ws_conv):
     assert "<mentioned_memory>" not in model._captured[-1]
 
 
-def test_agent_mention_overrides_routing(create_session, ws_conv, client):
+def test_agent_mention_does_not_rebind_personal_session(create_session, ws_conv, client):
+    """P03-01：个人消息里 @名称 只是文本——不换人、不换绑，仍由绑定身份回答。
+    多人交流走团队空间的成员点名（test_team_*）。"""
     model = CapturingModel(reply="ok")
     sid = create_session(model, agent_id="dev")
     with ws_conv(sid) as conv:
-        conv.invoke("hi", mentions=[{"kind": "agent", "id": "research"}])
+        conv.invoke("hi @research", mentions=[{"kind": "agent", "id": "research"}])
         events = conv.recv_until("message.end", "error")
     turn = events_of(events, "turn.start")[0]
-    assert turn["agent_id"] == "research"
-    # the session agent was persisted server-side
+    assert turn["agent_id"] == "dev"
     meta = client.get(f"/api/sessions/{sid}").json()
-    assert meta["agent_id"] == "research"
+    assert meta["agent_id"] == "dev"
 
 
 def test_mention_token_fallback_without_structured_list(create_session, ws_conv):

@@ -278,6 +278,45 @@ def _install_scene(home, scene_id: str, code: str, **patch) -> None:
     (directory / "scene.mjs").write_text(code, encoding="utf-8")
 
 
+def test_packaged_webgl_cover_draws_the_remembered_scene_before_opening(tmp_path):
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    _install_scene(tmp_path, "beacon", WEBGL_SCENE, renderer="webgl")
+    runtime = smoke._spawn_isolated(tmp_path)
+    try:
+        runtime.wait_health()
+        for index in range(5):
+            _create(runtime.port, f"Cover {index}")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+            page = browser.new_page(reduced_motion="reduce")
+            page.add_init_script("if (self === top) localStorage.setItem('ginno-today-race-scene', JSON.stringify('beacon'))")
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(f"http://127.0.0.1:{runtime.port}")
+            cover = page.get_by_test_id("session-race-cover")
+            expect(cover).to_have_attribute("data-scene", "beacon")
+            canvas = cover.locator("canvas")
+            expect(canvas).to_have_attribute("data-preview", "ready", timeout=25_000)
+            # Sample the plugin's clearColor, which differs from the host's generic dot grid.
+            pixel = canvas.evaluate("c => [...c.getContext('2d').getImageData(1, 1, 1, 1).data]")
+            assert pixel == pytest.approx([23, 82, 140, 255], abs=1)
+            expect(page.get_by_test_id("scene-snapshot")).to_have_count(0)
+            expect(cover.get_by_role("button")).to_have_count(0)
+            cover.click()
+            stage = page.get_by_test_id("session-race-stage")
+            expect(stage).to_have_attribute("data-scene", "beacon")
+            expect(stage).to_have_attribute("data-sandbox-origin", "null")
+            page.keyboard.press("Escape")
+            expect(stage).to_have_count(0)
+            expect(canvas).to_have_attribute("data-preview", "ready")
+            assert not errors, errors
+            browser.close()
+    finally:
+        runtime.stop()
+
+
 def _refused_probe_count(home) -> int:
     """Requests a browser in the sandboxed frame would make: they carry ``Origin: null``, which the sidecar's
     origin guard refuses, and refusals stay in the access log. This is the server-side proof that the

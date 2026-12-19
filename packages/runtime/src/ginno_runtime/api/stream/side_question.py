@@ -170,6 +170,9 @@ def build_read_tools(session: dict) -> list:
         session.get("workspace") or None,
         context_dirs=session.get("context_dirs") or None,
         primary_path=session.get("primary_path") or None,
+        # 绑定会话作用域（tools/session_scope）：侧问与主回合同一份授权，回合中
+        # 撤销的目录侧问也立即读不到；无 session_id 的调用方行为不变。
+        session_id=session.get("session_id") or None,
     )
     return [tool for tool in tools if tool.name in BTW_READ_TOOLS]
 

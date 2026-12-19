@@ -10,9 +10,12 @@
  */
 
 import type { AgentConfig, Artifact, SkillSummary, WorkflowDef } from "@/lib/types";
+import { memberMentionLabel } from "@/components/team/teamTopicHelpers";
 import { composerCatalog } from "./composerT";
 
-export type MentionKind = "artifact" | "agent" | "session" | "result";
+/** v1.3 P08-02：``instance`` = 团队成员实例（同身份多实例按 instance_id 精确寻址）。
+ *  只走结构化 mentions；文本里的 `@instance:` 不解析（引用 / 粘贴不会投递）。 */
+export type MentionKind = "artifact" | "agent" | "session" | "result" | "instance";
 
 export interface ResolvedMention {
   kind: MentionKind;
@@ -56,6 +59,8 @@ const BUILTIN_COMMAND_NAMES = ["help", "compact", "clear", "subagent", "plan", "
 function mentionKindMeta(kind: MentionKind): { group: string; description: string } {
   const cat = composerCatalog().composer;
   switch (kind) {
+    case "instance":
+      return { group: cat.menu.groups.agents, description: cat.mentions.instanceDesc ?? cat.mentions.agentDesc };
     case "artifact":
       return { group: cat.menu.groups.artifacts, description: cat.mentions.artifactDesc };
     case "agent":
@@ -67,7 +72,7 @@ function mentionKindMeta(kind: MentionKind): { group: string; description: strin
   }
 }
 
-export const MENTION_KINDS: MentionKind[] = ["artifact", "agent", "session", "result"];
+export const MENTION_KINDS: MentionKind[] = ["artifact", "agent", "session", "result", "instance"];
 
 /** Detect an active trigger at the caret. Returns null when no menu applies. */
 export function detectTrigger(text: string, caret: number): Trigger | null {
@@ -120,6 +125,7 @@ function matches(haystack: string, needle: string): boolean {
  * 拼音仅取首字母（多音字用常用读法，不做整词拼音——成本大收益小）；
  * 子序列匹配允许跳跃但要求顺序（Levenshtein 太重，subsequence 足够）。 */
 import { pinyin } from "pinyin-pro";
+import { uiText } from "@/i18n/uiText";
 
 const pinyinCache = new Map<string, string>();
 
@@ -301,9 +307,17 @@ export function buildMenuItems(trigger: Trigger, src: MenuSources): MenuItem[] {
     const cat = composerCatalog().composer;
     const statusOf = (st: string) =>
       ((cat as unknown as Record<string, Record<string, string>>).teamStatus ?? {})[st] ?? st;
+    // 实例点名（v1.3 P08-02）：候选 = 昵称 + 短 ID，id = instance_id；同一身份
+    // 多实例不再按 agent_id 猜首个。blocked 仍禁选（P1-12）。
     for (const m of src.teamMembers) {
       const blocked = m.status === "blocked";
-      push("agent", m.agent_id, m.display_name, `${m.agent_id} · ${statusOf(m.status)}${blocked ? " ⛔" : ""}`, blocked);
+      push(
+        "instance",
+        m.instance_id,
+        memberMentionLabel(m, src.teamMembers),
+        `${m.agent_id} · #${m.short_id ?? m.instance_id.slice(-4)} · ${statusOf(m.status)}${blocked ? " ⛔" : ""}`,
+        blocked,
+      );
     }
     for (const a of src.artifacts) {
       push("artifact", a.id, a.name, a.kind);
@@ -329,7 +343,7 @@ export function buildMenuItems(trigger: Trigger, src: MenuSources): MenuItem[] {
   // §2.2/§5.4：waiting ⛔（在等人）、渠道会话 ⛔、subagent 会话 P0 不显示、
   // 自身排除。label=会话标题（服务端按标题在 linked 集合内精确命中）。
   const relLabels: Record<string, string> = {
-    assigned: "派活", watching: "订阅", mounted: "挂载",
+    assigned: uiText("commandHint.assigned"), watching: uiText("commandHint.watching"), mounted: uiText("commandHint.mounted"),
   };
   for (const l of src.linkedSessions ?? []) {
     if (l.id === src.sessionId) continue;
@@ -339,8 +353,8 @@ export function buildMenuItems(trigger: Trigger, src: MenuSources): MenuItem[] {
     const blocked = isChannel || waiting;
     const detail = [
       relLabels[l.rel ?? ""] ?? l.rel ?? "",
-      waiting ? "⛔ 等你回答" : "",
-      isChannel ? "⛔ 渠道会话" : "",
+      waiting ? uiText("commandHint.waiting") : "",
+      isChannel ? uiText("commandHint.channel") : "",
     ].filter(Boolean).join(" · ");
     push("session", l.id, l.title, detail, blocked);
     push("result", l.id, l.title, l.title ? "" : "", false);
@@ -398,6 +412,7 @@ export function applySelection(
 /** mention kind → 输入框显示用的 emoji 图标（textarea 无法渲染组件）。 */
 export const MENTION_DISPLAY_EMOJI: Record<string, string> = {
   agent: "🤖",
+  instance: "👤",
   artifact: "📎",
   session: "💬",
   result: "📊",

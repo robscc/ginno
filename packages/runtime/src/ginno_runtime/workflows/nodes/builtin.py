@@ -47,7 +47,7 @@ def _usage_from_msg(msg) -> dict:
     return {}
 
 
-def _skill_extra_for(skill_names: list[str]) -> list[str]:
+def _skill_extra_for(skill_names: list[str], agent_id: str | None = None) -> list[str]:
     """Union of `tools:` declared by the node's skills — same widening the
     main graph gives active_skills (graph._skill_extra_allow). Lets a
     workflow agent node opt into the lazily-gated browser_* toolset (and any
@@ -55,8 +55,12 @@ def _skill_extra_for(skill_names: list[str]) -> list[str]:
     if not skill_names:
         return []
     from ...skills.loader import SkillLoader
+    from ...skills.policy import SkillScope
 
-    loader = SkillLoader(project_slug="default")
+    # 统一技能决策（agent-product-review v1.3 §5）：节点角色的策略关闭的技能
+    # 不为其放宽工具；无角色（默认）保持旧的全量语义。
+    loader = SkillLoader(scope=SkillScope(agent_id=agent_id, project_slug="default")) if agent_id \
+        else SkillLoader(project_slug="default")
     extra: list[str] = []
     for nm in skill_names:
         sk = loader.get(nm)
@@ -170,7 +174,7 @@ async def _run_agent_turn(node, cctx, state, render_ctx, emit) -> tuple[str, dic
         t
         for t in tools
         if (
-            tool_allowed(agent, t.name, _skill_extra_for(skill_names))
+            tool_allowed(agent, t.name, _skill_extra_for(skill_names, getattr(agent, "id", None)))
             or (mcp_prefix and t.name.startswith(mcp_prefix))
         )
         and not t.name.startswith("workflow_")
@@ -182,8 +186,12 @@ async def _run_agent_turn(node, cctx, state, render_ctx, emit) -> tuple[str, dic
     sys_text = ah.build_system(goal, dict(state.get("context") or {}), agent)
     if skill_names:
         from ...skills.loader import SkillLoader
+        from ...skills.policy import SkillScope
 
-        loader = SkillLoader(project_slug="default")
+        # 工作流加载与索引 / use_skill 同一决策：被关闭的技能正文加载 0 次。
+        _aid = getattr(agent, "id", None)
+        loader = SkillLoader(scope=SkillScope(agent_id=_aid, project_slug="default")) if _aid \
+            else SkillLoader(project_slug="default")
         secs = []
         for nm in skill_names:
             sk = loader.get(nm)
@@ -473,6 +481,7 @@ class AgentNode(BaseNode):
 
     type = "agent"
     aliases = ("step",)
+    resolves_agent = True  # 归档角色执行边界的派发闸（BaseNode.make_node）
     params_schema = {
         "type": "object",
         "properties": {

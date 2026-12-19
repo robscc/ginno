@@ -1,15 +1,25 @@
 "use client";
 
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { Archive, Plus, Search, X } from "lucide-react";
 import { agentHex } from "@/lib/theme";
 import type { AgentConfig } from "@/lib/types";
+import type { GroupView } from "@/components/shell/useSessionGrouping";
 import { DevBuildBadge } from "@/components/devswap/DevBuildBadge";
 import { HotSwapButton } from "@/components/devswap/HotSwapButton";
 
 export interface SidebarHeaderProps {
-  groupView: "time" | "project";
-  onGroupViewChange: (v: "time" | "project") => void;
+  groupView: GroupView;
+  onGroupViewChange: (v: GroupView) => void;
+  /** 同级双入口（P01）：「智能体｜团队」，团队为原 /team 路由。 */
+  space: "agents" | "team";
+  teamHref: string;
+  /** 团队待处理徽标（needs/blocked）；由调用方用 useTeamBadge 提供。 */
+  teamBadge?: { needs: number; blocked: number } | null;
+  teamLabel: string;
+  agentsSpaceLabel: string;
+  onAgentsSpace: () => void;
   /** 一键归档候选数（Earlier 里 >14 天无活动且未归档的非置顶会话）。 */
   archiveCandidatesCount: number;
   bulkBusy: boolean;
@@ -32,6 +42,10 @@ export interface SidebarHeaderProps {
   totalCount: number;
   /** 会话分组/归档区等滚动内容（放在滚动视口内、主操作与筛选 chips 之后）。 */
   children: React.ReactNode;
+  /** 滚动视口的 ref 与滚动回调（P01-01 双入口往返：应用壳按空间记忆/恢复滚动
+   *  位置——窄屏侧栏 display:none 时浏览器会把 scrollTop 归零）。 */
+  scrollRef?: React.Ref<HTMLDivElement>;
+  onScroll?: React.UIEventHandler<HTMLDivElement>;
 }
 
 /**
@@ -43,6 +57,12 @@ export interface SidebarHeaderProps {
 export function SidebarHeader({
   groupView,
   onGroupViewChange,
+  space,
+  teamHref,
+  teamBadge,
+  teamLabel,
+  agentsSpaceLabel,
+  onAgentsSpace,
   archiveCandidatesCount,
   bulkBusy,
   onArchiveAll,
@@ -59,10 +79,54 @@ export function SidebarHeader({
   filteredCount,
   totalCount,
   children,
+  scrollRef,
+  onScroll,
 }: SidebarHeaderProps) {
   const t = useTranslations("shell");
   return (
     <>
+      {/* 同级双入口（agent 产品方案 P01）：智能体与团队等高、同级、同一可达性；
+          只标当前项。团队保留原路由与原页面，这里只做入口。 */}
+      <div role="tablist" aria-label={t("space.label")} className="mx-3 mt-3 grid grid-cols-2 gap-1 rounded-lg border border-line bg-panel p-0.5">
+        {([
+          ["agents", agentsSpaceLabel, onAgentsSpace],
+          ["team", teamLabel, () => undefined],
+        ] as const).map(([key, label, onPress]) => {
+          const selected = space === key;
+          const cls = `min-h-9 rounded-md px-2 text-[13px] transition-colors ${
+            selected ? "bg-card2 font-medium text-txt" : "text-muted hover:text-txt"
+          }`;
+          // 已在个人空间时点击「智能体」是 no-op：不清草稿人、不重置选中项（P01-01）。
+          return key === "team" ? (
+            // 客户端路由（P01-01）：整页跳转会丢掉首页草稿与选中项；Link 保住
+            // 应用状态，返回个人时草稿/滚动容器所在的应用壳不重载。团队页仍是 /team。
+            <Link key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center gap-1`}>
+              {label}
+              {/* Beta 标 + 待处理徽标（backlog P1-17）：入口上移后随页签走，口径不变。 */}
+              <span className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1 py-px text-[9px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400">
+                {t("betaBadge")}
+              </span>
+              {teamBadge && teamBadge.needs > 0 && (
+                <span
+                  className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-4 tabular-nums ${
+                    teamBadge.blocked > 0
+                      ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-500"
+                      : "border-violet/40 bg-violet/10 text-violet"
+                  }`}
+                  title={t("navDots.teamNeeds", { n: teamBadge.needs })}
+                  aria-label={t("navDots.teamNeeds", { n: teamBadge.needs })}
+                >
+                  {teamBadge.needs > 99 ? "99+" : teamBadge.needs}
+                </span>
+              )}
+            </Link>
+          ) : (
+            <button key={key} role="tab" aria-selected={selected} onClick={selected ? undefined : onPress} className={cls}>
+              {label}
+            </button>
+          );
+        })}
+      </div>
       {/* brand：右侧挂 dev bundle 徽标 + 热切换入口按钮（devswap-progress-design
           §5）——dev-swap 进度/确认卡已迁 AppShell 右下角统一容器（notice-
           unification §4）；非 dev bundle 时各自渲染 null 不占位；flex-wrap 兜窄侧栏。 */}
@@ -78,7 +142,7 @@ export function SidebarHeader({
       {/* 侧栏工具条（P1-1/P1-2/P1-4）：时间/项目视图切换、一键归档、多选入口 */}
       <div className="flex items-center gap-1 px-3 pb-2">
         <div className="flex items-center gap-0.5 rounded-md border border-line p-0.5">
-          {(["time", "project"] as const).map((v) => (
+          {(["agent", "time", "project"] as const).map((v) => (
             <button
               key={v}
               onClick={() => onGroupViewChange(v)}
@@ -88,7 +152,7 @@ export function SidebarHeader({
                   : "text-faint hover:text-txt"
               }`}
             >
-              {v === "time" ? t("view.time") : t("view.project")}
+              {t(`view.${v}`)}
             </button>
           ))}
         </div>
@@ -120,7 +184,7 @@ export function SidebarHeader({
         </span>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2.5 pb-2">
+      <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-2.5 pb-2">
         {/* primary actions first (open-experience prototype) */}
         <div className="mb-1 space-y-0.5 border-b border-line pb-2.5">
           <button onClick={onNewSession} className="nav-item" title={t("nav.newSessionHint")}>

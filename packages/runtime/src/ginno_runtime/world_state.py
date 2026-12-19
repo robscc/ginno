@@ -33,11 +33,11 @@ from typing import Any
 from ginno_runtime import jsonx as json
 
 from . import paths
-from .agents.memory import read_agent_memory
 from .context_activity import FOLDER_RULES, GLOBAL_MEMORY
 from .lang import current_locale, t
 from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .skills.loader import SkillLoader, session_access_roots
+from .skills.policy import SkillScope
 
 # Message markers — the UI history endpoint maps these to "context" blocks and
 # the model sees them as contextual user messages (Codex-style bundles).
@@ -749,19 +749,25 @@ class SkillsSection:
     def snapshot(self, ctx: SessionCtx) -> dict | None:
         from .graph import tool_allowed  # local import: avoid cycle
 
-        skills = SkillLoader(project_slug=ctx.project_slug,
-                             extra_dirs=tuple(ctx.skill_dirs or []),
-                             access_roots=session_access_roots({"workspace": ctx.workspace, "context_dirs": ctx.context_dirs})).load(include_body=False)
-        if not _browser_tools_enabled():
-            # The builtin browser skill is the lazy-activation surface for the
-            # browser_* toolset; with browser disabled in settings the tools
-            # don't exist, so advertising (or activating) the skill would
-            # bind nothing and mislead the model.
-            skills = [s for s in skills if s.name != "browser"]
-        # Session Tool Policy：禁用 skill 不进索引（内置 skill 豁免）。
-        from .tool_policy import skill_visible
-
-        skills = [s for s in skills if skill_visible(s.name, ctx.tool_policy)]
+        # 统一运行时入口（agent-product-review v1.3 §5）：索引、list_skills、
+        # use_skill、斜杠、sticky 共用 resolve_effective_policy 的同一份决策——
+        # 角色策略（inherit/selected/none + deny）、子任务上限、会话禁用与平台
+        # 开关在一次解析里收口；被排除的技能不进索引（豁免内置单列）。
+        scope = SkillScope.for_session(
+            agent_id=ctx.agent_id or None,
+            session_id=ctx.session_id,
+            project_slug=ctx.project_slug or None,
+            skill_dirs=ctx.skill_dirs or [],
+            access_roots=session_access_roots({"workspace": ctx.workspace, "context_dirs": ctx.context_dirs}),
+        )
+        if scope.session is None and ctx.tool_policy:
+            # 会话未在运行时注册（列举/预览路径）：调用方带来的策略载体兜底。
+            # 载体由服务端从已加载的会话 dict 构造（turn / graph_prompts /
+            # context_breakdown），不是客户端参数——有它就算「会话定位到了」，
+            # 不按未知 sid 归零。
+            scope.session = ctx.tool_policy
+            scope.session_missing = False
+        skills = SkillLoader(scope=scope).load(include_body=False)
         names = sorted(s.name for s in skills)
         agent = ctx.agent or _agent_by_id(ctx.agent_id)
         return {
@@ -862,14 +868,18 @@ class MemorySection:
     id = "memory"
 
     def snapshot(self, ctx: SessionCtx) -> dict | None:
-        from .graph import _read_global_memory
-
         from .memory.hindsight import session_mode
+        from .memory.inject import build_injection, record_manifest
+        from .memory.scope import resolve_scope
 
-        if ctx.tool_policy.get("memory_mode", session_mode(ctx.session_id)) != "native":
+        mode = ctx.tool_policy.get("memory_mode", session_mode(ctx.session_id))
+        # scope 来自受信执行上下文（会话绑定 + 运行时 actor + 团队归属），不是请求体。
+        scope = resolve_scope(ctx.session_id, actor_agent_id=ctx.agent_id, memory_mode=mode)
+        if scope.mode != "native":
             return None
-        global_mem = _read_global_memory()
-        agent_mem = read_agent_memory(ctx.agent_id) if ctx.agent_id else ""
+        budget = int(context_settings().get("memory_max_chars", DEFAULT_MEMORY_MAX_CHARS))
+        agent_mem, global_mem, manifest = build_injection(scope, budget)
+        record_manifest(ctx.session_id, manifest)
         if not global_mem and not agent_mem:
             return None
         return {
@@ -877,6 +887,7 @@ class MemorySection:
             "agent_hash": _sha1(agent_mem),
             "global": global_mem,
             "agent": agent_mem,
+            "manifest": manifest,
         }
 
     def render(self, snap: dict) -> str:

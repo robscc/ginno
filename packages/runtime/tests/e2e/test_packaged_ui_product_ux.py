@@ -146,6 +146,8 @@ def test_manual_archive_moves_a_recent_session_out_of_today(app):
 
     page.clock.set_fixed_time(datetime.fromtimestamp(recent["created"], timezone.utc))
     page.goto(base)
+    # 首装默认智能体视图（agent 方案 P01-05）；本例验证的是归档，切到时间视图。
+    page.get_by_role("button", name="Time", exact=True).click()
     recent_row = page.locator(".nav-item").get_by_text(title, exact=True)
     pinned_row = page.locator(".nav-item").get_by_text(pinned_title, exact=True)
     expect(recent_row).to_be_visible()

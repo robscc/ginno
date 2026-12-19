@@ -653,8 +653,11 @@ def test_team_member_usage_source_is_team():
 
 
 def test_plaza_broadcast_retry_keeps_reply_and_instance(client, ws_conv, patch_build_model, monkeypatch):
-    """广播回帖插入回填之前，同名成员仅重试被拒绝的实例。"""
+    """广播回帖插入回填之前：同一 turn 重放只回原回执、**不自动重试**被拒绝的
+    实例（P09-03：failed 同键不因重放再执行）；用户显式重试才再投一次，且新旧
+    记录互相关联（2026-12-19 起取代 P2 的「同名成员自动重试」）。"""
     from ginno_runtime.teams import deliver as delivery
+    from ginno_runtime.teams import store as team_store
 
     patch_build_model(_model("unused"))
     team = _create_team(client)
@@ -662,7 +665,8 @@ def test_plaza_broadcast_retry_keeps_reply_and_instance(client, ws_conv, patch_b
     a, b = [_add_member(client, team["id"], "dev")["instance_id"] for _ in range(2)]
     calls = []
 
-    async def send(team_id, instance_id, text):
+    async def send(team_id, instance_id, text, **_kw):
+        # v1.3 起经 deliver_tracked 调用，多带 topic_id / delivery_id / client。
         calls.append(instance_id)
         if instance_id == a:
             assert await delivery.post_reply(team_id, a, "early reply")
@@ -676,13 +680,24 @@ def test_plaza_broadcast_retry_keeps_reply_and_instance(client, ws_conv, patch_b
                        "mentions": mentions})
             events = conv.recv_until("message.end", "error")
             assert events[-1]["event"] == "message.end"
-    assert calls == [a, b, b]
+    assert calls == [a, b]  # 重放零自动执行
     rows = client.get(f"/api/sessions/{sid}/history").json()["messages"]
     assert [r["role"] for r in rows] == ["user", "assistant"]
     assert "early reply" in str(rows[1])
     assert [(r["instanceId"], r["receipt"]) for r in rows[0]["teamDeliveries"]] == [
-        (a, "stalled"), (b, "delivered"),
+        (a, "stalled"), (b, "failed"),
     ]
+    # 显式重试：新投递、新动作键，retry_of / retried_by 关联旧 failed 记录。
+    ledger = client.get(f"/api/teams/{team['id']}/topics/main/deliveries").json()["deliveries"]
+    failed = next(d for d in ledger if d["target_instance"] == b)
+    assert failed["state"] == "failed"
+    rt = client.post(f"/api/teams/{team['id']}/deliveries/{failed['delivery_id']}/retry",
+                     json={"request_id": "ui-1"}).json()
+    assert rt["receipt"] == "delivered" and rt["retry_of"] == failed["delivery_id"]
+    assert calls == [a, b, b]
+    ledger = client.get(f"/api/teams/{team['id']}/topics/main/deliveries").json()["deliveries"]
+    assert next(d for d in ledger if d["delivery_id"] == failed["delivery_id"])["retried_by"] == rt["delivery_id"]
+    assert len([d for d in ledger if d["target_instance"] == a]) == 1
 
 
 def test_plaza_unknown_is_not_success_or_retry(client, ws_conv, patch_build_model, monkeypatch):

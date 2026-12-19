@@ -81,6 +81,25 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
     # warns about exactly that).
     steer_id = str(msg.get("steer_id") or uuid.uuid4())
     _steer_turn = msg.get("turn_id") or _RUNNING_TURNS.get(session_id) or ""
+    # 个人会话身份锁（agent 技术方案 §4.3，P03-03「运行中追加指令」）：steer
+    # 带冲突身份、或会话本身只读（身份失效 / 没有身份的旧会话）→ 在入队之前
+    # 拒绝，与 invoke 同一判定（guard_session_agent）。旧客户端不带 agent_id 的
+    # steer 对已绑定会话照常放行。steer 不是回合：只回 error 帧，不发
+    # message.end（那会让前端把运行中的回合误判为已结束）。
+    from ....agents.identity import guard_session_agent
+    from .invoke import identity_error_payload
+
+    _, _steer_agent_err = guard_session_agent(session, msg.get("agent_id"))
+    if _steer_agent_err:
+        _log.info("steer_rejected session=%s steer=%s code=%s requested=%s",
+                  session_id, str(msg.get("steer_id") or ""), _steer_agent_err,
+                  msg.get("agent_id") or "")
+        await ws.send_text(_ev("error", {
+            **identity_error_payload(_steer_agent_err, msg, session),
+            "frame_session": session_id,
+            "steer_id": str(msg.get("steer_id") or ""),
+        }, _steer_turn))
+        return
     plan = _commands.resolve_turn(msg, session)
     if plan.builtin_async is not None:
         # State-rewriting commands (/compact) can NEVER run here:
@@ -192,12 +211,12 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
             if len(_ANSWERED_STEERS) > 256:
                 _ANSWERED_STEERS.clear()
             _log.info(
-                "steer_as_answer session=%s steer=%s turn=%s qid=%s text=%r",
+                "steer_as_answer session=%s steer=%s turn=%s qid=%s text_len=%d",
                 session_id,
                 steer_id,
                 _steer_turn,
                 (_parked_q or {}).get("qid") or (_parked_q or {}).get("id"),
-                steer_text[:120],
+                len(steer_text or ""),
             )
             # 客户端据此收走队列条目;卡片本体随后随 ask_user 的
             # tool.end 折叠成回执,无需额外 UI 事件。
@@ -255,8 +274,8 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
         )
     if _merged_into:
         _log.info(
-            "steer_merged session=%s into=%s turn=%s text=%r",
-            session_id, _merged_into, _steer_turn, (steer_text or "")[:120],
+            "steer_merged session=%s into=%s turn=%s text_len=%d",
+            session_id, _merged_into, _steer_turn, len(steer_text or ""),
         )
     else:
         shared.steer_enqueue(
@@ -283,13 +302,13 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
         },
     )
     _log.info(
-        "steer_queued session=%s steer=%s turn=%s imgs=%d files=%d text=%r",
+        "steer_queued session=%s steer=%s turn=%s imgs=%d files=%d text_len=%d",
         session_id,
         steer_id,
         _steer_turn,
         len(_steer_imgs),
         len(_payload["files"]),
-        _payload["text"][:120],
+        len(_payload.get("text") or ""),
     )
     # Broadcast (not the invoking socket): the ack must also reach
     # the tab that RE-SENT this steer after a mid-enqueue reconnect

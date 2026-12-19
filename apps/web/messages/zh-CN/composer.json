@@ -22,7 +22,8 @@
     },
     "mentions": {
       "artifactDesc": "引用产物文件作为本轮上下文",
-      "agentDesc": "让该代理回答当前这一轮",
+      "instanceDesc": "成员实例（按昵称 ·短ID 精确点名）",
+"agentDesc": "让该代理回答当前这一轮",
       "sessionDesc": "把本轮输入投递到该会话（空闲→新 turn，忙→注入）",
       "resultDesc": "引用该会话最后一条回复作为上下文"
     },

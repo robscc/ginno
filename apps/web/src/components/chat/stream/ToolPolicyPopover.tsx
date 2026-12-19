@@ -13,6 +13,7 @@ import { useTranslations } from "next-intl";
 import { patchSession } from "@/lib/api/sessions";
 import type { MemoryMode } from "@/lib/types";
 import * as api from "@/lib/api/workspace";
+import { DEFAULT_PROJECT_SLUG, skillRowsFromSessionView } from "@/lib/chatSkillScope";
 import { Toggle as McpToggle } from "@/components/ui/Toggle";
 
 /**
@@ -52,11 +53,18 @@ function fmt(n: number): string {
 
 export function ToolPolicyPopover({
   sessionId,
+  agentId,
   onMemoryChange,
+  onSkillsChanged,
   onClose,
 }: {
   sessionId: string;
+  /** 会话自身绑定的角色（个人会话固定身份，P03）：不是 @ 目标。服务端只认
+   *  session_id 的绑定，传别的 agent_id 会被忽略（`ignored_params`）。 */
+  agentId?: string;
   onMemoryChange?: (mode: MemoryMode) => void;
+  /** 技能开关保存成功后回调（斜杠菜单 / 搜索据此即时刷新，不等下一轮）。 */
+  onSkillsChanged?: () => void;
   onClose: () => void;
 }) {
   const t = useTranslations("composer.toolPolicy");
@@ -97,6 +105,8 @@ export function ToolPolicyPopover({
   const [retrying, setRetrying] = useState("");
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRef = useRef<[Set<string>, ToolOff, Set<string>] | null>(null);
+  // 上次成功落库的 skills_disabled（排序后拼接）：只有技能名单真的变了才通知菜单刷新。
+  const savedSkillsRef = useRef("");
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const mapMcp = useCallback(
@@ -115,23 +125,28 @@ export function ToolPolicyPopover({
     let alive = true;
     (async () => {
       try {
-        const [mcpRes, skillsRes, sess, breakdown] = await Promise.all([
+        const [mcpRes, view, sess, breakdown] = await Promise.all([
           api.mcpStatus(),
-          api.listSkills(),
+          // 同一技能决策分三组：可见（开）/ 本会话可恢复（关）/ 被父上限锁住
+          // （不展示——展示了也放不开）。旧 sidecar 无此路由时回落到作用域清单。
+          api.sessionSkillsView(sessionId, { agent_id: agentId, project_slug: DEFAULT_PROJECT_SLUG }).catch(() => null),
           api.getSessionDetail(sessionId),
           api.contextBreakdown(sessionId).catch(() => null),
         ]);
         if (!alive) return;
         setMemory(sess.memory_mode === "off" || sess.memory_mode === "hindsight" ? sess.memory_mode : "native");
         setMcp(mapMcp(mcpRes.status));
-        setSkills(
-          (Array.isArray(skillsRes) ? skillsRes : []).filter(
-            (s: SkillRow) => !BUILTIN_SKILLS.has(s.name),
-          ),
-        );
         const pol =
           (breakdown?.ok ? breakdown.policy : undefined) ||
           ((sess?.tool_policy as Record<string, unknown> | undefined) || {});
+        const disabled = new Set((pol.skills_disabled as string[]) || []);
+        let rows: SkillRow[] = skillRowsFromSessionView(view);
+        if (!rows.length && !view) {
+          const scoped = await api.listSkills(DEFAULT_PROJECT_SLUG, { agent_id: agentId, session_id: sessionId });
+          rows = (Array.isArray(scoped) ? scoped : [])
+            .filter((s: SkillRow) => !BUILTIN_SKILLS.has(s.name));
+        }
+        setSkills(rows);
         setMcpOff(new Set((pol.mcp_disabled as string[]) || []));
         const rawTools = (pol.mcp_tools_disabled as Record<string, string[]> | undefined) || {};
         setToolOff(
@@ -141,7 +156,8 @@ export function ToolPolicyPopover({
               .map(([server, names]) => [server, new Set(names)]),
           ),
         );
-        setSkOff(new Set((pol.skills_disabled as string[]) || []));
+        setSkOff(disabled);
+        savedSkillsRef.current = [...disabled].sort().join("\u001f");
         setBd(breakdown?.ok ? breakdown : null);
       } finally {
         if (alive) setLoading(false);
@@ -157,7 +173,7 @@ export function ToolPolicyPopover({
       if (savedTimer.current) clearTimeout(savedTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+  }, [sessionId, agentId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -287,6 +303,11 @@ export function ToolPolicyPopover({
         skills_disabled: [...nextSk],
       });
       if (r.ok) {
+        const now = [...nextSk].sort().join("\u001f");
+        if (now !== savedSkillsRef.current) {
+          savedSkillsRef.current = now;
+          onSkillsChanged?.();  // 禁用 / 恢复即时反映到斜杠菜单与搜索
+        }
         setSaved(true);
         if (savedTimer.current) clearTimeout(savedTimer.current);
         savedTimer.current = setTimeout(() => setSaved(false), 1500);

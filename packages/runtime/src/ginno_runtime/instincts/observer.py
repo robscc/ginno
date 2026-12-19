@@ -1,15 +1,16 @@
-"""Instincts Observer 分析器（docs/instincts-design.md §6，P1 子集）。
+"""Instincts Observer 分析器（docs/instincts-design.md §6，P1 子集；P12 按智能体分区）。
 
-位点管理（observer-state.json）+ 分型节流（纠偏 ≥ correction_min_observations
-默认 3；其余 ≥ min_observations 默认 20；距上次 ≥ analyze_gap_min；
-force=True 全跳过）+ 分派：确定性 tool_denied 走模板（不调 LLM，复用
-maybe_analyze）；user_correction 走 observer 模型起草 trigger/behavior
+位点管理（``agents/<id>/instincts/observer-state.json``）+ 分型节流（纠偏 ≥
+correction_min_observations 默认 3；其余 ≥ min_observations 默认 20；距上次 ≥
+analyze_gap_min；force=True 全跳过）+ 分派：确定性 tool_denied 走模板（不调
+LLM，复用 maybe_analyze）；user_correction 走 observer 模型起草 trigger/behavior
 （provider 空 = 跟随主模型；构建失败 → model-error 不前进位点）。
-- 匹配既有条目（trigger 互含）→ 强化，不新建；
+- 匹配本人既有条目（trigger 互含）→ 强化，不新建；
 - usage 记账 source="instincts"（照 memory 蒸馏 source="memory" 先例）；
 - 失败保留位点可重试（防停摆：成功才前进）。
-冲突冻结（§6「矛盾→conflict」）留 P1 后续——v1 用「同 trigger 强化」
-避免重复条目，语义冲突检测需 LLM 对比，暂缓。
+
+P12 不变量：位点、锁、节流、匹配范围全部按 agent_id 分区——后台 worker 只读
+本人的观察流、只写本人的规则库，并在落盘前重新校验所有者与 learn 策略。
 """
 
 from __future__ import annotations
@@ -25,39 +26,51 @@ from .. import usage as usage_mod
 from ..graph_messages import text_of_content
 from ..lang import t
 from ..models import build_model
-from .capture import _confidence_for, _id_for_sig, _tool_denied_signature, _ts, observe
+from .capture import _confidence_for, _id_for_sig, _ref, _tool_denied_signature, _ts, observe
 from .prefilter import is_system_injected
 from .store import get_instinct, list_instincts, observations_path, save_instinct
 from .types import Instinct, load_instincts_config
 
-_STATE_VERSION = 1
-_OBSERVER_LOCK = asyncio.Lock()
+_STATE_VERSION = 2
+_OBSERVER_LOCKS: dict[str, asyncio.Lock] = {}
+_OBSERVER_LOCKS_GUARD = asyncio.Lock()
 
 
-def _state_path():
-    from .store import instincts_root
+async def _lock_for(agent_id: str) -> asyncio.Lock:
+    async with _OBSERVER_LOCKS_GUARD:
+        lk = _OBSERVER_LOCKS.get(agent_id)
+        if lk is None:
+            lk = _OBSERVER_LOCKS[agent_id] = asyncio.Lock()
+        return lk
 
-    return instincts_root() / "observer-state.json"
+
+def _state_path(agent_id: str):
+    from .store import agent_instincts_root
+
+    return agent_instincts_root(agent_id) / "observer-state.json"
 
 
-def _load_state() -> dict[str, Any]:
-    p = _state_path()
+def _load_state(agent_id: str) -> dict[str, Any]:
+    p = _state_path(agent_id)
     try:
         d = json.loads(p.read_text() or "{}")
     except Exception:
         d = {}
     return {
         "version": _STATE_VERSION,
+        "agent_id": agent_id,
         "offset": int(d.get("offset", 0)),
         "last_analyze_ts": float(d.get("last_analyze_ts", 0.0)),
         "last_error": str(d.get("last_error", "")),
     }
 
 
-def _save_state(st: dict[str, Any]) -> None:
-    p = _state_path()
+def _save_state(agent_id: str, st: dict[str, Any]) -> None:
+    p = _state_path(agent_id)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
 
 
 _OBSERVER_PROMPT_EN = (
@@ -136,9 +149,9 @@ async def _judge_correction(
     }
 
 
-def _matches_existing(trigger: str) -> Instinct | None:
-    """trigger 互含（一方包含另一方）即视为同条目——强化而非新建。"""
-    for inst in list_instincts():
+def _matches_existing(agent_id: str, trigger: str) -> Instinct | None:
+    """trigger 互含（一方包含另一方）即视为同条目——强化而非新建。只在本人库内找。"""
+    for inst in list_instincts(agent_id):
         if inst.status not in ("active", "pending", "evolved"):
             continue
         a, b = inst.trigger.strip(), trigger.strip()
@@ -147,25 +160,23 @@ def _matches_existing(trigger: str) -> Instinct | None:
     return None
 
 
-def _read_pending_observations(path: Path) -> tuple[dict[str, Any], int, int, list[tuple[int, dict]]]:
+def _read_pending_observations(path: Path) -> tuple[int, int, list[tuple[int, dict]]]:
     lines = path.read_text(encoding="utf-8").splitlines()
-    state = _load_state()
-    start = min(state["offset"], len(lines))
-    fresh = lines[start:]
     events = []
-    for index, line in enumerate(fresh, start=start):
+    for index, line in enumerate(lines):
         try:
             event = json.loads(line)
         except ValueError:
             continue
         if isinstance(event, dict):
             events.append((index, event))
-    return state, len(lines), len(fresh), events
+    return len(lines), len(lines), events
 
 
-async def _record_analysis(state: dict[str, Any], offset: int, error: str) -> None:
-    state.update(offset=offset, last_analyze_ts=time.time(), last_error=error)
-    await asyncio.to_thread(_save_state, state)
+async def _record_analysis(agent_id: str, state: dict[str, Any], offset: int, error: str) -> None:
+    state.update(version=_STATE_VERSION, agent_id=agent_id, offset=offset,
+                 last_analyze_ts=time.time(), last_error=error)
+    await asyncio.to_thread(_save_state, agent_id, state)
 
 
 def _analysis_error(exc: Exception) -> str:
@@ -174,32 +185,63 @@ def _analysis_error(exc: Exception) -> str:
     return (redact_text(str(exc)).strip() or type(exc).__name__)[:200]
 
 
-async def run_observer(session_id: str = "", force: bool = False) -> dict[str, Any]:
-    # A manual retry and a background run share the same cursor.
-    async with _OBSERVER_LOCK:
-        return await _run_observer(session_id, force)
+def _fresh_events(agent_id: str, st: dict[str, Any]) -> list[tuple[int, dict]]:
+    """本人观察流中位点之后的全部事件（坏行跳过，索引保持文件行号）。"""
+    p = observations_path(agent_id)
+    if not p.exists():
+        return []
+    total, _n, events = _read_pending_observations(p)
+    start = min(st["offset"], total)
+    return [(i, e) for i, e in events if i >= start]
 
 
-async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
+def _learn_allowed(agent_id: str) -> bool:
+    from .scope import resolve_scope
+
+    scope = resolve_scope(agent_id)
+    return scope is not None and scope.learn
+
+
+async def run_observer(
+    agent_id: str, session_id: str = "", force: bool = False
+) -> dict[str, Any]:
+    """按智能体分区的一次分析（手动重试与后台运行共用同一位点）。"""
+    from .scope import resolve_scope
+
+    scope = resolve_scope(agent_id, session_id)
+    if scope is None:
+        return {"ok": False, "skipped": "no-owner"}
+    lk = await _lock_for(scope.agent_id)
+    async with lk:
+        return await _run_observer(scope.agent_id, session_id, force)
+
+
+async def _run_observer(agent_id: str, session_id: str, force: bool) -> dict[str, Any]:
     """位点驱动的一次分析（自动分析在会话事件循环上后台执行）。
 
-    force=True（管理页「立即分析」）跳过数量门槛与时间间隔。
-    门槛分型（2026-11-15 P0）：纠偏观察低频高价值，≥
-    correction_min_observations（默认 3）即触发；其余观察仍走
-    min_observations（默认 20）。
+    force=True（管理页「立即分析」）跳过数量门槛与时间间隔；暂停学习
+    （policy.learn=false / 全局 capture 关）时连 force 也不采样分析。
+    门槛分型：纠偏观察 ≥ correction_min_observations（默认 3）即触发；其余
+    观察仍走 min_observations（默认 20）。
     """
     cfg = load_instincts_config()
     if not cfg.enabled:
         return {"ok": False, "skipped": "disabled"}
+    if not _learn_allowed(agent_id):
+        return {"ok": False, "skipped": "learn-disabled"}
     try:
-        st, total, fresh_count, events = await asyncio.to_thread(_read_pending_observations, observations_path())
-    except FileNotFoundError:
+        st = await asyncio.to_thread(_load_state, agent_id)
+        events = await asyncio.to_thread(_fresh_events, agent_id, st)
+    except OSError:
         return {"ok": False, "skipped": "no-observations"}
+    if not observations_path(agent_id).exists():
+        return {"ok": False, "skipped": "no-observations"}
+    total = (events[-1][0] + 1) if events else st["offset"]
     n_corr = sum(1 for _, e in events if e.get("type") == "user_correction")
     n_other = len(events) - n_corr
     if not force:
         if n_corr < cfg.correction_min_observations and n_other < cfg.min_observations:
-            return {"ok": False, "skipped": "few-observations", "fresh": fresh_count}
+            return {"ok": False, "skipped": "few-observations", "fresh": len(events)}
         if time.time() - st["last_analyze_ts"] < cfg.analyze_gap_min * 60:
             return {"ok": False, "skipped": "gap"}
 
@@ -213,7 +255,7 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
             model = _build_observer_model(cfg)
         except Exception as exc:  # noqa: BLE001
             error = _analysis_error(exc)
-            await _record_analysis(st, st["offset"], error)
+            await _record_analysis(agent_id, st, st["offset"], error)
             return {"ok": False, "skipped": "model-error", "error": error}
 
     created = reinforced = 0
@@ -222,6 +264,11 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
     processed = len(events)
     for index, (line_offset, ev) in enumerate(events):
         try:
+            if not _learn_allowed(agent_id):
+                last_error = ""
+                next_offset = line_offset
+                processed = index
+                break  # 中途被暂停学习：停在这里，不前进位点
             if ev.get("type") == "tool_denied":
                 sig = _tool_denied_signature(ev)
                 count = sum(
@@ -231,8 +278,8 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
                 if count < cfg.template_threshold:
                     continue
                 slug = ev.get("project") or "default"
-                iid = _id_for_sig(sig)
-                cur = get_instinct("project", slug, iid)
+                iid = _id_for_sig(sig, slug)
+                cur = get_instinct(agent_id, iid)
                 if cur is not None and cur.status in ("active", "pending", "evolved"):
                     cur.evidence["observed"] = count
                     cur.evidence["last_seen"] = _ts()
@@ -241,7 +288,7 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
                     reinforced += 1
                 elif cur is None:
                     save_instinct(Instinct(
-                        id=iid,
+                        id=iid, agent_id=agent_id,
                         trigger=f"即将执行 {ev.get('tool') or '?'}（参数形如「{str(ev.get('args_repr') or '')[:120]}」类）时",
                         behavior="执行前先向用户说明将做什么并获得确认；该操作模式此前被用户拒绝过多次",
                         confidence=_confidence_for(count, cfg.template_threshold),
@@ -249,6 +296,7 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
                         source="permission-deny", status="pending",
                         evidence={"observed": count, "applied": 0, "uncorrected": 0,
                                   "corrected": 0, "last_seen": _ts()},
+                        evidence_refs=[_ref(ev)] if ev.get("session") else [],
                     ))
                     created += 1
             elif ev.get("type") == "user_correction":
@@ -258,11 +306,11 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
                     continue
                 draft = await _judge_correction(
                     model, str(ev.get("before") or ""), after,
-                    session_id, provider,
+                    session_id or str(ev.get("session") or ""), provider,
                 )
                 if draft is None:
                     continue
-                existing = _matches_existing(draft["trigger"])
+                existing = _matches_existing(agent_id, draft["trigger"])
                 if existing is not None:
                     existing.evidence["observed"] = int(existing.evidence.get("observed", 0)) + 1
                     existing.evidence["last_seen"] = _ts()
@@ -271,12 +319,14 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
                 else:
                     save_instinct(Instinct(
                         id=f"corr-{int(time.time() * 1000) % 10**10}",
+                        agent_id=agent_id,
                         trigger=draft["trigger"], behavior=draft["behavior"],
                         confidence=0.5, domain=draft["domain"], scope=draft["scope"],
                         project_slug=(ev.get("project") or "default") if draft["scope"] == "project" else "",
                         source="user-correction", status="pending",
                         evidence={"observed": 1, "applied": 0, "uncorrected": 0,
                                   "corrected": 0, "last_seen": _ts()},
+                        evidence_refs=[_ref(ev)] if ev.get("session") else [],
                     ))
                     created += 1
         except Exception as exc:  # noqa: BLE001 — retry starting at this observation
@@ -285,29 +335,38 @@ async def _run_observer(session_id: str, force: bool) -> dict[str, Any]:
             processed = index
             break
 
-    await _record_analysis(st, next_offset, last_error)
+    await _record_analysis(agent_id, st, next_offset, last_error)
     return {"ok": not last_error, "created": created, "reinforced": reinforced,
             "processed": processed, "error": last_error}
 
 
-def capture_correction_signal(user_text: str, session_id: str = "") -> bool:
-    """turn 收尾预筛：命中纠偏 → observe(user_correction)。返回是否捕获。"""
-    try:
-        cfg = load_instincts_config()
-        if not (cfg.enabled and cfg.capture):
-            return False
-        from .prefilter import correction_reason
+def capture_correction_signal(
+    user_text: str, agent_id: str = "", session_id: str = "", *, turn_id: str = ""
+) -> bool:
+    """turn 收尾预筛：命中纠偏 → observe(user_correction)。返回是否捕获。
 
-        p = observations_path()
+    事件所有者取受信 ``agent_id``；本人/近期观察流只读本人分区。
+    """
+    try:
+        from .prefilter import correction_reason
+        from .scope import resolve_scope
+
+        scope = resolve_scope(agent_id, session_id)
+        if scope is None:
+            return False
+        cfg = load_instincts_config()
+        if not (cfg.enabled and cfg.capture and scope.learn):
+            return False
         recent: list[dict[str, Any]] = []
+        p = observations_path(scope.agent_id)
         if p.exists():
             for ln in p.read_text(encoding="utf-8").splitlines()[-10:]:
                 try:
                     recent.append(json.loads(ln))
-                except Exception:
+                except ValueError:
                     continue
-        reason = correction_reason(user_text or "", recent)
-        if reason is None:
+        reason = correction_reason(user_text, recent)
+        if not reason:
             return False
         before = ""
         for ev in reversed(recent):
@@ -316,12 +375,13 @@ def capture_correction_signal(user_text: str, session_id: str = "") -> bool:
                 break
         observe({
             "type": "user_correction",
+            "agent_id": scope.agent_id,
             "reason": reason,
             "before": before,
             "after": (user_text or "")[:300],
             "session": session_id,
             "project": "",
-            "turn": "",
+            "turn": turn_id,
         })
         return True
     except Exception:
@@ -329,7 +389,11 @@ def capture_correction_signal(user_text: str, session_id: str = "") -> bool:
 
 
 def maybe_run_observer(
-    session_id: str = "", force: bool = False, *, prepare: Callable[[], None] | None = None,
+    agent_id: str = "",
+    session_id: str = "",
+    force: bool = False,
+    *,
+    prepare: Callable[[], None] | None = None,
 ) -> None:
     """Run the observer on the session loop, with optional sync work offloaded."""
     from ..server_shared import spawn_bg
@@ -338,7 +402,8 @@ def maybe_run_observer(
         try:
             if prepare is not None:
                 await asyncio.to_thread(prepare)
-            await run_observer(session_id, force=force)
+            if agent_id:
+                await run_observer(agent_id, session_id, force=force)
         except Exception:
             pass  # The observer must never fail the turn or its closeout.
 

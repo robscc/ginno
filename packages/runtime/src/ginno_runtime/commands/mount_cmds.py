@@ -124,7 +124,7 @@ def _mount_handler(project_slug: str | None = None, session=None, args=None) -> 
 
     res = apply_session_context(session.get("session_id", ""), ids, primary)
     if not res.get("ok"):
-        return t(f"Mount failed: {res.get('error')}", f"挂载失败：{res.get('error')}")
+        return _context_failure("Mount", res)
     star = (
         t(", set as primary working directory (bash cwd)", "，并设为主工作目录（bash cwd）")
         if primary == folder["id"] and not dirs
@@ -177,12 +177,27 @@ def _umount_handler(project_slug: str | None = None, session=None, args=None) ->
 
     res = apply_session_context(session.get("session_id", ""), ids, primary)
     if not res.get("ok"):
-        return t(f"Unmount failed: {res.get('error')}", f"卸载失败：{res.get('error')}")
+        return _context_failure("Unmount", res)
     return (
         t("Unmounted", "已卸载")
         + f" **{hit.get('name')}** `{hit.get('path')}`\n\n"
         + _fmt_mounts(session)
     )
+
+def _context_failure(action: str, res: dict) -> str:
+    """apply_session_context 失败的两种形态分开说：本会话没生效，还是本会话已生效
+    但继承目录的子代理会话没同步到（后者不能报成成功，也不该说成「失败」）。"""
+    failed = res.get("failed") or []
+    if res.get("applied") and failed:
+        ids = ", ".join(str(c.get("session_id") or "")[:8] for c in failed)
+        return t(
+            f"{action} applied to this session, but {len(failed)} subagent session(s) kept the "
+            f"previous directories ({ids}); retry the same command to re-sync.",
+            f"{action}已在本会话生效，但 {len(failed)} 个子代理会话仍保留旧目录（{ids}）；"
+            f"重试同一命令可重新同步。",
+        )
+    return t(f"{action} failed: {res.get('error')}", f"{action}失败：{res.get('error')}")
+
 
 def _primary_handler(project_slug: str | None = None, session=None, args=None) -> str:
     if not session:
@@ -213,7 +228,7 @@ def _primary_handler(project_slug: str | None = None, session=None, args=None) -
 
     res = apply_session_context(session.get("session_id", ""), ids, primary)
     if not res.get("ok"):
-        return t(f"Failed to set: {res.get('error')}", f"设置失败：{res.get('error')}")
+        return _context_failure("Set primary", res)
     if primary is None:
         return (
             t(

@@ -48,8 +48,9 @@ describe("AgentChips：peer 与本地 agent 并列（定案 #10）", () => {
     expect(SRC).toContain("data-testid={`remote-peer-chip-${p.slug}`}");
   });
 
-  it("本地 agent 选择行为不变：仍按 id 选中/取消，推荐标签保留", () => {
-    expect(SRC).toMatch(/const sel = \(target \?\? session\?\.agent_id\) === a\.id/);
+  it("本地 agent 选择（仅首页）：仍按 id 选中/取消，推荐标签保留", () => {
+    // P03-01：会话内不再有选择器，首页的选中态只看本次草稿目标（target）
+    expect(SRC).toMatch(/const sel = target === a\.id/);
     expect(SRC).toMatch(/onClick=\{\(\) => onSelect\(sel \? null : a\.id\)\}/);
     expect(SRC).toContain('tc("agentChips.recommended")');
   });
@@ -65,6 +66,29 @@ describe("AgentChips：远端会话不可切换执行方（定案 #11）", () =>
     const guardIdx = SRC.indexOf("if (session?.remote_peer) return null");
     expect(hookIdx).toBeGreaterThan(-1);
     expect(guardIdx).toBeGreaterThan(hookIdx);
+  });
+});
+
+describe("AgentChips：个人会话身份固定（agent 方案 P03-01）", () => {
+  it("会话内只读展示绑定身份，没有任何 onSelect 换人入口", () => {
+    const guardIdx = SRC.indexOf("if (session) {");
+    const boundIdx = SRC.indexOf('data-testid="composer-bound-agent"');
+    expect(guardIdx).toBeGreaterThan(SRC.indexOf("useA2aPeers(!session)"));
+    expect(boundIdx).toBeGreaterThan(guardIdx);
+    const block = SRC.slice(guardIdx, SRC.indexOf("  return (\n    <>", guardIdx));
+    expect(block).not.toContain("onClick");
+    expect(block).not.toContain("onSelect(");
+  });
+  it("选择器只属于首页：chips 的 map 位于会话守卫之后（session 在那里恒为 null）", () => {
+    expect(SRC.indexOf("{g.agents.map((a) => {")).toBeGreaterThan(SRC.indexOf("if (session) {"));
+  });
+  it("只读身份文案双语齐全", () => {
+    const en = (enChat.chat as Record<string, unknown>).agentChips as Record<string, string>;
+    const zh = (zhChat.chat as Record<string, unknown>).agentChips as Record<string, string>;
+    for (const k of ["bound", "boundTitle"]) {
+      expect(en[k]).toContain("{name}");
+      expect(zh[k]).toContain("{name}");
+    }
   });
 });
 

@@ -39,6 +39,17 @@
     },
     "subtask": {
       "fallbackTitle": "子任务"
+    },
+    "commandHint": {
+      "assigned": "派活",
+      "watching": "订阅",
+      "mounted": "挂载",
+      "waiting": "⛔ 等你回答",
+      "channel": "⛔ 渠道会话"
+    },
+    "eventBridge": {
+      "subtask": "子任务",
+      "review": "子代理任务「{goal}」（session {session}）的结果经人工检查有问题。请核对该子代理的结论并决定下一步（重新拆分、在原会话追问，或自己接手）。其结果摘要：{brief}"
     }
   }
 }

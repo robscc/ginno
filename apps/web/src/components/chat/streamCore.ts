@@ -82,16 +82,26 @@ typeof crypto !== "undefined" && "randomUUID" in crypto
   : `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 // C+ 方案①：composer chip 的轻量关键词推荐（原型 REC_RULES）。纯客户端
 // 启发式，顺序敏感——命中第一条规则即停；只展示「推荐」小标签，绝不自动选中。
-const AGENT_REC_RULES: Array<{ agentId: string; kws: string[] }> = [
-{ agentId: "research", kws: ["调研", "研究", "查一下", "搜", "资料", "对比", "了解", "竞品"] },
-{ agentId: "writer", kws: ["写一篇", "文档", "文章", "总结", "润色", "周报", "邮件", "大纲"] },
-{ agentId: "workflow-dev", kws: ["工作流", "workflow", "流水线"] },
-{ agentId: "dev", kws: ["代码", "bug", "实现", "修复", "重构", "报错", "函数", "部署"] },
-];
+// Locale-aware keyword rules (UI text, not agent data): see chat.agentRec in the catalogs.
+export function agentRecRules(zh: boolean): Array<{ agentId: string; kws: string[] }> {
+  return zh ? [
+    { agentId: "research", kws: ["调研", "研究", "查一下", "搜", "资料", "对比", "了解", "竞品"] },
+    { agentId: "writer", kws: ["写一篇", "文档", "文章", "总结", "润色", "周报", "邮件", "大纲"] },
+    { agentId: "workflow-dev", kws: ["工作流", "workflow", "流水线"] },
+    { agentId: "dev", kws: ["代码", "bug", "实现", "修复", "重构", "报错", "函数", "部署"] },
+  ] : [
+    { agentId: "research", kws: ["research", "study", "look up", "search", "find", "compare", "competitor"] },
+    { agentId: "writer", kws: ["write", "document", "article", "summarize", "polish", "report", "email", "outline"] },
+    { agentId: "workflow-dev", kws: ["workflow", "pipeline"] },
+    { agentId: "dev", kws: ["code", "bug", "implement", "fix", "refactor", "error", "function", "deploy"] },
+  ];
+}
 
-export function recommendAgentId(text: string, existing: ReadonlySet<string>): string | null {
+
+
+export function recommendAgentId(text: string, existing: ReadonlySet<string>, zh = false): string | null {
 const t = text.toLowerCase();
-for (const rule of AGENT_REC_RULES) {
+for (const rule of agentRecRules(zh)) {
   if (!existing.has(rule.agentId)) continue; // 自定义/已删除的 agent 不参与推荐
   if (rule.kws.some((k) => t.includes(k))) return rule.agentId;
 }
