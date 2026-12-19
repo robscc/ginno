@@ -113,6 +113,7 @@ export function ChatStream({
   onOpenSessionWork,
   homeCover,
   inputLockedReason,
+  plazaTeam,
 }: {
   session: SessionMeta | null;
   onUsageChange?: (u: SessionUsage) => void;
@@ -124,6 +125,7 @@ export function ChatStream({
   homeCover?: React.ReactNode;
   /** 外部硬锁 Composer（团队空间停止 / 暂停）：见 stream/Composer 的 inputLockedReason。 */
   inputLockedReason?: string;
+  plazaTeam?: import("@/lib/types").Team;
 }) {
   const g = useGinno();
   const router = useRouter();
@@ -850,13 +852,13 @@ export function ChatStream({
     );
     // v1.3 话题：话题公共流主会话（type=team）也属于该团队——按 main 或 topics 命中。
     const team = session?.type === "team"
-      ? g.teams.find(
+      ? plazaTeam ?? g.teams.find(
           (t) =>
             t.main_session_id === session.id ||
             (t.topics ?? []).some((tp) => tp.main_session_id === session.id),
         )
       : undefined;
-    const teamMembers = team?.member_rows;
+    const teamMembers = session?.type === "team" ? team?.member_rows ?? [] : undefined;
     // @ 产物可见范围（独立空间）：团队主会话只见本团队产物——主会话 + 全部
     // 成员会话（含多会话）；无 session 归属的项目级产物保留。其他会话不变。
     const teamSessionIds = new Set<string>([
@@ -1069,7 +1071,7 @@ export function ChatStream({
   );
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-chat-session={session?.id}>
       {isHome ? (
         <HomeView
           cover={homeCover}
@@ -1119,7 +1121,7 @@ export function ChatStream({
           / workflow. Kept out of the subagent and delegation (read-only) views
           ——渠道会话同属只读家族。 */}
       {session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
-        <div className={`${CHAT_COL} mb-1 flex flex-wrap justify-end`}>
+        <div className={`${CHAT_COL} mb-1 flex shrink-0 flex-wrap justify-end`}>
           {localRoot && <ComputerAccessLink sid={session.id} />}
           {localRoot && <BrowserAccessLink sid={session.id} />}
           <DistillMenu busy={distillBusy} onPick={pickDistill} />
@@ -1147,7 +1149,7 @@ export function ChatStream({
           </button>
         </div>
       )}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className={`relative flex flex-1 flex-col ${plazaTeam ? "min-h-32" : "min-h-0"}`}>
       <FindBar state={sessionFind} />
       <div
         ref={scrollRef}

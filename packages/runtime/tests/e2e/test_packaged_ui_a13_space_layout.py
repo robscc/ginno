@@ -110,7 +110,7 @@ def measure(page, selector: str, *, min_w: float = 0, scroll: bool = True) -> di
             inView: r.left >= -1 && r.right <= vw + 1 && r.top >= -1 && r.bottom <= vh + 1,
             wideEnough: r.width >= minW,
             hitSelf: !!hit && (hit === el || el.contains(hit)),
-            hitTag: hit ? (hit.getAttribute('data-testid') || hit.tagName + '.' + String(hit.className).slice(0, 40)) : null,
+            hitTag: hit?.closest('button')?.outerHTML.slice(0, 420) || hit?.tagName || null,
             scrollW: document.documentElement.scrollWidth,
             display: cs.display, visibility: cs.visibility,
           };

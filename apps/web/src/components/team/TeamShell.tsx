@@ -736,7 +736,7 @@ export function TeamShell() {
       </aside>
 
       {/* 右侧：顶栏 + 主区 */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         {/* 顶栏：条目一律不换行（按钮文字折成三行会撑破 48px 栏高、上下溢出——1280 下
             记忆审核入口曾因此高 51px 且顶部越出视口 2px）；放不下时整条换到下一行。 */}
         <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-panel px-3 py-2 sm:px-4">
@@ -1129,6 +1129,7 @@ export function TeamShell() {
                     )}
                     <ChatStream
                       session={plazaSession}
+                      plazaTeam={team}
                       inputLockedReason={
                         topicLocked
                           ? activeTopic?.state === "stopped"

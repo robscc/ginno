@@ -237,7 +237,8 @@ def test_p08_03_display_switch_teams_no_leak(tmp_path, vp, locale, theme, zoom, 
                 # 群一话题里经 UI 点名发送（正文带群一哨兵）。
                 H.open_team(page, port, t1_name)
                 H.select_topic(page, topic_title)
-                H.send_in_topic(page, groups["t1"]["member"], "DISPLAY-T1 please answer")
+                H.send_in_topic(page, groups["t1"]["member"], "DISPLAY-T1 please answer",
+                                session_id=groups["t1"]["topic"]["main_session_id"])
                 page.get_by_text("DISPLAY-T1").first.wait_for(state="visible", timeout=15_000)
                 H.wait_delivery_settled(port, groups["t1"]["id"], groups["t1"]["topic"]["topic_id"])
                 assert H.team_header_name(page) == t1_name

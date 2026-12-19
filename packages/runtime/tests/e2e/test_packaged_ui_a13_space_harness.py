@@ -299,11 +299,11 @@ def select_topic(page, title: str) -> None:
     expect(topic_tab(page, title)).to_have_attribute("aria-selected", "true")
 
 
-def send_in_topic(page, member: dict, text: str) -> None:
+def send_in_topic(page, member: dict, text: str, *, session_id: str) -> None:
     """在当前话题的公共流里经 @ 菜单点名成员并发送（真实 UI 路径）。"""
-    ta = page.locator("textarea:visible").first
+    ta = page.locator(f'[data-chat-session="{session_id}"] textarea:visible')
     ta.click()
-    ta.fill("@")
+    ta.press_sequentially("@")
     page.locator('[role="option"]').filter(
         has_text=f"#{member['instance_id'][-4:]}").first.click()
     ta.click()
