@@ -49,7 +49,7 @@ describe("StatusCard", () => {
   it("实际采集模式 + 阻断原因（含 data-mode / data-blocker）与服务端解释", () => {
     expect(html).toContain('data-testid="mem-capture-mode" data-mode="review"');
     expect(html).toContain('data-testid="mem-capture-blocker" data-blocker="write_target_review"');
-    expect(html).toContain("写入去向是先审");
+    expect(html).toContain("写入去向是「先审」");
     expect(html).toContain('data-testid="mem-capture-reason"');
   });
   it("计数 data-* 与文本；不生效原因每行 data-reason，0 的不列", () => {
