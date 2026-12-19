@@ -37,7 +37,11 @@ import { ComposerAttachmentRows, ImagesReadingRow } from "./ComposerAttachmentRo
 import { ModBand, type ModBandGroup } from "../mod/ModBand";
 import type { useModelPick } from "../useModelPick";
 import { editBtwDraft, type BtwMode } from "./btwPrefix";
+
 import { btwActive as btwActiveCard, useBtwCards } from "../btwStore";
+import { ACTION_BTN, COMPOSER_NARROW_PX } from "./uiCompact";
+import { ComposerOverflow, OverflowRow, useComposerNarrow } from "./ComposerOverflow";
+
 
 type MenuState = { items: MenuItem[]; active: number; trigger: Trigger } | null;
 
@@ -221,6 +225,11 @@ export function Composer({
   useEffect(() => {
     if (!btwAvailable) setBtwMode(false);
   }, [btwAvailable]);
+  // 紧凑桌面（ui-style.md「聊天与输入」）：输入框自身变窄时把低频的入口型
+  // 按钮（斜杠 / 工具策略）收进「更多」；带当前状态的项（挂载、模型、思考、
+  // 服务档位）和附件 / 语音 / 侧问 / 发送或停止始终留在栏上——已开启的档位
+  // 收起来就认不出了，既有 packaged UI 用例也钉着它们在 390 宽仍可见。
+  const narrow = useComposerNarrow(composerBoxRef, COMPOSER_NARROW_PX);
   useEffect(() => { setBtwMode(false); }, [session?.id]);
   // 只处理用户编辑，避免草稿恢复、切会话或运行状态变化重新解释文本。
   function updateDraft(value: string) {
@@ -242,6 +251,79 @@ export function Composer({
     serviceTiers, serviceTier, serviceTierBinding, pickServiceTier, modelSaving,
   } = model;
 
+  const showThinking = !remoteSession && !readonlyMirror && !model.remoteTarget
+    && !!(session ? session.model : homeEffective.model);
+  const thinkingButton = showThinking && (
+    <ThinkingButton key={`thinking:${serviceTierBinding}`} value={model.persistent ? "persistent" : thinkingEffort}
+      levels={model.effortLevels} persistentAvailable={model.persistentAvailable}
+      saving={modelSaving} fallbackFocus={textareaRef} onPick={model.pickThinking} />
+  );
+  const serviceTierButton = serviceTiers.length > 0 && (
+    <ServiceTierButton key={serviceTierBinding} tiers={serviceTiers} value={serviceTier}
+      saving={modelSaving} fallbackFocus={textareaRef} onPick={(tier) => void pickServiceTier(tier)} />
+  );
+  const policySession = session;
+
+  {/* 上下文管理（Tool Policy P1，2026-11-12 拍板入口在输入框）：
+      黑名单勾选 MCP/skills，下一轮生效。仅 session 存在时显示。 */}
+  const policyEntry = policySession && (
+    <div className="relative">
+      <button
+        onClick={() => setPolicyOpen((v) => !v)}
+        aria-label={ctp("title")}
+        aria-expanded={policyOpen}
+        className={
+          "rounded-md p-1.5 transition-colors hover:bg-card2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet " +
+          (policyOpen ? "text-txt" : "text-muted")
+        }
+        title={ctp("title")}
+      >
+        <Boxes className="h-4 w-4" />
+      </button>
+      {policyOpen && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setPolicyOpen(false)} />
+          <ToolPolicyPopover
+            key={policySession.id}
+            sessionId={policySession.id}
+            // P03：面板按会话自身绑定解析，不带 @ 目标（服务端也会忽略）
+            agentId={policySession.agent_id || undefined}
+            onMemoryChange={(memory_mode) => g.applySessionPatch(policySession.id, { memory_mode })}
+            onSkillsChanged={() => void g.reloadSkills()}
+            onClose={() => setPolicyOpen(false)}
+          />
+        </>
+      )}
+    </div>
+  );
+  const slashButton = <button
+    onClick={() => {
+      // Start a slash command — only valid as the FIRST token, so
+      // this only makes sense on an empty composer. With existing
+      // text we just focus the textarea instead of mangling it.
+      if (!input.trim()) {
+        setInput("/");
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(1, 1);
+          }
+          recomputeMenu("/");
+        });
+      } else {
+        textareaRef.current?.focus();
+      }
+    }}
+    disabled={remoteSession || hardLocked}
+    data-testid={remoteSession ? "composer-slash-remote" : undefined}
+    title={hardLocked ? inputLockedReason : remoteSession ? tc("composer.remoteSlashTitle") : tc("composer.slashTitle")}
+    aria-label={tc("composer.slashAria")}
+    className="rounded-md p-1.5 hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint"
+    >
+    <Keyboard className="h-4 w-4" />
+  </button>;
+
   return (
     <div
       ref={composerBoxRef}
@@ -261,7 +343,7 @@ export function Composer({
         void addFiles(e.dataTransfer.files);
       }}
       data-chat-composer
-      className={`relative rounded-2xl border bg-card p-2.5 transition-colors focus-within:border-line2 ${
+      className={`relative rounded-[12px] border bg-card p-[length:var(--ui-panel-pad,12px)] transition-colors focus-within:border-line2 ${
         dragOver || g.composerDragOver ? "border-violet/70 ring-2 ring-violet/30" : "border-line"
       }`}
     >
@@ -640,41 +722,21 @@ export function Composer({
           >
             <Paperclip className="h-4 w-4" />
           </button>
-          <button
-            onClick={() => {
-              // Start a slash command — only valid as the FIRST token, so
-              // this only makes sense on an empty composer. With existing
-              // text we just focus the textarea instead of mangling it.
-              if (!input.trim()) {
-                setInput("/");
-                requestAnimationFrame(() => {
-                  const el = textareaRef.current;
-                  if (el) {
-                    el.focus();
-                    el.setSelectionRange(1, 1);
-                  }
-                  recomputeMenu("/");
-                });
-              } else {
-                textareaRef.current?.focus();
-              }
-            }}
-            disabled={remoteSession || hardLocked}
-            data-testid={remoteSession ? "composer-slash-remote" : undefined}
-            title={hardLocked ? inputLockedReason : remoteSession ? tc("composer.remoteSlashTitle") : tc("composer.slashTitle")}
-            aria-label={tc("composer.slashAria")}
-            className="rounded-md p-1.5 hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint"
-          >
-            <Keyboard className="h-4 w-4" />
-          </button>
+          {narrow ? null : slashButton}
           {!isHome && (
             <ConnStatusChip
               wsStatus={wsStatus}
               onReconnect={onReconnect}
             />
           )}
+          {narrow && (
+            <ComposerOverflow label={tc("composer.moreAria")} hint={tc("composer.moreHint")}>
+              <OverflowRow label={tc("composer.slashAria")}>{slashButton}</OverflowRow>
+              {policyEntry && <OverflowRow label={ctp("title")}>{policyEntry}</OverflowRow>}
+            </ComposerOverflow>
+          )}
         </div>
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+        <div className="ml-auto flex min-w-0 max-w-full flex-nowrap items-center justify-end gap-1.5">
         {/* 首页挂载 chip(home-mount-picker-design.md §2.1)：操作的是「首条
             消息将生效」的 pending 列表；会话内由 TopBar 的 live chip 负责。 */}
         {!session && (
@@ -689,41 +751,12 @@ export function Composer({
             onClick={() => void g.setGoalStatus(session!.id, "paused")}
             title={tc("goal.pauseTitle")}
             aria-label={tc("goal.pauseAria")}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-line2 text-muted hover:text-txt"
+            className={`${ACTION_BTN} border border-line2 text-muted hover:text-txt`}
           >
             <Square className="h-3.5 w-3.5" />
           </button>
         )}
-        {/* 上下文管理（Tool Policy P1，2026-11-12 拍板入口在输入框）：
-            黑名单勾选 MCP/skills，下一轮生效。仅 session 存在时显示。 */}
-        {session && (
-          <div className="relative">
-            <button
-              onClick={() => setPolicyOpen((v) => !v)}
-              className={
-                "rounded-md p-1.5 transition-colors hover:bg-card2 " +
-                (policyOpen ? "text-txt" : "text-muted")
-              }
-              title={ctp("title")}
-            >
-              <Boxes className="h-4 w-4" />
-            </button>
-            {policyOpen && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setPolicyOpen(false)} />
-                <ToolPolicyPopover
-                  key={session.id}
-                  sessionId={session.id}
-                  // P03：面板按会话自身绑定解析，不带 @ 目标（服务端也会忽略）
-                  agentId={session.agent_id || undefined}
-                  onMemoryChange={(memory_mode) => g.applySessionPatch(session.id, { memory_mode })}
-                  onSkillsChanged={() => void g.reloadSkills()}
-                  onClose={() => setPolicyOpen(false)}
-                />
-              </>
-            )}
-          </div>
-        )}
+        {session && !narrow && policyEntry}
         {/* model chip: per-session provider/model switch (home: pick for
             the session that first send will create). Enabled while a
             turn runs — the switch is in-place server-side and takes
@@ -746,18 +779,11 @@ export function Composer({
           onPick={(pid, m) => void pickModel(pid, m)}
           onPickModelEffort={(pid, m, e) => void pickModelAndThinking(pid, m, e)}
         />
-        {!remoteSession && !readonlyMirror && !model.remoteTarget && (session ? session.model : homeEffective.model) && (
-          <ThinkingButton key={`thinking:${serviceTierBinding}`} value={model.persistent ? "persistent" : thinkingEffort}
-            levels={model.effortLevels} persistentAvailable={model.persistentAvailable}
-            saving={modelSaving} fallbackFocus={textareaRef} onPick={model.pickThinking} />
-        )}
-        {serviceTiers.length > 0 && (
-          <ServiceTierButton key={serviceTierBinding} tiers={serviceTiers} value={serviceTier}
-            saving={modelSaving} fallbackFocus={textareaRef} onPick={(tier) => void pickServiceTier(tier)} />
-        )}
+        {showThinking && thinkingButton}
+        {serviceTiers.length > 0 && serviceTierButton}
         <button type="button" aria-label={tv("start")} title={tv("start")}
           disabled={voiceBusy || hardLocked} onClick={() => { if (voice.phase === "failed") voice.cancel(); void voice.start(); }}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-card hover:text-violet disabled:opacity-50">
+          className={`${ACTION_BTN} text-muted hover:bg-card hover:text-violet disabled:opacity-50`}>
           <Mic className="h-4 w-4" />
         </button>
         {btwAvailable && (
@@ -777,7 +803,7 @@ export function Composer({
             title={tb("toggleTitle")}
             data-testid="composer-btw-toggle"
             className={
-              "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40 " +
+              ACTION_BTN + " border transition-colors disabled:cursor-not-allowed disabled:opacity-40 " +
               (btwMode
                 ? "border-violet bg-violet text-white"
                 : "border-line2 text-muted hover:text-txt")
@@ -794,7 +820,7 @@ export function Composer({
             title={btwActive ? tb("activeTitle") : tb("sendAria")}
             data-testid="composer-btw-send"
             disabled={voiceBusy || btwActive || !input.trim()}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+            className={`${ACTION_BTN} bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40`}
           >
             <ArrowUp className="h-4 w-4" />
           </button>
@@ -804,7 +830,7 @@ export function Composer({
             onClick={stopTurn}
             title={tc("composer.stopTitle")}
             aria-label={tc("composer.stopAria")}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red text-white transition-opacity hover:opacity-90"
+            className={`${ACTION_BTN} bg-red text-white transition-opacity hover:opacity-90`}
           >
             <Square className="h-3.5 w-3.5" fill="currentColor" />
           </button>
@@ -830,7 +856,7 @@ export function Composer({
             (!!session && fileAttachments.some((f) => f.uploading)) ||
             (!input.trim() && attachments.length === 0 && fileAttachments.length === 0 && !delegatedQuotes)
           }
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+          className={`${ACTION_BTN} bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40`}
         >
           <ArrowUp className="h-4 w-4" />
         </button>

@@ -4,7 +4,9 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
-export const pickerStyle = "flex h-8 max-w-full items-center gap-1 whitespace-nowrap rounded-md border border-line2 bg-card px-2 text-xs font-medium text-muted transition-colors hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet disabled:opacity-50 aria-disabled:opacity-60 [@media(pointer:coarse)]:h-11";
+import { ACTION_H } from "./uiCompact";
+
+export const pickerStyle = `flex ${ACTION_H} max-w-full items-center gap-1 whitespace-nowrap rounded-md border border-line2 bg-card px-2 text-xs font-medium text-muted transition-colors hover:bg-card2 hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet disabled:opacity-50 aria-disabled:opacity-60`;
 
 export function usePicker(open: boolean, onClose: () => void, fallback?: RefObject<HTMLTextAreaElement>) {
   const id = useId();
@@ -51,7 +53,12 @@ export function usePicker(open: boolean, onClose: () => void, fallback?: RefObje
     if (!open) return;
     const dismiss = (event: PointerEvent | FocusEvent) => {
       const target = event.target;
-      if (target instanceof Node && !menu.current?.contains(target) && !button.current?.contains(target)) closeRef.current();
+      if (target instanceof Node && !menu.current?.contains(target) && !button.current?.contains(target)) {
+        // 嵌套浮层（窄输入区「更多」里再开的选择器 / 工具策略面板）：焦点或点击
+        // 落在里面不算「点到外面」，否则外层先关、内层随之卸载。
+        if (target instanceof Element && target.closest("[data-nested-popup]")) return;
+        closeRef.current();
+      }
     };
     document.addEventListener("pointerdown", dismiss);
     document.addEventListener("focusin", dismiss);
@@ -82,7 +89,7 @@ export function usePicker(open: boolean, onClose: () => void, fallback?: RefObje
     items[next]?.focus();
   }
   return { button, close, id, popup: (content: ReactNode, label: string, role: "menu" | "dialog" = "menu") => open && createPortal(
-    <div ref={menu} id={id} tabIndex={-1} role={role} aria-label={label} onKeyDown={navigate}
+    <div ref={menu} id={id} tabIndex={-1} role={role} aria-label={label} onKeyDown={navigate} data-nested-popup=""
       style={position} className="fixed z-50 w-72 max-w-[calc(100vw-24px)] overflow-auto rounded-lg border border-line bg-card p-1.5 text-txt shadow-xl">
       {content}
     </div>, document.body,
