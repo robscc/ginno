@@ -714,6 +714,14 @@ def run_startup_maintenance() -> None:
         _mark_archived_sessions()
     except Exception:  # noqa: BLE001 — archiving is cosmetic; never block start
         _log.exception("maintenance_archive_failed")
+    # 记忆 P1 条目保管（archive_after_days）：归档判定之后跑，不需要模型；
+    # 空闲 / 归档会话提炼要读 checkpoint、调模型，留给调度循环。
+    try:
+        from .memory.p1_auto import startup_sweep
+
+        startup_sweep()
+    except Exception:  # noqa: BLE001 — 条目保管是可选策略；失败不挡启动
+        _log.exception("maintenance_memory_p1_sweep_failed")
     for slug in slugs:
         try:
             _heal_session_metas(slug)
