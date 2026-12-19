@@ -187,4 +187,3 @@ async def distill_text(samples: list[dict]) -> str:
     if not out or out.startswith("NOTHING") or len(out) > 4000:
         return ""
     return out
-
