@@ -36,6 +36,9 @@
     "remote_accepted": "远端 {peer} 已接单",
     "remote_state": "远端状态：{state}",
     "error_text_too_long": "文本过长（上限 {limit}MB），消息未发送",
-    "agent_archived_readonly": "本会话的角色已归档，历史只读。到 设置 → 智能体 恢复该角色后才能继续对话。"
+    "agent_archived_readonly": "本会话的角色已归档，历史只读。到 设置 → 智能体 恢复该角色后才能继续对话。",
+    "session_agent_locked": "这段对话属于「{bound}」，不能切换为「{requested}」。请由原角色继续，或在该角色下另开新对话。",
+    "session_agent_unbound": "这段对话创建于智能体功能之前，没有绑定角色，历史只读。请在任一角色下新建对话继续。",
+    "agent_unavailable": "角色「{agent}」已不可用，这段对话暂为只读；恢复该角色后才能继续。"
   }
 }

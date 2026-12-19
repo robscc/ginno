@@ -107,3 +107,40 @@ D4 单点复现（不需要浏览器）：对 1 万行 `_index.json` 的库起 s
 
 - 04:27 探测 bundle 指纹时执行过一次 `pkill -f "dist/ginno-runtime/ginno-runtime"`，该模式会匹配**所有**工作树的 sidecar；当时 `qa-space` / `qa-config` 两个并行 QA 工作树正在跑打包用例，可能被误杀过一轮。之后只用 pytest 夹具按 PID 停进程。
 - 没有修改集成工作树、没有重建其产物；QA 工作树的 `dist/ginno-runtime/` 是集成产物的原样拷贝（`cp -R`）。
+
+## 8. 复验（2026-12-19，`fix/agent13-shellui` @ 302b9352 之上）
+
+分支 `fix/agent13-shellui`，工作树 `/Volumes/ext2/ginno-agent13-fix-shellui`，被测 bundle 为本分支重建
+（`make runtime`，`build-info.json` → `fingerprint 302b9352-dirty`）。证据截图在
+`packages/runtime/dist/qa-evidence/{red,green,final2}/`（dist 被 git 忽略），文件名构建段 `302b9352-fix`。
+
+| 项 | 修复前（基线 bundle cbc90c54） | 修复后 |
+|---|---|---|
+| D1 快捷任务语言（P02-04） | 失败：zh-CN 下三张卡全英文 | 通过：`AgentHome` 改读应用 locale（`useLocaleCtx`），浏览器 en-US 不再影响 |
+| D2 搜索弹窗 Esc 后焦点（P10-01 桌面 4 格） | 失败：焦点落到 `BODY` | 通过：`SessionSearchModal` 记触发项，直接关闭且触发项仍可见时回焦点；选中结果跳转不回 |
+| D3 窄屏通知抽屉 Esc 后焦点（P10-01 窄屏 4 格） | 失败：焦点落到「聊天」切换按钮 | 通过：窄屏右栏记「打开前的面板 + 触发项」，Esc 回原面板并把焦点还给铃铛 |
+| P02-03 目标失效 | 无 UI 留证；归档角色建会话 409 时横幅只显示 `HTTP 409` | 通过（功能 + 显示）：横幅给出失效原因与重新选择指引（中英），草稿保留，创建 0 / 模型 0，不回退默认人；重新选择后可建 |
+| P03-03 冲突执行路径 | 仅逻辑 | 通过：页面旁观时原角色只读标识与草稿不动、无其它角色头像 / 空白回答 / 残留加载；旧 WS 目标与运行中 steer 冲突均 `SESSION_AGENT_LOCKED`、历史 0 写入；补齐 `stream.session_agent_locked / session_agent_unbound / agent_unavailable` 中英文案（此前前端无对应文案） |
+| P03-04 运行中复制 | 仅逻辑 | 通过：工具等待期间复制 → 新 sid、同 agent_id、同组、仅 2 个完整回合、无工具卡；提示注明排除未完成回合（REST 新增 `partial`）；原会话独自完成第 3 轮 |
+| P03-05 独立另开 | 仅逻辑 | 通过（修复 1 个新缺陷）：从另一人名下新建不带原文本 / 附件 / 挂载，返回后完整恢复。**根因**：草稿槽切换 effect 只盯 `session.id`，首页内换人不触发；且待上传附件 `pendingDocsRef` 不随槽隔离。**修复**：effect 依赖加 `draftSlot`、待上传附件随槽存取；首页「问 X」chip 不再切槽（只换目标人，保持 P01-01 手选身份往返契约） |
+| P07-01 获准团队检索 | 未覆盖 | 通过（功能）：团队 成员 与个人角色检索同一关键词，路径 / 标题 / source_id / matched_terms 逐字一致，新增公共文档对团队可见，私有与本能诱饵 0 命中。显示：1280 成员工作台工具卡可读出来源标题；390 团队页可读、溢出 0 |
+
+命令与结果（`cd packages/runtime`）：
+
+```bash
+# 修复前（基线 bundle）：3 failed —— P10-01[zh-CN] / P10-01[en] / P02-04
+.venv/bin/python -m pytest tests/e2e/test_packaged_ui_a13_shell_nav.py -k "p10_01 or p02_04" ...
+# 修复后（本分支 bundle）：37 passed
+.venv/bin/python -m pytest tests/e2e/test_packaged_ui_a13_shell_nav.py \
+  tests/e2e/test_packaged_ui_a13_shell_identity.py tests/e2e/test_packaged_ui_a13_shell_knowledge.py \
+  tests/e2e/test_packaged_ui_agent_identity.py tests/e2e/test_packaged_ui_agent_memory.py \
+  tests/e2e/test_packaged_ui_agents_directory.py -q -p no:cacheprovider \
+  --basetemp=dist/qa-tmp/pytest-final2 -o timeout=1200        # 12m43s
+```
+
+新增测试：`tests/e2e/test_packaged_ui_a13_shell_identity.py`（P02-03 / P03-03 / P03-04 / P03-05，4 个）、
+`…_knowledge.py::test_p07_01_team_member_retrieves_the_same_public_knowledge_as_personal`、
+`apps/web/src/components/settings/agents/AgentHome.quickLang.test.tsx`（旧实现红、新实现绿）。
+
+仍未覆盖（本轮未动）：D4 / D5（P11-03 性能与日志正文）、P07-01 窄屏成员工作台转录（窄屏无直达入口）、
+P03-03 的拒绝文案在页面上的显示（冲突只能由旧客户端发起，页面是旁观方，文案在 error 帧）。

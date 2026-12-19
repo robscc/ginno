@@ -689,6 +689,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       if (r?.ok && r.new_id) {
         await g.reloadSessions();
         openSession(r.new_id);
+        // P03-04：源会话回合进行中时副本只含完整回合——提示里注明，避免用户
+        // 以为进行中的那轮也复制过来了。
+        if (r.partial) pushNotice("info", t("session.forkedPartial"));
       } else if (r?.error === "busy") {
         pushNotice("error", t("session.forkBusy"));
       } else {
@@ -704,13 +707,23 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   // A drawer opens on an explicit action (including links to files and notices).
   // Resizing an inline panel into drawer mode leaves the composer accessible.
   useEffect(() => setDrawerOpen(false), [layout.mode, onWorkspace]);
+  // 窄屏（single）右栏是整屏「详情」面板：记下打开前的面板与焦点元素（通知铃等触发项），
+  // 关闭时回到原面板并把焦点还给仍可见的触发项（P10-01；此前 Esc 后一律回「聊天」，
+  // 铃铛随「会话」面板隐藏，焦点落到面板切换按钮——qa-shell D3）。
+  const narrowRightOrigin = useRef<{ pane: "sessions" | "chat"; trigger: HTMLElement | null } | null>(null);
   useEffect(() => {
     if (!onWorkspace || lastRightRequest.current === rightPanelOpenRequest) return;
     lastRightRequest.current = rightPanelOpenRequest;
     setFocusMode(false);
-    if (single) setNarrowPane("details");
+    if (single) {
+      narrowRightOrigin.current = {
+        pane: narrowPane === "sessions" ? "sessions" : "chat",
+        trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      };
+      setNarrowPane("details");
+    }
     if (drawer) setDrawerOpen(true);
-  }, [drawer, onWorkspace, rightPanelOpenRequest, single]);
+  }, [drawer, narrowPane, onWorkspace, rightPanelOpenRequest, single]);
 
   const openSessionWork = (target: SessionWorkTarget, trigger: HTMLButtonElement) => {
     sessionWorkOrigin.current = { sessionId: target.sessionId, trigger };
@@ -726,17 +739,24 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     if (sessionWorkOrigin.current?.sessionId !== g.activeSessionId) sessionWorkOrigin.current = null;
   }, [g.activeSessionId]);
 
-  const closeRight = useCallback(() => {
+  // toPane：用户显式点了某个面板按钮（如「聊天」）时回该面板，否则回打开前的面板。
+  const closeRight = useCallback((toPane?: "sessions" | "chat") => {
     setDetailsExpanded(false);
     setSessionWorkTarget(null);
-    if (single) setNarrowPane("chat");
-    else if (drawer) setDrawerOpen(false);
+    const back = narrowRightOrigin.current;
+    narrowRightOrigin.current = null;
+    if (single) {
+      setNarrowPane(toPane === "sessions" || toPane === "chat" ? toPane : (back?.pane ?? "chat"));
+    } else if (drawer) setDrawerOpen(false);
     else setRightPanelOpen(false);
     const origin = sessionWorkOrigin.current;
     sessionWorkOrigin.current = null;
     const restoreFocus = () => {
-      const trigger = origin?.sessionId === g.activeSessionId ? origin?.trigger : null;
+      const trigger = origin?.sessionId === g.activeSessionId
+        ? origin?.trigger
+        : (single ? back?.trigger : null);
       const fallback = single ? narrowChatRef.current : detailsToggleRef.current;
+      // 触发项已隐藏（面板收起）时不抢焦点，落到可见的兜底按钮。
       (trigger?.getClientRects().length ? trigger : fallback)?.focus({ preventScroll: true });
     };
     // In single-pane and expanded mode the chat trigger is hidden until the commit.
@@ -826,7 +846,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         {(["sessions", "chat", "details"] as const).map((pane) => <button key={pane} type="button"
           ref={pane === "chat" ? narrowChatRef : undefined}
           aria-pressed={narrowPane === pane} onClick={() => {
-            if (pane === "chat" && narrowPane === "details") closeRight();
+            if (pane === "chat" && narrowPane === "details") closeRight("chat");
             else setNarrowPane(pane);
           }}
           className="min-h-11 flex-1 rounded-lg px-2 text-sm text-muted aria-pressed:bg-card aria-pressed:text-txt">

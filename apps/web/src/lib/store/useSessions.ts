@@ -273,6 +273,12 @@ export function useSessions({
           noteCreateKeyConflict();
           setSessionErrorRef.current(t("createConflict"));
         }
+        // P02-03 目标失效：服务端 422 只带 code（message 缺失 → 上面会落成「HTTP 422」）。
+        // 给出可读的失效原因与「重新选择」指引；文本/附件仍在草稿里，不回退默认人。
+        // 归档的角色走 409 AGENT_ARCHIVED，与删除（422 AGENT_UNAVAILABLE）同一处理。
+        if (s?.code === "AGENT_UNAVAILABLE" || s?.code === "AGENT_ARCHIVED") {
+          setSessionErrorRef.current(t("agentUnavailable"));
+        }
       } catch {
         setSessionErrorRef.current("Failed to create session: cannot reach the runtime (is the sidecar running?)");
       } finally {

@@ -51,7 +51,7 @@ import { ProposeCard, SubagentTopBar } from "./streamCards";
 import { SessionProgress } from "./SessionProgress";
 import type { SessionWorkTarget } from "./sessionWork";
 import { useChatStreamEngine, HOME_SLOT, draftSlotOf, isDraftSlot } from "./useChatStreamEngine";
-import { localTargetOf, resolveDraftAgentId } from "@/lib/draftTarget";
+import { resolveDraftAgentId } from "@/lib/draftTarget";
 import { HISTORY_LOADING, type HistoryLoadStatus } from "./engine/history";
 import { useComposerFiles } from "./useComposerFiles";
 import { useRunActions } from "./useRunActions";
@@ -1017,9 +1017,11 @@ export function ChatStream({
       input={input}
       onSelect={(id) => {
         if (!session) {
-          // 首页：本次显式选择成为草稿目标；草稿槽随人切换，旧草稿保留。
+          // 首页：本次显式选择成为草稿目标（发送时 target > 入口指定 > 默认）。不改
+          // draftAgentId / 草稿槽：chip 只换「这条草稿发给谁」，已输入的文本、附件、
+          // 挂载仍是同一份（P01-01：手选身份随草稿在 ⌘N / 会话往返后保留）。按人
+          // 隔离的草稿槽只由「从某人名下进入」（侧栏组名 / 首页「开始对话」）切换。
           setTarget(id);
-          g.setDraftAgentId(localTargetOf(id));
           return;
         }
         // 会话内（含渠道会话）不提供换人：旧实现这里 PATCH 换绑，现已锁定。

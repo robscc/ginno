@@ -36,6 +36,9 @@
     "remote_accepted": "Remote {peer} accepted the task",
     "remote_state": "Remote state: {state}",
     "error_text_too_long": "Text too long (max {limit}MB) — message not sent",
-    "agent_archived_readonly": "This conversation's agent is archived, so it is read-only. Restore the agent in Settings → Agents to continue."
+    "agent_archived_readonly": "This conversation's agent is archived, so it is read-only. Restore the agent in Settings → Agents to continue.",
+    "session_agent_locked": "This conversation belongs to '{bound}'; its agent can't be switched to '{requested}'. Continue with the original agent, or start a new conversation under the other one.",
+    "session_agent_unbound": "This conversation was created before agents existed and has no agent, so it is read-only. Start a new conversation under an agent to continue the work.",
+    "agent_unavailable": "Agent '{agent}' is unavailable, so this conversation is read-only. Restore the agent to continue."
   }
 }
