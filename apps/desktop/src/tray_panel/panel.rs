@@ -963,9 +963,14 @@ impl ButtonView {
         );
         // 居中标签。
         let subs: Retained<AnyObject> = msg_send![&*view_any, subviews];
-        let first: Retained<AnyObject> = msg_send![&*subs, firstObject];
-        let tf: NSRect = msg_send![&*first, frame];
-        let _: () = msg_send![&*first, setFrameOrigin: NSPoint::new((rect.size.width - tf.size.width) / 2.0, (rect.size.height - tf.size.height) / 2.0 + 1.0)];
+        // `firstObject` is nullable at the Objective-C boundary. Do not materialize
+        // nil as a non-null Retained object because that would make the next `frame`
+        // message undefined and can terminate the desktop process during render.
+        let first: Option<Retained<AnyObject>> = msg_send![&*subs, firstObject];
+        if let Some(first) = first {
+            let tf: NSRect = msg_send![&*first, frame];
+            let _: () = msg_send![&*first, setFrameOrigin: NSPoint::new((rect.size.width - tf.size.width) / 2.0, (rect.size.height - tf.size.height) / 2.0 + 1.0)];
+        }
         // 自定义视图必须自己回 NSView 型句柄供 addSubview 使用。
         unsafe fn as_view(v: Retained<AnyObject>) -> Retained<NSView> {
             let raw = Retained::into_raw(v) as *mut NSView;
