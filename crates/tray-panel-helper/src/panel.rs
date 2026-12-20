@@ -98,6 +98,7 @@ impl Panel {
             }
             "pixel" => {
                 p.theme = Theme::PixelDesktop;
+                p.tab = Tab::Usage;
                 p.data.locale = Locale::En;
                 p.data.status = RunStatus::Running;
                 p.data.tokens.input = 12_400;
