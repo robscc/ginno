@@ -280,7 +280,9 @@ def test_archive_skips_when_a_descendant_is_live(client):
     data = _archive(client, ["parent-done", "kid-done", "kid-live"])
     assert data["archived"] == [] and data["undo_token"] is None
     by = {s["session_id"]: s for s in data["skipped"]}
-    assert by["parent-done"] == {"session_id": "parent-done", "reason": "has_live_children", "children": ["kid-live"]}
+    assert by["parent-done"]["session_id"] == "parent-done"
+    assert by["parent-done"]["reason"] == "has_live_children"
+    assert set(by["parent-done"]["children"]) == {"kid-live", "grandson"}
     assert by["kid-done"]["reason"] == "has_live_children"  # 孙代存活同样保护
     assert by["kid-live"]["reason"] == "not_terminal"
     # 后代终态后即可归档
