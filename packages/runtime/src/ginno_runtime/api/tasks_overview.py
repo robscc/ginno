@@ -782,11 +782,20 @@ def archive_subagents(
                     "session_id": sid, "reason": "not_terminal", "status": str(sa.get("status") or "unknown"),
                 })
                 continue
-            live = sorted(
-                str(c.get("id"))
-                for c in children.get(sid, ())
-                if (c.get("subagent") or {}).get("status") not in SUBAGENT_TERMINAL
-            )
+            live_ids: list[str] = []
+            stack = [str(c.get("id")) for c in children.get(sid, ())]
+            seen_children: set[str] = set()
+            while stack:
+                child_id = stack.pop()
+                if child_id in seen_children:
+                    continue
+                seen_children.add(child_id)
+                child = by_id.get(child_id) or {}
+                child_sa = child.get("subagent") or {}
+                if child_sa.get("status") not in SUBAGENT_TERMINAL:
+                    live_ids.append(child_id)
+                stack.extend(str(c.get("id")) for c in children.get(child_id, ()))
+            live = sorted(live_ids)
             if live:
                 skipped.append({"session_id": sid, "reason": "has_live_children", "children": live[:20]})
                 continue

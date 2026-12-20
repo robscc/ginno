@@ -274,7 +274,7 @@
           "all": "Clean up completed subagent records?",
           "selected": "Clean up the selected records?"
         },
-        "confirmBodyAll": "All completed records under the current filters will be removed from the list. You can undo within 8 seconds.",
+        "confirmBodyPage": "All completed records under the current filters will be removed from the list. You can undo within 8 seconds.",
         "confirmBodySelected": "{n} selected records will be removed from the list. You can undo within 8 seconds.",
         "notice": {
           "done": "Cleaned up {n}",

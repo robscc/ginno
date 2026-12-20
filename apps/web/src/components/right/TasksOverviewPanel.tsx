@@ -267,7 +267,11 @@ function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "a
         if (s.busy) return;
         patch({ busy: true, error: null });
         archiveSubagentHistory(item.id)
-          .then(() => setS((prev) => ({ ...prev, page: { ...prev.page, items: prev.page.items.map((i) => (i.id === item.id ? { ...i, archived: true } : i)) }, selected: prev.selected.filter((x) => x !== item.id) })))
+          .then((res) => setS((prev) => ({ ...prev,
+            page: { ...prev.page, items: prev.page.items.map((i) => (i.id === item.id ? { ...i, archived: true } : i)) },
+            selected: prev.selected.filter((x) => x !== item.id),
+            undo: res.undo_token ? { token: res.undo_token, remaining: Math.min(res.undo_ttl_s ?? HISTORY_UNDO_TTL_S, HISTORY_UNDO_TTL_S), archived: res.archived } : prev.undo,
+          })))
           .catch(() => patch({ error: "archiveFailed" }))
           .finally(() => patch({ busy: false }));
       },
@@ -844,7 +848,7 @@ export function TasksOverviewPanel() {
           message={
             historyConfirm === "selected"
               ? t("history.confirmBodySelected", { n: history.selected.length })
-              : t("history.confirmBodyAll")
+              : t("history.confirmBodyPage")
           }
           confirmLabel={t(`history.cleanupBtn.${historyConfirm}`)}
           onConfirm={() => {

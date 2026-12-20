@@ -165,6 +165,10 @@ async def revive_failed_for_retry(session_id: str) -> None:
     if not _NS._is_subagent(meta) or _NS._subagent_status(meta) != "failed":
         return
     sa = dict(meta.get("subagent") or {})
+    # A retry is a fresh attempt. An archived failed attempt must reappear in
+    # the completed history after the retry settles.
+    for key in ("archived_at", "archived_by", "archive_request_id"):
+        sa.pop(key, None)
     sa["status"] = "running"
     _NS._session_meta_patch(slug, session_id, {"subagent": sa})
     _NS._touch_in_memory(session_id, {"subagent": sa})

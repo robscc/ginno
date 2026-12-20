@@ -274,7 +274,7 @@
           "all": "清理已完成的子代理记录？",
           "selected": "清理选中的记录？"
         },
-        "confirmBodyAll": "将从列表移除当前筛选下的全部已完成记录。清理后 8 秒内可撤销。",
+        "confirmBodyPage": "将归档当前页的已完成记录。清理后 8 秒内可撤销。",
         "confirmBodySelected": "将从列表移除选中的 {n} 项记录。清理后 8 秒内可撤销。",
         "notice": {
           "done": "已清理 {n} 项",
