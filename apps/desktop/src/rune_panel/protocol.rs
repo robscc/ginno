@@ -325,7 +325,7 @@ mod tests {
                 "cmd": "data",
                 "status": "running",
                 "session": "sess-42",
-                "locale": "en",
+                "locale": "zh",
                 "tokens": {"input": 12400, "output": 3910, "calls": 27, "cache_hit_ratio": 0.62},
                 "sessions": [],
                 "running": []
