@@ -42,7 +42,7 @@ TK_VOCAB := $(RUNTIME)/vendor/tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790
 # Contents/Resources/resources/ and lib.rs points GINNO_MOD_RUNNER_PATH at it.
 RUNNER_RES := $(ROOT)/apps/desktop/resources/mod-runner.mjs
 
-.PHONY: all app app-force app-impl tray-frames sidecar runtime web mod-broker mod-runner clean help e2e-ui
+.PHONY: all app app-force app-impl tray-frames sidecar runtime web mod-broker mod-runner tray-panel-helper clean help e2e-ui
 
 all: app
 
@@ -211,6 +211,13 @@ runtime-wheel:
 mod-broker:
 	cargo build --release --manifest-path $(ROOT)/crates/mod-broker/Cargo.toml --target-dir $(ROOT)/target
 	@echo "✅ Broker CLI → $(ROOT)/target/release/ginno-mod-broker"
+
+## tray-panel-helper: Rune 托盘面板原型（docs 见 crates/tray-panel-helper/README.md）
+# 必须在 crate 目录内跑 cargo：rustup 按 cwd 读该目录的 rust-toolchain.toml
+# （1.99.1，与 Rune 固定 revision 一致）；stable 1.97 解析不了 Rune 的 manifest。
+tray-panel-helper:
+	cd $(ROOT)/crates/tray-panel-helper && cargo build
+	@echo "✅ Tray panel helper → crates/tray-panel-helper/target/debug/ginno-tray-panel-helper"
 
 ## mod-runner: the mod-runner.mjs single-file bundle (esbuild)
 # Packaged form: sidecar stages it as a Tauri resource; dev/web form: the
