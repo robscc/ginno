@@ -225,7 +225,96 @@
       "confirmBodyPause": "“{title}” will only be paused — resume anytime in Settings.",
       "confirmBodyIrreversible": "“{title}” will stop immediately. This cannot be undone.",
       "badgeEntry": "{n} tasks — click to open the Running panel",
-      "totalLabel": "{n} in progress"
+      "totalLabel": "{n} in progress",
+      "history": {
+        "title": "Completed subagents",
+        "loading": "Loading completed records…",
+        "retry": "Retry",
+        "dismiss": "Dismiss",
+        "empty": "No completed subagent tasks yet",
+        "emptyFiltered": "No completed records match these filters",
+        "counts": {
+          "success": "{n} succeeded",
+          "failed": "{n} failed",
+          "cancelled": "{n} cancelled"
+        },
+        "filter": {
+          "status": "Status",
+          "range": "Time",
+          "all": "All"
+        },
+        "ranges": {
+          "all": "Any time",
+          "24h": "Last 24 hours",
+          "7d": "Last 7 days",
+          "30d": "Last 30 days"
+        },
+        "status": {
+          "success": "Succeeded",
+          "failed": "Failed",
+          "cancelled": "Cancelled",
+          "running": "Running",
+          "waiting": "Waiting",
+          "queued": "Queued",
+          "unknown": "Unknown"
+        },
+        "archived": "Archived",
+        "meta": {
+          "agentId": "Agent {id}"
+        },
+        "selectAll": "Select all cleanable",
+        "selectItem": "Select “{title}”",
+        "cleanupAll": "Clean up completed ({n})",
+        "cleanupSelected": "Clean up selected ({n})",
+        "cleanupBtn": {
+          "all": "Clean up completed",
+          "selected": "Clean up selected"
+        },
+        "confirmTitle": {
+          "all": "Clean up completed subagent records?",
+          "selected": "Clean up the selected records?"
+        },
+        "confirmBodyPage": "All completed records under the current filters will be removed from the list. You can undo within 8 seconds.",
+        "confirmBodySelected": "{n} selected records will be removed from the list. You can undo within 8 seconds.",
+        "notice": {
+          "done": "Cleaned up {n}",
+          "nothing": "Nothing to clean up",
+          "partial": "Cleaned up {n} — some records were skipped"
+        },
+        "skipped": {
+          "running": "{id}: running, waiting or has live children — cannot be cleaned up",
+          "archived": "{id}: archived — cannot be cleaned up",
+          "missing": "{id}: record no longer exists or write failed"
+        },
+        "undo": {
+          "banner": "Cleaned up {n} · undo within {s}s",
+          "btn": "Undo"
+        },
+        "errors": {
+          "loadFailed": "Failed to load completed records",
+          "cleanupFailed": "Clean up failed — list unchanged",
+          "undoFailed": "Undo failed",
+          "archiveFailed": "Archive failed",
+          "settingsFailed": "Failed to read auto-archive policy"
+        },
+        "openTitle": "Open the session for “{title}”",
+        "actions": {
+          "label": "Actions for “{title}”",
+          "archive": "Archive",
+          "logs": "Transcript"
+        },
+        "pager": {
+          "range": "{a}–{b} of {n}",
+          "prev": "Previous",
+          "next": "Next"
+        },
+        "autoArchive": {
+          "title": "Auto-archive policy",
+          "desc": "Policy comes from server settings (read-only in this version): completed subagents are archived after {archiveDays} days and kept {retainDays} more days after archiving. Off by default; expiry only prompts, never auto-deletes.",
+          "on": "On",
+          "off": "Off"
+        }
+      }
     },
     "workflow": {
       "title": "Workflow Runs",

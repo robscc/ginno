@@ -225,7 +225,96 @@
       "confirmBodyPause": "「{title}」仅暂停，可随时在设置页恢复。",
       "confirmBodyIrreversible": "「{title}」将立即停止，此操作不可撤销。",
       "badgeEntry": "共 {n} 项任务，点击打开「运行」面板",
-      "totalLabel": "共 {n} 项进行中"
+      "totalLabel": "共 {n} 项进行中",
+      "history": {
+        "title": "已完成的子代理",
+        "loading": "正在加载已完成记录…",
+        "retry": "重试",
+        "dismiss": "关闭提示",
+        "empty": "还没有已完成的子代理任务",
+        "emptyFiltered": "当前筛选下没有已完成的记录",
+        "counts": {
+          "success": "成功 {n}",
+          "failed": "失败 {n}",
+          "cancelled": "取消 {n}"
+        },
+        "filter": {
+          "status": "状态",
+          "range": "时间",
+          "all": "全部"
+        },
+        "ranges": {
+          "all": "全部时间",
+          "24h": "最近 24 小时",
+          "7d": "最近 7 天",
+          "30d": "最近 30 天"
+        },
+        "status": {
+          "success": "成功",
+          "failed": "失败",
+          "cancelled": "已取消",
+          "running": "进行中",
+          "waiting": "等待中",
+          "queued": "排队中",
+          "unknown": "未知"
+        },
+        "archived": "已归档",
+        "meta": {
+          "agentId": "智能体 {id}"
+        },
+        "selectAll": "全选可清理项",
+        "selectItem": "选择「{title}」",
+        "cleanupAll": "清理已完成（{n}）",
+        "cleanupSelected": "清理选中（{n}）",
+        "cleanupBtn": {
+          "all": "清理已完成",
+          "selected": "清理选中"
+        },
+        "confirmTitle": {
+          "all": "清理已完成的子代理记录？",
+          "selected": "清理选中的记录？"
+        },
+        "confirmBodyPage": "将归档当前页的已完成记录。清理后 8 秒内可撤销。",
+        "confirmBodySelected": "将从列表移除选中的 {n} 项记录。清理后 8 秒内可撤销。",
+        "notice": {
+          "done": "已清理 {n} 项",
+          "nothing": "没有可清理的记录",
+          "partial": "已清理 {n} 项，部分记录已跳过"
+        },
+        "skipped": {
+          "running": "{id}：进行中 / 等待中 / 仍有运行中的子任务，不可清理",
+          "archived": "{id}：已归档，不可清理",
+          "missing": "{id}：记录已不存在或写入失败"
+        },
+        "undo": {
+          "banner": "已清理 {n} 项 · {s} 秒内可撤销",
+          "btn": "撤销"
+        },
+        "errors": {
+          "loadFailed": "加载已完成记录失败",
+          "cleanupFailed": "清理失败，列表未改动",
+          "undoFailed": "撤销失败",
+          "archiveFailed": "归档失败",
+          "settingsFailed": "自动归档策略读取失败"
+        },
+        "openTitle": "打开「{title}」所属会话",
+        "actions": {
+          "label": "「{title}」的操作",
+          "archive": "归档",
+          "logs": "记录"
+        },
+        "pager": {
+          "range": "第 {a}–{b} 项，共 {n} 项",
+          "prev": "上一页",
+          "next": "下一页"
+        },
+        "autoArchive": {
+          "title": "自动归档策略",
+          "desc": "策略来自服务端设置（本版本只读）：开启后已完成的子代理 {archiveDays} 天后自动归档，归档后再保留 {retainDays} 天；默认关闭，到期只提示、不自动删除。",
+          "on": "已开启",
+          "off": "未开启"
+        }
+      }
     },
     "workflow": {
       "title": "工作流运行",
