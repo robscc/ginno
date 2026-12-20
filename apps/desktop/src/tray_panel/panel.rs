@@ -111,16 +111,30 @@ unsafe fn toggle_on_main(app: &tauri::AppHandle) {
 }
 
 unsafe fn open(app: &tauri::AppHandle, generation: u64) {
+    shell_log(
+        app,
+        &format!("tray_panel before panel lookup gen={generation}"),
+    );
     if panel_ptr().is_none() {
+        shell_log(app, "tray_panel before build_panel");
         let panel = build_panel();
+        shell_log(app, "tray_panel after build_panel");
         PANEL.store(Retained::as_ptr(&panel) as *mut AnyObject, Ordering::SeqCst);
         std::mem::forget(panel); // 所有权转给 PANEL；与 pin 窗口同理常驻复用
+        shell_log(app, "tray_panel before install_monitors");
         install_monitors();
+        shell_log(app, "tray_panel after install_monitors");
     }
     let panel = panel_ptr().expect("panel just built");
+    shell_log(app, "tray_panel before position");
     position(&panel);
+    shell_log(app, "tray_panel after position");
+    shell_log(app, "tray_panel before render");
     render(&panel, last_data()); // 骨架或上次数据，立即出现
+    shell_log(app, "tray_panel after render");
+    shell_log(app, "tray_panel before orderFrontRegardless");
     let _: () = msg_send![&*panel, orderFrontRegardless];
+    shell_log(app, "tray_panel after orderFrontRegardless");
     let visible: bool = msg_send![&*panel, isVisible];
     shell_log(
         app,
