@@ -22,34 +22,47 @@
 
 use serde_json::{Map, Value};
 
-/// Palette the helper renders. The objc2 panel's Pixel skin maps to Light
-/// (the helper has no pixel theme; its light palette is a stub).
+/// Palette the Rune helper renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Theme {
     Dark,
     Light,
+    PixelDesktop,
 }
-
 impl Theme {
     fn as_str(self) -> &'static str {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+            Self::PixelDesktop => "pixel-desktop",
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Locale {
+    #[default]
+    Zh,
+    En,
+}
+impl Locale {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Zh => "zh",
+            Self::En => "en",
         }
     }
 }
 
-/// Run status shown next to the title (helper protocol: `idle|running|waiting`).
+/// Run status shown next to the title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RunStatus {
     #[default]
     Idle,
     Running,
+    Waiting,
+    Failed,
 }
-
 impl RunStatus {
-    /// The shell only knows the badge watcher's running-turn count; there is
-    /// no "waiting for the user" signal wired yet, so `waiting` is never sent.
     pub(crate) fn from_running(running: i64) -> Self {
         if running > 0 {
             Self::Running
@@ -57,11 +70,12 @@ impl RunStatus {
             Self::Idle
         }
     }
-
     fn as_str(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Failed => "failed",
         }
     }
 }
@@ -83,12 +97,15 @@ pub(crate) struct SessionRow {
     pub title: String,
     pub status: String,
     pub model: String,
+    pub agent: String,
+    pub updated: f64,
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct RunningRow {
     pub id: String,
     pub title: String,
     pub kind: String,
+    pub status: String,
 }
 
 /// Everything the `data` command carries. Resent in full on every update: the
@@ -98,6 +115,7 @@ pub(crate) struct RunningRow {
 pub(crate) struct PanelData {
     pub status: RunStatus,
     pub session: String,
+    pub locale: Locale,
     pub tokens: Tokens,
     pub sessions: Vec<SessionRow>,
     pub running: Vec<RunningRow>,
@@ -107,6 +125,7 @@ impl PanelData {
     pub(crate) const EMPTY: Self = Self {
         status: RunStatus::Idle,
         session: String::new(),
+        locale: Locale::Zh,
         tokens: Tokens {
             input: 0,
             output: 0,
@@ -157,6 +176,7 @@ impl Command {
                 put(&mut obj, "cmd", "data");
                 put(&mut obj, "status", data.status.as_str());
                 put(&mut obj, "session", data.session.clone());
+                put(&mut obj, "locale", data.locale.as_str());
                 let mut tokens = Map::new();
                 put(&mut tokens, "input", data.tokens.input);
                 put(&mut tokens, "output", data.tokens.output);
@@ -177,6 +197,8 @@ impl Command {
                                 put(&mut m, "title", x.title.clone());
                                 put(&mut m, "status", x.status.clone());
                                 put(&mut m, "model", x.model.clone());
+                                put(&mut m, "agent", x.agent.clone());
+                                put(&mut m, "updated", x.updated);
                                 Value::Object(m)
                             })
                             .collect(),
@@ -193,6 +215,7 @@ impl Command {
                                 put(&mut m, "id", x.id.clone());
                                 put(&mut m, "title", x.title.clone());
                                 put(&mut m, "kind", x.kind.clone());
+                                put(&mut m, "status", x.status.clone());
                                 Value::Object(m)
                             })
                             .collect(),
@@ -221,11 +244,13 @@ impl Command {
 }
 
 /// Button press reported by the helper on stderr.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     Tasks,
     MainWindow,
     Quit,
+    Session(String),
+    Task(String),
 }
 
 const ACTION_PREFIX: &str = "helper: action ";
@@ -243,6 +268,12 @@ pub(crate) fn parse_action(line: &str) -> Option<Action> {
         "tasks" => Some(Action::Tasks),
         "main-window" => Some(Action::MainWindow),
         "quit" => Some(Action::Quit),
+        session if session.starts_with("session ") && session.len() > "session ".len() => {
+            Some(Action::Session(session["session ".len()..].to_owned()))
+        }
+        task if task.starts_with("task ") && task.len() > "task ".len() => {
+            Some(Action::Task(task["task ".len()..].to_owned()))
+        }
         _ => None,
     }
 }
@@ -276,6 +307,7 @@ mod tests {
         let data = PanelData {
             status: RunStatus::Running,
             session: "sess-42".into(),
+            locale: Locale::Zh,
             tokens: Tokens {
                 input: 12_400,
                 output: 3_910,
@@ -293,6 +325,7 @@ mod tests {
                 "cmd": "data",
                 "status": "running",
                 "session": "sess-42",
+                "locale": "en",
                 "tokens": {"input": 12400, "output": 3910, "calls": 27, "cache_hit_ratio": 0.62},
                 "sessions": [],
                 "running": []
@@ -371,6 +404,14 @@ mod tests {
             Some(Action::MainWindow)
         );
         assert_eq!(parse_action("helper: action quit\r\n"), Some(Action::Quit));
+        assert_eq!(
+            parse_action("helper: action session sess-42"),
+            Some(Action::Session("sess-42".into()))
+        );
+        assert_eq!(
+            parse_action("helper: action task task-7"),
+            Some(Action::Task("task-7".into()))
+        );
         for noise in [
             "",
             "action quit",

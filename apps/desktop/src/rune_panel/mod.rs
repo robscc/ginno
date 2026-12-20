@@ -32,6 +32,7 @@ mod helper;
 mod protocol;
 
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -55,9 +56,11 @@ struct SessionWire {
     #[serde(default)]
     title: String,
     #[serde(default)]
-    r#type: String,
-    #[serde(default)]
     model: String,
+    #[serde(default)]
+    agent_id: String,
+    #[serde(default)]
+    updated: f64,
 }
 #[derive(Debug, Deserialize)]
 struct RunningWire {
@@ -65,6 +68,12 @@ struct RunningWire {
     sessions: Vec<RunningSessionWire>,
     #[serde(default)]
     tasks: Vec<RunningTaskWire>,
+    #[serde(default)]
+    waiting: Vec<WaitingWire>,
+}
+#[derive(Debug, Deserialize)]
+struct WaitingWire {
+    id: String,
 }
 #[derive(Debug, Deserialize)]
 struct RunningSessionWire {
@@ -73,12 +82,27 @@ struct RunningSessionWire {
     title: String,
 }
 #[derive(Debug, Deserialize)]
+struct TaskPageWire {
+    #[serde(default)]
+    tasks: Vec<TaskWire>,
+}
+#[derive(Debug, Deserialize)]
+struct TaskWire {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    status: String,
+}
+#[derive(Debug, Deserialize)]
 struct RunningTaskWire {
     id: String,
     #[serde(default)]
     title: String,
     #[serde(default)]
     command: String,
+    #[serde(default)]
+    status: String,
 }
 
 /// The one helper per shell process. Created lazily on the first tray click
@@ -224,7 +248,8 @@ pub(crate) fn set_theme(
 fn theme_for(preference: ThemePreference, system_is_light: bool) -> Theme {
     match preference {
         ThemePreference::Dark => Theme::Dark,
-        ThemePreference::Light | ThemePreference::PixelDesktop => Theme::Light,
+        ThemePreference::Light => Theme::Light,
+        ThemePreference::PixelDesktop => Theme::PixelDesktop,
         ThemePreference::System if system_is_light => Theme::Light,
         ThemePreference::System => Theme::Dark,
     }
@@ -244,37 +269,72 @@ fn with_running(data: &PanelData, running: i64) -> PanelData {
 }
 
 fn push_sessions_and_running(app: &tauri::AppHandle) {
+    let running = match data::get_json::<RunningWire>("/api/running") {
+        Fetch::Ok(r) => {
+            let waiting: HashSet<_> = r.waiting.iter().map(|x| x.id.as_str()).collect();
+            let mut rows: Vec<RunningRow> = r
+                .sessions
+                .into_iter()
+                .map(|x| RunningRow {
+                    status: if waiting.contains(x.id.as_str()) {
+                        "waiting"
+                    } else {
+                        "running"
+                    }
+                    .into(),
+                    id: x.id,
+                    title: x.title,
+                    kind: "session".into(),
+                })
+                .chain(r.tasks.into_iter().map(|x| RunningRow {
+                    id: x.id,
+                    title: x.title,
+                    kind: if x.command.is_empty() {
+                        "task".into()
+                    } else {
+                        x.command
+                    },
+                    status: "running".into(),
+                }))
+                .collect();
+            if let Fetch::Ok(page) =
+                data::get_json::<TaskPageWire>("/api/tasks?status=done&limit=8")
+            {
+                rows.extend(
+                    page.tasks
+                        .into_iter()
+                        .filter(|x| {
+                            matches!(x.status.as_str(), "failed" | "failed_to_start" | "timeout")
+                        })
+                        .map(|x| RunningRow {
+                            id: x.id,
+                            title: x.title,
+                            kind: "task".into(),
+                            status: "failed".into(),
+                        }),
+                );
+            }
+            rows
+        }
+        Fetch::Unavailable => Vec::new(),
+    };
+    let running_ids: HashSet<&str> = running.iter().map(|x| x.id.as_str()).collect();
     let sessions = match data::get_json::<Vec<SessionWire>>("/api/sessions?project_slug=default") {
         Fetch::Ok(rows) => rows
             .into_iter()
             .take(20)
             .map(|x| SessionRow {
-                id: x.id,
-                title: x.title,
-                status: x.r#type,
-                model: x.model,
-            })
-            .collect(),
-        Fetch::Unavailable => Vec::new(),
-    };
-    let running = match data::get_json::<RunningWire>("/api/running") {
-        Fetch::Ok(r) => r
-            .sessions
-            .into_iter()
-            .map(|x| RunningRow {
-                id: x.id,
-                title: x.title,
-                kind: "session".into(),
-            })
-            .chain(r.tasks.into_iter().map(|x| RunningRow {
-                id: x.id,
-                title: x.title,
-                kind: if x.command.is_empty() {
-                    "task".into()
+                status: if running_ids.contains(x.id.as_str()) {
+                    "running".into()
                 } else {
-                    x.command
+                    "idle".into()
                 },
-            }))
+                id: x.id,
+                title: x.title,
+                model: x.model,
+                agent: x.agent_id,
+                updated: x.updated,
+            })
             .collect(),
         Fetch::Unavailable => Vec::new(),
     };
@@ -361,6 +421,12 @@ fn perform_action(app: &tauri::AppHandle, action: Action) {
                 // Accessory → Regular：主窗回来了，Dock 图标也回来。
                 crate::common::sync_dock_policy(app);
             }
+        }
+        Action::Session(session_id) => {
+            crate::notify::focus_and_open(app, "session", &session_id);
+        }
+        Action::Task(task_id) => {
+            crate::notify::focus_and_open(app, "bg-task", &task_id);
         }
         // Runs ExitRequested (quit gate) then Exit, which calls `stop` below —
         // identical to ⌘Q and the tray menu's Quit.

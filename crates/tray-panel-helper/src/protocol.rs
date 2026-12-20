@@ -20,6 +20,7 @@ pub enum RunStatus {
     Idle,
     Running,
     Waiting,
+    Failed,
 }
 
 impl RunStatus {
@@ -28,6 +29,7 @@ impl RunStatus {
             "idle" => Some(Self::Idle),
             "running" => Some(Self::Running),
             "waiting" => Some(Self::Waiting),
+            "failed" => Some(Self::Failed),
             _ => None,
         }
     }
@@ -36,6 +38,7 @@ impl RunStatus {
             Self::Idle => "Idle",
             Self::Running => "Running",
             Self::Waiting => "Waiting",
+            Self::Failed => "Failed",
         }
     }
 }
@@ -44,6 +47,24 @@ impl RunStatus {
 pub enum Theme {
     Dark,
     Light,
+    PixelDesktop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Locale {
+    #[default]
+    Zh,
+    En,
+}
+
+impl Locale {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "zh" | "zh-CN" => Some(Self::Zh),
+            "en" | "en-US" => Some(Self::En),
+            _ => None,
+        }
+    }
 }
 
 impl Theme {
@@ -51,6 +72,7 @@ impl Theme {
         match s {
             "dark" => Some(Self::Dark),
             "light" => Some(Self::Light),
+            "pixel-desktop" | "pixel" => Some(Self::PixelDesktop),
             _ => None,
         }
     }
@@ -73,6 +95,8 @@ pub struct SessionRow {
     pub title: String,
     pub status: String,
     pub model: String,
+    pub agent: String,
+    pub updated: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -80,12 +104,15 @@ pub struct RunningRow {
     pub id: String,
     pub title: String,
     pub kind: String,
+    /// `running`, `waiting`, or `failed` controls the row status dot.
+    pub status: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Data {
     pub status: RunStatus,
     pub session: String,
+    pub locale: Locale,
     pub tokens: Tokens,
     pub sessions: Vec<SessionRow>,
     pub running: Vec<RunningRow>,
@@ -96,6 +123,7 @@ impl Default for Data {
         Self {
             status: RunStatus::Idle,
             session: String::new(),
+            locale: Locale::default(),
             tokens: Tokens::default(),
             sessions: Vec::new(),
             running: Vec::new(),
@@ -176,6 +204,11 @@ fn parse_session(v: &Value) -> Option<SessionRow> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        agent: field(o, "agent")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        updated: field(o, "updated").and_then(Value::as_f64).unwrap_or(0.0),
     })
 }
 fn parse_running(v: &Value) -> Option<RunningRow> {
@@ -190,6 +223,10 @@ fn parse_running(v: &Value) -> Option<RunningRow> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        status: field(o, "status")
+            .and_then(Value::as_str)
+            .unwrap_or("running")
+            .to_owned(),
     })
 }
 
@@ -202,6 +239,10 @@ fn parse_data(obj: &Obj) -> Result<Data, ParseError> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    let locale = field(obj, "locale")
+        .and_then(Value::as_str)
+        .and_then(Locale::parse)
+        .unwrap_or_default();
     let mut tokens = Tokens::default();
     if let Some(t) = field(obj, "tokens").and_then(Value::as_object) {
         let u = |k: &str| field(t, k).and_then(Value::as_u64).unwrap_or(0);
@@ -221,6 +262,7 @@ fn parse_data(obj: &Obj) -> Result<Data, ParseError> {
     Ok(Data {
         status,
         session,
+        locale,
         tokens,
         sessions,
         running,
@@ -239,6 +281,10 @@ mod tests {
             parse_line(r#"{"cmd":"theme","theme":"light"}"#).unwrap(),
             Command::Theme(Theme::Light)
         );
+        assert_eq!(
+            parse_line(r#"{"cmd":"theme","theme":"pixel-desktop"}"#).unwrap(),
+            Command::Theme(Theme::PixelDesktop)
+        );
     }
 
     #[test]
@@ -252,6 +298,7 @@ mod tests {
             Command::Data(Data {
                 status: RunStatus::Running,
                 session: "abc".into(),
+                locale: Locale::Zh,
                 tokens: Tokens {
                     input: 10,
                     output: 4,
@@ -282,7 +329,7 @@ mod tests {
             Err(ParseError::UnknownCmd("nope".into()))
         );
         assert_eq!(
-            parse_line(r#"{"cmd":"theme","theme":"pixel"}"#),
+            parse_line(r#"{"cmd":"theme","theme":"sepia"}"#),
             Err(ParseError::BadField("theme"))
         );
         assert_eq!(

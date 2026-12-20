@@ -6,8 +6,9 @@
 
 use rune::tok::{radius, space, type_};
 use rune::{col, el, row, spacer, text, Color, Cx, El};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::protocol::{Data, RunStatus, Theme};
+use crate::protocol::{Data, Locale, RunStatus, Theme};
 
 /// Panel size in points — matches the tray panel's compact footprint.
 pub const SIZE: (f32, f32) = (320.0, 360.0);
@@ -28,23 +29,29 @@ impl Tab {
         ("tab-tasks", Tab::Tasks),
         ("tab-routes", Tab::Routes),
     ];
-    pub fn label(self) -> &'static str {
-        match self {
-            Tab::Usage => "Usage",
-            Tab::Sessions => "Sessions",
-            Tab::Tasks => "Tasks",
-            Tab::Routes => "Routes",
+    pub fn label(self, locale: Locale) -> &'static str {
+        match (self, locale) {
+            (Tab::Usage, Locale::Zh) => "用量",
+            (Tab::Sessions, Locale::Zh) => "会话",
+            (Tab::Tasks, Locale::Zh) => "运行中",
+            (Tab::Routes, Locale::Zh) => "路由",
+            (Tab::Usage, Locale::En) => "Usage",
+            (Tab::Sessions, Locale::En) => "Sessions",
+            (Tab::Tasks, Locale::En) => "Tasks",
+            (Tab::Routes, Locale::En) => "Routes",
         }
     }
 }
 
 /// Which button was pressed last. Mirrored to stderr so a headless `--script`
 /// can assert on it without inspecting private state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Tasks,
     MainWindow,
     Quit,
+    Session(String),
+    Task(String),
 }
 
 pub struct Panel {
@@ -89,6 +96,15 @@ impl Panel {
                 p.data.tokens.input = 980;
                 p.data.tokens.cache_hit_ratio = Some(0.41);
             }
+            "pixel" => {
+                p.theme = Theme::PixelDesktop;
+                p.data.locale = Locale::En;
+                p.data.status = RunStatus::Running;
+                p.data.tokens.input = 12_400;
+                p.data.tokens.output = 3_910;
+                p.data.tokens.calls = 27;
+                p.data.tokens.cache_hit_ratio = Some(0.62);
+            }
             "tasks" => p.tab = Tab::Tasks,
             _ => return None,
         }
@@ -96,15 +112,15 @@ impl Panel {
     }
 
     pub fn apply(&mut self, action: Action) {
+        let message = match &action {
+            Action::Tasks => "tasks".to_owned(),
+            Action::MainWindow => "main-window".to_owned(),
+            Action::Quit => "quit".to_owned(),
+            Action::Session(id) => format!("session {id}"),
+            Action::Task(id) => format!("task {id}"),
+        };
         self.actions.push(action);
-        eprintln!(
-            "helper: action {}",
-            match action {
-                Action::Tasks => "tasks",
-                Action::MainWindow => "main-window",
-                Action::Quit => "quit",
-            }
-        );
+        eprintln!("helper: action {message}");
     }
 }
 
@@ -151,6 +167,18 @@ fn skin(theme: Theme) -> Skin {
             running: srgb(34, 127, 98),
             waiting: srgb(173, 87, 38),
         },
+        Theme::PixelDesktop => Skin {
+            panel: srgb(245, 242, 249),
+            card: srgb(255, 254, 250),
+            line: srgb(137, 127, 153),
+            txt: srgb(37, 34, 56),
+            muted: srgb(86, 78, 100),
+            faint: srgb(101, 93, 114),
+            accent_btn: srgb(84, 66, 155),
+            on_accent: srgb(255, 255, 255),
+            running: srgb(34, 127, 98),
+            waiting: srgb(173, 87, 38),
+        },
     }
 }
 
@@ -187,21 +215,37 @@ fn pressable(key: &'static str, label: &'static str, sk: &Skin, selected: bool) 
 /// The panel's element tree. Keys are stable so headless `--script` can target
 /// them: `panel`, `title`, `status-dot`, `status`, `tab-usage`, `tab-tasks`,
 /// `card-tokens`, `stat-input`, `stat-output`, `stat-calls`, `stat-cache`,
-/// `btn-tasks`, `btn-main-window`, `btn-quit`.
+/// `btn-tasks`, `btn-main-window`.
 pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     let sk = skin(p.theme);
     let status_color = match p.data.status {
         RunStatus::Idle => sk.faint,
         RunStatus::Running => sk.running,
         RunStatus::Waiting => sk.waiting,
+        RunStatus::Failed => srgb(239, 68, 68),
     };
     let t = &p.data.tokens;
     let cache = t
         .cache_hit_ratio
         .map(|r| format!("{:.0}%", r * 100.0))
         .unwrap_or_else(|| "—".into());
+    let locale = p.data.locale;
+    let status_label = match (p.data.status, locale) {
+        (RunStatus::Idle, Locale::Zh) => "空闲",
+        (RunStatus::Running, Locale::Zh) => "运行中",
+        (RunStatus::Waiting, Locale::Zh) => "等待中",
+        (RunStatus::Idle, Locale::En) => "Idle",
+        (RunStatus::Running, Locale::En) => "Running",
+        (RunStatus::Waiting, Locale::En) => "Waiting",
+        (RunStatus::Failed, Locale::Zh) => "失败",
+        (RunStatus::Failed, Locale::En) => "Failed",
+    };
     let session = if p.data.session.is_empty() {
-        "no session".to_owned()
+        match locale {
+            Locale::Zh => "无会话",
+            Locale::En => "No session",
+        }
+        .to_owned()
     } else {
         p.data.session.clone()
     };
@@ -235,7 +279,7 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                                 .fill(status_color),
                         )
                         .child(
-                            text(p.data.status.label())
+                            text(status_label)
                                 .key("status-label")
                                 .font(type_::LABEL)
                                 .color(sk.muted),
@@ -256,17 +300,36 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                 .w_full()
                 .gap(space::S2)
                 .child(
-                    pressable("tab-usage", Tab::Usage.label(), &sk, p.tab == Tab::Usage)
-                        .on_press(|s: &mut Panel| s.tab = Tab::Usage),
+                    pressable(
+                        "tab-usage",
+                        Tab::Usage.label(locale),
+                        &sk,
+                        p.tab == Tab::Usage,
+                    )
+                    .on_press(|s: &mut Panel| s.tab = Tab::Usage),
                 )
                 .child(
-                    pressable("tab-tasks", Tab::Tasks.label(), &sk, p.tab == Tab::Tasks)
-                        .on_press(|s: &mut Panel| s.tab = Tab::Tasks),
+                    pressable(
+                        "tab-sessions",
+                        Tab::Sessions.label(locale),
+                        &sk,
+                        p.tab == Tab::Sessions,
+                    )
+                    .on_press(|s: &mut Panel| s.tab = Tab::Sessions),
+                )
+                .child(
+                    pressable(
+                        "tab-tasks",
+                        Tab::Tasks.label(locale),
+                        &sk,
+                        p.tab == Tab::Tasks,
+                    )
+                    .on_press(|s: &mut Panel| s.tab = Tab::Tasks),
                 ),
         )
         // Body: usage, sessions, running tasks, or routes.
         .child(match p.tab {
-            Tab::Usage => token_card(&sk, t.input, t.output, t.calls, &cache),
+            Tab::Usage => token_card(&sk, t.input, t.output, t.calls, &cache, locale),
             Tab::Sessions => sessions_card(&sk, &p.data),
             Tab::Tasks => running_card(&sk, &p.data),
             Tab::Routes => el()
@@ -288,65 +351,127 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                 .w_full()
                 .gap(space::S2)
                 .child(
-                    pressable("btn-tasks", "任务中心", &sk, false)
-                        .on_press(|s: &mut Panel| s.apply(Action::Tasks)),
+                    pressable(
+                        "btn-tasks",
+                        if locale == Locale::Zh {
+                            "任务中心"
+                        } else {
+                            "Tasks"
+                        },
+                        &sk,
+                        false,
+                    )
+                    .on_press(|s: &mut Panel| s.apply(Action::Tasks)),
                 )
                 .child(
-                    pressable("btn-main-window", "主窗口", &sk, false)
-                        .on_press(|s: &mut Panel| s.apply(Action::MainWindow)),
-                )
-                .child(
-                    pressable("btn-quit", "退出", &sk, false)
-                        .on_press(|s: &mut Panel| s.apply(Action::Quit)),
+                    pressable(
+                        "btn-main-window",
+                        if locale == Locale::Zh {
+                            "主窗口"
+                        } else {
+                            "Main window"
+                        },
+                        &sk,
+                        false,
+                    )
+                    .on_press(|s: &mut Panel| s.apply(Action::MainWindow)),
                 ),
         )
 }
 
+fn updated_label(timestamp: f64) -> String {
+    if timestamp <= 0.0 {
+        return "—".into();
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(timestamp);
+    let age = (now - timestamp).max(0.0);
+    if age < 60.0 {
+        "刚刚".into()
+    } else if age < 3_600.0 {
+        format!("{}分钟前", (age / 60.0).floor() as u64)
+    } else if age < 86_400.0 {
+        format!("{}小时前", (age / 3_600.0).floor() as u64)
+    } else {
+        format!("{}天前", (age / 86_400.0).floor() as u64)
+    }
+}
+
 fn sessions_card(sk: &Skin, data: &Data) -> El {
-    let mut c = col().key("card-sessions").w_full().gap(space::S1);
-    for (i, x) in data.sessions.iter().take(4).enumerate() {
+    let mut c = col()
+        .key("card-sessions")
+        .label("No recent sessions")
+        .w_full()
+        .gap(space::S1);
+    for (i, x) in data.sessions.iter().take(5).enumerate() {
+        let id = x.id.clone();
+        let title = if x.title.is_empty() {
+            x.id.clone()
+        } else {
+            x.title.clone()
+        };
+        let summary = if !x.agent.is_empty() {
+            x.agent.clone()
+        } else if !x.model.is_empty() {
+            x.model.clone()
+        } else {
+            "agent".into()
+        };
+        let updated = updated_label(x.updated);
         c = c.child(
             row()
                 .key(format!("session-{i}"))
+                .role("button")
+                .label(title.clone())
                 .w_full()
-                .h(28.0)
+                .h(34.0)
                 .center_y()
+                .on_press(move |s: &mut Panel| s.apply(Action::Session(id.clone())))
                 .child(
-                    text(if x.title.is_empty() {
-                        x.id.clone()
-                    } else {
-                        x.title.clone()
-                    })
-                    .font(type_::LABEL)
-                    .color(sk.txt),
+                    col()
+                        .gap(space::S1)
+                        .child(text(title).font(type_::LABEL).color(sk.txt))
+                        .child(
+                            text(format!("{} · {}", x.status, updated))
+                                .font(type_::LABEL)
+                                .color(sk.faint),
+                        ),
                 )
                 .child(spacer())
-                .child(
-                    text(if x.model.is_empty() {
-                        x.status.clone()
-                    } else {
-                        x.model.clone()
-                    })
-                    .font(type_::LABEL)
-                    .color(sk.muted),
-                ),
+                .child(text(summary).font(type_::LABEL).color(sk.muted)),
         );
     }
     if data.sessions.is_empty() {
-        c = c.child(text("No sessions").font(type_::BODY).color(sk.muted));
+        c = c.child(text("No recent sessions").font(type_::BODY).color(sk.muted));
     }
     c
 }
+
 fn running_card(sk: &Skin, data: &Data) -> El {
     let mut c = col().key("card-tasks").w_full().gap(space::S1);
     for (i, x) in data.running.iter().take(4).enumerate() {
         c = c.child(
             row()
                 .key(format!("running-{i}"))
+                .role("button")
+                .label({
+                    let label = if x.title.is_empty() { &x.id } else { &x.title };
+                    label.clone()
+                })
                 .w_full()
                 .h(28.0)
                 .center_y()
-                .child(el().size(7.0, 7.0).radius(4.0).fill(sk.running))
+                .child(
+                    el().size(7.0, 7.0)
+                        .radius(4.0)
+                        .fill(match x.status.as_str() {
+                            "waiting" => sk.waiting,
+                            "failed" => srgb(239, 68, 68),
+                            _ => sk.running,
+                        }),
+                )
                 .child(
                     text(if x.title.is_empty() {
                         x.id.clone()
@@ -357,7 +482,18 @@ fn running_card(sk: &Skin, data: &Data) -> El {
                     .color(sk.txt),
                 )
                 .child(spacer())
-                .child(text(x.kind.clone()).font(type_::LABEL).color(sk.muted)),
+                .child(text(x.status.clone()).font(type_::LABEL).color(sk.muted))
+                .on_press({
+                    let id = x.id.clone();
+                    let is_session = x.kind == "session";
+                    move |s: &mut Panel| {
+                        s.apply(if is_session {
+                            Action::Session(id.clone())
+                        } else {
+                            Action::Task(id.clone())
+                        })
+                    }
+                }),
         );
     }
     if data.running.is_empty() {
@@ -366,7 +502,7 @@ fn running_card(sk: &Skin, data: &Data) -> El {
     c
 }
 
-fn token_card(sk: &Skin, input: u64, output: u64, calls: u64, cache: &str) -> El {
+fn token_card(sk: &Skin, input: u64, output: u64, calls: u64, cache: &str, locale: Locale) -> El {
     col()
         .key("card-tokens")
         .w_full()
@@ -377,19 +513,49 @@ fn token_card(sk: &Skin, input: u64, output: u64, calls: u64, cache: &str) -> El
         .fill(sk.card)
         .border(1.0, sk.line)
         .child(
-            text("Tokens")
-                .key("card-title")
-                .font(type_::SECTION)
-                .color(sk.muted),
+            text(if locale == Locale::Zh {
+                "用量"
+            } else {
+                "Usage"
+            })
+            .key("card-title")
+            .font(type_::SECTION)
+            .color(sk.muted),
         )
-        .child(stat_row(sk, "input", "Input", &fmt_tokens(input)))
-        .child(stat_row(sk, "output", "Output", &fmt_tokens(output)))
+        .child(stat_row(
+            sk,
+            "input",
+            if locale == Locale::Zh {
+                "输入"
+            } else {
+                "Input"
+            },
+            &fmt_tokens(input),
+        ))
+        .child(stat_row(
+            sk,
+            "output",
+            if locale == Locale::Zh {
+                "输出"
+            } else {
+                "Output"
+            },
+            &fmt_tokens(output),
+        ))
         .child(
             row()
                 .key("row-calls")
                 .w_full()
                 .center_y()
-                .child(text("Calls").font(type_::LABEL).color(sk.muted))
+                .child(
+                    text(if locale == Locale::Zh {
+                        "调用次数"
+                    } else {
+                        "Calls"
+                    })
+                    .font(type_::LABEL)
+                    .color(sk.muted),
+                )
                 .child(spacer().key("spacer-calls"))
                 .child(
                     text(calls.to_string())
@@ -398,7 +564,15 @@ fn token_card(sk: &Skin, input: u64, output: u64, calls: u64, cache: &str) -> El
                         .color(sk.txt),
                 )
                 .child(el().key("gap-calls").w(space::S3))
-                .child(text("Cache").font(type_::LABEL).color(sk.muted))
+                .child(
+                    text(if locale == Locale::Zh {
+                        "缓存命中率"
+                    } else {
+                        "Cache hit"
+                    })
+                    .font(type_::LABEL)
+                    .color(sk.muted),
+                )
                 .child(el().key("gap-cache2").w(space::S1))
                 .child(
                     text(cache.to_owned())
