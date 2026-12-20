@@ -921,7 +921,7 @@ define_class!(
 
         /// 非激活面板里的「首次点击」必须被本视图接受，而不是只用来激活。
         #[unsafe(method(acceptsFirstMouse))]
-        fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
+        fn accepts_first_mouse(&self) -> bool {
             true
         }
     }
