@@ -64,7 +64,8 @@ def test_owner_reminder_controls(handoff_app, size):  # noqa: F811
     assert len(requests) == 1
     amount.fill("61")
     page.route(endpoint, lambda route: route.fulfill(status=409, json={"detail": "revision changed"}), times=1)
-    click("开启提醒")
+    with page.expect_response(lambda response: response.url == endpoint and response.status == 409):
+        click("开启提醒")
     expect(controls.get_by_role("alert")).to_be_visible()
     expect(status).to_have_text("未开启")
     expect(amount).to_have_value("61")
