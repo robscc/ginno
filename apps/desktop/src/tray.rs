@@ -129,7 +129,7 @@ pub(crate) fn install_tray(app: &tauri::App) -> tauri::Result<()> {
         .menu(&menu)
         // macOS 左键暂时回退到稳定的原生菜单。原生富面板在内容树渲染阶段
         // 仍会终止桌面壳，先保证 tray 点击不会退出，富面板另行修复。
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(!cfg!(target_os = "macos"))
         .on_tray_icon_event(|tray, event| {
             // 只处理左键「按下」：抬起不重复触发（连点去抖在 tray_panel 状态机里）。
             #[cfg(target_os = "macos")]
@@ -146,7 +146,8 @@ pub(crate) fn install_tray(app: &tauri::App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                crate::common::shell_log(tray.app_handle(), "tray left-down -> native menu");
+                crate::common::shell_log(tray.app_handle(), "tray left-down -> tray_panel toggle");
+                crate::tray_panel::toggle(tray.app_handle());
             }
             #[cfg(not(target_os = "macos"))]
             {

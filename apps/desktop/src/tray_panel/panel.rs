@@ -682,7 +682,6 @@ unsafe fn fill_rect(r: NSRect, c: Rgb) {
 
 unsafe fn stroke_rounded(r: NSRect, radius: f64, fill: Rgb, border: Option<Rgb>) {
     let path: Retained<AnyObject> = msg_send![objc2_app_kit::NSBezierPath::class(), bezierPathWithRoundedRect: r, xRadius: radius, yRadius: radius];
-    let _: () = msg_send![&path, setFill];
     let _: () = msg_send![&*color(fill), set];
     let _: () = msg_send![&path, fill];
     if let Some(b) = border {
