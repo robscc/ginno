@@ -126,6 +126,8 @@ fn data_updates_status_session_and_token_card() {
                 calls: 27,
                 cache_hit_ratio: Some(0.62),
             },
+            sessions: Vec::new(),
+            running: Vec::new(),
         },
         ..Panel::default()
     };
