@@ -6,7 +6,9 @@
  * 对话框、confirm() **恒返回 false** → canLeave() 恒 false → 关闭与切 tab 全被
  * 静默拒绝。仓库里早有 ConfirmModal 与 AgentsSettings 的先例注释，此处漏用。
  *
- * 这些用例钉住「不得回退到原生 confirm」，并校验新 i18n 键双语齐全。
+ * 「不得回退到原生 confirm」由 lib/nativeDialogGuard.test.ts 全仓守卫负责
+ * （ConnectorDetail 不在其存量基线里），这些用例钉住应用内确认的接线与
+ * 新 i18n 键双语齐全。
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -21,15 +23,6 @@ const SRC = readFileSync(
 );
 
 describe("ConnectorDetail 未保存离开守卫", () => {
-  it("不得用原生 window.confirm（WKWebView 恒 cancel → 用户被困页面）", () => {
-    // 只查真实调用，注释里提到 window.confirm 是允许的（本文件与源码注释都在解释它）
-    const calls = [...SRC.matchAll(/(?<!\/\/[^\n]*)\bwindow\.confirm\s*\(/g)];
-    expect(
-      calls.length,
-      "ConnectorDetail 仍在调 window.confirm——Tauri 下恒 false，会把用户困在详情页",
-    ).toBe(0);
-  });
-
   it("改用应用内 ConfirmModal 承载确认", () => {
     expect(SRC).toContain('import { ConfirmModal } from "@/components/ConfirmModal"');
     expect(SRC).toMatch(/<ConfirmModal\b/);
