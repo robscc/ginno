@@ -14,10 +14,23 @@ import json as _json
 from langchain_core.tools import tool
 
 from ..lang import t
-from ..server_shared import _log
+from ..server_shared import _log, worker_hb_stamp
 from ..session_meta import _find_meta
 from .deliver import assign_to_worker
-from .registry import TERMINAL_PROJECTED, list_worker_rows, project_status, resolve_target
+from .registry import (
+    HB_META_KEY,
+    TERMINAL_PROJECTED,
+    list_worker_rows,
+    project_status,
+    resolve_target,
+)
+
+
+def _hb_of(meta: dict, sid: str = ""):
+    hb = meta.get(HB_META_KEY)
+    if isinstance(hb, bool) or not isinstance(hb, (int, float)):
+        hb = worker_hb_stamp(sid)  # 尚未落盘：用进程内最新心跳戳
+    return float(hb) if isinstance(hb, (int, float)) and not isinstance(hb, bool) else None
 from .watch import watch_worker as _watch_impl
 
 _LIST_DOC_EN = """List worker sessions you can assign to or watch — the roster
@@ -140,8 +153,12 @@ Args:
 
 _STATUS_DOC_EN = """Check one worker session's live status — or block until
 it reaches a settled state. Statuses: working / waiting / idle / done /
-failed / stopped / unknown. Returns the row from list_workers plus, when
-done, the result summary.
+failed / stopped / stale / unknown. ``stale`` = the worker's executor exited
+(no live turn, heartbeat timed out, or the runtime restarted while it was
+running) and its completion cannot be confirmed — do NOT keep waiting on it;
+ask the user to refresh or clear it. Returns the row from list_workers plus
+``last_hb`` (last confirmed heartbeat, epoch seconds) and, when done, the
+result summary.
 
 Args:
     target: worker session id or unique title.
@@ -151,8 +168,10 @@ Args:
 """
 
 _STATUS_DOC = """查一个 worker 会话的实时状态，或阻塞等它安定。状态：
-working / waiting / idle / done / failed / stopped / unknown。返回
-list_workers 的行，done 时附结果摘要。
+working / waiting / idle / done / failed / stopped / stale / unknown。
+stale = 执行器已退出（无活 turn、心跳超时，或 runtime 在它运行时重启）、
+完成与否无法确认——不要再等它，请用户刷新或清理。返回 list_workers 的行，
+附 last_hb（最近一次确认存活的心跳，epoch 秒），done 时附结果摘要。
 
 Args:
     target: worker 的 session id 或唯一命中的标题。
@@ -271,6 +290,8 @@ def build_worker_tools(session_id: str | None, project_slug: str | None = None):
                     "session_id": tid,
                     "title": meta.get("title"),
                     "status": st,
+                    # 最后心跳（2026-12-20 注册表状态回收）：从未确认存活 → None
+                    "last_hb": _hb_of(meta, tid),
                 }
                 if st == "done":
                     row["result_summary"] = str(

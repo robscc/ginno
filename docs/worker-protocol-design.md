@@ -86,10 +86,11 @@
 
 | 协议状态 | 来源 |
 |---|---|
-| `working` | `session_id ∈ _RUNNING_TURNS ∪ _MANAGED_TURNS` |
+| `working` | `session_id ∈ _RUNNING_TURNS ∪ _MANAGED_TURNS` **且**执行器活着（活 task / 前导窗口）或心跳在 `WORKER_STALE_S`(90s)内（2026-12-20 状态回收） |
 | `waiting` | `session_id ∈ _PENDING_RESUME`(停在 ask_user/权限卡) |
 | `settling` | 终态翻转中(wake/级联停的锁窗口内) |
 | `done / failed / stopped / error` | task-typed 的 meta 终态 |
+| `stale` | 登记在但执行器已退出(无心跳);或 meta 持久化 `worker_stale` 标记——runtime 重启后无法确认完成(`last_hb > last_finished`)。只给 task-typed;`worker_bus.liveness` 定期检查强制终态、重启扫描打标记，`POST /api/workers/refresh|clear` 为刷新/清理契约 |
 | `unknown` | 磁盘有 meta、进程内无会话且非终态(重启后未唤醒) |
 
 `worker.status(target, wait=true, until=[...], timeout_s)` = 查询 +
