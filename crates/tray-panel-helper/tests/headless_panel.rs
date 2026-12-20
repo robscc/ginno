@@ -41,7 +41,9 @@ fn text_of(rt: &Runtime<Panel>, key: &str) -> String {
 
 #[test]
 fn panel_has_title_status_tabs_token_card_and_three_buttons() {
-    let rt = runtime();
+    let mut rt = runtime();
+    rt.click("tab-usage");
+    rt.frame(DT);
     // Every element the UI contract names is laid out (`find` is None for unknown keys).
     for k in [
         "panel",
@@ -71,7 +73,7 @@ fn panel_has_title_status_tabs_token_card_and_three_buttons() {
     assert_eq!(text_of(&rt, "status-label"), "空闲");
     assert_eq!(text_of(&rt, "session"), "无会话");
     // No data yet: counters are 0 and cache shows "—" rather than a fake 0%.
-    assert!(rt.find("card-tokens").is_some());
+    assert!(rt.find("card-tasks").is_some());
 }
 
 #[test]
@@ -180,6 +182,7 @@ fn running_rows_show_statuses_and_open_task_center_on_click() {
 #[test]
 fn data_updates_status_session_and_token_card() {
     let state = Panel {
+        tab: Tab::Usage,
         data: Data {
             status: RunStatus::Running,
             session: "sess-42".into(),
@@ -211,6 +214,7 @@ fn usage_renders_for_all_themes_and_locales() {
         for locale in [Locale::Zh, Locale::En] {
             let state = Panel {
                 theme,
+                tab: Tab::Usage,
                 data: Data {
                     status: RunStatus::Running,
                     session: "sess-42".into(),
