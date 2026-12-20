@@ -31,6 +31,7 @@
 mod helper;
 mod protocol;
 
+use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -38,7 +39,7 @@ use std::thread;
 use tauri::Manager;
 
 use helper::{Hooks, Outcome, RunePanel};
-use protocol::{Action, Command, PanelData, RunStatus, Theme, Tokens};
+use protocol::{Action, Command, PanelData, RunStatus, RunningRow, SessionRow, Theme, Tokens};
 
 use crate::tray_panel::data::{self, Fetch, UsageOverview};
 use crate::tray_panel::ThemePreference;
@@ -47,6 +48,38 @@ const HELPER_NAME: &str = "ginno-tray-panel-helper";
 /// Explicit binary override (dev / packaged builds that ship the helper
 /// outside `bundle.resources`).
 const HELPER_ENV: &str = "GINNO_TRAY_PANEL_HELPER";
+
+#[derive(Debug, Deserialize)]
+struct SessionWire {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    r#type: String,
+    #[serde(default)]
+    model: String,
+}
+#[derive(Debug, Deserialize)]
+struct RunningWire {
+    #[serde(default)]
+    sessions: Vec<RunningSessionWire>,
+    #[serde(default)]
+    tasks: Vec<RunningTaskWire>,
+}
+#[derive(Debug, Deserialize)]
+struct RunningSessionWire {
+    id: String,
+    #[serde(default)]
+    title: String,
+}
+#[derive(Debug, Deserialize)]
+struct RunningTaskWire {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    command: String,
+}
 
 /// The one helper per shell process. Created lazily on the first tray click
 /// (needs the app for `GINNO_HOME` / resource dir); `None` until then.
@@ -93,6 +126,7 @@ fn toggle_off_main(app: &tauri::AppHandle) {
         Outcome::Rune { visible: true } => {
             shell_log(app, "rune_panel opened");
             push_overview(app);
+            push_sessions_and_running(app);
         }
         Outcome::Rune { visible: false } => shell_log(app, "rune_panel closed"),
         Outcome::Fallback(error) => {
@@ -207,6 +241,53 @@ fn with_running(data: &PanelData, running: i64) -> PanelData {
         status: RunStatus::from_running(running),
         ..data.clone()
     }
+}
+
+fn push_sessions_and_running(app: &tauri::AppHandle) {
+    let sessions = match data::get_json::<Vec<SessionWire>>("/api/sessions?project_slug=default") {
+        Fetch::Ok(rows) => rows
+            .into_iter()
+            .take(20)
+            .map(|x| SessionRow {
+                id: x.id,
+                title: x.title,
+                status: x.r#type,
+                model: x.model,
+            })
+            .collect(),
+        Fetch::Unavailable => Vec::new(),
+    };
+    let running = match data::get_json::<RunningWire>("/api/running") {
+        Fetch::Ok(r) => r
+            .sessions
+            .into_iter()
+            .map(|x| RunningRow {
+                id: x.id,
+                title: x.title,
+                kind: "session".into(),
+            })
+            .chain(r.tasks.into_iter().map(|x| RunningRow {
+                id: x.id,
+                title: x.title,
+                kind: if x.command.is_empty() {
+                    "task".into()
+                } else {
+                    x.command
+                },
+            }))
+            .collect(),
+        Fetch::Unavailable => Vec::new(),
+    };
+    let next = {
+        let current = lock(&DATA);
+        PanelData {
+            sessions,
+            running,
+            ..current.clone()
+        }
+    };
+    *lock(&DATA) = next.clone();
+    send_quietly(app, &Command::Data(next));
 }
 
 /// Today's tokens from `/api/usage/overview` (the objc2 panel's data layer,

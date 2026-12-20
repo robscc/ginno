@@ -77,6 +77,20 @@ pub(crate) struct Tokens {
     pub cache_hit_ratio: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct SessionRow {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub model: String,
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct RunningRow {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+}
+
 /// Everything the `data` command carries. Resent in full on every update: the
 /// helper replaces its state with the payload, so a partial object would zero
 /// the token card.
@@ -85,6 +99,8 @@ pub(crate) struct PanelData {
     pub status: RunStatus,
     pub session: String,
     pub tokens: Tokens,
+    pub sessions: Vec<SessionRow>,
+    pub running: Vec<RunningRow>,
 }
 
 impl PanelData {
@@ -97,6 +113,8 @@ impl PanelData {
             calls: 0,
             cache_hit_ratio: None,
         },
+        sessions: Vec::new(),
+        running: Vec::new(),
     };
 }
 
@@ -147,6 +165,39 @@ impl Command {
                     put(&mut tokens, "cache_hit_ratio", ratio);
                 }
                 put(&mut obj, "tokens", Value::Object(tokens));
+                put(
+                    &mut obj,
+                    "sessions",
+                    Value::Array(
+                        data.sessions
+                            .iter()
+                            .map(|x| {
+                                let mut m = Map::new();
+                                put(&mut m, "id", x.id.clone());
+                                put(&mut m, "title", x.title.clone());
+                                put(&mut m, "status", x.status.clone());
+                                put(&mut m, "model", x.model.clone());
+                                Value::Object(m)
+                            })
+                            .collect(),
+                    ),
+                );
+                put(
+                    &mut obj,
+                    "running",
+                    Value::Array(
+                        data.running
+                            .iter()
+                            .map(|x| {
+                                let mut m = Map::new();
+                                put(&mut m, "id", x.id.clone());
+                                put(&mut m, "title", x.title.clone());
+                                put(&mut m, "kind", x.kind.clone());
+                                Value::Object(m)
+                            })
+                            .collect(),
+                    ),
+                );
             }
         }
         Value::Object(obj)
@@ -231,6 +282,8 @@ mod tests {
                 calls: 27,
                 cache_hit_ratio: Some(0.62),
             },
+            sessions: Vec::new(),
+            running: Vec::new(),
         };
         let line = Command::Data(data).to_line();
         let value: Value = serde_json::from_str(line.trim_end()).unwrap();

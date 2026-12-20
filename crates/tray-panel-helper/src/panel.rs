@@ -16,16 +16,24 @@ pub const SIZE: (f32, f32) = (320.0, 360.0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Usage,
+    Sessions,
     Tasks,
+    Routes,
 }
 
 impl Tab {
-    pub const ALL: [(&'static str, Tab); 2] =
-        [("tab-usage", Tab::Usage), ("tab-tasks", Tab::Tasks)];
+    pub const ALL: [(&'static str, Tab); 4] = [
+        ("tab-usage", Tab::Usage),
+        ("tab-sessions", Tab::Sessions),
+        ("tab-tasks", Tab::Tasks),
+        ("tab-routes", Tab::Routes),
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Tab::Usage => "Usage",
+            Tab::Sessions => "Sessions",
             Tab::Tasks => "Tasks",
+            Tab::Routes => "Routes",
         }
     }
 }
@@ -256,11 +264,13 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                         .on_press(|s: &mut Panel| s.tab = Tab::Tasks),
                 ),
         )
-        // Body: the Token card on the Usage tab, a placeholder on Tasks.
+        // Body: usage, sessions, running tasks, or routes.
         .child(match p.tab {
             Tab::Usage => token_card(&sk, t.input, t.output, t.calls, &cache),
-            Tab::Tasks => el()
-                .key("card-tasks")
+            Tab::Sessions => sessions_card(&sk, &p.data),
+            Tab::Tasks => running_card(&sk, &p.data),
+            Tab::Routes => el()
+                .key("card-routes")
                 .w_full()
                 .h(112.0)
                 .padding(space::S3)
@@ -268,11 +278,7 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                 .fill(sk.card)
                 .border(1.0, sk.line)
                 .center()
-                .child(
-                    text("Task center — not wired yet")
-                        .font(type_::BODY)
-                        .color(sk.muted),
-                ),
+                .child(text("Routes").font(type_::BODY).color(sk.muted)),
         })
         .child(spacer().key("spacer-body"))
         // Actions.
@@ -294,6 +300,70 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                         .on_press(|s: &mut Panel| s.apply(Action::Quit)),
                 ),
         )
+}
+
+fn sessions_card(sk: &Skin, data: &Data) -> El {
+    let mut c = col().key("card-sessions").w_full().gap(space::S1);
+    for (i, x) in data.sessions.iter().take(4).enumerate() {
+        c = c.child(
+            row()
+                .key(format!("session-{i}"))
+                .w_full()
+                .h(28.0)
+                .center_y()
+                .child(
+                    text(if x.title.is_empty() {
+                        x.id.clone()
+                    } else {
+                        x.title.clone()
+                    })
+                    .font(type_::LABEL)
+                    .color(sk.txt),
+                )
+                .child(spacer())
+                .child(
+                    text(if x.model.is_empty() {
+                        x.status.clone()
+                    } else {
+                        x.model.clone()
+                    })
+                    .font(type_::LABEL)
+                    .color(sk.muted),
+                ),
+        );
+    }
+    if data.sessions.is_empty() {
+        c = c.child(text("No sessions").font(type_::BODY).color(sk.muted));
+    }
+    c
+}
+fn running_card(sk: &Skin, data: &Data) -> El {
+    let mut c = col().key("card-tasks").w_full().gap(space::S1);
+    for (i, x) in data.running.iter().take(4).enumerate() {
+        c = c.child(
+            row()
+                .key(format!("running-{i}"))
+                .w_full()
+                .h(28.0)
+                .center_y()
+                .child(el().size(7.0, 7.0).radius(4.0).fill(sk.running))
+                .child(
+                    text(if x.title.is_empty() {
+                        x.id.clone()
+                    } else {
+                        x.title.clone()
+                    })
+                    .font(type_::LABEL)
+                    .color(sk.txt),
+                )
+                .child(spacer())
+                .child(text(x.kind.clone()).font(type_::LABEL).color(sk.muted)),
+        );
+    }
+    if data.running.is_empty() {
+        c = c.child(text("Nothing running").font(type_::BODY).color(sk.muted));
+    }
+    c
 }
 
 fn token_card(sk: &Skin, input: u64, output: u64, calls: u64, cache: &str) -> El {

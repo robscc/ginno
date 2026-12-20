@@ -67,11 +67,28 @@ pub struct Tokens {
     pub cache_hit_ratio: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SessionRow {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RunningRow {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Data {
     pub status: RunStatus,
     pub session: String,
     pub tokens: Tokens,
+    pub sessions: Vec<SessionRow>,
+    pub running: Vec<RunningRow>,
 }
 
 impl Default for Data {
@@ -80,6 +97,8 @@ impl Default for Data {
             status: RunStatus::Idle,
             session: String::new(),
             tokens: Tokens::default(),
+            sessions: Vec::new(),
+            running: Vec::new(),
         }
     }
 }
@@ -141,6 +160,39 @@ fn field<'a>(obj: &'a Obj, key: &str) -> Option<&'a Value> {
     obj.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
+fn parse_session(v: &Value) -> Option<SessionRow> {
+    let o = v.as_object()?;
+    Some(SessionRow {
+        id: field(o, "id")?.as_str()?.to_owned(),
+        title: field(o, "title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        status: field(o, "status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        model: field(o, "model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    })
+}
+fn parse_running(v: &Value) -> Option<RunningRow> {
+    let o = v.as_object()?;
+    Some(RunningRow {
+        id: field(o, "id")?.as_str()?.to_owned(),
+        title: field(o, "title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        kind: field(o, "kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    })
+}
+
 fn parse_data(obj: &Obj) -> Result<Data, ParseError> {
     let status = match field(obj, "status").and_then(Value::as_str) {
         None => RunStatus::Idle,
@@ -158,10 +210,20 @@ fn parse_data(obj: &Obj) -> Result<Data, ParseError> {
         tokens.calls = u("calls");
         tokens.cache_hit_ratio = field(t, "cache_hit_ratio").and_then(Value::as_f64);
     }
+    let sessions = field(obj, "sessions")
+        .and_then(Value::as_array)
+        .map(|xs| xs.iter().filter_map(parse_session).collect())
+        .unwrap_or_default();
+    let running = field(obj, "running")
+        .and_then(Value::as_array)
+        .map(|xs| xs.iter().filter_map(parse_running).collect())
+        .unwrap_or_default();
     Ok(Data {
         status,
         session,
         tokens,
+        sessions,
+        running,
     })
 }
 
@@ -196,6 +258,8 @@ mod tests {
                     calls: 2,
                     cache_hit_ratio: Some(0.5)
                 },
+                sessions: Vec::new(),
+                running: Vec::new(),
             })
         );
         // `tokens` absent entirely → zeros and no ratio; `status` absent → idle.

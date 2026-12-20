@@ -590,6 +590,8 @@ mod tests {
                     calls: 27,
                     cache_hit_ratio: Some(0.62),
                 },
+                sessions: Vec::new(),
+                running: Vec::new(),
             }))
             .is_ok());
         assert!(!panel.visible(), "nothing was opened");
