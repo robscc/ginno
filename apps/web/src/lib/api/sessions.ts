@@ -398,9 +398,15 @@ export function getHistoryTool(id: string, key: string) {
 // 语义由后端定：running turn 走协作式停止；waiting subagent 级联 stop 全部运行中
 // 后代；idle 会话是 no-op，同样返回 202。侧栏子会话行不持有子会话的 socket
 // （socket 归 ChatStream 且只给已打开的会话开），所以停止子任务只能走 HTTP；
-// 成功后的状态刷新依赖既有 subagent.status WS 事件，这里不做乐观改写。
+// 成功后状态刷新依赖既有 subagent.status WS 事件，这里不做乐观改写。
+// ⚠️ 202 的 stopped 恒为 true（idle 也受理），实际做了什么看 mode：running/parked/
+// waiting = 已发出停止，idle = 无任务可停。调用方不得仅凭 stopped 显示成功。
+export interface StopSessionResult {
+  stopped: boolean;
+  mode?: "running" | "parked" | "waiting" | "idle";
+}
 export async function stopSession(id: string) {
-  return json<{ stopped: boolean }>(`${BASE}/sessions/${id}/stop`, {
+  return json<StopSessionResult>(`${BASE}/sessions/${id}/stop`, {
     method: "POST",
     headers: H,
     body: JSON.stringify({}),
@@ -437,7 +443,8 @@ export interface LinkedMember {
   rel: "assigned" | "watching" | "spawned" | "delegated" | "mounted";
   /** 本会话对该目标的订阅登记(可为空 = 只派活未订阅)。 */
   subscriptions: SessionSubscription[];
-  live_status: "working" | "waiting" | "idle" | "done" | "failed" | "stopped" | "unknown" | "missing";
+  // stale = 登记在跑但执行器已退出/重启后无法确认完成（registry.STALE），不是 missing。
+  live_status: "working" | "waiting" | "idle" | "done" | "failed" | "stopped" | "stale" | "unknown" | "missing";
   updated: number | null;
   terminal: boolean;
 }

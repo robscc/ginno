@@ -670,6 +670,11 @@ describe("stopSession", () => {
     expectWrite(mock, "POST", `${API}/sessions/s1/stop`, { body: {} });
   });
 
+  it("mode 透传：stopped 恒 true 时调用方靠 mode 区分 running/parked/waiting/idle", async () => {
+    const mock = stubFetch({ stopped: true, mode: "idle" });
+    await expect(stopSession("s1")).resolves.toEqual({ stopped: true, mode: "idle" });
+  });
+
   it("idle no-op → stopped:false 透传", async () => {
     const mock = stubFetch({ stopped: false });
     await expect(stopSession("s1")).resolves.toEqual({ stopped: false });
