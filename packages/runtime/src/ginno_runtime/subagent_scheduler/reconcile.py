@@ -9,6 +9,28 @@ _NS = sys.modules[__package__]  # package namespace: all former module globals
 _RESTART_STATUS = "restart_interrupted_status"
 
 
+def settle_orphan_meta(slug: str, meta: dict) -> bool:
+    """Quietly settle ONE live (running/waiting) subagent meta to ``stopped``.
+
+    Shared by the startup orphan backstop below and the worker registry's
+    restart scan (``worker_bus.liveness.reconcile_worker_registry``): meta
+    patch only — no summary, no result injection, no wake turn (no turn may
+    be opened at boot). Records the previous status in ``restart_interrupted_status``
+    so a verified lastwords recovery can revive it. Returns whether it settled."""
+    if not _NS._is_subagent(meta) or _NS._subagent_status(meta) not in _NS.LIVE_STATUSES:
+        return False
+    sa = dict(meta.get("subagent") or {})
+    sa[_RESTART_STATUS] = sa["status"]
+    sa["status"] = "stopped"
+    _NS._session_meta_patch(slug, meta["id"], {"subagent": sa})
+    _NS._touch_in_memory(meta["id"], {"subagent": sa})
+    _NS._log.info(
+        "subagent_orphan_settled session=%s was=%s",
+        meta["id"], _NS._subagent_status(meta),
+    )
+    return True
+
+
 def reconcile_orphan_subagents() -> int:
     """Reserve durable dispatches first. Legacy fallback (design §5.7): no background task of
     the previous process survives — no turn task, no queued wake, no settle
@@ -48,19 +70,9 @@ def reconcile_orphan_subagents() -> int:
         for m in metas:
             if m.get("id") in reserved:
                 continue
-            if not _NS._is_subagent(m) or _NS._subagent_status(m) not in _NS.LIVE_STATUSES:
-                continue
             try:
-                sa = dict(m.get("subagent") or {})
-                sa[_RESTART_STATUS] = sa["status"]
-                sa["status"] = "stopped"
-                _NS._session_meta_patch(slug, m["id"], {"subagent": sa})
-                _NS._touch_in_memory(m["id"], {"subagent": sa})
-                settled += 1
-                _NS._log.info(
-                    "subagent_orphan_settled session=%s was=%s",
-                    m["id"], _NS._subagent_status(m),
-                )
+                if settle_orphan_meta(slug, m):
+                    settled += 1
             except Exception:
                 _NS._log.exception(
                     "subagent_reconcile_patch_failed session=%s", m.get("id"),

@@ -10,6 +10,8 @@
 * digest 节流 + on_turn_settled_hook 快查表
 * reconcile_subscriptions 启动补发
 * steer_keep_channel 的 worker 保留
+* 注册表状态回收（2026-12-20）：working 必须有活执行器/新鲜心跳，否则
+  stale；定期检查强制终态、重启扫描、最后心跳字段、刷新/清理契约
 
 重管道（_wake_parent_turn / _inject_result / WS push）monkeypatch——
 协议层逻辑真实。
@@ -24,11 +26,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ginno_runtime import jsonx as json
+from ginno_runtime import lastwords as lw
 from ginno_runtime import paths, server_shared
 from ginno_runtime import subagent_scheduler as sched
 from ginno_runtime.session_meta import _find_meta, _session_meta_list, _session_meta_patch, _session_meta_upsert
 from ginno_runtime import worker_bus
 from ginno_runtime.worker_bus import deliver as wd
+from ginno_runtime.worker_bus import liveness as wl
 from ginno_runtime.worker_bus import watch as ww
 from ginno_runtime.worker_bus.tools import build_worker_tools
 
@@ -47,6 +51,9 @@ def _clean_state():
         server_shared._PENDING_RESUME,
         server_shared._TURN_STOP,
         server_shared._TURN_TASKS,
+        server_shared._WORKER_HB,
+        server_shared._EXEC_TURN_TASKS,
+        server_shared._WAKE_TURN_TASKS,
         sched._PENDING_INJECTIONS,
         sched._INJECTION_WAKING,
         ww._WATCHED,
@@ -868,3 +875,310 @@ async def test_failed_digest_respects_cancel_and_resubscribe(inject_calls, pushe
     assert all("Retry failure" in item["text"] for item in inject_calls[1:])
     progress = [event for event in pushed_events if event["event"] == "worker.progress"]
     assert [event["payload"]["error"] for event in progress] == ["First failure", "Retry failure", "Retry failure"]
+
+
+# --------------------- 注册表状态回收（2026-12-20）--------------------------- #
+# 修复「子进程退出后 worker registry 仍显示 working」：project_status 原先只看
+# _RUNNING_TURNS/_MANAGED_TURNS 的**成员资格**，不验证活性——登记泄漏（执行
+# 任务已退出、登记未摘）即永久 working；而 badge / 闸门 / /api/running 走的
+# running_turn_alive 早就会 heal。现在 working 必须有活执行器（或
+# WORKER_STALE_S 内的心跳），否则 stale；stale 只给「无心跳 / 重启后无法确认
+# 完成」的 worker，既有六态语义不变。
+
+
+class _Task:
+    """duck-typed task stub（同 test_zombie_turn_readpath）。"""
+
+    def __init__(self, done: bool) -> None:
+        self._done = done
+
+    def done(self) -> bool:
+        return self._done
+
+
+def _arm_leaked(sid: str, tid: str = "t-leak", *, age: float = 3600.0) -> None:
+    """登记在、执行任务没了、心跳早停——「执行器已退出」的进程内形状。"""
+    now = time.time()
+    server_shared._RUNNING_TURNS[sid] = tid
+    server_shared._RUNNING_TURNS_AT[sid] = now - age
+    server_shared._WORKER_HB[sid] = now - age
+
+
+def test_project_status_working_requires_live_executor():
+    """同一份泄漏登记：闸门/badge 判死（running_turn_alive False），注册表
+    也必须投影 stale 而非 working；活任务 / 前导窗口 / 新鲜心跳 → working。"""
+    _put_meta(SLUG, _worker_meta("W1", status="running"))
+    _arm_leaked("W1")
+    assert server_shared.running_turn_alive("W1", _heal=False) is False  # 系统其余读路径的判定
+    assert worker_bus.project_status("W1") == "stale"
+    # 活执行任务 → working（哪怕心跳戳很旧）
+    server_shared._EXEC_TURN_TASKS[("W1", "t-leak")] = _Task(done=False)
+    assert worker_bus.project_status("W1") == "working"
+    server_shared._EXEC_TURN_TASKS.pop(("W1", "t-leak"))
+    # 执行任务刚消失、心跳仍新鲜（< WORKER_STALE_S）→ 宽限期内仍 working
+    server_shared.worker_hb_touch("W1")
+    assert worker_bus.project_status("W1") == "working"
+    # 前导窗口（登记已写、引擎尚未 arm 心跳戳）→ working
+    server_shared._RUNNING_TURNS["W1"] = "t-pre"
+    server_shared._RUNNING_TURNS_AT.pop("W1", None)
+    server_shared._WORKER_HB.pop("W1", None)
+    assert worker_bus.project_status("W1") == "working"
+    # 停等恢复优先级不变
+    server_shared._PENDING_RESUME.add("W1")
+    assert worker_bus.project_status("W1") == "waiting"
+
+
+def test_stale_only_for_unconfirmed_workers():
+    """stale 只给「无心跳 / 重启后无法确认完成」：终态优先；无登记、无
+    持久化标记的 running meta 仍是旧语义（unknown / idle），不被误标。"""
+    _put_meta(SLUG, {**_worker_meta("W-done", status="done"),
+                     "worker_stale": {"reason": "restart", "at": 1}})
+    _put_meta(SLUG, _worker_meta("W-run", status="running"))
+    _put_meta(SLUG, {**_worker_meta("W-st", status="running"),
+                     "worker_stale": {"reason": "restart", "at": 2}})
+    _put_meta(SLUG, {"id": "S-st", "title": "sched", "type": "scheduled",
+                     "worker_stale": {"reason": "restart", "at": 3}, "created": 1, "updated": 2})
+    assert worker_bus.project_status("W-done") == "done"  # 终态压过 stale 标记
+    assert worker_bus.project_status("W-run") == "unknown"
+    server_shared._SESSIONS["W-run"] = {"session_id": "W-run"}
+    assert worker_bus.project_status("W-run") == "idle"
+    assert worker_bus.project_status("W-st") == "stale"
+    assert worker_bus.project_status("S-st") == "stale"
+    # 持久化 stale 标记的 worker 一旦真的在跑（活任务），投影回到 working
+    server_shared._RUNNING_TURNS["W-st"] = "t-live"
+    server_shared._EXEC_TURN_TASKS[("W-st", "t-live")] = _Task(done=False)
+    assert worker_bus.project_status("W-st") == "working"
+    # main 会话（非 task-typed）不参与 stale 标记语义：标记被忽略
+    _put_meta(SLUG, {**_main_meta("M-st"), "worker_stale": {"reason": "restart", "at": 4}})
+    assert worker_bus.project_status("M-st") == "unknown"
+
+
+def test_worker_rows_expose_last_hb_and_stale_filter():
+    _put_meta(SLUG, _worker_meta("W1", status="running"))
+    _arm_leaked("W1")
+    now = time.time()
+    _session_meta_patch(SLUG, "W1", {"last_hb": now - 3}, touch=False)
+    _put_meta(SLUG, _worker_meta("W2", status="done"))
+    rows = {r["session_id"]: r for r in worker_bus.list_worker_rows(SLUG)}
+    assert rows["W1"]["status"] == "stale"
+    assert rows["W1"]["last_hb"] == now - 3
+    assert rows["W2"]["status"] == "done" and rows["W2"]["last_hb"] is None
+    assert [r["session_id"] for r in worker_bus.list_worker_rows(SLUG, status_filter="stale")] == ["W1"]
+    # 派活到失联 worker：拒绝而不是塞进死 turn 的 steer 栈（必丢）
+    _put_meta(SLUG, _main_meta("SENDER"))
+    r = asyncio.run(worker_bus.assign_to_worker("SENDER", "W1", "继续", async_delivery=False))
+    assert r["receipt"] == "refused" and r["reason"] == "stale" and r["status"] == "stale"
+    assert "W1" not in server_shared._STEER_STASH
+
+
+async def test_sweep_keeps_live_workers_and_persists_hb_throttled():
+    """定期检查：活 worker 留 working、内存心跳刷新、last_hb 落盘节流。"""
+    _put_meta(SLUG, _worker_meta("W2", status="running"))
+    server_shared._RUNNING_TURNS["W2"] = "t-2"
+    server_shared._RUNNING_TURNS_AT["W2"] = time.time() - 5
+    server_shared._EXEC_TURN_TASKS[("W2", "t-2")] = _Task(done=False)
+    now = time.time()
+    r = await wl.sweep_workers(now=now)
+    assert r == {"checked": 1, "alive": 1, "stale": 0, "forced": 0}
+    assert _find_meta("W2")[0]["last_hb"] == now
+    assert server_shared._WORKER_HB["W2"] == now
+    assert worker_bus.project_status("W2") == "working"
+    # 节流：HB_PERSIST_MIN_S 内再扫不写盘（不 bump updated、不重写索引）
+    before = _find_meta("W2")[0]["updated"]
+    r = await wl.sweep_workers(now=now + 10)
+    assert r["alive"] == 1 and _find_meta("W2")[0]["last_hb"] == now
+    assert _find_meta("W2")[0]["updated"] == before  # touch=False：不改侧栏排序
+    r = await wl.sweep_workers(now=now + wl.HB_PERSIST_MIN_S + 1)
+    assert _find_meta("W2")[0]["last_hb"] == now + wl.HB_PERSIST_MIN_S + 1
+
+
+@pytest.fixture
+def gate_capture(monkeypatch):
+    """Recorder for the scheduler's outbound edges when the REAL gate runs."""
+    state: dict = {"wakes": [], "sent": []}
+
+    async def fake_wake(parent_id, text, extra_kwargs, steer_origin=""):
+        state["wakes"].append((parent_id, text))
+        return "ran"
+
+    async def fake_push(session_id, event, data, turn_id=None):
+        state["sent"].append((session_id, event))
+
+    monkeypatch.setattr(sched, "_push_session_event", fake_push)
+    monkeypatch.setattr(sched, "_wake_parent_turn", fake_wake)
+    return state
+
+
+async def test_sweep_forces_terminal_when_executor_gone(monkeypatch, gate_capture):
+    """进程不存活场景：登记泄漏 + 执行任务没了 + 心跳超时 → 定期检查把
+    subagent 强制终态。checkpoint 有终稿 → 走完成闸门 done 并回传父级；
+    登记 / 心跳一并回收，投影不再是 working。"""
+    _put_meta(SLUG, _worker_meta("W1", status="running", parent="P1"))
+    _put_meta(SLUG, _main_meta("P1"))
+    _arm_leaked("W1", "t-1")
+    server_shared._MANAGED_TURNS["W1"] = "t-1"
+    gate_calls = []
+
+    async def fake_report(slug, sid):
+        return "结论：三条失败均为同一根因"
+
+    real_gate = sched.on_turn_settled
+
+    async def spy_gate(sid, stop_evt=None, turn_id="", **kw):
+        gate_calls.append((sid, stop_evt, turn_id, kw))
+        return await real_gate(sid, stop_evt, turn_id, **kw)
+
+    monkeypatch.setattr(sched, "_final_report_text", fake_report)
+    monkeypatch.setattr(sched, "on_turn_settled", spy_gate)
+    await asyncio.sleep(0)  # 让 _ticks 之外的残留 bg 任务先落地
+    r = await wl.sweep_workers()
+    assert r == {"checked": 1, "alive": 0, "stale": 1, "forced": 1}
+    assert gate_calls == [("W1", None, "t-1", {"turn_failed": False})]  # 有终稿 → 正常 done 路径
+    assert "W1" not in server_shared._RUNNING_TURNS
+    assert "W1" not in server_shared._RUNNING_TURNS_AT
+    assert "W1" not in server_shared._MANAGED_TURNS
+    assert "W1" not in server_shared._WORKER_HB
+    assert _find_meta("W1")[0]["subagent"]["status"] == "done"
+    assert _find_meta("W1")[0]["subagent"]["result_summary"].startswith("结论")
+    # 合并注入队列有 async 跳（queue → flush → wake）：多泵几拍才到 wake
+    for _ in range(8):
+        await asyncio.sleep(0)
+    assert gate_capture["wakes"] and gate_capture["wakes"][0][0] == "P1"
+    assert "结论：三条失败均为同一根因" in gate_capture["wakes"][0][1]
+    assert worker_bus.project_status("W1") == "done"
+    # 幂等：再扫一遍无登记可查
+    r = await wl.sweep_workers()
+    assert r["checked"] == 0
+
+
+async def test_sweep_failed_when_executor_died_mid_turn(monkeypatch, gate_capture):
+    """执行器中途消亡（checkpoint 无终稿）→ 强制 failed，last_error 点名
+    「执行器已退出」，不再让一个永远不会收口的 turn 占着 running。"""
+    _put_meta(SLUG, _worker_meta("W3", status="running", parent="P3"))
+    _put_meta(SLUG, _main_meta("P3"))
+    _arm_leaked("W3", "t-3")
+
+    async def no_report(slug, sid):
+        return ""
+
+    monkeypatch.setattr(sched, "_final_report_text", no_report)
+    r = await wl.sweep_workers()
+    assert r["forced"] == 1
+    meta = _find_meta("W3")[0]
+    assert meta["subagent"]["status"] == "failed"
+    assert meta["last_error"]["turn_id"] == "t-3"
+    assert "executor" in meta["last_error"]["message"]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert worker_bus.project_status("W3") == "failed"
+
+
+async def test_sweep_skips_parked_and_delegation_with_live_pid(monkeypatch):
+    """停等恢复（waiting）不是失联；委托 CLI 子进程仍活着 → 不动；pid 已死
+    且 stop_reason 仍 running → 子进程退出强制终态（error）。"""
+    _put_meta(SLUG, _worker_meta("W4", status="running"))
+    _arm_leaked("W4", "t-4")
+    server_shared._PENDING_RESUME.add("W4")
+    _put_meta(SLUG, {"id": "D-live", "title": "d", "type": "delegation", "backend": "claude",
+                     "stop_reason": "running", "pid": 1, "created": 1, "updated": 2})
+    _put_meta(SLUG, {"id": "D-dead", "title": "d", "type": "delegation", "backend": "claude",
+                     "stop_reason": "running", "pid": 999999, "created": 1, "updated": 2})
+
+    def fake_kill(pid, sig):
+        if pid == 1:
+            return None  # 活着（pid 1 永远存在，但用 fake 避免依赖真进程）
+        raise ProcessLookupError
+
+    monkeypatch.setattr(wl.os, "kill", fake_kill)
+    r = await wl.sweep_workers()
+    assert r["checked"] == 1 and r["alive"] == 1  # parked → alive 计数、不强制
+    assert _find_meta("W4")[0]["subagent"]["status"] == "running"
+    assert _find_meta("D-live")[0]["stop_reason"] == "running"
+    dead = _find_meta("D-dead")[0]
+    assert dead["stop_reason"] == "error"  # 子进程退出强制终态（error 即 failed）
+    assert "worker_stale" not in dead  # 已终态，不留标记
+    assert worker_bus.project_status("D-dead") == "failed"
+    assert r["forced"] == 1
+
+
+async def test_restart_scan_marks_unfinished_workers_stale():
+    """runtime 重启扫描：内存表为空，只有 meta 可凭。未 reserved 的 running
+    subagent 兜底翻 stopped（既有对账语义）；留待 lastwords 恢复的不碰；
+    delegation 仍 running → error；scheduled/team-member 带 last_hb → 持久化
+    stale 标记（project_status 投影 stale）；终态行上的旧标记清掉。"""
+    now = time.time()
+    _put_meta(SLUG, _worker_meta("W-live", status="running"))
+    _put_meta(SLUG, _worker_meta("W-res", status="running"))
+    (lw.lastwords_dir() / "subagent-tasks").mkdir(parents=True, exist_ok=True)
+    (lw.lastwords_dir() / "subagent-tasks" / "W-res.json").write_text("{}", encoding="utf-8")
+    _put_meta(SLUG, {"id": "D1", "title": "d", "type": "delegation", "backend": "claude",
+                     "stop_reason": "running", "pid": 999999, "created": 1, "updated": 2})
+    _put_meta(SLUG, {"id": "S1", "title": "s", "type": "scheduled",
+                     "last_hb": now - 5, "created": 1, "updated": 2})
+    _put_meta(SLUG, {"id": "T1", "title": "t", "type": "team-member", "created": 1, "updated": 2})
+    _put_meta(SLUG, {**_worker_meta("W-done", status="done"),
+                     "worker_stale": {"reason": "executor_gone", "at": 1}})
+    r = wl.reconcile_worker_registry(now=now)
+    assert r == {"scanned": 6, "stale": 1, "forced": 2, "cleared": 1}
+    assert worker_bus.project_status("S1") == "stale"
+    assert _find_meta("S1")[0]["worker_stale"] == {
+        "reason": "restart", "at": now, "last_hb": now - 5,
+    }
+    assert worker_bus.project_status("T1") == "unknown"  # 无 last_hb 的不算未完成
+    assert _find_meta("W-res")[0]["subagent"]["status"] == "running"
+    live = _find_meta("W-live")[0]
+    assert live["subagent"]["status"] == "stopped"
+    assert live["subagent"]["restart_interrupted_status"] == "running"
+    assert _find_meta("D1")[0]["stop_reason"] == "error"
+    assert "worker_stale" not in _find_meta("W-done")[0]
+    assert worker_bus.project_status("W-done") == "done"
+
+
+async def test_clear_stale_workers_contract(monkeypatch, gate_capture):
+    """清理接口的最小后端契约：指定 worker → 强制终态（subagent 走闸门、
+    delegation → error、无终态类型只清标记）；不指定 → 清全部 stale；
+    活着的 worker 拒绝清理并列进 failed。"""
+    now = time.time()
+    _put_meta(SLUG, {**_worker_meta("W1", status="running", parent="P1"),
+                     "worker_stale": {"reason": "restart", "at": now - 100}})
+    _put_meta(SLUG, _main_meta("P1"))
+    _put_meta(SLUG, {"id": "S1", "title": "s", "type": "scheduled", "last_hb": now - 100,
+                     "worker_stale": {"reason": "restart", "at": now}, "created": 1, "updated": 2})
+    _put_meta(SLUG, {"id": "D1", "title": "d", "type": "delegation", "backend": "claude",
+                     "stop_reason": "running", "pid": 999999,
+                     "worker_stale": {"reason": "executor_gone", "at": now}, "created": 1, "updated": 2})
+    _put_meta(SLUG, _worker_meta("W-ok", status="done"))
+    _put_meta(SLUG, _worker_meta("W-live", status="running"))
+    server_shared._RUNNING_TURNS["W-live"] = "t-live"
+    server_shared._EXEC_TURN_TASKS[("W-live", "t-live")] = _Task(done=False)
+
+    async def no_report(slug, sid):
+        return ""
+
+    monkeypatch.setattr(sched, "_final_report_text", no_report)
+    r = await wl.clear_stale_workers("W1", now=now)
+    assert r == {"ok": True, "cleared": ["W1"], "failed": []}
+    assert _find_meta("W1")[0]["subagent"]["status"] == "failed"
+    for _ in range(5):
+        await asyncio.sleep(0)
+    # 不指定 → 清全部当前 stale（S1 清标记回 unknown；D1 → error）
+    r = await wl.clear_stale_workers(now=now)
+    assert sorted(r["cleared"]) == ["D1", "S1"] and not r["failed"]
+    assert _find_meta("D1")[0]["stop_reason"] == "error"
+    assert "worker_stale" not in _find_meta("S1")[0]
+    assert worker_bus.project_status("S1") == "unknown"
+    # 活着的 / 不存在的 / 已终态的：拒绝
+    r = await wl.clear_stale_workers("W-live", now=now)
+    assert r["cleared"] == [] and r["failed"][0]["session_id"] == "W-live"
+    r = await wl.clear_stale_workers("nope", now=now)
+    assert r["failed"][0]["error"] == "missing"
+    r = await wl.clear_stale_workers("W-ok", now=now)
+    assert r["failed"][0]["error"] == "not stale"
+
+
+def test_worker_status_tool_reports_stale_with_last_hb():
+    _put_meta(SLUG, _worker_meta("W1", status="running"))
+    _arm_leaked("W1")
+    tool = next(t for t in build_worker_tools("caller", SLUG) if t.name == "worker_status")
+    row = json.loads(asyncio.run(tool.ainvoke({"target": "W1"})))
+    assert row["status"] == "stale" and isinstance(row["last_hb"], (int, float))

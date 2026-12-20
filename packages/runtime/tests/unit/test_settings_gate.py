@@ -52,6 +52,7 @@ CORRUPT_SKIP_SNAPSHOT = {
     "tasks_registry_start",    # 后台任务恢复设施（detached 认领 + reaper）
     "delegated_chat_start",    # 启动外部 shim 并恢复待处理的代聊投递
     "lastwords_recover",       # auto headless 续跑恢复
+    "worker_watch",            # 花名册定期检查会强制终态并回传父级（可开 wake turn）
 }
 
 

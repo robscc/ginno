@@ -28,7 +28,7 @@ from ..subagent_scheduler import _wake_parent_turn
 # 后台吸收任务持有集（防 GC；完成自动移出，2026-11-06 异步派活）。
 _ASSIGN_BG_TASKS: set[asyncio.Task] = set()
 from ..subagent_scheduler.brief import _xml_attr, _xml_text
-from .registry import TERMINAL_PROJECTED, project_status, resolve_target
+from .registry import STALE, TERMINAL_PROJECTED, project_status, resolve_target
 
 
 def _sender_title(sender_id: str) -> str:
@@ -104,6 +104,14 @@ async def assign_to_worker(
     if st in TERMINAL_PROJECTED:
         return {"ok": False, "receipt": "refused", "reason": "terminal",
                 "status": st}
+    if st == STALE:
+        # 执行器已退出（登记泄漏 / 重启后未确认）：投进去只会落进死 turn 的
+        # steer 栈必丢。拒绝并点名 stale——先 refresh/clear 回到 idle 再派
+        # （2026-12-20 注册表状态回收）。
+        return {"ok": False, "receipt": "refused", "reason": "stale", "status": st,
+                "detail": t("The worker's executor has exited and its state is unconfirmed; "
+                            "refresh or clear it before assigning again.",
+                            "该 worker 的执行器已退出、状态未确认；请先刷新/清理再派活。")}
 
     sender_title = _sender_title(sender_id)
     text = build_assign_text(sender_id, sender_title, goal, constraints, acceptance)

@@ -78,6 +78,7 @@ class LifespanHandles:
     devswap_watch_task: asyncio.Task | None = None
     shell_watch_task: asyncio.Task | None = None
     lastwords_recover_task: asyncio.Task | None = None
+    worker_watch_task: asyncio.Task | None = None
 
 
 @dataclass(frozen=True)
@@ -231,6 +232,26 @@ async def _lastwords_recover_task() -> None:
         await recover_lastwords()
     except Exception:  # noqa: BLE001
         _log.exception("lastwords recovery failed (continuing)")
+
+
+async def _watch_workers(poll_s: float | None = None) -> None:
+    """Worker 花名册定期检查（2026-12-20 注册表状态回收）。
+
+    每 ``poll_s``（缺省 ``worker_bus.liveness.WORKER_SWEEP_S``）跑一遍
+    ``sweep_workers``：活 worker 刷新心跳；登记在但执行器已退出的（turn
+    任务没了 / 委托 CLI 子进程死了）回收登记并强制终态。没有它，一份泄漏
+    登记会让花名册永久「working」——而 badge / 闸门 / ``/api/running`` 早
+    就经 ``running_turn_alive`` 判死。单次失败只记日志，循环不退。
+    """
+    from .worker_bus import liveness as _wl
+
+    interval = poll_s if poll_s is not None else _wl.WORKER_SWEEP_S
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await _wl.sweep_workers()
+        except Exception:  # noqa: BLE001 — 看守循环绝不因单次失败退出
+            _log.exception("worker_sweep_failed (continuing)")
 
 
 # --------------------------------------------------------------------------- #
@@ -578,6 +599,17 @@ def _task_subagent_reconcile(handles: LifespanHandles) -> None:
     reconcile_orphan_subagents()
 
 
+def _task_worker_registry_reconcile(handles: LifespanHandles) -> None:
+    # 原块 27b（2026-12-20 注册表状态回收）。Worker 花名册重启扫描：排在
+    # subagent / delegation 对账之后——它们的残留兜底翻终态；无终态语义的
+    # scheduled / team-member 凭持久化心跳（last_hb > last_finished）判定
+    # 「退出时仍在跑」→ 持久化 stale 标记；终态行上的旧标记清掉。只写
+    # meta，不开 turn。Best-effort；never blocks startup.
+    from .worker_bus import reconcile_worker_registry
+
+    reconcile_worker_registry()
+
+
 def _task_run_reconciliation(handles: LifespanHandles) -> None:
     # 原块 28。Reconcile workflow runs left "running" by a previous
     # crash/quit: at this point no background task can be alive, so every
@@ -661,8 +693,16 @@ def _task_lastwords_recover(handles: LifespanHandles) -> None:
     handles.lastwords_recover_task = asyncio.create_task(_lastwords_recover_task())
 
 
+def _task_worker_watch(handles: LifespanHandles) -> None:
+    # 原块 37（2026-12-20 注册表状态回收，无 try → abort）。Worker 花名册
+    # 定期检查看守（见 _watch_workers）：任务体只是 create_task；首巡在
+    # 一个 poll 间隔之后，不与启动段争 IO。
+    handles.worker_watch_task = asyncio.create_task(_watch_workers())
+
+
 #: 启动任务表。**表序即执行序**，与 server.py 原 lifespan 平铺块 1-36
-#: 一一对应（见各任务体「原块 N」注释）；任何插入/删除/重排都必须同步
+#: 一一对应（见各任务体「原块 N」注释；2026-12-20 追加的 27b/37 两块
+#: 注册表状态回收任务按同样纪律登记）；任何插入/删除/重排都必须同步
 #: tests/unit/test_startup_tasks.py 的快照断言。
 #:
 #: 损坏降级跳过名单（``skip_when_settings_corrupt=True``，settings-integrity
@@ -677,11 +717,15 @@ def _task_lastwords_recover(handles: LifespanHandles) -> None:
 #: * ``scheduler_start`` — 定时执行 + 孤儿 running 行**自动续跑**（最重的
 #:   执行面）；
 #: * ``tasks_registry_start`` — 后台任务恢复设施（detached 认领 + reaper）；
-#: * ``lastwords_recover`` — auto 模式 headless 续跑恢复。
+#: * ``lastwords_recover`` — auto 模式 headless 续跑恢复；
+#: * ``worker_watch`` — 花名册定期检查会强制终态并经完成闸门回传父级
+#:   （可能开 wake turn），属执行面，降级时不巡。
 #:
-#: **不跳过**的对账收尾类（delegation/subagent/run_reconciliation）：它们把
-#: 幽灵 running 态翻成 error——是防卡死，不是执行工作；跳过反而留下一堆
-#: 永远 running 的幽灵行。devswap/shell watch 是 watchdog（本职是活着），
+#: **不跳过**的对账收尾类（delegation/subagent/run_reconciliation/
+#: worker_registry_reconcile）：它们把幽灵 running 态翻成终态/stale——是防
+#: 卡死，不是执行工作；跳过反而留下一堆永远 running 的幽灵行。
+#: worker_registry_reconcile 只写 meta（不开 turn），与同类一致。
+#: devswap/shell watch 是 watchdog（本职是活着），
 #: browser_connector_setup 半安装态误杀排障成本高（与不加闸白名单同理）。
 #: 健康文件零影响：判定只在 startup 做一次；运行期损坏由 settings_gate
 #: 的 ASGI 闸门动态兜底；修复后需重启补启（health/repair 提示）。
@@ -705,8 +749,8 @@ def _task_lastwords_recover(handles: LifespanHandles) -> None:
 #:   的排障成本高；best-effort 语义下慢一点也不阻塞后续。
 #: * mcp_background_connect — 慢 MCP server 连接有 per-server timeout
 #:   自身语义，且任务体只是 create_task（瞬时），闸既无意义又易误读。
-#: * devswap_watch / shell_watch — watchdog 型长驻任务（watcher 的本职
-#:   就是活着），任务体同样只是 create_task；闸只会误杀。
+#: * devswap_watch / shell_watch / worker_watch — watchdog 型长驻任务
+#:   （watcher 的本职就是活着），任务体同样只是 create_task；闸只会误杀。
 #: * lastwords_recover 同为 create_task 型但无外部依赖，给了 60s 预算闸。
 #: * shutdown 全表 — uvicorn timeout_graceful_shutdown=3s 才是真正的
 #:   关闭预算；执行器层加闸要么永不触发（>3s）要么抢跑 uvicorn 的
@@ -919,6 +963,14 @@ STARTUP_TASKS: tuple[PhaseTask, ...] = (
         timeout_s=60.0,
     ),
     PhaseTask(
+        name="worker_registry_reconcile",
+        phase=PHASE_STARTUP,
+        fail_policy=FAIL_CONTINUE,
+        depends_on=("subagent_reconcile",),
+        run=_task_worker_registry_reconcile,
+        timeout_s=60.0,
+    ),
+    PhaseTask(
         name="run_reconciliation",
         phase=PHASE_STARTUP,
         fail_policy=FAIL_CONTINUE,
@@ -976,6 +1028,13 @@ STARTUP_TASKS: tuple[PhaseTask, ...] = (
         run=_task_shell_watch,
     ),
     PhaseTask(
+        name="worker_watch",
+        phase=PHASE_STARTUP,
+        fail_policy=FAIL_ABORT,
+        run=_task_worker_watch,
+        skip_when_settings_corrupt=True,
+    ),
+    PhaseTask(
         name="lastwords_recover",
         phase=PHASE_STARTUP,
         fail_policy=FAIL_ABORT,
@@ -1020,6 +1079,8 @@ def _task_cancel_background_tasks(handles: LifespanHandles) -> None:
         handles.devswap_watch_task.cancel()
     if handles.shell_watch_task is not None:
         handles.shell_watch_task.cancel()
+    if handles.worker_watch_task is not None:
+        handles.worker_watch_task.cancel()
     if handles.lastwords_recover_task is not None:
         handles.lastwords_recover_task.cancel()
 

@@ -123,6 +123,9 @@ def _clean_running_turns():
     server_shared._RUNNING_TURNS.clear()
     server_shared._RUNNING_TURNS_AT.clear()
     server_shared._TURN_STOP.clear()
+    # worker 心跳表（2026-12-20 注册表状态回收）同清：它 fallback 到
+    # _RUNNING_TURNS_AT 计龄，残留同名条目会把下一个测试的 stale 判定带偏。
+    server_shared._WORKER_HB.clear()
     yield
 
 
