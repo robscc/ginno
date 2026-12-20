@@ -86,13 +86,17 @@ def _fresh_item(item: dict[str, Any], idx: int) -> dict[str, Any]:
     deps = item.get("depends_on") or []
     if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
         raise ValueError(f"items[{idx}].depends_on must be a list of item ids")
+    backend = _text(item.get("backend")) or BACKEND_GINNO
+    agent_type = _text(item.get("agent_type"))
+    if backend == BACKEND_GINNO and not agent_type:
+        raise ValueError(f"items[{idx}].agent_type required for Ginno subagents")
     return {
         "item_id": _text(item.get("item_id")) or f"it_{idx + 1}",
         "goal": goal,
         "constraints": _text(item.get("constraints")),
         "acceptance": _text(item.get("acceptance")),
-        "agent_type": _text(item.get("agent_type")),
-        "backend": _text(item.get("backend")) or BACKEND_GINNO,
+        "agent_type": agent_type,
+        "backend": backend,
         # delegation 专用（delegate_agent 同款语义）：read-only 只分析不改
         # 文件；edit 允许改工作区文件。ginno 子代理忽略此字段。
         "mode": "edit" if _text(item.get("mode")) == "edit" else "read-only",

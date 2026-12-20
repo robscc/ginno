@@ -48,8 +48,8 @@ def build_plan_tools(
         Args:
             title: Short plan title.
             items: List of {goal (required, self-contained), constraints,
-                acceptance, agent_type (subagent type e.g. implementer/
-                researcher; omit = default), backend ("ginno" = default
+                acceptance, agent_type (required Ginno subagent type e.g. implementer/
+                researcher), backend ("ginno" = default
                 subagent; or a delegation backend name — "claude-code",
                 "codex", "pi" — choose per item whichever fits the task:
                 heavyweight coding/CLI work suits a delegation backend,

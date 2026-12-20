@@ -267,17 +267,14 @@ async def test_agent_type_unknown_lists_available(isolated_home, parent_session,
     assert server_shared.subagent_children(parent_session) == []
 
 
-async def test_no_agent_type_matches_p2_behavior(isolated_home, parent_session, radio):
+async def test_spawn_rejects_missing_agent_type(isolated_home, parent_session, radio):
     res = await sched.create_subagent(parent_session, "普通委派")
-    assert res["ok"]
+    assert not res["ok"]
+    assert "agent_type is required" in res["error"]
     await asyncio.sleep(0)
-    child = res["session_id"]
-    meta, _ = _find_meta(child)
-    assert meta["subagent"]["agent_type"] == ""
-    assert meta["subagent"]["mode"] == "standard"
-    brief = radio["turns"][0][1]
-    assert brief.startswith("<ginno_subagent_brief>")
-    assert server_shared._SESSIONS[child]["restrict_tools"] == []
+    assert "session_id" not in res
+    assert radio["turns"] == []
+    assert server_shared.subagent_children(parent_session) == []
 
 
 async def test_agent_type_model_override(isolated_home, parent_session, radio):
@@ -304,12 +301,12 @@ async def test_spawn_tool_fork_child_refuses_refork(isolated_home, monkeypatch, 
     from ginno_runtime.tools.subagent import build_subagent_tools
 
     tools = {t.name: t for t in build_subagent_tools("FK", SLUG, subagent_depth=0)}
-    out = await tools["spawn_subagent"].ainvoke({"goal": "再分一支", "fork": True})
+    out = await tools["spawn_subagent"].ainvoke({"goal": "再分一支", "agent_type": "implementer", "fork": True})
     assert out.startswith("[error]") and "fork" in out
     assert server_shared.subagent_children("FK") == []
     # The standard spawn schedules a turn. The radio fixture records it at
     # the runner boundary so the unit test cannot start a real wake at teardown.
-    ok = await tools["spawn_subagent"].ainvoke({"goal": "标准委派"})
+    ok = await tools["spawn_subagent"].ainvoke({"goal": "标准委派", "agent_type": "implementer"})
     assert ok.startswith("subagent started")
     await asyncio.wait_for(radio["started"].wait(), timeout=2)
     children = server_shared.subagent_children("FK")
@@ -337,7 +334,7 @@ async def test_fork_copies_history_with_fresh_ids_and_brief_on_top(
     _seed_checkpoint(SLUG, parent_session, parent_msgs)
 
     res = await sched.create_subagent(
-        parent_session, "并行分支任务", fork=True
+        parent_session, "并行分支任务", agent_type="implementer", fork=True
     )
     assert res["ok"]
     await asyncio.sleep(0)
@@ -369,25 +366,25 @@ async def test_fork_copies_history_with_fresh_ids_and_brief_on_top(
 
 
 async def test_fork_child_cannot_fork(isolated_home, parent_session, radio):
-    res = await sched.create_subagent(parent_session, "第一代 fork", fork=True)
+    res = await sched.create_subagent(parent_session, "第一代 fork", agent_type="implementer", fork=True)
     assert res["ok"]
     child = res["session_id"]
-    res2 = await sched.create_subagent(child, "第二代 fork", fork=True)
+    res2 = await sched.create_subagent(child, "第二代 fork", agent_type="implementer", fork=True)
     assert not res2["ok"]
     assert "cannot fork again" in res2["error"]
     assert server_shared.subagent_children(child) == []
 
 
 async def test_fork_does_not_change_depth_rules(isolated_home, parent_session, radio):
-    res = await sched.create_subagent(parent_session, "fork 一层", fork=True)
+    res = await sched.create_subagent(parent_session, "fork 一层", agent_type="implementer", fork=True)
     assert res["ok"] and res["depth"] == 0
     child = res["session_id"]
     # depth rules are orthogonal: a fork child at depth 0 spawns at depth 1
-    res2 = await sched.create_subagent(child, "标准子代", fork=False)
+    res2 = await sched.create_subagent(child, "标准子代", agent_type="implementer", fork=False)
     assert res2["ok"] and res2["depth"] == 1
     # and the structural depth cap still applies from a depth-2 session
     _put_meta(_sub_meta("D2K", parent="D2", depth=2))
-    res3 = await sched.create_subagent("D2K", "越界 fork", fork=True)
+    res3 = await sched.create_subagent("D2K", "越界 fork", agent_type="implementer", fork=True)
     assert not res3["ok"] and "Maximum nesting depth" in res3["error"]
 
 
@@ -398,7 +395,7 @@ async def test_fork_seed_failure_degrades_to_standard(
         raise RuntimeError("disk gone")
 
     monkeypatch.setattr(sched, "_seed_fork_history", boom)
-    res = await sched.create_subagent(parent_session, "fork 兜底", fork=True)
+    res = await sched.create_subagent(parent_session, "fork 兜底", agent_type="implementer", fork=True)
     assert res["ok"]
     await asyncio.sleep(0)
     meta, _ = _find_meta(res["session_id"])
@@ -440,7 +437,7 @@ def test_max_concurrent_env_overrides_everything(isolated_home, monkeypatch):
 async def test_spawn_cap_uses_live_setting(isolated_home, parent_session, radio, monkeypatch):
     monkeypatch.setenv("GINNO_SUBAGENT_MAX", "1")
     _put_meta(_sub_meta("busy1", parent="other", status="running"))
-    res = await sched.create_subagent(parent_session, "第 2 个")
+    res = await sched.create_subagent(parent_session, "第 2 个", agent_type="implementer")
     assert not res["ok"] and res.get("limit")
     assert "Concurrent subagent cap reached (1)" in res["error"]
 
@@ -448,11 +445,11 @@ async def test_spawn_cap_uses_live_setting(isolated_home, parent_session, radio,
 async def test_plan_validation_uses_live_setting(isolated_home, monkeypatch):
     monkeypatch.setenv("GINNO_SUBAGENT_MAX", "2")
     subtasks, err = plan_mod.validate_subtasks(
-        [{"goal": f"g{i}", "reason": "r"} for i in range(3)]
+        [{"agent_type": "implementer", "goal": f"g{i}", "reason": "r"} for i in range(3)]
     )
     assert subtasks is None and "cap (2)" in err
     subtasks, err = plan_mod.validate_subtasks(
-        [{"goal": f"g{i}", "reason": "r"} for i in range(2)]
+        [{"agent_type": "implementer", "goal": f"g{i}", "reason": "r"} for i in range(2)]
     )
     assert subtasks is not None and err == ""
 
@@ -464,14 +461,14 @@ async def test_concurrency_warning_at_80pct_once(isolated_home, parent_session, 
     monkeypatch.setenv("GINNO_SUBAGENT_MAX", "10")  # floor = ceil(8) = 8
     for i in range(7):
         _put_meta(_sub_meta(f"wr{i}", parent="other", status="running"))
-    res = await sched.create_subagent(parent_session, "第 8 个")
+    res = await sched.create_subagent(parent_session, "第 8 个", agent_type="implementer")
     assert res["ok"]
     notices = _notices(radio)
     assert len(notices) == 1
     assert "8 subagents" in notices[0] and "10" in notices[0]
     # a second spawn past the floor does NOT re-warn (once per session)
     _put_meta(_sub_meta("wr7", parent="other", status="running"))
-    res2 = await sched.create_subagent(parent_session, "第 9 个")
+    res2 = await sched.create_subagent(parent_session, "第 9 个", agent_type="implementer")
     assert res2["ok"]
     assert len(_notices(radio)) == 1
     # a DIFFERENT owner session gets its own (single) warning at the same
@@ -558,7 +555,7 @@ async def test_cancel_broadcasts_cancelled(isolated_home, monkeypatch, radio):
     monkeypatch.setattr(
         "ginno_runtime.models.build_model",
         lambda *a, **k: _text_model(
-            json.dumps([{"goal": "g1", "reason": "r1"}, {"goal": "g2", "reason": "r2"}])
+            json.dumps([{"agent_type": "implementer", "goal": "g1", "reason": "r1"}, {"agent_type": "implementer", "goal": "g2", "reason": "r2"}])
         ),
     )
     session = _main_session("CC1")
@@ -605,7 +602,7 @@ async def test_fork_heals_dangling_tool_call_tail(
     ]
     _seed_checkpoint(SLUG, parent_session, parent_msgs)
 
-    res = await sched.create_subagent(parent_session, "fork 任务", fork=True)
+    res = await sched.create_subagent(parent_session, "fork 任务", agent_type="implementer", fork=True)
     assert res["ok"]
     await asyncio.sleep(0)
     msgs = await _child_messages(res["session_id"])
@@ -646,7 +643,7 @@ async def test_fork_heals_dangling_tool_call_tail(
     )
     server_shared._SESSIONS["parent-clean"] = _main_session("parent-clean")
     _put_meta(_main_meta("parent-clean"))
-    res2 = await sched.create_subagent("parent-clean", "干净尾巴", fork=True)
+    res2 = await sched.create_subagent("parent-clean", "干净尾巴", agent_type="implementer", fork=True)
     assert res2["ok"]
     await asyncio.sleep(0)
     msgs2 = await _child_messages(res2["session_id"])

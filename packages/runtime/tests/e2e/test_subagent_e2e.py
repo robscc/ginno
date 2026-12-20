@@ -41,7 +41,7 @@ def test_spawn_to_result_injection_full_loop(client, create_session, monkeypatch
 
     with client.websocket_connect(f"/api/ws/sessions/{parent}") as ws:
         res = client.portal.call(
-            sched.create_subagent, parent, "独立小任务", "只读", "有结论"
+            sched.create_subagent, parent, "独立小任务", "只读", "有结论", "agent", "implementer"
         )
         assert res["ok"] and res["depth"] == 0
         child = res["session_id"]
@@ -111,7 +111,7 @@ def test_retry_of_abandoned_failed_subagent_stays_failed(
     parent = create_session(model, agent_id="dev")
 
     with client.websocket_connect(f"/api/ws/sessions/{parent}") as ws:
-        res = client.portal.call(sched.create_subagent, parent, "会失败的任务")
+        res = client.portal.call(sched.create_subagent, parent, "会失败的任务", agent_type="implementer")
         assert res["ok"]
         child = res["session_id"]
         # The first (headless) child turn fails permanently: the parent's socket
@@ -176,7 +176,7 @@ def test_parent_socket_receives_no_child_turn_frames(client, create_session, mon
     parent = create_session(model, agent_id="dev")
 
     with client.websocket_connect(f"/api/ws/sessions/{parent}") as ws:
-        res = client.portal.call(sched.create_subagent, parent, "独立小任务")
+        res = client.portal.call(sched.create_subagent, parent, "独立小任务", agent_type="implementer")
         assert res["ok"]
 
         events = []
@@ -308,7 +308,7 @@ def test_concurrent_child_stream_never_lands_on_parent_socket(
         )
         # A real child turn streams concurrently with the parent's.
         routing["child"] = True  # 此后新建的会话（只有子会话）拿到子模型
-        res = await sched.create_subagent(parent, "并发子任务")
+        res = await sched.create_subagent(parent, "并发子任务", agent_type="implementer")
         assert res["ok"]
         res_child.update(res)
         await parent_task

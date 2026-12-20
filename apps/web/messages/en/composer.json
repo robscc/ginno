@@ -176,6 +176,7 @@
       "confirmed": "Confirmed",
       "cancelled": "Cancelled",
       "task": "Task: {task}",
+      "agentType": "Agent type {index}",
       "subtask": "Subtask {index}",
       "goalPlaceholder": "Subtask goal (self-contained, complete description)",
       "constraintsPlaceholder": "Constraints (hard boundaries, optional)",

@@ -31,8 +31,8 @@ _SCRIPTS = [
     {
         "content": "",
         "tool_calls": [
-            {"name": "spawn_subagent", "args": {"goal": "Say alpha and stop.", "acceptance": "alpha reported"}},
-            {"name": "spawn_subagent", "args": {"goal": "Say beta and stop.", "acceptance": "beta reported"}},
+            {"name": "spawn_subagent", "args": {"goal": "Say alpha and stop.", "agent_type": "implementer", "acceptance": "alpha reported"}},
+            {"name": "spawn_subagent", "args": {"goal": "Say beta and stop.", "agent_type": "implementer", "acceptance": "beta reported"}},
         ],
     },
     {"content": "alpha done."},

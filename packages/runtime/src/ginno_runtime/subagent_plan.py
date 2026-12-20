@@ -56,11 +56,12 @@ Process:
    - independently completable and individually acceptable (clear completion criteria)
    - conflict-free with the others on files/resources (safe to run concurrently); conflicting ones must be chained into a dependency note instead
    - right-sized: expect 5-30 minutes of work per subtask; merge smaller ones, split bigger ones
-3. For each subtask write: goal (a self-contained full description — the subagent cannot see this conversation, the goal must be executable on its own),
+3. For each subtask write: agent_type (required, selected from the type registry), goal (a self-contained full description — the subagent cannot see this conversation, the goal must be executable on its own),
    constraints (boundaries it must not touch), acceptance (acceptance criteria), reason (delegation rationale:
    why it suits independent delegation, e.g. "pure read-only research, completable in an independent context";
    if the rationale is "it needs details from this conversation", the task should not be delegated — leave it out)
 
+Every subtask must include a non-empty agent_type from the registry.
 Output a JSON array with no preamble or explanation."""
 
 _DECOMPOSE_SYSTEM = """你是任务拆解器。输入一个工程任务，输出并行子任务方案。
@@ -71,11 +72,12 @@ _DECOMPOSE_SYSTEM = """你是任务拆解器。输入一个工程任务，输出
    - 可独立完成、可单独验收（有明确的完成判据）
    - 相互之间文件/资源不冲突（并发执行安全），冲突的必须串成依赖说明
    - 粒度适中：单个子任务预期 5-30 分钟工作量；更小的合并、更大的再拆
-3. 为每个子任务写：goal（自足的完整描述——子代理看不到本对话，goal 必须能独立执行）、
+3. 为每个子任务写：agent_type（必须从类型注册表选择）、goal（自足的完整描述——子代理看不到本对话，goal 必须能独立执行）、
    constraints（不可碰的边界）、acceptance（验收标准）、reason（委派理由：
    为什么适合独立委派，例如「纯只读调研，独立上下文即可完成」；
    若理由是「需要本对话的细节」，说明该任务不该委派，不要列入）
 
+每个子任务都必须包含注册表中的非空 agent_type。
 输出 JSON 数组，不要任何前言或解释。"""
 
 
@@ -122,12 +124,32 @@ def validate_subtasks(raw) -> tuple[list[dict] | None, str]:
             f"得到 {len(raw)} 个子任务，超过并发上限（{cap}）；"
             "请让任务更聚焦后重试",
         )
+    from .subagent_types import describe_types, ensure_seeded, get_subagent_type
+
+    ensure_seeded()
     out: list[dict] = []
+    available = describe_types()
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             return None, t(f"Subtask {i + 1} is not an object", f"子任务 {i + 1} 不是对象")
+        agent_type = item.get("agent_type")
         goal = item.get("goal")
         reason = item.get("reason")
+        if not isinstance(agent_type, str) or not agent_type.strip():
+            return None, t(
+                f"Subtask {i + 1} is missing agent_type",
+                f"子任务 {i + 1} 缺少 agent_type",
+            )
+        resolved_type = get_subagent_type(agent_type)
+        if resolved_type is None:
+            names = t(
+                ", ".join(x["name"] for x in available) or "(registry is empty)",
+                "、".join(x["name"] for x in available) or "（注册表为空）",
+            )
+            return None, t(
+                f"Subtask {i + 1} has unknown agent_type {agent_type!r}; available: {names}",
+                f"子任务 {i + 1} 的 agent_type {agent_type!r} 未知；可用类型：{names}",
+            )
         if not isinstance(goal, str) or not goal.strip():
             return None, t(f"Subtask {i + 1} is missing goal", f"子任务 {i + 1} 缺少 goal")
         if not isinstance(reason, str) or not reason.strip():
@@ -137,6 +159,7 @@ def validate_subtasks(raw) -> tuple[list[dict] | None, str]:
             )
         out.append(
             {
+                "agent_type": resolved_type.name,
                 "goal": goal.strip(),
                 "constraints": str(item.get("constraints") or "").strip(),
                 "acceptance": str(item.get("acceptance") or "").strip(),
@@ -213,6 +236,8 @@ async def issue_plan(session: dict, task: str, subtasks: list[dict]) -> str:
     }
     # Overwrite any previous unconfirmed plan for this session (P2 contract 3).
     _PENDING_PLANS[session_id] = plan
+    from .subagent_types import describe_types
+
     await _push_session_event(
         session_id,
         "subagent.plan",
@@ -221,6 +246,7 @@ async def issue_plan(session: dict, task: str, subtasks: list[dict]) -> str:
             "session_id": session_id,
             "task": plan["task"],
             "subtasks": subtasks,
+            "agent_types": describe_types(),
         },
     )
     _log.info(
@@ -417,6 +443,7 @@ async def confirm_plan(
             title=plan.get("task") or t("User split plan", "用户拆分方案"),
             items=[
                 {
+                    "agent_type": st["agent_type"],
                     "goal": st["goal"],
                     "constraints": st.get("constraints") or "",
                     "acceptance": st.get("acceptance") or "",

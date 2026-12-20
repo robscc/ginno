@@ -75,9 +75,8 @@ _SPAWN_DOC_EN = """Spawn a subagent with its own independent context and convers
             goal: The complete, self-contained goal description (required).
             constraints: Constraints (read-only, don't touch a file, time budget…), may be empty.
             acceptance: Acceptance criteria for you to check the result against when it arrives; may be empty.
-            agent_type: Optional subagent type name (see the type registry list
-                in the system prompt). Routes persona/toolset/model by type; an
-                unknown type returns the available list.
+            agent_type: Required subagent type name (see the type registry list
+                in the system prompt). Routes persona/toolset/model by type.
             fork: true to have the subagent inherit this conversation's full
                 context (parallel branch, for delegations that need every
                 conversation detail). A fork child cannot fork again.
@@ -123,9 +122,9 @@ def build_subagent_tools(
 
     async def spawn_subagent(
         goal: str,
+        agent_type: str,
         constraints: str = "",
         acceptance: str = "",
-        agent_type: str = "",
         peer: str = "",
         fork: bool = False,
         thinking_effort: str = "",
@@ -165,7 +164,7 @@ def build_subagent_tools(
                 worker 卡/进度/结果回注与本地子代理完全一致。peer 列表见
                 连接器页的 A2A 对端。不存在/禁用则 fail-fast 报错，绝不静默
                 改成本地子代理。与 fork 互斥（远端图状态不在本机）。
-            agent_type: 可选的 subagent 类型名（见系统提示的类型注册表清单）。
+            agent_type: 必填的 subagent 类型名（见系统提示的类型注册表清单）。
                 按类型路由 persona/工具集/模型；未知类型会返回可用清单。
             fork: true 时子代理继承本对话的完整上下文（并行分支，适用于
                 需要全部对话细节的委派）。fork 出的子代理不能再 fork。

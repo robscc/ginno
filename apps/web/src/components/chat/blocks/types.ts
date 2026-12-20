@@ -166,6 +166,7 @@ export type Block =
   // subagentPlanCard.tsx（本文件已超 1600 行，卡片不再往里塞）。
   | { kind: "subagent_plan"; planId: string; task: string;
       subtasks: import("@/lib/types").SubagentPlanSubtask[];
+      agentTypes?: { name: string; description?: string }[];
       status: "pending" | "confirmed" | "cancelled" };
 
 /** 子代状态点（契约用 emoji：🟢 running / ⏳ waiting / ✅ done / ⚠ failed / ⛔ stopped）。

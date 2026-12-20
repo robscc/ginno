@@ -88,6 +88,7 @@ export function onSubagentPlan(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     planId: plan.plan_id,
     task: plan.task || "",
     subtasks: Array.isArray(plan.subtasks) ? plan.subtasks : [],
+    agentTypes: Array.isArray(plan.agent_types) ? plan.agent_types : [],
     status: "pending",
   };
   const pendingIdx = store.findIndex((m) =>

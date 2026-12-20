@@ -198,6 +198,9 @@ async def _launch_item(slug: str, session_id: str, plan: dict, it: dict) -> bool
         if backend == store.BACKEND_GINNO:
             from ..subagent_scheduler import create_subagent
 
+            if not (it.get("agent_type") or "").strip():
+                _fail_item(slug, session_id, plan, it, "agent_type required for Ginno subagents")
+                return False
             res = await create_subagent(
                 session_id,
                 it["goal"],

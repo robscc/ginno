@@ -546,7 +546,7 @@ def test_task_recovery_refuses_revoked_dispatch(
     _enable_auto_recovery(isolated_home, monkeypatch)
     root = create_session([])
     sid = _subagent_session(create_session, root, "running", [])
-    plan = store.create_plan(root, slug="default", title="probe", items=[{"goal": "probe"}])
+    plan = store.create_plan(root, slug="default", title="probe", items=[{"agent_type": "implementer", "goal": "probe"}])
     pid = plan["plan_id"]
     store.mark_running("default", root, pid, "it_1", sid)
     tasks.register(sid, "default", root, "probe", (pid, "it_1"))
@@ -616,7 +616,7 @@ def test_cancelled_plan_cannot_start_queued_recovery(client, create_session, iso
     _enable_auto_recovery(isolated_home, monkeypatch)
     root = create_session([])
     sid = _subagent_session(create_session, root, "running", [])
-    pid = store.create_plan(root, slug="default", title="probe", items=[{"goal": "probe"}])["plan_id"]
+    pid = store.create_plan(root, slug="default", title="probe", items=[{"agent_type": "implementer", "goal": "probe"}])["plan_id"]
     store.mark_running("default", root, pid, "it_1", sid)
     tasks.register(sid, "default", root, "probe", (pid, "it_1"))
     client.portal.call(subagents.reconcile_orphan_subagents)

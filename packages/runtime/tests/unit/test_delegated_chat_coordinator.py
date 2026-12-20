@@ -1384,7 +1384,7 @@ async def test_reply_pauses_plan_queries_calendar_and_reassesses(runtime, monkey
     original_request = shim.request
     calls = []
     plan = plans.create_plan(OWNER["session_id"], slug=OWNER["project_slug"], title="评审准备", items=[
-        {"item_id": "notice", "goal": "起草 16:00 提醒"}, {"item_id": "agenda", "goal": "整理评审议题"},
+        {"item_id": "notice", "agent_type": "implementer", "goal": "起草 16:00 提醒"}, {"item_id": "agenda", "agent_type": "implementer", "goal": "整理评审议题"},
     ])
 
     async def request(instance, method, params):
@@ -1464,7 +1464,7 @@ async def test_independent_session_result_wakes_assessment_and_returns_report(ru
 
     running, clock, shim, _, _ = runtime
     plan = plans.create_plan(OWNER["session_id"], slug=OWNER["project_slug"], title="联调", items=[
-        {"item_id": "integration", "goal": "认证接口联调"},
+        {"item_id": "integration", "agent_type": "implementer", "goal": "认证接口联调"},
     ])
     calls = []
 

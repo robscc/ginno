@@ -337,14 +337,13 @@ def build_stable_system(
             )
             parts.append(
                 t(
-                    "Subagent type registry: spawn_subagent takes an agent_type "
-                    f"parameter. Available types — {listing_en}. Route by description: "
-                    "name a type when the task matches its responsibilities; omit it "
-                    "to use the default persona. An unknown type returns the list of "
-                    "available types.",
-                    "Subagent 类型注册表：spawn_subagent 支持 agent_type 参数，可用类型——"
-                    f"{listing_zh}。按描述路由：任务与某类型的职责匹配时指定它；"
-                    "不指定则使用默认 persona。未知类型会返回可用清单。",
+                    "Subagent type registry: spawn_subagent requires an agent_type "
+                    f"parameter. Available types — {listing_en}. Always name the type "
+                    "whose responsibilities match the task. An unknown type returns "
+                    "the list of available types.",
+                    "Subagent 类型注册表：spawn_subagent 必须指定 agent_type，可用类型——"
+                    f"{listing_zh}。按描述路由：任务与某类型职责匹配时必须指定；"
+                    "未知类型会返回可用清单。",
                 )
             )
     if any(n.startswith("workflow_") for n in allowed):

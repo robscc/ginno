@@ -168,7 +168,7 @@ async def test_spawn_creates_child_meta_brief_and_event(
     isolated_home, parent_session, capture
 ):
     res = await sched.create_subagent(
-        parent_session, "调研 OAuth 库", constraints="只读", acceptance="给出选型结论"
+        parent_session, "调研 OAuth 库", agent_type="researcher", constraints="只读", acceptance="给出选型结论"
     )
     assert res["ok"] and res["depth"] == 0
     await _ticks()  # let the spawn_bg turn task (faked) run
@@ -228,7 +228,7 @@ async def test_spawn_rejects_depth_overflow(isolated_home, parent_session):
             "subagent": _sub_meta("x", parent="root", depth=2)["subagent"],
         }
     )
-    res = await sched.create_subagent(parent_session, "再拆一层")
+    res = await sched.create_subagent(parent_session, "再拆一层", agent_type="implementer")
     assert not res["ok"]
     assert "Maximum nesting depth" in res["error"]
     # nothing was created
@@ -238,7 +238,7 @@ async def test_spawn_rejects_depth_overflow(isolated_home, parent_session):
 async def test_spawn_enforces_concurrency_cap(isolated_home, parent_session):
     for i in range(sched.SUBAGENT_MAX_CONCURRENT):
         _put_meta(_sub_meta(f"run{i}", parent="other", depth=0, status="running"))
-    res = await sched.create_subagent(parent_session, "第 6 个")
+    res = await sched.create_subagent(parent_session, "第 6 个", agent_type="implementer")
     assert not res["ok"] and res.get("limit")
     assert f"Concurrent subagent cap reached ({sched.SUBAGENT_MAX_CONCURRENT})" in res["error"]
     assert "do not retry immediately" in res["error"]
@@ -958,7 +958,7 @@ async def test_concurrency_cap_ignores_waiting(isolated_home, parent_session, ca
     for i in range(sched.SUBAGENT_MAX_CONCURRENT - 1):
         _put_meta(_sub_meta(f"cr{i}", parent="other", depth=0, status="running"))
     _put_meta(_sub_meta("cw", parent="other", depth=0, status="waiting"))
-    res = await sched.create_subagent(parent_session, "补一个")
+    res = await sched.create_subagent(parent_session, "补一个", agent_type="implementer")
     assert res["ok"] and res["depth"] == 0
 
 
@@ -1808,7 +1808,7 @@ async def test_spawn_model_chain_type_frontmatter_beats_parent(isolated_home, pa
 
 async def test_spawn_model_chain_parent_when_no_type(isolated_home, parent_session, capture, providers_stub):
     server_shared._SESSIONS[parent_session]["model_name"] = "parent-model"
-    res = await sched.create_subagent(parent_session, "调研")
+    res = await sched.create_subagent(parent_session, "调研", agent_type="researcher")
     assert res["ok"]
     meta, _ = sched._find_meta(res["session_id"])
     assert meta["provider"] == "custom" and meta["model"] == "parent-model"

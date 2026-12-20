@@ -701,7 +701,7 @@ const DISPATCH_TABLE: CaseSpec[] = [
   },
   {
     event: "subagent.plan", desc: "拆分方案折卡",
-    ev: { plan_id: "pl1", task: "拆", subtasks: [{ t: 1 }] },
+    ev: { plan_id: "pl1", task: "拆", subtasks: [{ agent_type: "implementer", goal: "t" }] },
     probe: (b) => expect(blockOf(b, "subagent_plan")).toMatchObject({ planId: "pl1", task: "拆", status: "pending" }),
   },
   {

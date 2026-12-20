@@ -328,7 +328,7 @@ export interface SubagentMeta {
   // P3 共享契约 2：spawn 模式。"standard" = 全新上下文（默认）；"fork" = 初始
   // 历史为父对话 checkpoint 副本。P1/P2 存量无此字段，视为 "standard"。
   mode?: "standard" | "fork";
-  // P3 契约 1：命中的子代理类型名（空 = 默认 persona）。UI 用它替代继承来的
+  // P3 契约 1：命中的子代理类型名（Ginno 子代理必填）。UI 用它替代继承来的
   // persona 名（子会话的 persona 永远是父会话那个，标注没有信息量）。
   agent_type?: string;
 }
@@ -345,7 +345,7 @@ export interface SubagentSpawnEvent extends Partial<Pick<SessionMeta,
   depth?: number;
   origin?: "user" | "agent";
   title?: string;
-  /** 命中的子代理类型名（~/.ginno/agents/subagents/*.md），空 = 默认 persona */
+  /** 命中的子代理类型名（~/.ginno/agents/subagents/*.md），Ginno 子代理必填 */
   agent_type?: string;
   /** 会话类型透传:"delegation" = 委托子会话(store 按 delegation 行渲染,不加发起卡) */
   type?: string;
@@ -368,6 +368,7 @@ export interface SubagentStatusEvent {
 // WS 下行 subagent.plan：LLM 拆分结果，广播到当前 session 的 socket。用户在
 // 拆分方案卡片里确认/编辑后才批量 spawn（防泛滥闸门，设计 §5.2）。
 export interface SubagentPlanSubtask {
+  agent_type: string;
   goal: string;
   constraints?: string;
   acceptance?: string;
@@ -380,6 +381,7 @@ export interface SubagentPlanEvent {
   session_id: string;
   task: string;
   subtasks: SubagentPlanSubtask[];
+  agent_types?: { name: string; description?: string }[];
 }
 
 // WS 下行 subagent.plan.cancelled（P3 共享契约 5）：另一个窗口（或 runtime 侧

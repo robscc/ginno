@@ -163,7 +163,7 @@ async def test_direct_form_spawns_one_subagent_as_user(
     _put_meta({"id": "M1", "title": "main", "created": time.time(), "updated": time.time()})
     server_shared._SESSIONS["M1"] = _main_session("M1")
 
-    reply = await _subagent_async_handler(SLUG, server_shared._SESSIONS["M1"], "调研 OAuth 库")
+    reply = await _subagent_async_handler(SLUG, server_shared._SESSIONS["M1"], "researcher 调研 OAuth 库")
     await asyncio.sleep(0)  # let the spawn_bg brief-turn task run
 
     assert "✅ subagent started" in reply
@@ -184,8 +184,8 @@ async def test_subagent_without_args_returns_usage(isolated_home):
 # split form: decompose + strict validation (contract 3)
 # --------------------------------------------------------------------------- #
 _VALID = [
-    {"goal": "调研 OAuth 库", "constraints": "只读", "acceptance": "给出选型结论", "reason": "纯只读调研，独立上下文即可完成"},
-    {"goal": "编写集成测试骨架", "reason": "与调研无文件冲突"},
+    {"agent_type": "researcher", "goal": "调研 OAuth 库", "constraints": "只读", "acceptance": "给出选型结论", "reason": "纯只读调研，独立上下文即可完成"},
+    {"agent_type": "implementer", "goal": "编写集成测试骨架", "reason": "与调研无文件冲突"},
 ]
 
 
@@ -231,9 +231,9 @@ async def test_decompose_tolerates_prefill_echo_and_fences(isolated_home, monkey
     [
         ('{"goal": "不是数组"}', "JSON array"),
         ("前言解释了一大堆，没有 JSON", "JSON array"),
-        (json.dumps([{"goal": "缺理由"}], ensure_ascii=False), "reason"),
-        (json.dumps([{"reason": "缺 goal"}], ensure_ascii=False), "goal"),
-        (json.dumps([{"goal": " ", "reason": "空 goal"}], ensure_ascii=False), "goal"),
+        (json.dumps([{"agent_type": "researcher", "goal": "缺理由"}], ensure_ascii=False), "reason"),
+        (json.dumps([{"agent_type": "researcher", "reason": "缺 goal"}], ensure_ascii=False), "goal"),
+        (json.dumps([{"agent_type": "researcher", "goal": " ", "reason": "空 goal"}], ensure_ascii=False), "goal"),
         ("[]", "produced no subtasks"),
     ],
 )
@@ -254,7 +254,7 @@ async def test_decompose_invalid_output_never_issues_plan(
 
 
 async def test_decompose_rejects_more_than_concurrency_cap(isolated_home, monkeypatch, radio):
-    many = [{"goal": f"g{i}", "reason": "r"} for i in range(sched.SUBAGENT_MAX_CONCURRENT + 1)]
+    many = [{"agent_type": "implementer", "goal": f"g{i}", "reason": "r"} for i in range(sched.SUBAGENT_MAX_CONCURRENT + 1)]
     monkeypatch.setattr(
         "ginno_runtime.models.build_model", lambda *a, **k: _text_model(json.dumps(many, ensure_ascii=False))
     )
@@ -336,7 +336,7 @@ async def test_confirm_with_edited_subtasks_overrides(isolated_home, offline_spa
     server_shared._SESSIONS["C2"] = _main_session("C2")
     plan = await _issue(monkeypatch, "C2")
 
-    edited = [{"goal": "编辑后的子任务", "constraints": "只读", "acceptance": "有结论", "reason": "用户改过"}]
+    edited = [{"agent_type": "implementer", "goal": "编辑后的子任务", "constraints": "只读", "acceptance": "有结论", "reason": "用户改过"}]
     reply = await plan_mod.confirm_plan("C2", plan["plan_id"], edited)
     await asyncio.sleep(0.1)  # watcher 调度
 
@@ -352,7 +352,7 @@ async def test_confirm_with_edited_subtasks_overrides(isolated_home, offline_spa
 
 async def test_confirm_rejects_invalid_edit(isolated_home, monkeypatch, radio):
     plan = await _issue(monkeypatch, "C3")
-    reply = await plan_mod.confirm_plan("C3", plan["plan_id"], [{"goal": "缺理由"}])
+    reply = await plan_mod.confirm_plan("C3", plan["plan_id"], [{"agent_type": "researcher", "goal": "缺理由"}])
     assert "invalid" in reply
     # the plan survives a rejected edit — the user can fix the card and retry
     assert plan_mod.get_pending_plan("C3") is not None
@@ -384,7 +384,7 @@ async def test_confirm_refusal_pushes_notice(isolated_home, monkeypatch, radio):
     assert notices and "did not take effect" in notices[-1]["message"]
     # same for a rejected edit: plan survives, refusal is broadcast
     plan_b = await _issue(monkeypatch, "C9", "任务B")
-    reply2 = await plan_mod.confirm_plan("C9", plan_b["plan_id"], [{"goal": "缺理由"}])
+    reply2 = await plan_mod.confirm_plan("C9", plan_b["plan_id"], [{"agent_type": "researcher", "goal": "缺理由"}])
     assert "invalid" in reply2
     notices2 = [d for _s, e, d in radio["sent"] if e == "notice"]
     assert "Edited subtasks are invalid" in notices2[-1]["message"]

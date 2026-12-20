@@ -82,7 +82,7 @@ def _seed_plan(session_id: str = "s-plan") -> str:
         session_id,
         slug="default",
         title="重构批次 8",
-        items=[{"goal": "a"}, {"goal": "b"}, {"goal": "c"}],
+        items=[{"agent_type": "implementer", "goal": "a"}, {"agent_type": "implementer", "goal": "b"}, {"agent_type": "implementer", "goal": "c"}],
     )
     return plan["plan_id"]
 

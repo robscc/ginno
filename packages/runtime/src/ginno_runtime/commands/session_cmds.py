@@ -499,7 +499,7 @@ async def _fork_async_handler(
 
 _SUBAGENT_USAGE_EN = (
     "**Subagent usage**\n"
-    "- `/subagent <goal>` — create 1 subagent right away (constraints/acceptance "
+    "- `/subagent <agent_type> <goal>` — create 1 subagent right away (constraints/acceptance "
     "left empty; refine later via steering in the sub-session)\n"
     "- `/subagent split <task description>` — decompose the task with the current "
     "model first, producing a plan card; spawns in bulk after you confirm\n"
@@ -510,7 +510,7 @@ _SUBAGENT_USAGE_EN = (
 
 _SUBAGENT_USAGE_ZH = (
     "**/subagent 用法**\n"
-    "- `/subagent <目标>` — 直接创建 1 个子代理（约束/验收留空；"
+    "- `/subagent <agent_type> <目标>` — 直接创建 1 个子代理（约束/验收留空；"
     "之后可在子会话中通过引导消息补充）\n"
     "- `/subagent split <任务描述>` — 先用当前模型拆解任务，生成方案卡片；"
     "确认后批量启动\n"
@@ -567,8 +567,13 @@ async def _subagent_async_handler(
             return t(f"Split failed: {e}", f"拆分失败：{e}")
     from ..subagent_scheduler import create_subagent  # lazy: cycle
 
+    parts = args.split(None, 1)
+    if len(parts) < 2:
+        return _subagent_usage()
+    agent_type, goal = parts
     res = await create_subagent(
-        session.get("session_id") or "", args, "", "", origin="user"
+        session.get("session_id") or "", goal, "", "", origin="user",
+        agent_type=agent_type,
     )
     if not res.get("ok"):
         return str(res.get("error") or "[error] spawn failed")
@@ -633,8 +638,8 @@ COMMANDS: dict[str, BuiltinCommand] = {
     "subagent": BuiltinCommand(
         name="subagent",
         description=(
-            "Create a subagent (/subagent <goal> direct; /subagent split <task> to decompose first)",
-            "创建 subagent（/subagent <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）",
+            "Create a subagent (/subagent <agent_type> <goal> direct; /subagent split <task> to decompose first)",
+            "创建 subagent（/subagent <agent_type> <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）",
         ),
         handler=_subagent_handler,
         async_handler=_subagent_async_handler,
