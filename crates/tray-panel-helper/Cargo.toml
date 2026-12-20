@@ -1,0 +1,28 @@
+[package]
+name = "ginno-tray-panel-helper"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+description = "Ginno tray panel helper prototype: a Rune-rendered dark panel driven over stdin or a local Unix socket"
+license = "MIT"
+publish = false
+
+# Standalone crate: deliberately NOT a member of any workspace (same shape as
+# crates/mod-broker). It is a prototype that is not yet wired into the Tauri
+# shell; build/test it with its own manifest path.
+
+[lib]
+name = "ginno_tray_panel_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ginno-tray-panel-helper"
+path = "src/main.rs"
+
+[dependencies]
+# Rune is pre-release: pin a `dev` revision (README: "Pin a rev of dev; dev is
+# never rewritten"). Every Rune line must use the same URL and rev.
+rune = { git = "https://github.com/anomalyco/rune", rev = "c0c6c65f1516458136389c8c93b66e73a67eea2a" }
+
+[dev-dependencies]
+serde_json = "1"

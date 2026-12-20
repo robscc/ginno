@@ -1,0 +1,360 @@
+//! Rune tray panel: the macOS left-click panel, rendered by a separate
+//! `ginno-tray-panel-helper` process (Rune) and driven over a Unix socket.
+//!
+//! Two processes, two event loops. Rune's AppKit loop runs inside the
+//! helper; this shell keeps tao/Tauri's loop — a process has one main
+//! thread, so the two can only coexist side by side, never in one binary.
+//! The shell owns everything that needs the app and only delegates
+//! rendering:
+//!
+//! ```text
+//! tray left click ─► toggle ─► {"cmd":"open"} ──socket──► helper (Rune overlay)
+//! theme / usage   ─► {"cmd":"theme"|"data"} ──socket──► helper
+//! helper button   ──stderr "helper: action …"──► reader thread ─► tasks | main-window | quit
+//! app quit        ─► stop: SIGKILL helper, remove socket
+//! ```
+//!
+//! Fallback: no helper binary, a failed start, or a dead helper → the click
+//! goes to the existing objc2 panel (`tray_panel::toggle`), which stays in
+//! the tree as the macOS source of truth whenever Rune is unavailable.
+//!
+//! Helper discovery: `GINNO_TRAY_PANEL_HELPER` → `<resource_dir>/resources/
+//! ginno-tray-panel-helper` (where Tauri puts a `bundle.resources` entry;
+//! nothing bundles it yet) → `crates/tray-panel-helper/target/{debug,release}/`
+//! of a dev checkout (`make tray-panel-helper`). Nothing found → every click
+//! falls back, at the cost of one `is_file` check.
+//!
+//! Known gaps vs the objc2 panel (the helper protocol at PR #629 has no hook
+//! for them): outside-click dismissal and Escape. The panel closes on the
+//! next tray click or when a button action runs.
+
+mod helper;
+mod protocol;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+
+use tauri::Manager;
+
+use helper::{Hooks, Outcome, RunePanel};
+use protocol::{Action, Command, PanelData, RunStatus, Theme, Tokens};
+
+use crate::tray_panel::data::{self, Fetch, UsageOverview};
+use crate::tray_panel::ThemePreference;
+
+const HELPER_NAME: &str = "ginno-tray-panel-helper";
+/// Explicit binary override (dev / packaged builds that ship the helper
+/// outside `bundle.resources`).
+const HELPER_ENV: &str = "GINNO_TRAY_PANEL_HELPER";
+
+/// The one helper per shell process. Created lazily on the first tray click
+/// (needs the app for `GINNO_HOME` / resource dir); `None` until then.
+static PANEL: Mutex<Option<RunePanel>> = Mutex::new(None);
+/// Latest status + token card. Kept outside `PANEL` so updates that arrive
+/// before the first click (badge watcher, theme) are not lost, and resent in
+/// full after every helper (re)start — the helper replaces its state with
+/// whatever `data` carries.
+static DATA: Mutex<PanelData> = Mutex::new(PanelData::EMPTY);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+// ---- tray click ---------------------------------------------------------------
+
+/// Tray left-click (main thread). The helper handshake can take seconds on a
+/// cold start, so the work moves to a worker; the objc2 fallback is also
+/// thread-safe (`tray_panel::toggle` hops to the main thread itself).
+pub(crate) fn toggle(app: &tauri::AppHandle) {
+    let worker = app.clone();
+    let spawned = thread::Builder::new()
+        .name("ginno-rune-panel-toggle".into())
+        .spawn(move || toggle_off_main(&worker));
+    if let Err(error) = spawned {
+        shell_log(
+            app,
+            &format!("rune_panel worker thread failed ({error}) — falling back"),
+        );
+        crate::tray_panel::toggle(app);
+    }
+}
+
+fn toggle_off_main(app: &tauri::AppHandle) {
+    let hooks = hooks(app);
+    let outcome = {
+        let mut panel = lock(&PANEL);
+        let panel = panel.get_or_insert_with(|| new_panel(app));
+        panel.toggle(&hooks)
+    };
+    match outcome {
+        Outcome::Rune { visible: true } => {
+            shell_log(app, "rune_panel opened");
+            push_overview(app);
+        }
+        Outcome::Rune { visible: false } => shell_log(app, "rune_panel closed"),
+        Outcome::Fallback(error) => {
+            shell_log(
+                app,
+                &format!("rune_panel unavailable ({error}) — falling back to tray_panel"),
+            );
+            crate::tray_panel::toggle(app);
+        }
+    }
+}
+
+fn new_panel(app: &tauri::AppHandle) -> RunePanel {
+    let home = crate::common::ginno_home_path(app);
+    let socket = helper::socket_path(&home, std::process::id());
+    // `sun_path` is 104 bytes; a deep GINNO_HOME would make the helper's
+    // bind fail silently (it only eprints) and cost the startup budget on
+    // every click. Fall back to the short per-user temp dir.
+    let socket = if socket.as_os_str().len() < helper::SUN_PATH_LIMIT {
+        socket
+    } else {
+        let short =
+            std::env::temp_dir().join(format!("ginno-tray-panel-{}.sock", std::process::id()));
+        shell_log(
+            app,
+            &format!(
+                "rune_panel socket {} too long for sun_path, using {}",
+                socket.display(),
+                short.display()
+            ),
+        );
+        short
+    };
+    if let Some(dir) = socket.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let binary = discover_binary(app).unwrap_or_else(|| PathBuf::from(HELPER_NAME));
+    shell_log(
+        app,
+        &format!(
+            "rune_panel helper={} socket={}",
+            binary.display(),
+            socket.display()
+        ),
+    );
+    RunePanel::new(socket, binary)
+}
+
+fn discover_binary(app: &tauri::AppHandle) -> Option<PathBuf> {
+    // An explicit override wins even if it is missing: the NotFound error
+    // then names the path the user asked for instead of a discovery guess.
+    if let Some(path) = std::env::var_os(HELPER_ENV) {
+        return Some(PathBuf::from(path));
+    }
+    if let Ok(resources) = app.path().resource_dir() {
+        // Tauri keeps `bundle.resources` entries under <resource_dir>/resources/
+        // (the convention lib.rs uses for mod-runner.mjs); the flat form
+        // covers a bundle that places the helper beside the executable.
+        for candidate in [
+            resources.join("resources").join(HELPER_NAME),
+            resources.join(HELPER_NAME),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    // Dev checkout: `make tray-panel-helper` builds into the crate's own
+    // target dir. The path is baked at compile time; on a machine without
+    // the checkout it simply does not exist.
+    let target =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/tray-panel-helper/target");
+    [
+        target.join("debug").join(HELPER_NAME),
+        target.join("release").join(HELPER_NAME),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+// ---- state pushes (never start a helper) --------------------------------------
+
+/// Frontend theme report (`shell_set_theme`), same input the objc2 panel
+/// skins from.
+pub(crate) fn set_theme(
+    app: &tauri::AppHandle,
+    preference: ThemePreference,
+    system_is_light: bool,
+) {
+    send_quietly(app, &Command::Theme(theme_for(preference, system_is_light)));
+}
+
+/// Same decision table as `palette::resolve_skin`: System follows the
+/// reported appearance; Pixel has no Rune palette and lands on Light.
+fn theme_for(preference: ThemePreference, system_is_light: bool) -> Theme {
+    match preference {
+        ThemePreference::Dark => Theme::Dark,
+        ThemePreference::Light | ThemePreference::PixelDesktop => Theme::Light,
+        ThemePreference::System if system_is_light => Theme::Light,
+        ThemePreference::System => Theme::Dark,
+    }
+}
+
+/// Badge watcher's running-turn count → the header status dot.
+pub(crate) fn set_running(app: &tauri::AppHandle, running: i64) {
+    let data = with_running(&lock(&DATA), running);
+    send_quietly(app, &Command::Data(data));
+}
+
+fn with_running(data: &PanelData, running: i64) -> PanelData {
+    PanelData {
+        status: RunStatus::from_running(running),
+        ..data.clone()
+    }
+}
+
+/// Today's tokens from `/api/usage/overview` (the objc2 panel's data layer,
+/// 900 ms cap). Runs on the toggle worker after `open`; "unavailable" keeps
+/// whatever the helper already shows.
+fn push_overview(app: &tauri::AppHandle) {
+    let overview = match data::fetch_overview(1) {
+        Fetch::Ok(overview) => overview,
+        Fetch::Unavailable => {
+            shell_log(app, "rune_panel usage overview unavailable");
+            return;
+        }
+    };
+    let data = with_overview(&lock(&DATA), &overview);
+    send_quietly(app, &Command::Data(data));
+}
+
+fn with_overview(data: &PanelData, overview: &UsageOverview) -> PanelData {
+    PanelData {
+        tokens: Tokens {
+            input: overview.today.input_tokens,
+            output: overview.today.output_tokens,
+            calls: overview.today.calls,
+            // 0.0 is what an old sidecar reports for "unknown"; the objc2
+            // panel shows 0.00% for it too, so pass it through unchanged.
+            cache_hit_ratio: Some(overview.today.cache_hit_ratio),
+        },
+        ..data.clone()
+    }
+}
+
+/// Theme/data go to a running helper only; a failure is logged, never a
+/// fallback (there is nothing to show — the next click restarts it).
+fn send_quietly(app: &tauri::AppHandle, command: &Command) {
+    let sent = lock(&PANEL)
+        .as_mut()
+        .map(|panel| panel.send_if_running(command));
+    if let Some(Err(error)) = sent {
+        shell_log(
+            app,
+            &format!("rune_panel {} FAILED: {error}", command.name()),
+        );
+    }
+}
+
+// ---- helper → shell ------------------------------------------------------------
+
+fn hooks(app: &tauri::AppHandle) -> Hooks {
+    let action_app = app.clone();
+    let log_app = app.clone();
+    Hooks {
+        action: Arc::new(move |action| perform_action(&action_app, action)),
+        log: Arc::new(move |line| shell_log(&log_app, &format!("rune_panel {line}"))),
+    }
+}
+
+/// Button press, on the stderr reader thread. Same bridges as the tray menu
+/// items (tray.rs): 任务中心 = `tray-view-running`, 主窗口 = `tray-open-main`,
+/// 退出 = `tray-quit`. The panel closes first so the main window it brings
+/// up is not covered by a status-level overlay.
+fn perform_action(app: &tauri::AppHandle, action: Action) {
+    shell_log(app, &format!("rune_panel action {action:?}"));
+    close_quietly(app);
+    match action {
+        Action::Tasks => crate::notify::focus_and_open(app, "tasks-overview", ""),
+        Action::MainWindow => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+                // Accessory → Regular：主窗回来了，Dock 图标也回来。
+                crate::common::sync_dock_policy(app);
+            }
+        }
+        // Runs ExitRequested (quit gate) then Exit, which calls `stop` below —
+        // identical to ⌘Q and the tray menu's Quit.
+        Action::Quit => app.exit(0),
+    }
+}
+
+fn close_quietly(app: &tauri::AppHandle) {
+    let closed = lock(&PANEL).as_mut().map(RunePanel::close);
+    if let Some(Err(error)) = closed {
+        shell_log(app, &format!("rune_panel close FAILED: {error}"));
+    }
+}
+
+// ---- lifecycle ----------------------------------------------------------------
+
+/// App exit: kill the helper (the wire has no `quit` — exit is a button, and
+/// the button is this app's `app.exit`) and remove the socket. Idempotent;
+/// no helper → nothing to do.
+pub(crate) fn stop(app: &tauri::AppHandle) {
+    let stopped = lock(&PANEL).as_mut().and_then(RunePanel::stop);
+    if let Some(pid) = stopped {
+        shell_log(app, &format!("rune_panel helper pid={pid} stopped"));
+    }
+}
+
+fn shell_log(app: &tauri::AppHandle, line: &str) {
+    crate::common::shell_log(app, line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preference(name: &str) -> ThemePreference {
+        ThemePreference::parse(name).unwrap()
+    }
+
+    #[test]
+    fn theme_follows_preference_and_system_appearance() {
+        assert_eq!(theme_for(preference("dark"), true), Theme::Dark);
+        assert_eq!(theme_for(preference("dark"), false), Theme::Dark);
+        assert_eq!(theme_for(preference("light"), false), Theme::Light);
+        assert_eq!(theme_for(preference("pixel-desktop"), false), Theme::Light);
+        assert_eq!(theme_for(preference("system"), true), Theme::Light);
+        assert_eq!(theme_for(preference("system"), false), Theme::Dark);
+    }
+
+    /// Status updates only touch the header; tokens already known survive.
+    #[test]
+    fn running_count_updates_status_and_keeps_tokens() {
+        let mut base = PanelData::default();
+        base.tokens.input = 11;
+        let running = with_running(&base, 2);
+        assert_eq!(running.status, RunStatus::Running);
+        assert_eq!(running.tokens.input, 11);
+        assert_eq!(with_running(&running, 0).status, RunStatus::Idle);
+        // The data the helper shows comes from today's window, never totals.
+        let overview: UsageOverview = serde_json::from_str(
+            r#"{"today":{"input_tokens":1047116318,"output_tokens":3508888,"cache_read_tokens":1000000,"calls":7208,"cache_hit_ratio":0.9652},
+                "totals":{"input_tokens":10058001218,"output_tokens":30436909,"calls":52796,"cache_hit_ratio":0.9632},
+                "sessions_active":472}"#,
+        )
+        .unwrap();
+        let updated = with_overview(&with_running(&base, 1), &overview);
+        assert_eq!(updated.status, RunStatus::Running, "status is kept");
+        assert_eq!(updated.tokens.input, 1_047_116_318);
+        assert_eq!(updated.tokens.output, 3_508_888);
+        assert_eq!(updated.tokens.calls, 7_208);
+        assert_eq!(updated.tokens.cache_hit_ratio, Some(0.9652));
+        // An old sidecar (no `today`) zeroes the card rather than lying.
+        let old: UsageOverview =
+            serde_json::from_str(r#"{"totals":{"input_tokens":120}}"#).unwrap();
+        let updated = with_overview(&base, &old);
+        assert_eq!(updated.tokens.input, 0);
+        assert_eq!(updated.tokens.cache_hit_ratio, Some(0.0));
+    }
+}

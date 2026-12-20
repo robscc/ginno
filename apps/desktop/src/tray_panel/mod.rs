@@ -11,8 +11,10 @@
 //! - AppKit 全局坐标 = 逻辑点、左下角原点、原点在主屏左下角；
 //! - NSPopover 会在无点击的情况下把应用切到激活态 → 弃用，改 NSPanel。
 
+/// 面板数据层（`/api/usage/overview` DTO + 拉取）：Rune helper 路径（`rune_panel`）
+/// 复用同一份，保证两条路径的卡片口径一致。
 #[cfg(target_os = "macos")]
-mod data;
+pub(crate) mod data;
 #[cfg(target_os = "macos")]
 mod fmt;
 #[cfg(target_os = "macos")]
