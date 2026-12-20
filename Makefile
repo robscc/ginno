@@ -216,7 +216,8 @@ mod-broker:
 ## tray-panel-helper: Rune 托盘面板 helper（macOS 左键面板，docs 见
 ## crates/tray-panel-helper/README.md）。独立 crate、不入 workspace、不进 make app：
 ## 桌面壳按发现梯子取二进制（GINNO_TRAY_PANEL_HELPER → Tauri resources → 本目录
-## target/debug），找不到就回退 objc2 tray_panel，所以打包不依赖它。
+## target/debug），找不到就把左键改为打开主窗口（objc2 面板已删除）。
+## 测试：cd crates/tray-panel-helper && cargo test（headless Runtime，不开窗）。
 # 必须在 crate 目录内跑 cargo：rustup 按 cwd 读该目录的 rust-toolchain.toml
 # （1.99.1，与 Rune 固定 revision 一致）；stable 1.97 解析不了 Rune 的 manifest。
 tray-panel-helper:

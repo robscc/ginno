@@ -57,7 +57,8 @@ impl Hooks {
 pub(crate) enum Outcome {
     /// The helper took the command; `visible` is the panel's new state.
     Rune { visible: bool },
-    /// No helper / failed start / dead helper: the objc2 panel takes the click.
+    /// No helper / failed start / dead helper: the glue opens the main window
+    /// instead (there is no in-process panel fallback).
     Fallback(HelperError),
 }
 
@@ -116,8 +117,8 @@ fn spawn_real(mut command: ProcessCommand) -> std::io::Result<Child> {
 /// delays the panel, never the UI. Tests shrink it.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_POLL: Duration = Duration::from_millis(25);
-/// After a failed start, toggles fall straight through to the objc2 panel
-/// instead of paying the startup budget again on every click.
+/// After a failed start, toggles fall straight through to the main-window
+/// fallback instead of paying the startup budget again on every click.
 const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 /// Per-command reply wait (the helper answers from its event loop).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -174,15 +175,22 @@ impl RunePanel {
             .is_some()
     }
 
-    /// Visibility mirror, for assertions (production reads it via ).
-    #[cfg(test)]
-    pub(crate) fn visible(&self) -> bool {
+    /// Shell-side visibility mirror: `mod.rs` reads it to decide whether a
+    /// badge tick should refresh the open panel.
+    pub(crate) fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// The overlay hid itself (Escape): follow the screen without a round
+    /// trip, so the next tray click opens instead of sending a redundant
+    /// `close`. Hidden or no helper → nothing to do.
+    pub(crate) fn mark_hidden(&mut self) {
+        self.visible = false;
     }
 
     /// Tray click: open when hidden, close when shown. Any failure to reach
     /// the helper — before or after a (re)start — is a `Fallback`, which the
-    /// glue turns into `tray_panel::toggle`.
+    /// glue turns into "open the main window".
     pub(crate) fn toggle(&mut self, hooks: &Hooks) -> Outcome {
         if let Err(error) = self.ensure_running(hooks) {
             return Outcome::Fallback(error);
@@ -581,6 +589,9 @@ mod tests {
             .expect("real helper starts");
         assert!(panel.send_if_running(&Command::Theme(Theme::Dark)).is_ok());
         assert!(panel
+            .send_if_running(&Command::Lang(protocol::Locale::En))
+            .is_ok());
+        assert!(panel
             .send_if_running(&Command::Data(PanelData {
                 status: RunStatus::Running,
                 session: "sess-42".into(),
@@ -589,12 +600,12 @@ mod tests {
                     output: 3_910,
                     calls: 27,
                     cache_hit_ratio: Some(0.62),
+                    daily: Vec::new(),
                 },
-                sessions: Vec::new(),
-                running: Vec::new(),
+                ..PanelData::default()
             }))
             .is_ok());
-        assert!(!panel.visible(), "nothing was opened");
+        assert!(!panel.is_visible(), "nothing was opened");
         let pid = panel.stop().expect("helper was running");
         assert!(!process_alive(pid));
         let logs = rec.logs.lock().unwrap().join("\n");
@@ -627,18 +638,18 @@ mod tests {
         let rec = recording_hooks();
 
         assert_eq!(panel.toggle(&rec.hooks), Outcome::Rune { visible: true });
-        assert!(panel.visible());
+        assert!(panel.is_visible());
         assert_eq!(fake.lines(1), vec![OPEN]);
 
         assert_eq!(panel.toggle(&rec.hooks), Outcome::Rune { visible: false });
-        assert!(!panel.visible());
+        assert!(!panel.is_visible());
         assert_eq!(fake.lines(2), vec![OPEN, CLOSE]);
 
         // Button actions hide from the shell side: one `close`, mirror updated,
         // so the next click opens again (and a hidden panel sends nothing).
         assert_eq!(panel.toggle(&rec.hooks), Outcome::Rune { visible: true });
         panel.close().unwrap();
-        assert!(!panel.visible());
+        assert!(!panel.is_visible());
         panel.close().unwrap();
         assert_eq!(fake.lines(4), vec![OPEN, CLOSE, OPEN, CLOSE]);
 
@@ -659,7 +670,7 @@ mod tests {
         let pid = panel.stop().expect("a child was running");
         assert!(!process_alive(pid), "stop must kill and reap the helper");
         assert!(!socket.exists(), "stop removes the socket file");
-        assert!(!panel.visible());
+        assert!(!panel.is_visible());
         assert_eq!(panel.stop(), None, "stop is idempotent");
     }
 
@@ -689,7 +700,7 @@ mod tests {
         }
         assert_eq!(attempts.load(Ordering::SeqCst), 0);
         assert!(!socket.exists());
-        assert!(!panel.visible());
+        assert!(!panel.is_visible());
         assert_eq!(panel.stop(), None);
         assert_eq!(
             rec.logs.lock().unwrap().len(),
@@ -737,7 +748,7 @@ mod tests {
 
         let pid = spawned_pid.lock().unwrap().expect("child was spawned");
         assert!(!process_alive(pid), "half-started helper must not linger");
-        assert!(!panel.visible());
+        assert!(!panel.is_visible());
         assert!(!socket.exists());
 
         let again = Instant::now();
@@ -793,7 +804,7 @@ mod tests {
 
         // The shell still believes the panel is visible; the dead helper is
         // reaped first, the fresh one starts hidden → this click opens.
-        assert!(panel.visible());
+        assert!(panel.is_visible());
         assert_eq!(panel.toggle(&rec.hooks), Outcome::Rune { visible: true });
         assert_eq!(spawned.lock().unwrap().len(), 2, "exactly one respawn");
         assert_eq!(fake.lines(2), vec![OPEN, OPEN]);
@@ -833,7 +844,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(started.elapsed() < Duration::from_secs(3), "no full budget");
-        assert!(!panel.visible());
+        assert!(!panel.is_visible());
         assert_eq!(panel.stop(), None, "already reaped");
     }
 
@@ -855,8 +866,40 @@ mod tests {
                 message: "err UnknownCmd(\"open\")".into(),
             })
         );
-        assert!(!panel.visible());
+        assert!(!panel.is_visible());
         assert!(panel.stop().is_some());
+    }
+
+    /// The overlay hid itself (Escape → `helper: action dismiss`): the shell
+    /// only follows the screen — no `close` on the wire, mirror reset, and the
+    /// next click opens. Without a helper there is nothing to mirror.
+    #[test]
+    fn mark_hidden_follows_the_overlay_without_a_round_trip() {
+        let dir = tempdir();
+        let socket = dir.path().join("panel.sock");
+        let fake = FakeHelper::serve(&socket, "ok");
+        let mut panel = RunePanel::new(socket, PathBuf::from("/bin/sh"))
+            .with_spawner(stand_in("exec sleep 30"));
+        let rec = recording_hooks();
+        panel.mark_hidden();
+        assert!(!panel.is_visible());
+        assert_eq!(panel.toggle(&rec.hooks), Outcome::Rune { visible: true });
+        assert_eq!(
+            panel.toggle(&rec.hooks),
+            Outcome::Rune { visible: false },
+            "second click closes"
+        );
+        assert_eq!(panel.toggle(&rec.hooks), Outcome::Rune { visible: true });
+        assert_eq!(fake.lines(3), vec![OPEN, CLOSE, OPEN]);
+        panel.mark_hidden();
+        assert!(!panel.is_visible());
+        assert_eq!(
+            panel.toggle(&rec.hooks),
+            Outcome::Rune { visible: true },
+            "opens again, no redundant close"
+        );
+        assert_eq!(fake.lines(4), vec![OPEN, CLOSE, OPEN, OPEN]);
+        panel.stop().unwrap();
     }
 
     /// Button routing: the stderr reader hands exactly the three

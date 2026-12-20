@@ -157,7 +157,8 @@ fn apply_tray_running(app: &tauri::AppHandle, running: i64) -> tauri::Result<()>
                 crate::tray_anim::stop(app);
             }
         }
-        // Rune 托盘面板的标题状态点吃同一个计数（helper 不在跑时只记状态）。
+        // Rune 托盘面板吃同一个计数：面板在屏上时顺带刷新列表与用量（5s 心跳），
+        // 不在跑时只记状态。
         crate::rune_panel::set_running(app, running);
     }
     #[cfg(not(target_os = "macos"))]
