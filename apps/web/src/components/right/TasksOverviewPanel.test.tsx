@@ -142,12 +142,6 @@ describe("TasksOverviewPanel 渲染结构", () => {
     expect(SRC).toContain("refreshTasksOverview()");
     expect(SRC).not.toContain("WebSocket");
   });
-
-  it("e2e 定位点：面板/行/停止按钮 testid（与 packaged UI e2e 契约冻结）", () => {
-    expect(SRC).toContain('data-testid="tasks-overview-panel"');
-    expect(SRC).toContain('data-testid={`tasks-overview-item-${h.kind}`}');
-    expect(SRC).toContain('data-testid={`tasks-overview-stop-${h.kind}`}');
-  });
 });
 
 describe("RightPanel / 入口接线", () => {

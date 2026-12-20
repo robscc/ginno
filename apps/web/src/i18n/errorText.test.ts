@@ -73,10 +73,10 @@ describe("apiErrorText：未知 / 空串原样返回", () => {
 });
 
 describe("catalog 对称性", () => {
-  it("en/zh errors.* 键集一致且无空值（漏配 zh 不应静默回落英文）", () => {
+  // 键集对称由 scripts/check_i18n.py（CI web job）统一校验，这里只管非空。
+  it("en/zh errors.* 无空值（漏配 zh 不应静默回落英文）", () => {
     const en = coreEn.errors as Record<string, string>;
     const zh = coreZh.errors as Record<string, string>;
-    expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
     for (const k of Object.keys(en)) {
       expect(zh[k], k).not.toBe("");
       expect(en[k], k).not.toBe("");

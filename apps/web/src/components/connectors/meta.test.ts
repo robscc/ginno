@@ -48,9 +48,4 @@ describe("connectorName / connectorDesc：内置连接器双语映射", () => {
     expect(connectorName(mod, tZh)).toBe("Some Mod");
     expect(connectorDesc(mod, tZh)).toBe("mod-provided description");
   });
-
-  it("en/zh catalog 的 name/desc 键集对称（漏配 zh 不至于回落英文也应被发现）", () => {
-    expect(Object.keys(en.card.name).sort()).toEqual(Object.keys(zh.card.name).sort());
-    expect(Object.keys(en.card.desc).sort()).toEqual(Object.keys(zh.card.desc).sort());
-  });
 });
