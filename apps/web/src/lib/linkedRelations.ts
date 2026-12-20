@@ -96,10 +96,12 @@ export function ownerIsLocked(rows: SessionRelation[]) {
   return rows.length > 0 && rows.every((r) => r.readonly && r.actions.length === 0 && !isChannel(r) && r.state !== "missing");
 }
 
-/** 停止接口的返回（POST /api/sessions/{id}/stop → 202）。stopped 恒为 true，mode 才说明做了什么。 */
+/** 停止接口的返回（POST /api/sessions/{id}/stop → 202）。stopped 恒为 true，mode 才说明做了什么。
+ *  mode=stale：执行器已失联，没有进程可停，后端改为清掉失联标记（cleared）。 */
 export interface StopResult {
   stopped: boolean;
   mode?: string;
+  cleared?: string[];
 }
 
 /**
@@ -107,12 +109,14 @@ export interface StopResult {
  * 不能据此显示成功。依据：① 后端明确的 mode；② 写后刷新到的实际 live_status。
  * 返回 i18n 键（shell.links.stop.*），传入 title 渲染。
  */
-export type StopOutcome = "settled" | "requested" | "idle" | "refused" | "unverified";
+export type StopOutcome = "settled" | "requested" | "idle" | "refused" | "unverified" | "cleared";
 export function stopOutcome(
   r: StopResult | null | undefined,
   after: Pick<SessionRelation, "live_status"> | null | undefined,
 ): StopOutcome {
   if (!r?.stopped) return "refused";
+  // 失联收尾：清标记后的状态通常是 unknown（进程里没加载），不能按「无法确认」报。
+  if (r.mode === "stale") return r.cleared?.length ? "cleared" : "unverified";
   const now = after ? toLiveStatus(after.live_status) : null;
   const settled = now === "stopped" || now === "done" || now === "failed";
   if (settled) return "settled";

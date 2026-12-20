@@ -98,6 +98,11 @@ describe("停止任务结果：不凭 stopped:true 报成功", () => {
     expect(stopOutcome({ stopped: true, mode: "running" }, { live_status: "stopped" })).toBe("settled");
     expect(stopOutcome({ stopped: true, mode: "waiting" }, { live_status: "failed" })).toBe("settled");
   });
+  it("失联收尾（mode=stale）：后端清掉了标记才算完成，清不掉 = 无法确认", () => {
+    expect(stopOutcome({ stopped: true, mode: "stale", cleared: ["peer-0001"] }, { live_status: "unknown" })).toBe("cleared");
+    expect(stopOutcome({ stopped: true, mode: "stale", cleared: [] }, { live_status: "stale" })).toBe("unverified");
+    expect(stopOutcome({ stopped: true, mode: "stale" }, null)).toBe("unverified");
+  });
   it("刷新后仍在运行/失联 → 只说已发出请求", () => {
     expect(stopOutcome({ stopped: true, mode: "running" }, { live_status: "working" })).toBe("requested");
     expect(stopOutcome({ stopped: true, mode: "running" }, { live_status: "stale" })).toBe("requested");

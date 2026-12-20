@@ -385,7 +385,8 @@
         "requested": "已向「{title}」发出停止请求，任务仍在退出中。",
         "idle": "「{title}」当前没有运行中的任务，未执行停止。",
         "refused": "未受理停止「{title}」的请求。",
-        "unverified": "已受理停止「{title}」的请求，但暂时无法确认任务状态。"
+        "unverified": "已受理停止「{title}」的请求，但暂时无法确认任务状态。",
+        "cleared": "已收尾「{title}」：执行器已失联，失联记录已清理。"
       },
       "reason": {
         "unverified": "索引暂不可用，核实前不能变更或清理这条关联。",

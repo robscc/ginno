@@ -385,7 +385,8 @@
         "requested": "Stop request sent to \"{title}\"; it is still shutting down.",
         "idle": "\"{title}\" has no running task, so nothing was stopped.",
         "refused": "The request to stop \"{title}\" was not accepted.",
-        "unverified": "Stop request for \"{title}\" accepted, but its status can't be confirmed yet."
+        "unverified": "Stop request for \"{title}\" accepted, but its status can't be confirmed yet.",
+        "cleared": "Stopped \"{title}\"; its executor was already gone, so the lost-contact record was cleared."
       },
       "reason": {
         "unverified": "The index is unavailable; this link can't be changed or cleared until verified.",

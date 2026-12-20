@@ -113,3 +113,31 @@ def test_subscribe_rejects_invalid_targets(client, create_session):
         assert _error(r)["ok"] is False
     assert client.post(f"/api/sessions/{me}/subscriptions", json={"target": "x", "want": "bogus"}).status_code == 400
     assert client.get(f"/api/sessions/{me}/linked").json()["members"] == []
+
+
+def test_linked_report_json_matches_panel_contract(client, create_session):
+    """前端 apps/web/src/lib/api/sessions.ts 的 SessionRelation / LinkedReport 逐键对齐。
+    后端加键前端可以忽略，少键/改名则面板行直接失效——这里钉住最小契约。"""
+    me = create_session([], title="Boss")
+    target = create_session([], title="Worker")
+    r = client.post(f"/api/sessions/{me}/subscriptions", json={"target": target, "want": "digest"})
+    assert set(r.json()) == {"ok", "watched", "status", "want"}
+
+    body = client.get(f"/api/sessions/{me}/linked").json()
+    assert {"ok", "relations", "members", "incoming", "live"} <= set(body)
+    (row,) = body["relations"]
+    assert set(row) == {
+        "id", "title", "type", "subscriptions", "live_status", "updated", "terminal",
+        "watching", "watching_me", "assigned", "assigned_me", "incoming_subscriptions",
+        "state", "stale_watch", "readonly", "actions",
+    }, set(row)
+    assert row["state"] in ("available", "unavailable", "missing")
+    assert row["live_status"] in (
+        "working", "waiting", "idle", "done", "failed", "stopped", "stale", "unknown", "missing"
+    )
+    assert set(row["actions"]) <= {"watching", "watching_me", "assigned", "assigned_me", "orphan"}
+    assert [(s["want"], set(s)) for s in row["subscriptions"]] == [("digest", {"want", "since"})]
+    assert body["live"] == sum(
+        1 for m in body["members"] if m["live_status"] in ("working", "waiting")
+    )
+

@@ -81,6 +81,35 @@ def stamp_link(owner_id: str, other_id: str, rel: str, *, field: str = "linked_a
     return True
 
 
+def unstamp_link(owner_id: str, other_id: str, rel: str, *, field: str = "linked_auto") -> bool:
+    """去掉 ``owner_id`` 的 ``field`` 里指向 ``other_id`` 的 **同一个** ``rel`` 戳
+    （同 id 的其他关系原样保留）。终态订阅一次性消耗后调用：订阅方只剩一个
+    watching 戳时，面板会把它显示成「订阅已失效」让用户手动清理——订阅没了，
+    戳也该一起走。失败静默 False（戳是视野增强，不阻塞回传）。"""
+    if not owner_id or not other_id or owner_id == other_id:
+        return False
+    slug = _resolve_slug(owner_id)
+    if not slug:
+        return False
+    with _IDX_LOCK:
+        items = _session_meta_list(slug)
+        entry = next((m for m in items if m.get("id") == owner_id), None)
+        if entry is None or sync_readonly(entry):
+            return False
+        cur = entry.get(field) or []
+        kept = [
+            e for e in cur
+            if not (isinstance(e, dict) and e.get("id") == other_id and e.get("rel") == rel)
+        ]
+        if kept == cur:
+            return False
+        entry[field] = kept
+        _write_index(slug, items)
+        if owner_id in _SESSIONS:
+            _SESSIONS[owner_id][field] = kept
+    return True
+
+
 def stamped(entry: dict, other_id: str, rel: str, field: str = "linked_auto") -> list:
     now = int(time.time())
     cur = [e for e in (entry.get(field) or []) if isinstance(e, dict)]

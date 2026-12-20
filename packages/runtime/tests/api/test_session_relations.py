@@ -387,3 +387,29 @@ def test_channel_worker_can_cancel_own_watch_but_desktop_cannot_impersonate_it(c
     result = asyncio.run(watch.watch_worker("c", "a", "cancel"))
     assert result["ok"] and result["removed"] == 1
     assert not rows() and not rows("c")
+
+
+def test_stop_on_executor_lost_worker_clears_stale_marker(client):
+    """失联（registry.STALE）的 worker 没有进程可停：stop 落到清失联标记
+    （mode=stale, cleared），而不是 idle 空转——面板对 stale 行给了「停止任务」。"""
+    from ginno_runtime.worker_bus import project_status
+
+    seed("w", type="scheduled", worker_stale={"reason": "restart", "at": 5, "last_hb": 4})
+    assert project_status("w") == "stale"
+    response = client.post("/api/sessions/w/stop")
+    assert response.status_code == 202, response.text
+    assert response.json() == {"stopped": True, "mode": "stale", "cleared": ["w"]}
+    assert "worker_stale" not in sm._find_meta("w")[0]
+    assert project_status("w") == "unknown"
+    # 再停一次：已不失联 → 普通 idle 空转。
+    assert client.post("/api/sessions/w/stop").json() == {"stopped": True, "mode": "idle"}
+
+
+def test_stop_on_live_worker_keeps_running_shape(client, monkeypatch):
+    monkeypatch.setitem(shared._RUNNING_TURNS, "a", "turn-1")
+    monkeypatch.setattr(shared, "_TURN_STOP", {})
+    seed("a")
+    response = client.post("/api/sessions/a/stop")
+    assert response.status_code == 202
+    assert response.json() == {"stopped": True, "mode": "running"}
+

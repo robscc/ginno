@@ -400,10 +400,13 @@ export function getHistoryTool(id: string, key: string) {
 // （socket 归 ChatStream 且只给已打开的会话开），所以停止子任务只能走 HTTP；
 // 成功后状态刷新依赖既有 subagent.status WS 事件，这里不做乐观改写。
 // ⚠️ 202 的 stopped 恒为 true（idle 也受理），实际做了什么看 mode：running/parked/
-// waiting = 已发出停止，idle = 无任务可停。调用方不得仅凭 stopped 显示成功。
+// waiting = 已发出停止，idle = 无任务可停，stale = 执行器已失联、没有进程可停，
+// 清掉失联标记（cleared = 已清理的会话 id；空 = 没清成）。调用方不得仅凭 stopped
+// 显示成功。
 export interface StopSessionResult {
   stopped: boolean;
-  mode?: "running" | "parked" | "waiting" | "idle";
+  mode?: "running" | "parked" | "waiting" | "idle" | "stale";
+  cleared?: string[];
 }
 export async function stopSession(id: string) {
   return json<StopSessionResult>(`${BASE}/sessions/${id}/stop`, {
