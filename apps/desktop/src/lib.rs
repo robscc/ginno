@@ -641,6 +641,14 @@ pub fn run() {
             // command gets a native confirmation first (quit_check.rs). The
             // window-close path is unaffected (it hides to the dock above).
             tauri::RunEvent::ExitRequested { api, .. } => {
+                shell_log(
+                    app_handle,
+                    &format!(
+                        "exit requested quitting={} quit_checking={}",
+                        quitting.load(Ordering::SeqCst),
+                        quit_checking.load(Ordering::SeqCst),
+                    ),
+                );
                 if quitting.load(Ordering::SeqCst) {
                     // 已确认的退出:窗口销毁引发的后续 ExitRequested 直接放行。
                     return;

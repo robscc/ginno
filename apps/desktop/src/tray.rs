@@ -134,12 +134,20 @@ pub(crate) fn install_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_tray_icon_event(|tray, event| {
             // 只处理左键「按下」：抬起不重复触发（连点去抖在 tray_panel 状态机里）。
             #[cfg(target_os = "macos")]
+            {
+                crate::common::shell_log(
+                    tray.app_handle(),
+                    &format!("tray event received: {event:?}"),
+                );
+            }
+            #[cfg(target_os = "macos")]
             if let tauri::tray::TrayIconEvent::Click {
                 button: tauri::tray::MouseButton::Left,
                 button_state: tauri::tray::MouseButtonState::Down,
                 ..
             } = event
             {
+                crate::common::shell_log(tray.app_handle(), "tray left-down -> tray_panel toggle");
                 crate::tray_panel::toggle(tray.app_handle());
             }
             #[cfg(not(target_os = "macos"))]

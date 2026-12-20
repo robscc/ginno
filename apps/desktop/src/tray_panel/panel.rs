@@ -63,9 +63,15 @@ static MONITORS: AtomicBool = AtomicBool::new(false);
 
 /// 托盘左键。可从任意线程调用。
 pub(crate) fn toggle(app: &tauri::AppHandle) {
+    crate::common::shell_log(app, "tray_panel toggle requested");
     *APP.lock().unwrap_or_else(|p| p.into_inner()) = Some(app.clone());
     let app2 = app.clone();
-    let _ = app.run_on_main_thread(move || unsafe { toggle_on_main(&app2) });
+    if let Err(error) = app.run_on_main_thread(move || unsafe { toggle_on_main(&app2) }) {
+        crate::common::shell_log(
+            app,
+            &format!("tray_panel main-thread dispatch failed: {error}"),
+        );
+    }
 }
 
 /// 前端上报主题（`shell_set_theme` command）。可从任意线程调用。
@@ -97,6 +103,7 @@ unsafe fn toggle_on_main(app: &tauri::AppHandle) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .click(now_ms);
+    crate::common::shell_log(app, &format!("tray_panel state action: {action:?}"));
     match action {
         Action::Open(generation) => open(app, generation),
         Action::Close => hide(),
@@ -114,9 +121,14 @@ unsafe fn open(app: &tauri::AppHandle, generation: u64) {
     position(&panel);
     render(&panel, last_data()); // 骨架或上次数据，立即出现
     let _: () = msg_send![&*panel, orderFrontRegardless];
+    let visible: bool = msg_send![&*panel, isVisible];
     shell_log(
         app,
-        &format!("tray_panel open gen={generation} skin={:?}", current_skin()),
+        &format!(
+            "tray_panel open gen={generation} skin={:?} visible={visible} monitors={}",
+            current_skin(),
+            MONITORS.load(Ordering::SeqCst),
+        ),
     );
 
     let app = app.clone();
@@ -148,7 +160,15 @@ unsafe fn open(app: &tauri::AppHandle, generation: u64) {
 
 unsafe fn hide() {
     if let Some(panel) = panel_ptr() {
+        let was_visible: bool = msg_send![&*panel, isVisible];
         let _: () = msg_send![&*panel, orderOut: std::ptr::null::<AnyObject>()];
+        let visible: bool = msg_send![&*panel, isVisible];
+        if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            shell_log(
+                &app,
+                &format!("tray_panel orderOut was_visible={was_visible} visible={visible}"),
+            );
+        }
     }
     if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
         shell_log(&app, "tray_panel hide");
@@ -686,6 +706,9 @@ unsafe fn install_monitors() {
         msg_send![NSEvent::class(), addLocalMonitorForEventsMatchingMask: mask, handler: &*local];
     // 监听器常驻，block 必须同样常驻：有意泄漏（进程生命周期，一次性 2 个对象）。
     std::mem::forget((global, local));
+    if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        shell_log(&app, "tray_panel monitors installed");
+    }
 }
 
 // ---- 自定义视图 ---------------------------------------------------------------
