@@ -318,9 +318,11 @@ def test_shell_handoff_commands_openapi_contract_snapshot() -> None:
 
 
 def test_tasks_openapi_contract_snapshot() -> None:
-    """tasks_overview（GET overview + POST stop）+ tasks_counts（GET counts）
-    的契约快照。counts 是 2026-11-21 徽标轻量路径新增端点，与 overview 的
-    ``counts`` 形状一致；明细端点形状变更也会被这里拦住。"""
+    """tasks_overview（GET overview + POST stop + P2 已完成子代理 4 端点）+
+    tasks_counts（GET counts）的契约快照。counts 是 2026-11-21 徽标轻量路径
+    新增端点，与 overview 的 ``counts`` 形状一致；明细端点形状变更也会被
+    这里拦住。2026-12-20 P2 任务中心：3 → 7（GET subagents、GET …/archive/status、
+    POST …/archive、POST …/archive/undo）。"""
     routes = _MergedRoutes()
     routes.routes = [*tasks_overview_api.router.routes, *tasks_counts_api.router.routes]
     contract = _scoped_contract(routes)
@@ -329,7 +331,7 @@ def test_tasks_openapi_contract_snapshot() -> None:
         "ginno_runtime.api.{tasks_overview,tasks_counts}.router",
         contract,
     )
-    assert meta["endpoints"] == 3, f"tasks 端点数漂移: {meta['endpoints']}"
+    assert meta["endpoints"] == 7, f"tasks 端点数漂移: {meta['endpoints']}"
     _assert_snapshot("tasks", contract, meta)
 
 
