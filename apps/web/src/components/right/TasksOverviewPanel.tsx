@@ -23,7 +23,6 @@ import {
 import { useGinno } from "@/lib/store";
 import { useLocale } from "next-intl";
 import { ConfirmModal } from "@/components/ConfirmModal";
-import { Toggle } from "@/components/ui/Toggle";
 import { PANEL_PAD_X, PanelHeader } from "./PanelHeader";
 import {
   archiveSubagentHistory,
@@ -38,15 +37,12 @@ import {
   getSubagentHistory,
   HISTORY_PAGE_SIZE,
   HISTORY_RANGES,
+  HISTORY_STATUSES,
   HISTORY_UNDO_TTL_S,
   hasHistoryFilter,
-  mergeSkipped,
   partitionCleanable,
-  rerunSubagentHistory,
-  SUBAGENT_SOURCES,
   undoCleanupSubagentHistory,
   undoRemainingSeconds,
-  updateHistorySettings,
   type HistoryCleanupResult,
   type HistoryError,
   type HistoryFilters,
@@ -55,7 +51,7 @@ import {
   type HistorySkip,
   type HistoryRange,
   type SubagentHistoryItem,
-  type SubagentSource,
+  type SubagentOutcome,
 } from "@/lib/api/tasksOverview";
 import {
   formatNextFireAt,
@@ -95,9 +91,10 @@ const GROUP_ICON: Record<TaskHandle["kind"], LucideIcon> = {
 //
 // 独立于上面三档「进行中」分组：历史只收终态子代理（成功/失败/取消），
 // 进行中/等待中/排队中的句柄绝不进入历史、也绝不可清理（partitionCleanable
-// 在客户端再兜一层）。清理 = 轻确认弹窗 → POST cleanup → 8 秒撤销条；部分
-// 跳过按原因码逐条展示。所有视图状态收在 HistoryViewState（纯数据），组件
-// 只做渲染与意图派发，node 环境 renderToStaticMarkup 可直接渲染状态矩阵。
+// 在客户端再兜一层）。清理 = 轻确认弹窗 → POST /tasks/subagents/archive
+// （只改会话索引元数据，结果/产物不动）→ 8 秒撤销条；部分跳过按原因码逐条
+// 展示。所有视图状态收在 HistoryViewState（纯数据），组件只做渲染与意图派发，
+// node 环境 renderToStaticMarkup 可直接渲染状态矩阵。
 
 const SELECT_CLS =
   "min-h-[var(--ui-action-h,28px)] min-w-0 max-w-full rounded-md border border-line bg-card px-1.5 text-[11px] text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet";
@@ -113,13 +110,12 @@ export interface HistoryViewState {
   offset: number;
   /** 已勾选的历史 id（只含可清理项）。 */
   selected: string[];
-  /** 请求在途（清理/撤销/归档/重跑/保存设置共用一把锁，防连点）。 */
+  /** 请求在途（清理/撤销/归档共用一把锁，防连点）。 */
   busy: boolean;
   error: HistoryError | null;
-  notice: { kind: HistoryNoticeKind; deleted: number; skipped: HistorySkip[] } | null;
-  undo: { token: string; remaining: number; deleted: number } | null;
+  notice: { kind: HistoryNoticeKind; archived: number; skipped: HistorySkip[] } | null;
+  undo: { token: string; remaining: number; archived: number } | null;
   settings: HistorySettings;
-  settingsBusy: boolean;
   /** now（epoch 秒）由外部注入，SSR/测试可固定时间；缺省取系统时间。 */
   nowSec: number;
 }
@@ -134,11 +130,10 @@ export interface HistoryViewActions {
   dismissUndo(): void;
   dismissNotice(): void;
   archive(item: SubagentHistoryItem): void;
-  rerun(item: SubagentHistoryItem): void;
+  /** 打开所属（父）会话；无父会话时退化为子代理自己的会话。 */
   openSession(item: SubagentHistoryItem): void;
+  /** 打开子代理自己的会话（查看它的记录）。 */
   openLogs(item: SubagentHistoryItem): void;
-  openArtifacts(item: SubagentHistoryItem): void;
-  toggleAutoArchive(next: boolean): void;
   retry(): void;
 }
 
@@ -154,7 +149,6 @@ export function initialHistoryState(nowSec = Math.floor(Date.now() / 1000)): His
     notice: null,
     undo: null,
     settings: { ...DEFAULT_HISTORY_SETTINGS },
-    settingsBusy: false,
     nowSec,
   };
 }
@@ -191,7 +185,7 @@ function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "a
     void load(DEFAULT_HISTORY_FILTERS, 0);
     getHistorySettings()
       .then((settings) => setS((prev) => ({ ...prev, settings })))
-      .catch(() => {/* 旧 sidecar 无端点：保持默认关闭 */});
+      .catch(() => {/* 旧 sidecar 无端点：保持默认策略展示 */});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -207,26 +201,29 @@ function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "a
     return () => clearInterval(id);
   }, [undoTicking, undoToken]);
 
-  /** 执行清理（确认后调用）：乐观移除 + 撤销条，再回拉服务端真值；失败保留列表。 */
+  /** 执行清理（确认后调用）：按服务端返回的 archived 列表乐观移除 + 撤销条，
+   *  再回拉服务端真值；失败保留列表。ids 必须显式下发（服务端 extra=forbid）。 */
   const cleanup = useCallback((target: "all" | "selected") => {
     const prev = sRef.current;
     if (prev.busy) return;
+    const pool = target === "selected"
+      ? prev.selected
+      : partitionCleanable(filterHistory(prev.page.items, prev.filters, prev.nowSec)).cleanable.map((i) => i.id);
+    if (pool.length === 0) return;
     setS({ ...prev, busy: true, error: null, notice: null });
-    const ids = target === "selected" ? prev.selected : undefined;
     void (async () => {
       try {
-        const res = await cleanupSubagentHistory(prev.filters, ids);
-        const pool = target === "selected" ? prev.selected : partitionCleanable(filterHistory(prev.page.items, prev.filters, prev.nowSec)).cleanable.map((i) => i.id);
-        // 乐观移除：按请求集合摘前 deleted 个（服务端只回数量时的一致近似），真值随后回拉覆盖。
-        const removed = new Set(pool.slice(0, Math.max(0, Math.min(res.deleted, pool.length))));
+        const res = await cleanupSubagentHistory(prev.filters, pool);
+        // 服务端逐条回执优先；旧后端只回数量时按请求顺序近似
+        const removed = new Set(res.archived_ids.length > 0 ? res.archived_ids : pool.slice(0, Math.min(res.archived, pool.length)));
         setS((cur) => ({
           ...cur,
           busy: false,
           page: { ...cur.page, items: cur.page.items.filter((i) => !removed.has(i.id)), total: Math.max(0, cur.page.total - removed.size) },
           selected: [],
-          notice: { kind: cleanupFeedback(res), deleted: res.deleted, skipped: res.skipped },
+          notice: { kind: cleanupFeedback(res), archived: res.archived, skipped: res.skipped },
           undo: res.undo_token
-            ? { token: res.undo_token, remaining: Math.min(res.undo_ttl_s ?? HISTORY_UNDO_TTL_S, HISTORY_UNDO_TTL_S), deleted: res.deleted }
+            ? { token: res.undo_token, remaining: Math.min(res.undo_ttl_s ?? HISTORY_UNDO_TTL_S, HISTORY_UNDO_TTL_S), archived: res.archived }
             : null,
         }));
         void load(prev.filters, prev.offset);
@@ -252,8 +249,15 @@ function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "a
         const u = s.undo;
         if (!u || s.busy) return;
         patch({ busy: true, error: null });
-        undoCleanupSubagentHistory(u.token)
-          .then(() => setS((prev) => ({ ...prev, undo: null, selected: [], notice: { kind: "done", deleted: 0, skipped: [] } })))
+        undoCleanupSubagentHistory(u.token).then((r) => {
+
+            const u = sRef.current;
+
+            setS({ ...u, undo: null, selected: [], notice: { kind: r.restored > 0 ? "done" : "nothing", archived: r.restored, skipped: [] } });
+
+            void load(u.filters, u.offset);
+
+          })
           .catch(() => patch({ error: "undoFailed" }))
           .finally(() => patch({ busy: false }));
       },
@@ -267,39 +271,18 @@ function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "a
           .catch(() => patch({ error: "archiveFailed" }))
           .finally(() => patch({ busy: false }));
       },
-      rerun: (item) => {
-        if (s.busy) return;
-        patch({ busy: true, error: null });
-        rerunSubagentHistory(item.id)
-          .then((r) => {
-            if (r.session_id) openSession(r.session_id);
-            setS((prev) => ({ ...prev, notice: { kind: "done", deleted: 0, skipped: [] }, selected: [] }));
-          })
-          .catch(() => patch({ error: "rerunFailed" }))
-          .finally(() => patch({ busy: false }));
-      },
       openSession: (item) => {
-        if (item.session_id) openSession(item.session_id);
+        // 所属会话 = 父会话；没有父会话时打开它自己的会话
+        const sid = item.parent_session_id || item.session_id;
+        if (sid) openSession(sid);
       },
       openLogs: (item) => {
-        // 日志入口：优先由壳层监听打开日志视图；监听不存在时退化为打开所属会话。
-        window.dispatchEvent(new CustomEvent("ginno:open-subagent-log", { detail: { id: item.id, session_id: item.session_id ?? null } }));
         if (item.session_id) openSession(item.session_id);
-      },
-      openArtifacts: (item) => {
-        window.dispatchEvent(new CustomEvent("ginno:open-subagent-artifacts", { detail: { id: item.id, session_id: item.session_id ?? null } }));
-      },
-      toggleAutoArchive: (next) => {
-        if (s.settingsBusy) return;
-        patch({ settingsBusy: true, error: null });
-        updateHistorySettings({ auto_archive: next })
-          .then((settings) => patch({ settings, settingsBusy: false }))
-          .catch(() => patch({ settingsBusy: false, error: "settingsFailed" }));
       },
       retry: () => void load(s.filters, s.offset),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [s.filters, s.offset, s.busy, s.settingsBusy, s.undo, openSession, openConfirm, load],
+    [s.filters, s.offset, s.busy, s.undo, openSession, openConfirm, load],
   );
   return { state: s, actions, cleanup } as const;
 }
@@ -373,14 +356,10 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
         </span>
       </div>
 
-      {/* 筛选条：智能体 / 团队 / 来源 / 时间范围，flex-wrap 保证窄屏不横溢出 */}
-      <div className="mb-2 grid grid-cols-2 gap-1.5 px-1 min-[420px]:grid-cols-4" data-testid="tasks-history-filters">
-        {select(t("filter.agent"), state.filters.agentId ?? "", (v) => actions.setFilters({ agentId: v || null }),
-          [[String(""), t("filter.all")], ...state.page.agents.map((a) => [a.id, a.name] as [string, string])], "tasks-history-filter-agent")}
-        {select(t("filter.team"), state.filters.teamId ?? "", (v) => actions.setFilters({ teamId: v || null }),
-          [[String(""), t("filter.all")], ...state.page.teams.map((a) => [a.id, a.name] as [string, string])], "tasks-history-filter-team")}
-        {select(t("filter.source"), state.filters.source ?? "", (v) => actions.setFilters({ source: (v || null) as SubagentSource | null }),
-          [[String(""), t("filter.all")], ...SUBAGENT_SOURCES.map((s) => [s, t(`sources.${s}`)] as [string, string])], "tasks-history-filter-source")}
+      {/* 筛选条：状态 / 时间范围（服务端筛选，先筛后分页） */}
+      <div className="mb-2 grid grid-cols-2 gap-1.5 px-1" data-testid="tasks-history-filters">
+        {select(t("filter.status"), state.filters.status ?? "", (v) => actions.setFilters({ status: (v || null) as SubagentOutcome | null }),
+          [[String(""), t("filter.all")], ...HISTORY_STATUSES.map((s) => [s, t(`status.${s}`)] as [string, string])], "tasks-history-filter-status")}
         {select(t("filter.range"), state.filters.range, (v) => actions.setFilters({ range: v as HistoryRange }),
           HISTORY_RANGES.map((r) => [r, t(`ranges.${r}`)] as [string, string]), "tasks-history-filter-range")}
       </div>
@@ -425,7 +404,7 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
       {state.notice && (
         <div role="status" className={`mb-2 rounded-md border px-2.5 py-1.5 text-[11px] ${state.notice.kind === "partial" ? "border-[color:var(--st-missed)] bg-card2 text-txt" : "border-line bg-card2 text-muted"}`} data-testid="tasks-history-notice">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>{state.notice.deleted === 0 && state.notice.kind === "nothing" ? t("notice.nothing") : t(`notice.${state.notice.kind}`, { n: state.notice.deleted })}</span>
+            <span>{state.notice.archived === 0 && state.notice.kind === "nothing" ? t("notice.nothing") : t(`notice.${state.notice.kind}`, { n: state.notice.archived })}</span>
             <button type="button" onClick={actions.dismissNotice} aria-label={t("dismiss")} className="rounded px-1 text-faint hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet">✕</button>
           </div>
           {state.notice.skipped.length > 0 && (
@@ -441,7 +420,7 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
       {/* 8 秒撤销条 */}
       {state.undo && state.undo.remaining > 0 && (
         <div role="status" aria-live="polite" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-violet/50 bg-violet/10 px-2.5 py-1.5 text-[11px] text-txt" data-testid="tasks-history-undo">
-          <span className="min-w-0 truncate">{t("undo.banner", { n: state.undo.deleted, s: state.undo.remaining })}</span>
+          <span className="min-w-0 truncate">{t("undo.banner", { n: state.undo.archived, s: state.undo.remaining })}</span>
           <span className="flex shrink-0 items-center gap-1">
             <button type="button" data-testid="tasks-history-undo-btn" disabled={state.busy} onClick={actions.undo} className={`${ACT_CLS} border-violet text-violet hover:bg-violet/10`}>
               <RotateCcw className="h-3 w-3" aria-hidden /> {t("undo.btn")}
@@ -462,9 +441,8 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
           const ok = cleanableIds.has(it.id);
           const checked = state.selected.includes(it.id);
           const meta = [
-            it.agent_name ?? (it.agent_id ? t("meta.agentId", { id: it.agent_id }) : null),
-            it.team_name ?? null,
-            t(`sources.${it.source}`),
+            it.agent_id ? t("meta.agentId", { id: it.agent_id }) : null,
+            it.team_id ?? null,
             it.ended_at !== undefined ? formatAt(it.ended_at) : null,
             fmtDuration(it.duration_s),
           ].filter(Boolean);
@@ -489,7 +467,7 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
               />
               <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: HISTORY_STATUS_DOT[it.status] }} aria-hidden />
               <div className="min-w-0 flex-1 basis-24">
-                {it.session_id ? (
+                {(it.parent_session_id || it.session_id) ? (
                   <button
                     type="button"
                     onClick={() => actions.openSession(it)}
@@ -509,23 +487,13 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
                   {it.detail && <span className="min-w-0 basis-full truncate" title={it.detail}>{it.detail}</span>}
                 </div>
               </div>
-              {/* 行内动作：归档 / 日志 / 产物 / 重新运行——按钮互为兄弟，不嵌套 */}
+              {/* 行内动作：归档 / 记录——按钮互为兄弟，不嵌套 */}
               <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label={t("actions.label", { title: it.title })}>
                 <button type="button" data-testid="tasks-history-archive" disabled={state.busy || it.archived} onClick={() => actions.archive(it)} title={t("actions.archive")} aria-label={t("actions.archive")} className={ACT_CLS}>
                   <PackageCheck className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">{t("actions.archive")}</span>
                 </button>
-                {it.has_log && (
-                  <button type="button" data-testid="tasks-history-logs" onClick={() => actions.openLogs(it)} title={t("actions.logs")} aria-label={t("actions.logs")} className={ACT_CLS}>
-                    <ScrollText className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">{t("actions.logs")}</span>
-                  </button>
-                )}
-                {it.has_artifacts && (
-                  <button type="button" data-testid="tasks-history-artifacts" onClick={() => actions.openArtifacts(it)} title={t("actions.artifacts")} aria-label={t("actions.artifacts")} className={ACT_CLS}>
-                    <Link2 className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">{t("actions.artifacts")}</span>
-                  </button>
-                )}
-                <button type="button" data-testid="tasks-history-rerun" disabled={state.busy} onClick={() => actions.rerun(it)} title={t("actions.rerun")} aria-label={t("actions.rerun")} className={ACT_CLS}>
-                  <RefreshCw className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">{t("actions.rerun")}</span>
+                <button type="button" data-testid="tasks-history-logs" onClick={() => actions.openLogs(it)} title={t("actions.logs")} aria-label={t("actions.logs")} className={ACT_CLS}>
+                  <ScrollText className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">{t("actions.logs")}</span>
                 </button>
               </div>
             </li>
@@ -552,7 +520,7 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
         </div>
       )}
 
-      {/* 自动归档设置卡：默认关闭；7 天归档 / 30 天保留说明常驻 */}
+      {/* 自动归档策略卡（只读）：服务端策略 + 7 天归档 / 30 天保留说明常驻 */}
       <div className="mt-3 rounded-lg border border-line bg-card2 px-2.5 py-2" data-testid="tasks-history-settings">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -561,12 +529,13 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
               {t("autoArchive.desc", { archiveDays: state.settings.archive_after_days, retainDays: state.settings.retain_days })}
             </div>
           </div>
-          <Toggle
-            checked={state.settings.auto_archive}
-            pending={state.settingsBusy}
-            onChange={actions.toggleAutoArchive}
-            label={t("autoArchive.title")}
-          />
+          <span
+            role="status"
+            data-testid="tasks-history-settings-state"
+            className={`shrink-0 rounded-full px-1.5 text-[10px] leading-4 tabular-nums ${state.settings.auto_archive ? "bg-violet/15 text-violet" : "bg-card text-muted"}`}
+          >
+            {state.settings.auto_archive ? t("autoArchive.on") : t("autoArchive.off")}
+          </span>
         </div>
       </div>
     </section>

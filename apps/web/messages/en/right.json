@@ -239,18 +239,9 @@
           "cancelled": "{n} cancelled"
         },
         "filter": {
-          "agent": "Agent",
-          "team": "Team",
-          "source": "Source",
+          "status": "Status",
           "range": "Time",
           "all": "All"
-        },
-        "sources": {
-          "plan": "Plan",
-          "schedule": "Schedule",
-          "workflow": "Workflow",
-          "manual": "Manual",
-          "other": "Other"
         },
         "ranges": {
           "all": "Any time",
@@ -291,9 +282,9 @@
           "partial": "Cleaned up {n} — some records were skipped"
         },
         "skipped": {
-          "running": "{id}: running, waiting or queued — cannot be cleaned up",
+          "running": "{id}: running, waiting or has live children — cannot be cleaned up",
           "archived": "{id}: archived — cannot be cleaned up",
-          "missing": "{id}: record no longer exists"
+          "missing": "{id}: record no longer exists or write failed"
         },
         "undo": {
           "banner": "Cleaned up {n} · undo within {s}s",
@@ -304,16 +295,13 @@
           "cleanupFailed": "Clean up failed — list unchanged",
           "undoFailed": "Undo failed",
           "archiveFailed": "Archive failed",
-          "rerunFailed": "Rerun failed",
-          "settingsFailed": "Failed to save auto-archive setting"
+          "settingsFailed": "Failed to read auto-archive policy"
         },
         "openTitle": "Open the session for “{title}”",
         "actions": {
           "label": "Actions for “{title}”",
           "archive": "Archive",
-          "logs": "Logs",
-          "artifacts": "Artifacts",
-          "rerun": "Rerun"
+          "logs": "Transcript"
         },
         "pager": {
           "range": "{a}–{b} of {n}",
@@ -321,8 +309,10 @@
           "next": "Next"
         },
         "autoArchive": {
-          "title": "Auto-archive completed records",
-          "desc": "When on, completed subagent records are archived after {archiveDays} days, kept for {retainDays} more days after archiving, then deleted. Off by default."
+          "title": "Auto-archive policy",
+          "desc": "Policy comes from server settings (read-only in this version): completed subagents are archived after {archiveDays} days and kept {retainDays} more days after archiving. Off by default; expiry only prompts, never auto-deletes.",
+          "on": "On",
+          "off": "Off"
         }
       }
     },

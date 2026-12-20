@@ -55,6 +55,7 @@ import {
   type HistoryViewState,
 } from "./TasksOverviewPanel";
 import {
+  DEFAULT_HISTORY_FILTERS,
   HISTORY_PAGE_SIZE,
   type HistoryFilters,
   type SubagentHistoryItem,
@@ -76,19 +77,19 @@ const actions: HistoryViewActions = {
   dismissUndo: noop,
   dismissNotice: noop,
   archive: noop,
-  rerun: noop,
   openSession: noop,
   openLogs: noop,
-  openArtifacts: noop,
-  toggleAutoArchive: noop,
   retry: noop,
 };
 const item = (over: Partial<SubagentHistoryItem>): SubagentHistoryItem => ({
   id: "x",
+  session_id: "s1",
   title: "任务",
   status: "success",
-  source: "plan",
-  session_id: "s1",
+  agent_id: null,
+  team_id: null,
+  archived: false,
+  parent_session_id: "p1",
   ended_at: NOW - 100,
   duration_s: 65,
   ...over,
@@ -108,8 +109,6 @@ const withPage = (items: SubagentHistoryItem[], total = items.length): HistoryVi
       offset: 0,
       limit: HISTORY_PAGE_SIZE,
       counts: { success: items.filter((i) => i.status === "success").length, failed: items.filter((i) => i.status === "failed").length, cancelled: items.filter((i) => i.status === "cancelled").length },
-      agents: [{ id: "a1", name: "研究员" }, { id: "a2", name: "写手" }],
-      teams: [{ id: "t1", name: "内容组" }],
     },
   });
 
@@ -132,15 +131,15 @@ describe("状态矩阵", () => {
 
   it("空态 vs 筛选后空态：文案分开", () => {
     expect(render(withPage([]))).toContain("还没有已完成的子代理任务");
-    const filters: HistoryFilters = { agentId: "a1", teamId: null, source: null, range: "7d" };
+    const filters: HistoryFilters = { status: "failed", agentId: null, teamId: null, range: "7d" };
     expect(render(state({ ...withPage([]), filters }))).toContain("当前筛选下没有已完成的记录");
   });
 
-  it("列表：三格计数、行状态/可清理标记、失败项保留日志与产物入口、四个行内动作都是独立 button", () => {
+  it("列表：三格计数、行状态/可清理标记、每行保留归档与记录入口（后端不提供 rerun/产物）、行内动作都是独立 button", () => {
     const html = render(
       withPage([
         item({ id: "1", status: "success" }),
-        item({ id: "2", title: "炸了", status: "failed", has_log: true, has_artifacts: true, detail: "exit 1" }),
+        item({ id: "2", title: "炸了", status: "failed", agent_id: "dev", detail: "exit 1" }),
         item({ id: "3", status: "cancelled" }),
       ]),
     );
@@ -152,11 +151,13 @@ describe("状态矩阵", () => {
     expect(rows[0]).toContain('data-cleanable="true"');
     expect(rows[0]).toContain('data-status="success"');
     expect(rows[1]).toContain('data-status="failed"');
-    // 日志/产物按钮只出现在声明了入口的行
-    expect(html.match(/data-testid="tasks-history-logs"/g)).toHaveLength(1);
-    expect(html.match(/data-testid="tasks-history-artifacts"/g)).toHaveLength(1);
+    // 记录入口每行都有（会话 jsonl 即记录）；没有 rerun / 产物按钮（后端无对应能力）
+    expect(html.match(/data-testid="tasks-history-logs"/g)).toHaveLength(3);
+    expect(html).not.toContain('data-testid="tasks-history-artifacts"');
+    expect(html).not.toContain('data-testid="tasks-history-rerun"');
     expect(html.match(/data-testid="tasks-history-archive"/g)).toHaveLength(3);
-    expect(html.match(/data-testid="tasks-history-rerun"/g)).toHaveLength(3);
+    // 发起身份按 agent_id 回显
+    expect(html).toContain("智能体 dev");
     // 行内动作是 button（可 Tab/Enter），不嵌套在别的 button 里
     expect(html).not.toMatch(/<button[^>]*data-testid="tasks-history-item-select"/);
     expect(html.match(/<button[^>]*aria-label="「炸了」的操作"/)).toBeNull(); // 分组用 role=group，不是按钮
@@ -184,7 +185,7 @@ describe("状态矩阵", () => {
     expect(html).toContain("已归档");
     const reasons = html.match(/data-testid="tasks-history-skipped-rows"[\s\S]*?<\/ul>/)![0];
     for (const id of ["r", "w", "q", "a"]) expect(reasons).toContain(`${id}：`);
-    expect(reasons).toContain("进行中 / 等待中 / 排队中，不可清理");
+    expect(reasons).toContain("进行中 / 等待中 / 仍有运行中的子任务，不可清理");
     expect(reasons).toContain("已归档，不可清理");
     // 四个不可清理行的复选框 disabled
     const disabled = html.match(/<input[^>]*data-testid="tasks-history-item-select"[^>]*disabled=""[^>]*>/g) ?? [];
@@ -206,34 +207,32 @@ describe("状态矩阵", () => {
 });
 
 describe("筛选条", () => {
-  it("四个 select 带可访问名称；智能体/团队选项来自载荷，来源/时间范围为固定枚举", () => {
+  it("两个 select（状态 / 时间）带可访问名称；状态与时间范围都是固定枚举，与服务端过滤词一致", () => {
     const html = render(withPage([item({})]));
-    for (const id of ["agent", "team", "source", "range"]) {
+    for (const id of ["status", "range"]) {
       expect(html).toMatch(new RegExp(`<select[^>]*aria-label="[^"]+"[^>]*data-testid="tasks-history-filter-${id}"`));
     }
-    expect(html).toContain('<option value="a1">研究员</option>');
-    expect(html).toContain('<option value="t1">内容组</option>');
-    for (const v of ["plan", "schedule", "workflow", "manual"]) expect(html).toContain(`<option value="${v}">`);
+    for (const v of ["success", "failed", "cancelled"]) expect(html).toContain(`<option value="${v}">`);
     for (const v of ["all", "24h", "7d", "30d"]) expect(html).toMatch(new RegExp(`<option[^>]*value="${v}"[^>]*>`));
-    expect(html).toContain("编排计划");
+    expect(html).not.toContain('data-testid="tasks-history-filter-source"');
     expect(html).toContain("最近 30 天");
   });
   it("当前筛选值回显为 selected", () => {
-    const html = render(withPage([item({})]));
-    const range = html.match(/<select[^>]*data-testid="tasks-history-filter-range"[\s\S]*?<\/select>/)![0];
-    expect(range).toMatch(/<option[^>]*selected=""[^>]*value="all"|<option[^>]*value="all"[^>]*selected=""/);
+    const html = render(state({ ...withPage([item({})]), filters: { ...DEFAULT_HISTORY_FILTERS, status: "failed" } }));
+    const st = html.match(/<select[^>]*data-testid="tasks-history-filter-status"[\s\S]*?<\/select>/)![0];
+    expect(st).toMatch(/<option[^>]*selected=""[^>]*value="failed"|<option[^>]*value="failed"[^>]*selected=""/);
   });
 });
 
 describe("清理反馈 / 撤销倒计时", () => {
   it("done：显示已清理 n 项；无撤销 token 不出现撤销条", () => {
-    const html = render(state({ notice: { kind: "done", deleted: 3, skipped: [] } }));
+    const html = render(state({ notice: { kind: "done", archived: 3, skipped: [] } }));
     expect(html).toContain('data-testid="tasks-history-notice"');
     expect(html).toContain("已清理 3 项");
     expect(html).not.toContain('data-testid="tasks-history-undo"');
   });
   it("nothing（幂等重复提交）：提示没有可清理的记录，不报错", () => {
-    const html = render(state({ notice: { kind: "nothing", deleted: 0, skipped: [] } }));
+    const html = render(state({ notice: { kind: "nothing", archived: 0, skipped: [] } }));
     expect(html).toContain("没有可清理的记录");
     expect(html).not.toContain("role=\"alert\"");
   });
@@ -242,7 +241,7 @@ describe("清理反馈 / 撤销倒计时", () => {
       state({
         notice: {
           kind: "partial",
-          deleted: 2,
+          archived: 2,
           skipped: [
             { id: "r1", reason: "running" },
             { id: "a1", reason: "archived" },
@@ -254,23 +253,22 @@ describe("清理反馈 / 撤销倒计时", () => {
     expect(html).toContain("部分记录已跳过");
     const ul = html.match(/data-testid="tasks-history-skipped"[\s\S]*?<\/ul>/)![0];
     expect(ul.match(/<li/g)).toHaveLength(3);
-    expect(ul).toContain("r1：进行中 / 等待中 / 排队中，不可清理");
+    expect(ul).toContain("r1：进行中 / 等待中 / 仍有运行中的子任务，不可清理");
     expect(ul).toContain("a1：已归档，不可清理");
-    expect(ul).toContain("m1：记录已不存在");
+    expect(ul).toContain("m1：记录已不存在或写入失败");
   });
   it("撤销条：role=status + aria-live，显示剩余秒数与撤销按钮；remaining=0 不渲染", () => {
-    const html = render(state({ undo: { token: "t", remaining: 8, deleted: 2 } }));
+    const html = render(state({ undo: { token: "t", remaining: 8, archived: 2 } }));
     const bar = html.match(/<div[^>]*data-testid="tasks-history-undo"[^>]*>/)![0];
     expect(bar).toContain('role="status"');
     expect(bar).toContain('aria-live="polite"');
     expect(html).toContain("已清理 2 项 · 8 秒内可撤销");
     expect(html).toMatch(/<button[^>]*data-testid="tasks-history-undo-btn"/);
-    expect(render(state({ undo: { token: "t", remaining: 0, deleted: 2 } }))).not.toContain('data-testid="tasks-history-undo"');
+    expect(render(state({ undo: { token: "t", remaining: 0, archived: 2 } }))).not.toContain('data-testid="tasks-history-undo"');
   });
-  it("错误条文案（清理失败保留列表 / 撤销失败 / 设置保存失败）", () => {
+  it("错误条文案（清理失败保留列表 / 撤销失败）", () => {
     expect(render(state({ error: "cleanupFailed" }))).toContain("清理失败，列表未改动");
     expect(render(state({ error: "undoFailed" }))).toContain("撤销失败");
-    expect(render(state({ error: "settingsFailed" }))).toContain("自动归档设置保存失败");
   });
 });
 
@@ -288,18 +286,22 @@ describe("分页", () => {
   });
 });
 
-describe("自动归档设置卡", () => {
-  it("默认关闭：role=switch aria-checked=false；说明里写明 7 天归档、30 天保留", () => {
+describe("自动归档策略卡（只读）", () => {
+  const S = { auto_archive: false, archive_after_days: 7, retain_days: 30, source: "default" as const };
+  it("默认关闭：只读状态标记「未开启」；说明里写明 7 天归档、30 天保留、只读、不自动删除；没有可点的开关", () => {
     const html = render(withPage([]));
     const card = html.match(/data-testid="tasks-history-settings"[\s\S]*?<\/section>/)![0];
-    expect(card).toMatch(/role="switch"[^>]*aria-checked="false"/);
-    expect(card).toContain("7 天后自动归档");
+    expect(card).toContain('data-testid="tasks-history-settings-state"');
+    expect(card).toContain("未开启");
+    expect(card).toContain("{archiveDays} 天后自动归档".replace("{archiveDays}", "7"));
     expect(card).toContain("再保留 30 天");
-    expect(card).toContain("默认关闭");
+    expect(card).toContain("只读");
+    expect(card).toContain("不自动删除");
+    expect(card).not.toContain('role="switch"');
   });
-  it("开启态 aria-checked=true；保存中 aria-busy", () => {
-    expect(render(state({ settings: { auto_archive: true, archive_after_days: 7, retain_days: 30 } }))).toMatch(/role="switch"[^>]*aria-checked="true"/);
-    expect(render(state({ settingsBusy: true }))).toMatch(/role="switch"[^>]*aria-busy="true"/);
+  it("服务端开启态显示「已开启」（策略来自 settings）", () => {
+    const html = render(state({ settings: { ...S, auto_archive: true, source: "settings" } }));
+    expect(html).toMatch(/data-testid="tasks-history-settings-state"[^>]*>\s*已开启/);
   });
 });
 
@@ -309,16 +311,18 @@ describe("英文词典与主面板", () => {
     try {
       const html = render(
         state({
-          ...withPage([item({ id: "2", status: "failed", has_log: true, has_artifacts: true }), item({ id: "r", status: "queued" })]),
-          notice: { kind: "partial", deleted: 1, skipped: [{ id: "z", reason: "missing" }] },
-          undo: { token: "t", remaining: 5, deleted: 1 },
+          ...withPage([item({ id: "2", status: "failed" }), item({ id: "r", status: "queued" })]),
+          notice: { kind: "partial", archived: 1, skipped: [{ id: "z", reason: "missing" }] },
+          undo: { token: "t", remaining: 5, archived: 1 },
           total: undefined,
         } as unknown as HistoryViewState),
       );
       expect(html).toContain("Completed subagents");
       expect(html).toContain("undo within 5s");
       expect(html).toContain("Off by default");
-      expect(html).toContain("queued — cannot be cleaned up");
+      expect(html).toContain("read-only");
+      expect(html).toContain(">Off<");
+      expect(html).toContain("running, waiting or has live children");
     } finally {
       locale = "zh-CN";
     }

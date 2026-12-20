@@ -239,18 +239,9 @@
           "cancelled": "取消 {n}"
         },
         "filter": {
-          "agent": "智能体",
-          "team": "团队",
-          "source": "来源",
+          "status": "状态",
           "range": "时间",
           "all": "全部"
-        },
-        "sources": {
-          "plan": "编排计划",
-          "schedule": "调度",
-          "workflow": "工作流",
-          "manual": "手动",
-          "other": "其他"
         },
         "ranges": {
           "all": "全部时间",
@@ -291,9 +282,9 @@
           "partial": "已清理 {n} 项，部分记录已跳过"
         },
         "skipped": {
-          "running": "{id}：进行中 / 等待中 / 排队中，不可清理",
+          "running": "{id}：进行中 / 等待中 / 仍有运行中的子任务，不可清理",
           "archived": "{id}：已归档，不可清理",
-          "missing": "{id}：记录已不存在"
+          "missing": "{id}：记录已不存在或写入失败"
         },
         "undo": {
           "banner": "已清理 {n} 项 · {s} 秒内可撤销",
@@ -304,16 +295,13 @@
           "cleanupFailed": "清理失败，列表未改动",
           "undoFailed": "撤销失败",
           "archiveFailed": "归档失败",
-          "rerunFailed": "重新运行失败",
-          "settingsFailed": "自动归档设置保存失败"
+          "settingsFailed": "自动归档策略读取失败"
         },
         "openTitle": "打开「{title}」所属会话",
         "actions": {
           "label": "「{title}」的操作",
           "archive": "归档",
-          "logs": "日志",
-          "artifacts": "产物",
-          "rerun": "重新运行"
+          "logs": "记录"
         },
         "pager": {
           "range": "第 {a}–{b} 项，共 {n} 项",
@@ -321,8 +309,10 @@
           "next": "下一页"
         },
         "autoArchive": {
-          "title": "自动归档已完成记录",
-          "desc": "开启后，已完成的子代理记录 {archiveDays} 天后自动归档，归档后再保留 {retainDays} 天，到期删除。默认关闭。"
+          "title": "自动归档策略",
+          "desc": "策略来自服务端设置（本版本只读）：开启后已完成的子代理 {archiveDays} 天后自动归档，归档后再保留 {retainDays} 天；默认关闭，到期只提示、不自动删除。",
+          "on": "已开启",
+          "off": "未开启"
         }
       }
     },
