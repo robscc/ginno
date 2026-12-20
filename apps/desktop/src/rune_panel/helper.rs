@@ -584,6 +584,7 @@ mod tests {
             .send_if_running(&Command::Data(PanelData {
                 status: RunStatus::Running,
                 session: "sess-42".into(),
+                locale: protocol::Locale::Zh,
                 tokens: protocol::Tokens {
                     input: 12_400,
                     output: 3_910,

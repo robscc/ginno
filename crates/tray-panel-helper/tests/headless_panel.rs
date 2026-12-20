@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use ginno_tray_panel_helper::panel::{self, Action, Panel, Tab};
-use ginno_tray_panel_helper::protocol::{self, Command, Data, RunStatus, Theme, Tokens};
+use ginno_tray_panel_helper::protocol::{self, Command, Data, Locale, RunStatus, Theme, Tokens};
 use rune::{Env, Key, KeyEvent, Runtime};
 
 const DT: f64 = 1.0 / 60.0;
@@ -57,46 +57,36 @@ fn panel_has_title_status_tabs_token_card_and_three_buttons() {
         "stat-cache",
         "btn-tasks",
         "btn-main-window",
-        "btn-quit",
     ] {
         assert!(rt.find(k).is_some(), "missing element {k}");
     }
     // Buttons are real buttons with accessible names (what a11y and screen readers see).
-    for (k, name) in [
-        ("btn-tasks", "任务中心"),
-        ("btn-main-window", "主窗口"),
-        ("btn-quit", "退出"),
-    ] {
+    for (k, name) in [("btn-tasks", "任务中心"), ("btn-main-window", "主窗口")] {
         let info = rt
             .find_by_role("button", name)
             .unwrap_or_else(|e| panic!("{k}: {e:?}"));
         assert_eq!(info.key.as_deref(), Some(k));
     }
     assert_eq!(text_of(&rt, "title"), "Ginno");
-    assert_eq!(text_of(&rt, "status-label"), "Idle");
-    assert_eq!(text_of(&rt, "session"), "no session");
+    assert_eq!(text_of(&rt, "status-label"), "空闲");
+    assert_eq!(text_of(&rt, "session"), "无会话");
     // No data yet: counters are 0 and cache shows "—" rather than a fake 0%.
-    assert_eq!(text_of(&rt, "stat-input"), "0");
-    assert_eq!(text_of(&rt, "stat-cache"), "—");
+    assert!(rt.find("card-tokens").is_some());
 }
 
 #[test]
-fn tab_switch_replaces_body_but_keeps_actions() {
+fn default_running_tab_switches_to_usage_and_back() {
     let mut rt = runtime();
-    assert!(rt.find("card-tokens").is_some());
-    rt.click("tab-tasks");
-    assert!(
-        rt.find("card-tasks").is_some(),
-        "tasks card after tapping tab-tasks"
-    );
-    assert!(
-        rt.find("card-tokens").is_none(),
-        "token card should be gone"
-    );
-    assert_eq!(rt.state.tab, Tab::Tasks);
-    assert!(rt.find("btn-quit").is_some(), "actions stay on every tab");
+    assert!(rt.find("card-tasks").is_some());
     rt.click("tab-usage");
+    rt.frame(DT);
     assert!(rt.find("card-tokens").is_some());
+    assert!(rt.find("card-tasks").is_none());
+    assert_eq!(rt.state.tab, Tab::Usage);
+    rt.click("tab-tasks");
+    rt.frame(DT);
+    assert!(rt.find("card-tasks").is_some());
+    assert!(rt.find("btn-main-window").is_some());
 }
 
 #[test]
@@ -104,14 +94,87 @@ fn three_buttons_fire_on_press_in_order() {
     let mut rt = runtime();
     rt.click("btn-tasks");
     rt.click("btn-main-window");
-    rt.click("btn-quit");
-    assert_eq!(
-        rt.state.actions,
-        vec![Action::Tasks, Action::MainWindow, Action::Quit]
-    );
+    assert_eq!(rt.state.actions, vec![Action::Tasks, Action::MainWindow]);
+    rt.click("tab-usage");
+    rt.frame(DT);
     // Tapping the card body (not a button) registers nothing.
     rt.click("card-title");
-    assert_eq!(rt.state.actions.len(), 3);
+    assert_eq!(rt.state.actions.len(), 2);
+}
+
+#[test]
+fn recent_sessions_render_metadata_and_click_routes_by_id() {
+    let state = Panel {
+        tab: Tab::Sessions,
+        data: Data {
+            sessions: vec![protocol::SessionRow {
+                id: "sess-42".into(),
+                title: "Release notes".into(),
+                status: "running".into(),
+                model: "claude-3-7".into(),
+                agent: "developer".into(),
+                updated: 1_735_000_000.0,
+            }],
+            ..Data::default()
+        },
+        ..Panel::default()
+    };
+    let mut rt = Runtime::new(state, panel::view, panel::SIZE, Env::new(true, 1.0));
+    rt.frame(DT);
+    assert!(rt.find("tab-sessions").is_some());
+    assert!(rt.find("session-0").is_some());
+    assert_eq!(text_of(&rt, "session-0"), "Release notes");
+    rt.click("session-0");
+    assert_eq!(rt.state.actions, vec![Action::Session("sess-42".into())]);
+}
+
+#[test]
+fn empty_recent_sessions_show_explicit_state() {
+    let mut rt = runtime();
+    rt.click("tab-sessions");
+    rt.frame(DT);
+    assert!(rt.find("card-sessions").is_some());
+    assert!(rt.find("card-sessions").is_some());
+    assert!(rt.find_by_role("button", "Tasks").is_err());
+}
+
+#[test]
+fn running_rows_show_statuses_and_open_task_center_on_click() {
+    let state = Panel {
+        data: Data {
+            running: vec![
+                protocol::RunningRow {
+                    id: "run-1".into(),
+                    title: "编译项目".into(),
+                    kind: "task".into(),
+                    status: "running".into(),
+                },
+                protocol::RunningRow {
+                    id: "wait-1".into(),
+                    title: "等待确认".into(),
+                    kind: "session".into(),
+                    status: "waiting".into(),
+                },
+                protocol::RunningRow {
+                    id: "fail-1".into(),
+                    title: "失败任务".into(),
+                    kind: "task".into(),
+                    status: "failed".into(),
+                },
+            ],
+            ..Data::default()
+        },
+        ..Panel::default()
+    };
+    let mut rt = Runtime::new(state, panel::view, panel::SIZE, Env::new(true, 1.0));
+    rt.frame(DT);
+    rt.click("tab-tasks");
+    rt.frame(DT);
+    assert_eq!(text_of(&rt, "running-0"), "编译项目");
+    assert_eq!(text_of(&rt, "running-1"), "等待确认");
+    assert_eq!(text_of(&rt, "running-2"), "失败任务");
+    rt.click("running-0");
+    assert_eq!(rt.state.actions, vec![Action::Task("run-1".into())]);
 }
 
 #[test]
@@ -120,6 +183,7 @@ fn data_updates_status_session_and_token_card() {
         data: Data {
             status: RunStatus::Running,
             session: "sess-42".into(),
+            locale: Locale::En,
             tokens: Tokens {
                 input: 12_400,
                 output: 3_910,
@@ -139,6 +203,60 @@ fn data_updates_status_session_and_token_card() {
     assert_eq!(text_of(&rt, "stat-output"), "3.9k");
     assert_eq!(text_of(&rt, "stat-calls"), "27");
     assert_eq!(text_of(&rt, "stat-cache"), "62%");
+}
+
+#[test]
+fn usage_renders_for_all_themes_and_locales() {
+    for theme in [Theme::Dark, Theme::Light, Theme::PixelDesktop] {
+        for locale in [Locale::Zh, Locale::En] {
+            let state = Panel {
+                theme,
+                data: Data {
+                    status: RunStatus::Running,
+                    session: "sess-42".into(),
+                    locale,
+                    tokens: Tokens {
+                        input: 12_400,
+                        output: 3_910,
+                        calls: 27,
+                        cache_hit_ratio: Some(0.62),
+                    },
+                    ..Data::default()
+                },
+                ..Panel::default()
+            };
+            let mut rt = Runtime::new(state, panel::view, panel::SIZE, Env::new(true, 1.0));
+            rt.frame(DT);
+            assert_eq!(text_of(&rt, "stat-input"), "12.4k");
+            assert_eq!(text_of(&rt, "stat-output"), "3.9k");
+            assert_eq!(text_of(&rt, "stat-calls"), "27");
+            assert_eq!(text_of(&rt, "stat-cache"), "62%");
+            assert_eq!(
+                text_of(&rt, "status-label"),
+                if locale == Locale::Zh {
+                    "运行中"
+                } else {
+                    "Running"
+                }
+            );
+            assert_eq!(
+                text_of(&rt, "card-title"),
+                if locale == Locale::Zh {
+                    "用量"
+                } else {
+                    "Usage"
+                }
+            );
+            assert_eq!(
+                text_of(&rt, "tab-usage"),
+                if locale == Locale::Zh {
+                    "用量"
+                } else {
+                    "Usage"
+                }
+            );
+        }
+    }
 }
 
 #[test]

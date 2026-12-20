@@ -76,7 +76,7 @@ crates/tray-panel-helper/
 
 元素 key（`--tree` / 测试用）：`panel` `header` `title` `status` `status-dot` `status-label`
 `session` `tabs` `tab-usage` `tab-tasks` `card-tokens` `card-title` `stat-input` `stat-output`
-`stat-calls` `stat-cache` `card-tasks` `actions` `btn-tasks` `btn-main-window` `btn-quit`。
+`stat-calls` `stat-cache` `card-tasks` `actions` `btn-tasks` `btn-main-window`。
 
 ## 下一步（接壳时）
 
