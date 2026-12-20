@@ -1,0 +1,8 @@
+# Must match Rune's `rust-toolchain.toml` at the pinned rev: stable 1.97 cannot
+# parse `crates/rune/Cargo.toml` there, and cargo reports that as
+# "no matching package named `rune` found" instead of a parse error.
+# rustup resolves this file from the cwd, so build from this directory
+# (`make tray-panel-helper` does) rather than via `--manifest-path` from the repo root.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
