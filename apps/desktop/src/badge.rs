@@ -70,19 +70,23 @@ pub(crate) fn spawn_badge_watcher(app: tauri::AppHandle) {
             } else {
                 BadgeInfo::default()
             };
-            if info.needs != last.needs {
-                if let Err(e) = apply_badge(&app, info.needs) {
-                    eprintln!("badge apply failed: {e}");
-                }
-            }
-            if info.running != last.running {
-                if let Err(e) = apply_tray_running(&app, info.running) {
-                    eprintln!("tray running apply failed: {e}");
-                }
-            }
-            if info.pinned != last.pinned {
-                if let Err(e) = crate::tray::rebuild_menu(&app, &info.pinned) {
-                    eprintln!("tray menu rebuild failed: {e}");
+            let needs_changed = info.needs != last.needs;
+            let running_changed = info.running != last.running;
+            let pinned_changed = info.pinned != last.pinned;
+            if needs_changed || running_changed || pinned_changed {
+                if let Err(e) = apply_tray_ui_on_main(
+                    &app,
+                    info.needs,
+                    info.running,
+                    if pinned_changed {
+                        Some(info.pinned.clone())
+                    } else {
+                        None
+                    },
+                    needs_changed,
+                    running_changed,
+                ) {
+                    eprintln!("tray UI dispatch failed: {e}");
                 }
             }
             last = info;
@@ -135,6 +139,37 @@ fn apply_badge(app: &tauri::AppHandle, needs: i64) -> tauri::Result<()> {
         let _ = (app, needs); // taskbar badges unsupported here (Windows path)
     }
     Ok(())
+}
+
+/// Queue all tray and badge mutations on Tauri's main thread. The badge
+/// watcher performs HTTP polling on its worker thread, but AppKit-backed tray
+/// objects and webview window UI must only be touched from the main run loop.
+fn apply_tray_ui_on_main(
+    app: &tauri::AppHandle,
+    needs: i64,
+    running: i64,
+    pinned: Option<Vec<PinnedSession>>,
+    needs_changed: bool,
+    running_changed: bool,
+) -> tauri::Result<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if needs_changed {
+            if let Err(e) = apply_badge(&handle, needs) {
+                eprintln!("badge apply failed: {e}");
+            }
+        }
+        if running_changed {
+            if let Err(e) = apply_tray_running(&handle, running) {
+                eprintln!("tray running apply failed: {e}");
+            }
+        }
+        if let Some(pinned) = pinned {
+            if let Err(e) = crate::tray::rebuild_menu(&handle, &pinned) {
+                eprintln!("tray menu rebuild failed: {e}");
+            }
+        }
+    })
 }
 
 /// Menu-bar running indicator: NSStatusItem title `▶N` while ≥1 turn is
