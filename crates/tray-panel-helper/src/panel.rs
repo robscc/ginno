@@ -66,7 +66,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
-            tab: Tab::Usage,
+            tab: Tab::Tasks,
             data: Data::default(),
             actions: Vec::new(),
         }
