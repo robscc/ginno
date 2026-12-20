@@ -416,12 +416,17 @@ unsafe fn render(panel: &Retained<AnyObject>, data: Option<UsageOverview>) {
         let _: () = msg_send![&*vev, setBlendingMode: 0usize]; // BehindWindow
         let _: () = msg_send![&*vev, setState: 1usize]; // FollowsWindowActiveState → 激活态材质（面板不激活，Active 更清楚）
         let _: () = msg_send![&*vev, setWantsLayer: true];
-        let layer: Retained<AnyObject> = msg_send![&*vev, layer];
-        let _: () = msg_send![&*layer, setCornerRadius: p.corner_radius()];
-        let _: () = msg_send![&*layer, setMasksToBounds: true];
-        let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
-        let cg: Retained<AnyObject> = msg_send![&*color(p.line), CGColor];
-        let _: () = msg_send![&*layer, setBorderColor: &*cg];
+        // A layer-backed view may still report a nullable layer before it is
+        // attached to the window. Never send CALayer messages through a nil
+        // object during the first render.
+        let layer: Option<Retained<AnyObject>> = msg_send![&*vev, layer];
+        if let Some(layer) = layer {
+            let _: () = msg_send![&*layer, setCornerRadius: p.corner_radius()];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+            let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
+            let cg: Retained<AnyObject> = msg_send![&*color(p.line), CGColor];
+            let _: () = msg_send![&*layer, setBorderColor: &*cg];
+        }
         let appearance_name = if skin == Skin::Dark {
             "NSAppearanceNameDarkAqua"
         } else {
