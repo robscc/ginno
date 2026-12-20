@@ -1,8 +1,11 @@
-//! 面板的数据层：sidecar 端点的 DTO + 拉取。纯展示、只读。
+//! Rune 面板的数据层：sidecar 端点的 DTO + 拉取。纯展示、只读，不含 AppKit。
 //!
 //! 纪律：**所有字段 `#[serde(default)]`**——面板面对的可能是旧 sidecar / 字段
 //! 中途改名，缺字段一律按空处理而不是报错（与 `badge.rs` 的严格模式相反：
 //! 那是计数器，错了要知道；这是只读展示，错了显示空比崩掉好）。
+//!
+//! 2026-12-20 随 objc2 富面板（`tray_panel`）删除从那里迁入：Rune 路径只复用
+//! `UsageOverview` DTO + `get_json` 拉取这一层；用例编号 L1 沿用原方案文档。
 
 use std::time::Duration;
 

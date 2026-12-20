@@ -1,5 +1,12 @@
 # 菜单栏富面板（tray_panel）· 设计
 
+> **状态（2026-12-20）：已下线。** 本文描述的 objc2/AppKit 进程内富面板
+> （`apps/desktop/src/tray_panel/`）已从桌面壳删除：完整控件树在渲染阶段会终止
+> 桌面壳（9f9cc4ca），且与 Rune helper 面板重复。macOS 左键现在只走 Rune
+> helper（`apps/desktop/src/rune_panel/` → `crates/tray-panel-helper/`），helper
+> 缺失 / 启动失败 / 死亡时回退托盘原生 NSMenu。本文仅作历史方案与探针记录保留；
+> 数据层 DTO（`UsageOverview` / `Fetch`）已迁入 `rune_panel/data.rs`。
+
 macOS 托盘左键从一个原生 `NSMenu` 换成原生富面板：Rust + AppKit（objc2），进程内，
 不走 Tauri webview。右键菜单不变（悬浮窗开关仍是第一项）。
 

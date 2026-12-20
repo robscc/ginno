@@ -53,21 +53,19 @@ tokio = { version = "1", features = ["full"] }
 # inside this process and injects GINNO_MOD_BROKER_SOCK into the sidecar).
 # Path dep, not a workspace member: crates/mod-broker is deliberately standalone.
 ginno-mod-broker = { path = "../../crates/mod-broker" }
-# NSWindowCollectionBehavior tweaks for the pin window (fullscreen-space
-# policy: "avoid" = default macOS behavior, "overlay" = FullScreenAuxiliary).
+# macOS-only AppKit access, two generations side by side:
+# - pin.rs: NSWindowCollectionBehavior tweaks for the pin window (fullscreen-
+#   space policy: "avoid" = default macOS behavior, "overlay" = FullScreenAuxiliary)
+#   via objc 0.2 `msg_send!`.
+# - voice_shortcut.rs: the local NSEvent monitor for the dictation shortcuts
+#   via objc2-app-kit (NSEvent + block2 handler). Features are trimmed to
+#   exactly that: the objc2 tray_panel (NSPanel / visual-effect / text labels)
+#   was removed on 2026-12-20, so objc2 / objc2-foundation are no longer
+#   direct dependencies either — they only arrive transitively (tauri, muda, tao).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
 block2 = "0.6"
-# tray_panel（菜单栏富面板，objc2 + AppKit）：非激活 NSPanel / 毛玻璃材质 /
-# 文本标签 / 屏幕与外观。与 pin.rs 的 objc 0.2 调用并存；新代码统一走 objc2。
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSThread"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = [
-  "NSEvent", "block2", "std", "objc2-core-foundation",
-  "NSApplication", "NSAppearance", "NSPanel", "NSWindow", "NSView", "NSResponder",
-  "NSScreen", "NSVisualEffectView", "NSTextField", "NSFont", "NSColor", "NSGraphics",
-  "NSBezierPath", "NSAccessibility",
-] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "block2", "std"] }
 # preview-macos-un: modern UNUserNotificationCenter backend. The default
 # NSUserNotification path is deprecated and, on current macOS, only ever
 # shows the generic first-use banner for background apps — the notification

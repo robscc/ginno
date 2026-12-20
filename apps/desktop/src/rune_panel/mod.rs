@@ -14,9 +14,11 @@
 //! app quit        ─► stop: SIGKILL helper, remove socket
 //! ```
 //!
-//! Fallback: no helper binary, a failed start, or a dead helper → the click
-//! goes to the existing objc2 panel (`tray_panel::toggle`), which stays in
-//! the tree as the macOS source of truth whenever Rune is unavailable.
+//! Fallback: no helper binary, a failed start, or a dead helper → the tray's
+//! own native NSMenu (`show_native_menu`), the same menu a right-click opens.
+//! The in-process objc2/AppKit panel that used to take this click was removed
+//! on 2026-12-20: its full control tree crashed the shell (9f9cc4ca) and it
+//! was a second renderer for the same UI. There is no other fallback.
 //!
 //! Helper discovery: `GINNO_TRAY_PANEL_HELPER` → `<resource_dir>/resources/
 //! ginno-tray-panel-helper` (where Tauri puts a `bundle.resources` entry;
@@ -24,10 +26,11 @@
 //! of a dev checkout (`make tray-panel-helper`). Nothing found → every click
 //! falls back, at the cost of one `is_file` check.
 //!
-//! Known gaps vs the objc2 panel (the helper protocol at PR #629 has no hook
-//! for them): outside-click dismissal and Escape. The panel closes on the
-//! next tray click or when a button action runs.
+//! Known gaps (the helper protocol at PR #629 has no hook for them):
+//! outside-click dismissal and Escape. The panel closes on the next tray
+//! click or when a button action runs.
 
+mod data;
 mod helper;
 mod protocol;
 
@@ -39,11 +42,31 @@ use std::thread;
 
 use tauri::Manager;
 
-use helper::{Hooks, Outcome, RunePanel};
+use data::{Fetch, UsageOverview};
+use helper::{HelperError, Hooks, Outcome, RunePanel};
 use protocol::{Action, Command, PanelData, RunStatus, RunningRow, SessionRow, Theme, Tokens};
 
-use crate::tray_panel::data::{self, Fetch, UsageOverview};
-use crate::tray_panel::ThemePreference;
+/// 主题偏好（与前端 `THEME_OPTIONS` 一一对应）。前端把偏好 **和** 解析后的
+/// 明暗一起上报：像素皮肤恒为浅色底，但偏好必须原样到达，否则会被压成浅色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThemePreference {
+    System,
+    Light,
+    Dark,
+    PixelDesktop,
+}
+
+impl ThemePreference {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "system" => Self::System,
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            "pixel-desktop" => Self::PixelDesktop,
+            _ => return None,
+        })
+    }
+}
 
 const HELPER_NAME: &str = "ginno-tray-panel-helper";
 /// Explicit binary override (dev / packaged builds that ship the helper
@@ -123,8 +146,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 // ---- tray click ---------------------------------------------------------------
 
 /// Tray left-click (main thread). The helper handshake can take seconds on a
-/// cold start, so the work moves to a worker; the objc2 fallback is also
-/// thread-safe (`tray_panel::toggle` hops to the main thread itself).
+/// cold start, so the work moves to a worker; the native-menu fallback is
+/// safe from there too (`with_inner_tray_icon` hops to the main thread).
 pub(crate) fn toggle(app: &tauri::AppHandle) {
     let worker = app.clone();
     let spawned = thread::Builder::new()
@@ -133,9 +156,34 @@ pub(crate) fn toggle(app: &tauri::AppHandle) {
     if let Err(error) = spawned {
         shell_log(
             app,
-            &format!("rune_panel worker thread failed ({error}) — falling back"),
+            &format!("rune_panel worker thread failed ({error}) — showing the native tray menu"),
         );
-        crate::tray_panel::toggle(app);
+        show_native_menu(app);
+    }
+}
+
+/// `tray::install_tray`'s tray id (same literal as `tray_anim`); the
+/// native-menu fallback looks the live tray up by it.
+const TRAY_ID: &str = "ginno-tray";
+
+/// What the shell does after a click reached (or failed to reach) the helper.
+/// Kept pure so the fallback routing is unit-tested without a Tauri app.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// The panel just opened: push today's usage, sessions and running rows.
+    Refresh,
+    /// The panel closed; nothing to push.
+    Nothing,
+    /// Helper unreachable (missing / failed start / dead): the tray's native
+    /// NSMenu takes the click. The only fallback — never a second renderer.
+    NativeMenu(HelperError),
+}
+
+fn plan(outcome: Outcome) -> Step {
+    match outcome {
+        Outcome::Rune { visible: true } => Step::Refresh,
+        Outcome::Rune { visible: false } => Step::Nothing,
+        Outcome::Fallback(error) => Step::NativeMenu(error),
     }
 }
 
@@ -146,20 +194,44 @@ fn toggle_off_main(app: &tauri::AppHandle) {
         let panel = panel.get_or_insert_with(|| new_panel(app));
         panel.toggle(&hooks)
     };
-    match outcome {
-        Outcome::Rune { visible: true } => {
+    match plan(outcome) {
+        Step::Refresh => {
             shell_log(app, "rune_panel opened");
             push_overview(app);
             push_sessions_and_running(app);
         }
-        Outcome::Rune { visible: false } => shell_log(app, "rune_panel closed"),
-        Outcome::Fallback(error) => {
+        Step::Nothing => shell_log(app, "rune_panel closed"),
+        Step::NativeMenu(error) => {
             shell_log(
                 app,
-                &format!("rune_panel unavailable ({error}) — falling back to tray_panel"),
+                &format!("rune_panel unavailable ({error}) — showing the native tray menu"),
             );
-            crate::tray_panel::toggle(app);
+            show_native_menu(app);
         }
+    }
+}
+
+// ---- fallback: the tray's own NSMenu ------------------------------------------
+
+/// Pop the tray's native NSMenu at the status item — the same menu a
+/// right-click opens (floating window, main window, running tasks, pinned
+/// sessions, quit), so every entry stays reachable without the helper.
+///
+/// `with_inner_tray_icon` runs the closure on the main thread and blocks until
+/// it returns; `show_menu` is tray-icon's own left-click path (`setMenu` →
+/// `performClick` → `setMenu(nil)`), whose nested tracking loop ends when the
+/// menu is dismissed. `PANEL` is not held here (the toggle lock is released
+/// before the fallback), so picking Quit → `stop` cannot deadlock. No tray
+/// (install failed) is a logged no-op: the click just does nothing.
+pub(crate) fn show_native_menu(app: &tauri::AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        shell_log(app, "native tray menu skipped: tray not installed");
+        return;
+    };
+    let shown = tray.with_inner_tray_icon(|inner| inner.show_menu());
+    match shown {
+        Ok(()) => shell_log(app, "native tray menu dismissed"),
+        Err(error) => shell_log(app, &format!("native tray menu popup FAILED: {error}")),
     }
 }
 
@@ -233,8 +305,9 @@ fn discover_binary(app: &tauri::AppHandle) -> Option<PathBuf> {
 
 // ---- state pushes (never start a helper) --------------------------------------
 
-/// Frontend theme report (`shell_set_theme`), same input the objc2 panel
-/// skins from.
+/// Frontend theme report (`tray_panel_shell_set_theme` — the command name is
+/// the frontend's wire contract, kept): running helper → recolour; never
+/// starts one just for a skin.
 pub(crate) fn set_theme(
     app: &tauri::AppHandle,
     preference: ThemePreference,
@@ -243,8 +316,9 @@ pub(crate) fn set_theme(
     send_quietly(app, &Command::Theme(theme_for(preference, system_is_light)));
 }
 
-/// Same decision table as `palette::resolve_skin`: System follows the
-/// reported appearance; Pixel has no Rune palette and lands on Light.
+/// Same decision table the frontend skins from: System follows the reported
+/// appearance; the other three pass through by name (the helper has a
+/// `pixel-desktop` palette since PR #630).
 fn theme_for(preference: ThemePreference, system_is_light: bool) -> Theme {
     match preference {
         ThemePreference::Dark => Theme::Dark,
@@ -350,9 +424,9 @@ fn push_sessions_and_running(app: &tauri::AppHandle) {
     send_quietly(app, &Command::Data(next));
 }
 
-/// Today's tokens from `/api/usage/overview` (the objc2 panel's data layer,
-/// 900 ms cap). Runs on the toggle worker after `open`; "unavailable" keeps
-/// whatever the helper already shows.
+/// Today's tokens from `/api/usage/overview` (the `data` layer's 900 ms cap).
+/// Runs on the toggle worker after `open`; "unavailable" keeps whatever the
+/// helper already shows.
 fn push_overview(app: &tauri::AppHandle) {
     let overview = match data::fetch_overview(1) {
         Fetch::Ok(overview) => overview,
@@ -371,8 +445,8 @@ fn with_overview(data: &PanelData, overview: &UsageOverview) -> PanelData {
             input: overview.today.input_tokens,
             output: overview.today.output_tokens,
             calls: overview.today.calls,
-            // 0.0 is what an old sidecar reports for "unknown"; the objc2
-            // panel shows 0.00% for it too, so pass it through unchanged.
+            // 0.0 is what an old sidecar reports for "unknown"; pass it
+            // through unchanged so the card shows 0.00% rather than `—`.
             cache_hit_ratio: Some(overview.today.cache_hit_ratio),
         },
         ..data.clone()
@@ -503,5 +577,56 @@ mod tests {
         let updated = with_overview(&base, &old);
         assert_eq!(updated.tokens.input, 0);
         assert_eq!(updated.tokens.cache_hit_ratio, Some(0.0));
+    }
+
+    /// The frontend's four `THEME_OPTIONS` names parse; anything else is
+    /// ignored by the command (no theme push, no panic).
+    #[test]
+    fn theme_preference_parses_the_frontend_names_only() {
+        assert_eq!(
+            ThemePreference::parse("system"),
+            Some(ThemePreference::System)
+        );
+        assert_eq!(
+            ThemePreference::parse("light"),
+            Some(ThemePreference::Light)
+        );
+        assert_eq!(ThemePreference::parse("dark"), Some(ThemePreference::Dark));
+        assert_eq!(
+            ThemePreference::parse("pixel-desktop"),
+            Some(ThemePreference::PixelDesktop)
+        );
+        for noise in ["", "SYSTEM", "pixel", "solarized"] {
+            assert_eq!(ThemePreference::parse(noise), None, "{noise:?}");
+        }
+    }
+
+    /// Every way the helper can be unreachable ends on the native tray menu —
+    /// the single fallback. A visible helper either opens (data pushed) or
+    /// closes (nothing pushed); nothing else is reachable from a click.
+    #[test]
+    fn every_helper_failure_routes_to_the_native_menu() {
+        let errors = [
+            HelperError::NotFound {
+                binary: PathBuf::from("/nonexistent/ginno-tray-panel-helper"),
+            },
+            HelperError::Spawn {
+                binary: PathBuf::from("/nonexistent/ginno-tray-panel-helper"),
+                message: "exited during startup with exit status: 7".into(),
+            },
+            HelperError::StartupTimeout {
+                socket: PathBuf::from("/tmp/never-opened.sock"),
+            },
+            HelperError::Send {
+                command: "open",
+                message: "err UnknownCmd(\"open\")".into(),
+            },
+        ];
+        for error in errors {
+            let expected = error.clone();
+            assert_eq!(plan(Outcome::Fallback(error)), Step::NativeMenu(expected));
+        }
+        assert_eq!(plan(Outcome::Rune { visible: true }), Step::Refresh);
+        assert_eq!(plan(Outcome::Rune { visible: false }), Step::Nothing);
     }
 }

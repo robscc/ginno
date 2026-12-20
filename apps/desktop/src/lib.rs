@@ -41,15 +41,17 @@
 mod autostart;
 mod badge;
 
-/// 前端把「主题偏好 + 系统是否浅色」上报给壳，供菜单栏原生面板（tray_panel）
-/// 选皮肤。必须两项都传：像素皮肤恒为浅色底，但偏好要原样到达，否则会被压成
-/// 浅色（主题偏好存在 webview localStorage，壳自己读不到）。Rune helper 面板
-/// （rune_panel）收到同一份输入：helper 在跑就换肤，不在跑绝不为此拉起它。
+/// 前端把「主题偏好 + 系统是否浅色」上报给壳，供菜单栏面板选皮肤。必须两项
+/// 都传：像素皮肤恒为浅色底，但偏好要原样到达，否则会被压成浅色（主题偏好
+/// 存在 webview localStorage，壳自己读不到）。Rune helper 面板（rune_panel）
+/// 收到这份输入：helper 在跑就换肤，不在跑绝不为此拉起它。
+///
+/// 命令名保留 `tray_panel_shell_set_theme`：它是 webview 的 wire 契约
+/// （`apps/web/src/lib/themeInit.ts`），objc2 的 tray_panel 面板本身已删除。
 #[cfg(target_os = "macos")]
 #[tauri::command]
 fn tray_panel_shell_set_theme(app: tauri::AppHandle, preference: String, system_is_light: bool) {
-    if let Some(p) = tray_panel::ThemePreference::parse(&preference) {
-        tray_panel::set_theme(p, system_is_light);
+    if let Some(p) = rune_panel::ThemePreference::parse(&preference) {
         rune_panel::set_theme(&app, p, system_is_light);
     }
 }
@@ -64,16 +66,14 @@ mod menu;
 mod notify;
 mod pin;
 mod quit_check;
-/// macOS 左键面板的 Rune 路径（独立 helper 进程 + Unix socket）；objc2 的
-/// tray_panel 保留为 helper 缺失/启动失败/中途退出时的 fallback。
+/// macOS 左键面板的 Rune 路径（独立 helper 进程 + Unix socket）；helper 缺失/
+/// 启动失败/中途退出时回退到托盘自己的原生 NSMenu（`rune_panel::show_native_menu`）。
 #[cfg(target_os = "macos")]
 mod rune_panel;
 mod shell_ui;
 mod sidecar;
 mod tray;
 mod tray_anim;
-#[cfg(target_os = "macos")]
-mod tray_panel;
 #[cfg(target_os = "macos")]
 mod voice_shortcut;
 

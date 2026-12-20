@@ -1,8 +1,9 @@
 //! Panel state and view. Pure and synchronous: `view` only reads `Panel`, so
 //! headless `--snap` / `--tree` / `--script` runs are deterministic.
 //!
-//! Colours are Ginno's dark tokens (ported from `apps/desktop/src/tray_panel/
-//! palette.rs`, `Skin::Dark`). The light theme is a stub with the same layout.
+//! Colours are Ginno's dark tokens (ported from the shell's former objc2
+//! `tray_panel/palette.rs`, `Skin::Dark`; that panel was removed on 2026-12-20,
+//! this file is now the only copy). The light theme is a stub with the same layout.
 
 use rune::tok::{radius, space, type_};
 use rune::{col, el, row, spacer, text, Color, Cx, El};

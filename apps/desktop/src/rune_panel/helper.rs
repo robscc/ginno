@@ -57,7 +57,8 @@ impl Hooks {
 pub(crate) enum Outcome {
     /// The helper took the command; `visible` is the panel's new state.
     Rune { visible: bool },
-    /// No helper / failed start / dead helper: the objc2 panel takes the click.
+    /// No helper / failed start / dead helper: the tray's native NSMenu takes
+    /// the click (`super::show_native_menu`).
     Fallback(HelperError),
 }
 
@@ -116,8 +117,8 @@ fn spawn_real(mut command: ProcessCommand) -> std::io::Result<Child> {
 /// delays the panel, never the UI. Tests shrink it.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_POLL: Duration = Duration::from_millis(25);
-/// After a failed start, toggles fall straight through to the objc2 panel
-/// instead of paying the startup budget again on every click.
+/// After a failed start, toggles fall straight through to the native tray
+/// menu instead of paying the startup budget again on every click.
 const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 /// Per-command reply wait (the helper answers from its event loop).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -182,7 +183,7 @@ impl RunePanel {
 
     /// Tray click: open when hidden, close when shown. Any failure to reach
     /// the helper — before or after a (re)start — is a `Fallback`, which the
-    /// glue turns into `tray_panel::toggle`.
+    /// glue turns into the native tray menu (`super::show_native_menu`).
     pub(crate) fn toggle(&mut self, hooks: &Hooks) -> Outcome {
         if let Err(error) = self.ensure_running(hooks) {
             return Outcome::Fallback(error);
