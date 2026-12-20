@@ -1,7 +1,11 @@
 [
-  {"t": 0.10, "type": "tap", "key": "tab-tasks"},
-  {"t": 0.20, "type": "tap", "key": "tab-usage"},
-  {"t": 0.30, "type": "click", "key": "btn-tasks"},
-  {"t": 0.40, "type": "click", "key": "btn-main-window"},
-  {"t": 0.50, "type": "click", "key": "btn-quit"}
+  {"t": 0.10, "type": "tap", "key": "t-sessions"},
+  {"t": 0.20, "type": "tap", "key": "session-sess-42"},
+  {"t": 0.30, "type": "tap", "key": "t-usage"},
+  {"t": 0.40, "type": "tap", "key": "t-running"},
+  {"t": 0.50, "type": "click", "key": "stop-task-3"},
+  {"t": 0.60, "type": "click", "key": "btn-tasks"},
+  {"t": 0.70, "type": "click", "key": "btn-main-window"},
+  {"t": 0.80, "type": "key", "name": "Escape"},
+  {"t": 0.90, "type": "click", "key": "btn-quit"}
 ]
