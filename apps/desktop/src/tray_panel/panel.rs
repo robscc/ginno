@@ -134,6 +134,7 @@ unsafe fn open(app: &tauri::AppHandle, generation: u64) {
     shell_log(app, "tray_panel after render");
     shell_log(app, "tray_panel before orderFrontRegardless");
     let _: () = msg_send![&*panel, orderFrontRegardless];
+    let _: () = msg_send![&*panel, makeKeyWindow];
     shell_log(app, "tray_panel after orderFrontRegardless");
     let visible: bool = msg_send![&*panel, isVisible];
     shell_log(
@@ -281,6 +282,10 @@ unsafe fn build_panel() -> Retained<AnyObject> {
     let behavior: u64 = 1 | 256;
     let _: () = msg_send![&*panel, setCollectionBehavior: behavior];
     let _: () = msg_send![&*panel, setHidesOnDeactivate: false];
+    // A nonactivating panel still needs to become the key window to route the
+    // first click into custom NSView controls. Keep the panel style nonactivating
+    // so the main app does not steal focus.
+    let _: () = msg_send![&*panel, setBecomesKeyOnlyIfNeeded: false];
     let _: () = msg_send![&*panel, setReleasedWhenClosed: false];
     let _: () = msg_send![&*panel, setOpaque: false];
     let clear: Retained<AnyObject> = msg_send![objc2_app_kit::NSColor::class(), clearColor];
@@ -446,7 +451,7 @@ unsafe fn render(panel: &Retained<AnyObject>, data: Option<UsageOverview>) {
         NSPoint::new(0.0, sh),
         NSSize::new(WIDTH, content_height(p) - sh),
     );
-    let host: Retained<NSView> = msg_send![NSView::alloc(mtm), initWithFrame: host_rect];
+    let host = PanelHost::new(host_rect);
     let host = to_any(host);
     let _: () = msg_send![&*cv, addSubview: &*host];
     let hh = host_rect.size.height;
@@ -710,12 +715,14 @@ unsafe fn install_monitors() {
                 let ev: &NSEvent = e.as_ref();
                 let panel = panel_ptr();
                 let window: Option<Retained<AnyObject>> = msg_send![ev, window];
-                let same: bool = match (&panel, &window) {
-                    (Some(p), Some(w)) => std::ptr::eq(Retained::as_ptr(p), Retained::as_ptr(w)),
-                    _ => false,
-                };
-                if !same {
-                    dismiss();
+                // Nonactivating panels can deliver their first click with a
+                // nil event.window. Treat that as an in-panel candidate and let
+                // hit-testing route it to the control. Dismiss only when AppKit
+                // explicitly identifies a different window.
+                if let (Some(panel), Some(window)) = (&panel, &window) {
+                    if !std::ptr::eq(Retained::as_ptr(panel), Retained::as_ptr(window)) {
+                        dismiss();
+                    }
                 }
             }
             e.as_ptr().cast::<AnyObject>()
@@ -730,6 +737,35 @@ unsafe fn install_monitors() {
 }
 
 // ---- 自定义视图 ---------------------------------------------------------------
+
+/// 内容宿主必须接收非激活面板的首击，否则本地外点监听会先收起面板。
+struct HostIvars;
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[ivars = HostIvars]
+    struct PanelHost;
+
+    impl PanelHost {
+        #[unsafe(method_id(initWithFrame:))]
+        fn init_with_frame(this: Allocated<Self>, frame: NSRect) -> Retained<Self> {
+            let this = this.set_ivars(HostIvars);
+            unsafe { msg_send![super(this), initWithFrame: frame] }
+        }
+
+        #[unsafe(method(acceptsFirstMouse))]
+        fn accepts_first_mouse(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl PanelHost {
+    unsafe fn new(rect: NSRect) -> Retained<Self> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        msg_send![PanelHost::alloc(mtm), initWithFrame: rect]
+    }
+}
 
 /// 像素皮肤的根画布：纯色实底 + 1pt 实线框 + 2pt 圆角 + 右下 2pt 硬偏移阴影。
 struct CanvasIvars {
@@ -848,7 +884,7 @@ impl FillView {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ButtonKind {
     Tasks,
     Main,
@@ -911,6 +947,9 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _e: &NSEvent) {
             unsafe {
+                if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                    shell_log(&app, &format!("tray_panel button mouseDown kind={:?}", self.ivars().kind as u8));
+                }
                 self.ivars().pressed.store(true, Ordering::SeqCst);
                 let _: () = msg_send![self, setNeedsDisplay: true];
                 dispatch(self.ivars().kind);
@@ -986,6 +1025,9 @@ impl ButtonView {
 
 /// 底栏按钮 → 与右键菜单完全相同的调用链（见 `tray.rs`）。
 unsafe fn dispatch(kind: ButtonKind) {
+    if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        shell_log(&app, &format!("tray_panel dispatch kind={kind:?}"));
+    }
     let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() else {
         return;
     };
