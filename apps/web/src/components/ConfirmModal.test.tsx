@@ -40,11 +40,9 @@ describe("ConfirmModal 对外 API 兼容（现有 20 处调用零改动）", () 
     expect(SRC).toMatch(/onMouseDown=\{\(e\) => e\.stopPropagation\(\)\}/);
   });
 
-  it("不回退到原生对话框（Tauri WKWebView 不可靠，见 ConnectorDetail 事故）", () => {
-    // 只匹配真实调用（docstring 里提到 window.confirm 的解释性文字不算）
-    expect(SRC).not.toMatch(
-      /window\.confirm\s*\(|window\.prompt\s*\(|window\.alert\s*\(|\.showModal\s*\(/,
-    );
+  it("不用 <dialog>.showModal()（保持自绘遮罩，焦点管理才接管得了）", () => {
+    // 原生 confirm/alert/prompt 的禁令已上移到 lib/nativeDialogGuard.test.ts 全仓守卫
+    expect(SRC).not.toMatch(/\.showModal\s*\(/);
   });
 });
 

@@ -3,6 +3,14 @@
 状态不新造存储：由引擎现有信号**投影**——task-typed 的 meta 终态 +
 进程内活跃表（``_RUNNING_TURNS`` / ``_MANAGED_TURNS`` / ``_PENDING_RESUME``
 / ``_SESSIONS``）。``_find_meta`` 是全局扫描（跨项目天然支持）。
+
+2026-12-20 状态回收：``working`` 不再是裸成员资格。登记在但执行器已退出
+（无活任务、心跳超过 ``WORKER_STALE_S``）的 worker 投影 ``stale``，与
+badge / 闸门 / ``/api/running`` 的 ``running_turn_alive`` 判定对齐——此前
+一份泄漏登记会让花名册永久「working」。``stale`` 只给两类：无心跳的
+登记（本函数）和重启后无法确认完成的 worker（持久化 ``worker_stale``
+标记，由 ``liveness.reconcile_worker_registry`` 写、``project_status``
+读）。其余六态语义不变。
 """
 
 from __future__ import annotations
@@ -16,6 +24,8 @@ from ..server_shared import (
     _RUNNING_TURNS,
     _SESSIONS,
     _log,
+    worker_hb_stamp,
+    worker_live,
 )
 from ..session_meta import _find_meta, _session_meta_list
 
@@ -58,12 +68,39 @@ def _assignable(meta: dict) -> bool:
 # 投影后的终态口径（subagent 的 done/failed/stopped + 通用 failed）。
 TERMINAL_PROJECTED = frozenset({"done", "failed", "stopped"})
 
+# 第七态（2026-12-20）：执行器已退出 / 重启后无法确认完成。见模块 docstring。
+STALE = "stale"
+#: meta 上的持久化 stale 标记键：``{"reason": restart|executor_gone, "at", "last_hb"}``。
+#: 终态优先于它；``last_finished`` 晚于标记时间即视为已过时（投影忽略、扫描清除）。
+STALE_META_KEY = "worker_stale"
+#: meta 上最近一次确认存活的心跳（wall clock）。liveness 定期检查节流落盘；
+#: 重启扫描凭 ``last_hb > last_finished`` 判定「退出时仍在跑」。
+HB_META_KEY = "last_hb"
 
-def project_status(session_id: str, meta: dict | None = None) -> str:
+
+def _stale_marker_active(meta: dict) -> bool:
+    """持久化 stale 标记是否仍有效：未被之后的完成（last_finished）覆盖。"""
+    marker = meta.get(STALE_META_KEY)
+    if not isinstance(marker, dict):
+        return False
+    try:
+        marked_at = float(marker.get("at") or 0)
+    except (TypeError, ValueError):
+        marked_at = 0.0
+    try:
+        finished = float(meta.get("last_finished") or 0)
+    except (TypeError, ValueError):
+        finished = 0.0
+    return finished < marked_at
+
+
+def project_status(session_id: str, meta: dict | None = None, *, now: float | None = None) -> str:
     """协议状态机的投影实现：
 
     terminal（done/failed/stopped，来自 meta 终态）> waiting（停在
-    interrupt 卡）> working（有活跃 turn）> idle（进程内已加载、无 turn）
+    interrupt 卡）> working（登记在**且**执行器活着 / 心跳在
+    ``WORKER_STALE_S`` 内）> stale（登记在但执行器已退出）> stale（持久化
+    标记：重启后无法确认完成）> idle（进程内已加载、无 turn）
     > unknown（磁盘有 meta、进程内无会话——重启后未唤醒）> missing。
     """
     found = None if meta is not None else _find_meta(session_id)
@@ -86,7 +123,9 @@ def project_status(session_id: str, meta: dict | None = None) -> str:
     if session_id in _PENDING_RESUME:
         return "waiting"
     if session_id in _RUNNING_TURNS or session_id in _MANAGED_TURNS:
-        return "working"
+        return "working" if worker_live(session_id, now) else STALE
+    if _mtype(meta) in TASK_TYPES and _stale_marker_active(meta):
+        return STALE
     if session_id in _SESSIONS:
         return "idle"
     return "unknown"
@@ -94,18 +133,27 @@ def project_status(session_id: str, meta: dict | None = None) -> str:
 
 def _row(meta: dict, slug: str) -> dict:
     sid = str(meta.get("id") or "")
+    st = project_status(sid, meta)
+    marker = meta.get(STALE_META_KEY) if st == STALE else None
+    hb = meta.get(HB_META_KEY)
+    if isinstance(hb, bool) or not isinstance(hb, (int, float)):
+        hb = worker_hb_stamp(sid)  # 尚未落盘：用进程内最新心跳戳
     return {
         "session_id": sid,
         "title": str(meta.get("title") or ""),
         "type": _mtype(meta),
-        "status": project_status(sid, meta),
+        "status": st,
         "parent_session_id": meta.get("parent_session_id"),
         "project": slug,
         "updated": meta.get("updated"),
+        # 最后心跳（wall clock；从未确认存活过 → None）
+        "last_hb": float(hb) if isinstance(hb, (int, float)) else None,
+        # stale 时带标记（reason / at / last_hb），其余状态不带键——省 token
+        **({"stale_reason": str(marker.get("reason") or "")} if isinstance(marker, dict) else {}),
         # 摘要只给 done 的（活着的看状态即可，省 token）
         "result_summary": (
             str((meta.get("subagent") or {}).get("result_summary") or "")
-            if project_status(sid, meta) == "done"
+            if st == "done"
             else ""
         )[:200],
     }

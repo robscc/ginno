@@ -484,7 +484,7 @@ return (
         <TurnIdChip turnId={turnId} />
       </span>
     </div>
-    <div data-message-bubble="assistant" className={`rounded-xl border bg-card px-4 py-3 text-sm leading-relaxed text-txt transition-all duration-500 ${
+    <div data-message-bubble="assistant" className={`rounded-xl border border-line/80 bg-card px-3.5 py-2.5 text-sm leading-relaxed text-txt transition-all duration-500 ${
       failed
         ? 'border-red/40 bg-red/[0.03]'
         : 'border-line'

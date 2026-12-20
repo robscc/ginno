@@ -52,10 +52,12 @@ def test_capture_disabled_skips_pool(client, create_session, ws_conv):
 
 def test_auto_distill_at_threshold_produces_private_draft(client, create_session, ws_conv, monkeypatch):
     """A5b（P06 分区版）：绑定智能体的私有池到阈值 → 只在**该智能体**的待审区生成
-    DRAFT，绝不进全局草稿队列、绝不静默写入任何 MEMORY.md。"""
+    DRAFT，绝不进全局草稿队列、绝不静默写入任何 MEMORY.md。（先审策略；全自动下阈值路径不再起草，
+    见下方回合循环用例。）"""
     import ginno_runtime.memory.agent_drafts as agent_drafts
 
     monkeypatch.setattr(agent_drafts, "MIN_DRAFT_SAMPLES", 1)  # 默认至少 3 条样本才起草原型
+    _dev_policy(monkeypatch, capture="auto", write_target="review")   # 先审策略：阈值路径只起草
     _set_knowledge(auto_summarize=True, pool_flush_threshold=1)
     sid = create_session([script(text="turn one content")])
     with ws_conv(sid) as conv:
@@ -218,7 +220,7 @@ def test_non_native_turn_does_not_feed_local_memory(client, create_session, ws_c
     assert client.get("/api/memory").json()["pool_count"] == 0
 
 
-# ---- write_target × capture=auto-save：真实回合 finalize 自动保存（P06 默认先审） ----
+# ---- write_target × capture=auto-save：真实回合 finalize 采集（老智能体默认先审） ----
 # 模型一律本地假模型（monkeypatch ginno_runtime.models.build_model），零外部请求。
 
 def _dev_policy(monkeypatch, **policy):
@@ -238,10 +240,10 @@ def _fake_distill_model(monkeypatch, reply):
     monkeypatch.setattr(ginno_runtime.models, "build_model", lambda *a, **k: ScriptedChatModel(scripts=[reply]))
 
 
-def _run_turn(client, create_session, ws_conv, reply):
+def _run_turn(client, create_session, ws_conv, reply, user_text: str = "hello"):
     sid = create_session([script(text=reply)])
     with ws_conv(sid) as conv:
-        conv.invoke("hello")
+        conv.invoke(user_text)
         conv.recv_until("message.end", "error")
     return sid
 
@@ -256,80 +258,221 @@ def _wait(pred, timeout=10.0):
     return pred()
 
 
-def test_auto_save_turn_writes_private_entry_and_clears_pool(client, create_session, ws_conv, monkeypatch):
-    """capture=auto-save × write_target=agent：回合结束 → 私有池到阈值 → 假模型提炼成功
-    → 直接成为 dev 的私有条目（actor=distill、auto_saved），样本池清空；全局池零写入。"""
+# ------------------------------------------------ 全自动回合循环（真实 HTTP / ws 回合）----
+#
+# 这组走真实业务层：ws 回合 → finalize 采集（capture_proof 四项齐全）→ queue_auto_turn → drain_auto_turns
+# → p1_core.automate_turns → 条目 / 变更记录 → HTTP 撤销。只把模型抽取（``p1_core._run_extraction``）
+# 换成假实现；数据全部是隔离 HOME 里的合成数据，不接真实服务。
+
+TEA_INPUT = "我喜欢乌龙茶不加糖"
+TEA = {"kind": "preference", "text": "用户偏好乌龙茶，不加糖", "confidence": 0.95, "role": "user", "excerpt": TEA_INPUT}
+
+
+def _fake_extraction(monkeypatch, facts, calls: list | None = None):
+    """假模型抽取：记录调用次数，返回给定候选（None = 模型不可用）。"""
+    from ginno_runtime.memory import p1_core
+
+    def run(kinds, turns, existing):
+        if calls is not None:
+            calls.append(len(turns))
+        return None if facts is None else [{**f, "turn_id": turns[0]["turn_id"]} for f in facts]
+
+    monkeypatch.setattr(p1_core, "_run_extraction", run)
+
+
+def _drain() -> list[dict]:
+    """立刻同步跑一轮后台回合循环（不等 8s 短延迟；定时器若已武装则取消，避免两个 worker 抢）。"""
+    from ginno_runtime.memory import p1_auto
+
+    return p1_auto.drain_auto_turns()
+
+
+def _capture_memory_events(monkeypatch, events: list[dict]) -> None:
+    """收下经 socket 推送的 ``memory.changed`` 事件（回合循环与 HTTP 路由最终都走 server_shared._push_global_event）。"""
+    import ginno_runtime.server_shared as shared
+
+    async def _push(name: str, payload: dict) -> None:
+        if name == "memory.changed":
+            events.append(dict(payload))
+
+    monkeypatch.setattr(shared, "_push_global_event", _push)
+
+
+def _reset_loop() -> None:
+    from ginno_runtime.memory import p1_auto
+
+    p1_auto._reset_schedule_state()   # 清掉上一个用例留下的队列 / 重试 / 定时器（不动样本池）
+
+
+def _auto_changes(action: str) -> list[dict]:
+    from ginno_runtime.memory import p1_core
+
+    return [c.to_dict() for c in p1_core.list_changes("dev", limit=200) if c.action == action]
+
+
+def test_auto_save_single_turn_writes_private_entry_and_is_undoable_over_http(client, create_session, ws_conv, monkeypatch):
+    """capture=auto-save × write_target=agent：**单回合**（不等 30 条、不等归档、不等点击）→ 回合循环提炼
+    → 直接成为 dev 的私有条目 + auto_saved 变更记录（trigger=automatic、可回源）；池样本清空；全局池零写入。
+    随后经唯一的 HTTP 撤销路由删除条目（墓碑）、再撤销一次幂等（reused）、记 undo_auto_saved 并推事件。"""
     from ginno_runtime.memory import pool_count, read_pool
-    from ginno_runtime.memory.agent_drafts import list_agent_drafts
-    from ginno_runtime.memory.scope import resolve_scope
+    from ginno_runtime.memory import p1_auto
     from ginno_runtime.memory.store import agent_store
 
     _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
-    _fake_distill_model(monkeypatch, script(text="- 用户偏好乌龙茶，不加糖"))
-    sid = _run_turn(client, create_session, ws_conv, "assistant reply about tea")
-    assert resolve_scope(sid, actor_agent_id="dev").auto_save is True
+    _reset_loop()
+    calls: list = []
+    _fake_extraction(monkeypatch, [TEA], calls)
+    events: list[dict] = []
+    _capture_memory_events(monkeypatch, events)
+    sid = _run_turn(client, create_session, ws_conv, "assistant reply about tea", TEA_INPUT)
+    samples = read_pool("dev")
+    assert len(samples) == 1 and p1_auto.auto_turn_pending("dev") is True and calls == []   # 入队不调模型
+    proof = samples[0]["capture_proof"]
+    assert (proof["policy"], proof["write_target"], proof["global"], proof["auto_summarize"], proof["mode"]) == (
+        "auto-save", "agent", True, True, "native")
 
-    entries = _wait(lambda: agent_store("dev").entries() or None)
-    assert [e.text for e in entries] == ["- 用户偏好乌龙茶，不加糖"]
-    assert entries[0].actor == "distill"
-    drafts = list_agent_drafts("dev")
-    assert [d["status"] for d in drafts] == ["accepted"] and drafts[0]["auto_saved"] is True
-    assert drafts[0]["entry_id"] == entries[0].id
+    out = _drain()
+    assert calls == [1] and out[-1]["ok"] is True and out[-1]["skipped"] == ""
+    entries = agent_store("dev").entries()
+    assert [e.text for e in entries] == ["用户偏好乌龙茶，不加糖"] and entries[0].actor == "user"
     assert read_pool("dev") == [] and read_pool() == [] and pool_count() == 0
-    assert client.get(f"/api/agents/dev/memories").json()["entries"][0]["text"] == "- 用户偏好乌龙茶，不加糖"
+    assert client.get("/api/agents/dev/memories").json()["entries"][0]["text"] == "用户偏好乌龙茶，不加糖"
+    saved = _auto_changes("auto_saved")
+    assert len(saved) == 1
+    rec = saved[0]
+    assert (rec["trigger"], rec["run_id"], rec["entry_ids"], rec["saved_count"], rec["undo_of"]) == (
+        "automatic", out[-1]["run_id"], [entries[0].id], 1, None)
+    srcs = client.get(f"/api/agents/dev/memories/{entries[0].id}/sources").json()["sources"]
+    assert srcs[0]["excerpt"] == TEA_INPUT
+    assert srcs and srcs[0]["role"] == "user" and srcs[0]["session_id"] == sid
+    assert [(e["draft"], e.get("action"), e.get("saved_count")) for e in events] == [
+        (False, "auto_saved", 1)]   # 通知只报条数，不带正文
+    assert "乌龙茶" not in json.dumps(events, ensure_ascii=False)
+
+    # 撤销：唯一路由 POST …/memory/changes/{id}/undo
+    url = f"/api/agents/dev/memory/changes/{rec['id']}/undo"
+    undone = client.post(url, json={"request_id": "undo-1"})
+    assert undone.status_code == 200, undone.text
+    body = undone.json()
+    assert (body["ok"], body["undo_of"], body["removed"], body["restored"], body["reused"]) == (
+        True, rec["id"], [entries[0].id], [], False)
+    assert body["change_id"] and body["entry"] is None
+    assert agent_store("dev").entries() == [] and agent_store("dev").is_deleted(entries[0].id)
+    rows = _auto_changes("undo_auto_saved")
+    assert len(rows) == 1 and rows[0]["undo_of"] == rec["id"] and rows[0]["trigger"] == "automatic"
+    assert events[-1]["action"] == "undo_auto_saved" and events[-1]["undo_of"] == rec["id"]
+    n_events = len(events)
+    # 再撤销一次：同 request_id 重放 → reused，不第二次写记录、不再发成功事件
+    again = client.post(url, json={"request_id": "undo-1"}).json()
+    assert again["reused"] is True and again["removed"] == [] and again["action"] == "none"
+    assert client.post(url, json={"request_id": "undo-2"}).json()["reused"] is True   # 不带 / 换 request_id 同样幂等
+    assert len(_auto_changes("undo_auto_saved")) == 1 and len(events) == n_events   # 幂等重放不再发事件
+    assert client.get("/api/agents/dev/memories").json()["entries"] == []
+    # 不是 auto_saved 的记录不能经这条路由撤销
+    bad = client.post(f"/api/agents/dev/memory/changes/{rows[0]['id']}/undo", json={"request_id": "u"})
+    assert bad.status_code == 422 and bad.json()["code"] == "invalid_action"   # 撤销记录本身不能再撤销
+    assert client.post("/api/agents/dev/memory/changes/chg_missing/undo", json={"request_id": "u"}).status_code == 404
 
 
-def test_auto_save_turn_model_failure_leaves_draft_pending(client, create_session, ws_conv, monkeypatch):
-    """auto-save 提炼调用失败（假模型抛错）→ 条目零写入，草稿留在待审区等人工接受。"""
-    from ginno_runtime.testing.fake_model import script_raise
+def test_auto_save_undo_refuses_after_user_edit(client, create_session, ws_conv, monkeypatch):
+    """自动落库后用户改过条目（PATCH 正文）→ 撤销返回 409 memory_changed，用户的改动原样保留。"""
+    from ginno_runtime.memory.store import agent_store
 
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _reset_loop()
+    _fake_extraction(monkeypatch, [TEA])
+    _run_turn(client, create_session, ws_conv, "reply about tea", TEA_INPUT)
+    _drain()
+    entry = agent_store("dev").entries()[0]
+    patched = client.patch(f"/api/agents/dev/memories/{entry.id}", json={"text": "用户改过的内容"})
+    assert patched.status_code == 200, patched.text
+    rec = _auto_changes("auto_saved")[0]
+    res = client.post(f"/api/agents/dev/memory/changes/{rec['id']}/undo", json={"request_id": "undo-e"})
+    assert res.status_code == 409 and res.json()["code"] == "memory_changed"
+    assert agent_store("dev").get(entry.id).text == "用户改过的内容"
+    assert _auto_changes("undo_auto_saved") == []
+
+
+def test_auto_save_turn_model_failure_keeps_sample_for_retry(client, create_session, ws_conv, monkeypatch):
+    """抽取模型不可用 → 条目零写入、样本留在池里、回合按退避留在循环里（不是完成、不清池）。"""
+    from ginno_runtime.memory import p1_auto, read_pool
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _reset_loop()
+    _fake_extraction(monkeypatch, None)
+    _run_turn(client, create_session, ws_conv, "reply that should be retried")
+    out = _drain()
+    assert out[-1]["skipped"] == "model_unavailable"
+    assert agent_store("dev").entries() == [] and len(_auto_changes("auto_saved")) == 0
+    assert len(read_pool("dev")) == 1 and p1_auto.auto_turn_pending("dev") is True
+
+
+def test_auto_save_turn_nothing_to_keep_clears_pool(client, create_session, ws_conv, monkeypatch):
+    """模型判定没有值得长期保留的内容 → 不写条目，但回合算完成：样本清出池、变更记录零条。"""
     from ginno_runtime.memory import read_pool
-    from ginno_runtime.memory.agent_drafts import list_agent_drafts
     from ginno_runtime.memory.store import agent_store
 
     _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
-    _fake_distill_model(monkeypatch, script_raise(RuntimeError("provider down")))
-    _run_turn(client, create_session, ws_conv, "reply that should stay pending")
-
-    pending = _wait(lambda: list_agent_drafts("dev", status="pending") or None)
-    assert pending and "reply that should stay pending" in pending[0]["text"]
-    assert agent_store("dev").entries() == [] and "auto_saved" not in pending[0]
-    assert [e["content"] for e in read_pool("dev")] == ["reply that should stay pending"]
-
-
-def test_auto_save_turn_nothing_to_keep_leaves_draft_pending(client, create_session, ws_conv, monkeypatch):
-    """假模型判定没有值得长期保留的内容（NOTHING）→ 不写条目，草稿留待审。"""
-    from ginno_runtime.memory.agent_drafts import list_agent_drafts
-    from ginno_runtime.memory.store import agent_store
-
-    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
-    _fake_distill_model(monkeypatch, script(text="NOTHING"))
+    _reset_loop()
+    _fake_extraction(monkeypatch, [])
     _run_turn(client, create_session, ws_conv, "small talk only")
-    pending = _wait(lambda: list_agent_drafts("dev", status="pending") or None)
-    assert pending and agent_store("dev").entries() == []
+    out = _drain()
+    assert out[-1]["skipped"] == "nothing_extracted"
+    assert agent_store("dev").entries() == [] and read_pool("dev") == []
 
 
 def test_auto_save_never_applies_when_write_target_is_review(client, create_session, ws_conv, monkeypatch):
-    """默认 write_target=review：即便 capture=auto-save，提炼结果也不自动应用——
-    模型调用压根不发生（计数 0），草稿留待审。"""
-    calls = []
-    from ginno_runtime.testing.fake_model import ScriptedChatModel
-
-    import ginno_runtime.models
+    """write_target=review（老配置默认）：即便 capture=auto-save，提炼结果也不自动应用——
+    不入队、模型调用压根不发生（计数 0）；样本带先审证明留在池里，等待审路径（不倒灌）。"""
+    from ginno_runtime.memory import p1_auto
     from ginno_runtime.memory.agent_drafts import list_agent_drafts
     from ginno_runtime.memory.scope import resolve_scope
     from ginno_runtime.memory.store import agent_store
 
-    _dev_policy(monkeypatch, capture="auto-save")  # 不传 write_target → 默认 review
-    model = ScriptedChatModel(scripts=[script(text="- would be auto applied")])
-
-    def _build(*a, **k):
-        calls.append(1)
-        return model
-    monkeypatch.setattr(ginno_runtime.models, "build_model", _build)
+    _dev_policy(monkeypatch, capture="auto-save", write_target="review")  # 想自动保存但去向是先审
+    _reset_loop()
+    calls: list = []
+    _fake_extraction(monkeypatch, [TEA], calls)
     sid = _run_turn(client, create_session, ws_conv, "reviewed before saving")
     assert resolve_scope(sid, actor_agent_id="dev").auto_save is False
     pending = _wait(lambda: list_agent_drafts("dev", status="pending") or None)
     assert pending and agent_store("dev").entries() == []
-    time.sleep(0.5)
+    assert p1_auto.auto_turn_pending("dev") is False
+    time.sleep(0.2)
     assert calls == [] and pending[0]["status"] == "pending"
+
+
+def test_auto_save_turn_with_opt_out_or_secret_is_never_captured(client, create_session, ws_conv, monkeypatch):
+    """用户明确说「别记这个」/ 消息里有凭证：全自动回合在 capture_turn 就不落池、不写证据、不入队。"""
+    from ginno_runtime.memory import p1_auto, read_pool
+    from ginno_runtime.memory.capture import read_capture_evidence
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _reset_loop()
+    calls: list = []
+    _fake_extraction(monkeypatch, [TEA], calls)
+    sid = _run_turn(client, create_session, ws_conv, "ok", "我的 api_key=sk-abcdefghijklmnop 请记住")
+    assert read_pool("dev") == [] and agent_store("dev").entries() == []
+    assert p1_auto.auto_turn_pending("dev") is False and calls == [] and len(read_pool("dev")) == 0
+    assert read_capture_evidence("dev", sid) == {}
+    _run_turn(client, create_session, ws_conv, "ok", "这件事不要记住，不要记录到记忆里")
+    assert read_pool("dev") == []
+    # 对照：普通回合照常采集并入队（正常自动回合不被这道闸误伤）
+    _run_turn(client, create_session, ws_conv, "ok", "hello")
+    assert len(read_pool("dev")) == 1 and p1_auto.auto_turn_pending("dev") is True
+
+
+def test_unrelated_greeting_cannot_support_automatic_tea_preference(client, create_session, ws_conv, monkeypatch):
+    from ginno_runtime.memory.store import agent_store
+
+    _dev_policy(monkeypatch, capture="auto-save", write_target="agent")
+    _reset_loop()
+    calls = []
+    _fake_extraction(monkeypatch, [{**TEA, "excerpt": "hello"}], calls)
+    _run_turn(client, create_session, ws_conv, "assistant reply about tea", "hello")
+    _drain()
+    assert calls == [1]
+    assert not agent_store("dev").entries()
+    assert not _auto_changes("auto_saved")

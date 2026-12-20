@@ -24,11 +24,32 @@ export interface HistoryCardProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  /** 把一个 Hindsight 会话切到原生记忆（父组件 PATCH /api/sessions/{id}）；只改该会话的模式，不导入、不双写 */
+  onSwitchNative?: (sessionId: string, title: string) => Promise<void>;
+  /** 已切换为原生的会话（由父面板持有：切换成功后历史分区会重新加载并卸载本卡，本地 state 留不住回执） */
+  switched?: ReadonlySet<string>;
+  onSwitched?: (sessionId: string) => void;
 }
 
-export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSelectionChange, onDistilled, onRequestGuard, hasMore, loadingMore, onLoadMore }: HistoryCardProps) {
+export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSelectionChange, onDistilled, onRequestGuard, hasMore, loadingMore, onLoadMore, onSwitchNative, switched, onSwitched }: HistoryCardProps) {
+  const switchedIds = switched ?? new Set<string>();
   const t = p1t(lang);
   const [running, setRunning] = useState(false);
+  const [switching, setSwitching] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const switchNative = async (sessionId: string, title: string) => {
+    if (!onSwitchNative || switching) return;
+    setSwitching(sessionId); setSwitchError(null);
+    try {
+      // 刻意不查 onRequestGuard：父组件切换成功后会刷新历史列表（领新序号），按旧序号判定会把回执丢掉
+      await onSwitchNative(sessionId, title);
+      onSwitched?.(sessionId);
+    } catch (err) {
+      setSwitchError(errorText(err, lang));
+    } finally {
+      setSwitching(null);
+    }
+  };
   const [result, setResult] = useState<DistillResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const distillable = distillableSessions(sessions);
@@ -79,6 +100,21 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
                     <span data-testid="mem-history-turns">{s.turns === null ? "" : fmt(t.turns, { n: s.turns })}</span> · {s.project_slug} · {s.memory_mode}
                     {s.archived ? ` · ${t.archivedTag}` : ""}{why ? ` · ${why}` : ""}
                   </p>
+                  {/* Hindsight 边界由用户亲自切换：只改这个会话的记忆模式，项目 Hindsight 设置不动 */}
+                  {(s.capture_blocker === "mode_hindsight" || switchedIds.has(s.session_id)) && onSwitchNative && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2" data-testid="mem-hindsight-row">
+                      {/* 切换后列表刷新，行已变成原生：仍显示「已切换」的回执 */}
+                      {switchedIds.has(s.session_id) ? (
+                        <span role="status" data-testid="mem-hindsight-switched" className="text-xs text-txt">{t.hindsightSwitched}</span>
+                      ) : (
+                        <>
+                          <button type="button" data-testid="mem-hindsight-switch-native" className={btn} disabled={busy || running || switching !== null}
+                            onClick={() => void switchNative(s.session_id, s.title)}>{switching === s.session_id ? t.hindsightSwitching : t.hindsightSwitch}</button>
+                          <span className={`${label} basis-full`}>{t.hindsightSwitchHint}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               </li>
             );
@@ -99,6 +135,7 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
       )}
       {result && <p role="status" data-testid="mem-history-result" data-skipped={result.skipped} data-skipped-sessions={(result.skipped_session_ids ?? []).length} className="mt-2 text-xs text-txt">{distillSummary(result, lang)}</p>}
       {error && <p role="alert" data-testid="mem-history-error" className="mt-2 text-xs text-danger">{error}</p>}
+      {switchError && <p role="alert" data-testid="mem-hindsight-switch-error" className="mt-2 text-xs text-danger">{switchError}</p>}
       {distillable.length > cap && <p className={`${label} mt-1`}>{fmt(t.selectCap, { n: cap })}</p>}
     </div>
   );

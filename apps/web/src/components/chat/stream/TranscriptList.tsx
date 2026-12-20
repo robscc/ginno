@@ -44,6 +44,7 @@ import { DelegatedMessageActions } from "../delegated/DelegatedMessageActions";
 import { useMarkdownFileLinks } from "./useMarkdownFileLinks";
 import type { SessionMeta } from "@/lib/types";
 import { useTranscriptWindow } from "./useTranscriptWindow";
+import { autoSavedNoticeKey, autoSavedNoticeKeyText, claimAutoSavedNotice } from "@/lib/memoryP1Panel";
 import type { HistoryReadOptions } from "../engine/history";
 import { AnalyzeSessionBar, RememberMessageActions, useRememberPolicy, type RememberContext } from "./RememberMessageActions";
 import {
@@ -52,6 +53,7 @@ import {
   buildUserIdByTurn,
   canRememberMessage,
   markForEvent,
+  SETTINGS_MEMORY_PATH,
   resolveRememberClient,
   type MemoryChangedDetail,
 } from "./rememberMessage";
@@ -234,6 +236,17 @@ export function TranscriptList({
       if (reviewKey && session?.type === "main") {
         pushNotice("info", tc("remember.autoReview"), { source: "general", dedupeKey: reviewKey });
       }
+      // 全自动落库通知：只报条数不带正文；同一智能体的同一次后台运行在所有会话里只提示一次（跨会话去重），
+      // 别的智能体的运行不在这个会话里出现（会话隔离）。
+      const autoKey = autoSavedNoticeKey(ev, session?.agent_id);
+      if (autoKey && session?.type === "main" && claimAutoSavedNotice(autoKey)) {
+        const n = autoSavedNoticeKeyText(ev);
+        const agentId = session.agent_id as string;
+        pushNotice("info", tc(`remember.${n.key}`, { count: n.count, pending: n.pending }), {
+          source: "general", dedupeKey: autoKey,
+          action: { label: tc("remember.goSettings"), onClick: () => router.push(SETTINGS_MEMORY_PATH(agentId)) },
+        });
+      }
       const mark = markForEvent(ev, currentSessionId, null);
       if (!mark) return;
       const add = mark.kind === "saved" ? setRememberedTurns : setPendingTurns;
@@ -241,7 +254,7 @@ export function TranscriptList({
     };
     window.addEventListener("ginno:memory-changed", onChanged);
     return () => window.removeEventListener("ginno:memory-changed", onChanged);
-  }, [currentSessionId, prefix, session?.agent_id, session?.type, tc]);
+  }, [currentSessionId, prefix, router, session?.agent_id, session?.type, tc]);
   const onRemembered = useCallback((turn: string) => setRememberedTurns((prev) => addRememberedTurn(prev, prefix + turn)), [prefix]);
   const onPending = useCallback((turn: string) => setPendingTurns((prev) => addRememberedTurn(prev, prefix + turn)), [prefix]);
   // 当前会话可分析的用户回合数（有 id 的用户行）：0 时不出「立即分析」入口
@@ -484,7 +497,7 @@ export function TranscriptList({
               />
               <div
                 data-message-bubble="user"
-                className={`max-w-[78%] rounded-2xl rounded-tr-md border px-4 py-2.5 text-sm leading-relaxed ${
+                className={`max-w-[78%] rounded-xl rounded-tr-md border px-3.5 py-2 text-sm leading-relaxed ${
                   m.status === "failed"
                     ? "border-red/40 bg-card2/60 text-muted"
                     : "border-line bg-card2 text-txt"

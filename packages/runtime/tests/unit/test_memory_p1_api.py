@@ -41,6 +41,7 @@ ROUTES: dict[str, set[str]] = {
     "GET /api/agents/{agent_id}/memory/proposals": {"200"},
     "POST /api/agents/{agent_id}/memory/proposals/{proposal_id}/review": {"200"},
     "GET /api/agents/{agent_id}/memory/changes": {"200"},
+    "POST /api/agents/{agent_id}/memory/changes/{change_id}/undo": {"200"},
     "GET /api/agents/{agent_id}/memory/history/sessions": {"200"},
     "GET /api/agents/{agent_id}/memory/history/sessions/{session_id}/turns": {"200"},
     "POST /api/agents/{agent_id}/memory/distill": {"200"},
@@ -103,6 +104,12 @@ class FakeCore:
             return dict(override)
         return {"ok": True, "proposal": {"id": proposal_id, "status": "accepted"}, "entry": None,
                 "superseded_ids": [], "revision": 7}
+
+    def undo_auto_change(self, agent_id, change_id, *, request_id=None):
+        override = self._call("undo_auto_change", agent_id=agent_id, change_id=change_id, request_id=request_id)
+        if override is not None:
+            return dict(override)
+        return {"ok": True, "reused": False, "action": "deleted", "entry": None}
 
     def list_proposals(self, agent_id, *, status=None):
         self._call("list_proposals", agent_id=agent_id, status=status)
@@ -236,6 +243,9 @@ TEXTS = (
 def synth(isolated_home):
     """三条本人会话 + 一组不该出现的会话（他人 / 团队 / 未绑定 / 无 id 用户行）。"""
     agents_reg.ensure_seeded()
+    # 这组用例验证「先审」语义（capture 进待审 / fallback）；新建默认已是全自动，显式写回老策略。
+    # 全自动的直写与撤销见 test_memory_p1_auto_integration.py 与 e2e test_memory_capture.py。
+    agents_reg.update_agent("dev", {"memory_policy": dict(agents_reg.LEGACY_MEMORY_POLICY)})
     own = {
         "s_main": _session("s_main", msgs=_messages(*TEXTS), title="主会话", updated=3000.0),
         "s_sub": _session("s_sub", msgs=_messages(TEXTS[1]), type="subagent", updated=2000.0),
@@ -262,7 +272,7 @@ def _err(resp) -> dict:
 def test_p1_routes_registered_and_match_snapshot(client: TestClient) -> None:
     spec = server.app.openapi()
     mine = {r.path for r in p1_api.router.routes}
-    assert len(mine) == 13 and len(ROUTES) == 14  # config 同一路径 GET + PUT
+    assert len(mine) == 14 and len(ROUTES) == 15  # config 同一路径 GET + PUT
     seen: dict[str, set[str]] = {}
     for path, item in spec["paths"].items():
         if path not in mine:
@@ -281,7 +291,7 @@ def test_p1_routes_registered_and_match_snapshot(client: TestClient) -> None:
     ("post", "/memory/proposals/p1/review"), ("get", "/memory/changes"), ("get", "/memory/history/sessions"),
     ("get", "/memory/history/sessions/s1/turns"), ("post", "/memory/distill"), ("get", "/memory/config"),
     ("put", "/memory/config"), ("post", "/memory/hindsight/import"), ("get", "/memories/e1/sources"),
-    ("post", "/memories/e1/archive"), ("post", "/memories/e1/restore"),
+    ("post", "/memories/e1/archive"), ("post", "/memories/e1/restore"), ("post", "/memory/changes/c1/undo"),
 ])
 def test_agent_not_found_is_uniform_404(client: TestClient, fakes, method, path) -> None:
     for agent in ("ghost", "bad id", ".memory"):
@@ -561,6 +571,69 @@ def test_changes_pagination(client: TestClient, fakes) -> None:
     assert r == {"ok": True, "changes": [{"id": "c4"}], "has_more": False}
     assert fakes[0].calls[-1][1] == {"agent_id": "dev", "limit": 3, "before_id": "c3"}
     assert client.get(f"{BASE}/memory/changes", params={"limit": 0}).status_code == 422
+
+
+# ---------------------------------------------------------------- undo ----
+
+def test_undo_route_registered_exactly_once(client: TestClient) -> None:
+    """全自动撤销只有一个入口：路由表里 ``…/memory/changes/{change_id}/undo`` 恰好注册一次（没有第二套 undo）。"""
+    import importlib
+
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("ginno_runtime.memory.p1_autosave")   # 第二套 settle / undo 实现已拆除
+    from ginno_runtime.memory import agent_drafts
+
+    assert not hasattr(agent_drafts, "auto_save_private")
+
+    paths = [r.path for r in p1_api.router.routes if r.path.endswith("/memory/changes/{change_id}/undo")]
+    assert paths == ["/api/agents/{agent_id}/memory/changes/{change_id}/undo"]   # 注册数 = 1
+    assert "undo_auto_saved" not in dir(p1_api) and "undo_change" in dir(p1_api)
+
+def test_undo_auto_change_route(client: TestClient, fakes, events) -> None:
+    core, _ = fakes
+    r = client.post(f"{BASE}/memory/changes/chg_1/undo", json={"request_id": "req-1"})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "reused": False, "action": "deleted", "entry": None,
+                        "change_id": None, "undo_of": "chg_1", "removed": [], "restored": [], "skipped": []}
+    assert core.calls[-1] == ("undo_auto_change", {"agent_id": "dev", "change_id": "chg_1", "request_id": "req-1"})
+    assert events == [("memory.changed", {"draft": False, "agent_id": "dev", "action": "undo_auto_saved",
+                                           "entry_id": None, "proposal_id": None, "session_id": None,
+                                           "turn_id": None, "request_id": "req-1", "undo_of": "chg_1"})]
+    # 真实形状：删除 / 纠正还原各自的 removed / restored
+    core.results["undo_auto_change"] = {"ok": True, "reused": False, "action": "restored", "entry": {"id": "e9"},
+                                        "entry_id": "e9", "change_id": "chg_9", "undo_of": "chg_1"}
+    r = client.post(f"{BASE}/memory/changes/chg_1/undo", json={"request_id": "req-9"})
+    assert r.json()["removed"] == [] and r.json()["restored"] == ["e9"] and r.json()["entry"] == {"id": "e9"}
+    assert events[-1][1]["entry_id"] == "e9"
+    core.results["undo_auto_change"] = {"ok": True, "reused": False, "action": "deleted", "entry": None,
+                                        "entry_id": "e8", "change_id": "chg_8", "undo_of": "chg_1"}
+    r = client.post(f"{BASE}/memory/changes/chg_1/undo", json={"request_id": "req-8"})
+    assert r.json()["removed"] == ["e8"] and r.json()["restored"] == [] and r.json()["change_id"] == "chg_8"
+    # 无 body / 无 request_id 也可用；重放（reused）不再发事件
+    core.results["undo_auto_change"] = {"ok": True, "reused": True, "action": "none", "entry": None}
+    events.clear()
+    r = client.post(f"{BASE}/memory/changes/chg_1/undo")
+    assert r.status_code == 200 and r.json()["reused"] is True and core.calls[-1][1]["request_id"] is None
+    assert events == []
+
+
+@pytest.mark.parametrize("result,status,expected", [
+    ({"ok": False, "code": "change_not_found"}, 404, {"code": "change_not_found", "message": "change not found"}),
+    ({"ok": False, "code": "invalid_action", "detail": "only auto_saved changes can be undone here"}, 422,
+     {"code": "invalid_action", "message": "invalid action or trigger", "detail": "only auto_saved changes can be undone here"}),
+    ({"ok": False, "code": "memory_changed", "current_revision": 3}, 409,
+     {"code": "memory_changed", "message": "memory changed since it was read", "current_revision": 3, "retryable": True}),
+    ({"ok": False, "code": "entry_not_found"}, 404, {"code": "entry_not_found", "message": "entry not found"}),
+])
+def test_undo_maps_core_codes(client: TestClient, fakes, result, status, expected) -> None:
+    fakes[0].results["undo_auto_change"] = result
+    r = client.post(f"{BASE}/memory/changes/chg_x/undo", json={})
+    assert r.status_code == status and _err(r) == expected
+
+
+def test_undo_requires_existing_agent(client: TestClient, fakes) -> None:
+    assert client.post("/api/agents/nobody/memory/changes/chg_1/undo", json={}).status_code == 404
+    assert fakes[0].calls == []
 
 
 # ------------------------------------------------------------- distill ----

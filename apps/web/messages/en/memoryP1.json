@@ -100,7 +100,36 @@
       "explicitHint": "Automatic collection, idle and archive processing are off.",
       "captureReviewHint": "Collected memories need approval before they are saved.",
       "captureAutoHint": "Eligible memories are saved privately. Corrections and conflicts still need approval.",
-      "captureOffHint": "New conversations will not be collected automatically."
+      "captureOffHint": "New conversations will not be collected automatically.",
+      "autoTitle": "Full-auto memory",
+      "autoOn": "Automatically save this agent's memory",
+      "autoEnableNow": "Enable full-auto now",
+      "autoHintOn": "Preferences, constraints and decisions from your chats are distilled in the background and saved straight into this agent's private memory. Only brand-new memories are saved automatically; corrections and conflicts wait for your review. Every automatic save is logged and can be undone.",
+      "autoHintOff": "Off: distilled results only go to review and become memory after you confirm.",
+      "autoRealMode": "Effective now",
+      "autoLimitsTitle": "Where it applies",
+      "limitPersonal": "Only your own personal native sessions with a verified identity; team and other people's sessions are excluded.",
+      "limitGlobal": "Subject to the global capture and auto-distill switches at the top of the Memory page; if either is off, nothing is saved.",
+      "limitHindsight": "Hindsight sessions belong to project memory: they are not part of automatic memory and native memory is never written to (or duplicated into) the bank. Switch a session to native in the history list below.",
+      "limitPool": "The sample pool is distilled and saved once it reaches {n} entries; idle and archive distillation are switched on separately in \"Auto-distill policy\".",
+      "manualDistillNote": "Drafts under \"Distillation review\" are manual distillation, created only when you click; they are independent of background automatic saves.",
+      "autoSwitchFailed": "Failed to save the automatic memory switch",
+      "changeAutoSavedOne": "Saved by background auto-save",
+      "undoRestored": "(correction restored to the previous text)",
+      "changeAutoSaved": "Background auto-save: {saved} saved · {pending} pending",
+      "changeUndo": "Undo",
+      "changeUndone": "Undone",
+      "changeSources": "Sources",
+      "undoConfirm": "Undo this automatic save? Untouched entries are deleted; edited ones are kept.",
+      "undoDone": "Automatic save undone: {removed}",
+      "hindsightSwitch": "Switch to native memory",
+      "hindsightSwitchHint": "Only changes this session's memory mode; nothing is imported or written to both, project Hindsight settings are untouched.",
+      "hindsightSwitchFailed": "Failed to switch the session memory mode",
+      "originAuto": "Background automatic",
+      "originManual": "Manual",
+      "undoKept": "{n} memories were edited after the automatic save and were kept",
+      "hindsightSwitching": "Switching…",
+      "hindsightSwitched": "Switched to native memory; new turns can take part in automatic memory"
     },
     "values": {
       "mode_off": "Off",
@@ -109,6 +138,7 @@
       "blocker_policy_capture_off": "\"Capture turns\" is set to off in Memory boundaries",
       "blocker_global_capture_off": "The global memory switch is off",
       "blocker_write_target_review": "Write target is \"review\": auto-save is downgraded to review",
+      "blocker_global_auto_off": "Global auto-distill is off in memory settings: auto-save is downgraded to review",
       "blocker_agent_archived": "This agent is archived",
       "blocker_mode_hindsight": "Session uses a Hindsight bank: native memory is never auto-duplicated",
       "blocker_mode_off": "Memory is off for this session",
@@ -197,7 +227,10 @@
       "err_network": "Cannot reach the local service",
       "summaryOne": "{samples} samples → {n} proposal",
       "summaryMany": "{samples} samples → {n} proposals",
-      "reused": "reused earlier run"
+      "reused": "reused earlier run",
+      "trigger_automatic": "Background automatic",
+      "action_auto_saved": "Auto-saved",
+      "action_undo_auto_saved": "Auto-save undone"
     }
   }
 }

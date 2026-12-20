@@ -3,11 +3,17 @@
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { Archive, Plus, Search, X } from "lucide-react";
+import { useRef } from "react";
+import { useElementWidth } from "@/components/shell/useElementWidth";
+import s from "./SidebarSearchRow.module.css";
 import { agentHex } from "@/lib/theme";
 import type { AgentConfig } from "@/lib/types";
 import type { GroupView } from "@/components/shell/useSessionGrouping";
 import { DevBuildBadge } from "@/components/devswap/DevBuildBadge";
 import { HotSwapButton } from "@/components/devswap/HotSwapButton";
+
+/** 搜索行可用宽度 ≤ 此值时全局入口收起文字（200px 侧栏）。 */
+const SEARCH_NARROW_WIDTH = 236;
 
 export interface SidebarHeaderProps {
   groupView: GroupView;
@@ -83,6 +89,10 @@ export function SidebarHeader({
   onScroll,
 }: SidebarHeaderProps) {
   const t = useTranslations("shell");
+  const searchRef = useRef<HTMLDivElement>(null);
+  const searchWidth = useElementWidth(searchRef);
+  // 侧栏可用宽度不足时，全局入口只留快捷键（可访问名称不变）。
+  const searchNarrow = searchWidth > 0 && searchWidth <= SEARCH_NARROW_WIDTH;
   return (
     <>
       {/* 同级双入口（agent 产品方案 P01）：智能体与团队等高、同级、同一可达性；
@@ -130,17 +140,17 @@ export function SidebarHeader({
       {/* brand：右侧挂 dev bundle 徽标 + 热切换入口按钮（devswap-progress-design
           §5）——dev-swap 进度/确认卡已迁 AppShell 右下角统一容器（notice-
           unification §4）；非 dev bundle 时各自渲染 null 不占位；flex-wrap 兜窄侧栏。 */}
-      <div data-workspace-brand className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pb-2 pt-4">
+      <div data-workspace-brand className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-1 pt-2">
         {/* 鸭子 logo 恢复（2026-11-09 用户要求；侧栏已由 w-64 加宽到 w-72
             给品牌行留位）。 */}
-        <img src="/icon.png" alt="" className="h-7 w-7 shrink-0" />
+        <img src="/icon.png" alt="" className="h-6 w-6 shrink-0" />
         <span className="text-[15px] font-semibold tracking-tight">GinnoWork</span>
         <DevBuildBadge />
         <HotSwapButton />
       </div>
 
       {/* 侧栏工具条（P1-1/P1-2/P1-4）：时间/项目视图切换、一键归档、多选入口 */}
-      <div className="flex items-center gap-1 px-3 pb-2">
+      <div className="flex items-center gap-1 px-3 pb-1.5">
         <div className="flex items-center gap-0.5 rounded-md border border-line p-0.5">
           {(["agent", "time", "project"] as const).map((v) => (
             <button
@@ -186,21 +196,17 @@ export function SidebarHeader({
 
       <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-2.5 pb-2">
         {/* primary actions first (open-experience prototype) */}
-        <div className="mb-1 space-y-0.5 border-b border-line pb-2.5">
+        <div className="mb-1 space-y-0.5 border-b border-line pb-2">
           <button onClick={onNewSession} className="nav-item" title={t("nav.newSessionHint")}>
             <Plus className="h-4 w-4 shrink-0" />
             <span className="truncate">{t("nav.newSession")}</span>
             <kbd className="ml-auto shrink-0 rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-faint">⌘N</kbd>
           </button>
-          <button onClick={onSearch} className="nav-item">
-            <Search className="h-4 w-4 shrink-0" />
-            <span className="truncate">{t("nav.searchSessions")}</span>
-            <kbd className="ml-auto shrink-0 rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-faint">⌘K</kbd>
-          </button>
-          {/* 就地过滤（P1-3）：输入即过滤下方会话列表（标题/拼音首字母/子序列）。
-              有输入时右侧显示 N/M 计数与清除按钮；Escape 清空。 */}
-          <div className="nav-item cursor-text gap-1.5 !py-1">
-            <Search className="h-3.5 w-3.5 shrink-0 text-faint" />
+          {/* 就地筛选 + 全局搜索合并为一行（新设计 2/5）：键入只筛选下方会话列表
+              （标题/拼音首字母/子序列）；右侧「搜索会话 ⌘K」是全局入口。有输入时显示
+              N/M 计数与清除按钮；Escape 清空。侧栏窄时入口只留图标与快捷键。 */}
+          <div ref={searchRef} data-sidebar-search className={s.row}>
+            <Search className={`h-3.5 w-3.5 shrink-0 ${s.icon}`} />
             <input
               value={filterQuery}
               onChange={(e) => onFilterQueryChange(e.target.value)}
@@ -209,22 +215,32 @@ export function SidebarHeader({
               }}
               placeholder={t("filter.filterSessions")}
               aria-label={t("filter.filterSessions")}
-              className="w-full bg-transparent text-[13px] text-txt outline-none placeholder:text-faint"
+              className={s.input}
             />
             {filterQuery && (
               <>
-                <span className="shrink-0 font-mono text-[10px] text-faint">
+                <span className={s.count}>
                   {filteredCount}/{totalCount}
                 </span>
                 <button
                   onClick={() => onFilterQueryChange("")}
                   aria-label={t("filter.clear")}
-                  className="shrink-0 rounded p-0.5 text-faint hover:bg-card2 hover:text-txt"
+                  className={s.clear}
                 >
                   <X className="h-3 w-3" />
                 </button>
               </>
             )}
+            <button
+              onClick={onSearch}
+              data-sidebar-global-search
+              title={`${t("nav.searchSessions")} ⌘K`}
+              aria-label={t("nav.searchSessions")}
+              className={s.global}
+            >
+              <span className={searchNarrow ? "sr-only" : s.globalLabel}>{t("nav.searchSessions")}</span>
+              <kbd className={s.kbd}>⌘K</kbd>
+            </button>
           </div>
         </div>
 

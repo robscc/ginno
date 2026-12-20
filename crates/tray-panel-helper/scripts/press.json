@@ -1,0 +1,7 @@
+[
+  {"t": 0.10, "type": "tap", "key": "tab-tasks"},
+  {"t": 0.20, "type": "tap", "key": "tab-usage"},
+  {"t": 0.30, "type": "click", "key": "btn-tasks"},
+  {"t": 0.40, "type": "click", "key": "btn-main-window"},
+  {"t": 0.50, "type": "click", "key": "btn-quit"}
+]

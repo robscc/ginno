@@ -22,7 +22,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -123,6 +123,9 @@ def _clean_running_turns():
     server_shared._RUNNING_TURNS.clear()
     server_shared._RUNNING_TURNS_AT.clear()
     server_shared._TURN_STOP.clear()
+    # worker 心跳表（2026-12-20 注册表状态回收）同清：它 fallback 到
+    # _RUNNING_TURNS_AT 计龄，残留同名条目会把下一个测试的 stale 判定带偏。
+    server_shared._WORKER_HB.clear()
     yield
 
 
@@ -156,7 +159,7 @@ def _redirect_native_host_dirs(monkeypatch: pytest.MonkeyPatch, root: Path) -> N
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Point $GINNO_HOME at a fresh temp dir and reset server globals per test."""
     monkeypatch.setenv("GINNO_HOME", str(tmp_path))
     # Keep the browser native-messaging manifests inside the test's temp dir.
@@ -193,7 +196,16 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     mcp_dir = tmp_path / "mcp"
     mcp_dir.mkdir(parents=True, exist_ok=True)
     (mcp_dir / "mcp.json").write_text(json.dumps({"mcpServers": {}}))
-    return tmp_path
+    try:
+        yield tmp_path
+    finally:
+        # Background memory workers resolve GINNO_HOME at call time. Finish any
+        # in-flight batch and cancel delayed work before monkeypatch changes it.
+        from ginno_runtime.memory import p1_auto
+
+        with p1_auto._AUTO_GUARD:
+            p1_auto._reset_schedule_state()
+            p1_auto._AUTO_RESULTS.clear()
 
 
 @pytest.fixture(autouse=True)

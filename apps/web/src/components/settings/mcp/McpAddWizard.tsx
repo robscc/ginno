@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Check, ChevronLeft, Loader2, X } from "lucide-react";
 import { MCP_TEMPLATES, parseMcpServersJson, type McpServerEntry } from "./mcpShared";
@@ -34,6 +34,15 @@ export function McpAddWizard({
   const [step, setStep] = useState(1);
   // 向导防误触：仅第一步允许 Esc 关闭，后续步骤走显式取消按钮。
   useEscClose(onClose, { guard: () => step > 1 });
+  // 焦点管理：挂载时记住触发控件、焦点进弹窗；卸载时若触发控件仍在文档里则归还。
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus();
+    return () => {
+      if (prev && prev.isConnected) prev.focus();
+    };
+  }, []);
   const [copiedError, setCopiedError] = useState(false);
   const [transport, setTransport] = useState<TransportPick>("http");
   const [tpl, setTpl] = useState<string | null>(null);
@@ -188,7 +197,7 @@ export function McpAddWizard({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-5">
-      <div className="max-h-[88vh] w-[min(640px,94vw)] overflow-auto rounded-xl border border-line2 bg-panel shadow-2xl">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={t("wzTitle")} tabIndex={-1} className="max-h-[88vh] w-[min(640px,94vw)] overflow-auto rounded-xl border border-line2 bg-panel shadow-2xl outline-none">
         {/* 头部：标题 + 步骤指示 */}
         <div className="flex items-center gap-3 border-b border-line px-5 py-3.5">
           <h3 className="text-[15px] font-semibold text-txt">{t("wzTitle")}</h3>

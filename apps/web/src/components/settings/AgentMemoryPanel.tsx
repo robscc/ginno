@@ -32,6 +32,7 @@ type DraftCall = { draft?: AgentDraft; draft_exists?: boolean; pool_entries?: nu
 
 const STR = {
   zh: {
+    manualReview: "手动提炼（提炼待审）", manualReviewNote: "这里的草稿只在你点「生成待审草稿」时产生，接受后才成为记忆；与后台自动保存是两条独立的路径。",
     title: "记忆边界", entries: "私有记忆", privateScope: "仅本智能体可读 · 不在全局 MEMORY.md 里", review: "提炼待审",
     read_private: "读取本人私有记忆", read_global: "读取全局共享记忆", capture: "自动采集对话",
     captureAuto: "采集回合，提炼后先审核（默认）", captureAutoSave: "采集回合，提炼成功后自动存入本人私有记忆（需写入去向为「本人记忆」；不发布、不共享）",
@@ -55,6 +56,7 @@ const STR = {
     globalOriginAlive: "私有原件仍在上方", globalOriginDeleted: "私有原件已删除，只剩这份全局副本",
   },
   en: {
+    manualReview: "Manual distillation (review)", manualReviewNote: "Drafts here are created only when you click \"Build draft\" and become memory after you accept; independent of background automatic saves.",
     title: "Memory boundaries", entries: "Private memory", privateScope: "Only this agent can read these · not in the global MEMORY.md", review: "Distillation review",
     read_private: "Read this agent's private memory", read_global: "Read global shared memory", capture: "Capture turns",
     captureAuto: "Capture turns; distill → review first (default)", captureAutoSave: "Capture turns; auto-save distilled facts to own private memory (needs write target \"own memory\"; never published or shared)",
@@ -340,11 +342,12 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
 
           {/* P1（docs/memory-p1/contract.md）：状态卡 / 提案审核 / 变更记录 / 历史多选提炼 / 自动策略。
               旧功能（边界 / 条目 / 草稿）原样保留；P1 面板自行加载，刷新由 refreshKey 与 memory.changed 驱动。 */}
-          <MemoryP1Panel agentId={agentId} refreshKey={refreshKey} onWritten={() => { void refreshList(); }} />
+          <MemoryP1Panel agentId={agentId} refreshKey={refreshKey} onWritten={() => { void refreshList(); }}
+            onPolicyChanged={() => { void getAgentWithPolicy(agentId).then((a) => setPolicy(normalizePolicy(a.memory_policy))).catch(() => undefined); }} />
 
           <div className="rounded-xl border border-line bg-card p-4" data-testid="agent-memory-review">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="font-semibold text-txt">{t.review}</h3>
+              <h3 className="font-semibold text-txt">{t.manualReview}</h3>
               <span className={label}>{t.pool}: {poolEntries}</span>
               <button type="button" data-testid="mem-draft-build" className={`${btn} ml-auto`} disabled={busy || !!pending || poolEntries < 3}
                 onClick={() => void run(async () => {
@@ -354,6 +357,7 @@ export default function AgentMemoryPanel({ agentId }: AgentMemoryPanelProps) {
                   await refreshList();
                 })}>{t.build}</button>
             </div>
+            <p className={`${label} mt-1`} data-testid="mem-manual-review-note">{t.manualReviewNote}</p>
             {pending ? (
               <div className="mt-3" data-testid="mem-draft-pending">
                 <p className={`${label}`}>{t.draftPending} · {pending.chars} · {pending.pool_entries}</p>

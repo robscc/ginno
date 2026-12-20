@@ -33,6 +33,7 @@ from ..memory.p1_contract import (
     PROPOSAL_STATUSES,
     REASON_MEMORY_OFF,
     REASON_MODE,
+    CHANGE_UNDO_AUTO_SAVED,
     REASON_POLICY_PRIVATE_OFF,
     TRIGGER_HISTORY,
     TRIGGER_POOL,
@@ -56,6 +57,7 @@ CODE_STATUS: dict[str, int] = {
     "turn_not_found": 404,
     "entry_not_found": 404,
     "proposal_not_found": 404,
+    "change_not_found": 404,
     "invalid_if_match": 400,
     "revision_conflict": 412,
     "memory_changed": 409,
@@ -93,6 +95,7 @@ MESSAGES: dict[str, str] = {
     "turn_not_found": "turn not found",
     "entry_not_found": "entry not found",
     "proposal_not_found": "proposal not found",
+    "change_not_found": "change not found",
     "capture_off": "memory capture is off",
     "memory_off": "session memory is off",
     "not_personal_session": "not a personal session",
@@ -215,7 +218,7 @@ async def capture_memory(agent_id: str, data: dict | None = None) -> dict:
     role = body.get("role") or "user"
     if not isinstance(role, str):
         _fail("invalid_action", "role must be user or assistant")
-    request_id = (str(body["request_id"]) if body.get("request_id") is not None else None) or None
+    request_id = (str(body["request_id"]).strip() if body.get("request_id") is not None else "") or None
 
     from ..memory.scope import MODE_HINDSIGHT, MODE_OFF, resolve_scope
 
@@ -344,7 +347,7 @@ async def review_proposal(agent_id: str, proposal_id: str, data: dict | None = N
     for key in ("text", "merge_into"):
         if body.get(key) is not None and not isinstance(body[key], str):
             _fail("invalid_action", f"{key} must be a string")
-    request_id = (str(body["request_id"]) if body.get("request_id") is not None else None) or None
+    request_id = (str(body["request_id"]).strip() if body.get("request_id") is not None else "") or None
     result = dict(_unwrap(_core().review_proposal(
         agent_id, proposal_id, action, text=body.get("text"), merge_into=body.get("merge_into"),
         force=bool(body.get("force")), request_id=request_id)))
@@ -367,7 +370,42 @@ def list_changes(agent_id: str, limit: int = Query(default=50, ge=1, le=200),
     return {"ok": True, "changes": rows[:limit], "has_more": has_more}
 
 
+@router.post("/api/agents/{agent_id}/memory/changes/{change_id}/undo")
+async def undo_change(agent_id: str, change_id: str, data: dict | None = None) -> dict:
+    """撤销一条**自动保存 / 自动纠正**（``action == auto_saved``；全自动记忆唯一的撤销入口）。
+
+    * 找不到 / 不是 ``auto_saved`` 记录 → 404 ``change_not_found`` / 422 ``invalid_action``；
+    * 条目之后被编辑过（revision 变了、或有别的变更记录）→ 409 ``memory_changed``，不覆盖用户的改动；
+    * 自动保存 → 条目删除（墓碑，注入立刻不再生效）；自动纠正 → 正文回到旧版本；
+    * 幂等：同 ``request_id`` 重放、或该记录已被撤销 → ``reused=True``，不第二次写。
+    请求体 ``{"request_id"}`` 可省略（省略即只按「已撤销过」去重）。
+    返回 ``{ok, change_id, undo_of, removed, restored, skipped, reused, action, entry}``；
+    成功后推 ``memory.changed(action="undo_auto_saved", undo_of=change_id)``（面板据此刷新）。"""
+    _store(agent_id)
+    body = _body(data)
+    request_id = (str(body["request_id"]).strip() if body.get("request_id") is not None else "") or None
+    result = dict(_unwrap(await asyncio.to_thread(
+        _core().undo_auto_change, agent_id, change_id, request_id=request_id)))
+    result["ok"] = True
+    result["entry"] = _as_dict(result.get("entry"))
+    entry_id = str(result.get("entry_id") or (result["entry"] or {}).get("id") or "") or None
+    removed: list[str] = []
+    restored: list[str] = []
+    if not result.get("reused") and entry_id:
+        # 自动纠正的撤销 = 正文还原（restored）；自动保存的撤销 = 条目删除（removed）
+        (restored if result.get("action") == "restored" else removed).append(entry_id)
+    if not result.get("reused"):
+        await _notify(False, agent_id, CHANGE_UNDO_AUTO_SAVED, entry_id=entry_id,
+                      undo_of=change_id, request_id=request_id)
+    return {
+        "ok": True, "change_id": result.get("change_id"), "undo_of": change_id,
+        "removed": removed, "restored": restored, "skipped": [],
+        "reused": bool(result.get("reused")), "action": result.get("action"), "entry": result["entry"],
+    }
+
+
 # ---------------------------------------------------------------- history ----
+
 
 @router.get("/api/agents/{agent_id}/memory/history/sessions")
 def history_sessions(agent_id: str, project_slug: str | None = None,
@@ -416,7 +454,7 @@ async def distill_memory(agent_id: str, data: dict | None = None) -> dict:
     kinds = body.get("kinds")
     if kinds is not None and (not isinstance(kinds, list) or any(k not in FACT_KINDS for k in kinds)):
         _fail("invalid_action", "kinds must be a list of fact kinds")
-    request_id = (str(body["request_id"]) if body.get("request_id") is not None else None) or None
+    request_id = (str(body["request_id"]).strip() if body.get("request_id") is not None else "") or None
     idempotency_key = str(body.get("idempotency_key") or "") or (f"distill:{trigger}:{request_id}" if request_id else _new_key())
 
     if trigger == TRIGGER_POOL:
@@ -544,7 +582,7 @@ async def import_hindsight(agent_id: str, data: dict | None = None) -> dict:
         _fail("invalid_action", "bank must be the session's project bank")
     if body.get("confirm") is not True:
         _fail("confirm_required")
-    request_id = (str(body["request_id"]) if body.get("request_id") is not None else None) or None
+    request_id = (str(body["request_id"]).strip() if body.get("request_id") is not None else "") or None
     result = dict(_unwrap(await asyncio.to_thread(_core().import_hindsight,
         agent_id, session_id=session_id, bank=bank, confirm=True, request_id=request_id)))
     proposals = [_as_dict(p) for p in (result.get("proposals") or [])]

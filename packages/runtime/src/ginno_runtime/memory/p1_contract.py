@@ -63,7 +63,18 @@ TRIGGER_HISTORY = "history"  # 设置页多选本人历史会话
 TRIGGER_IDLE = "idle"        # 空闲自动
 TRIGGER_POOL = "pool"        # 私有池手动「立即提炼」/ 阈值
 TRIGGER_ARCHIVE = "archive"  # 归档会话的一次性提炼（会话归档触发，不是条目到期）
-TRIGGERS: tuple[str, ...] = (TRIGGER_CHAT, TRIGGER_HISTORY, TRIGGER_IDLE, TRIGGER_ARCHIVE, TRIGGER_POOL)
+# 后台自动的统一标签（2026-12-19 全自动记忆）：变更记录 / 事件用它区分「后台自动」与旧的手动提炼；
+# 不是 propose_facts 的入参——提炼运行仍记具体触发（idle / archive / pool）。
+# 全自动回合循环（p1_auto.queue_auto_turn）同样经 p1_core.automate_turns 落库，记录是
+# changes(action="auto_saved", trigger="automatic")；撤销记录 action="undo_auto_saved"，undo_of 指回原记录。
+TRIGGER_AUTOMATIC = "automatic"
+TRIGGERS: tuple[str, ...] = (
+    TRIGGER_CHAT, TRIGGER_HISTORY, TRIGGER_IDLE, TRIGGER_ARCHIVE, TRIGGER_POOL, TRIGGER_AUTOMATIC,
+)
+# P1 提炼运行里属于「后台自动」的触发（idle / archive）。pool 是手动「立即提炼」。
+AUTO_TRIGGERS: tuple[str, ...] = (TRIGGER_IDLE, TRIGGER_ARCHIVE)
+# automate_turns 接受的触发：自动路径专用，手动触发（chat / history / pool）永不直写
+AUTO_SAVE_TRIGGERS: tuple[str, ...] = (TRIGGER_AUTOMATIC, TRIGGER_IDLE, TRIGGER_ARCHIVE)
 
 # 「为什么没有进入提示词」——注入清单 skipped.reason 与面板逐条原因共用
 REASON_SUPERSEDED = "superseded"
@@ -97,9 +108,13 @@ CHANGE_RESTORE = "restore"
 CHANGE_DELETE = "delete"
 CHANGE_IMPORT_HINDSIGHT = "import_hindsight"
 CHANGE_DISTILL = "distill"
+CHANGE_AUTO_SAVED = "auto_saved"            # 自动保存 / 自动纠正落条目（可经 undo 撤销）
+CHANGE_UNDO_AUTO_SAVED = "undo_auto_saved"  # 撤销上面那次自动保存（规范名；面板 / 事件 / i18n 均用此值）
+CHANGE_AUTO_UNDO = CHANGE_UNDO_AUTO_SAVED    # 同一常量的短别名（p1_core.undo 用）
 CHANGE_ACTIONS: tuple[str, ...] = (
     CHANGE_CAPTURE, CHANGE_PROPOSE, CHANGE_ACCEPT, CHANGE_REJECT, CHANGE_MERGE, CHANGE_SUPERSEDE,
     CHANGE_EDIT, CHANGE_PIN, CHANGE_ARCHIVE, CHANGE_RESTORE, CHANGE_DELETE, CHANGE_IMPORT_HINDSIGHT, CHANGE_DISTILL,
+    CHANGE_AUTO_SAVED, CHANGE_UNDO_AUTO_SAVED,
 )
 
 # 面板展示的「实际采集模式」：由 agent.memory_policy 推导，再被全局开关与会话属性压低
@@ -113,6 +128,7 @@ BLOCK_NONE = ""
 BLOCK_POLICY_OFF = "policy_capture_off"          # memory_policy.capture = off
 BLOCK_GLOBAL_OFF = "global_capture_off"          # 知识配置 capture=false（全局总开关）
 BLOCK_WRITE_TARGET_REVIEW = "write_target_review"  # capture=auto-save 但 write_target=review → 降为 review（不算关）
+BLOCK_GLOBAL_AUTO_OFF = "global_auto_off"          # 知识配置 auto_summarize=false：全自动被降为先审（不算关）
 BLOCK_AGENT_ARCHIVED = "agent_archived"
 # 以下三条是会话级的，按所选会话报告（own_sessions 行的 capture_blocker），不进 agent 级 blocker
 BLOCK_MODE_HINDSIGHT = "mode_hindsight"
@@ -121,7 +137,7 @@ BLOCK_TEAM = "team_session"
 BLOCK_IDENTITY = "identity_unverified"
 BLOCK_LEGACY_UNBOUND = "legacy_unbound"          # 老会话没有 agent_id（换绑功能之前创建）
 CAPTURE_BLOCKERS: tuple[str, ...] = (
-    BLOCK_POLICY_OFF, BLOCK_GLOBAL_OFF, BLOCK_WRITE_TARGET_REVIEW, BLOCK_AGENT_ARCHIVED,
+    BLOCK_POLICY_OFF, BLOCK_GLOBAL_OFF, BLOCK_WRITE_TARGET_REVIEW, BLOCK_GLOBAL_AUTO_OFF, BLOCK_AGENT_ARCHIVED,
     BLOCK_MODE_HINDSIGHT, BLOCK_MODE_OFF, BLOCK_TEAM, BLOCK_IDENTITY, BLOCK_LEGACY_UNBOUND,
 )
 # 其中真正让采集 = off 的原因（其余要么只降级、要么是会话级）
@@ -146,6 +162,10 @@ MAX_HISTORY_SESSIONS_PER_RUN = 20
 MAX_HISTORY_TURNS_PER_SESSION = 200
 MIN_AUTO_SAMPLES = 3          # 自动路径（池/空闲/历史）样本下限；手动单条不受限
 EXTRACT_MIN_CONFIDENCE = 0.6
+AUTO_SAVE_MIN_CONFIDENCE = 0.85     # 自动落条目的可靠性下限；介于两者之间只进待审
+MIN_USER_QUOTE_CHARS = 4            # 自动落条目必须有用户原句（逐字）支持的最短长度
+# 全自动下「纠正现有记忆」自动落库的门槛（p1_core.automate_turns）：置信度 ≥ AUTO_SAVE_MIN_CONFIDENCE、
+# 有用户原句逐字支持、模型指明 corrects 且**唯一**对应一条现存有效条目；其余纠正与全部冲突留在待审。
 DEDUPE_JACCARD = 0.8
 CONFLICT_JACCARD = 0.6
 
@@ -161,13 +181,17 @@ def memory_p1_contract() -> dict[str, Any]:
         "proposal_actions": list(PROPOSAL_ACTIONS),
         "triggers": list(TRIGGERS),
         "capture_modes": list(CAPTURE_MODES),
+        "capture_blockers": list(CAPTURE_BLOCKERS),
         "capture_off_blockers": list(CAPTURE_OFF_BLOCKERS),
         "ineffective_reasons": list(INEFFECTIVE_REASONS),
         "change_actions": list(CHANGE_ACTIONS),
+        "auto_triggers": list(AUTO_TRIGGERS),
         "limits": {
             "max_sources_per_entry": MAX_SOURCES_PER_ENTRY,
             "max_history_sessions_per_run": MAX_HISTORY_SESSIONS_PER_RUN,
             "max_history_turns_per_session": MAX_HISTORY_TURNS_PER_SESSION,
             "min_auto_samples": MIN_AUTO_SAMPLES,
+            "auto_save_min_confidence": AUTO_SAVE_MIN_CONFIDENCE,
         },
+        "auto_save_triggers": list(AUTO_SAVE_TRIGGERS),
     }

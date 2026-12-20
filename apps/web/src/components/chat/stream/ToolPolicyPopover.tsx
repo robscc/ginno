@@ -470,7 +470,7 @@ export function ToolPolicyPopover({
         : t("injected", { n: fmt(preview.used) });
 
   return (
-    <div className="absolute bottom-full right-0 z-50 mb-1 flex max-h-[min(72vh,560px)] w-[400px] flex-col rounded-xl border border-line bg-card p-3 shadow-2xl">
+    <div data-nested-popup="" data-tool-policy="" className="absolute bottom-full right-0 z-50 mb-1 flex max-h-[min(72vh,560px)] w-[400px] max-w-[calc(100vw-24px)] flex-col rounded-xl border border-line bg-card p-3 shadow-2xl">
       <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-txt">
         <Boxes className="h-3.5 w-3.5 text-accent" />
         {t("title")}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import {
@@ -13,7 +13,10 @@ import {
   Hourglass,
   Link2,
   MessageSquare,
+  PackageCheck,
   RefreshCw,
+  RotateCcw,
+  ScrollText,
   Workflow as WorkflowIcon,
   type LucideIcon,
 } from "lucide-react";
@@ -21,7 +24,35 @@ import { useGinno } from "@/lib/store";
 import { useLocale } from "next-intl";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { PANEL_PAD_X, PanelHeader } from "./PanelHeader";
-import { emptyTasksOverview } from "@/lib/api/tasksOverview";
+import {
+  archiveSubagentHistory,
+  cleanupFeedback,
+  cleanupSubagentHistory,
+  DEFAULT_HISTORY_FILTERS,
+  DEFAULT_HISTORY_SETTINGS,
+  emptyHistoryPage,
+  emptyTasksOverview,
+  filterHistory,
+  getHistorySettings,
+  getSubagentHistory,
+  HISTORY_PAGE_SIZE,
+  HISTORY_RANGES,
+  HISTORY_STATUSES,
+  HISTORY_UNDO_TTL_S,
+  hasHistoryFilter,
+  partitionCleanable,
+  undoCleanupSubagentHistory,
+  undoRemainingSeconds,
+  type HistoryCleanupResult,
+  type HistoryError,
+  type HistoryFilters,
+  type SubagentHistoryPage,
+  type HistorySettings,
+  type HistorySkip,
+  type HistoryRange,
+  type SubagentHistoryItem,
+  type SubagentOutcome,
+} from "@/lib/api/tasksOverview";
 import {
   formatNextFireAt,
   handleJumpTarget,
@@ -56,6 +87,465 @@ const GROUP_ICON: Record<TaskHandle["kind"], LucideIcon> = {
   delegation: Link2,
 };
 
+// ---- 已完成子代理历史（P2 任务中心）------------------------------------------
+//
+// 独立于上面三档「进行中」分组：历史只收终态子代理（成功/失败/取消），
+// 进行中/等待中/排队中的句柄绝不进入历史、也绝不可清理（partitionCleanable
+// 在客户端再兜一层）。清理 = 轻确认弹窗 → POST /tasks/subagents/archive
+// （只改会话索引元数据，结果/产物不动）→ 8 秒撤销条；部分跳过按原因码逐条
+// 展示。所有视图状态收在 HistoryViewState（纯数据），组件只做渲染与意图派发，
+// node 环境 renderToStaticMarkup 可直接渲染状态矩阵。
+
+const SELECT_CLS =
+  "min-h-[var(--ui-action-h,28px)] min-w-0 max-w-full rounded-md border border-line bg-card px-1.5 text-[11px] text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet";
+const ACT_CLS =
+  "flex min-h-[var(--ui-action-h,28px)] shrink-0 items-center gap-1 rounded-md border border-line px-2 text-[11px] text-muted transition-colors hover:bg-card2 hover:text-txt disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet";
+
+export type HistoryNoticeKind = "done" | "nothing" | "partial";
+
+export interface HistoryViewState {
+  status: "loading" | "ready" | "error";
+  page: SubagentHistoryPage;
+  filters: HistoryFilters;
+  offset: number;
+  /** 已勾选的历史 id（只含可清理项）。 */
+  selected: string[];
+  /** 请求在途（清理/撤销/归档共用一把锁，防连点）。 */
+  busy: boolean;
+  error: HistoryError | null;
+  notice: { kind: HistoryNoticeKind; archived: number; skipped: HistorySkip[] } | null;
+  undo: { token: string; remaining: number; archived: number } | null;
+  settings: HistorySettings;
+  /** now（epoch 秒）由外部注入，SSR/测试可固定时间；缺省取系统时间。 */
+  nowSec: number;
+}
+
+export interface HistoryViewActions {
+  setFilters(patch: Partial<HistoryFilters>): void;
+  setPage(offset: number): void;
+  openConfirm(target: "all" | "selected"): void;
+  toggleAll(checked: boolean): void;
+  toggleOne(id: string, checked: boolean): void;
+  undo(): void;
+  dismissUndo(): void;
+  dismissNotice(): void;
+  archive(item: SubagentHistoryItem): void;
+  /** 打开所属（父）会话；无父会话时退化为子代理自己的会话。 */
+  openSession(item: SubagentHistoryItem): void;
+  /** 打开子代理自己的会话（查看它的记录）。 */
+  openLogs(item: SubagentHistoryItem): void;
+  retry(): void;
+}
+
+export function initialHistoryState(nowSec = Math.floor(Date.now() / 1000)): HistoryViewState {
+  return {
+    status: "loading",
+    page: emptyHistoryPage(),
+    filters: { ...DEFAULT_HISTORY_FILTERS },
+    offset: 0,
+    selected: [],
+    busy: false,
+    error: null,
+    notice: null,
+    undo: null,
+    settings: { ...DEFAULT_HISTORY_SETTINGS },
+    nowSec,
+  };
+}
+
+/** 历史数据的 state + 动作（组件壳）；渲染由 SubagentHistorySection 承担。
+ *  返回 cleanup 供确认弹窗调用（清理需要同时读写 state，不能只给 actions）。 */
+function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "all" | "selected") => void) {
+  const [s, setS] = useState<HistoryViewState>(() => initialHistoryState());
+  const patch = (p: Partial<HistoryViewState>) => setS((prev) => ({ ...prev, ...p }));
+  // 最新快照的非响应式读：cleanup 的请求在途期间要读「点击那一刻」的筛选/勾选，
+  // 走 ref 而不是在 setState updater 里做副作用（StrictMode 下 updater 会跑两遍 → 双发请求）。
+  const sRef = useRef(s);
+  sRef.current = s;
+
+  const load = useCallback(async (f: HistoryFilters, offset: number) => {
+    setS((prev) => ({ ...prev, status: prev.status === "ready" ? "ready" : "loading", busy: true, error: null }));
+    try {
+      const page = await getSubagentHistory(f, offset);
+      setS((prev) => ({
+        ...prev,
+        status: "ready",
+        busy: false,
+        page,
+        offset,
+        // 翻页/改筛选清勾选：勾选只对当前页有意义，避免清理看不见的项。
+        selected: [],
+      }));
+    } catch {
+      setS((prev) => ({ ...prev, status: "error", busy: false, error: "loadFailed" }));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(DEFAULT_HISTORY_FILTERS, 0);
+    getHistorySettings()
+      .then((settings) => setS((prev) => ({ ...prev, settings })))
+      .catch(() => {/* 旧 sidecar 无端点：保持默认策略展示 */});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 撤销倒计时：每秒递减，归零即撤销条消失（token 在服务端同步过期）。
+  const undoRemaining = s.undo?.remaining ?? 0;
+  const undoToken = s.undo?.token ?? null;
+  const undoTicking = undoRemaining > 0;
+  useEffect(() => {
+    if (!undoTicking) return;
+    const id = setInterval(() => {
+      setS((prev) => (prev.undo ? { ...prev, undo: { ...prev.undo, remaining: Math.max(0, prev.undo.remaining - 1) } } : prev));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [undoTicking, undoToken]);
+
+  /** 执行清理（确认后调用）：按服务端返回的 archived 列表乐观移除 + 撤销条，
+   *  再回拉服务端真值；失败保留列表。ids 必须显式下发（服务端 extra=forbid）。 */
+  const cleanup = useCallback((target: "all" | "selected") => {
+    const prev = sRef.current;
+    if (prev.busy) return;
+    const pool = target === "selected"
+      ? prev.selected
+      : partitionCleanable(filterHistory(prev.page.items, prev.filters, prev.nowSec)).cleanable.map((i) => i.id);
+    if (pool.length === 0) return;
+    setS({ ...prev, busy: true, error: null, notice: null });
+    void (async () => {
+      try {
+        const res = await cleanupSubagentHistory(prev.filters, pool);
+        // 服务端逐条回执优先；旧后端只回数量时按请求顺序近似
+        const removed = new Set(res.archived_ids.length > 0 ? res.archived_ids : pool.slice(0, Math.min(res.archived, pool.length)));
+        setS((cur) => ({
+          ...cur,
+          busy: false,
+          page: { ...cur.page, items: cur.page.items.filter((i) => !removed.has(i.id)), total: Math.max(0, cur.page.total - removed.size) },
+          selected: [],
+          notice: { kind: cleanupFeedback(res), archived: res.archived, skipped: res.skipped },
+          undo: res.undo_token
+            ? { token: res.undo_token, remaining: Math.min(res.undo_ttl_s ?? HISTORY_UNDO_TTL_S, HISTORY_UNDO_TTL_S), archived: res.archived }
+            : null,
+        }));
+        void load(prev.filters, prev.offset);
+      } catch {
+        setS((cur) => ({ ...cur, busy: false, error: "cleanupFailed" }));
+      }
+    })();
+  }, [load]);
+
+  const actions: HistoryViewActions = useMemo(
+    () => ({
+      openConfirm,
+      setFilters: (p) => void load({ ...s.filters, ...p }, 0),
+      setPage: (offset) => void load(s.filters, offset),
+      toggleAll: (checked) =>
+        setS((prev) => ({
+          ...prev,
+          selected: checked ? partitionCleanable(filterHistory(prev.page.items, prev.filters, prev.nowSec)).cleanable.map((i) => i.id) : [],
+        })),
+      toggleOne: (id, checked) =>
+        setS((prev) => ({ ...prev, selected: checked ? [...new Set([...prev.selected, id])] : prev.selected.filter((x) => x !== id) })),
+      undo: () => {
+        const u = s.undo;
+        if (!u || s.busy) return;
+        patch({ busy: true, error: null });
+        undoCleanupSubagentHistory(u.token).then((r) => {
+
+            const u = sRef.current;
+
+            setS({ ...u, undo: null, selected: [], notice: { kind: r.restored > 0 ? "done" : "nothing", archived: r.restored, skipped: [] } });
+
+            void load(u.filters, u.offset);
+
+          })
+          .catch(() => patch({ error: "undoFailed" }))
+          .finally(() => patch({ busy: false }));
+      },
+      dismissUndo: () => patch({ undo: null }),
+      dismissNotice: () => patch({ notice: null }),
+      archive: (item) => {
+        if (s.busy) return;
+        patch({ busy: true, error: null });
+        archiveSubagentHistory(item.id)
+          .then((res) => setS((prev) => ({ ...prev,
+            page: { ...prev.page, items: prev.page.items.map((i) => (i.id === item.id ? { ...i, archived: true } : i)) },
+            selected: prev.selected.filter((x) => x !== item.id),
+            undo: res.undo_token ? { token: res.undo_token, remaining: Math.min(res.undo_ttl_s ?? HISTORY_UNDO_TTL_S, HISTORY_UNDO_TTL_S), archived: res.archived } : prev.undo,
+          })))
+          .catch(() => patch({ error: "archiveFailed" }))
+          .finally(() => patch({ busy: false }));
+      },
+      openSession: (item) => {
+        // 所属会话 = 父会话；没有父会话时打开它自己的会话
+        const sid = item.parent_session_id || item.session_id;
+        if (sid) openSession(sid);
+      },
+      openLogs: (item) => {
+        if (item.session_id) openSession(item.session_id);
+      },
+      retry: () => void load(s.filters, s.offset),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [s.filters, s.offset, s.busy, s.undo, openSession, openConfirm, load],
+  );
+  return { state: s, actions, cleanup } as const;
+}
+
+const HISTORY_STATUS_DOT: Record<SubagentHistoryItem["status"], string> = {
+  success: "var(--st-ok)",
+  failed: "var(--st-error)",
+  cancelled: "var(--st-skipped)",
+  running: "var(--st-running)",
+  waiting: "var(--st-missed)",
+  queued: "var(--st-planned)",
+  unknown: "var(--st-skipped)",
+};
+
+function fmtDuration(sec: number | undefined): string {
+  if (sec === undefined) return "";
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return m ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
+}
+
+export function SubagentHistorySection({ state, actions, formatAt }: {
+  state: HistoryViewState;
+  actions: HistoryViewActions;
+  /** epoch 秒 → 本地化时间（面板注入 formatNextFireAt(locale)，SSR 可固定）。 */
+  formatAt: (epochSec: number) => string;
+}) {
+  const t = useTranslations("right.tasksOverview.history");
+  const items = filterHistory(state.page.items, state.filters, state.nowSec);
+  const { cleanable, skipped } = partitionCleanable(items);
+  const cleanableIds = new Set(cleanable.map((i) => i.id));
+  const allChecked = cleanable.length > 0 && cleanable.every((i) => state.selected.includes(i.id));
+  const someChecked = cleanable.some((i) => state.selected.includes(i.id));
+  const counts = state.page.counts;
+  const pageStart = state.page.total === 0 ? 0 : state.offset + 1;
+  const pageEnd = Math.min(state.offset + items.length, state.page.total);
+  const canPrev = state.offset > 0 && !state.busy;
+  const canNext = state.offset + HISTORY_PAGE_SIZE < state.page.total && !state.busy;
+  const selectedCleanable = state.selected.filter((id) => cleanableIds.has(id)).length;
+  const skippableRows = items.filter((i) => !cleanableIds.has(i.id));
+
+  const select = (label: string, value: string, onChange: (v: string) => void, opts: Array<[string, string]>, testid: string) => (
+    <label className="flex min-w-0 max-w-full flex-col gap-0.5 text-[10px] text-faint">
+      <span className="truncate">{label}</span>
+      <select
+        aria-label={label}
+        data-testid={testid}
+        value={value}
+        disabled={state.busy}
+        onChange={(e) => onChange(e.target.value)}
+        className={SELECT_CLS}
+      >
+        {opts.map(([v, l]) => (
+          <option key={v} value={v}>{l}</option>
+        ))}
+      </select>
+    </label>
+  );
+
+  return (
+    <section className="mt-5 min-w-0" aria-labelledby="tasks-history-title" data-testid="tasks-history">
+      <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1">
+        <PackageCheck className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
+        <h3 id="tasks-history-title" className="text-[11px] font-semibold uppercase tracking-wide text-muted">{t("title")}</h3>
+        <span className="rounded-full bg-card2 px-1.5 text-[10px] leading-4 tabular-nums text-muted" data-testid="tasks-history-total">{state.page.total}</span>
+        <span className="ml-auto flex flex-wrap gap-1 text-[10px] tabular-nums" data-testid="tasks-history-counts">
+          <span className="rounded-full px-1.5 leading-4 text-[color:var(--st-ok)]">{t("counts.success", { n: counts.success })}</span>
+          <span className="rounded-full px-1.5 leading-4 text-[color:var(--st-error)]">{t("counts.failed", { n: counts.failed })}</span>
+          <span className="rounded-full px-1.5 leading-4 text-muted">{t("counts.cancelled", { n: counts.cancelled })}</span>
+        </span>
+      </div>
+
+      {/* 筛选条：状态 / 时间范围（服务端筛选，先筛后分页） */}
+      <div className="mb-2 grid grid-cols-2 gap-1.5 px-1" data-testid="tasks-history-filters">
+        {select(t("filter.status"), state.filters.status ?? "", (v) => actions.setFilters({ status: (v || null) as SubagentOutcome | null }),
+          [[String(""), t("filter.all")], ...HISTORY_STATUSES.map((s) => [s, t(`status.${s}`)] as [string, string])], "tasks-history-filter-status")}
+        {select(t("filter.range"), state.filters.range, (v) => actions.setFilters({ range: v as HistoryRange }),
+          HISTORY_RANGES.map((r) => [r, t(`ranges.${r}`)] as [string, string]), "tasks-history-filter-range")}
+      </div>
+
+      {state.error && (
+        <div role="alert" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-red/40 bg-red/10 px-2.5 py-1.5 text-[11px] text-red" data-testid="tasks-history-error">
+          <span>{t(`errors.${state.error as HistoryError}`)}</span>
+          {state.status === "error" && (
+            <button type="button" onClick={actions.retry} className="shrink-0 rounded-md border border-red/40 px-2 py-0.5 text-[11px] hover:bg-red/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet">{t("retry")}</button>
+          )}
+        </div>
+      )}
+      {state.status === "loading" && (
+        <div className="mb-2 rounded-md border border-line bg-card2 px-2.5 py-1.5 text-[11px] text-faint" aria-busy="true" data-testid="tasks-history-loading">{t("loading")}</div>
+      )}
+
+      {/* 工具条：全选 + 清理已完成 + 清理选中（进行中/等待/排队不可清理——不在历史集合内） */}
+      {state.status === "ready" && items.length > 0 && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1" data-testid="tasks-history-toolbar">
+          <label className="flex min-w-0 items-center gap-1 text-[11px] text-muted">
+            <input
+              type="checkbox"
+              data-testid="tasks-history-select-all"
+              checked={allChecked}
+              ref={(el) => { if (el) el.indeterminate = someChecked && !allChecked; }}
+              disabled={state.busy || cleanable.length === 0}
+              onChange={(e) => actions.toggleAll(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--ui-accent,var(--accent)]"
+            />
+            <span className="truncate">{t("selectAll")}</span>
+          </label>
+          <button type="button" data-testid="tasks-history-cleanup-all" disabled={state.busy || cleanable.length === 0} onClick={() => actions.openConfirm("all")} className={ACT_CLS}>
+            <PackageCheck className="h-3 w-3" aria-hidden /> {t("cleanupAll", { n: cleanable.length })}
+          </button>
+          <button type="button" data-testid="tasks-history-cleanup-selected" disabled={state.busy || selectedCleanable === 0} onClick={() => actions.openConfirm("selected")} className={ACT_CLS}>
+            {t("cleanupSelected", { n: selectedCleanable })}
+          </button>
+        </div>
+      )}
+
+      {/* 清理反馈 + 部分跳过原因 */}
+      {state.notice && (
+        <div role="status" className={`mb-2 rounded-md border px-2.5 py-1.5 text-[11px] ${state.notice.kind === "partial" ? "border-[color:var(--st-missed)] bg-card2 text-txt" : "border-line bg-card2 text-muted"}`} data-testid="tasks-history-notice">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{state.notice.archived === 0 && state.notice.kind === "nothing" ? t("notice.nothing") : t(`notice.${state.notice.kind}`, { n: state.notice.archived })}</span>
+            <button type="button" onClick={actions.dismissNotice} aria-label={t("dismiss")} className="rounded px-1 text-faint hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet">✕</button>
+          </div>
+          {state.notice.skipped.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-faint" data-testid="tasks-history-skipped">
+              {state.notice.skipped.map((sk) => (
+                <li key={sk.id} className="truncate" title={sk.id}>· {t(`skipped.${sk.reason}`, { id: sk.id })}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* 8 秒撤销条 */}
+      {state.undo && state.undo.remaining > 0 && (
+        <div role="status" aria-live="polite" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-violet/50 bg-violet/10 px-2.5 py-1.5 text-[11px] text-txt" data-testid="tasks-history-undo">
+          <span className="min-w-0 truncate">{t("undo.banner", { n: state.undo.archived, s: state.undo.remaining })}</span>
+          <span className="flex shrink-0 items-center gap-1">
+            <button type="button" data-testid="tasks-history-undo-btn" disabled={state.busy} onClick={actions.undo} className={`${ACT_CLS} border-violet text-violet hover:bg-violet/10`}>
+              <RotateCcw className="h-3 w-3" aria-hidden /> {t("undo.btn")}
+            </button>
+            <button type="button" onClick={actions.dismissUndo} aria-label={t("dismiss")} className="rounded px-1 text-faint hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet">✕</button>
+          </span>
+        </div>
+      )}
+
+      {state.status === "ready" && items.length === 0 && (
+        <div className="px-1 py-4 text-center text-[11px] text-faint" data-testid="tasks-history-empty">
+          {hasHistoryFilter(state.filters) ? t("emptyFiltered") : t("empty")}
+        </div>
+      )}
+
+      <ul className="min-w-0 space-y-0.5" aria-label={t("title")}>
+        {items.map((it) => {
+          const ok = cleanableIds.has(it.id);
+          const checked = state.selected.includes(it.id);
+          const meta = [
+            it.agent_id ? t("meta.agentId", { id: it.agent_id }) : null,
+            it.team_id ?? null,
+            it.ended_at !== undefined ? formatAt(it.ended_at) : null,
+            fmtDuration(it.duration_s),
+          ].filter(Boolean);
+          return (
+            <li
+              key={it.id}
+              className="flex min-w-0 flex-wrap items-start gap-2 rounded-md px-2 py-2 transition-colors hover:bg-card/60"
+              data-testid="tasks-history-item"
+              data-id={it.id}
+              data-status={it.status}
+              data-cleanable={ok ? "true" : "false"}
+            >
+              <input
+                type="checkbox"
+                aria-label={t("selectItem", { title: it.title })}
+                data-testid="tasks-history-item-select"
+                checked={checked}
+                disabled={state.busy || !ok}
+                title={ok ? undefined : t(`skipped.${it.archived ? "archived" : "running"}`, { id: it.id })}
+                onChange={(e) => actions.toggleOne(it.id, e.target.checked)}
+                className="mt-1 h-3.5 w-3.5 shrink-0 accent-[var(--ui-accent,var(--accent)]"
+              />
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: HISTORY_STATUS_DOT[it.status] }} aria-hidden />
+              <div className="min-w-0 flex-1 basis-24">
+                {(it.parent_session_id || it.session_id) ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.openSession(it)}
+                    title={it.title}
+                    aria-label={t("openTitle", { title: it.title })}
+                    className="block w-full truncate rounded text-left text-[12.5px] leading-5 text-txt hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-blue"
+                  >
+                    {it.title}
+                  </button>
+                ) : (
+                  <div className="truncate text-[12.5px] leading-5 text-txt" title={it.title}>{it.title}</div>
+                )}
+                <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 text-[11px] text-faint">
+                  <span className="rounded px-1 text-[10px] leading-4" style={{ color: HISTORY_STATUS_DOT[it.status] }}>{t(`status.${it.status}`)}</span>
+                  {it.archived && <span className="rounded bg-card2 px-1 text-[10px] leading-4 text-muted">{t("archived")}</span>}
+                  <span className="min-w-0 truncate">{meta.join(" · ")}</span>
+                  {it.detail && <span className="min-w-0 basis-full truncate" title={it.detail}>{it.detail}</span>}
+                </div>
+              </div>
+              {/* 行内动作：归档 / 记录——按钮互为兄弟，不嵌套 */}
+              <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label={t("actions.label", { title: it.title })}>
+                <button type="button" data-testid="tasks-history-archive" disabled={state.busy || it.archived} onClick={() => actions.archive(it)} title={t("actions.archive")} aria-label={t("actions.archive")} className={ACT_CLS}>
+                  <PackageCheck className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">{t("actions.archive")}</span>
+                </button>
+                <button type="button" data-testid="tasks-history-logs" onClick={() => actions.openLogs(it)} title={t("actions.logs")} aria-label={t("actions.logs")} className={ACT_CLS}>
+                  <ScrollText className="h-3 w-3" aria-hidden /> <span className="hidden sm:inline">{t("actions.logs")}</span>
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {/* 当前页里不可清理的项（进行中/等待/排队/已归档）：原因常驻可见，不只靠置灰 */}
+      {skippableRows.length > 0 && (
+        <ul className="mt-1 space-y-0.5 px-2 text-[10px] text-faint" data-testid="tasks-history-skipped-rows">
+          {skippableRows.map((it) => (
+            <li key={it.id} className="truncate">{t(`skipped.${it.archived ? "archived" : "running"}`, { id: it.id })}</li>
+          ))}
+        </ul>
+      )}
+
+      {/* 分页 */}
+      {state.status === "ready" && state.page.total > 0 && (
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 text-[11px] text-faint" data-testid="tasks-history-pager">
+          <span className="tabular-nums">{t("pager.range", { a: pageStart, b: pageEnd, n: state.page.total })}</span>
+          <span className="flex items-center gap-1">
+            <button type="button" data-testid="tasks-history-prev" disabled={!canPrev} onClick={() => actions.setPage(Math.max(0, state.offset - HISTORY_PAGE_SIZE))} className={ACT_CLS}>{t("pager.prev")}</button>
+            <button type="button" data-testid="tasks-history-next" disabled={!canNext} onClick={() => actions.setPage(state.offset + HISTORY_PAGE_SIZE)} className={ACT_CLS}>{t("pager.next")}</button>
+          </span>
+        </div>
+      )}
+
+      {/* 自动归档策略卡（只读）：服务端策略 + 7 天归档 / 30 天保留说明常驻 */}
+      <div className="mt-3 rounded-lg border border-line bg-card2 px-2.5 py-2" data-testid="tasks-history-settings">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[12px] font-medium text-txt">{t("autoArchive.title")}</div>
+            <div className="mt-0.5 text-[11px] leading-relaxed text-faint" data-testid="tasks-history-settings-desc">
+              {t("autoArchive.desc", { archiveDays: state.settings.archive_after_days, retainDays: state.settings.retain_days })}
+            </div>
+          </div>
+          <span
+            role="status"
+            data-testid="tasks-history-settings-state"
+            className={`shrink-0 rounded-full px-1.5 text-[10px] leading-4 tabular-nums ${state.settings.auto_archive ? "bg-violet/15 text-violet" : "bg-card text-muted"}`}
+          >
+            {state.settings.auto_archive ? t("autoArchive.on") : t("autoArchive.off")}
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 const EMPTY = emptyTasksOverview();
 
 /**
@@ -81,6 +571,7 @@ export function TasksOverviewPanel() {
   const [confirmTarget, setConfirmTarget] = useState<TaskHandle | null>(null);
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(new Set());
   const [stopError, setStopError] = useState<string | null>(null);
+  const [historyConfirm, setHistoryConfirm] = useState<"all" | "selected" | null>(null);
 
   useEffect(() => subscribeTasksOverview(setSnap), []);
 
@@ -118,6 +609,14 @@ export function TasksOverviewPanel() {
     if (window.location.pathname !== "/") router.push("/");
     window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: target.sid }));
   };
+
+  /** 历史项 → 所属会话（与标题导航同款三步）。 */
+  const openHistorySession = useCallback((sid: string) => {
+    g.setActiveSession(sid);
+    if (window.location.pathname !== "/") router.push("/");
+    window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: sid }));
+  }, [g, router]);
+  const { state: history, actions: historyActions, cleanup: runCleanup } = useHistoryState(openHistorySession, setHistoryConfirm);
 
   /** 确认后的停止：乐观移除（hub 内完成）→ 失败回滚重拉 + 错误条。 */
   const doStop = (h: TaskHandle) => {
@@ -335,7 +834,31 @@ export function TasksOverviewPanel() {
             </section>
           );
         })}
+        <SubagentHistorySection
+          state={history}
+          actions={historyActions}
+          formatAt={(sec) => formatNextFireAt(sec, locale)}
+        />
       </div>
+
+      {/* 清理已完成：轻确认（可 8 秒撤销，故不写「不可撤销」） */}
+      {historyConfirm && (
+        <ConfirmModal
+          title={t(`history.confirmTitle.${historyConfirm}`)}
+          message={
+            historyConfirm === "selected"
+              ? t("history.confirmBodySelected", { n: history.selected.length })
+              : t("history.confirmBodyPage")
+          }
+          confirmLabel={t(`history.cleanupBtn.${historyConfirm}`)}
+          onConfirm={() => {
+            const target = historyConfirm;
+            setHistoryConfirm(null);
+            runCleanup(target);
+          }}
+          onCancel={() => setHistoryConfirm(null)}
+        />
+      )}
 
       {/* 停止薄确认：schedule=暂停可恢复，其余=不可撤销（文案分支见方案 §2.2） */}
       {confirmTarget && (

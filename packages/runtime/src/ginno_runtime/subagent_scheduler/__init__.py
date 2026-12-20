@@ -136,6 +136,7 @@ from .reconcile import (
     reconcile_orphan_subagents,
     reconcile_stash_injections,
     revive_subagent_for_recovery,
+    settle_orphan_meta,
     subagent_recovery_blocked,
 )
 from .runner import (

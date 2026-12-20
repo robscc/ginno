@@ -102,7 +102,7 @@ describe("团队话题和私有授权", () => {
     expect(calls()[5]).toEqual(["PUT", "/teams/a/members/b%2Fc/private-memory", { entries: [], confirm: true }]);
   });
   it.each([true, false])("自动应用受写入目标限制，提示随语言切换 %s", zh => {
-    const defaults = memory.normalizePolicy(null);
+    const defaults = { ...memory.normalizePolicy(null), capture: "auto" as const, write_target: "review" as const }; // 老智能体的先审策略
     expect(memory.policyWarnings(defaults, zh)).toEqual([]);
     for (const capture of ["off", "auto-save"] as const) {
       const policy = { ...defaults, capture, write_target: "agent" as const, team_private: true, read_private: false };

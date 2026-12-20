@@ -26,6 +26,9 @@ from __future__ import annotations
 
 from .registry import (
     ASSIGNABLE_TYPES,
+    HB_META_KEY,
+    STALE,
+    STALE_META_KEY,
     TASK_TYPES,
     TERMINAL_PROJECTED,
     list_worker_rows,
@@ -41,7 +44,15 @@ from .watch import (
     reconcile_subscriptions,
     watch_worker,
 )
+from . import liveness as liveness_mod
 from . import relay as relay_mod
+
+# 注册表状态回收（2026-12-20）：定期检查 / 重启扫描 / 刷新·清理契约。
+# 函数级别名保持 worker_bus 顶层导出惯例（api/workers.py 与 startup_tasks 用）。
+clear_stale_workers = liveness_mod.clear_stale_workers
+reconcile_worker_registry = liveness_mod.reconcile_worker_registry
+refresh_workers = liveness_mod.refresh_workers
+sweep_workers = liveness_mod.sweep_workers
 
 # relay 模块（relay-question 设计）：qid 凭证登记表 / 墓碑 / relay_answer
 # 条件注入 / 启动恢复。函数级别名保持 worker_bus 顶层导出惯例。
@@ -57,6 +68,9 @@ tombstone_of = relay_mod.tombstone_of
 
 __all__ = [
     "ASSIGNABLE_TYPES",
+    "HB_META_KEY",
+    "STALE",
+    "STALE_META_KEY",
     "TASK_TYPES",
     "TERMINAL_PROJECTED",
     "DIGEST_MIN_INTERVAL_S",
@@ -64,6 +78,7 @@ __all__ = [
     "TOMBSTONE_TTL_S",
     "assign_to_worker",
     "build_relay_tool",
+    "clear_stale_workers",
     "find_pending",
     "list_worker_rows",
     "load_state",
@@ -74,8 +89,11 @@ __all__ = [
     "project_status",
     "reconcile_relay",
     "reconcile_subscriptions",
+    "reconcile_worker_registry",
+    "refresh_workers",
     "relay_pending_for",
     "resolve_target",
+    "sweep_workers",
     "tombstone_of",
     "watch_worker",
 ]

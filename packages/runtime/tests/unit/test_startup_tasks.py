@@ -72,6 +72,8 @@ from ginno_runtime.startup_tasks import (
 #   25 workflows_seed           无 try → abort
 #   26 subagent_type_seed       try/except (continuing)
 #   27 subagent_reconcile       try/except (continuing)
+#   27b worker_registry_reconcile  2026-12-20 注册表状态回收：重启扫描，只写 meta
+#                               try/except (continuing)；读 27 的对账结果 → depends_on
 #   28 run_reconciliation       try/except (continuing)
 #   29 refresh_session_metas    无 try → abort
 #   30 mcp_registry_init        MCPRegistry()+load()（无 try → abort）
@@ -82,10 +84,12 @@ from ginno_runtime.startup_tasks import (
 #   34 devswap_watch            create_task（无 try → abort）
 #   35 shell_watch              create_task（无 try → abort）
 #   36 lastwords_recover        create_task（无 try → abort）
+#   37 worker_watch             2026-12-20 注册表状态回收：花名册定期检查
+#                               create_task（无 try → abort），损坏降级跳过
 #
 #   shutdown（10 项，原 finally 段平铺序）:
 #   S-1  lastwords_mark_shutdown  try/except pass
-#   S-2  cancel_background_tasks  4 个 task cancel（无 try → abort）
+#   S-2  cancel_background_tasks  5 个 task cancel（无 try → abort）
 #   S-3  lastwords_write_signal   try/except (continuing)
 #   S-4  scheduler_stop           if scheduler_task: try/except（内层 try 保留）
 #   S-5  run_tasks_shutdown       try/except (continuing)
@@ -123,6 +127,7 @@ STARTUP_SNAPSHOT: list[tuple[str, str, tuple[str, ...]]] = [
     ("workflows_seed", FAIL_ABORT, ()),
     ("subagent_type_seed", FAIL_CONTINUE, ()),
     ("subagent_reconcile", FAIL_CONTINUE, ()),
+    ("worker_registry_reconcile", FAIL_CONTINUE, ("subagent_reconcile",)),
     ("run_reconciliation", FAIL_CONTINUE, ()),
     ("refresh_session_metas", FAIL_ABORT, ()),
     ("mcp_registry_init", FAIL_ABORT, ()),
@@ -131,6 +136,7 @@ STARTUP_SNAPSHOT: list[tuple[str, str, tuple[str, ...]]] = [
     ("tasks_registry_start", FAIL_CONTINUE, ()),
     ("devswap_watch", FAIL_ABORT, ()),
     ("shell_watch", FAIL_ABORT, ()),
+    ("worker_watch", FAIL_ABORT, ()),
     ("lastwords_recover", FAIL_ABORT, ()),
     ("delegated_chat_start", FAIL_CONTINUE, ("refresh_session_metas",)),
 ]
@@ -193,6 +199,7 @@ TIMEOUT_SNAPSHOT: dict[str, float] = {
     "workflows_seed": 60.0,
     "subagent_type_seed": 60.0,
     "subagent_reconcile": 60.0,
+    "worker_registry_reconcile": 60.0,
     "run_reconciliation": 60.0,
     "refresh_session_metas": 300.0,
     "mcp_registry_init": 60.0,
@@ -212,6 +219,7 @@ UNTIMED_WHITELIST: dict[str, str] = {
     ),
     "devswap_watch": "watchdog 型长驻 watcher，闸只会误杀；任务体仅 create_task",
     "shell_watch": "watchdog 型长驻 watcher，闸只会误杀；任务体仅 create_task",
+    "worker_watch": "watchdog 型长驻 watcher（花名册定期检查），闸只会误杀；任务体仅 create_task",
     # shutdown 全表：uvicorn timeout_graceful_shutdown=3s 是真正的关闭
     # 预算；执行器层闸要么永不触发要么抢跑优雅收尾。
     "delegated_chat_stop": "shim 自带 EOF 退出及进程回收保护",

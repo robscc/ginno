@@ -134,19 +134,20 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
                 _scope, ctx.session_id, _clean_text, cited=_cited, turn_id=ctx.turn_id,
                 user_message_id=_user_row_id, user_text=_user_text,
             ):
-                # 私有池到阈值 → 只生成本人的待审草稿（不自动应用）；团队候选不自动提炼。
-                # 个人显式开启 capture=auto-save 且 write_target=agent 时才自动接受
-                # （仍只进本人私有记忆，不发布不共享；write_target=review 永不自动应用）。
+                # 全自动（capture=auto-save × write_target=agent × 个人会话 × 全局自动提炼开着）：这一回合交给
+                # 后台回合循环，短延迟合批后经 p1_core.automate_turns 提炼并直接落本人私有记忆（可撤销）。
+                # 自动写入只有这一条路——池阈值路径在全自动下不再自动应用草稿，也不阻塞本回合。
+                # 其余策略：私有池到阈值 → 只生成本人的待审草稿（write_target=review 永不自动应用）；
+                # 团队候选不自动提炼。
                 try:
-                    if _mem_cfg.auto_summarize and await asyncio.to_thread(maybe_auto_distill_private, _scope, _mem_cfg):
+                    if _scope.auto_save and _user_row_id and _mem_cfg.auto_summarize:
+                        from ....memory.capture import queue_auto_turn
+
+                        queue_auto_turn(_scope, ctx.session_id, _user_row_id)
+                    elif _mem_cfg.auto_summarize and await asyncio.to_thread(maybe_auto_distill_private, _scope, _mem_cfg):
                         from ....server_shared import _push_global_event
 
                         await _push_global_event("memory.changed", {"draft": True})
-                        if _scope.auto_save:  # capture=auto-save × write_target=agent × 个人会话
-                            from ....memory.agent_drafts import auto_save_private
-
-                            if await auto_save_private(_scope.agent_id):
-                                await _push_global_event("memory.changed", {"draft": False})
                 except Exception:  # noqa: BLE001 — hygiene must never break a turn
                     eng._log.exception("private_auto_distill_failed session=%s", ctx.session_id)
     # Capture and template analysis may scan the observations on disk.

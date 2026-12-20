@@ -530,3 +530,75 @@ def settle_by_child(
         if updated:
             out.append(updated)
     return out
+
+
+# ---- 子代理完成时间索引（任务中心「已完成子代理」只读视图用） ----------------
+#
+# 子代理会话元数据不落完成时间（gate._finalize_subagent 只写 status/摘要），
+# 清单条目是唯一带可信终态时间戳的记录：watcher settle 时写 ``settled_at``。
+# 这里跨项目扫全部清单文件（含已完结），按文件签名（mtime_ns + size）缓存
+# 解析结果——列表轮询只付 O(N) 次 ``stat``，JSON 解析只发生在文件变化后。
+# 只读：不写任何清单文件，不改 ``_CACHE``。
+
+_CHILD_IDX: dict[Any, tuple[tuple[int, int], tuple[tuple[str, float, str], ...]]] = {}
+_CHILD_IDX_LOCK = threading.Lock()
+
+
+def _parse_child_rows(p) -> tuple[tuple[str, float, str], ...]:
+    try:
+        plan = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    if not isinstance(plan, dict):
+        return ()
+    out: list[tuple[str, float, str]] = []
+    for it in plan.get("items") or []:
+        if not isinstance(it, dict):
+            continue
+        child = it.get("child_session_id")
+        try:
+            settled = float(it.get("settled_at") or 0)
+        except (TypeError, ValueError):
+            settled = 0.0
+        if child and settled > 0:
+            out.append((str(child), settled, str(it.get("status") or "")))
+    return tuple(out)
+
+
+def child_settlement_index() -> dict[str, tuple[float, str]]:
+    """``child_session_id → (settled_at, item_status)``，覆盖全部项目的全部清单。
+
+    同一子会话被多个条目引用（防御手写/历史数据）时取最晚的 ``settled_at``。
+    坏文件/缺字段静默跳过；目录不存在 = 空字典。"""
+    out: dict[str, tuple[float, str]] = {}
+    root = _projects_root()
+    if not root.is_dir():
+        return out
+    files = sorted(root.glob("*/sessions/*/plans/*.json"))
+    with _CHILD_IDX_LOCK:
+        seen = set()
+        for p in files:
+            seen.add(p)
+            try:
+                st = p.stat()
+                sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                _CHILD_IDX.pop(p, None)
+                continue
+            hit = _CHILD_IDX.get(p)
+            if hit is None or hit[0] != sig:
+                hit = (sig, _parse_child_rows(p))
+                _CHILD_IDX[p] = hit
+            for child_id, settled, status in hit[1]:
+                cur = out.get(child_id)
+                if cur is None or settled > cur[0]:
+                    out[child_id] = (settled, status)
+        for stale in set(_CHILD_IDX) - seen:
+            _CHILD_IDX.pop(stale, None)
+    return out
+
+
+def reset_child_settlement_index_for_tests() -> None:
+    """清空完成时间索引（仅测试调用）。"""
+    with _CHILD_IDX_LOCK:
+        _CHILD_IDX.clear()

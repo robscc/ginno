@@ -339,12 +339,96 @@ RUNNING_TURN_STALE_S = 20 * 60.0
 # Which reader healed a stale entry away — appended to the warning so the
 # leak can be traced from the log without knowing which poll happened to
 # trip first (gate = /fork /clear 命令；badge = Dock 轮询；report =
-# /api/running 退出确认).
+# /api/running 退出确认；registry = worker 花名册定期检查）。
 _STALE_HEAL_VIA = {
     "gate": "/fork /clear unblocked",
     "badge": "badge running recount",
     "report": "running report recount",
+    "registry": "worker registry sweep",
 }
+
+# ---- Worker registry liveness (worker_bus.registry / worker_bus.liveness) ----
+# The worker registry used to project ``working`` from raw membership in
+# _RUNNING_TURNS / _MANAGED_TURNS. A leaked registration (the executor task
+# exited, the entry stayed) therefore showed a dead worker as working forever,
+# while every other reader (badge, /api/running, busy gates) verified liveness
+# via running_turn_alive and healed it (2026-12-20). The registry now needs
+# an executor that is alive NOW, or a heartbeat fresher than WORKER_STALE_S.
+#
+# Why its own window instead of RUNNING_TURN_STALE_S: that 20-minute grace
+# protects /fork /clear against false healing on hour-scale tool turns with
+# no task signal. The registry has had a task signal for every entry point
+# since _EXEC_TURN_TASKS (2026-12-12), so "registered, no live task" is a
+# dead executor — 90s is a display grace against task-table races, not a
+# judgement that the turn might still be streaming.
+WORKER_STALE_S = 90.0
+
+# Last heartbeat (wall clock) at which a worker's executor was CONFIRMED
+# alive: stamped by notify_turn_started (registration) and by the registry
+# sweep (every confirmed-alive pass). Survives nothing — the persisted twin
+# for the restart scan is the meta field ``last_hb`` (worker_bus.liveness).
+_WORKER_HB: dict[str, float] = {}
+
+
+def worker_hb_touch(session_id: str, at: float | None = None) -> None:
+    _WORKER_HB[session_id] = time.time() if at is None else float(at)
+
+
+def forget_worker_hb(session_id: str) -> None:
+    _WORKER_HB.pop(session_id, None)
+
+
+def worker_hb_stamp(session_id: str) -> float | None:
+    """Newest heartbeat stamp known for the session (sweep stamp or the
+    engine's per-segment stamp), or ``None``. Rows surface it as ``last_hb``
+    when the persisted meta field has not been written yet."""
+    stamps = [_WORKER_HB.get(session_id), _RUNNING_TURNS_AT.get(session_id)]
+    stamps = [s for s in stamps if s is not None]
+    return max(stamps) if stamps else None
+
+
+def worker_hb_age(session_id: str, now: float | None = None) -> float | None:
+    """Seconds since the newest heartbeat known for the session — the sweep
+    stamp or the engine's per-segment stamp — or ``None`` when neither
+    exists (never armed in this process)."""
+    stamp = worker_hb_stamp(session_id)
+    if stamp is None:
+        return None
+    return max(0.0, (time.time() if now is None else now) - stamp)
+
+
+def worker_executor_alive(session_id: str) -> bool:
+    """Is anything driving this session RIGHT NOW? The same task tables
+    running_turn_alive trusts, minus the time grace: a live WS task, a live
+    wake/exec task keyed by the registered turn, or a registration the engine
+    has not armed yet (preamble — cannot be dated, so kept). Pure memory,
+    O(1), never heals."""
+    task = _TURN_TASKS.get(session_id)
+    if task is not None and not task.done():
+        return True
+    turn_id = _RUNNING_TURNS.get(session_id)
+    if turn_id is not None:
+        if session_id not in _RUNNING_TURNS_AT:
+            return True  # armed outside the engine / preamble: can't date it
+        wake_task = _WAKE_TURN_TASKS.get((session_id, turn_id))
+        if wake_task is not None and not wake_task.done():
+            return True
+        exec_task = _EXEC_TURN_TASKS.get((session_id, turn_id))
+        if exec_task is not None and not exec_task.done():
+            return True
+    return False
+
+
+def worker_live(session_id: str, now: float | None = None) -> bool:
+    """Registry liveness verdict: parked-at-interrupt, a live executor, or a
+    heartbeat inside WORKER_STALE_S. False means the registration is a
+    leftover — the registry projects ``stale`` instead of ``working``."""
+    if session_id in _PENDING_RESUME:
+        return True
+    if worker_executor_alive(session_id):
+        return True
+    age = worker_hb_age(session_id, now)
+    return age is not None and age <= WORKER_STALE_S
 
 
 def heal_stale_running_turn(session_id: str, age: float, via: str = "gate") -> None:
@@ -1058,7 +1142,12 @@ def notify_turn_started(session_id: str) -> None:
 
     set（不 await）注册中的 future；投递方若已超时离开则无人接住，
     future 由 GC 回收——一次性语义，不重放。
+
+    同时打 worker 心跳（2026-12-20 注册表状态回收）：登记即「执行器已
+    确认存活」的时刻——前导窗口（引擎尚未 arm ``_RUNNING_TURNS_AT``）
+    之后的活性判定凭它计时。
     """
+    worker_hb_touch(session_id)
     fut = _TURN_START_ACKS.pop(session_id, None)
     if fut is not None and not fut.done():
         fut.set_result(time.time())

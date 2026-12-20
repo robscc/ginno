@@ -1,4 +1,14 @@
+/* 紧凑尺寸令牌（ui-style.md 2026-12-19）：只作用于设置页子树，不碰全局 CSS。
+   --ui-control-h 单行表单/按钮；--ui-action-h 常规按钮；--ui-panel-pad 面板内边距；
+   --ui-font 导航与控件文字。触控设备（pointer: coarse）恢复 44px 触控目标。 */
 .container {
+  --ui-control-h: 32px;
+  --ui-action-h: 28px;
+  --ui-panel-pad: 12px;
+  --ui-font: 0.8125rem;
+  --ui-save-h: 48px; /* 保存栏 44–48px */
+  --ui-page-pad: 24px; /* 设置页左右留白，窄窗 16px */
+  --ui-field-pad: 5px; /* 单行 .field 内边距：20px 行高 + 2px 边框 = 32px */
   container: settings / inline-size;
   min-width: 0;
   flex: 1;
@@ -14,8 +24,28 @@
 
 .compactNav { display: none; }
 
+/* 容器查询只能作用于容器的后代：窄窗留白覆盖写在 .layout 上。 */
+@container settings (max-width: 720px) {
+  .layout { --ui-page-pad: 16px; }
+}
+
 @container settings (max-width: 600px) {
   .layout { flex-direction: column; }
   .sidebar { display: none; }
   .compactNav { display: flex; }
+}
+
+@media (pointer: coarse) {
+  .container {
+    --ui-control-h: 44px;
+    --ui-action-h: 44px;
+    --ui-field-pad: 11px;
+  }
+}
+
+/* 设置页内的单行表单控件对齐 --ui-control-h（多行 textarea 保持原内边距）。
+   只命中 .container 子树，不改全局 .field。 */
+.container :global(.field):not(textarea) {
+  padding-top: var(--ui-field-pad);
+  padding-bottom: var(--ui-field-pad);
 }

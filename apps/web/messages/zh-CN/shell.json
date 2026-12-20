@@ -42,7 +42,12 @@
       "hotSwapCancelConfirm": "取消进行中的热更新？构建进程将被终止（尚未切换，零风险）。",
       "hotSwapFailed": "热更新失败",
       "delegatedInbox": "代聊",
-      "instinctsForHint": "查看 {id} 的本能"
+      "instinctsForHint": "查看 {id} 的本能",
+      "more": "更多",
+      "moreHint": "连接器、代聊、定时任务、本能与工作流",
+      "morePending": "{n} 项待处理",
+      "tasksShort": "任务",
+      "kbShort": "知识库"
     },
     "navDots": {
       "connectorError": "连接器出错",

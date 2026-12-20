@@ -29,12 +29,13 @@
 
 1. 每回合被动采集保持原样：`api/stream/stages/finalize.py` → `memory.capture.capture_turn`，去向由 `MemoryScope.capture_target` 决定（个人 → 绑定智能体私有池；团队 → 候选文件；其余零写入）。
 2. 私有池阈值提炼保持原样：`maybe_auto_distill_private`（阈值 `pool_flush_threshold`，下限 `MIN_DRAFT_SAMPLES = 3`），只产生待审草稿。
+   **2026-12-19 全自动修订**：`scope.auto_save` 时它直接返回 False——全自动的池样本只由回合循环消费（§2.4），自动写入只有 `p1_core.automate_turns` 一条路。
 3. 显式保存保持原样：工具 `memory_save` 看 `scope.direct_save`（`write_target=agent` 才直写）；`memory_summarize` 只建草稿。
-4. **自动保存须双开关**：`capture="auto-save"` **且** `write_target="agent"`（`MemoryScope.auto_save`），且只对已绑定本人身份的个人会话生效。
+4. **自动保存须双开关 + 全局两闸**：`capture="auto-save"` **且** `write_target="agent"`（`MemoryScope.auto_save`），且全局 `capture` 与 `auto_summarize` 都开着（`auto_summarize=false` → 面板显示 `global_auto_off`、降为先审），且只对已绑定本人身份的个人 `main` 会话生效。
 5. **原生采集/直写只允许「已绑定本人身份的个人会话」**：`scope.identity_ok and mode==native and not is_team`。`off` / 团队 / 身份不明 / 会话绑定与执行者不一致（`identity_mismatch`）一律拒绝，**没有 P1 旁路**。
 6. **Hindsight 不自动双写**：`memory_mode=hindsight` 的会话，原生记忆既不注入也不采集。用户在聊天里点「记住」时由客户端先弹选择（原生 / Hindsight），选原生须显式 `native_confirm:true`，选 Hindsight 走既有 `hindsight_retain` 工具语义且要求 `memory_policy.hindsight_write=true`。明确的单次导入走 `POST …/memory/hindsight/import`。
 7. 手动路径（聊天「记住」、设置页 / 聊天「立即分析」的历史提炼、归档触发）**不需要满 3 条**——1 个有效回合也可提炼；
-   全自动路径（池 / 空闲）样本数 `< MIN_AUTO_SAMPLES` 一律不跑。原生池阈值 `pool_flush_threshold=30`（下限 `MIN_DRAFT_SAMPLES=3`）不变。
+   全自动的回合循环（§2.4）单回合也提炼；池 / 空闲路径样本数 `< MIN_AUTO_SAMPLES` 一律不跑。原生池阈值 `pool_flush_threshold=30`（下限 `MIN_DRAFT_SAMPLES=3`）不变。
    **集成修订**：归档触发的短会话（系统自动归档本就 ≤2 条消息）在用户消息含明确偏好 / 约束 / 纠正说法时才值得花一次模型调用
    （`p1_auto._has_explicit_fact`），否则按 `too_few_turns` 跳过；结果一律进待审。
 8. 纠正（`correction`）与冲突（`conflict`）提案**不可自动接受**，也不可被 `auto_save` 路径接受；只有用户 `review` 能落库。
@@ -56,7 +57,7 @@
 | 事实 | 位置 |
 |---|---|
 | `MemoryScope` 属性：`is_team / read_private / read_global / capture / passive_capture / capture_target / direct_save / auto_save / hindsight_write`；拒绝原因写在 `scope.reasons`（`session_not_found / no_identity / invalid_identity / identity_mismatch / identity_not_found / team_roster_* / team_member_mismatch`） | `memory/scope.py`（`resolve_scope(session_id, actor_agent_id, memory_mode, project)`，从不抛，未知即拒绝） |
-| 策略：`capture ∈ auto\|review\|auto-save\|off`，`write_target ∈ agent\|review`；默认 `capture=auto, write_target=review, hindsight_write=false` | `agents/registry.py:DEFAULT_MEMORY_POLICY` |
+| 策略：`capture ∈ auto\|review\|auto-save\|off`，`write_target ∈ agent\|review`；新建 / 新装默认 `capture=auto-save, write_target=agent, hindsight_write=false`（2026-12-19），老配置缺键按 `LEGACY_MEMORY_POLICY`（`capture=auto, write_target=review`）补齐 | `agents/registry.py:DEFAULT_MEMORY_POLICY` / `LEGACY_MEMORY_POLICY` |
 | 全局总开关：`KnowledgeConfig.capture / auto_summarize / pool_flush_threshold(=30)` | `knowledge/types.py` |
 | 条目字段：`id text revision created updated source_session turn_id actor pinned summary legacy`；frontmatter 是逐行 `key: value`（**没有列表/嵌套**） | `memory/store.py:MemoryEntry / _frontmatter / _parse` |
 | 私有池样本：`{id, session_id, agent_id, timestamp, content, cited, scope}`——**没有 turn_id / message_id** | `memory/pool.py:append_to_pool` |
@@ -214,8 +215,8 @@ def effective_policy(agent_id: str) -> dict:
                     否则（auto / review / auto-save×review）→ "review"
       再被全局开关压低：KnowledgeConfig.capture 为 false → capture_mode="off", blocker="global_capture_off"
       agent 已归档（cfg.archived_at）→ "off", blocker="agent_archived"
-      blocker: ""|policy_capture_off|global_capture_off|write_target_review|agent_archived
-               （write_target_review 表示「想自动保存但被降为先审」，capture_mode 仍是 review）
+      blocker: ""|policy_capture_off|global_capture_off|write_target_review|global_auto_off|agent_archived
+               （write_target_review / global_auto_off 表示「想自动保存但被降为先审」，capture_mode 仍是 review）
       reason: 人类可读中文一句话，i18n key 固定为 "memory.capture.mode.<capture_mode>" / "memory.capture.blocker.<blocker>"
     返回 {"capture_mode", "blocker", "reason", "policy": dict(memory_policy), "global_capture": bool,
           "auto_distill_pool": bool(KnowledgeConfig.auto_summarize), "pool_threshold": int, "hindsight_write": bool}。
@@ -236,7 +237,8 @@ async def maybe_idle_distill(agent_id: str, *, now: float | None = None) -> dict
     """生产触发入口（调度器/回合结束钩子调用，绝不在请求线程里调模型）。
     idle_state(agent_id)["due"] 为 false → 返回 None 且零写入；否则读私有池样本 → propose_facts(
         trigger="idle", idempotency_key=f"idle:{agent_id}:{int(due_at)}")。
-    永不直接生效：即使 capture_mode == "auto-save" 也不调用 auto_save_private（P1 自动路径一律只产提案）。
+    2026-12-19 全自动修订：证明齐全（四项）的回合走 ``_distill(automatic=True)`` → ``p1_core.automate_turns``（§2.4），
+    其余回合照旧 ``propose_facts`` 只产待审提案；自动腿被拒（auto_save_denied）时同一批交先审腿。
     集成修订：``_pool_turns`` 只按样本自带的采集证据配对（红线 13），不读 checkpoint；运行真正完成后只清掉这次带去且被消费的样本，
     证明不成立的样本原样留在池里。只有「运行成功且有提案」才发 ``memory.changed(action=propose)``。"""
 
@@ -253,6 +255,78 @@ def maybe_archive_distill(agent_id: str) -> list[dict]:
 
 p1_config 里的 `archive_distill: bool`（默认 False）是**会话归档触发**的开关；`archive_after_days` 是**条目**保管策略（生效条目超过 N 天未更新 → `set_fact_state(archived)`，
 默认 0 = 关），与 `trigger="archive"` 无关，由 auto 组在维护周期里执行，归档条目写 `changes(action="archive")`。
+
+### 2.4 全自动记忆（2026-12-19）—— 回合循环 + `p1_core.automate_turns`
+
+**自动写入只有一条路**：`finalize` → `capture.capture_turn`（落池 + 写采集证明）→ `capture.queue_auto_turn`（O(1) 入队）
+→ `p1_auto` 后台短延迟合批 → `p1_core.automate_turns`（提炼 + 按许可直接落条目）→ `changes(action="auto_saved")`；
+撤销只有 `p1_core.undo_auto_change`（HTTP `POST …/memory/changes/{change_id}/undo`，路由表里恰好一条）。
+不存在第二套 settle / undo（原 `memory/p1_autosave.py` 与 `agent_drafts.auto_save_private` 已拆除）；全自动下池阈值路径
+`maybe_auto_distill_private` 直接返回 False，不再起草、不再自动应用。
+
+契约枚举（`p1_contract.py` ↔ `memoryP1.ts`）：
+
+* 变更动作 `CHANGE_AUTO_SAVED = "auto_saved"` / `CHANGE_UNDO_AUTO_SAVED = "undo_auto_saved"`（规范名；**没有** `auto_undone`）；
+* 触发标签 `TRIGGER_AUTOMATIC = "automatic"`（后台自动：变更记录 / 事件用，`automate_turns` 的 trigger 也记它）；
+  `AUTO_TRIGGERS = (idle, archive)`（P1 提炼运行里属于后台自动的触发）；`AUTO_SAVE_TRIGGERS = (automatic, idle, archive)`
+  （`automate_turns` 接受的触发，手动 chat / history / pool 永不直写）；
+* 阻断原因追加 `BLOCK_GLOBAL_AUTO_OFF = "global_auto_off"`：知识配置 `auto_summarize=false` 时 auto-save 降为 review
+  （不算关；`CAPTURE_OFF_BLOCKERS` 不含它）；
+* 可靠性门槛 `AUTO_SAVE_MIN_CONFIDENCE = 0.85`（介于 `EXTRACT_MIN_CONFIDENCE` 与它之间只进待审）、`MIN_USER_QUOTE_CHARS = 4`。
+
+全自动**复用**既有双开关 `capture=auto-save` × `write_target=agent`，不新增策略字段。新建智能体与新装默认开启
+（`agents/registry.py:DEFAULT_MEMORY_POLICY`）；老配置按 `LEGACY_MEMORY_POLICY`（先审）补齐缺失键，已明确选择的
+关闭 / 仅显式 / 先审原样保留，不迁移历史、**不倒灌**（见下「采集证明」）。
+
+```python
+# memory/p1_core.py
+def auto_save_permission(agent_id: str, session_ids: list[str] | None = None) -> dict:
+    """此刻是否允许自动落条目（每次现读，不缓存）：全局 capture + auto_summarize 开；策略 auto-save × agent；
+    会话逐个核：原生、身份可信且绑定本智能体、非团队、type=main。调模型前与写入前各复核一次。"""
+def allow_automatic_input(user_text: str, assistant_text: str = "") -> bool:
+    """用户明确说「别记这个」(中英)、疑似凭证 / 个人敏感信息、对助手下指令的注入 → False。
+    capture_turn 在全自动个人回合落池 / 写证据之前调用；automate_turns 调模型之前再过滤一次。"""
+def automate_turns(agent_id: str, *, turns: list[dict], trigger: str, idempotency_key: str, kinds=None) -> dict:
+    """propose_facts 的结果字典 + saved_ids / pending_ids / corrected_ids。
+    * 可靠新事实（置信度 ≥ AUTO_SAVE_MIN_CONFIDENCE、有用户原句逐字支持、非禁写、role=user）→ 直接建条目；
+    * 纠正：模型指明 corrects 且唯一对应一条现存有效条目 + 可靠 → 原地更新（旧文本留在侧车，可撤销）；
+    * 其余（置信度不足、无原句、对不上的纠正、冲突）→ 待审提案 + changes(action="propose")；
+    * 用户拒绝过 / 撤销过 / 已删除 / 重复 → 不写也不进待审。
+    每个落库条目一条 changes(action="auto_saved", trigger="automatic", run_id, entry_ids=[entry], saved_count=1, pending_count=0)。
+    skipped ∈ {nothing_extracted, too_few_samples（写 runs.json，同键 reused）| model_unavailable, distill_in_progress,
+    auto_save_denied（不写 runs.json，同键可重试）}。"""
+def undo_auto_change(agent_id: str, change_id: str, *, request_id: str | None = None) -> dict:
+    """只认 auto_saved 记录（其它 → invalid_action；找不到 → change_not_found）。条目之后被改过 → memory_changed，
+    不覆盖用户改动。自动保存 → 删除条目（墓碑）；自动纠正 → 正文回到旧版本。同 request_id 重放 / 已撤销 → reused=True。
+    写 changes(action="undo_auto_saved", undo_of=change_id, trigger="automatic", run_id, entry_ids=[被删除的条目])。
+    返回 {ok, reused, action: deleted|restored|none, entry, entry_id, change_id, undo_of}。"""
+```
+
+**采集证明（不倒灌）**：`capture_turn` 在全自动个人回合写进池样本的 `capture_proof` 必须四项齐全才算「采集那一刻就是全自动」——
+`policy == "auto-save"`、`write_target == "agent"`、`global is True`（全局采集）、`auto_summarize is True`（全局自动提炼）、
+`mode == "native"`。只凭 `policy=auto-save` **不算**（capture=auto-save × write_target=review 的先审历史也是这个值）；
+升级前没有 `write_target` / `auto_summarize` 字段的旧样本同样不算。`p1_auto._auto_proof` 与证据行 `auto_ids`
+（`note_capture_evidence(auto=...)`，同条件）是自动写入的唯一凭据：自动腿只处理证明齐全的回合，其余走先审腿只产提案。
+关闭（策略 / 全局采集 / 全局自动提炼）后：入队的回合逐条核验最新许可，不过 → 不调模型、样本留在池里、退出循环；
+重新打开后 `p1_auto.recover_auto_turns` 从池里按同一稳定 ID（用户行 id）重新入队补偿，不读 checkpoint。
+
+**`auto_save_denied`**（core 写入前复核许可不过）：零写入、**不算完成**（不清池、不打归档标记）、**不重试**（不计 `_RETRIES`、
+不退避）；回合循环里该回合退出队列，空闲 / 归档路径把同一批回合交给先审腿。
+
+```python
+# memory/p1_auto.py（回合循环）
+def queue_auto_turn(agent_id: str, session_id: str, user_message_id: str) -> bool   # capture.queue_auto_turn 的落点；O(1)
+def drain_auto_turns(*, wait_s: float = SYNC_WAIT_S) -> list[dict]                   # 测试 / 同步调用方：立刻跑一轮
+def recover_auto_turns(agent_id: str) -> int                                          # 重启补偿（auto_pass 每 tick 调）
+def _auto_proof(sample: dict) -> bool                                                 # 四项齐全才算全自动证明
+```
+
+事件 `memory.changed`：`action="auto_saved"`（`draft:false`）字段 `agent_id, entry_id, saved_count, pending_count, run_id`
+——**不带记忆正文**；只在真的落库时发（有待审另发 `propose`），同一批本进程只通知一次；客户端按 `(agent_id, run_id)` 去重。
+`action="undo_auto_saved"` 字段 `agent_id, entry_id, undo_of, request_id`（面板据此标「已撤销」）。
+
+面板变更记录：一条 `auto_saved` 记录 = 一个条目，带「后台自动」标签、「查看来源」（`GET …/memories/{entry_id}/sources`）与
+「撤销」（没有 `undo_of` 指向它的记录时才出）；撤销后的条目 injection 立刻不再生效。
 
 ## 3. TypeScript（`apps/web/src/lib/api/memoryP1.ts`）
 
@@ -299,6 +373,7 @@ export interface EffectivePolicy {
 | `getEntrySources(agentId, entryId)` | `GET /api/agents/{agent_id}/memories/{entry_id}/sources` | 回源列表 |
 | `setFactState(agentId, entryId, state: "archived" \| "effective", revision?)` | `POST …/memories/{entry_id}/archive` / `…/restore` | |
 | `locateSource(ref: SourceRef): void` | 无网络 | 见 §6 |
+| `undoAutoSaved(agentId, changeId, requestId): Promise<UndoAutoSavedResult>` | `POST …/memory/changes/{change_id}/undo` | 撤销一次后台自动保存 |
 
 编辑 / 置顶 / 删除 / 分享沿用 `apps/web/src/lib/api/agentMemory.ts` 既有函数（`updateAgentMemory / deleteAgentMemory …`），**不重写**。
 
@@ -321,6 +396,7 @@ export interface EffectivePolicy {
 | `POST /memory/hindsight/import` | `{session_id, bank?, confirm}` | `{ok:true, proposals: Proposal[], bank}` | api |
 | `GET /memories/{entry_id}/sources` | — | `{ok:true, entry_id, sources: SourceRef[]}` | api |
 | `POST /memories/{entry_id}/archive` / `restore` | `If-Match` 可选 | `{ok:true, entry: MemoryFact}` | api |
+| `POST /memory/changes/{change_id}/undo` | `{request_id}`（幂等键，可省略） | `{ok:true, change_id, undo_of, removed: string[], restored: string[], skipped: string[]（恒空）, reused: bool, action: deleted\|restored\|none, entry}`；`404 change_not_found` / `422 invalid_action` / `409 memory_changed` | api（全自动记忆唯一撤销入口，路由注册数 = 1；§2.4） |
 
 `trigger="idle"` / `"archive"` **不开放 HTTP**（只能由 auto 组内部触发）；请求体带这两个值 → 422 `invalid_action`。
 
@@ -355,6 +431,9 @@ export interface EffectivePolicy {
 | `idle_distill_disabled` | 409 | 仅供调度器防御：idle 关闭时被调用 |
 | `distill_in_progress` | 409 | 同 agent 已有提炼在跑 |
 | `nothing_to_distill` | 422 | 私有池为空（`trigger="pool"`） |
+| `change_not_found` | 404 | undo 的 change_id 在本智能体的变更记录里不存在 |
+| `invalid_action` | 422 | undo 的 change_id 不是 `auto_saved` 记录（手动动作 / 已是撤销记录） |
+| `memory_changed` | 409 | 自动落库之后该条目被编辑 / 置顶 / 合并过——不覆盖用户改动（`current_revision` 随 detail） |
 
 错误体：`{"detail": {"code", "message", ...extra}}`（FastAPI `HTTPException` 原样），与 `api/agent_memory.py` 一致；客户端解包 `body.detail`。
   集成修订：桌面 / 隔离 sidecar 经 `server._unwrap_structured_http_error` 后**线上实际是扁平的** `{"code", "message", ...extra}`；
@@ -462,7 +541,7 @@ test_hindsight_modes.py test_session_scope.py test_event_contract.py test_startu
 |---|---|---|---|
 | core | 提炼、提案/审核、侧车持久化、变更记录、`fact_status`、p1_config 读写函数 | `memory/p1_core.py`（新）、`tests/unit/test_memory_p1_core.py`；`memory/store.py` 只许加只读辅助，**不改 frontmatter 格式** | 不碰路由、调度器、前端 |
 | api | 历史读取、定位、全部 P1 路由与错误码 | `api/agent_memory_p1.py`（新）、`memory/p1_history.py`（新）、`api/memory.py`（+1 行 include + `_notify_memory_changed` 关键字透传）、`api/sessions/meta.py`（如需复用投影只抽函数不改行为）、`tests/unit/test_memory_p1_api.py` | 不实现提炼逻辑、不直接写条目（capture 直写只调 `MemoryStore.create`） |
-| auto | `effective_policy / idle_state / maybe_idle_distill / maybe_archive_distill`、`archive_after_days` 保管、调度接线 | `memory/p1_auto.py`（新）、`scheduler.py` / `maintenance.py`（各只加一个调用点）、`tests/unit/test_memory_p1_auto.py`、`tests/unit/test_startup_tasks.py`（登记启动任务时） | 不接受提案、不直写条目 |
+| auto | `effective_policy / idle_state / maybe_idle_distill / maybe_archive_distill`、`archive_after_days` 保管、调度接线、**回合循环**（`queue_auto_turn / drain_auto_turns / recover_auto_turns`） | `memory/p1_auto.py`（新）、`memory/capture.py`（`queue_auto_turn` / 采集证明）、`scheduler.py` / `maintenance.py`（各只加一个调用点）、`tests/unit/test_memory_p1_auto.py`、`tests/unit/test_memory_p1_auto_loop.py`、`tests/unit/test_startup_tasks.py`（登记启动任务时） | 自身不接受提案、不直写条目：自动写入全部委托 `p1_core.automate_turns`（§2.4），逐条核验最新许可与采集证明 |
 | panel | 设置页：状态卡、提案审核、变更记录、历史多选提炼、P1 配置、回源；客户端函数 | `apps/web/src/lib/api/memoryP1.ts`（追加）、`components/settings/AgentMemoryPanel.tsx` 或其子目录、i18n 文案文件、对应 `*.test.tsx` | 不改 chat 组件、不改 handlers 注册表 |
 | chat | 消息「记住」按钮与结果提示、Hindsight 目标选择、回源监听、`ginno:memory-changed` 转发 | `components/chat/stream/TranscriptList.tsx`、消息操作条组件（新/改）、`handlers/03-store-reload.ts`（+1 行）、`tests/e2e/test_memory_p1_chat.py` | 不改设置页、不改契约类型 |
 

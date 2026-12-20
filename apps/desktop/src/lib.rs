@@ -43,12 +43,14 @@ mod badge;
 
 /// 前端把「主题偏好 + 系统是否浅色」上报给壳，供菜单栏原生面板（tray_panel）
 /// 选皮肤。必须两项都传：像素皮肤恒为浅色底，但偏好要原样到达，否则会被压成
-/// 浅色（主题偏好存在 webview localStorage，壳自己读不到）。
+/// 浅色（主题偏好存在 webview localStorage，壳自己读不到）。Rune helper 面板
+/// （rune_panel）收到同一份输入：helper 在跑就换肤，不在跑绝不为此拉起它。
 #[cfg(target_os = "macos")]
 #[tauri::command]
-fn tray_panel_shell_set_theme(preference: String, system_is_light: bool) {
+fn tray_panel_shell_set_theme(app: tauri::AppHandle, preference: String, system_is_light: bool) {
     if let Some(p) = tray_panel::ThemePreference::parse(&preference) {
         tray_panel::set_theme(p, system_is_light);
+        rune_panel::set_theme(&app, p, system_is_light);
     }
 }
 mod code_cmds;
@@ -62,6 +64,10 @@ mod menu;
 mod notify;
 mod pin;
 mod quit_check;
+/// macOS 左键面板的 Rune 路径（独立 helper 进程 + Unix socket）；objc2 的
+/// tray_panel 保留为 helper 缺失/启动失败/中途退出时的 fallback。
+#[cfg(target_os = "macos")]
+mod rune_panel;
 mod shell_ui;
 mod sidecar;
 mod tray;
@@ -641,6 +647,14 @@ pub fn run() {
             // command gets a native confirmation first (quit_check.rs). The
             // window-close path is unaffected (it hides to the dock above).
             tauri::RunEvent::ExitRequested { api, .. } => {
+                shell_log(
+                    app_handle,
+                    &format!(
+                        "exit requested quitting={} quit_checking={}",
+                        quitting.load(Ordering::SeqCst),
+                        quit_checking.load(Ordering::SeqCst),
+                    ),
+                );
                 if quitting.load(Ordering::SeqCst) {
                     // 已确认的退出:窗口销毁引发的后续 ExitRequested 直接放行。
                     return;
@@ -748,6 +762,10 @@ pub fn run() {
                         }
                     }
                 }
+                // Rune 托盘面板 helper 是本进程的子进程，wire 上没有 quit：
+                // 退出时由壳 SIGKILL 回收（否则成为孤儿常驻）。
+                #[cfg(target_os = "macos")]
+                crate::rune_panel::stop(app_handle);
                 // keep-awake 的 caffeinate 本会随父退出，这里显式回收干净些。
                 if let Some(state) = app_handle.try_state::<KeepAwake>() {
                     if let Ok(mut guard) = state.0.lock() {

@@ -63,9 +63,15 @@ static MONITORS: AtomicBool = AtomicBool::new(false);
 
 /// 托盘左键。可从任意线程调用。
 pub(crate) fn toggle(app: &tauri::AppHandle) {
+    crate::common::shell_log(app, "tray_panel toggle requested");
     *APP.lock().unwrap_or_else(|p| p.into_inner()) = Some(app.clone());
     let app2 = app.clone();
-    let _ = app.run_on_main_thread(move || unsafe { toggle_on_main(&app2) });
+    if let Err(error) = app.run_on_main_thread(move || unsafe { toggle_on_main(&app2) }) {
+        crate::common::shell_log(
+            app,
+            &format!("tray_panel main-thread dispatch failed: {error}"),
+        );
+    }
 }
 
 /// 前端上报主题（`shell_set_theme` command）。可从任意线程调用。
@@ -97,6 +103,7 @@ unsafe fn toggle_on_main(app: &tauri::AppHandle) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .click(now_ms);
+    crate::common::shell_log(app, &format!("tray_panel state action: {action:?}"));
     match action {
         Action::Open(generation) => open(app, generation),
         Action::Close => hide(),
@@ -104,19 +111,39 @@ unsafe fn toggle_on_main(app: &tauri::AppHandle) {
 }
 
 unsafe fn open(app: &tauri::AppHandle, generation: u64) {
-    if panel_ptr().is_none() {
-        let panel = build_panel();
-        PANEL.store(Retained::as_ptr(&panel) as *mut AnyObject, Ordering::SeqCst);
-        std::mem::forget(panel); // 所有权转给 PANEL；与 pin 窗口同理常驻复用
-        install_monitors();
-    }
-    let panel = panel_ptr().expect("panel just built");
-    position(&panel);
-    render(&panel, last_data()); // 骨架或上次数据，立即出现
-    let _: () = msg_send![&*panel, orderFrontRegardless];
     shell_log(
         app,
-        &format!("tray_panel open gen={generation} skin={:?}", current_skin()),
+        &format!("tray_panel before panel lookup gen={generation}"),
+    );
+    if panel_ptr().is_none() {
+        shell_log(app, "tray_panel before build_panel");
+        let panel = build_panel();
+        shell_log(app, "tray_panel after build_panel");
+        PANEL.store(Retained::as_ptr(&panel) as *mut AnyObject, Ordering::SeqCst);
+        std::mem::forget(panel); // 所有权转给 PANEL；与 pin 窗口同理常驻复用
+        shell_log(app, "tray_panel before install_monitors");
+        install_monitors();
+        shell_log(app, "tray_panel after install_monitors");
+    }
+    let panel = panel_ptr().expect("panel just built");
+    shell_log(app, "tray_panel before position");
+    position(&panel);
+    shell_log(app, "tray_panel after position");
+    shell_log(app, "tray_panel before render");
+    render(&panel, last_data()); // 骨架或上次数据，立即出现
+    shell_log(app, "tray_panel after render");
+    shell_log(app, "tray_panel before orderFrontRegardless");
+    let _: () = msg_send![&*panel, orderFrontRegardless];
+    let _: () = msg_send![&*panel, makeKeyWindow];
+    shell_log(app, "tray_panel after orderFrontRegardless");
+    let visible: bool = msg_send![&*panel, isVisible];
+    shell_log(
+        app,
+        &format!(
+            "tray_panel open gen={generation} skin={:?} visible={visible} monitors={}",
+            current_skin(),
+            MONITORS.load(Ordering::SeqCst),
+        ),
     );
 
     let app = app.clone();
@@ -148,7 +175,15 @@ unsafe fn open(app: &tauri::AppHandle, generation: u64) {
 
 unsafe fn hide() {
     if let Some(panel) = panel_ptr() {
+        let was_visible: bool = msg_send![&*panel, isVisible];
         let _: () = msg_send![&*panel, orderOut: std::ptr::null::<AnyObject>()];
+        let visible: bool = msg_send![&*panel, isVisible];
+        if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            shell_log(
+                &app,
+                &format!("tray_panel orderOut was_visible={was_visible} visible={visible}"),
+            );
+        }
     }
     if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
         shell_log(&app, "tray_panel hide");
@@ -247,6 +282,10 @@ unsafe fn build_panel() -> Retained<AnyObject> {
     let behavior: u64 = 1 | 256;
     let _: () = msg_send![&*panel, setCollectionBehavior: behavior];
     let _: () = msg_send![&*panel, setHidesOnDeactivate: false];
+    // A nonactivating panel still needs to become the key window to route the
+    // first click into custom NSView controls. Keep the panel style nonactivating
+    // so the main app does not steal focus.
+    let _: () = msg_send![&*panel, setBecomesKeyOnlyIfNeeded: false];
     let _: () = msg_send![&*panel, setReleasedWhenClosed: false];
     let _: () = msg_send![&*panel, setOpaque: false];
     let clear: Retained<AnyObject> = msg_send![objc2_app_kit::NSColor::class(), clearColor];
@@ -382,12 +421,17 @@ unsafe fn render(panel: &Retained<AnyObject>, data: Option<UsageOverview>) {
         let _: () = msg_send![&*vev, setBlendingMode: 0usize]; // BehindWindow
         let _: () = msg_send![&*vev, setState: 1usize]; // FollowsWindowActiveState → 激活态材质（面板不激活，Active 更清楚）
         let _: () = msg_send![&*vev, setWantsLayer: true];
-        let layer: Retained<AnyObject> = msg_send![&*vev, layer];
-        let _: () = msg_send![&*layer, setCornerRadius: p.corner_radius()];
-        let _: () = msg_send![&*layer, setMasksToBounds: true];
-        let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
-        let cg: Retained<AnyObject> = msg_send![&*color(p.line), CGColor];
-        let _: () = msg_send![&*layer, setBorderColor: &*cg];
+        // A layer-backed view may still report a nullable layer before it is
+        // attached to the window. Never send CALayer messages through a nil
+        // object during the first render.
+        let layer: Option<Retained<AnyObject>> = msg_send![&*vev, layer];
+        if let Some(layer) = layer {
+            let _: () = msg_send![&*layer, setCornerRadius: p.corner_radius()];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+            let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
+            let cg: Retained<AnyObject> = msg_send![&*color(p.line), CGColor];
+            let _: () = msg_send![&*layer, setBorderColor: &*cg];
+        }
         let appearance_name = if skin == Skin::Dark {
             "NSAppearanceNameDarkAqua"
         } else {
@@ -407,7 +451,7 @@ unsafe fn render(panel: &Retained<AnyObject>, data: Option<UsageOverview>) {
         NSPoint::new(0.0, sh),
         NSSize::new(WIDTH, content_height(p) - sh),
     );
-    let host: Retained<NSView> = msg_send![NSView::alloc(mtm), initWithFrame: host_rect];
+    let host = PanelHost::new(host_rect);
     let host = to_any(host);
     let _: () = msg_send![&*cv, addSubview: &*host];
     let hh = host_rect.size.height;
@@ -643,7 +687,6 @@ unsafe fn fill_rect(r: NSRect, c: Rgb) {
 
 unsafe fn stroke_rounded(r: NSRect, radius: f64, fill: Rgb, border: Option<Rgb>) {
     let path: Retained<AnyObject> = msg_send![objc2_app_kit::NSBezierPath::class(), bezierPathWithRoundedRect: r, xRadius: radius, yRadius: radius];
-    let _: () = msg_send![&path, setFill];
     let _: () = msg_send![&*color(fill), set];
     let _: () = msg_send![&path, fill];
     if let Some(b) = border {
@@ -672,12 +715,14 @@ unsafe fn install_monitors() {
                 let ev: &NSEvent = e.as_ref();
                 let panel = panel_ptr();
                 let window: Option<Retained<AnyObject>> = msg_send![ev, window];
-                let same: bool = match (&panel, &window) {
-                    (Some(p), Some(w)) => std::ptr::eq(Retained::as_ptr(p), Retained::as_ptr(w)),
-                    _ => false,
-                };
-                if !same {
-                    dismiss();
+                // Nonactivating panels can deliver their first click with a
+                // nil event.window. Treat that as an in-panel candidate and let
+                // hit-testing route it to the control. Dismiss only when AppKit
+                // explicitly identifies a different window.
+                if let (Some(panel), Some(window)) = (&panel, &window) {
+                    if !std::ptr::eq(Retained::as_ptr(panel), Retained::as_ptr(window)) {
+                        dismiss();
+                    }
                 }
             }
             e.as_ptr().cast::<AnyObject>()
@@ -686,9 +731,41 @@ unsafe fn install_monitors() {
         msg_send![NSEvent::class(), addLocalMonitorForEventsMatchingMask: mask, handler: &*local];
     // 监听器常驻，block 必须同样常驻：有意泄漏（进程生命周期，一次性 2 个对象）。
     std::mem::forget((global, local));
+    if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        shell_log(&app, "tray_panel monitors installed");
+    }
 }
 
 // ---- 自定义视图 ---------------------------------------------------------------
+
+/// 内容宿主必须接收非激活面板的首击，否则本地外点监听会先收起面板。
+struct HostIvars;
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[ivars = HostIvars]
+    struct PanelHost;
+
+    impl PanelHost {
+        #[unsafe(method_id(initWithFrame:))]
+        fn init_with_frame(this: Allocated<Self>, frame: NSRect) -> Retained<Self> {
+            let this = this.set_ivars(HostIvars);
+            unsafe { msg_send![super(this), initWithFrame: frame] }
+        }
+
+        #[unsafe(method(acceptsFirstMouse))]
+        fn accepts_first_mouse(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl PanelHost {
+    unsafe fn new(rect: NSRect) -> Retained<Self> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        msg_send![PanelHost::alloc(mtm), initWithFrame: rect]
+    }
+}
 
 /// 像素皮肤的根画布：纯色实底 + 1pt 实线框 + 2pt 圆角 + 右下 2pt 硬偏移阴影。
 struct CanvasIvars {
@@ -807,7 +884,7 @@ impl FillView {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ButtonKind {
     Tasks,
     Main,
@@ -870,6 +947,9 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _e: &NSEvent) {
             unsafe {
+                if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                    shell_log(&app, &format!("tray_panel button mouseDown kind={:?}", self.ivars().kind as u8));
+                }
                 self.ivars().pressed.store(true, Ordering::SeqCst);
                 let _: () = msg_send![self, setNeedsDisplay: true];
                 dispatch(self.ivars().kind);
@@ -880,7 +960,7 @@ define_class!(
 
         /// 非激活面板里的「首次点击」必须被本视图接受，而不是只用来激活。
         #[unsafe(method(acceptsFirstMouse))]
-        fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
+        fn accepts_first_mouse(&self) -> bool {
             true
         }
     }
@@ -926,9 +1006,14 @@ impl ButtonView {
         );
         // 居中标签。
         let subs: Retained<AnyObject> = msg_send![&*view_any, subviews];
-        let first: Retained<AnyObject> = msg_send![&*subs, firstObject];
-        let tf: NSRect = msg_send![&*first, frame];
-        let _: () = msg_send![&*first, setFrameOrigin: NSPoint::new((rect.size.width - tf.size.width) / 2.0, (rect.size.height - tf.size.height) / 2.0 + 1.0)];
+        // `firstObject` is nullable at the Objective-C boundary. Do not materialize
+        // nil as a non-null Retained object because that would make the next `frame`
+        // message undefined and can terminate the desktop process during render.
+        let first: Option<Retained<AnyObject>> = msg_send![&*subs, firstObject];
+        if let Some(first) = first {
+            let tf: NSRect = msg_send![&*first, frame];
+            let _: () = msg_send![&*first, setFrameOrigin: NSPoint::new((rect.size.width - tf.size.width) / 2.0, (rect.size.height - tf.size.height) / 2.0 + 1.0)];
+        }
         // 自定义视图必须自己回 NSView 型句柄供 addSubview 使用。
         unsafe fn as_view(v: Retained<AnyObject>) -> Retained<NSView> {
             let raw = Retained::into_raw(v) as *mut NSView;
@@ -940,6 +1025,9 @@ impl ButtonView {
 
 /// 底栏按钮 → 与右键菜单完全相同的调用链（见 `tray.rs`）。
 unsafe fn dispatch(kind: ButtonKind) {
+    if let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        shell_log(&app, &format!("tray_panel dispatch kind={kind:?}"));
+    }
     let Some(app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone() else {
         return;
     };

@@ -153,7 +153,7 @@ def test_p07_01_public_knowledge_is_shared_consistent_and_excludes_private_dirs(
         # 入口名称与图标在两空间一致
         page.set_viewport_size({"width": 1280, "height": 800})
         page.goto(f"{shell.base}/", wait_until="load")
-        page.locator("aside a.nav-item").first.wait_for(state="visible", timeout=30_000)
+        page.locator("aside [data-sidebar-entry='kb']").first.wait_for(state="visible", timeout=30_000)
         personal = [r for r in nav._footer_rows(page) if r[0] == "/kb"]
         team_tab = page.get_by_role("tablist").get_by_role("tab").nth(1)
         team_tab.click()

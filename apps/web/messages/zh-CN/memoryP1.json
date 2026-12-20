@@ -100,7 +100,36 @@
       "explicitHint": "仅在你明确要求时记住，不自动采集或在空闲、归档时提炼。",
       "captureReviewHint": "自动采集后生成候选，审核通过后才会保存。",
       "captureAutoHint": "符合自动保存条件的记忆写入本人私有记忆，纠正和冲突仍需审核。",
-      "captureOffHint": "不会自动收集新的对话。"
+      "captureOffHint": "不会自动收集新的对话。",
+      "autoTitle": "全自动记忆",
+      "autoOn": "自动保存这个智能体的记忆",
+      "autoEnableNow": "一键启用全自动",
+      "autoHintOn": "对话里的偏好、约束和决定由后台提炼后直接存入本人私有记忆。只有全新的记忆会自动保存；纠正和冲突留在待审，由你确认。每次自动保存都会记进变更记录，可以撤销。",
+      "autoHintOff": "已关闭：提炼结果只进待审，确认后才会成为记忆。",
+      "autoRealMode": "当前实际",
+      "autoLimitsTitle": "生效范围与限制",
+      "limitPersonal": "只处理你本人、已核验身份的个人原生会话；团队会话和他人会话不参与。",
+      "limitGlobal": "受「记忆」页顶部的全局采集与自动提炼开关约束，任一关闭即不保存。",
+      "limitHindsight": "Hindsight 会话属于项目记忆：不参与自动记忆，也不会把原生记忆写进去或两边同时写。可以在下方历史列表里把某个会话切换为原生。",
+      "limitPool": "样本池攒到 {n} 条时自动提炼并保存一次；空闲、归档提炼需在下方「自动提炼策略」里单独打开。",
+      "manualDistillNote": "下面「提炼待审」里的草稿是手动提炼，只在你点按钮时产生，与后台自动保存互不影响。",
+      "autoSwitchFailed": "自动记忆开关保存失败",
+      "changeAutoSavedOne": "后台自动保存的记忆",
+      "undoRestored": "（其中纠正已还原为旧版本）",
+      "changeAutoSaved": "后台自动保存 {saved} 条 · 待审 {pending}",
+      "changeUndo": "撤销",
+      "changeUndone": "已撤销",
+      "changeSources": "查看来源",
+      "undoConfirm": "撤销这次自动保存？没改动过的条目会被删除，改动过的保留。",
+      "undoDone": "已撤销自动保存：{removed} 条",
+      "hindsightSwitch": "切换为原生记忆",
+      "hindsightSwitchHint": "只改这个会话的记忆模式；不导入、不同时写两边，项目 Hindsight 设置不变。",
+      "hindsightSwitchFailed": "切换会话记忆模式失败",
+      "originAuto": "后台自动",
+      "originManual": "手动",
+      "undoKept": "有 {n} 条记忆在自动保存后被改动过，已保留",
+      "hindsightSwitching": "切换中…",
+      "hindsightSwitched": "已切换为原生记忆，之后的回合可参与自动记忆"
     },
     "values": {
       "mode_off": "不采集",
@@ -109,6 +138,7 @@
       "blocker_policy_capture_off": "记忆边界里「自动采集对话」设为不采集",
       "blocker_global_capture_off": "全局记忆设置里的总开关已关闭",
       "blocker_write_target_review": "写入去向是「先审」：想自动保存也会降为先审",
+      "blocker_global_auto_off": "全局记忆设置里的「自动提炼」已关闭：自动保存降为先审（开关开着时如实显示）",
       "blocker_agent_archived": "该智能体已归档",
       "blocker_mode_hindsight": "会话使用 Hindsight 项目库：原生记忆不自动双写",
       "blocker_mode_off": "会话关闭了记忆",
@@ -197,7 +227,10 @@
       "err_network": "无法连接到本地服务",
       "summaryOne": "{samples} 条样本 → {n} 条提案",
       "summaryMany": "{samples} 条样本 → {n} 条提案",
-      "reused": "复用上次运行结果"
+      "reused": "复用上次运行结果",
+      "trigger_automatic": "后台自动",
+      "action_auto_saved": "后台自动保存",
+      "action_undo_auto_saved": "撤销自动保存"
     }
   }
 }

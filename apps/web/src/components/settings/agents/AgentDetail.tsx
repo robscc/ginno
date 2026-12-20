@@ -108,8 +108,8 @@ export function AgentDetail({
 
   return (
     <div className="flex min-h-0 flex-col" data-agent-detail={agent.id} data-agent-archived={archived ? "true" : "false"}>
-      <header className="sticky top-0 z-10 border-b border-line bg-base px-5 pb-3 pt-4">
-        <div className="flex min-h-11 items-center gap-3">
+      <header className="sticky top-0 z-10 border-b border-line bg-base px-[var(--ui-page-pad,24px)] pb-[var(--ui-panel-pad)] pt-[var(--ui-panel-pad)]">
+        <div className="flex min-h-[var(--ui-control-h)] items-center gap-3">
           <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg" style={{ background: hex + "22", color: hex }}>
             <AgentIcon name={agent.icon} className="h-5 w-5" />
           </span>
@@ -121,25 +121,25 @@ export function AgentDetail({
           </div>
           {agent.is_default && <span className="rounded-full border border-violet/40 bg-violet/10 px-1.5 py-px text-[10px] text-violet">{t("defaultBadge")}</span>}
           {archived && <span className="rounded-full border border-line px-1.5 py-px text-[10px] text-muted">{t("archivedBadge")}</span>}
-          <button type="button" disabled={archived} onClick={onStartChat} className="min-h-11 rounded-lg bg-violet px-4 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50">
+          <button type="button" disabled={archived} onClick={onStartChat} className="min-h-[var(--ui-control-h)] whitespace-nowrap rounded-lg bg-violet max-sm:whitespace-normal px-4 text-[var(--ui-font)] font-medium text-white hover:opacity-90 disabled:opacity-50">
             {t("startChat")}
           </button>
           <div className="relative flex items-center gap-1">
             {!archived && !agent.is_default && (
-              <button type="button" onClick={onSetDefault} className="min-h-11 rounded-lg border border-line px-3 text-xs text-txt hover:border-violet/30">{t("setDefault")}</button>
+              <button type="button" onClick={onSetDefault} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-txt hover:border-violet/30">{t("setDefault")}</button>
             )}
             {!archived && (
-              <button type="button" onClick={onClone} className="min-h-11 rounded-lg border border-line px-3 text-xs text-txt hover:border-violet/30">{t("clone")}</button>
+              <button type="button" onClick={onClone} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-txt hover:border-violet/30">{t("clone")}</button>
             )}
             {archived ? (
-              <button type="button" onClick={onRestore} className="min-h-11 rounded-lg border border-line px-3 text-xs text-txt hover:border-violet/30">{t("restore")}</button>
+              <button type="button" onClick={onRestore} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-txt hover:border-violet/30">{t("restore")}</button>
             ) : (
-              <button type="button" onClick={onArchive} aria-label={`${t("archive")} ${agent.name}`} className="min-h-11 rounded-lg border border-line px-3 text-xs text-red hover:border-red/40">{t("archive")}</button>
+              <button type="button" onClick={onArchive} aria-label={`${t("archive")} ${agent.name}`} className="min-h-[var(--ui-action-h)] whitespace-nowrap rounded-lg border border-line px-3 text-xs max-sm:whitespace-normal text-red hover:border-red/40">{t("archive")}</button>
             )}
           </div>
         </div>
 
-        <div role="tablist" aria-label={agent.name} className="mt-2 -mb-3 flex gap-1 overflow-x-auto">
+        <div role="tablist" aria-label={agent.name} className="mt-1 -mb-[var(--ui-panel-pad)] flex gap-1 overflow-x-auto">
           {DETAIL_TABS.map((id, i) => {
             const label = tt(id);
             const selected = id === tab;
@@ -157,7 +157,7 @@ export function AgentDetail({
                 tabIndex={selected ? 0 : -1}
                 onKeyDown={(e) => onTabKey(e, i)}
                 onClick={() => onTab(id)}
-                className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-violet/60 ${
+                className={`min-h-[var(--ui-control-h)] shrink-0 whitespace-nowrap border-b-2 px-3 text-[var(--ui-font)] outline-none focus-visible:ring-2 focus-visible:ring-violet/60 ${
                   selected ? "border-violet text-violet" : "border-transparent text-muted hover:text-txt"
                 }`}
               >
@@ -171,7 +171,7 @@ export function AgentDetail({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 px-5 py-4" id={`${uid}-panel-${tab}`} role="tabpanel" aria-labelledby={`${uid}-tab-${tab}`}>
+      <div className="min-h-0 flex-1 px-[var(--ui-page-pad,24px)] py-[var(--ui-panel-pad)]" id={`${uid}-panel-${tab}`} role="tabpanel" aria-labelledby={`${uid}-tab-${tab}`}>
         {archived && <p className="mb-3 text-xs text-muted" role="status">{t("readOnly")}</p>}
         {tab === "overview" && <AgentOverviewTab agent={agent} onTab={onTab} onOpenHome={onOpenHome} onOpenSession={onOpenSession} />}
         {tab === "identity" && <AgentIdentityTab agent={agent} draft={identity} readOnly={archived} onChange={onIdentity} />}
@@ -202,21 +202,22 @@ export function AgentDetail({
       </div>
 
       {editable && (dirty || busy || feedback) && (
-        <footer className="sticky bottom-0 z-10 flex min-h-14 items-center gap-3 border-t border-line bg-card px-5 py-2" role="region" aria-label="save">
+        <footer data-agent-save-bar className="sticky bottom-0 z-10 flex min-h-[var(--ui-save-h,48px)] items-center gap-3 border-t border-line bg-card px-[var(--ui-page-pad,24px)] py-1" role="region" aria-label="save">
           {/* P10-02：错误优先于「未保存」——离线保存失败时草稿仍是脏的，错误不能被
               dirty 文案盖掉（否则用户分不清失败与未保存，更不能显示成功）。 */}
           <span
             className={`text-xs ${feedback?.ok && !(dirty && !feedback?.ok) ? "text-violet" : "text-red"}`}
+            role={feedback && !feedback.ok ? "alert" : "status"}
             aria-live="polite"
             data-agent-feedback={feedback && !feedback.ok ? "error" : busy ? "busy" : dirty ? "dirty" : feedback?.ok ? "ok" : undefined}
           >
             {busy ? "…" : feedback && !feedback.ok ? feedback.text : dirty ? t("identity.dirty") : feedback?.text ?? ""}
           </span>
           <div className="ml-auto flex gap-2">
-            <button type="button" onClick={onDiscard} disabled={busy || !dirty} className="min-h-11 rounded-lg border border-line px-4 text-sm text-txt disabled:opacity-50">
+            <button type="button" onClick={onDiscard} disabled={busy || !dirty} className="min-h-[var(--ui-control-h)] rounded-lg border border-line px-4 text-[var(--ui-font)] text-txt disabled:opacity-50">
               {t("identity.discard")}
             </button>
-            <button type="button" onClick={onSave} disabled={busy || !dirty} data-agent-save className="min-h-11 rounded-lg bg-violet px-4 text-sm font-medium text-white disabled:opacity-50">
+            <button type="button" onClick={onSave} disabled={busy || !dirty} data-agent-save className="min-h-[var(--ui-control-h)] rounded-lg bg-violet px-4 text-[var(--ui-font)] font-medium text-white disabled:opacity-50">
               {busy ? "…" : t("identity.save")}
             </button>
           </div>
