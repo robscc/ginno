@@ -544,7 +544,10 @@ mod tests {
         assert_eq!(theme_for(preference("dark"), true), Theme::Dark);
         assert_eq!(theme_for(preference("dark"), false), Theme::Dark);
         assert_eq!(theme_for(preference("light"), false), Theme::Light);
-        assert_eq!(theme_for(preference("pixel-desktop"), false), Theme::Light);
+        assert_eq!(
+            theme_for(preference("pixel-desktop"), false),
+            Theme::PixelDesktop
+        );
         assert_eq!(theme_for(preference("system"), true), Theme::Light);
         assert_eq!(theme_for(preference("system"), false), Theme::Dark);
     }

@@ -42,6 +42,13 @@ fn text_of(rt: &Runtime<Panel>, key: &str) -> String {
 #[test]
 fn panel_has_title_status_tabs_token_card_and_three_buttons() {
     let mut rt = runtime();
+    // The default tab is the running list (P0 体验); the token card and its
+    // stat-* keys live one tab over, so switch before checking them.
+    assert!(
+        rt.find("card-tasks").is_some(),
+        "default tab shows the running list"
+    );
+    assert!(rt.find("card-tokens").is_none());
     rt.click("tab-usage");
     rt.frame(DT);
     // Every element the UI contract names is laid out (`find` is None for unknown keys).
@@ -73,7 +80,13 @@ fn panel_has_title_status_tabs_token_card_and_three_buttons() {
     assert_eq!(text_of(&rt, "status-label"), "空闲");
     assert_eq!(text_of(&rt, "session"), "无会话");
     // No data yet: counters are 0 and cache shows "—" rather than a fake 0%.
-    assert!(rt.find("card-tasks").is_some());
+    assert_eq!(text_of(&rt, "stat-input"), "0");
+    assert_eq!(text_of(&rt, "stat-cache"), "—");
+    assert!(rt.find("card-tokens").is_some());
+    assert!(
+        rt.find("card-tasks").is_none(),
+        "tasks card is not on the usage tab"
+    );
 }
 
 #[test]
