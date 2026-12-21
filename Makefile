@@ -19,7 +19,7 @@
 #     make web        # just the web static export
 #     make mod-broker # ginno-mod-broker CLI → target/release/ (Python 发现梯子)
 #     make mod-runner # mod-runner.mjs bundle (packages/mod-runner/dist/)
-#     make tray-panel-helper # Rune 托盘面板 helper（可选；缺失则回退 objc2 面板）
+#     make tray-panel-helper # Rune 托盘面板 helper（dev 调试；make app 自动打 release 版并打包）
 #     make clean      # remove build artifacts
 #
 # NOTE: `make app` overwrites apps/desktop/target/release/bundle/macos/Ginno.app
@@ -42,8 +42,16 @@ TK_VOCAB := $(RUNTIME)/vendor/tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790
 # mod-runner.mjs staged beside it; tauri.conf.json bundles both under
 # Contents/Resources/resources/ and lib.rs points GINNO_MOD_RUNNER_PATH at it.
 RUNNER_RES := $(ROOT)/apps/desktop/resources/mod-runner.mjs
+# Rune tray panel helper (release build) staged beside the runtime;
+# `make app` passes tauri.package.conf.json (--config overlay) so the helper
+# is bundled into Contents/Resources/resources/ without making plain
+# `cargo check` require the file on a fresh checkout (tauri.conf.json stays
+# helper-free on purpose; see the overlay's comment + packaging test).
+# rune_panel::discover_binary then finds it there without an env override.
+TRAY_HELPER     := $(ROOT)/crates/tray-panel-helper/target/release/ginno-tray-panel-helper
+TRAY_HELPER_RES := $(ROOT)/apps/desktop/resources/ginno-tray-panel-helper
 
-.PHONY: all app app-force app-impl tray-frames sidecar runtime web mod-broker mod-runner tray-panel-helper clean help e2e-ui
+.PHONY: all app app-force app-impl tray-frames sidecar runtime web mod-broker mod-runner tray-panel-helper tray-panel-helper-bundle clean help e2e-ui
 
 all: app
 
@@ -77,7 +85,8 @@ app: check guard-app-not-running
 	    bash packages/cua-native/build.sh "$(RUNTIME_RES)"; \
 	fi
 	@$(MAKE) tray-frames
-	cd $(ROOT)/apps/desktop && node node_modules/@tauri-apps/cli/tauri.js build $(TAURI_ARGS)
+	cd $(ROOT)/apps/desktop && node node_modules/@tauri-apps/cli/tauri.js build \
+	  --config tauri.package.conf.json $(TAURI_ARGS)
 	@# Regression guard: an only-linker-signed .app makes WKWebView's
 	@# Networking helper reject every request -> the webview white-screens
 	@# while the sidecar looks perfectly healthy. bundle.macOS.signingIdentity
@@ -95,7 +104,17 @@ app: check guard-app-not-running
 	fi
 	@codesign --verify --strict -R '=identifier "io.ginno.desktop.ax"' \
 	  "$(ROOT)/apps/desktop/target/release/bundle/macos/Ginno.app/Contents/Resources/resources/runtime/GinnoAX.app"
-	@echo "✅ Code signature and microphone entitlement OK"
+	@# Tray panel helper must ship inside the bundle: rune_panel::discover_binary
+	@# first hop is resource_dir/resources. Missing → every left click silently
+	@# falls back to opening the main window (no panel).
+	@helper="$(ROOT)/apps/desktop/target/release/bundle/macos/Ginno.app/Contents/Resources/resources/ginno-tray-panel-helper"; \
+	if [ ! -x "$$helper" ]; then \
+	  echo "❌ tray panel helper missing from the app bundle (expected $$helper)."; \
+	  echo "   Check bundle.resources in apps/desktop/tauri.package.conf.json and tray-panel-helper-bundle."; \
+	  exit 1; \
+	fi; \
+	codesign --verify --strict "$$helper" || { echo "❌ tray panel helper signature invalid"; exit 1; }
+	@echo "✅ Code signature, microphone entitlement and tray panel helper OK"
 	@echo ""
 	@echo "✅ Built:"
 	@echo "   $(ROOT)/apps/desktop/target/release/bundle/macos/Ginno.app"
@@ -121,8 +140,8 @@ tray-frames:
 	fi; \
 	bash "$$check"
 
-## app-impl: app 的并行构建段（mod-broker / mod-runner / sidecar 三链并发）
-app-impl: mod-broker mod-runner sidecar
+## app-impl: app 的并行构建段（mod-broker / mod-runner / sidecar / tray-panel-helper 四链并发）
+app-impl: mod-broker mod-runner sidecar tray-panel-helper-bundle
 
 ## pnpm-deps: 单次串行的 workspace 安装。mod-runner 与 web 两条链在 -j 下
 ## 并行，各自 `pnpm install` 会同时改根 node_modules 的 .pnpm hoist——
@@ -214,15 +233,25 @@ mod-broker:
 	@echo "✅ Broker CLI → $(ROOT)/target/release/ginno-mod-broker"
 
 ## tray-panel-helper: Rune 托盘面板 helper（macOS 左键面板，docs 见
-## crates/tray-panel-helper/README.md）。独立 crate、不入 workspace、不进 make app：
-## 桌面壳按发现梯子取二进制（GINNO_TRAY_PANEL_HELPER → Tauri resources → 本目录
-## target/debug），找不到就把左键改为打开主窗口（objc2 面板已删除）。
+## crates/tray-panel-helper/README.md）。独立 crate、不入 workspace；dev 调试构建
+## target/debug（壳的发现梯子第三跳），make app 走 tray-panel-helper-bundle 打
+## release 版并 stage 进 resources，找不到 helper 就把左键改为打开主窗口。
 ## 测试：cd crates/tray-panel-helper && cargo test（headless Runtime，不开窗）。
 # 必须在 crate 目录内跑 cargo：rustup 按 cwd 读该目录的 rust-toolchain.toml
 # （1.99.1，与 Rune 固定 revision 一致）；stable 1.97 解析不了 Rune 的 manifest。
 tray-panel-helper:
 	cd $(ROOT)/crates/tray-panel-helper && cargo build
 	@echo "✅ Tray panel helper → crates/tray-panel-helper/target/debug/ginno-tray-panel-helper"
+
+## tray-panel-helper-bundle: 打包用 release 版 helper → apps/desktop/resources/
+# tauri.package.conf.json（make app 的 --config 叠加）把它收进 Contents/Resources/resources/，
+# rune_panel::discover_binary 第一跳（resource_dir/resources）即命中；发布包
+# 不再依赖 GINNO_TRAY_PANEL_HELPER 或本机 dev checkout 的 target 目录。
+tray-panel-helper-bundle:
+	mkdir -p $(dir $(TRAY_HELPER_RES))
+	cd $(ROOT)/crates/tray-panel-helper && cargo build --release
+	cp $(TRAY_HELPER) $(TRAY_HELPER_RES)
+	@echo "✅ Tray panel helper (release) → $(TRAY_HELPER_RES)"
 
 ## mod-runner: the mod-runner.mjs single-file bundle (esbuild)
 # Packaged form: sidecar stages it as a Tauri resource; dev/web form: the
