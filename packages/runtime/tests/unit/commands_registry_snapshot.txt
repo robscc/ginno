@@ -24,7 +24,7 @@ locale.en: |
   - `/mounts` — Show this session's mounted context folders
   - `/plan` — Task plans (/plan list; /plan confirm|cancel <id>)
   - `/primary` — Set the primary working directory (bash cwd); /primary clear to unset
-  - `/subagent` — Create a subagent (/subagent <goal> direct; /subagent split <task> to decompose first)
+  - `/subagent` — Create a subagent (/subagent <agent_type> <goal> direct; /subagent split <task> to decompose first)
   - `/subagent-split` — Split a task into multiple subagents (/subagent-split <task>, alias of /subagent split)
   - `/think` — Set or show this session's thinking effort (/think <off|low|medium|high|auto>)
   - `/umount` — Unmount a context folder (/umount <name|path>)
@@ -54,7 +54,7 @@ locale.zh-CN: |
   - `/mounts` — 查看本会话挂载的上下文目录
   - `/plan` — 任务清单（/plan 列出；/plan confirm|cancel <id> 确认/取消）
   - `/primary` — 设置主工作目录（bash cwd）；/primary clear 取消
-  - `/subagent` — 创建 subagent（/subagent <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）
+  - `/subagent` — 创建 subagent（/subagent <agent_type> <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）
   - `/subagent-split` — 拆分任务为多个 subagent（/subagent-split <任务>，同 /subagent 拆分）
   - `/think` — 设置或查看本会话思考强度（/think <off|low|medium|high|auto>）
   - `/umount` — 卸载一个上下文目录（/umount <名称|路径>）
@@ -167,7 +167,7 @@ no_args_reply.en: |
   - `/mounts` — Show this session's mounted context folders
   - `/plan` — Task plans (/plan list; /plan confirm|cancel <id>)
   - `/primary` — Set the primary working directory (bash cwd); /primary clear to unset
-  - `/subagent` — Create a subagent (/subagent <goal> direct; /subagent split <task> to decompose first)
+  - `/subagent` — Create a subagent (/subagent <agent_type> <goal> direct; /subagent split <task> to decompose first)
   - `/subagent-split` — Split a task into multiple subagents (/subagent-split <task>, alias of /subagent split)
   - `/think` — Set or show this session's thinking effort (/think <off|low|medium|high|auto>)
   - `/umount` — Unmount a context folder (/umount <name|path>)
@@ -196,7 +196,7 @@ no_args_reply.zh-CN: |
   - `/mounts` — 查看本会话挂载的上下文目录
   - `/plan` — 任务清单（/plan 列出；/plan confirm|cancel <id> 确认/取消）
   - `/primary` — 设置主工作目录（bash cwd）；/primary clear 取消
-  - `/subagent` — 创建 subagent（/subagent <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）
+  - `/subagent` — 创建 subagent（/subagent <agent_type> <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）
   - `/subagent-split` — 拆分任务为多个 subagent（/subagent-split <任务>，同 /subagent 拆分）
   - `/think` — 设置或查看本会话思考强度（/think <off|low|medium|high|auto>）
   - `/umount` — 卸载一个上下文目录（/umount <名称|路径>）
@@ -303,8 +303,8 @@ sync_handler: _subagent_handler
 sync_signature: (project_slug: 'str | None' = None, session=None, args=None) -> 'str'
 async_handler: _subagent_async_handler
 async_signature: (project_slug: 'str | None' = None, session=None, args=None) -> 'str'
-description.en: Create a subagent (/subagent <goal> direct; /subagent split <task> to decompose first)
-description.zh-CN: 创建 subagent（/subagent <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）
+description.en: Create a subagent (/subagent <agent_type> <goal> direct; /subagent split <task> to decompose first)
+description.zh-CN: 创建 subagent（/subagent <agent_type> <goal> 直接启动；/subagent 拆分 <任务> 先 LLM 拆分再确认）
 no_args_reply.en: |
   Run /subagent through the async entry point (WS invoke)
 no_args_reply.zh-CN: |

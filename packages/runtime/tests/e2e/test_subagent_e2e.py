@@ -111,7 +111,9 @@ def test_retry_of_abandoned_failed_subagent_stays_failed(
     parent = create_session(model, agent_id="dev")
 
     with client.websocket_connect(f"/api/ws/sessions/{parent}") as ws:
-        res = client.portal.call(sched.create_subagent, parent, "会失败的任务", agent_type="implementer")
+        res = client.portal.call(
+            sched.create_subagent, parent, "会失败的任务", "", "", "agent", "implementer"
+        )
         assert res["ok"]
         child = res["session_id"]
         # The first (headless) child turn fails permanently: the parent's socket
@@ -176,7 +178,9 @@ def test_parent_socket_receives_no_child_turn_frames(client, create_session, mon
     parent = create_session(model, agent_id="dev")
 
     with client.websocket_connect(f"/api/ws/sessions/{parent}") as ws:
-        res = client.portal.call(sched.create_subagent, parent, "独立小任务", agent_type="implementer")
+        res = client.portal.call(
+            sched.create_subagent, parent, "独立小任务", "", "", "agent", "implementer"
+        )
         assert res["ok"]
 
         events = []

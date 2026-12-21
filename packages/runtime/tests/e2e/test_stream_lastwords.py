@@ -444,7 +444,9 @@ def test_spawn_task_survives_without_usable_wal(
 
     monkeypatch.setattr(subagents, "_run_managed_turn", never_started)
     goal = "A" * 600 + " end of full goal"
-    spawned = client.portal.call(subagents.create_subagent, root, goal, "read only", "check the id")
+    spawned = client.portal.call(
+        subagents.create_subagent, root, goal, "read only", "check the id", "agent", "implementer"
+    )
     assert spawned["ok"], spawned
     child = spawned["session_id"]
     server_shared._TURN_STOP.pop(child, None)
