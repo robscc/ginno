@@ -1018,12 +1018,12 @@ export function ArtifactsPanel() {
               setHover(null);
               void openArtifact(a);
             }}
-            className={`${rowStyles.name} min-h-[var(--ui-action-h,28px)] min-w-0 truncate rounded text-left text-txt hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet`}
+            className={`${rowStyles.name} min-h-[var(--ui-action-h,28px)] min-w-0 truncate rounded text-left text-meta text-txt hover:text-blue hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet`}
           >
             {a.name}
           </button>
         ) : (
-          <span className="min-w-0 truncate text-txt">{a.name}</span>
+          <span className="min-w-0 truncate text-meta text-txt">{a.name}</span>
         )}
         {a.ref && <span className={`${rowStyles.path} min-w-0 truncate text-xs text-faint`} title={a.ref}>{a.ref}</span>}
         {a.origin === "remote" && (

@@ -195,7 +195,7 @@ export function ToolBlock({ snapshot, evidence, name, content, pending, failed, 
       // 2026-11-11 样式打磨：左缘琥珀状态条 + 轻呼吸光——比纯灰框更有
       // 「正在执行」的存在感，又不至于抢正文注意力。
       <div data-tool-row="" data-operation-state="running"
-        className="relative overflow-hidden py-1.5 pl-3.5 pr-2.5 font-mono text-xs transition-colors hover:bg-card2/40 [&:where([data-block-idx]+[data-block-idx]>&)]:border-t [&:where([data-block-idx]+[data-block-idx]>&)]:border-line/70">
+        className="group relative my-1 min-w-0 overflow-hidden rounded-lg border border-line/80 py-1.5 pl-3.5 pr-2.5 font-mono text-xs transition-colors hover:bg-card2/40">
         <span
           className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-faint"
           title={live ? `${name}\n${live}` : name}

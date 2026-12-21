@@ -39,7 +39,7 @@ export function SidebarRunRow({
   const active = r.status === "running" || r.status === "paused";
   return (
     <div
-      className={`nav-item group ${sel ? "text-txt" : ""} ${active ? "" : "opacity-60"}`}
+      className={`nav-item group text-body ${sel ? "text-txt" : ""} ${active ? "" : "opacity-60"}`}
       style={{
         ...(sel ? { background: "rgba(99,102,241,0.14)" } : undefined),
         ...(depth > 0 ? { paddingLeft: `${10 + depth * 16}px` } : undefined),

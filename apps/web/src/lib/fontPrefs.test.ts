@@ -31,7 +31,7 @@ describe("parseFontPrefs (pure validation)", () => {
   });
 
   it("部分字段：缺省补默认", () => {
-    expect(parseFontPrefs({ size: "small" })).toEqual({ family: "inter", size: "small" });
+    expect(parseFontPrefs({ size: "small" })).toEqual({ family: FONT_DEFAULT.family, size: "small" });
     expect(parseFontPrefs({ family: "mono" })).toEqual({ family: "mono", size: "medium" });
   });
 

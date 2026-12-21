@@ -76,18 +76,18 @@ export default function AgentHome({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-4 py-8" data-agent-home={agentId}>
+    <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-4 py-5" data-agent-home={agentId}>
       <header className="flex items-start gap-3">
         <span
           aria-hidden
-          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
           style={{ background: hex + "22", color: hex }}
         >
-          <AgentIcon name={agent.icon} className="h-6 w-6" />
+          <AgentIcon name={agent.icon} className="h-4 w-4" />
         </span>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl font-semibold text-txt">{agent.name}</h1>
-          <p className="mt-0.5 text-sm text-muted">{agent.description || tc("overview.noDuties")}</p>
+          <h1 className="truncate text-body font-semibold text-txt">{agent.name}</h1>
+          <p className="mt-0.5 text-body text-muted">{agent.description || tc("overview.noDuties")}</p>
           <p className="mt-1 text-xs text-faint">
             @{agent.id}
             {" · "}
@@ -97,14 +97,14 @@ export default function AgentHome({
         <button
           type="button"
           onClick={onNew}
-          className="min-h-11 shrink-0 rounded-lg bg-violet px-4 text-sm font-medium text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
+          className="min-h-ui-control shrink-0 rounded-lg bg-violet px-4 text-body font-medium text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
         >
           {t("newChat")}
         </button>
       </header>
 
       <section aria-labelledby="agent-home-quick">
-        <h2 id="agent-home-quick" className="text-sm font-medium text-txt">
+        <h2 id="agent-home-quick" className="text-body font-medium text-txt">
           {t("quick")}
         </h2>
         <ul className="mt-2 grid gap-2 sm:grid-cols-3">
@@ -114,7 +114,7 @@ export default function AgentHome({
                 type="button"
                 onClick={() => (onQuickTask ? onQuickTask(quickLang === "zh" ? q.zh : q.en) : onNew())}
                 data-quick-key={q.key}
-                className="min-h-11 w-full rounded-lg border border-line px-3 py-2 text-left text-[13px] leading-relaxed text-muted transition-colors hover:border-violet/30 hover:text-txt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
+                className="min-h-9 w-full rounded-lg border border-line px-3 py-1.5 text-left text-[13px] leading-relaxed text-muted transition-colors hover:border-violet/30 hover:text-txt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
               >
                 {quickLang === "zh" ? q.zh : q.en}
               </button>
@@ -124,11 +124,11 @@ export default function AgentHome({
       </section>
 
       <section aria-labelledby="agent-home-recent">
-        <h2 id="agent-home-recent" className="text-sm font-medium text-txt">
+        <h2 id="agent-home-recent" className="text-body font-medium text-txt">
           {t("recent")}
         </h2>
         {recent.length === 0 ? (
-          <p className="mt-2 text-sm text-faint">{t("noRecent")}</p>
+          <p className="mt-2 text-body text-faint">{t("noRecent")}</p>
         ) : (
           <ul className="mt-2 divide-y divide-line rounded-lg border border-line">
             {recent.map((s) => (
@@ -139,9 +139,9 @@ export default function AgentHome({
                     g.setActiveSession(s.id);
                     router.push("/");
                   }}
-                  className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
+                  className="flex min-h-9 w-full items-center gap-3 px-3 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
                 >
-                  <span className="min-w-0 flex-1 truncate text-sm text-txt">{s.title || s.id}</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-txt">{s.title || s.id}</span>
                   <span className="shrink-0 text-xs text-faint">{relTime(s.updated)}</span>
                 </button>
               </li>

@@ -88,6 +88,19 @@ describe("AgentHome 渲染契约", () => {
     expect(html.match(/data-quick-key="/g)?.length).toBe(3);
   });
 
+  it("字号与侧栏会话行同档（body 13px），头像与按钮不超过 32px（2026-12-22 字体方案）", () => {
+    const html = renderToStaticMarkup(<AgentHome agentId="research" onNew={noop} />);
+    // 标题 / 描述 / 区块标题 / 列表项都走 body 档，不再出现 text-xl / text-sm 正文。
+    expect(html).toContain('truncate text-body font-semibold text-txt');
+    expect(html).not.toMatch(/\btext-xl\b/);
+    expect(html).not.toMatch(/<h2[^>]*className="text-sm/);
+    expect(html).toContain('min-w-0 flex-1 truncate text-[13px] text-txt');
+    // 头像 32px、主按钮走统一控件高度，不与侧栏会话行失衡。
+    expect(html).toContain('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg');
+    expect(html).toContain('min-h-ui-control shrink-0 rounded-lg bg-violet');
+    expect(html).not.toMatch(/\bmin-h-11\b/);
+  });
+
   it("角色不存在 / 已删除：只提示，不回落默认人，不出现快捷任务", () => {
     const html = renderToStaticMarkup(<AgentHome agentId="ghost" onNew={noop} />);
     expect(html).toMatch(/role="status"/);

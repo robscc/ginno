@@ -44,21 +44,22 @@ function classNameLiterals(source: string): string[] {
   return literals;
 }
 
-describe("text-base 背景同色风险", () => {
-  function compileTailwind(html: string): string {
-    const cli = path.join(WEB_ROOT, "node_modules", ".bin", "tailwindcss");
-    const dir = mkdtempSync(path.join(tmpdir(), "ginno-twc-"));
-    try {
-      const content = path.join(dir, "probe.html");
-      writeFileSync(content, html);
-      return execFileSync(cli, ["-c", "tailwind.config.ts", "-i", "src/app/globals.css", "--content", content], {
-        cwd: WEB_ROOT, encoding: "utf8",
-      });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+/** 用仓库真实的 tailwind.config.ts + globals.css 编译一段探针 HTML（模块级，供多个 describe 共用）。 */
+function compileTailwind(html: string): string {
+  const cli = path.join(WEB_ROOT, "node_modules", ".bin", "tailwindcss");
+  const dir = mkdtempSync(path.join(tmpdir(), "ginno-twc-"));
+  try {
+    const content = path.join(dir, "probe.html");
+    writeFileSync(content, html);
+    return execFileSync(cli, ["-c", "tailwind.config.ts", "-i", "src/app/globals.css", "--content", content], {
+      cwd: WEB_ROOT, encoding: "utf8",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
+}
 
+describe("text-base 背景同色风险", () => {
   it("Tailwind 产物里 .text-base 确实附带 color: var(--base)（风险前提仍然成立）", () => {
     if (!existsSync(path.join(WEB_ROOT, "node_modules", ".bin", "tailwindcss"))) return; // 无依赖环境跳过
     const css = compileTailwind('<p class="text-base text-ui-font">x</p>');
@@ -83,8 +84,7 @@ describe("text-base 背景同色风险", () => {
     expect(css).toMatch(/^\.text-lg \{[^}]*font-size:\s*1\.125rem/m);
   });
 
-  it("三处弹窗标题不再使用 text-base，且显式声明 text-txt", () => {
-    const files = [
+  it("三处弹窗标题不再使用 text-base，且显式声明 text-txt", () => {    const files = [
       "components/chat/blocks/ImageSaveDialog.tsx",
       "components/chat/delegated/DelegatedGuideDialog.tsx",
       "components/workflow/studio/RunConfirmation.tsx",
@@ -162,5 +162,55 @@ describe("桌面紧凑尺寸令牌与焦点规则", () => {
     expect(tailwindConfig).toContain('"ui-action": "var(--ui-action-h)"');
     expect(tailwindConfig).toContain('"ui-touch": "var(--ui-touch-target)"');
     expect(tailwindConfig).toMatch(/base: "rgb\(var\(--base\)/);
+  });
+});
+
+describe("统一字号阶梯（2026-12-22 字体方案）", () => {
+  // 五档语义 + 既有 text-[Npx] 折叠表：像素 → 令牌。改折叠规则必须同步这里。
+  const FOLD: Record<string, [string, string]> = {
+    "10px": ["0.625rem", "0.875rem"],
+    "10.5px": ["0.625rem", "0.875rem"],
+    "11px": ["0.6875rem", "1rem"],
+    "11.5px": ["0.6875rem", "1rem"],
+    "12px": ["0.6875rem", "1rem"],
+    "12.5px": ["0.8125rem", "1.25rem"],
+    "13px": ["0.8125rem", "1.25rem"],
+    "13.5px": ["0.8125rem", "1.25rem"],
+    "15px": ["0.9375rem", "1.375rem"],
+  };
+
+  it("配置声明五档语义字号与全部像素折叠键，字体栈以苹方/系统字体优先", () => {
+    for (const tier of ["label", "meta", "body", "title", "page"]) {
+      expect(tailwindConfig, tier).toMatch(new RegExp(`^\\s*${tier}: \\["`, "m"));
+    }
+    for (const px of Object.keys(FOLD)) {
+      expect(tailwindConfig, px).toContain(`"[${px}]": [`);
+    }
+    // 不再有 Inter 排在首位：中英混排字面高度不一致的根因。
+    expect(tailwindConfig).not.toMatch(/sans: \["Inter"/);
+    expect(tailwindConfig).toMatch(/sans: \["-apple-system", "BlinkMacSystemFont", "PingFang SC"/);
+    // text-xs 并入 meta 档；text-sm 是对话正文，保持 14px 不缩。
+    expect(tailwindConfig).toMatch(/xs: \["0\.6875rem", \{ lineHeight: "1rem" \}\]/);
+  });
+
+  it("编译产物：text-[Npx] 折叠为 rem 字号 + 行高，且绝不输出 color", () => {
+    if (!existsSync(path.join(WEB_ROOT, "node_modules", ".bin", "tailwindcss"))) return;
+    const classes = [...Object.keys(FOLD).map((px) => `text-[${px}]`), "text-[17px]", "text-xs", "text-sm"].join(" ");
+    const css = compileTailwind(`<p class="${classes} text-xs">x</p>`);
+    for (const [px, [size, lh]] of Object.entries(FOLD)) {
+      // CSS 选择器转义为 `.text-\[10px\]` / `.text-\[10\.5px\]`（od 实测，单反斜杠）。
+      // 用函数式 replace 避免替换串里 `\.` 被二次解释；再整体转义成正则。
+      const literal = `.text-\\[${px.replace(".", () => "\\.")}\\]`;
+      const pattern = literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = css.match(new RegExp(`^${pattern} \\{([^}]*)\\}`, "m"));
+      expect(m, `text-[${px}] 必须被折叠（不能退回固定 ${px}）`).not.toBeNull();
+      expect(m![1]).toMatch(new RegExp(`font-size:\\s*${size.replace(".", "\\.")}`));
+      expect(m![1]).toMatch(new RegExp(`line-height:\\s*${lh.replace(".", "\\.")}`));
+      expect(m![1]).not.toMatch(/color/);
+    }
+    // 落在任何一档之外的任意值保持原样，不被误伤。
+    expect(css).toMatch(/^\.text-\\\[17px\\\] \{[^}]*font-size:\s*17px/m);
+    expect(css).toMatch(/^\.text-xs \{[^}]*font-size:\s*0\.6875rem/m);
+    expect(css).toMatch(/^\.text-sm \{[^}]*font-size:\s*0\.875rem/m);
   });
 });

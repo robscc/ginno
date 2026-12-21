@@ -9,12 +9,13 @@ export function ToolRow({ state, children, ...props }: ComponentProps<"div"> & {
     <div
       {...props}
       data-tool-row=""
-      data-operation-state={state === "success" ? undefined : state}
-      // 紧凑桌面（ui-style.md）：组内记录不再各带一层边框和成功色条——状态由
-      // 全局左侧状态边（globals.css [data-operation-state]）和行尾符号表达，
-      // 行与行之间只用一条细分隔线；失败仍保留红色边框与原因。
-      className={`group relative min-w-0 overflow-hidden py-0.5 pl-0.5 font-mono text-xs transition-colors hover:bg-card2/40 [&:where([data-block-idx]+[data-block-idx]>&)]:border-t [&:where([data-block-idx]+[data-block-idx]>&)]:border-line/70 ${
-        state === "failed" ? "border-y border-red-500/30 bg-red-500/[0.04]" : ""
+      // 2026-12-22 调整（替代 2026-12-19 的「去行边框」）：每个工具块常驻一圈
+      // 细边框——展开后的输出/diff 与下方正文不再混淆。成功态也带
+      // data-operation-state="completed"，让全局左侧状态边（globals.css）在
+      // 所有状态下都可见，而非只有运行/等待/失败。失败仍保留红色边框与底色。
+      data-operation-state={state === "success" ? "completed" : state}
+      className={`group relative my-1 min-w-0 overflow-hidden rounded-lg border py-0.5 pl-0.5 font-mono text-xs transition-colors hover:bg-card2/40 ${
+        state === "failed" ? "border-red-500/40 bg-red-500/[0.04]" : "border-line/80"
       }`}
     >
       {children}

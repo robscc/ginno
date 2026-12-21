@@ -219,7 +219,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
           setCtxTagsOpen(false);
           setCtxAnchor({ x: e.clientX, y: e.clientY });
         }}
-        className={`nav-item group ${styles.row} ${sel ? "text-txt" : ""} ${
+        className={`nav-item group ${styles.row} text-body ${sel ? "text-txt" : ""} ${
           isTask ? "gap-1 py-1.5 pr-1" : "gap-1.5 py-1.5"
         } ${dimmed ? "opacity-60" : ""} ${activity ? "relative pr-8" : running ? "relative" : ""}`}
         style={{

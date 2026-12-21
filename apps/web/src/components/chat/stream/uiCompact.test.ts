@@ -18,6 +18,7 @@ const COMPOSER = read("./Composer.tsx");
 const OVERFLOW = read("./ComposerOverflow.tsx");
 const PICKER = read("./Picker.tsx");
 const TOOL_ROW = read("../blocks/ToolRow.tsx");
+const TOOL_BLOCKS = read("../blocks/toolBlocks.tsx");
 const FOLD = read("../blocks/ProcessFold.tsx");
 
 describe("尺寸 token：带回退值，触控目标 44px", () => {
@@ -101,16 +102,21 @@ describe("窄容器收纳", () => {
 });
 
 describe("工具记录减重", () => {
-  it("行不再各带边框与成功色条；状态交给全局状态边，行间用分隔线", () => {
+  it("每个工具块常驻细边框；成功态也带全局状态边（2026-12-22 替代「去行边框」）", () => {
     expect(TOOL_ROW).toContain("data-tool-row=\"\"");
     expect(TOOL_ROW).not.toContain("bg-emerald-500/50");
-    // 记录由 blocks.tsx 的 appendRecord 包在 div[data-block-idx] 里，行不是彼此的
-// 兄弟节点——分隔线挂在「前一个记录存在」这一条件上。
-    expect(TOOL_ROW).toContain("[&:where([data-block-idx]+[data-block-idx]>&)]:border-t");
-    // 失败仍然明确：红色边框 + 底色
-    expect(TOOL_ROW).toContain('state === "failed" ? "border-y border-red-500/30');
-    // 运行 / 失败 / 等待 / 中断仍带 data-operation-state（全局状态边依赖它）
-    expect(TOOL_ROW).toContain('data-operation-state={state === "success" ? undefined : state}');
+    // 常驻边框：展开后的输出 / diff 与正文有明确边界；失败用红框 + 底色。
+    expect(TOOL_ROW).toMatch(/rounded-lg border py-0\.5/);
+    expect(TOOL_ROW).toContain('state === "failed" ? "border-red-500/40 bg-red-500/[0.04]" : "border-line/80"');
+    // 所有状态都带 data-operation-state，成功态映射到 completed 让全局左条可见。
+    expect(TOOL_ROW).toContain('data-operation-state={state === "success" ? "completed" : state}');
+    // 各块自带边框后不再画相邻记录间的分隔线（会变成双线）。
+    expect(TOOL_ROW).not.toContain("[data-block-idx]+[data-block-idx]>&)]:border-t");
+  });
+
+  it("执行中的单行预览与终态同款边框", () => {
+    expect(TOOL_BLOCKS).toMatch(/data-operation-state="running"\s+className="[^"]*rounded-lg border border-line\/80/);
+    expect(TOOL_BLOCKS).not.toContain("[data-block-idx]+[data-block-idx]>&)]:border-t");
   });
 
   it("折叠组去掉外边框，失败 / 等待计数与统计文案保留", () => {
