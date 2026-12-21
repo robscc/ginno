@@ -305,11 +305,19 @@ async def _notify_terminal(target_id: str) -> None:
         _WATCHED.add(target_id)
     else:
         _WATCHED.discard(target_id)
+    if keep != subs:
+        _patch_subscribers(slug, target_id, keep)
+        # 订阅全部消耗掉的订阅方，其 watching 戳一并去掉（还留 digest 的不动）：
+        # 否则面板把它显示成「订阅已失效」要用户手动清理。崩溃在两步之间时戳
+        # 残留，仍可由面板「清理失效订阅」收口。
+        from ..session_links import unstamp_link
+
+        still = {str(s.get("session_id") or "") for s in keep}
+        for consumed in {str(s.get("session_id") or "") for s in subs} - still:
+            if consumed:
+                unstamp_link(consumed, target_id, "watching")
     if not fire:
-        if keep != subs:
-            _patch_subscribers(slug, target_id, keep)
         return
-    _patch_subscribers(slug, target_id, keep)
     msg_id = f"result-{uuid.uuid4().hex}"
     error = _failure_reason(meta) if st == "failed" else ""
     text = _worker_result_text(target_id, meta, st, msg_id=msg_id, error=error)

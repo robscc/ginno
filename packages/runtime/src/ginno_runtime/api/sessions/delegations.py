@@ -409,7 +409,19 @@ async def stop_session(session_id: str) -> dict:
             spawn_bg(on_stop_if_waiting(session_id))
     else:
         found = _find_meta(session_id)
-        if found and _is_subagent(found[0]) and _subagent_status(found[0]) == "waiting":
+        cleared: list[str] = []
+        from ...worker_bus.registry import STALE as _STALE, project_status
+
+        if found and project_status(session_id, found[0]) == _STALE:
+            # 执行器已退出 / 重启后无法确认完成（registry.STALE）：没有进程可停，
+            # 「停止」= 收尾——清掉失联标记（子代理经 gate 落终态），与
+            # POST /api/workers/clear 同一核心。此前落到 idle 分支：面板给了
+            # 「停止任务」入口，后端却什么都没做，还答 stopped:true。
+            from ...worker_bus import clear_stale_workers
+
+            mode = "stale"
+            cleared = (await clear_stale_workers(session_id)).get("cleared", [])
+        elif found and _is_subagent(found[0]) and _subagent_status(found[0]) == "waiting":
             # A waiting subagent holds no turn: finalize it stopped and
             # cascade over the still-running descendants.
             mode = "waiting"
@@ -420,4 +432,4 @@ async def stop_session(session_id: str) -> dict:
         # else: idle — no-op, still 202 (never leave a set event behind).
 
     _log.info("session_stop session=%s mode=%s", session_id, mode)
-    return {"stopped": True, "mode": mode}
+    return {"stopped": True, "mode": mode, **({"cleared": cleared} if mode == "stale" else {})}

@@ -367,6 +367,32 @@ async def test_notify_settled_fires_once_and_skips_ancestors(inject_calls):
     assert len(inject_calls) == 1
 
 
+async def test_notify_settled_drops_consumed_subscribers_watch_stamp(inject_calls):
+    """终态订阅消耗后，订阅全部用完的订阅方连带去掉 watching 戳（否则面板显示
+    「订阅已失效」要手动清理）；还留 digest 的订阅方戳不动，其他关系戳不动。"""
+    from ginno_runtime.session_links import linked_report, stamp_link
+
+    _put_meta(SLUG, _worker_meta("W1", status="done", subscribers=[
+        {"session_id": "SUB", "want": "terminal", "since": 1},
+        {"session_id": "DG", "want": "terminal", "since": 1},
+        {"session_id": "DG", "want": "digest", "since": 1},
+    ]))
+    _put_meta(SLUG, _main_meta("SUB"))
+    _put_meta(SLUG, _main_meta("DG"))
+    _put_meta(SLUG, _main_meta("OTHER"))
+    assert stamp_link("SUB", "W1", "watching") and stamp_link("SUB", "OTHER", "assigned")
+    assert stamp_link("DG", "W1", "watching")
+    await worker_bus.notify_settled("W1")
+    sub = next(m for m in _session_meta_list(SLUG) if m["id"] == "SUB")
+    dg = next(m for m in _session_meta_list(SLUG) if m["id"] == "DG")
+    assert sub["linked_auto"] == [{"id": "OTHER", "rel": "assigned", "ts": sub["linked_auto"][0]["ts"]}]
+    assert [e["id"] for e in dg["linked_auto"]] == ["W1"]
+    assert [s["want"] for s in next(m for m in _session_meta_list(SLUG) if m["id"] == "W1")["subscribers"]] == ["digest"]
+    report = {r["id"]: r for r in linked_report("SUB")["relations"]}
+    assert "W1" not in report and report["OTHER"]["assigned"] is True
+    assert {r["id"]: r for r in linked_report("DG")["relations"]}["W1"]["watching"] is True
+
+
 def _subagent_parent(sid: str, parent: str | None = None) -> dict:
     m = _worker_meta(sid, status="running")
     m["parent_session_id"] = parent

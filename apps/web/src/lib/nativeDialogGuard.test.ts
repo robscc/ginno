@@ -30,7 +30,6 @@ const BASELINE: Record<string, number> = {
   "components/settings/DeviceSyncSettings.tsx": 1,
   "components/settings/DiagnosticsSettings.tsx": 2,
   "components/settings/memoryP1/ChangesCard.tsx": 1,
-  "components/shell/LinkedSessionsChip.tsx": 2,
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
