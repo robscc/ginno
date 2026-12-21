@@ -45,9 +45,16 @@ socket 模式：`--socket <path>`，每条连接读一行、回一行 `ok` 或 `
 ## 构建与运行
 
 ```sh
-make tray-panel-helper          # = cd crates/tray-panel-helper && cargo build
+make tray-panel-helper          # dev 调试：= cd crates/tray-panel-helper && cargo build（target/debug）
+make tray-panel-helper-bundle   # 打包用：cargo build --release + 拷到 apps/desktop/resources/
 cd crates/tray-panel-helper && cargo run -- --socket <GINNO_HOME>/run/tray-panel.sock
 ```
+
+`make app` 会跑 `tray-panel-helper-bundle`，并通过 `--config tauri.package.conf.json`
+叠加 `bundle.resources`
+把 release 版收进 `Ginno.app/Contents/Resources/resources/ginno-tray-panel-helper`，
+桌面壳的发现梯子第一跳（resource_dir/resources）即命中；dev 模式下壳直接找本目录
+`target/debug`（`make tray-panel-helper` 后重启 Ginno 即可，无需打 release）。
 
 ⚠️ 必须在 `crates/tray-panel-helper/` 目录下跑 cargo：该目录的 `rust-toolchain.toml`
 钉 1.99.1（与 Rune 该 revision 一致）。stable 1.97 解析不了 Rune 的

@@ -20,10 +20,11 @@
 //! ```
 //!
 //! Helper discovery: `GINNO_TRAY_PANEL_HELPER` → `<resource_dir>/resources/
-//! ginno-tray-panel-helper` (where Tauri puts a `bundle.resources` entry;
-//! nothing bundles it yet) → `crates/tray-panel-helper/target/{debug,release}/`
-//! of a dev checkout (`make tray-panel-helper`). Nothing found → every click
-//! opens the main window, at the cost of one `is_file` check.
+//! ginno-tray-panel-helper` (bundled by `make app` through
+//! `tray-panel-helper-bundle`, tauri.package.conf.json `bundle.resources`) →
+//! `crates/tray-panel-helper/target/{debug,release}/` of a dev checkout
+//! (`make tray-panel-helper`). Nothing found → every click opens the main
+//! window, at the cost of one `is_file` check.
 //!
 //! Known gap at the pinned Rune revision: outside-click dismissal. Rune's
 //! `on_outside_press` is compiled out on macOS (`overlay/init.rs`), so the

@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": [
+      "resources/runtime",
+      "resources/mod-runner.mjs",
+      "resources/ginno-tray-panel-helper"
+    ]
+  }
+}

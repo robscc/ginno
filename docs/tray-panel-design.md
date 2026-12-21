@@ -18,7 +18,7 @@ macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**
 | P0 | helper 成为唯一入口；objc2 面板删除；运行页签（运行会话 / 后台任务 / 待决策）、真实数据摘要（`/api/running`、`/api/sessions`、`/api/usage/overview`）；主题（暗 / 亮 / 像素）；中英文 | 已落地 |
 | P1 | 会话页签：最近会话（标题 / 模型 / agent）、点行打开；停止运行中的会话 / 任务 | 已落地 |
 | P2 | 用量页签：今日 KPI（输入 / 输出 / 请求 / 缓存命中）、最近 7 天柱条、模型分布（路由） | 已落地 |
-| P3 | 打包：helper 进 `bundle.resources`；辅助功能审计；减少动效 | 未开始 |
+| P3 | 打包：helper 进 `bundle.resources`（`make app` → `tray-panel-helper-bundle` 打 release 版 → `apps/desktop/resources/ginno-tray-panel-helper`，经 `--config tauri.package.conf.json` 叠加进 `bundle.resources`（基础配置不列它，避免新 checkout 的 `cargo check` 因资源缺失失败））；辅助功能审计；减少动效 | 打包已落地；审计与动效未开始 |
 
 ## 2. 关键决策（都有实证）
 
