@@ -37,6 +37,9 @@ macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**
 | 摘要不含会话正文 | 协议只有 id / 标题 / 模型 / agent / 计数；`data.rs` 的 DTO 是端点的严格子集 |
 | 左键的 helper 不可用 → 打开主窗口并写 shell.log | 旧行为（objc2 回退）已不存在；「点击无反应」最差。30s 冷却内不再重复付启动预算（`RETRY_COOLDOWN`） |
 | 主题三项上报：偏好 + 系统明暗（命令名沿用 `tray_panel_shell_set_theme`） | 偏好存在 webview localStorage（壳读不到）；像素皮肤恒为浅色底，只传明暗会把它压成浅色。前端按此名调用，改名无收益 |
+| 面板定位 = `OverlayPlacement::AtPointer((-SIZE.0 / 2, 18))` + `DisplayTarget::UnderPointer` | 旧配置 Edge/Top + `End` + `inset 12` + `margin 16` 把面板钉在屏幕右上角：位于托盘图标右侧且顶边压进菜单栏（用户实测「不在 trayicon 下面」）。托盘左键点击时指针就在图标上，macOS 的 `AtPointer` 用 `NSEvent::mouse_location` 折算到指针所在屏幕的局部逻辑点，横向居中、纵向压在菜单栏下（实测：指针 (1475,14)，面板 bounds x=1305 y=32 w=340 h=380，菜单栏底 30） |
+| 页签用 `TabItem::icon` 给每个页签配 leading icon | `TabStrip` 即使没给 icon 也保留 16pt lead 槽并画一个空圆角占位框——用户看到「运行/会话/用量左边方框没有 icon」即此；补 `TERMINAL` / `COMMENT` / `WINDOW_ANALYTICS` 后占位换成真图标 |
+| CJK 回退显式注册 `script_fallback(*b"Hani"\|*b"Hans", "PingFang SC")`；小字号上调（`ty.small` / `small_medium` 11→12，去 0.05 tracking） | 不注册时 Rune 的 OS 回退在本机选中隐藏字体 `.PingFang UI SC`（headless `--tree` 的 `textStyle.family` 实证），与主窗口的 `PingFang SC` 不一致、字重观感发重；11pt 中文在 1x 屏（1080p）上发挤。显式注册后中文走可见 PingFang SC，Latin 仍是主题 Inter，行标题 / 说明 / 按钮标签统一 12pt |
 
 ## 3. 模块
 

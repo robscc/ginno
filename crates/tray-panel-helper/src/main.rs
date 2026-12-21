@@ -107,6 +107,12 @@ fn main() {
         scenes: SCENES,
         ..rune::AppSpec::new("Ginno tray panel", panel::SIZE, Panel::default, panel::view)
     })
+    // Without an explicit Han fallback the OS fallback picks the hidden
+    // `.PingFang UI SC` face; naming the visible PingFang SC gives the panel
+    // the same clean Chinese face as the main window (and real medium/bold
+    // weights instead of synthesized ones).
+    .script_fallback(*b"Hani", "PingFang SC")
+    .script_fallback(*b"Hans", "PingFang SC")
     .keep_running();
 
     if !headless {
@@ -114,15 +120,20 @@ fn main() {
         app = app.windowless().accessory();
     }
 
+    // Anchored at the pointer (the tray click is on the icon) on the display
+    // under it: the panel opens centred under the tray icon and just below the
+    // menu bar. The old edge placement pinned it to the screen's top-right
+    // corner (inset 12, margin 16), right of the icon and overlapping the bar.
     let mut spec = OverlaySpec::new("panel", panel::SIZE, panel::view)
-        .margin(16.0)
-        .align(rune::Align::End)
-        .inset(12.0)
         .interactive(true)
         // Keys on demand only: a click inside the panel lets Escape reach it;
         // showing never takes the keyboard from the window the user is in.
         .options(OverlayOptions {
             keys: KeyPolicy::OnDemand,
+            display: rune::DisplayTarget::UnderPointer,
+            placement: Some(rune::OverlayPlacement::AtPointer {
+                offset: (-(panel::SIZE.0 / 2.0), 18.0),
+            }),
             ..OverlayOptions::default()
         });
     spec.on_key = Some(Panel::on_key);
