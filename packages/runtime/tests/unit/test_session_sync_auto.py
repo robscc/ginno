@@ -24,6 +24,19 @@ _REAL_THREAD = threading.Thread
 
 
 class _FakeThread:
+    """Stand-in for the sync-auto worker thread.
+
+    ``auto.threading`` is the global ``threading`` module, so patching its
+    ``Thread`` also catches threads unrelated to sync-auto that happen to be
+    created while the test body runs. The one that broke CI (2026-12-20) is
+    anyio's ``Runner`` teardown: ``shutdown_default_executor`` spins up a
+    helper ``threading.Thread`` when the previous test's TestClient portal
+    loop closes — on a slow runner that lands inside the *next* test's
+    assertion window and inflates ``started`` (``assert 2 == 1``). The patch
+    below therefore only records sync-auto's own thread
+    (``name="ginno-sync-auto"``); anything else gets the real ``Thread``.
+    """
+
     started: list = []
 
     def __init__(self, target, args=(), name=None, daemon=False):
@@ -49,10 +62,17 @@ class _FakeThread:
             time.sleep(0.01)
 
 
+def _thread_gate(target, args=(), name=None, daemon=False):
+    """``threading.Thread`` replacement: record sync-auto's worker, pass the rest through."""
+    if name == "ginno-sync-auto":
+        return _FakeThread(target, args, name, daemon)
+    return _REAL_THREAD(target=target, args=args, name=name, daemon=daemon)
+
+
 @pytest.fixture
 def _thread(monkeypatch):
     _FakeThread.started = []
-    monkeypatch.setattr(auto.threading, "Thread", _FakeThread)
+    monkeypatch.setattr(auto.threading, "Thread", _thread_gate)
     auto.THREADS.clear()
     auto.ACTIVE.clear()
     auto.LAST_OK.clear()
