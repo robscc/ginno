@@ -197,7 +197,7 @@ export function SidebarHeader({
       <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-2.5 pb-2">
         {/* primary actions first (open-experience prototype) */}
         <div className="mb-1 space-y-0.5 border-b border-line pb-2">
-          <button onClick={onNewSession} className="nav-item" title={t("nav.newSessionHint")}>
+          <button onClick={onNewSession} className="nav-item text-body" title={t("nav.newSessionHint")}>
             <Plus className="h-4 w-4 shrink-0" />
             <span className="truncate">{t("nav.newSession")}</span>
             <kbd className="ml-auto shrink-0 rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-faint">⌘N</kbd>

@@ -56,7 +56,7 @@ export function HomeView({
         ) : (
           <>
             {cover}
-            <div className="mt-4 text-center text-[26px] font-semibold tracking-tight text-txt">
+            <div className="mt-4 text-center text-page font-semibold tracking-tight text-txt">
               {landingGreeting(hour)}
             </div>
             <div className="mt-2 text-center text-[13px] text-faint">

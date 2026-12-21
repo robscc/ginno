@@ -113,7 +113,9 @@ html,
 body {
   background: rgb(var(--base));
   color: rgb(var(--txt));
-  font-family: var(--app-font-family, Inter, ui-sans-serif, system-ui, -apple-system, sans-serif);
+  /* 回退栈与 fontPrefs 的默认 `system` 档、tailwind `font-sans` 三者同序：
+     首帧（偏好尚未注入）与之后不换字体，避免闪动。 */
+  font-family: var(--app-font-family, -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif);
   -webkit-font-smoothing: antialiased;
 }
 

@@ -134,6 +134,23 @@ describe("搜索行：就地筛选与全局搜索合并到一行", () => {
   });
 });
 
+describe("左栏字号层级（2026-12-22 字体方案）", () => {
+  const ROW = strip(read("./SidebarSessionRow.tsx"));
+  const RUN_ROW = strip(read("./SidebarRunRow.tsx"));
+
+  it("会话行与运行行显式声明 body 档，不继承 .nav-item 的 14px", () => {
+    // `.nav-item` 是 text-sm（14px，与对话正文同档）。左栏是导航区，列表主文本应为
+    // body 13px——与底部导航（menuItem 用 --ui-font）和右栏文件名同档，且低于对话正文，
+    // 保持「侧栏 < 阅读区」的层级。不改 .nav-item 本身：它被 5 处共用。
+    expect(ROW).toMatch(/className=\{`nav-item group \$\{styles\.row\} text-body /);
+    expect(RUN_ROW).toMatch(/className=\{`nav-item group text-body /);
+  });
+
+  it("头部「新建会话」入口同档，不比会话行大", () => {
+    expect(strip(HEADER)).toMatch(/className="nav-item text-body" title=\{t\("nav\.newSessionHint"\)\}/);
+  });
+});
+
 describe("标题栏与词典", () => {
   it("会话标题栏单行基准 48px，不再强制 56px", () => {
     expect(TOPBAR).toContain('style={{ minHeight: "var(--ui-titlebar-h, 48px)" }}');

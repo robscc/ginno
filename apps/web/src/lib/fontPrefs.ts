@@ -18,11 +18,14 @@ export interface FontPrefs {
   size: FontSize;
 }
 
-/** 各字体族的完整 stack（CJK 回退保证中文不缺字）。 */
+/** 各字体族的完整 stack（CJK 回退保证中文不缺字）。
+ *  默认 `system`：系统 UI 字体 + 苹方，中英混排字面高度一致（2026-12-22 字体方案）。
+ *  Inter 仍可选，但排在系统字体之后作为偏好，不再是默认——Inter 与 PingFang
+ *  的 x-height 不同，混排时行内上下跳动。 */
 export const FONT_FAMILY_STACKS: Record<FontFamily, string> = {
   inter: 'Inter, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif',
   system:
-    'ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
+    '-apple-system, BlinkMacSystemFont, "PingFang SC", "system-ui", "Microsoft YaHei", sans-serif',
   serif: 'ui-serif, Georgia, "Songti SC", "SimSun", serif',
   mono: 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
 };
@@ -34,7 +37,7 @@ export const FONT_SIZE_PX: Record<FontSize, number> = {
   large: 18,
 };
 
-export const FONT_DEFAULT: FontPrefs = { family: "inter", size: "medium" };
+export const FONT_DEFAULT: FontPrefs = { family: "system", size: "medium" };
 
 export const FONT_FAMILY_ORDER: FontFamily[] = ["inter", "system", "serif", "mono"];
 export const FONT_SIZE_ORDER: FontSize[] = ["small", "medium", "large"];

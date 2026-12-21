@@ -130,6 +130,15 @@ describe("产物：文件名是独立键盘入口，悬停操作可聚焦、触�
     expect(row).toContain('className={`${rowStyles.row} group flex min-w-0 items-center');
     expect(row).toContain('className={`${rowStyles.path} min-w-0 truncate text-xs text-faint`} title={a.ref}');
   });
+
+  it("文件名显式声明字号：不继承浏览器默认 16px（2026-12-22 右栏字号回归）", () => {
+    // 右栏是信息浏览区，文件名与辅助信息同为 meta 档。可点 button 与不可点 span
+    // 两个分支都要带 text-meta，否则 16px 标题对 11px 辅助字落差过大。
+    const preview = SECTION(row, "{clickable ? (", "</button>");
+    expect(preview).toMatch(/\btext-meta\b/);
+    const plain = SECTION(row, '<span className="min-w-0 truncate', "{a.name}");
+    expect(plain).toMatch(/\btext-meta\b/);
+  });
 });
 
 describe("会话资源：摘要可展开，释放动作仍经确认", () => {

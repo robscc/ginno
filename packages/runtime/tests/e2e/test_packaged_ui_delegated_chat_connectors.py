@@ -286,7 +286,9 @@ def test_delegated_connector_matches_action_density_and_reports_old_runtime(conn
     }))
     page.reload()
     manage = page.get_by_role("button", name="Manage Delegated Chat")
-    expect(manage).to_have_css("font-size", "12px")
+    # 2026-12-22 字号阶梯：`text-xs` 并入 meta 档 11px，与下方抽屉里的操作按钮
+    # （Install from Git，11px）真正同密度——之前 12 对 11 其实是两档。
+    expect(manage).to_have_css("font-size", "11px")
     assert manage.bounding_box()["height"] < 40
     manage.press("Enter")
     drawer = page.locator("#delegated-drawer-title").locator("xpath=ancestor::dialog")
