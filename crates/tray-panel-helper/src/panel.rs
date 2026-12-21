@@ -19,8 +19,8 @@ use rune::tok::space;
 use rune::{col, el, row, spacer, text, Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    ListRow, Radius,
+    Badge, BadgeVariant, BarChart, Button, ButtonVariant, ControlSize, IconButton,
+    IconButtonVariant, Kit, LineChart, ListRow, Radius,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -80,6 +80,10 @@ pub struct Panel {
     pub lang: Lang,
     pub tab: Tab,
     pub data: Data,
+    /// Hovered x index of the 7-day trend chart (`None` = pointer off the plot).
+    pub usage_hover: Option<usize>,
+    /// Hovered category of the model distribution chart.
+    pub model_hover: Option<usize>,
     /// Every press is appended here (tests assert on the sequence, not just the last).
     pub actions: Vec<Action>,
 }
@@ -91,6 +95,8 @@ impl Default for Panel {
             lang: Lang::En,
             tab: Tab::Running,
             data: Data::default(),
+            usage_hover: None,
+            model_hover: None,
             actions: Vec::new(),
         }
     }
@@ -428,7 +434,13 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
             pinned_width: 36.0,
             fade_width: 16.0,
         })
-        .on_select(|s: &mut Panel, id: &str, _: &mut Tx| s.tab = Tab::parse(id))
+        .on_select(|s: &mut Panel, id: &str, _: &mut Tx| {
+            s.tab = Tab::parse(id);
+            // Hover state belongs to the tab it was taken on; never carry a
+            // stale index into a chart with a different band count.
+            s.usage_hover = None;
+            s.model_hover = None;
+        })
         .build(k);
 
     // Header: brand + run status, then the session the main window shows when
@@ -683,8 +695,8 @@ fn stat(k: &Kit, key: &'static str, label: &str, value: String) -> El {
         .key(format!("stat-box-{key}"))
         .grow(1.0)
         .min_w(0.0)
-        .gap(2.0)
-        .padding(space::S2)
+        .gap(1.0)
+        .padding(space::S1)
         .radius(k.radius.sm)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
@@ -704,51 +716,65 @@ fn stat(k: &Kit, key: &'static str, label: &str, value: String) -> El {
         )
 }
 
-/// 7-day strip: one bar per day, height by total tokens; labels are weekday
-/// initials. Deterministic: the tallest day is the full height.
-fn week_strip(days: &[DayTokens], k: &Kit, lang: Lang) -> El {
-    let max = days.iter().map(DayTokens::total).max().unwrap_or(0).max(1) as f32;
-    let mut strip = row().key("week").w_full().gap(4.0).items_end();
-    let last = days.len().saturating_sub(1);
-    if days.is_empty() {
-        return strip.child(
-            text(Tr("No usage data yet", "暂无用量数据").t(lang))
-                .key("week-empty")
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint),
-        );
+/// Section caption above a chart.
+fn chart_title(key: &'static str, label: &str, k: &Kit) -> El {
+    text(label)
+        .key(key)
+        .font(k.ty.text_xsmall_medium)
+        .color(k.c.text_muted)
+}
+
+/// 7-day trend: one line through the daily totals, hover reads the day out.
+/// `LineChart` draws grid, ticks, points and the readout itself; the chart
+/// fills the card width and the body scrolls when the usage tab overflows.
+fn week_chart(p: &Panel, k: &Kit, lang: Lang) -> El {
+    let daily = &p.data.tokens.daily;
+    if daily.is_empty() {
+        return text(Tr("No usage data yet", "暂无用量数据").t(lang))
+            .key("week-empty")
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_faint);
     }
-    for (i, d) in days.iter().enumerate() {
-        let h = 4.0 + 40.0 * (d.total() as f32 / max);
-        let fill = if i == last {
-            k.c.text_accent
-        } else {
-            k.c.layer_04
-        };
-        strip = strip.child(
-            col()
-                .key(format!("day-{}", d.date))
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .items_center()
-                .child(
-                    el().key(format!("bar-{}", d.date))
-                        .w_full()
-                        .h(h)
-                        .radius(2.0)
-                        .fill(fill)
-                        .label(format!("{} {}", d.date, fmt_tokens(d.total()))),
-                )
-                .child(
-                    text(weekday(&d.date))
-                        .key(format!("wd-{}", d.date))
-                        .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint),
-                ),
-        );
+    let labels: Vec<String> = daily.iter().map(|d| weekday(&d.date).to_owned()).collect();
+    let values: Vec<f32> = daily.iter().map(|d| d.total() as f32).collect();
+    LineChart::new("week-chart")
+        .label(Tr("Last 7 days token usage", "最近 7 天 token 用量").t(lang))
+        .labels(labels)
+        .series(Tr("tokens", "tokens").t(lang), values)
+        .height(64.0)
+        .max_x_labels(7)
+        .line_width(2.0)
+        .format(|v| fmt_tokens(v.max(0.0) as u64))
+        .hovered(p.usage_hover)
+        .on_hover(|s: &mut Panel, i| s.usage_hover = i)
+        .build(k)
+}
+
+/// Model distribution as horizontal bars: name, bar, value in one row each.
+fn models_chart(p: &Panel, k: &Kit, lang: Lang) -> Option<El> {
+    if p.data.models.is_empty() {
+        return None;
     }
-    strip
+    let bars = p
+        .data
+        .models
+        .iter()
+        .take(MAX_MODELS)
+        .map(|m| {
+            let name = title_or(&m.model, &m.provider);
+            (name, m.total() as f32)
+        })
+        .collect::<Vec<_>>();
+    Some(
+        BarChart::new("models-chart")
+            .label(Tr("Top models", "模型分布").t(lang))
+            .bars(bars)
+            .horizontal()
+            .format(|v| fmt_tokens(v.max(0.0) as u64))
+            .hovered(p.model_hover)
+            .on_hover(|s: &mut Panel, i| s.model_hover = i)
+            .build(k),
+    )
 }
 
 fn usage_card(p: &Panel, k: &Kit) -> El {
@@ -766,87 +792,47 @@ fn usage_card(p: &Panel, k: &Kit) -> El {
         .gap(space::S2)
         .padding(space::S1)
         .scroll(ScrollSpec::default());
+    // Four KPIs share one row: the usage tab must fit trend + models inside
+    // the 380pt panel without scrolling the charts out of view.
     body = body
         .child(
             row()
-                .key("kpi-1")
+                .key("kpi-row")
                 .w_full()
-                .gap(space::S2)
+                .gap(space::S1)
                 .child(stat(
                     k,
                     "stat-input",
-                    Tr("Input", "输入").t(lang),
+                    Tr("In", "输入").t(lang),
                     fmt_tokens(t.input),
                 ))
                 .child(stat(
                     k,
                     "stat-output",
-                    Tr("Output", "输出").t(lang),
+                    Tr("Out", "输出").t(lang),
                     fmt_tokens(t.output),
-                )),
-        )
-        .child(
-            row()
-                .key("kpi-2")
-                .w_full()
-                .gap(space::S2)
+                ))
                 .child(stat(
                     k,
                     "stat-calls",
                     Tr("Calls", "请求").t(lang),
                     t.calls.to_string(),
                 ))
-                .child(stat(
-                    k,
-                    "stat-cache",
-                    Tr("Cache hit", "缓存命中").t(lang),
-                    cache,
-                )),
+                .child(stat(k, "stat-cache", Tr("Cache", "缓存").t(lang), cache)),
         )
-        .child(
-            text(Tr("Last 7 days", "最近 7 天").t(lang))
-                .key("week-title")
-                .font(k.ty.text_xsmall_medium)
-                .color(k.c.text_muted),
-        )
-        .child(week_strip(&t.daily, k, lang));
-    if !p.data.models.is_empty() {
-        body = body.child(
-            text(Tr("Top models", "模型分布").t(lang))
-                .key("models-title")
-                .font(k.ty.text_xsmall_medium)
-                .color(k.c.text_muted),
-        );
-        for (i, m) in p.data.models.iter().take(MAX_MODELS).enumerate() {
-            let name = if m.model.is_empty() {
-                m.provider.as_str()
-            } else {
-                m.model.as_str()
-            };
-            body = body.child(
-                row()
-                    .key(format!("model-{i}"))
-                    .w_full()
-                    .h(22.0)
-                    .center_y()
-                    .gap(space::S2)
-                    .child(
-                        text(title_or(name, "—"))
-                            .key(format!("model-name-{i}"))
-                            .font(k.ty.text_small)
-                            .color(k.c.text_base)
-                            .truncate()
-                            .shrink(),
-                    )
-                    .child(spacer().key(format!("model-spacer-{i}")))
-                    .child(
-                        text(fmt_tokens(m.total()))
-                            .key(format!("model-tokens-{i}"))
-                            .font(k.ty.mono)
-                            .color(k.c.text_muted),
-                    ),
-            );
-        }
+        .child(chart_title(
+            "week-title",
+            Tr("Last 7 days", "最近 7 天").t(lang),
+            k,
+        ))
+        .child(week_chart(p, k, lang));
+    if let Some(models) = models_chart(p, k, lang) {
+        body = body.child(chart_title(
+            "models-title",
+            Tr("Top models", "模型分布").t(lang),
+            k,
+        ));
+        body = body.child(models);
     }
     body
 }
