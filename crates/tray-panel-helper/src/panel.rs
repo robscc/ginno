@@ -282,16 +282,32 @@ fn srgb(r: u8, g: u8, b: u8) -> Color {
 /// The kit for a skin. Dark and light are OpenCode's resolved tokens; the
 /// pixel skin is Ginno's paper-and-ink palette (`themes/pixel-desktop/theme.css`)
 /// derived through the same OKLab pipeline so components stay accessible.
+/// The panel is a compact menu-bar surface: OpenCode's 11pt `small` scale
+/// reads cramped in Chinese on a 1x display (row titles / captions / button
+/// labels), so lift it one point and drop the 0.05 tracking (it only helps
+/// all-caps Latin, not mixed CJK). Everything else keeps OpenCode's metrics.
+fn tune_typography(mut k: Kit) -> Kit {
+    k.ty.small = rune::TextStyle::new(12.0, 440.0).lh(16.0);
+    k.ty.small_medium = rune::TextStyle::new(12.0, 530.0).lh(16.0);
+    k
+}
+
 fn kit(theme: Theme) -> &'static Kit {
     match theme {
-        Theme::Dark => rune_theme_opencode::kit(true),
-        Theme::Light => rune_theme_opencode::kit(false),
+        Theme::Dark => {
+            static DARK: OnceLock<Kit> = OnceLock::new();
+            DARK.get_or_init(|| tune_typography(rune_theme_opencode::kit(true).clone()))
+        }
+        Theme::Light => {
+            static LIGHT: OnceLock<Kit> = OnceLock::new();
+            LIGHT.get_or_init(|| tune_typography(rune_theme_opencode::kit(false).clone()))
+        }
         Theme::PixelDesktop => {
             static PIXEL: OnceLock<Kit> = OnceLock::new();
             PIXEL.get_or_init(|| {
                 // OpenCode's light metrics (type scale, control sizes) with
                 // Ginno's paper-and-ink colours: same layout, flat chrome.
-                let mut k = rune_theme_opencode::kit(false).clone();
+                let mut k = tune_typography(rune_theme_opencode::kit(false).clone());
                 k.c.bg_base = srgb(245, 242, 249);
                 k.c.bg_deep = srgb(250, 249, 245);
                 k.c.layer_01 = srgb(255, 254, 250);
@@ -371,6 +387,16 @@ fn status_label(status: RunStatus, lang: Lang) -> &'static str {
     }
 }
 
+/// Leading icon for each tab. Without one TabStrip still reserves the 16pt
+/// lead slot and draws an empty rounded placeholder box.
+fn tab_icon(tab: Tab) -> &'static rune::Icon {
+    match tab {
+        Tab::Running => &ic::TERMINAL,
+        Tab::Sessions => &ic::COMMENT,
+        Tab::Usage => &ic::WINDOW_ANALYTICS,
+    }
+}
+
 // ---- view -----------------------------------------------------------------------
 
 /// The panel's element tree. Keys are stable so headless `--script` and the
@@ -385,11 +411,11 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     let lang = p.lang;
 
     let strip = TabStrip::new("tabs", TabOrientation::Horizontal)
-        .tabs(
-            Tab::ALL
-                .iter()
-                .map(|(id, _, tr)| TabItem::<Panel>::new(*id, tr.t(lang)).closable(false)),
-        )
+        .tabs(Tab::ALL.iter().map(|(id, tab, tr)| {
+            TabItem::<Panel>::new(*id, tr.t(lang))
+                .icon(tab_icon(*tab))
+                .closable(false)
+        }))
         .active(Some(p.tab.id()))
         .row_height(TAB_HEIGHT)
         // The strip cannot see its parent's width from inside the view; hand it
