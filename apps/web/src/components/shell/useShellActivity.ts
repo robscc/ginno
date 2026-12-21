@@ -36,16 +36,27 @@ export function useShellActivity(
   const scheduleNotifyRowsRef = useRef<Map<string, ScheduleRun>>(new Map());
   const openScheduleRunFromNotifyRef = useRef<(runId: string) => void>(() => {});
   openScheduleRunFromNotifyRef.current = (runId: string) => {
-    const row = scheduleNotifyRowsRef.current.get(runId);
-    if (row && row.target_type === "prompt" && row.session_id) {
-      // 与 RunsPanel.openRun 同语义：点开 = 已读（后端广播 runs_seen，状态点
-      // 即时消除），并挂 ScheduleRunView 影子会话回放（不离开当前路由）。
-      void api.markScheduleRunsSeen({ run_id: runId }).catch(() => {});
-      g.openScheduleRun(row);
-      return;
-    }
-    // 找不到行（重载后旧通知）或 workflow 目标：落到执行记录列表
-    if (window.location.pathname !== "/scheduled") router.push("/scheduled");
+    const openRow = (row: ScheduleRun | null | undefined) => {
+      if (row && row.target_type === "prompt" && row.session_id) {
+        // 与 RunsPanel.openRun 同语义：点开 = 已读（后端广播 runs_seen，状态点
+        // 即时消除），并挂 ScheduleRunView 影子会话回放（不离开当前路由）。
+        void api.markScheduleRunsSeen({ run_id: runId }).catch(() => {});
+        g.openScheduleRun(row);
+        return true;
+      }
+      return false;
+    };
+    const cached = scheduleNotifyRowsRef.current.get(runId);
+    if (openRow(cached)) return;
+    // Tray clicks can arrive without the notification cache, including after a
+    // webview reload. Resolve the run by id so a scheduled shadow session never
+    // falls into the ordinary conversation page.
+    void api.getScheduleRun(runId).then((row) => {
+      if (openRow(row)) return;
+      if (window.location.pathname !== "/scheduled") router.push("/scheduled");
+    }).catch(() => {
+      if (window.location.pathname !== "/scheduled") router.push("/scheduled");
+    });
   };
   useEffect(() => {
     const openWorkflowRun = () => {

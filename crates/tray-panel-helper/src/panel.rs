@@ -16,7 +16,7 @@
 use std::sync::OnceLock;
 
 use rune::tok::space;
-use rune::{col, el, row, spacer, text, Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx};
+use rune::{col, el, row, spacer, text, Color, Cx, El, Key, KeyEvent, Tx};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
@@ -26,12 +26,12 @@ use rune_theme_opencode::icons as ic;
 
 use crate::protocol::{Action, Data, DayTokens, Lang, RowKind, RowState, RunStatus, Theme, Tr};
 
-/// Panel size in points. A menu-bar panel: narrow, no scrolling chrome, the
-/// body list scrolls on its own.
+/// Panel size in points. Every tab is designed to fit this surface without
+/// an internal scroll view or clipped footer.
 pub const SIZE: (f32, f32) = (340.0, 380.0);
 const TAB_HEIGHT: f32 = 26.0;
 /// Rows shown per list; the shell already trims, this is the hard ceiling.
-const MAX_ROWS: usize = 8;
+const MAX_ROWS: usize = 4;
 const MAX_MODELS: usize = 3;
 
 /// Which tab is selected. `id` is the wire/a11y/tab-strip identity.
@@ -250,6 +250,7 @@ fn sample_session(id: &str, title: &str, model: &str, agent: &str) -> crate::pro
         model: model.into(),
         agent: agent.into(),
         updated: 1_734_691_200.0,
+        schedule_run_id: None,
     }
 }
 
@@ -264,6 +265,7 @@ fn sample_row(
         title: title.into(),
         kind,
         state,
+        open_id: None,
     }
 }
 
@@ -355,6 +357,24 @@ fn tune_typography(mut k: Kit) -> Kit {
     k
 }
 
+/// Pixel Desktop uses the compact tray scale from the HTML reference. Keep
+/// Chinese labels readable while removing the extra document-sized whitespace.
+fn tune_pixel_typography(mut k: Kit) -> Kit {
+    k = tune_typography(k);
+    k.ty.ui = rune::TextStyle::new(11.0, 400.0).lh(15.0);
+    k.ty.ui_medium = rune::TextStyle::new(11.0, 400.0).lh(15.0);
+    k.ty.ui_compact = rune::TextStyle::new(10.0, 400.0).lh(14.0);
+    k.ty.small = rune::TextStyle::new(11.0, 400.0).lh(15.0);
+    k.ty.small_medium = rune::TextStyle::new(11.0, 400.0).lh(15.0);
+    k.ty.body = rune::TextStyle::new(12.0, 400.0).lh(16.0);
+    k.ty.body_medium = rune::TextStyle::new(12.0, 400.0).lh(16.0);
+    k.ty.text_small = rune::TextStyle::new(11.0, 400.0).lh(15.0);
+    k.ty.text_small_medium = rune::TextStyle::new(11.0, 400.0).lh(15.0);
+    k.ty.text_xsmall = rune::TextStyle::new(10.0, 400.0).lh(14.0);
+    k.ty.text_xsmall_medium = rune::TextStyle::new(10.0, 400.0).lh(14.0);
+    k
+}
+
 fn kit(theme: Theme) -> &'static Kit {
     match theme {
         Theme::Dark => {
@@ -414,28 +434,28 @@ fn kit(theme: Theme) -> &'static Kit {
             PIXEL.get_or_init(|| {
                 // OpenCode's light metrics (type scale, control sizes) with
                 // Ginno's paper-and-ink colours: same layout, flat chrome.
-                let mut k = tune_typography(rune_theme_opencode::kit(false).clone());
-                k.c.bg_base = srgb(245, 242, 249);
-                k.c.bg_deep = srgb(250, 249, 245);
-                k.c.layer_01 = srgb(255, 254, 250);
-                k.c.layer_02 = srgb(232, 226, 243);
-                k.c.layer_03 = srgb(232, 226, 243);
-                k.c.layer_04 = srgb(198, 190, 210);
-                k.c.bg_button_neutral = srgb(255, 254, 250);
+                let mut k = tune_pixel_typography(rune_theme_opencode::kit(false).clone());
+                k.c.bg_base = srgb(251, 250, 247);
+                k.c.bg_deep = srgb(240, 237, 246);
+                k.c.layer_01 = srgb(243, 240, 250);
+                k.c.layer_02 = srgb(229, 226, 237);
+                k.c.layer_03 = srgb(229, 226, 237);
+                k.c.layer_04 = srgb(120, 115, 139);
+                k.c.bg_button_neutral = srgb(251, 250, 247);
                 k.c.text_base = srgb(37, 34, 56);
-                k.c.text_muted = srgb(86, 78, 100);
-                k.c.text_faint = srgb(101, 93, 114);
+                k.c.text_muted = srgb(98, 93, 114);
+                k.c.text_faint = srgb(139, 134, 151);
                 k.c.text_accent = srgb(84, 66, 155);
                 k.c.icon_base = srgb(37, 34, 56);
                 k.c.icon_muted = srgb(86, 78, 100);
                 k.c.icon_faint = srgb(101, 93, 114);
                 k.c.icon_accent = srgb(84, 66, 155);
-                k.c.border_base = srgb(198, 190, 210);
-                k.c.border_muted = srgb(214, 208, 224);
-                k.c.border_strong = srgb(137, 127, 153);
+                k.c.border_base = srgb(120, 115, 139);
+                k.c.border_muted = srgb(199, 193, 212);
+                k.c.border_strong = srgb(72, 64, 92);
                 k.c.bg_accent = srgb(84, 66, 155);
                 k.radius = Radius {
-                    xs: 1.0,
+                    xs: 0.0,
                     sm: 2.0,
                     md: 2.0,
                     lg: 2.0,
@@ -531,7 +551,7 @@ fn tab_icon(tab: Tab) -> &'static rune::Icon {
 /// `t-running`/`t-sessions`/`t-usage` (TabStrip ids), `card-running`,
 /// `running-<id>`, `stop-<id>`, `card-sessions`, `session-<id>`, `card-usage`,
 /// `stat-input`, `stat-output`, `stat-calls`, `stat-cache`, `bar-<date>`,
-/// `model-<n>`, `btn-tasks`, `btn-main-window`, `btn-quit`.
+/// `model-<n>`, `btn-tasks`, `btn-main-window`.
 pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     let k = kit(p.theme);
     let c = &k.c;
@@ -603,7 +623,7 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
         .h_full()
         .padding(12.0)
         .gap(8.0)
-        .radius(11.0)
+        .radius(k.radius.lg)
         .fill(c.bg_base)
         .border(1.0, c.border_base)
         .on_escape(|s: &mut Panel, tx: &mut Tx| s.dismiss(tx))
@@ -637,15 +657,7 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                         .build(k)
                         .key("btn-main-window"),
                 )
-                .child(spacer().key("spacer-actions"))
-                .child(
-                    Button::new(Tr("Quit", "退出").t(lang))
-                        .variant(ButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
-                        .on_press(|s: &mut Panel| s.apply(Action::Quit))
-                        .build(k)
-                        .key("btn-quit"),
-                ),
+                .child(spacer().key("spacer-actions")),
         )
 }
 
@@ -656,11 +668,10 @@ fn body(key: &str, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(2.0)
+        .gap(1.0)
         .padding(space::S1)
         .radius(k.radius.md)
         .fill(k.c.bg_deep)
-        .scroll(ScrollSpec::default())
 }
 
 fn empty_state(text_: &str, k: &Kit) -> El {
@@ -746,7 +757,12 @@ fn running_card(p: &Panel, k: &Kit) -> El {
     for x in p.data.running.iter().take(MAX_ROWS) {
         let title = title_or(&x.title, &x.id);
         let id = x.id.clone();
-        let open_id = id.clone();
+        let open_id = x.open_id.clone().unwrap_or_else(|| id.clone());
+        let open_action = if x.open_id.is_some() {
+            Action::OpenScheduleRun(open_id.clone())
+        } else {
+            Action::OpenSession(open_id.clone())
+        };
         let stop_id = id.clone();
         let stop_key = keyed("stop", &id);
         let stop = IconButton::new(&ic::STOP)
@@ -765,9 +781,7 @@ fn running_card(p: &Panel, k: &Kit) -> El {
                 .leading(state_dot(x.state, k))
                 .trailing(stop)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Panel, _: &mut Tx| {
-                    s.apply(Action::OpenSession(open_id.clone()))
-                })
+                .on_press(move |s: &mut Panel, _: &mut Tx| s.apply(open_action.clone()))
                 .build(k),
         );
     }
@@ -782,7 +796,12 @@ fn sessions_card(p: &Panel, k: &Kit) -> El {
     }
     for x in p.data.sessions.iter().take(MAX_ROWS) {
         let id = x.id.clone();
-        let open_id = id.clone();
+        let open_id = x.schedule_run_id.clone().unwrap_or_else(|| id.clone());
+        let open_action = if x.schedule_run_id.is_some() {
+            Action::OpenScheduleRun(open_id.clone())
+        } else {
+            Action::OpenSession(open_id.clone())
+        };
         let title = title_or(&x.title, Tr("(untitled)", "（未命名）").t(lang));
         let caption = if !x.model.is_empty() && !x.agent.is_empty() {
             format!("{} · {}", x.model, x.agent)
@@ -802,9 +821,7 @@ fn sessions_card(p: &Panel, k: &Kit) -> El {
                         .a11y_hidden(),
                 )
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Panel, _: &mut Tx| {
-                    s.apply(Action::OpenSession(open_id.clone()))
-                })
+                .on_press(move |s: &mut Panel, _: &mut Tx| s.apply(open_action.clone()))
                 .build(k),
         );
     }
@@ -820,8 +837,8 @@ fn stat(k: &Kit, key: &'static str, label: &str, value: String, exact: String) -
         .key(format!("stat-box-{key}"))
         .grow(1.0)
         .min_w(0.0)
-        .gap(2.0)
-        .padding(space::S2)
+        .gap(1.0)
+        .padding(space::S1)
         .radius(k.radius.sm)
         .fill(k.c.layer_01)
         .help(format!("{label} {exact}"))
@@ -835,7 +852,7 @@ fn stat(k: &Kit, key: &'static str, label: &str, value: String, exact: String) -
         .child(
             text(value)
                 .key(key)
-                .font(rune::TextStyle::new(14.0, 400.0).lh(18.0))
+                .font(rune::TextStyle::new(12.0, 400.0).lh(15.0))
                 .color(k.c.text_base)
                 .truncate(),
         )
@@ -851,7 +868,7 @@ fn chart_title(key: &'static str, label: &str, k: &Kit) -> El {
 
 /// 7-day trend: one line through the daily totals, hover reads the day out.
 /// `LineChart` draws grid, ticks, points and the readout itself; the chart
-/// fills the card width and the body scrolls when the usage tab overflows.
+/// fills the card width while staying inside the fixed panel surface.
 fn week_chart(p: &Panel, k: &Kit, lang: Lang) -> El {
     let daily = &p.data.tokens.daily;
     if daily.is_empty() {
@@ -866,7 +883,7 @@ fn week_chart(p: &Panel, k: &Kit, lang: Lang) -> El {
         .label(Tr("Last 7 days token usage", "最近 7 天 token 用量").t(lang))
         .labels(labels)
         .series_colored(Tr("tokens", "tokens").t(lang), values, k.c.bg_accent)
-        .height(64.0)
+        .height(48.0)
         .max_x_labels(7)
         .line_width(2.0)
         .format(|v| fmt_tokens(v.max(0.0) as u64))
@@ -889,7 +906,7 @@ fn models_chart(p: &Panel, k: &Kit, lang: Lang) -> Option<El> {
     let mut body = col()
         .key("models-chart")
         .w_full()
-        .gap(6.0)
+        .gap(2.0)
         .label(Tr("Top models", "模型分布").t(lang));
     for (i, model) in models.iter().enumerate() {
         let total = model.total();
@@ -910,14 +927,14 @@ fn models_chart(p: &Panel, k: &Kit, lang: Lang) -> Option<El> {
                 .label(format!("{name}: {}", fmt_tokens(total)))
                 .help(format!("{name} · {total} tokens"))
                 .w_full()
-                .h(22.0)
+                .h(18.0)
                 .center_y()
                 .gap(7.0)
                 .on_hover(move |s: &mut Panel| s.model_hover = Some(i))
                 .child(
                     text(name)
                         .key(format!("model-name-{i}"))
-                        .w(96.0)
+                        .w(92.0)
                         .font(k.ty.text_xsmall)
                         .color(k.c.text_muted)
                         .truncate(),
@@ -933,7 +950,7 @@ fn models_chart(p: &Panel, k: &Kit, lang: Lang) -> Option<El> {
                 .child(
                     text(fmt_tokens(total))
                         .key(format!("model-tokens-{i}"))
-                        .w(40.0)
+                        .w(38.0)
                         .font(k.ty.mono)
                         .color(k.c.text_faint)
                         .align(rune::Align::End),
@@ -955,8 +972,7 @@ fn usage_card(p: &Panel, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(8.0)
-        .scroll(ScrollSpec::default());
+        .gap(4.0);
     // Four KPIs share one row: the usage tab must fit trend + models inside
     // the 380pt panel without scrolling the charts out of view.
     body = body

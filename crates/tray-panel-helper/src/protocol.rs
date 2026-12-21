@@ -148,6 +148,7 @@ pub struct SessionRow {
     pub agent: String,
     /// Epoch seconds of the last update, for a relative "2h" caption.
     pub updated: f64,
+    pub schedule_run_id: Option<String>,
 }
 
 /// What a running row is.
@@ -196,6 +197,7 @@ pub struct RunningRow {
     pub title: String,
     pub kind: RowKind,
     pub state: RowState,
+    pub open_id: Option<String>,
 }
 
 /// Provider/model share of the usage window (`路由`: where the tokens went).
@@ -310,6 +312,9 @@ fn parse_session(v: &Value) -> Option<SessionRow> {
         model: str_field(o, "model"),
         agent: str_field(o, "agent"),
         updated: field(o, "updated").and_then(Value::as_f64).unwrap_or(0.0),
+        schedule_run_id: field(o, "schedule_run_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -326,6 +331,9 @@ fn parse_running(v: &Value) -> Option<RunningRow> {
             .and_then(Value::as_str)
             .and_then(RowState::parse)
             .unwrap_or_default(),
+        open_id: field(o, "open_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -399,6 +407,7 @@ pub enum Action {
     /// forgets it was visible so the next tray click opens instead of closing.
     Dismiss,
     OpenSession(String),
+    OpenScheduleRun(String),
     StopSession(String),
 }
 
@@ -414,6 +423,7 @@ impl Action {
             Self::Quit => "quit".to_owned(),
             Self::Dismiss => "dismiss".to_owned(),
             Self::OpenSession(id) => format!("open-session {id}"),
+            Self::OpenScheduleRun(id) => format!("open-schedule-run {id}"),
             Self::StopSession(id) => format!("stop-session {id}"),
         };
         format!("{ACTION_PREFIX}{body}\n")

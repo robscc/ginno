@@ -54,7 +54,7 @@ const HELPER_NAME: &str = "ginno-tray-panel-helper";
 const HELPER_ENV: &str = "GINNO_TRAY_PANEL_HELPER";
 /// Rows / models the panel shows at most; the shell trims so the socket line
 /// stays small even with hundreds of sessions.
-const MAX_SESSIONS: usize = 8;
+const MAX_SESSIONS: usize = 4;
 const MAX_MODELS: usize = 3;
 const USAGE_DAYS: u32 = 7;
 /// The project whose recent sessions the panel lists. The shell does not know
@@ -335,6 +335,11 @@ fn build_data(
         Fetch::Ok(list) => list.clone(),
         Fetch::Unavailable => Vec::new(),
     };
+    let scheduled_run_id = |id: &str, list: &Vec<data::SessionMeta>| -> Option<String> {
+        list.iter()
+            .find(|s| s.id == id && s.kind == "scheduled")
+            .and_then(|s| s.schedule_run_id.clone())
+    };
     match running {
         Fetch::Ok(work) => {
             next.status = RunStatus::from_work(&work);
@@ -346,6 +351,9 @@ fn build_data(
                         title,
                         kind,
                         state,
+                        open_id: (kind == RowKind::Session)
+                            .then(|| scheduled_run_id(id, &session_titles))
+                            .flatten(),
                     });
                 }
             };
@@ -395,6 +403,9 @@ fn build_data(
                 model: s.model.clone(),
                 agent: s.agent_id.clone().unwrap_or_default(),
                 updated: s.updated,
+                schedule_run_id: (s.kind == "scheduled")
+                    .then(|| s.schedule_run_id.clone())
+                    .flatten(),
             })
             .collect();
     }
@@ -489,6 +500,10 @@ fn perform_action(app: &tauri::AppHandle, action: Action) {
         Action::OpenSession(id) => {
             close_quietly(app);
             crate::notify::focus_and_open(app, "session", &id);
+        }
+        Action::OpenScheduleRun(run_id) => {
+            close_quietly(app);
+            crate::notify::focus_and_open(app, "schedule-run", &run_id);
         }
         Action::MainWindow => {
             close_quietly(app);
