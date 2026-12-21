@@ -176,6 +176,7 @@
       "confirmed": "已确认",
       "cancelled": "已取消",
       "task": "任务：{task}",
+      "agentType": "子代理类型 {index}",
       "subtask": "子任务 {index}",
       "goalPlaceholder": "子任务目标（自包含的完整描述）",
       "constraintsPlaceholder": "约束（硬性边界，可选）",

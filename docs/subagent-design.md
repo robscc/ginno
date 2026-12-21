@@ -76,17 +76,17 @@ interface SessionMeta {
 **入口 A：`/subagent`（用户主动）**
 
 ```
-/subagent 调研三个 OAuth 库的 token 刷新处理，给出选型建议
+/subagent researcher 调研三个 OAuth 库的 token 刷新处理，给出选型建议
 ```
 
 - 走现有 `commands/resolver.py` 管线注册为内置命令。
 - 两种形态：
-  - **直接型**：`/subagent <goal>` → 立即创建 1 个 subagent（约束/验收留空，可在子 session 里用 steering 补）。
+  - **直接型**：`/subagent <agent_type> <goal>` → 立即创建 1 个 subagent（约束/验收留空，可在子 session 里用 steering 补）。
   - **拆分型**：`/subagent 拆分 <复杂任务描述>`（或 goal 中含「拆分/并行/多个」意图时）→ 先调 LLM 做任务分解（见 §5.2）→ 展示拆分方案卡片（每个子任务一行：goal / 约束 / 建议并发）→ 用户确认或编辑 → 批量 spawn。
 
 **入口 B：主 agent 自主 spawn（工具）**
 
-新增工具 `spawn_subagent(goal, constraints?, acceptance?)`（`tools/builtin.py` 注册，随 `build_all_tools` 拼装）：
+新增工具 `spawn_subagent(goal, agent_type, constraints?, acceptance?)`（`tools/builtin.py` 注册，随 `build_all_tools` 拼装）：
 
 - 工具描述里写清使用判据（何时该拆、何时不该），模仿 Claude Code 的 description 驱动路由；
 - 单 turn 内多次调用 = 并行多个 subagent（同一消息多个 tool_use 的既有并发语义——langgraph
@@ -272,7 +272,7 @@ subagent 首个 turn 结束后，用当前模型对 goal + 首轮产物生成动
 **Ginno 适配**（`spawn_subagent` 工具描述的骨架）：
 
 ```
-spawn_subagent(goal, constraints?, acceptance?)：创建一个拥有独立上下文和独立对话的子代理。
+spawn_subagent(goal, agent_type, constraints?, acceptance?)：创建一个拥有独立上下文和独立对话的子代理。
 
 使用判据：
 - 任务可独立描述清楚、产出可单独验收时才委派；需要当前对话细节的任务不要委派（子代理看不到本对话）

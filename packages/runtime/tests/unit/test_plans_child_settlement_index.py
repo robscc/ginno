@@ -30,7 +30,7 @@ def _reset():
 def _seed(session_id: str, slug: str = "default", goals: tuple[str, ...] = ("a", "b")) -> dict:
     paths.session_index_path(slug).parent.mkdir(parents=True, exist_ok=True)
     plan = plan_store.create_plan(
-        session_id, slug=slug, title="t", items=[{"goal": g} for g in goals]
+        session_id, slug=slug, title="t", items=[{"agent_type": "implementer", "goal": g} for g in goals]
     )
     plan_store._CACHE.clear()  # 索引只看磁盘，不受 plan 内存缓存影响
     return plan

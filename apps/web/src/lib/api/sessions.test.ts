@@ -796,7 +796,7 @@ describe("subagentPlanConfirmFrame", () => {
   });
 
   it("非空 subtasks：携带用户编辑版", () => {
-    const subtasks = [{ goal: "子任务1", constraints: "只读", acceptance: "有测试", reason: "拆分" }];
+    const subtasks = [{ agent_type: "implementer", goal: "子任务1", constraints: "只读", acceptance: "有测试", reason: "拆分" }];
     expect(subagentPlanConfirmFrame("p1", subtasks)).toEqual({
       type: "subagent.plan.confirm", plan_id: "p1", subtasks,
     });

@@ -193,7 +193,7 @@ async def create_subagent(
     constraints: str = "",
     acceptance: str = "",
     origin: str = "agent",
-    agent_type: str = "",
+    agent_type: str | None = None,
     fork: bool = False,
     thinking_effort: str = "",
     peer: str = "",
@@ -221,6 +221,7 @@ async def create_subagent(
     goal = (goal or "").strip()
     if not goal:
         return {"ok": False, "error": _NS.t("goal must not be empty", "goal 不能为空")}
+
     peer = (peer or "").strip()
     if peer:
         if fork:
@@ -240,6 +241,42 @@ async def create_subagent(
                 f"remote peer {peer!r} is disabled or has no endpoint",
                 f"远端 peer {peer!r} 已禁用或未配置 endpoint",
             )}
+
+    # Every Ginno child must name a registered type. An empty type silently
+    # falls back to the parent model and loses both the persona and the
+    # per-agent model override, so it is a contract error.
+    from ..subagent_types import describe_types, ensure_seeded, get_subagent_type
+
+    ensure_seeded()
+    type_name = (agent_type or "").strip()
+    if not type_name:
+        available = describe_types()
+        names = _NS.t(
+            ", ".join(x["name"] for x in available) or "(registry is empty)",
+            "、".join(x["name"] for x in available) or "（注册表为空）",
+        )
+        return {
+            "ok": False,
+            "error": _NS.t(
+                f"[error] agent_type is required for Ginno subagents. Available types: {names}",
+                f"[error] Ginno 子代理必须指定 agent_type。可用类型：{names}",
+            ),
+        }
+    st = get_subagent_type(type_name)
+    if st is None:
+        available = describe_types()
+        names = _NS.t(
+            ", ".join(x["name"] for x in available) or "(registry is empty)",
+            "、".join(x["name"] for x in available) or "（注册表为空）",
+        )
+        return {
+            "ok": False,
+            "error": _NS.t(
+                f"[error] Unknown subagent type: {type_name}. Available types: {names}",
+                f"[error] 未知 subagent 类型：{type_name}。可用类型：{names}",
+            ),
+        }
+
     from ..api.sessions import _ensure_session  # lazy: cycle
 
     parent = _NS._SESSIONS.get(parent_session_id) or _ensure_session(parent_session_id)
@@ -267,28 +304,6 @@ async def create_subagent(
             ),
         }
 
-    # Type registry (P3 contract 1). Unknown → [error] + the available list,
-    # so the model can correct itself in the next call.
-    st = None
-    if (agent_type or "").strip():
-        from ..subagent_types import describe_types, get_subagent_type
-
-        st = get_subagent_type(agent_type)
-        if st is None:
-            _types = describe_types()
-            avail = _NS.t(
-                ", ".join(x["name"] for x in _types) or "(registry is empty)",
-                "、".join(x["name"] for x in _types) or "（注册表为空）",
-            )
-            return {
-                "ok": False,
-                "error": _NS.t(
-                    f"[error] Unknown subagent type: {agent_type.strip()}. "
-                    f"Available types: {avail}",
-                    f"[error] 未知 subagent 类型：{agent_type.strip()}。"
-                    f"可用类型：{avail}",
-                ),
-            }
     # Fork lineage (P3 contract 2): a fork child cannot fork again. P1/P2
     # metas have no ``mode`` field and read as "standard".
     parent_mode = str(
@@ -312,7 +327,7 @@ async def create_subagent(
 
     verdict = await dispatch_agent_spawn(
         parent_session_id,
-        st.name if st is not None else (agent_type or "").strip(),
+        st.name,
         goal,
         origin=origin,
         depth=depth,
@@ -435,7 +450,7 @@ async def create_subagent(
                 # P3 contract 2: "standard" | "fork"; absent (P1/P2 legacy
                 # metas) reads as standard everywhere.
                 "mode": "fork" if fork else "standard",
-                "agent_type": st.name if st is not None else "",
+                "agent_type": st.name,
             },
         )
         resp = await create_session(req)
@@ -511,7 +526,7 @@ async def create_subagent(
             "origin": origin,
             "title": title,
             "mode": "fork" if fork else "standard",
-            "agent_type": st.name if st is not None else "",
+            "agent_type": st.name,
         },
     )
     _NS._log.info(

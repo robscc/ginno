@@ -238,7 +238,7 @@ async def test_create_subagent_denied_by_mod(monkeypatch):
     monkeypatch.setattr(mods_events, "dispatch_agent_spawn", _deny)
     from ginno_runtime.subagent_scheduler import create_subagent
 
-    res = await create_subagent("parent", "child goal")
+    res = await create_subagent("parent", "child goal", agent_type="implementer")
     assert res["ok"] is False
     assert "spawning is off" in res["error"]
     assert "guard" in res["error"]

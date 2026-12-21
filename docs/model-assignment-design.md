@@ -36,8 +36,8 @@
   问题。
 
 ### 子 agent
-- 内部子 agent：`spawn_subagent` 按类型派出真实子会话（`type="subagent"`，
-  depth ≤ 2）。模型继承 = 父会话当前模型，可被**类型 frontmatter `model`** 覆盖
+- 内部子 agent：`spawn_subagent` 必须显式携带已注册类型，按类型派出真实子会话（`type="subagent"`，
+  depth ≤ 2）。模型继承 = 父会话当前模型，可被**类型 frontmatter `model`** 或角色覆盖
   （`subagent_scheduler.py:591-597` → `resolve_type_model`
   `subagent_types.py:179-204`；`provider/model` 前缀仅当 provider 已知才生效）。
 - 类型注册表 `~/.ginno/agents/subagents/*.md`（explore/researcher/reviewer/

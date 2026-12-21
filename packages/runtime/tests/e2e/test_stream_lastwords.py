@@ -444,7 +444,9 @@ def test_spawn_task_survives_without_usable_wal(
 
     monkeypatch.setattr(subagents, "_run_managed_turn", never_started)
     goal = "A" * 600 + " end of full goal"
-    spawned = client.portal.call(subagents.create_subagent, root, goal, "read only", "check the id")
+    spawned = client.portal.call(
+        subagents.create_subagent, root, goal, "read only", "check the id", "agent", "implementer"
+    )
     assert spawned["ok"], spawned
     child = spawned["session_id"]
     server_shared._TURN_STOP.pop(child, None)
@@ -546,7 +548,7 @@ def test_task_recovery_refuses_revoked_dispatch(
     _enable_auto_recovery(isolated_home, monkeypatch)
     root = create_session([])
     sid = _subagent_session(create_session, root, "running", [])
-    plan = store.create_plan(root, slug="default", title="probe", items=[{"goal": "probe"}])
+    plan = store.create_plan(root, slug="default", title="probe", items=[{"agent_type": "implementer", "goal": "probe"}])
     pid = plan["plan_id"]
     store.mark_running("default", root, pid, "it_1", sid)
     tasks.register(sid, "default", root, "probe", (pid, "it_1"))
@@ -616,7 +618,7 @@ def test_cancelled_plan_cannot_start_queued_recovery(client, create_session, iso
     _enable_auto_recovery(isolated_home, monkeypatch)
     root = create_session([])
     sid = _subagent_session(create_session, root, "running", [])
-    pid = store.create_plan(root, slug="default", title="probe", items=[{"goal": "probe"}])["plan_id"]
+    pid = store.create_plan(root, slug="default", title="probe", items=[{"agent_type": "implementer", "goal": "probe"}])["plan_id"]
     store.mark_running("default", root, pid, "it_1", sid)
     tasks.register(sid, "default", root, "probe", (pid, "it_1"))
     client.portal.call(subagents.reconcile_orphan_subagents)

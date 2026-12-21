@@ -82,6 +82,20 @@ export function SubagentPlanCard({
                 #{i + 1}
               </span>
               {t("subagentPlan.subtask", { index: i + 1 })}
+              <select
+                value={s.agent_type}
+                disabled={done}
+                onChange={(e) => update(i, { agent_type: e.target.value })}
+                aria-label={t("subagentPlan.agentType", { index: i + 1 })}
+                className="ml-auto rounded border border-violet/30 bg-base/40 px-1 py-0.5 text-[10px] text-violet outline-none focus:border-violet disabled:opacity-70"
+              >
+                {(block.agentTypes ?? []).map((type) => (
+                  <option key={type.name} value={type.name}>{type.name}</option>
+                ))}
+                {!block.agentTypes?.some((type) => type.name === s.agent_type) && (
+                  <option value={s.agent_type}>{s.agent_type}</option>
+                )}
+              </select>
             </div>
             <textarea
               value={s.goal}

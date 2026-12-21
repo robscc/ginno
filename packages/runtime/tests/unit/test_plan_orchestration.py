@@ -18,8 +18,8 @@ def _mk(session_id="s1", slug="default", **kw):
     items = kw.pop(
         "items",
         [
-            {"goal": "a"},
-            {"goal": "b", "depends_on": ["it_1"]},
+            {"agent_type": "implementer", "goal": "a"},
+            {"agent_type": "implementer", "goal": "b", "depends_on": ["it_1"]},
         ],
     )
     return store.create_plan(session_id, slug=slug, title="t", items=items, **kw)
@@ -50,11 +50,11 @@ def test_plan_needs_confirm_gate(isolated_home):
 
 def test_plan_dag_validation(isolated_home):
     with pytest.raises(ValueError, match="cycle"):
-        _mk(items=[{"goal": "a", "depends_on": ["it_2"]}, {"goal": "b", "depends_on": ["it_1"]}])
+        _mk(items=[{"agent_type": "implementer", "goal": "a", "depends_on": ["it_2"]}, {"agent_type": "implementer", "goal": "b", "depends_on": ["it_1"]}])
     with pytest.raises(ValueError, match="unknown depends_on"):
-        _mk(items=[{"goal": "a", "depends_on": ["nope"]}])
+        _mk(items=[{"agent_type": "implementer", "goal": "a", "depends_on": ["nope"]}])
     with pytest.raises(ValueError, match="duplicate"):
-        _mk(items=[{"goal": "a", "item_id": "x"}, {"goal": "b", "item_id": "x"}])
+        _mk(items=[{"agent_type": "implementer", "goal": "a", "item_id": "x"}, {"agent_type": "implementer", "goal": "b", "item_id": "x"}])
 
 
 def test_plan_mark_settle_completes(isolated_home):
@@ -82,7 +82,7 @@ def test_plan_amend_preserves_lifecycle(isolated_home):
 
     updated, err = store.amend_plan(
         "default", "s1", pid,
-        add=[{"goal": "c"}],
+        add=[{"agent_type": "implementer", "goal": "c"}],
         reset=["it_1"],
         update={"it_2": {"goal": "b2"}},
     )
@@ -113,7 +113,7 @@ def test_plan_amend_rejects(isolated_home):
     ok, _ = store.amend_plan("default", "s1", pid)
     # 终态清单拒绝
     store.cancel_plan("default", "s1", pid)
-    _, err = store.amend_plan("default", "s1", pid, add=[{"goal": "z"}])
+    _, err = store.amend_plan("default", "s1", pid, add=[{"agent_type": "implementer", "goal": "z"}])
     assert "cancelled" in err
 
 
@@ -127,9 +127,9 @@ def test_plan_cancel_stops_pending(isolated_home):
 def test_ready_and_blocked(isolated_home):
     plan = _mk(
         items=[
-            {"goal": "a"},
-            {"goal": "b", "depends_on": ["it_1"]},
-            {"goal": "c"},
+            {"agent_type": "implementer", "goal": "a"},
+            {"agent_type": "implementer", "goal": "b", "depends_on": ["it_1"]},
+            {"agent_type": "implementer", "goal": "c"},
         ]
     )
     pid = plan["plan_id"]
@@ -186,7 +186,7 @@ async def test_launch_item_limit_backoff(isolated_home, monkeypatch):
     """并发帽满：条目保持 pending（返回 None），不标失败。"""
     from ginno_runtime import subagent_scheduler
 
-    plan = _mk(items=[{"goal": "a"}, {"goal": "b"}])
+    plan = _mk(items=[{"agent_type": "implementer", "goal": "a"}, {"agent_type": "implementer", "goal": "b"}])
     pid = plan["plan_id"]
 
     async def fake_spawn(parent, goal, *a, **kw):
@@ -202,7 +202,7 @@ async def test_launch_item_limit_backoff(isolated_home, monkeypatch):
 async def test_launch_item_failure_marks_failed(isolated_home, monkeypatch):
     from ginno_runtime import subagent_scheduler
 
-    plan = _mk(items=[{"goal": "a"}])
+    plan = _mk(items=[{"agent_type": "implementer", "goal": "a"}])
     pid = plan["plan_id"]
 
     async def fake_spawn(parent, goal, *a, **kw):
@@ -232,7 +232,7 @@ async def test_plan_tools_are_async_and_start_watcher(isolated_home, monkeypatch
     tools = {t.name: t for t in build_plan_tools("s_watch", "default")}
     assert {"create_subagent_plan", "amend_plan", "cancel_plan"} <= set(tools)
     out = await tools["create_subagent_plan"].ainvoke(
-        {"title": "t", "items": [{"goal": "a"}]}
+        {"title": "t", "items": [{"agent_type": "implementer", "goal": "a"}]}
     )
     assert out.startswith("[plan created]")
     # watcher 必须已在本会话上注册（同步版在这里就是 0 个）
@@ -290,7 +290,7 @@ async def test_watcher_end_to_end_spawn_settle_complete(isolated_home, monkeypat
         "default", {"id": "s_e2e", "project_slug": "default", "type": "chat"}
     )
 
-    async def fake_spawn(parent, goal, constraints, acceptance, origin, agent_type="", plan_item=None):
+    async def fake_spawn(parent, goal, constraints, acceptance, origin, agent_type, plan_item=None):
         assert plan_item == (plan["plan_id"], "it_1" if goal == "aaaa" else "it_2")
         sid = f"child_{origin}_{goal[:4]}"
         sm._session_meta_upsert(
@@ -310,7 +310,7 @@ async def test_watcher_end_to_end_spawn_settle_complete(isolated_home, monkeypat
     monkeypatch.setattr(watcher, "_do_flush", lambda sid, buf: flushed.append((sid, dict(buf))))
 
     plan = store.create_plan(
-        "s_e2e", slug="default", title="t", items=[{"goal": "aaaa"}, {"goal": "bbbb"}]
+        "s_e2e", slug="default", title="t", items=[{"agent_type": "implementer", "goal": "aaaa"}, {"agent_type": "implementer", "goal": "bbbb"}]
     )
     watcher.notify_change("s_e2e")
     assert "s_e2e" in watcher._WATCHERS
@@ -365,8 +365,8 @@ async def test_split_confirm_creates_persistent_plan(isolated_home, monkeypatch)
         "session_id": "s_split",
         "task": "拆分任务",
         "subtasks": [
-            {"goal": "g1", "constraints": "c1", "acceptance": "a1", "reason": "r"},
-            {"goal": "g2"},
+            {"agent_type": "implementer", "goal": "g1", "constraints": "c1", "acceptance": "a1", "reason": "r"},
+            {"agent_type": "implementer", "goal": "g2"},
         ],
         "created": 0,
     }
@@ -392,7 +392,7 @@ async def test_agent_plan_confirm_setting_gates(isolated_home, tmp_path):
     )
     # isolated_home 的 GINNO_HOME 即 tmp_path
     tools = {t.name: t for t in build_plan_tools("s_gate", "default")}
-    out = await tools["create_subagent_plan"].ainvoke({"title": "t", "items": [{"goal": "a"}]})
+    out = await tools["create_subagent_plan"].ainvoke({"title": "t", "items": [{"agent_type": "implementer", "goal": "a"}]})
     p = store.list_plans("default", "s_gate")[0]
     assert p["status"] == store.PLAN_PENDING_CONFIRM
     assert "awaiting user confirmation" in out

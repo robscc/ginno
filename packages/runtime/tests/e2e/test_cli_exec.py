@@ -31,7 +31,7 @@ _SCRIPTS = [
             {
                 "name": "spawn_subagent",
                 "args": {
-                    "goal": "Count to three and report the number.",
+                    "goal": "Count to three and report the number.", "agent_type": "implementer",
                     "constraints": "Stay silent otherwise.",
                     "acceptance": "Number 3 is reported.",
                 },

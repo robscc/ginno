@@ -306,7 +306,7 @@ def test_packaged_ui_tasks_overview_cancel_plan(tmp_path):
 
         plan = plan_store.create_plan(
             sid, slug=SLUG, title="e2e overview plan",
-            items=[{"goal": "step one"}],
+            items=[{"agent_type": "implementer", "goal": "step one"}],
         )
         pid = plan["plan_id"]
         assert plan["status"] == "active", plan

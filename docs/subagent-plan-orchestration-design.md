@@ -50,7 +50,7 @@
   "items": [{
     "item_id": "it_1",
     "goal": "...", "constraints": "...", "acceptance": "...",
-    "agent_type": "implementer",        // 可空 = 默认
+    "agent_type": "implementer",        // Ginno backend 必填，决定 persona/工具/模型
     "depends_on": ["it_0"],             // DAG；环在 amend/create 时校验拒绝
     "status": "pending | blocked | running | done | failed | stopped",
     "child_session_id": null,           // spawn 后回填

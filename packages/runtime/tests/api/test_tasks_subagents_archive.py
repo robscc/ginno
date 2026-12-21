@@ -231,7 +231,7 @@ def test_completed_at_prefers_meta_then_plan_item(client):
     _sub("c-meta", completed_at=111.0)
     _sub("c-plan")
     plan = plan_store.create_plan(
-        "p-1", slug="default", title="t", items=[{"goal": "a"}]
+        "p-1", slug="default", title="t", items=[{"agent_type": "implementer", "goal": "a"}]
     )
     plan_store.mark_running("default", "p-1", plan["plan_id"], "it_1", "c-plan")
     plan_store.mark_settled("default", "p-1", plan["plan_id"], "it_1", "done")
