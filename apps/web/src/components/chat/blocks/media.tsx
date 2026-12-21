@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Ellipsis, FolderOpen, X } from "lucide-react";
 import type { ChatImageSource } from "@/lib/desktopImageSave";
 import { useDesktopImageActions } from "./useDesktopImageActions";
@@ -37,8 +38,11 @@ export function Lightbox({
   const closeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
-    closeButton.current?.focus();
-    return () => { if (trigger?.isConnected) trigger.focus(); };
+    closeButton.current?.focus({ preventScroll: true });
+    // Refocus the thumbnail without scrolling: the chat scroller may have moved
+    // while the lightbox was open, and a plain focus() yanks it to the image,
+    // leaving a blank band under the input (2026-12-21).
+    return () => { if (trigger?.isConnected) trigger.focus({ preventScroll: true }); };
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -51,7 +55,11 @@ export function Lightbox({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [index, images.length, onClose, onNav]);
-  return (
+  // Portal to <body>: inside the chat scroller an ancestor with transform or
+  // overflow clipping becomes the containing block of `fixed inset-0`, so the
+  // overlay only covers the message list and the composer is pushed off (the
+  // blank band reported 2026-12-21).
+  return createPortal(
     <div
       className="lightbox-in fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6"
       onClick={onClose}
@@ -115,7 +123,8 @@ export function Lightbox({
         className="lightbox-img max-h-[85vh] max-w-[90vw] rounded-lg object-contain shadow-2xl focus-visible:outline-white"
       />
       {actions.overlays}
-    </div>
+    </div>,
+    document.body,
   );
 }
 
