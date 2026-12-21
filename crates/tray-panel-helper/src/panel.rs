@@ -19,8 +19,8 @@ use rune::tok::space;
 use rune::{col, el, row, spacer, text, Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip};
 use rune_kit::{
-    Badge, BadgeVariant, BarChart, Button, ButtonVariant, ControlSize, IconButton,
-    IconButtonVariant, Kit, LineChart, ListRow, Radius,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
+    LineChart, ListRow, Radius,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -152,6 +152,35 @@ impl Panel {
                 p.set_running_sample();
                 p.theme = Theme::Light;
             }
+            "usage-light" => {
+                p.set_running_sample();
+                p.theme = Theme::Light;
+                p.tab = Tab::Usage;
+                // Realistic day totals so the y axis reads like production.
+                p.data.tokens.daily = vec![
+                    day("2026-12-15", 300_000_000, 120_000_000),
+                    day("2026-12-16", 80_000_000, 60_000_000),
+                    day("2026-12-17", 140_000_000, 90_000_000),
+                    day("2026-12-18", 190_000_000, 80_000_000),
+                    day("2026-12-19", 160_000_000, 70_000_000),
+                    day("2026-12-20", 40_000_000, 30_000_000),
+                    day("2026-12-21", 300_000_000, 145_000_000),
+                ];
+                p.data.tokens.input = 445_000_000;
+                p.data.tokens.output = 770_100;
+                p.data.tokens.calls = 1502;
+                p.data.tokens.cache_hit_ratio = Some(0.96);
+                p.data.models = vec![
+                    sample_model(
+                        "codex",
+                        "codex/gpt-6.3-astra",
+                        900_000_000,
+                        234_900_000,
+                        1200,
+                    ),
+                    sample_model("ccr", "ccr/deepseek-test", 300_000_000, 93_600_000, 300),
+                ];
+            }
             "pixel" => {
                 p.set_running_sample();
                 p.theme = Theme::PixelDesktop;
@@ -254,6 +283,15 @@ fn sample_model(
     }
 }
 
+fn day(date: &str, input: u64, output: u64) -> DayTokens {
+    DayTokens {
+        date: date.into(),
+        input,
+        output,
+        calls: 0,
+    }
+}
+
 fn sample_week() -> Vec<DayTokens> {
     let totals = [3.1e6, 7.4e6, 2.2e6, 9.8e6, 5.5e6, 0.0, 16.3e6];
     [
@@ -292,9 +330,28 @@ fn srgb(r: u8, g: u8, b: u8) -> Color {
 /// reads cramped in Chinese on a 1x display (row titles / captions / button
 /// labels), so lift it one point and drop the 0.05 tracking (it only helps
 /// all-caps Latin, not mixed CJK). Everything else keeps OpenCode's metrics.
+/// The panel reads as chrome, not as a document: keep every role at regular
+/// weight (2026-12-21 feedback — titles, tab labels, row titles and buttons
+/// were all rendering medium/semibold and the surface felt heavy).
 fn tune_typography(mut k: Kit) -> Kit {
-    k.ty.small = rune::TextStyle::new(12.0, 440.0).lh(16.0);
-    k.ty.small_medium = rune::TextStyle::new(12.0, 530.0).lh(16.0);
+    for role in [
+        &mut k.ty.ui,
+        &mut k.ty.ui_medium,
+        &mut k.ty.ui_compact,
+        &mut k.ty.small,
+        &mut k.ty.small_medium,
+        &mut k.ty.body,
+        &mut k.ty.body_medium,
+        &mut k.ty.text_small,
+        &mut k.ty.text_small_medium,
+        &mut k.ty.text_xsmall,
+        &mut k.ty.text_xsmall_medium,
+        &mut k.ty.mono,
+    ] {
+        role.weight = 400.0;
+    }
+    k.ty.small = k.ty.small.lh(16.0);
+    k.ty.small_medium = k.ty.small_medium.lh(16.0);
     k
 }
 
@@ -306,7 +363,51 @@ fn kit(theme: Theme) -> &'static Kit {
         }
         Theme::Light => {
             static LIGHT: OnceLock<Kit> = OnceLock::new();
-            LIGHT.get_or_init(|| tune_typography(rune_theme_opencode::kit(false).clone()))
+            LIGHT.get_or_init(|| {
+                // design-mocks/tray-panel-optimized.html palette: paper-white
+                // panel, grey KPI tiles without borders, one warm amber accent
+                // for charts and the active tab, neutral grey chrome.
+                let mut k = tune_typography(rune_theme_opencode::kit(false).clone());
+                k.c.bg_base = srgb(255, 255, 255);
+                k.c.bg_deep = srgb(247, 247, 246);
+                k.c.layer_01 = srgb(247, 247, 246);
+                k.c.layer_02 = srgb(238, 238, 236);
+                k.c.layer_03 = srgb(232, 232, 230);
+                k.c.layer_04 = srgb(200, 200, 195);
+                k.c.bg_button_neutral = srgb(255, 255, 255);
+                k.c.text_base = srgb(32, 32, 31);
+                k.c.text_muted = srgb(121, 121, 117);
+                k.c.text_faint = srgb(150, 150, 145);
+                k.c.text_accent = srgb(154, 107, 18);
+                k.c.icon_base = srgb(32, 32, 31);
+                k.c.icon_muted = srgb(121, 121, 117);
+                k.c.icon_faint = srgb(150, 150, 145);
+                k.c.icon_accent = srgb(154, 107, 18);
+                k.c.border_muted = srgb(237, 237, 235);
+                k.c.border_base = srgb(229, 229, 225);
+                k.c.border_strong = srgb(200, 200, 195);
+                k.c.border_weak = srgb(237, 237, 235);
+                k.c.bg_accent = srgb(184, 135, 44);
+
+                k.c.hover = srgb(238, 238, 236);
+                k.c.pressed = srgb(232, 232, 230);
+                k.c.surface_base = srgb(255, 255, 255);
+                k.c.surface_weak = srgb(247, 247, 246);
+                k.c.surface_hover = srgb(238, 238, 236);
+                k.c.surface_raised = srgb(255, 255, 255);
+                k.c.text_strong = srgb(32, 32, 31);
+                k.c.text_weak = srgb(121, 121, 117);
+                k.c.success.fg = srgb(63, 138, 87);
+                k.c.success.icon = srgb(63, 138, 87);
+                k.radius = Radius {
+                    xs: 4.0,
+                    sm: 6.0,
+                    md: 8.0,
+                    lg: 10.0,
+                    xl: 11.0,
+                };
+                k
+            })
         }
         Theme::PixelDesktop => {
             static PIXEL: OnceLock<Kit> = OnceLock::new();
@@ -346,9 +447,13 @@ fn kit(theme: Theme) -> &'static Kit {
     }
 }
 
-/// Format a token count compactly: `1.2k`, `3.4M`, plain below 1000.
+/// Format a token count compactly: `1.2k`, `3.4M`, `1.1B` above 1024M,
+/// and plain below 1000. Keep this shared by KPI, charts and model rows.
 pub fn fmt_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
+    const BILLION_THRESHOLD: u64 = 1_024 * 1_000_000;
+    if n > BILLION_THRESHOLD {
+        format!("{:.1}B", n as f64 / 1_000_000_000.0)
+    } else if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
     } else if n >= 1_000 {
         format!("{:.1}k", n as f64 / 1_000.0)
@@ -395,11 +500,27 @@ fn status_label(status: RunStatus, lang: Lang) -> &'static str {
 
 /// Leading icon for each tab. Without one TabStrip still reserves the 16pt
 /// lead slot and draws an empty rounded placeholder box.
+// Tab icons intentionally keep their own colour. `TabItem::icon` normally
+// inherits the tab text colour, which made the light panel look flat. These
+// are compact static SVGs so they remain pixel-stable and bundle-free.
+static TAB_RUNNING: rune::Icon = rune::Icon::svg(
+    "ginno-tab-running",
+    r###"<svg viewBox="0 0 16 16"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2" fill="#e5f4ec" stroke="#3f8a57"/><path d="M5 6l2 2-2 2M8.5 10h2.5" fill="none" stroke="#3f8a57" stroke-linecap="round" stroke-linejoin="round"/></svg>"###,
+);
+static TAB_SESSIONS: rune::Icon = rune::Icon::svg(
+    "ginno-tab-sessions",
+    r###"<svg viewBox="0 0 16 16"><path d="M2.5 3.25h11a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5H8l-2.75 2v-2H2.5A1.5 1.5 0 0 1 1 10.25v-5.5a1.5 1.5 0 0 1 1.5-1.5Z" fill="#eee9ff" stroke="#7357c7"/><path d="M4.5 6.5h7M4.5 8.75h4" fill="none" stroke="#7357c7" stroke-linecap="round"/></svg>"###,
+);
+static TAB_USAGE: rune::Icon = rune::Icon::svg(
+    "ginno-tab-usage",
+    r###"<svg viewBox="0 0 16 16"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2" fill="#fff2d7" stroke="#b87918"/><path d="M5 10.75V8.5M8 10.75V5.5M11 10.75V7" fill="none" stroke="#b87918" stroke-width="1.25" stroke-linecap="round"/></svg>"###,
+);
+
 fn tab_icon(tab: Tab) -> &'static rune::Icon {
     match tab {
-        Tab::Running => &ic::TERMINAL,
-        Tab::Sessions => &ic::COMMENT,
-        Tab::Usage => &ic::WINDOW_ANALYTICS,
+        Tab::Running => &TAB_RUNNING,
+        Tab::Sessions => &TAB_SESSIONS,
+        Tab::Usage => &TAB_USAGE,
     }
 }
 
@@ -480,9 +601,9 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
         .key("panel")
         .w_full()
         .h_full()
-        .padding(space::S3)
-        .gap(space::S2)
-        .radius(k.radius.xl)
+        .padding(12.0)
+        .gap(8.0)
+        .radius(11.0)
         .fill(c.bg_base)
         .border(1.0, c.border_base)
         .on_escape(|s: &mut Panel, tx: &mut Tx| s.dismiss(tx))
@@ -690,27 +811,31 @@ fn sessions_card(p: &Panel, k: &Kit) -> El {
     body
 }
 
-fn stat(k: &Kit, key: &'static str, label: &str, value: String) -> El {
+/// `exact` is the unabbreviated count; it rides on the tile as a tooltip so a
+/// compact `457.7M` never hides the real number (2026-12-21 feedback).
+fn stat(k: &Kit, key: &'static str, label: &str, value: String, exact: String) -> El {
+    // Prototype tile: grey fill, no border, label over a regular-weight value
+    // sized so `457.7M` fits a quarter of the 316pt row without truncating.
     col()
         .key(format!("stat-box-{key}"))
         .grow(1.0)
         .min_w(0.0)
-        .gap(1.0)
-        .padding(space::S1)
+        .gap(2.0)
+        .padding(space::S2)
         .radius(k.radius.sm)
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
+        .help(format!("{label} {exact}"))
         .child(
             text(label)
                 .key(format!("label-{key}"))
                 .font(k.ty.text_xsmall)
-                .color(k.c.text_faint)
+                .color(k.c.text_muted)
                 .truncate(),
         )
         .child(
             text(value)
                 .key(key)
-                .font(k.ty.body_medium)
+                .font(rune::TextStyle::new(14.0, 400.0).lh(18.0))
                 .color(k.c.text_base)
                 .truncate(),
         )
@@ -740,7 +865,7 @@ fn week_chart(p: &Panel, k: &Kit, lang: Lang) -> El {
     LineChart::new("week-chart")
         .label(Tr("Last 7 days token usage", "最近 7 天 token 用量").t(lang))
         .labels(labels)
-        .series(Tr("tokens", "tokens").t(lang), values)
+        .series_colored(Tr("tokens", "tokens").t(lang), values, k.c.bg_accent)
         .height(64.0)
         .max_x_labels(7)
         .line_width(2.0)
@@ -755,26 +880,67 @@ fn models_chart(p: &Panel, k: &Kit, lang: Lang) -> Option<El> {
     if p.data.models.is_empty() {
         return None;
     }
-    let bars = p
-        .data
-        .models
-        .iter()
-        .take(MAX_MODELS)
-        .map(|m| {
-            let name = title_or(&m.model, &m.provider);
-            (name, m.total() as f32)
-        })
-        .collect::<Vec<_>>();
-    Some(
-        BarChart::new("models-chart")
-            .label(Tr("Top models", "模型分布").t(lang))
-            .bars(bars)
-            .horizontal()
-            .format(|v| fmt_tokens(v.max(0.0) as u64))
-            .hovered(p.model_hover)
-            .on_hover(|s: &mut Panel, i| s.model_hover = i)
-            .build(k),
-    )
+    let models: Vec<_> = p.data.models.iter().take(MAX_MODELS).collect();
+    let max = models.iter().map(|m| m.total()).max().unwrap_or(1).max(1) as f32;
+    // Three restrained colours match the HTML prototype while keeping text
+    // and the track neutral. The bar is a real Rune layout node, so it stays
+    // crisp at any scale and remains easier to tune than a chart screenshot.
+    let palette = [srgb(184, 135, 44), srgb(109, 91, 190), srgb(63, 138, 87)];
+    let mut body = col()
+        .key("models-chart")
+        .w_full()
+        .gap(6.0)
+        .label(Tr("Top models", "模型分布").t(lang));
+    for (i, model) in models.iter().enumerate() {
+        let total = model.total();
+        let name = title_or(&model.model, &model.provider);
+        let width = ((total as f32 / max) * 100.0).clamp(4.0, 100.0);
+        let mut bar = el()
+            .key(format!("model-bar-{i}"))
+            .h(5.0)
+            .w(width)
+            .radius(3.0)
+            .fill(palette[i % palette.len()]);
+        if p.model_hover.is_some_and(|hover| hover != i) {
+            bar = bar.opacity(0.38);
+        }
+        body = body.child(
+            row()
+                .key(format!("models-chart-band-{i}"))
+                .label(format!("{name}: {}", fmt_tokens(total)))
+                .help(format!("{name} · {total} tokens"))
+                .w_full()
+                .h(22.0)
+                .center_y()
+                .gap(7.0)
+                .on_hover(move |s: &mut Panel| s.model_hover = Some(i))
+                .child(
+                    text(name)
+                        .key(format!("model-name-{i}"))
+                        .w(96.0)
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                )
+                .child(
+                    el().key(format!("model-track-{i}"))
+                        .grow(1.0)
+                        .h(5.0)
+                        .radius(3.0)
+                        .fill(k.c.layer_02)
+                        .child(bar),
+                )
+                .child(
+                    text(fmt_tokens(total))
+                        .key(format!("model-tokens-{i}"))
+                        .w(40.0)
+                        .font(k.ty.mono)
+                        .color(k.c.text_faint)
+                        .align(rune::Align::End),
+                ),
+        );
+    }
+    Some(body)
 }
 
 fn usage_card(p: &Panel, k: &Kit) -> El {
@@ -789,8 +955,7 @@ fn usage_card(p: &Panel, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(space::S2)
-        .padding(space::S1)
+        .gap(8.0)
         .scroll(ScrollSpec::default());
     // Four KPIs share one row: the usage tab must fit trend + models inside
     // the 380pt panel without scrolling the charts out of view.
@@ -805,20 +970,29 @@ fn usage_card(p: &Panel, k: &Kit) -> El {
                     "stat-input",
                     Tr("In", "输入").t(lang),
                     fmt_tokens(t.input),
+                    t.input.to_string(),
                 ))
                 .child(stat(
                     k,
                     "stat-output",
                     Tr("Out", "输出").t(lang),
                     fmt_tokens(t.output),
+                    t.output.to_string(),
                 ))
                 .child(stat(
                     k,
                     "stat-calls",
                     Tr("Calls", "请求").t(lang),
                     t.calls.to_string(),
+                    t.calls.to_string(),
                 ))
-                .child(stat(k, "stat-cache", Tr("Cache", "缓存").t(lang), cache)),
+                .child(stat(
+                    k,
+                    "stat-cache",
+                    Tr("Cache", "缓存").t(lang),
+                    cache.clone(),
+                    cache,
+                )),
         )
         .child(chart_title(
             "week-title",
