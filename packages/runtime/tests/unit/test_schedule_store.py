@@ -460,3 +460,67 @@ def test_patch_task_non_bool_enabled_rejected(isolated_home):
         r = client.patch(f"/api/schedule/tasks/{tid}", json={"enabled": "off"})
         assert r.status_code == 400
         assert store.get_task(tid)["enabled"] is True  # 磁盘未动
+
+
+# ---- delete_run（执行记录删除，连带影子会话由 API 层负责）---------------------
+def _line(rid: str, st: str, extra: dict | None = None) -> str:
+    import json as _json
+
+    return _json.dumps({
+        "run_id": rid, "task_id": "st-1", "task_name": "T", "target_type": "prompt",
+        "trigger": "schedule", "status": st, "scheduled_at": 1.0, "started_at": 1.0,
+        **(extra or {}),
+    })
+
+
+def _write_day(date_str: str, text: str):
+    p = paths.schedule_runs_dir() / f"runs-{date_str}.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_delete_run_removes_every_line_of_that_run_only(isolated_home):
+    p = _write_day(_today(), _line("sr-x", "running") + "\n" + _line("sr-x", "ok") + "\n" + _line("sr-y", "ok") + "\n")
+    before_y = store.get_run("sr-y")
+    assert store.delete_run("sr-x") is True
+    assert p.read_text(encoding="utf-8") == _line("sr-y", "ok") + "\n"
+    assert store.get_run("sr-x") is None
+    assert store.get_run("sr-y") == before_y  # 其它 run 逐字段不变
+    assert not p.with_name(p.name + ".tmp").exists()
+
+
+def test_delete_run_spans_two_day_files(isolated_home):
+    """跨午夜：同一 run_id 的 running 行与终态行落在两个日文件，都要移除。"""
+    d1, d2 = "2001-01-01", "2001-01-02"
+    p1 = _write_day(d1, _line("sr-x", "running") + "\n" + _line("sr-keep", "ok") + "\n")
+    p2 = _write_day(d2, _line("sr-x", "ok") + "\n")
+    assert store.delete_run("sr-x") is True
+    assert p1.read_text(encoding="utf-8") == _line("sr-keep", "ok") + "\n"
+    assert p2.read_text(encoding="utf-8") == ""
+
+
+def test_delete_run_keeps_corrupt_lines_verbatim(isolated_home):
+    p = _write_day(_today(), "NOT JSON\n" + _line("sr-x", "ok") + "\n{oops\n")
+    assert store.delete_run("sr-x") is True
+    assert p.read_text(encoding="utf-8") == "NOT JSON\n{oops\n"
+
+
+def test_delete_run_unknown_id_returns_false_and_touches_nothing(isolated_home):
+    p = _write_day(_today(), _line("sr-a", "ok") + "\n")
+    before = (p.read_text(encoding="utf-8"), p.stat().st_mtime_ns)
+    assert store.delete_run("sr-nope") is False
+    assert store.delete_run("") is False
+    assert (p.read_text(encoding="utf-8"), p.stat().st_mtime_ns) == before
+
+
+def test_delete_run_clears_run_from_query_get_and_unseen(isolated_home):
+    now = time.time()
+    _record("sr-gone", "error", now)  # error → 计入未读 error
+    _record("sr-stay", "ok", now)
+    assert store.unseen_summary() == {"total": 2, "error": 1, "missed": 0, "running": 0}
+    assert store.delete_run("sr-gone") is True
+    ids = [r["run_id"] for r in store.query_runs()["rows"]]
+    assert "sr-gone" not in ids and "sr-stay" in ids
+    assert store.get_run("sr-gone") is None
+    assert store.unseen_summary() == {"total": 1, "error": 0, "missed": 0, "running": 0}

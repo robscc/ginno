@@ -15,6 +15,7 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 
 import {
   createScheduleTask,
+  deleteScheduleRun,
   deleteScheduleTask,
   forkScheduleRun,
   getScheduleTimeline,
@@ -223,6 +224,25 @@ describe("任务 CRUD", () => {
     reply({ ok: true, removed: true });
     await expect(deleteScheduleTask("t1")).resolves.toEqual({ ok: true, removed: true });
     expectWriteNoContentType("DELETE", `${API}/schedule/tasks/t1`);
+  });
+
+  it("deleteScheduleRun：DELETE，无 body、locale 单头，返回 session_deleted / unseen", async () => {
+    reply({ ok: true, session_deleted: true, unseen: { total: 0 } });
+    await expect(deleteScheduleRun("sr-1")).resolves.toEqual({ ok: true, session_deleted: true, unseen: { total: 0 } });
+    expectWriteNoContentType("DELETE", `${API}/schedule/runs/sr-1`);
+  });
+
+  it("deleteScheduleRun：id 走 encodeURIComponent", async () => {
+    reply({ ok: true, session_deleted: false });
+    await deleteScheduleRun("a b/c");
+    expectWriteNoContentType("DELETE", `${API}/schedule/runs/a%20b%2Fc`);
+  });
+
+  it("deleteScheduleRun：409 / 500 → 抛 Error(detail)（行保留可对账）", async () => {
+    fetchMock.mockResolvedValue({ status: 409, json: async () => ({ detail: "run is still running" }) });
+    await expect(deleteScheduleRun("sr-1")).rejects.toThrow("run is still running");
+    fetchMock.mockResolvedValue({ status: 500, json: async () => ({ detail: "boom" }) });
+    await expect(deleteScheduleRun("sr-1")).rejects.toThrow("boom");
   });
 
   it("deleteScheduleTask：id 特殊字符编码", async () => {

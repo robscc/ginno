@@ -7,8 +7,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowDown, ArrowUp, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Loader2, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { useTip } from "@/components/settings/usage/charts";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
@@ -56,6 +57,9 @@ export function RunsPanel({
 }) {
   const g = useGinno();
   const tr = useTranslations("sched");
+  // 删除执行记录（不可撤销）：待确认的那一行 + 最近一次失败反馈。
+  const [confirmRun, setConfirmRun] = useState<ScheduleRun | null>(null);
+  const [deleteError, setDeleteError] = useState(false);
   // 执行失败的详情 tooltip（2026-10-28）：摘要列被 truncate，错误原因/原始
   // 错误/error_kind 都要能悬停看全。宽 520 而不是通用 320——模型报错常带
   // provider/URL 长串，窄 tooltip 折行太碎。
@@ -193,6 +197,26 @@ export function RunsPanel({
     void api.markScheduleRunsSeen({ all: true }).then(() => onSeenChange());
   };
 
+  /** 运行中（含正在补跑）的记录不能删：终态行在执行结束后才追加，删了也会回来。 */
+  const runDeletable = (r: ScheduleRun) => r.status !== "running" && r.status !== "caught_up";
+
+  // 成功：本地移除该行、页码回落、父级刷新角标；失败：行保留 + 表格上方红色反馈。
+  // 不自动重发删除请求（删除不是幂等的重试对象）。失败反馈只用中性文案——断连时
+  // 浏览器抛的是 "Failed to fetch" 之类技术串，不展示。
+  const doDelete = async (r: ScheduleRun) => {
+    setConfirmRun(null);
+    try {
+      await api.deleteScheduleRun(r.run_id);
+      setDeleteError(false);
+      setRows((prev) => prev.filter((x) => x.run_id !== r.run_id));
+      setPage((p) => (filtered.filter((x) => x.run_id !== r.run_id).length <= p * PAGE_SIZE ? Math.max(0, p - 1) : p));
+    } catch {
+      setDeleteError(true);
+    } finally {
+      onSeenChange();
+    }
+  };
+
   const openRun = (r: ScheduleRun) => {
     if (!runReplayable(r)) {
       markOne(r); // 被删会话 / 失败在创建会话前 / missed / skipped：只消红点
@@ -311,6 +335,15 @@ export function RunsPanel({
         <span className="ml-auto whitespace-nowrap text-[11px] text-faint">{tr("runs.count", { n: filtered.length })}</span>
       </div>
 
+      {deleteError && (
+        <div
+          role="alert"
+          data-testid="runs-delete-failed"
+          className="mb-2 rounded-lg border border-red/40 bg-red/10 px-3 py-1.5 text-xs text-red"
+        >
+          {tr("runs.deleteFailed")}
+        </div>
+      )}
       {loading ? (
         <div className="flex items-center gap-2 py-10 text-sm text-faint">
           <Loader2 className="h-4 w-4 animate-spin" /> {tr("runs.loading")}
@@ -455,6 +488,25 @@ export function RunsPanel({
                             {tr("runs.open")}
                           </span>
                         )}
+                        {/* 删除入口：hover 才出现；运行中的行禁用并说明原因。 */}
+                        <button
+                          type="button"
+                          disabled={!runDeletable(r)}
+                          title={runDeletable(r) ? tr("runs.deleteTitle") : tr("runs.deleteRunningTitle")}
+                          aria-label={tr("runs.deleteTitle")}
+                          onClick={(e) => {
+                            e.stopPropagation(); // 不触发整行回放
+                            setDeleteError(false);
+                            setConfirmRun(r);
+                          }}
+                          className={`shrink-0 rounded-md border p-1 opacity-0 transition-opacity group-hover:opacity-100 ${
+                            runDeletable(r)
+                              ? "border-line text-faint hover:border-red/50 hover:text-red"
+                              : "cursor-not-allowed border-line text-faint/50"
+                          }`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                         {/* 会话被删：仍保留一个 hover 才出现的禁用入口（可解释
                             「为什么打不开」），不再常驻——失败在创建会话之前的
                             运行则完全不渲染入口（见 noReplay）。 */}
@@ -497,6 +549,19 @@ export function RunsPanel({
             {tr("runs.next")}
           </button>
         </div>
+      )}
+      {confirmRun && (
+        <ConfirmModal
+          title={tr("runs.deleteModalTitle")}
+          message={
+            confirmRun.session_id && confirmRun.session_missing !== true
+              ? tr("runs.deleteModalMessage")
+              : tr("runs.deleteModalRecordOnly")
+          }
+          confirmLabel={tr("runs.deleteModalConfirm")}
+          onConfirm={() => void doDelete(confirmRun)}
+          onCancel={() => setConfirmRun(null)}
+        />
       )}
       {/* 错误详情 hover tooltip（摘要列触发；fixed 定位，不受表格裁剪） */}
       {tipEl}

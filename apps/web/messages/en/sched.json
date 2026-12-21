@@ -119,7 +119,14 @@
       "seenUnseen": "Unseen",
       "seenSeen": "Seen",
       "markAllSeen": "Mark all seen ({n})",
-      "markAllSeenTitle": "Mark every unseen run result as seen and clear the sidebar dot"
+      "markAllSeenTitle": "Mark every unseen run result as seen and clear the sidebar dot",
+      "deleteTitle": "Delete this run record",
+      "deleteRunningTitle": "A running record cannot be deleted",
+      "deleteModalTitle": "Delete run record?",
+      "deleteModalMessage": "This run record and its session (including the whole conversation) will be permanently deleted. Sessions forked from it are not affected.",
+      "deleteModalRecordOnly": "This run record will be permanently deleted.",
+      "deleteModalConfirm": "Delete permanently",
+      "deleteFailed": "It was not deleted. The record is still there — try again later."
     },
     "tasks": {
       "new": "New Task",

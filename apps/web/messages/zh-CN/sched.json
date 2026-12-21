@@ -119,7 +119,14 @@
       "seenUnseen": "未查看",
       "seenSeen": "已查看",
       "markAllSeen": "全部标为已读（{n}）",
-      "markAllSeenTitle": "把所有未查看的执行结果标为已读，消除侧栏红点"
+      "markAllSeenTitle": "把所有未查看的执行结果标为已读，消除侧栏红点",
+      "deleteTitle": "删除这条执行记录",
+      "deleteRunningTitle": "运行中的记录不能删除",
+      "deleteModalTitle": "删除执行记录？",
+      "deleteModalMessage": "这条执行记录和它的会话（含全部对话）会被永久删除，无法恢复。由它另存出来的会话不受影响。",
+      "deleteModalRecordOnly": "这条执行记录会被永久删除，无法恢复。",
+      "deleteModalConfirm": "永久删除",
+      "deleteFailed": "没有删掉。记录还在，请稍后再试。"
     },
     "tasks": {
       "new": "新建任务",

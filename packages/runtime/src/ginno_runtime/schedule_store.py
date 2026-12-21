@@ -573,6 +573,49 @@ def unseen_summary() -> dict:
 _UNSEEN_MEMO: dict[tuple, dict] = {}
 
 
+def delete_run(run_id: str) -> bool:
+    """删除一条执行记录的全部行（同 run_id：running → 终态，跨午夜可能落在
+    两个日文件）。只改写确有变化的日文件，tmp + os.replace 原子写；其它行
+    **按原始文本保留**（不重新序列化），坏行原样保留。没有任何命中 → False，
+    且不触碰任何文件。不可撤销：调用方负责二次确认与连带删影子会话。
+    """
+    if not run_id:
+        return False
+    d = paths.schedule_runs_dir()
+    if not d.is_dir():
+        return False
+    hit = False
+    for p in sorted(d.glob(f"{_FILE_PREFIX}*.jsonl")):
+        try:
+            raw_lines = p.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        out: list[str] = []
+        changed = False
+        for raw in raw_lines:
+            if not raw.strip():
+                out.append(raw)
+                continue
+            try:
+                entry = json.loads(raw)
+            except json.JSONDecodeError:
+                out.append(raw)
+                continue
+            if isinstance(entry, dict) and entry.get("run_id") == run_id:
+                changed = True
+                hit = True
+                continue
+            out.append(raw)
+        if changed:
+            try:
+                tmp = p.with_name(p.name + ".tmp")
+                tmp.write_text(("\n".join(out) + "\n") if out else "", encoding="utf-8")
+                os.replace(tmp, p)
+            except OSError:
+                _log.warning("schedule run delete failed: %s", p, exc_info=True)
+    return hit
+
+
 def _unseen_key() -> tuple:
     """未读结果的决定因素指纹：runs 目录各天文件 + seen.json 的 (name, mtime)。"""
     d = paths.schedule_runs_dir()
