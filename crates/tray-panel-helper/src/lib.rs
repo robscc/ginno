@@ -1,10 +1,10 @@
-//! Ginno tray panel helper prototype.
+//! Ginno tray panel helper — the Rune-rendered macOS menu-bar panel.
 //!
-//! A Rune-rendered dark panel (title + run status, tabs, a Token card, and three
-//! buttons) driven by a minimal line protocol (`open` / `close` / `theme` /
-//! `data`). The panel lives in a native non-activating overlay; the host feeds
-//! it over stdin or a local Unix socket. Nothing here talks to the Ginno shell
-//! yet — see `protocol.rs` for the wire format.
+//! The panel lives in a native non-activating overlay owned by this process;
+//! the Ginno desktop shell drives it over a Unix socket with a line protocol
+//! (`open` / `close` / `theme` / `lang` / `data`, see `protocol.rs`) and reads
+//! button presses back from stderr (`helper: action …`). The shell never links
+//! Rune and never draws the panel itself.
 
 #![forbid(unsafe_code)]
 

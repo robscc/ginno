@@ -1,18 +1,17 @@
 //! Menu-bar tray (decision Q4: tray icon + Dock stays). On macOS the LEFT
-//! click opens the rich panel: the Rune helper (`rune_panel`, a separate
-//! process driven over a Unix socket) when its binary is available, else the
-//! in-process objc2/AppKit panel (`tray_panel` — design: 「菜单栏富面板
-//! objc2+AppKit 技术方案」, kept as the fallback). Right click / ctrl-click
-//! always opens this NSMenu, so the pin toggle (menu's first item) and every
-//! other entry stay reachable. On other platforms left click keeps opening
-//! the menu (user request 2026-11-21). Between "Open Main Window" and "Quit"
-//! sits the pinned-sessions quick-nav section:
-//! every sidebar-pinned session (≤8, from /api/badge via badge.rs's 5s poll)
-//! gets a menu item that shows+focuses the main window and makes the webview
-//! switch to that session — same `__ginnoOpenSession` eval bridge as
-//! notification clicks and ginno:// deep links, so the frontend needs zero
-//! changes. badge.rs calls rebuild_menu whenever the pinned list changes
-//! (pin/unpin/rename/title touch land within one 5s poll).
+//! click opens the Rune rich panel (`rune_panel`: a separate helper process
+//! driven over a Unix socket; when the helper cannot run, the click opens the
+//! main window and the reason is logged). Right click / ctrl-click always
+//! opens this NSMenu, so the pin toggle (menu's first item) and every other
+//! entry stay reachable. On other platforms left click keeps opening the menu
+//! (user request 2026-11-21). Between "Open Main Window" and "Quit" sits the
+//! pinned-sessions quick-nav section: every sidebar-pinned session (≤8, from
+//! /api/badge via badge.rs's 5s poll) gets a menu item that shows+focuses the
+//! main window and makes the webview switch to that session — same
+//! `__ginnoOpenSession` eval bridge as notification clicks and ginno:// deep
+//! links, so the frontend needs zero changes. badge.rs calls rebuild_menu
+//! whenever the pinned list changes (pin/unpin/rename/title touch land within
+//! one 5s poll).
 
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -130,11 +129,11 @@ pub(crate) fn install_tray(app: &tauri::App) -> tauri::Result<()> {
         .tooltip("Ginno")
         .menu(&menu)
         // macOS 左键不弹原生菜单：Down 事件走 rune_panel（helper 不可用时它
-        // 自己回退到 tray_panel）。抬起不重复触发。
+        // 打开主窗口）。抬起不重复触发。
         .show_menu_on_left_click(!cfg!(target_os = "macos"))
         .on_tray_icon_event(|tray, event| {
             // 只处理左键「按下」：抬起不重复触发。连点在 rune_panel 是
-            // open/close 交替，在 tray_panel 由其状态机去抖——终态都是关闭。
+            // open/close 交替——终态都是关闭。
             #[cfg(target_os = "macos")]
             {
                 crate::common::shell_log(

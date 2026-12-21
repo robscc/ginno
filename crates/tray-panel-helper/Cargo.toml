@@ -3,13 +3,14 @@ name = "ginno-tray-panel-helper"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.99"
-description = "Ginno tray panel helper prototype: a Rune-rendered dark panel driven over stdin or a local Unix socket"
+description = "Ginno tray panel helper: the Rune-rendered macOS menu-bar panel, driven over a Unix socket by the Tauri shell"
 license = "MIT"
 publish = false
 
 # Standalone crate: deliberately NOT a member of any workspace (same shape as
-# crates/mod-broker). It is a prototype that is not yet wired into the Tauri
-# shell; build/test it with its own manifest path.
+# crates/mod-broker). It has its own lockfile and toolchain pin (1.99.1, the
+# revision of Rune below); the desktop crate never links Rune — it only talks
+# to the built binary over the socket. Build/test it with its own manifest.
 
 [lib]
 name = "ginno_tray_panel_helper"
@@ -21,8 +22,17 @@ path = "src/main.rs"
 
 [dependencies]
 # Rune is pre-release: pin a `dev` revision (README: "Pin a rev of dev; dev is
-# never rewritten"). Every Rune line must use the same URL and rev.
+# never rewritten"). Every Rune line must use the same URL and rev — rune-kit
+# and the OpenCode theme are workspace members of the same checkout, so cargo
+# shares the one checkout and they can never drift from each other.
 rune = { git = "https://github.com/anomalyco/rune", rev = "c0c6c65f1516458136389c8c93b66e73a67eea2a" }
+# Components (TabStrip, ListRow, Button, Badge) read only Kit tokens. Default
+# features off: the 190-language syntax highlighters and the studio widgets
+# are dead weight for a 340-point panel.
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "c0c6c65f1516458136389c8c93b66e73a67eea2a", default-features = false }
+# OpenCode's resolved design tokens (assets/theme.json), Inter / IBM Plex Mono
+# and the icon catalog, mapped onto the Kit schema: the dark and light skins.
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "c0c6c65f1516458136389c8c93b66e73a67eea2a" }
 
 [dev-dependencies]
 serde_json = "1"

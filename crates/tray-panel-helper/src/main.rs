@@ -1,16 +1,22 @@
-//! `ginno-tray-panel-helper` — a Rune-rendered tray panel driven over stdin or a
-//! local Unix socket.
+//! `ginno-tray-panel-helper` — the Rune-rendered tray panel, driven over stdin
+//! or a local Unix socket by the Ginno desktop shell.
 //!
 //! ```sh
 //! cargo run --manifest-path crates/tray-panel-helper/Cargo.toml --            # stdin commands
-//! cargo run -- ... --                                                            # macOS: no Dock icon
-//! cargo run -- ... --socket ~/.ginno/run/tray-panel.sock                       # also listen on a socket
-//! cargo run -- ... -- --snap target/panel.png --window panel                   # headless still
-//! cargo run -- ... -- --tree --window panel                                     # headless element tree
-//! cargo run -- ... -- --script crates/tray-panel-helper/scripts/press.json --window panel
+//! cargo run -- --socket ~/.ginno/run/tray-panel.sock                         # also listen on a socket
+//! cargo run -- -- --snap target/panel.png --window panel                   # headless still
+//! cargo run -- -- --tree target/tree.json --window panel                   # headless element tree
+//! cargo run -- -- --script crates/tray-panel-helper/scripts/press.json --window panel
 //! ```
 //!
 //! Headless runs never open a native window and skip the socket/stdin readers.
+//! Scenes (`GINNO_TRAY_PANEL_SCENE=idle|running|waiting|failed|sessions|usage|light|pixel|zh`)
+//! seed the overlay's state — Rune's own `--scene` only reaches the host
+//! window's state, and an overlay owns its own.
+//!
+//! Two processes, two event loops: this process hosts Rune's AppKit loop; the
+//! Tauri shell keeps its own and only writes JSON lines to the socket. No UI
+//! code lives in the shell.
 
 #![forbid(unsafe_code)]
 
@@ -21,7 +27,7 @@ use std::sync::Arc;
 
 use ginno_tray_panel_helper::panel::{self, Panel};
 use ginno_tray_panel_helper::protocol::{self, Command};
-use rune::{App, OverlaySpec};
+use rune::{App, KeyPolicy, OverlayOptions, OverlaySpec};
 
 const HEADLESS_FLAGS: &[&str] = &[
     "--snap",
@@ -36,6 +42,28 @@ const HEADLESS_FLAGS: &[&str] = &[
     "--desktop",
     "--tree-at",
     "--window",
+];
+
+type SceneFn = fn(&mut Panel);
+
+const SCENES: &[(&str, SceneFn)] = &[
+    ("idle", |_| {}),
+    ("running", |p: &mut Panel| {
+        *p = Panel::scene("running").unwrap()
+    }),
+    ("waiting", |p: &mut Panel| {
+        *p = Panel::scene("waiting").unwrap()
+    }),
+    ("failed", |p: &mut Panel| {
+        *p = Panel::scene("failed").unwrap()
+    }),
+    ("sessions", |p: &mut Panel| {
+        *p = Panel::scene("sessions").unwrap()
+    }),
+    ("usage", |p: &mut Panel| *p = Panel::scene("usage").unwrap()),
+    ("light", |p: &mut Panel| *p = Panel::scene("light").unwrap()),
+    ("pixel", |p: &mut Panel| *p = Panel::scene("pixel").unwrap()),
+    ("zh", |p: &mut Panel| *p = Panel::scene("zh").unwrap()),
 ];
 
 fn is_headless() -> bool {
@@ -65,17 +93,20 @@ fn main() {
     } else {
         Panel::scene(&scene).unwrap_or_else(|| {
             eprintln!(
-                "helper: unknown GINNO_TRAY_PANEL_SCENE {scene:?} (idle | running | light | tasks)"
+                "helper: unknown GINNO_TRAY_PANEL_SCENE {scene:?} \
+                 (idle | running | waiting | failed | sessions | usage | light | pixel | zh)"
             );
             std::process::exit(2);
         })
     };
-    let mut app = App::new(rune::AppSpec::new(
-        "Ginno tray panel",
-        panel::SIZE,
-        Panel::default,
-        panel::view,
-    ))
+    // Fonts and families are the theme's (Inter + IBM Plex Mono) so the kit's
+    // text styles measure the same here as in the host window.
+    let mut app = App::new(rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        scenes: SCENES,
+        ..rune::AppSpec::new("Ginno tray panel", panel::SIZE, Panel::default, panel::view)
+    })
     .keep_running();
 
     if !headless {
@@ -83,14 +114,19 @@ fn main() {
         app = app.windowless().accessory();
     }
 
-    let overlay = app.overlay(
-        OverlaySpec::new("panel", panel::SIZE, panel::view)
-            .margin(16.0)
-            .align(rune::Align::End)
-            .inset(12.0)
-            .interactive(true),
-        initial,
-    );
+    let mut spec = OverlaySpec::new("panel", panel::SIZE, panel::view)
+        .margin(16.0)
+        .align(rune::Align::End)
+        .inset(12.0)
+        .interactive(true)
+        // Keys on demand only: a click inside the panel lets Escape reach it;
+        // showing never takes the keyboard from the window the user is in.
+        .options(OverlayOptions {
+            keys: KeyPolicy::OnDemand,
+            ..OverlayOptions::default()
+        });
+    spec.on_key = Some(Panel::on_key);
+    let overlay = app.overlay(spec, initial);
     if !headless {
         spawn_readers(overlay.clone());
     }
@@ -105,6 +141,7 @@ fn spawn_readers(overlay: rune::OverlayHandle<Panel>) {
             Ok(Command::Open) => overlay.show(),
             Ok(Command::Close) => overlay.hide(),
             Ok(Command::Theme(t)) => overlay.update(move |p, _| p.theme = t),
+            Ok(Command::Lang(l)) => overlay.update(move |p, _| p.lang = l),
             Ok(Command::Data(d)) => overlay.update(move |p, _| p.data = d),
             Err(e) => return Err(format!("{e:?}")),
         }

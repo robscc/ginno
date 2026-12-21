@@ -15,19 +15,27 @@ Requires:
 
 ## Tray panel (macOS left click)
 
-Two renderers, one tray click (`src/rune_panel/` owns the routing):
+One renderer: **Rune** (`src/rune_panel/` owns the lifecycle, the helper does
+the drawing). There is no in-process AppKit panel.
 
-1. **Rune helper** — `ginno-tray-panel-helper`, a separate process
-   (`crates/tray-panel-helper`, Rune pinned to one revision). The shell spawns
-   it on the first left click with `--socket ~/.ginno/run/tray-panel-<pid>.sock`
-   and speaks one JSON line per connection (`open` / `close` / `theme` /
-   `data`, reply `ok` / `err …`). Button presses come back on its stderr
-   (`helper: action tasks|main-window|quit`) and run the same bridges as the
-   tray menu. The helper is killed on app exit — there is no `quit` packet.
-2. **objc2 panel** (`src/tray_panel/`) — the fallback: used whenever the
-   helper binary is missing, fails to start, or dies. It stays the behaviour
-   for bare checkouts and current bundles, because the helper is **not** in
-   `bundle.resources` yet.
+- `ginno-tray-panel-helper` is a separate process (`crates/tray-panel-helper`,
+  Rune pinned to one revision). The shell spawns it on the first left click
+  with `--socket <GINNO_HOME>/run/tray-panel-<pid>.sock` and speaks one JSON
+  line per connection (`open` / `close` / `theme` / `lang` / `data`, reply
+  `ok` / `err …`). `data` is a summary pulled from `/api/running`,
+  `/api/sessions?project_slug=default` and `/api/usage/overview?days=7` — ids,
+  titles, counts, never message bodies. Button presses come back on its
+  stderr (`helper: action tasks|main-window|quit|dismiss|open-session <id>|
+  stop-session <id>`) and run the same bridges as the tray menu. The helper
+  is killed on app exit — there is no `quit` packet.
+- Helper binary missing / fails to start / dies → the left click opens the
+  main window and the reason lands in `shell.log` (`make tray-panel-helper`
+  builds it). Right click still gives the full menu.
+- The panel is pure `rune-kit` components on `rune-theme-opencode` tokens
+  (dark / light) plus a paper-and-ink Pixel kit; labels follow
+  `settings.json` language (`lang`). Escape closes it once it has been
+  clicked (Rune `KeyPolicy::OnDemand`); outside-click dismissal is not
+  available in the pinned Rune revision on macOS.
 
 Build the helper for a dev checkout (`tauri dev` picks it up from the
 crate's `target/debug`):
@@ -37,7 +45,8 @@ make tray-panel-helper          # needs the 1.99.1 toolchain (rustup auto-instal
 ```
 
 Override discovery with `GINNO_TRAY_PANEL_HELPER=/path/to/ginno-tray-panel-helper`.
-Known gaps vs the objc2 panel: no outside-click dismissal, no Escape.
+The helper is **not** in `bundle.resources` yet, so a packaged app falls back
+to the main window until it is.
 
 ## Production build
 

@@ -1,75 +1,90 @@
-# 菜单栏富面板（tray_panel）· 设计
+# 菜单栏富面板（Rune tray panel）· 设计
 
-macOS 托盘左键从一个原生 `NSMenu` 换成原生富面板：Rust + AppKit（objc2），进程内，
-不走 Tauri webview。右键菜单不变（悬浮窗开关仍是第一项）。
+macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**（2026-12-20 起）：
+`crates/tray-panel-helper` 用 Rune 渲染，`apps/desktop/src/rune_panel/` 负责生命周期与
+数据。进程内 objc2/AppKit 面板（`apps/desktop/src/tray_panel/`，2026-12-19 方案）已整体
+删除，`objc2` / `objc2-foundation` 直接依赖随之移除；`objc2-app-kit` 只保留
+`voice_shortcut.rs` 的 `NSEvent` 面。右键菜单不变（悬浮窗开关仍是第一项）。
 
-- 产品方案与测试方案（完整版，含 40 条编号用例）：见 Obsidian
+- 历史方案与测试方案（objc2 时期，40 条编号用例）：Obsidian
   `Ginno/Raw/2026-12-19-菜单栏富面板-objc2-AppKit-技术方案与测试方案` 及补充一（像素皮肤）。
-- 本文只记录**落地决策与实证**，改这个模块前先读 §2。
+  其中皮肤 token（暗 / 亮 / 像素）已移植到 helper 的 `Kit`。
+- 本文记录**落地决策与实证**，改这个模块前先读 §2。
 
 ## 1. 范围与分期
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| P0 | 非激活 NSPanel 开合 / 定位 / 外点关闭；三套皮肤；一张真数据 KPI 卡；底栏三个动作；主题上报 | 已落地 |
-| P1 | 「运行」页签：运行会话卡、待决策标记、停止 | 未开始 |
-| P2 | 「用量」「路由」页签：筛选、KPI、堆叠图、明细 | 未开始 |
-| P3 | 「会话」页签：搜索、置顶 / 最近；图标路径解析；无障碍；减少动效 | 未开始 |
+| P0 | helper 成为唯一入口；objc2 面板删除；运行页签（运行会话 / 后台任务 / 待决策）、真实数据摘要（`/api/running`、`/api/sessions`、`/api/usage/overview`）；主题（暗 / 亮 / 像素）；中英文 | 已落地 |
+| P1 | 会话页签：最近会话（标题 / 模型 / agent）、点行打开；停止运行中的会话 / 任务 | 已落地 |
+| P2 | 用量页签：今日 KPI（输入 / 输出 / 请求 / 缓存命中）、最近 7 天柱条、模型分布（路由） | 已落地 |
+| P3 | 打包：helper 进 `bundle.resources`；辅助功能审计；减少动效 | 未开始 |
 
 ## 2. 关键决策（都有实证）
 
 | 决策 | 依据 |
 |---|---|
-| 弹窗用**非激活 NSPanel**，不用 NSPopover | 探针（objc2 0.6 / app-kit 0.3 同版本）：NSPopover 显示后 `NSApp.isActive` 无点击即变 `true`（抢焦点）；NSPanel 显示后 `isActive=false`、`isKeyWindow=false` |
-| 面板内首次点击可被视图接收 | 同上探针：`mouseDown` 在未激活状态下直达内容视图 |
-| 外点关闭用 `addGlobalMonitorForEventsMatchingMask`（鼠标） | 探针：真实外点触发监听；鼠标监听**不需要**辅助功能权限（键盘才需要） |
-| 本应用其它窗口被点击 → 本地监听里比对 `window != panel` 收起 | 全局监听收不到本应用自己的事件 |
-| `TrayIcon::rect()` = 物理像素、左上角原点 | tray-icon 0.25.1 `get_tray_rect`：逻辑点 × 窗口缩放，y 按**主屏像素高**翻转；往返换算探针 Δ=0.00 |
-| `styleMask` / `level` 等用裸数值 | `0x80` NonactivatingPanel、`0x80\|0` Borderless、backing 2、level 101、collectionBehavior `1\|256`；均经探针实测 |
-| 主题三项上报：偏好 + 系统明暗 | 偏好存在 webview localStorage（壳读不到）；像素皮肤恒为浅色底，只传明暗会把它压成浅色 |
-| 主按钮底色 `accent_btn` ≠ `accent`（暗色） | 白字对暗色 `accent #8b5cf6` 仅 **4.23:1**（单测抓到）；降一档 `#7c3aed` → 5.70:1 |
-| 像素皮肤运行绿只作图形 | `#227f62` 对像素纸色底 **4.43:1** < 文字门槛，≥ 图形门槛 3:1 |
+| 两个进程、两个事件循环：Rune 的 AppKit loop 在 helper，壳保留 tao/Tauri 的 loop | 一个进程只有一个主线程；Rune `App` 与 Tauri 不能同进程共存 |
+| 面板 = `App::overlay(OverlaySpec)` + `KeyPolicy::OnDemand` + `El::on_escape` | `KeyPolicy::OnDemand`：点击面板内才拿键盘，显示本身不抢焦点；`Shell::Close`（`tx.close_window()`）对 overlay 即隐藏（`any_host.rs`），`keep_running` 保住进程 |
+| helper 自己隐藏（Escape）时回传 `helper: action dismiss` | 协议没有「查询可见性」；壳的 visible 镜像若不同步，下一次点击会误发 `close`，用户需点两次 |
+| **外点关闭在当前 Rune revision 不可用** | `overlay/init.rs::deliver_outside_press` 带 `cfg(all(unix, not(macos…)))`，macOS 根本不投递 `on_outside_press`；不在壳里手写 ObjC 全局鼠标监听（硬约束：不手写 ObjC UI）。关闭路径：再点托盘 / Escape / 任一按钮动作 |
+| 组件只用 `rune-kit`（`TabStrip` / `ListRow` / `Button` / `IconButton` / `Badge`），token 只用 `rune_theme_opencode::kit(dark)` | OpenCode Desktop 的做法：组件读语义 token，主题 crate 供值；不自绘控件、不写裸颜色 |
+| 列表行 `.key("<prefix>-<id>")`，不用下标 | Rune retained tree 以 key 为兄弟间身份；按下标 key 会在数据刷新时错位（hover / focus / scroll anchor 漂移） |
+| 像素皮肤 = OpenCode 亮色 metrics + Ginno 纸墨色 | `Kit::from_palette` 的字号/控件尺寸与 OpenCode 不同，会导致布局随皮肤变；复用亮色 Kit 再覆盖 `c.*` 与 `radius`，三套皮肤 a11y 树逐字节一致（测试钉住） |
+| TabStrip 必须显式 `viewport_width` | 视图内拿不到父宽，默认每个 tab 占 224pt 上限并横向滚动（a11y 树 bounds 实测 3×224 > 316） |
+| 状态来自 `/api/running`，而非只看 badge 计数 | `running_work_report` 有 `waiting`（ask_user / 决策）；待决策优先于运行中显示。badge 计数只作 5s 心跳与无数据时的兜底 |
+| sidecar 不可达 = `failed`（Offline） | 面板宁可直接说「运行时未响应」也不展示过期行 |
+| 摘要不含会话正文 | 协议只有 id / 标题 / 模型 / agent / 计数；`data.rs` 的 DTO 是端点的严格子集 |
+| 左键的 helper 不可用 → 打开主窗口并写 shell.log | 旧行为（objc2 回退）已不存在；「点击无反应」最差。30s 冷却内不再重复付启动预算（`RETRY_COOLDOWN`） |
+| 主题三项上报：偏好 + 系统明暗（命令名沿用 `tray_panel_shell_set_theme`） | 偏好存在 webview localStorage（壳读不到）；像素皮肤恒为浅色底，只传明暗会把它压成浅色。前端按此名调用，改名无收益 |
 
 ## 3. 模块
 
 ```
-apps/desktop/src/tray_panel/
-├── mod.rs      入口导出；ThemePreference
-├── geom.rs     纯几何：托盘矩形换算 + place()（单测钉住坐标口径）
-├── fmt.rs      fmt_tokens（与前端 lib/format.ts 逐值一致）/ 千分位 / 百分比
-├── palette.rs  三套皮肤（暗 / 亮 / 像素，token 原样移植）+ WCAG 对比度
-├── state.rs    状态机（Hidden/Showing/Shown + generation + 150ms 去抖）
-├── data.rs     sidecar DTO（全字段 default）+ 拉取（900ms 超时）
-└── panel.rs    唯一碰 AppKit 的文件
+crates/tray-panel-helper/          独立 crate（不入 workspace，toolchain 1.99.1 = Rune revision）
+├── src/protocol.rs                行协议解析（纯函数）+ Action 的 stderr 行格式
+├── src/panel.rs                   retained state（Panel）+ view；scene() 供 headless
+├── src/main.rs                    App（字体 = 主题字体）、overlay、stdin/socket 读取线程
+├── scripts/press.json             headless --script：tabs → 行 → 停止 → 三按钮 → Escape
+└── tests/headless_panel.rs        Rune headless Runtime 驱动的集成测试（25 例）
+apps/desktop/src/rune_panel/
+├── mod.rs                         toggle / 回退 / 数据拼装（build_data 纯函数）/ 动作桥
+├── helper.rs                      子进程 + Unix socket 生命周期（/bin/sh 替身单测）
+├── protocol.rs                    编码半边（字节级单测）+ stderr 动作解析
+└── data.rs                        sidecar DTO（全字段 default）+ 拉取（900ms）+ stop POST
 ```
 
-纪律：AppKit 只在 `panel.rs`；主线程函数都带 `_on_main` 或经 `run_on_main_thread`；
-HTTP 在后台线程，回主线程才碰 NSView；`Retained` 不跨线程。
+纪律：壳里**没有** UI 代码；HTTP 在工作线程（toggle worker / badge 线程），一条
+`data` 行完整重发（helper 整体替换状态）。
 
-## 4. 皮肤
+## 4. 协议
 
-| | 暗 | 亮 | 像素 |
-|---|---|---|---|
-| 外观模式 `Chrome` | `Blurred` | `Blurred` | `Flat` |
-| 背景 | `NSVisualEffectView`（material 5 = Menu）+ 12pt 圆角 + 1pt 线 | 同左 | 纯色实底 + 1pt 框 + 2pt 圆角 + 右下 2pt 硬阴影 |
-| 标题字体 | 系统 | 系统 | 等宽（与 web 品牌行范围一致） |
-| appearance | 强制 DarkAqua / Aqua | | — |
+一行一个 JSON 对象（UTF-8，`\n` 结尾），socket 每连接一行、回 `ok` / `err …`：
 
-未上报主题前按 `NSApp.effectiveAppearance`（名字含 `Dark` 判暗）取暗 / 亮，不会回退到像素。
+```text
+{"cmd":"open"} | {"cmd":"close"}
+{"cmd":"theme","theme":"dark"|"light"|"pixel-desktop"}
+{"cmd":"lang","lang":"en"|"zh"}
+{"cmd":"data","status":"idle|running|waiting|failed","session":"…",
+ "tokens":{"input":…,"output":…,"calls":…,"cache_hit_ratio":…,"daily":[{"date":"YYYY-MM-DD",…}]},
+ "sessions":[{"id","title","status","model","agent","updated"}],
+ "running":[{"id","title","kind":"session|task","status":"running|waiting"}],
+ "models":[{"provider","model","input","output","calls"}]}
+```
 
-验收用强制皮肤：以 `GINNO_TRAY_PANEL_SKIN=dark|light|pixel` 启动可强制面板皮肤
-（优先级最高，仅影响本面板），用于真机矩阵逐套截图。
+helper → 壳（stderr）：`helper: action tasks | main-window | quit | dismiss |
+open-session <id> | stop-session <id>`。壳对 id 做白名单校验（ASCII 词字符 + `-_.`，≤128），
+其它 stderr 行只是诊断。wire 上没有 `quit`：退出由壳 SIGKILL。
 
-## 5. 前端接口
+## 5. 测试
 
-`invoke("tray_panel_shell_set_theme", { preference, systemIsLight })`，由
-`apps/web/src/lib/themeInit.ts` 在主题应用时同步调用；失败吞掉（旧壳不认该 command）。
-
-## 6. 测试
-
-- 纯 Rust 单测（`cargo test --lib tray_panel`，编号 L1 对应产品方案的用例号）：
-  几何 9、格式化 4、调色板 7、状态机 7、DTO 5、布局 2。
-- 前端：`themeInit.test.ts`「shell theme report」2 例（断言包含，不断言最后一次调用：
-  上报是同步发起，但前一个用例的调用会留在 mock 记录里）。
-- 真机验收矩阵见产品方案 §5.5（主题 6 格 × 显示器 × 菜单栏 × …）。P0 的运行时行为由
-  独立探针程序验证（`/Volumes/ext2/ginno-probe`，本地，未入库）。
+- helper：`cd crates/tray-panel-helper && cargo test`（需 1.99.1）——协议单测 + headless
+  Runtime 集成：场景 空/运行/等待/失败、三个页签、三套主题树一致、中英文、三按钮、
+  停止 vs 打开不串、Escape → `Shell::Close`、行 key 跨刷新/重排稳定、7 天柱条与模型分布。
+- helper headless 产物：`GINNO_TRAY_PANEL_SCENE=<scene> cargo run -- --window panel --snap x.png
+  --tree x.json`、`--script scripts/press.json --frames 70`（stderr 出 6 行 action）。
+- 壳：`cargo test --lib rune_panel`（编码字节、`parse_action` 拒绝清单、`build_data` 四条
+  降级路径、helper 生命周期：启动超时 / 冷却 / 崩溃重启 / dismiss 镜像）。
+- 壳的 `cargo fmt --check` / `cargo check` 在 CI rust job。
+- **真实 GUI 未验证**：以上全部是 headless（无 GPU 窗口）。真机矩阵（主题 × 显示器 ×
+  菜单栏位置、Escape 实际收键、helper 冷启动耗时）待人工验收。

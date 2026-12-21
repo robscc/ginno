@@ -58,15 +58,14 @@ ginno-mod-broker = { path = "../../crates/mod-broker" }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
 block2 = "0.6"
-# tray_panel（菜单栏富面板，objc2 + AppKit）：非激活 NSPanel / 毛玻璃材质 /
-# 文本标签 / 屏幕与外观。与 pin.rs 的 objc 0.2 调用并存；新代码统一走 objc2。
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSThread"] }
+# voice_shortcut.rs only: a global NSEvent monitor for the dictation shortcut
+# (modifier/key events). The menu-bar rich panel is the separate Rune helper
+# process (crates/tray-panel-helper, driven over a Unix socket by
+# src/rune_panel) — no AppKit panel code lives in this crate any more, so
+# objc2 / objc2-foundation are no longer direct dependencies and app-kit is
+# trimmed to the NSEvent surface.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSEvent", "block2", "std", "objc2-core-foundation",
-  "NSApplication", "NSAppearance", "NSPanel", "NSWindow", "NSView", "NSResponder",
-  "NSScreen", "NSVisualEffectView", "NSTextField", "NSFont", "NSColor", "NSGraphics",
-  "NSBezierPath", "NSAccessibility",
 ] }
 # preview-macos-un: modern UNUserNotificationCenter backend. The default
 # NSUserNotification path is deprecated and, on current macOS, only ever

@@ -49,6 +49,8 @@ name = "ginno-tray-panel-helper"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-kit",
+ "rune-theme-opencode",
  "serde_json",
 ]
 
@@ -327,6 +329,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=c0c6c65f1516458136389c8c93b66e73a67eea2a#c0c6c65f1516458136389c8c93b66e73a67eea2a"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-host"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=c0c6c65f1516458136389c8c93b66e73a67eea2a#c0c6c65f1516458136389c8c93b66e73a67eea2a"
@@ -403,6 +413,27 @@ source = "git+https://github.com/anomalyco/rune?rev=c0c6c65f1516458136389c8c93b6
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=c0c6c65f1516458136389c8c93b66e73a67eea2a#c0c6c65f1516458136389c8c93b66e73a67eea2a"
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=c0c6c65f1516458136389c8c93b66e73a67eea2a#c0c6c65f1516458136389c8c93b66e73a67eea2a"
+dependencies = [
+ "rune-kit-core",
+]
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=c0c6c65f1516458136389c8c93b66e73a67eea2a#c0c6c65f1516458136389c8c93b66e73a67eea2a"
+dependencies = [
+ "procwatch",
+ "rune",
+ "rune-core",
+ "rune-headless",
+ "rune-motion",
+ "rune-unicode",
+]
 
 [[package]]
 name = "rune-layout"
@@ -739,6 +770,16 @@ dependencies = [
  "rune-objc",
  "rune-unicode",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "rune-theme-opencode"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=c0c6c65f1516458136389c8c93b66e73a67eea2a#c0c6c65f1516458136389c8c93b66e73a67eea2a"
+dependencies = [
+ "rune",
+ "rune-json",
+ "rune-kit-core",
 ]
 
 [[package]]

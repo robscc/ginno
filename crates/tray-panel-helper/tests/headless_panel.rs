@@ -1,11 +1,16 @@
 //! Deterministic headless tests: drive the panel through Rune's headless
 //! `Runtime` (the same runtime `--snap` / `--tree` / `--script` use) and assert
-//! on keys, roles and state — never on pixels or timing.
+//! on keys, roles, accessible names and state — never on pixels or timing.
+//!
+//! Coverage matrix: scenes idle / running / waiting / failed, tabs, dark /
+//! light / pixel themes, en / zh, every button action, stable row keys.
 
 #![forbid(unsafe_code)]
 
-use ginno_tray_panel_helper::panel::{self, Action, Panel, Tab};
-use ginno_tray_panel_helper::protocol::{self, Command, Data, RunStatus, Theme, Tokens};
+use ginno_tray_panel_helper::panel::{self, Panel, Tab};
+use ginno_tray_panel_helper::protocol::{
+    self, Action, Command, Data, DayTokens, Lang, RowKind, RowState, RunStatus, Theme, Tokens,
+};
 use rune::{Env, Key, KeyEvent, Runtime};
 
 const DT: f64 = 1.0 / 60.0;
@@ -21,86 +26,287 @@ fn runtime() -> Runtime<Panel> {
     rt
 }
 
-fn text_of(rt: &Runtime<Panel>, key: &str) -> String {
-    fn find<'a>(node: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
-        if node.get("key").and_then(rune::rune_json::Value::as_str) == Some(key) {
-            return Some(node);
-        }
-        node.get("children")?
-            .as_array()?
-            .iter()
-            .find_map(|c| find(c, key))
-    }
-    let tree = rt.accessibility_json();
-    let node = find(&tree, key).unwrap_or_else(|| panic!("no element keyed {key}"));
-    node.get("name")
-        .and_then(rune::rune_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+fn scene_rt(name: &str) -> Runtime<Panel> {
+    let mut rt = Runtime::new(
+        Panel::scene(name).unwrap(),
+        panel::view,
+        panel::SIZE,
+        Env::new(true, 1.0),
+    );
+    rt.frame(DT);
+    rt
 }
 
+fn find<'a>(node: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+    if node.get("key").and_then(rune::rune_json::Value::as_str) == Some(key) {
+        return Some(node);
+    }
+    node.get("children")?
+        .as_array()?
+        .iter()
+        .find_map(|c| find(c, key))
+}
+
+/// Accessible name of the element keyed `key` (what the a11y tree exposes).
+fn name_of(rt: &Runtime<Panel>, key: &str) -> Option<String> {
+    let tree = rt.accessibility_json();
+    find(&tree, key)
+        .and_then(|n| n.get("name"))
+        .and_then(rune::rune_json::Value::as_str)
+        .map(str::to_owned)
+}
+
+fn text_of(rt: &Runtime<Panel>, key: &str) -> String {
+    name_of(rt, key).unwrap_or_else(|| panic!("no element keyed {key}"))
+}
+
+fn role_of(rt: &Runtime<Panel>, key: &str) -> Option<String> {
+    let tree = rt.accessibility_json();
+    find(&tree, key)
+        .and_then(|n| n.get("role"))
+        .and_then(rune::rune_json::Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Keys of every element in the tree, in document order.
+fn all_keys(rt: &Runtime<Panel>) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(node: &rune::rune_json::Value, out: &mut Vec<String>) {
+        if let Some(k) = node.get("key").and_then(rune::rune_json::Value::as_str) {
+            out.push(k.to_owned());
+        }
+        if let Some(children) = node
+            .get("children")
+            .and_then(rune::rune_json::Value::as_array)
+        {
+            for c in children {
+                walk(c, out);
+            }
+        }
+    }
+    walk(&rt.accessibility_json(), &mut out);
+    out
+}
+
+/// The element keyed `key` is a `button`/`tab` with exactly this accessible name.
+fn assert_named_role(rt: &Runtime<Panel>, role: &str, key: &str, name: &str) {
+    assert_eq!(role_of(rt, key).as_deref(), Some(role), "{key} role");
+    assert_eq!(name_of(rt, key).as_deref(), Some(name), "{key} name");
+}
+
+/// Mutate state the way a socket command does (`overlay.update`): the runtime
+/// re-runs the view on the next frame; a bare `rt.state.x = …` does not.
+fn update(rt: &mut Runtime<Panel>, f: impl FnOnce(&mut Panel)) {
+    rt.update(|p, _| f(p));
+    rt.frame(DT);
+}
+
+fn running(id: &str, state: RowState) -> ginno_tray_panel_helper::protocol::RunningRow {
+    ginno_tray_panel_helper::protocol::RunningRow {
+        id: id.into(),
+        title: format!("title {id}"),
+        kind: RowKind::Session,
+        state,
+    }
+}
+
+// ---- scenes ----------------------------------------------------------------------
+
 #[test]
-fn panel_has_title_status_tabs_token_card_and_three_buttons() {
+fn idle_scene_has_header_three_tabs_empty_running_card_and_three_buttons() {
     let rt = runtime();
-    // Every element the UI contract names is laid out (`find` is None for unknown keys).
     for k in [
         "panel",
         "title",
-        "status-dot",
-        "status-label",
-        "tab-usage",
-        "tab-tasks",
-        "card-tokens",
-        "stat-input",
-        "stat-output",
-        "stat-calls",
-        "stat-cache",
+        "status",
+        "tabs",
+        "card-running",
+        "empty",
         "btn-tasks",
         "btn-main-window",
         "btn-quit",
     ] {
         assert!(rt.find(k).is_some(), "missing element {k}");
     }
-    // Buttons are real buttons with accessible names (what a11y and screen readers see).
+    // No session known → no caption element at all (a placeholder would read
+    // like state).
+    assert!(rt.find("session").is_none());
+    // Tabs are real `tab`s with the OpenCode strip's `t-<id>` keys.
     for (k, name) in [
-        ("btn-tasks", "任务中心"),
-        ("btn-main-window", "主窗口"),
-        ("btn-quit", "退出"),
+        ("t-running", "Running"),
+        ("t-sessions", "Sessions"),
+        ("t-usage", "Usage"),
     ] {
-        let info = rt
-            .find_by_role("button", name)
-            .unwrap_or_else(|e| panic!("{k}: {e:?}"));
-        assert_eq!(info.key.as_deref(), Some(k));
+        assert_named_role(&rt, "tab", k, name);
+    }
+    for (k, name) in [
+        ("btn-tasks", "Tasks"),
+        ("btn-main-window", "Main window"),
+        ("btn-quit", "Quit"),
+    ] {
+        assert_named_role(&rt, "button", k, name);
     }
     assert_eq!(text_of(&rt, "title"), "Ginno");
-    assert_eq!(text_of(&rt, "status-label"), "Idle");
-    assert_eq!(text_of(&rt, "session"), "no session");
-    // No data yet: counters are 0 and cache shows "—" rather than a fake 0%.
-    assert_eq!(text_of(&rt, "stat-input"), "0");
-    assert_eq!(text_of(&rt, "stat-cache"), "—");
+    assert_eq!(text_of(&rt, "status"), "Idle");
+    assert_eq!(text_of(&rt, "empty-text"), "Nothing running");
+    assert!(rt.find("offline").is_none());
+    // Keys are unique among siblings: no index-keyed rows, nothing to confuse a11y or scripts.
+    assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
 }
+
+#[test]
+fn running_scene_lists_rows_with_stable_keys_and_a_stop_button_each() {
+    let rt = scene_rt("running");
+    assert_eq!(text_of(&rt, "status"), "Running");
+    assert_eq!(text_of(&rt, "session"), "sess-42");
+    for k in [
+        "running-sess-42",
+        "running-task-3",
+        "stop-sess-42",
+        "stop-task-3",
+    ] {
+        assert!(rt.find(k).is_some(), "missing element {k}");
+    }
+    assert_named_role(&rt, "button", "stop-sess-42", "Stop");
+    assert_named_role(&rt, "button", "stop-task-3", "Stop");
+    assert_eq!(
+        role_of(&rt, "running-sess-42").as_deref(),
+        Some("list-item")
+    );
+    assert_eq!(role_of(&rt, "card-running").as_deref(), Some("scroll-view"));
+    // No positional keys anywhere: rows are keyed by id, never by index.
+    assert!(
+        all_keys(&rt)
+            .iter()
+            .all(|k| !k.starts_with("running-0") && !k.starts_with("session-0")),
+        "{:?}",
+        all_keys(&rt)
+    );
+    assert!(rt.duplicate_keys().is_empty());
+}
+
+#[test]
+fn waiting_scene_shows_the_waiting_status_and_the_paused_row() {
+    let rt = scene_rt("waiting");
+    assert_eq!(text_of(&rt, "status"), "Waiting");
+    assert!(rt.find("running-w").is_some());
+    assert!(
+        rt.find("stop-w").is_some(),
+        "a paused session can still be stopped"
+    );
+}
+
+#[test]
+fn failed_scene_shows_the_offline_notice_and_no_rows() {
+    let rt = scene_rt("failed");
+    assert_eq!(text_of(&rt, "status"), "Offline");
+    assert_eq!(text_of(&rt, "offline-title"), "Runtime not responding");
+    assert!(rt.find("card-running").is_some());
+    assert!(
+        all_keys(&rt)
+            .iter()
+            .all(|k| !k.starts_with("running-") && !k.starts_with("stop-")),
+        "{:?}",
+        all_keys(&rt)
+    );
+    // The footer still works offline: main window and quit do not need the sidecar.
+    assert!(rt.find("btn-main-window").is_some() && rt.find("btn-quit").is_some());
+}
+
+// ---- tabs ------------------------------------------------------------------------
 
 #[test]
 fn tab_switch_replaces_body_but_keeps_actions() {
     let mut rt = runtime();
-    assert!(rt.find("card-tokens").is_some());
-    rt.click("tab-tasks");
+    assert!(rt.find("card-running").is_some());
+    rt.click("t-sessions");
     assert!(
-        rt.find("card-tasks").is_some(),
-        "tasks card after tapping tab-tasks"
+        rt.find("card-sessions").is_some(),
+        "sessions card after tapping t-sessions"
     );
     assert!(
-        rt.find("card-tokens").is_none(),
-        "token card should be gone"
+        rt.find("card-running").is_none(),
+        "running card should be gone"
     );
-    assert_eq!(rt.state.tab, Tab::Tasks);
+    assert_eq!(rt.state.tab, Tab::Sessions);
     assert!(rt.find("btn-quit").is_some(), "actions stay on every tab");
-    rt.click("tab-usage");
-    assert!(rt.find("card-tokens").is_some());
+    rt.click("t-usage");
+    assert!(rt.find("card-usage").is_some());
+    assert_eq!(rt.state.tab, Tab::Usage);
+    rt.click("t-running");
+    assert!(rt.find("card-running").is_some());
+    // Tabs are selectable, not closable: the strip draws no close buttons.
+    assert!(
+        all_keys(&rt).iter().all(|k| !k.contains("close")),
+        "{:?}",
+        all_keys(&rt)
+    );
 }
 
 #[test]
-fn three_buttons_fire_on_press_in_order() {
+fn sessions_tab_opens_the_session_on_press() {
+    let mut rt = scene_rt("sessions");
+    assert_eq!(text_of(&rt, "session-sess-42"), "Tray panel P0");
+    // An untitled session falls back to a placeholder, never to an empty a11y name.
+    assert_eq!(text_of(&rt, "session-sess-7"), "(untitled)");
+    rt.click("session-sess-42");
+    assert_eq!(
+        rt.state.actions,
+        vec![Action::OpenSession("sess-42".into())]
+    );
+    rt.click("session-sess-9");
+    assert_eq!(rt.state.actions[1], Action::OpenSession("sess-9".into()));
+    assert_eq!(
+        role_of(&rt, "session-sess-42").as_deref(),
+        Some("list-item")
+    );
+    assert_eq!(
+        role_of(&rt, "card-sessions").as_deref(),
+        Some("scroll-view")
+    );
+}
+
+#[test]
+fn usage_tab_shows_kpis_week_bars_and_top_models() {
+    let rt = scene_rt("usage");
+    assert_eq!(text_of(&rt, "stat-input"), "12.4k");
+    assert_eq!(text_of(&rt, "stat-output"), "3.9k");
+    assert_eq!(text_of(&rt, "stat-calls"), "27");
+    assert_eq!(text_of(&rt, "stat-cache"), "62%");
+    let keys = all_keys(&rt);
+    let bars: Vec<_> = keys.iter().filter(|k| k.starts_with("bar-")).collect();
+    assert_eq!(bars.len(), 7, "one bar per day: {keys:?}");
+    assert!(bars.contains(&&"bar-2026-12-20".to_owned()));
+    assert_eq!(text_of(&rt, "wd-2026-12-20"), "S", "2026-12-20 is a Sunday");
+    assert_eq!(text_of(&rt, "wd-2026-12-14"), "M", "2026-12-14 is a Monday");
+    assert_eq!(text_of(&rt, "model-name-0"), "gpt-5");
+    assert_eq!(text_of(&rt, "model-tokens-0"), "12.0k");
+    assert!(rt.find("model-3").is_none(), "at most three models");
+    // No ratio → "—", never a fake 0%.
+    let mut rt = Runtime::new(
+        Panel {
+            data: Data::default(),
+            tab: Tab::Usage,
+            ..Panel::default()
+        },
+        panel::view,
+        panel::SIZE,
+        Env::new(true, 1.0),
+    );
+    rt.frame(DT);
+    assert_eq!(text_of(&rt, "stat-cache"), "—");
+    assert_eq!(text_of(&rt, "stat-input"), "0");
+    assert!(
+        rt.find("week-empty").is_some(),
+        "no daily series → explicit empty strip"
+    );
+    assert!(rt.find("models-title").is_none(), "no models → no section");
+}
+
+// ---- actions ---------------------------------------------------------------------
+
+#[test]
+fn three_footer_buttons_fire_on_press_in_order() {
     let mut rt = runtime();
     rt.click("btn-tasks");
     rt.click("btn-main-window");
@@ -110,62 +316,201 @@ fn three_buttons_fire_on_press_in_order() {
         vec![Action::Tasks, Action::MainWindow, Action::Quit]
     );
     // Tapping the card body (not a button) registers nothing.
-    rt.click("card-title");
+    rt.click("empty-text");
     assert_eq!(rt.state.actions.len(), 3);
 }
 
 #[test]
-fn data_updates_status_session_and_token_card() {
+fn stop_button_fires_only_stop_and_the_row_body_opens_the_session() {
     let state = Panel {
         data: Data {
-            status: RunStatus::Running,
-            session: "sess-42".into(),
-            tokens: Tokens {
-                input: 12_400,
-                output: 3_910,
-                calls: 27,
-                cache_hit_ratio: Some(0.62),
-            },
-            sessions: Vec::new(),
-            running: Vec::new(),
+            running: vec![
+                running("a", RowState::Running),
+                running("b", RowState::Waiting),
+            ],
+            ..Data::default()
         },
         ..Panel::default()
     };
     let mut rt = Runtime::new(state, panel::view, panel::SIZE, Env::new(true, 1.0));
     rt.frame(DT);
-    assert_eq!(text_of(&rt, "status-label"), "Running");
-    assert_eq!(text_of(&rt, "session"), "sess-42");
-    assert_eq!(text_of(&rt, "stat-input"), "12.4k");
-    assert_eq!(text_of(&rt, "stat-output"), "3.9k");
-    assert_eq!(text_of(&rt, "stat-calls"), "27");
-    assert_eq!(text_of(&rt, "stat-cache"), "62%");
+    rt.click("stop-b");
+    assert_eq!(
+        rt.state.actions,
+        vec![Action::StopSession("b".into())],
+        "the stop button must not also open the row"
+    );
+    rt.click("running-b");
+    assert_eq!(rt.state.actions[1], Action::OpenSession("b".into()));
 }
 
 #[test]
-fn theme_switch_and_escape_keep_the_tree_stable() {
-    let mut rt = runtime();
-    let before = rt.accessibility_json().to_string();
+fn escape_dismisses_the_panel_and_asks_the_overlay_to_close() {
+    let mut rt = scene_rt("running");
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(DT);
-    rt.state.theme = Theme::Light;
-    rt.frame(DT);
+    assert_eq!(rt.state.actions, vec![Action::Dismiss]);
     assert_eq!(
-        rt.accessibility_json().to_string(),
-        before,
-        "theme must not change the tree shape"
+        rt.take_shell_request(),
+        Some(rune::Shell::Close),
+        "Shell::Close hides an overlay (keep_running keeps the app)"
     );
+    // Other keys do nothing to the panel.
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(DT);
+    assert_eq!(rt.state.actions.len(), 1);
+    // `OverlaySpec::on_key` is the same decision, reachable without focus.
+    let mut p = Panel::default();
+    let mut tx = rune::Tx::default();
+    assert!(!Panel::on_key(&mut p, &KeyEvent::from(Key::Enter), &mut tx));
+    assert!(Panel::on_key(&mut p, &KeyEvent::from(Key::Escape), &mut tx));
+    assert_eq!(p.actions, vec![Action::Dismiss]);
+}
+
+// ---- theme & language ------------------------------------------------------------
+
+#[test]
+fn theme_changes_nothing_in_the_tree() {
+    let dark = scene_rt("running");
+    let mut light = scene_rt("light");
+    let mut pixel = scene_rt("pixel");
+    light.frame(DT * 3.0);
+    pixel.frame(DT * 3.0);
+    assert_eq!(
+        dark.accessibility_json().to_string(),
+        light.accessibility_json().to_string(),
+        "light"
+    );
+    assert_eq!(
+        dark.accessibility_json().to_string(),
+        pixel.accessibility_json().to_string(),
+        "pixel"
+    );
+    assert_eq!(light.state.theme, Theme::Light);
+    assert_eq!(pixel.state.theme, Theme::PixelDesktop);
+    // The `theme` command's path: a live switch keeps every key and name.
+    let mut live = scene_rt("running");
+    update(&mut live, |p| p.theme = Theme::PixelDesktop);
+    assert_eq!(
+        live.accessibility_json().to_string(),
+        dark.accessibility_json().to_string(),
+        "live switch to pixel"
+    );
+    update(&mut live, |p| p.theme = Theme::Dark);
+    assert_eq!(
+        live.accessibility_json().to_string(),
+        dark.accessibility_json().to_string(),
+        "back to dark"
+    );
+}
+
+#[test]
+fn language_relabels_status_tabs_rows_and_buttons() {
+    let mut rt = scene_rt("zh");
+    assert_eq!(rt.state.lang, Lang::Zh);
+    assert_eq!(text_of(&rt, "title"), "Ginno");
+    assert_eq!(text_of(&rt, "status"), "运行中");
+    for (k, name) in [
+        ("t-running", "运行"),
+        ("t-sessions", "会话"),
+        ("t-usage", "用量"),
+    ] {
+        assert_named_role(&rt, "tab", k, name);
+    }
+    for (k, name) in [
+        ("btn-tasks", "任务中心"),
+        ("btn-main-window", "主窗口"),
+        ("btn-quit", "退出"),
+        ("stop-sess-42", "停止"),
+    ] {
+        assert_named_role(&rt, "button", k, name);
+    }
+    // Switching at runtime (the shell's `lang` command) relabels in place.
+    update(&mut rt, |p| p.lang = Lang::En);
+    assert_eq!(text_of(&rt, "status"), "Running");
+    assert_named_role(&rt, "button", "btn-tasks", "Tasks");
+    let mut idle = scene_rt("idle");
+    update(&mut idle, |p| p.lang = Lang::Zh);
+    assert_eq!(text_of(&idle, "empty-text"), "没有运行中的任务");
+}
+
+// ---- data refresh ----------------------------------------------------------------
+
+/// Rows keep their identity across refreshes: the key is the id, so a reorder
+/// or a status flip never re-keys a row (hover/focus/scroll anchors survive).
+#[test]
+fn rows_are_keyed_by_id_across_a_refresh_and_reorder() {
+    let state = Panel {
+        data: Data {
+            running: vec![
+                running("a", RowState::Running),
+                running("b", RowState::Running),
+            ],
+            ..Data::default()
+        },
+        ..Panel::default()
+    };
+    let mut rt = Runtime::new(state, panel::view, panel::SIZE, Env::new(true, 1.0));
+    rt.frame(DT);
+    assert!(rt.find("running-a").is_some() && rt.find("running-b").is_some());
+    let a_pos = rt.find("running-a").unwrap();
+    let b_pos = rt.find("running-b").unwrap();
+    assert!(a_pos.1 < b_pos.1, "a above b");
+    // Refresh: b jumps to the top and starts waiting; a is unchanged.
+    update(&mut rt, |p| {
+        p.data.running = vec![
+            running("b", RowState::Waiting),
+            running("a", RowState::Running),
+        ]
+    });
+    // Both keys are live the frame after the update; Rune then springs the
+    // rows to their new slots, so let the layout settle before reading y.
+    assert!(rt.find("running-a").is_some() && rt.find("running-b").is_some());
+    for _ in 0..12 {
+        rt.frame(DT);
+    }
+    assert!(
+        rt.find("running-b").unwrap().1 < rt.find("running-a").unwrap().1,
+        "b now above a"
+    );
+    assert!(rt.duplicate_keys().is_empty());
+    // Dropping a row removes its key; nothing is renumbered.
+    update(&mut rt, |p| {
+        p.data.running = vec![running("a", RowState::Running)]
+    });
+    assert!(rt.find("running-b").is_none() && rt.find("running-a").is_some());
+    assert!(rt.find("stop-b").is_none());
+}
+
+#[test]
+fn status_drives_the_header_badge_label() {
+    let mut rt = runtime();
+    for (status, label) in [
+        (RunStatus::Idle, "Idle"),
+        (RunStatus::Running, "Running"),
+        (RunStatus::Waiting, "Waiting"),
+        (RunStatus::Failed, "Offline"),
+    ] {
+        update(&mut rt, |p| p.data.status = status);
+        assert_eq!(text_of(&rt, "status"), label);
+    }
+    // Offline wins over rows: stale rows are not shown next to an offline badge.
+    update(&mut rt, |p| {
+        p.data.running = vec![running("x", RowState::Running)]
+    });
+    assert!(rt.find("offline").is_some() && rt.find("running-x").is_none());
 }
 
 #[test]
 fn ten_frames_are_deterministic() {
     let mut a = Runtime::new(
-        Panel::default(),
+        Panel::scene("usage").unwrap(),
         panel::view,
         panel::SIZE,
         Env::new(true, 1.0),
     );
     let mut b = Runtime::new(
-        Panel::default(),
+        Panel::scene("usage").unwrap(),
         panel::view,
         panel::SIZE,
         Env::new(true, 1.0),
@@ -180,6 +525,8 @@ fn ten_frames_are_deterministic() {
     );
 }
 
+// ---- pure helpers ----------------------------------------------------------------
+
 #[test]
 fn fmt_tokens_compact_units() {
     assert_eq!(panel::fmt_tokens(0), "0");
@@ -190,7 +537,32 @@ fn fmt_tokens_compact_units() {
     assert_eq!(panel::fmt_tokens(2_500_000), "2.5M");
 }
 
-/// The command set the host will speak, pinned from outside the crate.
+#[test]
+fn weekday_from_iso_date() {
+    assert_eq!(panel::weekday("2026-12-20"), "S"); // Sunday
+    assert_eq!(panel::weekday("2026-12-14"), "M"); // Monday
+    assert_eq!(panel::weekday("2026-01-01"), "T"); // Thursday (2026-01-01 is a Thursday)
+    assert_eq!(panel::weekday("2024-02-29"), "T"); // leap day 2024 is a Thursday
+    assert_eq!(panel::weekday("bad"), "·");
+    assert_eq!(panel::weekday("2026-13-01"), "·");
+}
+
+#[test]
+fn every_named_scene_exists_and_the_unknown_is_rejected() {
+    for name in [
+        "idle", "default", "en", "running", "waiting", "failed", "sessions", "usage", "light",
+        "pixel", "zh",
+    ] {
+        assert!(Panel::scene(name).is_some(), "{name}");
+    }
+    assert!(Panel::scene("nope").is_none());
+    let running = Panel::scene("running").unwrap();
+    assert_eq!(running.data.status, RunStatus::Running);
+    assert_eq!(running.data.tokens.daily.len(), 7);
+    assert_eq!(Panel::scene("sessions").unwrap().tab, Tab::Sessions);
+}
+
+/// The command set the host speaks, pinned from outside the crate.
 #[test]
 fn protocol_command_set() {
     assert_eq!(
@@ -206,9 +578,30 @@ fn protocol_command_set() {
         Command::Theme(Theme::Light)
     );
     assert_eq!(
-        protocol::parse_line(r#"{"cmd":"data","status":"waiting"}"#).unwrap(),
+        protocol::parse_line(r#"{"cmd":"lang","lang":"zh"}"#).unwrap(),
+        Command::Lang(Lang::Zh)
+    );
+    let day = DayTokens {
+        date: "2026-12-20".into(),
+        input: 1,
+        output: 2,
+        calls: 3,
+    };
+    let cmd = protocol::parse_line(
+        r#"{"cmd":"data","status":"waiting","tokens":{"input":1,"output":2,"calls":3,"daily":[{"date":"2026-12-20","input":1,"output":2,"calls":3}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cmd,
         Command::Data(Data {
             status: RunStatus::Waiting,
+            tokens: Tokens {
+                input: 1,
+                output: 2,
+                calls: 3,
+                cache_hit_ratio: None,
+                daily: vec![day]
+            },
             ..Data::default()
         })
     );
