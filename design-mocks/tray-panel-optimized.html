@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ginno Tray Panel · Optimized</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --panel: rgba(255,255,255,.96);
+      --surface: #f7f7f6;
+      --surface-strong: #eeeeec;
+      --line: #e5e5e1;
+      --line-soft: #ededeb;
+      --text: #20201f;
+      --muted: #797975;
+      --faint: #a5a5a0;
+      --accent: #9a6b12;
+      --accent-bg: #fff4d8;
+      --green: #3f8a57;
+      --shadow: 0 18px 45px rgba(0,0,0,.12), 0 2px 8px rgba(0,0,0,.06);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #f0f0ee;
+      color: var(--text);
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .panel {
+      width: 340px;
+      height: 380px;
+      overflow: hidden;
+      border: 1px solid rgba(30,30,28,.14);
+      border-radius: 11px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+    }
+    .header { padding: 12px 12px 8px; }
+    .brand-row { display: flex; align-items: center; gap: 8px; height: 20px; }
+    .brand { font-size: 14px; font-weight: 650; letter-spacing: -.02em; }
+    .status {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 7px; border-radius: 5px;
+      background: var(--accent-bg); color: var(--accent);
+      font-size: 11px; font-weight: 650;
+    }
+    .status-dot { width: 5px; height: 5px; border-radius: 50%; background: #c38a1e; }
+    .header-meta { margin-left: auto; color: var(--faint); font-size: 10px; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; padding: 0 12px 8px; border-bottom: 1px solid var(--line-soft); }
+    .tab {
+      height: 28px; display: flex; align-items: center; justify-content: center; gap: 7px;
+      border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+      font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    button { transition: background .15s ease, color .15s ease, border-color .15s ease; }
+    button:focus-visible { outline: 2px solid #b89043; outline-offset: 2px; }
+    .tab:hover, .action:hover { background: var(--surface-strong); color: var(--text); }
+    .tab.active { background: #e8e8e6; color: var(--text); }
+    .tab svg { width: 14px; height: 14px; stroke-width: 1.8; }
+    .content { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px 8px; }
+    .section-label { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 7px; }
+    .section-title { font-size: 11px; color: var(--muted); font-weight: 650; letter-spacing: .02em; }
+    .section-count { font-size: 10px; color: var(--faint); }
+    .run-card {
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: #fff;
+      overflow: hidden;
+    }
+    .run-main { padding: 11px 11px 9px; }
+    .run-head { display: flex; align-items: flex-start; gap: 9px; }
+    .avatar { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 7px; background: #f0e8d5; color: #795b1c; font-size: 10px; font-weight: 700; }
+    .run-copy { min-width: 0; flex: 1; }
+    .run-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .live { display: inline-flex; align-items: center; gap: 4px; color: var(--green); font-size: 10px; font-weight: 600; }
+    .live i { width: 5px; height: 5px; border-radius: 50%; background: var(--green); }
+    .run-sub { margin-top: 3px; color: var(--muted); font-size: 10px; }
+    .stop { width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 5px; color: var(--muted); background: transparent; }
+    .stop:hover { background: var(--surface-strong); }
+    .stop svg { width: 12px; height: 12px; fill: currentColor; }
+    .activity-row { display: flex; align-items: center; gap: 7px; margin-top: 12px; color: var(--muted); font-size: 10px; }
+    .activity-pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(63,138,87,.12); }
+    .run-footer { display: flex; align-items: center; justify-content: space-between; padding: 7px 11px; border-top: 1px solid var(--line-soft); background: #fbfbfa; color: var(--muted); font-size: 10px; }
+    .run-footer span { display: inline-flex; align-items: center; gap: 5px; }
+    .run-footer svg { width: 12px; height: 12px; }
+    .empty-hint { display: flex; align-items: center; gap: 7px; margin: 12px 3px; color: var(--faint); font-size: 10px; }
+    .empty-hint svg { width: 13px; height: 13px; }
+    .actions { display: flex; gap: 7px; padding: 8px 12px 10px; border-top: 1px solid var(--line-soft); background: rgba(250,250,249,.8); }
+    .action { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--text); font: inherit; font-size: 11px; font-weight: 600; }
+    .action.secondary { border-color: transparent; background: transparent; }
+    .action:last-child { margin-left: auto; color: var(--muted); font-weight: 500; }
+    .action svg { width: 13px; height: 13px; stroke-width: 1.8; }
+    .view { display: none; height: 100%; }
+    .view.active { display: block; }
+    .session-row, .usage-row { display: flex; align-items: center; gap: 9px; padding: 10px 2px; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+    .session-row:hover { background: var(--surface); border-radius: 6px; }
+    .session-icon { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 7px; background: #ececeb; color: var(--muted); font-size: 10px; }
+    .session-copy { flex: 1; min-width: 0; }
+    .session-title { font-size: 11px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-meta { margin-top: 3px; color: var(--faint); font-size: 10px; }
+    .chevron { color: var(--faint); font-size: 15px; }
+    .usage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .usage-card { padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .usage-label { color: var(--muted); font-size: 10px; }
+    .usage-value { margin-top: 5px; font-size: 16px; font-weight: 700; letter-spacing: -.03em; }
+    .usage-note { margin-top: 3px; color: var(--faint); font-size: 9px; }
+    .chart-card { margin-top: 9px; padding: 10px 10px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .chart-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+    .chart-title { color: var(--muted); font-size: 10px; font-weight: 650; }
+    .chart-legend { display: inline-flex; align-items: center; gap: 4px; color: var(--faint); font-size: 9px; }
+    .legend-dot { width: 5px; height: 5px; border-radius: 50%; background: #b8872c; }
+    .chart-readout { min-height: 16px; margin: -2px 0 2px; color: var(--text); font-size: 10px; font-weight: 650; }
+    .chart-readout span { color: var(--muted); font-weight: 500; }
+    .usage-chart { display: block; width: 100%; height: 66px; }
+    .chart-grid { stroke: #eeeeeb; stroke-width: 1; }
+    .chart-axis { fill: var(--faint); font-size: 8px; }
+    .chart-line { fill: none; stroke: #b8872c; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .chart-guide { stroke: #d9c49b; stroke-width: 1; stroke-dasharray: 2 2; }
+    .chart-point { fill: #fff; stroke: #b8872c; stroke-width: 1.5; cursor: pointer; }
+    .chart-point:hover, .chart-point.selected { fill: #b8872c; }
+    .chart-labels { display: flex; justify-content: space-between; padding: 1px 1px 0; color: var(--faint); font-size: 9px; }
+    .model-list { display: grid; gap: 7px; margin-top: 7px; }
+    .model-row { display: grid; grid-template-columns: 68px 1fr 31px; align-items: center; gap: 7px; color: var(--muted); font-size: 9px; }
+    .model-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .model-track { height: 5px; border-radius: 999px; background: #eeeeeb; overflow: hidden; }
+    .model-bar { height: 100%; border-radius: inherit; background: #c6a15a; }
+    .model-value { text-align: right; color: var(--faint); }
+    .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 12px); padding: 8px 11px; border-radius: 7px; background: #272725; color: #fff; font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease; white-space: nowrap; }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+    .confirm-backdrop { position: fixed; inset: 0; display: none; place-items: center; background: rgba(20,20,18,.22); z-index: 10; }
+    .confirm-backdrop.show { display: grid; }
+    .confirm { width: 252px; padding: 15px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: var(--shadow); }
+    .confirm h2 { margin: 0; font-size: 13px; }
+    .confirm p { margin: 7px 0 14px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .confirm-actions { display: flex; justify-content: flex-end; gap: 7px; }
+    .confirm-actions .action { height: 27px; }
+  </style>
+</head>
+<body>
+  <main class="panel" aria-label="Ginno 托盘面板">
+    <header class="header">
+      <div class="brand-row">
+        <strong class="brand">Ginno</strong>
+        <span class="status"><i class="status-dot"></i>待决策</span>
+        <span class="header-meta">12:42</span>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="面板页签">
+      <button class="tab active" data-tab="running" aria-selected="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 8h4M8 12h8M8 16h5"/></svg>
+        运行
+      </button>
+      <button class="tab" data-tab="sessions" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M5 6.5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-8l-4 3v-3H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z"/></svg>
+        会话
+      </button>
+      <button class="tab" data-tab="usage" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 19V5M4 19h16"/><path d="M8 15v-3M12 15V8M16 15v-6"/></svg>
+        用量
+      </button>
+    </nav>
+
+    <section class="content" aria-live="polite">
+      <div class="view active" data-view="running">
+        <div class="section-label"><span class="section-title">进行中的任务</span><span class="section-count">1 项</span></div>
+        <article class="run-card">
+          <div class="run-main">
+            <div class="run-head">
+              <div class="avatar">企</div>
+              <div class="run-copy">
+                <div class="run-title">企业微信 · SongChenChuan <span class="live"><i></i>运行中</span></div>
+                <div class="run-sub">会话 · 处理待决策消息</div>
+              </div>
+              <button class="stop" aria-label="停止任务"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+            </div>
+            <div class="activity-row"><span class="activity-pulse"></span><span>运行中 · 等待下一步</span></div>
+          </div>
+          <div class="run-footer"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>刚刚更新</span><span>dev · 处理中</span></div>
+        </article>
+        <div class="empty-hint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3v18M3 12h18"/></svg>新任务会在这里显示</div>
+      </div>
+      <div class="view" data-view="sessions">
+        <div class="section-label"><span class="section-title">最近会话</span><span class="section-count">3 个</span></div>
+        <div class="session-row" data-action="open-session"><span class="session-icon">企</span><span class="session-copy"><strong class="session-title">企业微信 · SongChenChuan</strong><span class="session-meta">刚刚 · dev</span></span><span class="chevron">›</span></div>
+        <div class="session-row" data-action="open-session"><span class="session-icon">A</span><span class="session-copy"><strong class="session-title">ADES 代理研发知识库</strong><span class="session-meta">12 分钟前 · gpt-6.3</span></span><span class="chevron">›</span></div>
+        <div class="session-row" data-action="open-session"><span class="session-icon">G</span><span class="session-copy"><strong class="session-title">Ginno 托盘面板</strong><span class="session-meta">昨天 · dev</span></span><span class="chevron">›</span></div>
+      </div>
+      <div class="view" data-view="usage">
+        <div class="section-label"><span class="section-title">今日用量</span><span class="section-count">实时</span></div>
+        <div class="usage-grid">
+          <div class="usage-card"><div class="usage-label">输入 tokens</div><div class="usage-value">124.8k</div><div class="usage-note">较昨日 +12%</div></div>
+          <div class="usage-card"><div class="usage-label">输出 tokens</div><div class="usage-value">18.6k</div><div class="usage-note">3 次请求</div></div>
+          <div class="usage-card"><div class="usage-label">缓存命中</div><div class="usage-value">76%</div><div class="usage-note">节省 prefill</div></div>
+          <div class="usage-card"><div class="usage-label">活跃会话</div><div class="usage-value">2</div><div class="usage-note">含 1 个子代理</div></div>
+        </div>
+        <div class="chart-card" aria-label="近 7 天 token 用量趋势图">
+          <div class="chart-head"><span class="chart-title">近 7 天 token 用量</span><span class="chart-legend"><i class="legend-dot"></i>输入 + 输出</span></div>
+          <div class="chart-readout" id="usage-readout">周日 <span>61k tokens</span></div>
+          <svg class="usage-chart" viewBox="0 0 296 66" role="img" aria-label="周一到周日 token 用量折线图">
+            <line class="chart-grid" x1="23" y1="12" x2="296" y2="12"/><line class="chart-grid" x1="23" y1="35" x2="296" y2="35"/><line class="chart-grid" x1="23" y1="58" x2="296" y2="58"/>
+            <text class="chart-axis" x="0" y="14">80k</text><text class="chart-axis" x="0" y="37">40k</text><text class="chart-axis" x="7" y="60">0</text>
+            <line class="chart-guide" x1="288" y1="12" x2="288" y2="58"/>
+            <path class="chart-line" d="M23 45 L68 36 L113 40 L158 24 L203 31 L248 17 L288 27"/>
+            <circle class="chart-point" cx="23" cy="45" r="2.8" data-day="周一" data-value="32k"/><circle class="chart-point" cx="68" cy="36" r="2.8" data-day="周二" data-value="48k"/><circle class="chart-point" cx="113" cy="40" r="2.8" data-day="周三" data-value="41k"/><circle class="chart-point" cx="158" cy="24" r="2.8" data-day="周四" data-value="66k"/><circle class="chart-point" cx="203" cy="31" r="2.8" data-day="周五" data-value="54k"/><circle class="chart-point" cx="248" cy="17" r="2.8" data-day="周六" data-value="78k"/><circle class="chart-point selected" cx="288" cy="27" r="2.8" data-day="周日" data-value="61k"/>
+          </svg>
+          <div class="chart-labels"><span>周一</span><span>周二</span><span>周三</span><span>周四</span><span>周五</span><span>周六</span><span>周日</span></div>
+        </div>
+        <div class="chart-card" aria-label="模型用量分布">
+          <div class="chart-head"><span class="chart-title">模型用量分布</span><span class="chart-legend">按 tokens</span></div>
+          <div class="model-list">
+            <div class="model-row"><span class="model-name">gpt-6.3-astra</span><span class="model-track"><i class="model-bar" style="width: 68%"></i></span><span class="model-value">68%</span></div>
+            <div class="model-row"><span class="model-name">deepseek-test</span><span class="model-track"><i class="model-bar" style="width: 22%; background:#8da58c"></i></span><span class="model-value">22%</span></div>
+            <div class="model-row"><span class="model-name">其他</span><span class="model-track"><i class="model-bar" style="width: 10%; background:#b8b8b1"></i></span><span class="model-value">10%</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="actions">
+      <button class="action" data-action="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M5 5h14v14H5z"/><path d="M8 9h8M8 13h5"/></svg>任务中心</button>
+      <button class="action secondary" data-action="main"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h5"/></svg>主窗口</button>
+      <button class="action secondary" data-action="quit">退出</button>
+    </footer>
+  </main>
+  <div class="toast" role="status" aria-live="polite"></div>
+  <div class="confirm-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="confirm">
+      <h2 id="confirm-title">停止当前任务？</h2>
+      <p>任务会立即停止，已产生的结果仍会保留在会话中。</p>
+      <div class="confirm-actions"><button class="action secondary" data-action="cancel">取消</button><button class="action" data-action="confirm-stop">停止任务</button></div>
+    </div>
+  </div>
+  <script>
+    const toast = document.querySelector('.toast');
+    const modal = document.querySelector('.confirm-backdrop');
+    let toastTimer;
+    function notify(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+    }
+    function selectTab(name) {
+      document.querySelectorAll('.tab').forEach(tab => {
+        const active = tab.dataset.tab === name;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-selected', active);
+      });
+      document.querySelectorAll('.view').forEach(view => view.classList.toggle('active', view.dataset.view === name));
+    }
+    document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => selectTab(tab.dataset.tab)));
+    const usageReadout = document.querySelector('#usage-readout');
+    document.querySelectorAll('.chart-point').forEach(point => point.addEventListener('mouseenter', () => {
+      document.querySelectorAll('.chart-point').forEach(item => item.classList.remove('selected'));
+      point.classList.add('selected');
+      usageReadout.innerHTML = `${point.dataset.day} <span>${point.dataset.value} tokens</span>`;
+    }));
+    document.querySelector('.stop').addEventListener('click', () => modal.classList.add('show'));
+    modal.addEventListener('click', event => { if (event.target === modal) modal.classList.remove('show'); });
+    document.querySelector('[data-action="cancel"]').addEventListener('click', () => modal.classList.remove('show'));
+    document.querySelector('[data-action="confirm-stop"]').addEventListener('click', () => {
+      modal.classList.remove('show');
+      document.querySelector('.live').innerHTML = '<i></i>已停止';
+      document.querySelector('.live').style.color = 'var(--muted)';
+      document.querySelector('.activity-row').innerHTML = '<span class="activity-pulse" style="background:var(--faint);box-shadow:none"></span><span>任务已停止</span>';
+      notify('任务已停止');
+    });
+    document.querySelectorAll('[data-action="open-session"]').forEach(row => row.addEventListener('click', () => notify('已打开会话')));
+    document.querySelector('[data-action="tasks"]').addEventListener('click', () => notify('正在打开任务中心'));
+    document.querySelector('[data-action="main"]').addEventListener('click', () => notify('正在打开主窗口'));
+    document.querySelector('[data-action="quit"]').addEventListener('click', () => notify('退出需要在 Ginno 中确认'));
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') modal.classList.remove('show'); });
+  </script>
+</body>
+</html>

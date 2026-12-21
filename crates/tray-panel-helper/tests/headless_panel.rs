@@ -267,21 +267,48 @@ fn sessions_tab_opens_the_session_on_press() {
 }
 
 #[test]
-fn usage_tab_shows_kpis_week_bars_and_top_models() {
+fn usage_tab_shows_kpis_trend_chart_and_model_bars() {
     let rt = scene_rt("usage");
     assert_eq!(text_of(&rt, "stat-input"), "12.4k");
     assert_eq!(text_of(&rt, "stat-output"), "3.9k");
     assert_eq!(text_of(&rt, "stat-calls"), "27");
     assert_eq!(text_of(&rt, "stat-cache"), "62%");
+    // 7-day trend is a rune_kit LineChart: one hover band per day, x labels
+    // are weekday initials, the y axis is in compact token units.
     let keys = all_keys(&rt);
-    let bars: Vec<_> = keys.iter().filter(|k| k.starts_with("bar-")).collect();
-    assert_eq!(bars.len(), 7, "one bar per day: {keys:?}");
-    assert!(bars.contains(&&"bar-2026-12-20".to_owned()));
-    assert_eq!(text_of(&rt, "wd-2026-12-20"), "S", "2026-12-20 is a Sunday");
-    assert_eq!(text_of(&rt, "wd-2026-12-14"), "M", "2026-12-14 is a Monday");
-    assert_eq!(text_of(&rt, "model-name-0"), "gpt-5");
-    assert_eq!(text_of(&rt, "model-tokens-0"), "12.0k");
-    assert!(rt.find("model-3").is_none(), "at most three models");
+    let bands: Vec<_> = keys
+        .iter()
+        .filter(|k| k.starts_with("week-chart-band-"))
+        .collect();
+    assert_eq!(bands.len(), 7, "one band per day: {keys:?}");
+    // Band names carry weekday + series value (what a screen reader gets).
+    assert_eq!(
+        name_of(&rt, "week-chart-band-0").as_deref(),
+        Some("M: tokens 3.1M"),
+        "2026-12-14 is a Monday"
+    );
+    assert_eq!(
+        name_of(&rt, "week-chart-band-6").as_deref(),
+        Some("S: tokens 16.3M"),
+        "2026-12-20 is a Sunday"
+    );
+    assert!(
+        keys.contains(&"week-chart-plot".to_owned()),
+        "plot with line marks"
+    );
+    // Models are horizontal bars: name, bar, value.
+    let names: Vec<_> = keys
+        .iter()
+        .filter(|k| k.starts_with("models-chart-band-"))
+        .collect();
+    assert_eq!(names.len(), 2, "sample has two models: {keys:?}");
+    let m0 = name_of(&rt, "models-chart-band-0").unwrap_or_default();
+    assert!(
+        m0.contains("gpt-5") && m0.contains("12.0k"),
+        "model row 0: {m0:?}"
+    );
+    let m1 = name_of(&rt, "models-chart-band-1").unwrap_or_default();
+    assert!(m1.contains("deepseek"), "model row 1: {m1:?}");
     // No ratio → "—", never a fake 0%.
     let mut rt = Runtime::new(
         Panel {
@@ -301,6 +328,37 @@ fn usage_tab_shows_kpis_week_bars_and_top_models() {
         "no daily series → explicit empty strip"
     );
     assert!(rt.find("models-title").is_none(), "no models → no section");
+}
+
+#[test]
+fn usage_charts_report_hover_and_clear_it_on_tab_switch() {
+    let mut rt = scene_rt("usage");
+    assert_eq!(
+        rt.state.usage_hover, None,
+        "no hover before the pointer moves"
+    );
+    // Hovering a day band records its index in state and drives the readout.
+    let (x, y) = rt.find("week-chart-band-5").expect("band is hoverable");
+    rt.pointer_move(x, y);
+    rt.frame(DT);
+    assert_eq!(rt.state.usage_hover, Some(5));
+    // The readout row exists while hovered (its text is decorative; the
+    // band's accessible name carries the value).
+    assert!(find(&rt.accessibility_json(), "readout").is_some());
+    // Leaving the plot clears it.
+    rt.pointer_move(1.0, 1.0);
+    rt.frame(DT);
+    assert_eq!(rt.state.usage_hover, None);
+    // Hover, then switch tabs: the stale index must not survive the switch.
+    let (x, y) = rt.find("week-chart-band-2").expect("band is hoverable");
+    rt.pointer_move(x, y);
+    rt.frame(DT);
+    assert_eq!(rt.state.usage_hover, Some(2));
+    rt.click("t-sessions");
+    rt.frame(DT);
+    assert_eq!(rt.state.tab, Tab::Sessions);
+    assert_eq!(rt.state.usage_hover, None, "hover dropped on tab switch");
+    assert_eq!(rt.state.model_hover, None);
 }
 
 // ---- actions ---------------------------------------------------------------------
