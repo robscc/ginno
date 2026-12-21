@@ -107,13 +107,14 @@ fn running(id: &str, state: RowState) -> ginno_tray_panel_helper::protocol::Runn
         title: format!("title {id}"),
         kind: RowKind::Session,
         state,
+        open_id: None,
     }
 }
 
 // ---- scenes ----------------------------------------------------------------------
 
 #[test]
-fn idle_scene_has_header_three_tabs_empty_running_card_and_three_buttons() {
+fn idle_scene_has_header_three_tabs_empty_running_card_and_two_buttons() {
     let rt = runtime();
     for k in [
         "panel",
@@ -124,7 +125,6 @@ fn idle_scene_has_header_three_tabs_empty_running_card_and_three_buttons() {
         "empty",
         "btn-tasks",
         "btn-main-window",
-        "btn-quit",
     ] {
         assert!(rt.find(k).is_some(), "missing element {k}");
     }
@@ -139,11 +139,7 @@ fn idle_scene_has_header_three_tabs_empty_running_card_and_three_buttons() {
     ] {
         assert_named_role(&rt, "tab", k, name);
     }
-    for (k, name) in [
-        ("btn-tasks", "Tasks"),
-        ("btn-main-window", "Main window"),
-        ("btn-quit", "Quit"),
-    ] {
+    for (k, name) in [("btn-tasks", "Tasks"), ("btn-main-window", "Main window")] {
         assert_named_role(&rt, "button", k, name);
     }
     assert_eq!(text_of(&rt, "title"), "Ginno");
@@ -173,7 +169,7 @@ fn running_scene_lists_rows_with_stable_keys_and_a_stop_button_each() {
         role_of(&rt, "running-sess-42").as_deref(),
         Some("list-item")
     );
-    assert_eq!(role_of(&rt, "card-running").as_deref(), Some("scroll-view"));
+    assert_eq!(role_of(&rt, "card-running").as_deref(), Some("group"));
     // No positional keys anywhere: rows are keyed by id, never by index.
     assert!(
         all_keys(&rt)
@@ -209,8 +205,9 @@ fn failed_scene_shows_the_offline_notice_and_no_rows() {
         "{:?}",
         all_keys(&rt)
     );
-    // The footer still works offline: main window and quit do not need the sidecar.
-    assert!(rt.find("btn-main-window").is_some() && rt.find("btn-quit").is_some());
+    // The footer still works offline through the main window bridge.
+    assert!(rt.find("btn-main-window").is_some());
+    assert!(rt.find("btn-quit").is_none());
 }
 
 // ---- tabs ------------------------------------------------------------------------
@@ -229,7 +226,11 @@ fn tab_switch_replaces_body_but_keeps_actions() {
         "running card should be gone"
     );
     assert_eq!(rt.state.tab, Tab::Sessions);
-    assert!(rt.find("btn-quit").is_some(), "actions stay on every tab");
+    assert!(
+        rt.find("btn-main-window").is_some(),
+        "actions stay on every tab"
+    );
+    assert!(rt.find("btn-quit").is_none());
     rt.click("t-usage");
     assert!(rt.find("card-usage").is_some());
     assert_eq!(rt.state.tab, Tab::Usage);
@@ -260,9 +261,34 @@ fn sessions_tab_opens_the_session_on_press() {
         role_of(&rt, "session-sess-42").as_deref(),
         Some("list-item")
     );
+    assert_eq!(role_of(&rt, "card-sessions").as_deref(), Some("group"));
+}
+
+#[test]
+fn scheduled_session_opens_schedule_run_replay() {
+    let mut rt = Runtime::new(
+        Panel {
+            tab: Tab::Sessions,
+            data: Data {
+                sessions: vec![protocol::SessionRow {
+                    id: "shadow-session".into(),
+                    title: "每日总结".into(),
+                    schedule_run_id: Some("run-2026-12-22".into()),
+                    ..protocol::SessionRow::default()
+                }],
+                ..Data::default()
+            },
+            ..Panel::default()
+        },
+        panel::view,
+        panel::SIZE,
+        Env::new(true, 1.0),
+    );
+    rt.frame(DT);
+    rt.click("session-shadow-session");
     assert_eq!(
-        role_of(&rt, "card-sessions").as_deref(),
-        Some("scroll-view")
+        rt.state.actions,
+        vec![Action::OpenScheduleRun("run-2026-12-22".into())]
     );
 }
 
@@ -272,6 +298,7 @@ fn usage_tab_shows_kpis_trend_chart_and_model_bars() {
     assert_eq!(text_of(&rt, "stat-input"), "12.4k");
     assert_eq!(text_of(&rt, "stat-output"), "3.9k");
     assert_eq!(text_of(&rt, "stat-calls"), "27");
+    assert_eq!(role_of(&rt, "card-usage").as_deref(), Some("group"));
     assert_eq!(text_of(&rt, "stat-cache"), "62%");
     // 7-day trend is a rune_kit LineChart: one hover band per day, x labels
     // are weekday initials, the y axis is in compact token units.
@@ -364,18 +391,15 @@ fn usage_charts_report_hover_and_clear_it_on_tab_switch() {
 // ---- actions ---------------------------------------------------------------------
 
 #[test]
-fn three_footer_buttons_fire_on_press_in_order() {
+fn footer_buttons_fire_on_press_in_order() {
     let mut rt = runtime();
     rt.click("btn-tasks");
     rt.click("btn-main-window");
-    rt.click("btn-quit");
-    assert_eq!(
-        rt.state.actions,
-        vec![Action::Tasks, Action::MainWindow, Action::Quit]
-    );
+    assert_eq!(rt.state.actions, vec![Action::Tasks, Action::MainWindow]);
+    assert!(rt.find("btn-quit").is_none());
     // Tapping the card body (not a button) registers nothing.
     rt.click("empty-text");
-    assert_eq!(rt.state.actions.len(), 3);
+    assert_eq!(rt.state.actions.len(), 2);
 }
 
 #[test]
@@ -427,43 +451,40 @@ fn escape_dismisses_the_panel_and_asks_the_overlay_to_close() {
 
 // ---- theme & language ------------------------------------------------------------
 
+fn semantic_tree(rt: &Runtime<Panel>) -> Vec<(String, Option<String>, Option<String>)> {
+    all_keys(rt)
+        .into_iter()
+        .map(|key| (key.clone(), role_of(rt, &key), name_of(rt, &key)))
+        .collect()
+}
+
 #[test]
-fn theme_changes_nothing_in_the_tree() {
+fn themes_keep_the_same_semantic_tree() {
     let dark = scene_rt("running");
     let mut light = scene_rt("light");
     let mut pixel = scene_rt("pixel");
     light.frame(DT * 3.0);
     pixel.frame(DT * 3.0);
-    assert_eq!(
-        dark.accessibility_json().to_string(),
-        light.accessibility_json().to_string(),
-        "light"
-    );
-    assert_eq!(
-        dark.accessibility_json().to_string(),
-        pixel.accessibility_json().to_string(),
-        "pixel"
-    );
+    // Colors and compact pixel metrics may change bounds. The interaction
+    // contract stays stable through keys, roles and accessible names.
+    assert_eq!(semantic_tree(&dark), semantic_tree(&light), "light");
+    assert_eq!(semantic_tree(&dark), semantic_tree(&pixel), "pixel");
     assert_eq!(light.state.theme, Theme::Light);
     assert_eq!(pixel.state.theme, Theme::PixelDesktop);
-    // The `theme` command's path: a live switch keeps every key and name.
+    // The `theme` command's path keeps the same semantic tree as well.
     let mut live = scene_rt("running");
     update(&mut live, |p| p.theme = Theme::PixelDesktop);
     assert_eq!(
-        live.accessibility_json().to_string(),
-        dark.accessibility_json().to_string(),
+        semantic_tree(&live),
+        semantic_tree(&dark),
         "live switch to pixel"
     );
     update(&mut live, |p| p.theme = Theme::Dark);
-    assert_eq!(
-        live.accessibility_json().to_string(),
-        dark.accessibility_json().to_string(),
-        "back to dark"
-    );
+    assert_eq!(semantic_tree(&live), semantic_tree(&dark), "back to dark");
 }
 
 #[test]
-fn language_relabels_status_tabs_rows_and_buttons() {
+fn language_relabels_status_tabs_rows_and_footer_buttons() {
     let mut rt = scene_rt("zh");
     assert_eq!(rt.state.lang, Lang::Zh);
     assert_eq!(text_of(&rt, "title"), "Ginno");
@@ -478,7 +499,6 @@ fn language_relabels_status_tabs_rows_and_buttons() {
     for (k, name) in [
         ("btn-tasks", "任务中心"),
         ("btn-main-window", "主窗口"),
-        ("btn-quit", "退出"),
         ("stop-sess-42", "停止"),
     ] {
         assert_named_role(&rt, "button", k, name);

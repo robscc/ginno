@@ -117,6 +117,9 @@ pub(crate) struct SessionMeta {
     /// `time.time()`，秒。
     #[serde(default)]
     pub updated: f64,
+    /// Scheduled shadow session replay target. Empty for ordinary sessions.
+    #[serde(default)]
+    pub schedule_run_id: Option<String>,
 }
 
 /// `GET /api/running` 的严格子集（`running_work_report`）。

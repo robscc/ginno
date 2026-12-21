@@ -7,10 +7,10 @@
 
 - 组件全部来自 `rune-kit`（`TabStrip` / `ListRow` / `Button` / `IconButton` / `Badge`），
   token 来自 `rune-theme-opencode`（暗 / 亮）+ 纸墨色像素 Kit——不手绘控件、不写 ObjC。
-- 340×380 pt：标题 + 状态徽标（空闲 / 运行中 / 待决策 / 离线）；三个页签
+- 340×380 pt：固定单屏，无内部滚动；标题 + 状态徽标（空闲 / 运行中 / 待决策 / 离线）；三个页签
   **运行**（运行会话 / 后台任务 / 待决策，每行可停止、点行打开会话）、
-  **会话**（最近 8 条，点行打开）、**用量**（今日 KPI / 最近 7 天 / 模型分布）；
-  底栏 任务中心 / 主窗口 / 退出。中英文随壳的 `lang` 命令。
+  **会话**（最近 4 条，点行打开）、**用量**（今日 KPI / 最近 7 天 / 模型分布）；
+  底栏 任务中心 / 主窗口。中英文随壳的 `lang` 命令。
 - retained state（`Panel`）+ `El::on_press`；行以 `running-<id>` / `session-<id>` 为 key，
   数据刷新 / 重排不丢节点身份。
 - overlay：`App::overlay` + `KeyPolicy::OnDemand` + `El::on_escape`——点进面板后 Escape
@@ -36,7 +36,7 @@
 - `tokens` 所有字段可缺省；缺 `cache_hit_ratio` 时卡片显示 `—`；`daily` 缺省为空
 - `data` 只是摘要（id / 标题 / 计数），**不含会话正文**；每次整包重发，helper 整体替换
 - 坏行只打 `helper: …` 到 stderr，不会杀进程（旧/新 Ginno 发未知字段时安全）
-- **wire 上没有 `quit`**：退出只走面板按钮（宿主自己 SIGTERM 即可）
+- **退出不由该面板提供**：宿主仍可通过系统生命周期自行 SIGTERM
 - 按钮动作回传 stderr：`helper: action tasks | main-window | quit | dismiss |
   open-session <id> | stop-session <id>`（`dismiss` = Escape 自隐藏，壳据此同步可见性镜像）
 
@@ -82,7 +82,7 @@ cargo run -- --window panel --script scripts/press.json --frames 70
 - 场景用环境变量而不是 Rune 的 `--scene`：overlay 自己持有 state，`--scene` 只作用于宿主
   窗口的 state，对 overlay 无效（`main.rs` 的 `SCENES` 也登记了一份，供 `--list-scenes`）。
 - `--script` 依次：会话页签 → 点会话行 → 用量页签 → 运行页签 → 停止任务 → 任务中心 →
-  主窗口 → Escape → 退出；stderr 出 6 行 `helper: action …`；末事件在 t=0.9s，
+  主窗口 → Escape；stderr 出 5 行 `helper: action …`；末事件在 t=0.9s，
   `--frames` 要 >54。`--script` 的 key 名用 DOM 名（`"name": "Escape"`）。
 
 ## 布局
@@ -102,4 +102,4 @@ crates/tray-panel-helper/
 `tabs` `t-running` `t-sessions` `t-usage`（TabStrip 的 `t-<id>`）`card-running`
 `running-<id>` `stop-<id>` `offline` `empty` `card-sessions` `session-<id>` `card-usage`
 `stat-input` `stat-output` `stat-calls` `stat-cache` `week` `bar-<date>` `wd-<date>`
-`model-<n>` `actions` `btn-tasks` `btn-main-window` `btn-quit`。
+`model-<n>` `actions` `btn-tasks` `btn-main-window`。

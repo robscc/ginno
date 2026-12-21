@@ -147,6 +147,8 @@ pub(crate) struct SessionRow {
     pub agent: String,
     /// Epoch seconds of the last update.
     pub updated: f64,
+    /// Scheduled shadow session replay target. Empty for ordinary sessions.
+    pub schedule_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -169,6 +171,8 @@ pub(crate) struct RunningRow {
     pub title: String,
     pub kind: RowKind,
     pub state: RowState,
+    /// Session replay target. Tasks keep this empty and open by their id.
+    pub open_id: Option<String>,
 }
 
 /// Provider/model share of the usage window (where the tokens went).
@@ -289,6 +293,9 @@ impl Command {
                                 put(&mut m, "model", x.model.clone());
                                 put(&mut m, "agent", x.agent.clone());
                                 put(&mut m, "updated", x.updated);
+                                if let Some(run_id) = &x.schedule_run_id {
+                                    put(&mut m, "schedule_run_id", run_id.clone());
+                                }
                                 Value::Object(m)
                             })
                             .collect(),
@@ -312,6 +319,9 @@ impl Command {
                                         RowKind::Task => "task",
                                     },
                                 );
+                                if let Some(open_id) = &x.open_id {
+                                    put(&mut m, "open_id", open_id.clone());
+                                }
                                 put(
                                     &mut m,
                                     "status",
@@ -375,11 +385,13 @@ pub(crate) enum Action {
     /// The panel hid itself (Escape): forget it was visible, send nothing.
     Dismiss,
     OpenSession(String),
+    OpenScheduleRun(String),
     StopSession(String),
 }
 
 const ACTION_PREFIX: &str = "helper: action ";
 const OPEN_SESSION: &str = "open-session ";
+const OPEN_SCHEDULE_RUN: &str = "open-schedule-run ";
 const STOP_SESSION: &str = "stop-session ";
 /// Longest id accepted on stderr; real ids are 32-char hex or uuids.
 const MAX_ID_LEN: usize = 128;
@@ -395,6 +407,9 @@ pub(crate) fn parse_action(line: &str) -> Option<Action> {
         .strip_prefix(ACTION_PREFIX)?;
     if let Some(id) = name.strip_prefix(OPEN_SESSION) {
         return valid_id(id).map(Action::OpenSession);
+    }
+    if let Some(id) = name.strip_prefix(OPEN_SCHEDULE_RUN) {
+        return valid_id(id).map(Action::OpenScheduleRun);
     }
     if let Some(id) = name.strip_prefix(STOP_SESSION) {
         return valid_id(id).map(Action::StopSession);

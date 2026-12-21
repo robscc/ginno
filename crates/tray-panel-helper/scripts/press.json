@@ -6,6 +6,5 @@
   {"t": 0.50, "type": "click", "key": "stop-task-3"},
   {"t": 0.60, "type": "click", "key": "btn-tasks"},
   {"t": 0.70, "type": "click", "key": "btn-main-window"},
-  {"t": 0.80, "type": "key", "name": "Escape"},
-  {"t": 0.90, "type": "click", "key": "btn-quit"}
+  {"t": 0.80, "type": "key", "name": "Escape"}
 ]
