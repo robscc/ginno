@@ -11,6 +11,7 @@ import asyncio
 import copy
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,58 @@ def test_short_delay_batches_turns_and_is_idempotent(auto_env: Env) -> None:
     assert p1_auto._AUTO_TIMER is not None and p1_auto._AUTO_TIMER.daemon
     p1_auto.drain_auto_turns()
     assert len(auto_env.core.auto_calls) == 2
+
+
+def test_requeue_does_not_reset_drained_batch(auto_env: Env) -> None:
+    """回归（2026-12-21 CI 四连红）：``queue_auto_turn`` 对**已在队列**的 key 必须幂等。
+
+    修复前它无条件覆盖 ``next_at``：drain 刚把一批置 0，并发的重复入队（同回合 finalize 重试、
+    同步副本）又把它们重置回 ``AUTO_TURN_DELAY_S`` → 正在合的批被拆开 → 模型被调两次。"""
+    sid = "s-requeue"
+    auto_env.session(sid)
+    for n in range(3):
+        _turn_done(auto_env, sid, n)
+    with p1_auto._AUTO_LOCK:
+        for ref in p1_auto._AUTO_QUEUE.values():
+            ref["next_at"] = 0.0            # drain 的第一步
+        keys = sorted(p1_auto._AUTO_QUEUE)
+    assert len(keys) == 3
+    scope = resolve_scope(sid, actor_agent_id=A)
+    for n in range(3):                       # 并发重复入队同一批（修复前会重置 next_at）
+        assert capture.queue_auto_turn(scope, sid, f"{sid}-u{n}") is True
+    with p1_auto._AUTO_LOCK:
+        assert [p1_auto._AUTO_QUEUE[k]["next_at"] for k in keys] == [0.0, 0.0, 0.0]
+
+
+def test_drain_waits_for_the_round_already_running(auto_env: Env, monkeypatch) -> None:
+    """回归（2026-12-21 CI 四连红）：``drain_auto_turns`` 返回时，调用前已在跑的那一轮必须已结束。
+
+    修复前它只 join 自己起的 worker；那个 worker 拿不到 ``_AUTO_GUARD`` 会立刻退出，而真正在跑的
+    那一轮还没完——CLI 退出前 flush / 测试断言会误以为已排空（``auto_calls == 0``、池未清）。"""
+    sid = "s-drain-wait"
+    auto_env.session(sid)
+    _turn_done(auto_env, sid, 0)
+    started, release = threading.Event(), threading.Event()
+    real = auto_env.core.automate_turns
+
+    def slow(*a, **k):
+        started.set()
+        assert release.wait(10), "test never released the in-flight round"
+        return real(*a, **k)
+
+    monkeypatch.setattr(auto_env.core, "automate_turns", slow)
+    bg = threading.Thread(target=p1_auto.drain_auto_turns, name="round-in-flight", daemon=True)
+    bg.start()
+    assert started.wait(10), "background round never reached the model"
+    # 后台那轮正拿着 GUARD 在模型里；此刻 drain 必须等它，而不是立刻返回
+    threading.Timer(0.3, release.set).start()
+    t0 = time.monotonic()
+    p1_auto.drain_auto_turns(wait_s=10)
+    waited = time.monotonic() - t0
+    assert waited >= 0.25, "drain returned before the in-flight round finished"
+    assert len(auto_env.core.auto_calls) == 1 and pool.read_pool(A) == []
+    bg.join(10)
+    assert not bg.is_alive()
 
 
 def test_concurrent_queues_and_drains_call_model_once(auto_env: Env) -> None:

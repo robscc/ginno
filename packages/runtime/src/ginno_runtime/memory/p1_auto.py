@@ -711,7 +711,9 @@ def queue_auto_turn(agent_id: str, session_id: str, user_message_id: str) -> boo
     with _AUTO_LOCK:
         if key in _AUTO_GIVEN_UP:
             return False
-        if key not in _AUTO_INFLIGHT:
+        if key not in _AUTO_INFLIGHT and key not in _AUTO_QUEUE:
+            # 幂等：同 key 已在队列 → 不覆盖。覆盖会把 drain / 定时器刚置 0 的 next_at 重置回
+            # AUTO_TURN_DELAY_S，拆散正在合的批（并发入队与 drain 竞态时模型被调两次）。
             _AUTO_QUEUE[key] = {"key": key, "agent_id": agent_id, "session_id": session_id,
                                 "user_message_id": user_message_id,
                                 "next_at": time.time() + AUTO_TURN_DELAY_S}   # 短延迟 = 合批窗口
@@ -795,7 +797,11 @@ def _replay(loop: Any, events: list[Any]) -> None:
 
 def drain_auto_turns(*, wait_s: float = SYNC_WAIT_S) -> list[dict]:
     """立刻（不等短延迟、不等退避）同步跑一轮后台循环并返回各批的结果摘要；测试与同步调用方用。
-    另一个线程正在跑时最多等 ``wait_s`` 秒。"""
+    另一个线程正在跑时最多等 ``wait_s`` 秒。
+
+    返回时保证：调用前已在跑的那一轮**已经结束**，且本轮已把此刻队列里的回合处理完。
+    不能只 join 自己起的 worker：它拿不到 ``_AUTO_GUARD`` 会立刻退出，而正在跑的那个还没完——
+    调用方（CLI 退出前 flush、测试断言）会误以为已经排空。"""
     global _AUTO_TIMER
     with _AUTO_LOCK:
         timer, _AUTO_TIMER = _AUTO_TIMER, None
@@ -803,6 +809,9 @@ def drain_auto_turns(*, wait_s: float = SYNC_WAIT_S) -> list[dict]:
             ref["next_at"] = 0.0
     if timer is not None:
         timer.cancel()
+    if not _AUTO_GUARD.acquire(timeout=wait_s):
+        return list(_AUTO_RESULTS)   # 等不到（上一轮卡死）：如实返回，不假装排空
+    _AUTO_GUARD.release()
     worker = threading.Thread(target=_auto_worker, name="p1-auto-turns-sync", daemon=True)
     worker.start()
     worker.join(wait_s)
