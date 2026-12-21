@@ -62,6 +62,9 @@ const SCENES: &[(&str, SceneFn)] = &[
     }),
     ("usage", |p: &mut Panel| *p = Panel::scene("usage").unwrap()),
     ("light", |p: &mut Panel| *p = Panel::scene("light").unwrap()),
+    ("usage-light", |p: &mut Panel| {
+        *p = Panel::scene("usage-light").unwrap()
+    }),
     ("pixel", |p: &mut Panel| *p = Panel::scene("pixel").unwrap()),
     ("zh", |p: &mut Panel| *p = Panel::scene("zh").unwrap()),
 ];

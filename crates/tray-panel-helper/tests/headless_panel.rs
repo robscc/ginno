@@ -593,6 +593,9 @@ fn fmt_tokens_compact_units() {
     assert_eq!(panel::fmt_tokens(12_400), "12.4k");
     assert_eq!(panel::fmt_tokens(1_000_000), "1.0M");
     assert_eq!(panel::fmt_tokens(2_500_000), "2.5M");
+    assert_eq!(panel::fmt_tokens(1_024_000_000), "1024.0M");
+    assert_eq!(panel::fmt_tokens(1_024_000_001), "1.0B");
+    assert_eq!(panel::fmt_tokens(1_500_000_000), "1.5B");
 }
 
 #[test]
