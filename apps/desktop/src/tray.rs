@@ -109,10 +109,11 @@ fn build_menu(app: &tauri::AppHandle, pinned: &[PinnedSession]) -> tauri::Result
     Menu::with_items(app, &refs)
 }
 
-/// Swap the live tray's menu for one built from `pinned` (called by the
-/// badge watcher thread on pinned-list changes; tauri handles the main-
-/// thread hop). No tray yet (install failed) → silent no-op like the
-/// running-title apply.
+/// Swap the live tray's menu for one built from `pinned`.
+///
+/// The caller must be on Tauri's main thread because menu construction and
+/// `TrayIcon::set_menu` reach the macOS `NSStatusItem`.
+/// No tray yet (install failed) → silent no-op.
 pub(crate) fn rebuild_menu(app: &tauri::AppHandle, pinned: &[PinnedSession]) -> tauri::Result<()> {
     let menu = build_menu(app, pinned)?;
     if let Some(tray) = app.tray_by_id("ginno-tray") {
