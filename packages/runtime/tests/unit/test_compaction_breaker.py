@@ -49,7 +49,10 @@ def test_opens_after_consecutive_failures_and_resets_on_success():
     assert breaker_state("s") == {"failures": 3, "reason": "ineffective", "since": opened["since"]}
     # A closed breaker never announces twice; sessions are independent
     assert note_compaction("s", "failed", settings) is None
-    assert note_compaction("other", "failed", settings) is None and breaker_open("other", settings) is False
+    assert (
+        note_compaction("other", "failed", settings) is None
+        and breaker_open("other", settings) is False
+    )
     note_compaction("s", "ok", settings)
     assert breaker_open("s", settings) is False and breaker_state("s") is None
 
@@ -83,8 +86,12 @@ def test_empty_session_or_unknown_outcome_is_ignored(sid, outcome):
 
 
 def test_invalid_limits_fall_back_to_defaults():
-    assert cmod._breaker_limits({"compact_breaker_failures": "x", "compact_breaker_cooldown_s": None}) == (3, 900.0)
-    assert cmod._breaker_limits({"compact_breaker_failures": 0, "compact_breaker_cooldown_s": -5}) == (1, 0.0)
+    assert cmod._breaker_limits(
+        {"compact_breaker_failures": "x", "compact_breaker_cooldown_s": None}
+    ) == (3, 900.0)
+    assert cmod._breaker_limits(
+        {"compact_breaker_failures": 0, "compact_breaker_cooldown_s": -5}
+    ) == (1, 0.0)
 
 
 def test_table_is_bounded_and_never_evicts_an_open_breaker(monkeypatch):
@@ -109,21 +116,36 @@ async def _session(isolated_home, thread_id: str, summarizer, threshold: int = 1
     from ginno_runtime.graph import build_graph
     from ginno_runtime.testing.fake_model import ScriptedChatModel, script
 
-    (isolated_home / "settings.json").write_text(json.dumps({"context": {
-        "compact_threshold_tokens": threshold, "compact_keep_turns": 1, **_breaker_settings()}}))
+    (isolated_home / "settings.json").write_text(
+        json.dumps(
+            {
+                "context": {
+                    "compact_threshold_tokens": threshold,
+                    "compact_keep_turns": 1,
+                    **_breaker_settings(),
+                }
+            }
+        )
+    )
     model = ScriptedChatModel(scripts=[script(text="reply " + "y" * 400)] * 20)
     graph = build_graph(model=model, project_slug="default", workspace="/tmp/ws")
     config = {"configurable": {"thread_id": thread_id, "project_slug": "default"}}
     for question in ("q1", "q2", "q3"):
         await graph.ainvoke({"messages": [HumanMessage(content=question)]}, config)
-    return {"graph": graph, "model": summarizer, "project_slug": "default", "session_id": thread_id}, config
+    return {
+        "graph": graph,
+        "model": summarizer,
+        "project_slug": "default",
+        "session_id": thread_id,
+    }, config
 
 
 async def _grow(session: dict, config: dict, turns: int = 2) -> None:
     """Add more turns so the next attempt has something older than the keep window."""
     for index in range(turns):
         await session["graph"].ainvoke(
-            {"messages": [HumanMessage(content=f"extra-{index} " + "z" * 400)]}, config)
+            {"messages": [HumanMessage(content=f"extra-{index} " + "z" * 400)]}, config
+        )
 
 
 async def test_failing_summarizer_pauses_auto_compaction_but_not_manual(isolated_home):
@@ -153,8 +175,14 @@ async def test_manual_success_reopens_the_automatic_path(isolated_home):
     summarizer.ainvoke.side_effect = [RuntimeError("down")] * 3 + [AIMessage(content="摘要。")] * 5
     session, config = await _session(isolated_home, "br-manual", summarizer, threshold=3000)
     for _ in range(3):
-        usage_store.record(input_tokens=5000, output_tokens=1, provider="p", model="m",
-                           source="chat", session_id="br-manual")
+        usage_store.record(
+            input_tokens=5000,
+            output_tokens=1,
+            provider="p",
+            model="m",
+            source="chat",
+            session_id="br-manual",
+        )
         with pytest.raises(RuntimeError):
             await maybe_compact_history(session, config)
     assert breaker_open("br-manual") is True and summarizer.ainvoke.await_count == 3
@@ -165,8 +193,14 @@ async def test_manual_success_reopens_the_automatic_path(isolated_home):
     assert await maybe_compact_history(session, config, force=True) is not None
     assert breaker_open("br-manual") is False and breaker_state("br-manual") is None
     await _grow(session, config, 3)
-    usage_store.record(input_tokens=5000, output_tokens=1, provider="p", model="m",
-                       source="chat", session_id="br-manual")
+    usage_store.record(
+        input_tokens=5000,
+        output_tokens=1,
+        provider="p",
+        model="m",
+        source="chat",
+        session_id="br-manual",
+    )
     assert await maybe_compact_history(session, config) is not None
     assert summarizer.ainvoke.await_count == 5  # automatic compaction works again
 
@@ -186,7 +220,9 @@ async def test_ineffective_compaction_is_counted_until_it_pauses(isolated_home):
     summarizer.ainvoke.assert_not_called()
 
     [entry] = context_activity.history("default", "br-ineff", [])
-    assert entry["kind"] == BREAKER_KIND and entry["reason"] == "ineffective" and entry["count"] == 3
+    assert (
+        entry["kind"] == BREAKER_KIND and entry["reason"] == "ineffective" and entry["count"] == 3
+    )
 
 
 async def test_effective_compaction_keeps_the_breaker_closed(isolated_home):
@@ -197,8 +233,14 @@ async def test_effective_compaction_keeps_the_breaker_closed(isolated_home):
     session, config = await _session(isolated_home, "br-ok", summarizer, threshold=3000)
     for _ in range(4):
         await _grow(session, config, 3)
-        usage_store.record(input_tokens=5000, output_tokens=1, provider="p", model="m",
-                           source="chat", session_id="br-ok")
+        usage_store.record(
+            input_tokens=5000,
+            output_tokens=1,
+            provider="p",
+            model="m",
+            source="chat",
+            session_id="br-ok",
+        )
         assert await maybe_compact_history(session, config) is not None
     assert breaker_open("br-ok") is False and "br-ok" not in cmod._BREAKER
     assert context_activity.history("default", "br-ok", []) == []
@@ -223,8 +265,13 @@ async def test_mid_turn_node_skips_while_open(monkeypatch):
 
     model = AsyncMock()
     node = compact_check_node_factory(lambda: model)
-    settings = {"compact_mid_turn": True, "compact_mid_headroom_tokens": 10, "compact_mid_max_per_turn": 2,
-                **_breaker_settings()}
+    settings = {
+        "compact_mid_turn": True,
+        "compact_mid_headroom_tokens": 10,
+        "compact_mid_trigger_margin_tokens": 0,
+        "compact_mid_max_per_turn": 2,
+        **_breaker_settings(),
+    }
     import ginno_runtime.world_state as ws
 
     monkeypatch.setattr(ws, "context_settings", lambda: settings)
@@ -264,7 +311,10 @@ def test_suggestion_explains_the_pause_next_to_the_overflow_hint(monkeypatch):
 
 def test_breaker_entry_is_excluded_from_model_input_and_kept_for_ui(isolated_home, monkeypatch):
     monkeypatch.setenv("GINNO_HOME", str(isolated_home))
-    context_activity.record("default", "act-1", [
-        {"id": "compaction-paused:1", "kind": BREAKER_KIND, "count": 3, "reason": "failed"}])
+    context_activity.record(
+        "default",
+        "act-1",
+        [{"id": "compaction-paused:1", "kind": BREAKER_KIND, "count": 3, "reason": "failed"}],
+    )
     [row] = context_activity.history("default", "act-1", [])
     assert row["kind"] == BREAKER_KIND and row["count"] == 3 and time.time() - row["at"] < 5

@@ -34,6 +34,7 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     RemoveMessage,
+    SystemMessage,
     ToolMessage,
 )
 
@@ -67,7 +68,6 @@ _SUMMARY_SYSTEM = (
     "the original messages in the agent's context — everything after your "
     "summary continues the session, so the summary must let the agent keep "
     "working without re-reading anything.\n\n"
-
     "Output format (strict):\n"
     "- First write a private <analysis> block: walk through the conversation "
     "chronologically and note every user request, decision, file, error and "
@@ -75,7 +75,6 @@ _SUMMARY_SYSTEM = (
     "- Then write the final <summary> block. Its FIRST line must be a single "
     "short overview sentence (it is shown as the UI preview); the numbered "
     "sections follow.\n\n"
-
     "Verbatim-retention rules (highest priority):\n"
     "- Quote the user's own words precisely: constraints, preferences, "
     "corrections, and anything about safety, permissions, privacy or "
@@ -99,7 +98,6 @@ _SUMMARY_SYSTEM = (
     "human approvals and denials with their recorded scope and source. Distinguish "
     "relayed answers from direct answers where the evidence allows. A skipped or "
     "failed interaction and mere tool success do not establish consent.\n\n"
-
     "The summary must contain these numbered sections (keep the English "
     "headings, write the content in the conversation's primary language):\n"
     "1. Primary Request and Intent — all explicit requests and intent.\n"
@@ -120,7 +118,6 @@ _SUMMARY_SYSTEM = (
     "continue: current state, decisions that constrain the future, and the "
     "immediate next step with the verbatim quote of the last relevant "
     "request.\n\n"
-
     "Style: dense and faithful; keep every fact listed above and drop small "
     "talk. No preamble, no closing remarks, no offers to help. Output only "
     "the <analysis> block followed by the <summary> block."
@@ -135,16 +132,23 @@ _HANDOFF_ENVELOPE = re.compile(
 def _human_source(message: HumanMessage, text: str) -> str:
     metadata = message.additional_kwargs
     # Machine receipts can also use the steer queue. Read their own markers first.
-    if any(metadata.get(key) for key in ("ginno_task_event", "ginno_task_events", "ginno_lastwords")):
+    if any(
+        metadata.get(key) for key in ("ginno_task_event", "ginno_task_events", "ginno_lastwords")
+    ):
         return "background_task"
-    if any(metadata.get(key) for key in ("ginno_worker_msg", "ginno_subagent_result", "ginno_subagent_fork")):
+    if any(
+        metadata.get(key)
+        for key in ("ginno_worker_msg", "ginno_subagent_result", "ginno_subagent_fork")
+    ):
         return "agent_handoff"
     team = metadata.get("ginno_team_delivery")
     if isinstance(team, dict) and team.get("instance_id"):
         return "agent_handoff"  # member copy; the plaza retains the original user message
     if text.startswith((SUMMARY_MSG_PREFIX, MID_COMPACT_PREFIX)):
         return "prior_summary"
-    if metadata.get(STEER_CONTEXT_KEY) or text.startswith((*ALL_CONTEXT_PREFIXES, *LEGACY_WS_UPDATE_MARKERS)):
+    if metadata.get(STEER_CONTEXT_KEY) or text.startswith(
+        (*ALL_CONTEXT_PREFIXES, *LEGACY_WS_UPDATE_MARKERS)
+    ):
         return "runtime_context"
     if _HANDOFF_ENVELOPE.match(text):
         return "agent_handoff"
@@ -213,9 +217,7 @@ def find_split_index(messages: list[BaseMessage], keep_turns: int) -> int:
     human_idx = [
         i
         for i, m in enumerate(messages)
-        if isinstance(m, HumanMessage)
-        and not is_steered(m)
-        and not _is_machine_context_msg(m)
+        if isinstance(m, HumanMessage) and not is_steered(m) and not _is_machine_context_msg(m)
     ]
     if len(human_idx) <= keep_turns:
         return 0
@@ -291,8 +293,11 @@ def _effective_compact_threshold(settings: dict, session: dict | None = None) ->
 
 @asynccontextmanager
 async def compaction_activity(
-    session_id: str, turn_id: str | None = None, *,
-    reservation: dict[str, str | float] | None = None, reuse: bool = False,
+    session_id: str,
+    turn_id: str | None = None,
+    *,
+    reservation: dict[str, str | float] | None = None,
+    reuse: bool = False,
     estimated_summary_s: float | None = None,
 ):
     """Expose compaction phases to connected and reconnecting clients.
@@ -303,8 +308,10 @@ async def compaction_activity(
     from .server_shared import _COMPACTING, _push_session_event
 
     existing = _COMPACTING.get(session_id) if reuse else None
-    state = existing if existing is not None else (
-        reservation if reservation is not None else {"stage": "summarizing"}
+    state = (
+        existing
+        if existing is not None
+        else (reservation if reservation is not None else {"stage": "summarizing"})
     )
     state.setdefault("started_at", time.time())
     if estimated_summary_s is not None:
@@ -315,10 +322,15 @@ async def compaction_activity(
     async def publish(stage: str) -> None:
         try:
             await _push_session_event(
-                session_id, "context.compacting", {**state, "stage": stage}, turn_id,
+                session_id,
+                "context.compacting",
+                {**state, "stage": stage},
+                turn_id,
             )
         except Exception:  # noqa: BLE001 — status delivery must not disrupt compaction
-            log.debug("compaction_status_failed session=%s stage=%s", session_id, stage, exc_info=True)
+            log.debug(
+                "compaction_status_failed session=%s stage=%s", session_id, stage, exc_info=True
+            )
 
     async def writing() -> None:
         if _COMPACTING.get(session_id) is state:
@@ -377,7 +389,8 @@ async def maybe_compact_history(
     if not force and breaker_open(session_id, settings):
         log.info(
             "compaction_skipped_breaker session=%s state=%s",
-            session_id, breaker_state(session_id),
+            session_id,
+            breaker_state(session_id),
         )
         return None
     threshold = _effective_compact_threshold(settings, session)
@@ -388,9 +401,7 @@ async def maybe_compact_history(
     # 才触发，模型在此之前就可能 overflow。无 usage 记录（新会话/首 turn）
     # 时回退估算。force 路径（手动 /compact）本就绕过阈值，不查。
     current_tokens = (
-        last_chat_input_tokens(session_id)
-        if not force
-        else estimate_messages_tokens(messages)
+        last_chat_input_tokens(session_id) if not force else estimate_messages_tokens(messages)
     )
     est_tokens = estimate_messages_tokens(messages)
     if current_tokens is None:
@@ -407,8 +418,8 @@ async def maybe_compact_history(
         growth = min(growth, threshold // 4)  # Bound sparse-history forecasts by session size.
     forecast_exceeded = bool(
         growth
-        and current_tokens + growth >= threshold
-        + int(settings.get("compact_forecast_headroom_tokens", 8192))
+        and current_tokens + growth
+        >= threshold + int(settings.get("compact_forecast_headroom_tokens", 8192))
     )
     if not force and current_tokens < threshold and not forecast_exceeded:
         return None
@@ -419,8 +430,14 @@ async def maybe_compact_history(
     # basis=usage|estimate 标明分子口径，直接对照圆环百分比。
     log.info(
         "compaction_triggered session=%s force=%s tokens=%d basis=%s est_tokens=%d threshold=%d forecast=%s growth=%d",
-        session_id, force, current_tokens, basis,
-        est_tokens, threshold, forecast_exceeded, growth or 0,
+        session_id,
+        force,
+        current_tokens,
+        basis,
+        est_tokens,
+        threshold,
+        forecast_exceeded,
+        growth or 0,
     )
     split = find_split_index(messages, keep_turns)
     if split <= 0:
@@ -454,17 +471,21 @@ async def maybe_compact_history(
     turn_id = (config.get("configurable") or {}).get("turn_id")
     summary_input = [
         _summary_system_message(),
-        HumanMessage(content=t(
-            f"Summarize the following conversation:\n\n{transcript}",
-            f"请总结以下对话记录:\n\n{transcript}",
-        )),
+        HumanMessage(
+            content=t(
+                f"Summarize the following conversation:\n\n{transcript}",
+                f"请总结以下对话记录:\n\n{transcript}",
+            )
+        ),
     ]
     input_chars = sum(len(message.content) for message in summary_input)
     estimate = await asyncio.to_thread(compaction_stats.predict, len(old), input_chars=input_chars)
     if abort_event is not None and abort_event.is_set():
         return None
     async with (
-        compaction_activity(session_id, turn_id, reuse=force, estimated_summary_s=estimate) as writing,
+        compaction_activity(
+            session_id, turn_id, reuse=force, estimated_summary_s=estimate
+        ) as writing,
         compaction_stats.measure(len(old), input_chars) as summarized,
     ):
         # The model can change while waiting for the hook or publishing the status.
@@ -474,10 +495,13 @@ async def maybe_compact_history(
         provider = session.get("model_provider") or ""
         model_name = session.get("model_name") or ""
         agent_id = session.get("agent_id") or None
+
         def _summarizer_failed(e: Exception) -> None:
             opened = note_compaction(session_id, "failed", settings, f"{type(e).__name__}: {e}")
             if opened:
-                _announce_breaker((config.get("configurable") or {}).get("project_slug"), session_id, opened)
+                _announce_breaker(
+                    (config.get("configurable") or {}).get("project_slug"), session_id, opened
+                )
 
         if abort_event is None:
             try:
@@ -509,7 +533,9 @@ async def maybe_compact_history(
         else:
             opened = note_compaction(session_id, "empty", settings)
             if opened:
-                _announce_breaker((config.get("configurable") or {}).get("project_slug"), session_id, opened)
+                _announce_breaker(
+                    (config.get("configurable") or {}).get("project_slug"), session_id, opened
+                )
         # 压缩摘要也是真金白银的模型调用：记入用量流水（source="compaction"，
         # 会话归属）。此前完全没记账——记账点挂在 _stream_graph 的消息流上，
         # 这里直连 model.ainvoke 绕过了它（2026-10-12 用户指出「压缩的也要
@@ -535,7 +561,9 @@ async def maybe_compact_history(
                 )
                 log.info(
                     "compaction_usage_recorded session=%s in=%d out=%d",
-                    session_id, u["input_tokens"], u["output_tokens"],
+                    session_id,
+                    u["input_tokens"],
+                    u["output_tokens"],
                 )
         except Exception:  # noqa: BLE001
             log.debug("compaction_usage_record_failed session=%s", session_id, exc_info=True)
@@ -575,7 +603,8 @@ async def maybe_compact_history(
             if summary_msg.id in ids2:
                 log.info(
                     "compaction_race_already_applied session=%s msgs_after=%d",
-                    session_id, len(msgs2),
+                    session_id,
+                    len(msgs2),
                 )
             else:
                 old_ids = {m.id for m in messages if getattr(m, "id", None)}
@@ -591,9 +620,7 @@ async def maybe_compact_history(
                 # 依序追加 [summary] + keep 副本 + 并发消息副本（msgs2 中不在
                 # 旧快照 id 集的，复制换新 id），与无竞态路径的产物一致。
                 retry: list[BaseMessage] = [
-                    RemoveMessage(id=m.id)
-                    for m in msgs2
-                    if getattr(m, "id", None) is not None
+                    RemoveMessage(id=m.id) for m in msgs2 if getattr(m, "id", None) is not None
                 ]
                 retry.append(summary_msg)
                 retry.extend(_copy_with_new_id(m) for m in keep)
@@ -605,12 +632,16 @@ async def maybe_compact_history(
                 await graph.aupdate_state(config, {"messages": retry}, as_node="agent")
                 log.info(
                     "compaction_race_retried session=%s snapshot_msgs=%d current_msgs=%d",
-                    session_id, len(messages), len(msgs2),
+                    session_id,
+                    len(messages),
+                    len(msgs2),
                 )
                 new_messages = retry
         log.info(
             "compaction_done session=%s old_msgs=%d new_msgs=%d est_tokens_after=%d",
-            session_id, len(messages), len(new_messages),
+            session_id,
+            len(messages),
+            len(new_messages),
             estimate_messages_tokens(new_messages),
         )
 
@@ -623,7 +654,9 @@ async def maybe_compact_history(
             f"est_after={estimate_messages_tokens(new_messages)} threshold={threshold}",
         )
         if opened:
-            _announce_breaker((config.get("configurable") or {}).get("project_slug"), session_id, opened)
+            _announce_breaker(
+                (config.get("configurable") or {}).get("project_slug"), session_id, opened
+            )
 
         # P0（2026-11-21，会话 7978b…）：压缩成功后立即落一条上下文基线，堵
         # 「压完立即再压」——E3 阈值判定的 usage 口径（last_chat_input_tokens）
@@ -684,6 +717,111 @@ def _parse_summary_output(raw: str) -> str:
     return _ANALYSIS_TAG_RE.sub("", raw).strip()
 
 
+_MID_SUMMARY_SYSTEM = (
+    "You are a fast context compactor inside a running agent turn. "
+    "Return only a concise factual summary, with no analysis and no preamble. "
+    "Preserve the active user goal, constraints, decisions, completed work, "
+    "file paths, commands, errors, tool results that affect the next step, "
+    "and unresolved tasks. Keep concrete values and quote user constraints "
+    "when they matter. Do not repeat routine tool output. Limit the result "
+    "to the information needed to continue the current task."
+)
+
+
+def _summary_model(model: Any, settings: dict[str, Any]) -> Any:
+    """Make a cheap, non-streaming copy for compaction when supported."""
+    fields = getattr(type(model), "model_fields", None)
+    copier = getattr(model, "model_copy", None)
+    if not isinstance(fields, dict) or not callable(copier):
+        return model
+    updates: dict[str, Any] = {}
+    if "streaming" in fields:
+        updates["streaming"] = False
+    if "stream_chunk_timeout" in fields:
+        updates["stream_chunk_timeout"] = None
+    if "max_tokens" in fields:
+        updates["max_tokens"] = int(settings.get("compact_summary_max_tokens", 4096))
+    try:
+        return copier(update=updates) if updates else model
+    except Exception:
+        return model
+
+
+def _summary_retryable(exc: Exception) -> bool:
+    text = f"{type(exc).__name__} {exc}".lower()
+    return (
+        isinstance(exc, (asyncio.TimeoutError, TimeoutError))
+        or "streamchunktimeout" in text
+        or "stream chunk" in text
+        or "timed out" in text
+        or "timeout" in text
+    )
+
+
+async def _invoke_compact_summary(
+    model: Any, prompt: list[BaseMessage], settings: dict[str, Any]
+) -> Any:
+    """Invoke auxiliary compaction with one short retry."""
+    summary_model = _summary_model(model, settings)
+    timeout_s = max(30.0, float(settings.get("compact_summary_timeout_s", 180)))
+    retry_wait = max(0.0, float(settings.get("compact_summary_retry_wait_s", 5)))
+    for attempt in range(2):
+        try:
+            async with asyncio.timeout(timeout_s):
+                return await summary_model.ainvoke(prompt)
+        except Exception as exc:
+            if attempt or not _summary_retryable(exc):
+                raise
+            log.warning(
+                "compaction_summary_retry attempt=1/1 timeout=%s err=%s",
+                timeout_s,
+                f"{type(exc).__name__}: {exc}"[:300],
+            )
+            if retry_wait:
+                await asyncio.sleep(retry_wait)
+    raise RuntimeError("compaction summary retry loop exhausted")
+
+
+def _summary_batches(messages: list[BaseMessage], max_chars: int) -> list[str]:
+    """Split old history into bounded groups while keeping tool batches."""
+    units: list[list[BaseMessage]] = []
+    i = 0
+    while i < len(messages):
+        unit = [messages[i]]
+        i += 1
+        if isinstance(unit[0], AIMessage) and unit[0].tool_calls:
+            while i < len(messages) and isinstance(messages[i], ToolMessage):
+                unit.append(messages[i])
+                i += 1
+        units.append(unit)
+    batches: list[str] = []
+    current: list[str] = []
+    current_size = 0
+    for unit in units:
+        lines = [_msg_line(message) for message in unit]
+        size = sum(len(line) + 1 for line in lines)
+        if current and current_size + size > max_chars:
+            batches.append("\n".join(current))
+            current, current_size = [], 0
+        current.extend(lines)
+        current_size += size
+    if current:
+        batches.append("\n".join(current))
+    return batches
+
+
+def _compact_summary_prompt(transcript: str) -> list[BaseMessage]:
+    return [
+        SystemMessage(content=_MID_SUMMARY_SYSTEM),
+        HumanMessage(
+            content=(
+                "Summarize this historical segment for the agent that is continuing the task.\n\n"
+                + transcript
+            )
+        ),
+    ]
+
+
 def _summary_system_message():
     from langchain_core.messages import SystemMessage
 
@@ -723,7 +861,9 @@ def _breaker_limits(settings: dict) -> tuple[int, float]:
     return failures, cooldown
 
 
-def note_compaction(session_id: str, outcome: str, settings: dict | None = None, detail: str = "") -> dict | None:
+def note_compaction(
+    session_id: str, outcome: str, settings: dict | None = None, detail: str = ""
+) -> dict | None:
     """Record one compaction outcome. Returns the breaker state when it just opened."""
     from .world_state import context_settings
 
@@ -739,7 +879,9 @@ def note_compaction(session_id: str, outcome: str, settings: dict | None = None,
         if not closed:
             return None
         _BREAKER.pop(min(closed, key=lambda k: _BREAKER[k]["since"]), None)
-    state = _BREAKER.setdefault(sid, {"failures": 0, "opened_at": None, "reason": None, "detail": "", "since": time.time()})
+    state = _BREAKER.setdefault(
+        sid, {"failures": 0, "opened_at": None, "reason": None, "detail": "", "since": time.time()}
+    )
     state["failures"] += 1
     state["reason"] = outcome
     state["detail"] = detail[:200]
@@ -748,7 +890,10 @@ def note_compaction(session_id: str, outcome: str, settings: dict | None = None,
         state["opened_at"] = time.time()
         log.warning(
             "compaction_breaker_open session=%s failures=%d reason=%s detail=%s",
-            sid, state["failures"], outcome, state["detail"],
+            sid,
+            state["failures"],
+            outcome,
+            state["detail"],
         )
         return dict(state)
     return None
@@ -788,16 +933,25 @@ def _announce_breaker(project_slug: str, session_id: str, state: dict) -> None:
     try:
         from . import context_activity
 
-        context_activity.record(str(project_slug or "default"), session_id, [{
-            "id": f"compaction-paused:{uuid.uuid4().hex[:8]}", "kind": BREAKER_KIND,
-            "count": state["failures"], "reason": state["reason"],
-        }])
+        context_activity.record(
+            str(project_slug or "default"),
+            session_id,
+            [
+                {
+                    "id": f"compaction-paused:{uuid.uuid4().hex[:8]}",
+                    "kind": BREAKER_KIND,
+                    "count": state["failures"],
+                    "reason": state["reason"],
+                }
+            ],
+        )
     except Exception:  # noqa: BLE001
         log.debug("compaction_breaker_activity_failed session=%s", session_id, exc_info=True)
 
 
-
 _MID_STATE: dict[str, tuple[int, float]] = {}
+_MID_FAILURES: dict[str, int] = {}
+_MID_LAST_FAILURE_PROJECTED: dict[str, int] = {}
 
 
 def reset_mid_compact_state(session_id: str) -> None:
@@ -809,6 +963,8 @@ def reset_mid_compact_state(session_id: str) -> None:
     sid = str(session_id or "")
     if sid:
         _MID_STATE.pop(sid, None)
+        _MID_FAILURES.pop(sid, None)
+        _MID_LAST_FAILURE_PROJECTED.pop(sid, None)
 
 
 def mid_turn_compacted(session_id: str) -> bool:
@@ -828,8 +984,11 @@ def _midturn_tokens(messages: list, estimate: int) -> int:
             break
         usage = extract_usage(msg)
         if usage and usage["input_tokens"] > 0:
-            return (usage["input_tokens"] + usage["output_tokens"]
-                    + estimate_messages_tokens(messages[i + 1:]))
+            return (
+                usage["input_tokens"]
+                + usage["output_tokens"]
+                + estimate_messages_tokens(messages[i + 1 :])
+            )
         break  # Never reuse a stale measurement from an earlier step.
     return estimate
 
@@ -884,10 +1043,22 @@ def compact_check_node_factory(model_getter):
         headroom = int(settings.get("compact_mid_headroom_tokens", 32768))
         count, boost = _MID_STATE.get(session_id, (0, 1.0))
         soft = (threshold - headroom) * boost
+        projected = _midturn_tokens(messages, est)
+        margin = max(0, int(settings.get("compact_mid_trigger_margin_tokens", 8192)))
+        if projected <= soft + margin:
+            return {}
         if count >= int(settings.get("compact_mid_max_per_turn", 2)):
             return {}  # 放行兜底：保留模型自然报错的可诊断性
-        projected = _midturn_tokens(messages, est)
-        if projected <= soft:
+        failures = _MID_FAILURES.get(session_id, 0)
+        # Retries allowed after the first failure (not total attempts): a transient
+        # gateway error must not eat the success budget, but the turn must also
+        # not loop on a summarizer that keeps timing out.
+        retries = max(0, int(settings.get("compact_mid_max_retries_per_turn", 1)))
+        last_failed = _MID_LAST_FAILURE_PROJECTED.get(session_id)
+        retry_growth = max(1, int(settings.get("compact_mid_retry_growth_tokens", 8192)))
+        if failures > retries:
+            return {}
+        if last_failed is not None and projected < last_failed + retry_growth:
             return {}
 
         # 尾窗切分：当前 turn 尾部 K 条原样保留（工作记忆）；system 类
@@ -909,93 +1080,127 @@ def compact_check_node_factory(model_getter):
         protected = [m for m in messages if getattr(m, "type", "") == "system"]
         tail = non_system[cut:]
         old = non_system[:cut]
-        transcript = "\n".join(_msg_line(m) for m in old)
 
-        summary_input = [
-            _summary_system_message(),
-            HumanMessage(content=(
-                "Summarize the following earlier conversation "
-                "(a long running task continues; keep task-relevant "
-                f"facts, decisions and file paths):\n\n{transcript}"
-            )),
-        ]
-        input_chars = sum(len(message.content) for message in summary_input)
-        estimate = await asyncio.to_thread(compaction_stats.predict, len(old), input_chars=input_chars)
+        # Mid-turn compaction uses a short prompt and bounded map-reduce batches.
+        max_chars = max(20_000, int(settings.get("compact_summary_batch_chars", 180_000)))
+        batches = _summary_batches(old, max_chars)
+        if not batches:
+            return {}
+        responses: list[Any] = []
         try:
+            model = model_getter()
+            binding = _SESSIONS.get(session_id) or {}
+            provider = binding.get("model_provider") or ""
+            model_name = binding.get("model_name") or ""
+            agent_id = binding.get("agent_id") or None
             async with (
-                compaction_activity(session_id, _cfg.get("turn_id"), estimated_summary_s=estimate),
-                compaction_stats.measure(len(old), input_chars) as summarized,
+                compaction_activity(session_id, _cfg.get("turn_id"), estimated_summary_s=0),
+                compaction_stats.measure(
+                    len(old), input_chars=sum(len(batch) for batch in batches)
+                ) as summarized,
             ):
-                model = model_getter()
-                binding = _SESSIONS.get(session_id) or {}
-                provider = binding.get("model_provider") or ""
-                model_name = binding.get("model_name") or ""
-                agent_id = binding.get("agent_id") or None
-                summary = await model.ainvoke(summary_input)
-                if str(getattr(summary, "content", "") or "").strip():
+                for batch in batches:
+                    responses.append(
+                        await _invoke_compact_summary(
+                            model, _compact_summary_prompt(batch), settings
+                        )
+                    )
+                if len(responses) > 1:
+                    combined = "\n\n--- historical segment ---\n\n".join(
+                        str(getattr(response, "content", "") or "") for response in responses
+                    )
+                    reduced = await _invoke_compact_summary(
+                        model,
+                        _compact_summary_prompt(
+                            "Combine these segment summaries into one concise continuation summary.\n\n"
+                            + combined
+                        ),
+                        settings,
+                    )
+                    # Keep the map responses so every billed request is recorded.
+                    responses.append(reduced)
+                summary = str(getattr(responses[-1], "content", "") or "").strip()
+                if summary:
                     summarized()
-        except Exception as e:  # noqa: BLE001 — 摘要失败：放行（不破坏 turn）
-            _mclog.warning("mid_compact_summary_failed session=%s", session_id or "?")
+        except Exception as e:  # noqa: BLE001 — summary failure never breaks the turn
+            _MID_FAILURES[session_id] = _MID_FAILURES.get(session_id, 0) + 1
+            _MID_LAST_FAILURE_PROJECTED[session_id] = projected
+            _mclog.warning(
+                "mid_compact_summary_failed session=%s type=%s err=%s projected=%d soft=%d batches=%d",
+                session_id or "?",
+                type(e).__name__,
+                str(e)[:300],
+                projected,
+                int(soft),
+                len(batches),
+                exc_info=True,
+            )
             opened = note_compaction(session_id, "failed", settings, f"{type(e).__name__}: {e}")
             if opened:
                 _announce_breaker(_cfg.get("project_slug"), session_id, opened)
             return {}
-        drop = [
-            RemoveMessage(id=m.id)
-            for m in old
-            if getattr(m, "id", None) is not None
-        ]
+        if not summary:
+            _MID_FAILURES[session_id] = _MID_FAILURES.get(session_id, 0) + 1
+            _MID_LAST_FAILURE_PROJECTED[session_id] = projected
+            note_compaction(session_id, "empty", settings)
+            return {}
+
+        _MID_FAILURES.pop(session_id, None)
+        _MID_LAST_FAILURE_PROJECTED.pop(session_id, None)
         _MID_STATE[session_id] = (count + 1, boost * 1.25)
         _mclog.info(
-            "mid_turn_compact session=%s est=%d projected=%d soft=%d dropped=%d kept_tail=%d",
-            session_id or "?", est, projected, int(soft), len(drop), len(tail),
+            "mid_turn_compact session=%s est=%d projected=%d soft=%d dropped=%d kept_tail=%d batches=%d",
+            session_id or "?",
+            est,
+            projected,
+            int(soft),
+            len(old),
+            len(tail),
+            len(batches),
         )
-        summary_msg = HumanMessage(
-            content=(
-                "[compact] 前段对话已压缩摘要（turn 中自动压缩）：\n"
-                + str(getattr(summary, "content", "") or "")
-            )
-        )
-        # 熔断口径：压完几乎没降 = 无效（与 turn 外压缩同一计数）。
-        after = estimate_messages_tokens(protected + tail + [summary_msg])
-        opened = note_compaction(
-            session_id, "ok" if after < est * 0.95 else "ineffective", settings,
-            f"est_before={est} est_after={after}",
-        )
-        if opened:
-            _announce_breaker(_cfg.get("project_slug"), session_id, opened)
-        # 审计 G②（P3）：mid 压缩的摘要调用同样真金白银——usage 记账
-        # （source="compaction"，同 maybe_compact_history 的 extract_usage
-        # 路径）+ 压后落一条 context_baseline 基线（input=压缩后
-        # protected+tail+summary 的估算，堵「压完立即又超软限」）。均
-        # best-effort，绝不影响节点结果。
         try:
             from . import usage_store
             from .usage import extract_usage
 
-            u = extract_usage(summary)
-            if u:
-                usage_store.record(
-                    input_tokens=u["input_tokens"],
-                    output_tokens=u["output_tokens"],
-                    cache_read_tokens=u["cache_read_tokens"],
-                    cache_creation_tokens=u["cache_creation_tokens"],
-                    provider=provider,
-                    model=model_name,
-                    source="compaction",
-                    session_id=session_id or None,
-                    project_slug=str(_cfg.get("project_slug") or "default"),
-                    agent_id=agent_id,
-                )
+            for response in responses:
+                u = extract_usage(response)
+                if u:
+                    usage_store.record(
+                        input_tokens=u["input_tokens"],
+                        output_tokens=u["output_tokens"],
+                        cache_read_tokens=u["cache_read_tokens"],
+                        cache_creation_tokens=u["cache_creation_tokens"],
+                        provider=provider,
+                        model=model_name,
+                        source="compaction",
+                        session_id=session_id or None,
+                        project_slug=str(_cfg.get("project_slug") or "default"),
+                        agent_id=agent_id,
+                    )
         except Exception:  # noqa: BLE001
             _mclog.debug("mid_compact_usage_record_failed", exc_info=True)
+
+        drop = [RemoveMessage(id=m.id) for m in old if getattr(m, "id", None) is not None]
+        summary_msg = HumanMessage(
+            content=("[compact] 前段对话已压缩摘要（turn 中自动压缩）：\n" + summary)
+        )
+        # 熔断口径：压完几乎没降 = 无效（与 turn 外压缩同一计数）。
+        after = estimate_messages_tokens(protected + tail + [summary_msg])
+        opened = note_compaction(
+            session_id,
+            "ok" if after < est * 0.95 else "ineffective",
+            settings,
+            f"est_before={est} est_after={after}",
+        )
+        if opened:
+            _announce_breaker(_cfg.get("project_slug"), session_id, opened)
+        # 压后落一条 context_baseline 基线（input=压缩后 protected+tail+summary
+        # 的估算，堵「压完立即又超软限」）。best-effort，绝不影响节点结果。
         try:
             from . import usage_store
 
             usage_store.record(
-                input_tokens=estimate_messages_tokens(
-                    protected + tail + [summary_msg]
-                ),
+                input_tokens=estimate_messages_tokens(protected + tail + [summary_msg]),
                 output_tokens=0,
                 cache_read_tokens=0,
                 cache_creation_tokens=0,
