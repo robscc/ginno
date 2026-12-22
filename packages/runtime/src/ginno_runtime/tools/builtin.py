@@ -579,7 +579,7 @@ def _build_file_tools(
                 p = p.resolve()
                 dispatch_guard(p)
             if _path_denied(p, base_dir, scope.mount_roots(), ws_root):
-                return native_failure(_deny_msg(path))
+                return native_failure(_deny_msg(path, ws_root))
         except (OSError, RuntimeError, ValueError) as exc:
             return native_failure(f"[error] cannot resolve {path}: {type(exc).__name__}: {exc}")
         start = max(int(offset), 1) - 1
@@ -658,7 +658,7 @@ def _build_file_tools(
                 p = p.resolve()
                 dispatch_guard(p, write=True)
             if _path_denied(p, base_dir, scope.mount_roots(), ws_root):
-                return write_failure(_deny_msg(path))
+                return write_failure(_deny_msg(path, ws_root))
             if mount_access(p, scope.mounts()) == "ro":
                 return write_failure(_ro_write_msg(path))
             bytes_written = len(content.encode("utf-8"))
@@ -704,7 +704,7 @@ def _build_file_tools(
         except (OSError, RuntimeError, ValueError) as exc:
             return f"[error] {exc}", REJECTED
         if _path_denied(p, base_dir, scope.mount_roots(), ws_root):
-            return _deny_msg(path), REJECTED
+            return _deny_msg(path, ws_root), REJECTED
         if mount_access(p, scope.mounts()) == "ro":
             return _ro_write_msg(path), REJECTED
         with _path_rw_lock(p).write_guard():
@@ -831,7 +831,7 @@ def _build_search_tools(
             if guarded:
                 return native_failure(guarded)
             if _protected_search_root(search_root):
-                return native_failure(_deny_msg(str(search_root)))
+                return native_failure(_deny_msg(str(search_root), ws_root))
             policy = _deny_policy(base_dir, scope.mount_roots(), ws_root)
             hits: list[str] = []
             truncated = False
@@ -941,7 +941,7 @@ def _build_search_tools(
             if guarded:
                 return native_failure(guarded)
             if _protected_search_root(search_root):
-                return native_failure(_deny_msg(str(search_root)))
+                return native_failure(_deny_msg(str(search_root), ws_root))
             header = f"(root: {search_root})" if str(search_root) != str(base_dir) else ""
             ctx_n = max(0, min(10, int(context or 0)))
             rg_hits = _grep_via_rg(pattern, search_root, max_hits, include_ignored, ctx_n)

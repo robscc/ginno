@@ -70,3 +70,29 @@ def test_no_own_ws_keeps_old_behaviour(_fake_home, tmp_path):
     # base=repo 且未传 own_ws：老行为——会话 ws 被拒（这正是要修的 bug 场景，
     # 外部调用方随后会跟进传 own_ws）
     assert path_policy._path_denied(ws, repo, []) is True
+
+
+# --------------------------------------------------------------------------- #
+# 2026-12-21「自己的 session 目录怎么也禁止访问了」：实际被拒的是 sessions/ 父目录
+# （cd 自己目录后 find 又扫了父目录），旧提示只说 denied，模型据此误判自己目录被封。
+# 提示必须点名可达的自身目录，且不泄露其他受保护路径。
+# --------------------------------------------------------------------------- #
+def test_deny_msg_names_the_reachable_own_workspace(_fake_home, tmp_path):
+    ws = _fake_home / "projects/default/sessions/s1"
+    ws.mkdir(parents=True)
+    parent = _fake_home / "projects/default/sessions"
+    assert path_policy._path_denied(parent, ws, [], own_ws=ws)
+    msg = path_policy._deny_msg(str(parent), ws)
+    assert msg.startswith("[error]")
+    assert "denied region" in msg or "拒绝访问区域" in msg
+    assert str(ws) in msg, "the one reachable directory must be spelled out"
+    assert "sessions/ parent" in msg or "sessions/ 父目录" in msg
+
+
+def test_deny_msg_without_own_ws_has_no_hint(_fake_home, tmp_path):
+    other = _fake_home / "projects/default/sessions/s2"
+    other.mkdir(parents=True)
+    msg = path_policy._deny_msg(str(other), None)
+    assert msg.startswith("[error]")
+    assert str(other) in msg
+    assert "reachable" not in msg and "可访问" not in msg

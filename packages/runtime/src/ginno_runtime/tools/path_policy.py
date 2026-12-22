@@ -244,11 +244,28 @@ def _path_denied(p: Path, base_dir: Path | None, extra_roots: list[Path] | None 
     return _deny_policy(base_dir, extra_roots, own_ws).denied(p)
 
 
-def _deny_msg(p: str) -> str:
+def _deny_msg(p: str, own_ws: Path | None = None) -> str:
+    """Denial with the ONE reachable directory spelled out.
+
+    The 2026-12-21 report ("自己的 session 目录怎么也禁止访问了") was a
+    misread: the guard rejects the ``sessions/`` PARENT (other sessions'
+    checkpoints live there) while the session's own ``sessions/<id>/`` is
+    reachable. The old message only said "denied", so a ``cd`` into the own
+    directory followed by a ``find`` over the parent looked like the own
+    directory was blocked. Name the own workspace so the next command can be
+    scoped to it without guessing.
+    """
+    hint_en = hint_zh = ""
+    if own_ws is not None:
+        hint_en = f" Your own session directory is reachable: {own_ws}. "
+        hint_zh = f" 你自己的会话目录可访问：{own_ws}。"
     return t(
         f"[error] path {p!r} is in a denied region (runtime data/credential "
-        "directories are protected)",
-        f"[error] 路径 {p!r} 在拒绝访问区域内（运行时数据/凭据目录受保护）")
+        f"directories are protected).{hint_en}"
+        "The sessions/ parent and other sessions' directories stay protected.",
+        f"[error] 路径 {p!r} 在拒绝访问区域内（运行时数据/凭据目录受保护）。{hint_zh}"
+        "sessions/ 父目录与其他会话目录始终受保护。",
+    )
 
 
 def _base(workspace: str | None) -> Path:

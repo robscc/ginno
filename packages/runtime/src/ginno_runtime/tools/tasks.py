@@ -73,7 +73,7 @@ def build_task_tools(
             if _is_user_rc(candidate):
                 continue
             if _path_denied(candidate, base_dir, scope.mount_roots(), ws_root):
-                return _deny_msg(tok)
+                return _deny_msg(tok, ws_root)
             try:
                 scope.check(candidate, write=True)
             except PermissionError as exc:
