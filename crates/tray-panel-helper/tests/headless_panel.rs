@@ -245,6 +245,34 @@ fn tab_switch_replaces_body_but_keeps_actions() {
 }
 
 #[test]
+fn sessions_tab_shows_the_full_recent_window_not_just_four() {
+    // 2026-12-22: the tab capped at 4 rows, so on a day with a dozen
+    // [multica] runs it only ever showed the last hour. The shell sends up
+    // to 12; the list must render all of them (it scrolls).
+    let mut p = Panel::scene("sessions").unwrap();
+    let base: Vec<_> = p.data.sessions.clone();
+    for i in 0..12 {
+        let mut row = base[0].clone();
+        row.id = format!("s{i}");
+        row.title = format!("session {i}");
+        p.data.sessions.push(row);
+    }
+    p.data.sessions.drain(0..base.len());
+    let mut rt = Runtime::new(p, panel::view, panel::SIZE, Env::new(true, 1.0));
+    rt.frame(DT);
+    for i in 0..12 {
+        assert!(
+            rt.find(&format!("session-s{i}")).is_some(),
+            "row {i} missing: only {} rendered",
+            all_keys(&rt)
+                .iter()
+                .filter(|k| k.starts_with("session-s"))
+                .count()
+        );
+    }
+}
+
+#[test]
 fn sessions_tab_opens_the_session_on_press() {
     let mut rt = scene_rt("sessions");
     assert_eq!(text_of(&rt, "session-sess-42"), "Tray panel P0");

@@ -493,6 +493,7 @@ mod tests {
                 model: "gpt".into(),
                 agent: "dev".into(),
                 updated: 1.5,
+                schedule_run_id: None,
             }],
             running: vec![
                 RunningRow {
@@ -500,12 +501,14 @@ mod tests {
                     title: "T".into(),
                     kind: RowKind::Session,
                     state: RowState::Waiting,
+                    open_id: None,
                 },
                 RunningRow {
                     id: "t1".into(),
                     title: "pnpm test".into(),
                     kind: RowKind::Task,
                     state: RowState::Running,
+                    open_id: None,
                 },
             ],
             models: vec![ModelRow {
