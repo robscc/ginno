@@ -27,6 +27,7 @@ glob and killed the whole turn).
 from __future__ import annotations
 
 import contextlib
+import difflib
 import os
 import queue
 import re
@@ -735,9 +736,34 @@ def _build_file_tools(
         if evidence is MISMATCH:
             return f"[error] edit verification failed: {p}" + marker, evidence
         note = " (readback unavailable)" if evidence is UNVERIFIED else ""
-        return "ok" + note + marker + _observe(p), evidence
+        return _edit_receipt(p, text, updated, note) + marker + _observe(p), evidence
 
     return read_file, write_file, edit_file
+
+
+# edit_file 成功回执里 diff 的字符上限（对齐 oppi 的 EDIT_SNIPPET_CHARS）：只给模型
+# 确认「改对地方了」的上下文，超出即截断并提示 read_file，避免大段 new 回灌占窗口。
+EDIT_DIFF_MAX_CHARS = 3000
+
+
+def _edit_receipt(p: Path, before: str, after: str, note: str = "") -> str:
+    """``edited <path> (1 replacement). Changed lines (- old, + new):`` + 带行号的
+    unified diff（- / + 行）。只返回 "ok" 时模型会重新 read_file 确认（Harness
+    Leaderboard 实测重读率 15–27%，回传变更行后降到 9–12%）。diff 超
+    EDIT_DIFF_MAX_CHARS 截断并提示 read_file。"""
+    # lineterm="" + 逐行拼接：文件末尾无换行时 - / + 行也不会粘连在一起。
+    lines = difflib.unified_diff(
+        before.splitlines(),
+        after.splitlines(),
+        fromfile=str(p),
+        tofile=str(p),
+        n=1,
+        lineterm="",
+    )
+    diff = "\n".join(lines) + "\n"
+    if len(diff) > EDIT_DIFF_MAX_CHARS:
+        diff = diff[:EDIT_DIFF_MAX_CHARS] + "\n[... diff cut; read_file the file to see the rest]\n"
+    return f"edited {p} (1 replacement){note}. Changed lines (- old, + new):\n{diff}"
 
 
 def _build_search_tools(

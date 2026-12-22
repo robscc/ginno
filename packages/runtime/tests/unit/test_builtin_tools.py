@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from ginno_runtime.tools.action_evidence import VERIFIED
 from ginno_runtime.tools.builtin import build_builtin_tools
 from ginno_runtime.tools.path_policy import _is_user_rc
 
@@ -96,12 +97,13 @@ def test_grep_no_match(tools):
 
 def test_edit_unique_match(tools):
     tools["write_file"].invoke({"path": "a.txt", "content": "foo bar foo"})
-    # 'bar' is unique; the result is "ok" + the code-panel change trailer
-    # (``<!--ginno-code:-->``, stripped everywhere a human/model reads it —
-    # see tests/unit/test_code_changes.py).
+    # 'bar' is unique; the result is a receipt ("edited <path> (1 replacement)"
+    # + changed - / + lines, see test_edit_file_receipt_*) + the code-panel
+    # change trailer (``<!--ginno-code:-->``, stripped everywhere a human/model
+    # reads it — see tests/unit/test_code_changes.py).
     assert tools["edit_file"].invoke(
         {"path": "a.txt", "old": "bar", "new": "BAZ"}
-    ).startswith("ok")
+    ).startswith("edited ")
     assert tools["read_file"].invoke({"path": "a.txt"}) == "foo BAZ foo"
 
 
@@ -132,7 +134,7 @@ def test_concurrent_edits_to_same_file_all_land(tools):
         out = tools["edit_file"].invoke(
             {"path": "race.txt", "old": f"line-{i}-anchor", "new": f"done-{i}"}
         )
-        assert out.startswith("ok"), out
+        assert out.startswith("edited "), out
 
     threads = [threading.Thread(target=run, args=(i,)) for i in range(1, 5)]
     for th in threads:
@@ -150,7 +152,7 @@ def test_atomic_edit_leaves_no_tmp_file(tools, ws):
     # _atomic_write_text 的临时文件必须被清理，不污染工作区（glob / 用户可见）。
     tools["write_file"].invoke({"path": "a.txt", "content": "foo"})
     r = tools["edit_file"].invoke({"path": "a.txt", "old": "foo", "new": "bar"})
-    assert r.startswith("ok")
+    assert r.startswith("edited ")
     # 目标文件已是新内容（临时文件确已被换入）……
     assert (Path(ws) / "a.txt").read_text(encoding="utf-8") == "bar"
     # ……且工作区里只剩目标文件本身：任何名字的中间文件都不该留下。
@@ -395,7 +397,7 @@ def test_edit_file_semantics_unchanged_after_find_rewrite(tools, ws):
         {"path": "e.txt", "old": "aa", "new": "x"}
     )
     assert "not found" in tools["edit_file"].invoke({"path": "e.txt", "old": "zz", "new": "x"})
-    assert tools["edit_file"].invoke({"path": "e.txt", "old": "bb", "new": "x"}).startswith("ok")
+    assert tools["edit_file"].invoke({"path": "e.txt", "old": "bb", "new": "x"}).startswith("edited ")
     assert (Path(ws) / "e.txt").read_text() == "aa x aa"
 
 
@@ -549,7 +551,7 @@ def test_write_edit_under_path_locks(tools, ws):
     """功能回归：按路径锁下 write + edit 全程仍原子生效（原有语义保留）。"""
     tools["write_file"].invoke({"path": "x.txt", "content": "hello"})
     r = tools["edit_file"].invoke({"path": "x.txt", "old": "hello", "new": "world"})
-    assert r.startswith("ok")
+    assert r.startswith("edited ")
     assert (Path(ws) / "x.txt").read_text() == "world"
 
 
@@ -644,3 +646,47 @@ def test_grep_files_context_python_fallback(tools, ws, monkeypatch):
     out = tools["grep_files"].invoke({"pattern": "findme", "context": 1})
     assert "fb.txt:2:findme" in out
     assert "fb.txt:1-:a" in out and "fb.txt:3-:b" in out
+
+
+def test_edit_file_receipt_has_changed_lines_with_line_numbers(tools, ws):
+    """成功回执不再是裸 "ok"：带路径 + unified diff（@@ 行号、- 旧行、+ 新行），
+    ActionEvidence 第二项语义不变（VERIFIED）。"""
+    tools["write_file"].invoke({"path": "a.txt", "content": "l1\nfoo\nl3\n"})
+    out, evidence = tools["edit_file"].func(path="a.txt", old="foo", new="bar\nbaz")
+    assert not out.startswith("ok") and "\nok\n" not in out
+    assert out.startswith("edited ") and str(Path(ws).resolve() / "a.txt") in out
+    assert "(1 replacement). Changed lines (- old, + new):" in out
+    assert "@@ -1,3 +1,4 @@" in out
+    assert "\n-foo\n" in out and "\n+bar\n+baz\n" in out
+    assert evidence == VERIFIED
+    # marker 仍在尾部、可被原样剥离（见 test_code_changes.py）。
+    from ginno_runtime.files.code_changes import strip_code_marker
+
+    assert "<!--ginno-code:" in out
+    assert strip_code_marker(out).rstrip("\n").endswith(" l3")
+
+
+def test_edit_file_receipt_truncates_huge_diff_and_points_to_read_file(tools, ws):
+    from ginno_runtime.tools.builtin import EDIT_DIFF_MAX_CHARS
+
+    tools["write_file"].invoke({"path": "big.txt", "content": "l1\nfoo\nl3\n"})
+    out, _ = tools["edit_file"].func(path="big.txt", old="foo", new="x" * (EDIT_DIFF_MAX_CHARS + 500))
+    assert "[... diff cut; read_file the file to see the rest]" in out
+    assert "x" * (EDIT_DIFF_MAX_CHARS + 500) not in out
+    assert "\n-foo\n" in out and "\n+x" in out
+    # 小改动不截断、无提示。
+    tools["write_file"].invoke({"path": "s.txt", "content": "a\n"})
+    small, _ = tools["edit_file"].func(path="s.txt", old="a", new="b")
+    assert "[... diff cut" not in small and small.startswith("edited ")
+
+
+def test_edit_file_receipt_keeps_readback_unavailable_note(tools, ws, monkeypatch):
+    """UNVERIFIED 回读时保留 " (readback unavailable)" 后缀，且仍带变更行。"""
+    from ginno_runtime.tools import builtin
+
+    tools["write_file"].invoke({"path": "a.txt", "content": "foo\n"})
+    monkeypatch.setattr(builtin, "_verify_write", lambda p, want: builtin.UNVERIFIED)
+    out, evidence = tools["edit_file"].func(path="a.txt", old="foo", new="bar")
+    assert evidence == builtin.UNVERIFIED
+    assert " (readback unavailable). Changed lines (- old, + new):" in out
+    assert "\n-foo\n+bar\n" in out

@@ -200,7 +200,9 @@ def test_edit_file_appends_marker_with_op_edit(session_ws: Path):
     assert changes[0]["path"] == str(target)
     st = target.stat()
     assert changes[0]["version"] == f"{st.st_size}:{st.st_mtime_ns}"
-    assert cc.strip_code_marker(out) == "ok"
+    assert cc.strip_code_marker(out).startswith(
+        f"edited {target} (1 replacement). Changed lines (- old, + new):"
+    )
 
 
 def test_error_results_carry_no_marker(session_ws: Path):

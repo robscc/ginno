@@ -34,7 +34,10 @@ def test_action_stream_and_history(client, create_session, ws_conv):
     assert [e.get("diff") for e in ends] == [b["diff"] for b in tools]
     assert ends[0]["diff"]["text"].splitlines()[3:] == ["+first"]
     assert ends[1]["diff"]["text"].splitlines()[3:] == ["-first", "+second"]
-    assert all("@@" not in e["content"] for e in ends + tools)
+    # tool content 现在自带回执 diff（"edited <path> (1 replacement) … @@ -1 +1 @@"），
+    # 展示用 diff 仍由上面独立的 ``diff`` 字段承载（UI 渲染它，不解析 content）。
+    assert ends[1]["content"].startswith("edited ") and "@@ -1 +1 @@" in ends[1]["content"]
+    assert tools[1]["content"].startswith("edited ") and "-first\n+second" in tools[1]["content"]
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny"])
