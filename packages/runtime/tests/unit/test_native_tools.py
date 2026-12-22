@@ -265,26 +265,30 @@ _CHILD_COMMAND = "sleep 15 & echo \"$!\" > child.pid; printf early; printf warni
 
 @pytest.mark.parametrize("outer_budget,command_budget", [(1, 10), (5, 1)])
 @pytest.mark.asyncio
-async def test_native_shell_timeout_keeps_partial_streams_and_stops_child(
+async def test_native_shell_timeout_keeps_partial_streams_and_background_child(
     tools, workspace, outer_budget, command_budget,
 ):
+    """超时只停前台（shell 的 ``wait``）；``sleep 15 &`` 后台任务按契约存活
+    （2026-12-22，foreground_shell 模块注释）。退出码由 shell 决定（SIGINT 后
+    128+2 或自定义），只断言非零。"""
     pidfile = workspace / "child.pid"
     try:
         result = await asyncio.wait_for(invoke_native(tools["bash"], {
             "command": _CHILD_COMMAND, "timeout": command_budget,
-        }, outer_budget), 4)
+        }, outer_budget), 6)
         assert result.error is None and not result.uncertain
-        assert result.value == {
-            "exit_code": -signal.SIGKILL, "stdout": "early", "stderr": "warning", "timed_out": True,
-            "stdout_truncated": False, "stderr_truncated": False,
-        }
-        assert not _is_running(int(pidfile.read_text()))
+        value = result.value
+        assert value["timed_out"] is True
+        assert value["exit_code"] not in (None, 0)
+        assert value["stdout"] == "early" and value["stderr"] == "warning"
+        assert value["stdout_truncated"] is False and value["stderr_truncated"] is False
+        assert _is_running(int(pidfile.read_text())), "background `&` job killed on timeout"
     finally:
         _cleanup_child(pidfile)
 
 
 @pytest.mark.asyncio
-async def test_native_shell_cancellation_stops_managed_child(tools, workspace):
+async def test_native_shell_cancellation_stops_foreground_and_keeps_background(tools, workspace):
     pidfile = workspace / "child.pid"
     task = asyncio.create_task(invoke_native(tools["bash"], {"command": _CHILD_COMMAND}, 15))
     try:
@@ -295,8 +299,9 @@ async def test_native_shell_cancellation_stops_managed_child(tools, workspace):
         assert _is_running(pid)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 4)
-        assert not _is_running(pid)
+            await asyncio.wait_for(task, 6)
+        # 契约：stop 与超时同路径——前台停、后台 `&` 任务留着
+        assert _is_running(pid)
     finally:
         if not task.done():
             task.cancel()

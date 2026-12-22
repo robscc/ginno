@@ -15,7 +15,7 @@ from langchain_core.tools import BaseTool
 
 from ..files.images import diff_images, encode_images_marker, snapshot_images
 from ..lang import t
-from .foreground_shell import collect_foreground
+from .foreground_shell import OutputFile, collect_foreground
 from .native_result import (
     BashReceipt,
     NativeToolResult,
@@ -328,7 +328,8 @@ def _build_shell_tool(
         context folder when one is set) as cwd. Returns stdout+stderr, capped
         head+tail（超预算中间段省略计数；stdout 的被省略中间段会存入工作目录
         ``.ginno-bash-out/``，省略行附 read_file offset/limit 取回提示；超时
-        保留已产出内容）. Never raises.
+        保留已产出内容，且只停前台——``cmd &`` 起的后台任务继续运行；要长跑的
+        服务用 ``cmd > log 2>&1 &`` 后台起并看日志）. Never raises.
 
         Prefer built-in directory args (`git -C <path> …`, `rg <pattern>
         <path>`, `pytest <path>`) over `cd <path> && …` — simpler commands
@@ -443,22 +444,6 @@ def _build_shell_tool(
         deadline = started_at + max(0, timeout)
         if execution is not None:
             deadline = min(deadline, execution.deadline)
-        try:
-            proc = subprocess.Popen(
-                argv,
-                cwd=child_cwd,
-                env=child_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                stdin=subprocess.DEVNULL if handoff else None,
-                start_new_session=True,
-            )
-        except (OSError, ValueError) as exc:
-            return native_failure(f"[error] cannot execute: {type(exc).__name__}: {exc}")
-
-        if handoff:
-            handoff.started(proc.pid, cwd)
-
         def open_stdout_spill():
             spill_dir = base_dir / BASH_SPILL_DIR
             if (
@@ -482,11 +467,50 @@ def _build_shell_tool(
                 handoff.capture(mask.feed(text))
             return feed
 
+        # stdout/stderr 落文件而非管道（2026-12-22，foreground_shell.OutputFile）：
+        # 后台任务继承写端，管道会在调用返回后让它 SIGPIPE，也会撑着调用不收尾。
+        # 采集链路（head/tail/中间段落盘/脱敏）不变——只是由 pump 从文件喂数据。
+        out_files: list[OutputFile] = []
+        try:
+            out_files.append(OutputFile(capture(stdout, log_masks[0]) if handoff else stdout.feed))
+            out_files.append(OutputFile(capture(stderr, log_masks[1]) if handoff else stderr.feed))
+        except OSError as exc:
+            for f in out_files:
+                f.close()
+            stdout.finish()
+            stderr.finish()
+            return native_failure(f"[error] cannot prepare output capture: {type(exc).__name__}: {exc}")
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=child_cwd,
+                env=child_env,
+                stdout=out_files[0].write_fd,
+                stderr=out_files[1].write_fd,
+                stdin=subprocess.DEVNULL if handoff else None,
+                start_new_session=True,
+            )
+        except (OSError, ValueError) as exc:
+            for f in out_files:
+                f.close()
+            stdout.finish()
+            stderr.finish()
+            return native_failure(f"[error] cannot execute: {type(exc).__name__}: {exc}")
+        # 父进程的写端在 fork 后即可关闭：只剩子进程（及其后台任务）持有。
+        for f in out_files:
+            f.release_write_fd()
+
+        def pump() -> None:
+            for f in out_files:
+                f.pump()
+
+        if handoff:
+            handoff.started(proc.pid, cwd)
+
         completion = None
         try:
             completion = collect_foreground(
-                proc, capture(stdout, log_masks[0]) if handoff else stdout.feed,
-                capture(stderr, log_masks[1]) if handoff else stderr.feed, deadline,
+                proc, pump, deadline,
                 handoff.stop if handoff else execution.cancelled if execution is not None else None,
             )
         except OSError as exc:
@@ -498,6 +522,12 @@ def _build_shell_tool(
                 handoff.complete(completion)
                 for mask in log_masks:
                     handoff.capture(mask.finish())
+            for f in out_files:
+                try:
+                    f.pump()
+                    f.finish()
+                finally:
+                    f.close()
             stdout.finish()
             stderr.finish()
         if execution is not None and execution.cancelled.is_set():
@@ -515,7 +545,10 @@ def _build_shell_tool(
             out += f"\n{hint}"
         if timed_out:
             applied_timeout = timeout if execution is None else min(timeout, deadline - started_at)
-            out = f"[timeout after {applied_timeout:g}s — partial output kept]\n{out}"
+            out = (
+                f"[timeout after {applied_timeout:g}s — foreground stopped; background "
+                f"jobs started with & keep running; partial output kept]\n{out}"
+            )
         if cwd:
             new_imgs = diff_images(img_before, snapshot_images(base_dir))
             if new_imgs:
