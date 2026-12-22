@@ -366,7 +366,7 @@ def _build_shell_tool(
             if _is_user_rc(candidate):
                 continue
             if _path_denied(candidate, base_dir, _live_roots(), ws_root):
-                return native_failure(_deny_msg(tok))
+                return native_failure(_deny_msg(tok, ws_root))
             if scope is not None:
                 try:
                     scope.check(candidate, write=True)
