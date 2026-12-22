@@ -53,8 +53,10 @@ const HELPER_NAME: &str = "ginno-tray-panel-helper";
 /// outside `bundle.resources`).
 const HELPER_ENV: &str = "GINNO_TRAY_PANEL_HELPER";
 /// Rows / models the panel shows at most; the shell trims so the socket line
-/// stays small even with hundreds of sessions.
-const MAX_SESSIONS: usize = 4;
+/// stays small even with hundreds of sessions. The sessions tab scrolls, so it
+/// carries a full "recent" window (2026-12-22: at 4 the tab only ever showed
+/// the last hour of a busy day and looked like today's sessions were missing).
+const MAX_SESSIONS: usize = 12;
 const MAX_MODELS: usize = 3;
 const USAGE_DAYS: u32 = 7;
 /// The project whose recent sessions the panel lists. The shell does not know

@@ -31,7 +31,10 @@ use crate::protocol::{Action, Data, DayTokens, Lang, RowKind, RowState, RunStatu
 pub const SIZE: (f32, f32) = (340.0, 380.0);
 const TAB_HEIGHT: f32 = 26.0;
 /// Rows shown per list; the shell already trims, this is the hard ceiling.
+/// Running rows carry a stop button and stay compact; sessions are a plain
+/// scrollable list and mirror the shell's recent window.
 const MAX_ROWS: usize = 4;
+const MAX_SESSION_ROWS: usize = 12;
 const MAX_MODELS: usize = 3;
 
 /// Which tab is selected. `id` is the wire/a11y/tab-strip identity.
@@ -794,7 +797,7 @@ fn sessions_card(p: &Panel, k: &Kit) -> El {
     if p.data.sessions.is_empty() {
         return body.child(empty_state(Tr("No sessions yet", "还没有会话").t(lang), k));
     }
-    for x in p.data.sessions.iter().take(MAX_ROWS) {
+    for x in p.data.sessions.iter().take(MAX_SESSION_ROWS) {
         let id = x.id.clone();
         let open_id = x.schedule_run_id.clone().unwrap_or_else(|| id.clone());
         let open_action = if x.schedule_run_id.is_some() {
