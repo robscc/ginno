@@ -993,6 +993,41 @@ def _midturn_tokens(messages: list, estimate: int) -> int:
     return estimate
 
 
+def _record_mid_turn_baseline(
+    protected: list, tail: list, summary: str, session_id: str, cfg: dict
+) -> None:
+    """压后落一条 context_baseline 基线（input=压缩后 protected+tail+summary
+    的估算，堵「压完立即又超软限」）。best-effort，绝不影响节点结果。
+
+    必须在退出 compaction_activity 之前调用：done 事件一经推送，前端立刻
+    按 GET /usage 重拉圆环（ChatStream 的 contextReload），而
+    ``last_chat_input_tokens`` 只认 usage 日志——基线晚于 done 写入时，
+    那次重拉读回的仍是压缩前的最后一条对话记录（2026-12-23 会话 7978b…
+    实测：done→基线间隔 8ms，圆环压完仍显示 71%）。"""
+    summary_msg = HumanMessage(content=("[compact] 前段对话已压缩摘要（turn 中自动压缩）：\n" + summary))
+    try:
+        from . import usage_store
+
+        usage_store.record(
+            input_tokens=estimate_messages_tokens(protected + tail + [summary_msg]),
+            output_tokens=0,
+            cache_read_tokens=0,
+            cache_creation_tokens=0,
+            provider="",
+            model="",
+            source="context_baseline",
+            session_id=session_id or None,
+            project_slug=str(cfg.get("project_slug") or "default"),
+            agent_id=None,
+        )
+    except Exception:  # noqa: BLE001
+        import logging as _logging
+
+        _logging.getLogger("ginno_runtime.midcompact").debug(
+            "mid_compact_baseline_record_failed", exc_info=True
+        )
+
+
 def compact_check_node_factory(model_getter):
     """turn 中压缩检查节点（P1，2026-11-21 mid-turn compaction 方案）。
 
@@ -1122,6 +1157,9 @@ def compact_check_node_factory(model_getter):
                 summary = str(getattr(responses[-1], "content", "") or "").strip()
                 if summary:
                     summarized()
+                    # 基线必须在退出 compaction_activity 之前落盘（done 事件
+                    # 一发前端立刻重拉圆环），见 _record_mid_turn_baseline。
+                    _record_mid_turn_baseline(protected, tail, summary, session_id, _cfg)
         except Exception as e:  # noqa: BLE001 — summary failure never breaks the turn
             _MID_FAILURES[session_id] = _MID_FAILURES.get(session_id, 0) + 1
             _MID_LAST_FAILURE_PROJECTED[session_id] = projected
@@ -1194,25 +1232,6 @@ def compact_check_node_factory(model_getter):
         )
         if opened:
             _announce_breaker(_cfg.get("project_slug"), session_id, opened)
-        # 压后落一条 context_baseline 基线（input=压缩后 protected+tail+summary
-        # 的估算，堵「压完立即又超软限」）。best-effort，绝不影响节点结果。
-        try:
-            from . import usage_store
-
-            usage_store.record(
-                input_tokens=estimate_messages_tokens(protected + tail + [summary_msg]),
-                output_tokens=0,
-                cache_read_tokens=0,
-                cache_creation_tokens=0,
-                provider="",
-                model="",
-                source="context_baseline",
-                session_id=session_id or None,
-                project_slug=str(_cfg.get("project_slug") or "default"),
-                agent_id=None,
-            )
-        except Exception:  # noqa: BLE001
-            _mclog.debug("mid_compact_baseline_record_failed", exc_info=True)
         return {"messages": drop + [summary_msg]}
 
     return compact_check

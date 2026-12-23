@@ -831,3 +831,80 @@ async def test_large_history_is_reduced_in_segments(monkeypatch):
     assert len(records) == map_calls + 1 and all(r["source"] == "compaction" for r in records)
     assert any("[compact]" in str(x.content) for x in out["messages"])
     cmod.reset_mid_compact_state("t-mapreduce")
+
+
+@pytest.mark.asyncio
+async def test_baseline_recorded_before_done_event(isolated_home, monkeypatch):
+    """turn 中压缩：context_baseline 必须先于 context.compacting(done) 落盘。
+
+    前端收到 done 立刻按 GET /usage 重拉圆环（ChatStream 的 contextReload），
+    而 last_chat_input_tokens 只认 usage 日志——基线晚于 done 写入时那次重拉
+    读回压缩前的最后一条对话记录（2026-12-23 会话 7978b… 实测：done 先到、
+    基线晚 8ms，圆环压完仍显示 71%）。
+    """
+    import ginno_runtime.compaction as cmod
+    import ginno_runtime.server_shared as shared
+    import ginno_runtime.world_state as ws
+    from ginno_runtime import usage_store
+    from ginno_runtime.compaction import compact_check_node_factory
+
+    model = AsyncMock()
+    model.ainvoke = AsyncMock(return_value=AIMessage(content="SUMMARY-TEXT"))
+    node = compact_check_node_factory(lambda: model)
+    monkeypatch.setattr(cmod, "estimate_messages_tokens", lambda m: 900_000)
+    monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda s, sess: 500_000)
+    monkeypatch.setattr(ws, "context_settings", lambda: _mid_settings())
+
+    sid = "s-mid-baseline-order"
+    baseline_at_done: list[bool] = []
+
+    async def fake_push(session_id, event, data, turn_id=None):
+        if event == "context.compacting" and data.get("stage") == "done":
+            rows = usage_store.query_requests(session_id=session_id)["rows"]
+            baseline_at_done.append(any(r.get("source") == "context_baseline" for r in rows))
+
+    monkeypatch.setattr(shared, "_push_session_event", fake_push)
+    msgs = _msgs(10, 6)
+    for m in msgs:
+        m.id = f"m-{id(m)}"
+    try:
+        out = await node(
+            {"messages": msgs},
+            {"configurable": {"thread_id": sid, "turn_id": "t-order"}},
+        )
+        assert any(isinstance(x, HumanMessage) for x in out["messages"])
+    finally:
+        cmod.reset_mid_compact_state(sid)
+    assert baseline_at_done == [True]
+
+
+def test_compact_check_update_resets_turn_context_latch():
+    """压缩改写历史后清掉 turn 级 max 锁存：同 turn 下一次 usage 帧才能报
+    压缩后的新水位，而不是继续沿用压缩前的 425k（圆环卡在 71%）。"""
+    from ginno_runtime.api.stream.stages.ctx import StreamTurnCtx
+    from ginno_runtime.api.stream.stages.toolloop import handle_updates
+
+    cfg = {"configurable": {"session_id": "s-latch", "thread_id": "s-latch", "turn_id": "t-1"}}
+    ctx = StreamTurnCtx(None, cfg, None, None)
+
+    class _Coal:
+        async def flush(self) -> None:
+            return None
+
+    ctx._coal = _Coal()
+    ctx._turn_ctx_tokens = 425_428
+    ctx._turn_ctx_seen = True
+
+    # 真正压缩（返回 messages：RemoveMessage + 摘要）→ 清锁存
+    asyncio.run(
+        handle_updates(ctx, {"compact_check": {"messages": [HumanMessage(content="[compact] x")]}})
+    )
+    assert ctx._turn_ctx_tokens == 0
+    assert ctx._turn_ctx_seen is False
+
+    # 未触发压缩（空 delta）→ 锁存保持（原「步间取 max 防锯齿」语义不回归）
+    ctx._turn_ctx_tokens = 425_428
+    ctx._turn_ctx_seen = True
+    asyncio.run(handle_updates(ctx, {"compact_check": {}}))
+    assert ctx._turn_ctx_tokens == 425_428
+    assert ctx._turn_ctx_seen is True
