@@ -32,8 +32,12 @@ function parseTitle(body: string, worker: string): string {
 }
 
 /** 单问题体：「问题：q\n选项：\n- a\n- b」。选项行以「- 」开头，终止于
- *  空行或「转达方式/How to relay」段。多问题体：「问题（多问题卡…）：」+
- *  「- 子问题 N：q（选项：a / b）」行。 */
+ *  空行或「转达方式/How to relay」段。
+ *
+ *  多问题体：「问题（多问题卡…）：」+「- 子问题 N：q」行，随后是缩进的
+ *  「  选项：」与每行一个的「  - a」。选项单独成行，所以选项文本里的斜杠
+ *  （路径 /Volumes/ext2/...、URL http://...）与环境变量等不会被拆开。
+ *  旧信封把选项写在同一行「（选项：a / b）」，仍按旧规则解析以兼容历史消息。 */
 function parseSubs(body: string): RelaySubQuestion[] {
   const lines = body.split("\n");
   const subs: RelaySubQuestion[] = [];
@@ -53,8 +57,25 @@ function parseSubs(body: string): RelaySubQuestion[] {
       continue;
     }
     if (mode === "multi") {
-      const m = line.match(/^-\s*子问题\s*\d+[:：]\s*(.+?)（选项[:：]\s*(.+?)）\s*$/);
-      if (m) subs.push({ q: m[1].trim(), options: m[2].split(/\s*\/\s*/) });
+      // 旧格式：选项内联在括号里、以「 / 」（两侧带空格）相连。只按带空格的
+      // 分隔符切，路径 / URL 里的斜杠不会被切开（新信封已把选项放到独立行）。
+      const legacy = line.match(/^-\s*子问题\s*\d+[:：]\s*(.+?)（选项[:：]\s*(.+?)）\s*$/);
+      if (legacy) {
+        subs.push({ q: legacy[1].trim(), options: legacy[2].split(/\s+\/\s+/) });
+        continue;
+      }
+      const head = line.match(/^-\s*子问题\s*\d+[:：]\s*(.+)$/);
+      if (head) {
+        cur = { q: head[1].trim(), options: [] };
+        subs.push(cur);
+        continue;
+      }
+      const option = line.match(/^\s+-\s*(.+)$/);
+      if (option && cur) {
+        cur.options.push(option[1].trim());
+        continue;
+      }
+      if (!line.trim()) cur = null;
       continue;
     }
     // single：收集选项行

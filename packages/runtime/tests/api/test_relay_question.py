@@ -371,6 +371,28 @@ async def test_multi_question_card_list_and_array_choice(isolated_home, monkeypa
     assert [a["option_index"] for a in value["answers"]] == [1, 0]
 
 
+async def test_relay_instructions_multi_lists_each_option_on_its_own_line(isolated_home, monkeypatch):
+    """多问题卡注入模板：选项各占一行——路径 / URL 里的斜杠不再被当成选项分隔符。"""
+    relay._reset_state()
+    _fake_meta(monkeypatch, ["sess-sub"])
+    _capture_pushes(monkeypatch)
+    seen = _capture_interrupt(monkeypatch)
+    _tool().invoke(
+        {"name": "ask_user",
+         "args": {"questions": [
+             {"question": "项目放哪？", "options": ["/Volumes/ext2/ginno-rune-client", "~/workspace"]},
+             {"question": "怎么连？", "options": ["http://127.0.0.1:8787", "拉起 sidecar"]},
+         ]},
+         "id": "tc-1", "type": "tool_call"}
+    )
+    qid = await relay.note_parked_question("sess-worker", "turn-1", dict(seen))
+    assert qid is not None
+    text = relay._relay_instructions(relay._PENDING_RELAY[qid])
+    assert "- 子问题 1：项目放哪？\n  选项：\n  - /Volumes/ext2/ginno-rune-client\n  - ~/workspace" in text
+    assert "- 子问题 2：怎么连？\n  选项：\n  - http://127.0.0.1:8787\n  - 拉起 sidecar" in text
+    assert "/Volumes/ext2/ginno-rune-client / ~/workspace" not in text
+
+
 async def test_multi_question_wrong_length_choice(isolated_home, monkeypatch):
     relay._reset_state()
     _fake_meta(monkeypatch, ["sess-sub"])
