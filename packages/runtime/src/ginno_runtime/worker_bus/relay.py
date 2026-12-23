@@ -220,13 +220,18 @@ def _relay_instructions(entry: dict, *, reminder: bool = False) -> str:
     multi = bool(payload.get("multi"))
     if multi:
         subs = payload.get("questions") or []
-        q_lines = "\n".join(
-            f"- 子问题 {i + 1}：{str(s.get('question') or '')}"
-            f"（选项：{' / '.join(str(o) for o in (s.get('options') or []))}）"
-            for i, s in enumerate(subs)
-            if isinstance(s, dict)
-        )
-        q_block = f"问题（多问题卡，逐题作答）：\n{q_lines}"
+        q_lines: list[str] = []
+        for i, s in enumerate(subs):
+            if not isinstance(s, dict):
+                continue
+            q_lines.append(f"- 子问题 {i + 1}：{str(s.get('question') or '')}")
+            opts = [str(o) for o in (s.get("options") or [])]
+            if opts:
+                # 每个选项单独一行（缩进）：选项文本里的斜杠（路径、URL）以前会被
+                # 前端按「 / 」分隔符切开，拆成好几个 chip（2026-12-23）。
+                q_lines.append("  选项：")
+                q_lines.extend(f"  - {o}" for o in opts)
+        q_block = "问题（多问题卡，逐题作答）：\n" + "\n".join(q_lines)
         choice_hint = (
             'choice 传数组（按子问题顺序逐题给原选项的完整文本），例如 '
             f'relay_answer(worker_session="{worker_sid}", qid="{qid}", '
