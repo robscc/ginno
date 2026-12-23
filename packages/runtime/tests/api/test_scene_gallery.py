@@ -127,7 +127,7 @@ def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _row("nebula", renderer="webgl", minHostApi=2),
     ))
     head = commit()
-    control = {"fail": False, "calls": [], "plugin_gate": None}
+    control = {"fail": False, "calls": [], "plugin_gate": None, "clone_gate": None}
     git_command = connector_git._git
 
     async def git_fixture(cwd: Path, *args: str, **kwargs) -> bytes:
@@ -139,6 +139,8 @@ def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert args[1:7] == ("--bare", "--depth=1", "--no-tags", "--single-branch", "--template=", "--")
         assert args[-2].startswith("https://")
         control["calls"].append(args[-2])
+        if control["clone_gate"] is not None:
+            await control["clone_gate"].wait()
         if control["fail"]:
             raise connector_git.ConnectorError("GIT_COMMAND_FAILED")
         # Substitute a local transport at the clone boundary; objects are read for real afterwards.
@@ -183,6 +185,26 @@ async def gallery_view(http: httpx.AsyncClient, **params) -> dict:
     response = await http.get(f"{BASE}/gallery", params={"source": URL, **params})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def settled_view(http: httpx.AsyncClient, **params) -> dict:
+    """Poll until no background clone is running and return the last read."""
+    async with asyncio.timeout(15):
+        while True:
+            body = await gallery_view(http, **params)
+            if not body.get("refreshing"):
+                return body
+            await asyncio.sleep(0.01)
+
+
+async def fresh_view(http: httpx.AsyncClient, **params) -> dict:
+    """Ask for a refresh and wait for the background clone to settle.
+
+    ``refresh=true`` is stale-while-revalidate: with a clone on disk it answers at
+    once with ``refreshing: true`` and swaps the new clone in behind the response.
+    """
+    await gallery_view(http, refresh=True, **params)
+    return await settled_view(http, **params)
 
 
 # ------------------------------------------------------------------ browsing
@@ -230,14 +252,14 @@ async def test_invalid_index_is_reported_instead_of_falling_back_to_enumeration(
                     _index(_row("pulse", minHostApi=0)), _index(_row("pulse", sha256={"code": "xyz"}))):
             source.write("gallery.json", bad)
             source.commit("bad index")
-            body = await gallery_view(http, refresh=True)
+            body = await fresh_view(http)
             assert body["items"] == [] and body["error"]["code"] == "INVALID_INDEX", bad
             status, job = await start(http, "pulse")
             assert (status, job["code"]) == (503, "INVALID_INDEX"), bad
         # A valid index again: the same clone directory recovers without a restart.
         source.write("gallery.json", _index(_row("pulse")))
         source.commit("restore the index")
-        assert [row["id"] for row in (await gallery_view(http, refresh=True))["items"]] == ["pulse"]
+        assert [row["id"] for row in (await fresh_view(http))["items"]] == ["pulse"]
 
 
 async def test_offline_gallery_serves_the_stale_clone_and_still_installs(isolated_home, source):
@@ -249,12 +271,76 @@ async def test_offline_gallery_serves_the_stale_clone_and_still_installs(isolate
         status, problem = await start(http, "pulse")
         assert (status, problem["code"]) == (503, "SOURCE_UNREACHABLE")
         source.control["fail"] = False
-        assert (await gallery_view(http, refresh=True))["commit"] == source.head
+        assert (await fresh_view(http))["commit"] == source.head
         source.control["fail"] = True
-        stale = await gallery_view(http, refresh=True)
+        stale = await fresh_view(http)
         assert (stale["commit"], stale["stale"], stale["error"]["code"]) == (source.head, True, "SOURCE_UNREACHABLE")
         assert [row["id"] for row in stale["items"]] == ["pulse", "cycling", "orbit", "nebula"]
         assert (await install_ok(http, "pulse"))["state"] == "succeeded"
+
+
+async def test_refresh_answers_from_the_cache_while_the_clone_runs_in_background(isolated_home, source):
+    async with server.app.router.lifespan_context(server.app), client() as http:
+        warm = await gallery_view(http)
+        assert (warm["commit"], warm["refreshing"]) == (source.head, False)
+        source.write("gallery.json", _index(
+            _row("pulse", name="脉冲 v2"), _row("cycling"), _row("orbit"),
+            _row("nebula", renderer="webgl", minHostApi=2),
+        ))
+        released = source.commit("second release")
+        gate = asyncio.Event()
+        source.control["clone_gate"] = gate
+        # refresh=true with a clone on disk must not wait on the network clone.
+        async with asyncio.timeout(1):
+            pending = await gallery_view(http, refresh=True)
+        assert (pending["commit"], pending["refreshing"], pending["stale"]) == (source.head, True, False)
+        assert {row["id"]: row for row in pending["items"]}["pulse"]["name"] == "脉冲"
+        gate.set()
+        source.control["clone_gate"] = None
+        settled = await settled_view(http)
+        assert (settled["commit"], settled["refreshing"], settled["stale"]) == (released, False, False)
+        assert {row["id"]: row for row in settled["items"]}["pulse"]["name"] == "脉冲 v2"
+        assert source.control["calls"] == [URL, URL]
+
+
+async def test_expired_cache_answers_at_once_and_refreshes_in_the_background(isolated_home, source):
+    async with server.app.router.lifespan_context(server.app), client() as http:
+        warm = await gallery_view(http)
+        for meta in (isolated_home / "scenes" / ".gallery").glob("*.json"):
+            data = json.loads(meta.read_text(encoding="utf-8"))
+            data["fetchedAt"] = 0
+            meta.write_text(json.dumps(data), encoding="utf-8")
+        source.write("gallery.json", _index(
+            _row("pulse", name="脉冲 v3"), _row("cycling"), _row("orbit"),
+            _row("nebula", renderer="webgl", minHostApi=2),
+        ))
+        released = source.commit("after the hour")
+        gate = asyncio.Event()
+        source.control["clone_gate"] = gate
+        async with asyncio.timeout(1):
+            first = await gallery_view(http)
+        assert (first["commit"], first["refreshing"]) == (warm["commit"], True)
+        gate.set()
+        source.control["clone_gate"] = None
+        settled = await settled_view(http)
+        assert (settled["commit"], settled["refreshing"]) == (released, False)
+
+
+async def test_background_refresh_failure_keeps_the_clone_and_reports_stale(isolated_home, source):
+    async with server.app.router.lifespan_context(server.app), client() as http:
+        warm = await gallery_view(http)
+        gate = asyncio.Event()
+        source.control["clone_gate"] = gate
+        async with asyncio.timeout(1):
+            pending = await gallery_view(http, refresh=True)
+        assert (pending["commit"], pending["refreshing"]) == (warm["commit"], True)
+        source.control["fail"] = True
+        gate.set()
+        source.control["clone_gate"] = None
+        settled = await settled_view(http)
+        assert (settled["commit"], settled["stale"], settled["refreshing"]) == (warm["commit"], True, False)
+        assert settled["error"]["code"] == "SOURCE_UNREACHABLE"
+        assert [row["id"] for row in settled["items"]] == ["pulse", "cycling", "orbit", "nebula"]
 
 
 async def test_source_url_rules_apply_before_any_clone(isolated_home, source):
@@ -400,7 +486,7 @@ async def test_update_swaps_when_valid_and_keeps_the_previous_scene_when_not(iso
             _row("cycling"), _row("orbit"), _row("nebula", renderer="webgl", minHostApi=2),
         ))
         released = source.commit("release 1.1.0")
-        rows = {row["id"]: row for row in (await gallery_view(http, refresh=True))["items"]}
+        rows = {row["id"]: row for row in (await fresh_view(http))["items"]}
         assert (rows["pulse"]["state"], rows["pulse"]["version"], rows["pulse"]["installedVersion"]) == ("update", "1.1.0", "1.0.0")
         updated = await install_ok(http, "pulse")
         assert (updated["kind"], updated["state"], updated["version"]) == ("update", "succeeded", "1.1.0")
@@ -416,7 +502,7 @@ async def test_update_swaps_when_valid_and_keeps_the_previous_scene_when_not(iso
             _row("cycling"), _row("orbit"), _row("nebula", renderer="webgl", minHostApi=2),
         ))
         source.commit("broken release")
-        await gallery_view(http, refresh=True)
+        await fresh_view(http)
         failed = await install_ok(http, "pulse")
         assert failed["kind"] == "update" and failed["error"]["code"] == "INVALID_MANIFEST"
         assert (isolated_home / "scenes" / "pulse" / "scene.mjs").read_text(encoding="utf-8") == code_v2

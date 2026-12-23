@@ -105,6 +105,8 @@ export interface GalleryView {
   fetchedAt: number | null;
   /** True when the gallery could not be reached and a previous clone is being shown. */
   stale: boolean;
+  /** True while the runtime clones the source in the background (stale-while-revalidate). */
+  refreshing: boolean;
   error: GalleryProblem | null;
   items: GalleryItem[];
   skipped: { id: string; reason: string }[];
@@ -155,7 +157,7 @@ function parseItem(value: unknown): GalleryItem | null {
 }
 
 const EMPTY_VIEW: GalleryView = Object.freeze({
-  source: "", label: "", commit: null, fetchedAt: null, stale: false, error: null, items: [], skipped: [],
+  source: "", label: "", commit: null, fetchedAt: null, stale: false, refreshing: false, error: null, items: [], skipped: [],
 });
 
 /** GET /api/scenes/gallery — malformed rows are dropped; a malformed body reads as an empty gallery. */
@@ -173,6 +175,7 @@ export function parseGalleryView(value: unknown): GalleryView {
     commit,
     fetchedAt: commit ? fetchedAt : null,
     stale: body.stale === true,
+    refreshing: body.refreshing === true,
     error: parseProblem(body.error),
     items: unique,
     skipped: Array.isArray(body.skipped)
