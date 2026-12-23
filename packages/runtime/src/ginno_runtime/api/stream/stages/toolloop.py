@@ -167,8 +167,22 @@ async def handle_updates(ctx: StreamTurnCtx, payload) -> None:
             await _updates_tools(ctx, delta)
         elif node_name in ("permission", "permission_wait"):
             await _updates_permission(ctx, delta)
+        elif node_name == "compact_check":
+            _updates_compact_check(ctx, delta)
         elif node_name == "__interrupt__":
             await handle_interrupt(ctx, delta)
+
+
+def _updates_compact_check(ctx: StreamTurnCtx, delta) -> None:
+    """turn 中压缩（compact_check）真正改写历史后，清掉圆环的 turn 级
+    max 锁存（2026-12-23，会话 7978b…）：压缩前 425k→70.9% 的锁存值
+    在压后仍被 ``max(_turn_ctx_tokens, _in_tok)`` 沿用，同 turn 后续
+    每次 ``usage`` 帧都继续报压缩前的高占用（圆环卡在 71% 直到 turn
+    结束）。压缩返回 ``{"messages": [...]}``（RemoveMessage + 摘要）；
+    未触发/失败时返回空 delta，锁存保持不变。"""
+    if (delta or {}).get("messages"):
+        ctx._turn_ctx_tokens = 0
+        ctx._turn_ctx_seen = False
 
 
 async def _updates_agent(ctx: StreamTurnCtx, delta) -> None:
