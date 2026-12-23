@@ -239,6 +239,10 @@ class SceneGallery:
         self._source_locks: dict[str, asyncio.Lock] = {}
         self._scene_locks: dict[str, asyncio.Lock] = {}
         self._jobs: dict[str, dict] = {}
+        # One background clone per source (stale-while-revalidate) + the last failure
+        # of that clone, so a later read can report ``stale`` without re-fetching.
+        self._refreshes: dict[str, asyncio.Task] = {}
+        self._failures: dict[str, dict] = {}
 
     # -- plumbing -----------------------------------------------------------
 
@@ -248,9 +252,13 @@ class SceneGallery:
             for job in self._jobs.values():
                 if (task := job.get("_task")) is not None:
                     task.cancel()
+            for task in self._refreshes.values():
+                task.cancel()
             self._source_locks.clear()
             self._scene_locks.clear()
             self._jobs.clear()
+            self._refreshes.clear()
+            self._failures.clear()
             self._root = root
         now = time.time()
         finished = sorted(
@@ -301,25 +309,31 @@ class SceneGallery:
     # -- fetching -----------------------------------------------------------
 
     async def _fetch(self, root: Path, url: str) -> str:
-        """Clone ``url`` into the cache, swapping the previous clone out atomically."""
+        """Clone ``url`` into the cache, swapping the previous clone out atomically.
+
+        The network clone itself runs without the source lock so readers keep
+        answering from the previous clone; only the swap takes the lock, which
+        also keeps a reader from seeing the repository directory mid-replace.
+        """
         cache = root / CACHE_DIR
         cache.mkdir(parents=True, exist_ok=True)
         work = cache / f".refresh-{uuid.uuid4().hex}"
         work.mkdir(mode=0o700)
         try:
             commit = await connector_git.clone(work, url)
-            holder = self._repo_dir(root, url)
-            previous = None
-            if holder.exists():
-                previous = cache / f".previous-{uuid.uuid4().hex}"
-                os.replace(holder, previous)
-            holder.mkdir(mode=0o700)
-            os.replace(work / "repository.git", holder / "repository.git")
-            (cache / f"{self._repo_name(url)}.json").write_text(
-                json.dumps({"commit": commit, "fetchedAt": time.time()}), encoding="utf-8"
-            )
-            if previous is not None:
-                shutil.rmtree(previous, ignore_errors=True)
+            async with self._source_locks.setdefault(url, asyncio.Lock()):
+                holder = self._repo_dir(root, url)
+                previous = None
+                if holder.exists():
+                    previous = cache / f".previous-{uuid.uuid4().hex}"
+                    os.replace(holder, previous)
+                holder.mkdir(mode=0o700)
+                os.replace(work / "repository.git", holder / "repository.git")
+                (cache / f"{self._repo_name(url)}.json").write_text(
+                    json.dumps({"commit": commit, "fetchedAt": time.time()}), encoding="utf-8"
+                )
+                if previous is not None:
+                    shutil.rmtree(previous, ignore_errors=True)
             return commit
         except connector_git.ConnectorError as error:
             raise _clone_failure(error) from None
@@ -382,36 +396,89 @@ class SceneGallery:
             })
         return items, skipped
 
+    def _refreshing(self, url: str) -> bool:
+        task = self._refreshes.get(url)
+        return task is not None and not task.done()
+
+    def _start_refresh(self, root: Path, url: str) -> asyncio.Task:
+        """Start (or reuse) the one background clone for ``url``.
+
+        It never raises to a waiter: success lands in the cache, failure is kept in
+        ``_failures`` for the next read to report as ``stale``. Awaiters shield the
+        task so a dropped request cannot cancel the shared clone.
+        """
+        task = self._refreshes.get(url)
+        if task is not None and not task.done():
+            return task
+        self._failures.pop(url, None)
+
+        async def run() -> None:
+            try:
+                await self._fetch(root, url)
+            except GalleryError as failure:
+                self._failures[url] = {"code": failure.code, "message": failure.message}
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - one bad clone must not take the gallery down
+                self._failures[url] = {"code": "SOURCE_UNREACHABLE", "message": type(error).__name__}
+
+        task = asyncio.create_task(run())
+        self._refreshes[url] = task
+        return task
+
+    async def _catalog_view(self, root: Path, url: str) -> dict | None:
+        """The clone sitting on disk as a catalog payload, or None before any clone."""
+        # The swap in ``_fetch`` takes this same lock, so the commit read here is the
+        # commit whose objects are in the repository for the whole read.
+        async with self._source_locks.setdefault(url, asyncio.Lock()):
+            cached = self._cached(root, url)
+            if cached is None:
+                return None
+            commit, fetched_at = cached["commit"], cached["fetchedAt"]
+            read_error: dict | None = None
+            try:
+                items, skipped = await self._catalog_items(self._repo_dir(root, url), commit)
+            except GalleryError as failure:
+                items, skipped = [], []
+                read_error = {"code": failure.code, "message": failure.message}
+            # Snapshot the background state *after* the read and refresh first: the task
+            # records a failure before it finishes, so a payload can never say "not
+            # refreshing" while a failed refresh is not yet reflected as stale.
+            refreshing = self._refreshing(url)
+            failure = self._failures.get(url)
+            stale = failure is not None or read_error is not None
+            error = read_error or (dict(failure) if failure else None)
+            return {"source": url, "label": self._label(url), "commit": commit, "fetchedAt": fetched_at,
+                    "stale": stale, "refreshing": refreshing, "error": error,
+                    "items": items, "skipped": skipped}
+
     async def catalog(self, source: str | None = None, *, refresh: bool = False) -> dict:
-        """Everything a gallery offers right now, plus how the local install state compares."""
+        """Everything a gallery offers right now, plus how the local install state compares.
+
+        Stale-while-revalidate: a clone already on disk is answered at once even when
+        ``refresh`` is asked for or the hour-long TTL expired, while the network clone
+        (5–100 s to GitHub on a slow link) runs in the background — the payload carries
+        ``refreshing: true`` until it settles and the next read sees the new commit.
+        Only the very first fetch waits for git, which the connector bounds at 90 s.
+        """
         root = self._bind()
         try:
             url = connector_git.git_url(source or DEFAULT_SOURCE)
         except connector_git.ConnectorError as error:
             raise GalleryError(error.code, "source must be a public https Git URL") from None
-        async with self._source_locks.setdefault(url, asyncio.Lock()):
-            cached = self._cached(root, url)
-            stale, error, commit, fetched_at = False, None, None, None
-            if refresh or cached is None or time.time() - cached["fetchedAt"] > CACHE_TTL_S:
-                try:
-                    commit = await self._fetch(root, url)
-                    fetched_at = time.time()
-                except GalleryError as failure:
-                    if cached is None:
-                        return {"source": url, "label": self._label(url), "commit": None, "fetchedAt": None,
-                                "stale": False, "error": {"code": failure.code, "message": failure.message},
-                                "items": [], "skipped": []}
-                    stale, error = True, {"code": failure.code, "message": failure.message}
-            if commit is None and cached is not None:
-                commit, fetched_at = cached["commit"], cached["fetchedAt"]
-            repo = self._repo_dir(root, url)
-            try:
-                items, skipped = await self._catalog_items(repo, commit)
-            except GalleryError as failure:
-                items, skipped = [], []
-                error, stale = {"code": failure.code, "message": failure.message}, True
-            return {"source": url, "label": self._label(url), "commit": commit, "fetchedAt": fetched_at,
-                    "stale": stale, "error": error, "items": items, "skipped": skipped}
+        cached = self._cached(root, url)
+        if cached is None:
+            await asyncio.shield(self._start_refresh(root, url))
+        elif refresh or time.time() - cached["fetchedAt"] > CACHE_TTL_S or self._refreshing(url):
+            self._start_refresh(root, url)
+        view = await self._catalog_view(root, url)
+        if view is not None:
+            return view
+        failure = self._failures.get(url) or {"code": "SOURCE_UNREACHABLE", "message": ""}
+        return {"source": url, "label": self._label(url), "commit": None, "fetchedAt": None,
+                "stale": False, "refreshing": self._refreshing(url),
+                "error": {"code": failure["code"], "message": failure["message"]},
+                "items": [], "skipped": []}
 
     @staticmethod
     def _label(url: str) -> str:
