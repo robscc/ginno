@@ -1916,3 +1916,13 @@ async def test_first_managed_turn_stays_live_past_the_stale_window(isolated_home
     assert ("M-LONG", seen["turn_id"]) not in server_shared._WAKE_TURN_TASKS
     assert "M-LONG" not in server_shared._MANAGED_TURNS
     assert "M-LONG" not in server_shared._RUNNING_TURNS
+
+
+async def test_brief_exchange_replaces_depth_hint_explicitly(isolated_home):
+    """exchange brief 禁止再委派：显式用它替换 depth 提示（不放两条指令）。"""
+    with_x = sched.build_subagent_brief("g", "", "", 0, exchange_info="EXCHANGE-CONTRACT")
+    assert "EXCHANGE-CONTRACT" in with_x
+    assert "depth-1 subagent" not in with_x
+    assert "Your workspace is private" in with_x or "私有工作区" in with_x
+    plain = sched.build_subagent_brief("g", "", "", 0)
+    assert "depth-1 subagent" in plain and "may delegate" in plain

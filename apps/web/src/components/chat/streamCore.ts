@@ -132,6 +132,20 @@ export function failedTurnBannerVisible(
   return true;
 }
 
+/** Spawn-only system rows have no transcript UI since the subagent board
+ *  took over. Empty `blocks` must NOT qualify: `[].every(...)` is vacuously
+ *  true and used to hide legitimate empty system rows (context chips,
+ *  recovered placeholders). */
+export function spawnOnlySystemRow(
+  row: Pick<ChatMsg, "role" | "blocks">,
+): boolean {
+  return (
+    row.role === "system" &&
+    row.blocks.length > 0 &&
+    row.blocks.every((b) => b.kind === "subagent_spawn")
+  );
+}
+
 export interface PermissionPrompt {
   browserResources?: string[];
   tool: string;

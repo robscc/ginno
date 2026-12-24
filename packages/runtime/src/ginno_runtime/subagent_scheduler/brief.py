@@ -128,20 +128,24 @@ def build_subagent_brief(
         parts.append(persona_body.strip())
     # 结构化简报：每段一个标签，前端用 DOMParser 取（不再靠正则切文本），
     # 段名与 spawn_subagent 的参数面对齐（goal/constraints/acceptance + other）。
-    other = [
-        _NS.t(
-            "Your workspace is private. Use only the context folders granted to this session.",
-            "本会话有独立的私有工作区。仅使用本会话实际获准的挂载目录。",
-        ),
-        _NS.t(
-            f"You are a depth-{depth + 1} subagent; you "
-            f"{'may' if can_spawn else 'may NOT'} delegate further subtasks.",
-            f"你是第 {depth + 1} 层 subagent，"
-            f"{'还可以' if can_spawn else '不可以'}再委派子任务。",
-        ),
-    ]
+    workspace_sentence = _NS.t(
+        "Your workspace is private. Use only the context folders granted to this session.",
+        "本会话有独立的私有工作区。仅使用本会话实际获准的挂载目录。",
+    )
+    depth_sentence = _NS.t(
+        f"You are a depth-{depth + 1} subagent; you "
+        f"{'may' if can_spawn else 'may NOT'} delegate further subtasks.",
+        f"你是第 {depth + 1} 层 subagent，"
+        f"{'还可以' if can_spawn else '不可以'}再委派子任务。",
+    )
     if exchange_info:
-        other[1:] = [exchange_info]
+        # Exchange briefs forbid delegation outright ("No shell, MCP or further
+        # delegation"), so the generic depth hint is replaced rather than
+        # listed twice. Construct the list explicitly (never slice-assign into
+        # `other`) so future entries can't be silently dropped.
+        other = [workspace_sentence, exchange_info]
+    else:
+        other = [workspace_sentence, depth_sentence]
     if fork:
         # The ASCII "(fork)" token is a CONTRACT: blocks.tsx detects fork
         # briefs by matching it (or the legacy Chinese phrase for old

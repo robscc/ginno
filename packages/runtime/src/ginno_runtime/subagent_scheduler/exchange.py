@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -21,8 +22,16 @@ _ACTIVE: dict[str, ex.Attempt] = {}
 _RECEIPT = TypeAdapter(ex.Delivery)
 
 
+# Receipt filename token. `str.isalnum()` used to stand in for a session-id
+# check, implicitly assuming all-hex uuids; external/exec session ids may carry
+# `-`/`_`. Validate the filename alphabet explicitly instead: ASCII letters,
+# digits, `_`, `-`, bounded length. Dots and path separators can never pass,
+# so the receipt path stays inside `subagent-deliveries/`.
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
 def _receipt_path(child: str) -> Path:
-    if not child or not child.isalnum():
+    if not isinstance(child, str) or not _SESSION_ID_RE.fullmatch(child):
         raise ex.ExchangeError("Invalid delivery session")
     return paths.home() / "subagent-deliveries" / f"{child}.json"
 

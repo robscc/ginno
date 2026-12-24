@@ -21,10 +21,12 @@ from pathlib import Path
 from typing import Literal
 from xml.sax.saxutils import escape as _xml_escape
 
+from anyio import ClosedResourceError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.prebuilt.tool_node import ToolInvocationError
 from langgraph.types import Command, interrupt
 
 from . import agents as agents_reg
@@ -1237,6 +1239,11 @@ def build_all_tools(
 TOOL_HEARTBEAT_S = 30.0
 
 
+# 多字段校验失败时最多回喂几条（按 field 去重后截断）——列前 N 条足够模型
+# 一次补齐，避免把整串 pydantic 错误塞满上下文。
+_MAX_TOOL_ERROR_FIELDS = 3
+
+
 def _tool_error_reply(exc: Exception) -> str:
     """ToolNode 错误回喂文案(handle_tool_errors handler)。
 
@@ -1244,29 +1251,46 @@ def _tool_error_reply(exc: Exception) -> str:
     "…path: Field required…") Please fix the error and try again.`——在定时
     任务回放里像出了大事(2026-10-21 用户报告:glm 两次把 read_file 参数发成
     空 {},回放满屏这个)。统一成内置工具的 `[error]` 风格:剥离包装、点名
-    缺什么,模型照旧自愈,人看也不吓人。"""
+    缺什么(多个字段同时失败时按 field 去重列出前 N 条),模型照旧自愈,人看
+    也不吓人。ToolInvocationError 的 tool_name/filtered_errors 是 langgraph
+    内部结构，一律 getattr 兜底，升级后属性改名也不会炸 turn。"""
     # ToolNode wrappers route graph control signals through the error handler.
     if isinstance(exc, GraphBubbleUp):
         raise exc
     if isinstance(exc, MCPToolTimeoutError):
         return f"[error] {exc}"
-    from anyio import ClosedResourceError
-    from langgraph.prebuilt.tool_node import ToolInvocationError
-
     if isinstance(exc, ToolInvocationError):
         # Never echo the invocation wrapper: it includes raw argument values.
-        errors = exc.filtered_errors or []
-        missing = [".".join(map(str, e["loc"])) for e in errors if e["type"] == "missing"]
+        tool_name = getattr(exc, "tool_name", None) or "tool"
+        raw_errors = getattr(exc, "filtered_errors", None) or []
+        errors = [e for e in raw_errors if isinstance(e, dict)]
+        missing: list[str] = []
+        for e in errors:
+            if e.get("type") != "missing":
+                continue
+            loc = ".".join(map(str, e.get("loc") or ()))
+            if loc and loc not in missing:
+                missing.append(loc)
         if missing:
             fields = ", ".join(missing)
             return t(
-                f"[error] {exc.tool_name}: missing required fields {fields}. Supply them and retry.",
-                f"[error] {exc.tool_name} 缺少必填参数 {fields}，请补齐后重试。",
+                f"[error] {tool_name}: missing required fields {fields}. Supply them and retry.",
+                f"[error] {tool_name} 缺少必填参数 {fields}，请补齐后重试。",
             )
-        first = errors[0] if errors else {}
-        field = ".".join(map(str, first.get("loc", ())))
-        reason = first.get("msg", "Invalid arguments")
-        return f"[error] {exc.tool_name} {field}: {reason}"
+        rows: list[str] = []
+        seen: set[str] = set()
+        for e in errors:
+            field = ".".join(map(str, e.get("loc") or ())) or "(arguments)"
+            if field in seen:
+                continue
+            seen.add(field)
+            reason = e.get("msg", "Invalid arguments")
+            rows.append(f"{field}: {reason}")
+            if len(rows) >= _MAX_TOOL_ERROR_FIELDS:
+                break
+        if rows:
+            return f"[error] {tool_name} " + "; ".join(rows)
+        return f"[error] {tool_name}: Invalid arguments"
     if isinstance(exc, ClosedResourceError):
         return t(
             "[error] Connection closed (ClosedResourceError). Verify the outcome before retrying writes.",

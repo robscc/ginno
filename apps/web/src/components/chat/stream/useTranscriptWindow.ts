@@ -11,7 +11,7 @@ import {
   SLICE_INITIAL_BLOCKS, SLICE_MAX_MSGS, SLICE_STEP_BLOCKS, clampSkip, sliceResetNeeded, sliceStart,
 } from "@/lib/transcriptSlices";
 import type { foldReportRows } from "../blocks/reportFold";
-import { failedTurnBannerVisible, type ChatMsg } from "../streamCore";
+import { failedTurnBannerVisible, spawnOnlySystemRow, type ChatMsg } from "../streamCore";
 import { pushNotice } from "@/lib/notice";
 import { useChatT } from "@/components/chat/blocks/i18n";
 
@@ -70,7 +70,7 @@ export function useTranscriptWindow({
     // Spawn-only rows have no transcript UI since the board took over. Keep
     // them in the source for report boundaries, out of flex and page budgets.
     folded.absorbed.has(i) || (row.error && !failedTurnBannerVisible(messages, i)) ||
-    (row.role === "system" && row.blocks.every((b) => b.kind === "subagent_spawn")) ? [] : [i],
+    spawnOnlySystemRow(row) ? [] : [i],
   ), [folded, messages]);
   const [reading, setReading] = useState<ReadingWindow | null>(null);
   const view = reading?.sessionId === sessionId ? reading : null;

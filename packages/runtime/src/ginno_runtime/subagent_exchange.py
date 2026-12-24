@@ -408,11 +408,21 @@ def prepare(
 
 
 def collect(attempt: Attempt, *, success: bool) -> Delivery | None:
-    """Consume once, including failures. Only a completed manifest constitutes delivery."""
+    """Consume once, including failures. Only a completed manifest constitutes delivery.
+
+    Single-consumption contract: the first call claims the attempt by creating
+    the exclusive ``consumed`` marker (whether it succeeds or not); any later
+    call raises ``ExchangeError("Outputs already collected")`` instead of
+    leaking a raw ``FileExistsError``. Callers should treat this as a duplicate
+    finalize — the first caller owns the outcome.
+    """
     a = attempt
     roots = (a.parent, a.child, a.input_dir, a.output_dir)
     with _root(a.output_dir.parent) as task:
-        os.mkdir("consumed", 0o700, dir_fd=task)
+        try:
+            os.mkdir("consumed", 0o700, dir_fd=task)
+        except FileExistsError:
+            raise ExchangeError("Outputs already collected") from None
     if success is not True:
         return None
     with _root(a.output_dir) as out:

@@ -155,7 +155,7 @@ def test_failure_consumes_attempt(parent, mode):
     else:
         with pytest.raises(ERROR):
             ex.collect(a, success=True)
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ex.ExchangeError, match="already collected"):
         ex.collect(a, success=True)
     with pytest.raises(FileExistsError):
         prepare()
@@ -184,7 +184,7 @@ def test_conflicts(parent):
         prepare(child="parent")
     a = prepare(item_id="i")
     d = ex.collect(a, success=True)
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ex.ExchangeError, match="already collected"):
         ex.collect(a, success=True)
     b = prepare(child="other", item_id="i")
     with pytest.raises(FileExistsError):
@@ -274,3 +274,21 @@ def test_rollback_rejects_replacement(parent, name):
     with pytest.raises(ERROR):
         ex.discard(d)
     assert (target / "keep").read_text() == "other"
+
+
+def test_collect_consumes_once_with_clear_error(parent):
+    """重复 collect：清楚报 already collected，而不是裸露的 FileExistsError。"""
+    a = prepare("once1")
+    (a.output_dir / "r").write_text("ok")
+    d = ex.collect(a, success=True)
+    assert d is not None
+    with pytest.raises(ex.ExchangeError, match="already collected"):
+        ex.collect(a, success=True)
+
+
+def test_collect_failure_still_consumes_once(parent):
+    """失败路径同样占掉 consumed 标记（单次消费语义，包括失败）。"""
+    a = prepare("once2")
+    assert ex.collect(a, success=False) is None
+    with pytest.raises(ex.ExchangeError, match="already collected"):
+        ex.collect(a, success=False)

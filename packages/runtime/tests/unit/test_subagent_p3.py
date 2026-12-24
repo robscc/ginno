@@ -1030,3 +1030,18 @@ async def test_exchange_cancel_during_collection(exchange_chain, parent_session,
         assert await task == ("stopped", None)
     assert not attempt.destination.exists()
     assert not list_artifacts(SLUG, parent_session)
+
+
+def test_exchange_receipt_path_explicit_session_id_validation(isolated_home):
+    """回执文件名显式校验：允许 ASCII 字母/数字/_/-（不再隐含要求全 hex），
+    拒绝空串、点、路径分隔符、空白、非 ASCII 与超长 id。"""
+    from ginno_runtime import subagent_exchange as exmod
+    from ginno_runtime.subagent_scheduler import exchange
+
+    base = paths.home() / "subagent-deliveries"
+    hex_id = "abcdef0123456789abcdef0123456789"
+    assert exchange._receipt_path(hex_id) == base / f"{hex_id}.json"
+    assert exchange._receipt_path("sess-01_A") == base / "sess-01_A.json"
+    for bad in ("", "a/b", "../x", ".", "..", "a.b", "a b", "会话", "x" * 129):
+        with pytest.raises(exmod.ExchangeError, match="Invalid delivery session"):
+            exchange._receipt_path(bad)
