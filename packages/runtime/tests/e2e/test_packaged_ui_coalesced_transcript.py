@@ -110,3 +110,50 @@ def test_lastwords_keeps_one_bubble_live_and_after_compaction(app):
     save_messages(sid, [_copy_with_new_id(_copy_with_new_id(m)) for m in messages])
     open_session(page, port, sid)
     verify()
+
+
+def test_double_backspace_recalls_pending_steers_for_editing(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    # Hold the acknowledgement so we can check both sides of the recall race.
+    page.evaluate("""sid => {
+        const socket = window.__transcriptTestSockets.find(ws =>
+            new URL(ws.url).pathname.endsWith('/' + sid) && ws.readyState === WebSocket.OPEN);
+        const send = socket.send.bind(socket);
+        window.steerFrames = [];
+        socket.send = raw => {
+            const frame = JSON.parse(raw);
+            if (['steer', 'steer.recall'].includes(frame.type)) window.steerFrames.push(frame);
+            else send(raw);
+        };
+    }""", sid)
+    send_frame(page, sid, "turn.start", turn_id="running", agent_id="dev")
+    box = page.locator("[data-chat-composer] textarea").first
+    for text in ["First", "第二条 🎯"]:
+        box.fill(text)
+        box.press("Enter")
+        expect(box).to_have_value("")
+    page.wait_for_function("window.steerFrames.length === 2")
+    box.fill("x")
+    box.press("Backspace")  # Deleting the last character does not arm recall.
+    box.press("Backspace")
+    box.press("ArrowLeft")
+    page.keyboard.down("Backspace")
+    page.keyboard.down("Backspace")  # OS repeat
+    page.keyboard.up("Backspace")
+    assert page.evaluate("window.steerFrames.length") == 2
+    box.press("Backspace")
+    page.keyboard.down("Backspace")
+    frames = page.evaluate("window.steerFrames")
+    ids = [frame["steer_id"] for frame in frames[:2]]
+    assert frames[2:] == [{"type": "steer.recall", "steer_ids": ids}]
+    expect(box).to_have_value("")
+    send_frame(page, sid, "steer.recalled", steer_ids=ids)
+    expect(box).to_have_value("First\n第二条 🎯")
+    page.keyboard.down("Backspace")
+    page.keyboard.up("Backspace")
+    assert box.evaluate("el => document.activeElement === el && el.selectionStart === el.value.length && el.selectionEnd === el.value.length")
+    page.keyboard.insert_text("!")
+    expect(box).to_have_value("First\n第二条 🎯!")

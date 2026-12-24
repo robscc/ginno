@@ -73,7 +73,17 @@ export function restoreSteerItems(ctx: EngineCtx, sid: string, items: SteerItem[
     };
     return;
   }
+  const el = ctx.textareaRef?.current;
   ctx.setInput((cur) => (cur ? `${recalled}\n${cur}` : recalled));
+  // Sent entries arrive asynchronously. Only adjust the unchanged, focused draft.
+  if (el && recalled && document.activeElement === el && !el.value) {
+    requestAnimationFrame(() => {
+      if (ctx.curSessionIdRef.current !== sid || ctx.textareaRef.current !== el ||
+          document.activeElement !== el || el.value !== recalled) return;
+      el.setSelectionRange(el.value.length, el.value.length);
+      el.scrollTop = el.scrollHeight;
+    });
+  }
   if (recalledImgs.length) ctx.setAttachments((a) => [...recalledImgs, ...a]);
   if (recalledFiles.length) ctx.setFileAttachments((f) => [...recalledFiles, ...f]);
 }
