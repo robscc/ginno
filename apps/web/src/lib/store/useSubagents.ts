@@ -143,6 +143,8 @@ export function useSubagents({
                 ? {
                     ...s.subagent,
                     status: ev.status,
+                    delivery: ev.status === "done" ? ev.delivery : undefined,
+                    error: ev.status === "failed" ? ev.error : undefined,
                     result_summary: ev.result_summary ?? s.subagent.result_summary,
                   }
                 : s.subagent,

@@ -792,6 +792,8 @@ def build_external_agent_tools(
         mode: str = "read-only",
         timeout: int = _TIMEOUT_DEFAULT_S,
         session_id: str = "",
+        input_files: list[str] | None = None,
+        expected_outputs: list[dict] | None = None,
     ) -> str:
         """Delegate a self-contained coding task to an external coding agent
         (Claude Code, Codex, pi, or DSH) that runs in the workspace directory.
@@ -821,6 +823,8 @@ def build_external_agent_tools(
                 "[delegate …]" result header. Currently only the "dsh"
                 backend supports this; omit it to start a fresh session.
         """
+        if input_files is not None or expected_outputs is not None:
+            return "[error] input_files/expected_outputs require a local Ginno subagent"
         name = (backend or "").strip().lower()
         if name not in _BACKENDS:
             return (

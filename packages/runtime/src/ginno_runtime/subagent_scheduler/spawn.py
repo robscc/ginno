@@ -198,6 +198,8 @@ async def create_subagent(
     thinking_effort: str = "",
     peer: str = "",
     plan_item: tuple[str, str] | None = None,
+    input_files: list[str] | None = None,
+    expected_outputs: list[dict] | None = None,
 ) -> dict:
     """Create + launch one child session. Never raises; ``ok: False`` results
     carry an ``[error]``-style message the tool returns verbatim.
@@ -223,6 +225,8 @@ async def create_subagent(
         return {"ok": False, "error": _NS.t("goal must not be empty", "goal 不能为空")}
 
     peer = (peer or "").strip()
+    if peer and (input_files is not None or expected_outputs is not None):
+        return {"ok": False, "error": "[error] input_files/expected_outputs require local Ginno"}
     if peer:
         if fork:
             return {"ok": False, "error": _NS.t(
@@ -410,6 +414,35 @@ async def create_subagent(
                     "请用户调整成员收紧项。",
                 ),
             }
+        from . import exchange
+
+        try:
+            request = exchange.resolve(slug, parent_session_id, plan_item, input_files, expected_outputs)
+            if request and (peer or parent_meta.get("remote_peer") or parent_meta.get("exec_mount")):
+                raise ValueError("file exchange requires local Ginno sessions")
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": f"[error] file exchange: {exc}"}
+        exchange_meta = {}
+        if request:
+            from ..subagent_types import exchange_tools
+
+            # Expand patterns against concrete file tools before intersecting
+            # team limits. A wildcard type must not override a narrower team.
+            _restrict = exchange_tools(_restrict)
+            if _restrict:
+                _restrict, _why = _intersect_tool_limits(_restrict, _limits)
+            need_write = any(r.get("required", True) for r in request["expected_outputs"] or [])
+            need_read = request["inputs"] or request["dependencies"]
+            if (not _restrict or (need_write and "write_file" not in _restrict)
+                    or (need_read and "read_file" not in _restrict)):
+                return {"ok": False, "error": "[error] agent type lacks required file tools"}
+            exchange_meta = {
+                "exchange_id": request["attempt_id"], "exchange_tools": _restrict,
+                "input_files": request["inputs"] + [name for _, name in request["dependencies"]],
+                "expected_outputs": request["expected_outputs"],
+            }
+            if plan_item:
+                exchange_meta["exchange_plan_id"] = plan_item[0]
         title = goal.replace("\n", " ")[:40]
         req = CreateSessionRequest(
             project_slug=slug,
@@ -438,6 +471,7 @@ async def create_subagent(
             remote_peer=peer or None,
             restrict_tools=_restrict,
             subagent={
+                **exchange_meta,
                 "goal": goal,
                 # P14：模型来源（parent/type/agent）+ 发起的成员实例（团队派发）。
                 "model_source": model_source,
@@ -464,20 +498,31 @@ async def create_subagent(
             }
         child_id = resp["id"]
 
-    if not fork and not peer:
+    # Arm before snapshot I/O so stop in this window cannot launch a writer.
+    stop_evt = _NS._TURN_STOP.setdefault(child_id, _NS.asyncio.Event())
+    exchange_info = ""
+    if request:
+        try:
+            attempt = await exchange.prepare(child_id, request)
+            if stop_evt.is_set():
+                raise ValueError("Stopped during exchange preparation")
+            exchange_info = exchange.brief(attempt)
+        except _NS.asyncio.CancelledError:
+            await _NS.on_turn_stopped(child_id)
+            raise
+        except (ValueError, OSError) as exc:
+            await _NS.on_turn_stopped(child_id)
+            return {"ok": False, "error": f"[error] file exchange preparation failed: {exc}"}
+    if not request and not fork and not peer:
         from ..cua_access import delegated
 
         delegated(child_id, parent_session_id)
-
-    # Pre-arm the cooperative stop event BEFORE the turn task exists (the same
-    # protocol the WS invoke loop uses): a user kill in the spawn window must
-    # reach the turn. Consumed + popped by _run_managed_turn.
-    stop_evt = _NS._TURN_STOP.setdefault(child_id, _NS.asyncio.Event())
 
     brief = _NS.build_subagent_brief(
         goal, constraints, acceptance, depth,
         fork=fork,
         persona_body=st.body if st is not None else "",
+        exchange_info=exchange_info,
     )
     if fork:
         # Seed the fork child's checkpoint: brief at the TOP + the parent's
@@ -505,6 +550,13 @@ async def create_subagent(
             _NS._TURN_STOP.pop(child_id, None)
             await _NS.on_turn_stopped(child_id)
             return {"ok": False, "error": "Could not persist subagent dispatch"}
+    if request and plan_item:
+        from ..plans import store
+
+        if not store.mark_running(slug, parent_session_id, *plan_item, child_id):
+            _NS._TURN_STOP.pop(child_id, None)
+            await _NS.on_turn_stopped(child_id)
+            return {"ok": False, "error": "[error] plan no longer active"}
     await _NS._push_both(
         parent_session_id,
         child_id,
@@ -512,6 +564,7 @@ async def create_subagent(
         {
             "session_id": child_id,
             "parent_session_id": parent_session_id,
+            **{k: v for k, v in exchange_meta.items() if k != "exchange_tools"},
             # Use the resolved child binding, including any type/agent override.
             "provider": resp.get("provider"),
             "model": resp.get("model"),
@@ -537,4 +590,5 @@ async def create_subagent(
     )
     _NS.spawn_bg(_NS._run_managed_turn(child_id, first_text, None, stop_evt))
     await _NS._maybe_warn_concurrency(parent_session_id)
-    return {"ok": True, "session_id": child_id, "title": title, "depth": depth}
+    return {"ok": True, "session_id": child_id, "title": title, "depth": depth,
+            **({"plan_bound": True} if request and plan_item else {})}

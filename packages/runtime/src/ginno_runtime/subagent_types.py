@@ -220,6 +220,14 @@ def describe_types() -> list[dict]:
     ]
 
 
+def exchange_tools(patterns: list[str]) -> list[str]:
+    # No unrestricted shell, interpreter, MCP or delegation on a private snapshot.
+    from fnmatch import fnmatch
+
+    names = ("read_file", "write_file", "edit_file", "glob_files", "grep_files")
+    return [n for n in names if not patterns or any(fnmatch(n, p) for p in patterns)]
+
+
 def restrict_for_meta(meta: dict | None) -> list[str]:
     """The tools_allow patterns a session's own type imposes (session rebuild
     path: the registry is re-read fresh, so a type edited between restarts
@@ -231,7 +239,11 @@ def restrict_for_meta(meta: dict | None) -> list[str]:
     if not name:
         return []
     t = get_subagent_type(name)
-    return list(t.tools_allow) if t else []
+    patterns = list(t.tools_allow) if t else []
+    sa = meta.get("subagent") or {}
+    if sa.get("exchange_id"):
+        return [n for n in exchange_tools(patterns) if n in sa.get("exchange_tools", [])] or ["__none__"]
+    return patterns
 
 
 def resolve_type_model(st: SubagentType | None, fallback: tuple[str, str]) -> tuple[str, str]:

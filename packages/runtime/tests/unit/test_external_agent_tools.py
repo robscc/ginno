@@ -817,3 +817,9 @@ def test_activity_from_line_dsh_events():
     assert _activity_from_line('{"type":"status","phase":"step_start"}') == ""
     assert _activity_from_line("noise line") == ""
     assert _activity_from_line('{"type":"text","text":""}') == ""
+
+
+@pytest.mark.parametrize("key", ["input_files", "expected_outputs"])
+def test_external_delegation_rejects_file_exchange(delegate, key):
+    result = delegate.invoke({"backend": "pi", "prompt": "run", key: []})
+    assert "[error]" in result and "local Ginno" in result

@@ -10,8 +10,10 @@
 // UI 不重复）。终态清单默认折叠，收在底部不抢注意力。
 
 import { Fragment, useId, useLayoutEffect, useMemo, useState } from "react";
+import { hasExchange } from "./delivery";
 import { useTranslations } from "next-intl";
 import { ChevronDown, ChevronRight, ClipboardList, List, Loader2, Network, X } from "lucide-react";
+import { DeliveryList } from "./DeliveryList";
 import { useGinno } from "@/lib/store";
 import { cancelSessionPlan, confirmSessionPlan } from "@/lib/runtime";
 import type { Plan, PlanItem } from "@/lib/types";
@@ -200,12 +202,12 @@ function PlanCard({ plan, reveal, onHide }: { plan: Plan; reveal: SessionWorkTar
               {items.map((item) => (
                 <Fragment key={item.item_id}>
                 <PlanItemRow item={item} selected={selectedItem === item} detailsId={detailsId} onSelect={toggleItem} />
-                {selectedItem === item && <PlanItemDetails id={detailsId} item={item} />}
+                {selectedItem === item && <PlanItemDetails plan={plan} id={detailsId} item={item} />}
               </Fragment>
               ))}
             </div>
           )}
-          {view === "dag" && selectedItem && <PlanItemDetails id={detailsId} item={selectedItem} />}
+          {view === "dag" && selectedItem && <PlanItemDetails plan={plan} id={detailsId} item={selectedItem} />}
         </div>
       )}
 
@@ -276,14 +278,14 @@ function PlanItemRow({ item, selected, detailsId, onSelect }: {
           <span className="shrink-0 rounded bg-amber/10 px-1 py-px text-[10px] text-amber">{item.backend}</span>
         )}
         {(item.attempts ?? 0) > 1 && (
-          <span className="shrink-0 text-[10px] text-faint">{t("planBoard.attempts", { n: item.attempts! })}</span>
+          <span className="shrink-0 text-[10px] text-faint">{hasExchange(item) ? t("planBoard.retried") : t("planBoard.attempts", { n: item.attempts! })}</span>
         )}
       </div>
     </button>
   );
 }
 
-function PlanItemDetails({ id, item }: { id: string; item: PlanItem }) {
+function PlanItemDetails({ id, item, plan }: { id: string; item: PlanItem; plan: Plan }) {
   const g = useGinno();
   const t = useTranslations("chat");
   return (
@@ -297,7 +299,8 @@ function PlanItemDetails({ id, item }: { id: string; item: PlanItem }) {
       {!!item.depends_on?.length && <p>{t("planBoard.dependsTitle", { ids: item.depends_on.join(", ") })}</p>}
       {item.constraints && <p className="whitespace-pre-wrap">{item.constraints}</p>}
       {item.acceptance && <p className="whitespace-pre-wrap">{item.acceptance}</p>}
-      {item.error && <p className="whitespace-pre-wrap text-red">{item.error}</p>}
+      <DeliveryList parentId={plan.session_id} project={plan.project_slug} task={item}
+        scope={`plan-${plan.plan_id}/item-${item.item_id}`} retryId={plan.status !== "cancelled" ? item.item_id : undefined} />
       {item.result_summary && <p className="whitespace-pre-wrap">{item.result_summary}</p>}
       {item.child_session_id && (
         <button type="button" onClick={() => g.setActiveSession(item.child_session_id!)}

@@ -505,6 +505,10 @@ def build_builtin_tools(
         if mount is not None:
             check_dispatch_path(path, write=write)
         scope.check(path, write=write)
+        if session_id:
+            from ..subagent_scheduler.exchange import check_access
+
+            check_access(session_id, path.resolve(), ws_root.resolve(), scope.mount_roots(), write)
 
     dispatch_guard = guard if (mount is not None or scope.active) else None
     read_file, write_file, edit_file = _build_file_tools(

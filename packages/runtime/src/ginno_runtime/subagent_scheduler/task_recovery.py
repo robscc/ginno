@@ -181,6 +181,10 @@ def prepare_tree(slug: str, metas: list[dict]) -> set[str]:
         if sid in server_shared._TURN_STOP or sid in server_shared._RUNNING_TURNS:
             active.add(sid)
             continue
+        if (meta.get("subagent") or {}).get("exchange_id"):
+            forget(sid)
+            lw.drop_lastwords(sid)
+            continue
         if not enabled:
             forget(sid)
             continue

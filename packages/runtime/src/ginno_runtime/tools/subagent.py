@@ -72,6 +72,11 @@ _SPAWN_DOC_EN = """Spawn a subagent with its own independent context and convers
         the file currently being edited (concurrent writes conflict).
 
         Args:
+            input_files: Local only. Relative files in your private session directory, copied read-only.
+                Children have separate workspaces. File exchange restricts tools to built-in file tools.
+            expected_outputs: Local only. List of {path, required (default true)} relative to the
+                child's output directory. With inputs, omission collects all outputs, [] none.
+                Use returned parent refs and manifest_path. Omit both for ordinary delegation.
             goal: The complete, self-contained goal description (required).
             constraints: Constraints (read-only, don't touch a file, time budget…), may be empty.
             acceptance: Acceptance criteria for you to check the result against when it arrives; may be empty.
@@ -128,6 +133,8 @@ def build_subagent_tools(
         peer: str = "",
         fork: bool = False,
         thinking_effort: str = "",
+        input_files: list[str] | None = None,
+        expected_outputs: list[dict] | None = None,
     ) -> str:
         """创建一个拥有独立上下文和独立对话的子代理（subagent），立即返回、
         不阻塞当前回合；子代理完成后其结果摘要会自动注入本对话。
@@ -156,6 +163,11 @@ def build_subagent_tools(
         编辑的文件（并发写会冲突）。
 
         Args:
+            input_files: 仅本地。父会话私有目录内的相对文件名列表，按只读快照交接。
+                子会话有独立工作区，启用交换时仅保留类型允许的内置文件工具。
+            expected_outputs: 仅本地。列表项含相对输出路径 path 和 required（默认 true）。
+                开启交换后省略收集输出目录全部文件，[] 不收集。以返回的父侧 ref 和 manifest_path 为准。
+                两项均省略走普通委派。
             goal: 自足的完整目标描述（必填）。
             constraints: 约束（只读、不改某文件、时间预算…），可为空。
             acceptance: 验收标准，供你收到结果后对照判定，可为空。
@@ -193,6 +205,8 @@ def build_subagent_tools(
             session_id, goal, constraints, acceptance, origin="agent",
             agent_type=agent_type, fork=fork, thinking_effort=thinking_effort,
             peer=peer,
+            **({"input_files": input_files} if input_files is not None else {}),
+            **({"expected_outputs": expected_outputs} if expected_outputs is not None else {}),
         )
         if not res.get("ok"):
             return str(

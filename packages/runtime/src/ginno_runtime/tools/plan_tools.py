@@ -56,7 +56,12 @@ def build_plan_tools(
                 in-conversation tool work suits ginno), mode ("read-only"
                 (default) or "edit" — delegation only), depends_on (list of
                 earlier item_ids that must be DONE first)}. Item ids default
-                to it_1, it_2, … in order.
+                to it_1, it_2, … in order. Local Ginno only: input_files (relative paths in
+                your private session directory) and expected_outputs ([{path, required=true}]
+                relative to the child's output directory). Direct depends_on edges also copy
+                successful published files read-only, retaining paths. Avoid collisions. File
+                exchange limits children to allowed built-in file tools. Omitted expected_outputs
+                collects all files there when exchange is enabled, [] collects none.
             needs_confirm: True = hold for user confirmation before
                 scheduling (use for risky/destructive or credit-spending
                 batches). Default False = start immediately.
@@ -110,7 +115,7 @@ def build_plan_tools(
                 attempts counter; edit goal/update_items first if the
                 previous attempt's brief was the problem).
             update_items: {item_id: {goal|constraints|acceptance|
-                agent_type|backend|mode}} — only items not yet started.
+                agent_type|backend|mode|input_files|expected_outputs}} for pending or reset items.
         """
         try:
             plan, err = store.amend_plan(

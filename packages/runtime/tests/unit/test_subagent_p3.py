@@ -681,3 +681,352 @@ def test_reconcile_orphan_subagents_settles_live_metas(isolated_home):
     assert sched._running_subagent_metas() == []  # cap freed
     # idempotent: a second pass has nothing to do
     assert sched.reconcile_orphan_subagents() == 0
+
+
+@pytest.fixture
+def exchange_chain(parent_session, radio, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from ginno_runtime.files.registry import reset_registries
+    from ginno_runtime.plans import store, watcher
+    from ginno_runtime.subagent_scheduler import exchange, gate
+    from ginno_runtime.tools.plan_tools import build_plan_tools
+    from ginno_runtime.tools.subagent import build_subagent_tools
+
+    _write_type("writer", tools_allow="[read_file, write_file, edit_file, bash, mcp_*]")
+    monkeypatch.setattr(store, "_CACHE", {})
+    monkeypatch.setattr(exchange, "_ACTIVE", {})
+    monkeypatch.setattr(watcher, "_PENDING_FLUSH", {})
+    monkeypatch.setattr(watcher, "notify_change", lambda sid: None)
+    monkeypatch.setattr("ginno_runtime.world_state.plan_confirm_agent_plans", lambda: False)
+    monkeypatch.setattr(sched, "_inject_result", AsyncMock())
+    monkeypatch.setattr(sched, "_final_report_text", AsyncMock(return_value="done"))
+    monkeypatch.setattr(gate, "_gen_subagent_title", AsyncMock())
+    root = paths.session_files_dir(SLUG, parent_session)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "source").write_text("original")
+    (root / "other").write_text("private")
+    tools = build_subagent_tools(parent_session, SLUG) + build_plan_tools(parent_session, SLUG)
+    reset_registries()
+    yield root, {t.name: t for t in tools}
+    reset_registries()
+
+
+async def test_standalone_exchange(exchange_chain, parent_session, radio):
+    from pathlib import Path
+
+    from ginno_runtime.artifacts.store import list_artifacts
+    from ginno_runtime.files import get_registry
+    from ginno_runtime.tools.builtin import build_builtin_tools
+
+    root, tools = exchange_chain
+    args = dict(goal="write", agent_type="writer", input_files=["source"], expected_outputs=[{"path": "doc"}])
+    spawn = tools["spawn_subagent"]
+    assert "[error]" in await spawn.ainvoke({**args, "peer": "remote"})
+    assert "[error]" in await spawn.ainvoke({**args, "input_files": ["../other"]})
+    result = await spawn.ainvoke(args)
+    assert "session_id=" in result, result
+    await asyncio.sleep(0)
+    child, brief = radio["turns"][0]
+    entry = server_shared._SESSIONS[child]
+    assert set(entry["all_tool_names"]) == {"read_file", "write_file", "edit_file"}
+    assert not entry["context_dirs"]
+    assert st_mod.restrict_for_meta(_find_meta(child)[0]) == entry["restrict_tools"]
+    ws = Path(entry["workspace"])
+    attempt, = (ws / "exchange").iterdir()
+    source = attempt / "inputs/source"
+    output = attempt / "outputs/doc"
+    assert str(source) in brief and str(output) in brief and str(root) not in brief
+    bound = {t.name: t for t in build_builtin_tools(str(ws), session_id=child)}
+    for p in (root / "source", root / "other", root.parent.parent.parent / "outside"):
+        assert "[error]" in bound["read_file"].invoke({"path": str(p)})
+    for p in (root / "source", source):
+        assert "[error]" in bound["write_file"].invoke({"path": str(p), "content": "changed"})
+        assert p.read_text() == "original"
+    assert "[error]" in bound["edit_file"].invoke({"path": str(source), "old": "original", "new": "bad"})
+    assert "original" in bound["read_file"].invoke({"path": str(source)})
+    bound["write_file"].invoke({"path": str(output), "content": "result"})
+    await sched.on_turn_settled(child)
+    sa = _find_meta(child)[0]["subagent"]
+    assert sa["status"] == "done", sa
+    # Rebuild from persisted identity after the live attempt is gone.
+    write = next(t for t in build_builtin_tools(str(ws), session_id=child) if t.name == "write_file")
+    assert "read-only" in write.invoke({"path": str(source), "content": "changed"})
+    assert source.read_text() == "original"
+    other = ws / "exchange" / uuid.uuid4().hex / "inputs/source"
+    write.invoke({"path": str(other), "content": "ok"})
+    assert other.read_text() == "ok"
+    plain = root / "exchange" / attempt.name / "inputs/source"
+    write = next(t for t in build_builtin_tools(str(root), session_id=parent_session) if t.name == "write_file")
+    write.invoke({"path": str(plain), "content": "ok"})
+    assert plain.read_text() == "ok"
+    row, = sa["delivery"]["files"]
+    assert Path(row["ref"]).is_relative_to(root) and Path(row["ref"]).read_text() == "result"
+    assert list_artifacts(SLUG, parent_session)[0]["id"] == row["artifact_id"]
+    assert get_registry(SLUG).get(row["file_id"])["session_id"] == parent_session
+    assert row["ref"] in sched._inject_result.await_args.args[1]
+    assert row["ref"] in await tools["list_subagents"].ainvoke({"wait": True})
+    assert any(d.get("delivery") == sa["delivery"] for _, ev, d in radio["sent"] if ev == "subagent.status")
+
+
+@pytest.mark.parametrize("mode", ["success", "tamper", "cancel", "restart"])
+async def test_exchange_plan_chain(exchange_chain, parent_session, mode):
+    from pathlib import Path
+
+    from ginno_runtime.plans import store, watcher
+    from ginno_runtime.subagent_scheduler import exchange, task_recovery
+
+    root, tools = exchange_chain
+    base = {"agent_type": "writer", "goal": "build"}
+    first = {**base, "input_files": ["source"], "expected_outputs": [{"path": "report"}]}
+    second = {**base, "depends_on": ["it_1"]}
+    create = tools["create_subagent_plan"]
+    assert "[error]" in await create.ainvoke({"title": "invalid", "items": [{**first, "backend": "pi"}]})
+    result = await create.ainvoke({"title": "chain", "items": [first, second]})
+    assert "[plan created]" in result, result
+    pid = store.list_plans(SLUG, parent_session)[0]["plan_id"]
+
+    def read():
+        return store.get_plan(SLUG, parent_session, pid)
+
+    async def tick():
+        await watcher._reconcile(SLUG, parent_session, read())
+        await asyncio.sleep(0)
+        return read()["items"]
+
+    async def retry(iid):
+        update = {iid: {"expected_outputs": [{"path": "final"}]}} if iid == "it_2" else {}
+        result = await tools["amend_plan"].ainvoke({"plan_id": pid, "reset_items": [iid], "update_items": update})
+        assert "[plan amended]" in result, result
+        return await tick()
+
+    store._CACHE.clear()
+    a, b = await tick()
+    assert a["status"] == "running" and b["status"] == "pending", a
+    old = exchange._ACTIVE[a["child_session_id"]]
+    assert (old.input_dir / "source").read_text() == "original"
+    await sched.on_turn_settled(old.child_session_id)
+    a, b = await tick()
+    assert a["status"] == "failed" and "report" in a["error"] and not a.get("delivery")
+    assert b["status"] == "pending"
+    (old.output_dir / "report").write_text("stale")
+    a, _ = await retry("it_1")
+    current = exchange._ACTIVE[a["child_session_id"]]
+    assert current.child != old.child and current.attempt_id != old.attempt_id
+    (current.output_dir / "report").write_text("fresh")
+    (current.output_dir / "extra").write_text("ignored")
+    if mode == "cancel":
+        store.cancel_plan(SLUG, parent_session, pid)
+    if mode == "restart":
+        server_shared._TURN_STOP.clear()
+        exchange._ACTIVE.clear()
+        meta = _find_meta(current.child_session_id)[0]
+        assert not task_recovery.prepare_tree(SLUG, [meta])
+        sched.reconcile_orphan_subagents()
+        assert sched.subagent_recovery_blocked(current.child_session_id)
+    await sched.on_turn_settled(current.child_session_id)
+    if mode in ("restart", "cancel"):
+        assert not current.destination.exists()
+        assert _find_meta(current.child_session_id)[0]["subagent"]["status"] == "stopped"
+        return
+    if mode == "tamper":
+        published = current.destination / "files/report"
+        published.chmod(0o600)
+        published.write_text("tampered")
+    store._CACHE.clear()
+    a, b = await tick()
+    assert a["status"] == "done" and a["delivery"]["attempt_id"] == current.attempt_id, a
+    if mode == "tamper":
+        assert b["status"] == "failed" and not b["child_session_id"], b
+        return
+    assert b["status"] == "running", b
+    downstream = exchange._ACTIVE[b["child_session_id"]]
+    assert list(downstream.input_dir.iterdir()) == [downstream.input_dir / "report"]
+    assert (downstream.input_dir / "report").read_text() == "fresh"
+    # The successor had no explicit file fields. Use a failed turn to retry
+    # it with a new output contract, then require the newly declared file.
+    await sched.on_turn_settled(downstream.child_session_id, turn_failed=True)
+    _, b = await tick()
+    assert read()["status"] == "completed" and b["status"] == "failed"
+    _, b = await retry("it_2")
+    last = exchange._ACTIVE[b["child_session_id"]]
+    (last.output_dir / "final").write_text("accepted")
+    await sched.on_turn_settled(last.child_session_id)
+    _, b = await tick()
+    assert b["status"] == "done" and Path(b["delivery"]["manifest_path"]).is_relative_to(root)
+
+
+async def test_exchange_registration_failure(exchange_chain, parent_session, radio, monkeypatch):
+    from ginno_runtime.artifacts.store import list_artifacts
+    from ginno_runtime.files import get_registry
+    from ginno_runtime.subagent_scheduler import exchange
+
+    _, tools = exchange_chain
+    await tools["spawn_subagent"].ainvoke(dict(goal="write", agent_type="writer", input_files=[]))
+    await asyncio.sleep(0)
+    child, _ = radio["turns"][0]
+    attempt = exchange._ACTIVE[child]
+    for name in ("first", "second"):
+        (attempt.output_dir / name).write_text("ok")
+    registry = get_registry(SLUG)
+    register = registry.register
+
+    def reject(name, *args, **kwargs):
+        if name == "second":
+            raise OSError("disk full")
+        return register(name, *args, **kwargs)
+
+    monkeypatch.setattr(registry, "register", reject)
+    await sched.on_turn_settled(child)
+    sa = _find_meta(child)[0]["subagent"]
+    assert sa["status"] == "failed" and "disk full" in sa["error"] and not sa.get("delivery")
+    assert not list_artifacts(SLUG, parent_session) and not registry.list_session(parent_session)
+    assert not attempt.destination.exists()
+
+
+async def test_exchange_direct_edges_only(exchange_chain, parent_session):
+    from ginno_runtime.plans import store, watcher
+    from ginno_runtime.subagent_scheduler import exchange
+
+    _, tools = exchange_chain
+    base = dict(goal="build", agent_type="writer")
+    items = [
+        {**base, "expected_outputs": [{"path": name}]} for name in ("first", "sibling")
+    ] + [
+        {**base, "depends_on": ["it_1"], "expected_outputs": [{"path": "middle"}]},
+        {**base, "depends_on": ["it_3"]},
+    ]
+    await tools["create_subagent_plan"].ainvoke({"title": "edges", "items": items})
+    plan, = store.list_plans(SLUG, parent_session)
+
+    async def tick():
+        current = store.get_plan(SLUG, parent_session, plan["plan_id"])
+        await watcher._reconcile(SLUG, parent_session, current)
+        return [exchange._ACTIVE[x["child_session_id"]] for x in store.running_items(current)]
+
+    first, sibling = await tick()
+    for attempt, name in [(first, "first"), (sibling, "sibling")]:
+        (attempt.output_dir / name).write_text(name)
+        await sched.on_turn_settled(attempt.child_session_id)
+    middle, = await tick()
+    assert [p.name for p in middle.input_dir.iterdir()] == ["first"]
+    (middle.output_dir / "middle").write_text("middle")
+    await sched.on_turn_settled(middle.child_session_id)
+    end, = await tick()
+    assert [p.name for p in end.input_dir.iterdir()] == ["middle"]
+    await sched.on_turn_stopped(end.child_session_id)
+
+
+@pytest.mark.parametrize("action", ["retry", "invalidate"])
+async def test_exchange_empty_chain(exchange_chain, parent_session, action, monkeypatch):
+    from ginno_runtime.plans import store, watcher
+    from ginno_runtime.subagent_scheduler import exchange
+
+    _, tools = exchange_chain
+    base = dict(goal="build", agent_type="writer")
+    items = [{**base, "expected_outputs": []}, {**base, "depends_on": ["it_1"]},
+             {**base, "depends_on": ["it_2"]}]
+    await tools["create_subagent_plan"].ainvoke({"title": "empty", "items": items})
+    plan, = store.list_plans(SLUG, parent_session)
+    args = SLUG, parent_session, plan["plan_id"]
+
+    async def tick():
+        await watcher._reconcile(SLUG, parent_session, store.get_plan(*args))
+        await asyncio.sleep(0)
+        return store.get_plan(*args)["items"]
+
+    first, _, _ = await tick()
+    await sched.on_turn_settled(first["child_session_id"])
+    first, second, _ = await tick()
+    assert first["delivery"]["files"] == []
+    middle = exchange._ACTIVE[second["child_session_id"]]
+    assert middle.output_dir.is_dir() and not list(middle.input_dir.iterdir())
+    assert set(server_shared._SESSIONS[middle.child_session_id]["all_tool_names"]) == {
+        "read_file", "write_file", "edit_file"
+    }
+    (middle.output_dir / "middle").write_text("old")
+    if action == "invalidate":
+        collect = exchange.ex.collect
+
+        def invalidate(*params, **kwargs):
+            receipt = collect(*params, **kwargs)
+            assert receipt.manifest_path.exists()
+            first["delivery"]["attempt_id"] = "changed"
+            return receipt
+
+        monkeypatch.setattr(exchange.ex, "collect", invalidate)
+        await sched.on_turn_settled(middle.child_session_id)
+        assert _find_meta(middle.child_session_id)[0]["subagent"]["status"] == "stopped"
+        assert not middle.destination.exists()
+        return
+    await sched.on_turn_settled(middle.child_session_id)
+    _, _, third = await tick()
+    last = exchange._ACTIVE[third["child_session_id"]]
+    assert (last.input_dir / "middle").read_text() == "old"
+    key = (*args, "it_3")
+    store.LAUNCHING_ITEMS.add(key)
+    try:
+        assert "launching" in store.amend_plan(*args, reset=["it_1"])[1]
+    finally:
+        store.LAUNCHING_ITEMS.remove(key)
+    assert "it_3 is running" in store.amend_plan(*args, reset=["it_1"])[1]
+    await sched.on_turn_settled(last.child_session_id)
+    before = await tick()
+    updated, error = store.amend_plan(*args, reset=["it_1"])
+    assert not error and updated["status"] == store.PLAN_ACTIVE
+    for old, row in zip(before, updated["items"], strict=True):
+        assert row["status"] == "pending" and row["attempts"] == old["attempts"] + 1
+        assert not row["child_session_id"] and "delivery" not in row
+    first, _, _ = await tick()
+    await sched.on_turn_settled(first["child_session_id"])
+    _, second, _ = await tick()
+    fresh = exchange._ACTIVE[second["child_session_id"]]
+    (fresh.output_dir / "middle").write_text("new")
+    await sched.on_turn_settled(fresh.child_session_id)
+    _, _, third = await tick()
+    final = exchange._ACTIVE[third["child_session_id"]]
+    assert (final.input_dir / "middle").read_text() == "new"
+    await sched.on_turn_settled(final.child_session_id)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "task"])
+async def test_exchange_cancel_during_collection(exchange_chain, parent_session, monkeypatch, stop):
+    import threading
+
+    from ginno_runtime.artifacts.store import list_artifacts
+    from ginno_runtime.subagent_scheduler import exchange
+
+    _, tools = exchange_chain
+    await tools["spawn_subagent"].ainvoke(dict(goal="write", agent_type="writer", input_files=[]))
+    attempt, = exchange._ACTIVE.values()
+    child = attempt.child_session_id
+    (attempt.output_dir / "doc").write_text("partial")
+    collect = exchange.ex.collect
+    ready, resume = threading.Event(), threading.Event()
+
+    def pause(*args, **kwargs):
+        delivery = collect(*args, **kwargs)
+        ready.set()
+        assert resume.wait(5)
+        return delivery
+
+    monkeypatch.setattr(exchange.ex, "collect", pause)
+    task = asyncio.create_task(exchange.finish(SLUG, parent_session, child, attempt.attempt_id, "done"))
+    try:
+        assert await asyncio.to_thread(ready.wait, 5)
+        assert (attempt.destination / "manifest.json").exists()
+        if stop == "task":
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+        else:
+            exchange.cancel(child)
+    finally:
+        resume.set()
+    if stop == "task":
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert await task == ("stopped", None)
+    assert not attempt.destination.exists()
+    assert not list_artifacts(SLUG, parent_session)

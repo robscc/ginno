@@ -48,8 +48,10 @@ async def stop_subagent_tree(session_id: str, include_self: bool = True) -> list
         if found:
             _NS.discard_subagent_restart(*found)
             if _NS._is_subagent(found[0]):
+                from .exchange import cancel
                 from .task_recovery import forget
 
+                cancel(sid)
                 forget(sid)
         live_sub = bool(
             found

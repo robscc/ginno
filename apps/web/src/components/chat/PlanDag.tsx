@@ -14,6 +14,7 @@
 // 依赖链（dependencyChain 传递闭包），无关节点/边淡出。
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { hasExchange } from "./delivery";
 import { useTranslations } from "next-intl";
 import type { PlanItem } from "@/lib/types";
 import {
@@ -178,7 +179,7 @@ export function PlanDag({ items, selected, detailsId, onSelect }: {
                     {it.backend && it.backend !== "ginno" && (
                       <span className="shrink-0 text-amber">{it.backend}</span>
                     )}
-                    {(it.attempts ?? 0) > 1 && <span className="shrink-0 text-faint">×{it.attempts}</span>}
+                    {(it.attempts ?? 0) > 1 && <span className="shrink-0 text-faint">{hasExchange(it) ? t("planBoard.retried") : `×${it.attempts}`}</span>}
                   </div>
                 </div>
               </foreignObject>

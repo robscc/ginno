@@ -20,7 +20,8 @@ def settle_orphan_meta(slug: str, meta: dict) -> bool:
     if not _NS._is_subagent(meta) or _NS._subagent_status(meta) not in _NS.LIVE_STATUSES:
         return False
     sa = dict(meta.get("subagent") or {})
-    sa[_RESTART_STATUS] = sa["status"]
+    if not sa.get("exchange_id"):
+        sa[_RESTART_STATUS] = sa["status"]
     sa["status"] = "stopped"
     _NS._session_meta_patch(slug, meta["id"], {"subagent": sa})
     _NS._touch_in_memory(meta["id"], {"subagent": sa})

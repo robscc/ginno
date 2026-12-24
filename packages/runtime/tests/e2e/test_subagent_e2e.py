@@ -473,3 +473,59 @@ def test_digest_subscriber_receives_the_failed_turn_instead_of_old_progress(clie
     cards = [b for row in history for b in row["blocks"] if b["kind"] == "worker_result"]
     assert [card["summary"] for card in cards] == [f"[idle] {old_reply}", failure]
     assert cards[-1]["status"] == "failed" and cards[-1]["msgId"] == update["msg_id"]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_exchange_managed_turn(client, create_session, monkeypatch, isolated_home, batch):
+    """Only the provider is scripted. Drive the bound file tools through the compiled graph."""
+    import re
+    from pathlib import Path
+
+    from ginno_runtime import paths
+    from ginno_runtime.plans import store, watcher
+    from ginno_runtime.testing.fake_model import script_tool_call
+    from ginno_runtime.tools.plan_tools import build_plan_tools
+    from ginno_runtime.tools.subagent import build_subagent_tools
+
+    class Writer(ScriptedChatModel):
+        def _next(self, messages=None):
+            text = next((str(m.content) for m in reversed(messages) if m.type == "human"), "")
+            match = re.search(r'"output_dir": "([^"]+)"', text)
+            if match and "<ginno_subagent_brief>" in text:
+                dest = Path(match[1])
+                if messages[-1].type == "human":
+                    return script(tool_calls=[script_tool_call("read_file", {
+                        "path": str(dest.parent / "inputs" / "source"),
+                    })])
+                if messages[-1].type == "tool" and messages[-1].name == "read_file":
+                    return script(tool_calls=[script_tool_call("write_file", {
+                        "path": str(dest / "result"), "content": str(messages[-1].content).strip() + " copied",
+                    })])
+            return script(text="Finished")
+
+    settings = isolated_home / "settings.json"
+    settings.write_text(json.dumps({**json.loads(settings.read_text()), "bypass_permissions": True}))
+    monkeypatch.setattr(sched, "_SPAWN_LOCK", asyncio.Lock())
+    monkeypatch.setattr(watcher, "_TICK_S", 0.05)
+    monkeypatch.setattr("ginno_runtime.world_state.plan_confirm_agent_plans", lambda: False)
+    parent = create_session(Writer())
+    root = paths.session_files_dir("default", parent)
+    (root / "source").write_text("hello")
+    spec = dict(goal="copy", agent_type="implementer", input_files=["source"], expected_outputs=[{"path": "result"}])
+    if batch:
+        tool = build_plan_tools(parent, "default")[0]
+        result = client.portal.call(tool.ainvoke, {"title": "copy", "items": [spec]})
+        assert "[plan created]" in result, result
+    else:
+        tool = build_subagent_tools(parent, "default")[0]
+        result = client.portal.call(tool.ainvoke, spec)
+        assert "session_id=" in result, result
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        rows = store.list_plans("default", parent)[0]["items"] if batch else sched.collect_subagent_rows("default", parent)
+        if rows and rows[0]["status"] in store.ITEM_TERMINAL:
+            break
+        time.sleep(0.05)
+    assert rows and rows[0]["status"] == "done", rows
+    ref = Path(rows[0]["delivery"]["files"][0]["ref"])
+    assert ref.is_relative_to(root) and ref.read_text() == "hello copied"
