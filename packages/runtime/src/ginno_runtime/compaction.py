@@ -240,7 +240,13 @@ def _receipt_artifact(message: ToolMessage) -> dict | None:
 def _copy_with_new_id(m: BaseMessage) -> BaseMessage:
     new_id = f"keep_{uuid.uuid4().hex[:10]}"
     if isinstance(m, HumanMessage):
-        return m.model_copy(update={"id": new_id, "additional_kwargs": dict(m.additional_kwargs)})
+        # The reducer needs fresh storage IDs after removal. Retain the first
+        # trace ID outside provider kwargs, including across repeated rewrites.
+        metadata = dict(m.response_metadata)
+        if m.id:
+            metadata.setdefault("ginno_original_turn_id", m.id)
+        return m.model_copy(update={"id": new_id, "additional_kwargs": dict(m.additional_kwargs),
+                                    "response_metadata": metadata})
     if isinstance(m, ToolMessage):
         return ToolMessage(
             content=m.content,

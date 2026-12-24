@@ -1275,6 +1275,8 @@
       "ctxSkipped": "（其余 @ 引用未随投递）"
     },
     "lastwords": {
+      "continued": "Runtime 已重启，自动恢复执行",
+      "details": "查看恢复详情",
       "badge": "自动续跑",
       "original": "原始请求",
       "progress": "最后进展",

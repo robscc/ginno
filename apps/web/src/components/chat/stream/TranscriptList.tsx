@@ -35,6 +35,7 @@ import {
   HandoffDivider,
   TurnIdChip,
 } from "../streamCards";
+import { recoveryGroups } from "./recoveryGroups";
 import type { ChatMsg } from "../streamCore";
 import { transcriptRowKeys } from "@/lib/sessionFind";
 import { CopyBubbleButton } from "./CopyBubbleButton";
@@ -315,7 +316,9 @@ export function TranscriptList({
           </button>
         </div>
       )}
-      {rendered.map((rowIndex) => {
+      {recoveryGroups(rows, rendered).map((group) => {
+        const joined = group.length > 1;
+        const segments = group.map(({ index: rowIndex, echo, receipt }, position) => {
         const m = rows[rowIndex];
         const rowKey = rowKeys[rowIndex];
         const findAnchor = {
@@ -598,7 +601,17 @@ export function TranscriptList({
               // AgentTeam 成员回帖（§5.2 要点 2）：渲染成回帖卡而非普通气泡。
               <TeamReplyCard meta={m.teamReply} agentId={m.agentId} blocks={m.blocks} />
             ) : (
+            <>
+            {echo !== undefined && (
+              <details data-find-row={rowKeys[echo]} data-msg-id={rows[echo].id} tabIndex={-1}
+                className="mt-2 text-xs text-muted">
+                <summary className="cursor-pointer">{tc("lastwords.details")}</summary>
+                <LastwordsCard text={rows[echo].blocks.map((b) => b.kind === "text" ? b.text : "").join("")} />
+              </details>
+            )}
             <AssistantBubble
+              grouped={joined}
+              resumed={position > 0}
               agent={agentById(m.agentId)}
               agentName={m.agentName}
               subagentTypeName={
@@ -606,7 +619,7 @@ export function TranscriptList({
                   ? (session.subagent as { agent_type?: string } | undefined)?.agent_type
                   : undefined
               }
-              blocks={m.blocks}
+              blocks={receipt ? m.blocks.slice(1) : m.blocks}
               streaming={m.id === liveId}
               compacting={compacting && m.id === liveId}
               connState={wsStatus ?? null}
@@ -637,12 +650,20 @@ export function TranscriptList({
                 (liveId !== null || serverRunning) && session?.type !== "channel"
               }
             />
+            </>
             )}
             {m.id !== liveId && delegationActions && <DelegatedMessageActions {...delegationActions} message={m} />}
             {rememberActions(m)}
             </div>
           </Fragment>
         );
+        });
+        return joined ? (
+          <div key={rowKeys[group[0].index]} data-message-bubble="assistant" data-recovery-group
+            className="min-w-0 rounded-xl border border-line bg-card px-3.5 py-2.5">
+            {segments}
+          </div>
+        ) : segments[0];
       })}
       {later > 0 && (
         <div className="my-3 flex justify-center">

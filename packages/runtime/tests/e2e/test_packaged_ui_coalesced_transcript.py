@@ -70,3 +70,43 @@ def test_mixed_callbacks_live_and_reloaded(app):
         entry = transcript.get_by_text(title, exact=True)
         expect(entry).to_have_count(1)
         expect(entry).to_be_visible()
+
+
+def test_lastwords_keeps_one_bubble_live_and_after_compaction(app):
+    from ginno_runtime.compaction import _copy_with_new_id
+
+    page, port, sid = app
+    capture_socket(page)
+    messages = [HumanMessage(content="Initial request", id="original-turn"),
+                AIMessage(content="First segment", id="a1", additional_kwargs={"agent_id": "dev"})]
+    save_messages(sid, messages)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    transcript = page.locator("[data-chat-scroll]")
+    expect(transcript.get_by_text("First segment", exact=True)).to_be_visible()
+    resume = "lw-123456789"
+    text = "[lastwords] Recovery context"
+    send_frame(page, sid, "turn.start", turn_id=resume, agent_id="dev", text=text)
+    send_frame(page, sid, "token.delta", turn_id=resume, content="Second segment")
+
+    def verify():
+        card = transcript.locator('[data-recovery-group]')
+        expect(card).to_contain_text("Second segment")
+        expect(card).to_contain_text("First segment")
+        expect(card.get_by_text("Runtime restarted · Work resumed", exact=True)).to_be_visible()
+        expect(transcript.locator('[data-message-bubble="assistant"]')).to_have_count(1)
+        for short in ("#original", "#lw-12345"):
+            expect(card.get_by_text(short, exact=True)).to_be_visible()
+
+    verify()
+    send_frame(page, sid, "message.end", turn_id=resume)
+    messages.extend([
+        HumanMessage(content=text, id=resume, additional_kwargs={
+            "ginno_lastwords": {"recovery_id": "r1"},
+            "ginno_task_event": {"task": "lastwords-fixture", "kind": "lastwords"},
+        }),
+        AIMessage(content="Second segment", id="a2", additional_kwargs={"agent_id": "dev"}),
+    ])
+    save_messages(sid, [_copy_with_new_id(_copy_with_new_id(m)) for m in messages])
+    open_session(page, port, sid)
+    verify()
