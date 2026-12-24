@@ -217,6 +217,10 @@ export function Composer({
   // 结束 / 停车 / 切会话即自动退出，避免把下一条普通消息误发成侧问。
   const [btwMode, setBtwMode] = useState<BtwMode>(false);
   const composingRef = useRef(false);
+  const backspaceAt = useRef<number | null>(null);
+  const suppressRepeat = useRef(false);
+  const queueKey = steerItems.map((item) => item.steerId).join(",");
+  useEffect(() => { backspaceAt.current = null; }, [session?.id, queueKey, input]);
   const tb = useTranslations("chat.btw");
   // 本会话已有侧问在进行（每会话同时只允许一个）——订阅 store，实时更新。
   useBtwCards(session?.id);
@@ -549,7 +553,9 @@ export function Composer({
       <textarea
         ref={textareaRef}
         value={input}
-        onCompositionStart={() => { composingRef.current = true; }}
+        onBlur={() => { backspaceAt.current = null; suppressRepeat.current = false; }}
+        onPointerDown={() => { backspaceAt.current = null; }}
+        onCompositionStart={() => { backspaceAt.current = null; composingRef.current = true; }}
         onCompositionEnd={(e) => {
           composingRef.current = false;
           updateDraft(e.currentTarget.value);
@@ -574,7 +580,30 @@ export function Composer({
           // Guard IME composition: without this, pressing Enter to commit a
           // CJK candidate (e.g. Chinese) fires send() mid-composition and
           // posts partial/garbled text. isComposing + keyCode 229 cover it.
-          const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+          const composing = composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229;
+          const firstPress = backspaceAt.current;
+          backspaceAt.current = null;
+          if (!e.repeat) suppressRepeat.current = false;
+          if (e.key === "Backspace" && !composing) {
+            // Holding the second press must not delete the restored draft.
+            if (e.repeat && suppressRepeat.current) {
+              e.preventDefault();
+              return;
+            }
+            if (!input && !e.currentTarget.value && session && steerItems.length &&
+                !hardLocked && !btwMode && !menu && !e.repeat &&
+                !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+              e.preventDefault();
+              const now = performance.now();
+              if (firstPress !== null && now - firstPress <= 500) {
+                suppressRepeat.current = true;
+                recallSteers(session.id);
+              } else {
+                backspaceAt.current = now;
+              }
+              return;
+            }
+          }
           // Mention 原子删除（2026-11-10 用户定稿）：光标左侧紧贴一个完整
           // mention（显示形态 emoji+名 或裸 token）时，一次 Backspace 整块
           // 删掉，替代逐字符退格——与气泡 chip 的整块观感一致。

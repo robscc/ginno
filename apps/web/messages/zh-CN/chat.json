@@ -106,7 +106,7 @@
     },
     "queue": {
       "pending": "待注入（{count}）",
-      "recallHint": "↑ 取回编辑",
+      "recallHint": "空输入框按 ↑ 或连按两次退格键取回编辑",
       "attachmentsOnly": "（仅附件）",
       "attachTooltip": "{images} 张图片 · {files} 个文件",
       "submitting": "提交中",

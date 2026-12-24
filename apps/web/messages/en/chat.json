@@ -106,7 +106,7 @@
     },
     "queue": {
       "pending": "Pending ({count})",
-      "recallHint": "↑ recall to edit",
+      "recallHint": "Empty input: ↑ or double Backspace to edit",
       "attachmentsOnly": "(attachments only)",
       "attachTooltip": "{images} image(s) · {files} file(s)",
       "submitting": "Submitting",
