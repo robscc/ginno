@@ -278,6 +278,7 @@ return (
 }
 
 export function AssistantBubble({
+  grouped, resumed,
   subagentTypeName,
 agent,
 agentName,
@@ -298,6 +299,8 @@ onFileLink,
 fileLinkMode = "code",
 onInspectProcess,
 }: {
+grouped?: boolean;
+resumed?: boolean;
 agent: AgentConfig | null;
 agentName?: string;
 /** 子代理类型名（子会话视图传入）：优先于继承来的 persona 名显示 */
@@ -468,15 +471,17 @@ return (
   <div className="min-w-0">
     {/* C+ 方案②归属徽标：agent 色 dot + 名字 pill（原型风格），替代原先的
         头像方块——归属信息一眼可见，且与「X 接手」分隔线同一视觉语言。 */}
-    <div className="mb-1 flex items-center gap-2">
-      <span
+    <div className={`mb-1 flex items-center gap-2 ${resumed ? "mt-3 border-t border-line pt-2" : ""}`}>
+      {resumed ? (
+        <span className="text-xs text-muted">{tc("lastwords.continued")}</span>
+      ) : <span
         className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium"
         style={{ borderColor: hex + "55", background: hex + "1a", color: hex }}
         title={displayName}
       >
         <span className="h-1.5 w-1.5 rounded-full" style={{ background: hex }} />
         {displayName}
-      </span>
+      </span>}
       {timeLabel ? <span className="text-xs text-faint">{timeLabel}</span> : null}
       <span className="ml-auto flex items-center gap-1.5">
         {/* 每个气泡一个复制按钮（2026-10-26）：与 turnId chip 同层，常驻但低调 */}
@@ -484,7 +489,7 @@ return (
         <TurnIdChip turnId={turnId} />
       </span>
     </div>
-    <div data-message-bubble="assistant" className={`rounded-xl border border-line/80 bg-card px-3.5 py-2.5 text-sm leading-relaxed text-txt transition-all duration-500 ${
+    <div data-message-bubble={grouped ? undefined : "assistant"} className={`${grouped ? "" : "rounded-xl border border-line/80 bg-card px-3.5 py-2.5"} text-sm leading-relaxed text-txt transition-all duration-500 ${
       failed
         ? 'border-red/40 bg-red/[0.03]'
         : 'border-line'

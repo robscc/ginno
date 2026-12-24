@@ -1023,6 +1023,7 @@ def _messages_to_ui(
 
     ui: list[dict] = []
     acc: list[dict] | None = None
+    recovery_turn: str | None = None
     acc_id: str | None = None
     # Real per-bubble attribution read from the agent_id tag that agent_node
     # writes into AIMessage.additional_kwargs (graph.py). A merged bubble spans
@@ -1102,6 +1103,8 @@ def _messages_to_ui(
                     }
                 )
             bubble = {"id": acc_id, "role": "assistant", "agentId": acc_agent or agent_id, "blocks": acc}
+            if recovery_turn:
+                bubble["turnId"] = recovery_turn
             if acc_team_reply:
                 bubble["teamReply"] = acc_team_reply
             if message_aliases is not None:
@@ -1148,7 +1151,9 @@ def _messages_to_ui(
     )
 
     def start_turn() -> None:
+        nonlocal recovery_turn
         flush_assistant()
+        recovery_turn = None
         if turn_starts is not None:
             turn_starts.add(len(ui))
 
@@ -1172,6 +1177,7 @@ def _messages_to_ui(
             # the assistant bubble either. One turn is ONE bubble, and the
             # injection point renders as a full-width band inside it (§4.2/§4.3),
             # so the band joins the open accumulator instead of flushing it.
+            trace_id = m.response_metadata.get("ginno_original_turn_id") or m.id
             kwargs = m.additional_kwargs
             steer_kw = kwargs.get("ginno_steer")
             # runtime 注入的子代理结果也带 ginno_steer（steer_messages 合并），
@@ -1199,6 +1205,17 @@ def _messages_to_ui(
                 # 后的 PR 合并 turn 焊进上一 turn，111 块巨无霸）。flush 后
                 # pending_bands 让回执挂到新气泡头部。
                 start_turn()
+                # A notification-only receipt has no resume turn. Older compacted
+                # snapshots may only retain a keep_ ID and the recovery marker.
+                marker = kwargs.get("ginno_lastwords")
+                if (task_blocks[0]["ev"] == "lastwords" and isinstance(trace_id, str)
+                        and (trace_id.startswith("lw-") or (
+                            trace_id.startswith("keep_") and isinstance(marker, dict)
+                            and marker.get("recovery_id")
+                        ))):
+                    recovery_turn = trace_id
+                    if trace_id.startswith("keep_"):
+                        task_blocks[0]["legacyResume"] = True
                 pending_bands.append(task_blocks)
                 continue
             if steer_kw:
@@ -1279,7 +1296,7 @@ def _messages_to_ui(
                 ]
                 blocks = file_blocks + blocks
             if blocks:
-                _ub: dict = {"id": getattr(m, "id", None), "role": "user", "blocks": blocks, "turnId": getattr(m, "id", None)}
+                _ub: dict = {"id": getattr(m, "id", None), "role": "user", "blocks": blocks, "turnId": trace_id}
                 _td = (getattr(m, "additional_kwargs", None) or {}).get("ginno_team_delivery")
                 if isinstance(_td, dict):
                     _ub.update(_team_receipt_ui(_td))

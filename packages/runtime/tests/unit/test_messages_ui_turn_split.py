@@ -109,3 +109,32 @@ def test_coalesced_plan_and_subagent_returns_keep_order():
         {"kind": "subagent_result", "sessionId": "s_demo", "goal": "", "summary": "Result done"},
         {"kind": "text", "text": "ack"},
     ]
+
+
+def test_recovery_turn_survives_compaction_and_history_addressing():
+    from ginno_runtime.api.sessions.history import address_rows
+    from ginno_runtime.compaction import _copy_with_new_id
+
+    def compact(mid):
+        return _copy_with_new_id(_copy_with_new_id(mid))
+
+    def receipt(mid, marker):
+        return HumanMessage(content="[lastwords]", id=mid, additional_kwargs={
+            "ginno_lastwords": marker,
+            "ginno_task_event": {"task": "lastwords-test", "kind": "lastwords"},
+        })
+
+    marker = {"recovery_id": "r"}
+    rows = _messages_to_ui([
+        compact(HumanMessage(content="start", id="turn-a")), AIMessage(content="before"),
+        compact(receipt("lw-auto", marker)), AIMessage(content="after"),
+        receipt("keep_old", marker), AIMessage(content="again"),
+        receipt("keep_notify", {"reason": "quit"}), AIMessage(content="notification"),
+        HumanMessage(content="next", id="turn-b"), AIMessage(content="done"),
+    ], "dev")
+    address_rows(rows)
+    assert rows[0]["id"].startswith("keep_")
+    bubbles = _bubbles(rows)
+    assert [b["turnId"] for b in bubbles] == ["turn-a", "lw-auto", "keep_old", "turn-a", "turn-b"]
+    assert bubbles[2]["blocks"][0]["legacyResume"]
+    assert "legacyResume" not in bubbles[3]["blocks"][0]

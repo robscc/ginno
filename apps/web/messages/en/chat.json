@@ -1275,6 +1275,8 @@
       "ctxSkipped": "(other @-mentions did not ride the delivery)"
     },
     "lastwords": {
+      "continued": "Runtime restarted · Work resumed",
+      "details": "Recovery details",
       "badge": "Auto-resume",
       "original": "Request",
       "progress": "Progress",

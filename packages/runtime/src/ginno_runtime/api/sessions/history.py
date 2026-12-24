@@ -25,7 +25,8 @@ def address_rows(rows: list[dict]) -> None:
         if row["role"] == "user":
             turn_id = row.get("turnId") or row["id"]
         if row["role"] == "assistant" and turn_id:
-            row["turnId"] = turn_id
+            # Recovery rows have their own trace even without a visible user row.
+            row.setdefault("turnId", turn_id)
 
 
 def _tool_header(block: dict) -> str:

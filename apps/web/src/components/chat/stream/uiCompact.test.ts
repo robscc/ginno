@@ -127,7 +127,8 @@ describe("工具记录减重", () => {
   });
 
   it("用户与助手正文保持 14px（text-sm）", () => {
-    expect(read("../streamCards.tsx")).toContain("data-message-bubble=\"assistant\" className={`rounded-xl border border-line/80 bg-card px-3.5 py-2.5 text-sm");
+    expect(read("../streamCards.tsx")).toMatch(/data-message-bubble=\{grouped \? undefined : "assistant"\}[^\n]+ text-sm leading-relaxed/);
+    expect(read("./TranscriptList.tsx")).toContain('data-message-bubble="assistant" data-recovery-group');
     expect(read("./TranscriptList.tsx")).toContain("data-message-bubble=\"user\"");
     expect(read("./TranscriptList.tsx")).toContain("max-w-[78%] rounded-xl rounded-tr-md border px-3.5 py-2 text-sm");
   });
