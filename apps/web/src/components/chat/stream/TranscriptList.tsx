@@ -334,7 +334,10 @@ export function TranscriptList({
           // 带回报的系统行：走与助手气泡同一个折叠渲染器——没挂靠到助手消息的
           // 回报串在这里自成一行「执行过程」，需要用户处理的卡留在组外；与员工
           // 回传等合并在一条的回报，实时与回放因此折得一样。
-          <div key={rowKey} {...findAnchor} className="mx-auto w-full max-w-[85%]">
+          // Keep the normal gap around messages. Adjacent standalone reports
+          // share 4px (transcript gap-5 minus 4 units), with 32px hit targets.
+          <div key={rowKey} {...findAnchor} data-report-row=""
+            className="mx-auto w-full max-w-[85%] [&>[data-process-fold]]:my-0 [&+[data-report-row]]:-mt-4">
             <InnerBlocks blocks={m.blocks} foldProcess onFileLink={onFileLink} onInspectProcess={onInspectProcess} />
           </div>
         ) : m.role === "system" ? (
