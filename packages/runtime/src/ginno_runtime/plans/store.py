@@ -15,6 +15,7 @@ active | pending_confirm | completed | cancelled。
 
 from __future__ import annotations
 
+import copy
 import os
 import threading
 import time
@@ -23,7 +24,7 @@ from typing import Any
 
 from ginno_runtime import jsonx as json
 
-from .. import paths
+from .. import paths, subagent_exchange
 
 ITEM_PENDING = "pending"
 ITEM_RUNNING = "running"
@@ -80,6 +81,15 @@ def _text(v: Any, *, required: bool = False, what: str = "text") -> str:
     return s
 
 
+def _files(item: dict, backend: str) -> dict:
+    selected = {k: item[k] for k in ("input_files", "expected_outputs") if item.get(k) is not None}
+    if selected:
+        if backend != BACKEND_GINNO or item.get("peer") or item.get("remote_peer"):
+            raise ValueError("input_files/expected_outputs require a local Ginno subagent")
+        subagent_exchange.validate_request(selected.get("input_files", []), selected.get("expected_outputs"))
+    return copy.deepcopy(selected)
+
+
 def _fresh_item(item: dict[str, Any], idx: int) -> dict[str, Any]:
     """新条目规范化（生命周期字段全部从零）。"""
     goal = _text(item.get("goal"), required=True, what=f"items[{idx}].goal")
@@ -100,6 +110,7 @@ def _fresh_item(item: dict[str, Any], idx: int) -> dict[str, Any]:
         # delegation 专用（delegate_agent 同款语义）：read-only 只分析不改
         # 文件；edit 允许改工作区文件。ginno 子代理忽略此字段。
         "mode": "edit" if _text(item.get("mode")) == "edit" else "read-only",
+        **_files(item, backend),
         "depends_on": sorted(set(deps)),
         "status": ITEM_PENDING,
         "child_session_id": None,
@@ -302,8 +313,23 @@ def amend_plan(
         plan = _load(slug, session_id, plan_id)
         if plan is None:
             return None, "plan not found"
-        if plan.get("status") in (PLAN_COMPLETED, PLAN_CANCELLED):
+        plan = copy.deepcopy(plan)  # failed amendments must not mutate the cached live DAG
+        retry = set(reset or [])
+        affected = {
+            it["item_id"] for it in plan["items"] if it["item_id"] in retry and (
+                it.get("delivery") or it.get("input_files") is not None
+                or it.get("expected_outputs") is not None
+            )
+        }
+        if plan["status"] == PLAN_COMPLETED and any(
+            x["item_id"] in retry and (x["status"] in (ITEM_FAILED, ITEM_STOPPED)
+                                       or x["item_id"] in affected) for x in plan["items"]
+        ):
+            plan["status"] = PLAN_ACTIVE
+        if plan["status"] not in PLAN_OPEN:
             return None, f"plan is {plan['status']}"
+        if any(k[:3] == (slug, session_id, plan_id) for k in LAUNCHING_ITEMS):
+            return None, "plan item launching, retry shortly"
 
         items = plan["items"]
         by_id = {it["item_id"]: it for it in items}
@@ -313,7 +339,17 @@ def amend_plan(
                 return None, f"unknown item: {iid}"
             if it["status"] == ITEM_RUNNING:
                 return None, f"item {iid} is running (stop it first)"
-        for iid in reset or []:
+        # Follow the original edges before applying removals. A downstream
+        # receipt is stale even if only a transitive predecessor changed.
+        frontier = affected.copy()
+        while frontier:
+            frontier = {
+                it["item_id"] for it in items if it["item_id"] not in affected
+                and frontier.intersection(it["depends_on"])
+            }
+            affected.update(frontier)
+        retry.update(iid for iid in affected if by_id[iid]["status"] in (ITEM_RUNNING, ITEM_DONE))
+        for iid in retry:
             it = by_id.get(iid)
             if it is None:
                 return None, f"unknown item: {iid}"
@@ -323,10 +359,12 @@ def amend_plan(
             it = by_id.get(iid)
             if it is None:
                 return None, f"unknown item: {iid}"
-            if it["status"] != ITEM_PENDING:
+            if it["status"] != ITEM_PENDING and iid not in retry:
                 return None, f"item {iid} already started (reset it first)"
 
         removed = set(remove or [])
+        if removed.intersection(set(reset or []) | set(update or {})):
+            return None, "cannot remove and reset/update the same item"
         items = [it for it in items if it["item_id"] not in removed]
         existing_ids = {it["item_id"] for it in items}
         for i, raw in enumerate(add or []):
@@ -337,7 +375,7 @@ def amend_plan(
             items.append(norm)
         for it in items:  # 被删条目的依赖引用一并清掉
             it["depends_on"] = [d for d in it.get("depends_on") or [] if d not in removed]
-        for iid in reset or []:
+        for iid in retry - removed:
             it = next(x for x in items if x["item_id"] == iid)
             it.update(
                 {
@@ -348,6 +386,7 @@ def amend_plan(
                     "settled_at": 0,
                 }
             )
+            it.pop("delivery", None)
             it["attempts"] = int(it.get("attempts") or 0) + 1  # reset = retry
         for iid, patch in (update or {}).items():
             it = next(x for x in items if x["item_id"] == iid)
@@ -358,6 +397,10 @@ def amend_plan(
                     else:
                         it[k] = _text(patch.get(k), required=(k == "goal"), what=k)
 
+            selected = _files({**it, **patch}, it["backend"])
+            for key in ("input_files", "expected_outputs"):
+                it.pop(key, None)
+            it.update(selected)
         try:
             _validate_dag(items)
         except ValueError as e:
@@ -450,7 +493,8 @@ def _mutate(
         it = next((x for x in plan["items"] if x["item_id"] == item_id), None)
         if it is None or (expect_status and it["status"] != expect_status):
             return None
-        apply(it)
+        if apply(it) is False:
+            return None
         _bump(plan)
         if plan["status"] == PLAN_ACTIVE and all(
             x["status"] in ITEM_TERMINAL for x in plan["items"]
@@ -480,11 +524,19 @@ def mark_settled(
     *,
     result_summary: str = "",
     error: str = "",
+    delivery: dict | None = None,
+    child_session_id: str | None = None,
 ) -> dict[str, Any] | None:
     if status not in ITEM_TERMINAL:
         raise ValueError(f"not a terminal status: {status}")
 
     def apply(it):
+        if child_session_id and child_session_id != it["child_session_id"]:
+            return False
+        if status == ITEM_DONE and delivery:
+            it["delivery"] = copy.deepcopy(delivery)
+        elif status == ITEM_DONE and any(it.get(k) is not None for k in ("input_files", "expected_outputs")):
+            return False
         it["status"] = status
         it["result_summary"] = (result_summary or "")[:600]
         it["error"] = (error or "")[:600]
@@ -504,7 +556,7 @@ def fail_item(
         it["error"] = (error or "")[:600]
         it["settled_at"] = time.time()
 
-    return _mutate(slug, session_id, plan_id, item_id, expect_status="", apply=apply)
+    return _mutate(slug, session_id, plan_id, item_id, expect_status=ITEM_PENDING, apply=apply)
 
 
 def settle_by_child(
@@ -529,7 +581,7 @@ def settle_by_child(
         slug = plan.get("project_slug") or "default"
         updated = mark_settled(
             slug, session_id, plan["plan_id"], it["item_id"], status,
-            result_summary=summary, error=error,
+            result_summary=summary, error=error, child_session_id=child_session_id,
         )
         if updated:
             out.append(updated)

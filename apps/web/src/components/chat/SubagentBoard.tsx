@@ -16,6 +16,7 @@ import { useLayoutEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { DeliveryList } from "./DeliveryList";
 import { useGinno } from "@/lib/store";
 import {
   SUBAGENT_BUCKET_ORDER,
@@ -52,6 +53,7 @@ export function SubagentBoard({ sessionId, reveal }: { sessionId: string; reveal
   }, [reveal]);
   if (children.length === 0) return null;
 
+  const project = g.sessions.find(s => s.id === sessionId)?.project_slug;
   const bucketOf = (s: (typeof children)[number]) => subagentSessionBucket(s);
   const buckets = SUBAGENT_BUCKET_ORDER.map((b) => ({
     bucket: b,
@@ -130,39 +132,44 @@ export function SubagentBoard({ sessionId, reveal }: { sessionId: string; reveal
                       const title =
                         sub?.goal || c.title || t("subagent.fallbackTitle");
                       return (
-                        <button
-                          key={c.id}
-                          onClick={() => openChild(c.id)}
-                          className={`flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-card2/40 ${
-                            active ? "" : "opacity-60"
-                          }`}
-                          title={title}
-                        >
-                          <span
-                            className="shrink-0 text-[11px] leading-none"
-                            title={statusLabel(status)}
+                        <div key={c.id}>
+                          <button
+                            onClick={() => openChild(c.id)}
+                            className={`flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-card2/40 ${
+                              active ? "" : "opacity-60"
+                            }`}
+                            title={title}
                           >
-                            {meta.glyph}
-                          </span>
-                          {type && (
-                            <span className="shrink-0 rounded-full border border-violet/40 bg-violet/10 px-1.5 text-[10px] leading-4 text-violet">
-                              {type}
+                            <span
+                              className="shrink-0 text-[11px] leading-none"
+                              title={statusLabel(status)}
+                            >
+                              {meta.glyph}
                             </span>
+                            {type && (
+                              <span className="shrink-0 rounded-full border border-violet/40 bg-violet/10 px-1.5 text-[10px] leading-4 text-violet">
+                                {type}
+                              </span>
+                            )}
+                            {c.type === "delegation" && (
+                              <span className="shrink-0 rounded bg-amber/10 px-1 py-px text-[10px] text-amber">
+                                {c.backend || "delegation"}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1 truncate text-left text-muted">{title}</span>
+                            {active && c.created && (
+                              <span className="shrink-0 text-[10px] text-faint">
+                                {t("subagent.runningFor", {
+                                  time: subagentElapsed(c.created),
+                                })}
+                              </span>
+                            )}
+                          </button>
+                          {sub && c.type === "subagent" && !sub.exchange_plan_id && (
+                            <DeliveryList parentId={sessionId} project={project ?? c.project_slug} task={sub}
+                              scope={`standalone/child-${c.id}`} />
                           )}
-                          {c.type === "delegation" && (
-                            <span className="shrink-0 rounded bg-amber/10 px-1 py-px text-[10px] text-amber">
-                              {c.backend || "delegation"}
-                            </span>
-                          )}
-                          <span className="min-w-0 flex-1 truncate text-left text-muted">{title}</span>
-                          {active && c.created && (
-                            <span className="shrink-0 text-[10px] text-faint">
-                              {t("subagent.runningFor", {
-                                time: subagentElapsed(c.created),
-                              })}
-                            </span>
-                          )}
-                        </button>
+                        </div>
                       );
                     })}
                   </div>

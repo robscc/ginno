@@ -247,6 +247,20 @@ async def _finalize_subagent_locked(
     if status == "done":
         report = await _NS._final_report_text(slug, child_id)
         inject_body, summary = await _NS._prepare_report(report, meta, slug)
+    if sa.get("exchange_id"):
+        from .exchange import finish
+
+        sa.pop("delivery", None)
+        try:
+            status, delivery = await finish(slug, parent_id, child_id, sa["exchange_id"], status)
+            if delivery:
+                sa["delivery"] = delivery
+                inject_body += "\nPublished files (parent workspace)\n" + _NS.json.dumps(delivery, ensure_ascii=False)
+        except Exception as exc:
+            _NS._log.exception("subagent_delivery_failed child=%s", child_id)
+            status, summary = "failed", ""
+            error = f"File exchange failed: {exc}"
+            sa["error"] = error
     sa["status"] = status
     sa["result_summary"] = summary
     _NS._session_meta_patch(slug, child_id, {"subagent": sa})
@@ -254,6 +268,10 @@ async def _finalize_subagent_locked(
     from .task_recovery import forget
 
     forget(child_id)
+    if sa.get("exchange_plan_id") and parent_id:
+        from ..plans import watcher
+
+        watcher.notify_change(parent_id)
     payload: dict = {
         "session_id": child_id,
         "parent_session_id": parent_id,
@@ -261,6 +279,8 @@ async def _finalize_subagent_locked(
     }
     if status == "done":
         payload["result_summary"] = summary
+        if sa.get("delivery"):
+            payload["delivery"] = sa["delivery"]
     if status == "failed" and error:
         payload["error"] = error
     await _NS._push_both(parent_id, child_id, "subagent.status", payload)

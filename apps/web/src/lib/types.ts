@@ -318,7 +318,31 @@ export interface SessionMeta {
 
 export type SubagentStatus = "running" | "waiting" | "done" | "failed" | "stopped";
 
-export interface SubagentMeta {
+export interface DeliveredFile {
+  path: string;
+  size: number;
+  sha256: string;
+  ref: string;
+  file_id: string;
+  artifact_id: string;
+}
+
+export interface FileDelivery {
+  attempt_id: string;
+  manifest_path: string;
+  files: DeliveredFile[];
+}
+
+interface ExchangeFields {
+  input_files?: string[];
+  expected_outputs?: { path: string; required?: boolean }[] | null;
+  delivery?: FileDelivery;
+}
+
+export interface SubagentMeta extends ExchangeFields {
+  exchange_id?: string;
+  exchange_plan_id?: string;
+  error?: string;
   goal: string;
   constraints: string;
   acceptance: string;
@@ -357,6 +381,7 @@ export interface SubagentSpawnEvent extends Partial<Pick<SessionMeta,
 
 // WS 帧 subagent.status（契约 2）。
 export interface SubagentStatusEvent {
+  delivery?: FileDelivery;
   session_id: string;
   parent_session_id: string;
   status: SubagentStatus;
@@ -1164,7 +1189,7 @@ export type PlanItemStatus =
   | "failed"
   | "stopped";
 
-export interface PlanItem {
+export interface PlanItem extends ExchangeFields {
   item_id: string;
   goal: string;
   constraints?: string;

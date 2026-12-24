@@ -303,3 +303,75 @@ def test_session_progress_replaces_previous_session_on_each_switch(app, tmp_path
     page.evaluate("id => window.__ginnoOpenSession(id)", empty)
     expect(page.get_by_role("heading", name="No work here")).to_be_visible()
     expect(progress).to_have_count(0)
+
+
+def test_packaged_ui_plan_delivery_preview(app, tmp_path):
+    from ginno_runtime import subagent_exchange as exchange
+    from ginno_runtime.subagent_scheduler.exchange import _publish
+
+    page, port, sid = app
+    attempt = exchange.prepare(
+        slug="default", parent_session_id=sid, child_session_id="child1",
+        plan_id="pl_delivery", item_id="chapter", attempt_id="a" * 32,
+        expected_outputs=[{"path": "one.md"}, {"path": "optional.md", "required": False}],
+    )
+    (attempt.output_dir / "one.md").write_text("# Published chapter one", encoding="utf-8")
+    delivery = _publish(exchange.collect(attempt, success=True))
+    item = _item("chapter", [], "failed", child_session_id="oldchild", attempts=1,
+                 error="File exchange failed: Missing required output: one.md",
+                 expected_outputs=[{"path": "one.md"}])
+    plan = _plan(sid, "pl_delivery", "Chapter delivery", [item], "completed", time.time())
+    _save_plan(tmp_path, plan)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    smoke._open_running_tab(page)
+    card = page.locator('[data-plan-id="pl_delivery"]')
+    card.get_by_role("button", name="List view").click()
+    card.get_by_role("button", name="chapter Failed", exact=False).click()
+    details = card.get_by_test_id("plan-item-details")
+    expect(details).to_contain_text("Missing required file one.md")
+    expect(details).to_contain_text("retry task chapter")
+    preview = details.get_by_role("button", name="Preview one.md")
+    expect(preview).to_have_count(0)
+    item.update(status="done", error="", child_session_id="child1", attempts=2, delivery=delivery)
+    plan.update(version=2, updated=time.time())
+    send_frame(page, sid, "plan.updated", plan=plan)
+    expect(card).to_contain_text("Retry")
+    expect(details).to_contain_text("Delivered files (1)")
+    expect(details).not_to_contain_text("optional.md")
+    row = delivery["files"][0]
+    endpoint = f"**/api/artifacts/{row['artifact_id']}/metadata?*"
+    page.route(endpoint, lambda route: route.fulfill(json={"ok": True, "exists": False}), times=1)
+    preview.click()
+    expect(details.get_by_role("alert")).to_contain_text("File unavailable")
+    with page.expect_request(f"**/api/files/{row['file_id']}/preview*"):
+        preview.click()
+    expect(page.get_by_role("heading", name="Published chapter one")).to_be_visible()
+
+
+def test_packaged_ui_standalone_delivery_preview(app):
+    from ginno_runtime import subagent_exchange as exchange
+    from ginno_runtime.subagent_scheduler.exchange import _publish
+
+    page, port, sid = app
+    child = "standalone1"
+    attempt = exchange.prepare(slug="default", parent_session_id=sid, child_session_id=child,
+                               attempt_id="b" * 32, expected_outputs=[{"path": "review.md"}])
+    (attempt.output_dir / "review.md").write_text("# Standalone review", encoding="utf-8")
+    delivery = _publish(exchange.collect(attempt, success=True))
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    smoke._open_running_tab(page)
+    send_frame(page, sid, "subagent.spawned", session_id=child, parent_session_id=sid,
+               provider="custom", model="test", goal="Review draft")
+    board = page.locator("[data-session-subagents]")
+    expect(board).to_contain_text("Review draft")
+    send_frame(page, sid, "subagent.status", session_id=child, parent_session_id=sid,
+               status="done", delivery=delivery)
+    board.locator('button[aria-expanded="false"]').first.click()
+    board.locator('button[aria-expanded="false"]').first.click()
+    board.get_by_role("button", name="Preview review.md").click()
+    expect(page.get_by_role("heading", name="Standalone review")).to_be_visible()

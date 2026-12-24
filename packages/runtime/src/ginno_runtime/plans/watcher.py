@@ -69,28 +69,37 @@ def _session_slug(session_id: str) -> str:
 async def _watch_loop(session_id: str) -> None:
     try:
         while True:
+            evt = _WAKE.get(session_id)
+            if evt is not None:
+                evt.clear()
             slug = _session_slug(session_id)
             plans = [
                 p
                 for p in store.list_plans(slug, session_id)
                 if p.get("status") in store.PLAN_OPEN
+                or (p.get("status") == store.PLAN_CANCELLED and store.running_items(p))
             ]
             if not plans:
                 return  # 收官：无 open 清单，watcher 退出
             changed = False
             for plan in plans:
-                if plan.get("status") != store.PLAN_ACTIVE:
-                    continue  # pending_confirm：等用户，不调度
-                if await _reconcile(slug, session_id, plan):
-                    changed = True
                 if plan.get("status") == store.PLAN_CANCELLED:
                     await _stop_running_children(slug, session_id, plan)
+                    for it in store.running_items(plan):
+                        status, _, _ = await _child_state(it.get("child_session_id"))
+                        if status in store.ITEM_TERMINAL:
+                            updated = store.mark_settled(
+                                slug, session_id, plan["plan_id"], it["item_id"], store.ITEM_STOPPED,
+                                child_session_id=it.get("child_session_id"),
+                            )
+                            if updated:
+                                _push(slug, session_id, updated)
+                elif plan.get("status") == store.PLAN_ACTIVE and await _reconcile(slug, session_id, plan):
+                    changed = True
             if changed:
                 _schedule_flush(session_id)
-            evt = _WAKE.get(session_id)
             try:
                 if evt is not None:
-                    evt.clear()
                     await asyncio.wait_for(evt.wait(), timeout=_TICK_S)
                 else:
                     await asyncio.sleep(_TICK_S)
@@ -115,9 +124,22 @@ async def _reconcile(slug: str, session_id: str, plan: dict) -> bool:
     for it in list(store.running_items(plan)):
         st, summary, err = await _child_state(it.get("child_session_id"))
         if st in store.ITEM_TERMINAL:
+            delivery = None
+            if st == store.ITEM_DONE and it.get("backend") == store.BACKEND_GINNO:
+                from ..session_meta import _find_meta
+                from ..subagent_scheduler.exchange import requested
+
+                meta, _ = _find_meta(it["child_session_id"]) or ({}, None)
+                sa = meta.get("subagent") or {}
+                delivery = sa.get("delivery")
+                if (requested(it) or sa.get("exchange_id")) and (
+                    not delivery or delivery.get("attempt_id") != sa.get("exchange_id")
+                ):
+                    st, summary, err = store.ITEM_FAILED, "", "Missing verified file delivery"
             updated = store.mark_settled(
                 slug, session_id, plan["plan_id"], it["item_id"], st,
-                result_summary=summary, error=err,
+                result_summary=summary, error=err, delivery=delivery,
+                child_session_id=it.get("child_session_id"),
             )
             if updated:
                 changed = True
@@ -152,8 +174,7 @@ async def _reconcile(slug: str, session_id: str, plan: dict) -> bool:
             store.LAUNCHING_ITEMS.discard(key)
         if ok is None:  # 并发帽满：本 tick 到此为止
             break
-        if ok:
-            changed = True
+        changed = True  # launch failure queued a notification too
     return changed
 
 
@@ -212,12 +233,20 @@ async def _launch_item(slug: str, session_id: str, plan: dict, it: dict) -> bool
             )
             if res.get("ok"):
                 child = res["session_id"]
+                if res.get("plan_bound"):
+                    _push(slug, session_id, store.get_plan(slug, session_id, plan["plan_id"]))
+                    return True
             elif res.get("limit"):
                 return None
             else:
                 _fail_item(slug, session_id, plan, it, str(res.get("error") or "spawn failed"))
                 return False
         else:
+            if any(it.get(k) is not None for k in ("input_files", "expected_outputs")) or any(
+                row["item_id"] in it["depends_on"] and (row.get("delivery") or {}).get("files")
+                for row in plan["items"]
+            ):
+                raise ValueError("external delegation cannot receive exchanged files")
             child = await _launch_delegation(slug, session_id, plan, it, backend)
             if child is None:
                 return None

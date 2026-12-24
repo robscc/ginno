@@ -204,6 +204,7 @@ def collect_subagent_rows(
         sa = m.get("subagent") or {}
         return {
             "session_id": m["id"],
+            **{k: sa[k] for k in ("delivery", "error") if sa.get(k)},
             "title": m.get("title") or "",
             "goal": str(sa.get("goal") or ""),
             "status": str(sa.get("status") or ""),
@@ -236,5 +237,6 @@ def _wait_rows(rows: list[dict]) -> list[dict]:
                 item["result_summary"] = str(
                     (found[0].get("subagent") or {}).get("result_summary") or ""
                 )
+        item.update({k: r[k] for k in ("delivery", "error") if r.get(k)})
         out.append(item)
     return out

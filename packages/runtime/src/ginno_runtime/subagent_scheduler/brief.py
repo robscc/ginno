@@ -24,13 +24,11 @@ _REPORT_FORMAT = """最终报告格式：
 若目标无法完成：明确说明卡在哪一步、已尝试什么、还需要什么输入。"""
 
 _OUTPUT_DISCIPLINE_EN = """Output discipline:
-- The workspace and context folders are inherited from the main conversation — use them directly, don't ask again
 - Output must be immediately usable: code lands as-is, conclusions are directly quotable; no "to be filled in" placeholders
 - Missing one key piece of information: finish everything else first, then ask your (at most 2) specific questions at the end — don't stop mid-way to ask
 - Get straight to the point in reports; no "I will…" style openers"""
 
 _OUTPUT_DISCIPLINE = """输出纪律：
-- workspace 与上下文目录已继承自主对话，直接使用，不要重新询问
 - 产出必须立即可用：代码可直接落地、结论可直接引用，不留「待补充」占位
 - 缺一个关键信息时：先完成其余部分，最后集中提出（最多 2 个）具体问题，不要中途停下来问
 - 报告直入主题，不写「我将…」式的开场白"""
@@ -120,6 +118,7 @@ def build_subagent_brief(
     depth: int,
     fork: bool = False,
     persona_body: str = "",
+    exchange_info: str = "",
 ) -> str:
     can_spawn = depth < _NS.SUBAGENT_MAX_DEPTH
     parts = []
@@ -131,8 +130,8 @@ def build_subagent_brief(
     # 段名与 spawn_subagent 的参数面对齐（goal/constraints/acceptance + other）。
     other = [
         _NS.t(
-            "Working directory and context folders: inherited from the parent session — use them directly.",
-            "工作目录与上下文目录：继承父 session，直接使用。",
+            "Your workspace is private. Use only the context folders granted to this session.",
+            "本会话有独立的私有工作区。仅使用本会话实际获准的挂载目录。",
         ),
         _NS.t(
             f"You are a depth-{depth + 1} subagent; you "
@@ -141,6 +140,8 @@ def build_subagent_brief(
             f"{'还可以' if can_spawn else '不可以'}再委派子任务。",
         ),
     ]
+    if exchange_info:
+        other[1:] = [exchange_info]
     if fork:
         # The ASCII "(fork)" token is a CONTRACT: blocks.tsx detects fork
         # briefs by matching it (or the legacy Chinese phrase for old
