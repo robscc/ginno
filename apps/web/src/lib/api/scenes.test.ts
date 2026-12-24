@@ -19,7 +19,7 @@ const ITEM = {
   license: "MIT", preview: "docs/pulse.png", bytes: 9216, minHostApi: 1, origin: "index", installed: false, installedVersion: null,
   managed: null, state: "installable",
 };
-const VIEW = { source: "https://github.com/robscc/ginno-animation-gallery", label: "Ginno Animation Gallery", commit: "a".repeat(40), fetchedAt: 1765760000.5, stale: false, error: null, items: [ITEM], skipped: [] };
+const VIEW = { source: "https://github.com/robscc/ginno-animation-gallery", label: "Ginno Animation Gallery", commit: "a".repeat(40), fetchedAt: 1765760000.5, stale: false, refreshing: false, error: null, items: [ITEM], skipped: [] };
 const JOB = {
   id: "0123456789abcdef", scene: "pulse", kind: "install", state: "running", stages: { fetch: "running", validate: "waiting", activate: "waiting" },
   error: null, version: null, startedAt: 1765760000.25,
@@ -83,6 +83,12 @@ describe("api/scenes", () => {
       expect(Object.isFrozen(view.items[0])).toBe(true);
     });
 
+    it("refreshing is true only when the runtime says so (older runtimes omit it)", () => {
+      expect(parseGalleryView({ ...VIEW, refreshing: true }).refreshing).toBe(true);
+      expect(parseGalleryView(VIEW).refreshing).toBe(false);
+      expect(parseGalleryView({ ...VIEW, refreshing: "yes" }).refreshing).toBe(false);
+    });
+
     it("drops malformed items and keeps the rest", () => {
       const view = parseGalleryView({ ...VIEW, items: [
         ITEM,
@@ -102,7 +108,7 @@ describe("api/scenes", () => {
     });
 
     it("reads an unreadable body as an empty gallery and keeps a nested or plain problem", () => {
-      expect(parseGalleryView(null)).toEqual({ source: "", label: "", commit: null, fetchedAt: null, stale: false, error: null, items: [], skipped: [] });
+      expect(parseGalleryView(null)).toEqual({ source: "", label: "", commit: null, fetchedAt: null, stale: false, refreshing: false, error: null, items: [], skipped: [] });
       expect(parseGalleryView({ ...VIEW, fetchedAt: "soon", error: { code: "SOURCE_UNREADABLE", message: "GIT_TIMEOUT" }, items: "nope", skipped: [{ reason: "x" }] }))
         .toMatchObject({ fetchedAt: null, error: { code: "SOURCE_UNREADABLE", message: "GIT_TIMEOUT" }, items: [], skipped: [] });
       expect(parseGalleryView({ ...VIEW, commit: null })).toMatchObject({ commit: null, fetchedAt: null });

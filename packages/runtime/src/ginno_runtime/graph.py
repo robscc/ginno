@@ -89,7 +89,7 @@ from .tools.builtin import build_builtin_tools
 from .tools.image_tools import IMAGE_TOOL_NAME, build_image_tools
 from .tools.tasks import build_task_tools
 from .tools.document_tools import ALL_DOCUMENT_TOOLS
-from .tools.render_tools import attach_ref, render_widget
+from .tools.render_tools import attach_ref, infer_missing_widget_kind, render_widget
 from .tools.skill_tools import build_skill_tools
 from .tools.todo_tools import ALL_TODO_TOOLS
 from .tools.workflow_tools import (
@@ -1250,17 +1250,31 @@ def _tool_error_reply(exc: Exception) -> str:
         raise exc
     if isinstance(exc, MCPToolTimeoutError):
         return f"[error] {exc}"
-    msg = str(exc)
-    # ToolInvocationError 的 message 已含 "Error invoking tool 'x' with kwargs
-    # … with error:\n <真因>"——取真因尾段。
-    if "\n" in msg and "with error:" in msg:
-        msg = msg.split("with error:", 1)[1].strip()
-    first = msg.splitlines()[0].strip() if msg else type(exc).__name__
-    return t(
-        f"[error] tool call failed: {first} — check the arguments and retry "
-        "with the required fields filled in.",
-        f"[error] 工具调用失败:{first}——请检查参数,补齐必填字段后重试。",
-    )
+    from anyio import ClosedResourceError
+    from langgraph.prebuilt.tool_node import ToolInvocationError
+
+    if isinstance(exc, ToolInvocationError):
+        # Never echo the invocation wrapper: it includes raw argument values.
+        errors = exc.filtered_errors or []
+        missing = [".".join(map(str, e["loc"])) for e in errors if e["type"] == "missing"]
+        if missing:
+            fields = ", ".join(missing)
+            return t(
+                f"[error] {exc.tool_name}: missing required fields {fields}. Supply them and retry.",
+                f"[error] {exc.tool_name} 缺少必填参数 {fields}，请补齐后重试。",
+            )
+        first = errors[0] if errors else {}
+        field = ".".join(map(str, first.get("loc", ())))
+        reason = first.get("msg", "Invalid arguments")
+        return f"[error] {exc.tool_name} {field}: {reason}"
+    if isinstance(exc, ClosedResourceError):
+        return t(
+            "[error] Connection closed (ClosedResourceError). Verify the outcome before retrying writes.",
+            "[error] 连接已关闭（ClosedResourceError）。写操作请先核实是否已生效，避免重复执行。",
+        )
+    msg = str(exc).strip()
+    first = msg.splitlines()[0] if msg else type(exc).__name__
+    return t(f"[error] tool call failed: {first}", f"[error] 工具调用失败:{first}")
 
 
 def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatcher=None):
@@ -1286,6 +1300,11 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatch
     async def wrap_tool_call(request, execute):
         wrapper = wrap_shell if request.tool_call.get("name") == "bash" else wrap_mcp
         call = request.tool_call
+        if call["name"] == "render_widget" and "kind" not in call["args"]:
+            kind = infer_missing_widget_kind(call["args"].get("data"))
+            if kind:
+                call = {**call, "args": {**call["args"], "kind": kind}}
+                request = request.override(tool_call=call)
         state = request.runtime.state
         if not prepare.covered(call["name"], call["args"]) and not (
             call["name"].startswith("browser_") and (state.get("approval_scopes") or {}).get(call["id"])

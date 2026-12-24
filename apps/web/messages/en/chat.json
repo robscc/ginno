@@ -297,7 +297,8 @@
           "sourceMismatch": "Another source manages this scene; it cannot be updated here",
           "conflict": "It has the name of a built-in scene and cannot be installed.",
           "unknown": "Something went wrong; nothing was installed ({code})"
-        }
+        },
+        "updating": "Updating the gallery in the background…"
       },
       "title": "Today’s sessions",
       "total": "{count, plural, one {# session} other {# sessions}}",

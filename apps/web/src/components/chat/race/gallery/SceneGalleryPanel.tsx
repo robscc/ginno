@@ -14,6 +14,8 @@ import { cancelInstall, installScene, useSceneInstallations } from "./installati
 import styles from "./gallery.module.css";
 
 const PROTOCOL_SUPPORTED = 1;
+/** How often the dialog re-reads while the runtime clones the source in the background. */
+const REFRESH_POLL_MS = 1200;
 
 export function SceneGalleryPanel({ container, onClose, onUse, onChanged, initialSelection }: {
   /** Where to mount: the race <dialog> (a modal dialog makes everything outside it inert) or <body>. */
@@ -50,6 +52,33 @@ export function SceneGalleryPanel({ container, onClose, onUse, onChanged, initia
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  // Stale-while-revalidate: the runtime answers at once from the clone on disk and
+  // keeps cloning in the background (``refreshing: true``). Poll until it settles so
+  // the list updates in place instead of the dialog sitting on a spinner for the
+  // whole minute-long git clone.
+  const refreshing = view?.refreshing === true;
+  useEffect(() => {
+    if (!refreshing) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const next = await listSceneGallery();
+        if (stopped) return;
+        setView(next);
+        setLoadProblem(null);
+        if (next.refreshing) timer = window.setTimeout(() => void tick(), REFRESH_POLL_MS);
+      } catch {
+        // Keep showing what we have; the next open picks the clone up again.
+      }
+    };
+    timer = window.setTimeout(() => void tick(), REFRESH_POLL_MS);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [refreshing]);
 
   // Focus the close button on open; hand focus back to the trigger on close.
   useEffect(() => {
@@ -122,12 +151,13 @@ export function SceneGalleryPanel({ container, onClose, onUse, onChanged, initia
           <h3 id={titleId}>{t("title")}</h3>
           {view?.label && <p>{t("sourceLine", { label: view.label })}</p>}
         </div>
-        <button type="button" className={styles.button} onClick={() => void load(true)} disabled={loading}>
-          <RefreshCw size={13} aria-hidden="true" />{t(loading ? "refreshing" : "refresh")}
+        <button type="button" className={styles.button} onClick={() => void load(true)} disabled={loading || refreshing}>
+          <RefreshCw size={13} aria-hidden="true" />{t(loading || refreshing ? "refreshing" : "refresh")}
         </button>
         <button ref={closeRef} type="button" className={styles.iconButton} aria-label={t("close")} onClick={onClose}><X size={18} /></button>
       </header>
       {view?.stale && <p className={styles.notice} role="status">{t("stale")}</p>}
+      {view?.refreshing && <p className={styles.notice} role="status">{t("updating")}</p>}
       {view?.skipped.length ? <p className={styles.notice} role="status">{t("skipped", { count: view.skipped.length })}</p> : null}
       {loadProblem && !items.length && <p className={styles.notice} role="alert">{t("loadFailed", { reason: reasons(galleryErrorKey(loadProblem), loadProblem.code) })}</p>}
       {view?.error && !items.length && !loadProblem && <p className={styles.notice} role="alert">{reasons(galleryErrorKey(view.error), view.error.code)}</p>}

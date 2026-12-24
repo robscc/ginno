@@ -196,6 +196,29 @@ def _guess_widget_kind(data: Any) -> str | None:
     return None
 
 
+def infer_missing_widget_kind(data: Any) -> str | None:
+    """Only repair unambiguous calls. Historical replay is more permissive."""
+    kind = _guess_widget_kind(data)
+    if kind == "stat_list":
+        if any(k in data for k in ("type", "x", "y", "data")):
+            return None
+        if isinstance(data.get("title"), str) and all(
+            isinstance(item, dict) and isinstance(item.get("label"), str)
+            for item in data["items"]
+        ):
+            return kind
+    if kind == "chart" and "items" not in data:
+        x, y = data["x"], data["y"]
+        if not isinstance(x, str) or not isinstance(y, str):
+            return None
+        if 0 < len(data["data"]) <= 30 and all(
+            isinstance(row, dict) and x in row and type(row.get(y)) in (int, float)
+            for row in data["data"]
+        ):
+            return kind
+    return None
+
+
 def widget_event(args: dict, tc_id: str | None = None) -> dict:
     """Build the `widget.emit` / history-replay payload.
 

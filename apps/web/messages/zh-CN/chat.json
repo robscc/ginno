@@ -297,7 +297,8 @@
           "sourceMismatch": "这个场景由另一个来源管理，这里不能更新",
           "conflict": "它和内置场景同名，不能安装。",
           "unknown": "出了点问题，没有安装（{code}）"
-        }
+        },
+        "updating": "正在后台更新场景库…"
       },
       "title": "今日会话",
       "total": "{count} 个会话",

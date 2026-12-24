@@ -123,6 +123,51 @@ def test_mid_turn_summary_stays_out_of_the_live_reply(create_session, ws_conv, c
     assert "INTERNAL-SUMMARY-SENTINEL" not in json.dumps(_all_history(client, sid))
 
 
+def test_mid_turn_compaction_drops_context_ring_in_same_turn(
+    create_session, ws_conv, client, isolated_home
+):
+    """turn 中压缩后，同 turn 的 usage 帧必须立即报压缩后的新水位。
+
+    回归（2026-12-23，会话 7978b…）：``ctx._turn_ctx_tokens`` 用
+    ``max(旧, 新)`` 做 turn 级平滑，压缩后上下文从 425k 掉到 26k 仍沿用
+    压缩前的 425k 锁存（圆环卡 71% 直到 turn 结束）。修复：compact_check
+    节点写出压缩更新时清掉锁存，下一条 usage 帧取压后真值。
+    """
+    _settings_context(
+        isolated_home,
+        compaction_enabled=False,
+        compact_threshold_tokens=10_000,
+        compact_mid_headroom_tokens=0,
+        compact_mid_trigger_margin_tokens=0,
+        compact_mid_tail_messages=4,
+        world_state=False,
+    )
+    high = {"input_tokens": 40_000, "output_tokens": 10, "total_tokens": 40_010}
+    low = {"input_tokens": 2_000, "output_tokens": 20, "total_tokens": 2_020}
+    sid = create_session(
+        [
+            *(script(text=f"Prior reply {i}.") for i in range(6)),
+            script(tool_calls=[script_tool_call("read_file", {"path": "note.txt"})], usage=high),
+            script(text="INTERNAL-SUMMARY-SENTINEL"),
+            script(text="Final answer after compression.", usage=low),
+        ],
+        agent_id="dev",
+    )
+    (paths.session_files_dir("default", sid) / "note.txt").write_text("Example file", encoding="utf-8")
+    with ws_conv(sid) as conv:
+        for index in range(6):
+            conv.invoke(f"Prior question {index}")
+            conv.recv_until("message.end", "error")
+        conv.invoke("Read the note")
+        events = conv.recv_until("message.end", "error")
+
+    assert [frame["stage"] for frame in events_of(events, "context.compacting")] == ["summarizing", "done"]
+    contexts = [e["context"]["tokens"] for e in events_of(events, "usage") if e.get("context")]
+    assert contexts == [40_000, 2_000], contexts
+    # done 帧之后 baseline 已落盘：GET /usage 读到压后水位，而非压缩前 40k
+    assert client.get(f"/api/sessions/{sid}/usage").json()["context"]["tokens"] < 40_000
+
+
 # --------------------------------------------------------------------------- #
 # E2 — tool output truncation in history
 # --------------------------------------------------------------------------- #
