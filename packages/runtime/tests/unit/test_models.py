@@ -107,3 +107,17 @@ def test_openai_protocols_ua_is_ginno(isolated_home, monkeypatch, protocol):
     assert m.default_headers["User-Agent"].startswith("ginno/")
     # x-session-id must survive in the same dict as the UA override.
     assert m.default_headers["x-session-id"] == "sess-1"
+
+
+@pytest.mark.parametrize("protocol", ["anthropic", "openai", "openai-compatible", "openai-responses"])
+@pytest.mark.parametrize("session_id", ["sess-1", None, ""])
+def test_gateway_session_headers(isolated_home, monkeypatch, protocol, session_id):
+    monkeypatch.delenv("GINNO_FAKE_LLM", raising=False)
+    cfg = _anthropic_cfg(protocol=protocol)
+    monkeypatch.setattr(models.prov_mod, "load_providers", lambda: {"p": cfg})
+    headers = models.build_model("p", session_id=session_id).default_headers
+    if session_id:
+        assert headers["X-Hybrid-Session-Id"] == headers["x-session-id"] == session_id
+    else:
+        assert "x-session-id" not in headers
+        assert "X-Hybrid-Session-Id" not in headers
