@@ -412,7 +412,10 @@ def collect(attempt: Attempt, *, success: bool) -> Delivery | None:
     a = attempt
     roots = (a.parent, a.child, a.input_dir, a.output_dir)
     with _root(a.output_dir.parent) as task:
-        os.mkdir("consumed", 0o700, dir_fd=task)
+        try:
+            os.mkdir("consumed", 0o700, dir_fd=task)
+        except FileExistsError:
+            raise ExchangeError("Exchange attempt already collected") from None
     if success is not True:
         return None
     with _root(a.output_dir) as out:

@@ -128,6 +128,11 @@ def build_subagent_brief(
         parts.append(persona_body.strip())
     # 结构化简报：每段一个标签，前端用 DOMParser 取（不再靠正则切文本），
     # 段名与 spawn_subagent 的参数面对齐（goal/constraints/acceptance + other）。
+    # File-exchange children only keep built-in file tools, so they can never
+    # delegate even when depth would allow it. Append the exchange contract
+    # explicitly instead of slicing the list (a future `other` item must not be
+    # silently replaced).
+    can_delegate = can_spawn and not exchange_info
     other = [
         _NS.t(
             "Your workspace is private. Use only the context folders granted to this session.",
@@ -135,13 +140,13 @@ def build_subagent_brief(
         ),
         _NS.t(
             f"You are a depth-{depth + 1} subagent; you "
-            f"{'may' if can_spawn else 'may NOT'} delegate further subtasks.",
+            f"{'may' if can_delegate else 'may NOT'} delegate further subtasks.",
             f"你是第 {depth + 1} 层 subagent，"
-            f"{'还可以' if can_spawn else '不可以'}再委派子任务。",
+            f"{'还可以' if can_delegate else '不可以'}再委派子任务。",
         ),
     ]
     if exchange_info:
-        other[1:] = [exchange_info]
+        other.append(exchange_info)
     if fork:
         # The ASCII "(fork)" token is a CONTRACT: blocks.tsx detects fork
         # briefs by matching it (or the legacy Chinese phrase for old

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -21,8 +22,13 @@ _ACTIVE: dict[str, ex.Attempt] = {}
 _RECEIPT = TypeAdapter(ex.Delivery)
 
 
+# Session ids are not pinned to hex: exec-dispatched sessions and future id
+# schemes may use "-"/"_". Only path-safe single-segment names are accepted.
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
 def _receipt_path(child: str) -> Path:
-    if not child or not child.isalnum():
+    if not isinstance(child, str) or not _SESSION_ID.fullmatch(child):
         raise ex.ExchangeError("Invalid delivery session")
     return paths.home() / "subagent-deliveries" / f"{child}.json"
 
