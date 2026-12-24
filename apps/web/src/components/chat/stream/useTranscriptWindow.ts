@@ -67,7 +67,10 @@ export function useTranscriptWindow({
   trRef.current = tr;
   // Absorbed reports use their host row, and obsolete failure banners are hidden.
   const indices = useMemo(() => folded.rows.flatMap((row, i) =>
-    folded.absorbed.has(i) || (row.error && !failedTurnBannerVisible(messages, i)) ? [] : [i],
+    // Spawn-only rows have no transcript UI since the board took over. Keep
+    // them in the source for report boundaries, out of flex and page budgets.
+    folded.absorbed.has(i) || (row.error && !failedTurnBannerVisible(messages, i)) ||
+    (row.role === "system" && row.blocks.every((b) => b.kind === "subagent_spawn")) ? [] : [i],
   ), [folded, messages]);
   const [reading, setReading] = useState<ReadingWindow | null>(null);
   const view = reading?.sessionId === sessionId ? reading : null;

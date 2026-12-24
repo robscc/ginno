@@ -130,6 +130,28 @@ def test_persisted_reports_fold_after_reload(app):
     assert_markdown_body_without_inner_scroll(card)
 
 
+def test_standalone_reports_keep_compact_spacing_between_spawns(app):
+    page, port, sid = app
+    rows.capture_socket(page)
+    rows.open_session(page, port, sid)
+    rows.wait_for_session_socket(page, sid)
+    for index in range(7):
+        child = f"compact-{index}"
+        rows.send_frame(page, sid, "subagent.spawned", session_id=child, parent_session_id=sid,
+                        title=child, goal=child)
+        rows.send_frame(page, sid, "subagent.status", session_id=child, parent_session_id=sid,
+                        status="done", result_summary=f"Chapter {index}")
+    buttons = page.locator("[data-chat-scroll] [data-process-fold] > button")
+    expect(buttons).to_have_count(7)
+    gaps = buttons.evaluate_all("""buttons => buttons.slice(1).map((button, i) =>
+        button.getBoundingClientRect().top - buttons[i].getBoundingClientRect().bottom)""")
+    assert gaps == [4] * 6, gaps
+    buttons.nth(2).click()
+    expect(buttons.nth(2)).to_have_attribute("aria-expanded", "true")
+    expect(buttons.nth(3)).to_have_attribute("aria-expanded", "false")
+    expect(page.get_by_text("Chapter 2", exact=True).first).to_be_visible()
+
+
 def test_live_reports_fold_and_failures_stay_visible(app):
     page, port, sid = app
     rows.capture_socket(page)
