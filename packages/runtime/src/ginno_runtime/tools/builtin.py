@@ -718,9 +718,15 @@ def _build_file_tools(
             # for a second one (huge files paid two full passes per edit).
             idx = text.find(old)
             if idx < 0:
-                return "[error] not found", REJECTED
+                return (
+                    "[error] not found: `old` does not match the current file. "
+                    "Use read_file to check the exact text and whitespace before retrying.", REJECTED
+                )
             if text.find(old, idx + len(old)) != -1:
-                return "[error] multiple matches", REJECTED
+                return (
+                    "[error] multiple matches: include surrounding lines in both `old` and `new` "
+                    "to identify a unique occurrence.", REJECTED
+                )
             try:
                 check = prepare.local('edit_file', base_dir, path, target=p, guard=dispatch_guard)
                 _baseline_snapshot(p, session_id)
