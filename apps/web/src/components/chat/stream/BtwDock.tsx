@@ -3,6 +3,7 @@
 // BtwDock — 运行中侧问卡片（docs/design/side-question-design.md §6）。挂在输入框
 // 上方、transcript 之外：卡片只活在 btwStore 的内存里，不是消息、不进 history。
 
+import { useLayoutEffect, useRef } from "react";
 import { Square, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Markdown } from "@/components/chat/Markdown";
@@ -17,9 +18,16 @@ export function BtwDock({
   onCancel: (sid: string, btwId: string) => void;
 }) {
   const cards = useBtwCards(sessionId);
+  const viewport = useRef<HTMLDivElement>(null);
+  const latest = cards[0]?.btwId;
+  useLayoutEffect(() => {
+    // Only reset for a new question, never for streaming chunks.
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [sessionId, latest]);
   if (cards.length === 0) return null;
   return (
-    <div data-testid="btw-dock" className="mb-2 flex flex-col gap-2">
+    <div ref={viewport} data-testid="btw-dock" tabIndex={0}
+      className="mb-2 flex max-h-[min(36vh,420px)] min-w-0 flex-col gap-2 overflow-y-auto overscroll-contain">
       {cards.map((card) => (
         <BtwCardView
           key={card.btwId}
@@ -49,9 +57,9 @@ function BtwCardView({
       data-btw-id={card.btwId}
       data-btw-status={card.status}
       aria-label={t("cardTitle")}
-      className="rounded-xl border border-violet/30 bg-card/80 px-3 py-2 text-sm"
+      className="min-w-0 shrink-0 rounded-xl border border-violet/30 bg-card/80 px-3 py-2 text-sm"
     >
-      <header className="mb-1 flex items-center gap-1.5">
+      <header className="sticky top-0 z-10 mb-1 flex items-center gap-1.5 bg-card py-1">
         <span className="shrink-0 text-xs font-medium text-violet">{t("cardTitle")}</span>
         <span className="min-w-0 flex-1 truncate text-[11px] text-faint">{t("cardHint")}</span>
         {running ? (

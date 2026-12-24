@@ -793,7 +793,9 @@ fn running_card(p: &Panel, k: &Kit) -> El {
 
 fn sessions_card(p: &Panel, k: &Kit) -> El {
     let lang = p.lang;
-    let mut body = body("card-sessions", k);
+    let mut body = body("card-sessions", k).scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    });
     if p.data.sessions.is_empty() {
         return body.child(empty_state(Tr("No sessions yet", "还没有会话").t(lang), k));
     }

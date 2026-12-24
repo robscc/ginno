@@ -18,7 +18,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 import test_packaged_ui_tasks_overview as harness
-from test_packaged_ui_transcript_event_rows import capture_socket, open_session, wait_for_session_socket
+from test_packaged_ui_transcript_event_rows import app as app, capture_socket, open_session, send_frame, wait_for_session_socket
 
 pytestmark = pytest.mark.e2e
 
@@ -184,3 +184,30 @@ def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
                 browser.close()
     finally:
         harness._stop(proc, log)
+
+
+@pytest.mark.parametrize("width,height", [(1440, 850), (560, 540)])
+def test_long_side_answers_scroll_without_hiding_composer(app, width, height):
+    page, port, sid = app
+    page.set_viewport_size({"width": width, "height": height})
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    box = page.locator("[data-chat-composer] textarea").first
+    box.fill("Draft")
+    dock = page.get_by_test_id("btw-dock")
+    for i in range(2):
+        key = f"side-{i}"
+        send_frame(page, sid, "btw.start", btw_id=key, question=f"Question {i}")
+        send_frame(page, sid, "btw.delta", btw_id=key, content="Long reply paragraph.\n\n" * 60)
+        expect(dock.get_by_test_id("btw-answer")).to_have_count(i + 1)
+        expect(dock.get_by_test_id("btw-question").first).to_be_in_viewport()
+        expect(box).to_be_in_viewport(ratio=1)
+        expect(box).to_be_focused()
+        assert dock.evaluate("el => el.scrollHeight > el.clientHeight && el.clientHeight <= innerHeight * 0.4")
+        dock.evaluate("el => el.scrollTop = el.scrollHeight")
+        assert dock.evaluate("el => el.scrollTop > 0")
+        send_frame(page, sid, "btw.end", btw_id=key, status="completed")
+        expect(box).to_be_in_viewport(ratio=1)
+    page.keyboard.insert_text("!")
+    expect(box).to_have_value("Draft!")
