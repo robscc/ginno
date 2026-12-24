@@ -592,7 +592,7 @@ def test_materialize_version_compare(ginno_home, monkeypatch, tmp_path):
     mip = tmp_path / "mip"
     src = mip / "extension_src"
     (src / "content-scripts").mkdir(parents=True)
-    (src / "manifest.json").write_text('{"version": "9.9.9"}')
+    (src / "manifest.json").write_text('{"version": "9.9.9", "key": "dGVzdA=="}')
     (src / "background.js").write_text("// bg")
     (src / "content-scripts" / "visual-indicator.js").write_text("// vi")
     monkeypatch.setattr(nh, "_materialize_candidates", lambda: [src])
@@ -626,7 +626,7 @@ def test_materialize_generates_locales(ginno_home, monkeypatch, tmp_path):
     src = mip / "extension_src"
     (src / "content-scripts").mkdir(parents=True)
     (src / "manifest.json").write_text(
-        json.dumps({"version": "9.9.9",
+        json.dumps({"version": "9.9.9", "key": "dGVzdA==",
                     "action": {"default_title": "Ginno"}}))
     (src / "background.js").write_text("// bg")
     (src / "content-scripts" / "visual-indicator.js").write_text("// vi")

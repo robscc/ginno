@@ -24,6 +24,7 @@ try:  # orjson-backed when the runtime env is active; bare `python3` keeps stdli
     from ginno_runtime import jsonx as json
 except ImportError:
     import json
+import runpy
 import shutil
 import sys
 from pathlib import Path
@@ -35,7 +36,7 @@ RUNTIME_SCRIPTS = HERE.parent / "runtime" / "src" / "ginno_runtime" / "browser" 
 EXT_LOCALES = HERE.parent / "runtime" / "src" / "ginno_runtime" / "browser" / "ext_locales.py"
 WEB_MESSAGES = ROOT / "apps" / "web" / "messages"
 
-EXTENSION_ID = "jlmheiiglpdikeihgjefjhmoakfllhkm"
+extension_id = runpy.run_path(str(RUNTIME_SCRIPTS.with_name("extension_identity.py")))["extension_id"]
 
 
 def load_scripts_module():
@@ -73,7 +74,6 @@ def build(out: Path) -> Path:
     (cs / "page-bridge.js").write_text(ns["PAGE_BRIDGE_JS"])
     for name in ("background.js", "popup.html", "popup.js", "manifest.json"):
         shutil.copy2(SRC / name, out / name)
-    vi = (cs / "visual-indicator.js").exists()
     shutil.copy2(SRC / "content-scripts" / "visual-indicator.js",
                  cs / "visual-indicator.js")
     # i18n: _locales 生成 + 输出 manifest 的 __MSG_* 改写（失败即构建失败——
@@ -86,7 +86,7 @@ def build(out: Path) -> Path:
         (out / "ginno_browser_host.py").write_text(host_src.read_text())
     version = json.loads((SRC / "manifest.json").read_text())["version"]
     (out / "VERSION.json").write_text(json.dumps(
-        {"version": version, "extensionId": EXTENSION_ID,
+        {"version": version, "extensionId": extension_id(out / "manifest.json"),
          "builtFrom": "packages/extension"}, ensure_ascii=False, indent=2))
     print(f"built extension v{version} → {out}")
     return out

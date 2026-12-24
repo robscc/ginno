@@ -4,7 +4,7 @@ The sidecar (a) writes its relay port to ~/.ginno/browser-relay-port for the
 host script to read, (b) installs the host manifest into Chrome's
 NativeMessagingHosts dir pointing at the bundled host script, with
 ``allowed_origins`` locked to our FIXED extension ID (the manifest ``key``
-guarantees the ID — jlmheiiglpdikeihgjefjhmoakfllhkm).
+determines the ID).
 
 Idempotent: safe to call at every startup; a user without the extension is
 unaffected (Chrome simply never spawns the host).
@@ -20,10 +20,10 @@ from pathlib import Path
 
 from .. import paths
 from .config import extension_dir
+from .extension_identity import extension_id
 
 log = logging.getLogger("ginno.browser.nativehost")
 
-EXTENSION_ID = "jlmheiiglpdikeihgjefjhmoakfllhkm"
 HOST_NAME = "app.ginno.connector"
 
 _MAC_HOST_DIRS = [
@@ -77,6 +77,18 @@ def install_host(force: bool = False) -> bool:
     script = host_script_target()
     if not script.exists():
         return False
+    # Only the packaged source can authorize an origin. Never trust a key
+    # supplied solely by the writable unpacked extension or VERSION.json.
+    try:
+        source = next(d / "manifest.json" for d in _source_candidates()
+                      if (d / "manifest.json").is_file())
+        expected = extension_id(source)
+        if extension_id(script.parent / "manifest.json") != expected:
+            log.warning("unpacked extension key differs from bundled key")
+            return False
+    except (StopIteration, OSError, ValueError):
+        log.warning("cannot verify browser extension identity")
+        return False
     frozen = bool(getattr(sys, "frozen", False))
     try:
         if frozen:
@@ -104,7 +116,7 @@ def install_host(force: bool = False) -> bool:
         "description": "Ginno Browser Connector port discovery",
         "path": str(target),
         "type": "stdio",
-        "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
+        "allowed_origins": [f"chrome-extension://{expected}/"],
     }
     wrote = False
     for d in dirs:
@@ -125,21 +137,18 @@ def install_host(force: bool = False) -> bool:
 def _materialize_candidates() -> list[Path]:
     """Materialization roots (dev 带 src/ 子层,frozen 平铺)."""
     meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        return [Path(meipass) / "extension_src"]
     return [
         # dev checkout (…/packages/runtime/src/ginno_runtime/browser → packages/extension)
         Path(__file__).resolve().parents[4] / "extension",
-        # frozen bundle (spec datas: extension_src/ + extension_src_native_host/)
-        *([Path(meipass) / "extension_src"] if meipass else []),
     ]
 
 
 def _source_candidates() -> list[Path]:
-    """Extension source roots, dev checkout first, frozen bundle second."""
-    meipass = getattr(sys, "_MEIPASS", "")
-    return [
-        Path(__file__).resolve().parents[4] / "extension" / "src",
-        *([Path(meipass) / "extension_src"] if meipass else []),
-    ]
+    """Frozen builds must only trust their packaged extension."""
+    return [root if (root / "manifest.json").is_file() else root / "src"
+            for root in _materialize_candidates()]
 
 
 def _ext_messages_candidates() -> list[Path]:
@@ -253,10 +262,10 @@ def materialize_extension() -> Path | None:
             from ginno_runtime import jsonx as json
             version = json.loads((src_dir / "manifest.json").read_text())["version"]
             (out / "VERSION.json").write_text(json.dumps(
-                {"version": version, "extensionId": EXTENSION_ID}, indent=2))
+                {"version": version, "extensionId": extension_id(src_dir / "manifest.json")}, indent=2))
             log.info("extension materialized → %s (v%s)", out, version)
             return out
-        except OSError:
+        except (OSError, ValueError):
             log.exception("extension materialization failed")
             return None
     return None
