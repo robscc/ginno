@@ -209,6 +209,26 @@ async def test_brief_forbids_delegation_at_max_depth(isolated_home):
     assert "may NOT delegate" in brief
 
 
+async def test_exchange_brief_forbids_delegation_and_appends_contract(isolated_home):
+    # File-exchange children only keep built-in file tools, so depth 0 must not
+    # advertise delegation; the exchange contract is appended, not substituted.
+    brief = sched.build_subagent_brief(
+        "g", "", "", 0, exchange_info="Use these absolute paths with file tools."
+    )
+    assert "may NOT delegate" in brief
+    assert "Use these absolute paths with file tools." in brief
+
+
+def test_delivery_receipt_path_accepts_non_hex_session_ids(isolated_home):
+    from ginno_runtime.subagent_exchange import ExchangeError
+    from ginno_runtime.subagent_scheduler.exchange import _receipt_path
+
+    assert _receipt_path("sess-42_a").name == "sess-42_a.json"
+    for bad in ("", "../escape", "a/b", "a.b", "a" * 129, None):
+        with pytest.raises(ExchangeError):
+            _receipt_path(bad)  # type: ignore[arg-type]
+
+
 async def test_brief_sections_are_xml_escaped(isolated_home):
     """段内容可能含 < > &（模型自由文本），必须转义——否则 DOMParser 解析失败，
     前端整条简报退回原文显示。"""

@@ -21,10 +21,12 @@ from pathlib import Path
 from typing import Literal
 from xml.sax.saxutils import escape as _xml_escape
 
+from anyio import ClosedResourceError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.prebuilt.tool_node import ToolInvocationError
 from langgraph.types import Command, interrupt
 
 from . import agents as agents_reg
@@ -1250,23 +1252,30 @@ def _tool_error_reply(exc: Exception) -> str:
         raise exc
     if isinstance(exc, MCPToolTimeoutError):
         return f"[error] {exc}"
-    from anyio import ClosedResourceError
-    from langgraph.prebuilt.tool_node import ToolInvocationError
-
     if isinstance(exc, ToolInvocationError):
         # Never echo the invocation wrapper: it includes raw argument values.
-        errors = exc.filtered_errors or []
-        missing = [".".join(map(str, e["loc"])) for e in errors if e["type"] == "missing"]
+        # Both attributes come from langgraph internals: read them defensively.
+        tool_name = getattr(exc, "tool_name", None) or "tool"
+        errors = getattr(exc, "filtered_errors", None) or []
+
+        def path_of(err: dict) -> str:
+            return ".".join(map(str, err.get("loc", ())))
+
+        missing = [path_of(e) for e in errors if e.get("type") == "missing"]
         if missing:
             fields = ", ".join(missing)
             return t(
-                f"[error] {exc.tool_name}: missing required fields {fields}. Supply them and retry.",
-                f"[error] {exc.tool_name} 缺少必填参数 {fields}，请补齐后重试。",
+                f"[error] {tool_name}: missing required fields {fields}. Supply them and retry.",
+                f"[error] {tool_name} 缺少必填参数 {fields}，请补齐后重试。",
             )
-        first = errors[0] if errors else {}
-        field = ".".join(map(str, first.get("loc", ())))
-        reason = first.get("msg", "Invalid arguments")
-        return f"[error] {exc.tool_name} {field}: {reason}"
+        # Report several invalid fields at once so the model can repair them in
+        # one retry instead of one round-trip per field.
+        details = []
+        for err in errors[:3]:
+            field = path_of(err)
+            reason = err.get("msg") or "Invalid arguments"
+            details.append(f"{field}: {reason}" if field else reason)
+        return f"[error] {tool_name}: {'; '.join(details) or 'Invalid arguments'}"
     if isinstance(exc, ClosedResourceError):
         return t(
             "[error] Connection closed (ClosedResourceError). Verify the outcome before retrying writes.",

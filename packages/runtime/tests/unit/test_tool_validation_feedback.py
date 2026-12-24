@@ -56,3 +56,24 @@ async def test_explicit_kind_and_other_tools(isolated_home):
 def test_transport_error_is_not_a_missing_parameter():
     assert "ClosedResourceError" in _tool_error_reply(ClosedResourceError())
     assert _tool_error_reply(RuntimeError("offline")).endswith("offline")
+
+
+def test_invocation_error_lists_multiple_invalid_fields():
+    from langgraph.prebuilt.tool_node import ToolInvocationError
+    from pydantic import BaseModel, ValidationError
+
+    class Args(BaseModel):
+        count: int
+        label: str
+
+    try:
+        Args(count="x", label=1)
+    except ValidationError as ve:
+        exc = ToolInvocationError(
+            "render_widget", ve, {"count": "private-value"}, filtered_errors=ve.errors()
+        )
+
+    reply = _tool_error_reply(exc)
+    assert reply.startswith("[error] render_widget:")
+    assert "count:" in reply and "label:" in reply
+    assert "private-value" not in reply
