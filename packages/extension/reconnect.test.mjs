@@ -61,3 +61,31 @@ test("源码契约:onopen 不再重置 reconnectAttempt;replaced 抬档;存活 3
   assert.match(src, /STABLE_CONN_S \* 1000/);
   assert.match(src, /S\.connectedAt = Date\.now\(\)/);
 });
+
+
+test("native discovery and fallback consume lastError during disconnect", async () => {
+  const functions = ["reportNativeDisconnect", "nativeDiscoverPort", "nativeTransport"]
+    .map(name => src.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"))[0]);
+  let disconnect;
+  let reads = 0;
+  const port = {
+    postMessage() {}, disconnect() {}, onMessage: { addListener() {} },
+    onDisconnect: { addListener(fn) { disconnect = fn; } },
+  };
+  const runtime = {
+    connectNative: () => port,
+    get lastError() { reads++; return { message: "forbidden" }; },
+  };
+  const [discover, fallback] = new Function("chrome", `
+    const S = {}, NATIVE_HOST = "test", transport = null, log = () => {};
+    ${functions.join("\n")}
+    return [nativeDiscoverPort, nativeTransport];
+  `)({ runtime });
+  const result = discover();
+  disconnect();
+  assert.equal(reads, 1);
+  assert.equal(await result, null);
+  fallback();
+  disconnect();
+  assert.equal(reads, 2);
+});

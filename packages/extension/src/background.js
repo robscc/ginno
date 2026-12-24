@@ -73,6 +73,12 @@ async function savedPort() {
   return relayPort || null;
 }
 
+function reportNativeDisconnect() {
+  // Chrome exposes lastError only during the onDisconnect callback.
+  const err = chrome.runtime.lastError;
+  if (err) log("Native host disconnected", NATIVE_HOST, chrome.runtime.id, err.message);
+}
+
 async function nativeDiscoverPort() {
   return new Promise((resolve) => {
     let done = false;
@@ -94,7 +100,10 @@ async function nativeDiscoverPort() {
     port.onMessage.addListener((msg) => {
       if (msg && typeof msg.port === "number") finish(msg.port);
     });
-    port.onDisconnect.addListener(() => finish(null));
+    port.onDisconnect.addListener(() => {
+      reportNativeDisconnect();
+      finish(null);
+    });
     try { port.postMessage({ type: "getPort" }); } catch (e) { finish(null); }
   });
 }
@@ -241,6 +250,7 @@ function nativeTransport() {
     }
   });
   port.onDisconnect.addListener(() => {
+    reportNativeDisconnect();
     if (transport === t) onTransportClosed();
   });
   return t;
