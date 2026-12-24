@@ -270,6 +270,24 @@ fn sessions_tab_shows_the_full_recent_window_not_just_four() {
                 .count()
         );
     }
+    let footer = rt.find("btn-tasks").unwrap();
+    let tabs = rt.find("t-sessions").unwrap();
+    assert_eq!(rt.scroll_at_bottom("card-sessions"), Some(false));
+    rt.wheel(160.0, 180.0, -1000.0);
+    for _ in 0..30 {
+        rt.frame(DT);
+    }
+    assert_eq!(rt.scroll_at_bottom("card-sessions"), Some(true));
+    assert_eq!(rt.find("btn-tasks"), Some(footer));
+    assert_eq!(rt.find("t-sessions"), Some(tabs));
+    let last = rt.find("session-s11").unwrap();
+    assert!(last.1 > tabs.1 && last.1 < footer.1);
+    rt.click("session-s11");
+    rt.click("btn-tasks");
+    assert_eq!(
+        rt.state.actions,
+        vec![Action::OpenSession("s11".into()), Action::Tasks]
+    );
 }
 
 #[test]
@@ -289,7 +307,10 @@ fn sessions_tab_opens_the_session_on_press() {
         role_of(&rt, "session-sess-42").as_deref(),
         Some("list-item")
     );
-    assert_eq!(role_of(&rt, "card-sessions").as_deref(), Some("group"));
+    assert_eq!(
+        role_of(&rt, "card-sessions").as_deref(),
+        Some("scroll-view")
+    );
 }
 
 #[test]
