@@ -694,6 +694,15 @@ def _configure_codex_anthropic(
         kwargs["model_kwargs"] = {"extra_body": extra}
 
 
+def _model_headers(session_id: str | None) -> dict[str, str]:
+    """Use one session identity for both gateway routing headers, including subagents."""
+    headers = {"User-Agent": ginno_user_agent()}
+    if session_id:
+        headers["x-session-id"] = session_id
+        headers["X-Hybrid-Session-Id"] = session_id
+    return headers
+
+
 def build_model(
     provider_id: str,
     model_name: str | None = None,
@@ -784,13 +793,7 @@ def build_model(
         # User-supplied default_headers are merged OVER these by
         # langchain-anthropic, so ours win here. bearer_auth's Authorization
         # rides on the same dict instead of replacing the UA.
-        default_headers: dict[str, str] = {"User-Agent": ginno_user_agent()}
-        # Session affinity for external gateways (magpie etc.): magpie reads
-        # x-session-id ahead of its content-fingerprint fallback, giving
-        # exact per-session routing (incl. subagent isolation — each subagent
-        # is its own ginno session_id) instead of first-user-message hashing.
-        if session_id:
-            default_headers["x-session-id"] = session_id
+        default_headers = _model_headers(session_id)
         if cfg.get("bearer_auth"):
             default_headers["Authorization"] = f"Bearer {key}"
         # Anthropic 协议必须显式 max_tokens:_sampling 的 None(0=不传,端点
@@ -876,10 +879,7 @@ def build_model(
         # Same gateway-identity override as the anthropic branch above: the
         # openai SDK stamps AsyncOpenAI/Python, which magpie attributes to
         # "AsyncOpenAI". SDK default_headers merge over its own UA, so ours wins.
-        default_headers = {"User-Agent": ginno_user_agent()}
-        if session_id:
-            default_headers["x-session-id"] = session_id
-        chat_kw["default_headers"] = default_headers
+        chat_kw["default_headers"] = _model_headers(session_id)
         if effort:
             # Responses API:langchain-openai 把 reasoning_effort 转成
             # reasoning={"effort": ...};off 映射 minimal(o 系/gpt-5 系最低
@@ -961,10 +961,7 @@ def build_model(
     # Same gateway-identity override as the anthropic branch above: the
     # openai SDK stamps AsyncOpenAI/Python, which magpie attributes to
     # "AsyncOpenAI". SDK default_headers merge over its own UA, so ours wins.
-    default_headers = {"User-Agent": ginno_user_agent()}
-    if session_id:
-        default_headers["x-session-id"] = session_id
-    chat_kw["default_headers"] = default_headers
+    chat_kw["default_headers"] = _model_headers(session_id)
     # Reasoning round-trip (see _replay_reasoning_content): on for
     # openai-compatible gateways (DeepSeek thinking mode requires it, Qwen
     # ignores it), off for the official OpenAI endpoint. An explicit

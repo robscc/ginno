@@ -81,6 +81,7 @@ async def test_image_tool_uses_same_connection_and_saves_registry_entry(response
     assert str(request.url) == "http://127.0.0.1:3425/v1/images/generations"
     assert request.headers["Authorization"] == "Bearer magpie-test"
     assert request.headers["x-session-id"] == "image-session"
+    assert request.headers["X-Hybrid-Session-Id"] == request.headers["x-session-id"]
     assert json.loads(request.content) == {"model": "gpt-image-2", "prompt": "A blue circle", "n": 1}
     assert request.extensions["timeout"]["read"] == 300
     path = Path(parse_images_marker(result)[0])
@@ -196,6 +197,7 @@ async def test_reference_edit_uploads_selected_original_and_records_usage(respon
     request, = requests
     assert request.url.path == "/v1/images/edits"
     assert request.headers["x-session-id"] == "image-session"
+    assert request.headers["X-Hybrid-Session-Id"] == request.headers["x-session-id"]
     assert request.headers["authorization"] == "Bearer magpie-test"
     message = BytesParser(policy=policy.default).parsebytes(
         f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode() + request.content,
