@@ -129,6 +129,14 @@ def _clean_running_turns():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _skill_integrity_gate_on(monkeypatch):
+    """技能指纹校验默认关闭（2026-12-25 总闸）；测试套件显式开启以覆盖
+    安装闸门语义（pending/changed/inspect_skill_dir 行为）。默认关闭本身由
+    test_skill_integrity 的专门用例断言（自行 delenv 后走 settings 分支）。"""
+    monkeypatch.setenv("GINNO_SKILL_INTEGRITY", "on")
+
+
 def as_fake_model(model_or_scripts: Any) -> ScriptedChatModel:
     """Normalize a test's LLM spec into a ScriptedChatModel.
 

@@ -55,9 +55,62 @@ BACKFILL_VERSION = 1
 BLOCKED_STATUSES = {"pending", "changed"}
 
 _IGNORE_NAMES = {".DS_Store"}
-_IGNORE_DIRS = {"__pycache__", ".git"}
+# Exact directory names at any depth. Keep ordinary cache/, build/, dist/,
+# scripts and lockfiles: skills may ship those as their actual payload.
+_IGNORE_DIRS = frozenset({
+    ".git", "__pycache__", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".pytype", ".pyre", ".hypothesis", ".tox", ".nox", ".venv", "venv", ".uv-cache",
+    "node_modules", ".pnpm-store", ".npm", ".parcel-cache", ".turbo", ".vite",
+    ".next", ".nuxt", ".gradle",
+})
+
+
+def is_ignored_skill_dir(name: str) -> bool:
+    return name in _IGNORE_DIRS
+
+
+def copy_exclusions(directory: str | Path, names: list[str]) -> set[str]:
+    """shutil.copytree callback shared by import and publication."""
+    return {name for name in names if name in _IGNORE_NAMES or (
+        name in _IGNORE_DIRS and (Path(directory) / name).is_dir()
+    )}
+
 
 _lock = threading.Lock()
+
+# 2026-12-25 总闸：指纹校验（每次 SkillLoader 加载对整目录 sha256）会同步阻塞
+# 事件循环——带 .venv 的大技能目录（volcengine-bill 2.2 万文件）单次加载 ~1.5s+，
+# 一回合多处调用直接卡到分钟级。关闭时 inspect_skill_dir 不做 digest，返回
+# status="disabled"（不在 BLOCKED_STATUSES → 运行时放行）。**默认关闭**；
+# settings.json 顶层 ``"skills_integrity": {"enabled": true}`` 或环境变量
+# ``GINNO_SKILL_INTEGRITY=on`` 显式开启。
+DISABLED_STATUS = "disabled"
+
+_ENABLED_SETTINGS_CACHE: tuple[tuple[str, int, int] | None, bool] = (None, False)
+
+
+def integrity_enabled() -> bool:
+    """技能指纹校验是否启用（默认关闭；settings / env 显式开启）。"""
+    env = (os.environ.get("GINNO_SKILL_INTEGRITY") or "").strip().lower()
+    if env in ("0", "off", "false", "no"):
+        return False
+    if env in ("1", "on", "true", "yes"):
+        return True
+    global _ENABLED_SETTINGS_CACHE
+    try:
+        p = paths.settings_path()
+        st = p.stat()
+        sig = (str(p), st.st_mtime_ns, st.st_size)
+        cached_sig, cached_val = _ENABLED_SETTINGS_CACHE
+        if cached_sig == sig:
+            return cached_val
+        raw = json.loads(p.read_text(encoding="utf-8") or "{}")
+        block = raw.get("skills_integrity") if isinstance(raw, dict) else None
+        enabled = bool(block.get("enabled", False)) if isinstance(block, dict) else False
+    except (OSError, ValueError):
+        return False  # 无 settings / 解析失败：默认关闭
+    _ENABLED_SETTINGS_CACHE = (sig, enabled)
+    return enabled
 
 # --------------------------------------------------------------------------- #
 # manifest store
@@ -144,7 +197,7 @@ def scope_for_dir(directory: Path) -> tuple[str, str] | None:
 
 
 def directory_digest(root: Path) -> str:
-    """Stable sha256 over every file/symlink below ``root``.
+    """Stable sha256 over the skill payload, excluding local caches and environments.
 
     Path names are part of the hash (rename = change). Symlinks are hashed by
     their link target without following them; ``.DS_Store`` / ``__pycache__``
@@ -292,7 +345,7 @@ _SCAN_MAX_BYTES = 512 * 1024
 _MAX_FINDINGS = 200
 
 
-def _iter_files(root: Path):
+def iter_skill_files(root: Path):
     root = Path(root)
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if d not in _IGNORE_DIRS)
@@ -335,7 +388,7 @@ def detect_install_scripts(root: Path, body: str = "") -> list[dict[str, Any]]:
             seen.add(entry["id"])
             found.append(entry)
 
-    for p in _iter_files(root):
+    for p in iter_skill_files(root):
         rel = p.relative_to(root).as_posix()
         stem = p.name.split(".", 1)[0]
         suffix = p.suffix.lower()
@@ -445,7 +498,7 @@ def scan_directory(root: Path, body: str | None = None) -> dict[str, Any]:
         if len(findings) < _MAX_FINDINGS:
             findings.append(_finding(sev, cat, rel, line, detail))
 
-    files = list(_iter_files(root))
+    files = list(iter_skill_files(root))
     for p in files:
         rel = p.relative_to(root).as_posix()
         suffix = p.suffix.lower()
@@ -504,6 +557,22 @@ def inspect_skill_dir(
 ) -> dict[str, Any]:
     """Current integrity state of one installed skill directory."""
     root = Path(directory)
+    if not integrity_enabled():
+        # 总闸关闭：跳过昂贵的整目录哈希，返回非阻塞状态放行运行时。
+        return {
+            "scope": scope,
+            "source_id": source_id,
+            "name": name,
+            "digest": None,
+            "status": DISABLED_STATUS,
+            "recorded_digest": None,
+            "source": None,
+            "scan": None,
+            "install_scripts": [],
+            "approved_scripts": [],
+            "installed_at": None,
+            "confirmed_at": None,
+        }
     digest = directory_digest(root)
     entry = read_entry(scope, source_id, name)
     base: dict[str, Any] = {
@@ -733,12 +802,17 @@ def confirm_skill(
 __all__ = [
     "BACKFILL_VERSION",
     "BLOCKED_STATUSES",
+    "DISABLED_STATUS",
     "backfill_missing",
+    "integrity_enabled",
     "MANIFEST_FILENAME",
     "MANIFEST_VERSION",
     "classify_source",
     "confirm_skill",
     "detect_install_scripts",
+    "is_ignored_skill_dir",
+    "copy_exclusions",
+    "iter_skill_files",
     "directory_digest",
     "forget",
     "inspect_skill_dir",

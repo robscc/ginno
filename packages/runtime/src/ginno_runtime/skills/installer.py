@@ -57,7 +57,8 @@ def import_skills_from_dir(
 
     candidates = [src] if find_skill_md(src) else sorted(
         c for c in src.iterdir()
-        if c.is_dir() and not c.name.startswith(".") and find_skill_md(c)
+        if c.is_dir() and not c.name.startswith(".") and not integrity.is_ignored_skill_dir(c.name)
+        and find_skill_md(c)
     )
 
     imported: list[dict] = []
@@ -79,7 +80,7 @@ def import_skills_from_dir(
         try:
             if target.exists():
                 shutil.rmtree(target)
-            shutil.copytree(c, target, ignore=shutil.ignore_patterns(".DS_Store", "__pycache__"))
+            shutil.copytree(c, target, ignore=integrity.copy_exclusions)
             # Ginno's loader expects SKILL.md (its glob is case-sensitive), but the
             # source may use lowercase skill.md. On case-insensitive filesystems
             # (macOS APFS) a direct rename is a no-op, so go via a temp name to
@@ -188,13 +189,14 @@ def _agent_package(source: Path, root: Path, overwrite: bool, fence) -> tuple[st
     from .exclusive import _parse_frontmatter, _skill_dir
 
     def check_entries(directory, names):
+        ignored = integrity.copy_exclusions(directory, names)
         for name in names:
             entry = Path(directory) / name
             if entry.is_symlink() or fence.denied(entry):
                 raise ValueError(f"linked or protected entry: {name}")
             if not entry.is_dir() and (not entry.is_file() or entry.stat().st_nlink != 1):
                 raise ValueError(f"not a regular standalone file: {name}")
-        return set()
+        return ignored
 
     if root.is_relative_to(source) or source.is_relative_to(root):
         raise ValueError("source and destination overlap")
@@ -297,6 +299,7 @@ def import_agent_skills(
                 raise ValueError("source contains a link")
             candidates = [src] if find_skill_md(src) else sorted(
                 p for p in entries if not p.name.startswith(".") and p.is_dir() and not fence.denied(p)
+                and not integrity.is_ignored_skill_dir(p.name)
                 and any(f.name.lower() == "skill.md" for f in p.iterdir())
             )
             if not candidates:
