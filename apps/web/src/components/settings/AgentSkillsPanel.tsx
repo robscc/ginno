@@ -17,6 +17,7 @@
  * 关闭、关闭后焦点回到触发按钮；窄屏下工具栏换行、行内三段折叠为单列。
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { langOf, memoryCatalog } from "@/lib/memoryP1Panel";
 import { useLocale, useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/api/agentSkills";
@@ -78,21 +79,21 @@ export default function AgentSkillsPanel(props: AgentSkillsPanelProps) {
 function AgentSkillsEditor({ agentId, onDirtyChange, onAgentSaved }: AgentSkillsPanelProps) {
   const t = useTranslations("settings.agentSkills");
   const ts = useTranslations("settings.agents.studio");
-  const zh = useLocale().startsWith("zh");
+  const messages = memoryCatalog[langOf(useLocale())].agentSkills;
   function failure(result: { code?: string; error: string }) {
     switch (result.code) {
       case "AGENT_ARCHIVED":
-        return zh ? "角色已归档，无法写入。请先恢复角色。" : "This agent is archived. Restore it before saving.";
+        return messages.archived;
       case "AGENT_REVISION_CONFLICT":
-        return zh ? "角色已在其他窗口修改。草稿已保留，请核对后重新加载。" : "Another window changed the agent. Your draft is kept. Review it before reloading.";
+        return messages.agentChanged;
       case "SKILL_EXISTS":
-        return zh ? "已有同名技能。请更换名称或编辑已有技能。" : "This name is taken. Choose another name or edit the existing skill.";
+        return messages.nameTaken;
       case "SKILL_REVISION_CONFLICT":
-        return zh ? "技能已修改或删除。请复制草稿，再重新加载。" : "The skill changed or was deleted. Copy your draft before reloading.";
+        return messages.skillChanged;
       case "PUBLISH_CHANGED":
-        return zh ? "原件或公共副本已变化，请重新预览。" : "The source or public copy changed. Preview again.";
+        return messages.previewChanged;
       default:
-        return result.error || (zh ? "操作失败，请重试。" : "Operation failed. Try again.");
+        return result.error || messages.failed;
     }
   }
   const [query, setQuery] = useState("");
@@ -479,7 +480,7 @@ function AgentSkillsEditor({ agentId, onDirtyChange, onAgentSaved }: AgentSkills
             )}
             {msg?.conflict && (
               <button type="button" className="text-xs underline" onClick={() => void reload(true)}>
-                {zh ? "放弃策略草稿并重新加载" : "Discard policy draft and reload"}
+                {messages.discardPolicy}
               </button>
             )}
             {hiddenCount > 0 && <span className="ml-auto text-xs text-muted">{t("hiddenCount", { n: hiddenCount })}</span>}
@@ -610,7 +611,7 @@ function AgentSkillsEditor({ agentId, onDirtyChange, onAgentSaved }: AgentSkills
               <button type="button" className="text-xs underline" onClick={() => {
                 setExShowForm(false); setExEditing(null); setExMsg(null); void reload();
               }}>
-                {zh ? "放弃技能草稿并重新加载" : "Discard skill draft and reload"}
+                {messages.discardSkill}
               </button>
             )}
             {exShowForm && (

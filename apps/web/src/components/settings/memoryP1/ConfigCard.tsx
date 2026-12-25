@@ -80,7 +80,7 @@ export function ConfigCard({ config: latest, lang, busy, conflict, onSave, saved
         onClick={() => { onSave({ idle_distill: idleEnabled, idle_minutes: minutesVal ?? config.idle_minutes, archive_after_days: daysVal ?? 0, archive_distill: archiveDistill, auto_kinds: kinds }, config.version); }}>
         {t.saveConfig}
       </button>
-      {dirty && <button type="button" className={btn} disabled={busy} onClick={() => setConfig({...latest})}>{lang === "zh" ? "放弃修改" : "Discard edits"}</button>}
+      {dirty && <button type="button" className={btn} disabled={busy} onClick={() => setConfig({...latest})}>{t.discardEdits}</button>}
       {(conflict || outdated) && <span role="alert" className="ml-2 text-xs text-amber-700 night:text-amber-400" data-testid="mem-p1-config-conflict">{t.configConflict}</span>}
     </div>
   );

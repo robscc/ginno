@@ -8,7 +8,7 @@ import { MemoryNavigation } from "./SourceButtons";
 import { useContext, useEffect, useRef, useState } from "react";
 import { getEntrySources, locateSource, type ChangeRecord, type SourceRef } from "@/lib/api/memoryP1";
 import {
-  canUndoAutoSaved, changeActionLabel, changeAutoSavedText, changeOriginLabel, errorText, formatEpoch, type Lang,
+  memoryCatalog, canUndoAutoSaved, changeActionLabel, changeAutoSavedText, changeOriginLabel, errorText, formatEpoch, type Lang,
 } from "@/lib/memoryP1Panel";
 import { useMemoryConfirm } from "./useMemoryConfirm";
 import { Compare } from "./MemoryReader";
@@ -69,7 +69,7 @@ export function ChangesCard({ agentId, readOnly, shares, changes, hasMore, lang,
   return (
     <div className={card} data-testid="mem-p1-changes">
       {modal}
-      <h3 className="font-semibold text-txt">{shares ? (lang === "zh" ? "分享事件" : "Share events") : t.changesTitle}</h3>
+      <h3 className="font-semibold text-txt">{shares ? t.shareEvents : t.changesTitle}</h3>
       {changes.length === 0 ? (
         <p className={`${label} mt-2`} data-testid="mem-changes-empty">{t.changesEmpty}</p>
       ) : (
@@ -86,7 +86,7 @@ export function ChangesCard({ agentId, readOnly, shares, changes, hasMore, lang,
                 className="flex flex-wrap items-start gap-2 rounded-lg border border-line p-3">
                 <time dateTime={new Date(c.at * 1000).toISOString()} className="font-mono text-muted">{formatEpoch(c.at, lang)}</time>
                 <span data-testid="mem-change-action">{changeActionLabel(c.action, lang)}</span>
-                {c.target && <span className="text-violet">{lang === "zh" ? ({share:"分享到全局",entry:"私有条目",index:"手写索引"})[c.target] : c.target}</span>}
+                {c.target && <span className="text-violet">{memoryCatalog[lang].targets[c.target]}</span>}
                 {c.session_id && <span>{c.session_id}</span>}
                 {c.proposal_id && <span>{c.proposal_id}</span>}
                 {origin && <span data-testid="mem-change-origin" className="rounded bg-card2 px-1.5 py-0.5">{origin}</span>}
@@ -107,16 +107,16 @@ export function ChangesCard({ agentId, readOnly, shares, changes, hasMore, lang,
                 )}
                 {c.target === "share" ? (typeof c.after === "string" ? (
                   <details className="w-full min-w-0">
-                    <summary className="cursor-pointer text-xs text-muted">{lang === "zh" ? "分享时的正文" : "Original shared text"}</summary>
+                    <summary className="cursor-pointer text-xs text-muted">{t.sharedText}</summary>
                     <pre className="mt-2 whitespace-pre-wrap break-words font-sans text-sm text-txt">{c.after}</pre>
                   </details>
-                ) : <span className="text-xs text-faint">{lang === "zh" ? "此记录没有正文快照" : "No snapshot for this event"}</span>) :
+                ) : <span className="text-xs text-faint">{t.noSnapshot}</span>) :
                 (c.before != null || c.after != null) && <details className="w-full min-w-0">
-                  <summary className="cursor-pointer text-violet">{lang === "zh" ? "查看变更内容" : "View changes"}</summary>
+                  <summary className="cursor-pointer text-violet">{t.viewChanges}</summary>
                   {Array.isArray(c.before) && Array.isArray(c.after) ? c.before.map((v,i) => <div key={i}>
-                    {(lang === "zh" ? ["前段","后段"] : ["Before index","After index"])[i]}
-                    <Compare zh={lang === "zh"} before={v} after={c.after?.[i] ?? ""}/></div>) :
-                    <Compare zh={lang === "zh"} before={String(c.before ?? "")} after={String(c.after ?? "")}/>}
+                    {[t.beforeIndex, t.afterIndex][i]}
+                    <Compare t={memoryCatalog[lang].reader} before={v} after={c.after?.[i] ?? ""}/></div>) :
+                    <Compare t={memoryCatalog[lang].reader} before={String(c.before ?? "")} after={String(c.after ?? "")}/>}
                 </details>}
                 {isAutoSaved && showSources === c.id && <AutoSavedSources agentId={agentId} change={c} lang={lang} onError={onError} />}
               </li>
