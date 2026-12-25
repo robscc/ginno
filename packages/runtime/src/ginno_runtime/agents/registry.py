@@ -28,6 +28,7 @@ import re
 import secrets
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 from ginno_runtime import jsonx as json
@@ -920,7 +921,16 @@ def create_agent(
     return cfg
 
 
+_UPDATE_LOCK = RLock()
+
+
 def update_agent(agent_id: str, data: dict[str, Any]) -> AgentConfig:
+    # Compare the persisted revision and publish the update in one critical section.
+    with _UPDATE_LOCK:
+        return _update_agent_locked(agent_id, data)
+
+
+def _update_agent_locked(agent_id: str, data: dict[str, Any]) -> AgentConfig:
     agent_id = validate_agent_id(agent_id)
     existing = _read(agent_id)
     if not existing:
@@ -1105,36 +1115,38 @@ def _now_iso() -> str:
 def archive_agent(agent_id: str, *, new_default_id: str | None = None) -> AgentConfig:
     """归档（可恢复）。守卫：至少保留一个可用角色；若被归档者是默认人，
     必须同时指定新的可用默认人（P04-05「替换默认人」）。"""
-    cfg = _read(validate_agent_id(agent_id))
-    if cfg is None:
-        raise ValueError(f"agent {agent_id} not found")
-    if cfg.archived_at:
-        return cfg  # 幂等
-    others = [a for a in list_agents() if a.id != agent_id]
-    if not others:
-        raise LastAgentError(agent_id)
-    if default_agent_id() == agent_id:
-        if not new_default_id:
-            raise DefaultAgentUnreplacedError(agent_id)
-        # 替代默认人必须是**另一个**可用角色：自身顶替自身会先把自己设成默认、
-        # 再归档，默认人随后静默滑到列表首位（主审复现）。全部校验先于任何写入。
-        _validate_default_replacement(agent_id, new_default_id)
-        set_default_agent(new_default_id)
-    cfg.archived_at = _now_iso()
-    cfg.revision = int(cfg.revision or 0) + 1
-    _write(cfg)
-    return cfg
+    with _UPDATE_LOCK:
+        cfg = _read(validate_agent_id(agent_id))
+        if cfg is None:
+            raise ValueError(f"agent {agent_id} not found")
+        if cfg.archived_at:
+            return cfg  # 幂等
+        others = [a for a in list_agents() if a.id != agent_id]
+        if not others:
+            raise LastAgentError(agent_id)
+        if default_agent_id() == agent_id:
+            if not new_default_id:
+                raise DefaultAgentUnreplacedError(agent_id)
+            # 替代默认人必须是**另一个**可用角色：自身顶替自身会先把自己设成默认、
+            # 再归档，默认人随后静默滑到列表首位（主审复现）。全部校验先于任何写入。
+            _validate_default_replacement(agent_id, new_default_id)
+            set_default_agent(new_default_id)
+        cfg.archived_at = _now_iso()
+        cfg.revision = int(cfg.revision or 0) + 1
+        _write(cfg)
+        return cfg
 
 
 def restore_agent(agent_id: str) -> AgentConfig:
-    cfg = _read(validate_agent_id(agent_id))
-    if cfg is None:
-        raise ValueError(f"agent {agent_id} not found")
-    if cfg.archived_at:
-        cfg.archived_at = None
-        cfg.revision = int(cfg.revision or 0) + 1
-        _write(cfg)
-    return cfg
+    with _UPDATE_LOCK:
+        cfg = _read(validate_agent_id(agent_id))
+        if cfg is None:
+            raise ValueError(f"agent {agent_id} not found")
+        if cfg.archived_at:
+            cfg.archived_at = None
+            cfg.revision = int(cfg.revision or 0) + 1
+            _write(cfg)
+        return cfg
 
 
 def _validate_default_replacement(agent_id: str, new_default_id: str) -> None:

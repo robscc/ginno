@@ -28,12 +28,15 @@ FIRST = "以后请遵守这个决定，部署窗口是周三"
 class Automatic(Env):
     def start(self):
         assert paths.home().resolve() == self.tmp.resolve()
-        self.sidecar = harness.iso.spawn_isolated(self.tmp, str(harness.RUNTIME_BIN))
+        self.sidecar = harness._spawn_isolated(self.tmp, fake_llm=False)
         self.port = self.sidecar.port
         self.sidecar.wait_health()
         health = self.api("GET", "/api/health")
         self.health.append(health)
         assert health["runtime_stale"] is False
+        if harness.RUNTIME_MODE == "source":
+            assert not os.getenv("GINNO_EXPECT_BUILD"), "校验指定构建请使用 packaged 模式"
+            return
         build = json.loads((harness.RUNTIME_BIN.parent / "_internal/build-info.json").read_text())
         assert health["build"]["fingerprint"] == build["fingerprint"]
         assert not build["fingerprint"].endswith("-dirty")
@@ -112,7 +115,8 @@ def live(tmp_path, isolated_home, request, monkeypatch):
         == tmp_path.resolve()
     )
     harness._require_runtime()
-    assert harness.RUNTIME_MODE == "packaged" and harness.RUNTIME_BIN.is_file()
+    if harness.RUNTIME_MODE != "source":
+        assert harness.RUNTIME_MODE == "packaged" and harness.RUNTIME_BIN.is_file()
     monkeypatch.delenv("GINNO_FAKE_LLM", raising=False)
     lang = getattr(request, "param", "zh-CN")
     out = Path(os.environ.get("GINNO_AUTO_ARTIFACTS", tmp_path / "evidence")) / request.node.name
@@ -123,7 +127,7 @@ def live(tmp_path, isolated_home, request, monkeypatch):
     settings = harness._settings()
     settings["providers"]["custom"].update(base_url=gw.url, timeout_s=30)
     settings.update(language=lang, knowledge=dict(enabled=True, capture=True, auto_summarize=True))
-    (tmp_path / "settings.json").write_text(json.dumps(settings))
+    monkeypatch.setattr(harness, "_settings", lambda: settings)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -229,9 +233,10 @@ def test_switch_notify_and_recall(live):
         else:
             assert OLD not in json.dumps(messages, ensure_ascii=False)
     a.panel()
-    a.page.on("dialog", lambda dialog: dialog.accept())
+    a.page.get_by_role("button", name="变更记录" if zh else "Changes", exact=True).click()
     row = a.page.locator(f'[data-change-id="{change["id"]}"]')
     row.get_by_test_id("mem-change-undo").click()
+    a.page.get_by_role("dialog").get_by_role("button", name="撤销" if zh else "Undo").click()
     expect(row.get_by_test_id("mem-change-undone")).to_be_visible()
     assert not a.entries()
     assert [c["undo_of"] for c in a.changes() if c["action"] == "undo_auto_saved"] == [change["id"]]
@@ -252,9 +257,10 @@ def test_duplicate_correction_undo(live):
     assert len(a.saved()) == 2
     change = a.saved()[0]["id"]
     a.panel()
-    a.page.on("dialog", lambda dialog: dialog.accept())
+    a.page.get_by_role("button", name="变更记录", exact=True).click()
     row = a.page.locator(f'[data-change-id="{change}"]')
     row.get_by_test_id("mem-change-undo").click()
+    a.page.get_by_role("dialog").get_by_role("button", name="撤销").click()
     expect(row.get_by_test_id("mem-change-undone")).to_be_visible()
     assert a.entries()[eid]["text"] == OLD
     assert [c["undo_of"] for c in a.changes() if c["action"] == "undo_auto_saved"] == [change]

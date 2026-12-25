@@ -212,6 +212,7 @@ class Env:
 
     def panel(self) -> None:
         self.page.goto(f"http://127.0.0.1:{self.port}/settings/agents/memory?agent={AGENT}", wait_until="load")
+        self.page.get_by_role("button", name="记忆边界" if self.lang == "zh-CN" else "Memory boundaries").click()
         p = self.page.get_by_test_id("mem-p1-panel")
         p.wait_for(state="visible", timeout=10_000)
         assert p.get_attribute("data-unavailable") != "true", "面板报告 runtime 不支持记忆 P1"
@@ -233,7 +234,7 @@ class Env:
         SHOTS.mkdir(parents=True, exist_ok=True)
         path = SHOTS / f"{self.test_name}--{name}.png"
         self.page.screenshot(path=str(path), full_page=False)
-        return str(path.relative_to(harness._REPO.parent.parent))
+        return os.path.relpath(path, harness._REPO.parent.parent)
 
     def state(self) -> dict:
         """失败诊断：服务端状态 + 网关记录 + 当前提示。"""
@@ -295,7 +296,8 @@ def acc(tmp_path, request, monkeypatch, isolated_home: Path):
         fp = SHOTS / "fingerprint.json"
         prev = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else {}
         prev[request.node.name] = {"health": health, "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                   "runtime_bin_mtime": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(harness.RUNTIME_BIN)))}
+                                   "runtime_bin_mtime": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(harness.RUNTIME_BIN)))
+                                   if harness.RUNTIME_MODE == "packaged" else None}
         fp.write_text(json.dumps(prev, ensure_ascii=False, indent=2), encoding="utf-8")
         harness._api(port, "POST", "/api/agents", {
             "id": AGENT, "name": AGENT_NAME, "description": "p1 acceptance", "system_prompt": "You are Alfred.",
@@ -425,6 +427,7 @@ def test_chat_capture_kinds_dedup_conflict_correction_and_sources(acc: Env):
     expect(counts).to_have_attribute("data-effective", "4")
     expect(counts).to_have_attribute("data-pending", "2")
     assert status["counts"]["effective"] == 4 and status["counts"]["pending_proposals"] == 2, status
+    acc.page.get_by_role("button", name="待审核").click()
     conf_card = acc.page.locator(f'[data-testid="mem-proposal"][data-proposal-id="{conf[0]["id"]}"]')
     expect(conf_card).to_have_attribute("data-kind", "conflict")
     expect(conf_card.get_by_test_id("mem-proposal-accept")).to_have_count(0)
@@ -440,6 +443,8 @@ def test_chat_capture_kinds_dedup_conflict_correction_and_sources(acc: Env):
     shots.append(acc.shot("06-panel-after-supersede"))
 
     # 回源到具体消息：面板里点来源 → 切回工作区并高亮 t-cor 那一行（不是最新消息）
+    acc.page.get_by_role("button", name="私有记忆").click()
+    acc.page.get_by_role("button", name="条目", exact=True).click()
     meta = acc.page.locator(f'[data-testid="mem-fact-meta"][data-fact-id="{new_id}"]')
     meta.get_by_test_id("mem-sources-toggle").click()
     src_btn = meta.locator('[data-testid="mem-source"]').first
@@ -520,6 +525,7 @@ def test_analyze_session_history_multiselect_and_real_notifications(acc: Env):
     acc.seed(second, [("b1", "我偏好文档用英文编写", "收到")])
     acc.gw.facts["b1"] = [fact("preference", "用户偏好英文文档", "b1", "我偏好文档用英文编写")]
     acc.panel()
+    acc.page.get_by_role("button", name="待审核").click()
     history = acc.page.get_by_test_id("mem-p1-history")
     rows = history.get_by_test_id("mem-history-session")
     expect(rows).to_have_count(2, timeout=15_000)

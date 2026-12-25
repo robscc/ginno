@@ -175,6 +175,10 @@ def _parse_skill_file(p: Path, builtin: bool = False, *, include_body: bool = Tr
                 if line.strip() == "---":
                     break
             raw = "".join(lines)
+    return _parse_skill_text(p, raw, builtin)
+
+
+def _parse_skill_text(p: Path, raw: str, builtin: bool = False) -> Skill | None:
     m = _FRONTMATTER_RE.match(raw)
     if not m:
         return None

@@ -38,7 +38,7 @@ const POLICY: SkillPolicy = {
 };
 
 const VIEW: AgentSkillsView = {
-  agent: { id: "dev", name: "Dev", tools_allow: ["*"] },
+  agent: { id: "dev", name: "Dev", revision: 0, tools_allow: ["*"] },
   policy: POLICY,
   items: [],
   stale_refs: [],
@@ -172,5 +172,28 @@ describe("refBound：面板勾选态读本地草稿", () => {
   it("取消勾选（草稿里移除）后为未选中——服务端 item.selected 仍为 true 也不影响", () => {
     const draft: SkillPolicy = { ...policy, refs: [] };
     expect(refBound(draft, { ...item, selected: true } as typeof item)).toBe(false);
+  });
+});
+
+describe("V6 多窗口写入", () => {
+  it("保留 revision 0 和冲突信息，旧草稿不被自动重试", async () => {
+    const conflict = { ok: false, code: "AGENT_REVISION_CONFLICT", current_revision: 1, error: "changed" };
+    const request = stubFetch(409, conflict);
+    expect(await putAgentSkillsPolicy("dev", POLICY, 0)).toEqual(conflict);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(call(request.mock.calls)[1].body))).toEqual({ policy: POLICY, expected_revision: 0 });
+  });
+
+  it("编辑原文、删除和发布传入各自的版本", async () => {
+    const conflict = { ok: false, code: "SKILL_REVISION_CONFLICT", error: "changed" };
+    const request = stubFetch(409, conflict);
+    const edit = { name: "mine", body: "---\r\nname: mine\r\n---\r\nbody  ", expected_revision: "old" };
+    expect(await createAgentSkill("dev", edit)).toEqual(conflict);
+    expect(JSON.parse(String(call(request.mock.calls)[1].body))).toEqual(edit);
+    expect(await deleteAgentSkill("dev", "mine", "old")).toEqual(conflict);
+    expect(call(request.mock.calls, 1)[0]).toBe(`${API}/dev/skills/exclusive/mine?expected_revision=old`);
+    const publish = { confirm: true, overwrite: true, expected_revision: "old", expected_tree: "tree", expected_target: "dest" };
+    expect(await publishAgentSkill("dev", "mine", publish)).toEqual(conflict);
+    expect(JSON.parse(String(call(request.mock.calls, 2)[1].body))).toEqual(publish);
   });
 });

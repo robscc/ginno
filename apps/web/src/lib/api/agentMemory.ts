@@ -51,6 +51,7 @@ export interface MemoryEntry {
   summary: string;
   /** 无 frontmatter 的旧文件：只读，需显式「导入」后才能编辑 */
   legacy?: boolean;
+  state?: import("./memoryP1").FactState;
 }
 
 export interface MemoryList {
@@ -70,9 +71,11 @@ export interface AgentDraft {
   pool_entries: number;
   text: string;
   chars: number;
+  sources?: Omit<import("./memoryP1").SourceRef, "turn_id">[];
 }
 
 export interface AgentWithPolicy {
+  revision: number;
   id: string;
   name: string;
   memory_policy?: Partial<MemoryPolicy>;
@@ -87,7 +90,7 @@ export class ApiError extends Error {
     super(message, { cause });
     this.status = status;
     const body = cause as { code?: string; current_revision?: number } | undefined;
-    this.code = body?.code;
+    this.code = body?.code ?? (cause as {detail?: {code?: string}})?.detail?.code;
     this.currentRevision = body?.current_revision;
   }
 }
@@ -119,7 +122,7 @@ export function createAgentMemory(agentId: string, text: string, pinned = false)
 export function updateAgentMemory(agentId: string, entryId: string, patch: { text?: string; pinned?: boolean }, revision?: number) {
   const headers: Record<string, string> = {};
   if (revision !== undefined) headers["If-Match"] = `"${revision}"`;
-  return call<{ ok: boolean; entry: MemoryEntry }>(`${agentUrl(agentId)}/memories/${entryId}`, {
+  return call<{ ok: boolean; entry: MemoryEntry }>(`${agentUrl(agentId)}/memories/${encodeURIComponent(entryId)}`, {
     method: "PATCH", headers, body: JSON.stringify(patch),
   });
 }
@@ -127,23 +130,23 @@ export function updateAgentMemory(agentId: string, entryId: string, patch: { tex
 export function deleteAgentMemory(agentId: string, entryId: string, revision?: number) {
   const headers: Record<string, string> = {};
   if (revision !== undefined) headers["If-Match"] = `"${revision}"`;
-  return call<{ ok: boolean; deleted: string }>(`${agentUrl(agentId)}/memories/${entryId}`, { method: "DELETE", headers });
+  return call<{ ok: boolean; deleted: string }>(`${agentUrl(agentId)}/memories/${encodeURIComponent(entryId)}`, { method: "DELETE", headers });
 }
 
 export function shareAgentMemory(agentId: string, entryId: string, revision?: number) {
   const headers: Record<string, string> = {};
   if (revision !== undefined) headers["If-Match"] = `"${revision}"`;
-  return call<{ ok: boolean; shared: boolean; duplicate: boolean }>(`${agentUrl(agentId)}/memories/${entryId}/share`, {
+  return call<{ ok: boolean; shared: boolean; duplicate: boolean }>(`${agentUrl(agentId)}/memories/${encodeURIComponent(entryId)}/share`, {
     method: "POST", headers, body: JSON.stringify({ confirm: true }),
   });
 }
 
 export function importAgentMemory(agentId: string, entryId: string) {
-  return call<{ ok: boolean; entry: MemoryEntry }>(`${agentUrl(agentId)}/memories/${entryId}/import`, { method: "POST" });
+  return call<{ ok: boolean; entry: MemoryEntry }>(`${agentUrl(agentId)}/memories/${encodeURIComponent(entryId)}/import`, { method: "POST" });
 }
 
-export function listAgentDrafts(agentId: string) {
-  return call<{ ok: boolean; drafts: AgentDraft[] }>(`${agentUrl(agentId)}/drafts`);
+export function listAgentDrafts(agentId: string, pendingOnly = false) {
+  return call<{ ok: boolean; drafts: AgentDraft[] }>(`${agentUrl(agentId)}/drafts${pendingOnly ? "?status=pending" : ""}`);
 }
 
 export function buildAgentDraft(agentId: string) {
@@ -153,11 +156,11 @@ export function buildAgentDraft(agentId: string) {
 
 export function acceptAgentDraft(agentId: string, draftId: string, content?: string) {
   return call<{ ok: boolean; entry_id?: string; cleared?: number; error?: string }>(
-    `${agentUrl(agentId)}/drafts/${draftId}/accept`, { method: "POST", body: JSON.stringify(content ? { content } : {}) });
+    `${agentUrl(agentId)}/drafts/${encodeURIComponent(draftId)}/accept`, { method: "POST", body: JSON.stringify(content ? { content } : {}) });
 }
 
 export function rejectAgentDraft(agentId: string, draftId: string) {
-  return call<{ ok: boolean; pool_entries?: number }>(`${agentUrl(agentId)}/drafts/${draftId}/reject`, { method: "POST" });
+  return call<{ ok: boolean; pool_entries?: number; error?: string }>(`${agentUrl(agentId)}/drafts/${encodeURIComponent(draftId)}/reject`, { method: "POST" });
 }
 
 export function getAgentWithPolicy(agentId: string) {
@@ -175,9 +178,10 @@ export async function saveMemoryPolicy(agentId: string, policy: MemoryPolicy) {
 
 /** 只提交要改的几个策略字段（全自动开关：capture + write_target），服务端按该智能体现有策略合并其余键——
  *  老用户的关闭 / 仅显式 / 先审不会被默认值覆盖。一次请求，两字段。 */
-export async function saveMemoryPolicyFields(agentId: string, fields: Partial<MemoryPolicy>) {
+export async function saveMemoryPolicyFields(agentId: string, fields: Partial<MemoryPolicy>, expectedRevision: number) {
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new ApiError("Missing agent revision");
   const r = await call<{ ok: boolean; error?: string; agent?: AgentWithPolicy }>(agentUrl(agentId), {
-    method: "PUT", body: JSON.stringify({ memory_policy: fields }),
+    method: "PUT", body: JSON.stringify({ memory_policy: fields, expected_revision: expectedRevision }),
   });
   if (!r.ok) throw new ApiError(r.error || "save rejected", 422);
   return r.agent;
@@ -285,3 +289,56 @@ export function policyWarnings(policy: MemoryPolicy, zh: boolean): string[] {
   }
   return out;
 }
+
+/** Never combine pages from different snapshots, even when the total is unchanged. */
+export async function allAgentMemories(agentId: string): Promise<MemoryList> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const first = await listAgentMemories(agentId, 200);
+    const rows: MemoryEntry[] = [];
+    const ids = new Set<string>();
+    let page = first;
+    while (page.ok && page.agent_id === agentId && page.revision === first.revision && page.total === first.total) {
+      if (!Number.isSafeInteger(first.revision) || !Number.isSafeInteger(first.total) || !Array.isArray(page.entries)) break;
+      for (const row of page.entries) { ids.add(row.id); rows.push(row); }
+      if (ids.size !== rows.length || rows.length > first.total) break;
+      if (rows.length === first.total) return { ...first, entries: rows };
+      if (!page.entries.length) break;
+      page = await listAgentMemories(agentId, 200, rows.length);
+    }
+  }
+  throw new ApiError("Inconsistent memory pages", 409, { code: "revision_conflict" });
+}
+
+export type MemoryEdit = Pick<MemoryEntry, "id" | "revision" | "text">;
+export type DocumentText = { content: string; revision: string };
+export type GlobalMemory = DocumentText & { versions: { id: string; at: number; bytes: number }[] };
+export type MemoryIndex = DocumentText & { editable: boolean; before: string; generated: string; after: string };
+export type MemoryPreview = {
+  simulation: true; agent_id: string; mode: string; read_private: boolean; read_global: boolean;
+  text: string; budget: number; truncated: boolean; selected_ids: string[];
+  skipped: { entry_id?: string; scope?: string; reason: string }[];
+};
+
+async function documentCall<T>(url: string, method = "GET", revision?: string | number, data?: unknown) {
+  if (method !== "GET" && !String(revision ?? "").trim()) throw new ApiError("Missing revision");
+  const result = await call<T & {ok: boolean}>(url, {
+    method, cache: "no-store", headers: revision === undefined ? {} : { "If-Match": `"${revision}"` },
+    body: JSON.stringify(data),
+  });
+  if (result.ok !== true) throw new ApiError("Memory request failed");
+  return result;
+}
+export const editMemories = (id: string, revision: number, entries: MemoryEdit[]) =>
+  documentCall<{ revision: number; entries: MemoryEntry[] }>(`${agentUrl(id)}/memories`, "PATCH", revision,
+    { entries: entries.map(({id, revision, text}) => ({id, revision, text})) });
+export const readIndex = (id: string) => documentCall<MemoryIndex>(`${agentUrl(id)}/memory/index`);
+export const writeIndex = (id: string, revision: string, before: string, after: string) =>
+  documentCall<MemoryIndex>(`${agentUrl(id)}/memory/index`, "PUT", revision, { before, after });
+export const readGlobal = () => documentCall<GlobalMemory>("/memory/document");
+export const readVersion = (id: string) => documentCall<DocumentText & {id: string}>(`/memory/document?version_id=${encodeURIComponent(id)}`);
+export const writeGlobal = (revision: string, content: string) => documentCall<DocumentText>("/memory/document", "PUT", revision, {content});
+export const previewMemory = async (id: string) => {
+  const result = await documentCall<MemoryPreview>(`${agentUrl(id)}/memory/preview`);
+  if (result.agent_id !== id || result.simulation !== true) throw new ApiError("Invalid memory preview");
+  return result;
+};

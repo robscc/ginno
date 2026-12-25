@@ -138,6 +138,23 @@ def test_packaged_agent_skills_panel(tmp_path: Path):
                 expected_visible = len(_api(port, "GET", "/api/agents/dev/skills")["loaded"]["visible"])
                 assert expected_visible >= 3  # K、L 已装 + 豁免 browser
                 expect(page.get_by_test_id("agent-skills-status")).to_contain_text(f"{expected_visible} usable", timeout=15_000)
+                query = slot.get_by_role("searchbox")
+                scope = slot.get_by_label("All sources")
+                status = slot.get_by_label("All statuses")
+                k = slot.get_by_test_id("agent-skills-check-K-global")
+                other = slot.get_by_test_id("agent-skills-check-L-global")
+                scope.select_option("global")
+                status.select_option("visible")
+                expect(other).to_be_visible()
+                query.fill("skill K")
+                expect(k).to_be_visible()
+                expect(other).to_have_count(0)
+                status.select_option("hidden")
+                expect(k).to_have_count(0)
+                query.clear()
+                scope.select_option("")
+                status.select_option("")
+                expect(other).to_be_visible()
                 # 窄屏（设置外壳的目录/详情二选一布局）：从目录进入详情后保存按钮可达。
                 # 外壳 P10-01：点行即进入窄屏详情态（narrowDetail），目录与详情互斥显示。
                 # 宽屏下已选中 dev → narrowDetail 已为 true，缩到 390px 后详情直接可见，
@@ -166,6 +183,14 @@ def test_packaged_agent_skills_panel(tmp_path: Path):
                     if box.is_checked():
                         box.uncheck()
                 expect(page.get_by_test_id("agent-skills-check-L-global")).not_to_be_checked()
+                # 技能面板独立保存，切页取消保留草稿，不能由底栏误提交。
+                tabs.filter(has_text="Memory").click()
+                leave = page.get_by_role("dialog", name="Unsaved changes")
+                expect(leave).to_be_visible()
+                expect(leave.get_by_role("button", name="Save and continue")).to_have_count(0)
+                leave.get_by_role("button", name="Cancel").click()
+                expect(other).not_to_be_checked()
+                expect(page.locator("[data-agent-save]")).to_be_disabled()
                 with page.expect_response(_is_policy_put, timeout=10_000):
                     page.get_by_test_id("agent-skills-save").click()
                 # UI 实际发出的保存落到服务端：只有 K 被绑定（确定性断言，不看渲染）
@@ -179,3 +204,82 @@ def test_packaged_agent_skills_panel(tmp_path: Path):
                 browser.close()
     finally:
         sidecar.stop()
+
+
+@pytest.fixture
+def skill_editor(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    harness._require_runtime()
+    sidecar = harness._spawn_isolated(tmp_path)
+    try:
+        sidecar.wait_health()
+        with sync_playwright() as pw:
+            browser, page = harness._new_page(pw)
+            try:
+                yield page, sidecar.port, sidecar.home
+            finally:
+                browser.close()
+    finally:
+        sidecar.stop()
+
+
+def _open_skills(page, port):
+    page.goto(f"http://127.0.0.1:{port}/settings/agents")
+    page.locator("li[data-agent-id='dev'] [role='option']").click()
+    page.locator("[data-agent-detail='dev'] [role='tab']", has_text="Skills").click()
+    page.get_by_test_id("agent-skills-status").wait_for()
+
+
+def test_exclusive_edit_full_document(skill_editor):
+    from playwright.sync_api import expect
+
+    page, port, home = skill_editor
+    url = "/api/agents/dev/skills"
+    raw = "---\r\nname: mine\r\n# preserve me\r\ndescription: first\r\ntrigger: both\r\n---\r\n\r\nold body\r\n"
+    assert _api(port, "POST", url + "/exclusive", {"name": "mine", "body": raw})["ok"]
+    original = next(x for x in _api(port, "GET", url)["exclusive"] if x["name"] == "mine")
+    _open_skills(page, port)
+    row = page.get_by_test_id("agent-skills-exclusive-mine")
+    edit = row.get_by_role("button", name="Edit", exact=True)
+    edit.click()
+    body = page.get_by_test_id("agent-skills-exclusive-body")
+    expect(body).to_have_value(raw.replace("\r\n", "\n"))
+    updated = raw.replace("first", "second").replace("old body", "new body")
+    body.fill(updated.replace("\r\n", "\n"))
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(url + "/exclusive")) as save:
+        page.get_by_test_id("agent-skills-exclusive-save").click()
+    assert save.value.request.post_data_json["expected_revision"] == original["file_revision"]
+    assert save.value.ok and save.value.json()["ok"]
+    expect(row).to_contain_text("second")
+    assert (home / "agents/dev/skills/mine/SKILL.md").read_bytes() == updated.encode()
+    edit.click()
+    expect(body).to_have_value(updated.replace("\r\n", "\n"))
+
+
+def test_skill_policy_stale_draft(skill_editor):
+    from playwright.sync_api import expect
+
+    page, port, _ = skill_editor
+    url = "/api/agents/dev/skills"
+    assert _api(port, "POST", "/api/skills", {"name": "K", "body": K_BODY})["ok"]
+    rev = _api(port, "GET", url)["agent"]["revision"]
+    _open_skills(page, port)
+    mode = page.get_by_test_id("agent-skills-mode-selected")
+    mode.check()
+    k = page.get_by_test_id("agent-skills-check-K-global")
+    expect(k).to_be_checked()
+    winner = _api(port, "PUT", url, {"policy": {"mode": "none", "refs": [], "deny": []}, "expected_revision": rev})["view"]
+    assert winner["policy"]["mode"] == "none"
+    with page.expect_response(_is_policy_put) as save:
+        page.get_by_test_id("agent-skills-save").click()
+    assert save.value.request.post_data_json["expected_revision"] == rev
+    assert save.value.status == 409 and save.value.json()["code"] == "AGENT_REVISION_CONFLICT"
+    expect(page.get_by_test_id("agent-skills").get_by_role("alert")).to_contain_text("Your draft is kept")
+    expect(mode).to_be_checked()
+    expect(k).to_be_checked()
+    current = _api(port, "GET", url)
+    assert current["policy"] == winner["policy"] and current["agent"]["revision"] == winner["agent"]["revision"]
+    page.get_by_role("button", name="Discard policy draft and reload").click()
+    expect(page.get_by_test_id("agent-skills-mode-none")).to_be_checked()
+    expect(page.get_by_test_id("agent-skills-save")).to_be_disabled()

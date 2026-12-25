@@ -161,6 +161,9 @@ class ChangeRecord:
     saved_count: int = 0
     pending_count: int = 0
     undo_of: str | None = None
+    target: str = "entry"
+    before: str | list[str] | None = None
+    after: str | list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -388,15 +391,15 @@ def list_changes(
     return rows[: max(0, int(limit))]
 
 
-def _append_change(store: MemoryStore, record: ChangeRecord) -> None:
+def _append_changes(store: MemoryStore, records: list[ChangeRecord]) -> None:
     path = _changes_path(store)
     path.parent.mkdir(parents=True, exist_ok=True)
     # 追加式：读-改-写整文件原子替换（调用方已持锁）
     try:
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
-    except OSError:
+    except FileNotFoundError:
         existing = ""
-    line = json.dumps(record.to_dict(), ensure_ascii=False)
+    line = "\n".join(json.dumps(record.to_dict(), ensure_ascii=False) for record in records)
     write_text(
         path,
         (existing + line + "\n")
@@ -429,6 +432,10 @@ def record_change(
     saved_count: int = 0,
     pending_count: int = 0,
     undo_of: str | None = None,
+    target: str = "entry",
+    before: str | list[str] | None = None,
+    after: str | list[str] | None = None,
+    batch: list[ChangeRecord] | None = None,
 ) -> str | None:
     if action not in C.CHANGE_ACTIONS:
         return None
@@ -436,12 +443,12 @@ def record_change(
     store = agent_store(agent_id)
     with _lock(f"p1:{store.key}"):
         if request_id:
-            target = entry_id or proposal_id or undo_of
+            request_target = entry_id or proposal_id or undo_of
             for row in list_changes(agent_id, limit=10_000):
                 if (
                     row.request_id == request_id
                     and row.action == action
-                    and (row.entry_id or row.proposal_id or row.undo_of) == target
+                    and (row.entry_id or row.proposal_id or row.undo_of) == request_target
                 ):
                     return row.id
         rec = ChangeRecord(
@@ -459,9 +466,12 @@ def record_change(
             entry_ids=[str(i) for i in (entry_ids or []) if i],
             saved_count=max(0, int(saved_count or 0)),
             pending_count=max(0, int(pending_count or 0)),
-            undo_of=undo_of,
+            undo_of=undo_of, target=target, before=before, after=after,
         )
-        _append_change(store, rec)
+        if batch is None:
+            _append_changes(store, [rec])
+        else:
+            batch.append(rec)
         return rec.id
 
 
@@ -587,12 +597,15 @@ def set_fact_state(
     store = agent_store(agent_id)
     if store.is_deleted(entry_id):
         return {"ok": False, "code": "entry_deleted"}
-    with _lock(f"p1:{store.key}"):
+    with _lock(f"p1:{store.key}"), _lock(store.key):
         entry = store.get(entry_id)
         if entry is None:
             return {"ok": False, "code": "entry_not_found"}
         if expected_revision is not None and expected_revision != store.revision:
             return {"ok": False, "code": "revision_conflict", "current_revision": store.revision}
+        fact = fact_of(store, entry)
+        if fact.state == state:
+            return {"ok": True, "entry": fact.to_dict(), "revision": store.revision}
         if state == C.FACT_STATE_ARCHIVED:
             _set_record(
                 store,
@@ -613,6 +626,7 @@ def set_fact_state(
                 archived_at=None,
             )
             action = C.CHANGE_RESTORE
+        store._bump(store._state())
         record_change(
             agent_id, action, entry_id=entry_id, detail=entry.summary[:60], request_id=request_id
         )
@@ -825,7 +839,7 @@ def review_proposal(
                 C.CHANGE_ACCEPT,
                 entry_id=entry_dict["id"],
                 proposal_id=proposal.id,
-                detail=proposal.text[:60],
+                detail=entry_dict["text"][:60], before=proposal.text, after=entry_dict["text"],
                 request_id=request_id,
             )
         elif action == C.PROPOSAL_MERGE:
@@ -875,12 +889,12 @@ def review_proposal(
                 return {"ok": False, "code": "entry_not_found"}
             if store.is_deleted(old_id):
                 return {"ok": False, "code": "entry_deleted"}
-            _mark_superseded(store, old_id, proposal.id)
-            superseded.append(old_id)
             res = _accept(store, agent_id, proposal, text, request_id)
             if not res.get("ok"):
                 return res
             entry_dict = res["entry"]
+            _mark_superseded(store, old_id, proposal.id)
+            superseded.append(old_id)
             _resolve(store, proposal, C.PROPOSAL_SUPERSEDED, entry_id=entry_dict["id"])
             record_change(
                 agent_id,
@@ -1237,12 +1251,17 @@ def automate_turns(
         if raw is None:
             return _auto_skipped(store, run_key, trigger, samples, "model_unavailable")
 
-        with _lock(pid):
+        with _lock(pid), _lock(store.key):
             # 闸 2（写入前）：策略 / 全局开关 / 会话在模型调用期间可能已改，复核后不再写条目
             perm2 = auto_save_permission(agent_id, session_ids)
             if (not perm2["allowed"] or (existing and not perm2.get("read_private"))
                     or not all(perm2["sessions"].get(t["session_id"]) for t in turns)):
                 return _auto_skipped(store, run_key, trigger, samples, "auto_save_denied")
+            # Validate before any candidate can write a pending proposal or audit row.
+            try:
+                store._validated_index()
+            except MemoryStoreError as exc:
+                return {"ok": False, "code": exc.code}
             records = _load_entries(store)
             proposals = _load_proposals(store)
             banned = _forbidden_keys(store, proposals)

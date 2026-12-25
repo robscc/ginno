@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import threading
@@ -50,13 +51,20 @@ class SubagentType:
     model: str = ""
     body: str = ""
     source: str = ""
+    revision: str = ""
+
+
+class SubagentTypeRevisionConflict(Exception):
+    def __init__(self, current: str | None):
+        self.current = current
+        super().__init__("Subagent type changed or was removed. Reload before saving.")
 
 
 # 进程内缓存（见模块 docstring）。_LOCK 序列化「stat → 解析 → 换缓存」，
 # 两个并发 spawn 不会各自解析一遍。
 _CACHE: dict[str, SubagentType] | None = None
 _DIR_STATE: list | None = None
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()  # 保存持锁期间调用 load_subagent_types(force=True)
 
 
 def subagents_dir() -> Path:
@@ -94,7 +102,8 @@ def _parse_file(p: Path) -> SubagentType | None:
     from .knowledge.frontmatter import split_frontmatter
 
     try:
-        raw = p.read_text(encoding="utf-8")
+        original = p.read_bytes()
+        raw = original.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError) as e:
         _log.warning("subagent_type_unreadable file=%s error=%s", p.name, e)
         return None
@@ -124,6 +133,7 @@ def _parse_file(p: Path) -> SubagentType | None:
         model=str(meta.get("model") or "").strip(),
         body=(body or "").strip(),
         source=str(p),
+        revision=hashlib.sha256(original).hexdigest(),
     )
 
 
@@ -134,6 +144,7 @@ def update_subagent_type(
     tools_allow: list[str] | None = None,
     model: str | None = None,
     body: str | None = None,
+    expected_revision: str | None = None,
 ) -> SubagentType | None:
     """产品内编辑一个类型（Settings → Agents → Sub-agent types）：原地重写
     它的 md 文件。None 字段保持原值；``tools_allow=[]`` 时整个键删除（=
@@ -141,13 +152,28 @@ def update_subagent_type(
 
     字符串值用 JSON 双引号风格序列化——frontmatter 走 yaml.safe_load 真解
     析，裸值里的冒号/引号会把整个 meta 块炸成 {} 导致类型被跳过。文件重写
-    自然改变 mtime/size → 目录指纹失配，下次 load 自动换缓存。"""
+    后清空缓存。旧调用省略 expected_revision 时仍支持局部更新。"""
+    global _CACHE
     key = (name or "").strip().lower()
     if not _NAME_RE.match(key):
         return None
-    cur = load_subagent_types().get(key)
-    if cur is None or not cur.source:
-        return None
+    with _LOCK:
+        # 即使外部编辑保留了文件大小和时间戳，也要从原件比较并合并。
+        cur = load_subagent_types(force=True).get(key)
+        current = cur.revision if cur else None
+        if expected_revision is not None and expected_revision != current:
+            raise SubagentTypeRevisionConflict(current)
+        if cur is None or not cur.source:
+            return None
+        _CACHE = None
+        return _write_type(cur, description, tools_allow, model, body)
+
+
+def _write_type(
+    cur: SubagentType, description: str | None, tools_allow: list[str] | None,
+    model: str | None, body: str | None,
+) -> SubagentType | None:
+    key = cur.name
     desc = cur.description if description is None else str(description).strip()
     tools = cur.tools_allow if tools_allow is None else _as_pattern_list(tools_allow)
     mdl = cur.model if model is None else str(model).strip()
@@ -166,8 +192,9 @@ def update_subagent_type(
         lines.append(f"model: {_q(mdl)}")
     lines.append("---")
     out = "\n".join(lines) + "\n" + (bdy + "\n" if bdy else "")
+    encoded = out.encode("utf-8")
     try:
-        Path(cur.source).write_text(out, encoding="utf-8")
+        Path(cur.source).write_bytes(encoded)
     except OSError:
         _log.exception("subagent_type_write_failed name=%s", key)
         return None
@@ -178,6 +205,7 @@ def update_subagent_type(
         model=mdl,
         body=bdy,
         source=cur.source,
+        revision=hashlib.sha256(encoded).hexdigest(),
     )
 
 
@@ -186,8 +214,8 @@ def load_subagent_types(force: bool = False) -> dict[str, SubagentType]:
     with a warning (never raise); duplicate names keep the FIRST (sorted file
     order) and warn about the loser."""
     global _CACHE, _DIR_STATE
-    state = _dir_state()
     with _LOCK:
+        state = _dir_state()
         if not force and _CACHE is not None and _DIR_STATE == state:
             return _CACHE
         types: dict[str, SubagentType] = {}

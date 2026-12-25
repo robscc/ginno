@@ -54,6 +54,27 @@ class MemoryStoreError(Exception):
         return {"code": self.code, "message": self.message, **self.extra}
 
 
+_MARKER = re.compile(r"<!--\s*ginno\s*:\s*entries\b", re.I)
+
+
+def read_document(path: Path) -> str:
+    if path.is_symlink():
+        raise MemoryStoreError("unsafe_path", "memory links are not supported", 409)
+    try:
+        return path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def _split_index(content: str) -> tuple[str, str, str]:
+    """Allow no managed block or one exact, ordered pair of reserved markers."""
+    head, start, rest = content.partition(_BLOCK_START)
+    body, end, tail = rest.partition(_BLOCK_END)
+    if bool(start) != bool(end) or any(_MARKER.search(part) for part in (head, body, tail)):
+        raise MemoryStoreError("invalid_index", "invalid or reserved index marker")
+    return head, start + body + end, tail
+
+
 def valid_agent_id(agent_id: str) -> bool:
     return bool(_ID_RE.fullmatch(agent_id or "")) and agent_id not in {"memory", ".memory"}
 
@@ -114,6 +135,8 @@ def _parse(text: str, filename: str) -> MemoryEntry | None:
     if end is None:
         return None
     entry_id = str(meta.get("id") or filename.removesuffix(".md"))
+    if filename != f"{entry_id}.md":
+        return None
     try:
         revision = int(meta.get("revision") or 1)
     except ValueError:
@@ -219,7 +242,7 @@ class MemoryStore:
 
     # -- entries -----------------------------------------------------------
     def entries(self, *, include_deleted: bool = False) -> list[MemoryEntry]:
-        if not self.agent_id:
+        if not self.agent_id or self.entries_dir.is_symlink():
             return []
         out: list[MemoryEntry] = []
         dead = set(self.tombstones())
@@ -227,7 +250,7 @@ class MemoryStore:
         try:
             files = sorted(directory.glob("*.md")) if directory.exists() else []
             for f in files:
-                if not f.is_file() or (not include_deleted and f.stem in dead):
+                if f.is_symlink() or not f.is_file() or (not include_deleted and f.stem in dead):
                     continue
                 try:
                     text = f.read_text(encoding="utf-8")
@@ -261,6 +284,8 @@ class MemoryStore:
     ) -> MemoryEntry:
         if not self.agent_id:
             raise MemoryStoreError("read_only", "global memory is managed via /api/memory", 403)
+        if any("\n" in value or "\r" in value for value in (source_session or "", turn_id or "", actor)):
+            raise MemoryStoreError("invalid_source", "source metadata must be single-line")
         text = (text or "").strip()
         if not text or len(text) > 4000:
             raise MemoryStoreError("invalid_text", "text must be 1..4000 chars")
@@ -278,39 +303,50 @@ class MemoryStore:
                 id=eid, text=text, created=now, updated=now, source_session=source_session,
                 turn_id=turn_id, actor=actor, pinned=pinned,
             )
+            index = self._validated_index()
             self.entries_dir.mkdir(parents=True, exist_ok=True)  # type: ignore[union-attr]
             write_text(path, _frontmatter(entry) + "\n" + text + "\n", replace=False)
             state = self._state()
             self._bump(state)
-            self._rebuild_block(state)
+            self._rebuild_block(index)
         entry.summary = _summary(text)
         return entry
 
     def update(self, entry_id: str, *, text: str | None = None, pinned: bool | None = None,
                expected_revision: int | None = None) -> MemoryEntry:
+        return self.update_many([(entry_id, expected_revision, text, pinned)])[0]
+
+    def update_many(self, edits: list[tuple[str, int | None, str | None, bool | None]]) -> list[MemoryEntry]:
+        """Validate the whole set before publishing. Caller owns multi-file rollback."""
         with _lock(self.key):
-            current = self.get(entry_id)
-            if current is None:
-                raise MemoryStoreError("entry_not_found", "entry not found", 404)
-            if current.legacy:
-                raise MemoryStoreError("legacy_read_only", "legacy entry must be imported before editing", 409)
-            if expected_revision is not None and expected_revision != current.revision:
-                raise MemoryStoreError("revision_conflict", "entry changed since it was read", 409,
-                                       current_revision=current.revision, retryable=True)
-            new_text = current.text if text is None else text.strip()
-            if not new_text or len(new_text) > 4000:
-                raise MemoryStoreError("invalid_text", "text must be 1..4000 chars")
-            entry = MemoryEntry(
-                **{**current.to_dict(), "text": new_text, "revision": current.revision + 1, "updated": time.time(),
-                   "pinned": current.pinned if pinned is None else bool(pinned)},
-            )
-            write_text(self.entries_dir / entry.filename,  # type: ignore[union-attr]
-                       _frontmatter(entry) + "\n" + entry.text + "\n", replace=True)
+            live = {entry.id: entry for entry in self.entries()}
+            updated = []
+            for entry_id, expected_revision, text, pinned in edits:
+                current = live.get(entry_id)
+                if current is None:
+                    raise MemoryStoreError("entry_not_found", "entry not found", 404)
+                if current.legacy:
+                    raise MemoryStoreError("legacy_read_only", "legacy entry must be imported before editing", 409)
+                if expected_revision is not None and expected_revision != current.revision:
+                    raise MemoryStoreError("revision_conflict", "entry changed since it was read", 409,
+                                           current_revision=current.revision, retryable=True)
+                new_text = current.text if text is None else text.strip()
+                if not new_text or len(new_text) > 4000:
+                    raise MemoryStoreError("invalid_text", "text must be 1..4000 chars")
+                entry = MemoryEntry(
+                    **{**current.to_dict(), "text": new_text, "revision": current.revision + 1, "updated": time.time(),
+                       "pinned": current.pinned if pinned is None else bool(pinned)},
+                )
+                entry.summary = _summary(entry.text)
+                updated.append(entry)
+            index = self._validated_index()
+            for entry in updated:
+                write_text(self.entries_dir / entry.filename,
+                           _frontmatter(entry) + "\n" + entry.text + "\n", preserve_mode=True)
             state = self._state()
             self._bump(state)
-            self._rebuild_block(state)
-        entry.summary = _summary(entry.text)
-        return entry
+            self._rebuild_block(index)
+            return updated
 
     def delete(self, entry_id: str, *, expected_revision: int | None = None) -> bool:
         with _lock(self.key):
@@ -321,10 +357,11 @@ class MemoryStore:
                 raise MemoryStoreError("revision_conflict", "entry changed since it was read", 409,
                                        current_revision=current.revision, retryable=True)
             state = self._state()
+            index = self._validated_index()
             state["tombstones"] = sorted(set(state.get("tombstones") or []) | {entry_id})
             state["deleted_at"] = {**(state.get("deleted_at") or {}), entry_id: time.time()}
             self._bump(state)
-            self._rebuild_block(state)
+            self._rebuild_block(index)
         return True
 
     def import_legacy(self, entry_id: str, actor: str = "user") -> MemoryEntry:
@@ -333,19 +370,22 @@ class MemoryStore:
             for entry in self.entries():
                 if entry.id == entry_id and entry.legacy:
                     path = self.entries_dir / entry.filename  # type: ignore[union-attr]
+                    index = self._validated_index()
                     entry.legacy = False
                     entry.actor = actor
                     write_text(path, _frontmatter(entry) + "\n" + entry.text + "\n", replace=True)
                     state = self._state()
                     self._bump(state)
-                    self._rebuild_block(state)
+                    self._rebuild_block(index)
                     return entry
         raise MemoryStoreError("entry_not_found", "legacy entry not found", 404)
 
     # -- index projection --------------------------------------------------
     def read_index(self) -> str:
+        if self.index_path.is_symlink():
+            return ""
         try:
-            return self.index_path.read_text(encoding="utf-8")
+            return self.index_path.read_bytes().decode("utf-8")
         except OSError:
             return ""
 
@@ -364,30 +404,31 @@ class MemoryStore:
             label = "📌 " if entry.pinned else ""
             src = f" (from {entry.source_session})" if entry.source_session else ""
             legacy = " (legacy, read-only)" if entry.legacy else ""
-            rows.append(f"- {label}[{entry.id}]{legacy}{src} {entry.summary}")
+            row = f"- {label}[{entry.id}]{legacy}{src} {entry.summary}"
+            rows.append(row.replace("<!--", "&lt;!--"))
         body = "\n".join(rows)
         return f"{_BLOCK_START}\n## Entries ({len(rows)})\n{body}\n{_BLOCK_END}" if rows else ""
 
-    def _rebuild_block(self, state: dict[str, Any]) -> None:
+    def _validated_index(self) -> tuple[str, str, str]:
+        # Read once under the store lock, before publishing any entry or state.
+        return _split_index(read_document(self.index_path))
+
+    def _rebuild_block(self, index: tuple[str, str, str]) -> None:
         if not self.agent_id:
             return
+        head, generated, tail = index
         block = self._render_block()
-        text = self.read_index()
-        if _BLOCK_START in text and _BLOCK_END in text:
-            head, _, rest = text.partition(_BLOCK_START)
-            _, _, tail = rest.partition(_BLOCK_END)
-            new = head.rstrip() + ("\n\n" + block if block else "") + "\n" + tail.lstrip("\n")
+        if generated:
+            new = head + block + tail
         else:
-            new = text.rstrip() + ("\n\n" + block if block else "") + ("\n" if text.strip() else "")
-            if not text.strip() and block:
-                new = block + "\n"
-        if new != text:
+            new = head + (("\n\n" if head else "") + block + "\n" if block else "")
+        if new != head + generated + tail:
             self.index_path.parent.mkdir(parents=True, exist_ok=True)
-            write_text(self.index_path, new, replace=True)
+            write_text(self.index_path, new, preserve_mode=True)
 
     def rebuild_index(self) -> None:
         with _lock(self.key):
-            self._rebuild_block(self._state())
+            self._rebuild_block(self._validated_index())
 
     def share_to_global(self, entry_id: str, *, expected_revision: int | None = None) -> dict[str, Any]:
         """Explicit, one-way copy of a private entry into the public global MEMORY.md."""
@@ -397,19 +438,18 @@ class MemoryStore:
         if expected_revision is not None and expected_revision != entry.revision:
             raise MemoryStoreError("revision_conflict", "entry changed since it was read", 409,
                                    current_revision=entry.revision, retryable=True)
-        shared = paths.memory_index_path()
+        from .documents import replace_global
+
         marker = f"<!-- shared from agent:{self.agent_id} entry:{entry.id} rev:{entry.revision} -->"
-        current = ""
-        try:
-            current = shared.read_text(encoding="utf-8")
-        except OSError:
-            pass
-        if marker in current:
-            return {"ok": True, "shared": True, "duplicate": True, "revision": entry.revision}
-        shared.parent.mkdir(parents=True, exist_ok=True)
-        section = f"\n\n{marker}\n{entry.text}\n"
-        write_text(shared, current.rstrip() + section, replace=True)
-        return {"ok": True, "shared": True, "duplicate": False, "revision": entry.revision}
+        with _lock(SCOPE_GLOBAL):
+            current = read_document(global_store().index_path)
+            duplicate = marker in current
+            if not duplicate:
+                replace_global(current.rstrip() + f"\n\n{marker}\n{entry.text}\n")
+            result = {"ok": True, "shared": True, "duplicate": duplicate, "revision": entry.revision}
+            if not duplicate:
+                result["_shared_text"] = entry.text
+            return result
 
 
 def agent_store(agent_id: str) -> MemoryStore:

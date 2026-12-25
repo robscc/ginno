@@ -38,8 +38,9 @@ def _policy(port: int) -> dict:
     return _raw(port, "GET", AGENT)[1]["memory_policy"]
 
 
-def _auto_card(page, port):
+def _auto_card(page, port, boundary="记忆边界"):
     page.goto(f"http://127.0.0.1:{port}/settings/agents/memory?agent=dev", wait_until="load")
+    page.get_by_test_id("agent-memory-panel").get_by_role("button", name=boundary).click()
     panel = page.get_by_test_id("mem-p1-panel")
     panel.wait_for(state="visible", timeout=8_000)
     if panel.get_attribute("data-unavailable") == "true":
@@ -112,7 +113,7 @@ def test_auto_switch_reports_when_enabled_but_not_effective(app, tmp_path):  # n
     _toggle(port, True)
     _set_knowledge(tmp_path, capture=False)
 
-    _panel, card = _auto_card(page, port)
+    _panel, card = _auto_card(page, port, "Memory boundaries")
     _wait_idle(page)
     expect(card.get_by_test_id("mem-auto-switch")).to_have_attribute("aria-checked", "true")
     expect(card.get_by_test_id("mem-auto-effective")).to_have_attribute("data-mismatch", "true")
@@ -145,6 +146,7 @@ def test_auto_saved_change_row_has_origin_counts_sources_and_undo(app, tmp_path)
     }}, ensure_ascii=False), encoding="utf-8")
 
     panel, _card = _auto_card(page, port)
+    page.get_by_role("button", name="变更记录", exact=True).click()
     row = panel.locator('[data-testid="mem-changes"] [data-action="auto_saved"]')
     row.wait_for(state="visible", timeout=15_000)
     expect(row).to_have_attribute("data-change-id", "chg_seed")
@@ -162,10 +164,10 @@ def test_auto_saved_change_row_has_origin_counts_sources_and_undo(app, tmp_path)
     expect(src).to_contain_text("DEV-以后周报都用表格")
 
     # 撤销：确认一次 → 条目删除（墓碑）→ 行标「已撤销」+ 撤销记录；同一条不再给撤销按钮
-    page.on("dialog", lambda d: d.accept())
     undo = row.get_by_test_id("mem-change-undo")
     expect(undo).to_be_visible()
     undo.click()
+    page.get_by_role("dialog").get_by_role("button", name="撤销").click()
     expect(row.get_by_test_id("mem-change-undone")).to_be_visible(timeout=10_000)
     expect(panel.locator('[data-testid="mem-changes"] [data-action="undo_auto_saved"]')).to_have_count(1)
     expect(row.get_by_test_id("mem-change-undo")).to_have_count(0)
@@ -194,6 +196,7 @@ def test_hindsight_session_can_be_switched_to_native_by_the_user(app, tmp_path):
         status, _ = _raw(port, "PATCH", f"/api/sessions/{hid}", {"agent_id": "dev"})
         assert status == 200, status
     panel, _card = _auto_card(page, port)
+    page.get_by_role("button", name="待审核").click()
     row = panel.locator(f'[data-testid="mem-history-session"][data-session-id="{hid}"]')
     row.wait_for(state="visible", timeout=15_000)
     assert "Hindsight" in row.inner_text()                             # 边界说明：项目库，不自动双写
@@ -206,7 +209,7 @@ def test_hindsight_session_can_be_switched_to_native_by_the_user(app, tmp_path):
     assert meta["memory_mode"] == "native"
     # 切换后历史列表刷新：该会话不再是 Hindsight 阻断行（新会话 0 回合，仍不可勾选属正常）
     expect(row.get_by_test_id("mem-hindsight-switch-native")).to_have_count(0)
-    assert "Hindsight" not in row.inner_text()
+    expect(row).not_to_contain_text("Hindsight")
     rows = _raw(port, "GET", f"{P1}/history/sessions")[1]["sessions"]
     assert next(r for r in rows if r["session_id"] == hid)["capture_blocker"] == ""
 

@@ -58,10 +58,12 @@ export interface ExclusiveSkillRow {
   digest: string;
   path: string;
   body: string;
+  raw: string;
+  file_revision: string;
 }
 
 export interface AgentSkillsView {
-  agent: { id: string; name: string; tools_allow: string[] };
+  agent: { id: string; name: string; tools_allow: string[]; revision: number };
   policy: SkillPolicy;
   items: AgentSkillItem[];
   stale_refs: StaleRef[];
@@ -80,11 +82,11 @@ export interface PublishPreview {
   target: SkillRef & { path: string; copy: string };
   tree: { files: string[]; file_count: number; bytes: number; digest: string };
   sensitive: { file: string; line: number; kind: string }[];
-  conflict: { name: string; description: string; digest: string; path: string } | null;
+  conflict: { tree_digest?: string; name: string; description: string; digest: string; path: string } | null;
   affected_agents: { id: string; name: string }[];
 }
 
-export type ApiResult = { ok: true } | { ok: false; error: string };
+export type ApiResult = { ok: true } | { ok: false; error: string; code?: string };
 
 export async function getAgentSkills(agentId: string, projectSlug?: string) {
   const url = new URL(`${BASE}/agents/${encodeURIComponent(agentId)}/skills`);
@@ -96,17 +98,18 @@ export async function getAgentSkills(agentId: string, projectSlug?: string) {
 export async function putAgentSkillsPolicy(
   agentId: string,
   policy: SkillPolicy,
+  expectedRevision?: number,
 ): Promise<(ApiResult & { policy?: SkillPolicy; view?: AgentSkillsView })> {
   return json(`${BASE}/agents/${encodeURIComponent(agentId)}/skills`, {
     method: "PUT",
     headers: H,
-    body: JSON.stringify({ policy }),
+    body: JSON.stringify({ policy, expected_revision: expectedRevision }),
   });
 }
 
 export async function createAgentSkill(
   agentId: string,
-  data: { name: string; body: string },
+  data: { name: string; body: string; expected_revision?: string },
 ): Promise<ApiResult & { skill?: ExclusiveSkillRow & { body: string } }> {
   return json(`${BASE}/agents/${encodeURIComponent(agentId)}/skills/exclusive`, {
     method: "POST",
@@ -115,8 +118,9 @@ export async function createAgentSkill(
   });
 }
 
-export async function deleteAgentSkill(agentId: string, name: string): Promise<ApiResult> {
-  return json(`${BASE}/agents/${encodeURIComponent(agentId)}/skills/exclusive/${encodeURIComponent(name)}`, {
+export async function deleteAgentSkill(agentId: string, name: string, expectedRevision?: string): Promise<ApiResult> {
+  const query = expectedRevision === undefined ? "" : `?expected_revision=${encodeURIComponent(expectedRevision)}`;
+  return json(`${BASE}/agents/${encodeURIComponent(agentId)}/skills/exclusive/${encodeURIComponent(name)}${query}`, {
     method: "DELETE",
   });
 }
@@ -134,7 +138,7 @@ export async function previewAgentSkillPublish(
 export async function publishAgentSkill(
   agentId: string,
   name: string,
-  data: { confirm: boolean; overwrite: boolean },
+  data: { confirm: boolean; overwrite: boolean; expected_revision?: string; expected_tree?: string; expected_target?: string },
 ): Promise<(ApiResult & { path?: string; backup?: string | null }) | { ok: false; error: "conflict"; conflict: unknown }> {
   return json(
     `${BASE}/agents/${encodeURIComponent(agentId)}/skills/exclusive/${encodeURIComponent(name)}/publish`,

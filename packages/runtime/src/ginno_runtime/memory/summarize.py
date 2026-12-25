@@ -35,6 +35,8 @@ from .. import paths
 from ..graph import text_of_content
 from ..lang import t
 from ..models import build_model
+from .documents import replace_global
+from .store import _lock, SCOPE_GLOBAL
 from .pool import clear_pool, read_pool, sanitize_for_memory
 
 SUMMARIZE_PROMPT = """\
@@ -527,33 +529,9 @@ def _read_existing_memory() -> str:
     return text
 
 
-def _write_memory(text: str) -> None:
+def _write_memory(text: str) -> dict:
     """Write sanitized memory text to MEMORY.md."""
-    sanitized = sanitize_for_memory(text)
-    paths.memory_index_path().write_text(sanitized, encoding="utf-8")
-
-
-def _backup_memory():
-    """Snapshot MEMORY.md to memory/backups/ before an unattended apply.
-
-    Keeps at most 10 snapshots (oldest dropped); never raises — a backup
-    failure must not block the pipeline.
-    """
-    try:
-        src = paths.memory_index_path()
-        if not src.exists() or not src.read_text(encoding="utf-8").strip():
-            return None
-        bdir = paths.home() / "memory" / "backups"
-        bdir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        dst = bdir / f"MEMORY-{stamp}.md"
-        dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-        backups = sorted(bdir.glob("MEMORY-*.md"))
-        for old in backups[:-10]:
-            old.unlink(missing_ok=True)
-        return dst
-    except OSError:
-        return None
+    return replace_global(sanitize_for_memory(text))
 
 
 def auto_apply_draft(draft_id: str | None = None, *, reason: str = "schedule") -> dict:
@@ -568,12 +546,9 @@ def auto_apply_draft(draft_id: str | None = None, *, reason: str = "schedule") -
         return {"ok": False, "error": "no_draft"}
     if d["meta"].get("requires_review"):
         return {"ok": False, "error": "review_required"}
-    backup = _backup_memory()
     result = apply_draft(draft_id=draft_id, truncate=True)
     result["auto"] = True
     result["reason"] = reason
-    if backup:
-        result["backup"] = str(backup)
     record_run(
         trigger="auto_apply",
         status="applied" if result.get("ok") else str(result.get("error", "failed")),
@@ -944,6 +919,11 @@ def apply_draft(
     draft_id: str | None = None,
     truncate: bool = False,
 ) -> dict:
+    with _lock(SCOPE_GLOBAL):
+        return _apply_draft(content, force, draft_id, truncate)
+
+
+def _apply_draft(content=None, force=False, draft_id=None, truncate=False):
     """Write the (optionally edited) draft into MEMORY.md and clear the pool
     up to the draft's cutoff. Refuses when MEMORY.md changed since the draft
     was created, unless ``force``; refuses an over-budget draft unless
@@ -981,16 +961,17 @@ def apply_draft(
             }
         text = truncate_to_budget(text, budget)
 
-    _write_memory(text)
+    saved = _write_memory(text)
     cutoff = meta.get("pool_cutoff")
     if meta.get("operation") != "forget":
         clear_pool(before_ts=float(cutoff) if cutoff else None)
     remaining = len(read_pool())
     _resolve(str(meta["id"]), APPLIED)
-    written = sanitize_for_memory(text)
+    written = saved["content"]
     return {
         "ok": True,
         "draft_id": meta["id"],
+        **({"backup": saved["backup"]} if saved.get("backup") else {}),
         "summarized_chars": len(written),
         "pool_entries": meta.get("pool_entries", 0),
         "pool_remaining": remaining,
@@ -1008,6 +989,11 @@ def discard_draft(draft_id: str | None = None) -> dict:
 
 
 def remove_memory_lines(lines: list[str]) -> int:
+    with _lock(SCOPE_GLOBAL):
+        return _remove_memory_lines(lines)
+
+
+def _remove_memory_lines(lines: list[str]):
     """Remove exact-match lines from MEMORY.md (a section promoted into the
     knowledge base is no longer memory). Returns the number of lines removed."""
     targets = {ln.strip() for ln in (lines or []) if ln and ln.strip()}
@@ -1022,7 +1008,7 @@ def remove_memory_lines(lines: list[str]) -> int:
     removed = len(src_lines) - len(kept)
     if removed:
         suffix = "\n" if text.endswith("\n") else ""
-        p.write_text("\n".join(kept) + suffix, encoding="utf-8")
+        replace_global("\n".join(kept) + suffix)
     return removed
 
 

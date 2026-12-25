@@ -5,9 +5,9 @@
 技能授权不能被模型自行改写。
 
     GET    /api/agents/{id}/skills?project_slug=…      → {agent, policy, items, stale_refs, exclusive}
-    PUT    /api/agents/{id}/skills                      body {policy}      → {ok, view}
-    POST   /api/agents/{id}/skills/exclusive            body {name, body}  → {ok, skill}
-    DELETE /api/agents/{id}/skills/exclusive/{name}                        → {ok}
+    PUT    /api/agents/{id}/skills                      body {policy, expected_revision?} → {ok, view}
+    POST   /api/agents/{id}/skills/exclusive            body {name, body, expected_revision?} → {ok, skill}
+    DELETE /api/agents/{id}/skills/exclusive/{name}?expected_revision=… → {ok}
     POST   /api/agents/{id}/skills/exclusive/{name}/publish/preview        → {ok, preview}
     POST   /api/agents/{id}/skills/exclusive/{name}/publish
                                                                body {confirm, overwrite} → {ok} | {ok:false,error:conflict}
@@ -15,7 +15,7 @@
 视图里的每一项都带来源（scope/source_id）、版本、摘要、有效状态与灰色原因，
 和运行时入口（索引、use_skill、斜杠、sticky）读的是**同一份**
 :func:`resolve_effective_policy` 决策——设置页看到的可用集合就是会话里能加载的集合。
-失败一律 200 + ``{ok:false, error}``（与 agents 端点同一约定），未知 agent 404。
+版本冲突和归档返回 409，校验失败返回 200 + ``{ok:false, error}``（与 agents 端点同一约定），未知 agent 404。
 """
 
 from __future__ import annotations
@@ -23,10 +23,12 @@ from __future__ import annotations
 from fnmatch import fnmatch
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import agents as agents_reg
+from ..agents import registry
 from ..agents.registry import AgentConfig
 from ..server_shared import _push_global_event
 from ..skills import exclusive
@@ -110,30 +112,36 @@ def _item(entry, policy: EffectiveSkillPolicy, agent: AgentConfig | None) -> dic
     }
 
 
+def _document(skill, raw: str) -> dict:
+    return {
+        "name": skill.name, "description": skill.description, "version": skill.version,
+        "digest": skill.digest(), "path": str(skill.path), "body": skill.body,
+        "raw": raw, "file_revision": exclusive.file_revision(raw),
+    }
+
+
 def agent_skills_view(agent_id: str, *, project_slug: str | None = None) -> dict[str, Any]:
     agent = agents_reg.get_agent(agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail={"ok": False, "error": "unknown agent"})
+    return _view_for_agent(agent, project_slug)
+
+
+def _view_for_agent(agent: AgentConfig, project_slug: str | None) -> dict[str, Any]:
     scope = SkillScope(agent_id=agent.id, project_slug=project_slug or None)
     loader = SkillLoader(scope=scope, extra_project_sources=_declared_project_sources(agent, project_slug))
     # 只给可见项读正文（摘要）；被关闭的技能正文不打开，摘要为空。
     entries = loader.entries(include_body=True)
     policy = resolve_effective_policy(entries, scope, agent_policy=agent.skill_policy)
-    own = exclusive.list_exclusive(agent.id)
-    own_names = {s.name for s in own}
+    own = [_document(skill, raw) for skill, raw in exclusive.exclusive_documents(agent.id)]
+    own_names = {row["name"] for row in own}
     return {
-        "agent": {"id": agent.id, "name": agent.name, "tools_allow": list(agent.tools_allow or [])},
+        "agent": {"id": agent.id, "revision": agent.revision, "name": agent.name, "tools_allow": list(agent.tools_allow or [])},
         "policy": normalize_skill_policy(agent.skill_policy),
         "items": [_item(e, policy, agent) for e in entries],
         # 绑定了但来源已缺失 / 版本失效：保留选择，提示重绑（不自动换源）。
         "stale_refs": [dict(r) for r in policy.stale_refs],
-        "exclusive": [
-            {"name": s.name, "description": s.description, "version": s.version, "digest": s.digest(),
-             "path": str(s.path) if s.path else "",
-             # 专属原件是用户自己写的文件：编辑器回填需要正文。
-             "body": s.body}
-            for s in own
-        ],
+        "exclusive": own,
         "exclusive_dir": str(exclusive.agent_skills_dir(agent.id)),
         "loaded": {
             "visible": sorted(policy.visible_names()),
@@ -157,63 +165,90 @@ async def put_agent_skills(agent_id: str, data: dict) -> dict:
     """保存技能策略（整字段替换 ``skill_policy``，agent 其余字段不动）。"""
     try:
         policy = validate_skill_policy(data.get("policy"))
-        agents_reg.update_agent(agent_id, {"skill_policy": policy})
+        expected = data.get("expected_revision")
+        if expected is not None and (type(expected) is not int or expected < 0):
+            raise ValueError("expected_revision must be a non-negative integer")
+        updated = await run_in_threadpool(agents_reg.update_agent, agent_id, {
+            "skill_policy": policy, "expected_revision": expected,
+        })
+    except registry.AgentRevisionConflict as e:
+        return _conflict("AGENT_REVISION_CONFLICT", str(e), current_revision=e.current)
+    except registry.AgentArchivedError:
+        return _conflict("AGENT_ARCHIVED", "Agent is archived and read-only.")
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     await _push_global_event("agents.changed", {})
     await _push_global_event("skills.changed", {})
-    view = await run_in_threadpool(agent_skills_view, agent_id, project_slug=data.get("project_slug"))
+    # 广播期间其他窗口可能已再次保存，返回本次写入的快照。
+    view = await run_in_threadpool(_view_for_agent, updated, data.get("project_slug"))
     return {"ok": True, "policy": policy, "view": view}
+
+
+def _conflict(code: str, error: str, **extra) -> JSONResponse:
+    return JSONResponse({"ok": False, "code": code, "error": error, **extra}, status_code=409)
+
+
+async def _exclusive_operation(agent_id: str, operation, *, notify: bool = True):
+    def run():
+        # 锁在工作线程里获取。读归档状态、校验原件和落盘不可被另一窗口的写入穿插。
+        with registry._UPDATE_LOCK:
+            agent = agents_reg.get_agent(agent_id)
+            if agent is None:
+                return None
+            if agent.archived_at:
+                raise registry.AgentArchivedError(agent_id)
+            return operation()
+
+    try:
+        result = await run_in_threadpool(run)
+    except registry.AgentArchivedError:
+        return _conflict("AGENT_ARCHIVED", "Agent is archived and read-only.")
+    except exclusive.SkillConflict as e:
+        return _conflict(e.code, str(e))
+    except ExclusiveSkillError as e:
+        return {"ok": False, "error": str(e)}
+    if result is None:
+        return JSONResponse({"ok": False, "error": "unknown agent"}, status_code=404)
+    if notify and result.get("ok"):
+        await _push_global_event("skills.changed", {})
+    return result
 
 
 @router.post("/api/agents/{agent_id}/skills/exclusive")
 async def create_agent_skill(agent_id: str, data: dict) -> dict:
-    if agents_reg.get_agent(agent_id) is None:
-        raise HTTPException(status_code=404, detail={"ok": False, "error": "unknown agent"})
+    def write():
+        raw = data.get("body") or ""
+        skill = exclusive.write_exclusive(
+            agent_id, str(data.get("name") or ""), raw, expected_revision=data.get("expected_revision"),
+        )
+        return {"ok": True, "skill": _document(skill, raw)}
 
-    def _write() -> dict:
-        skill = exclusive.write_exclusive(agent_id, str(data.get("name") or ""), data.get("body") or "")
-        return {"ok": True, "skill": {"name": skill.name, "description": skill.description,
-                                      "version": skill.version, "digest": skill.digest(),
-                                      "body": skill.body}}
-
-    try:
-        out = await run_in_threadpool(_write)
-    except ExclusiveSkillError as e:
-        return {"ok": False, "error": str(e)}
-    await _push_global_event("skills.changed", {})
-    return out
+    return await _exclusive_operation(agent_id, write)
 
 
 @router.delete("/api/agents/{agent_id}/skills/exclusive/{name}")
-async def delete_agent_skill(agent_id: str, name: str) -> dict:
-    try:
-        ok = await run_in_threadpool(exclusive.delete_exclusive, agent_id, name)
-    except ExclusiveSkillError as e:
-        return {"ok": False, "error": str(e)}
-    if ok:
-        await _push_global_event("skills.changed", {})
-    return {"ok": ok}
+async def delete_agent_skill(agent_id: str, name: str, request: Request) -> dict:
+    def delete():
+        exclusive.check_revision(agent_id, name, request.query_params.get("expected_revision"))
+        return {"ok": exclusive.delete_exclusive(agent_id, name)}
+
+    return await _exclusive_operation(agent_id, delete)
 
 
 @router.post("/api/agents/{agent_id}/skills/exclusive/{name}/publish/preview")
 async def preview_agent_skill_publish(agent_id: str, name: str) -> dict:
-    try:
-        preview = await run_in_threadpool(exclusive.preview_publish, agent_id, name)
-    except ExclusiveSkillError as e:
-        return {"ok": False, "error": str(e)}
-    return {"ok": True, "preview": preview}
+    return await _exclusive_operation(
+        agent_id, lambda: {"ok": True, "preview": exclusive.preview_publish(agent_id, name)}, notify=False,
+    )
 
 
 @router.post("/api/agents/{agent_id}/skills/exclusive/{name}/publish")
 async def publish_agent_skill(agent_id: str, name: str, data: dict) -> dict:
-    try:
-        out = await run_in_threadpool(
-            exclusive.publish, agent_id, name,
-            confirm=data.get("confirm") is True, overwrite=data.get("overwrite") is True,
+    def publish():
+        exclusive.check_revision(agent_id, name, data.get("expected_revision"))
+        return exclusive.publish(
+            agent_id, name, confirm=data.get("confirm") is True, overwrite=data.get("overwrite") is True,
+            expected_tree=data.get("expected_tree"), expected_target=data.get("expected_target"),
         )
-    except ExclusiveSkillError as e:
-        return {"ok": False, "error": str(e)}
-    if out.get("ok"):
-        await _push_global_event("skills.changed", {})
-    return out
+
+    return await _exclusive_operation(agent_id, publish)

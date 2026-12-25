@@ -253,9 +253,9 @@ def test_share_requires_explicit_call_and_is_idempotent(isolated_home):
     entry = store.create("shared fact")
     assert paths.memory_index_path().exists() is False
     first = store.share_to_global(entry.id, expected_revision=1)
-    assert first == {"ok": True, "shared": True, "duplicate": False, "revision": 1}
+    assert first == {"ok": True, "shared": True, "duplicate": False, "revision": 1, "_shared_text": entry.text}
     again = store.share_to_global(entry.id)
-    assert again["duplicate"] is True
+    assert again["duplicate"] is True and "_shared_text" not in again
     text = paths.memory_index_path().read_text(encoding="utf-8")
     assert text.count("shared fact") == 1 and f"shared from agent:{A}" in text
     # 源条目更新后再分享 → 新版本追加，旧公开副本保留（边界明确）

@@ -446,6 +446,14 @@ def test_capture_review_target_and_distill_in_progress(client: TestClient, fakes
     assert len(events) == 1
 
 
+def test_capture_direct_invalid_index_precedes_proposal(client: TestClient, fakes, synth, events) -> None:
+    agents_reg.update_agent("dev", {"memory_policy": {"capture": "auto-save", "write_target": "agent"}})
+    agent_store("dev").index_path.write_text("<!-- ginno:entries:start -->")
+    response = _capture(client)
+    assert response.status_code == 422 and _err(response)["code"] == "invalid_index"
+    assert not fakes[0].calls and not events
+
+
 def test_capture_direct_write_only_for_single_new_with_direct_save(client: TestClient, fakes, synth, events) -> None:
     agents_reg.update_agent("dev", {"memory_policy": {"capture": "auto-save", "write_target": "agent"}})
     fakes[0].proposals = [{"id": "p_1", "kind": "new", "text": "用户偏好中文回答", "status": "pending"}]

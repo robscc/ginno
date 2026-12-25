@@ -6,7 +6,7 @@
 // 空清单 = 不收紧（子代继承全量并集工具集，含 MCP）。类型只能进一步缩小权限。
 
 import { useEffect, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { ChevronUp } from "lucide-react";
 import * as api from "@/lib/runtime";
 import type { SubagentTypeInfo, SubagentTypeImpact } from "@/lib/runtime";
@@ -25,7 +25,8 @@ export function SubagentTypesEditor({
   onUpdated: (t: SubagentTypeInfo) => void;
 }) {
   const t = useTranslations("settings.agents");
-  type TypeDraft = { description: string; tools: string[]; model: string; body: string };
+  const zh = useLocale().startsWith("zh");
+  type TypeDraft = { revision?: string; description: string; tools: string[]; model: string; body: string };
   const [drafts, setDrafts] = useState<Record<string, TypeDraft>>({});
   const [input, setInput] = useState<Record<string, string>>({});
   const [bodyOpen, setBodyOpen] = useState<Record<string, boolean>>({});
@@ -36,6 +37,7 @@ export function SubagentTypesEditor({
 
   const draftOf = (ty: SubagentTypeInfo): TypeDraft =>
     drafts[ty.name] ?? {
+      revision: ty.revision,
       description: ty.description,
       tools: [...(ty.tools_allow ?? [])],
       model: ty.model,
@@ -48,7 +50,7 @@ export function SubagentTypesEditor({
   });
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   const patch = (ty: SubagentTypeInfo, p: Partial<TypeDraft>) => {
-    setDrafts((d) => ({ ...d, [ty.name]: { ...draftOf(ty), ...p } }));
+    setDrafts((d) => ({ ...d, [ty.name]: { ...(d[ty.name] ?? draftOf(ty)), ...p } }));
     setMsg((m) => (m[ty.name] ? { ...m, [ty.name]: undefined as never } : m));
   };
   const addPattern = (ty: SubagentTypeInfo) => {
@@ -65,10 +67,10 @@ export function SubagentTypesEditor({
   // P14-06：全局类型编辑是独立动作——保存前先取影响范围（继承者 / 显式覆盖者），
   // 明确确认后才写一次；取消 → 全局写入 0 次。
   const [pending, setPending] = useState<{ ty: SubagentTypeInfo; impact: SubagentTypeImpact } | null>(null);
-  const [impactBusy, setImpactBusy] = useState(false);
+  const [impactBusy, setImpactBusy] = useState<string | null>(null);
 
   async function save(ty: SubagentTypeInfo) {
-    setImpactBusy(true);
+    setImpactBusy(ty.name);
     try {
       const impact = await api.getSubagentTypeImpact(ty.name);
       setPending({ ty, impact });
@@ -76,7 +78,7 @@ export function SubagentTypesEditor({
       // 影响范围取不到时不静默放行：按 0/0 展示并要求确认。
       setPending({ ty, impact: { type: ty.name, inheriting: [], overriding: [], tools_allow: [] } });
     } finally {
-      setImpactBusy(false);
+      setImpactBusy(null);
     }
   }
   async function doSave() {
@@ -88,6 +90,7 @@ export function SubagentTypesEditor({
     setMsg((m) => ({ ...m, [ty.name]: undefined as never }));
     try {
       const r = await api.updateSubagentType(ty.name, {
+        expected_revision: d.revision,
         description: d.description,
         tools_allow: d.tools,
         model: d.model,
@@ -102,7 +105,12 @@ export function SubagentTypesEditor({
         onUpdated(r.type);
         setMsg((m) => ({ ...m, [ty.name]: { text: t("saved"), ok: true } }));
       } else {
-        setMsg((m) => ({ ...m, [ty.name]: { text: r.error || t("saveFailed"), ok: false } }));
+        const text = r.code === "SUBAGENT_TYPE_REVISION_CONFLICT"
+          ? zh
+            ? "该类型已被修改或删除，保存失败。草稿已保留，请先复制修改内容，再刷新核对。"
+            : "This type changed or was removed. Your draft is still here. Copy your edits before reloading to compare."
+          : r.error || t("saveFailed");
+        setMsg((m) => ({ ...m, [ty.name]: { text, ok: false } }));
       }
     } catch {
       setMsg((m) => ({ ...m, [ty.name]: { text: t("connError"), ok: false } }));
@@ -144,6 +152,7 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
         {subTypes.map((ty) => {
           const d = draftOf(ty);
           const open = !!tyOpen[ty.name];
+          const locked = busy[ty.name] || impactBusy === ty.name || pending?.ty.name === ty.name;
           return (
             <div
               key={ty.name}
@@ -168,7 +177,7 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
                 )}
                 <div className="ml-auto flex items-center gap-2">
                   {msg[ty.name] && (
-                    <span className={`text-xs ${msg[ty.name]!.ok ? "text-violet" : "text-red"}`}>
+                    <span role="status" className={`text-xs ${msg[ty.name]!.ok ? "text-violet" : "text-red"}`}>
                       {msg[ty.name]!.text}
                     </span>
                   )}
@@ -186,7 +195,7 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
                   )}
                   <button
                     onClick={() => void save(ty)}
-                    disabled={busy[ty.name] || impactBusy}
+                    disabled={busy[ty.name] || impactBusy !== null || pending !== null}
                     aria-label={`${td("globalEdit")} ${ty.name}`}
                     className="min-h-11 rounded-lg border border-violet/40 bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
                   >
@@ -199,7 +208,7 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
                   open ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0"
                 }`}
               >
-                <div className="overflow-hidden">
+                <fieldset disabled={locked} className="min-w-0 overflow-hidden">
               <label className="field-label mt-2">{t("typeDescLabel")}</label>
               <input
                 className="field text-sm"
@@ -228,7 +237,11 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
                   placeholder={d.tools.length ? t("addPatternPlaceholder") : t("emptyAllowsAll")}
                   list={`type-tools-${ty.name}`}
                   value={input[ty.name] || ""}
-                  onChange={(e) => setInput((m) => ({ ...m, [ty.name]: e.target.value }))}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (!drafts[ty.name]) patch(ty, {});
+                    setInput((m) => ({ ...m, [ty.name]: value }));
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === ",") {
                       e.preventDefault();
@@ -271,7 +284,7 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
                   spellCheck={false}
                 />
               )}
-                </div>
+                </fieldset>
               </div>
             </div>
           );

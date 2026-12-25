@@ -176,6 +176,12 @@ describe("ChangesCard（后台自动保存的记录）", () => {
   const auto: ChangeRecord = { id: "chgA", agent_id: "dev", at: 1_700_000_000, action: "auto_saved", entry_id: "e1", proposal_id: null, session_id: "s1",
     detail: "automatic idle saved 2 pending 1", request_id: "auto:run1", trigger: "automatic", run_id: "run1", entry_ids: ["e1", "e2"], saved_count: 2, pending_count: 1, undo_of: null };
   const noop = () => {};
+  it("归档后仍可翻页，禁止撤销", () => {
+    const html = render(<ChangesCard readOnly agentId="dev" changes={[auto]} hasMore lang="zh" busy={false} onLoadMore={noop} onUndo={noop} />);
+    expect(html).toMatch(/mem-change-undo[^>]*disabled=""/);
+    expect(html).toContain("mem-changes-more");
+    expect(html).not.toMatch(/mem-changes-more[^>]*disabled=""/);
+  });
   it("带「后台自动」标签、落库 / 待审条数、data-run-id，可撤销时出撤销按钮；不渲染 detail 正文", () => {
     const html = render(<ChangesCard agentId="dev" changes={[auto]} hasMore={false} lang="zh" busy={false} onLoadMore={noop} onUndo={noop} />);
     expect(html).toContain('data-action="auto_saved"');
@@ -237,6 +243,14 @@ describe("HistoryCard", () => {
     { session_id: "s_0", title: "空会话", project_slug: "p", updated: 1, turns: 0, archived: true, memory_mode: "native", capture_blocker: "" },
   ];
   const noop = () => {};
+  it("归档后可回源和翻页，禁止提炼与切换模式", () => {
+    const html = render(<HistoryCard readOnly agentId="dev" sessions={sessions} selected={new Set(["s_ok"])} cap={20} lang="zh" busy={false} onSelectionChange={noop} onDistilled={noop} onSwitchNative={async () => {}} hasMore onLoadMore={noop}/>);
+    expect(html).toMatch(/mem-history-distill[^>]*disabled=""/);
+    expect(html).toMatch(/mem-hindsight-switch-native[^>]*disabled=""/);
+    expect(html).toContain("mem-history-title");
+    expect(html).toContain("mem-history-more");
+    expect(html).not.toMatch(/mem-history-(more|title)[^>]*disabled=""/);
+  });
   it("行 data-session-id；阻断行 checkbox 禁用并给出原因；data-selected 只数可提炼的", () => {
     const html = render(<HistoryCard agentId="dev" sessions={sessions} selected={new Set(["s_ok", "s_h"])} cap={20} lang="zh" busy={false} onSelectionChange={noop} onDistilled={noop} />);
     expect(html).toContain('data-testid="mem-history-session" data-session-id="s_h" data-blocked="true"');

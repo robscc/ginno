@@ -7,7 +7,7 @@ CLAUDE.md 红线：前端交互改动必须配 packaged UI 用例。尺寸令牌
 1. 默认 1280×800：详情头主按钮 32px、次要按钮 28px、页签 32px、保存栏 48px；
    保存恰好 1 次 PUT，成功反馈 ``role=status``；离线保存失败 ``role=alert`` 且不显示成功。
 2. 最小桌面窗口 900×600：同上尺寸，页签面板仍可见、无横向溢出。
-3. 窄屏 390×844：设置页左右留白 16px、无横向溢出、保存栏 ≥ 44px。
+3. 窄屏 390×844：设置页左右留白 12px、无横向溢出、保存栏 ≥ 44px。
 4. 大字号（根 18px）：保存栏仍 ≥ 48px、按钮 ≥ 32px、不横向溢出（字号与密度独立）。
 5. 触控（``has_touch`` → ``pointer: coarse``）：控件恢复 44px 触控目标。
 6. 模型配置卡：模型名按钮可 Tab/Enter 打开编辑；旁边的开关不触发展开；Esc 收起并把
@@ -86,16 +86,17 @@ def _compact_sizes(page) -> dict:
 
 def test_default_window_sizes_and_single_save(page):
     pg, port = page
-    _open_agent(pg, port, "writer")  # 非默认人：头部带「设为默认」次要按钮
+    _open_agent(pg, port, "writer")  # 非默认人：头部带更多菜单
     assert _h(pg, "[data-agent-detail] header button:has-text('Start chat')") == 32
-    secondary = pg.locator("[data-agent-detail] header button", has_text="Set as default")
+    secondary = pg.locator("[data-agent-detail] header button[aria-label=More]")
     assert (
         secondary.count() >= 1
         and secondary.first.evaluate("e => e.getBoundingClientRect().height") == 28
     )
     assert _h(pg, "[data-agent-detail] [role='tab']") == 32
-    # 干净态没有保存栏；页签面板可见
-    assert pg.locator("[data-agent-save-bar]").count() == 0
+    # 保存栏常驻，无改动时禁用
+    assert _h(pg, "[data-agent-save-bar]") == 48
+    assert pg.locator("[data-agent-save]").is_disabled()
     assert _h(pg, "[data-agent-detail] [role='tabpanel']") > 200
 
     puts: list[str] = []
@@ -171,7 +172,7 @@ def test_min_desktop_900x600(page):
     _no_overflow(pg)
 
 
-def test_narrow_390_pad16_and_touch_save_target(page):
+def test_narrow_390_pad12_and_touch_save_target(page):
     pg, port = page
     pg.set_viewport_size({"width": 390, "height": 844})
     _open_agent(pg, port)
@@ -181,7 +182,7 @@ def test_narrow_390_pad16_and_touch_save_target(page):
         """() => [document.querySelector('[data-agent-detail] header'),
             document.querySelector('[data-agent-save-bar]')].map(e => getComputedStyle(e).paddingLeft)""",
     )
-    assert set(pads) == {"16px"}, pads
+    assert set(pads) == {"12px"}, pads
     assert _h(pg, "[data-agent-save-bar]") >= 44
     assert _h(pg, "[data-agent-save]") >= 32
     _no_overflow(pg)
@@ -236,7 +237,7 @@ def test_coarse_pointer_restores_44px_targets(tmp_path):
                     "context is not coarse"
                 )
                 assert _h(pg, "[data-agent-detail] header button:has-text('Start chat')") == 44
-                assert _h(pg, "[data-agent-detail] header button:has-text('Set as default')") == 44
+                assert _h(pg, "[data-agent-detail] header button[aria-label=More]") == 44
                 assert _h(pg, "[data-agent-detail] input[id$='-name']") >= 44
                 pg.set_viewport_size({"width": 390, "height": 844})
                 _no_overflow(pg)

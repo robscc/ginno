@@ -49,17 +49,20 @@ def _meta_path(store: MemoryStore, draft_id: str) -> Path:
 
 def _atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    write_text(path, text, preserve_mode=True)
 
 
 def _load(store: MemoryStore, draft_id: str) -> dict[str, Any] | None:
+    path = _meta_path(store, draft_id)
+    if path.parent != store.drafts_dir or path.is_symlink():
+        return None
     try:
-        data = json.loads(_meta_path(store, draft_id).read_text(encoding="utf-8") or "null")
+        data = json.loads(path.read_text(encoding="utf-8") or "null")
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return None
-    return data if isinstance(data, dict) else None
+    if isinstance(data, dict) and data.get("id") == draft_id and data.get("agent_id") == store.agent_id:
+        return data
+    return None
 
 
 def _save(store: MemoryStore, meta: dict[str, Any]) -> None:
@@ -72,13 +75,27 @@ def list_agent_drafts(agent_id: str, status: str | None = None, limit: int = 50)
         return []
     rows = []
     for p in sorted(store.drafts_dir.glob("*.json"), reverse=True):
-        try:
-            meta = json.loads(p.read_text(encoding="utf-8") or "null")
-        except (json.JSONDecodeError, OSError):
-            continue
+        meta = _load(store, p.stem)
         if isinstance(meta, dict) and (status is None or meta.get("status") == status):
             rows.append(meta)
-    return rows[: max(1, limit)]
+    rows = rows[: max(1, limit)]
+    pending = [m for m in rows if m.get("status") == PENDING]
+    if pending:
+        samples = {str(e.get("id") or f"{e.get('timestamp')}:{e.get('session_id')}"): e
+                   for e in read_pool(agent_id) if e.get("agent_id") == agent_id}
+        for meta in pending:
+            meta["sources"] = _sources(meta, samples)
+    return rows
+
+
+def _sources(meta: dict, samples: dict) -> list[dict]:
+    ids = set(meta.get("sample_ids", []))
+    return [
+        {"session_id": e.get("session_id"), "message_id": e.get("user_message_id"),
+         "role": "user" if e.get("user_text") else "assistant",
+         "excerpt": sanitize_for_memory(str(e.get("user_text") or e.get("content") or ""))[:280]}
+        for key, e in samples.items() if key in ids
+    ]
 
 
 def build_agent_draft(agent_id: str) -> dict[str, Any]:
@@ -128,17 +145,22 @@ def accept_agent_draft(agent_id: str, draft_id: str, *, content: str | None = No
     if len(text) > 4000:
         return {"ok": False, "error": "invalid_text"}
     ids = set(meta.get("sample_ids") or [])
-    live = {str(e.get("id")) for e in read_pool(agent_id)}
+    from . import p1_core
+
+    live = {str(e.get("id")): e for e in read_pool(agent_id) if e.get("agent_id") == agent_id}
+    sources = _sources(meta, live)
     try:
         entry = store.create(text, actor="distill", source_session=None)
     except MemoryStoreError as exc:
         return {"ok": False, "error": exc.code}
-    clear_pool(agent_id=agent_id, entry_ids=ids & live)
+    p1_core._set_record(store, entry.id, sources=p1_core._trim_sources(sources))
+    p1_core.record_change(agent_id, "accept", entry_id=entry.id, detail=entry.summary, after=entry.text)
+    clear_pool(agent_id=agent_id, entry_ids=ids & live.keys())
     meta["status"] = ACCEPTED
     meta["entry_id"] = entry.id
     meta["resolved_at"] = time.time()
     _save(store, meta)
-    return {"ok": True, "entry_id": entry.id, "cleared": len(ids & live),
+    return {"ok": True, "entry_id": entry.id, "cleared": len(ids & live.keys()),
             "pool_remaining": len(read_pool(agent_id))}
 
 
@@ -149,6 +171,9 @@ def reject_agent_draft(agent_id: str, draft_id: str) -> dict[str, Any]:
         return {"ok": False, "error": "no_draft"}
     if meta.get("status") != PENDING:
         return {"ok": False, "error": "not_pending"}
+    from .p1_core import record_change
+
+    record_change(agent_id, "reject", detail=draft_id)
     meta["status"] = REJECTED
     meta["resolved_at"] = time.time()
     _save(store, meta)

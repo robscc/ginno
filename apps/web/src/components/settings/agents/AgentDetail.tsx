@@ -208,7 +208,7 @@ export function AgentDetail({
             onSubTypeUpdated={onSubTypeUpdated}
           />
         )}
-        <fieldset className="min-w-0" disabled={archived}>
+        <fieldset className="min-w-0" disabled={archived && tab !== "memory"}>
         {tab === "skills" && (
           <div data-agent-panel-slot="skills"><SkillsPanel agentId={agent.id} onAgentSaved={onAgentSaved} onDirtyChange={onPanelDirtyChange} /></div>
         )}

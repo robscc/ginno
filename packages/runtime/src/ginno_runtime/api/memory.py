@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from .. import paths
+from ..memory import documents
 from .. import usage_store
 
 router = APIRouter()
@@ -25,6 +26,9 @@ from .agent_memory import router as _agent_memory_router  # noqa: E402
 from .agent_memory_p1 import router as _agent_memory_p1_router  # noqa: E402
 from .team_memory import router as _team_memory_router  # noqa: E402
 
+from .memory_documents import router as _documents_router  # noqa: E402
+
+router.include_router(_documents_router)
 router.include_router(_agent_memory_router)
 router.include_router(_agent_memory_p1_router)
 router.include_router(_team_memory_router)
@@ -116,9 +120,7 @@ async def put_memory(data: dict | None = None) -> dict:
         raise HTTPException(
             status_code=400, detail={"ok": False, "error": "content required"}
         )
-    paths.memory_index_path().write_text(
-        sanitize_for_memory(content), encoding="utf-8"
-    )
+    documents.replace_global(sanitize_for_memory(content))
     await _notify_memory_changed(draft=False)
     return {"ok": True, "status": memory_status(body.get("agent_id"))}
 

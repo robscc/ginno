@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("next-intl", () => ({
+  useLocale: () => "zh-CN",
   useTranslations: () => (k: string) => k,
 }));
 vi.mock("@/lib/store", () => ({

@@ -5,12 +5,22 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, Loader2 } from "lucide-react";
 import * as api from "@/lib/runtime";
 import { InstinctsPage } from "@/components/instincts/InstinctsPage";
+import type { AgentPanelProps } from "./agents/panels";
+
+export async function saveInstinctToggle(
+  { agentId, readOnly, onAgentSaved }: AgentPanelProps,
+  key: "learn" | "apply",
+  value: boolean,
+) {
+  if (readOnly) return;
+  const saved = await api.updateInstinctPolicy(agentId, { [key]: value });
+  await onAgentSaved?.(agentId);
+  return saved;
+}
 
 /**
  * 智能体详情里的「本能」面板（P12，agent-product-review §8.1 第 5 点）。
  *
- * 默认导出，props 固定 `{ agentId: string }`——由智能体管理页（AgentsSettings）
- * 的其它分支接入，本分支不改 AgentsSettings / SidebarFooter。内容：
  * - learn / apply 两个开关（写 AgentConfig.instinct_policy，专用端点部分更新）；
  * - 该智能体专属的本能管理页（列表、冲突、演化、导入导出、观察流）。
  * - 「在完整页面中打开」深链 `/instincts?agent_id=`。
@@ -18,12 +28,15 @@ import { InstinctsPage } from "@/components/instincts/InstinctsPage";
  * 纪律：面板只发 /api/agents/{agentId}/instincts/* 请求，不发会话 PATCH；
  * 加载失败时开关禁用并给出重试，绝不把未知状态当「开」写回去。
  */
-export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
+export default function AgentInstinctsPanel(props: AgentPanelProps) {
+  const { agentId, readOnly = false } = props;
   const t = useTranslations("instincts");
   const [policy, setPolicy] = useState<api.InstinctPolicy | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -43,17 +56,17 @@ export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
     return () => {
       alive = false;
     };
-  }, [agentId]);
+  }, [agentId, retry]);
 
   const toggle = async (key: "learn" | "apply", value: boolean) => {
-    if (!policy || saving) return;
+    if (!policy || saving || readOnly) return;
     const prev = policy;
     setPolicy({ ...policy, [key]: value }); // 乐观更新，失败回滚
     setSaving(true);
     setMsg("");
     try {
-      const saved = await api.updateInstinctPolicy(agentId, { [key]: value });
-      setPolicy(saved);
+      const saved = await saveInstinctToggle(props, key, value);
+      if (saved) setPolicy(saved);
       if (key === "learn" && !value) setMsg(t("panel.learnOffNote"));
     } catch {
       setPolicy(prev);
@@ -85,7 +98,7 @@ export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
             <button
               type="button"
               className="rounded border border-line px-2 py-0.5 text-muted hover:bg-card2"
-              onClick={() => window.location.reload()}
+              onClick={() => setRetry(n => n + 1)}
             >
               {t("panel.retry")}
             </button>
@@ -107,7 +120,7 @@ export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
                   className="mt-1 h-4 w-4 shrink-0 accent-violet"
                   data-testid={`agent-instincts-${key}`}
                   checked={policy[key]}
-                  disabled={saving}
+                  disabled={readOnly || saving}
                   onChange={(e) => void toggle(key, e.target.checked)}
                 />
               </label>
@@ -117,7 +130,7 @@ export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
             </span>
           </div>
         )}
-        <div className="flex justify-end pt-1">
+        {!readOnly && <div className="flex justify-end pt-1">
           <a
             href={api.instinctsHref(agentId)}
             data-testid="agent-instincts-open-page"
@@ -126,7 +139,7 @@ export default function AgentInstinctsPanel({ agentId }: { agentId: string }) {
             {t("panel.openPage")}
             <ArrowRight className="h-3 w-3" aria-hidden />
           </a>
-        </div>
+        </div>}
       </section>
 
       <InstinctsPage agentId={agentId} />

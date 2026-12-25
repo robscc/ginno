@@ -254,7 +254,9 @@ class A13Env:
         if rewrite_settings:
             (self.tmp_path / "settings.json").write_text(json.dumps(a13_settings(self.gateway.server_port)), encoding="utf-8")
         self.sidecar = iso.spawn_isolated(
-            self.tmp_path, str(smoke.RUNTIME_BIN), extra_env={"NO_PROXY": "127.0.0.1,localhost"},
+            self.tmp_path, ["uv", "run", "--no-sync", "ginno-runtime"] if smoke.RUNTIME_MODE == "source" else str(smoke.RUNTIME_BIN),
+            cwd=str(smoke._REPO) if smoke.RUNTIME_MODE == "source" else None,
+            extra_env={"NO_PROXY": "127.0.0.1,localhost"},
             err_log=self.tmp_path / "sidecar-stderr.log",
         )
         self.sidecar.wait_health()
@@ -547,13 +549,20 @@ def detail_tab(page, key: str):
     tabs.nth(TAB_INDEX[key]).click()
 
 
+def more_action(page, key):
+    header = page.locator("[data-agent-detail] header")
+    header.get_by_role("button", name=any_lang("more")).click()
+    header.get_by_role("button", name=any_lang(key)).click()
+
+
 def identity_tab(page):
     detail_tab(page, "identity")
     page.wait_for_selector("[id$='-name']")
 
 
 def wait_saved(page):
-    page.wait_for_function("() => { const b = document.querySelector('[data-agent-save]'); return !b || b.disabled; }", timeout=10_000)
+    page.wait_for_selector("[data-agent-feedback=ok]", timeout=10_000)
+    assert page.locator("[data-agent-save]").is_disabled()
 
 
 def save_and_wait_put(page, env: A13Env, agent_id: str, *, expect_status: int = 200):
@@ -683,7 +692,9 @@ def test_p04_01_create_persist_restart_and_chat(a13):
         assert page.input_value("[id$='-name']") == "QA Ops Engineer"
         assert page.input_value("[id$='-desc']") == LONG_DUTY
         page.fill("[id$='-prompt']", ROLE_PROMPT)
-        page.select_option("[id$='-color']", "orange")
+        page.locator("[data-agent-detail] header [data-icon-studio] > button").click()
+        dlg.get_by_role("button", name="orange", exact=True).click()
+        dlg.get_by_role("button", name="Apply icon").click()
         page.select_option("[id$='-provider']", "custom")
         page.select_option("[id$='-model']", "M2")
         page.select_option("[id$='-effort']", "high")
@@ -800,7 +811,8 @@ def test_p04_02_keyboard_reorder_default_binding_and_new_sessions(a13):
         s1 = create_session(env, agent_id=None, title="p04-02 after reorder")
         assert env.api("GET", f"/api/sessions/{s1}")["agent_id"] == "dev"
         # 显式设 research 为默认后新建 → 绑定 research；旧会话 s1 不变
-        page.click("li[data-agent-id='research'] button[aria-label^='Set as default']")
+        page.click("li[data-agent-id='research'] [role='option']")
+        more_action(page, "setDefault")
         wait_until(lambda: env.api("GET", "/api/agents/default")["id"] == "research", what="设默认")
         page.wait_for_selector("li[data-agent-id='research'] >> text=Default")
         assert page.locator("li[data-agent-id='dev'] >> text=Default").count() == 0
@@ -834,7 +846,7 @@ def test_p04_03_clone_identity_boundary(a13):
     ctx, page = env.new_page()
     try:
         open_agents(page, env, agent="research")
-        page.get_by_role("button", name="Duplicate", exact=True).click()
+        more_action(page, "clone")
         page.wait_for_selector("[data-clone-opt]")
         dlg = page.get_by_role("dialog")
         # 复制弹窗标明来源和目标
@@ -861,7 +873,8 @@ def test_p04_03_clone_identity_boundary(a13):
         mem = env.api("GET", f"/api/agents/{c1['id']}/memories")
         assert mem["total"] == 0 and not mem.get("items") and not mem.get("entries"), mem  # 副本个人数据计数为零
         # 第二份：勾选工具权限复制（复制弹窗无「专属技能」选项：专属原件按隐私边界永不带入）
-        page.get_by_role("button", name="Duplicate", exact=True).first.click()
+        page.click("li[data-agent-id='research'] [role='option']")
+        more_action(page, "clone")
         page.wait_for_selector("[data-clone-opt='tools']")
         page.locator("[data-clone-opt='tools']").check()
         dlg.get_by_role("button", name="Duplicate", exact=True).last.click()
@@ -906,7 +919,7 @@ def test_p04_05_archive_lists_schedule_dependency_and_blocks(a13):
         assert any(s["id"] == tid for s in imp["schedules"]), imp
         assert any(b["kind"] == "schedule" and b["id"] == tid for b in imp["blocks"]), imp
         open_agents(page, env, agent="research")
-        page.get_by_role("button", name="Archive research").click()
+        more_action(page, "archive")
         page.wait_for_selector("[role='dialog'] [data-archive-blocked='true']", timeout=10_000)
         dlg = page.get_by_role("dialog")
         items = dlg.locator("[data-archive-blocked='true'] li")
@@ -924,7 +937,7 @@ def test_p04_05_archive_lists_schedule_dependency_and_blocks(a13):
         imp2 = env.api("GET", "/api/agents/research/impact")
         assert imp2["blocks"] == [] and [x["id"] for x in imp2["schedules"]] == [tid]  # 仍列出、不阻塞
         dlg.get_by_role("button", name="Cancel").click()
-        page.get_by_role("button", name="Archive research").click()
+        more_action(page, "archive")
         page.wait_for_selector("[role='dialog'] dl", timeout=10_000)
         assert page.get_by_role("dialog").locator("[data-archive-blocked='true']").count() == 0
         page.get_by_role("dialog").get_by_role("button", name="Archive", exact=True).last.click()
@@ -947,7 +960,7 @@ def test_p04_05_archive_lists_running_session_dependency(a13):
         th.start()
         wait_until(lambda: env.rec.held.get("p04-05", 0) >= 1, timeout=30, what="模型请求进入阻塞")
         open_agents(page, env, agent="research")
-        page.get_by_role("button", name="Archive research").click()
+        more_action(page, "archive")
         page.wait_for_selector("[role='dialog'] [data-archive-blocked='true']", timeout=10_000)
         items = page.get_by_role("dialog").locator("[data-archive-blocked='true'] li")
         assert any("p04-05 running" in i.inner_text() for i in items.all())
@@ -956,8 +969,9 @@ def test_p04_05_archive_lists_running_session_dependency(a13):
         code, body = env.api_raw("POST", "/api/agents/research/archive", {})
         assert code == 409 and body["code"] == "AGENT_ARCHIVE_BLOCKED", (code, body)
         assert [b["id"] for b in body["blocks"]] == [sid], body
-        th.join(timeout=60)
         env.rec.release("p04-05")
+        th.join(timeout=60)
+        assert not th.is_alive()
         # 反例：turn 结束（注册表摘除）后不再阻塞
         wait_until(lambda: env.api("GET", "/api/agents/research/impact")["blocks"] == [], timeout=30, what="在途结束后阻塞清空")
         assert env.api("POST", "/api/agents/research/archive", {})["ok"] is True
@@ -973,7 +987,7 @@ def test_p04_05_archive_restore_readonly_history_and_last_usable(a13):
     ctx, page = env.new_page()
     try:
         open_agents(page, env, agent="research")
-        page.get_by_role("button", name="Archive research").click()
+        more_action(page, "archive")
         page.wait_for_selector("[role='dialog'] dl", timeout=10_000)
         dlg = page.get_by_role("dialog")
         assert dlg.locator("[data-archive-blocked='true']").count() == 0
@@ -985,7 +999,7 @@ def test_p04_05_archive_restore_readonly_history_and_last_usable(a13):
         code, body = env.api_raw("POST", "/api/sessions", {"project_slug": "a13", "workspace": str(env.tmp_path / "ws"), "title": "x", "agent_id": "research"})
         assert code >= 400 and len(env.api("GET", "/api/sessions")) == n_before, (code, body)
         # 归档条目标记只读：Archived 徽标 + 详情只读 + 无 Start chat
-        page.get_by_label("Show archived").check()
+        page.locator("label").filter(has_text="Show archived").click()
         page.wait_for_selector("li[data-agent-id='research']", timeout=5_000)
         page.click("li[data-agent-id='research'] [role='option']")
         page.wait_for_selector("[data-agent-archived='true']")
@@ -1203,7 +1217,7 @@ def _st_keyboard_reorder(env, page):
 def _st_clone_dialog(env, page):
     reset_agents(env, bindings={"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}})
     open_agents(page, env, agent="research")
-    page.get_by_role("button", name=any_lang("clone"), exact=True).click()
+    more_action(page, "clone")
     page.wait_for_selector("[data-clone-opt]")
     return "P04-03", "clone-dialog", page.get_by_role("dialog").get_by_role("button", name=any_lang("cloneDlg.confirm"), exact=True).last
 
@@ -1238,8 +1252,7 @@ def _st_draft_preview(env, page):
 def _st_archive_default_dialog(env, page):
     reset_agents(env)
     open_agents(page, env, agent="dev")
-    # 详情头的「归档 <角色名>」(aria-label)：精确到 ^Archive\s，不匹配侧栏「Archive older sessions」
-    page.locator("[data-agent-detail]").get_by_role("button", name=re.compile(r"^(" + "|".join(re.escape(n) for n in tr("archive")) + r")\s")).click()
+    more_action(page, "archive")
     page.wait_for_selector("[data-archive-replacement]", timeout=10_000)
     return "P04-05", "archive-default-dialog", page.locator("[data-archive-replacement]")
 
@@ -1249,7 +1262,7 @@ def _st_archived_readonly(env, page):
     env.api_raw("POST", "/api/agents/research/archive")
     page.goto(env.base + AGENT_URL, wait_until="load")
     page.wait_for_selector("li[data-agent-id]")
-    page.get_by_label(any_lang("showArchived")).check()
+    page.locator("label").filter(has_text=any_lang("showArchived")).click()
     page.click("li[data-agent-id='research'] [role='option']")
     page.wait_for_selector("[data-agent-archived='true']")
     return "P04-05", "archived-readonly", page.get_by_role("button", name=any_lang("restore"), exact=True)

@@ -33,7 +33,7 @@ export function AutoMemoryCard({ status, lang, busy, onToggle }: AutoMemoryCardP
           <label htmlFor={switchId} className="mt-1 block text-sm text-txt">{t.autoOn}</label>
         </div>
         <button type="button" id={switchId} role="switch" data-testid="mem-auto-switch" aria-checked={on} aria-label={t.autoOn}
-          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-line2 transition-colors disabled:opacity-50 ${on ? "bg-primary" : "bg-card2"}`}
+          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-line2 transition-colors disabled:opacity-50 ${on ? "bg-violet-600" : "bg-card2"}`}
           disabled={busy} onClick={() => onToggle(!on)}>
           <span aria-hidden data-testid="mem-auto-switch-knob"
             className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${on ? "translate-x-5" : "-translate-x-0.5 ml-0.5"}`} />

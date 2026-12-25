@@ -97,6 +97,9 @@ export interface Proposal {
 }
 
 export interface ChangeRecord {
+  target?: "entry" | "index" | "share";
+  before?: string | [string, string] | null;
+  after?: string | [string, string] | null;
   id: string;
   agent_id: string;
   at: number;

@@ -84,6 +84,7 @@ export async function verifyModelConfig(draft: Partial<ModelConfig>) {
  *  子代工具集——2026-10-12 子代「用不了 MCP」即 implementer 白名单不含
  *  mcp_*，产品内可改）。 */
 export interface SubagentTypeInfo {
+  revision?: string;
   name: string;
   description: string;
   model: string;
@@ -97,9 +98,9 @@ export async function listSubagentTypes() {
  *  = 不收紧（继承全量并集工具集，含 MCP）。 */
 export async function updateSubagentType(
   name: string,
-  data: Partial<Pick<SubagentTypeInfo, "description" | "tools_allow" | "model" | "body">>,
+  data: Partial<Pick<SubagentTypeInfo, "description" | "tools_allow" | "model" | "body">> & { expected_revision?: string },
 ) {
-  return json<{ ok: boolean; type?: SubagentTypeInfo; error?: string }>(
+  return agentCall<{ ok: boolean; type?: SubagentTypeInfo; error?: string; code?: string }>(
     `${BASE}/subagent_types/${encodeURIComponent(name)}`,
     { method: "PUT", headers: H, body: JSON.stringify(data) },
   );
