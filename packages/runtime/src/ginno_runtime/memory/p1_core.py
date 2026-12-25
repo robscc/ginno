@@ -797,7 +797,9 @@ def review_proposal(
                         "reused": True,
                     }
             return {"ok": False, "code": "proposal_not_found"}
-        if proposal.base_revision != store.revision and not force:
+        # Reject 不写条目、不依赖当前记忆内容：提案过期也能直接拒绝（不再要求 force）。
+        # 乐观锁只保护会落库的 accept / merge / supersede。
+        if action != C.PROPOSAL_REJECT and proposal.base_revision != store.revision and not force:
             return {
                 "ok": False,
                 "code": "memory_changed",
@@ -805,6 +807,8 @@ def review_proposal(
                 "retryable": True,
             }
         if action == C.PROPOSAL_REJECT:
+            # rejected 记录保留在 proposals.json 里只作「用户拒绝过的事实不再自动重建」的台账
+            # （_forbidden_keys），待审列表（status=pending）里立即消失。
             _resolve(store, proposal, C.PROPOSAL_REJECTED)
             record_change(
                 agent_id,

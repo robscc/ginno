@@ -121,9 +121,10 @@ def review_proposal(agent_id: str, proposal_id: str, action: str, *, text: str |
       merge    : 必须给 merge_into（现存条目 id）或提案已有 related_entry_ids；把提案文本并入目标条目（目标
                  revision+1），sources 取并集截断到 MAX_SOURCES_PER_ENTRY，提案 status="merged"。
       supersede: 把 related_entry_ids[0] 标为 superseded（reason_ref=f"proposal:{id}"），再按 accept 新建。
-      reject   : status="rejected"，不动条目。
-    乐观锁：提案 base_revision != store.revision 且未 force → {"ok": False, "code": "memory_changed",
-             "current_revision": store.revision}。
+      reject   : status="rejected"，不动条目；不受乐观锁约束（不写条目，过期提案也能直接拒绝并离开待审；
+                 rejected 记录仅留作「拒绝过的事实不再自动重建」的台账）。
+    乐观锁：accept / merge / supersede 时提案 base_revision != store.revision 且未 force →
+             {"ok": False, "code": "memory_changed", "current_revision": store.revision}。
     成功 → {"ok": True, "proposal": Proposal(更新后), "entry": MemoryFact|None,
              "superseded_ids": [str], "revision": store.revision}，并写一条 changes(action=accept|merge|supersede|reject)。
     非 pending 提案 → code="proposal_not_found"（不泄露是否曾存在）。"""
