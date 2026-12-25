@@ -693,6 +693,20 @@ def run_startup_maintenance() -> None:
             _log.info("instincts_decay_scanned changed=%d", n)
     except Exception:  # noqa: BLE001
         _log.exception("instincts_decay_scan_failed")
+    # 技能安装闸门初始化：给升级前安装的历史技能补一遍内容哈希基线（幂等；
+    # 已登记的条目绝不覆盖；带安装脚本/高风险内容的转为待确认）。失败不挡启动。
+    try:
+        from .skills import integrity
+
+        stats = integrity.backfill_missing()
+        if stats.get("recorded"):
+            _log.info(
+                "skill_integrity_backfill recorded=%d pending=%d",
+                stats["recorded"],
+                stats.get("pending", 0),
+            )
+    except Exception:  # noqa: BLE001 — 指纹回填绝不阻塞启动
+        _log.exception("skill_integrity_backfill_failed")
     slugs = _project_slugs()
     if not slugs:
         return

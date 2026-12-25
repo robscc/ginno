@@ -175,6 +175,17 @@ def build_skill_tools(
         if not skill.body:
             return f"[error] skill {name!r} has an empty body."
         out = wrap_skill_body(skill, (request or "").strip())
+        info = skill.integrity or {}
+        scripts = info.get("install_scripts") or []
+        approved = set(info.get("approved_scripts") or [])
+        unapproved = [s for s in scripts if s.get("path") not in approved]
+        if unapproved:
+            listed = ", ".join(str(s.get("path") or s.get("id")) for s in unapproved)
+            out += (
+                "\n\n[install gate] This skill ships install scripts that the user has NOT "
+                f"approved: {listed}. Do not run them; ask the user to review and approve "
+                "them in Settings -> Skills first."
+            )
         gaps = _tool_gaps(policy, skill, name)
         if gaps:
             # 依赖缺口只提示，绝不自动授权：缺的工具这次调用就是调不到。
@@ -253,6 +264,12 @@ def build_skill_tools(
                 name = s.name if s else p.parent.name
                 if name in seen or (governed and not _shown(name, scope, source_id)):
                     continue
+                if governed and scope in ("global", "project"):
+                    from ..skills import integrity
+
+                    info = integrity.inspect_skill_dir(p.parent, scope, source_id, name)
+                    if info["status"] in integrity.BLOCKED_STATUSES:
+                        continue  # 待确认 / 内容已变更：运行时不提供
                 seen.add(name)
                 desc = (s.description if s else "") or ""
                 lines.append(f"- {name} [{scope}] {desc} ({p.parent})".rstrip())

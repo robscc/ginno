@@ -27,6 +27,7 @@ import {
   completeMcpOAuth,
   contextBreakdown,
   createFolder,
+  confirmSkill,
   createSkill,
   createTodo,
   deleteArtifact,
@@ -1042,6 +1043,25 @@ describe("importSkillsDir", () => {
     reply({ ok: true });
     await importSkillsDir("/tmp/skills", true);
     expectWrite("POST", "/skills/import-dir", { path: "/tmp/skills", overwrite: true });
+  });
+});
+
+describe("confirmSkill", () => {
+  it("确认安装：body 带 approved_scripts，名称编码进路径", async () => {
+    reply({ ok: true, skill: { name: "a/b", scope: "global", status: "ok", approved_scripts: [] } });
+    await expect(confirmSkill("a/b", ["scripts/install.sh"], { project_slug: "p1", scope: "project" }))
+      .resolves.toMatchObject({ ok: true });
+    expectWrite("POST", "/skills/a%2Fb/confirm", {
+      approved_scripts: ["scripts/install.sh"],
+      project_slug: "p1",
+      scope: "project",
+    });
+  });
+
+  it("无脚本确认只发 approved_scripts 空数组与 scope", async () => {
+    reply({ ok: true });
+    await confirmSkill("clean-one");
+    expectWrite("POST", "/skills/clean-one/confirm", { approved_scripts: [] });
   });
 });
 

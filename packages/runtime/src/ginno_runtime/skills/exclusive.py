@@ -240,6 +240,11 @@ def publish(agent_id: str, name: str, *, confirm: bool = False, overwrite: bool 
         if not backup.exists():
             shutil.copytree(dest, backup, symlinks=True)
     shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+    # 发布是用户显式确认过的动作：把公共副本的当前字节锚定为已确认基线，
+    # 安装闸门之后仍能发现它被再次改动。
+    from . import integrity
+
+    integrity.confirm_skill(dest, scope="global", source_id="local", name=name)
     return {"ok": True, "name": name, "path": str(dest), "overwrote": existed,
             "backup": str(backup) if backup is not None else None}
 

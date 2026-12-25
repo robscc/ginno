@@ -98,14 +98,14 @@ def test_skill_tool_names():
 
 
 def test_use_skill_wraps_body_and_substitutes_arguments(src):
-    import_skills_from_dir(str(src))
-    # rewrite ponytail body to include $ARGUMENTS so we pin substitution
-    p = paths.global_skills_dir() / "ponytail" / "SKILL.md"
-    p.write_text(
+    # $ARGUMENTS must be in the SOURCE body: editing an installed skill in place
+    # now trips the install-hash gate (directory bytes changed → disabled).
+    (src / "ponytail" / "SKILL.md").write_text(
         "---\nname: ponytail\ndescription: d\ntrigger: both\n---\n\n"
         "Run for $ARGUMENTS\n",
         encoding="utf-8",
     )
+    import_skills_from_dir(str(src))
     tools = {t.name: t for t in build_skill_tools("default")}
     out = tools["use_skill"].invoke({"name": "ponytail", "request": "latest bill"})
     assert '<skill name="ponytail">' in out

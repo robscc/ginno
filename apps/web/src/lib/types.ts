@@ -621,12 +621,67 @@ export interface ArtifactPatch {
 
 // ---- files (upload / preview) ----
 // Summary row returned by GET /api/skills — feeds the composer's / command menu.
+export interface SkillInstallScript {
+  id: string;
+  kind: "file" | "package_script" | "skill_md" | string;
+  path: string;
+  line?: number;
+  script?: string;
+  detail?: string;
+}
+
+export interface SkillScanFinding {
+  severity: "high" | "medium" | "low";
+  category: string;
+  file: string;
+  line?: number | null;
+  detail?: string;
+}
+
+export interface SkillIntegrity {
+  status: "ok" | "pending" | "changed" | "unrecorded" | "builtin" | "external" | string;
+  digest?: string;
+  recorded_digest?: string;
+  source?: {
+    kind?: string;
+    path?: string | null;
+    repo_root?: string;
+    remote?: string;
+  } | null;
+  scan?: {
+    grade: "high" | "medium" | "low" | "none" | string;
+    findings: SkillScanFinding[];
+    scanned_files?: number;
+  } | null;
+  install_scripts?: SkillInstallScript[];
+  approved_scripts?: string[];
+  installed_at?: string | null;
+  confirmed_at?: string | null;
+}
+
+export interface SkillImportedRow {
+  name: string;
+  description: string;
+  from: string;
+  scope?: string;
+  source?: SkillIntegrity["source"];
+  scan?: SkillIntegrity["scan"];
+  install_scripts?: SkillInstallScript[];
+  approved_scripts?: string[];
+  requires_confirmation?: boolean;
+  integrity?: { status: string };
+}
+
 export interface SkillSummary {
   name: string;
   description: string;
   trigger: string; // user-invocable | model-invocable | both
   tools: string[];
   builtin?: boolean; // shipped with Ginno; cannot be deleted
+  scope?: string;
+  source_kind?: string; // local | repo | third_party | builtin
+  requires_confirmation?: boolean;
+  integrity?: SkillIntegrity;
 }
 
 export interface FileEntry {

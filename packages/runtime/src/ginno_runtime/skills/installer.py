@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 from .. import paths
+from . import integrity
 from .loader import _parse_skill_file
 
 
@@ -91,10 +92,36 @@ def import_skills_from_dir(
                 tmp = target / f".skill_md_rename_{uuid.uuid4().hex}"
                 actual.rename(tmp)
                 tmp.rename(target / "SKILL.md")
+            body = (parsed.body if parsed else "") or ""
+            scan = integrity.scan_directory(target, body)
+            scripts = integrity.detect_install_scripts(target, body)
+            source = integrity.classify_source(c)
+            tier = integrity.scope_for_dir(dest_root)
+            needs_confirm = integrity.requires_confirmation(scan, scripts)
+            if tier is not None:
+                integrity.record_install(
+                    target,
+                    scope=tier[0],
+                    source_id=tier[1],
+                    name=name,
+                    source=source,
+                    scan=scan,
+                    install_scripts=scripts,
+                    confirmation="pending" if needs_confirm else "confirmed",
+                    approved_scripts=[],
+                )
             imported.append({
                 "name": name,
                 "description": (parsed.description if parsed else "") or "",
                 "from": str(c),
+                "scope": tier[0] if tier else "",
+                "source": source,
+                "scan": scan,
+                "install_scripts": scripts,
+                "approved_scripts": [],
+                "requires_confirmation": needs_confirm,
+                "integrity": {"status": ("pending" if needs_confirm else "ok")
+                              if tier else "external"},
             })
         except Exception as e:  # noqa: BLE001
             errors.append({"name": c.name, "error": f"{type(e).__name__}: {e}"})
@@ -138,9 +165,12 @@ def uninstall_skill(
     if proj is not None and proj.is_dir():
         shutil.rmtree(proj)
         removed.append("project")
+        if project_slug:
+            integrity.forget("project", project_slug, name)
     if glob is not None and glob.is_dir():
         shutil.rmtree(glob)
         removed.append("global")
+        integrity.forget("global", "local", name)
     if not removed:
         from .loader import SkillLoader
 

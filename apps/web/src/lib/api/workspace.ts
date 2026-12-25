@@ -669,13 +669,41 @@ export async function importSkillsDir(path: string, overwrite = false) {
     ok: boolean;
     error?: string;
     scanned?: number;
-    imported?: { name: string; description: string; from: string }[];
+    imported?: import("../types").SkillImportedRow[];
     skipped?: { name: string; reason: string }[];
     errors?: { name: string; error: string }[];
   }>(`${BASE}/skills/import-dir`, {
     method: "POST",
     headers: H,
     body: JSON.stringify({ path, overwrite }),
+  });
+}
+
+/** 确认 / 重新确认技能安装（安装闸门）：approvedScripts 是获准执行的脚本路径。 */
+export async function confirmSkill(
+  name: string,
+  approvedScripts: string[] = [],
+  opts?: { project_slug?: string; scope?: "auto" | "global" | "project" },
+) {
+  return json<{
+    ok: boolean;
+    error?: string;
+    skill?: {
+      name: string;
+      scope: string;
+      status: string;
+      approved_scripts: string[];
+      install_scripts: import("../types").SkillInstallScript[];
+      scan?: import("../types").SkillIntegrity["scan"];
+    };
+  }>(`${BASE}/skills/${encodeURIComponent(name)}/confirm`, {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({
+      approved_scripts: approvedScripts,
+      ...(opts?.project_slug ? { project_slug: opts.project_slug } : {}),
+      ...(opts?.scope ? { scope: opts.scope } : {}),
+    }),
   });
 }
 
