@@ -63,8 +63,8 @@ export function ProposalsCard({ proposals, lang, busy, stale, onReview, complete
       onReview({proposal:p, action, body:{text:action === "reject" ? undefined : text, merge_into:needsTarget ? merge_into : undefined, force:override}});
     };
     if (override || action === "reject") {
-      const message = override ? (lang === "zh" ? "已重新核对当前记忆？继续操作会跳过版本检查。" : "Reviewed current memory? Continuing skips the revision check.")
-        : (lang === "zh" ? "拒绝提案并放弃对它的修改？" : "Reject proposal and discard its edits?");
+      const message = override ? t.confirmOverride
+        : t.confirmReject;
       ask({label:t[action],message,proceed});
     } else proceed();
   };
@@ -74,11 +74,11 @@ export function ProposalsCard({ proposals, lang, busy, stale, onReview, complete
       <h3 className="font-semibold text-txt">{t.proposalsTitle} <span className={label}>({proposals.length})</span></h3>
       {modal}
       {missing.map(id => <div role="alert" key={id}>
-        {lang === "zh" ? "提案已不在待审列表，请保留所需修改" : "Proposal no longer pending. Copy any edits you need."}
+        {t.proposalGone}
         <pre className="whitespace-pre-wrap">{texts[id]} {targets[id]}</pre>
         <button type="button" className={btn} onClick={() => {
           const a = {...texts}, b = {...targets}; delete a[id]; delete b[id]; setTexts(a); setTargets(b);
-        }}>{lang === "zh" ? "放弃修改" : "Discard edits"}</button></div>)}
+        }}>{t.discardEdits}</button></div>)}
       <ul className="mt-2 flex flex-col gap-3">
         {proposals.map((p) => {
           const actions = proposalButtons(p.kind);

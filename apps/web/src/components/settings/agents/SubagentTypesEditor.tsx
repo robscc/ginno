@@ -6,6 +6,7 @@
 // 空清单 = 不收紧（子代继承全量并集工具集，含 MCP）。类型只能进一步缩小权限。
 
 import { useEffect, useState } from "react";
+import { langOf, memoryCatalog } from "@/lib/memoryP1Panel";
 import { useLocale, useTranslations } from "next-intl";
 import { ChevronUp } from "lucide-react";
 import * as api from "@/lib/runtime";
@@ -25,7 +26,7 @@ export function SubagentTypesEditor({
   onUpdated: (t: SubagentTypeInfo) => void;
 }) {
   const t = useTranslations("settings.agents");
-  const zh = useLocale().startsWith("zh");
+  const messages = memoryCatalog[langOf(useLocale())].subagentTypes;
   type TypeDraft = { revision?: string; description: string; tools: string[]; model: string; body: string };
   const [drafts, setDrafts] = useState<Record<string, TypeDraft>>({});
   const [input, setInput] = useState<Record<string, string>>({});
@@ -106,9 +107,7 @@ export function SubagentTypesEditor({
         setMsg((m) => ({ ...m, [ty.name]: { text: t("saved"), ok: true } }));
       } else {
         const text = r.code === "SUBAGENT_TYPE_REVISION_CONFLICT"
-          ? zh
-            ? "该类型已被修改或删除，保存失败。草稿已保留，请先复制修改内容，再刷新核对。"
-            : "This type changed or was removed. Your draft is still here. Copy your edits before reloading to compare."
+          ? messages.revisionConflict
           : r.error || t("saveFailed");
         setMsg((m) => ({ ...m, [ty.name]: { text, ok: false } }));
       }
