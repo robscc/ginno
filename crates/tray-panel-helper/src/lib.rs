@@ -8,5 +8,6 @@
 
 #![forbid(unsafe_code)]
 
+pub mod outside;
 pub mod panel;
 pub mod protocol;

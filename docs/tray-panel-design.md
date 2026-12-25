@@ -27,7 +27,8 @@ macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**
 | 两个进程、两个事件循环：Rune 的 AppKit loop 在 helper，壳保留 tao/Tauri 的 loop | 一个进程只有一个主线程；Rune `App` 与 Tauri 不能同进程共存 |
 | 面板 = `App::overlay(OverlaySpec)` + `KeyPolicy::OnDemand` + `El::on_escape` | `KeyPolicy::OnDemand`：点击面板内才拿键盘，显示本身不抢焦点；`Shell::Close`（`tx.close_window()`）对 overlay 即隐藏（`any_host.rs`），`keep_running` 保住进程 |
 | helper 自己隐藏（Escape）时回传 `helper: action dismiss` | 协议没有「查询可见性」；壳的 visible 镜像若不同步，下一次点击会误发 `close`，用户需点两次 |
-| **外点关闭在当前 Rune revision 不可用** | `overlay/init.rs::deliver_outside_press` 带 `cfg(all(unix, not(macos…)))`，macOS 根本不投递 `on_outside_press`；不在壳里手写 ObjC 全局鼠标监听（硬约束：不手写 ObjC UI）。关闭路径：再点托盘 / Escape / 任一按钮动作 |
+| 外点关闭：helper 自己装全局鼠标按下监听（复用 Rune 的 `rune_host::platform::macos::MouseMonitors`，不手写 ObjC） | `overlay/init.rs::deliver_outside_press` 带 `cfg(all(unix, not(macos…)))`，当前 Rune revision 在 macOS 不投递 `on_outside_press`。全局监听只收到「发给别的进程」的事件（面板内点击是本地事件，根本不进全局回调），所以任何报告都是面板外点击；菜单栏区域留给托盘点击（见下），其它一律隐藏并向 stderr 发 `helper: action dismiss`，壳的可见性镜像随之更新（与 Escape 同一条路）。监听由 helper 进程持有，壳侧零代码、零 ObjC |
+| 外点关闭必须豁免菜单栏区域 | 托盘图标属于壳进程，点它的鼠标按下同时会触发壳的 toggle（`tray.rs` 的 Left Down）。若 helper 也把它当外点隐藏并先回 `dismiss`，壳读到的镜像已是 hidden，toggle 会发 `open` 把面板又打开（点击托盘变成关不掉）。按屏幕 `NSScreen.visibleFrame` 顶边（自动隐藏菜单栏时取屏幕顶部 40pt）判定菜单栏带，落在带内的按下不处理；托盘点击只走壳的 toggle。判定逻辑是纯函数（`src/outside.rs`），有单测 |
 | 组件只用 `rune-kit`（`TabStrip` / `ListRow` / `Button` / `IconButton` / `Badge`），token 只用 `rune_theme_opencode::kit(dark)` | OpenCode Desktop 的做法：组件读语义 token，主题 crate 供值；不自绘控件、不写裸颜色 |
 | 列表行 `.key("<prefix>-<id>")`，不用下标 | Rune retained tree 以 key 为兄弟间身份；按下标 key 会在数据刷新时错位（hover / focus / scroll anchor 漂移） |
 | 像素皮肤 = OpenCode 亮色 metrics + Ginno 纸墨色 | `Kit::from_palette` 的字号/控件尺寸与 OpenCode 不同，会导致布局随皮肤变；复用亮色 Kit 再覆盖 `c.*` 与 `radius`，三套皮肤 a11y 树逐字节一致（测试钉住） |
@@ -47,7 +48,8 @@ macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**
 crates/tray-panel-helper/          独立 crate（不入 workspace，toolchain 1.99.1 = Rune revision）
 ├── src/protocol.rs                行协议解析（纯函数）+ Action 的 stderr 行格式
 ├── src/panel.rs                   retained state（Panel）+ view；scene() 供 headless
-├── src/main.rs                    App（字体 = 主题字体）、overlay、stdin/socket 读取线程
+├── src/outside.rs                 外点关闭的纯判定（屏幕 rect → 是否菜单栏带）+ 单测
+├── src/main.rs                    App（字体 = 主题字体）、overlay、stdin/socket 读取线程、全局鼠标监听
 ├── scripts/press.json             headless --script：tabs → 行 → 停止 → 三按钮 → Escape
 └── tests/headless_panel.rs        Rune headless Runtime 驱动的集成测试（25 例）
 apps/desktop/src/rune_panel/

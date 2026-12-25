@@ -26,10 +26,12 @@
 //! (`make tray-panel-helper`). Nothing found → every click opens the main
 //! window, at the cost of one `is_file` check.
 //!
-//! Known gap at the pinned Rune revision: outside-click dismissal. Rune's
+//! Outside-click dismissal lives in the helper, not here: Rune's
 //! `on_outside_press` is compiled out on macOS (`overlay/init.rs`), so the
-//! panel closes on the next tray click, on Escape (after a click inside the
-//! panel gave it keys), or when a button action runs.
+//! helper installs Rune's own global `NSEvent` wrapper and hides the overlay
+//! on a mouse-down anywhere outside it, reporting the same
+//! `helper: action dismiss` as Escape so this module's visibility mirror
+//! follows the screen. Menu-bar presses are left to the tray toggle.
 
 mod data;
 mod helper;

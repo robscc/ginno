@@ -49,7 +49,9 @@ name = "ginno-tray-panel-helper"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-host",
  "rune-kit",
+ "rune-objc",
  "rune-theme-opencode",
  "serde_json",
 ]

@@ -14,7 +14,8 @@
 - retained state（`Panel`）+ `El::on_press`；行以 `running-<id>` / `session-<id>` 为 key，
   数据刷新 / 重排不丢节点身份。
 - overlay：`App::overlay` + `KeyPolicy::OnDemand` + `El::on_escape`——点进面板后 Escape
-  关闭；外点关闭在当前 Rune revision 的 macOS 不可用（见设计文档 §2）。
+  关闭；外点关闭由 helper 自己装的全局鼠标按下监听完成（复用 Rune 的
+  `MouseMonitors`，不手写 ObjC；菜单栏区域留给托盘点击，见 `src/outside.rs` 与设计文档 §2）。
 
 ## 协议
 
