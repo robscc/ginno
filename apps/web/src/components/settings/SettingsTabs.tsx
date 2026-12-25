@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import type { SettingsGroup } from "./settingsGroups";
 
 // 多 tab 分组的横向 pill 子页签，点击 router.push 到 /settings/{group}/{tabId}。
-export function SettingsTabs({ group, active }: { group: SettingsGroup; active: string }) {
+export function SettingsTabs({ navigate = action => action(), group, active }: { navigate?: (action: () => void) => void; group: SettingsGroup; active: string }) {
   const router = useRouter();
   const t = useTranslations("settings.nav");
   return (
@@ -16,7 +16,7 @@ export function SettingsTabs({ group, active }: { group: SettingsGroup; active: 
         return (
           <button
             key={tab.id}
-            onClick={() => router.push(`/settings/${group.id}/${tab.id}`)}
+            onClick={() => navigate(() => router.push(`/settings/${group.id}/${tab.id}`))}
             // 与左侧分组菜单同一单行策略：pill 不换行、截断 + title 兜底
             // （2026-10-14；英文长标签此前把 pill 撑成两行）。
             title={t(`items.${tab.label}`)}

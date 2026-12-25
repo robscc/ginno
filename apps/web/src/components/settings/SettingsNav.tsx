@@ -9,7 +9,7 @@ import { SETTINGS_GROUPS } from "./settingsGroups";
 import styles from "./SettingsView.module.css";
 
 // 左侧分组导航（不再分 Security/System 小节），高亮按 group id。
-export function SettingsNav({ active, onReselect }: { active: string; onReselect?: () => void }) {
+export function SettingsNav({ navigate = action => action(), active, onReselect }: { navigate?: (action: () => void) => void; active: string; onReselect?: () => void }) {
   const router = useRouter();
   const t = useTranslations("settings.nav");
   // P4-2 启动自检角标：/api/health 带 startup_check 的提醒数，进设置页取一次。
@@ -37,7 +37,7 @@ export function SettingsNav({ active, onReselect }: { active: string; onReselect
       else document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    router.push(`/settings/${id}`);
+    navigate(() => router.push(`/settings/${id}`));
   };
 
   return (

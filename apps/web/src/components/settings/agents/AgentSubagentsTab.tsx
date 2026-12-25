@@ -11,11 +11,11 @@
 //  - 保存仅作用于当前智能体后续创建的子任务；在途任务用启动时模型（scopeNote）；
 //  - 未保存离开有提示（dirty 由 AgentDetail 统一处理）。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
-import type { AgentSubagentModels, SubagentModelRow } from "@/lib/runtime";
+import type { AgentSubagentModels, SubagentModelRow, SubagentTypeInfo } from "@/lib/runtime";
 import type { AgentConfig } from "@/lib/types";
 import { decodeSubBinding, encodeSubBinding, type SubDraft } from "@/lib/agents/agentDirectory";
 
@@ -30,12 +30,13 @@ export function SubagentsTab({
   state,
   readOnly,
   onState,
-  feedback,
+  feedback, catalog,
 }: {
   agent: AgentConfig;
   state: SubagentTabState;
   readOnly: boolean;
   onState: (next: SubagentTabState) => void;
+  catalog?: SubagentTypeInfo[];
   feedback?: { text: string; ok: boolean } | null;
 }) {
   const t = useTranslations("settings.agents");
@@ -55,40 +56,16 @@ export function SubagentsTab({
       .then((r) => {
         if (!alive) return;
         setPreview(r);
-        const types = r.rows.map((x) => x.type);
-        onState({
-          types,
-          // 已保存绑定回填草稿；失效条目（不在类型表里）也保留，避免整表替换时丢失。
-          draft: Object.fromEntries(
-            types.map((ty) => [ty, encodeSubBinding(agent.subagent_models?.[ty])]),
-          ),
-        });
       })
       .catch(() => {
         if (!alive) return;
         setLoadErr(true);
-        onState({ types: null, draft: {} });
+        // Failed previews must not erase unsaved model bindings.
       });
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent.id, reloadKey]);
-
-  // 保存后（revision 变化）只刷新解析预览——生效来源随绑定变化；不碰草稿，
-  // 否则用户紧接着的编辑会被「已保存值」覆盖（竞态）。
-  const firstRev = useRef(agent.revision);
-  useEffect(() => {
-    if (agent.revision === firstRev.current) return;
-    let alive = true;
-    api
-      .getAgentSubagentModels(agent.id)
-      .then((r) => alive && setPreview(r))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [agent.id, agent.revision]);
+  }, [agent.id, agent.revision, reloadKey, catalog]);
 
   const enabledGroups = Object.entries(g.providers)
     .filter(([, p]) => p.enabled)
@@ -97,9 +74,14 @@ export function SubagentsTab({
       name: p.name || pid,
       models: ((Array.isArray(p.models) && p.models.length ? p.models : [p.default_model || p.model || ""]) as string[]).filter(Boolean),
     }));
-  const overridden = Object.values(state.draft).filter((v) => v !== "").length;
+  const overridden = state.types === null ? Object.keys(agent.subagent_models ?? {}).length : Object.values(state.draft).filter((v) => v !== "").length;
 
-  const setRow = (ty: string, v: string) => onState({ ...state, draft: { ...state.draft, [ty]: v } });
+  const setRow = (ty: string, v: string) => {
+    if (!preview) return;
+    const types = [...new Set([...preview.rows.map(row => row.type), ...Object.keys(agent.subagent_models ?? {})])];
+    const saved = Object.fromEntries(types.map(key => [key, encodeSubBinding(agent.subagent_models?.[key])]));
+    onState({ types, draft: { ...saved, ...state.draft, [ty]: v } });
+  };
   const providerName = (pid: string) => g.providers[pid]?.name || pid;
   const sourceLabel = (r: SubagentModelRow) => {
     switch (r.effective.source) {
@@ -147,7 +129,7 @@ export function SubagentsTab({
 
       <ul className="flex flex-col gap-2">
         {preview.rows.map((r) => {
-          const v = state.draft[r.type] ?? "";
+          const v = state.draft[r.type] ?? encodeSubBinding(agent.subagent_models?.[r.type]);
           const saved = !!agent.subagent_models?.[r.type];
           const rowError = feedback && !feedback.ok && feedback.text.includes(`subagent_models['${r.type}']`)
             ? feedback.text : null;
@@ -174,8 +156,8 @@ export function SubagentsTab({
                   {td("invalidReason", { reason: r.invalid_reason, fallback: sourceLabel(r) })}
                 </p>
               )}
-              <div className="mt-2 grid items-center gap-2 sm:grid-cols-[1fr_auto_auto]">
-                <label className="flex flex-col gap-1 text-xs text-muted">
+              <div className="mt-2 grid items-center gap-2 grid-cols-[repeat(auto-fit,minmax(min(100%,165px),1fr))]">
+                <label className="flex min-w-0 flex-col gap-1 text-xs text-muted">
                   <span>{r.type_model ? td("typeDefault", { model: r.type_model }) : td("noTypeDefault")}</span>
                   <select
                     aria-label={`${r.type} ${td("pick")}`}
@@ -184,7 +166,7 @@ export function SubagentsTab({
                     disabled={readOnly}
                     value={v}
                     onChange={(e) => setRow(r.type, e.target.value)}
-                    className="field min-h-11 text-sm"
+                    className="field min-h-[var(--ui-control-h)] min-w-0 text-sm"
                   >
                     <option value="">{saved ? td("resetInherit") : td("inheritParent")}</option>
                     {enabledGroups.map((grp) => (
@@ -202,7 +184,7 @@ export function SubagentsTab({
                     {(() => {
                       // 幽灵项：已保存但供应商现已停用 / 删除的绑定保持可见可改（P14-03）。
                       const b = decodeSubBinding(v);
-                      return b && !enabledGroups.some((grp) => grp.pid === b.provider) ? (
+                      return b && !enabledGroups.some((grp) => grp.pid === b.provider && (!b.model || grp.models.includes(b.model))) ? (
                         <option value={v}>
                           {providerName(b.provider)} · {b.model || td("providerDefault")}
                         </option>
@@ -212,7 +194,7 @@ export function SubagentsTab({
                 </label>
                 <div className="flex flex-col text-xs text-muted sm:text-right">
                   <span className="text-[11px] text-faint">{td("source")}</span>
-                  <span className="text-txt">{sourceLabel(r)}</span>
+                  <span className="text-txt">{dirtyRow ? v ? td("override") : r.type_model ? td("inheritType") : td("inheritParent") : sourceLabel(r)}</span>
                 </div>
                 <div className="flex flex-col text-xs text-muted sm:text-right">
                   <span className="text-[11px] text-faint">{td("actualModel")}</span>
@@ -223,7 +205,7 @@ export function SubagentsTab({
                             const b = decodeSubBinding(v);
                             return b ? `${providerName(b.provider)} · ${b.model || td("providerDefault")}` : td("inheritParent");
                           })()
-                        : td("inheritParent")
+                        : r.type_model || td("inheritParent")
                       : r.effective.model
                         ? `${providerName(r.effective.provider)} · ${r.effective.model}`
                         : td("inheritParent")}

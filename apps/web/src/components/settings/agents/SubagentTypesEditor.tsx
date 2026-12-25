@@ -5,7 +5,7 @@
 // 类型的 tools_allow 是 spawn 时套在子代身上的工具收紧层（subagent P3 contract 1）：
 // 空清单 = 不收紧（子代继承全量并集工具集，含 MCP）。类型只能进一步缩小权限。
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronUp } from "lucide-react";
 import * as api from "@/lib/runtime";
@@ -18,8 +18,9 @@ type Feedback = { text: string; ok: boolean };
 
 export function SubagentTypesEditor({
   subTypes,
-  onUpdated,
+  onUpdated, onDirtyChange,
 }: {
+  onDirtyChange?: (dirty: boolean) => void;
   subTypes: SubagentTypeInfo[];
   onUpdated: (t: SubagentTypeInfo) => void;
 }) {
@@ -40,6 +41,12 @@ export function SubagentTypesEditor({
       model: ty.model,
       body: ty.body ?? "",
     };
+  const dirty = subTypes.some(ty => {
+    const d = drafts[ty.name];
+    return input[ty.name]?.trim() || (d && (d.description !== ty.description || d.body !== (ty.body ?? "") ||
+      d.model !== ty.model || JSON.stringify(d.tools) !== JSON.stringify(ty.tools_allow ?? [])));
+  });
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   const patch = (ty: SubagentTypeInfo, p: Partial<TypeDraft>) => {
     setDrafts((d) => ({ ...d, [ty.name]: { ...draftOf(ty), ...p } }));
     setMsg((m) => (m[ty.name] ? { ...m, [ty.name]: undefined as never } : m));

@@ -11,6 +11,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import { Archive, ChevronLeft, Search } from "lucide-react";
 import { AgentIcon } from "@/components/icons";
 import { agentHex } from "@/lib/theme";
 import type { AgentConfig } from "@/lib/types";
@@ -19,7 +20,7 @@ export function AgentDirectoryList({
   agents,
   selectedId,
   query,
-  showArchived,
+  showArchived, archivedCount,
   busyOrder,
   onSelect,
   onQuery,
@@ -32,6 +33,7 @@ export function AgentDirectoryList({
   selectedId: string | null;
   query: string;
   showArchived: boolean;
+  archivedCount: number | null;
   busyOrder: boolean;
   onSelect: (id: string) => void;
   onQuery: (q: string) => void;
@@ -113,7 +115,7 @@ export function AgentDirectoryList({
         d.ghost.style.left = `${e.clientX + 12}px`;
         d.ghost.style.top = `${e.clientY + 12}px`;
       }
-      const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-agent-id]");
+      const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest("li[data-agent-id][data-sortable=true]");
       const hitId = hit?.getAttribute("data-agent-id") || null;
       setOver(hitId && hitId !== d.id ? hitId : null);
     };
@@ -157,35 +159,27 @@ export function AgentDirectoryList({
   }, []);
 
   const onRowKey = (e: React.KeyboardEvent, idx: number) => {
-    if (busyOrder) return;
+    if (busyOrder || query.trim() || agents[idx].archived) return;
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
       const to = e.key === "ArrowUp" ? idx - 1 : idx + 1;
-      if (to >= 0 && to < agents.length) onMove(idx, to);
+      if (to >= 0 && to < agents.length && !agents[to].archived) onMove(idx, to);
     }
   };
 
   return (
-    <div className="flex min-h-0 flex-col">
-      <div className="flex min-h-11 items-center gap-2 px-3 pt-3">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="relative flex shrink-0 items-center gap-2 px-3 py-2">
+        <Search size={14} className="pointer-events-none absolute left-5 text-faint" />
         <input
           type="search"
           aria-label={t("searchPlaceholder")}
           placeholder={t("searchPlaceholder")}
           value={query}
           onChange={(e) => onQuery(e.target.value)}
-          className="min-h-11 flex-1 rounded-lg border border-line bg-base px-3 text-sm text-txt outline-none placeholder:text-faint focus:border-violet/50"
+          className="min-h-[var(--ui-control-h)] min-w-0 flex-1 rounded-lg border border-line bg-card pl-7 pr-2 text-sm text-txt outline-none placeholder:text-faint focus:border-violet/50"
         />
       </div>
-      <label className="flex min-h-11 cursor-pointer items-center gap-2 px-3 text-xs text-muted">
-        <input
-          type="checkbox"
-          checked={showArchived}
-          onChange={(e) => onShowArchived(e.target.checked)}
-          className="h-4 w-4"
-        />
-        {t("showArchived")}
-      </label>
       <ul
         role="listbox"
         aria-label={t("directoryLabel")}
@@ -200,7 +194,7 @@ export function AgentDirectoryList({
           const hex = agentHex(a.color);
           const selected = a.id === selectedId;
           return (
-            <li key={a.id} data-agent-id={a.id} role="presentation" className="flex items-center gap-1">
+            <li key={a.id} data-agent-id={a.id} data-sortable={!a.archived} role="presentation" className="flex items-center gap-1">
               <button
                 type="button"
                 role="option"
@@ -209,7 +203,7 @@ export function AgentDirectoryList({
                 // 提交的瞬间焦点就从被移动的行上丢失。改为在 onMouseDown /
                 // onKeyDown 里守卫；选中仍允许。
                 aria-disabled={busyOrder || undefined}
-                onMouseDown={(e) => onMouseDown(e, a.id)}
+                onMouseDown={(e) => { if (!a.archived && !query.trim()) onMouseDown(e, a.id); }}
                 onClick={() => {
                   if (suppressClick.current) {
                     suppressClick.current = false;
@@ -218,8 +212,8 @@ export function AgentDirectoryList({
                   onSelect(a.id);
                 }}
                 onKeyDown={(e) => onRowKey(e, idx)}
-                title={`${t("reorderHint")} ${t("moveUp")} / ${t("moveDown")}`}
-                className={`flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg border px-2 py-1.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 ${
+                title={`${a.name} · @${a.id} — ${t("reorderHint")} ${t("moveUp")} / ${t("moveDown")}`}
+                className={`flex min-h-[var(--ui-control-h)] min-w-0 flex-1 items-center gap-2 rounded-lg border px-2 py-1 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 ${
                   selected
                     ? "border-violet/40 bg-violet/10"
                     : dragId === a.id
@@ -232,13 +226,13 @@ export function AgentDirectoryList({
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
                   style={{ background: hex + "22", color: hex }}
                 >
-                  <AgentIcon name={a.icon} className="h-4 w-4" />
+                  <AgentIcon name={a.icon} className={a.icon?.startsWith("gradient-") ? "h-full w-full" : "h-4 w-4"} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span data-agent-label className="block truncate text-sm text-txt">
+                  <span data-agent-label title={a.name} className="line-clamp-2 break-words text-[13px] font-medium leading-5 text-txt [overflow-wrap:anywhere]">
                     {a.name}
                   </span>
-                  <span className="block truncate text-[11px] text-faint">@{a.id}</span>
+                  <span className="sr-only">@{a.id}</span>
                 </span>
                 {a.is_default && (
                   <span className="shrink-0 rounded-full border border-violet/40 bg-violet/10 px-1.5 py-px text-[10px] text-violet">
@@ -258,7 +252,7 @@ export function AgentDirectoryList({
                   title={t("setDefault")}
                   disabled={busyOrder}
                   onClick={() => onSetDefault(a.id)}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-base text-faint outline-none hover:bg-card2 hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
+                  className="flex h-9 w-7 shrink-0 items-center justify-center rounded-md text-base text-faint outline-none hover:bg-card2 hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
                 >
                   ☆
                 </button>
@@ -267,6 +261,11 @@ export function AgentDirectoryList({
           );
         })}
       </ul>
+      <label className="flex min-h-10 shrink-0 cursor-pointer items-center gap-2 border-t border-line px-3 text-xs text-muted hover:bg-card2 focus-within:ring-2 focus-within:ring-inset focus-within:ring-violet">
+        <input type="checkbox" aria-label={t("showArchived")} checked={showArchived} onChange={e => onShowArchived(e.target.checked)} className="sr-only" />
+        {showArchived ? <><ChevronLeft size={15} />{t("directoryLabel")}</> : <><Archive size={15} />{t("showArchived")}<span className="ml-auto tabular-nums">{archivedCount ?? "—"}</span></>}
+      </label>
+
     </div>
   );
 }

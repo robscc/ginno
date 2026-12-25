@@ -6,14 +6,16 @@
  *  1. 详情头按钮 / 页签 / 保存栏用尺寸令牌而不是写死 44/56px；
  *  2. 保存栏带 data-agent-save-bar；成功反馈 role=status、失败反馈 role=alert
  *     （读屏可感知），失败文案不被「未保存」盖掉；
- *  3. 干净且无反馈时不渲染保存栏。
+ *  3. 干净时仍保留保存栏。
  */
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }));
 vi.mock("@/lib/store", () => ({ useGinno: () => ({ providers: {} }) }));
+import { identityDraftOf } from "@/lib/agents/agentDirectory";
 import type { AgentConfig } from "@/lib/types";
+import { canAdvanceRevision } from "./panels";
 import { AgentDetail } from "./AgentDetail";
 
 const agent = { id: "dev", name: "Dev", description: "d", icon: "bot", color: "violet", tools_allow: [] } as unknown as AgentConfig;
@@ -42,9 +44,45 @@ describe("AgentDetail 紧凑尺寸与保存反馈", () => {
     expect(html).toContain("var(--ui-panel-pad)");
   });
 
-  it("干净且无反馈：不渲染保存栏", () => {
+  it("干净且无反馈时显示已保存，保存不可用", () => {
     const html = renderToStaticMarkup(<AgentDetail {...base} dirty={false} busy={false} feedback={null} />);
+    expect(html).toContain("data-agent-save-bar");
+    expect(html).toContain("saved");
+    expect(html).toMatch(/<button[^>]+disabled=""[^>]+data-agent-save=/);
+    expect(html.match(/role="tab"/g)).toHaveLength(7);
+  });
+
+  it("归档只读并保留恢复入口，独立面板可以上报脏状态", () => {
+    const onPanelDirtyChange = vi.fn();
+    const memoryPanel = vi.fn(() => null);
+    const onLeave = vi.fn(), onAgentSaved = vi.fn();
+    const html = renderToStaticMarkup(<AgentDetail {...base} tab="memory" archived dirty={false} busy={false}
+      feedback={null} onLeave={onLeave} onAgentSaved={onAgentSaved} memoryPanel={memoryPanel} onPanelDirtyChange={onPanelDirtyChange} />);
+    expect(memoryPanel).toHaveBeenCalledWith({ agentId: "dev", onDirtyChange: onPanelDirtyChange, readOnly: true, onLeave, onAgentSaved }, expect.anything());
+    expect(html).toContain("restore");
     expect(html).not.toContain("data-agent-save-bar");
+    expect(html).toMatch(/<fieldset[^>]*disabled=""/);
+  });
+
+  it("技能保存回调透传，独立面板仅在主字段未变时推进版本", () => {
+    const skillsPanel = vi.fn(() => null), onAgentSaved = vi.fn();
+    renderToStaticMarkup(<AgentDetail {...base} tab="skills" dirty busy={false} feedback={null} skillsPanel={skillsPanel} onAgentSaved={onAgentSaved}/>);
+    expect(skillsPanel).toHaveBeenCalledWith(expect.objectContaining({onAgentSaved}), expect.anything());
+    const original = {...agent, revision: 4};
+    const latest = {...agent, revision: 5};
+    expect(canAdvanceRevision(original, latest)).toBe(true);
+    for (const changed of [{revision:3}, {id:"other"}, {archived:true}, {name:"external"}, {tools_allow:["x"]},
+      {connectors_deny:["mail"]}, {subagent_models:{a:{provider:"p",model:"m"}}}]) {
+      expect(canAdvanceRevision(original, {...latest, ...changed})).toBe(false);
+    }
+  });
+
+  it("空白名称不能提交，页头显示身份草稿", () => {
+    const html = renderToStaticMarkup(<AgentDetail {...base} dirty busy={false} feedback={null}
+      identity={{ ...identityDraftOf(agent), system_prompt: "", name: "  ", description: "draft description" }} />);
+    expect(html).toContain("draft description");
+    expect(html).toContain("required");
+    expect(html).toMatch(/<button[^>]+disabled=""[^>]+data-agent-save=/);
   });
 
   it("保存失败：role=alert + 红色 + 错误文案优先于「未保存」", () => {

@@ -5,6 +5,9 @@
 // 关闭后焦点回触发项（ConfirmModal 已实现；自定义弹窗沿用 useEscClose + autoFocus）。
 
 import { useEffect, useId, useRef, useState } from "react";
+import { IconDesigner } from "./IconDesigner";
+import { AgentIcon } from "@/components/icons";
+import { agentHex } from "@/lib/theme";
 import { useLocale, useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
 import type { AgentApiError, AgentImpact } from "@/lib/runtime";
@@ -273,6 +276,12 @@ export function NewAgentDialog({ onClose, onCreated, labels, extraFields, buildB
           )}
         </div>
       )}
+      {!extraFields && <div className="mt-3 flex items-start gap-2">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg" style={{ color: agentHex(color || "blue"), background: agentHex(color || "blue") + "1a" }}>
+          <AgentIcon name={icon || "terminal"} className="h-4 w-4" />
+        </span>
+        <IconDesigner icon={icon || "terminal"} color={color || "blue"} onChange={v => { setIcon(v.icon); setColor(v.color); }} />
+      </div>}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <label className="block text-xs text-muted">
           {t("nameLabel")}

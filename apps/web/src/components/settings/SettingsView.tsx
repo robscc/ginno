@@ -11,7 +11,7 @@ import { VoiceSettings } from "./VoiceSettings";
 import { ModelApiSettings } from "./ModelApiSettings";
 import { SkillsSettings } from "./SkillsSettings";
 import { McpSettings } from "./McpSettings";
-import { AgentsSettings } from "./AgentsSettings";
+import { AgentsSettings, type LeaveGuard } from "./AgentsSettings";
 import { MemorySettings } from "./MemorySettings";
 import { InstinctsSettings } from "./InstinctsSettings";
 import { WorkflowsSettings } from "./WorkflowsSettings";
@@ -48,7 +48,7 @@ function AgentMemoryDeepLink() {
   return agentParam ? <AgentMemoryPanel agentId={agentParam} /> : null;
 }
 
-function TabPanel({ tab }: { tab: string }) {
+function TabPanel({ tab, leaveRef }: { tab: string; leaveRef: React.MutableRefObject<LeaveGuard | null> }) {
   const agentParam = tab === "memory" ? readAgentParam(null) : null;
   switch (tab) {
     case "voice":
@@ -62,7 +62,7 @@ function TabPanel({ tab }: { tab: string }) {
     case "external-agents":
       return <ExternalAgentsSettings />;
     case "agents":
-      return <AgentsSettings />;
+      return <AgentsSettings leaveRef={leaveRef} />;
     case "workflows":
       return <WorkflowsSettings />;
     case "memory":
@@ -107,6 +107,9 @@ function TabPanel({ tab }: { tab: string }) {
 export function SettingsView({ group, sub }: { group: string; sub?: string }) {
   const t = useTranslations("settings.view");
   const g = getGroup(group);
+  const leaveRef = useRef<LeaveGuard | null>(null);
+  const navigate: LeaveGuard = action => leaveRef.current ? leaveRef.current(action) : action();
+  const studio = g?.id === "agents" && (sub ?? defaultTab(g)) === "agents";
   const scrollPanel = useRef<HTMLDivElement>(null);
   function returnToTop() {
     if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
@@ -116,8 +119,8 @@ export function SettingsView({ group, sub }: { group: string; sub?: string }) {
   return (
     <div className={styles.container}>
       <div className={styles.layout}>
-        <SettingsNav active={group} onReselect={group === "general" ? returnToTop : undefined} />
-        <div ref={scrollPanel} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <SettingsNav navigate={navigate} active={group} onReselect={group === "general" ? returnToTop : undefined} />
+        <div ref={scrollPanel} className={`min-h-0 min-w-0 flex-1 overflow-y-auto ${studio ? "flex flex-col" : ""}`}>
           {/* settings.json 损坏（health 三态探测）：所有分组顶部统一挂恢复横幅——
               锁写期间用户在这里拿到备份/手动修复/UI 修复的可操作步骤（契约 §5）。 */}
           <SettingsCorruptBanner variant="panel" />
@@ -134,8 +137,8 @@ export function SettingsView({ group, sub }: { group: string; sub?: string }) {
             <div className="px-8 py-10 text-sm text-faint">{t("unknownTab", { tab: sub ?? group })}</div>
           ) : (
             <>
-              <SettingsTabs group={g} active={sub ?? defaultTab(g)} />
-              <TabPanel tab={sub ?? defaultTab(g)} />
+              <SettingsTabs navigate={navigate} group={g} active={sub ?? defaultTab(g)} />
+              <TabPanel leaveRef={leaveRef} tab={sub ?? defaultTab(g)} />
             </>
           )}
         </div>

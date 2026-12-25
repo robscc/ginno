@@ -13,7 +13,7 @@ import {
 } from "@/lib/theme";
 
 describe("AGENT_HEX / agentHex", () => {
-  it("正典 6 色表逐值核对", () => {
+  it("正典 8 色表逐值核对", () => {
     expect(AGENT_HEX).toEqual({
       blue: "#3b82f6",
       orange: "#f97316",
@@ -21,6 +21,8 @@ describe("AGENT_HEX / agentHex", () => {
       violet: "#8b5cf6",
       indigo: "#6366f1",
       red: "#ef4444",
+      cyan: "#0e9aad",
+      brown: "#aa6c43",
     });
   });
 
