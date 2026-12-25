@@ -201,7 +201,9 @@ def test_skills_render_carries_install_context(isolated_home):
     assert "SKILL.md" in out and "frontmatter" in out
     # agent None → tools_allow ["*"] → management guidance present
     assert "install_skills" in out
-    # All three install targets are advertised, and the repo one names the
+    assert 'target="agent"' in out
+    assert str(paths.agent_skills_dir("dev")) in sec.render(sec.snapshot(ctx(agent_id="dev")))
+    # All four install targets are advertised, and the repo one names the
     # parameter it needs so the model does not invent a path.
     assert 'target="global"' in out
     assert 'target="project"' in out

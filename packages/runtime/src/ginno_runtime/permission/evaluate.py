@@ -66,8 +66,10 @@ async def evaluate_tool_call(
                 f"{name} 不可用于 {role or '此角色'}。请改用你可用的工具，或直接回答。",
             ),
         )
+    if name == "install_skills" and "agent_id" in args:
+        return ToolDecision("deny", args, "install_skills cannot select an agent")
     skill_owned = name in SKILL_TOOL_NAMES and not (
-        name == "install_skills" and str(args.get("target") or "") == "repo"
+        name == "install_skills" and str(args.get("target") or "") in ("repo", "agent")
     )
     if skill_owned or name in (
         TODO_TOOL_NAMES

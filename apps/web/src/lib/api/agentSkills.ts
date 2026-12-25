@@ -52,6 +52,7 @@ export interface AgentSkillItem {
 }
 
 export interface ExclusiveSkillRow {
+  integrity?: import("../types").SkillIntegrity;
   name: string;
   description: string;
   version: string;

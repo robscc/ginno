@@ -179,3 +179,138 @@ def uninstall_skill(
             return {"ok": False, "error": f"builtin skill cannot be uninstalled: {name}"}
         return {"ok": False, "error": f"skill not found: {name}"}
     return {"ok": True, "removed": removed}
+
+
+def _agent_package(source: Path, root: Path, overwrite: bool, fence) -> tuple[str, dict]:
+    """Stage outside the loader's glob. Never delete an old tree before validation."""
+    from tempfile import TemporaryDirectory
+
+    from .exclusive import _parse_frontmatter, _skill_dir
+
+    def check_entries(directory, names):
+        for name in names:
+            entry = Path(directory) / name
+            if entry.is_symlink() or fence.denied(entry):
+                raise ValueError(f"linked or protected entry: {name}")
+            if not entry.is_dir() and (not entry.is_file() or entry.stat().st_nlink != 1):
+                raise ValueError(f"not a regular standalone file: {name}")
+        return set()
+
+    if root.is_relative_to(source) or source.is_relative_to(root):
+        raise ValueError("source and destination overlap")
+    with TemporaryDirectory(dir=root.parent) as temp:
+        stage = Path(temp) / "new"
+        shutil.copytree(source, stage, symlinks=True, ignore=check_entries)
+        docs = [p for p in stage.iterdir() if p.name.lower() == "skill.md"]
+        if len(docs) != 1 or not docs[0].is_file() or docs[0].is_symlink():
+            raise ValueError("expected exactly one regular SKILL.md")
+        doc = docs[0]
+        if doc.name != "SKILL.md":
+            doc = doc.rename(Path(temp) / "doc").rename(stage / "SKILL.md")
+        meta = _parse_frontmatter(doc.read_bytes().decode("utf-8")) or {}
+        name = meta.get("name")
+        description = meta.get("description")
+        if not isinstance(name, str) or name != name.strip():
+            raise ValueError("SKILL.md requires a valid name")
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError("SKILL.md requires a name and description")
+        target = _skill_dir(root.parent.name, name)
+        parsed = _parse_skill_file(doc)
+        if not parsed or not parsed.body or not (parsed.model_invocable() or parsed.user_invocable()):
+            raise ValueError("missing skill body or invalid trigger")
+        if not isinstance(parsed.allowed_tools, list) or any(not isinstance(t, str) for t in parsed.allowed_tools):
+            raise ValueError("tools must be a list of strings")
+        scan = integrity.scan_directory(stage, parsed.body)
+        scripts = integrity.detect_install_scripts(stage, parsed.body)
+        origin = integrity.classify_source(source)
+        pending = integrity.requires_confirmation(scan, scripts)
+        root.mkdir(exist_ok=True)
+        # Keep the backup outside temporary cleanup if the filesystem also fails rollback.
+        old = root.parent / f".skill-backup-{uuid.uuid4().hex}"
+        if target.exists():
+            if not overwrite:
+                return "skipped", {"name": name, "reason": "exists"}
+            if not target.is_dir():
+                raise ValueError("destination is not a directory")
+            target.rename(old)
+        try:
+            stage.rename(target)
+            try:
+                integrity.record_install(
+                    target, scope="agent", source_id=root.parent.name, name=name,
+                    source=origin, scan=scan, install_scripts=scripts,
+                    confirmation="pending" if pending else "confirmed", approved_scripts=[],
+                )
+            except Exception:
+                target.rename(stage)
+                raise
+        except Exception:
+            if old.exists():
+                old.rename(target)
+            raise
+        if old.exists():
+            shutil.rmtree(old)
+        return "imported", {
+            "name": name, "description": description, "from": str(source), "scope": "agent",
+            "source": origin, "scan": scan, "install_scripts": scripts,
+            "requires_confirmation": pending, "approved_scripts": [],
+        }
+
+
+def import_agent_skills(
+    raw: str, agent_id: str, overwrite: bool = False, *, access_roots: tuple[str, ...] = (),
+) -> dict:
+    """Import private trees without changing the role's policy or permissions."""
+    from ..agents import registry
+    from ..tools.path_policy import _DenyPolicy
+    from .policy import agent_skills_dir
+
+    root = agent_skills_dir(agent_id) if isinstance(agent_id, str) else None
+    if root is None or agent_id.strip() != agent_id:
+        return {"ok": False, "error": "target=agent requires a valid agent_id"}
+    if not isinstance(overwrite, bool):
+        return {"ok": False, "error": "overwrite must be a boolean"}
+    if not isinstance(raw, str) or not raw.strip():
+        return {"ok": False, "error": "path required"}
+    try:
+        registry.validate_agent_id(agent_id)
+        with registry._UPDATE_LOCK:
+            if any(p.is_symlink() for p in (paths.agents_dir(), root.parent, root, registry._agent_path(agent_id))):
+                raise ValueError("agent paths must not be links")
+            agent = registry.get_agent(agent_id)
+            if agent is None or agent.id != agent_id:
+                return {"ok": False, "error": "unknown agent"}
+            if agent.archived_at:
+                return {"ok": False, "code": "AGENT_ARCHIVED", "error": "agent is archived"}
+            src = Path(raw).expanduser()
+            if not src.is_absolute() or any(p.is_symlink() for p in (src, *src.parents)):
+                raise ValueError("absolute source directory without links required")
+            src = src.resolve(strict=True)
+            mounts = [Path(p).resolve() for p in access_roots]
+            fence = _DenyPolicy(None, mounts)
+            if mounts and not any(src.is_relative_to(p) for p in mounts):
+                raise ValueError("source outside session directories")
+            if fence.denied(src) or src.is_relative_to(paths.agents_dir()) or not src.is_dir() or src == src.parent:
+                raise ValueError("protected or invalid source directory")
+            entries = list(src.iterdir())
+            if any(p.is_symlink() for p in entries):
+                raise ValueError("source contains a link")
+            candidates = [src] if find_skill_md(src) else sorted(
+                p for p in entries if not p.name.startswith(".") and p.is_dir() and not fence.denied(p)
+                and any(f.name.lower() == "skill.md" for f in p.iterdir())
+            )
+            if not candidates:
+                raise ValueError("no SKILL.md found")
+            root.parent.mkdir(parents=True, exist_ok=True)
+            result = {"ok": True, "scanned": len(candidates), "imported": [], "skipped": [], "errors": []}
+            for source in candidates:
+                try:
+                    key, item = _agent_package(source, root, overwrite, fence)
+                    result[key].append(item)
+                except Exception as exc:  # noqa: BLE001 — isolate malformed packages in a collection
+                    result["errors"].append({"name": source.name, "error": str(exc)})
+            if result["errors"] and not result["imported"]:
+                result.update(ok=False, error=result["errors"][0]["error"])
+            return result
+    except (OSError, ValueError, RuntimeError, TypeError) as exc:
+        return {"ok": False, "error": str(exc)}

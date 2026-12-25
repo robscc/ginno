@@ -13,6 +13,27 @@ import {
   skillNeedsGateAction,
   sourceBadgeKey,
 } from "./skillGate";
+import type { AgentConfig, SessionMeta } from "@/lib/types";
+
+type Role = Pick<AgentConfig, "id" | "name" | "archived" | "archived_at">;
+
+export function skillImportContext(
+  agents: Role[],
+  sessions: Pick<SessionMeta, "id" | "agent_id" | "remote_peer">[],
+  sessionId: string | null,
+  draftId: string | null,
+) {
+  const available = agents.filter((a) => a.id.trim() && !a.archived && !a.archived_at);
+  const session = sessions.find((s) => s.id === sessionId);
+  // An unresolved or remote session must never inherit a previous draft's role.
+  const id = sessionId ? (session?.remote_peer ? null : session?.agent_id) : draftId;
+  const current = available.find((a) => a.id === id);
+  return { available, current, key: JSON.stringify([sessionId, id, current?.id]) };
+}
+
+function roleLabel(role: Role) {
+  return `${role.name} (${role.id})`;
+}
 
 interface PendingCard {
   name: string;
@@ -46,7 +67,7 @@ function ScanFindings({ scan }: { scan?: SkillIntegrity["scan"] }) {
 }
 
 /** 安装确认卡：安装脚本逐条列出（默认不执行、默认不勾选），用户勾选后才记录批准。 */
-function ConfirmPanel({
+export function ConfirmPanel({
   name,
   scripts,
   scan,
@@ -122,7 +143,20 @@ export function SkillsSettings() {
   const [body, setBody] = useState("");
   const [msg, setMsg] = useState("");
   const [importPath, setImportPath] = useState("");
-  const [overwrite, setOverwrite] = useState(false);
+  const { available, current, key } = skillImportContext(
+    g.agents, g.sessions, g.activeSessionId, g.draftAgentId ?? g.agentHomeId,
+  );
+  const [selection, setSelection] = useState<{
+    key: string;
+    target: "global" | "agent";
+    agentId?: string;
+    overwrite?: boolean;
+  } | null>(null);
+  const agent = available.find((a) => a.id === selection?.agentId);
+  // Reset before commit, including when a manually chosen role is archived.
+  if (selection && (selection.key !== key || (selection.agentId && !agent))) {
+    setSelection(null);
+  }
   const [importMsg, setImportMsg] = useState("");
   const [importBusy, setImportBusy] = useState(false);
   const [pendingCards, setPendingCards] = useState<PendingCard[]>([]);
@@ -172,6 +206,10 @@ export function SkillsSettings() {
   }
 
   async function onImport() {
+    if (importBusy || !selection || selection.key !== key) return;
+    const exclusive = selection.target === "agent";
+    if (exclusive && !agent) return;
+    const scope = agent ? t("agentScope", { agent: roleLabel(agent) }) : t("global");
     const p = importPath.trim();
     if (!p) {
       setImportMsg(t("enterPath"));
@@ -181,35 +219,35 @@ export function SkillsSettings() {
     setImportMsg("");
     setGateMsg("");
     try {
-      const r = await api.importSkillsDir(p, overwrite);
-      if (!r.ok) {
-        setImportMsg(r.error || t("importFailed"));
-        return;
-      }
-      const imported: SkillImportedRow[] = r.imported || [];
-      const n = imported.length;
-      const sk = (r.skipped || []).length;
-      const er = (r.errors || []).length;
-      const needConfirm = imported.filter((x) => x.requires_confirmation).length;
-      setPendingCards(
-        imported
-          .filter((x) => x.requires_confirmation)
-          .map((x) => ({
-            name: x.name,
-            scripts: x.install_scripts || [],
-            scan: x.scan,
-          })),
-      );
-      setImportMsg(
-        t("importResult", { scanned: r.scanned ?? 0, imported: n }) +
-          (sk ? t("importSkipped", { count: sk }) : "") +
-          (er ? t("importFailedCount", { count: er }) : "") +
-          (needConfirm ? t("gate.pendingCount", { count: needConfirm }) : ""),
-      );
-      if (n > 0) {
-        load();
+      const r = await api.importSkillsDir(p, agent
+        ? { target: "agent", agent_id: agent.id }
+        : !!selection.overwrite);
+      const imported = r.imported?.length ?? 0;
+      const pending: SkillImportedRow[] = (r.imported ?? []).filter(x => x.requires_confirmation);
+      if (!agent) setPendingCards(pending.map(x => ({ name: x.name, scripts: x.install_scripts || [], scan: x.scan })));
+      const skipped = r.skipped ?? [];
+      const errors = r.errors ?? [];
+      const mismatch = (r.target && r.target !== selection.target) || (r.agent_id && r.agent_id !== agent?.id);
+      const result = t("importResult", { scanned: r.scanned ?? 0, imported }) +
+        (skipped.length ? t("importSkipped", { count: skipped.length }) : "") +
+        (errors.length ? t("importFailedCount", { count: errors.length }) : "");
+      setImportMsg([
+        mismatch ? t("scopeMismatch", { scope: r.agent_id || r.target || "" }) : scope,
+        !r.ok && (r.error || (typeof r.detail === "string" && r.detail) || t("importFailed")),
+        (r.ok || imported > 0) && result,
+        pending.length > 0 && t("gate.pendingCount", { count: pending.length }),
+        ...skipped.map(({ name, reason }) => t("skipReason", {
+          name, reason: reason === "exists" ? t("exists") : reason,
+        })),
+        ...errors.map(({ name, error }) => t("errorReason", { name, error })),
+        agent && !mismatch && imported > 0 && t("manageExclusive", { agent: roleLabel(agent) }),
+      ].filter(Boolean).join("\n"));
+      if (imported > 0) {
+        if (!agent || mismatch) load();
         g.reloadSkills();
       }
+    } catch (error) {
+      setImportMsg([scope, t("importFailed"), error instanceof Error && error.message].filter(Boolean).join("\n"));
     } finally {
       setImportBusy(false);
     }
@@ -321,26 +359,57 @@ export function SkillsSettings() {
             code: (chunks) => <code className="text-txt">{chunks}</code>,
           })}
         </p>
+        <fieldset disabled={importBusy} className="mb-3 min-w-0 space-y-2 text-xs text-muted">
+          <legend className="font-medium text-txt">{t("installTarget")}</legend>
+          <div className="flex flex-wrap gap-3">
+            <label className="flex items-center gap-2">
+              <input type="radio" name="skill-target" value="global" checked={selection?.target === "global"}
+                onChange={() => { setSelection({ key, target: "global" }); setImportMsg(""); }} />
+              {t("global")}
+            </label>
+            <label className="flex min-w-0 items-center gap-2 break-all">
+              <input type="radio" name="skill-target" value="agent" checked={selection?.target === "agent"}
+                onChange={() => { setSelection({ key, target: "agent", agentId: current?.id }); setImportMsg(""); }} />
+              {t("currentAgent")}{current && ` · ${roleLabel(current)}`}
+            </label>
+          </div>
+          {selection?.target === "global" && (
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={!!selection.overwrite}
+                onChange={(e) => setSelection({ ...selection, overwrite: e.target.checked })} />
+              {t("overwriteLabel")}
+            </label>
+          )}
+          {selection?.target === "agent" && (
+            <>
+              {!current && (available.length ? (
+                <select className="field w-full" aria-label={t("chooseAgent")} value={agent?.id ?? ""}
+                  onChange={(e) => { setSelection({ ...selection, agentId: e.target.value }); setImportMsg(""); }}>
+                  <option value="">{t("chooseAgent")}</option>
+                  {available.map((a) => <option key={a.id} value={a.id}>{roleLabel(a)}</option>)}
+                </select>
+              ) : <p>{t("noAgents")}</p>)}
+              <p>{t("exclusiveHint")}</p>
+            </>
+          )}
+        </fieldset>
         <div className="flex gap-2">
           <input
-            className="field flex-1"
+            className="field min-w-0 flex-1"
             placeholder={t("importPlaceholder")}
+            disabled={importBusy}
             value={importPath}
-            onChange={(e) => setImportPath(e.target.value)}
+            onChange={(e) => { setImportPath(e.target.value); setImportMsg(""); }}
           />
           <button
             onClick={onImport}
-            disabled={importBusy}
+            disabled={importBusy || !selection || (selection.target === "agent" && !agent)}
             className="rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
           >
             {t("importButton")}
           </button>
         </div>
-        <label className="mt-2 flex items-center gap-2 text-xs text-muted">
-          <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
-          {t("overwriteLabel")}
-        </label>
-        {importMsg && <div className="mt-2 text-xs text-violet">{importMsg}</div>}
+        {importMsg && <div role="status" className="selectable mt-2 whitespace-pre-wrap break-words text-xs text-violet">{importMsg}</div>}
         {pendingCards.length > 0 && (
           <div className="mt-2 space-y-1" data-testid="skill-pending-imports">
             {pendingCards.map((c) => (

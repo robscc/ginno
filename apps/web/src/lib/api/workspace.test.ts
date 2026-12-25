@@ -1039,6 +1039,21 @@ describe("importSkillsDir", () => {
     expectWrite("POST", "/skills/import-dir", { path: "/tmp/skills", overwrite: false });
   });
 
+  it("专属导入只发送指定角色，强制关闭覆盖", async () => {
+    const destination = { target: "agent" as const, agent_id: "research", overwrite: true };
+    const result = { ok: true, skipped: [{ name: "K", reason: "exists" }] };
+    reply(result);
+    await expect(importSkillsDir("/tmp/skills", destination)).resolves.toEqual(result);
+    expectWrite("POST", "/skills/import-dir", {
+      path: "/tmp/skills", overwrite: false, target: "agent", agent_id: "research",
+    });
+  });
+
+  it("空角色禁止发请求，不回退到全局", async () => {
+    await expect(importSkillsDir("/tmp/skills", { target: "agent", agent_id: " " })).rejects.toThrow("agent_id");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("overwrite=true 显式下发", async () => {
     reply({ ok: true });
     await importSkillsDir("/tmp/skills", true);
