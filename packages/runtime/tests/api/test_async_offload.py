@@ -314,11 +314,18 @@ def test_skill_import_copies_tree_in_worker(client, monkeypatch, tmp_path):
     states = _trace_loop(monkeypatch, shutil, "copytree", when=lambda p, *_, **_kw: p == source.resolve())
     response = client.post("/api/skills/import-dir", json={"path": str(source)})
     assert response.status_code == 200
-    assert response.json() == {
-        "ok": True, "scanned": 1,
-        "imported": [{"name": "sample-import", "description": "sample", "from": str(source.resolve())}],
-        "skipped": [], "errors": [],
+    report = response.json()
+    assert report["ok"] is True and report["scanned"] == 1
+    assert report["skipped"] == [] and report["errors"] == []
+    assert len(report["imported"]) == 1
+    item = report["imported"][0]
+    assert {k: item[k] for k in ("name", "description", "from")} == {
+        "name": "sample-import", "description": "sample", "from": str(source.resolve()),
     }
+    # install gate: provenance + content hash anchor are part of the report
+    assert item["scope"] == "global" and item["integrity"]["status"] == "ok"
+    assert item["source"]["kind"] == "local"
+    assert item["install_scripts"] == [] and item["requires_confirmation"] is False
     assert client.get("/api/skills/sample-import/body").json() == {"ok": True, "body": "Body"}
     assert (paths.global_skills_dir() / "sample-import/reference.txt").read_text() == "keep this too"
     assert states == [False]

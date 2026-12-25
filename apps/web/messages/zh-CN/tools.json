@@ -336,7 +336,44 @@
       "newTitle": "新建技能",
       "namePlaceholder": "名称（kebab-case）",
       "bodyPlaceholder": "---\nname: ...\ndescription: ...\ntrigger: user-invocable\n---\n\n# 指令内容",
-      "createButton": "创建"
+      "createButton": "创建",
+      "gate": {
+        "pending": "待确认",
+        "changed": "内容已变更，已停用",
+        "unrecorded": "未登记",
+        "confirm": "确认",
+        "review": "重新确认",
+        "confirmTitle": "确认安装 {name}",
+        "scriptsHint": "以下安装脚本不会自动执行。只勾选你允许执行的；未勾选的脚本不得运行。",
+        "approveScript": "批准脚本 {path}",
+        "noScripts": "未发现安装脚本。确认后将当前文件重新锚定并启用该技能。",
+        "confirmEnable": "确认并启用",
+        "confirmFailed": "确认失败：{error}",
+        "scriptsLabel": "安装脚本",
+        "approved": "已批准",
+        "unapproved": "未批准",
+        "pendingCount": "，{count} 个待确认",
+        "source": {
+          "local": "本地目录",
+          "repo": "本地仓库",
+          "third_party": "第三方仓库"
+        },
+        "scan": {
+          "high": "高风险",
+          "medium": "中风险",
+          "low": "低风险"
+        },
+        "severity": {
+          "high": "高",
+          "medium": "中",
+          "low": "低"
+        },
+        "kind": {
+          "file": "脚本文件",
+          "package_script": "package.json 钩子",
+          "skill_md": "SKILL.md 指令"
+        }
+      }
     },
     "agents": {
       "title": "智能体",

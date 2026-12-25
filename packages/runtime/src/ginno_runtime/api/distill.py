@@ -151,6 +151,10 @@ async def distill_session(session_id: str, req: DistillRequest) -> dict:
             raise HTTPException(
                 status_code=500, detail={"ok": False, "error": f"write failed: {e}"}
             ) from e
+        # 蒸馏是用户显式动作：把写入的技能锚定为已确认基线（安装闸门）。
+        from ..skills import integrity
+
+        integrity.confirm_skill(target.parent, scope="global", source_id="local", name=name)
         _mark(meta, slug, session_id, "skill", str(target))
         return {"ok": True, "kind": "skill", "name": name, "path": str(target)}
 

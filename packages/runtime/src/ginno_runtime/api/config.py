@@ -69,17 +69,39 @@ def list_skills(
             )
             skills = SkillLoader(scope=scope).load()
         else:
-            skills = SkillLoader(project_slug=project_slug).load()
-    return [
-        {
-            "name": s.name,
-            "description": s.description,
-            "trigger": s.trigger,
-            "tools": s.allowed_tools,
-            "builtin": s.builtin,
-        }
-        for s in skills
-    ]
+            # 设置页管理清单要看到被完整性闸门停用的技能（待确认 / 内容已变更），
+            # 才能展示原因并提供重新确认；带 agent/session 的调用是聊天侧
+            # 目录（斜杠菜单等），仍然只给运行时真正可用的那一份。
+            skills = SkillLoader(project_slug=project_slug).load(include_blocked=True)
+    return [_skill_summary(s) for s in skills]
+
+
+def _skill_summary(s) -> dict:
+    info = s.integrity or {}
+    status = info.get("status") or ("builtin" if s.builtin else "unrecorded")
+    source = info.get("source") or {}
+    return {
+        "name": s.name,
+        "description": s.description,
+        "trigger": s.trigger,
+        "tools": s.allowed_tools,
+        "builtin": s.builtin,
+        "scope": s.scope,
+        "source_id": s.source_id,
+        "source_kind": source.get("kind") or ("builtin" if s.builtin else ""),
+        "requires_confirmation": status == "pending",
+        "integrity": {
+            "status": status,
+            "digest": info.get("digest") or "",
+            "recorded_digest": info.get("recorded_digest") or "",
+            "source": info.get("source"),
+            "scan": info.get("scan"),
+            "install_scripts": info.get("install_scripts") or [],
+            "approved_scripts": info.get("approved_scripts") or [],
+            "installed_at": info.get("installed_at"),
+            "confirmed_at": info.get("confirmed_at"),
+        },
+    }
 
 
 @router.get("/api/skills/session_view")
@@ -146,10 +168,15 @@ async def create_skill_endpoint(data: dict) -> dict:
     if not name:
         return {"ok": False, "error": "name required"}
     def write_skill() -> None:
+        from ..skills import integrity
+
         with _SKILL_FILES_LOCK:
             d = paths.global_skills_dir() / name
             d.mkdir(parents=True, exist_ok=True)
             (d / "SKILL.md").write_text(body, encoding="utf-8")
+            # 用户在 Ginno 里手写 = 显式确认：把当前目录字节锚定为已确认基线，
+            # 并重新扫描（内容里若藏高风险模式仍会在管理页标出）。
+            integrity.confirm_skill(d, scope="global", source_id="local", name=name)
 
     await run_in_threadpool(write_skill)
     await _push_global_event("skills.changed", {})
@@ -161,10 +188,13 @@ async def delete_skill_endpoint(name: str) -> dict:
     import shutil
 
     def delete_skill() -> dict:
+        from ..skills import integrity
+
         with _SKILL_FILES_LOCK:
             d = paths.global_skills_dir() / name
             if d.exists():
                 shutil.rmtree(d)
+                integrity.forget("global", "local", name)
                 return {"ok": True}
             s = SkillLoader().get(name)
             if s and s.builtin:
@@ -203,6 +233,76 @@ async def import_skills_dir(data: dict) -> dict:
     if result.get("ok") and result.get("imported"):
         await _push_global_event("skills.changed", {})
     return result
+
+
+@router.post("/api/skills/{name}/confirm")
+async def confirm_skill_endpoint(name: str, data: dict) -> dict:
+    """确认 / 重新确认一个技能的安装（安装闸门）。
+
+    - ``pending``（检测到安装脚本或高风险内容，安装后默认停用）：传
+      ``approved_scripts``（获准执行的安装脚本路径列表，可空）确认后启用；
+    - ``changed``（安装后目录内容被改动，已停用）：以当前字节重新锚定并启用；
+    - ``unrecorded``（本功能之前安装 / 手工放入）：登记当前字节为基线。
+
+    只接受 Ginno 自有技能树（global / project）；脚本路径必须来自当前目录
+    的实时检测，不能确认不存在的东西。"""
+    from ..skills import integrity
+
+    if not name or "/" in name or "\\" in name or name in (".", "..") or name.startswith("."):
+        return {"ok": False, "error": "invalid skill name"}
+    data = data or {}
+    approved = data.get("approved_scripts") or []
+    if not isinstance(approved, list):
+        return {"ok": False, "error": "approved_scripts must be a list"}
+    req_scope = data.get("scope") or "auto"
+    project_slug = data.get("project_slug") or None
+    if project_slug is not None and (
+        not isinstance(project_slug, str)
+        or not project_slug
+        or "/" in project_slug
+        or "\\" in project_slug
+        or ".." in project_slug
+    ):
+        return {"ok": False, "error": "invalid project_slug"}
+
+    def _confirm() -> dict:
+        with _SKILL_FILES_LOCK:
+            candidates: list[tuple[Path, str, str]] = []
+            if req_scope in ("auto", "project") and project_slug:
+                candidates.append((paths.project_skills_dir(project_slug) / name, "project", project_slug))
+            if req_scope in ("auto", "global"):
+                candidates.append((paths.global_skills_dir() / name, "global", "local"))
+            for directory, tier_scope, tier_source in candidates:
+                if directory.is_dir():
+                    info = integrity.confirm_skill(
+                        directory,
+                        scope=tier_scope,
+                        source_id=tier_source,
+                        name=name,
+                        approved_scripts=approved,
+                    )
+                    return {"ok": True, "skill": _confirmed_fields(info)}
+            return {"ok": False, "error": f"skill not found: {name}"}
+
+    result = await run_in_threadpool(_confirm)
+    if result["ok"]:
+        await _push_global_event("skills.changed", {})
+    return result
+
+
+def _confirmed_fields(info: dict) -> dict:
+    return {
+        "name": info.get("name", ""),
+        "scope": info.get("scope", ""),
+        "status": info.get("status", ""),
+        "digest": info.get("digest", ""),
+        "source": info.get("source"),
+        "scan": info.get("scan"),
+        "install_scripts": info.get("install_scripts") or [],
+        "approved_scripts": info.get("approved_scripts") or [],
+        "installed_at": info.get("installed_at"),
+        "confirmed_at": info.get("confirmed_at"),
+    }
 
 
 # ---- mcp ----

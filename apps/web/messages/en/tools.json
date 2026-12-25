@@ -336,7 +336,44 @@
       "newTitle": "New skill",
       "namePlaceholder": "name (kebab-case)",
       "bodyPlaceholder": "---\nname: ...\ndescription: ...\ntrigger: user-invocable\n---\n\n# instructions",
-      "createButton": "Create"
+      "createButton": "Create",
+      "gate": {
+        "pending": "Pending confirmation",
+        "changed": "Content changed — disabled",
+        "unrecorded": "Unregistered",
+        "confirm": "Confirm",
+        "review": "Re-confirm",
+        "confirmTitle": "Confirm install of {name}",
+        "scriptsHint": "These install scripts are NOT run automatically. Tick the ones you allow; unticked scripts must not be executed.",
+        "approveScript": "Approve script {path}",
+        "noScripts": "No install scripts found. Confirming re-anchors the current files and enables this skill.",
+        "confirmEnable": "Confirm & enable",
+        "confirmFailed": "Confirmation failed: {error}",
+        "scriptsLabel": "Install scripts",
+        "approved": "approved",
+        "unapproved": "not approved",
+        "pendingCount": ", {count} awaiting confirmation",
+        "source": {
+          "local": "Local directory",
+          "repo": "Git repo",
+          "third_party": "Third-party checkout"
+        },
+        "scan": {
+          "high": "High risk",
+          "medium": "Medium risk",
+          "low": "Low risk"
+        },
+        "severity": {
+          "high": "high",
+          "medium": "medium",
+          "low": "low"
+        },
+        "kind": {
+          "file": "script file",
+          "package_script": "package.json hook",
+          "skill_md": "SKILL.md instruction"
+        }
+      }
     },
     "agents": {
       "title": "Agents",

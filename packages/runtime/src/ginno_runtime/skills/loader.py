@@ -36,6 +36,7 @@ import yaml
 import logging
 
 from .. import paths
+from . import integrity
 from .policy import (
     EffectiveSkillPolicy,
     SkillEntry,
@@ -102,6 +103,10 @@ class Skill:
     source_id: str = ""
     # frontmatter ``version:``（可选）；缺省 "" = 未声明，不做版本校验。
     version: str = ""
+    # 安装完整性快照（skills/integrity.py）：status ∈ ok/pending/changed/
+    # unrecorded/builtin；带 source/scan/install_scripts/approved_scripts。
+    # None = 不参与锚定的来源（会话挂载等）。
+    integrity: dict[str, Any] | None = None
 
     def system_prompt_snippet(self) -> str:
         """One-line summary for injection into system prompt index."""
@@ -198,8 +203,15 @@ def _scan_dir(
     include_body: bool = True,
     scope: str = "",
     source_id: str = "",
+    include_blocked: bool = False,
 ) -> list[Skill]:
-    """枚举一层 ``<root>/*/SKILL.md``；返回列表（保持字典入参兼容旧调用方）。"""
+    """枚举一层 ``<root>/*/SKILL.md``；返回列表（保持字典入参兼容旧调用方）。
+
+    Ginno 自有层（global/project/agent）逐个目录比对安装清单的内容哈希：
+    ``pending``（待确认安装脚本/高风险内容）或 ``changed``（安装后字节被改）
+    的技能不进入运行时（索引 / use_skill / 斜杠 / 策略）；管理页传
+    ``include_blocked=True`` 时仍返回并带 ``integrity`` 供重新确认。会话挂载
+    与内置层不做锚定（``integrity=None`` / ``builtin``）。"""
     out: list[Skill] = []
     if not root.exists():
         return out
@@ -207,6 +219,13 @@ def _scan_dir(
         s = _parse_skill_file(p, builtin=builtin, include_body=include_body)
         if s:
             s.scope, s.source_id = scope, source_id
+            if builtin:
+                s.integrity = {"status": "builtin"}
+            elif scope in ("global", "project", "agent"):
+                info = integrity.inspect_skill_dir(p.parent, scope, source_id, s.name)
+                s.integrity = info
+                if info["status"] in integrity.BLOCKED_STATUSES and not include_blocked:
+                    continue
             out.append(s)
             into[s.name] = s
     return out
@@ -240,7 +259,9 @@ def _merge(entries: list[Skill]) -> dict[str, Skill]:
     return merged
 
 
-def load_all_skills(project_slug: str | None = None, *, include_body: bool = True) -> list[Skill]:
+def load_all_skills(
+    project_slug: str | None = None, *, include_body: bool = True, include_blocked: bool = False
+) -> list[Skill]:
     """Load builtin + global + project skills. Later tiers win on conflict
     (builtin < global < project), so a user copy overrides a built-in —
     except that undeclared ``tools:``/``sticky:`` bindings are inherited
@@ -250,10 +271,10 @@ def load_all_skills(project_slug: str | None = None, *, include_body: bool = Tru
     _scan_dir(paths.builtin_skills_dir(), builtin=True, into=skills, include_body=include_body,
               scope="builtin", source_id="builtin")
     _scan_dir(paths.global_skills_dir(), builtin=False, into=skills, include_body=include_body,
-              scope="global", source_id=GLOBAL_SOURCE_ID)
+              scope="global", source_id=GLOBAL_SOURCE_ID, include_blocked=include_blocked)
     if project_slug:
         _scan_dir(paths.project_skills_dir(project_slug), builtin=False, into=skills, include_body=include_body,
-                  scope="project", source_id=project_slug)
+                  scope="project", source_id=project_slug, include_blocked=include_blocked)
 
     return list(skills.values())
 
@@ -314,7 +335,7 @@ class SkillLoader:
     # 绑定能否被解析，不会让别的项目技能混进视图以外的任何运行时入口。
     extra_project_sources: tuple[str, ...] = ()
 
-    def _entries(self, *, include_body: bool) -> list[SkillEntry]:
+    def _entries(self, *, include_body: bool, include_blocked: bool = False) -> list[SkillEntry]:
         """按旧优先级枚举全部可访问来源：builtin < global < agent 专属 <
         project < session 挂载。专属目录只属于当前 agent，不参加他人扫描。"""
         from ..tools.path_policy import _DenyPolicy
@@ -342,7 +363,8 @@ class SkillLoader:
             out += [
                 SkillEntry(skill=s, scope=tier_scope, source_id=source_id)
                 for s in _scan_dir(root, builtin=builtin, into={}, include_body=include_body,
-                                  scope=tier_scope, source_id=source_id)
+                                  scope=tier_scope, source_id=source_id,
+                                  include_blocked=include_blocked)
             ]
         builtins = {e.skill.name: e.skill for e in out if e.skill.builtin}
         # 会话挂载目录来自两处：构造参数 extra_dirs（旧调用方）与 scope.skill_dirs
@@ -370,13 +392,13 @@ class SkillLoader:
                 continue
         return out
 
-    def entries(self, *, include_body: bool = True) -> list[SkillEntry]:
+    def entries(self, *, include_body: bool = True, include_blocked: bool = False) -> list[SkillEntry]:
         """全部可访问来源上的条目（含被同名遮蔽者）——设置页「同名来源」展示用。
 
         带 scope 且 ``include_body`` 时，只给**可见**条目读正文：被策略排除的
         技能正文打开 0 次（鉴权先于加载）。"""
         if self.scope is None:
-            return self._entries(include_body=include_body)
+            return self._entries(include_body=include_body, include_blocked=include_blocked)
         entries = self._entries(include_body=False)
         policy = resolve_effective_policy(entries, self.scope, agent_policy=self._agent_policy())
         keys = {v.key for v in policy.visible().values()}
@@ -445,10 +467,10 @@ class SkillLoader:
         visible = policy.visible()
         return policy, {v.key for v in visible.values()}
 
-    def load(self, *, include_body: bool = True) -> list[Skill]:
+    def load(self, *, include_body: bool = True, include_blocked: bool = False) -> list[Skill]:
         if self.scope is not None:
             # 先鉴权再读正文：枚举只读 frontmatter，可见项才打开 SKILL.md。
-            entries = self._entries(include_body=False)
+            entries = self._entries(include_body=False, include_blocked=include_blocked)
             _, keys = self._visible_keys(entries, include_body)
             out = []
             for e in entries:
@@ -458,7 +480,9 @@ class SkillLoader:
                     continue  # 索引后文件消失
                 out.append(e.skill)
             return out
-        return list(_merge([e.skill for e in self._entries(include_body=include_body)]).values())
+        return list(_merge([
+            e.skill for e in self._entries(include_body=include_body, include_blocked=include_blocked)
+        ]).values())
 
     def get(self, name: str) -> Skill | None:
         # 经 load()：带 scope 时被策略排除的技能不在结果里 → None，且不读正文
