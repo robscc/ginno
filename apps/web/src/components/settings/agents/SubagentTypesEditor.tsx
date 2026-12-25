@@ -145,8 +145,8 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
       <label className="field-label">{t("subTypesLabel")}</label>
       <div className="mt-0.5 text-[11px] text-faint">{t("subTypesNote")}</div>
       <div
-        className="mt-2 grid gap-3"
-        style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}
+        className="mt-2 grid gap-2"
+        style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 340px), 1fr))" }}
       >
         {subTypes.map((ty) => {
           const d = draftOf(ty);
@@ -156,27 +156,29 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
             <div
               key={ty.name}
               onClick={() => !open && setTyOpen((m) => ({ ...m, [ty.name]: true }))}
-              className={`rounded-lg border bg-card p-3 ${
-                open ? "col-span-full border-violet/40" : "cursor-pointer border-line hover:border-violet/30"
+              className={`rounded-lg border bg-card ${
+                open
+                  ? "col-span-full border-violet/40 p-3"
+                  : "cursor-pointer border-line px-2.5 py-1.5 hover:border-violet/30"
               }`}
             >
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-sm text-txt">{ty.name}</span>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 font-mono text-body text-txt">{ty.name}</span>
                 {d.tools.length === 0 ? (
-                  <span className="rounded-full border border-green/40 bg-green/10 px-1.5 text-[10px] leading-4 text-green">
+                  <span className="shrink-0 rounded-full border border-green/40 bg-green/10 px-1.5 text-label leading-4 text-green">
                     {t("emptyAllowsAll")}
                   </span>
                 ) : (
-                  <span className="text-[10px] text-faint">{t("toolsCount", { n: d.tools.length })}</span>
+                  <span className="shrink-0 text-label text-faint">{t("toolsCount", { n: d.tools.length })}</span>
                 )}
                 {!open && (
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-faint" title={d.description}>
+                  <span className="min-w-0 flex-1 truncate text-meta text-faint" title={d.description}>
                     {d.description}
                   </span>
                 )}
-                <div className="ml-auto flex items-center gap-2">
+                <div className="ml-auto flex shrink-0 items-center gap-1">
                   {msg[ty.name] && (
-                    <span role="status" className={`text-xs ${msg[ty.name]!.ok ? "text-violet" : "text-red"}`}>
+                    <span role="status" className={`text-meta ${msg[ty.name]!.ok ? "text-violet" : "text-red"}`}>
                       {msg[ty.name]!.text}
                     </span>
                   )}
@@ -186,7 +188,7 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
                         e.stopPropagation();
                         setTyOpen((m) => ({ ...m, [ty.name]: false }));
                       }}
-                      className="text-faint hover:text-violet"
+                      className="ui-action-icon text-faint hover:text-violet"
                       title={t("collapseCard")}
                     >
                       <ChevronUp className="h-3.5 w-3.5" />
@@ -196,7 +198,7 @@ ${pending.impact.inheriting.map((x) => x.name).join("、") || "—"}`}
                     onClick={() => void save(ty)}
                     disabled={busy[ty.name] || impactBusy !== null || pending !== null}
                     aria-label={`${td("globalEdit")} ${ty.name}`}
-                    className="min-h-11 rounded-lg border border-violet/40 bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    className="ui-action shrink-0 whitespace-nowrap rounded-md border border-violet/40 px-2 text-meta text-violet hover:bg-violet/10 disabled:opacity-50"
                   >
                     {busy[ty.name] ? t("saving") : td("globalEdit")}
                   </button>
