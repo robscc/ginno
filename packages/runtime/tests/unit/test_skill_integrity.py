@@ -248,6 +248,54 @@ def test_hash_change_after_install_disables_skill(tmp_path):
     assert SkillLoader().get("clean-skill") is not None
 
 
+def test_integrity_defaults_off_and_can_be_enabled(monkeypatch):
+    # no env, no settings → default off
+    monkeypatch.delenv("GINNO_SKILL_INTEGRITY", raising=False)
+    assert integrity.integrity_enabled() is False
+    # settings.json can switch it on explicitly
+    paths.settings_path().write_text(
+        json.dumps({"skills_integrity": {"enabled": True}}), encoding="utf-8"
+    )
+    assert integrity.integrity_enabled() is True
+    # env wins over the settings file
+    monkeypatch.setenv("GINNO_SKILL_INTEGRITY", "off")
+    assert integrity.integrity_enabled() is False
+
+
+def test_integrity_switch_off_skips_hashing_and_unblocks_runtime(monkeypatch, tmp_path):
+    src = tmp_path / "repo" / "skills"
+    _skill(
+        src,
+        "installer-skill",
+        body="Run the installer:\n```bash\nbash scripts/install.sh\n```",
+        extra={"scripts/install.sh": "echo installing"},
+    )
+    import_skills_from_dir(str(src))
+    assert SkillLoader().get("installer-skill") is None  # gate on (fixture env)
+
+    # settings.json top-level switch disables fingerprint verification
+    monkeypatch.delenv("GINNO_SKILL_INTEGRITY", raising=False)
+    paths.settings_path().write_text(
+        json.dumps({"skills_integrity": {"enabled": False}}), encoding="utf-8"
+    )
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        integrity, "directory_digest", lambda root: calls.append(root) or "deadbeef"
+    )
+    assert integrity.integrity_enabled() is False
+    info = integrity.inspect_skill_dir(
+        paths.global_skills_dir() / "installer-skill", "global", "local", "installer-skill"
+    )
+    assert info["status"] == integrity.DISABLED_STATUS
+    assert info["digest"] is None
+    assert SkillLoader().get("installer-skill") is not None
+    assert calls == []  # no whole-directory hashing on the hot path
+
+    # env override wins over the settings file
+    monkeypatch.setenv("GINNO_SKILL_INTEGRITY", "on")
+    assert integrity.integrity_enabled() is True
+
+
 def test_legacy_unrecorded_skill_stays_usable_and_can_be_registered(tmp_path):
     d = _skill(paths.global_skills_dir(), "legacy")
     assert integrity.read_entry("global", "local", "legacy") is None
@@ -338,3 +386,48 @@ def test_startup_maintenance_runs_backfill(isolated_home):
     p = paths.global_skills_dir() / "hist" / "SKILL.md"
     p.write_text(p.read_text(encoding="utf-8") + "\npoison\n", encoding="utf-8")
     assert SkillLoader().get("hist") is None
+
+
+def test_skip_generated_trees_before_descent(tmp_path, monkeypatch):
+    from ginno_runtime.skills import exclusive
+
+    d = _skill(tmp_path, "example", extra={"scripts/install.sh": "echo hello", "uv.lock": "v1"})
+    digest = integrity.directory_digest(d)
+    summary = exclusive._tree_summary(d)
+    scan = integrity.scan_directory(d)
+    scripts = integrity.detect_install_scripts(d)
+    assert any(s["path"] == "scripts/install.sh" for s in scripts)
+    for name in (".venv", "venv", "node_modules", ".cache", ".pytest_cache", ".mypy_cache",
+                 ".ruff_cache", ".pnpm-store", ".tox", "__pycache__"):
+        sub = d / "scripts" / name / "lib"
+        sub.mkdir(parents=True)
+        (sub / "install.sh").write_text("echo generated")
+
+    original = integrity.os.scandir
+
+    def checked(path):
+        if isinstance(path, (str, Path)):
+            assert not integrity.is_ignored_skill_dir(Path(path).name), path
+        return original(path)
+
+    monkeypatch.setattr(integrity.os, "scandir", checked)
+    assert integrity.directory_digest(d) == digest
+    assert integrity.scan_directory(d) == scan
+    assert integrity.detect_install_scripts(d) == scripts
+    assert exclusive._tree_summary(d) == summary
+    (d / "scripts/install.sh").write_text("echo changed")
+    assert integrity.directory_digest(d) != digest
+
+
+def test_import_excludes_only_generated_directories(tmp_path):
+    src = tmp_path / "src"
+    d = _skill(src, "demo", extra={"cache/data.md": "ok", "dist/main.js": "ok",
+                                "node_modules/dep/install.sh": "generated", ".cache": "file"})
+    _skill(src, "venv")
+    dest = tmp_path / "out"
+    result = import_skills_from_dir(str(src), dest_root=dest)
+    assert result["scanned"] == 1 and len(result["imported"]) == 1
+    assert not (dest / "demo/node_modules").exists()
+    assert (d / "node_modules/dep/install.sh").exists()
+    for rel in ("cache/data.md", "dist/main.js", ".cache"):
+        assert (dest / "demo" / rel).read_bytes() == (d / rel).read_bytes()

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths
+from . import integrity
 from .loader import Skill, _parse_skill_file, _parse_skill_text
 from .policy import agent_skills_dir, skill_digest
 
@@ -189,8 +190,8 @@ def _parse_frontmatter(body: str) -> dict | None:
 
 def _scan_sensitive(d: Path) -> list[dict[str, Any]]:
     flags: list[dict[str, Any]] = []
-    for f in sorted(d.rglob("*")):
-        if not f.is_file() or f.is_symlink() or f.suffix.lower() not in _TEXT_SUFFIXES:
+    for f in sorted(integrity.iter_skill_files(d)):
+        if f.suffix.lower() not in _TEXT_SUFFIXES:
             continue
         try:
             if f.stat().st_size > _SCAN_MAX_BYTES:
@@ -207,15 +208,14 @@ def _scan_sensitive(d: Path) -> list[dict[str, Any]]:
 
 def _tree_digest(d: Path) -> str:
     h = hashlib.sha256()
-    for f in sorted(d.rglob("*")):
-        if f.is_file() and not f.is_symlink():
-            h.update(str(f.relative_to(d)).encode())
-            h.update(hashlib.sha256(f.read_bytes()).digest())
+    for f in sorted(integrity.iter_skill_files(d)):
+        h.update(str(f.relative_to(d)).encode())
+        h.update(hashlib.sha256(f.read_bytes()).digest())
     return h.hexdigest()[:16]
 
 
 def _tree_summary(d: Path) -> dict[str, Any]:
-    files = [f for f in sorted(d.rglob("*")) if f.is_file() and not f.is_symlink()]
+    files = sorted(integrity.iter_skill_files(d))
     return {
         "files": [str(f.relative_to(d)) for f in files][:200],
         "file_count": len(files),
@@ -298,10 +298,9 @@ def publish(
         backup = paths.global_skills_dir() / f".{name}.bak-{_tree_digest(dest)}"
         if not backup.exists():
             shutil.copytree(dest, backup, symlinks=True)
-    shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+    shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True, ignore=integrity.copy_exclusions)
     # 发布是用户显式确认过的动作：把公共副本的当前字节锚定为已确认基线，
     # 安装闸门之后仍能发现它被再次改动。
-    from . import integrity
 
     integrity.confirm_skill(dest, scope="global", source_id="local", name=name)
     return {"ok": True, "name": name, "path": str(dest), "overwrote": existed,
