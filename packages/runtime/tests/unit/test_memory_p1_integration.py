@@ -152,6 +152,29 @@ def test_capture_correction_and_conflict_only_land_through_review(live) -> None:
     assert client.post(f"{BASE}/memory/proposals/{pid}/review", json={"action": "reject"}).json()["code"] == "proposal_not_found"
 
 
+def test_stale_proposal_reject_goes_through_without_force(live) -> None:
+    """提案 base_revision 过期时，拒绝不写条目 → 直接 200 并离开待审；accept 仍然 409 要 force。"""
+    client = TestClient(server_app())
+    live.facts = [_candidate("用户希望助手始终用中文回答")]
+    first = _capture(client).json()["entry"]
+    live.facts = [_candidate("用户改为希望助手始终用英文回答", kind="correction", turn_id="u3", corrects=first["id"])]
+    proposed = client.post(f"{BASE}/memory/capture", json={"session_id": "s_main", "turn_id": "u3", "role": "user"})
+    pid = proposed.json()["proposals"][0]["id"]
+    # 别的写入让 store revision 前进 → 提案过期
+    agent_store(A).create("另一条新条目", actor="user")
+    pending = client.get(f"{BASE}/memory/proposals", params={"status": "pending"}).json()
+    assert [p["id"] for p in pending["proposals"]] == [pid]
+    # 接受仍然要求 force（乐观锁不变）
+    stale_accept = client.post(f"{BASE}/memory/proposals/{pid}/review", json={"action": "accept"})
+    assert stale_accept.status_code == 409 and stale_accept.json()["code"] == "memory_changed"
+    # 拒绝不需要 force：成功、提案不再 pending、不新增条目
+    r = client.post(f"{BASE}/memory/proposals/{pid}/review", json={"action": "reject", "request_id": "rej-stale"})
+    assert r.status_code == 200, r.text
+    assert r.json()["proposal"]["status"] == "rejected"
+    assert client.get(f"{BASE}/memory/proposals", params={"status": "pending"}).json()["proposals"] == []
+    assert sorted(e.text for e in agent_store(A).entries()) == sorted(["用户希望助手始终用中文回答", "另一条新条目"])
+
+
 def _server():
     from ginno_runtime import server
 

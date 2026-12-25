@@ -523,11 +523,25 @@ def test_stale_proposal_requires_force(isolated_home, monkeypatch):
     assert res["ok"] is False and res["code"] == "memory_changed"
     assert res["current_revision"] == agent_store(AGENT).revision and res["retryable"] is True
     assert core.get_proposal(AGENT, p["id"]).status == C.PROPOSAL_PENDING
-    assert (
-        core.review_proposal(AGENT, p["id"], C.PROPOSAL_REJECT)["code"] == "memory_changed"
-    )  # 锁覆盖全部 action
+    # 锁覆盖会落库的 action（accept / merge / supersede）；reject 不写条目，单独豁免
+    for action in (C.PROPOSAL_MERGE, C.PROPOSAL_SUPERSEDE):
+        assert core.review_proposal(AGENT, p["id"], action)["code"] == "memory_changed"
     ok = core.review_proposal(AGENT, p["id"], C.PROPOSAL_ACCEPT, force=True)
     assert ok["ok"] and ok["revision"] == res["current_revision"] + 1
+
+
+def test_stale_proposal_can_be_rejected_without_force(isolated_home, monkeypatch):
+    """拒绝不写条目：提案过期（base_revision 落后）也能直接拒绝并离开待审，无需 force。"""
+    p = _pending(monkeypatch)
+    _seed("另一条新条目")  # store revision 前进，提案过期
+    assert core.get_proposal(AGENT, p["id"]).status == C.PROPOSAL_PENDING
+    res = core.review_proposal(AGENT, p["id"], C.PROPOSAL_REJECT)
+    assert res["ok"] is True and res["entry"] is None
+    assert res["proposal"]["status"] == C.PROPOSAL_REJECTED
+    assert core.get_proposal(AGENT, p["id"]).status == C.PROPOSAL_REJECTED
+    assert core.list_proposals(AGENT, status=C.PROPOSAL_PENDING) == []
+    assert sorted(e.text for e in agent_store(AGENT).entries()) == ["另一条新条目"]
+    assert C.CHANGE_REJECT in [c.action for c in core.list_changes(AGENT)]
 
 
 def test_non_pending_or_missing_proposal_is_not_found(isolated_home, monkeypatch):
