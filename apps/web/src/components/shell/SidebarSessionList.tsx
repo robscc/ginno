@@ -3,6 +3,7 @@
 import { useTranslations } from "next-intl";
 import type { SessionMeta } from "@/lib/types";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { AgentIcon } from "@/components/icons";
 import { agentHex } from "@/lib/theme";
 import type { AgentConfig } from "@/lib/types";
 import {
@@ -97,7 +98,8 @@ export function SidebarSessionList({
         const more = grp.rows.length - rows.length;
         const hex = grp.agentId ? agentHex(grp.color) : grp.peerName ? "#0891b2" : undefined;
         const label = grp.key === UNASSIGNED_GROUP ? unassignedLabel : grp.name;
-        const owner = grp.agentId ? (agents.find((a) => a.id === grp.agentId)?.name ?? label) : label;
+        const agent = grp.agentId ? agents.find(a => a.id === grp.agentId) : undefined;
+        const owner = agent?.name ?? label;
         return (
           <div key={grp.key} data-agent-group={grp.key} className="mb-1">
             <div className="flex min-h-9 items-center gap-0.5 pr-1">
@@ -115,7 +117,7 @@ export function SidebarSessionList({
                 title={owner}
                 className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-[12px] font-medium text-txt hover:bg-card2"
               >
-                {hex && <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: hex }} />}
+                {agent ? <AgentIcon name={agent.icon} className="h-4 w-4 shrink-0" style={{ color: hex }} /> : hex && <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: hex }} />}
                 <span className="truncate">{label}</span>
                 <span className="ml-auto shrink-0 font-mono text-[10px] text-faint">{grp.rows.length}</span>
               </button>

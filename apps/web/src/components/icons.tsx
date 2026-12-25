@@ -1,4 +1,7 @@
+import { iconDesign, isPixelIcon, pixelAt } from "@/lib/agents/pixelIcon";
 import {
+  Sparkles, Cat, Rabbit, Bird, Coffee, Palette, Languages, ChartNoAxesCombined, Music, Database,
+  Bot, Brain, Code2, Compass, Feather, FlaskConical, Globe, Layers, Lightbulb, Rocket, Shield, Wand2,
   Terminal,
   Search,
   PenLine,
@@ -71,7 +74,7 @@ function PiMark(props: LucideProps) {
 // 图标，和 apps/web/public/icon.png 的卡通鸭同一形象语言。
 function Duck(props: LucideProps) {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" data-agent-duck {...props}>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" data-agent-duck width={props.size} height={props.size} {...props}>
       <title>Ginno</title>
       <path
         fill="currentColor"
@@ -82,6 +85,10 @@ function Duck(props: LucideProps) {
 }
 
 const MAP: Record<string, React.ComponentType<LucideProps>> = {
+  sparkles: Sparkles, cat: Cat, rabbit: Rabbit, bird: Bird, coffee: Coffee, palette: Palette,
+  languages: Languages, chart: ChartNoAxesCombined, music: Music, database: Database,
+  bot: Bot, brain: Brain, code: Code2, compass: Compass, feather: Feather, flask: FlaskConical,
+  globe: Globe, layers: Layers, lightbulb: Lightbulb, rocket: Rocket, shield: Shield, wand: Wand2,
   terminal: Terminal,
   search: Search,
   "pen-line": PenLine,
@@ -117,7 +124,25 @@ const MAP: Record<string, React.ComponentType<LucideProps>> = {
 
 /** Agent 图标：未配置（空串 / 未知名）时回退到品牌鸭 Duck。 */
 export function AgentIcon({ name, ...rest }: { name?: string | null } & LucideProps) {
-  const Cmp = MAP[name ?? ""] ?? Duck;
+  const { gradient, glyph } = iconDesign(name ?? "");
+  if (gradient) {
+    const { size = 24, className, style, ...props } = rest;
+    return <svg width={size} height={size} className={className} viewBox="0 0 24 24" aria-hidden {...props}
+      style={{ ...style, borderRadius: "25%", background: "linear-gradient(145deg, color-mix(in srgb,currentColor 72%,white), currentColor 55%, color-mix(in srgb,currentColor 78%,black))" }}>
+      <AgentIcon name={glyph} x={4} y={4} size={16} style={{ color: "white" }} />
+    </svg>;
+  }
+  if (isPixelIcon(name)) {
+    const { size = 24, ...props } = rest;
+    return (
+      <svg width={size} height={size} viewBox="0 0 8 8" fill="currentColor" aria-hidden {...props}>
+        {Array.from({ length: 64 }, (_, i) => pixelAt(name, i) && (
+          <rect key={i} x={i % 8} y={Math.floor(i / 8)} width="1" height="1" />
+        ))}
+      </svg>
+    );
+  }
+  const Cmp = name && Object.hasOwn(MAP, name) ? MAP[name] : Duck;
   return <Cmp {...rest} />;
 }
 

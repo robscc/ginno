@@ -6,6 +6,7 @@ import { Archive, Plus, Search, X } from "lucide-react";
 import { useRef } from "react";
 import { useElementWidth } from "@/components/shell/useElementWidth";
 import s from "./SidebarSearchRow.module.css";
+import { AgentIcon } from "@/components/icons";
 import { agentHex } from "@/lib/theme";
 import type { AgentConfig } from "@/lib/types";
 import type { GroupView } from "@/components/shell/useSessionGrouping";
@@ -262,7 +263,7 @@ export function SidebarHeader({
                 }`}
                 style={sel ? { borderColor: hex, background: hex + "1a", color: hex } : undefined}
               >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: hex }} />
+                <AgentIcon name={a.icon} className="h-4 w-4 shrink-0" style={{ color: hex }} />
                 <span className="truncate">{a.name}</span>
                 <span className="pointer-events-none absolute left-1/2 top-full z-30 mt-1 -translate-x-1/2 whitespace-nowrap rounded bg-black/85 px-2 py-0.5 text-[11px] text-white opacity-0 transition-opacity duration-75 group-hover:opacity-100">
                   {a.name}

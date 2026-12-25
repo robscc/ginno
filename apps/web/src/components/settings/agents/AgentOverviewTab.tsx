@@ -54,7 +54,7 @@ export function AgentOverviewTab({
     <button
       type="button"
       onClick={() => onTab(tab)}
-      className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-line px-3 py-2 text-left hover:border-violet/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
+      className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg border border-line px-3 py-2 text-left hover:border-violet/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
     >
       <span className="text-sm text-txt">{label}</span>
       <span className="text-xs text-faint">{value} →</span>
@@ -68,11 +68,13 @@ export function AgentOverviewTab({
         <p className="mt-1 whitespace-pre-wrap text-sm text-muted">{agent.description || t("noDuties")}</p>
       </section>
 
-      <ul className="grid gap-2 sm:grid-cols-2" aria-label={t("skills")}>
+      <ul className="grid gap-2 grid-cols-[repeat(auto-fit,minmax(min(100%,205px),1fr))]" aria-label={t("skills")}>
+        <li>{entry("identity", tt("identity"), agent.model || agent.provider || "")}</li>
+        <li>{entry("instincts", tt("instincts"), "")}</li>
         <li>{entry("skills", t("skills"), "")}</li>
         <li>{entry("memory", t("memory"), "")}</li>
         <li>{entry("subagents", t("overrides"), String(countOverrides(agent)))}</li>
-        <li>{entry("tools", tt("tools"), agent.tools_allow.length === 1 && agent.tools_allow[0] === "*" ? "*" : String(agent.tools_allow.length))}</li>
+        <li>{entry("tools", tt("tools"), !agent.tools_allow.length || agent.tools_allow.includes("*") ? "*" : String(agent.tools_allow.length))}</li>
       </ul>
 
       <section className="grid gap-3 sm:grid-cols-3">

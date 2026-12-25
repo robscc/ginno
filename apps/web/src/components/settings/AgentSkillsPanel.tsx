@@ -32,6 +32,8 @@ import type {
 } from "@/lib/api/agentSkills";
 
 export interface AgentSkillsPanelProps {
+  onDirtyChange?: (dirty: boolean) => void;
+  onAgentSaved?: (agentId: string) => void;
   agentId: string;
 }
 
@@ -66,8 +68,12 @@ function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "ne
   );
 }
 
-export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
+export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved }: AgentSkillsPanelProps) {
   const t = useTranslations("settings.agentSkills");
+  const ts = useTranslations("settings.agents.studio");
+  const [query, setQuery] = useState("");
+  const [scope, setScope] = useState("");
+  const [status, setStatus] = useState("");
   const g = useGinno();
   const [view, setView] = useState<AgentSkillsView | null>(null);
   const [load, setLoad] = useState<LoadState>("loading");
@@ -100,15 +106,22 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
     setMsg(null);
   }, []);
 
+  const dirty = policy !== null && !samePolicy(policy, saved);
+  const editing = exShowForm && (exEditing ? exBody !== view?.exclusive.find(row => row.name === exEditing)?.body
+    : !!exName || exBody !== t("exclusive.template"));
+  useEffect(() => { onDirtyChange?.(dirty || editing); }, [dirty, editing, onDirtyChange]);
+
   const reload = useCallback(async () => {
     setLoad("loading");
     try {
-      applyView(await api.getAgentSkills(agentId));
+      const next = await api.getAgentSkills(agentId);
+      if (dirty) setView(next);
+      else applyView(next);
       setLoad("ready");
     } catch {
       setLoad("failed");
     }
-  }, [agentId, applyView]);
+  }, [agentId, applyView, dirty]);
 
   useEffect(() => {
     let live = true;
@@ -122,8 +135,6 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
       .catch(() => { if (live) setLoad("failed"); });
     return () => { live = false; };
   }, [agentId, applyView]);
-
-  const dirty = policy !== null && !samePolicy(policy, saved);
 
   function changeMode(mode: SkillPolicyMode) {
     if (!policy || !view || mode === policy.mode) return;
@@ -170,6 +181,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
       if (r.ok && r.view) {
         applyView(r.view);
         setMsg({ text: t("saved"), ok: true });
+        onAgentSaved?.(agentId);
         void g.reloadAgents();
       } else {
         setMsg({ text: t("saveFailed", { error: "error" in r ? r.error || "" : "" }), ok: false });
@@ -271,6 +283,9 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
     if (!view) return [];
     const byName = new Map<string, AgentSkillItem[]>();
     for (const it of view.items) {
+      if (scope && it.scope !== scope) continue;
+      if (status && it.status !== status) continue;
+      if (!`${it.name} ${it.description} ${it.source_id}`.toLowerCase().includes(query.trim().toLowerCase())) continue;
       const list = byName.get(it.name) ?? [];
       list.push(it);
       byName.set(it.name, list);
@@ -278,7 +293,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
     return [...byName.entries()].sort(([a], [b]) => a.localeCompare(b));
   })();
 
-  const optionalGroups = groups.filter(([, items]) => !items.every((i) => i.status === "exempt"));
+  const optionalGroups = groups.map(([name, items]) => [name, items.filter(i => i.status !== "exempt")] as const).filter(([, items]) => items.length);
   const builtinItems = groups.flatMap(([, items]) => items).filter((i) => i.status === "exempt");
   const hiddenCount = view ? Object.keys(view.loaded.hidden).length : 0;
   const visibleCount = view ? view.loaded.visible.length : 0;
@@ -311,7 +326,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             data-testid={`agent-skills-check-${item.name}-${item.scope}`}
             className="mt-1 h-4 w-4 accent-violet"
             checked={showCheck ? bound : item.status === "visible"}
-            disabled={!manual}
+            disabled={!manual || !showCheck || saving}
             aria-describedby={`${rowId}-hint`}
             onChange={(e) => toggle(item, e.target.checked)}
           />
@@ -345,7 +360,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-            {mode === "inherit" && item.status !== "shadowed" && (
+            {mode === "inherit" && item.status !== "shadowed" && item.status !== "exempt" && (
               <button type="button" aria-pressed={denied}
                 data-testid={`agent-skills-deny-${item.name}`}
                 onClick={() => setDenied(item.name, !denied)}
@@ -360,10 +375,10 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
   }
 
   return (
-    <section aria-labelledby="agent-skills-title" data-testid="agent-skills" data-agent-id={agentId} className="mt-5 rounded-xl border border-line bg-card p-4">
+    <section aria-labelledby="agent-skills-title" data-testid="agent-skills" data-agent-id={agentId} className="min-w-0">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0">
-          <h3 id="agent-skills-title" className="flex items-center gap-2 text-base font-semibold text-txt">{t("title")}</h3>
+          <h3 id="agent-skills-title" className="flex items-center gap-2 text-[1rem] font-semibold text-txt">{t("title")}</h3>
           <p className="mt-0.5 text-xs text-muted">{t("subtitle")}</p>
         </div>
         <span role="status" data-testid="agent-skills-status" className="ml-auto text-xs text-muted">
@@ -418,6 +433,18 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             {hiddenCount > 0 && <span className="ml-auto text-xs text-muted">{t("hiddenCount", { n: hiddenCount })}</span>}
           </div>
 
+          <div className="mt-4 flex flex-wrap gap-2">
+            <input type="search" className="field min-w-0 flex-[1_1_155px]" aria-label={ts("findSkill")} placeholder={ts("findSkill")} value={query} onChange={e => setQuery(e.target.value)} />
+            <select className="field !w-auto" aria-label={ts("sources")} value={scope} onChange={e => setScope(e.target.value)}>
+              <option value="">{ts("sources")}</option>
+              {[...new Set(view.items.map(item => item.scope))].map(key => <option key={key} value={key}>{label(sourceLabel(key))}</option>)}
+            </select>
+            <select className="field !w-auto" aria-label={ts("statuses")} value={status} onChange={e => setStatus(e.target.value)}>
+              <option value="">{ts("statuses")}</option><option value="visible">{t("statusVisible")}</option>
+              <option value="hidden">{t("statusHidden")}</option><option value="shadowed">{t("statusShadowed")}</option>
+              <option value="exempt">{t("builtin")}</option>
+            </select>
+          </div>
           {/* 豁免内置（单列） */}
           <section aria-labelledby={secBuiltin} className="mt-5">
             <h4 id={secBuiltin} className="text-sm font-medium text-txt">{t("builtin")}</h4>
@@ -437,8 +464,8 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
             ) : null}
             <ul className="mt-2 space-y-2">
               {optionalGroups.map(([name, items]) => {
-                const rows = mode === "selected" ? items : items.filter((i) => i.status !== "shadowed");
-                const shadowed = mode === "selected" ? [] : items.filter((i) => i.status === "shadowed");
+                const rows = mode === "selected" || status || scope || query.trim() ? items : items.filter((i) => i.status !== "shadowed");
+                const shadowed = mode === "selected" || status || scope || query.trim() ? [] : items.filter((i) => i.status === "shadowed");
                 return (
                   <li key={name} className="space-y-2">
                     <ul className="space-y-2">{rows.map((it) => renderRow(it, true))}</ul>
@@ -496,7 +523,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
           <section aria-labelledby={secEx} data-testid="agent-skills-exclusive" className="mt-5">
             <div className="flex flex-wrap items-center gap-3">
               <h4 id={secEx} className="text-sm font-medium text-txt">{t("exclusive.title")}</h4>
-              <button type="button" data-testid="agent-skills-new" onClick={() => { setExShowForm(true); setExEditing(null); setExName(""); setExBody(t("exclusive.template")); setExMsg(null); }}
+              <button type="button" disabled={editing} data-testid="agent-skills-new" onClick={() => { setExShowForm(true); setExEditing(null); setExName(""); setExBody(t("exclusive.template")); setExMsg(null); }}
                 className="ml-auto min-h-8 rounded-md border border-line2 px-3 text-xs text-txt hover:bg-card2">
                 {t("exclusive.new")}
               </button>
@@ -514,7 +541,7 @@ export default function AgentSkillsPanel({ agentId }: AgentSkillsPanelProps) {
                       {s.version && <span className="text-[11px] text-muted">{t("version", { v: s.version })}</span>}
                       {s.description && <p className="text-xs text-muted">{s.description}</p>}
                     </div>
-                    <button type="button" onClick={() => { setExShowForm(true); setExEditing(s.name); setExName(s.name); setExBody(s.body); setExMsg(null); }}
+                    <button type="button" disabled={editing} onClick={() => { setExShowForm(true); setExEditing(s.name); setExName(s.name); setExBody(s.body); setExMsg(null); }}
                       className="min-h-8 rounded-md border border-line2 px-2 text-xs text-txt hover:bg-card2">{t("exclusive.edit")}</button>
                     <button type="button" data-testid={`agent-skills-publish-${s.name}`} ref={(el) => { if (el) publishTrigger.current = el; }}
                       onClick={() => void openPublish(s.name)}

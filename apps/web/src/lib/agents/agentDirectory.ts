@@ -131,7 +131,8 @@ export function identityDraftOf(a: AgentConfig): IdentityDraft {
     icon: a.icon,
     color: a.color,
     system_prompt: a.system_prompt,
-    provider: a.provider,
+    // Seeded custom follows the global provider until explicitly chosen.
+    provider: a.provider === "custom" && !a.provider_explicit ? "" : a.provider,
     model: a.model,
     thinking_effort: a.thinking_effort ?? "",
   };
@@ -158,7 +159,8 @@ export function buildSavePayload(inp: SaveInput): Record<string, unknown> {
     icon: d.icon,
     color: d.color,
     system_prompt: d.system_prompt,
-    provider: d.provider,
+    // Sending provider marks it explicit even when only editing the icon.
+    ...(d.provider === identityDraftOf(inp.agent).provider ? {} : { provider: d.provider }),
     model: d.model,
     thinking_effort: d.thinking_effort,
     tools_allow: inp.tools,

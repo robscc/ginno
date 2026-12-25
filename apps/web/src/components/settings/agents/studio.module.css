@@ -1,0 +1,25 @@
+.studio {
+  container: studio / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.directory, .detail {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.directory { width: clamp(210px, 25%, 264px); }
+.detail { flex: 1; }
+.detail :global(.studioBack) { display: none; }
+.detail > div > header, .detail > div > [role=tabpanel], .detail footer[data-agent-save-bar] {
+  padding-inline: max(var(--ui-page-pad), (100% - 960px) / 2);
+}
+@container studio (max-width: 690px) {
+  .directory { width: 100%; }
+  .directory[data-hidden=true], .detail[data-hidden=true] { display: none; }
+  .detail :global(.studioBack) { display: grid; }
+  .detail { --ui-page-pad: 12px; }
+}

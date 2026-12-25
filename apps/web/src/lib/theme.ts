@@ -7,6 +7,8 @@ export const AGENT_HEX: Record<string, string> = {
   violet: "#8b5cf6",
   indigo: "#6366f1",
   red: "#ef4444",
+  cyan: "#0e9aad",
+  brown: "#aa6c43",
 };
 
 export function agentHex(color?: string): string {

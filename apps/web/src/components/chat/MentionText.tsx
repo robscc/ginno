@@ -2,7 +2,7 @@
 
 // MentionText — 消息文本里的 @ 提及 chip 化（2026-11-10 用户定稿）：
 // 不再显示裸 @ token，统一「图标 + 名字」——
-//   @agent:名     → Bot 图标（agent 主色）+ 名（投递/换 persona 令牌）
+//   @agent:名     → 智能体图标（agent 主色）+ 名（投递/换 persona 令牌）
 //   @artifact:名  → 文件类型图标（vscode-icons，按扩展名）+ 文件名
 //   @session:名   → MessageSquare + 会话名
 //   @result:名    → BarChart3 + 标题
@@ -11,7 +11,8 @@
 // 的令牌语义（发送侧协议仍是 `@kind:label `，见 ChatStream.pickItem）。
 
 import { Fragment } from "react";
-import { BarChart3, Bot, Brain, MessageSquare, Workflow } from "lucide-react";
+import { AgentIcon } from "@/components/icons";
+import { BarChart3, Brain, MessageSquare, Workflow } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { agentHex } from "@/lib/theme";
 import { FileTypeIcon } from "./blocks/FileTypeIcon";
@@ -26,9 +27,9 @@ function MentionIcon({ kind, name }: { kind: string; name: string }) {
   const cls = "h-3 w-3 shrink-0";
   switch (kind) {
     case "agent": {
-      // 突出被 @ 的人：agent 主色 Bot 图标（2026-10-14 定稿的主色点缀延续）。
+      // 突出被 @ 的人：agent 主色 智能体图标（2026-10-14 定稿的主色点缀延续）。
       const agent = g.agents.find((a) => a.id === name || a.name === name);
-      return <Bot className={cls} style={{ color: agentHex(agent?.color) }} />;
+      return <AgentIcon name={agent?.icon ?? "bot"} className={cls} style={{ color: agentHex(agent?.color) }} />;
     }
     case "artifact":
       // 全类型文件图标（src/assets/fileicons 经 import 打包，PR #57 资产迁址）。

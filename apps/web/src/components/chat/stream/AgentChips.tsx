@@ -5,7 +5,7 @@
 
 import { useTranslations } from "next-intl";
 import { agentHex } from "@/lib/theme";
-import { Icon } from "@/components/icons";
+import { AgentIcon, Icon } from "@/components/icons";
 import type { useGinno } from "@/lib/store";
 import type { SessionMeta } from "@/lib/types";
 import { useA2aPeers } from "@/lib/useA2aPeers";
@@ -63,7 +63,7 @@ export function AgentChips({
                   : "flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted transition-colors hover:border-line2 hover:text-txt"
               }
             >
-              <Icon name={a?.icon ?? "bot"} className="h-3.5 w-3.5" style={{ color: hex }} />
+              <AgentIcon name={a?.icon ?? "bot"} className="h-3.5 w-3.5" style={{ color: hex }} />
               {tc("team.chipDeliver", { name: r.display_name })}
               {blocked && <span className="text-[10px]">⛔</span>}
             </button>
@@ -101,7 +101,7 @@ export function AgentChips({
         title={tc("agentChips.boundTitle", { name: bound.name })}
         className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted"
       >
-        <Icon name={bound.icon} className="h-3.5 w-3.5" style={{ color: agentHex(bound.color) }} />
+        <AgentIcon name={bound.icon} className="h-3.5 w-3.5" style={{ color: agentHex(bound.color) }} />
         {tc("agentChips.bound", { name: bound.name })}
       </span>
     );
@@ -127,7 +127,7 @@ export function AgentChips({
             }
             style={sel ? { borderColor: hex, background: hex + "1a", color: hex } : undefined}
           >
-            <Icon name={a.icon} className="h-3.5 w-3.5" />
+            <AgentIcon name={a.icon} className="h-3.5 w-3.5" style={{ color: hex }} />
             {tc("agentChips.ask", { name: a.name })}
             {rec && (
               <span className="rounded-full border border-yellow/40 bg-yellow/10 px-1.5 text-[10px] leading-4 text-yellow">
