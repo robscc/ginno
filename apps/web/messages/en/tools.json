@@ -356,7 +356,8 @@
         "source": {
           "local": "Local directory",
           "repo": "Git repo",
-          "third_party": "Third-party checkout"
+          "third_party": "Third-party checkout",
+          "legacy": "Legacy install (origin unrecorded)"
         },
         "scan": {
           "high": "High risk",

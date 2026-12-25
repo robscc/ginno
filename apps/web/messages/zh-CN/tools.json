@@ -356,7 +356,8 @@
         "source": {
           "local": "本地目录",
           "repo": "本地仓库",
-          "third_party": "第三方仓库"
+          "third_party": "第三方仓库",
+          "legacy": "历史安装（来源未记录）"
         },
         "scan": {
           "high": "高风险",

@@ -24,6 +24,13 @@ Ginno 的 skill 安装面与 skills.sh 同构（整目录复制、SKILL.md 正�
 - 内置技能（随应用发布）与会话挂载目录不锚定。仓库 `.claude/skills`（别的 agent 读）
   不进入 Ginno 加载面，也不锚定。
 - 内置/手工 `POST /api/skills` 创建：视为用户显式确认，立即写 manifest 基线。
+- **历史技能初始化**：启动维护（`maintenance.run_startup_maintenance`）调用
+  `integrity.backfill_missing()`，对升级前已安装、尚无 manifest 条目的技能补建基线：
+  安全技能直接标 `confirmed`，带安装脚本或 `high` 扫描命中的标 `pending`（安装卡确认
+  后才启用），来源记为 `legacy`（历史安装，来源未记录）。已有条目（包括 `changed`）
+  绝不覆盖；完成后在 manifest 写 `backfill: {version, done_at}` 标记，**每个安装只跑
+  一次**——之后手工放进技能目录的目录仍是 `unrecorded`（需手动登记），重启不会自动
+  信任新投放的技能。单个技能失败只计数不阻塞启动，且整轮会在下次启动重试。
 
 ## 2. 安装脚本：只列出，不执行
 

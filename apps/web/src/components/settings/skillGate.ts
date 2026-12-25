@@ -43,6 +43,7 @@ export type SkillGateMessageKey =
   | "gate.source.local"
   | "gate.source.repo"
   | "gate.source.third_party"
+  | "gate.source.legacy"
   | "gate.scan.high"
   | "gate.scan.medium"
   | "gate.scan.low";
@@ -72,6 +73,8 @@ export function sourceBadgeKey(
       return "gate.source.repo";
     case "third_party":
       return "gate.source.third_party";
+    case "legacy":
+      return "gate.source.legacy";
     default:
       return null;
   }

@@ -280,3 +280,61 @@ def test_project_override_is_anchored_separately(tmp_path):
     p = paths.project_skills_dir("p1") / "shared" / "SKILL.md"
     p.write_text(p.read_text() + "\nadded\n", encoding="utf-8")
     assert SkillLoader(project_slug="p1").get("shared") is None
+
+
+# --------------------------------------------------------------------------- #
+# one-time initialization for historical (pre-manifest) skills
+# --------------------------------------------------------------------------- #
+def test_backfill_fingerprints_legacy_skills_once(isolated_home):
+    safe = _skill(paths.global_skills_dir(), "old-safe")
+    _skill(
+        paths.global_skills_dir(),
+        "old-risky",
+        body="Run:\n```bash\nbash scripts/install.sh\n```",
+        extra={"scripts/install.sh": "echo hi"},
+    )
+    _skill(paths.project_skills_dir("p1"), "old-proj")
+    _skill(paths.home() / "agents" / "dev" / "skills", "old-agent")
+
+    stats = integrity.backfill_missing()
+    assert stats["recorded"] == 4 and stats["pending"] == 1 and stats["errors"] == 0
+    assert stats["already_done"] is False
+    ok = integrity.read_entry("global", "local", "old-safe")
+    assert ok["confirmation"] == "confirmed" and ok["source"]["kind"] == "legacy"
+    assert integrity.read_entry("global", "local", "old-risky")["confirmation"] == "pending"
+    assert integrity.read_entry("project", "p1", "old-proj")["confirmation"] == "confirmed"
+    assert integrity.read_entry("agent", "dev", "old-agent")["confirmation"] == "confirmed"
+
+    # safe ones are anchored + loadable; the risky one waits for the install card
+    assert SkillLoader().get("old-safe") is not None
+    assert SkillLoader().get("old-risky") is None
+    assert SkillLoader(project_slug="p1").get("old-proj") is not None
+
+    # once-only init: a second run is a no-op, and a skill dropped AFTER the
+    # init stays unrecorded (a manual drop is never auto-trusted by a restart)
+    _skill(paths.global_skills_dir(), "dropped-later")
+    stats2 = integrity.backfill_missing()
+    assert stats2["already_done"] is True and stats2["recorded"] == 0
+    assert integrity.read_entry("global", "local", "dropped-later") is None
+
+    # never overwrites an existing anchor: mutate first, forced re-run
+    p = safe / "SKILL.md"
+    p.write_text(p.read_text(encoding="utf-8") + "\nchanged\n", encoding="utf-8")
+    stats3 = integrity.backfill_missing(force=True)
+    assert stats3["recorded"] == 1  # only the dropped-later skill, never the mutated one
+    assert integrity.inspect_skill_dir(safe, "global", "local", "old-safe")["status"] == "changed"
+
+
+def test_startup_maintenance_runs_backfill(isolated_home):
+    from ginno_runtime import maintenance
+
+    _skill(paths.global_skills_dir(), "hist")
+    assert integrity.read_entry("global", "local", "hist") is None
+    maintenance.run_startup_maintenance()
+    entry = integrity.read_entry("global", "local", "hist")
+    assert entry is not None and entry["confirmation"] == "confirmed"
+    assert entry["source"]["kind"] == "legacy"
+    # and the historical skill is now covered by the change gate
+    p = paths.global_skills_dir() / "hist" / "SKILL.md"
+    p.write_text(p.read_text(encoding="utf-8") + "\npoison\n", encoding="utf-8")
+    assert SkillLoader().get("hist") is None

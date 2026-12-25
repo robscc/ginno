@@ -47,6 +47,9 @@ from .. import paths
 
 MANIFEST_VERSION = 1
 MANIFEST_FILENAME = "skills_manifest.json"
+# 历史技能指纹初始化只做一次（升级后的首次启动）；之后新出现的无条目目录视为
+# 手工放入的未登记技能，不自动信任。
+BACKFILL_VERSION = 1
 
 # statuses that keep a skill out of every runtime entry point
 BLOCKED_STATUSES = {"pending", "changed"}
@@ -575,6 +578,101 @@ def record_install(
             "scope": scope, "source_id": source_id, "name": name, **entry}
 
 
+def _iter_installed_skill_dirs() -> list[tuple[Path, str, str]]:
+    """Every Ginno-owned installed skill dir as ``(dir, scope, source_id)``."""
+    home = paths.home()
+    roots: list[tuple[Path, str, str]] = [(home / "skills", "global", "local")]
+    for base, scope in ((home / "projects", "project"), (home / "agents", "agent")):
+        try:
+            entries = sorted(base.iterdir())
+        except OSError:
+            continue
+        for d in entries:
+            if d.is_dir() and (d / "skills").is_dir():
+                roots.append((d / "skills", scope, d.name))
+    out: list[tuple[Path, str, str]] = []
+    for root, scope, source_id in roots:
+        try:
+            candidates = sorted(root.glob("*/SKILL.md"))
+        except OSError:
+            continue
+        for p in candidates:
+            if p.parent.is_symlink() or p.is_symlink() or p.parent.name.startswith("."):
+                continue
+            out.append((p.parent, scope, source_id))
+    return out
+
+
+def backfill_missing(*, force: bool = False) -> dict[str, Any]:
+    """One-time initialization: fingerprint installed skills that predate the manifest.
+
+    Runs at startup (``maintenance.run_startup_maintenance``) so historical skills
+    immediately get a content-hash baseline instead of lingering as
+    ``unrecorded``. Rules:
+
+    * only directories WITHOUT a manifest entry are recorded — existing anchors
+      (including ``changed`` ones) are never overwritten, so the pass cannot
+      launder a tampered skill;
+    * safe skills become ``confirmed``; skills carrying install scripts or a
+      ``high`` scan finding become ``pending`` (the install card asks first);
+    * provenance is ``legacy`` (the real origin was never recorded);
+    * the pass records a ``backfill`` marker in the manifest once it completes
+      with zero errors, so it runs ONCE per install/upgrade. Skills dropped
+      into the skills dir AFTER that stay ``unrecorded`` (manual register) —
+      a manual drop must never be auto-trusted by a restart;
+    * per-skill errors are counted and skipped — never blocks startup, and a
+      pass with errors is retried on the next startup.
+    """
+    from .loader import _parse_skill_file
+
+    with _lock:
+        data = _load_raw()
+    marker = data.get("backfill") if isinstance(data.get("backfill"), dict) else {}
+    if not force and marker.get("version") == BACKFILL_VERSION:
+        return {"scanned": 0, "recorded": 0, "pending": 0, "skipped": 0, "errors": 0,
+                "already_done": True}
+
+    stats: dict[str, Any] = {"scanned": 0, "recorded": 0, "pending": 0, "skipped": 0,
+                             "errors": 0, "already_done": False}
+    for directory, scope, source_id in _iter_installed_skill_dirs():
+        stats["scanned"] += 1
+        try:
+            parsed = _parse_skill_file(directory / "SKILL.md")
+            if parsed is None:
+                stats["skipped"] += 1
+                continue
+            name = parsed.name or directory.name
+            if read_entry(scope, source_id, name) is not None:
+                stats["skipped"] += 1
+                continue
+            body = parsed.body or ""
+            scan = scan_directory(directory, body)
+            scripts = detect_install_scripts(directory, body)
+            needs = requires_confirmation(scan, scripts)
+            record_install(
+                directory,
+                scope=scope,
+                source_id=source_id,
+                name=name,
+                source={"kind": "legacy", "path": None},
+                scan=scan,
+                install_scripts=scripts,
+                confirmation="pending" if needs else "confirmed",
+                approved_scripts=[],
+            )
+            stats["recorded"] += 1
+            if needs:
+                stats["pending"] += 1
+        except Exception:  # noqa: BLE001 — 单个技能失败绝不阻塞初始化
+            stats["errors"] += 1
+    if stats["errors"] == 0:
+        with _lock:
+            data = _load_raw()
+            data["backfill"] = {"version": BACKFILL_VERSION, "done_at": _now()}
+            _save_raw(data)
+    return stats
+
+
 def confirm_skill(
     directory: Path,
     *,
@@ -633,7 +731,9 @@ def confirm_skill(
 
 
 __all__ = [
+    "BACKFILL_VERSION",
     "BLOCKED_STATUSES",
+    "backfill_missing",
     "MANIFEST_FILENAME",
     "MANIFEST_VERSION",
     "classify_source",

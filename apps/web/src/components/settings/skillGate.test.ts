@@ -25,6 +25,7 @@ describe("skillGate", () => {
     expect(sourceBadgeKey("local")).toBe("gate.source.local");
     expect(sourceBadgeKey("repo")).toBe("gate.source.repo");
     expect(sourceBadgeKey("third_party")).toBe("gate.source.third_party");
+    expect(sourceBadgeKey("legacy")).toBe("gate.source.legacy");
     expect(sourceBadgeKey("local", true)).toBeNull();
     expect(sourceBadgeKey("")).toBeNull();
     expect(scanBadgeKey("high")).toBe("gate.scan.high");
