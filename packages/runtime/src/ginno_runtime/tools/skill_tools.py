@@ -6,6 +6,7 @@ slash-invoke via ``/<name>``). The other three manage Ginno-owned storage
 them like the todo/workflow tools — never prompts (writes to the user's
 own files/shell stay gated by the regular policy via bash/write_file).
 
+Current-agent installs use normal permission checks and the bound role only.
 ``install_skills`` can additionally target a REPO's ``.claude/skills`` — the
 fix for the 2026-09-17 incident, where "导入 skill" was ambiguous between
 Ginno's dirs and the repo the session had been scaffolding, and the model
@@ -30,10 +31,10 @@ from ginno_runtime import jsonx as json
 from .. import paths
 from .. import projects as projects_mod
 from ..lang import t
-from ..skills.installer import import_skills_from_dir
+from ..skills.installer import import_agent_skills, import_skills_from_dir
 from ..skills.installer import uninstall_skill as _uninstall
 from ..skills.loader import GLOBAL_SOURCE_ID, SkillLoader, _parse_skill_file, wrap_skill_body
-from ..skills.policy import SkillScope
+from ..skills.policy import SkillScope, agent_skills_dir
 
 SKILL_TOOL_NAMES = {"use_skill", "list_skills", "install_skills", "uninstall_skill"}
 
@@ -231,7 +232,7 @@ def build_skill_tools(
 
     @tool
     def list_skills() -> str:
-        """List installed skills (global + project-scoped) with their location.
+        """List installed skills (including visible current-agent skills) with their location.
 
         Each line: ``- <name> [<scope>] <description> (<dir>)``. Use this to
         check what is already installed before installing or uninstalling.
@@ -264,7 +265,7 @@ def build_skill_tools(
                 name = s.name if s else p.parent.name
                 if name in seen or (governed and not _shown(name, scope, source_id)):
                     continue
-                if governed and scope in ("global", "project"):
+                if governed and scope in ("global", "project", "agent"):
                     from ..skills import integrity
 
                     info = integrity.inspect_skill_dir(p.parent, scope, source_id, name)
@@ -290,6 +291,9 @@ def build_skill_tools(
         # Project-scoped next: on a name conflict it overrides the global one.
         if slug:
             _scan(paths.project_skills_dir(slug), "project", slug)
+        own = agent_skills_dir(aid)
+        if own is not None and policy is not None:
+            _scan(own, "agent", aid)
         _scan(paths.global_skills_dir(), "global", GLOBAL_SOURCE_ID)
         if not lines:
             return "No skills installed."
@@ -298,24 +302,27 @@ def build_skill_tools(
     @tool
     def install_skills(
         path: str,
-        target: Literal["global", "project", "repo"] = "global",
+        target: Literal["global", "project", "repo", "agent"] = "global",
         project_dir: str = "",
         overwrite: bool = False,
     ) -> str:
-        """Install skill(s) from a local directory into one of three places.
+        """Install skill(s) from a local directory into one of four places.
 
         ``target``:
         * ``"global"`` (default) → ``~/.ginno/skills`` — every session sees it.
         * ``"project"`` → ``~/.ginno/projects/<this project>/skills`` — this
           project only; a same-named global skill is overridden by it.
+        * ``"agent"`` → current agent only. Use an absolute source path in the
+          workspace or mounted directories. No agent id may be supplied.
+          Permissions and skill policy stay unchanged.
         * ``"repo"`` → ``<project_dir>/.claude/skills`` — for OTHER agents
           (Claude Code etc.) that read that repo. Requires ``project_dir``:
           the absolute path of a repo root this session has seen (listed in
           the conversation's project context). Ginno itself does NOT load
           skills from there.
 
-        If the user did not say which place they want and more than one is
-        plausible, call ask_user FIRST instead of guessing.
+        If the user did not specify a target, ask_user FIRST. Set overwrite=true
+        only when the user explicitly requests replacement.
 
         ``path`` may be a directory containing one or more ``<skill>/SKILL.md``
         sub-directories (the usual case after cloning a skill collection repo),
@@ -325,6 +332,10 @@ def build_skill_tools(
         ``overwrite`` is true. Returns a JSON report {ok, scanned, imported,
         skipped, errors}.
         """
+        if target == "agent":
+            roots = skill_access_roots + ((primary_path,) if primary_path else ())
+            report = import_agent_skills(path, aid, overwrite, access_roots=roots)
+            return json.dumps(report, ensure_ascii=False)
         if target == "project":
             if not slug:
                 return json.dumps(

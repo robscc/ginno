@@ -320,3 +320,141 @@ def test_uninstall_global_scope_leaves_the_project_copy(src, isolated_home):
     )
     assert out["removed"] == ["global"]
     assert (paths.project_skills_dir("default") / "ponytail").exists()
+
+
+def _private_tools(agent_id, root):
+    return {t.name: t for t in build_skill_tools(agent_id=agent_id, skill_access_roots=(str(root),))}
+
+
+def test_private_install_roundtrip(src):
+    from ginno_runtime.agents import registry
+
+    before = registry.get_agent("research").to_dict()
+    tools = _private_tools("research", src)
+    assert "agent_id" not in tools["install_skills"].args
+    args = {"path": str(src), "target": "agent"}
+    assert len(json.loads(tools["install_skills"].invoke(args))["imported"]) == 2
+    assert "ponytail [agent]" in tools["list_skills"].invoke({})
+    assert "# ponytail" in tools["use_skill"].invoke({"name": "ponytail"})
+    other = _private_tools("dev", src)
+    assert "ponytail" not in other["list_skills"].invoke({})
+    assert "# ponytail" not in other["use_skill"].invoke({"name": "ponytail"})
+    assert registry.get_agent("research").to_dict() == before
+    assert not (paths.global_skills_dir() / "ponytail").exists()
+
+
+@pytest.mark.parametrize("aid", [None, "unknown", "../dev", "research"])
+def test_private_invalid_or_archived(src, aid):
+    from ginno_runtime.agents import registry
+
+    registry.list_agents()
+    if aid == "research":
+        registry.archive_agent(aid)
+    result = json.loads(_private_tools(aid, src)["install_skills"].invoke({"target": "agent", "path": str(src)}))
+    assert not result["ok"] and result["error"]
+    assert not (paths.global_skills_dir() / "ponytail").exists()
+    assert not (paths.agent_skills_dir("research") / "ponytail").exists()
+
+
+@pytest.mark.parametrize("bad", ["plain", "---\nname: ../escape\ndescription: d\n---\nx", "---\nname: [\n---\nx",
+                                  "---\nname: ponytail\n---\nx", "---\nname: ponytail\ndescription: d\n---\n", "\udcff"])
+def test_private_bad_raw_preserves_previous(src, bad):
+    install = _private_tools("dev", src)["install_skills"]
+    args = {"target": "agent", "path": str(src / "ponytail"), "overwrite": True}
+    assert json.loads(install.invoke(args))["ok"]
+    doc = paths.agent_skills_dir("dev") / "ponytail/SKILL.md"
+    original = doc.read_bytes()
+    (src / "ponytail/SKILL.md").write_bytes(bad.encode(errors="surrogateescape"))
+    assert not json.loads(install.invoke(args))["ok"]
+    assert doc.read_bytes() == original
+
+
+def test_private_install_boundaries(src, tmp_path):
+    install = _private_tools("dev", src)["install_skills"]
+    skill = src / "ponytail"
+
+    def refused(path):
+        assert not json.loads(install.invoke({"target": "agent", "path": str(path), "overwrite": True}))["ok"]
+
+    other = _skill_dir(tmp_path, "outside")
+    refused(other)
+    (src / "alias").symlink_to(skill, target_is_directory=True)
+    refused(src / "alias")
+    (skill / "refs").mkdir()
+    link = skill / "refs/linked"
+    link.symlink_to(other / "SKILL.md")
+    refused(skill)
+    link.unlink()
+    root = paths.agent_skills_dir("dev")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.symlink_to(other, target_is_directory=True)
+    refused(skill)
+    assert not (other / "ponytail").exists()
+
+
+@pytest.mark.asyncio
+async def test_private_install_permission(isolated_home):
+    from ginno_runtime.agents import registry
+    from ginno_runtime.permission.evaluate import evaluate_tool_call
+    from ginno_runtime.permission.policy import PermissionPolicy
+
+    agent = registry.get_agent("dev")
+    agent.tools_allow = ["*"]
+
+    async def decide(args, bypass=False, rules=None):
+        result = await evaluate_tool_call(
+            "install_skills", args, agent=agent, extra=[], hook_dispatcher=None, thread_id="test",
+            plugin_hooks=False, bypass=bypass, policy=PermissionPolicy.from_settings({"permissions": rules or {}}),
+        )
+        return result.decision
+
+    args = {"target": "agent"}
+    assert await decide(args) == "ask"
+    assert await decide(args, rules={"allow": ["install_skills"]}) == "allow"
+    assert await decide(args, rules={"deny": ["install_skills"]}) == "deny"
+    assert await decide({**args, "agent_id": "research"}, True) == "deny"
+    assert await decide({}) == "allow"
+    agent.tools_allow = ["read_file"]
+    assert await decide(args, True) == "deny"
+
+
+def test_private_install_keeps_disabled_policy(src):
+    from ginno_runtime.agents import registry
+
+    registry.list_agents()
+    registry.update_agent("dev", {"skill_policy": {"mode": "none", "refs": [], "deny": []}})
+    tools = _private_tools("dev", src)
+    args = {"target": "agent", "path": str(src)}
+    assert json.loads(tools["install_skills"].invoke(args))["imported"]
+    assert registry.get_agent("dev").skill_policy["mode"] == "none"
+    assert "ponytail" not in tools["list_skills"].invoke({})
+    assert "# ponytail" not in tools["use_skill"].invoke({"name": "ponytail"})
+
+
+def test_private_archive_serializes_with_install(src, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from ginno_runtime.agents import registry
+    from ginno_runtime.skills import installer
+
+    registry.list_agents()
+    entered = Event()
+    lock = registry._UPDATE_LOCK
+
+    class ObservedLock:
+        def __enter__(self):
+            entered.set()
+            lock.acquire()
+
+        def __exit__(self, *args):
+            lock.release()
+
+    monkeypatch.setattr(registry, "_UPDATE_LOCK", ObservedLock())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with lock:
+            pending = pool.submit(installer.import_agent_skills, str(src), "research", access_roots=(str(src),))
+            assert entered.wait(3)
+            registry.archive_agent("research")
+        assert pending.result(timeout=5)["code"] == "AGENT_ARCHIVED"
+    assert not (paths.agent_skills_dir("research") / "ponytail").exists()

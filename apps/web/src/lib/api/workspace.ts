@@ -664,8 +664,20 @@ export async function createSkill(data: { name: string; body: string }) {
 export async function deleteSkill(name: string) {
   return json<{ ok: boolean }>(`${BASE}/skills/${name}`, { method: "DELETE" });
 }
-export async function importSkillsDir(path: string, overwrite = false) {
+export async function importSkillsDir(
+  path: string,
+  destination: boolean | { target: "agent"; agent_id: string } = false,
+) {
+  if (typeof destination !== "boolean" && !destination.agent_id.trim()) {
+    throw new Error("agent_id required");
+  }
+  const body = typeof destination === "boolean"
+    ? { path, overwrite: destination }
+    : { path, overwrite: false, target: "agent", agent_id: destination.agent_id };
   return json<{
+    target?: string;
+    agent_id?: string;
+    detail?: string;
     ok: boolean;
     error?: string;
     scanned?: number;
@@ -675,7 +687,7 @@ export async function importSkillsDir(path: string, overwrite = false) {
   }>(`${BASE}/skills/import-dir`, {
     method: "POST",
     headers: H,
-    body: JSON.stringify({ path, overwrite }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -683,7 +695,7 @@ export async function importSkillsDir(path: string, overwrite = false) {
 export async function confirmSkill(
   name: string,
   approvedScripts: string[] = [],
-  opts?: { project_slug?: string; scope?: "auto" | "global" | "project" },
+  opts?: { project_slug?: string; scope?: "auto" | "global" | "project" | "agent"; agent_id?: string; expected_digest?: string },
 ) {
   return json<{
     ok: boolean;
@@ -701,6 +713,7 @@ export async function confirmSkill(
     headers: H,
     body: JSON.stringify({
       approved_scripts: approvedScripts,
+      ...(opts?.scope === "agent" ? { agent_id: opts.agent_id, expected_digest: opts.expected_digest } : {}),
       ...(opts?.project_slug ? { project_slug: opts.project_slug } : {}),
       ...(opts?.scope ? { scope: opts.scope } : {}),
     }),

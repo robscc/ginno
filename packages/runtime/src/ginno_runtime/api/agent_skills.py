@@ -113,7 +113,15 @@ def _item(entry, policy: EffectiveSkillPolicy, agent: AgentConfig | None) -> dic
 
 
 def _document(skill, raw: str) -> dict:
+    from ..skills import integrity
+
+    directory = skill.path.parent
+    info = integrity.inspect_skill_dir(directory, "agent", skill.source_id, skill.name)
+    if info["status"] == "changed":
+        info["scan"] = integrity.scan_directory(directory, skill.body)
+        info["install_scripts"] = integrity.detect_install_scripts(directory, skill.body)
     return {
+        "integrity": info,
         "name": skill.name, "description": skill.description, "version": skill.version,
         "digest": skill.digest(), "path": str(skill.path), "body": skill.body,
         "raw": raw, "file_revision": exclusive.file_revision(raw),

@@ -217,12 +217,19 @@ async def import_skills_dir(data: dict) -> dict:
     itself is a single skill directory, only that one is imported. Existing
     skills are skipped unless ``overwrite`` is true.
 
+    Omit target for global import. For a private import pass target="agent"
+    and agent_id. Installation preserves the agent's existing permissions.
     Shares its implementation with the agent-side ``install_skills`` tool
     (:mod:`ginno_runtime.skills.installer`).
     """
-    from ..skills.installer import import_skills_from_dir
+    from ..skills.installer import import_agent_skills, import_skills_from_dir
 
     def import_skills() -> dict:
+        target = data.get("target", "global")
+        if target == "agent":
+            return import_agent_skills(data.get("path"), data.get("agent_id"), data.get("overwrite", False))
+        if target != "global" or "agent_id" in data:
+            return {"ok": False, "error": "expected target=global or target=agent with agent_id"}
         with _SKILL_FILES_LOCK:
             return import_skills_from_dir(
                 (data or {}).get("path", ""),
@@ -266,6 +273,28 @@ async def confirm_skill_endpoint(name: str, data: dict) -> dict:
         return {"ok": False, "error": "invalid project_slug"}
 
     def _confirm() -> dict:
+        if req_scope == "agent":
+            from ..agents import registry
+            from ..skills.policy import agent_skills_dir
+
+            aid = data.get("agent_id")
+            root = agent_skills_dir(aid) if isinstance(aid, str) else None
+            with registry._UPDATE_LOCK:
+                if not root or root.is_symlink() or root.parent.is_symlink():
+                    return {"ok": False, "error": "invalid agent"}
+                agent = registry.get_agent(aid)
+                directory = root / name
+                if not agent or agent.archived_at or directory.is_symlink() or not directory.is_dir():
+                    return {"ok": False, "error": "agent skill unavailable"}
+                if not (directory / "SKILL.md").is_file() or (directory / "SKILL.md").is_symlink():
+                    return {"ok": False, "error": "invalid skill document"}
+                if integrity.directory_digest(directory) != data.get("expected_digest"):
+                    return {"ok": False, "error": "Skill changed. Reload and review it again."}
+                info = integrity.confirm_skill(directory, scope="agent", source_id=aid,
+                                               name=name, approved_scripts=approved)
+                return {"ok": True, "skill": _confirmed_fields(info)}
+        if "agent_id" in data:
+            return {"ok": False, "error": "agent scope required"}
         with _SKILL_FILES_LOCK:
             candidates: list[tuple[Path, str, str]] = []
             if req_scope in ("auto", "project") and project_slug:

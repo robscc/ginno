@@ -37,7 +37,7 @@ from .context_activity import FOLDER_RULES, GLOBAL_MEMORY
 from .lang import current_locale, t
 from .permission.policy import PermissionPolicy, is_bypass_permissions
 from .skills.loader import SkillLoader, session_access_roots
-from .skills.policy import SkillScope
+from .skills.policy import SkillScope, agent_skills_dir
 
 # Message markers — the UI history endpoint maps these to "context" blocks and
 # the model sees them as contextual user messages (Codex-style bundles).
@@ -699,13 +699,15 @@ class AgentSection:
 _SKILLS_INSTALL_EN = (
     "Installing a skill: first get the source onto the local machine (e.g. bash git "
     "clone), then call install_skills. path is a directory containing one or more "
-    "<skill>/SKILL.md subdirectories, or a single skill directory. There are three "
+    "<skill>/SKILL.md subdirectories, or a single skill directory. There are four "
     "targets, default global:\n"
     "- install_skills(path) / install_skills(path, target=\"global\")"
     " → ~/.ginno/skills/<name>/SKILL.md, visible to all sessions;\n"
     "- install_skills(path, target=\"project\")"
     " → ~/.ginno/projects/<this project>/skills/<name>/SKILL.md, this project only, "
     "same name overrides global;\n"
+    "- install_skills(path, target=\"agent\") → current agent only, subject to its skill policy. "
+    "Never pass an agent id or substitute another target.\n"
     "- install_skills(path, target=\"repo\", project_dir=\"<absolute path to the repo "
     "root>\") → <repo>/.claude/skills/<name>/SKILL.md, for external agents such as "
     "Claude Code; Ginno itself does not load skills from there (use_skill cannot "
@@ -713,26 +715,27 @@ _SKILLS_INSTALL_EN = (
     " project_dir must be a repo root this session has recognized or has mounted — "
     "see the <projects> section of each turn's [turn context].\n"
     "When the user only says \"import/install a skill\" without saying where, ask "
-    "first with ask_user; do not default to Ginno's own directory."
+    "first with ask_user (global, project, current agent or repo); do not default to Ginno's own directory."
     " list_skills() shows what is installed (annotated by scope); uninstall_skill(name) "
-    "uninstalls."
+    "does not remove private agent skills. Manage those in agent settings."
 )
 _SKILLS_INSTALL_ZH = (
     "安装 skill：先把源码取到本地（如用 bash git clone），再调用 install_skills。"
     "path 是含一个或多个 <skill>/SKILL.md 子目录的目录，或单个 skill 目录。"
-    "目标有三个，默认 global：\n"
+    "目标有四个，默认 global：\n"
     "- install_skills(path) / install_skills(path, target=\"global\")"
     " → ~/.ginno/skills/<name>/SKILL.md，所有会话可见；\n"
     "- install_skills(path, target=\"project\")"
     " → ~/.ginno/projects/<本项目>/skills/<name>/SKILL.md，仅本项目，同名覆盖全局；\n"
+    "- install_skills(path, target=\"agent\") → 仅当前智能体，仍受技能策略限制。不可指定其他角色或改装到别处。\n"
     "- install_skills(path, target=\"repo\", project_dir=\"<仓库根目录绝对路径>\")"
     " → <仓库>/.claude/skills/<name>/SKILL.md，供 Claude Code 等外部 agent 使用；"
     "Ginno 自己不加载那里的 skill（use_skill 够不到），但可以列出来。"
     "project_dir 必须是本会话已识别或已挂载的仓库根目录——见每轮 [turn context] "
     "的 <projects> 段。\n"
-    "当用户只说「导入/安装 skill」而没说装哪时，先 ask_user 让用户选，"
+    "当用户只说「导入/安装 skill」而没说装哪时，先 ask_user 让用户选全局、本项目、当前智能体或仓库，"
     "不要默认装进 Ginno 自己的目录。"
-    "list_skills() 查看已安装（按 scope 标注），uninstall_skill(name) 卸载。"
+    "list_skills() 查看已安装（按 scope 标注），专属技能请在智能体设置里卸载，其他作用域可用 uninstall_skill(name)。"
 )
 
 
@@ -770,7 +773,9 @@ class SkillsSection:
         skills = SkillLoader(scope=scope).load(include_body=False)
         names = sorted(s.name for s in skills)
         agent = ctx.agent or _agent_by_id(ctx.agent_id)
+        own = agent_skills_dir(ctx.agent_id)
         return {
+            "agent_dir": str(own) if own else None,
             "names": names,
             "index": self._budget_index(skills),
             "global_dir": str(paths.global_skills_dir()),
@@ -826,6 +831,11 @@ class SkillsSection:
                 "SKILL.md 需包含 YAML frontmatter（至少 name、description）。",
             ),
         ]
+        if snap.get("agent_dir"):
+            lines.append(t(
+                f"Current agent skills dir: {snap['agent_dir']}/<name>/SKILL.md",
+                f"当前智能体专属 skills 目录: {snap['agent_dir']}/<name>/SKILL.md",
+            ))
         if snap.get("can_manage"):
             lines.append(t(_SKILLS_INSTALL_EN, _SKILLS_INSTALL_ZH))
         lines.append("</skills_management>")

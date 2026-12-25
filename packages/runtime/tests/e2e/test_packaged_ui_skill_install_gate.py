@@ -12,40 +12,12 @@
 from __future__ import annotations
 
 import json
-import os
-import socket
-import subprocess
-import time
 import urllib.request
-from pathlib import Path
 
 import pytest
+import test_packaged_ui_tasks_overview as harness
 
 pytestmark = pytest.mark.e2e
-
-RUNTIME_BIN = Path(__file__).resolve().parents[2] / "dist" / "ginno-runtime" / "ginno-runtime"
-PORT = 18973
-
-
-def _port_open(port: int) -> bool:
-    try:
-        with socket.socket() as s:
-            s.connect(("127.0.0.1", port))
-            return True
-    except OSError:
-        return False
-
-
-def _wait_health(port: int, timeout: float = 40) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as r:
-                if r.status == 200:
-                    return
-        except Exception:
-            time.sleep(0.5)
-    raise RuntimeError(f"sidecar on :{port} did not become healthy")
 
 
 def _settings() -> dict:
@@ -69,19 +41,13 @@ def _api_skills(port: int) -> list[dict]:
         return json.loads(r.read().decode("utf-8"))
 
 
-def test_packaged_ui_skill_install_gate(tmp_path):
-    if not RUNTIME_BIN.exists():
-        pytest.skip("packaged sidecar not built (run `make runtime`)")
-    try:
-        from playwright.sync_api import sync_playwright
-    except Exception:
-        pytest.skip("playwright not installed")
-    if _port_open(PORT):
-        pytest.skip(f"port {PORT} already in use")
+def test_packaged_ui_skill_install_gate(tmp_path, monkeypatch):
+    harness._require_runtime()
+    from playwright.sync_api import sync_playwright
 
+    monkeypatch.setattr(harness, "_settings", _settings)
     home = tmp_path / "home"
     home.mkdir()
-    (home / "settings.json").write_text(json.dumps(_settings()))
 
     src = tmp_path / "src" / "risky-skill"
     (src / "scripts").mkdir(parents=True)
@@ -92,22 +58,17 @@ def test_packaged_ui_skill_install_gate(tmp_path):
     )
     (src / "scripts" / "install.sh").write_text("echo installing\n", encoding="utf-8")
 
-    env = dict(os.environ, GINNO_HOME=str(home), GINNO_FAKE_LLM="1", GINNO_RUNTIME_PORT=str(PORT))
-    proc = subprocess.Popen(
-        [str(RUNTIME_BIN)],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    sidecar = harness._spawn_isolated(home)
+    port = sidecar.port
     try:
-        _wait_health(PORT)
+        sidecar.wait_health()
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             page = browser.new_page()
-            page.goto(f"http://127.0.0.1:{PORT}/settings/agents/skills", wait_until="load")
+            page.goto(f"http://127.0.0.1:{port}/settings/agents/skills", wait_until="load")
             page.wait_for_timeout(600)
 
+            page.locator('input[name="skill-target"][value="global"]').check()
             page.locator('input[placeholder="/path/to/.molly/skills"]').fill(str(src.parent))
             page.locator("button", has_text="导入").first.click()
 
@@ -119,7 +80,7 @@ def test_packaged_ui_skill_install_gate(tmp_path):
             row = page.locator('[data-testid="skill-row-risky-skill"]')
             assert "待确认" in row.inner_text()
 
-            row_info = next(s for s in _api_skills(PORT) if s["name"] == "risky-skill")
+            row_info = next(s for s in _api_skills(port) if s["name"] == "risky-skill")
             assert row_info["requires_confirmation"] is True
             assert row_info["integrity"]["status"] == "pending"
 
@@ -130,7 +91,7 @@ def test_packaged_ui_skill_install_gate(tmp_path):
                 timeout=8000,
             )
             page.wait_for_timeout(300)
-            row_info = next(s for s in _api_skills(PORT) if s["name"] == "risky-skill")
+            row_info = next(s for s in _api_skills(port) if s["name"] == "risky-skill")
             assert row_info["integrity"]["status"] == "ok"
             assert row_info["integrity"]["approved_scripts"] == ["scripts/install.sh"]
 
@@ -149,11 +110,8 @@ def test_packaged_ui_skill_install_gate(tmp_path):
                 timeout=8000,
             )
             page.wait_for_timeout(300)
-            row_info = next(s for s in _api_skills(PORT) if s["name"] == "risky-skill")
+            row_info = next(s for s in _api_skills(port) if s["name"] == "risky-skill")
             assert row_info["integrity"]["status"] == "ok"
             browser.close()
     finally:
-        try:
-            os.killpg(os.getpgid(proc.pid), 15)
-        except Exception:
-            proc.kill()
+        sidecar.stop()

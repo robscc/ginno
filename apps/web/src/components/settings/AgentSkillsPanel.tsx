@@ -21,6 +21,8 @@ import { langOf, memoryCatalog } from "@/lib/memoryP1Panel";
 import { useLocale, useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/api/agentSkills";
+import { confirmSkill } from "@/lib/api/workspace";
+import { ConfirmPanel } from "./SkillsSettings";
 import { restoreNewlines } from "./AgentSkillsPanel.document";
 import { previewSkills } from "./AgentSkillsPanel.preview";
 import { refBound } from "@/lib/api/agentSkills";
@@ -601,6 +603,21 @@ function AgentSkillsEditor({ agentId, onDirtyChange, onAgentSaved }: AgentSkills
                       className="min-h-8 rounded-md border border-line2 px-2 text-xs text-txt hover:bg-card2">{t("publish.action")}</button>
                     <button type="button" disabled={exEditing?.name === s.name} onClick={() => setDeleteName(s.name)} aria-label={`${t("exclusive.delete")} ${s.name}`}
                       className="min-h-8 rounded-md border border-line2 px-2 text-xs text-red-600 hover:bg-card2 night:text-red-300">{t("exclusive.delete")}</button>
+                    {s.integrity && ["changed", "pending"].includes(s.integrity.status) && (
+                      <div className="w-full">
+                        <ConfirmPanel key={s.integrity.digest} name={s.name} scripts={s.integrity.install_scripts ?? []}
+                          scan={s.integrity.scan} busy={exBusy} onConfirm={async approved => {
+                            setExBusy(true);
+                            try {
+                              const r = await confirmSkill(s.name, approved, { scope: "agent", agent_id: agentId, expected_digest: s.integrity?.digest });
+                              if (!r.ok) { setExMsg({ text: failure({ error: r.error || "" }), ok: false }); return; }
+                              await reload();
+                              setExMsg({ text: t("saved"), ok: true });
+                            } catch { setExMsg({ text: failure({ error: "" }), ok: false }); }
+                            finally { setExBusy(false); }
+                          }} />
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
