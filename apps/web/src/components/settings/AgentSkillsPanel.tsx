@@ -3,7 +3,7 @@
 /**
  * 智能体技能面板（agent-product-review v1.3 §5 / P05 独立技能）。
  *
- * 默认导出，props 仅 ``{agentId}``——面板自己读取与保存（GET/PUT
+ * 面板自己读取与保存（GET/PUT
  * /api/agents/{id}/skills），设置外壳由别处接入。不改 AgentsSettings。
  *
  * 展示契约（P05 显示验收）：
@@ -17,9 +17,11 @@
  * 关闭、关闭后焦点回到触发按钮；窄屏下工具栏换行、行内三段折叠为单列。
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/api/agentSkills";
+import { restoreNewlines } from "./AgentSkillsPanel.document";
+import { previewSkills } from "./AgentSkillsPanel.preview";
 import { refBound } from "@/lib/api/agentSkills";
 import type {
   AgentSkillItem,
@@ -38,7 +40,7 @@ export interface AgentSkillsPanelProps {
 }
 
 type LoadState = "loading" | "ready" | "failed";
-type Msg = { text: string; ok: boolean } | null;
+type Msg = { text: string; ok: boolean; conflict?: boolean } | null;
 
 const MODES: SkillPolicyMode[] = ["inherit", "selected", "none"];
 
@@ -68,9 +70,31 @@ function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "ne
   );
 }
 
-export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved }: AgentSkillsPanelProps) {
+export default function AgentSkillsPanel(props: AgentSkillsPanelProps) {
+  // 切换角色后，旧请求的回包只更新旧实例，不能覆盖新角色的草稿。
+  return <AgentSkillsEditor key={props.agentId} {...props} />;
+}
+
+function AgentSkillsEditor({ agentId, onDirtyChange, onAgentSaved }: AgentSkillsPanelProps) {
   const t = useTranslations("settings.agentSkills");
   const ts = useTranslations("settings.agents.studio");
+  const zh = useLocale().startsWith("zh");
+  function failure(result: { code?: string; error: string }) {
+    switch (result.code) {
+      case "AGENT_ARCHIVED":
+        return zh ? "角色已归档，无法写入。请先恢复角色。" : "This agent is archived. Restore it before saving.";
+      case "AGENT_REVISION_CONFLICT":
+        return zh ? "角色已在其他窗口修改。草稿已保留，请核对后重新加载。" : "Another window changed the agent. Your draft is kept. Review it before reloading.";
+      case "SKILL_EXISTS":
+        return zh ? "已有同名技能。请更换名称或编辑已有技能。" : "This name is taken. Choose another name or edit the existing skill.";
+      case "SKILL_REVISION_CONFLICT":
+        return zh ? "技能已修改或删除。请复制草稿，再重新加载。" : "The skill changed or was deleted. Copy your draft before reloading.";
+      case "PUBLISH_CHANGED":
+        return zh ? "原件或公共副本已变化，请重新预览。" : "The source or public copy changed. Preview again.";
+      default:
+        return result.error || (zh ? "操作失败，请重试。" : "Operation failed. Try again.");
+    }
+  }
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState("");
   const [status, setStatus] = useState("");
@@ -78,13 +102,14 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
   const [view, setView] = useState<AgentSkillsView | null>(null);
   const [load, setLoad] = useState<LoadState>("loading");
   const [policy, setPolicy] = useState<SkillPolicy | null>(null);
-  const [saved, setSaved] = useState<SkillPolicy | null>(null);
+  // 刷新专属列表不改变未保存策略的基准版本。
+  const [saved, setSaved] = useState<{ policy: SkillPolicy; revision: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
   // 专属技能表单
   const [exName, setExName] = useState("");
   const [exBody, setExBody] = useState("");
-  const [exEditing, setExEditing] = useState<string | null>(null);
+  const [exEditing, setExEditing] = useState<api.ExclusiveSkillRow | null>(null);
   const [exBusy, setExBusy] = useState(false);
   const [exMsg, setExMsg] = useState<Msg>(null);
   const [exShowForm, setExShowForm] = useState(false);
@@ -102,20 +127,23 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
   const applyView = useCallback((v: AgentSkillsView) => {
     setView(v);
     setPolicy(v.policy);
-    setSaved(v.policy);
+    setSaved({ policy: v.policy, revision: v.agent.revision });
     setMsg(null);
   }, []);
 
-  const dirty = policy !== null && !samePolicy(policy, saved);
-  const editing = exShowForm && (exEditing ? exBody !== view?.exclusive.find(row => row.name === exEditing)?.body
+  const dirty = policy !== null && !samePolicy(policy, saved?.policy ?? null);
+  const preview = dirty && view && policy ? previewSkills(view, policy) : null;
+  const items = preview?.items ?? view?.items ?? [];
+  const staleRefs = preview?.stale ?? view?.stale_refs ?? [];
+  const editing = exShowForm && (exEditing ? exBody !== exEditing.raw
     : !!exName || exBody !== t("exclusive.template"));
   useEffect(() => { onDirtyChange?.(dirty || editing); }, [dirty, editing, onDirtyChange]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (discardPolicy = false) => {
     setLoad("loading");
     try {
       const next = await api.getAgentSkills(agentId);
-      if (dirty) setView(next);
+      if (dirty && !discardPolicy) setView(next);
       else applyView(next);
       setLoad("ready");
     } catch {
@@ -125,11 +153,6 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
 
   useEffect(() => {
     let live = true;
-    setView(null);
-    setPolicy(null);
-    setSaved(null);
-    setLoad("loading");
-    setExEditing(null);
     api.getAgentSkills(agentId)
       .then((v) => { if (live) { applyView(v); setLoad("ready"); } })
       .catch(() => { if (live) setLoad("failed"); });
@@ -140,7 +163,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
     if (!policy || !view || mode === policy.mode) return;
     if (mode === "selected" && policy.refs.length === 0) {
       // 切到「仅选中」时预选当前可用集合：不因为切换而凭空少技能。
-      const current = view.items.filter((i) => i.status === "visible").map(refOf);
+      const current = items.filter((i) => i.status === "visible").map(refOf);
       setPolicy({ ...policy, mode, refs: current });
       return;
     }
@@ -174,17 +197,20 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
   }
 
   async function save() {
-    if (!policy || saving) return;
+    if (!policy || !saved || saving) return;
     setSaving(true);
     try {
-      const r = await api.putAgentSkillsPolicy(agentId, policy);
+      const r = await api.putAgentSkillsPolicy(agentId, policy, saved.revision);
       if (r.ok && r.view) {
         applyView(r.view);
         setMsg({ text: t("saved"), ok: true });
         onAgentSaved?.(agentId);
         void g.reloadAgents();
       } else {
-        setMsg({ text: t("saveFailed", { error: "error" in r ? r.error || "" : "" }), ok: false });
+        setMsg({
+          text: t("saveFailed", { error: "error" in r ? failure(r) : "" }), ok: false,
+          conflict: !r.ok && r.code === "AGENT_REVISION_CONFLICT",
+        });
       }
     } catch {
       setMsg({ text: t("saveFailed", { error: "" }), ok: false });
@@ -194,18 +220,18 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
   }
 
   async function saveExclusive() {
-    const name = (exEditing ?? exName).trim();
+    const name = (exEditing?.name ?? exName).trim();
     setExBusy(true);
     setExMsg(null);
     try {
-      const r = await api.createAgentSkill(agentId, { name, body: exBody });
+      const r = await api.createAgentSkill(agentId, { name, body: exBody, expected_revision: exEditing?.file_revision });
       if (r.ok) {
         setExName(""); setExBody(""); setExEditing(null); setExShowForm(false);
         await reload();
         setExMsg({ text: t("saved"), ok: true });
         void g.reloadSkills();
       } else {
-        setExMsg({ text: t("exclusive.invalid", { error: r.error || "" }), ok: false });
+        setExMsg({ text: failure(r), ok: false, conflict: r.code === "SKILL_REVISION_CONFLICT" });
       }
     } catch {
       setExMsg({ text: t("exclusive.invalid", { error: "" }), ok: false });
@@ -218,9 +244,20 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
     const name = deleteName;
     setDeleteName(null);
     if (!name) return;
-    await api.deleteAgentSkill(agentId, name);
-    await reload();
-    void g.reloadSkills();
+    setExBusy(true);
+    try {
+      const r = await api.deleteAgentSkill(agentId, name, view?.exclusive.find(s => s.name === name)?.file_revision);
+      if (!r.ok) {
+        setExMsg({ text: failure(r), ok: false, conflict: r.code === "SKILL_REVISION_CONFLICT" });
+        return;
+      }
+      await reload();
+      void g.reloadSkills();
+    } catch {
+      setExMsg({ text: failure({ error: "" }), ok: false });
+    } finally {
+      setExBusy(false);
+    }
   }
 
   async function openPublish(name: string) {
@@ -228,17 +265,23 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
     try {
       const r = await api.previewAgentSkillPublish(agentId, name);
       if (r.ok && r.preview) setPublish({ name, preview: r.preview, overwrite: false, busy: false, error: null });
-      else setPublish({ name, preview: null as unknown as PublishPreview, overwrite: false, busy: false, error: "error" in r ? r.error || "" : "" });
+      else setPublish({ name, preview: null as unknown as PublishPreview, overwrite: false, busy: false, error: "error" in r ? failure(r) : "" });
     } catch {
       setPublish({ name, preview: null as unknown as PublishPreview, overwrite: false, busy: false, error: "" });
     }
   }
 
   async function confirmPublish() {
-    if (!publish || publish.busy) return;
+    if (!publish || publish.busy || saving || exBusy) return;
+    setExBusy(true);
     setPublish({ ...publish, busy: true, error: null });
     try {
-      const r = await api.publishAgentSkill(agentId, publish.name, { confirm: true, overwrite: publish.overwrite });
+      const r = await api.publishAgentSkill(agentId, publish.name, {
+        confirm: true, overwrite: publish.overwrite,
+        expected_revision: view?.exclusive.find(s => s.name === publish.name)?.file_revision,
+        expected_tree: publish.preview.tree.digest,
+        expected_target: publish.preview.conflict?.tree_digest ?? "",
+      });
       if (r.ok) {
         setPublish(null);
         await reload();
@@ -247,10 +290,12 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
       } else if (r.error === "conflict") {
         setPublish({ ...publish, busy: false, error: "conflict" });
       } else {
-        setPublish({ ...publish, busy: false, error: r.error });
+        setPublish({ ...publish, busy: false, error: failure(r) });
       }
     } catch {
       setPublish({ ...publish, busy: false, error: "" });
+    } finally {
+      setExBusy(false);
     }
   }
 
@@ -282,7 +327,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
   const groups = (() => {
     if (!view) return [];
     const byName = new Map<string, AgentSkillItem[]>();
-    for (const it of view.items) {
+    for (const it of items) {
       if (scope && it.scope !== scope) continue;
       if (status && it.status !== status) continue;
       if (!`${it.name} ${it.description} ${it.source_id}`.toLowerCase().includes(query.trim().toLowerCase())) continue;
@@ -295,8 +340,8 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
 
   const optionalGroups = groups.map(([name, items]) => [name, items.filter(i => i.status !== "exempt")] as const).filter(([, items]) => items.length);
   const builtinItems = groups.flatMap(([, items]) => items).filter((i) => i.status === "exempt");
-  const hiddenCount = view ? Object.keys(view.loaded.hidden).length : 0;
-  const visibleCount = view ? view.loaded.visible.length : 0;
+  const hiddenCount = preview?.hiddenCount ?? Object.keys(view?.loaded.hidden ?? {}).length;
+  const visibleCount = preview?.visibleCount ?? view?.loaded.visible.length ?? 0;
   const reasons: Record<string, string> = {
     agent_deny: t("reason.agent_deny"), agent_none: t("reason.agent_none"), not_selected: t("reason.not_selected"),
     missing: t("reason.missing"), version: t("reason.version"), ambiguous: t("reason.ambiguous"), cap: t("reason.cap"),
@@ -315,9 +360,9 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
     // item.selected（那是按已保存策略算的）：否则取消勾选后复选框回弹、连点两次
     // 状态错乱，保存出去的名单与用户看到的不一致。
     const bound = policy ? refBound(policy, item) : item.selected;
-    const rowId = `${radios}-${item.name}-${item.scope}`;
+    const rowId = `${radios}-${item.name}-${item.scope}-${encodeURIComponent(item.source_id)}`;
     return (
-      <li key={`${item.name}/${item.scope}`} data-testid={`agent-skills-item-${item.name}-${item.scope}`}
+      <li key={rowId} data-testid={`agent-skills-item-${item.name}-${item.scope}`}
         data-status={item.status} className="rounded-lg border border-line px-3 py-2">
         <div className="grid gap-2 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-start">
           <input
@@ -325,7 +370,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
             type="checkbox"
             data-testid={`agent-skills-check-${item.name}-${item.scope}`}
             className="mt-1 h-4 w-4 accent-violet"
-            checked={showCheck ? bound : item.status === "visible"}
+            checked={manual && showCheck ? bound : item.status === "visible" || item.status === "exempt"}
             disabled={!manual || !showCheck || saving}
             aria-describedby={`${rowId}-hint`}
             onChange={(e) => toggle(item, e.target.checked)}
@@ -333,10 +378,11 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
           <div className="min-w-0">
             <label htmlFor={rowId} className="flex flex-wrap items-center gap-2 text-sm font-medium text-txt">
               <span className="break-all">{item.name}</span>
+              {preview && item.status !== "exempt" && <Badge>{ts("preview")}</Badge>}
               {item.status === "visible" && <Badge tone="ok">{t("statusVisible")}</Badge>}
               {item.status === "hidden" && <Badge tone="off">{t("statusHidden")}</Badge>}
               {item.status === "shadowed" && <Badge tone="warn">{t("statusShadowed")}</Badge>}
-              {denied && <Badge tone="off">{t("reason.agent_deny")}</Badge>}
+              {item.status === "exempt" && <Badge>{t("statusExempt")}</Badge>}
             </label>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
               <Badge>{label(sourceLabel(item.scope))}</Badge>
@@ -352,7 +398,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
               {!manual && t("lockNote")}
               {item.reason && <span className="text-txt"> {t("reasonLabel")}: {reasons[item.reason] ?? item.reason}</span>}
             </p>
-            {item.gaps.length > 0 && item.status !== "hidden" && (
+            {item.gaps.length > 0 && (item.status === "visible" || item.status === "exempt") && (
               <p role="note" data-testid={`agent-skills-gap-${item.name}`}
                 className="mt-1 rounded-md border border-amber-500/50 px-2 py-1 text-[11px] text-amber-800 night:text-amber-200">
                 {t("gaps", { tools: item.gaps.join(", ") })} <span className="text-muted">{t("toolsHint")}</span>
@@ -360,7 +406,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-            {mode === "inherit" && item.status !== "shadowed" && item.status !== "exempt" && (
+            {mode === "inherit" && (item.status === "visible" || item.reason === "agent_deny") && (
               <button type="button" aria-pressed={denied}
                 data-testid={`agent-skills-deny-${item.name}`}
                 onClick={() => setDenied(item.name, !denied)}
@@ -384,6 +430,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
         <span role="status" data-testid="agent-skills-status" className="ml-auto text-xs text-muted">
           {load === "loading" && t("status.loading")}
           {load === "failed" && t("status.loadFailed")}
+          {preview && load === "ready" && `${ts("preview")} · `}
           {load === "ready" && t("status.ready", { n: visibleCount })}
         </span>
       </div>
@@ -402,7 +449,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
       )}
 
       {load === "ready" && policy && view && (
-        <>
+        <fieldset disabled={saving || exBusy} className="min-w-0">
           {/* 模式单选 */}
           <fieldset className="mt-4">
             <legend className="text-sm font-medium text-txt">{t("mode.label")}</legend>
@@ -427,8 +474,13 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
               {t("save")}
             </button>
             {dirty && <span className="text-xs text-muted">{t("unsaved")}</span>}
-            {msg && (
+            {msg && (!msg.ok || !dirty) && (
               <span role={msg.ok ? "status" : "alert"} className={`text-xs ${msg.ok ? "text-txt" : "text-red-600 night:text-red-300"}`}>{msg.text}</span>
+            )}
+            {msg?.conflict && (
+              <button type="button" className="text-xs underline" onClick={() => void reload(true)}>
+                {zh ? "放弃策略草稿并重新加载" : "Discard policy draft and reload"}
+              </button>
             )}
             {hiddenCount > 0 && <span className="ml-auto text-xs text-muted">{t("hiddenCount", { n: hiddenCount })}</span>}
           </div>
@@ -481,12 +533,12 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
           </section>
 
           {/* 需要重绑 */}
-          {view.stale_refs.length > 0 && (
+          {staleRefs.length > 0 && (
             <section aria-labelledby={secStale} data-testid="agent-skills-stale" className="mt-5 rounded-lg border border-amber-500/50 p-3">
               <h4 id={secStale} className="text-sm font-medium text-amber-800 night:text-amber-200">{t("stale.title")}</h4>
               <p className="text-[11px] text-muted">{t("stale.hint")}</p>
               <ul className="mt-2 space-y-2">
-                {view.stale_refs.map((s, idx) => {
+                {staleRefs.map((s, idx) => {
                   const candidates = view.items.filter((i) => i.name === s.name && i.status !== "exempt");
                   return (
                     <li key={`${s.name}-${idx}`} data-testid={`agent-skills-stale-${s.name}`} className="text-xs text-txt">
@@ -500,7 +552,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
                       {s.elsewhere && <p className="mt-1 text-[11px] text-muted">{t("stale.elsewhere", { list: s.elsewhere })}</p>}
                       <div className="mt-1 flex flex-wrap gap-2">
                         {candidates.map((c) => (
-                          <button key={`${c.scope}-${c.source_id}`} type="button" disabled={c.status === "shadowed" && false}
+                          <button key={`${c.scope}-${c.source_id}`} type="button"
                             data-testid={`agent-skills-rebind-${s.name}-${c.scope}`}
                             onClick={() => rebind(s, { scope: c.scope, source_id: c.source_id })}
                             className="min-h-8 rounded-md border border-line2 px-2 text-xs text-txt hover:bg-card2">
@@ -541,38 +593,45 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
                       {s.version && <span className="text-[11px] text-muted">{t("version", { v: s.version })}</span>}
                       {s.description && <p className="text-xs text-muted">{s.description}</p>}
                     </div>
-                    <button type="button" disabled={editing} onClick={() => { setExShowForm(true); setExEditing(s.name); setExName(s.name); setExBody(s.body); setExMsg(null); }}
+                    <button type="button" disabled={editing} onClick={() => { setExShowForm(true); setExEditing(s); setExName(s.name); setExBody(s.raw); setExMsg(null); }}
                       className="min-h-8 rounded-md border border-line2 px-2 text-xs text-txt hover:bg-card2">{t("exclusive.edit")}</button>
                     <button type="button" data-testid={`agent-skills-publish-${s.name}`} ref={(el) => { if (el) publishTrigger.current = el; }}
                       onClick={() => void openPublish(s.name)}
                       className="min-h-8 rounded-md border border-line2 px-2 text-xs text-txt hover:bg-card2">{t("publish.action")}</button>
-                    <button type="button" onClick={() => setDeleteName(s.name)} aria-label={`${t("exclusive.delete")} ${s.name}`}
+                    <button type="button" disabled={exEditing?.name === s.name} onClick={() => setDeleteName(s.name)} aria-label={`${t("exclusive.delete")} ${s.name}`}
                       className="min-h-8 rounded-md border border-line2 px-2 text-xs text-red-600 hover:bg-card2 night:text-red-300">{t("exclusive.delete")}</button>
                   </li>
                 ))}
               </ul>
             )}
-            {exMsg && <p role={exMsg.ok ? "status" : "alert"} className={`mt-2 text-xs ${exMsg.ok ? "text-txt" : "text-red-600 night:text-red-300"}`}>{exMsg.text}</p>}
+            {exMsg && (!exShowForm || exMsg.ok) && <p role={exMsg.ok ? "status" : "alert"} className={`mt-2 text-xs ${exMsg.ok ? "text-txt" : "text-red-600 night:text-red-300"}`}>{exMsg.text}</p>}
 
+            {exMsg?.conflict && (
+              <button type="button" className="text-xs underline" onClick={() => {
+                setExShowForm(false); setExEditing(null); setExMsg(null); void reload();
+              }}>
+                {zh ? "放弃技能草稿并重新加载" : "Discard skill draft and reload"}
+              </button>
+            )}
             {exShowForm && (
               <form className="mt-3 space-y-2 rounded-lg border border-line p-3" data-testid="agent-skills-exclusive-form"
                 onSubmit={(e) => { e.preventDefault(); void saveExclusive(); }}>
                 <label className="block text-xs text-txt">
                   {t("exclusive.name")}
-                  <input value={exEditing ?? exName} onChange={(e) => setExName(e.target.value)} disabled={exEditing !== null}
+                  <input value={exEditing?.name ?? exName} onChange={(e) => setExName(e.target.value)} disabled={exEditing !== null}
                     readOnly={exEditing !== null} required pattern="[a-z0-9][a-z0-9_-]{0,63}"
                     data-testid="agent-skills-exclusive-name"
                     className="mt-1 w-full rounded-md border border-line2 bg-card px-2 py-1 font-mono text-xs text-txt" />
                 </label>
                 <label className="block text-xs text-txt">
                   {t("exclusive.body")}
-                  <textarea value={exBody} onChange={(e) => setExBody(e.target.value)} rows={10} required
+                  <textarea value={exBody.replaceAll("\r\n", "\n")} onChange={(e) => setExBody(restoreNewlines(exEditing?.raw ?? "", e.target.value))} rows={10} required
                     data-testid="agent-skills-exclusive-body" spellCheck={false}
                     className="mt-1 w-full rounded-md border border-line2 bg-card px-2 py-1 font-mono text-xs text-txt" />
                 </label>
                 {exMsg && !exMsg.ok && <p role="alert" className="text-xs text-red-600 night:text-red-300">{exMsg.text}</p>}
                 <div className="flex flex-wrap gap-2">
-                  <button type="submit" disabled={exBusy || !(exEditing ?? exName).trim() || !exBody.trim()}
+                  <button type="submit" disabled={exBusy || !(exEditing?.name ?? exName).trim() || !exBody.trim()}
                     data-testid="agent-skills-exclusive-save"
                     className="min-h-8 rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50">
                     {t("exclusive.save")}
@@ -583,7 +642,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
               </form>
             )}
           </section>
-        </>
+        </fieldset>
       )}
 
       {/* 删除确认 */}
@@ -596,7 +655,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
             <div className="mt-3 flex justify-end gap-2">
               <button type="button" autoFocus onClick={() => setDeleteName(null)}
                 className="min-h-8 rounded-md border border-line2 px-3 text-xs text-txt hover:bg-card2">{t("exclusive.cancel")}</button>
-              <button type="button" onClick={() => void confirmDelete()}
+              <button type="button" disabled={saving || exBusy} onClick={() => void confirmDelete()}
                 className="min-h-8 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:opacity-90">{t("exclusive.delete")}</button>
             </div>
           </div>
@@ -667,7 +726,7 @@ export default function AgentSkillsPanel({ agentId, onDirtyChange, onAgentSaved 
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button ref={cancelBtn} type="button" data-testid="agent-skills-publish-cancel" onClick={() => setPublish(null)}
                 className="min-h-8 rounded-md border border-line2 px-3 text-xs text-txt hover:bg-card2">{t("publish.cancel")}</button>
-              <button type="button" data-testid="agent-skills-publish-confirm" disabled={!publish.preview || publish.busy}
+              <button type="button" data-testid="agent-skills-publish-confirm" disabled={!publish.preview || publish.busy || saving || exBusy}
                 onClick={() => void confirmPublish()}
                 className="min-h-8 rounded-lg bg-violet px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50">
                 {t("publish.confirm")}

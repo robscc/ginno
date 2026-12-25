@@ -18,11 +18,12 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from .. import paths
-from .loader import Skill, _parse_skill_file
+from .loader import Skill, _parse_skill_file, _parse_skill_text
 from .policy import agent_skills_dir, skill_digest
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -62,22 +63,43 @@ def _skill_dir(agent_id: str, name: str) -> Path:
     return d
 
 
-def list_exclusive(agent_id: str) -> list[Skill]:
-    root = _root(agent_id)
-    out: list[Skill] = []
-    if not root.exists():
-        return out
-    for p in sorted(root.glob("*/SKILL.md")):
-        if p.parent.is_symlink():
+class SkillConflict(ExclusiveSkillError):
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
+
+
+def file_revision(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def exclusive_documents(agent_id: str) -> list[tuple[Skill, str]]:
+    # 同一次读取用于解析、编辑和版本比较，保留 CRLF、末尾空白与 YAML 注释。
+    out = []
+    for p in sorted(_root(agent_id).glob("*/SKILL.md")):
+        if p.parent.is_symlink() or p.is_symlink() or not p.is_file():
             continue
         try:
-            s = _parse_skill_file(p)
+            raw = p.read_bytes().decode("utf-8")
+            skill = _parse_skill_text(p, raw.replace("\r\n", "\n"))
         except (OSError, ValueError):
             continue
-        if s:
-            s.scope, s.source_id = "agent", agent_id
-            out.append(s)
+        if skill:
+            skill.scope, skill.source_id = "agent", agent_id
+            out.append((skill, raw))
     return out
+
+
+def list_exclusive(agent_id: str) -> list[Skill]:
+    return [skill for skill, _ in exclusive_documents(agent_id)]
+
+
+def check_revision(agent_id: str, name: str, expected: str | None) -> None:
+    if expected is None:
+        return
+    p = _skill_dir(agent_id, name) / "SKILL.md"
+    if p.is_symlink() or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != expected:
+        raise SkillConflict("SKILL_REVISION_CONFLICT", "SKILL.md changed or was deleted. Reload before retrying.")
 
 
 def read_exclusive(agent_id: str, name: str) -> Skill | None:
@@ -93,8 +115,8 @@ def read_exclusive(agent_id: str, name: str) -> Skill | None:
     return s
 
 
-def write_exclusive(agent_id: str, name: str, body: str) -> Skill:
-    """新建或覆盖一个专属技能（整篇 SKILL.md 文本；必须带 frontmatter 且 name 与目录一致）。"""
+def write_exclusive(agent_id: str, name: str, body: str, *, expected_revision: str | None = None) -> Skill:
+    """未指定版本时只允许新建。编辑需匹配 SKILL.md 全文版本。"""
     if not isinstance(body, str) or not body.strip():
         raise ExclusiveSkillError("body required")
     probe = _parse_frontmatter(body)
@@ -104,13 +126,42 @@ def write_exclusive(agent_id: str, name: str, body: str) -> Skill:
     if fm_name and fm_name != name:
         raise ExclusiveSkillError(f"frontmatter name {fm_name!r} must equal directory name {name!r}")
     d = _skill_dir(agent_id, name)
-    if d.exists() and not d.is_dir():
-        raise ExclusiveSkillError("skill path exists and is not a directory")
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "SKILL.md").write_text(body if body.endswith("\n") else body + "\n", encoding="utf-8")
-    s = read_exclusive(agent_id, name)
-    assert s is not None
-    return s
+    target = d / "SKILL.md"
+    if expected_revision is None:
+        try:
+            d.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as exc:
+            raise SkillConflict("SKILL_EXISTS", "Skill already exists. Choose another name or edit it.") from exc
+    else:
+        check_revision(agent_id, name, expected_revision)
+    # 同目录写临时文件，创建时不覆盖同名文件，编辑时原子替换。
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=d, delete=False) as stream:
+            tmp = Path(stream.name)
+            stream.write(body.encode("utf-8"))
+        if expected_revision is None:
+            try:
+                target.hardlink_to(tmp)
+            except FileExistsError as exc:
+                raise SkillConflict("SKILL_EXISTS", "Skill already exists.") from exc
+        else:
+            check_revision(agent_id, name, expected_revision)
+            tmp.chmod(target.stat().st_mode & 0o777)
+            tmp.replace(target)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        if expected_revision is None and not target.exists():
+            # 创建失败只清理自己新建的空目录，保留并发写入的其他文件。
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+    skill = _parse_skill_text(target, body.replace("\r\n", "\n"))
+    assert skill is not None
+    skill.scope, skill.source_id = "agent", agent_id
+    return skill
 
 
 def delete_exclusive(agent_id: str, name: str) -> bool:
@@ -200,6 +251,7 @@ def preview_publish(agent_id: str, name: str) -> dict[str, Any]:
         cur = _parse_skill_file(dest / "SKILL.md")
         existing = {
             "name": name,
+            "tree_digest": _tree_digest(dest),
             "scope": "global",
             "source_id": "local",
             "description": cur.description if cur else "",
@@ -219,7 +271,10 @@ def preview_publish(agent_id: str, name: str) -> dict[str, Any]:
     }
 
 
-def publish(agent_id: str, name: str, *, confirm: bool = False, overwrite: bool = False) -> dict[str, Any]:
+def publish(
+    agent_id: str, name: str, *, confirm: bool = False, overwrite: bool = False,
+    expected_tree: str | None = None, expected_target: str | None = None,
+) -> dict[str, Any]:
     """确认发布：复制到公共库。重名且未 ``overwrite`` → 不覆盖、报告冲突。"""
     if not confirm:
         raise ExclusiveSkillError("publish requires explicit confirm after preview")
@@ -230,6 +285,10 @@ def publish(agent_id: str, name: str, *, confirm: bool = False, overwrite: bool 
     dest = paths.global_skills_dir() / name
     backup: Path | None = None
     existed = dest.exists()
+    if (expected_tree is not None and expected_tree != _tree_digest(src)) or (
+        expected_target is not None and expected_target != (_tree_digest(dest) if existed else "")
+    ):
+        raise SkillConflict("PUBLISH_CHANGED", "Source or target changed. Preview again before publishing.")
     if existed:
         if not overwrite:
             return {"ok": False, "error": "conflict", "conflict": {"name": name, "path": str(dest)}}

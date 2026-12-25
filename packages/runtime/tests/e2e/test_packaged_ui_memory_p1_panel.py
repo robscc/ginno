@@ -48,8 +48,9 @@ def _p1_ready(port: int) -> bool:
     return status == 200 and isinstance(body, dict) and body.get("ok") is True
 
 
-def _panel(page, port):
+def _panel(page, port, boundary="记忆边界"):
     page.goto(f"http://127.0.0.1:{port}/settings/agents/memory?agent=dev", wait_until="load")
+    page.get_by_test_id("agent-memory-panel").get_by_role("button", name=boundary).click()
     panel = page.get_by_test_id("mem-p1-panel")
     try:
         panel.wait_for(state="visible", timeout=8_000)
@@ -125,7 +126,10 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
     expect(counts).to_have_attribute("data-effective", str(status["counts"]["effective"]))
     expect(counts).to_have_attribute("data-pending", "2")
     expect(panel.get_by_test_id("mem-last-distill")).to_have_attribute("data-trigger", "idle")
+    page.get_by_role("button", name="变更记录", exact=True).click()
+    expect(panel.get_by_test_id("mem-changes")).to_be_visible()
     expect(panel.get_by_test_id("mem-changes").locator('[data-action="propose"]')).to_have_count(1)
+    page.get_by_role("button", name="待审核").click()
 
     # 2. 提案卡：new 有 accept、conflict 没有 accept（必须人工取代/合并/拒绝）；来源按钮带定位参数
     new_card = panel.get_by_test_id("mem-proposal").filter(has=page.get_by_test_id("mem-proposal-accept"))
@@ -161,6 +165,9 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
     assert all(e["text"] == "DEV-OLD-喜欢先列清单再动手" for e in _entries(port) if e["id"] == old["id"])
     conf.get_by_test_id("mem-proposal-force").check()
     conf.get_by_test_id("mem-proposal-supersede").click()
+    page.get_by_role("dialog").get_by_role("button", name="取代旧条目并新建").click()
+    page.get_by_role("button", name="私有记忆").click()
+    page.get_by_role("button", name="条目", exact=True).click()
     expect(panel.get_by_test_id("mem-proposal")).to_have_count(0, timeout=10_000)
     meta = page.locator(f'[data-testid="mem-fact-meta"][data-fact-id="{old["id"]}"]')
     expect(meta).to_have_attribute("data-state", "superseded", timeout=10_000)
@@ -189,11 +196,14 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
     page.goto(f"http://127.0.0.1:{port}/settings/agents/memory?agent=dev", wait_until="load")
     panel = _panel(page, port)
     _wait_idle(page)
+    page.get_by_role("button", name="私有记忆").click()
+    page.get_by_role("button", name="条目", exact=True).click()
     # 5b. 取代后的旧条目在重新打开的管理页列表里仍是 superseded（GET /memories 带真实 state，不显示默认生效）
     expect(page.locator(f'[data-testid="mem-fact-meta"][data-fact-id="{old["id"]}"]')).to_have_attribute("data-state", "superseded", timeout=10_000)
     assert next(e for e in _entries(port) if e["id"] == old["id"])["state"] == "superseded"
 
     # 6. 本人历史多选：行数与服务端一致；阻断行不可选；单回合会话可选；选中数驱动提炼按钮；提炼结果如实报告
+    page.get_by_role("button", name="待审核").click()
     history = panel.get_by_test_id("mem-p1-history")
     server_sessions = _raw(port, "GET", f"{P1}/history/sessions?include_archived=true")[1]["sessions"]
     rows = history.get_by_test_id("mem-history-session")
@@ -226,7 +236,8 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
         expect(history.get_by_test_id("mem-history-selected")).to_contain_text(str(min(len(selectable), 20)))
 
     # 7. 自动策略：开空闲 + 分钟 10 → 保存 → 服务端配置精确更新且 version+1；
-    #    另一窗口先改 → 面板再保存 → 412 → 提示冲突、以服务端为准、不覆盖
+    #    另一窗口先改 → 面板再保存 → 412 → 保留草稿、阻止覆盖，手动放弃后回读服务端
+    page.get_by_test_id("agent-memory-panel").get_by_role("button", name="记忆边界").click()
     config = panel.get_by_test_id("mem-p1-config")
     save = config.get_by_test_id("mem-p1-config-save")
     expect(save).to_be_disabled()
@@ -256,6 +267,9 @@ def test_memory_p1_panel_status_review_sources_history_config(app, request, tmp_
     save.click()
     expect(panel.get_by_test_id("mem-p1-config-conflict")).to_be_visible(timeout=10_000)
     assert _raw(port, "GET", f"{P1}/config")[1]["config"]["idle_minutes"] == 45
+    expect(config.get_by_test_id("mem-p1-idle-minutes")).to_have_value("20")
+    expect(save).to_be_disabled()
+    config.get_by_role("button", name="放弃修改").click()
     expect(config.get_by_test_id("mem-p1-idle-minutes")).to_have_value("45")
 
     # 8. 窄屏 + 深色 + 放大：配置保存按钮完整在视口内且可操作；键盘可切换空闲开关
@@ -279,11 +293,12 @@ def test_memory_p1_panel_english(app, request, tmp_path):  # noqa: F811
     page, port, _sid = app
     if not _p1_ready(port):
         pytest.fail(f"P1 路由未就绪：GET {P1}/status 返回 {_raw(port, 'GET', f'{P1}/status')[0]}")
-    panel = _panel(page, port)
+    panel = _panel(page, port, "Memory boundaries")
     _wait_idle(page)
     expect(panel.get_by_role("heading", name="Memory status & distillation")).to_be_visible()
     expect(panel.get_by_text("Effective capture mode", exact=True)).to_be_visible()
     expect(panel.get_by_test_id("mem-p1-config").get_by_role("button", name="Save policy")).to_be_visible()
+    page.get_by_role("button", name="Review ·").click()
     expect(panel.get_by_test_id("mem-p1-history").get_by_role("button", name="Select visible")).to_be_visible()
 
 
@@ -307,6 +322,7 @@ def test_memory_p1_panel_cross_agent_race(app, request, tmp_path):  # noqa: F811
     page.route(f"**/api/agents/dev/memory/status", hold)
     page.route(f"**/api/agents/dev/memory/proposals*", hold)
     page.goto(f"http://127.0.0.1:{port}/settings/agents/memory?agent=dev", wait_until="load")
+    page.get_by_test_id("agent-memory-panel").get_by_role("button", name="记忆边界").click()
     page.get_by_test_id("mem-p1-panel").wait_for(state="visible", timeout=8_000)
     # 客户端切换 agent（同一组件实例换 props，不卸载）：Next 14.2 的 pushState 会同步路由状态
     page.evaluate("() => history.pushState({}, '', '/settings/agents/memory?agent=writer')")
@@ -316,6 +332,7 @@ def test_memory_p1_panel_cross_agent_race(app, request, tmp_path):  # noqa: F811
         for r in held:
             r.abort()
         pytest.fail("页面未随 pushState 切换 agent：SettingsView 应经 useSearchParams 跟随 ?agent= 变化")
+    page.get_by_test_id("agent-memory-panel").get_by_role("button", name="记忆边界").click()
     page.get_by_test_id("mem-capture-mode").wait_for(state="visible", timeout=15_000)
     writer_status = _raw(port, "GET", "/api/agents/writer/memory/status")
     writer_counts = page.get_by_test_id("mem-fact-counts").get_attribute("data-effective")

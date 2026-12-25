@@ -258,14 +258,23 @@ describe("subagent types", () => {
   });
 
   it("updateSubagentType：PUT + name 走 encodeURIComponent；tools_allow=[] 保留（=不收紧）", async () => {
-    const payload = { ok: true, type: { name: "code reviewer", description: "", model: "" } };
+    const payload = { ok: true, type: { revision: "new", name: "code reviewer", description: "", model: "" } };
     const mock = stubFetch(payload);
-    const data = { description: "审查", tools_allow: [], model: "prov_1/m2" };
+    const data = { expected_revision: "old", description: "审查", tools_allow: [], model: "prov_1/m2" };
     await expect(updateSubagentType("code reviewer/zh", data)).resolves.toEqual(payload);
     const { url, init } = onlyRequest(mock);
     expect(url).toBe(`${BASE}/subagent_types/code%20reviewer%2Fzh`);
     expect(init?.method).toBe("PUT");
     expect(bodyOf(init)).toEqual(data);
+  });
+
+  it("updateSubagentType 保留 409 冲突码和编辑时版本", async () => {
+    const conflict = { ok: false, code: "SUBAGENT_TYPE_REVISION_CONFLICT", current_revision: "new" };
+    const mock = vi.fn(async () => ({ ok: false, status: 409, json: async () => conflict }));
+    vi.stubGlobal("fetch", mock);
+    const data = { expected_revision: "old", body: "draft" };
+    await expect(updateSubagentType("reviewer", data)).resolves.toEqual({ ...conflict, status: 409 });
+    expect(bodyOf(onlyRequest(mock).init)).toEqual(data);
   });
 
   it("updateSubagentType：{ok:false, error} 透传", async () => {

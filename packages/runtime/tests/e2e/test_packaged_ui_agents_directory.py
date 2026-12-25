@@ -5,7 +5,7 @@ CLAUDE.md 红线：前端交互改动必须配 packaged UI 用例。本文件覆
 
 1. P04-01 目录与七页签可达、顺序契约：Overview · Identity & model · Tools & permissions
    · Skills · Memory · Instincts · Sub-agents；详情头有 Start chat。
-2. P04-02 键盘排序（Alt+↓）改变列表顺序但默认人不变；☆ 设默认后徽标跟随。
+2. P04-02 键盘排序（Alt+↓）改变列表顺序但默认人不变；更多菜单 设默认后徽标跟随。
 3. P14-01/02 子智能体页签：给 researcher 选模型并保存 → API 回读 subagent_models 含
    该项；恢复继承再保存 → 只移除该目标项。保存请求恰好各 1 次（PUT /api/agents/{id}）。
 4. P04-03 复制对话框默认三项全不勾；复制后新 id 的 tools_allow = 只读基线，
@@ -80,8 +80,14 @@ def _click_row(page, agent_id: str) -> None:
     page.click(f"li[data-agent-id='{agent_id}'] [role='option']")
 
 
+def _more(page, action: str) -> None:
+    header = page.locator("[data-agent-detail] header")
+    header.get_by_role("button", name="More", exact=True).click()
+    header.get_by_role("button", name=action, exact=True).click()
+
+
 def _identity_tab(page) -> None:
-    """身份与模型页签（名称 / 职责 / 提示词字段在这里；默认落在概览）。"""
+    """身份与模型页签（名称 / 职责 / 提示词字段在这里）。"""
     page.locator("[data-agent-detail] [role='tab']", has_text="Identity").click()
     page.wait_for_selector("[id$='-name']")
 
@@ -98,13 +104,13 @@ def test_directory_tabs_order_and_start_chat(agents_page):
     for i in range(len(TAB_ORDER)):
         page.locator("[data-agent-detail] [role='tab']").nth(i).click()
         assert page.locator("[data-agent-detail] [role='tabpanel']").count() == 1
-    # 技能 / 记忆 / 本能 = 占位面板（集成时由对应分支替换；此处只钉契约：带 agentId）
+    # 技能面板接收当前角色 ID
     page.locator("[data-agent-detail] [role='tab']", has_text="Skills").click()
     slot = page.locator("[data-agent-panel-slot='skills'] > [data-agent-id]")
     assert slot.get_attribute("data-agent-id") == "dev"
 
 
-def test_reorder_keeps_default_and_star_sets_default(agents_page):
+def test_reorder_keeps_default_and_menu_sets_default(agents_page):
     page, port, _ = agents_page
     before = [a["id"] for a in _get(port, "/api/agents")]
     default0 = _get(port, "/api/agents/default")["id"]
@@ -125,8 +131,9 @@ def test_reorder_keeps_default_and_star_sets_default(agents_page):
     assert _get(port, "/api/agents/default")["id"] == default0
     badge_row = page.locator(f"li[data-agent-id='{default0}'] >> text=Default")
     assert badge_row.count() == 1
-    # ☆ 设 research 为默认
-    page.click(f"li[data-agent-id='research'] button[aria-label^='Set as default']")
+    # 更多菜单 设 research 为默认
+    _click_row(page, "research")
+    _more(page, "Set as default")
     page.wait_for_function(
         "() => document.querySelector(\"li[data-agent-id='research']\")?.textContent.includes('Default')",
         timeout=5000,
@@ -156,10 +163,8 @@ def test_subagent_override_save_and_reset(agents_page):
     sel.select_option(val)
     page.wait_for_selector("[data-agent-save]:not([disabled])")
     page.click("[data-agent-save]")
-    page.wait_for_function(
-        "() => !document.querySelector('[data-agent-save]') || document.querySelector('[data-agent-save]').disabled",
-        timeout=5000,
-    )
+    page.wait_for_selector("[data-agent-feedback=ok]", timeout=5000)
+    assert page.locator("[data-agent-save]").is_disabled()
     assert len(puts) == 1, puts  # 保存恰好一次 PUT
     saved = next(a for a in _get(port, "/api/agents") if a["id"] == "dev")
     assert set(saved["subagent_models"]) == {"researcher"}
@@ -167,10 +172,8 @@ def test_subagent_override_save_and_reset(agents_page):
     sel.select_option("")
     page.wait_for_selector("[data-agent-save]:not([disabled])")
     page.click("[data-agent-save]")
-    page.wait_for_function(
-        "() => !document.querySelector('[data-agent-save]') || document.querySelector('[data-agent-save]').disabled",
-        timeout=5000,
-    )
+    page.wait_for_selector("[data-agent-feedback=ok]", timeout=5000)
+    assert page.locator("[data-agent-save]").is_disabled()
     assert len(puts) == 2
     saved2 = next(a for a in _get(port, "/api/agents") if a["id"] == "dev")
     assert saved2["subagent_models"] == {}
@@ -181,7 +184,7 @@ def test_clone_defaults_and_readonly_copy(agents_page):
     page.goto(f"http://127.0.0.1:{port}/settings/agents", wait_until="load")
     page.wait_for_selector("[role='option']")
     _click_row(page, "research")
-    page.get_by_role("button", name="Duplicate", exact=True).click()
+    _more(page, "Duplicate")
     page.wait_for_selector("[data-clone-opt]")
     # P04-03 / P14-08：默认全不勾
     for k in ("tools", "connectors", "subagentModels"):
@@ -203,7 +206,7 @@ def test_archive_guard_and_restore(agents_page):
     page.wait_for_selector("[role='option']")
     # 默认人（dev）：未选替代时确认禁用
     _click_row(page, "dev")
-    page.get_by_role("button", name="Archive dev").click()
+    _more(page, "Archive " + _get(port, "/api/agents/dev")["name"])
     page.wait_for_selector("[role='dialog'] select")
     # 未选替代（无其它可用角色时）确认禁用；有替代则先确认初始禁用态不可知，
     # 这里直接断言：选中替代前若已启用则说明 needDefault 判定失效
@@ -224,11 +227,25 @@ def test_archive_guard_and_restore(agents_page):
     new_default = _get(port, "/api/agents/default")["id"]
     assert new_default != "dev"
     # 显示已归档 → 出现带 Archived 徽标的行；详情只读
-    page.get_by_label("Show archived").check()
+    page.locator("label").filter(has_text="Show archived").click()
+    assert page.get_by_label("Show archived").is_checked()
     page.wait_for_selector("li[data-agent-id='dev']", timeout=5000)
     page.click("li[data-agent-id='dev'] [role='option']")
     page.wait_for_selector("[data-agent-archived='true']")
     assert "Start chat" in page.locator("[data-agent-detail]").inner_text()
+    assert page.get_by_role("button", name="Start chat").is_disabled()
+    _identity_tab(page)
+    assert page.locator("[id$='-name']").is_disabled()
+    assert page.locator("[data-agent-save]").count() == 0
+    assert page.locator("[data-agent-detail] header [data-icon-studio] > button").is_disabled()
+    page.get_by_role("tab", name="Sub-agents").click()
+    assert page.locator("li[data-subagent-type='researcher'] select").is_disabled()
+    page.get_by_role("tab", name="Memory").click()
+    memory = page.get_by_test_id("agent-memory-panel")
+    memory.get_by_role("button", name="Entries", exact=True).click()
+    assert memory.get_by_test_id("mem-new").is_disabled()
+    memory.get_by_role("button", name="Global memory", exact=True).click()
+    assert memory.get_by_role("button", name="Edit global file").is_disabled()
     # 恢复
     page.get_by_role("button", name="Restore").click()
     page.wait_for_function("() => document.querySelector('[data-agent-detail]')?.dataset.agentArchived === 'false'", timeout=8000)
@@ -462,7 +479,7 @@ def test_offline_draft_survives_reconnect_without_duplicate_submit(agents_page):
     page.click("[data-agent-save]")
     page.wait_for_selector("[data-agent-feedback='error']", timeout=5000)
     assert "Saved" not in page.locator("[data-agent-feedback]").inner_text()
-    assert "Writer offline draft" in page.locator("[data-agent-detail]").inner_text() or True
+    assert page.input_value("[id$='-name']") == "Writer offline draft"
     assert next(x for x in _get(port, "/api/agents") if x["id"] == "writer")["name"] != "Writer offline draft"
 
     # 重连 → 离线条消失、重连提示、草稿完整、无自动重试（PUT 仍只 1 次）
@@ -511,6 +528,7 @@ def test_narrow_390_no_horizontal_overflow_and_tabs_reachable(agents_page):
     assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1
     # 新建弹窗（含描述生成的权限清单）在 390px 下不溢出、按钮可达
     _draft_route(page)
+    page.click("[data-agent-back-to-directory]")
     page.click("[data-agent-new]")
     page.click("[data-new-agent-mode='describe']")
     page.fill("[data-agent-job]", "x")
@@ -524,3 +542,126 @@ def test_narrow_390_no_horizontal_overflow_and_tabs_reachable(agents_page):
     page.click("[data-new-agent-cancel]")
     page.wait_for_selector("[role='dialog']", state="detached", timeout=5000)
     assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1
+
+
+def test_gradient_pixel_icon_roundtrip_and_prompt_cancel(agents_page):
+    from playwright.sync_api import expect
+
+    page, port, _ = agents_page
+    page.emulate_media(color_scheme="dark")
+    page.goto(f"http://127.0.0.1:{port}/settings/agents")
+    expect(page.locator("html")).to_have_css("color-scheme", "dark")
+    _click_row(page, "dev")
+    _identity_tab(page)
+    panel = page.get_by_role("tabpanel")
+    prompt = panel.locator("textarea[id$='-prompt']")
+    original = prompt.input_value()
+    panel.get_by_role("button", name="Expand", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.locator("textarea").fill("discard this system prompt")
+    dialog.get_by_text("Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    expect(prompt).to_have_value(original)
+    save = page.locator("[data-agent-save]")
+    expect(save).to_be_disabled()
+    page.set_viewport_size({"width": 390, "height": 844})
+    hero = page.locator("[data-agent-detail] header [data-icon-studio] > button")
+    hero.click()
+    dialog.get_by_role("button", name="Pixel art").click()
+    dialog.get_by_role("button", name="Clear", exact=True).click()
+    apply = dialog.get_by_role("button", name="Apply icon")
+    expect(apply).to_be_disabled()
+    for name in ("1, 1", "8, 8", "cyan", "Gradient"):
+        dialog.get_by_role("button", name=name, exact=True).click()
+    assert dialog.evaluate("e => e.scrollWidth - e.clientWidth") <= 1
+    apply.click()
+    expect(save).to_be_enabled()
+    save.click()
+    expect(page.locator("[data-agent-feedback=ok]")).to_be_visible()
+    expect(save).to_be_disabled()
+    agent = _get(port, "/api/agents/dev")
+    assert agent["icon"] == "gradient-pixel-8000000000000001"
+    assert agent["color"] == "cyan" and agent["system_prompt"] == original
+    page.reload()
+    _click_row(page, "dev")
+    expect(hero.locator("svg svg rect")).to_have_count(2)
+    assert "linear-gradient" in hero.locator(":scope > svg").evaluate("e => getComputedStyle(e).backgroundImage")
+    hero.click()
+    for name in ("1, 1", "8, 8", "cyan", "Gradient"):
+        expect(dialog.get_by_role("button", name=name, exact=True)).to_have_attribute("aria-pressed", "true")
+
+
+def test_tools_catalog_filters_and_narrow_tabs(agents_page):
+    from playwright.sync_api import expect
+
+    page, port, _ = agents_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"http://127.0.0.1:{port}/settings/agents")
+    _click_row(page, "dev")
+    detail = page.locator("[data-agent-detail]")
+    panel = detail.get_by_role("tabpanel")
+    for title in TAB_ORDER:
+        tab = detail.get_by_role("tab", name=title)
+        tab.click()
+        expect(tab).to_have_attribute("aria-selected", "true")
+        if title == "Tools & permissions":
+            query = panel.get_by_role("searchbox")
+            category = panel.get_by_label("All categories")
+            status = panel.get_by_label("All statuses")
+            tools = panel.locator("li code")
+            expect(tools.filter(has_text="read_file").first).to_be_visible()
+            query.fill("read_file")
+            category.select_option("other")
+            status.select_option("matched")
+            expect(tools).to_have_text(["read_file"])
+            status.select_option("excluded")
+            expect(tools).to_have_count(0)
+            status.select_option("")
+            category.select_option("MCP")
+            expect(tools).to_have_count(0)
+            category.select_option("")
+            expect(tools).to_have_text(["read_file"])
+        elif title == "Memory":
+            expect(panel.get_by_role("region", name="Private entries")).to_be_visible()
+        elif title == "Skills":
+            expect(panel.get_by_test_id("agent-skills-status")).to_be_visible()
+        elif title == "Instincts":
+            expect(panel.get_by_test_id("agent-instincts-policy")).to_be_visible()
+        elif title == "Sub-agents":
+            expect(panel.locator("li[data-subagent-type=researcher]")).to_be_visible()
+        for area in (page.locator("html"), detail, panel):
+            assert area.evaluate("e => e.scrollWidth - e.clientWidth") <= 1, title
+        expect(detail.locator("[data-agent-save]")).to_be_disabled()
+
+
+def test_identity_draft_after_instinct_toggle(agents_page):
+    from playwright.sync_api import expect
+
+    page, port, _ = agents_page
+    agent = "/api/agents/dev"
+    policy = agent + "/instincts/policy"
+    before = _get(port, agent)
+    initial = _get(port, policy)
+    page.goto(f"http://127.0.0.1:{port}/settings/agents")
+    _click_row(page, "dev")
+    _identity_tab(page)
+    name = page.locator("[id$='-name']")
+    name.fill("Dev with instincts")
+    page.locator("[data-agent-detail] [role='tab']", has_text="Instincts").click()
+    toggle = page.get_by_test_id("agent-instincts-learn")
+    expect(toggle).to_be_checked(checked=initial["learn"])
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(policy)) as update:
+        toggle.click()
+    assert update.value.ok
+    expect(toggle).to_be_enabled()
+    middle = _get(port, agent)
+    assert middle["name"] == before["name"] and middle["revision"] > before["revision"]
+    _identity_tab(page)
+    expect(name).to_have_value("Dev with instincts")
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(agent)) as save:
+        page.locator("[data-agent-save]").click()
+    assert save.value.request.post_data_json["expected_revision"] == middle["revision"]
+    assert save.value.ok and save.value.json()["ok"]
+    assert _get(port, agent)["name"] == "Dev with instincts"
+    final = _get(port, policy)
+    assert final["learn"] is not initial["learn"] and final["apply"] == initial["apply"]

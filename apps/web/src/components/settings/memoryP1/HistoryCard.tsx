@@ -3,7 +3,8 @@
  * 本人历史多选提炼卡：mem-history-session[data-session-id]，会话级阻断行不可选并说明原因，
  * 「全选可见」只选可提炼的且不超过上限；「提炼所选会话」发 trigger="history"。
  */
-import { useState } from "react";
+import { MemoryNavigation } from "./SourceButtons";
+import { useContext, useState } from "react";
 import { distillHistory, type DistillResult, type HistorySession } from "@/lib/api/memoryP1";
 import { blockerLabel, distillableSessions, distillSummary, errorText, type Lang } from "@/lib/memoryP1Panel";
 import { fmt, p1t } from "./strings";
@@ -17,6 +18,7 @@ export interface HistoryCardProps {
   lang: Lang;
   /** 提炼进行中（同 agent 一次一个） */
   busy: boolean;
+  readOnly?: boolean;
   onSelectionChange: (next: Set<string>) => void;
   onDistilled: (r: DistillResult) => void;
   onRequestGuard?: () => boolean;
@@ -31,7 +33,8 @@ export interface HistoryCardProps {
   onSwitched?: (sessionId: string) => void;
 }
 
-export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSelectionChange, onDistilled, onRequestGuard, hasMore, loadingMore, onLoadMore, onSwitchNative, switched, onSwitched }: HistoryCardProps) {
+export function HistoryCard({ agentId, readOnly, sessions, selected, cap, lang, busy, onSelectionChange, onDistilled, onRequestGuard, hasMore, loadingMore, onLoadMore, onSwitchNative, switched, onSwitched }: HistoryCardProps) {
+  const navigate = useContext(MemoryNavigation);
   const switchedIds = switched ?? new Set<string>();
   const t = p1t(lang);
   const [running, setRunning] = useState(false);
@@ -84,7 +87,7 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
             return (
               <li key={s.session_id} data-testid="mem-history-session" data-session-id={s.session_id} data-blocked={blocked}
                 className={`flex flex-wrap items-start gap-2 rounded-md border border-line px-2 py-1 ${blocked ? "opacity-70" : ""}`}>
-                <input type="checkbox" data-testid="mem-history-check" className="mt-1 h-4 w-4 accent-primary" disabled={blocked || running || busy}
+                <input type="checkbox" data-testid="mem-history-check" className="mt-1 h-4 w-4 accent-violet-600" disabled={readOnly || blocked || running || busy}
                   checked={selected.has(s.session_id)}
                   aria-label={`${s.title} (${s.project_slug})`}
                   onChange={(e) => {
@@ -94,7 +97,7 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
                   }} />
                 <div className="min-w-0 flex-1">
                   <button type="button" data-testid="mem-history-title" className="break-words text-left hover:underline"
-                    onClick={() => window.dispatchEvent(new CustomEvent("ginno:open-session", { detail: { id: s.session_id } }))}
+                    onClick={() => navigate(() => window.dispatchEvent(new CustomEvent("ginno:open-session", { detail: { id: s.session_id } })))}
                     title={s.session_id}>{s.title || s.session_id}</button>
                   <p className={`${label} break-all`}>
                     <span data-testid="mem-history-turns">{s.turns === null ? "" : fmt(t.turns, { n: s.turns })}</span> · {s.project_slug} · {s.memory_mode}
@@ -108,7 +111,7 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
                         <span role="status" data-testid="mem-hindsight-switched" className="text-xs text-txt">{t.hindsightSwitched}</span>
                       ) : (
                         <>
-                          <button type="button" data-testid="mem-hindsight-switch-native" className={btn} disabled={busy || running || switching !== null}
+                          <button type="button" data-testid="mem-hindsight-switch-native" className={btn} disabled={readOnly || busy || running || switching !== null}
                             onClick={() => void switchNative(s.session_id, s.title)}>{switching === s.session_id ? t.hindsightSwitching : t.hindsightSwitch}</button>
                           <span className={`${label} basis-full`}>{t.hindsightSwitchHint}</span>
                         </>
@@ -122,10 +125,10 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
         </ul>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button type="button" data-testid="mem-history-select-visible" className={btn} disabled={running || busy || distillable.length === 0}
+        <button type="button" data-testid="mem-history-select-visible" className={btn} disabled={readOnly || running || busy || distillable.length === 0}
           onClick={() => onSelectionChange(new Set(distillable.map((s) => s.session_id).slice(0, cap)))}>{t.selectVisible}</button>
         <span data-testid="mem-history-selected" className={label}>{fmt(t.selected, { n: ids.length })}</span>
-        <button type="button" data-testid="mem-history-distill" data-count={ids.length} className={`${btn} ml-auto`} disabled={running || busy || ids.length === 0}
+        <button type="button" data-testid="mem-history-distill" data-count={ids.length} className={`${btn} ml-auto`} disabled={readOnly || running || busy || ids.length === 0}
           onClick={() => void distill()}>{running ? t.distilling : t.distill}</button>
       </div>
       {hasMore && onLoadMore && (
@@ -134,8 +137,8 @@ export function HistoryCard({ agentId, sessions, selected, cap, lang, busy, onSe
         </button>
       )}
       {result && <p role="status" data-testid="mem-history-result" data-skipped={result.skipped} data-skipped-sessions={(result.skipped_session_ids ?? []).length} className="mt-2 text-xs text-txt">{distillSummary(result, lang)}</p>}
-      {error && <p role="alert" data-testid="mem-history-error" className="mt-2 text-xs text-danger">{error}</p>}
-      {switchError && <p role="alert" data-testid="mem-hindsight-switch-error" className="mt-2 text-xs text-danger">{switchError}</p>}
+      {error && <p role="alert" data-testid="mem-history-error" className="mt-2 text-xs text-red-600 night:text-red-400">{error}</p>}
+      {switchError && <p role="alert" data-testid="mem-hindsight-switch-error" className="mt-2 text-xs text-red-600 night:text-red-400">{switchError}</p>}
       {distillable.length > cap && <p className={`${label} mt-1`}>{fmt(t.selectCap, { n: cap })}</p>}
     </div>
   );

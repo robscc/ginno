@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("next-intl", () => ({ useLocale: () => "zh-CN" }));
 vi.mock("@/lib/api/agentMemory", () => ({
-  listAgentMemories: () => new Promise(() => {}),
+  allAgentMemories: () => new Promise(() => {}),
   listAgentDrafts: () => new Promise(() => {}),
   getAgentWithPolicy: () => new Promise(() => {}),
   normalizePolicy: (p: unknown) => p,
@@ -38,36 +38,49 @@ describe("AgentMemoryPanel 初始渲染（loading 态）", () => {
   });
 });
 
-import { parseSharedCopies } from "./AgentMemoryPanel";
+import { sharedMarkers } from "./memoryP1/MemoryDocuments";
+import { changedParts, Editor, MemoryReader } from "./memoryP1/MemoryReader";
 
-describe("parseSharedCopies（P06-02 私有原件 / 全局副本分区）", () => {
-  const md = [
-    "# Global",
-    "手写的一行，不属于任何智能体",
-    "<!-- shared from agent:dev entry:e1 rev:3 -->",
-    "dev 的第一条",
-    "",
-    "<!-- shared from agent:research entry:r1 rev:1 -->",
-    "research 的条目",
-    "<!-- shared from agent:dev entry:e2 rev:1 -->",
-    "dev 的第二条",
-  ].join("\n");
-
-  it("只归属到指定智能体，正文取到下一个标记行为止，保留版本号", () => {
-    expect(parseSharedCopies(md, "dev")).toEqual([
-      { agentId: "dev", entryId: "e1", revision: 3, text: "dev 的第一条" },
-      { agentId: "dev", entryId: "e2", revision: 1, text: "dev 的第二条" },
-    ]);
-    expect(parseSharedCopies(md, "research")).toEqual([
-      { agentId: "research", entryId: "r1", revision: 1, text: "research 的条目" },
-    ]);
+describe("V6 scope isolation", () => {
+  it("never assigns handwritten text to shared entries and keeps separate revisions", () => {
+    const md = ["handwritten", "<!-- shared from agent:dev entry:e1 rev:1 -->", "first", "more handwritten",
+      "<!-- shared from agent:other entry:e1 rev:2 -->", "other", "<!-- shared from agent:dev entry:e1 rev:3 -->",
+      "inline <!-- shared from agent:dev entry:e2 rev:2 -->"].join("\r\n");
+    expect(sharedMarkers(md,"dev")).toEqual([{entryId:"e1",revision:1},{entryId:"e1",revision:3}]);
+    expect(sharedMarkers(md,"absent")).toEqual([]);
   });
-
-  it("别的智能体的副本与手写内容不泄露；空文件 / 无匹配为空数组；同条目去重", () => {
-    expect(parseSharedCopies("", "dev")).toEqual([]);
-    expect(parseSharedCopies("<!-- shared from agent:dev entry:e1 rev:1 -->\nA\n<!-- shared from agent:dev entry:e1 rev:1 -->\nA\n", "dev")).toHaveLength(1);
-    const dev = parseSharedCopies(md, "dev").map((c) => c.text).join("|");
-    expect(dev).not.toContain("research");
-    expect(dev).not.toContain("手写");
+  const parts = [
+    {id:"a",title:"A",text:"# one\n\n# two",editable:true},
+    {id:"b",title:"B",text:"readonly",editable:false},
+    {id:"c",title:"C",text:"three",editable:true},
+  ];
+  it("diffs by id, excludes unchanged and read-only parts and preserves document whitespace", () => {
+    const drafts = new Map([["a",parts[0].text],["b","wrong"],["c","  next\n"]]);
+    expect(changedParts(parts,drafts,true)).toEqual([{...parts[2],text:"next"}]);
+    expect(changedParts(parts,drafts,false)).toEqual([{...parts[2],text:"  next\n"}]);
+    expect(changedParts(parts,new Map([["a"," "]]),true)[0].text).toBe("");
   });
+  it("renders keyboard-searchable escaped text and labels the read-only section", () => {
+    const out = renderToStaticMarkup(<MemoryReader zh={false} scope="index" title="Index" hint="Scope" parts={[{...parts[1],text:"<em>raw</em>"}]} reload={vi.fn()} onDirty={vi.fn()} onSave={vi.fn()}/>);
+    expect(out).toContain('aria-label="Search text"');
+    expect(out).toContain("&lt;em&gt;raw&lt;/em&gt;");
+    expect(out).toContain("Read only");
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*><svg[^>]*lucide-pencil/);
+  });
+});
+
+it("全局正文空白禁止对比和保存，手写索引允许清空", () => {
+  const snapshot = {zh:true, title:"doc", hint:"", initial:" \n\t", parts:[{id:"a", title:"A", text:"before", editable:true}], onSave:vi.fn(), onDirty:vi.fn(), reload:vi.fn()};
+  const html = (scope:"global"|"index") => renderToStaticMarkup(<Editor snapshot={{...snapshot, scope}} done={vi.fn()}/>);
+  expect(html("global")).toContain("全局正文不能为空");
+  expect(html("global")).toMatch(/<button[^>]*disabled=""[^>]*>对比修改/);
+  expect(html("index")).not.toMatch(/<button[^>]*disabled=""[^>]*>对比修改/);
+});
+
+it("归档全文允许搜索及全屏，禁用编辑", () => {
+  const html = renderToStaticMarkup(<MemoryReader disabled zh scope="entries" title="A" hint="" parts={[{id:"a",title:"A",text:"doc",editable:true}]} reload={vi.fn()} onDirty={vi.fn()} onSave={vi.fn()}/>);
+  expect(html).toContain("全屏");
+  expect(html).not.toMatch(/<input[^>]*disabled=""/);
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>编辑此条/);
+  expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*><svg[^>]*lucide-maximize/);
 });

@@ -66,17 +66,25 @@ describe("开关 = 一次 PUT 两字段", () => {
     expect(isAutoMemoryOn({ ...legacy, capture: "review" })).toBe(false);
     expect(isAutoMemoryOn(null)).toBe(false);
   });
-  it("saveMemoryPolicyFields：PUT /api/agents/{id}，body 只有 memory_policy 的两个字段；ok:false → ApiError(422)", async () => {
+  it("记忆边界沿用读取时的智能体版本，冲突不重试也不改写草稿", async () => {
+    const fields = Object.freeze({read_global:true});
+    fetchMock.mockResolvedValueOnce(fail(409, {code:"AGENT_REVISION_CONFLICT", current_revision:10}));
+    await expect(saveMemoryPolicyFields("dev", fields, 0)).rejects.toMatchObject({status:409, currentRevision:10});
+    expect(bodyOf(lastCall()[1])).toEqual({memory_policy:fields, expected_revision:0});
+    await expect(saveMemoryPolicyFields("dev", fields, NaN)).rejects.toThrow("Missing agent revision");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("saveMemoryPolicyFields：PUT /api/agents/{id}，带智能体版本和两个策略字段；ok:false → ApiError(422)", async () => {
     fetchMock.mockResolvedValueOnce(ok({ ok: true, agent: { id: "dev" } }));
-    expect(await saveMemoryPolicyFields("dev", autoMemoryFields(true))).toEqual({ id: "dev" });
+    expect(await saveMemoryPolicyFields("dev", autoMemoryFields(true), 7)).toEqual({ id: "dev" });
     const [url, init] = lastCall();
     expect([url, init.method]).toEqual(["http://127.0.0.1:8787/api/agents/dev", "PUT"]);
-    expect(bodyOf(init)).toEqual({ memory_policy: { capture: "auto-save", write_target: "agent" } });
+    expect(bodyOf(init)).toEqual({ expected_revision: 7, memory_policy: { capture: "auto-save", write_target: "agent" } });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     fetchMock.mockResolvedValueOnce(fail(422, { ok: false, error: "memory_policy.capture must be one of ..." }));
-    await expect(saveMemoryPolicyFields("dev", autoMemoryFields(false))).rejects.toMatchObject({ status: 422 });
-    expect(bodyOf(lastCall()[1])).toEqual({ memory_policy: { capture: "auto", write_target: "review" } });
+    await expect(saveMemoryPolicyFields("dev", autoMemoryFields(false), 8)).rejects.toMatchObject({ status: 422 });
+    expect(bodyOf(lastCall()[1])).toEqual({ expected_revision: 8, memory_policy: { capture: "auto", write_target: "review" } });
   });
 });
 

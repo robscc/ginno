@@ -23,7 +23,7 @@ from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
 
-from ..agents import registry as agents_reg
+from .agent_memory import _store
 from ..memory.p1_contract import (
     FACT_KINDS,
     INEFFECTIVE_REASONS,
@@ -46,7 +46,7 @@ from ..memory.p1_history import (
     _count_turns,
 )
 from ..memory.pool import read_pool
-from ..memory.store import MemoryStoreError, MemoryStore, agent_store, valid_agent_id
+from ..memory.store import MemoryStoreError, MemoryStore
 
 router = APIRouter()
 
@@ -155,12 +155,6 @@ def _as_dict(value: Any) -> Any:
     return value
 
 
-def _store(agent_id: str) -> MemoryStore:
-    if not valid_agent_id(agent_id) or agents_reg.get_agent(agent_id) is None:
-        raise HTTPException(status_code=404, detail={"code": "agent_not_found", "message": "agent not found"})
-    return agent_store(agent_id)
-
-
 def _if_match(if_match: str | None) -> int | None:
     if not if_match:
         return None
@@ -212,7 +206,7 @@ def _live_entry(store: MemoryStore, entry_id: str) -> Any:
 async def capture_memory(agent_id: str, data: dict | None = None) -> dict:
     """聊天里对某条消息点「记住」。判定顺序逐条照契约 §4.3，不可换。"""
     body = _body(data)
-    store = _store(agent_id)  # 1
+    store = _store(agent_id, write=True)  # 1
     session_id = str(body.get("session_id") or "")
     turn_id = str(body.get("turn_id") or "")
     role = body.get("role") or "user"
@@ -248,6 +242,9 @@ async def capture_memory(agent_id: str, data: dict | None = None) -> dict:
                 "assistant_text": picked if role == "assistant" else ""}
         source = {**source, "excerpt": picked[:280]}
 
+    if scope.direct_save:
+        # propose_facts persists proposals and audit rows before apply_capture.
+        _run(store._validated_index)
     result = _unwrap(await asyncio.to_thread(_core().propose_facts,  # 8
         agent_id, trigger="chat", turns=[turn], idempotency_key=request_id or _new_key(),
         kinds=body.get("kinds"), request_id=request_id))
@@ -339,7 +336,7 @@ def list_proposals(agent_id: str, status: str | None = None) -> dict:
 
 @router.post("/api/agents/{agent_id}/memory/proposals/{proposal_id}/review")
 async def review_proposal(agent_id: str, proposal_id: str, data: dict | None = None) -> dict:
-    _store(agent_id)
+    _store(agent_id, write=True)
     body = _body(data)
     action = str(body.get("action") or "")
     if action not in PROPOSAL_ACTIONS:
@@ -381,7 +378,7 @@ async def undo_change(agent_id: str, change_id: str, data: dict | None = None) -
     请求体 ``{"request_id"}`` 可省略（省略即只按「已撤销过」去重）。
     返回 ``{ok, change_id, undo_of, removed, restored, skipped, reused, action, entry}``；
     成功后推 ``memory.changed(action="undo_auto_saved", undo_of=change_id)``（面板据此刷新）。"""
-    _store(agent_id)
+    _store(agent_id, write=True)
     body = _body(data)
     request_id = (str(body["request_id"]).strip() if body.get("request_id") is not None else "") or None
     result = dict(_unwrap(await asyncio.to_thread(
@@ -441,7 +438,7 @@ async def history_turns(agent_id: str, session_id: str,
 @router.post("/api/agents/{agent_id}/memory/distill")
 async def distill_memory(agent_id: str, data: dict | None = None) -> dict:
     """``trigger="history"``（多选本人历史会话）/ ``"pool"``（私有池）。idle / archive 不开放 HTTP。"""
-    _store(agent_id)
+    _store(agent_id, write=True)
     body = _body(data)
     trigger = str(body.get("trigger") or "")
     if trigger not in (TRIGGER_HISTORY, TRIGGER_POOL):
@@ -556,7 +553,7 @@ def _config_of(result: Any) -> dict:
 
 @router.put("/api/agents/{agent_id}/memory/config")
 async def put_p1_config(agent_id: str, data: dict | None = None, if_match: str | None = Header(default=None)) -> dict:
-    _store(agent_id)
+    _store(agent_id, write=True)
     config = _config_of(_unwrap(_core().set_p1_config(agent_id, _body(data), expected_version=_if_match(if_match))))
     return {"ok": True, "config": config}
 
@@ -566,7 +563,7 @@ async def put_p1_config(agent_id: str, data: dict | None = None, if_match: str |
 @router.post("/api/agents/{agent_id}/memory/hindsight/import")
 async def import_hindsight(agent_id: str, data: dict | None = None) -> dict:
     """明确授权的单次导入：Hindsight 项目库 → 待审提案（永不直接生效）。"""
-    _store(agent_id)
+    _store(agent_id, write=True)
     body = _body(data)
     session_id = str(body.get("session_id") or "")
     if not session_id:
@@ -612,7 +609,7 @@ async def restore_entry(agent_id: str, entry_id: str, if_match: str | None = Hea
 
 
 async def _set_state(agent_id: str, entry_id: str, state: str, if_match: str | None) -> dict:
-    store = _store(agent_id)
+    store = _store(agent_id, write=True)
     _live_entry(store, entry_id)  # 墓碑 / 不存在 → 404 entry_not_found
     result = dict(_unwrap(_core().set_fact_state(
         agent_id, entry_id, state, expected_revision=_if_match(if_match), request_id=None)))

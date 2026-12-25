@@ -203,3 +203,49 @@ describe("团队记忆（api/team_memory.py 客户端）", () => {
     await expect(setMemberPrivateMemory("t 1", "ai_1", ["nope"])).rejects.toMatchObject({ status: 422, code: "unknown_entries" });
   });
 });
+
+import { allAgentMemories, editMemories, previewMemory, readGlobal, readIndex, readVersion, writeGlobal, writeIndex } from "./agentMemory";
+
+describe("V6 versioned documents", () => {
+  function page(revision:number, ids:string[], total = 3, agent_id = "dev") {
+    const data = {ok:true,agent_id,revision,total,entries:ids.map(id => ({id,revision,text:id}))};
+    fetchMock.mockResolvedValueOnce({ok:true,status:200,json:async () => data});
+  }
+  it("restarts changing snapshots and advances by actual page size", async () => {
+    page(1,["old"]); page(2,["b","c"]); page(2,["a","b"]); page(2,["c"]);
+    const all = await allAgentMemories("dev");
+    expect(all.entries.map(e => e.id)).toEqual(["a","b","c"]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([0,1,0,2].map(n => `${AGENT}/memories?limit=200&offset=${n}`));
+  });
+  it("rejects wrong agent, duplicate rows or stalled pagination", async () => {
+    page(1,["x"],1,"other"); page(1,["x","x"],2); page(1,[]);
+    await expect(allAgentMemories("dev")).rejects.toMatchObject({code:"revision_conflict"});
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+  it("sends only changed entry fields with list revision and row revisions",async () => {
+    ok({ok:true});
+    const row = {id:"e1",revision:3,text:"one",pinned:true};
+    await editMemories("a b",12,[row]);
+    const [url,init] = one();
+    expect(url).toBe(`${API}/agents/a%20b/memories`);
+    expect(init).toMatchObject({method:"PATCH",headers:{"If-Match":'"12"'}});
+    expect(JSON.parse(String(init.body))).toEqual({entries:[{id:"e1",revision:3,text:"one"}]});
+  });
+  it("keeps index, current global document and backup requests separate",async () => {
+    ok({ok:true}); await readIndex("dev"); expect(last()[0]).toBe(`${AGENT}/memory/index`);
+    await writeIndex("dev","hash"," \n","tail\n");
+    expect(last()[1]).toMatchObject({method:"PUT",headers:{"If-Match":'"hash"'},body:JSON.stringify({before:" \n",after:"tail\n"})});
+    await readGlobal(); expect(last()[0]).toBe(`${API}/memory/document`);
+    await readVersion("v&1"); expect(last()[0]).toBe(`${API}/memory/document?version_id=v%261`);
+    await writeGlobal("orig","next"); expect(last()[0]).toBe(`${API}/memory/document`);
+    expect(last()[1]).toMatchObject({method:"PUT",headers:{"If-Match":'"orig"'},body:JSON.stringify({content:"next"})});
+    await expect(writeGlobal("", "wrong")).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+  it("does not retry a conflicting write or accept a preview for a different agent",async () => {
+    fail(409,{code:"revision_conflict"}); await expect(writeGlobal("old","draft")).rejects.toMatchObject({code:"revision_conflict"});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    ok({ok:true,agent_id:"other",simulation:true}); await expect(previewMemory("dev")).rejects.toThrow();
+    expect(last()[0]).toBe(`${AGENT}/memory/preview`);
+  });
+});

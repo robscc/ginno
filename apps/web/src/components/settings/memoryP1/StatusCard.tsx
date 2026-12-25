@@ -35,7 +35,7 @@ export function StatusCard({ status, lang, now }: { status: FactStatus; lang: La
       <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-txt">
         <span className={label}>{t.captureMode}</span>
         <span data-testid="mem-capture-mode" data-mode={policy.capture_mode}
-          className={`rounded px-2 py-0.5 text-xs ${policy.capture_mode === "off" ? "text-danger" : policy.capture_mode === "review" ? "bg-card2 text-txt" : "bg-card2 text-txt"}`}>
+          className={`rounded px-2 py-0.5 text-xs ${policy.capture_mode === "off" ? "text-red-600 night:text-red-400" : policy.capture_mode === "review" ? "bg-card2 text-txt" : "bg-card2 text-txt"}`}>
           {modeLabel}
         </span>
       </div>

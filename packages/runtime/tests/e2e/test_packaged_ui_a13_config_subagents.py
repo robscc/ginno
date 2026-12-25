@@ -316,7 +316,7 @@ def test_p14_04_type_table_load_failure_keeps_bindings(a13):
             page.locator("li[data-subagent-type='researcher']").wait_for(timeout=10_000)
         assert page.locator("li[data-subagent-type]").count() == len(env.api("GET", "/api/subagent_types"))
         # 已存绑定事后失效（供应商被禁用）：行内仍展示原绑定；UI 只改名字保存时
-        # 整表原样带回该失效值 → 放行（未改字段不卡死保存），绑定原值不变
+        # 仅浏览类型表后改名，未修改覆盖时不重写绑定，原值必须保留。
         set_provider(env, "beta", enabled=False)
         page.reload(wait_until="load")
         page.wait_for_selector("[data-agent-detail='dev']")
@@ -329,14 +329,17 @@ def test_p14_04_type_table_load_failure_keeps_bindings(a13):
         puts = _save(page, env, "dev")
         assert len(puts) == 1
         body = json.loads(puts[0].post_data)
-        assert body["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}}, body
+        assert "subagent_models" not in body, body
         assert body["name"] == "Dev Kept Invalid"
         kept = env.api("GET", "/api/agents/dev")
         assert kept["name"] == "Dev Kept Invalid"
         assert kept["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}}
-        set_provider(env, "beta", enabled=True)
+        # 也保留旧客户端整表原样回传失效绑定时的兼容性验证。
+        assert env.api("PUT", "/api/agents/dev", {"subagent_models": kept["subagent_models"]})["ok"]
+        assert env.api("GET", "/api/agents/dev")["subagent_models"] == kept["subagent_models"]
     finally:
         ctx.close()
+        set_provider(env, "beta", enabled=True)
 
 
 # ---------------------------------------------------------------------------
@@ -475,6 +478,40 @@ def test_p14_06_global_type_edit_cancel_confirm_and_impact(a13):
             names = {t["function"]["name"] for t in c["body"].get("tools", [])}
             assert "write_file" not in names and "bash" not in names, names
         assert {(c["key"], c["model"]) for c in children} >= {(KEY_A, "M3"), (KEY_B, "M3")}
+    finally:
+        ctx.close()
+
+
+@case("P14-06")
+def test_p14_06_global_type_stale_draft(a13):
+    from playwright.sync_api import expect
+
+    env = a13
+    reset_agents(env)
+    base.set_lang(env, "en")
+    url = "/api/subagent_types/researcher"
+    initial = next(t for t in env.api("GET", "/api/subagent_types") if t["name"] == "researcher")
+    ctx, page = env.new_page()
+    try:
+        open_agents(page, env, agent="dev", tab="tools")
+        page.locator("div.cursor-pointer span.font-mono", has_text=re.compile(r"^researcher$")).first.click()
+        edit = page.locator("button[aria-label*='researcher']").filter(has_text=any_lang("subagents.globalEdit"))
+        card = edit.locator("xpath=ancestor::div[contains(@class,'rounded-lg border')][1]")
+        model = card.locator(f"input[placeholder*='{base.tr('typeModelNote')[0]}']")
+        expect(model).to_have_value("M2")
+        model.fill("M3")
+        edit.click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_contain_text("researcher")
+        winner = env.api("PUT", url, {"expected_revision": initial["revision"], "model": "M1"})["type"]
+        assert winner["model"] == "M1" and winner["revision"] != initial["revision"]
+        with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(url)) as save:
+            dialog.get_by_role("button", name=any_lang("subagents.confirmGlobal")).click()
+        assert save.value.request.post_data_json["expected_revision"] == initial["revision"]
+        assert save.value.status == 409 and save.value.json()["code"] == "SUBAGENT_TYPE_REVISION_CONFLICT"
+        expect(card.get_by_role("status")).to_contain_text("Your draft is still here")
+        expect(model).to_have_value("M3")
+        assert next(t for t in env.api("GET", "/api/subagent_types") if t["name"] == "researcher") == winner
     finally:
         ctx.close()
 
@@ -665,7 +702,7 @@ def test_p14_08_clone_with_and_without_subagent_bindings(a13):
         types0 = env.api("GET", "/api/subagent_types")
         for i, checked in enumerate((False, True)):
             open_agents(page, env, agent="dev")
-            page.get_by_role("button", name=any_lang("clone"), exact=True).click()
+            base.more_action(page, "clone")
             page.wait_for_selector("[data-clone-opt='subagentModels']")
             box = page.locator("[data-clone-opt='subagentModels']")
             assert not box.is_checked()  # 初始未选（独立勾选框）
@@ -685,7 +722,7 @@ def test_p14_08_clone_with_and_without_subagent_bindings(a13):
                 assert env.api("GET", "/api/agents/dev")["subagent_models"] == {"researcher": {"provider": "beta", "model": "M3"}, "reviewer": {"provider": "custom", "model": "M2"}}
                 assert env.api("GET", "/api/subagent_types") == types0
                 # 副本概览：覆盖项数量与明细相符（概览 1 → 子智能体页签 1 行为本人覆盖）
-                open_agents(page, env, agent=copy["id"])
+                open_agents(page, env, agent=copy["id"], tab="overview")
                 page.wait_for_selector(f"[data-agent-overview='{copy['id']}']")
                 overview = page.locator(f"[data-agent-overview='{copy['id']}']").inner_text()
                 _open_subagents_tab(env, page, copy["id"])

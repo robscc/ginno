@@ -12,6 +12,7 @@ import { p1t } from "./strings";
 export interface EntryP1MetaProps {
   agentId: string;
   entry: MemoryEntryP1;
+  listRevision?: number;
   lang: Lang;
   busy: boolean;
   /** 归档 / 恢复成功后回调（父组件刷新条目与状态） */
@@ -19,7 +20,7 @@ export interface EntryP1MetaProps {
   onError: (err: unknown) => void;
 }
 
-export function EntryP1Meta({ agentId, entry, lang, busy, onChanged, onError }: EntryP1MetaProps) {
+export function EntryP1Meta({ agentId, entry, listRevision, lang, busy, onChanged, onError }: EntryP1MetaProps) {
   const t = p1t(lang);
   const fact = factOfEntry(entry);
   const [open, setOpen] = useState(false);
@@ -28,8 +29,7 @@ export function EntryP1Meta({ agentId, entry, lang, busy, onChanged, onError }: 
   const seq = useRef(0);
   const label = "text-xs text-muted";
 
-  const toggle = async () => {
-    const next = !open;
+  const toggle = async (next = !open) => {
     setOpen(next);
     if (!next || sources) return;
     const token = ++seq.current;
@@ -43,8 +43,9 @@ export function EntryP1Meta({ agentId, entry, lang, busy, onChanged, onError }: 
   };
 
   const flip = async () => {
+    if (listRevision === undefined) return;
     try {
-      await setFactState(agentId, entry.id, fact.state === "archived" ? "effective" : "archived", entry.revision);
+      await setFactState(agentId, entry.id, fact.state === "archived" ? "effective" : "archived", listRevision);
       onChanged();
     } catch (err) { onError(err); }
   };
@@ -62,7 +63,7 @@ export function EntryP1Meta({ agentId, entry, lang, busy, onChanged, onError }: 
       )}
       {!entry.legacy && (
         <button type="button" data-testid={fact.state === "archived" ? "mem-entry-restore" : "mem-entry-archive"} className="underline text-txt disabled:opacity-50"
-          disabled={busy || fact.state === "superseded" || fact.state === "conflict"} onClick={() => void flip()}>
+          disabled={busy || fact.state === "superseded" || fact.state === "conflict" || listRevision === undefined} onClick={() => void flip()}>
           {fact.state === "archived" ? t.entryRestore : t.entryArchive}
         </button>
       )}
@@ -70,8 +71,8 @@ export function EntryP1Meta({ agentId, entry, lang, busy, onChanged, onError }: 
       {open && (
         <div className="w-full">
           {failed ? (
-            <p role="alert" className="text-xs text-danger" data-testid="mem-sources-failed">
-              {t.sourcesFailed} <button type="button" className="underline" onClick={() => { setOpen(false); setFailed(false); void toggle(); }}>{t.retry}</button></p>
+            <p role="alert" className="text-xs text-red-600 night:text-red-400" data-testid="mem-sources-failed">
+              {t.sourcesFailed} <button type="button" className="underline" onClick={() => { void toggle(true); }}>{t.retry}</button></p>
           ) : sources === null ? (
             <p role="status" className={label}>{t.loadingSources}</p>
           ) : <SourceButtons sources={sources} lang={lang} />}

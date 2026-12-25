@@ -25,11 +25,9 @@ const GLOBALS = new Set(["window", "globalThis", "global"]);
 /** 存量（相对 apps/web/src）。迁移到 ConfirmModal 后把对应行删掉。 */
 const BASELINE: Record<string, number> = {
   "components/right/code/panel/useCodeEditing.ts": 1,
-  "components/settings/AgentMemoryPanel.tsx": 2,
   "components/settings/ContextFoldersSettings.tsx": 1,
   "components/settings/DeviceSyncSettings.tsx": 1,
   "components/settings/DiagnosticsSettings.tsx": 2,
-  "components/settings/memoryP1/ChangesCard.tsx": 1,
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {

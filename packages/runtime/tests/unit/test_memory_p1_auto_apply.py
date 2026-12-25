@@ -606,3 +606,12 @@ def test_automatic_rejects_unrelated_fact_and_contradictory_correction(env, monk
     ], turns=turns)
     assert not result['saved_ids'] and not result['corrected_ids']
     assert [e.text for e in agent_store(A).entries()] == ['项目部署在北京']
+
+
+def test_invalid_index_does_not_convert_auto_save_to_pending(env, monkeypatch) -> None:
+    db = agent_store(A)
+    db.index_path.write_text('<!-- ginno:entries:end -->\nkeep')
+    before = {p: p.read_bytes() for p in db.base.rglob('*') if p.is_file()}
+    result = _auto(monkeypatch, [_cand('用户要求回答一律使用简体中文')])
+    assert not result['ok'] and result['code'] == 'invalid_index'
+    assert {p: p.read_bytes() for p in db.base.rglob('*') if p.is_file()} == before

@@ -417,3 +417,167 @@ def test_no_session_keeps_explicit_draft_target_and_public_management(client, sk
     view = client.get("/api/skills/session_view?session_id=&agent_id=research").json()
     assert view["scope"]["agent_id"] == "research" and "mine" in _names(view["skills"])
     assert view.get("ignored_params", []) == [] and view["session_unresolved"] == ""
+
+
+_SKILLS = "/api/agents/research/skills"
+_EXCLUSIVE = _SKILLS + "/exclusive"
+
+
+def test_policy_revision_matches_snapshot_and_blocks_stale_window(client, skills):
+    first = client.get(_SKILLS).json()
+    revision = first["agent"]["revision"]
+    assert revision == agents_reg.get_agent("research").revision
+    saved = client.put(
+        _SKILLS, json={"policy": {"mode": "none"}, "expected_revision": revision}
+    ).json()["view"]
+    assert saved["agent"]["revision"] == revision + 1
+    stale = client.put(_SKILLS, json={"policy": first["policy"], "expected_revision": revision})
+    assert stale.status_code == 409 and stale.json()["current_revision"] == revision + 1
+    assert client.get(_SKILLS).json()["policy"]["mode"] == "none"
+
+
+def test_exclusive_raw_roundtrip_and_external_change(client, skills):
+    path = skills["own"] / "mine" / "SKILL.md"
+    raw = "---\r\nname: mine\r\n# keep\r\nmetadata: {foo: bar}\r\ntools: [read_file]\r\n---\r\n\r\nhello  "
+    path.write_bytes(raw.encode())
+    row = client.get(_SKILLS).json()["exclusive"][0]
+    assert row["raw"] == raw and row["body"] == "hello"
+    data = {"name": "mine", "body": raw, "expected_revision": row["file_revision"]}
+    assert client.post(_EXCLUSIVE, json=data).json()["skill"] == row
+    assert path.read_bytes() == raw.encode()
+    path.write_bytes(raw.replace("bar", "changed").encode())
+    assert client.post(_EXCLUSIVE, json=data).status_code == 409
+    assert (
+        client.delete(
+            _EXCLUSIVE + "/mine", params={"expected_revision": row["file_revision"]}
+        ).status_code
+        == 409
+    )
+    assert path.read_bytes() == raw.replace("bar", "changed").encode()
+
+
+@pytest.mark.parametrize("create", [True, False])
+def test_exclusive_two_windows(client, skills, create):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi.testclient import TestClient
+
+    name = "fresh" if create else "mine"
+    revision = client.get(_SKILLS).json()["exclusive"][0]["file_revision"]
+    ready = Barrier(2, timeout=10)
+
+    def save(text):
+        peer = TestClient(client.app)
+        try:
+            data = {"name": name, "body": f"---\nname: {name}\n---\n{text}"}
+            if not create:
+                data["expected_revision"] = revision
+            ready.wait()
+            return peer.post(_EXCLUSIVE, json=data)
+        finally:
+            peer.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(save, ["first", "second"]))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    winner = next(r.json()["skill"] for r in results if r.status_code == 200)
+    assert (skills["own"] / name / "SKILL.md").read_bytes() == winner["raw"].encode()
+
+
+def test_archived_skills_read_only(client, skills):
+    row = client.get(_SKILLS).json()["exclusive"][0]
+    agents_reg.archive_agent("research")
+    assert client.get(_SKILLS).json()["exclusive"] == [row]
+    for response in [
+        client.put(_SKILLS, json={"policy": {"mode": "none"}}),
+        client.post(_EXCLUSIVE, json={"name": "new", "body": "---\nname: new\n---\nnew"}),
+        client.post(
+            _EXCLUSIVE,
+            json={
+                "name": "mine",
+                "body": row["raw"] + "edit",
+                "expected_revision": row["file_revision"],
+            },
+        ),
+        client.post(_EXCLUSIVE + "/mine/publish/preview"),
+        client.post(_EXCLUSIVE + "/mine/publish", json={"confirm": True}),
+        client.delete(_EXCLUSIVE + "/mine"),
+    ]:
+        assert response.status_code == 409 and response.json()["code"] == "AGENT_ARCHIVED"
+    assert client.get(_SKILLS).json()["exclusive"] == [row]
+    assert not (paths.global_skills_dir() / "mine").exists()
+
+
+def test_publish_rechecks_preview(client, skills):
+    url = _EXCLUSIVE + "/mine/publish"
+    preview = client.post(url + "/preview").json()["preview"]
+    (skills["own"] / "mine" / "extra.txt").write_text("added")
+    response = client.post(url, json={"confirm": True, "expected_tree": preview["tree"]["digest"]})
+    assert response.status_code == 409 and response.json()["code"] == "PUBLISH_CHANGED"
+    assert not (paths.global_skills_dir() / "mine").exists()
+
+
+def test_policy_response_revision_survives_concurrent_update(client, skills, monkeypatch):
+    from ginno_runtime.api import agent_skills
+
+    async def concurrent_save(event, payload):
+        if event == "agents.changed":
+            agents_reg.update_agent("research", {"skill_policy": {"mode": "inherit"}})
+
+    monkeypatch.setattr(agent_skills, "_push_global_event", concurrent_save)
+    revision = client.get(_SKILLS).json()["agent"]["revision"]
+    saved = client.put(
+        _SKILLS, json={"policy": {"mode": "none"}, "expected_revision": revision}
+    ).json()
+    assert saved["policy"] == saved["view"]["policy"] and saved["policy"]["mode"] == "none"
+    assert saved["view"]["agent"]["revision"] == revision + 1
+    current = client.get(_SKILLS).json()
+    assert current["agent"]["revision"] == revision + 2 and current["policy"]["mode"] == "inherit"
+
+
+def test_publish_rechecks_public_copy(client, skills):
+    url = _EXCLUSIVE + "/mine/publish"
+    assert client.post(url, json={"confirm": True}).json()["ok"]
+    preview = client.post(url + "/preview").json()["preview"]
+    public = paths.global_skills_dir() / "mine" / "SKILL.md"
+    public.write_bytes(b"changed")
+    response = client.post(
+        url,
+        json={
+            "confirm": True,
+            "overwrite": True,
+            "expected_target": preview["conflict"]["tree_digest"],
+        },
+    )
+    assert response.status_code == 409 and public.read_bytes() == b"changed"
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_archive_state_serializes_with_exclusive_write(client, skills, monkeypatch, restore):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from ginno_runtime.agents import registry
+
+    if restore:
+        agents_reg.archive_agent("research")
+    change = registry.restore_agent if restore else registry.archive_agent
+    entered = Event()
+    lock = registry._UPDATE_LOCK
+
+    class ObservedLock:
+        def __enter__(self):
+            entered.set()
+            lock.acquire()
+
+        def __exit__(self, *args):
+            lock.release()
+
+    monkeypatch.setattr(registry, "_UPDATE_LOCK", ObservedLock())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with lock:
+            pending = pool.submit(change, "research")
+            assert entered.wait(3)
+            assert not pending.done()
+        assert bool(pending.result(timeout=5).archived_at) is not restore

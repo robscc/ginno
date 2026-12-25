@@ -6,9 +6,10 @@
  * - 409 memory_changed：提示版本差异，出现「强制」勾选；勾选后同一动作以 force:true 重发。
  * 纯展示 + 回调：请求由 MemoryP1Panel 发。
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Proposal, ProposalAction } from "@/lib/api/memoryP1";
 import { factKindLabel, proposalButtons, proposalKindLabel, type Lang } from "@/lib/memoryP1Panel";
+import { useMemoryConfirm } from "./useMemoryConfirm";
 import { SourceButtons } from "./SourceButtons";
 import { fmt, p1t } from "./strings";
 import { btn, card, label } from "./StatusCard";
@@ -16,6 +17,8 @@ import { btn, card, label } from "./StatusCard";
 export interface ReviewCall { proposal: Proposal; action: ProposalAction; body: { text?: string; merge_into?: string; force?: boolean } }
 export interface ProposalCardProps {
   proposals: Proposal[];
+  completed?: string;
+  onDirty?: (dirty:boolean) => void;
   lang: Lang;
   busy: boolean;
   /** 该提案上次 review 撞到 409 memory_changed：显示强制勾选 */
@@ -23,34 +26,65 @@ export interface ProposalCardProps {
   onReview: (call: ReviewCall) => void;
 }
 
-export function ProposalsCard({ proposals, lang, busy, stale, onReview }: ProposalCardProps) {
+export function ProposalsCard({ proposals, lang, busy, stale, onReview, completed, onDirty }: ProposalCardProps) {
   const t = p1t(lang);
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [targets, setTargets] = useState<Record<string, string>>({});
+  const {ask,modal} = useMemoryConfirm();
   const [force, setForce] = useState(false);
   const input = "w-full rounded border border-line2 bg-card2 px-2 py-1 text-sm text-txt disabled:opacity-50";
 
-  if (proposals.length === 0) return (
+  useEffect(() => {
+    if (completed) {
+      setTexts(prev => {const values = {...prev}; delete values[completed]; return values;});
+      setTargets(prev => {const values = {...prev}; delete values[completed]; return values;});
+    }
+  }, [completed]);
+  useEffect(() => {setForce(false);}, [stale]);
+  const modified = Array.from(new Set([...Object.keys(texts), ...Object.keys(targets)])).filter(id => {
+    const p = proposals.find(row => row.id === id);
+    return !p || (texts[id] !== undefined && texts[id] !== p.text) || (targets[id] !== undefined && targets[id] !== (p.related_entry_ids[0] ?? ""));
+  });
+  const dirty = modified.length > 0;
+  useEffect(() => {onDirty?.(dirty);}, [dirty,onDirty]);
+  const missing = modified.filter(id => !proposals.some(p => p.id === id));
+  if (!dirty && proposals.length === 0) return (
     <div className={card} data-testid="mem-p1-proposals"><h3 className="font-semibold text-txt">{t.proposalsTitle}</h3><p className={`${label} mt-2`}>{t.proposalsEmpty}</p></div>
   );
 
   const act = (p: Proposal, action: ProposalAction) => {
     const text = (texts[p.id] ?? p.text).trim();
     const needsTarget = action === "merge" || action === "supersede";
-    const merge_into = targets[p.id] || p.related_entry_ids[0] || "";
-    if (!text || (needsTarget && !merge_into)) return;
-    onReview({ proposal: p, action, body: { text, merge_into: needsTarget ? merge_into : undefined, force: stale?.proposalId === p.id && force } });
+    const merge_into = targets[p.id] ?? p.related_entry_ids[0] ?? "";
+    if ((action !== "reject" && !text) || (needsTarget && !merge_into)) return;
+    const override = stale?.proposalId === p.id && force;
+    const proceed = () => {
+      setForce(false);
+      onReview({proposal:p, action, body:{text:action === "reject" ? undefined : text, merge_into:needsTarget ? merge_into : undefined, force:override}});
+    };
+    if (override || action === "reject") {
+      const message = override ? (lang === "zh" ? "已重新核对当前记忆？继续操作会跳过版本检查。" : "Reviewed current memory? Continuing skips the revision check.")
+        : (lang === "zh" ? "拒绝提案并放弃对它的修改？" : "Reject proposal and discard its edits?");
+      ask({label:t[action],message,proceed});
+    } else proceed();
   };
 
   return (
     <div className={card} data-testid="mem-p1-proposals">
       <h3 className="font-semibold text-txt">{t.proposalsTitle} <span className={label}>({proposals.length})</span></h3>
+      {modal}
+      {missing.map(id => <div role="alert" key={id}>
+        {lang === "zh" ? "提案已不在待审列表，请保留所需修改" : "Proposal no longer pending. Copy any edits you need."}
+        <pre className="whitespace-pre-wrap">{texts[id]} {targets[id]}</pre>
+        <button type="button" className={btn} onClick={() => {
+          const a = {...texts}, b = {...targets}; delete a[id]; delete b[id]; setTexts(a); setTargets(b);
+        }}>{lang === "zh" ? "放弃修改" : "Discard edits"}</button></div>)}
       <ul className="mt-2 flex flex-col gap-3">
         {proposals.map((p) => {
           const actions = proposalButtons(p.kind);
           const isStale = stale?.proposalId === p.id;
           const needsTarget = actions.includes("merge") || actions.includes("supersede");
-          const chosen = targets[p.id] || p.related_entry_ids[0] || "";
+          const chosen = targets[p.id] ?? p.related_entry_ids[0] ?? "";
           const text = texts[p.id] ?? p.text;
           return (
             <li key={p.id} data-testid="mem-proposal" data-kind={p.kind} data-proposal-id={p.id} data-fact-kind={p.fact_kind} data-trigger={p.trigger}
@@ -85,12 +119,12 @@ export function ProposalsCard({ proposals, lang, busy, stale, onReview }: Propos
               )}
               {isStale && (
                 <label className="mt-2 flex items-center gap-2 text-xs text-txt">
-                  <input type="checkbox" data-testid="mem-proposal-force" className="h-4 w-4 accent-primary" checked={force} onChange={(e) => setForce(e.target.checked)} />{t.force}
+                  <input type="checkbox" data-testid="mem-proposal-force" className="h-4 w-4 accent-violet-600" disabled={busy} checked={force} onChange={(e) => setForce(e.target.checked)} />{t.force}
                 </label>
               )}
               <div className="mt-2 flex flex-wrap gap-2">
                 {actions.map((a) => {
-                  const disabled = busy || !text.trim() || ((a === "merge" || a === "supersede") && !chosen);
+                  const disabled = busy || (a !== "reject" && !text.trim()) || ((a === "merge" || a === "supersede") && !chosen);
                   return (
                     <button key={a} type="button" data-testid={`mem-proposal-${a}`} data-proposal-id={p.id} className={btn} disabled={disabled}
                       onClick={() => act(p, a)}>{t[a]}</button>

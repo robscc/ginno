@@ -61,7 +61,7 @@ describe("AgentDetail 紧凑尺寸与保存反馈", () => {
     expect(memoryPanel).toHaveBeenCalledWith({ agentId: "dev", onDirtyChange: onPanelDirtyChange, readOnly: true, onLeave, onAgentSaved }, expect.anything());
     expect(html).toContain("restore");
     expect(html).not.toContain("data-agent-save-bar");
-    expect(html).toMatch(/<fieldset[^>]*disabled=""/);
+    expect(html).not.toMatch(/<fieldset[^>]*disabled=""/);
   });
 
   it("技能保存回调透传，独立面板仅在主字段未变时推进版本", () => {
