@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { processGroups, processStatus, showsRunningCommand, toolFailed } from "./processGroups";
+import { PREVIEW_ROWS, processGroups, processPreview, processStatus, showsRunningCommand, toolFailed } from "./processGroups";
 import { reportAttention, type ReportBlock } from "./reportFold";
 import type { Block } from "./types";
 
@@ -104,5 +104,44 @@ describe("process groups", () => {
     child.kid = "done";
     expect(processGroups(blocks, new Set(), attention)).toEqual([[0, 1], [3], [5, 6]]);
     expect(processGroups(blocks, new Set())).toEqual([[0, 1], [3], [5, 6]]);
+  });
+});
+
+describe("processPreview（直播过程卡的最后几条）", () => {
+  it("只取最后 3 条、按时间顺序，盒子高度不随条数变化", () => {
+    const blocks: Block[] = [
+      tool("read_file", { id: "t1", argsPreview: "/repo/src/app.ts" }),
+      tool("edit_file", { id: "t2", argsPreview: "/repo/src/app.ts" }),
+      tool("bash", { id: "t3", argsPreview: "npm test" }),
+      tool("bash", { id: "t4", pending: true, argsStream: "pytest -q" }),
+    ];
+    const rows = processPreview(blocks);
+    expect(rows).toHaveLength(PREVIEW_ROWS);
+    expect(rows.map((r) => r.key)).toEqual(["t2", "t3", "t4"]);
+    expect(rows[0]).toMatchObject({ kind: "tool", state: "success", name: "edit_file", preview: "app.ts" });
+    expect(rows[1]).toMatchObject({ kind: "tool", state: "success", name: "bash", preview: "npm test" });
+    expect(rows[2]).toMatchObject({ kind: "tool", state: "running", name: "bash", preview: "pytest -q", pending: true });
+    expect(processPreview(blocks, 2).map((r) => r.key)).toEqual(["t3", "t4"]);
+    expect(processPreview(blocks, 0)).toEqual([]);
+  });
+
+  it("失败工具标 failed；思考/摘要/回报/清单各有一行，live 尾块标 running", () => {
+    const blocks: Block[] = [
+      { kind: "reasoning_summary", requestId: "r1", parts: [], receiving: true },
+      tool("bash", { id: "bad", content: "[exit 7]\nboom" }),
+      { kind: "subagent_result", sessionId: "child", summary: "ok" },
+      { kind: "plan_update", planId: "pl_1", text: "- [done] it_1 ok" },
+      { kind: "thinking", text: "still thinking" },
+    ];
+    const rows = processPreview(blocks, 5, true);
+    expect(rows.map((r) => [r.kind, r.state])).toEqual([
+      ["reasoning_summary", "running"],
+      ["tool", "failed"],
+      ["subagent_result", "success"],
+      ["plan_update", "success"],
+      ["thinking", "running"],
+    ]);
+    // 非 live 时 thinking 不再是 running
+    expect(processPreview(blocks, 5, false).at(-1)).toMatchObject({ kind: "thinking", state: "success" });
   });
 });

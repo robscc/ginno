@@ -615,7 +615,8 @@
       "failedCount": "{count} failed",
       "failedTitle": "Failed or stopped reports stay visible below this group — the fold never hides them",
       "waitingCount": "{count} waiting for you",
-      "waitingTitle": "A subagent is waiting for your answer; its card stays visible below this group"
+      "waitingTitle": "A subagent is waiting for your answer; its card stays visible below this group",
+      "closeDetail": "Close details"
     },
     "reasoningSummary": {
       "title": "Reasoning summary",

@@ -467,6 +467,29 @@ useEffect(() => {
 // 会把「正在连接模型……」冻在整个流式期；活性信号改由尾部等待行承担。
 const timeLabel = streaming ? (hasInner || compacting ? "" : statusText) : ts ? relTime(ts) : "";
 if (compacting && streaming && !hasInner) return null;
+// 尾部等待行（右下角小字+wave dots，2026-11-04 二次反馈：去掉外框胶囊）。
+// 直播期间它占固定高度（h-6），出现/消失不改气泡高度——之前它在
+// 「运行中工具」与「等待下一轮」之间来回切换，是气泡上下晃动的一大来源。
+const tailRow = (
+  <div className="flex items-center gap-2 px-1 py-0.5">
+    <div className="flex items-center gap-0.5">
+      <SonarDot color={connLost && !dsTail ? "#eab308" : hex} />
+    </div>
+    <span
+      key={tailLabel}
+      className={`text-xs motion-safe:animate-fade-in ${
+        tailAmber ? "text-amber-600 dark:text-amber-400" : "text-muted"
+      }`}
+    >
+      {tailLabel}
+    </span>
+    {waitingNextRound && !connLost && !dsLabelOn && (
+      <span className="text-xs tabular-nums text-faint">
+        {tc("stream.waitNextRoundTime", { seconds: waitElapsed })}
+      </span>
+    )}
+  </div>
+);
 return (
   <div className="min-w-0">
     {/* C+ 方案②归属徽标：agent 色 dot + 名字 pill（原型风格），替代原先的
@@ -517,34 +540,16 @@ return (
           />
         )}
         {hasInner ? (
-          <>
-            {/* 尾部等待行：右下角小字+wave dots（2026-11-04 二次反馈：去掉
-                外框胶囊，只留与 turn_meta 同语言的轻量文字）。dev-swap 运行
-                期间升级为进度态（§4），超 P90 琥珀；发起 turn 已结束也由
-                dsTail 持续挂着，直到 run 终态。 */}
-            {lineVisible && (
-              <div className="mt-1.5 flex justify-end">
-                <div className="flex items-center gap-2 px-1 py-0.5">
-                <div className="flex items-center gap-0.5">
-                  <SonarDot color={connLost && !dsTail ? "#eab308" : hex} />
-                </div>
-                <span
-                  key={tailLabel}
-                  className={`text-xs motion-safe:animate-fade-in ${
-                    tailAmber ? "text-amber-600 dark:text-amber-400" : "text-muted"
-                  }`}
-                >
-                  {tailLabel}
-                </span>
-                {waitingNextRound && !connLost && !dsLabelOn && (
-                  <span className="text-xs tabular-nums text-faint">
-                    {tc("stream.waitNextRoundTime", { seconds: waitElapsed })}
-                  </span>
-                )}
-                </div>
-              </div>
-            )}
-          </>
+          streaming ? (
+            /* 直播气泡：尾部等待行槽位固定高度（h-6），槽内有无内容都不改气泡高度。
+               dev-swap 进度态（§4）同样走这里，超 P90 琥珀。 */
+            <div data-tail-slot="" className="mt-1.5 flex h-6 items-center justify-end">
+              {lineVisible && tailRow}
+            </div>
+          ) : lineVisible ? (
+            /* 已结束 turn（例如发起 dev-swap 的 turn 结束后进度行仍挂着）：按内容增高。 */
+            <div className="mt-1.5 flex justify-end">{tailRow}</div>
+          ) : null
         ) : streaming ? (
           <div className="my-1.5 rounded-md border border-line bg-base/40 px-2.5 py-1.5">
             <div className="flex items-center gap-2">

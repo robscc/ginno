@@ -1,13 +1,37 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, ChevronRight, HelpCircle, Loader2, Sparkles } from "lucide-react";
+import { AlertCircle, ChevronRight, HelpCircle, Loader2, Sparkles, X } from "lucide-react";
 import { toolLabel } from "@/lib/toolLabels";
 import { useChatT } from "./i18n";
 import type { Block } from "./types";
-import { processFileName, processStatus, showsRunningCommand } from "./processGroups";
+import { PREVIEW_ROWS, processFileName, processPreview, processStatus, showsRunningCommand, type ProcessPreviewRow } from "./processGroups";
+import { ToolRowStatus } from "./ToolRow";
 
 export const REVEAL_PROCESS_BLOCK = "ginno:reveal-process-block";
+
+/** 直播过程卡的一条尾行：与工具行同一套图标/字号/前缀样式，固定单行高度
+ *  （h-6 = 1.5rem）。只做预览，点击整张卡打开明细弹窗。 */
+function PreviewRow({ row }: { row: ProcessPreviewRow }) {
+  const { tc } = useChatT();
+  const label = row.kind === "tool"
+    ? `${toolLabel(row.name ?? "")}${row.pending ? "…" : ""}`
+    : row.kind === "thinking" || row.kind === "reasoning_summary"
+      ? tc("process.reviewed")
+      : row.kind === "subagent_result"
+        ? tc("process.reports", { count: 1 })
+        : tc("process.planUpdates", { count: 1 });
+  return (
+    <div data-process-preview-row=""
+      className="flex h-6 min-w-0 items-center gap-1.5 px-2 font-mono text-meta text-faint">
+      <ToolRowStatus state={row.state === "running" ? "running" : row.state === "failed" ? "failed" : "success"} decorative />
+      <span className="min-w-0 flex-1 truncate" title={row.preview ? `${label} · ${row.preview}` : label}>
+        {tc("tools.prefix")}<span className="font-medium text-txt/80">{label}</span>
+        {row.preview && <span> · {row.preview}</span>}
+      </span>
+    </div>
+  );
+}
 
 export function ProcessFold({
   blocks, indexes, streaming, tail, offline, parked, onInspect, attention, children,
@@ -27,10 +51,16 @@ export function ProcessFold({
 }) {
   const { tc } = useChatT();
   const id = useId();
+  const dialogId = `${id}-dialog`;
+  const dialogTitleId = `${id}-dialog-title`;
   const root = useRef<HTMLElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const anchor = useRef<number | null>(null);
   const [choice, setChoice] = useState<boolean | null>(null);
+  // Live groups keep a fixed-height card with the last few rows; the details
+  // open in a modal (not inline) so streaming never changes the bubble height.
+  const [detailOpen, setDetailOpen] = useState(false);
   const list = useRef<HTMLDivElement | null>(null);
   const { categoryCounts, pending, succeeded, failed, thinking, compact, reports, planUpdates, plan,
     codeModeRuns } = processStatus(blocks, streaming, tail);
@@ -38,21 +68,24 @@ export function ProcessFold({
   const active = running || thinking;
   const state = active ? (offline ? "interrupted" : parked ? "waiting" : "running")
     : failed ? "failed" : "completed";
+  const live = streaming;
   // null = follow the default: open while a command runs, closed otherwise.
-  const open = choice ?? showsRunningCommand(blocks);
+  const open = live ? false : (choice ?? showsRunningCommand(blocks));
   // Keep the container and its key stable across deltas and short-group transitions.
-  const folded = compact || active || choice !== null;
+  // While live the group always renders as the folded card (no inline <-> fold flip).
+  const folded = live || compact || active || choice !== null;
 
   useEffect(() => {
     const element = root.current;
     if (!element) return;
     const reveal = () => {
       onInspect?.();
-      setChoice(true);
+      if (live) setDetailOpen(true);
+      else setChoice(true);
     };
     element.addEventListener(REVEAL_PROCESS_BLOCK, reveal);
     return () => element.removeEventListener(REVEAL_PROCESS_BLOCK, reveal);
-  }, [onInspect]);
+  }, [onInspect, live]);
 
   useLayoutEffect(() => {
     if (anchor.current == null || !button.current) return;
@@ -65,6 +98,24 @@ export function ProcessFold({
   useLayoutEffect(() => {
     if (open && choice === null && list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [open, choice, blocks.length]);
+
+  // 明细弹窗：打开时把焦点放到关闭按钮，Esc 关闭并把焦点还给过程卡头。
+  useEffect(() => {
+    if (!live || !detailOpen) return;
+    closeButton.current?.focus();
+    const trigger = button.current;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setDetailOpen(false);
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      trigger?.focus();
+    };
+  }, [live, detailOpen]);
 
   const latest = pending.at(-1);
   const action = latest ? [toolLabel(latest.name), processFileName(latest)].filter(Boolean).join(" ") : "";
@@ -94,52 +145,58 @@ export function ProcessFold({
     : toolStats;
   if (codeModeTitle) stats.push(codeModeTitle);
   const statsTitle = stats.join(" · ");
+  const previewRows = live ? processPreview(blocks, PREVIEW_ROWS, streaming) : [];
+  const detailTitle = [title, successTitle, failureTitle, statsTitle].filter(Boolean).join(" · ");
+  const expanded = live ? detailOpen : open;
 
   return (
     <section ref={root} data-process-blocks={indexes.join(" ")}
       data-process-fold={folded ? "" : undefined}
       data-process-active={active ? "" : undefined}
+      data-process-live={live ? "" : undefined}
       data-operation-state={folded ? state : undefined}
       className={folded ? "my-2 min-w-0 rounded-lg bg-card2/50" : "min-w-0"}>
       {folded && (
-        <button ref={button} type="button" aria-expanded={open} aria-controls={id}
-          title={[title, successTitle, failureTitle, statsTitle].filter(Boolean).join(" · ")}
+        <button ref={button} type="button" aria-expanded={expanded} aria-controls={live ? (detailOpen ? dialogId : undefined) : id}
+          aria-haspopup={live ? "dialog" : undefined}
+          title={detailTitle}
           onClick={() => {
             onInspect?.();
+            if (live) { setDetailOpen(true); return; }
             anchor.current = button.current?.getBoundingClientRect().top ?? null;
             setChoice(!open);
           }}
-          className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-muted hover:bg-card2/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
-          <ChevronRight aria-hidden className={`h-3 w-3 shrink-0 motion-safe:transition-transform ${open ? "rotate-90" : ""}`} />
+          className="flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-meta text-muted hover:bg-card2/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
+          <ChevronRight aria-hidden className={`h-3 w-3 shrink-0 motion-safe:transition-transform ${expanded ? "rotate-90" : ""}`} />
           {state === "running" && (running
             ? <Loader2 aria-hidden className="h-3 w-3 shrink-0 animate-spin text-amber-500" />
             : <Sparkles aria-hidden className="h-3 w-3 shrink-0 text-violet" />)}
-          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="min-w-0 max-w-full flex-auto truncate font-medium text-txt/80">{title}</span>
-            {successTitle && <span className="whitespace-nowrap text-txt">{successTitle}</span>}
+          <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden whitespace-nowrap">
+            <span className="min-w-0 truncate font-medium text-txt/80">{title}</span>
+            {successTitle && <span className="shrink-0 text-txt">{successTitle}</span>}
             {failureTitle && (
-              <span className="flex items-center gap-1 whitespace-nowrap text-txt">
+              <span className="flex shrink-0 items-center gap-1 text-txt">
                 <AlertCircle aria-hidden className="h-3 w-3 text-red" />
                 {failureTitle}
               </span>
             )}
             {attention && attention.failed > 0 && (
-              <span className="flex items-center gap-1 whitespace-nowrap text-txt" title={tc("process.failedTitle")}>
+              <span className="flex shrink-0 items-center gap-1 text-txt" title={tc("process.failedTitle")}>
                 <AlertCircle aria-hidden className="h-3 w-3 text-red" />
                 {tc("process.failedCount", { count: attention.failed })}
               </span>
             )}
             {attention && attention.waiting > 0 && (
-              <span className="flex items-center gap-1 whitespace-nowrap text-txt" title={tc("process.waitingTitle")}>
+              <span className="flex shrink-0 items-center gap-1 text-txt" title={tc("process.waitingTitle")}>
                 <HelpCircle aria-hidden className="h-3 w-3 text-amber" />
                 {tc("process.waitingCount", { count: attention.waiting })}
               </span>
             )}
           </span>
           {stats.length > 0 && (
-            <span data-process-stats className="ml-auto flex max-w-[65%] shrink-0 flex-wrap justify-end gap-x-1 text-right text-[10px] text-faint">
+            <span data-process-stats className="ml-auto hidden max-w-[45%] shrink-0 truncate whitespace-nowrap text-right text-label text-faint sm:block">
               {stats.map((stat, index) => (
-                <span key={stat} className="whitespace-nowrap">
+                <span key={stat}>
                   {index > 0 && <span aria-hidden>{" · "}</span>}{stat}
                 </span>
               ))}
@@ -147,10 +204,40 @@ export function ProcessFold({
           )}
         </button>
       )}
-      <div ref={list} id={id} hidden={folded && !open}
-        className={folded ? "max-h-72 min-w-0 overflow-y-auto overscroll-contain border-t border-line/70 px-2 py-1" : undefined}>
-        {(!folded || open) && children}
-      </div>
+      {live && (
+        <div data-process-preview="" aria-hidden="true"
+          onClick={() => { onInspect?.(); setDetailOpen(true); }}
+          style={{ height: `${PREVIEW_ROWS * 1.5}rem` }}
+          className="flex cursor-pointer flex-col justify-end overflow-hidden rounded-b-lg border-t border-line/70">
+          {previewRows.map((row) => <PreviewRow key={row.key} row={row} />)}
+        </div>
+      )}
+      {!live && (
+        <div ref={list} id={id} hidden={folded && !open}
+          className={folded ? "max-h-72 min-w-0 overflow-y-auto overscroll-contain border-t border-line/70 px-2 py-1" : undefined}>
+          {(!folded || open) && children}
+        </div>
+      )}
+      {live && detailOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setDetailOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-labelledby={dialogTitleId} data-process-dialog=""
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[min(72vh,560px)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
+            <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
+              <span id={dialogTitleId} className="min-w-0 flex-1 truncate text-body font-medium text-txt">{detailTitle}</span>
+              <button ref={closeButton} type="button" onClick={() => setDetailOpen(false)}
+                aria-label={tc("process.closeDetail")}
+                className="ui-action-icon shrink-0 rounded-md text-muted hover:text-txt">
+                <X aria-hidden className="h-4 w-4" />
+              </button>
+            </div>
+            <div data-process-detail="" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2">
+              {children}
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

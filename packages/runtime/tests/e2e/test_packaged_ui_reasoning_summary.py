@@ -201,7 +201,12 @@ def test_process_fold_contains_failed_tool_and_leaves_question_visible(tmp_path,
                 expect(failed_title).to_have_attribute("aria-expanded", "false")
                 expect(page.get_by_title("preview failed", exact=True)).to_have_count(0)
                 failed_title.click()
+                # 直播过程卡点开是明细弹窗；看完失败原因先关掉，再回答停靠的问题卡。
+                dialog = page.locator("[data-process-dialog]")
+                expect(dialog).to_be_visible()
                 expect(failure.get_by_title("preview failed", exact=True)).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(dialog).to_have_count(0)
                 question = page.locator('[data-operation-state="waiting"]').filter(has_text="Continue with the saved files?")
                 expect(question.get_by_text("Continue with the saved files?", exact=True)).to_be_visible()
                 question.get_by_text("Continue", exact=True).click()
