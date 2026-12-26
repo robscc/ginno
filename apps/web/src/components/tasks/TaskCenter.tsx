@@ -47,6 +47,7 @@ import {
   type Tr,
 } from "@/lib/taskCenter";
 import { TaskOriginFacetChip, TaskOriginTag } from "./TaskOriginTag";
+import { TaskSourceSessionTag } from "./TaskSourceSessionTag";
 
 function fmtElapsed(startedAt: number | null | undefined): string {
   if (!startedAt) return "";
@@ -137,7 +138,10 @@ function TaskRow({ task, selected, onSelect, originActive, onOriginClick, tr }: 
             </div>
             <div className="text-[11px]" style={{ color: statusColor(task) }}>{statusLabel(tr, task)}</div>
           </div>
-          <TaskOriginTag origin={task.origin} active={originActive} onClick={onOriginClick} tr={tr} />
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+            <TaskSourceSessionTag session={task.source_session} tr={tr} />
+            <TaskOriginTag origin={task.origin} active={originActive} onClick={onOriginClick} tr={tr} />
+          </div>
         </div>
       </div>
       {selected && (
@@ -149,6 +153,10 @@ function TaskRow({ task, selected, onSelect, originActive, onOriginClick, tr }: 
             <span className="inline-flex items-center gap-1.5 text-[11px] text-faint">
               {tr("originLabel")}
               <TaskOriginTag origin={task.origin} onClick={onOriginClick} active={originActive} tr={tr} />
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-faint">
+              {tr("sessionLabel")}
+              <TaskSourceSessionTag session={task.source_session} tr={tr} showEmpty />
             </span>
             {running ? (
               <button

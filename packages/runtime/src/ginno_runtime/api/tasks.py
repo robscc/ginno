@@ -44,6 +44,48 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 500
 
 
+def _source_session_view(record: dict, cache: dict[str, dict | None]) -> dict | None:
+    """来源会话的最小展示视图（任务中心「哪个 session 发起的 · 点击跳过去」）。
+
+    与 ``origin``（发起身份：角色/团队）分开，不往 origin 视图塞会话标题
+    （P13 契约：origin 视图不含源会话标题）。这里只返回 title/available/
+    archived 三个展示位——任务中心本来就能看到 ``origin_session`` 原始 id，
+    展示标题不扩大权限面；不返回路径/日志。
+
+    同一页内按 distinct session id 缓存，``_find_meta`` 逐个查（
+    ``_session_meta_list`` 有 mtime 缓存）。会话已删 → available=False，
+    前端灰显不可点；历史记录 origin_session 为空 → None。
+    """
+    sid = record.get("origin_session")
+    if not sid:
+        return None
+    key = str(sid)
+    if key not in cache:
+        try:
+            from ..session_meta import _find_meta
+
+            found = _find_meta(key)
+        except Exception:  # noqa: BLE001 — 坏索引不拖垮任务列表
+            found = None
+        if found is None:
+            cache[key] = {
+                "id": key,
+                "title": "",
+                "available": False,
+                "archived": False,
+            }
+        else:
+            meta = (found[0] or {})
+            cache[key] = {
+                "id": key,
+                "title": str(meta.get("title") or ""),
+                "available": True,
+                "archived": bool(meta.get("archived")),
+            }
+    view = cache[key]
+    return dict(view) if view is not None else None
+
+
 def _terminal(status: str | None) -> bool:
     return bool(status) and status != task_store.STATUS_RUNNING
 
@@ -82,7 +124,8 @@ async def list_tasks_endpoint(
       服务端**先筛选再分页**，返回 ``{ok, tasks, total, all_total, offset,
       limit, running_total, origins}``；``running_total`` 与 ``origins``（发起身份
       分组计数）恒为全局口径。每行附 ``origin`` 标签视图（只含角色/团队
-      名称与状态标记，不含路径、日志或源会话标题）。
+      名称与状态标记，不含路径、日志或源会话标题）与独立的 ``source_session``
+      展示视图（id/title/available/archived，供任务中心展示来源会话并跳转）。
     """
     items = get_registry().list()
     paged = any(v is not None for v in (agent_id, team_id, status, kind, offset, limit))
@@ -95,7 +138,15 @@ async def list_tasks_endpoint(
     ]
     off = offset or 0
     lim = limit or DEFAULT_PAGE_SIZE
-    page = [{**r, "origin": catalog.view(r)} for r in matched[off : off + lim]]
+    session_cache: dict[str, dict | None] = {}
+    page = [
+        {
+            **r,
+            "origin": catalog.view(r),
+            "source_session": _source_session_view(r, session_cache),
+        }
+        for r in matched[off : off + lim]
+    ]
     return {
         "ok": True,
         "tasks": page,
@@ -117,7 +168,7 @@ async def get_task_endpoint(task_id: str) -> dict:
         origin_view = task_origin.OriginCatalog().view(rec)
     else:
         origin_view = task_origin.view(rec, {}, {}, None)
-    return {**rec, "origin": origin_view}
+    return {**rec, "origin": origin_view, "source_session": _source_session_view(rec, {})}
 
 
 @router.get("/api/tasks/{task_id}/logs")

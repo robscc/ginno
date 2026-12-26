@@ -14,6 +14,7 @@ import {
   groupTasks,
   isFacetActive,
   originLabel,
+  sourceSessionLabel,
   taskMatchesFilters,
   type TaskCenterFilters,
   type Tr,
@@ -133,5 +134,47 @@ describe("P13-03/04 标签文案", () => {
     expect(arch.note).toBe("originArchived");
     const teamGone = originLabel(view({ kind: "member", team_id: "t9", team_missing: true }), tr);
     expect(teamGone.team).toBe("originTeamMissing");
+  });
+});
+
+describe("sourceSessionLabel（来源会话 chip 文案）", () => {
+  const tr = (key: string, values?: Record<string, string | number>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key;
+
+  it("正常会话：展示标题 + 短 ID，可点", () => {
+    const label = sourceSessionLabel(
+      { id: "7978b025211f4f60b0478b778ad85a26", title: "开发助手 · 托盘指标", available: true, archived: false },
+      tr,
+    );
+    expect(label).toEqual({
+      title: "开发助手 · 托盘指标",
+      note: undefined,
+      full: "开发助手 · 托盘指标 · 7978b0",
+      clickable: true,
+    });
+  });
+
+  it("空标题回退「未命名会话」", () => {
+    const label = sourceSessionLabel({ id: "abc123def", title: "", available: true, archived: false }, tr);
+    expect(label.title).toBe("sessionUnnamed");
+    expect(label.clickable).toBe(true);
+  });
+
+  it("已删除会话：不可点，文案「会话已删除」", () => {
+    const label = sourceSessionLabel({ id: "deadbeef00", title: "", available: false, archived: false }, tr);
+    expect(label.title).toBe("sessionMissing");
+    expect(label.clickable).toBe(false);
+    expect(label.full).toContain("deadbe");
+  });
+
+  it("已归档会话：仍可点，带归档说明", () => {
+    const label = sourceSessionLabel({ id: "arch01", title: "旧会话", available: true, archived: true }, tr);
+    expect(label.clickable).toBe(true);
+    expect(label.note).toBe("sessionArchived");
+    expect(label.full).toContain("sessionArchived");
+  });
+
+  it("无来源会话：不可点，文案「无来源会话」", () => {
+    expect(sourceSessionLabel(null, tr)).toEqual({ title: "noSession", full: "noSession", clickable: false });
   });
 });

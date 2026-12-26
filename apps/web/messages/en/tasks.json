@@ -37,6 +37,12 @@
     "originSnapshot": "Name at launch",
     "originFilterBy": "Show only tasks started by {name}",
     "originLabel": "Started by",
-    "showingFiltered": "Showing {shown} / {total}"
+    "showingFiltered": "Showing {shown} / {total}",
+    "sessionLabel": "Source session",
+    "sessionUnnamed": "Untitled session",
+    "sessionMissing": "Session deleted",
+    "sessionArchived": "Archived",
+    "noSession": "No source session",
+    "openSession": "Open session: {title}"
   }
 }

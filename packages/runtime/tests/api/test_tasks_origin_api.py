@@ -133,7 +133,9 @@ def test_rows_and_detail_carry_origin_without_extra_sources(client: TestClient, 
     page = client.get("/api/tasks", params={"agent_id": "devo"}).json()
     row = page["tasks"][0]
     raw = next(r for r in client.get("/api/tasks").json() if r["id"] == row["id"])
-    assert set(row) == set(raw) | {"origin"}, "筛选视图只允许多出 origin 键"
+    # 筛选/分页行比裸记录多两个视图键：origin（发起身份）+ source_session
+    # （来源会话展示视图：id/title/available/archived）。
+    assert set(row) == set(raw) | {"origin", "source_session"}, "筛选视图只允许多出视图键"
     assert row["origin"] == {
         "kind": "agent", "agent_id": "devo", "agent_name": "开发助手", "name_source": "live",
         "agent_missing": False, "agent_archived": False, "short_id": "devo",
@@ -143,6 +145,8 @@ def test_rows_and_detail_carry_origin_without_extra_sources(client: TestClient, 
     detail = client.get(f"/api/tasks/{seeded['res_done']}").json()
     assert detail["origin"]["kind"] == "agent" and detail["origin"]["agent_id"] == "reso"
     assert "lines" not in detail and "session_title" not in detail
+    # origin 视图仍只含角色/团队标签：不混入源会话标题（P13 契约）
+    assert not any("title" in k and k != "origin_agent_name_snapshot" for k in row["origin"])
 
     sys_view = client.get(f"/api/tasks/{seeded['sys']}").json()["origin"]
     assert sys_view["kind"] == "system" and sys_view["agent_id"] is None
@@ -227,3 +231,40 @@ def test_tool_layer_log_gate_does_not_touch_local_user_rest(client: TestClient):
     assert logs["lines"] == ["REST-ONLY-LINE"]
     assert client.post(f"/api/tasks/{tid}/stop").status_code == 200
     assert client.delete(f"/api/tasks/{tid}").status_code == 200
+
+
+# ---- source_session：任务中心「来源会话」展示与跳转视图（2026-12-26）--------
+
+def test_source_session_view_resolves_title_availability_and_archive(client: TestClient, seeded):
+    """source_session：会话存在 → title+available；已删 → available=False；
+    无 origin_session → null；归档 → archived=True；只暴露 id/title/available/archived。"""
+    _agent("devo", "开发助手")
+    session_meta._session_meta_upsert("default", {
+        "id": "s-arch", "title": "归档会话", "agent_id": "devo",
+        "archived": True, "created": _NOW, "updated": _NOW,
+    })
+    archived = _spawn("s-arch")
+    page = client.get("/api/tasks", params={"limit": 500}).json()
+    by_id = {t["id"]: t for t in page["tasks"]}
+
+    dev_view = by_id[seeded["dev"]]["source_session"]
+    assert dev_view == {
+        "id": "s-devo", "title": "title-s-devo", "available": True, "archived": False,
+    }
+    assert set(dev_view) == {"id", "title", "available", "archived"}
+
+    legacy_view = by_id[seeded["legacy"]]["source_session"]
+    assert legacy_view["id"] == "s-deleted-long-ago"
+    assert legacy_view["available"] is False and legacy_view["title"] == "" and legacy_view["archived"] is False
+
+    assert by_id[seeded["sys"]]["source_session"] is None  # 无发起会话（系统任务）
+
+    arch_view = by_id[archived["id"]]["source_session"]
+    assert arch_view["title"] == "归档会话" and arch_view["available"] is True and arch_view["archived"] is True
+
+    # 详情与列表逐字段一致
+    detail = client.get(f"/api/tasks/{seeded['dev']}").json()
+    assert detail["source_session"] == dev_view
+    # 裸列表（历史形状）不附加任何视图键
+    raw = next(r for r in client.get("/api/tasks").json() if r["id"] == seeded["dev"])
+    assert "source_session" not in raw and "origin" not in raw
