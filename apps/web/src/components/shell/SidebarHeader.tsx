@@ -98,28 +98,28 @@ export function SidebarHeader({
     <>
       {/* 同级双入口（agent 产品方案 P01）：智能体与团队等高、同级、同一可达性；
           只标当前项。团队保留原路由与原页面，这里只做入口。 */}
-      <div role="tablist" aria-label={t("space.label")} className="mx-3 mt-3 grid grid-cols-2 gap-1 rounded-lg border border-line bg-panel p-0.5">
+      <div role="tablist" aria-label={t("space.label")} className="mx-3 mt-3 inline-flex w-fit gap-0.5 rounded-md border border-line bg-panel p-0.5">
         {([
           ["agents", agentsSpaceLabel, onAgentsSpace],
           ["team", teamLabel, () => undefined],
         ] as const).map(([key, label, onPress]) => {
           const selected = space === key;
-          const cls = `min-h-9 rounded-md px-2 text-[13px] transition-colors ${
+          const cls = `min-h-6 rounded px-1.5 text-xs leading-4 transition-colors ${
             selected ? "bg-card2 font-medium text-txt" : "text-muted hover:text-txt"
           }`;
           // 已在个人空间时点击「智能体」是 no-op：不清草稿人、不重置选中项（P01-01）。
           return key === "team" ? (
             // 客户端路由（P01-01）：整页跳转会丢掉首页草稿与选中项；Link 保住
             // 应用状态，返回个人时草稿/滚动容器所在的应用壳不重载。团队页仍是 /team。
-            <Link key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center gap-1`}>
+            <Link key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center gap-0.5`}>
               {label}
               {/* Beta 标 + 待处理徽标（backlog P1-17）：入口上移后随页签走，口径不变。 */}
-              <span className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1 py-px text-[9px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400">
+              <span className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-0.5 text-[8px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400">
                 {t("betaBadge")}
               </span>
               {teamBadge && teamBadge.needs > 0 && (
                 <span
-                  className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-4 tabular-nums ${
+                  className={`shrink-0 rounded-full border px-1 text-[10px] leading-4 tabular-nums ${
                     teamBadge.blocked > 0
                       ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-500"
                       : "border-violet/40 bg-violet/10 text-violet"
