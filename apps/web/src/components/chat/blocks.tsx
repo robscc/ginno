@@ -252,7 +252,7 @@ export function TurnMetaLine({ block }: { block: Extract<Block, { kind: "turn_me
   const chip = "rounded-md bg-card2/60 px-1.5 py-px transition-colors hover:bg-card2";
   return (
     <div className="pt-0.5 font-mono text-[11px] leading-4" data-testid="turn-stats">
-      <button type="button" className="ml-auto flex flex-wrap justify-end gap-1" aria-expanded={open}
+      <button type="button" className="ml-auto flex flex-nowrap justify-end gap-1 overflow-hidden" aria-expanded={open}
         aria-label={details.join(" · ")} title={open ? undefined : details.join(" · ")}
         onClick={() => setOpen(value => !value)}>
         {duration && <span className={`${chip} text-muted/90`}>{duration}</span>}

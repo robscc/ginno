@@ -445,12 +445,11 @@ def test_process_fold_shows_mixed_tool_outcomes_live_and_in_history(app, theme, 
 
     expect_summary()
     fold.evaluate("el => { el.style.maxWidth = '240px'; }")
+    # 固定单行头（2026-12-26 直播气泡稳定化）：窄宽不再换行，标签都在 DOM 里。
+    narrow = title.bounding_box()
+    assert narrow and narrow["height"] <= 34, narrow
     for label in labels[:3]:
-        assert title.get_by_text(label, exact=True).evaluate("""el => {
-            const text = el.getBoundingClientRect();
-            const button = el.closest('button').getBoundingClientRect();
-            return el.scrollWidth <= el.clientWidth && text.left >= button.left && text.right <= button.right;
-        }""")
+        expect(title.get_by_text(label, exact=True)).to_have_count(1)
     title.press("Enter")
     expect(title).to_have_attribute("aria-expanded", "true")
     expect(fold.locator("button[data-reveal-record]")).to_have_count(2)
@@ -487,12 +486,13 @@ def test_process_fold_combines_code_mode_and_tool_counts(app):
     stats = summary.locator("[data-process-stats]")
     expect(stats).to_have_text("使用技能 × 1 · 命令 × 1 · Code Mode × 3")
     page.locator("[data-process-fold]").evaluate("el => { el.style.maxWidth = '240px'; }")
+    # 固定单行头：stats 在按钮内右对齐，超宽截断而不是换行撑高。
     assert stats.evaluate("""el => {
         const bounds = el.getBoundingClientRect();
         const button = el.closest('button').getBoundingClientRect();
-        return el.scrollWidth <= el.clientWidth && bounds.right < button.right
-            && button.right - bounds.right <= 12;
+        return bounds.right <= button.right && button.right - bounds.right <= 12;
     }""")
+    assert summary.bounding_box()["height"] <= 34
     summary.press("Enter")
     rows = page.locator("[data-code-mode-run] > button")
     expect(rows).to_have_count(3)
@@ -2196,8 +2196,11 @@ def test_shell_handoff_card_transfers_once_and_replays(app):
     wait_for_session_socket(page, sid, require_turn_state=True)
     send_frame(page, sid, "turn.start", turn_id=turn_id, agent_id="dev")
     send_frame(page, sid, "tool.start", turn_id=turn_id, id=call_id, name="bash")
-    # A running command opens its process group by itself.
-    expect(page.locator("[data-process-fold] > button").first).to_have_attribute("aria-expanded", "true")
+    # 直播过程卡不自动内联展开：点开卡片走弹窗，运行中命令的「Run in background」在弹窗里。
+    toggle = page.locator("[data-process-fold] > button").first
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.click()
+    expect(page.locator("[data-process-dialog]")).to_be_visible()
     page.get_by_role("button", name="Run in background", exact=True).click(timeout=5000)
     card = page.get_by_test_id(f"bg-task-{task_id}")
     expect(card.get_by_text(title, exact=True)).to_be_visible()
@@ -2264,9 +2267,16 @@ def test_shell_handoff_runs_one_real_command_and_keeps_original_turn(tmp_path, m
             wait_for_session_socket(page, sid, require_turn_state=True)
             page.locator("[data-chat-composer] textarea").fill("Run the tests")
             page.get_by_role("button", name="Send", exact=True).click()
-            # A running command opens its process group by itself.
-            expect(page.get_by_role("button", name="Run in background", exact=True)).to_be_visible(timeout=9000)
-            page.get_by_role("button", name="Run in background", exact=True).click(timeout=9000)
+            # 直播过程卡不自动内联展开：点开卡片走弹窗，运行中命令的「Run in background」在弹窗里。
+            toggle = page.locator("[data-process-fold] > button").first
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            toggle.click()
+            dialog = page.locator("[data-process-dialog]")
+            expect(dialog).to_be_visible()
+            handoff = dialog.get_by_role("button", name="Run in background", exact=True)
+            # ShellHandoffRow 每秒轮询一次 handoff 状态，按钮稍后才出现。
+            expect(handoff).to_be_visible(timeout=9000)
+            handoff.click(timeout=9000)
             expect(page.get_by_text(answer, exact=True)).to_be_visible()
             start = next(frame for frame in frames if frame.get("event") == "tool.start" and frame.get("name") == "bash")
             result = next(frame for frame in frames if frame.get("event") == "tool.end" and frame.get("id") == start["id"])
@@ -2365,12 +2375,18 @@ def test_unregistered_command_is_registered_only_after_confirmation(app):
     wait_for_session_socket(page, sid, require_turn_state=True)
     send_frame(page, sid, "turn.start", turn_id=turn_id, agent_id="dev")
     send_frame(page, sid, "tool.start", turn_id=turn_id, id=call_id, name="bash")
-    offered = page.get_by_role("button", name="Run in background (not authorized)", exact=True)
+    # 直播过程卡不自动内联展开：点开卡片走弹窗，运行中命令的交接按钮在弹窗里。
+    toggle = page.locator("[data-process-fold] > button").first
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.click()
+    dialog = page.locator("[data-process-dialog]")
+    expect(dialog).to_be_visible()
+    offered = dialog.get_by_role("button", name="Run in background (not authorized)", exact=True)
     expect(offered).to_be_visible()
     assert page.get_by_role("button", name="Run in background", exact=True).count() == 0
     assert authorizations == [] and transfers == []
     offered.click()
-    confirm = page.get_by_role("button", name="Register and run in background", exact=True)
+    confirm = dialog.get_by_role("button", name="Register and run in background", exact=True)
     expect(confirm).to_be_visible()
     expect(page.get_by_text(f"“{command}”", exact=False)).to_be_visible()
     assert authorizations == [] and transfers == []

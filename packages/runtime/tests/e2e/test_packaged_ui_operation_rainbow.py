@@ -77,8 +77,13 @@ def test_operation_edges_follow_tool_results(app):
     expect(title).to_have_attribute("aria-expanded", "false")
     title.focus()
     title.press("Enter")
+    # 直播过程卡点开是明细弹窗：完整结果在弹窗里，Esc 关闭后回到折叠卡。
+    dialog = fold.locator("[data-process-dialog]")
     expect(title).to_have_attribute("aria-expanded", "true")
-    expect(fold.get_by_text("Result for rainbow-call-0", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("Result for rainbow-call-0", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(title).to_have_attribute("aria-expanded", "false")
 
     for call in ("failed-tool", "stopped-tool"):
         send_frame(page, sid, "tool.start", turn_id=turn, id=call, name="bash")
@@ -87,8 +92,12 @@ def test_operation_edges_follow_tool_results(app):
     expect(title).to_contain_text("1 failed")
     expect(title).to_contain_text("3 succeeded")
     expect(spinner).to_have_css("animation-name", "spin")
-    failed_tool = fold.locator('[data-operation-state="failed"]').filter(has_text="rainbow failure")
+    title.click()
+    expect(dialog).to_be_visible()
+    failed_tool = dialog.locator('[data-operation-state="failed"]').filter(has_text="rainbow failure")
     _expect_edge(failed_tool, "failed", "rgb(255, 151, 124)")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
 
     send_frame(page, sid, "tool.end", turn_id=turn, id="stopped-tool", name="bash", content="(interrupted)")
     _expect_edge(fold, "failed", "rgb(255, 151, 124)")
@@ -96,8 +105,8 @@ def test_operation_edges_follow_tool_results(app):
     expect(title).to_contain_text("3 succeeded")
     expect(title).to_contain_text("1 failed")
     expect(spinner).to_have_count(0)
-    title.click()
-    expect(failed_tool).to_be_hidden()
+    # 失败工具收在过程卡明细弹窗里（弹窗关闭时不渲染）；可见的失败态卡只剩过程卡本身。
+    expect(fold.locator('[data-operation-state="failed"]')).to_have_count(0)
     expect(page.locator('[data-operation-state="failed"]:visible')).to_have_count(1)
     interrupted = page.locator('[data-operation-state="interrupted"]').filter(has_text="Interrupted")
     _expect_edge(interrupted, "interrupted", "rgb(123, 143, 174)")
@@ -147,22 +156,31 @@ def test_skill_invocation_category_and_detail(app, summary, label):
     calls = [{"id": f"cmd-{i}", "name": "bash", "args": {"command": "pwd"}} for i in range(4)]
     calls.append({"id": "skill", "name": "use_skill", "args": {"name": "ui-ux-pro-max"}})
 
-    def check_fold():
+    def check_fold(live: bool):
         fold = page.locator("[data-process-fold]")
         header = fold.locator(":scope > button")
         expect(header.locator("[data-process-stats]")).to_have_text(summary)
         header.press("Enter")
-        expect(fold.locator("[data-reveal-record]").get_by_text(label, exact=True)).to_have_count(1)
-        expect(fold.get_by_text("ui-ux-pro-max", exact=False)).to_be_visible()
+        # 直播过程卡点开是明细弹窗（关闭后恢复折叠卡）；落盘回放是内联展开。
+        detail = fold.locator("[data-process-dialog]") if live else fold
+        if live:
+            expect(detail).to_be_visible()
+            expect(header).to_have_attribute("aria-expanded", "true")
+        expect(detail.locator("[data-reveal-record]").get_by_text(label, exact=True)).to_have_count(1)
+        expect(detail.get_by_text("ui-ux-pro-max", exact=False).first).to_be_visible()
+        if live:
+            page.keyboard.press("Escape")
+            expect(fold.locator("[data-process-dialog]")).to_have_count(0)
+            expect(header).to_have_attribute("aria-expanded", "false")
 
     send_frame(page, sid, "turn.start", turn_id="skill-turn", agent_id="dev")
     for call in calls:
         send_frame(page, sid, "tool.start", id=call["id"], name=call["name"])
         send_frame(page, sid, "tool.args", id=call["id"], preview=next(iter(call["args"].values())))
         send_frame(page, sid, "tool.end", id=call["id"], name=call["name"], content="OK")
-    check_fold()
+    check_fold(live=True)
     save_messages(sid, [HumanMessage(content="Use a skill"), AIMessage(content="", tool_calls=calls),
                          *(ToolMessage(tool_call_id=call["id"], content="OK") for call in calls),
                          AIMessage(content="Done")])
     open_session(page, port, sid)
-    check_fold()
+    check_fold(live=False)

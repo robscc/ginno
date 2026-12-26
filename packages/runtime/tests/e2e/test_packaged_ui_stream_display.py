@@ -44,16 +44,28 @@ def test_stream_frames_and_display_boundaries(app, tmp_path):
     send_frame(page, sid, "tool.args_delta", turn_id="display-turn", id="display-tool", tail="pending argument")
     process = page.locator("[data-process-active]")
     toggle = process.locator(":scope > button")
-    # A running command opens its group by itself; folding it is still the user's call.
+    preview = process.locator("[data-process-preview]")
+    # 直播过程卡：固定高度（单行头 + 3 行预览），不自动内联展开；点开走弹窗看明细。
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(preview).to_be_visible()
+    fixed_height = process.bounding_box()["height"]
+    toggle.click()
+    dialog = process.locator("[data-process-dialog]")
     expect(toggle).to_have_attribute("aria-expanded", "true")
-    expect(process.get_by_text("· pending argument", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("· pending argument", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(toggle).to_have_attribute("aria-expanded", "false")
     toggle.click()
-    expect(process.get_by_text("· pending argument", exact=True)).not_to_be_visible()
-    toggle.click()
-    expect(process.get_by_text("· pending argument", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("· pending argument", exact=True)).to_be_visible()
     send_frame(page, sid, "tool.args", turn_id="display-turn", id="display-tool", preview="final argument")
-    expect(process.get_by_text("· final argument", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("· final argument", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
     send_frame(page, sid, "tool.end", turn_id="display-turn", id="display-tool", name="bash", content="ok")
+    # 运行 → 结束：直播过程卡的高度不随状态切换变化（气泡不再上下晃动）。
+    expect(page.locator("[data-process-fold]")).to_have_count(1)
+    assert page.locator("[data-process-fold]").bounding_box()["height"] == fixed_height
 
     chunks = [f"chunk-{i:02d} " for i in range(50)]
     body = "".join(chunks).strip()

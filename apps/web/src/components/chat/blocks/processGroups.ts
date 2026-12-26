@@ -115,6 +115,60 @@ export function processStatus(blocks: readonly Block[], streaming: boolean, tail
   };
 }
 
+/** 直播过程卡的预览行数：气泡里只显示最后几条，盒子高度不随条数变化
+ *  （2026-12-26 用户反馈：实时渲染时整个气泡反复上下晃动）。 */
+export const PREVIEW_ROWS = 3;
+
+export type ProcessPreviewRow = {
+  key: string;
+  kind: "tool" | "thinking" | "reasoning_summary" | "subagent_result" | "plan_update";
+  state: "running" | "success" | "failed";
+  /** 工具名（kind=tool）；标签由渲染层用 toolLabel 翻译。 */
+  name?: string;
+  /** 文件短名 / 命令参数预览（与工具行同一套「· preview」）。 */
+  preview?: string;
+  /** 工具仍在运行：标签带省略号，与 ToolBlock pending 行一致。 */
+  pending?: boolean;
+};
+
+/** 直播过程卡「最后几条」：按时间顺序取组里最后 `limit` 条记录，供气泡内
+ *  固定高度预览渲染；完整明细走点击后的滚动弹窗。 */
+export function processPreview(
+  blocks: readonly Block[],
+  limit = PREVIEW_ROWS,
+  streaming = false,
+): ProcessPreviewRow[] {
+  const rows: ProcessPreviewRow[] = [];
+  blocks.forEach((block, index) => {
+    if (block.kind === "tool") {
+      const failed = !block.pending && toolFailed(block.content, block.failed);
+      const preview = block.pending
+        ? (block.argsPreview ?? block.argsStream)
+        : (processFileName(block) ?? block.argsPreview);
+      rows.push({
+        key: block.id ?? `tool-${index}`,
+        kind: "tool",
+        state: block.pending ? "running" : failed ? "failed" : "success",
+        name: block.name,
+        preview: preview || undefined,
+        pending: block.pending,
+      });
+    } else if (
+      block.kind === "thinking" || block.kind === "reasoning_summary"
+      || block.kind === "subagent_result" || block.kind === "plan_update"
+    ) {
+      const running = (block.kind === "reasoning_summary" && !!block.receiving)
+        || (block.kind === "thinking" && streaming && index === blocks.length - 1);
+      rows.push({
+        key: `${block.kind}-${index}`,
+        kind: block.kind,
+        state: running ? "running" : "success",
+      });
+    }
+  });
+  return limit > 0 ? rows.slice(-limit) : [];
+}
+
 /** Reports that must stay visible and sit right after a fold group (the group
  *  ends at `start` - 1). They are rendered as cards below it; their counts go
  *  into the group's header so nothing hides behind the chevron. */

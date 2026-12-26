@@ -615,7 +615,8 @@
       "failedCount": "{count} 项失败",
       "failedTitle": "失败或已停止的回报显示在折叠组下方，不会被折叠藏起",
       "waitingCount": "{count} 项等你回答",
-      "waitingTitle": "子代理在等你回答，卡片显示在折叠组下方"
+      "waitingTitle": "子代理在等你回答，卡片显示在折叠组下方",
+      "closeDetail": "关闭详情"
     },
     "reasoningSummary": {
       "title": "思考摘要",
