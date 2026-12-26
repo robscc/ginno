@@ -59,7 +59,7 @@ export function useTranscriptWindow({
   scrollRef: RefObject<HTMLDivElement | null>;
   stickRef: MutableRefObject<boolean>;
   resetTranscriptWindowRef: MutableRefObject<(() => void) | null>;
-  transcriptScrollInputRef: MutableRefObject<((forward?: boolean) => void) | null>;
+  transcriptScrollInputRef: MutableRefObject<((forward?: boolean, home?: boolean) => void) | null>;
   onWindowEndChange: (hasLater: boolean) => void;
   loadHistory: (sid: string, target: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
 }) {
@@ -172,7 +172,7 @@ export function useTranscriptWindow({
     if (from === 0 && to === size) return;
     const id = setTimeout(() => {
       const scroll = scrollRef.current;
-      if (from && scroll && !stickRef.current) {
+      if (from && scroll && !stickRef.current && scroll.scrollTop > 0) {
         const visible = firstVisibleRow(scroll);
         const key = visible?.row.dataset.findRow;
         if (visible && key) prependAnchor.current = { key, top: visible.top };
@@ -279,6 +279,7 @@ export function useTranscriptWindow({
   }
 
   const latest = () => {
+    temporaryJump.current = false;
     restoring.current?.abort();
     forwardIntentUntil.current = 0;
     cancelMessageJump();
@@ -306,10 +307,12 @@ export function useTranscriptWindow({
   });
 
   // ─── 07B reading anchor save / restore (cold session switch) ─────────────
+  // A programmatic jump is temporary until the reader scrolls manually.
+  const temporaryJump = useRef(false);
   const saveAnchorRef = useRef<() => void>(() => {});
   saveAnchorRef.current = () => {
     const scroll = scrollRef.current;
-    if (!scroll || !sessionId || restoring.current) return;
+    if (!scroll || !sessionId || restoring.current || temporaryJump.current) return;
     const away = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
     if (stickRef.current && away < 48) {
       saveReadingAnchor(sessionId, { messageId: "", offset: 0, atBottom: true });
@@ -405,18 +408,30 @@ export function useTranscriptWindow({
   }, [resetTranscriptWindowRef]);
 
   useLayoutEffect(() => {
-    transcriptScrollInputRef.current = (forward) => {
-      if (forward !== undefined) restoring.current?.abort();
+    transcriptScrollInputRef.current = (forward, home) => {
+      // Home targets the top of this window, even while earlier slices are mounting.
+      if (home) {
+        stickRef.current = false;
+        prependAnchor.current = null;
+        position.current = null;
+        cancelMessageJump();
+        setSlice(current => current.from ? { ...current, from: 0 } : current);
+      }
+      if (forward !== undefined) {
+        temporaryJump.current = false;
+        restoring.current?.abort();
+      }
       // Require user input before advancing. Programmatic reveal and pinning also scroll.
       if (forward !== undefined) forwardIntentUntil.current = forward ? performance.now() + 350 : 0;
       actions.current.advanceAtBottom();
     };
     return () => { transcriptScrollInputRef.current = null; };
-  }, [transcriptScrollInputRef]);
+  }, [transcriptScrollInputRef, stickRef]);
 
   useLayoutEffect(() => {
     const jump = (id: string) => {
       if (!sessionId) return;
+      temporaryJump.current = true;
       restoring.current?.abort();
       cancelMessageJump();
       cancelToolReveal.current?.();

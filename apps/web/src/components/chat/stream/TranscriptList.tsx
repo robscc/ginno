@@ -168,7 +168,7 @@ export function TranscriptList({
   scrollRef: RefObject<HTMLDivElement | null>;
   stickRef: MutableRefObject<boolean>;
   resetTranscriptWindowRef: MutableRefObject<(() => void) | null>;
-  transcriptScrollInputRef: MutableRefObject<((forward?: boolean) => void) | null>;
+  transcriptScrollInputRef: MutableRefObject<((forward?: boolean, home?: boolean) => void) | null>;
   onWindowEndChange: (hasLater: boolean) => void;
   hasOlderHistory: boolean;
   loadHistory: (sid: string, target?: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
