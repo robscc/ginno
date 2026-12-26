@@ -1,9 +1,10 @@
 import pytest
 from anyio import ClosedResourceError
 from langchain_core.messages import AIMessage
-from langgraph.graph import MessagesState, StateGraph
+from langgraph.graph import StateGraph
 
 from ginno_runtime.graph import _tool_error_reply, _tools_node_factory
+from ginno_runtime.state import AgentState
 from ginno_runtime.tools.render_tools import attach_ref, render_widget, widget_event
 
 pytestmark = pytest.mark.unit
@@ -15,7 +16,8 @@ CHART = {"type": "bar", "x": "a", "y": "b", "data": [{"a": "A", "b": 1}]}
 async def invoke(args, tool=render_widget):
     node = _tools_node_factory([tool])
     message = AIMessage(content="", tool_calls=[{"name": tool.name, "id": "tc", "args": args}])
-    builder = StateGraph(MessagesState)
+    # Match the tool node's production messages reducer, including checkpoint tracking.
+    builder = StateGraph(AgentState)
     builder.add_node("tools", node)
     builder.set_entry_point("tools")
     out = await builder.compile().ainvoke({"messages": [message]})
