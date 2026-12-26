@@ -72,6 +72,7 @@ mod shell_ui;
 mod sidecar;
 mod tray;
 mod tray_anim;
+mod tray_label;
 #[cfg(target_os = "macos")]
 mod voice_shortcut;
 

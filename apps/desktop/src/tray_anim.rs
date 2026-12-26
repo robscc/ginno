@@ -69,6 +69,12 @@ pub fn start(app: &AppHandle) {
     });
 }
 
+/// 放弃任何运行中的动画，但不恢复原始 icon（两行标签位图标自己接管
+/// 图标；世代 +1 让旧动画线程自杀）。
+pub fn cancel() {
+    GEN.fetch_add(1, Ordering::SeqCst);
+}
+
 /// 停止动画并恢复原始 icon（第 0 相位 ≠ 原图——conic 相位 0° 时轮廓
 /// 右侧是红色，不是「无描边」，静态态必须用 default_window_icon）。
 pub fn stop(app: &AppHandle) {
