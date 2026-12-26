@@ -146,7 +146,7 @@ export function makeInput(
     groupView: (opts.groupView ?? "time") as GroupView,
     agents: fixture.agents,
     selected: fixture.selected,
-    ungroupedLabel: opts.ungroupedLabel ?? "未分组",
+    ungroupedLabel: opts.ungroupedLabel ?? "fixture-ungrouped",
   };
 }
 
