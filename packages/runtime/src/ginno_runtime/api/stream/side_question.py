@@ -114,6 +114,11 @@ def active_btw(session_id: str) -> BtwRun | None:
     return run
 
 
+def active_btw_count() -> int:
+    """Count live side questions, ignoring finished tasks awaiting cleanup."""
+    return sum(active_btw(sid) is not None for sid in _ACTIVE)
+
+
 def _unregister(run: BtwRun) -> None:
     if _ACTIVE.get(run.session_id) is run:
         _ACTIVE.pop(run.session_id, None)
@@ -310,14 +315,6 @@ async def run_side_question(
         })
         return
 
-    tools = build_read_tools(session)
-    by_name = {tool.name: tool for tool in tools}
-    bound = model
-    if tools and callable(getattr(model, "bind_tools", None)):
-        bound = model.bind_tools(tools)
-    opts = request_options(bound, session.get("turn_service_tier"))
-    agent = _resolve_agent(session.get("agent_id") or "")
-    max_chars = int(context_settings().get("tool_output_max_chars", 20000))
     turn_usage: dict = {}
     main_stopped = False
 
@@ -359,17 +356,6 @@ async def run_side_question(
             id=getattr(final, "id", None),
         )
 
-    runner = ToolNode(tools, handle_tool_errors=_tool_error_reply)
-    graph = _build_btw_graph(
-        tools, session_id=session_id, btw_id=btw_id, model_step=model_step,
-        deny_reason=_deny_reason, runner=runner, max_chars=max_chars,
-    )
-    snapshot = [
-        SystemMessage(content=t(_SYSTEM_EN, _SYSTEM_ZH)),
-        *(await fork_messages(session, session_id, main_turn_id)),
-        HumanMessage(content=question, id=f"{btw_id}-q"),
-    ]
-
     # 主回合被停止 → 侧问随之取消（观察同一个 stop 事件对象；主回合正常
     # 结束只 pop 不 set，侧问继续答完）。
     this_task = asyncio.current_task()
@@ -395,6 +381,25 @@ async def run_side_question(
         await _emit(session_id, "btw.end", {"btw_id": btw_id, **data})
 
     try:
+        tools = build_read_tools(session)
+        by_name = {tool.name: tool for tool in tools}
+        bound = model
+        if tools and callable(getattr(model, "bind_tools", None)):
+            bound = model.bind_tools(tools)
+        opts = request_options(bound, session.get("turn_service_tier"))
+        agent = _resolve_agent(session.get("agent_id") or "")
+        max_chars = int(context_settings().get("tool_output_max_chars", 20000))
+        runner = ToolNode(tools, handle_tool_errors=_tool_error_reply)
+        graph = _build_btw_graph(
+            tools, session_id=session_id, btw_id=btw_id, model_step=model_step,
+            deny_reason=_deny_reason, runner=runner, max_chars=max_chars,
+        )
+        snapshot = [
+            SystemMessage(content=t(_SYSTEM_EN, _SYSTEM_ZH)),
+            *(await fork_messages(session, session_id, main_turn_id)),
+            HumanMessage(content=question, id=f"{btw_id}-q"),
+        ]
+
         config = {
             "configurable": {"thread_id": f"{session_id}::btw::{btw_id}"},
             "recursion_limit": BTW_MAX_STEPS * 3 + 2,

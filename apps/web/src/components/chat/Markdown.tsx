@@ -304,8 +304,16 @@ export const Markdown = memo(function Markdown({
       }
       return <ul className="my-2 list-disc space-y-1 pl-5 marker:text-faint">{children}</ul>;
     },
-    ol({ children }) {
-      return <ol className="my-2 list-decimal space-y-1 pl-5 marker:text-faint">{children}</ol>;
+    ol({ children, node, start }) {
+      // Outside markers need space for the widest number plus the dot and space.
+      const count = node?.children.filter(child => child.type === "element" && child.tagName === "li").length ?? 1;
+      const digits = String((start ?? 1) + Math.max(0, count - 1)).length;
+      return (
+        <ol start={start} className="my-2 list-decimal space-y-1 marker:tabular-nums marker:text-faint"
+          style={{ paddingInlineStart: `calc(${digits}ch + 1.35em)` }}>
+          {children}
+        </ol>
+      );
     },
     li({ className, children }) {
       if (className?.includes("task-list-item")) {
@@ -317,20 +325,20 @@ export const Markdown = memo(function Markdown({
         const checked = !!box?.props?.checked;
         const rest = kids.filter((k) => k !== box);
         return (
-          <li className="flex items-start gap-2">
+          <li className="flex min-w-0 items-start gap-2">
             <input
               type="checkbox"
               checked={checked}
               readOnly
               className="mt-[3px] h-3.5 w-3.5 shrink-0 cursor-default rounded accent-violet"
             />
-            <span className={checked ? "leading-relaxed text-muted line-through" : "leading-relaxed"}>
+            <span className={`min-w-0 leading-relaxed [overflow-wrap:anywhere] ${checked ? "text-muted line-through" : ""}`}>
               {rest}
             </span>
           </li>
         );
       }
-      return <li className="leading-relaxed">{children}</li>;
+      return <li className="leading-relaxed [overflow-wrap:anywhere]">{children}</li>;
     },
     table({ children }) {
       return (

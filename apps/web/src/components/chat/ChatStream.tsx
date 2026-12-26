@@ -1017,7 +1017,11 @@ export function ChatStream({
       homeCreating={homeCreating}
       send={send}
       stopTurn={stopTurn}
-      sendBtw={(text) => { if (session) sendBtw(session.id, text); }}
+      sendBtw={(text) => {
+        const sent = !!session && !!sendBtw(session.id, text);
+        setComposerHint(sent ? null : tc("btw.sendFailed"));
+        return sent;
+      }}
       goalActive={goalActive}
       modBands={session ? modBands[session.id] : undefined}
       onModUiPress={sendModUiPress}
@@ -1414,7 +1418,7 @@ export function ChatStream({
               {/* 运行中侧问卡片（side-question-design.md §6）：独立于 transcript，
                   刷新即消失；渠道/委托回放会话不渲染。 */}
               {session && session.type !== "delegation" && session.type !== "channel" && (
-                <BtwDock sessionId={session.id} onCancel={cancelBtw} />
+                <BtwDock session={session} onCancel={cancelBtw} />
               )}
               {session?.type === "delegation" ? (
                 <DelegationStatusBar session={session} />

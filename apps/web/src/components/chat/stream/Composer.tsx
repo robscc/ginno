@@ -136,7 +136,7 @@ export function Composer({
   stopTurn: () => void;
   /** 运行中侧问（side-question-design.md §1）：发独立 `btw` 帧，不走
    *  steering 队列。 */
-  sendBtw: (text: string) => void;
+  sendBtw: (text: string) => boolean;
   goalActive: boolean;
   modBands: ModBandGroup[] | undefined;
   onModUiPress: (sessionId: string, generation: number, actionId: string) => void;
@@ -184,9 +184,9 @@ export function Composer({
       // 侧问：只发纯文本的独立帧——不是 steer、不建消息气泡、不动附件。
       const text = input.trim();
       if (!text || btwActive || !btwAvailable) return;
+      if (!sendBtw(text)) return;
       setInput("");
       setBtwMode(false);
-      sendBtw(text);
       return;
     }
     send();

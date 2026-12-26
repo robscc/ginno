@@ -186,6 +186,88 @@ def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
         harness._stop(proc, log)
 
 
+@pytest.mark.parametrize("width", [560, 1440])
+def test_side_question_list_markers_fit(app, width):
+    page, port, sid = app
+    page.set_viewport_size({"width": width, "height": 850})
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "btw.start", btw_id="lists", question="Checklist")
+    body = "\n".join(f"{n}. 验收项目 {n}" for n in range(1, 11))
+    body += "\n\nNext\n\n99. item\n100. next\n     1. nested\n\n- [ ] " + "a" * 180
+    send_frame(page, sid, "btw.delta", btw_id="lists", content=body)
+    send_frame(page, sid, "btw.end", btw_id="lists", status="completed")
+    answer = page.get_by_test_id("btw-answer")
+    lists = answer.locator("ol")
+    expect(lists).to_have_count(3)
+    expect(lists.nth(1)).to_have_attribute("start", "99")
+    for size in (14, 20):
+        answer.evaluate("(el, size) => { el.style.font = size + 'px monospace' }", size)
+        assert answer.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert lists.evaluate_all("""elements => elements.every(ol => {
+            const row = ol.lastElementChild;
+            const ctx = document.createElement('canvas').getContext('2d');
+            const style = getComputedStyle(row, '::marker');
+            ctx.font = `${style.fontSize} ${style.fontFamily}`;
+            const label = `${ol.start + ol.children.length - 1}. `;
+            return row.getBoundingClientRect().left - ol.getBoundingClientRect().left >= ctx.measureText(label).width;
+        })""")
+
+
+def test_side_question_send_failure_keeps_draft(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "turn.start", turn_id="draft-test", agent_id="dev")
+    page.get_by_test_id("composer-btw-toggle").click()
+    box = page.locator("[data-chat-composer] textarea").first
+    box.fill("keep my draft")
+    page.evaluate("""sid => {
+        const socket = window.__transcriptTestSockets.find(ws => new URL(ws.url).pathname.endsWith('/' + sid)
+            && ws.readyState === WebSocket.OPEN);
+        const send = socket.send.bind(socket);
+        socket.send = frame => {
+            if (JSON.parse(frame).type === 'btw') throw new Error('socket closed');
+            return send(frame);
+        };
+    }""", sid)
+    box.press("Enter")
+    expect(page.get_by_text("Could not send the side question", exact=False)).to_be_visible()
+    expect(box).to_have_value("keep my draft")
+    expect(page.get_by_test_id("composer-btw-badge")).to_be_visible()
+    expect(page.get_by_test_id("btw-card")).to_have_count(0)
+
+
+def test_side_question_sources_and_terminal_notes(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    send_frame(page, sid, "btw.start", btw_id="cited", question="Sources?")
+    answer = page.get_by_test_id("btw-answer").first
+    for part in ("Result\n<ginno_ci", "tations>web|https://example.org/doc|note=[reference]", "</ginno_citations>"):
+        send_frame(page, sid, "btw.delta", btw_id="cited", content=part)
+        expect(answer).to_have_text("Result")
+    send_frame(page, sid, "btw.end", btw_id="cited", status="completed")
+    answer.get_by_role("button", name="Sources · 1").click()
+    expect(answer.get_by_role("button", name="example.org")).to_be_visible()
+    expect(answer.get_by_text("reference", exact=True)).to_be_visible()
+    send_frame(page, sid, "btw.end", btw_id="cited", status="rejected", i18n_key="stream.btw_not_running")
+    expect(answer.get_by_text("reference", exact=True)).to_be_visible()
+    for state, key, expected in [("stopped", "btw_stopped", "Side question cancelled"),
+                                 ("error", "btw_no_model", "Side question failed: the session has no model")]:
+        send_frame(page, sid, "btw.start", btw_id=state, question="More?")
+        send_frame(page, sid, "btw.tool", btw_id=state, id="call", name="read_file", status="running")
+        send_frame(page, sid, "btw.delta", btw_id=state, content="Partial<ginno_citations>web|hidden")
+        send_frame(page, sid, "btw.end", btw_id=state, status=state, i18n_key=f"stream.{key}")
+        card = page.locator(f'[data-btw-id="{state}"]')
+        expect(card.get_by_test_id("btw-note")).to_have_text(expected)
+        expect(card.get_by_test_id("btw-answer")).to_have_text("Partial")
+        expect(card.get_by_test_id("btw-tools")).not_to_contain_text("Reading")
+
+
 @pytest.mark.parametrize("width,height", [(1440, 850), (560, 540)])
 def test_long_side_answers_scroll_without_hiding_composer(app, width, height):
     page, port, sid = app
