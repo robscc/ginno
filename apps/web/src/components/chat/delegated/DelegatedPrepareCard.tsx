@@ -42,9 +42,15 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const boundaryId = useId();
-  const command = exactDraftAction("start", snapshot);
+  const start = exactDraftAction("start", snapshot);
   const parts = draft.parts ?? [draft.text];
   const fullAuto = snapshot.mode === "full_auto";
+  const deadline = snapshot.expires_at ? new Date(snapshot.expires_at) : null;
+  const canAuthorize = fullAuto && snapshot.can_authorize_automatic && snapshot.phase === "ready"
+    && !snapshot.started && !snapshot.automatic_authorized && !snapshot.contacts && recipient
+    && snapshot.feedback && snapshot.scope.trim() && deadline && deadline.getTime() > Date.now()
+    && !snapshot.pending_delivery && snapshot.wait_reason !== "receipt" && draft.revision === snapshot.revision;
+  const command = canAuthorize ? { action: "authorize_automatic" as const } : start;
 
   // 就地编辑首句：走现有 `edit` 动作保存到委托，再由用户点「确认发送」。
   async function save() {
@@ -92,7 +98,15 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
         </ol> : <p className={styles.plain} data-testid="prepare-first-message">{draft.text}</p>}
       </Item>
     </dl>
-    {parts.length === 1 && !editing && <div>
+    {fullAuto && <div className="grid gap-1 text-xs text-txt" data-testid="prepare-authorization">
+      <strong>{t("automaticAuthorization")}</strong>
+      <p>{t("deadline")} · {deadline?.toLocaleString() ?? "—"}</p>
+      <p>{t("automaticHelp")}</p>
+      {snapshot.feedback?.policy.calendar_read && <p>{t("feedback.allowCalendar")}</p>}
+      {snapshot.feedback?.policy.adjust_plan && <p>{t("feedback.allowPlan")}</p>}
+      {!!snapshot.resources?.length && <p className={styles.plain}>{t("resources")} · {snapshot.resources.join(", ")}</p>}
+    </div>}
+    {!fullAuto && parts.length === 1 && !editing && <div>
       <button type="button" className={styles.button} disabled={pending || !command} onClick={() => { setEditing(true); setText(draft.text); }}>
         {t("prepare.editFirst")}
       </button>
@@ -105,8 +119,8 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
           aria-describedby={boundaryId}
           onChange={(event) => void client.act(snapshot, { action: "set_mode", mode: event.target.value as DelegatedMode })}>
           <option value="review">{t(modeLabelKey.review)}</option>
-          <option value="auto">{t(modeLabelKey.auto)}</option>
-          {snapshot.can_authorize_automatic && <option value="full_auto">{t(modeLabelKey.full_auto)}</option>}
+          {!snapshot.requires_confirmation && <option value="auto">{t(modeLabelKey.auto)}</option>}
+          {fullAuto && <option value="full_auto">{t(modeLabelKey.full_auto)}</option>}
         </select>
       </label>
       <label className="grid gap-1 text-xs text-muted">
@@ -128,10 +142,10 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
     <details className="text-xs text-muted">
       <summary className="cursor-pointer">{t("moreSettings")}</summary>
       <dl className="mt-2 grid gap-2">
-        {(snapshot.resources?.length ?? 0) > 0 && <Item label={t("resources")}>
+        {!fullAuto && (snapshot.resources?.length ?? 0) > 0 && <Item label={t("resources")}>
           <ul>{(snapshot.resources ?? []).map((item) => <li key={item}>{item}</li>)}</ul>
         </Item>}
-        {snapshot.expires_at && <Item label={t("deadline")}>{new Date(snapshot.expires_at).toLocaleString()}</Item>}
+        {!fullAuto && snapshot.expires_at && <Item label={t("deadline")}>{new Date(snapshot.expires_at).toLocaleString()}</Item>}
         {snapshot.profile?.traits && <Item label={t("traits")}>{snapshot.profile.traits}</Item>}
         {snapshot.feedback && <Item label={t("feedback.policy")}>{t(`feedback.${snapshot.feedback.policy.report}`)}</Item>}
       </dl>
@@ -139,7 +153,7 @@ export function DelegatedPrepareCard({ snapshot, client, pending, onOpen }: {
     <div className={styles.actions}>
       <button type="button" className={styles.button} disabled={pending} onClick={() => onOpen({ id: snapshot.id })}>{t("prepare.modify")}</button>
       <button type="button" className={styles.primary} data-testid="prepare-start" disabled={pending || editing || !command}
-        onClick={() => void client.act(snapshot, command!)}>{t("prepare.confirm")}</button>
+        onClick={() => void client.act(snapshot, command!)}>{t(fullAuto ? "startAutomatic" : "prepare.confirm")}</button>
     </div>
   </section>;
 }
