@@ -3,11 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Ellipsis, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
-import { PANEL_WIDTH_MIN, useGinno, type RightTab } from "@/lib/store";
+import { useGinno, type RightTab } from "@/lib/store";
 import { defaultPanelWidths } from "@/lib/store/useRightPanel";
+import { PanelVisible, usePageVisible } from "./panelPolling";
+import { useRightPanelDrag } from "./useRightPanelDrag";
 import { RIGHT_TAB_BY_ID } from "@/lib/rightTabs";
 import { subscribeUnreadCount } from "@/lib/notice";
 import {
+  refreshTasksCounts,
   setTasksCountsPollMs,
   subscribeTasksCounts,
   TASKS_COUNTS_OPEN_PANEL_POLL_MS,
@@ -56,6 +59,19 @@ export function RightPanel({
   const tb = useTranslations("right.badges");
   const tn = useTranslations("right");
   const tab = g.rightTab;
+  const pageVisible = usePageVisible();
+  const panelVisible = visible && pageVisible;
+  const runningVisible = panelVisible && tab === "running";
+  // PERF-10A：拖动期间只更新本组件内的局部宽度（rAF 合帧），松手才把最终值
+  // 提交到全局 store，避免每个 pointermove 都广播整棵应用树。tab 切换/卸载/
+  // pointercancel 会丢弃未提交的预览。
+  const { displayWidth, onDragStart, onDrag, onDragEnd, onDragCancel, onReset } =
+    useRightPanelDrag({
+      width,
+      maxWidth,
+      tab,
+      onCommit: g.setRightPanelWidth,
+    });
   // 通知 tab 未读数（badge 口径：countInBadge:false 的 session 投影不计）。
   const [noticeUnread, setNoticeUnread] = useState(0);
   useEffect(() => subscribeUnreadCount(setNoticeUnread), []);
@@ -80,12 +96,13 @@ export function RightPanel({
     : tb("running", { n: runningTotal });
   useEffect(() => {
     setTasksCountsPollMs(
-      tab === "running" ? TASKS_COUNTS_OPEN_PANEL_POLL_MS : TASKS_COUNTS_POLL_MS,
+      runningVisible ? TASKS_COUNTS_OPEN_PANEL_POLL_MS : TASKS_COUNTS_POLL_MS,
     );
+    if (runningVisible) void refreshTasksCounts();
     return () => setTasksCountsPollMs(TASKS_COUNTS_POLL_MS);
-  }, [tab]);
+  }, [runningVisible]);
   // Budget for both header controls, plus the space between tab buttons.
-  const tabSpace = width - 76;
+  const tabSpace = displayWidth - 76;
   const iconWidth = 36;
   const labelWidth = 98;
   const runningWidth = Math.min(144, Math.max(96, tabSpace - 2 * iconWidth));
@@ -114,13 +131,6 @@ export function RightPanel({
   useEffect(() => {
     if (focusOnOpen) closeButton.current?.focus({ preventScroll: true });
   }, [focusOnOpen]);
-
-  // Start dragging from the width on screen. A resize imposed by the window
-  // never overwrites the wider preference on its own.
-  const liveWidthRef = useRef(width);
-  useEffect(() => {
-    liveWidthRef.current = width;
-  }, [width, tab]);
 
   const renderTab = (id: RightTab, inOverflow = false) => {
     const meta = RIGHT_TAB_BY_ID[id];
@@ -246,18 +256,17 @@ export function RightPanel({
   return (
     <>
       {resizable && <PanelResizer
+        key={tab}
         ariaLabel={t("resize")}
-        onDrag={(delta) => {
-          const next = Math.min(maxWidth, Math.max(PANEL_WIDTH_MIN, liveWidthRef.current - delta));
-          if (next === liveWidthRef.current) return;
-          liveWidthRef.current = next;
-          g.setRightPanelWidth(next);
-        }}
-        onReset={() => g.setRightPanelWidth(defaultPanelWidths()[tab])}
+        onDragStart={onDragStart}
+        onDrag={onDrag}
+        onDragEnd={onDragEnd}
+        onDragCancel={onDragCancel}
+        onReset={() => onReset(defaultPanelWidths()[tab])}
       />}
       <aside data-workspace-pane="details" aria-label={tn("name")}
         className={`relative flex min-h-0 min-w-0 max-w-full flex-col border-l border-line bg-panel ${fullWidth ? "flex-1" : "shrink-0"}`}
-        style={fullWidth ? undefined : { width }}>
+        style={fullWidth ? undefined : { width: displayWidth }}>
         <div className="flex shrink-0 items-center gap-0.5 border-b border-line px-2 py-1.5">
           <div role="tablist" aria-label={tn("name")} className="flex min-w-0 items-center gap-0.5">
             {inlineTabs.map((id) => renderTab(id))}
@@ -309,6 +318,7 @@ export function RightPanel({
             ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}
           style={tab === "running" ? { overflowAnchor: "none" } : undefined}>
           {tab === "todo" && <TodoPanel />}
+          <PanelVisible.Provider value={panelVisible}>
           {tab === "running" && <>
             {g.activeSessionId && <SessionWorkSection key={g.activeSessionId} sessionId={g.activeSessionId}
               reveal={sessionWorkTarget?.sessionId === g.activeSessionId ? sessionWorkTarget : null} onReveal={onSessionWorkReveal} />}
@@ -316,10 +326,11 @@ export function RightPanel({
             <TasksOverviewPanel />
           </>}
           {tab === "workflow" && <WorkflowPanel />}
+          {tab === "synthesis" && <SynthesisPanel />}
+          </PanelVisible.Provider>
           {tab === "artifacts" && <ArtifactsPanel />}
           {tab === "memory" && <MemoryPanel />}
-          {tab === "synthesis" && <SynthesisPanel />}
-          {tab === "code" && <CodePanel panelWidth={width} />}
+          {tab === "code" && <CodePanel panelWidth={displayWidth} />}
           {tab === "appPreview" && visible && <McpAppPreviewPanel />}
           {tab === "notice" && <NoticeInboxPanel />}
         </div>

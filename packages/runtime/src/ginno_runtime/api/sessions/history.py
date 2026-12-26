@@ -13,10 +13,16 @@ def _digest(value: object) -> str:
     return hashlib.sha256(data).hexdigest()[:24]
 
 
-def address_rows(rows: list[dict]) -> None:
-    """Give older records without message IDs the same address in every view."""
-    seen: Counter[str] = Counter()
-    turn_id = None
+def address_rows(
+    rows: list[dict], seen: Counter[str] | None = None, turn_id: str | None = None,
+) -> Counter[str]:
+    """Give older records without message IDs the same address in every view.
+
+    ``seen``/``turn_id`` let an incremental projection continue the
+    deterministic suffix counters and turn attribution of an addressed prefix.
+    """
+    if seen is None:
+        seen = Counter()
     for row in rows:
         if not row.get("id"):
             identity = _digest([row["role"], row["blocks"]])
@@ -27,6 +33,7 @@ def address_rows(rows: list[dict]) -> None:
         if row["role"] == "assistant" and turn_id:
             # Recovery rows have their own trace even without a visible user row.
             row.setdefault("turnId", turn_id)
+    return seen
 
 
 def _tool_header(block: dict) -> str:
@@ -48,15 +55,53 @@ def _tool_header(block: dict) -> str:
     return ""
 
 
-def tool_records(rows: list[dict]):
-    for row in rows:
+def tool_records_numbered(rows: list[dict]):
+    for ordinal, row in enumerate(rows):
         for index, block in enumerate(row["blocks"]):
             if block.get("kind") != "tool" or not (block.get("content") or block.get("diff")):
                 continue
             # Include the result revision: a cache entry for a checkpoint that
             # precedes microcompaction must never resurrect a cleared output.
             key = _digest([row["id"], index, block.get("id"), block["content"], block.get("diff")])
-            yield row, index, block, key
+            yield ordinal, row, index, block, key
+
+
+def tool_records(rows: list[dict]):
+    for _, row, index, block, key in tool_records_numbered(rows):
+        yield row, index, block, key
+
+
+def stub_tool_records(rows: list[dict], *, session_id: str) -> None:
+    """Replace tool bodies in ``rows`` with headers + detail handles in place."""
+    for row, index, block, key in tool_records(rows):
+        content = block["content"]
+        stub = {
+            **block,
+            "content": _tool_header(block),
+            "detail": {"sessionId": session_id, "key": key, "chars": len(content),
+                       "lines": content.count("\n") + 1},
+        }
+        if diff := block.get("diff"):
+            stub["diff"] = {**diff, "text": ""}
+        row["blocks"][index] = stub
+
+
+def revision_from_digests(
+    row_ids: list[str], row_digests: list[str], boundaries: set[int],
+    notice_digest: str | None, last_error: dict | None,
+) -> tuple[str, dict[int, str]]:
+    """Continue the prefix revision chain from stored per-row digests."""
+    prefix = hashlib.sha256()
+    cursors = {}
+    for index in range(int(notice_digest is not None), len(row_digests)):
+        if index in boundaries:
+            cursors[index] = f"{row_ids[index]}:{prefix.hexdigest()[:24]}"
+        prefix.update(row_digests[index].encode())
+    if notice_digest is not None:
+        prefix.update(notice_digest.encode())
+    if last_error:
+        prefix.update(_digest(last_error).encode())
+    return prefix.hexdigest()[:24], cursors
 
 
 def history_revision(
@@ -64,40 +109,35 @@ def history_revision(
 ) -> tuple[str, dict[int, str]]:
     """Hash the addressed full projection before tool bodies are replaced by stubs."""
     # Prefix cursors survive appends. A rewrite forces a new page projection.
-    prefix = hashlib.sha256()
-    cursors = {}
     notice = rows[0] if rows and str(rows[0]["id"]).startswith("microcompact:") else None
-    for index in range(int(notice is not None), len(rows)):
-        row = rows[index]
-        if index in boundaries:
-            cursors[index] = f"{row['id']}:{prefix.hexdigest()[:24]}"
-        prefix.update(_digest(row).encode())
-    if notice is not None:
-        prefix.update(_digest(notice).encode())
-    if last_error:
-        prefix.update(_digest(last_error).encode())
-    return prefix.hexdigest()[:24], cursors
+    row_ids = [row["id"] for row in rows]
+    row_digests = [_digest(row) for row in rows]
+    return revision_from_digests(
+        row_ids, row_digests, boundaries, _digest(notice) if notice is not None else None,
+        last_error,
+    )
 
 
-def paginate(
-    rows: list[dict], starts: set[int], aliases: dict[str, tuple[int, int | None]], *, session_id: str,
-    turns: int, before: str | None, refresh: str | None, coverage: str | None,
-    revision: str | None, target: str | None, last_error: dict | None = None,
-) -> tuple[list[dict], dict]:
-    address_rows(rows)
+def plan_page(
+    row_ids: list[str], starts: set[int], aliases: dict[str, tuple[int, int | None]], *,
+    notice: dict | None, turns: int, before: str | None, refresh: str | None,
+    coverage: str | None, revision: str | None, target: str | None,
+    current: str, cursors: dict[int, str],
+) -> dict:
+    """Resolve a page request against addressed row identities.
 
-    notice = None
-    if rows and str(rows[0].get("id", "")).startswith("microcompact:"):
-        notice = rows[0]
+    Shared by the original full-projection path and the persistent index path
+    so every cursor/mode/target rule stays identical.
+    """
+    count = len(row_ids)
     first = int(notice is not None)
-    boundaries = sorted({first, *(i for i in starts if first <= i < len(rows))})
+    boundaries = sorted({first, *(i for i in starts if first <= i < count)})
     start_set = set(boundaries)
-    current, cursors = history_revision(rows, start_set, last_error)
     positions = {cursor: index for index, cursor in cursors.items()}
-    by_id = {row["id"]: index for index, row in enumerate(rows)}
+    by_id = {row_id: index for index, row_id in enumerate(row_ids)}
     tail = boundaries[max(0, len(boundaries) - turns)]
     start = tail
-    end = len(rows)
+    end = count
     mode = "replace"
     if before:
         # Anchor by identity if the preceding rows were rewritten. The
@@ -130,25 +170,40 @@ def paginate(
             start = end
         elif target_index is not None and target_index >= first:
             start = min(start, boundaries[bisect_right(boundaries, target_index) - 1])
-    page_rows = rows[start:end]
-    for row, index, block, key in tool_records(page_rows):
-        content = block["content"]
-        stub = {
-            **block,
-            "content": _tool_header(block),
-            "detail": {"sessionId": session_id, "key": key, "chars": len(content),
-                       "lines": content.count("\n") + 1},
-        }
-        if diff := block.get("diff"):
-            stub["diff"] = {**diff, "text": ""}
-        row["blocks"][index] = stub
-
-    return page_rows, {
+    return {
+        "start": start,
+        "end": end,
         "mode": mode,
         "tail": cursors.get(tail),
         "before": cursors.get(start) if start > first else None,
-        "coverage": rows[start]["id"] if start < len(rows) else None,
+        "coverage": row_ids[start] if start < count else None,
         "revision": current,
         "notice": notice,
-        "target": {"id": rows[target_index]["id"], "block": target_block} if target_index is not None else None,
+        "target": (
+            {"id": row_ids[target_index], "block": target_block}
+            if target_index is not None and target_index < count else None
+        ),
     }
+
+
+def paginate(
+    rows: list[dict], starts: set[int], aliases: dict[str, tuple[int, int | None]], *, session_id: str,
+    turns: int, before: str | None, refresh: str | None, coverage: str | None,
+    revision: str | None, target: str | None, last_error: dict | None = None,
+) -> tuple[list[dict], dict]:
+    address_rows(rows)
+
+    notice = None
+    if rows and str(rows[0].get("id", "")).startswith("microcompact:"):
+        notice = rows[0]
+    first = int(notice is not None)
+    boundaries = sorted({first, *(i for i in starts if first <= i < len(rows))})
+    current, cursors = history_revision(rows, set(boundaries), last_error)
+    plan = plan_page(
+        [row["id"] for row in rows], starts, aliases, notice=notice, turns=turns,
+        before=before, refresh=refresh, coverage=coverage, revision=revision,
+        target=target, current=current, cursors=cursors,
+    )
+    page_rows = rows[plan.pop("start"):plan.pop("end")]
+    stub_tool_records(page_rows, session_id=session_id)
+    return page_rows, plan

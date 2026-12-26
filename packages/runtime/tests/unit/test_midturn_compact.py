@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -233,19 +233,99 @@ def test_forecast_caps_outlier_using_recent_turns(monkeypatch):
     assert usage.last_turn_growth_tokens("s") == 20000
 
 
-def test_midturn_usage_only_counts_new_tail():
-    from ginno_runtime.compaction import _midturn_tokens
+def _usage_reply(tokens=600):
+    return AIMessage(
+        content="go",
+        usage_metadata={"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15},
+    )
+
+
+@pytest.mark.asyncio
+async def test_midturn_usage_only_counts_new_tail(monkeypatch):
+    from ginno_runtime import compaction as cmod, world_state
     from ginno_runtime.tokens import estimate_messages_tokens
 
-    ai = AIMessage(
-        content="go",
-        usage_metadata={"input_tokens": 604730, "output_tokens": 15, "total_tokens": 604745},
+    tools = [ToolMessage(content="result", tool_call_id=str(i)) for i in range(2)]
+    messages = _msgs(20, 0) + [_usage_reply(), *tools]
+    limit = 615 + estimate_messages_tokens(tools)
+    estimate = Mock(wraps=estimate_messages_tokens)
+
+    monkeypatch.setattr(cmod, "estimate_messages_tokens", estimate)
+    monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda *_: limit + 10 - 5)
+    monkeypatch.setattr(
+        world_state,
+        "context_settings",
+        lambda: {
+            "compact_mid_headroom_tokens": 10,
+            "compact_mid_trigger_margin_tokens": 5,
+        },
     )
+    node = _mk_node()
+    assert await node({"messages": messages}, {"configurable": {"thread_id": "at-limit"}}) == {}
+    estimate.assert_called_once_with(tools)
+    assert cmod._midturn_tokens(messages) == limit
+
+
+@pytest.mark.parametrize(
+    "latest",
+    [
+        HumanMessage(content="追加"),
+        AIMessage(content="no usage"),
+        _usage_reply(0),
+        _usage_reply(-1),
+    ],
+)
+@pytest.mark.asyncio
+async def test_midturn_invalid_latest_never_reuses_old_usage(monkeypatch, latest):
+    from ginno_runtime import compaction as cmod, world_state
+
     result = ToolMessage(content="result", tool_call_id="call")
-    messages = [HumanMessage(content="history"), ai, result]
-    assert _midturn_tokens(messages, 469501) == 604745 + estimate_messages_tokens([result])
-    assert _midturn_tokens(messages + [HumanMessage(content="summary")], 800) == 800
-    assert _midturn_tokens(messages + [AIMessage(content="no usage"), result], 500) == 500
+    messages = [_usage_reply(), result, latest]
+    if isinstance(latest, AIMessage):
+        messages.append(ToolMessage(content="more", tool_call_id="next"))
+    estimate = Mock(return_value=100)
+
+    monkeypatch.setattr(cmod, "estimate_messages_tokens", estimate)
+    monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda *_: 500_000)
+    monkeypatch.setattr(world_state, "context_settings", lambda: {})
+    assert await _mk_node()({"messages": messages}) == {}
+    estimate.assert_called_once_with(messages)
+
+
+@pytest.mark.parametrize("with_usage", [True, False])
+@pytest.mark.asyncio
+async def test_midturn_compaction_uses_one_local_baseline(monkeypatch, with_usage):
+    from ginno_runtime import compaction as cmod, world_state
+
+    reply = _usage_reply() if with_usage else AIMessage(content="no usage")
+    result = ToolMessage(content="result", tool_call_id="call")
+    messages = _msgs(20, 0) + [reply, result]
+    for i, msg in enumerate(messages):
+        msg.id = str(i)
+    full_calls = 0
+
+    def estimate(batch):
+        nonlocal full_calls
+        if batch == messages:
+            full_calls += 1
+            return 1000
+        if batch == [result]:
+            return 10  # 600 + 15 + 10 exceeds the trigger by one token.
+        return 900  # Effective against 1000, ineffective against 625.
+
+    note = Mock(return_value=None)
+    monkeypatch.setattr(cmod, "note_compaction", note)
+    monkeypatch.setattr(cmod, "estimate_messages_tokens", estimate)
+    monkeypatch.setattr(cmod, "_effective_compact_threshold", lambda *_: 629)
+    settings = {"compact_mid_headroom_tokens": 10, "compact_mid_trigger_margin_tokens": 5}
+    monkeypatch.setattr(world_state, "context_settings", lambda: settings)
+    model = AsyncMock()
+    model.ainvoke.return_value = AIMessage(content="summary")
+    sid = f"baseline-{with_usage}"
+    out = await _mk_node(model)({"messages": messages}, {"configurable": {"thread_id": sid}})
+    assert out["messages"][-1].content.endswith("summary")
+    assert full_calls == 1
+    note.assert_called_once_with(sid, "ok", settings, "est_before=1000 est_after=900")
 
 
 def test_forecast_growth_tokens_grouping(monkeypatch):

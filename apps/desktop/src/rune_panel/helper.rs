@@ -17,7 +17,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -123,10 +124,38 @@ const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 /// Per-command reply wait (the helper answers from its event loop).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// A handle the shell's exit path can use to kill the helper immediately,
+/// without waiting for an in-flight start or IPC command to finish. Once
+/// `stopping` is set the worker never spawns another helper.
+#[derive(Clone)]
+pub(crate) struct StopHandle {
+    pub(crate) socket: PathBuf,
+    pub(crate) child: Arc<Mutex<Option<Child>>>,
+    pub(crate) stopping: Arc<AtomicBool>,
+}
+
+impl StopHandle {
+    /// SIGKILL + reap + remove socket. Idempotent and never waits for a
+    /// worker: this is the app-exit path.
+    pub(crate) fn stop(&self) -> Option<u32> {
+        self.stopping.store(true, Ordering::SeqCst);
+        let mut slot = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        let pid = slot.take().map(|mut child| {
+            let pid = child.id();
+            let _ = child.kill();
+            let _ = child.wait();
+            pid
+        });
+        let _ = std::fs::remove_file(&self.socket);
+        pid
+    }
+}
+
 pub(crate) struct RunePanel {
     socket: PathBuf,
     binary: PathBuf,
-    child: Option<Child>,
+    child: Arc<Mutex<Option<Child>>>,
+    stopping: Arc<AtomicBool>,
     spawner: Spawner,
     startup_timeout: Duration,
     /// Shell-side mirror of the overlay's visibility (the protocol has no
@@ -142,7 +171,8 @@ impl RunePanel {
         Self {
             socket,
             binary,
-            child: None,
+            child: Arc::new(Mutex::new(None)),
+            stopping: Arc::new(AtomicBool::new(false)),
             spawner: Box::new(spawn_real),
             startup_timeout: STARTUP_TIMEOUT,
             visible: false,
@@ -169,10 +199,38 @@ impl RunePanel {
     #[cfg(test)]
     pub(crate) fn child_has_exited(&mut self) -> bool {
         self.child
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
             .as_mut()
             .and_then(|child| child.try_wait().ok())
             .flatten()
             .is_some()
+    }
+
+    fn child_is_some(&self) -> bool {
+        self.child
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
+    pub(crate) fn stop_handle(&self) -> StopHandle {
+        StopHandle {
+            socket: self.socket.clone(),
+            child: Arc::clone(&self.child),
+            stopping: Arc::clone(&self.stopping),
+        }
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    fn stopped_error(&self, command: &'static str) -> HelperError {
+        HelperError::Send {
+            command,
+            message: "shell is exiting".into(),
+        }
     }
 
     /// Shell-side visibility mirror: `mod.rs` reads it to decide whether a
@@ -192,6 +250,9 @@ impl RunePanel {
     /// the helper — before or after a (re)start — is a `Fallback`, which the
     /// glue turns into "open the main window".
     pub(crate) fn toggle(&mut self, hooks: &Hooks) -> Outcome {
+        if self.is_stopping() {
+            return Outcome::Fallback(self.stopped_error("toggle"));
+        }
         if let Err(error) = self.ensure_running(hooks) {
             return Outcome::Fallback(error);
         }
@@ -214,11 +275,36 @@ impl RunePanel {
         }
     }
 
+    /// Open the overlay (tray click when hidden). Starts the helper when
+    /// needed; every failure is a `Fallback`, same as `toggle`.
+    pub(crate) fn open(&mut self, hooks: &Hooks) -> Outcome {
+        if self.is_stopping() {
+            return Outcome::Fallback(self.stopped_error("open"));
+        }
+        if let Err(error) = self.ensure_running(hooks) {
+            return Outcome::Fallback(error);
+        }
+        match self.write(&Command::Open) {
+            Ok(()) if self.is_stopping() => {
+                self.visible = false;
+                Outcome::Fallback(self.stopped_error("open"))
+            }
+            Ok(()) => {
+                self.visible = true;
+                Outcome::Rune { visible: true }
+            }
+            Err(error) => {
+                self.visible = false;
+                Outcome::Fallback(error)
+            }
+        }
+    }
+
     /// Hide the panel from the shell side (a button action brought the main
     /// window up). Running helper only; updates the visibility mirror so the
     /// next tray click reopens instead of sending a redundant `close`.
     pub(crate) fn close(&mut self) -> Result<(), HelperError> {
-        if !self.visible || self.child.is_none() {
+        if !self.visible || !self.child_is_some() {
             return Ok(());
         }
         self.write(&Command::Close)?;
@@ -231,7 +317,7 @@ impl RunePanel {
     /// to recolour a hidden panel would be wrong, and the next `toggle`
     /// restarts it anyway. `Ok(())` when there is nothing to talk to.
     pub(crate) fn send_if_running(&mut self, command: &Command) -> Result<(), HelperError> {
-        if self.child.is_none() {
+        if !self.child_is_some() {
             return Ok(());
         }
         self.write(command)
@@ -241,8 +327,7 @@ impl RunePanel {
     /// killed, `None` when no helper was running. Idempotent.
     pub(crate) fn stop(&mut self) -> Option<u32> {
         self.visible = false;
-        let pid = self.kill_child();
-        let _ = std::fs::remove_file(&self.socket);
+        let pid = self.stop_handle().stop();
         pid
     }
 
@@ -250,6 +335,9 @@ impl RunePanel {
     /// this first; the real-binary interop test below uses it to exercise the
     /// wire without putting a panel on screen.
     pub(crate) fn ensure_running(&mut self, hooks: &Hooks) -> Result<(), HelperError> {
+        if self.is_stopping() {
+            return Err(self.stopped_error("start"));
+        }
         if let Some((error, until)) = &self.failed {
             if Instant::now() < *until {
                 return Err(error.clone());
@@ -257,7 +345,7 @@ impl RunePanel {
             self.failed = None;
         }
         self.reap(hooks);
-        if self.child.is_some() {
+        if self.child_is_some() {
             return Ok(());
         }
         self.start(hooks)
@@ -266,7 +354,8 @@ impl RunePanel {
     /// A helper that exited (crash, GPU loss) is reaped here; the next
     /// toggle restarts it and the fresh overlay starts hidden.
     fn reap(&mut self, hooks: &Hooks) {
-        let Some(child) = self.child.as_mut() else {
+        let mut slot = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(child) = slot.as_mut() else {
             return;
         };
         let gone = match child.try_wait() {
@@ -278,7 +367,7 @@ impl RunePanel {
             hooks.log(&format!(
                 "helper exited ({why}) — restarting on next toggle"
             ));
-            self.child = None;
+            *slot = None;
             self.visible = false;
         }
     }
@@ -296,6 +385,9 @@ impl RunePanel {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        if self.is_stopping() {
+            return Err(self.stopped_error("start"));
+        }
         let mut child = match (self.spawner)(command) {
             Ok(child) => child,
             Err(error) => {
@@ -305,6 +397,12 @@ impl RunePanel {
                 }));
             }
         };
+        if self.is_stopping() {
+            // Exit raced the spawn: never leave the fresh helper behind.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(self.stopped_error("start"));
+        }
         self.visible = false;
         if let Some(stderr) = child.stderr.take() {
             let reader = Hooks {
@@ -326,7 +424,7 @@ impl RunePanel {
             }
         }
         let pid = child.id();
-        self.child = Some(child);
+        *self.child.lock().unwrap_or_else(|p| p.into_inner()) = Some(child);
         hooks.log(&format!(
             "helper pid={pid} spawned, waiting for {}",
             self.socket.display()
@@ -336,18 +434,25 @@ impl RunePanel {
         loop {
             // The probe connection carries no line; the helper's handler
             // reads EOF and closes it without a reply.
+            if self.is_stopping() {
+                self.kill_child();
+                let _ = std::fs::remove_file(&self.socket);
+                return Err(self.stopped_error("start"));
+            }
             if UnixStream::connect(&self.socket).is_ok() {
                 hooks.log(&format!("helper pid={pid} socket ready"));
                 return Ok(());
             }
             // A helper that died during startup (missing dylib, bad
             // arguments) must not cost the whole budget.
-            if let Some(status) = self
+            let exited = self
                 .child
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
                 .as_mut()
                 .and_then(|child| child.try_wait().ok())
-                .flatten()
-            {
+                .flatten();
+            if let Some(status) = exited {
                 self.kill_child();
                 return Err(self.fail(HelperError::Spawn {
                     binary: self.binary.clone(),
@@ -374,11 +479,17 @@ impl RunePanel {
             command: command.name(),
             message,
         };
+        if self.is_stopping() {
+            return Err(error("shell is exiting".into()));
+        }
         let mut stream = UnixStream::connect(&self.socket)
             .map_err(|e| error(format!("connect {}: {e}", self.socket.display())))?;
         stream
             .set_read_timeout(Some(REPLY_TIMEOUT))
             .map_err(|e| error(format!("set read timeout: {e}")))?;
+        if self.is_stopping() {
+            return Err(error("shell is exiting".into()));
+        }
         stream
             .write_all(command.to_line().as_bytes())
             .map_err(|e| error(format!("write: {e}")))?;
@@ -401,7 +512,11 @@ impl RunePanel {
     /// SIGKILL + reap. The helper has no shutdown work (it only removes its
     /// socket file at startup, which `stop` does here).
     fn kill_child(&mut self) -> Option<u32> {
-        let mut child = self.child.take()?;
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()?;
         let pid = child.id();
         let _ = child.kill();
         let _ = child.wait();

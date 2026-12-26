@@ -47,8 +47,9 @@ export function ProcessFold({
    *  waiting for the user). Counted in the header so the chevron never looks
    *  like "everything went fine". */
   attention?: { failed: number; waiting: number };
-  children: ReactNode;
+  children: ReactNode | (() => ReactNode);
 }) {
+  const details = () => typeof children === "function" ? children() : children;
   const { tc } = useChatT();
   const id = useId();
   const dialogId = `${id}-dialog`;
@@ -214,7 +215,7 @@ export function ProcessFold({
       {!live && (
         <div ref={list} id={id} hidden={folded && !open}
           className={folded ? "max-h-72 min-w-0 overflow-y-auto overscroll-contain border-t border-line/70 px-2 py-1" : undefined}>
-          {(!folded || open) && children}
+          {(!folded || open) && details()}
         </div>
       )}
       {live && detailOpen && (
@@ -232,7 +233,7 @@ export function ProcessFold({
               </button>
             </div>
             <div data-process-detail="" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2">
-              {children}
+              {details()}
             </div>
           </div>
         </div>

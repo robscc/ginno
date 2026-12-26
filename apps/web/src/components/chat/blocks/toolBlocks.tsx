@@ -3,7 +3,7 @@
 import { ActionNotice, Impact, SnapshotNotice } from "./ActionNotice";
 import { receipt } from "../actionEvidence";
 import { ConfirmModal } from "@/components/ConfirmModal";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Copy, Loader2, Sparkles } from "lucide-react";
 import { authorizeShellHandoff, getShellHandoff, transferShellHandoff } from "@/lib/api/tasks";
 import { connectorAction } from "@/lib/runtime";
@@ -135,7 +135,7 @@ function ShellHandoffRow({ sessionId, callId, children }: { sessionId: string; c
   );
 }
 
-export function ToolBlock({ snapshot, evidence, name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true,
+export const ToolBlock = memo(function ToolBlock({ snapshot, evidence, name, content, pending, failed, argsPreview, argsStream, diff, detail, isLatestTurn = true,
   sessionId, callId, backgroundTaskId }: { snapshot?: unknown; evidence?: unknown; name: string; content: string; pending: boolean; failed?: boolean;
     argsPreview?: string; argsStream?: string; diff?: ImportDiffPayload; detail?: HistoryToolRef; isLatestTurn?: boolean;
     sessionId?: string; callId?: string; backgroundTaskId?: string }) {
@@ -307,7 +307,7 @@ export function ToolBlock({ snapshot, evidence, name, content, pending, failed, 
       )}
     </ToolRow>
   );
-}
+});
 
 /**
  * Extended-thinking panel: visually distinct (accent border + tinted bg),

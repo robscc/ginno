@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../runtime";
+import { usePollingReload } from "./pollingReload";
 import type { SynthesisCaseSummary } from "../runtime";
 import type { WorkflowDef, WorkflowRun } from "../types";
 import type { RightTab } from "./useRightPanel";
@@ -94,9 +95,9 @@ export function useWorkflows({
       /* ignore */
     }
   }, []);
-  const reloadWorkflowRuns = useCallback(async () => {
-    try {
-      const runs = await api.listWorkflowRuns();
+  const reloadWorkflowRuns = usePollingReload(
+    () => api.listWorkflowRuns(),
+    (runs) => {
       // 空闲治理（2026-11-15）：30s 兜底轮询数据不变时保引用 bailout——
       // 旧版每次 set 新数组 → context 全消费者重渲染（value 无 useMemo）。
       setWorkflowRuns((prev) =>
@@ -137,26 +138,20 @@ export function useWorkflows({
         for (const id of prev) if (failedIds.includes(id)) next.add(id);
         return next;
       });
-    } catch {
-      /* ignore */
-    }
-  }, []);
+    },
+  );
 
-  const reloadSynthesisCases = useCallback(async () => {
-    try {
-      const r = await api.listSynthesisCases(200);
-      setSynthesisCases(r.cases || []);
-    } catch {
-      /* sidecar down */
-    }
-  }, []);
+  const reloadSynthesisCases = usePollingReload(
+    async () => (await api.listSynthesisCases(200)).cases || [],
+    setSynthesisCases,
+  );
 
   // Fallback poll (work item E): the session WS pushes run.status /
   // workflows.changed and keeps the badge fresh in normal operation. This slow
   // 30s sweep only covers the gaps — no session WS connected (headless runs at
   // boot) or the reconnect window. Cheap: one small JSON read.
   useEffect(() => {
-    const t = setInterval(() => void reloadWorkflowRuns(), 30000);
+    const t = setInterval(() => void reloadWorkflowRuns("poll"), 30000);
     return () => clearInterval(t);
   }, [reloadWorkflowRuns]);
 

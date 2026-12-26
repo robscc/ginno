@@ -978,8 +978,8 @@ def mid_turn_compacted(session_id: str) -> bool:
     return _MID_STATE.get(session_id, (0, 1.0))[0] > 0
 
 
-def _midturn_tokens(messages: list, estimate: int) -> int:
-    """Use the latest model prompt plus its reply and only the following tool results."""
+def _midturn_tokens(messages: list) -> int | None:
+    """Project from the latest AI usage and trailing tools, or signal a full estimate."""
     from .usage import extract_usage
 
     for i in range(len(messages) - 1, -1, -1):
@@ -996,7 +996,7 @@ def _midturn_tokens(messages: list, estimate: int) -> int:
                 + estimate_messages_tokens(messages[i + 1 :])
             )
         break  # Never reuse a stale measurement from an earlier step.
-    return estimate
+    return None
 
 
 def _record_mid_turn_baseline(
@@ -1067,7 +1067,6 @@ def compact_check_node_factory(model_getter):
         if not settings.get("compact_mid_turn", True):
             return {}
         messages = state.get("messages") or []
-        est = estimate_messages_tokens(messages)
         # 审计 C（P1）：路由 id 读 thread_id——全仓 config 只有 thread_id /
         # project_slug，旧读法恒拿空 session_id，事件全被 _push_session_event
         # 的空 sid 早退丢掉。节流 key（审计 B）与阈值会话解析（审计 G①）
@@ -1084,7 +1083,10 @@ def compact_check_node_factory(model_getter):
         headroom = int(settings.get("compact_mid_headroom_tokens", 32768))
         count, boost = _MID_STATE.get(session_id, (0, 1.0))
         soft = (threshold - headroom) * boost
-        projected = _midturn_tokens(messages, est)
+        usage_projection = _midturn_tokens(messages)
+        projected = (
+            usage_projection if usage_projection is not None else estimate_messages_tokens(messages)
+        )
         margin = max(0, int(settings.get("compact_mid_trigger_margin_tokens", 8192)))
         if projected <= soft + margin:
             return {}
@@ -1127,6 +1129,8 @@ def compact_check_node_factory(model_getter):
         batches = _summary_batches(old, max_chars)
         if not batches:
             return {}
+        # 压缩效果按压前、压后的本地估算比较。回退路径已算过压前历史。
+        est = projected if usage_projection is None else estimate_messages_tokens(messages)
         responses: list[Any] = []
         try:
             model = model_getter()

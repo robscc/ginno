@@ -16,6 +16,7 @@ import fnmatch
 import logging
 import time
 import uuid
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import Literal
@@ -158,9 +159,6 @@ def _skill_extra_allow(state: dict | None) -> list[str]:
     """
     names = list((state or {}).get("active_skills") or [])
     names += [n for n in (state or {}).get("sticky_skills") or [] if n not in names]
-    # 统一入口重验（agent-product-review v1.3 §5）：追加式 sticky 通道里已被
-    # 角色/会话策略关闭或来源变更的技能不再放宽工具——关闭后实际生效 0 次。
-    names = [n for n in names if sticky_skill_allowed(n, state)]
     if not names:
         return []
     # Lazy toolset activation (browser-skill design, generalized): a skill
@@ -179,10 +177,24 @@ def _skill_extra_allow(state: dict | None) -> list[str]:
         # 无快照时按状态里的角色解析；有快照时上面已按快照过滤。
         scope=SkillScope.from_state(state or {}) if (state or {}).get("agent_id") else None,
     )
+    # PERF-01：本次调用共用一份索引与策略决策（不再按技能数重复全量扫描）。
+    policy = loader.policy() if loader.scope is not None else None
+    # 统一入口重验（agent-product-review v1.3 §5）：追加式 sticky 通道里已被
+    # 角色/会话策略关闭或来源变更的技能不再放宽工具——关闭后实际生效 0 次。
+    names = [n for n in names if sticky_skill_allowed(n, state, loader=loader, policy=policy)]
+    if not names:
+        return []
     extra: list[str] = []
     seen: set[str] = set()
+    visible = policy.visible() if policy is not None else None
     for name in names:
-        skill = loader.get(name)
+        if visible is not None:
+            entry = visible.get(name)
+            skill = entry.skill if entry is not None else None
+            if skill is not None and skill.path is not None and not skill.path.exists():
+                skill = None  # 索引后文件被删 → 与 loader.get() 同语义
+        else:
+            skill = loader.get(name)  # 无角色层旧语义：不看策略
         if not skill:
             continue
         for pat in skill.effective_tools():
@@ -271,6 +283,19 @@ async def _ainvoke_rate_limited(
         raise
 
 
+def _request_message(msg):
+    """Detach mutable provider inputs. Large text/bytes remain shared."""
+    if not isinstance(msg, (AIMessage, HumanMessage, SystemMessage, ToolMessage)):
+        return deepcopy(msg)
+    view = msg.model_copy()
+    for key, value in vars(msg).items():
+        if type(value) not in (str, bytes, int, float, bool, type(None)):
+            view.__dict__[key] = value.copy() if type(value) in (dict, list) and not value else deepcopy(value)
+    if msg.model_extra:
+        view.__pydantic_extra__ = deepcopy(msg.model_extra)
+    return view
+
+
 async def _ainvoke_rate_limited_inner(
     bound, msgs, *, turn_service_tier=None, timing_key=None, instinct_ctx: dict | None = None,
 ):
@@ -303,6 +328,7 @@ async def _ainvoke_rate_limited_inner(
                 request_msgs = [*msgs, HumanMessage(content=notice)]
             else:
                 request_msgs = msgs
+            request_msgs = [_request_message(m) for m in request_msgs]
             result = await bound.ainvoke(request_msgs, **request_options(bound, turn_service_tier))
             if timing_key:
                 model_timing.attempt_end(timing_key)
@@ -588,11 +614,8 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         # that were streaming when they typed it. The superstep boundary IS
         # Claude Code's "as soon as those tool calls finish" moment.
         #
-        # New ids only, never a reused turn id: the file checkpointer's delta
-        # compares message ids and never contents (checkpointer.py
-        # _try_messages_delta), so an id that already exists with different text
-        # makes the delta store nothing and leaves the OLD text in rebuilt
-        # history — silently.
+        # Each steer has its own id so add_messages appends it instead of
+        # replacing the original user turn. The saver checks content too.
         _drained = steer_drain(sid) if sid else []
         # Attachments were converted to their MODEL-facing shapes at enqueue
         # time (stream._prepare_steer_payload) and ride the entry as
@@ -802,7 +825,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         # empty_tail(空回复+提醒)同样按序落在 response 之前。
         update = {
             "messages": [*steered, *empty_tail, response],
-            "pending_tool_calls": tool_calls,
+            "pending_tool_calls": deepcopy(tool_calls),
         }
         if code_mode is not None:
             update["code_mode_batch"] = None
@@ -882,7 +905,7 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
         deferred = catalog is not None and snapshot is not None and snapshot["mode"] == "deferred"
         context = _permission_context(state, config, PermissionPolicy.from_settings() if catalog else policy, hook_dispatcher)
         aid = _turn_agent_id(state, config)
-        pending = list(state.get("pending_tool_calls") or [])
+        pending = deepcopy(state.get("pending_tool_calls") or [])
         if deferred:
             names = {tc.get("name", "") for tc in pending}
             if len(pending) > 1 and names & {disclosure.SEARCH, "ask_user", "workflow_propose_edit", "prepare_delegated_chat"}:
@@ -949,7 +972,7 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
                 ]})
                 changed = True
             elif editable and result.args != args:
-                pending = [{**p, "args": result.args} if p.get("id") == call_id else p for p in pending]
+                pending = [{**p, "args": deepcopy(result.args)} if p.get("id") == call_id else p for p in pending]
                 ai_msg = ai_msg.model_copy(update={"tool_calls": [
                     {**c, "args": result.args} if c.get("id") == call_id else c for c in ai_msg.tool_calls
                 ]})
@@ -1308,7 +1331,8 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatch
 
     async def wrap_tool_call(request, execute):
         wrapper = wrap_shell if request.tool_call.get("name") == "bash" else wrap_mcp
-        call = request.tool_call
+        call = deepcopy(request.tool_call)
+        request = request.override(tool_call=call)
         if call["name"] == "render_widget" and "kind" not in call["args"]:
             kind = infer_missing_widget_kind(call["args"].get("data"))
             if kind:
@@ -1628,7 +1652,7 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
     from .tools.native_result import invoke_native, native_failure
 
     metadata = ai.additional_kwargs[cm.AUTH_KEY]
-    original = tc["args"]
+    original = deepcopy(tc["args"])
     try:
         cm.ReplArgs.validate_call(original)
         parsed = cm.ReplArgs.model_validate(original)
@@ -1639,7 +1663,7 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
 
     cfg = config["configurable"]
     sid = str(cfg["thread_id"])
-    granted = metadata["allowedNames"]
+    granted = list(metadata["allowedNames"])
     scope_hash = metadata["scopeHash"]
     tools, current_scope, authority_hash = authority.current(state, config)
     trusted_target = None
@@ -1684,7 +1708,7 @@ async def _drive_code_mode_call(authority, hook_dispatcher, state, config, ai, t
         try:
             ctx = _permission_context(state, config, None, hook_dispatcher)
             with prepare.bind(ctx["thread_id"], hook_dispatcher, ctx["plugin_hooks"]):
-                return await invoke_native(tools[name], args, timeout_s, guard=guard)
+                return await invoke_native(tools[name], deepcopy(args), timeout_s, guard=guard)
         except PermissionError as exc:
             return native_failure(str(exc))
 
@@ -1747,7 +1771,7 @@ def _code_mode_batch_nodes(authority, hook_dispatcher, run_tools, project_slug, 
         ai = _calling_message(state, batch.get("assistant_id"))
         tc = ai.tool_calls[batch["index"]]
         batch = {**batch, "assistant_id": ai.id, "injections": list(batch.get("injections", []))}
-        name, args = tc["name"], tc["args"]
+        name, args = tc["name"], deepcopy(tc["args"])
         if tc.get("id") not in cm.native_call_ids(ai):
             snapshot = _disclosed_state(state, config)
             deferred = snapshot is not None and snapshot["mode"] == "deferred"
@@ -1801,13 +1825,13 @@ def _code_mode_batch_nodes(authority, hook_dispatcher, run_tools, project_slug, 
                 _observe_permission_denial(config, name, batch["ordinary_args"])
                 msg = _blocked_tool_msg(tc, name, f"{BLOCK_PREFIX}{name}] user denied", _turn_agent_id(state, config))
                 return commit(batch, ai, {"messages": [msg]})
-            effective_call = {**tc, "args": batch["ordinary_args"]}
+            effective_call = {**tc, "args": deepcopy(batch["ordinary_args"])}
             messages = [
                 m.model_copy(update={"tool_calls": [effective_call]}) if m.id == ai.id else m
                 for m in state.get("messages", [])
             ]
             update = await run_tools({
-                **state, "messages": messages, "pending_tool_calls": [effective_call],
+                **state, "messages": messages, "pending_tool_calls": [deepcopy(effective_call)],
                 "dispatch_stamps": {tc["id"]: batch.get("ordinary_stamp")},
                 "approval_scopes": {tc["id"]: batch.get("ordinary_scope")},
             }, config)

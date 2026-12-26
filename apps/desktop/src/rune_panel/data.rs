@@ -6,11 +6,12 @@
 //!
 //! 面板只拿**摘要**：id、标题、模型/agent 名、计数。会话正文从不经过这里。
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::sidecar::{sidecar_listening, sidecar_port};
+use crate::sidecar::sidecar_port;
 
 /// 与 `quit_check.rs` 同一超时：面板打开要「秒回」，宁可显示过期数据。
 pub(crate) const TIMEOUT_MS: u64 = 900;
@@ -171,38 +172,80 @@ pub(crate) enum Fetch<T> {
     Ok(T),
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(TIMEOUT_MS))
-        .build()
+/// One pooled agent for every tray request: keep-alive reuses the loopback
+/// connection and we never pay a separate TCP "is the sidecar listening?"
+/// probe before each GET. The timeout bounds connect + read as before.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_millis(TIMEOUT_MS))
+            .build()
+    })
 }
 
-pub(crate) fn get_json<T: for<'de> Deserialize<'de>>(path: &str) -> Fetch<T> {
-    if !sidecar_listening() {
-        return Fetch::Unavailable;
-    }
-    let url = format!("http://127.0.0.1:{}{path}", sidecar_port());
+enum GetError {
+    /// The endpoint does not exist (old runtime without /api/tray/sessions).
+    NotFound,
+    /// Timeout, connection refused, bad status or unparseable body.
+    Other,
+}
+
+fn get_json_checked<T: for<'de> Deserialize<'de>>(base: &str, path: &str) -> Result<T, GetError> {
+    let url = format!("{base}{path}");
     let body = match agent().get(&url).call() {
         Ok(r) => r,
-        Err(_) => return Fetch::Unavailable,
+        Err(ureq::Error::Status(404, _)) => return Err(GetError::NotFound),
+        Err(_) => return Err(GetError::Other),
     };
-    let text = match body.into_string() {
-        Ok(t) => t,
-        Err(_) => return Fetch::Unavailable,
-    };
-    match serde_json::from_str::<T>(&text) {
+    let text = body.into_string().map_err(|_| GetError::Other)?;
+    serde_json::from_str::<T>(&text).map_err(|_| GetError::Other)
+}
+
+fn get_json_at<T: for<'de> Deserialize<'de>>(base: &str, path: &str) -> Fetch<T> {
+    match get_json_checked(base, path) {
         Ok(v) => Fetch::Ok(v),
         Err(_) => Fetch::Unavailable,
     }
 }
 
-/// 空体的 POST（`/api/sessions/{id}/stop` → 202）。只关心是否被接受。
+fn base() -> String {
+    format!("http://127.0.0.1:{}", sidecar_port())
+}
+
+pub(crate) fn get_json<T: for<'de> Deserialize<'de>>(path: &str) -> Fetch<T> {
+    get_json_at(&base(), path)
+}
+
+/// Empty-body POST (`/api/sessions/{id}/stop` → 202). Only acceptance matters.
 pub(crate) fn post_ok(path: &str) -> bool {
-    if !sidecar_listening() {
-        return false;
-    }
-    let url = format!("http://127.0.0.1:{}{path}", sidecar_port());
+    let url = format!("{}{path}", base());
     matches!(agent().post(&url).call(), Ok(r) if r.status() < 300)
+}
+
+/// Newer runtime: `/api/tray/sessions` already filters, sorts and trims to 12
+/// rows with only the fields the panel needs. Older runtime (404) falls back
+/// to the full `/api/sessions` list, which `build_data` filters identically.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TraySessions {
+    #[serde(default, deserialize_with = "null_or_default")]
+    sessions: Vec<SessionMeta>,
+}
+
+pub(crate) fn fetch_sessions(slug: &str) -> Fetch<Vec<SessionMeta>> {
+    fetch_sessions_at(&base(), slug)
+}
+
+fn fetch_sessions_at(base: &str, slug: &str) -> Fetch<Vec<SessionMeta>> {
+    let query = format!("project_slug={slug}&limit=12");
+    match get_json_checked::<TraySessions>(base, &format!("/api/tray/sessions?{query}")) {
+        Ok(tray) => Fetch::Ok(tray.sessions),
+        // Only a definitive 404 means "old runtime": fall back to the full
+        // list. Timeouts/connection errors stay Unavailable so one slow
+        // request never doubles the 900 ms budget.
+        Err(GetError::NotFound) => get_json_at(base, &format!("/api/sessions?project_slug={slug}")),
+        Err(GetError::Other) => Fetch::Unavailable,
+    }
 }
 
 pub(crate) fn fetch_overview(days: u32) -> Fetch<UsageOverview> {
@@ -308,5 +351,111 @@ mod tests {
         let bare: SessionMeta = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
         assert_eq!(bare.title, "");
         assert!(bare.agent_id.is_none());
+    }
+
+    #[test]
+    fn agent_is_a_shared_pooled_client() {
+        assert!(
+            std::ptr::eq(agent(), agent()),
+            "requests reuse one agent/connection pool"
+        );
+    }
+
+    /// Tiny HTTP responder: replies to N requests with the given bodies, then
+    /// stops. Keeps the connection closed (HTTP/1.0) like the sidecar's old
+    /// clients, so each request still proves the pooled agent path.
+    fn serve_bodies(
+        bodies: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                seen.push(req.lines().next().unwrap_or("").to_string());
+                let resp = format!(
+                    "HTTP/1.0 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+            seen
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn fetch_sessions_uses_tray_endpoint_when_available() {
+        let (base, server) = serve_bodies(vec![(
+            200,
+            r#"{"ok":true,"sessions":[{"id":"s1","title":"T","type":"chat","model":"m","agent_id":"a","updated":2.5,"schedule_run_id":null}],"limit":12}"#,
+        )]);
+        let got = fetch_sessions_at(&base, "default");
+        match got {
+            Fetch::Ok(rows) => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, "s1");
+                assert_eq!(rows[0].agent_id.as_deref(), Some("a"));
+                assert_eq!(rows[0].updated, 2.5);
+            }
+            other => panic!("expected tray rows, got {other:?}"),
+        }
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("/api/tray/sessions?project_slug=default&limit=12"));
+    }
+
+    #[test]
+    fn fetch_sessions_falls_back_to_full_list_on_old_runtime() {
+        let (base, server) = serve_bodies(vec![
+            (404, r#"{"detail":"Not Found"}"#),
+            (
+                200,
+                r#"[{"id":"old","title":"Old","type":"agent","model":"m","updated":1.0},{"id":"arch","archived":true,"updated":9.0}]"#,
+            ),
+        ]);
+        match fetch_sessions_at(&base, "default") {
+            Fetch::Ok(rows) => {
+                assert_eq!(
+                    rows.len(),
+                    2,
+                    "fallback returns the full list; shell filters"
+                );
+                assert_eq!(rows[0].id, "old");
+            }
+            other => panic!("expected fallback rows, got {other:?}"),
+        }
+        let seen = server.join().unwrap();
+        assert!(seen[0].contains("/api/tray/sessions"));
+        assert!(seen[1].contains("/api/sessions?project_slug=default"));
+    }
+
+    #[test]
+    fn fetch_sessions_keeps_the_timeout_boundary() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            std::thread::sleep(Duration::from_millis(TIMEOUT_MS + 400));
+            let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"sessions\":[]}");
+        });
+        let started = std::time::Instant::now();
+        let got = fetch_sessions_at(&format!("http://{addr}"), "default");
+        let elapsed = started.elapsed();
+        assert!(matches!(got, Fetch::Unavailable), "timed out → Unavailable");
+        assert!(elapsed >= Duration::from_millis(TIMEOUT_MS - 50));
+        assert!(
+            elapsed < Duration::from_millis(TIMEOUT_MS + 350),
+            "bounded by TIMEOUT_MS"
+        );
+        let _ = server.join();
     }
 }

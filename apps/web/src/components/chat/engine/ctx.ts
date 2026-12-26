@@ -43,6 +43,11 @@ export interface EngineCtx extends EngineDeps {
   curSessionIdRef: { current: string | null };
   storeRef: { current: Record<string, ChatMsg[]> };
   historyRef: { current: Map<string, HistoryState> };
+  /** Bumped on sleep/evict/purge so late history responses are discarded. */
+  resourceEpochRef: { current: Record<string, number> };
+  /** In-flight history request controllers, aborted on sleep/evict/purge. */
+  readControllersRef: { current: Record<string, Set<AbortController>> };
+  noteHistoryCommitted: (sid: string) => void;
   liveBySessionRef: { current: Record<string, string | null> };
   socketsRef: { current: Record<string, WebSocket> };
   statusRef: { current: Record<string, WsStatus> };

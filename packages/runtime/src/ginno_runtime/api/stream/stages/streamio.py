@@ -44,6 +44,13 @@ def make_emit(ctx: StreamTurnCtx):
             from ....channels.ask_relay import on_turn_event
 
             on_turn_event(ctx.session_id, event, data)
+        # Direct safe_send bypasses _push_session_event. A dormant client
+        # must reconnect for the pending interrupt replay in the handshake.
+        if event in ("permission.request", "version.propose", "user.question"):
+            from .... import server_shared as shared
+
+            if shared._ACTIVITY_WS:
+                shared.spawn_bg(shared.push_activity_hint(ctx.session_id, event, turn_id=ctx.ui_turn_id))
         # frame_session is stamped on every turn frame: the client drops any
         # frame whose frame_session isn't the socket's own session, making a
         # cross-session render leak structurally impossible (2026-10-01).

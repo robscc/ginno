@@ -47,6 +47,7 @@ import { ToolBlock, ThinkingBlock } from "./blocks/toolBlocks";
 import { ReasoningSummary } from "./blocks/ReasoningSummary";
 import { ProcessFold } from "./blocks/ProcessFold";
 import { attentionAfter } from "./blocks/processGroups";
+import { reportAttention, type ReportAttention } from "./blocks/reportFold";
 import { useReportAttention } from "./blocks/reportAttention";
 import { cleanAgentText, splitInlineWidgets } from "./blocks/inlineWidgets";
 import { processGroups } from "./blocks/processGroups";
@@ -316,20 +317,7 @@ function useMcpToolsWithUi(): Record<string, McpToolUiInfo> {
 /** Blocks rendered INSIDE the assistant card (everything except refs).
  * onAnswerQuestion/questionLive thread ChatStream's ask_user resume channel
  * down to a pending question card; without them the card renders read-only. */
-export function InnerBlocks({
-  blocks,
-  streaming,
-  imageSessionId,
-  onFileLink,
-  fileLinkMode = "code",
-  offline = false,
-  parked = false,
-  isLatestTurn,
-  onAnswerQuestion,
-  questionLive,
-  foldProcess = false,
-  onInspectProcess,
-}: {
+type InnerBlocksProps = {
   blocks: Block[];
   streaming?: boolean;
   imageSessionId?: string | null;
@@ -343,7 +331,32 @@ export function InnerBlocks({
   questionLive?: boolean;
   foldProcess?: boolean;
   onInspectProcess?: () => void;
-}) {
+};
+
+// Store updates only affect grouping when a child session can change its status.
+// Keep the same content component mounted if reports arrive mid-stream.
+export function InnerBlocks(props: InnerBlocksProps) {
+  const resolve = useReportAttention();
+  const needsStatus = useMemo(() => props.foldProcess && props.blocks.some(b => b.kind === "subagent_result"),
+    [props.foldProcess, props.blocks]);
+  return <BlockContent {...props} attention={needsStatus ? resolve : reportAttention} />;
+}
+
+const BlockContent = React.memo(function BlockContent({
+  attention,
+  blocks,
+  streaming,
+  imageSessionId,
+  onFileLink,
+  fileLinkMode = "code",
+  offline = false,
+  parked = false,
+  isLatestTurn,
+  onAnswerQuestion,
+  questionLive,
+  foldProcess = false,
+  onInspectProcess,
+}: InnerBlocksProps & { attention: ReportAttention }) {
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; }, []);
   const [inlineImages, setInlineImages] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -366,7 +379,6 @@ export function InnerBlocks({
   const mcpUiMap = useMcpToolsWithUi();
   // 回报折叠（方案 A）：并入本消息尾部的子代理结果/清单更新按「是否需要用户
   // 处理」划界——失败、停止、等待回答的不进折叠组，张数记到组标题上。
-  const attention = useReportAttention();
   // Resolve `web|sN` citation ids against this bubble's web_search results.
   const refMap = webRefMap(blocks);
   // turn_meta（耗时+token 小字）是「卡片角落 chrome」而非内容：live 期插入
@@ -384,21 +396,44 @@ export function InnerBlocks({
   // 不能让真正的末尾 text 块失去光标与 partial-citation 掩码）。
   let contentEnd = blocks.length - 1;
   while (contentEnd >= 0 && blocks[contentEnd].kind === "turn_meta") contentEnd--;
-  const grouped = new Map<number, React.ReactNode[]>();
+  // Group indexes refer to the original message (including invisible metadata).
+  // The detail renderer must not mutate the outer loop's cursor or key counter.
+  function record(index: number, node: React.ReactNode) {
+    const b = blocks[index];
+    const rowKey = b.kind === "tool" && b.codeMode ? b.codeMode.runId : "id" in b && b.id ? b.id : index;
+    return <div key={`record-${rowKey}`} data-block-idx={index}>{node}</div>;
+  }
+  function renderStep(index: number, folded: boolean) {
+    const b = blocks[index];
+    switch (b.kind) {
+      case "tool":
+        return record(index, b.executionMode === "code_mode"
+          ? <CodeModeBlock key={`${imageSessionId ?? ""}/${b.codeMode?.runId ?? b.id}`} block={b} sessionId={imageSessionId} />
+          : <ToolBlock snapshot={b.snapshot} evidence={b.evidence} name={b.name} sessionId={imageSessionId ?? undefined} callId={b.id} backgroundTaskId={b.backgroundTaskId} failed={b.failed} content={b.content} pending={b.pending} argsPreview={b.argsPreview} argsStream={b.argsStream} diff={b.diff} detail={b.detail} isLatestTurn={isLatestTurn} />);
+      case "reasoning_summary":
+        return record(index, <ReasoningSummary block={b} live={!!streaming} offline={offline} />);
+      case "thinking":
+        return record(index, <ThinkingBlock text={b.text} live={!!streaming && index === contentEnd} />);
+      case "subagent_result":
+        return <SubagentResultCard key={`sa-result-${b.sessionId}-${index}`} block={b} onFileLink={onFileLink} fileLinkMode={fileLinkMode} blockIndex={index} />;
+      case "plan_update":
+        return <PlanUpdateCard key={`plan-upd-${b.planId}-${index}`} block={b} row={folded} blockIndex={index} />;
+    }
+  }
+  const grouped = new Set<number>();
   const starts = new Map<number, React.ReactNode>();
   if (foldProcess) {
     for (const indexes of processGroups(blocks, new Set(Object.keys(mcpUiMap)), attention)) {
-      const children: React.ReactNode[] = [];
       const first = blocks[indexes[0]];
       const key = first.kind === "tool" && first.id ? `tool-${first.id}`
         : first.kind === "reasoning_summary" && first.requestId ? `request-${first.requestId}` : `index-${indexes[0]}`;
-      for (const index of indexes) grouped.set(index, children);
+      for (const index of indexes) grouped.add(index);
       starts.set(indexes[0], (
         <ProcessFold key={`process-${key}`} blocks={indexes.map(index => blocks[index])}
           indexes={indexes} streaming={!!streaming} tail={indexes.at(-1) === contentEnd}
           offline={offline} parked={parked} onInspect={onInspectProcess}
           attention={attentionAfter(blocks, indexes.at(-1)! + 1, attention)}>
-          {children}
+          {() => indexes.map(index => renderStep(index, true))}
         </ProcessFold>
       ));
     }
@@ -407,12 +442,13 @@ export function InnerBlocks({
     const b = blocks[i];
     const group = starts.get(i);
     if (group) result.push(group);
-    const out = grouped.get(i) ?? result;
+    if (grouped.has(i)) {
+      i++;
+      continue;
+    }
+    const out = result;
     const blockIndex = i;
-    const rowKey = b.kind === "tool" && b.codeMode ? b.codeMode.runId : "id" in b && b.id ? b.id : blockIndex;
-    const appendRecord = (node: React.ReactNode) => {
-      out.push(<div key={`record-${rowKey}`} data-block-idx={blockIndex}>{node}</div>);
-    };
+    const appendRecord = (node: React.ReactNode) => out.push(record(blockIndex, node));
     if (b.kind === "turn_meta") {
       i++;
       continue;
@@ -453,7 +489,7 @@ export function InnerBlocks({
               )}
             </React.Fragment>
           ) : (!hasWidgets || part.text.trim()) && (
-            <Markdown key={index} text={part.text} streaming={live && index === parts.length - 1}
+            <Markdown key={`${imageSessionId ?? ""}:${index}`} text={part.text} streaming={live && index === parts.length - 1}
               typing={live && index === parts.length - 1 && !parked && !offline && !cited.length
                 ? (mounted.current ? "fresh" : "snapshot") : undefined}
               onFileLink={onFileLink} fileLinkMode={fileLinkMode} />
@@ -470,24 +506,22 @@ export function InnerBlocks({
       );
     } else if (b.kind === "workflow") {
       out.push(<WorkflowBlock key={key++} run={b.run} />);
-    } else if (b.kind === "tool" && b.executionMode === "code_mode") {
-      appendRecord(<CodeModeBlock key={`${imageSessionId ?? ""}/${b.codeMode?.runId ?? b.id}`} block={b} sessionId={imageSessionId} />);
     } else if (b.kind === "tool") {
-      // MCP Apps：工具命中 ui 清单时，普通气泡上方附加交互 app 卡（保守
-      // 附加而非替换——无 UI/清单未达/拉取失败都回退现有渲染，见
-      // docs/mcp-apps-design.md §2 呈现容器 P0）。
-      const mcpUi = mcpUiMap[b.name];
-      if (mcpUi && !b.pending && !b.failed) {
-        out.push(<McpAppCard key={`mcpapp-${imageSessionId ?? ""}-${b.id ?? key++}`}
-          app={mcpUi} sessionId={imageSessionId} callId={b.id} data={b.content} result={b.mcpApp} />);
+      if (b.executionMode !== "code_mode") {
+        // MCP Apps：工具命中 ui 清单时，普通气泡上方附加交互 app 卡（保守
+        // 附加而非替换——无 UI/清单未达/拉取失败都回退现有渲染，见
+        // docs/mcp-apps-design.md §2 呈现容器 P0）。
+        const mcpUi = mcpUiMap[b.name];
+        if (mcpUi && !b.pending && !b.failed) {
+          out.push(<McpAppCard key={`mcpapp-${imageSessionId ?? ""}-${b.id ?? key++}`}
+            app={mcpUi} sessionId={imageSessionId} callId={b.id} data={b.content} result={b.mcpApp} />);
+        }
       }
-      appendRecord(<ToolBlock snapshot={b.snapshot} evidence={b.evidence} name={b.name} sessionId={imageSessionId ?? undefined} callId={b.id} backgroundTaskId={b.backgroundTaskId} failed={b.failed} content={b.content} pending={b.pending} argsPreview={b.argsPreview} argsStream={b.argsStream} diff={b.diff} detail={b.detail} isLatestTurn={isLatestTurn} />);
+      out.push(renderStep(i, false));
     } else if (b.kind === "question") {
       appendRecord(<AskUserCard block={b} live={questionLive} onAnswer={onAnswerQuestion} />);
-    } else if (b.kind === "reasoning_summary") {
-      appendRecord(<ReasoningSummary block={b} live={!!streaming} offline={offline} />);
-    } else if (b.kind === "thinking") {
-      appendRecord(<ThinkingBlock text={b.text} live={!!streaming && last} />);
+    } else if (b.kind === "reasoning_summary" || b.kind === "thinking") {
+      out.push(renderStep(i, false));
     } else if (b.kind === "file") {
       out.push(<FileChips key={key++} files={[b]} blockIndexes={[i]} />);
     } else if (b.kind === "steer") {
@@ -507,10 +541,8 @@ export function InnerBlocks({
       void b;
     } else if (b.kind === "subagent_spawn") {
       out.push(<SubagentSpawnCard key={`sa-spawn-${b.sessionId}-${key++}`} block={b} />);
-    } else if (b.kind === "subagent_result") {
-      out.push(<SubagentResultCard key={`sa-result-${b.sessionId}-${key++}`} block={b} onFileLink={onFileLink} fileLinkMode={fileLinkMode} blockIndex={i} />);
-    } else if (b.kind === "plan_update") {
-      out.push(<PlanUpdateCard key={`plan-upd-${b.planId}-${key++}`} block={b} row={grouped.has(i)} blockIndex={i} />);
+    } else if (b.kind === "subagent_result" || b.kind === "plan_update") {
+      out.push(renderStep(i, false));
     } else if (b.kind === "subagent_brief") {
       out.push(<SubagentBriefCard key={`sa-brief-${key++}`} block={b} />);
     } else if (b.kind === "worker_result") {
@@ -538,7 +570,7 @@ export function InnerBlocks({
       {dsResult && <DevSwapResultLine key="dsr" block={dsResult} />}
     </MarkdownImageScope.Provider>
   );
-}
+});
 
 /** User bubble content: attached images as a gallery, text kept verbatim. */
 /** 遗言信封卡（2026-11-19）：auto 续跑注入的 [lastwords] 用户消息是机器
@@ -586,7 +618,7 @@ export function LastwordsCard({ text }: { text: string }) {
   );
 }
 
-export function UserBlocks({ blocks }: { blocks: Block[] }) {
+export const UserBlocks = React.memo(function UserBlocks({ blocks }: { blocks: Block[] }) {
   const td = useTranslations("delegatedChat");
   const files = blocks.flatMap((block, index) => block.kind === "file" ? [{ block, index }] : []);
   const skills = blocks.flatMap((block, index) => block.kind === "skill" ? [{ block, index }] : []);
@@ -628,7 +660,7 @@ export function UserBlocks({ blocks }: { blocks: Block[] }) {
       })}
     </>
   );
-}
+});
 
 /** Ref chips rendered BELOW the card, matching the mock layout. */
 export function RefBlocks({ blocks }: { blocks: Block[] }) {

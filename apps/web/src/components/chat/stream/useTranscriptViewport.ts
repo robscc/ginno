@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMsg } from "../streamCore";
 
 const FOLLOW_AWAY_PX = 80;
@@ -42,20 +42,38 @@ export function useTranscriptViewport({ messages, sessionId }: {
     return max - position.top;
   }, []);
 
-  // Keep pinning while Markdown and images lay out across frames. Leaving the
-  // bottom or reaching the end of an older history window stops the loop.
-  const pinToBottom = useCallback((frames = 12) => {
-    let left = frames;
-    const attempt = () => {
-      const el = scrollRef.current;
-      if (!el || !stickRef.current || hasLaterRef.current) return;
-      syncLayout(el);
-      if (--left > 0) requestAnimationFrame(attempt);
-    };
-    requestAnimationFrame(attempt);
+  // ResizeObserver reports later image/highlight reflows. Token bursts and
+  // resize notifications share one read/write per frame, with no retry chain.
+  const frame = useRef<number | null>(null);
+  const cancelPin = useCallback(() => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+  }, []);
+  const pinToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || frame.current !== null) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      if (scrollRef.current !== el) return;
+      const away = syncLayout(el);
+      setShowJumpLatest(!stickRef.current && away >= JUMP_AWAY_PX);
+    });
   }, [syncLayout]);
 
+  useLayoutEffect(() => {
+    setShowJumpLatest(false);
+    return () => {
+      cancelPin();
+      lastScroll.current = undefined;
+      scrollIntent.current = undefined;
+    };
+  }, [sessionId, cancelPin]);
+
   function noteScrollInput(el: HTMLDivElement, forward: boolean) {
+    if (!forward && el.scrollTop > 0) {
+      stickRef.current = false;
+      cancelPin();
+    }
     scrollIntent.current = { el, forward, until: performance.now() + SCROLL_INTENT_MS };
   }
 
@@ -72,7 +90,9 @@ export function useTranscriptViewport({ messages, sessionId }: {
     const input = scrollIntent.current;
     const matchesInput = input?.el === el && input.until > performance.now() && input.forward === (movement > 0);
     if (hasLaterRef.current) stickRef.current = false;
-    else if (movement && (sameSize || matchesInput)) stickRef.current = away < FOLLOW_AWAY_PX;
+    else if (movement < 0 && (sameSize || matchesInput)) stickRef.current = false;
+    else if (movement > 0 && (sameSize || matchesInput)) stickRef.current = away < FOLLOW_AWAY_PX;
+    else if (input?.el === el && input.forward && input.until > performance.now() && away <= 1) stickRef.current = true;
     setShowJumpLatest(!stickRef.current && away >= JUMP_AWAY_PX);
   }
 
@@ -86,7 +106,7 @@ export function useTranscriptViewport({ messages, sessionId }: {
 
   useEffect(() => {
     if (stickRef.current) pinToBottom();
-  }, [messages, pinToBottom]);
+  }, [messages, sessionId, pinToBottom]);
 
   useEffect(() => {
     const onResize = () => {
@@ -102,18 +122,11 @@ export function useTranscriptViewport({ messages, sessionId }: {
     const el = scrollRef.current;
     const inner = innerRef.current;
     if (!el || !inner || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const away = syncLayout(el);
-      setShowJumpLatest(!stickRef.current && away >= JUMP_AWAY_PX);
-    });
-    observer.observe(inner);
+    const observer = new ResizeObserver(pinToBottom);
+    observer.observe(inner, { box: "border-box" });
     observer.observe(el);
-    return () => {
-      observer.disconnect();
-      lastScroll.current = undefined;
-      scrollIntent.current = undefined;
-    };
-  }, [sessionId, syncLayout]);
+    return () => observer.disconnect();
+  }, [sessionId, pinToBottom]);
 
   return {
     scrollRef, innerRef, stickRef, resetTranscriptWindowRef, hasLater, showJumpLatest,

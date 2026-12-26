@@ -34,6 +34,28 @@ import { PANEL_PAD_X, PanelHeader } from "./PanelHeader";
 import { FILE_MISSING_EVENT } from "@/components/chat/FileViewer";
 import type { Artifact, ArtifactMeta } from "@/lib/types";
 import { filterByText } from "@/lib/sessionTextFilter";
+import {
+  ENTRY_CHUNK,
+  EXPANDED_IMAGE_CHUNK,
+  INITIAL_ENTRIES,
+  LOAD_AHEAD_PX,
+  buildEntries,
+  createGroupRowCache,
+  findEntryIndexForArtifact,
+  foldImageRuns,
+  groupArtifacts,
+  groupContainingArtifact,
+  growExpandedImages,
+  growMounted,
+  mountLimit,
+  mountedFor,
+  refsToFileIdMap,
+  type ArtifactGroup,
+  type ArtifactRow,
+  type GroupRowCache,
+  type ListEntry,
+} from "./artifactsList";
+import { clearFileRegistry, loadFileRegistry, useNearViewport } from "./artifactThumbnails";
 
 export const ICON: Record<string, typeof FileText> = {
   workflow: Workflow,
@@ -75,7 +97,6 @@ const FILE_KIND_LABEL: Record<string, "fileKind.spreadsheet" | "fileKind.table" 
 // P3-1: scope toggle persistence + the synthetic group for artifacts with no
 // session_id (never collides with a hex session id).
 const SCOPE_LS_KEY = "ginno.artifacts.scope";
-const UNGROUPED = "__ungrouped__";
 
 function fmtBytes(n?: number): string {
   if (n === undefined || n === null) return "—";
@@ -91,41 +112,19 @@ async function resolveArtifactFile(artifact: Artifact) {
 }
 
 // ---- P3-2: 图片折叠 ----
-// 连续的 image 产物（同一 session）折成一行画廊。折叠只吃「相邻」的图片，
-// 因此非图片产物之间的相对顺序与可见性完全不变；一次 269 张截图的会话只
-// 占一行（展开后才逐行还原 hover / 删除 / 打开行为）。
-type ArtifactRow =
-  | { kind: "item"; item: Artifact }
-  | { kind: "images"; key: string; items: Artifact[] };
+// 折叠 / 分组 / 分片挂载的纯逻辑在 ./artifactsList（Node 可测）：连续的
+// image 产物（同一 session）折成一行画廊，一次 269 张截图的会话只占一行。
+// 这里复用同一实现，行为与旧内联版本逐条等价。
+export type { ArtifactRow } from "./artifactsList";
 
-function foldImageRuns(items: Artifact[]): ArtifactRow[] {
-  const rows: ArtifactRow[] = [];
-  let run: Artifact[] = [];
-  const flush = () => {
-    if (run.length === 0) return;
-    if (run.length === 1) rows.push({ kind: "item", item: run[0] });
-    else
-      rows.push({
-        kind: "images",
-        key: `images:${run[0].session_id ?? ""}:${run[0].id}`,
-        items: run,
-      });
-    run = [];
-  };
-  for (const a of items) {
-    if (a.kind !== "image") {
-      flush();
-      rows.push({ kind: "item", item: a });
-      continue;
-    }
-    if (run.length > 0 && run[0].session_id !== a.session_id) flush();
-    run.push(a);
-  }
-  flush();
-  return rows;
-}
-
-/** 一行图片折叠条：最多 4 张缩略图 + 「+N」，点击原地展开成普通行。 */
+/** 一行图片折叠条：最多 4 张缩略图 + 「+N」，点击原地展开成普通行。
+ *  PERF-10E：
+ *  - 缩略图只在折叠条**靠近可视范围**（IntersectionObserver，预取 240px）时
+ *    渲染；滚远即卸载 <img>（回退占位块），解码后的位图可被回收。
+ *  - 文件登记表走共享缓存（./artifactThumbnails 的 loadFileRegistry），
+ *    多个折叠条共用一次 listFiles，不再每个挂载各发一次。
+ *  - 展开后按片渲染（EXPANDED_IMAGE_CHUNK 张/次，其余靠「+N 张图片」按钮
+ *    继续展开），269 张截图展开不会一口气挂 269 行。 */
 function ImageGroupRow({
   items,
   expanded,
@@ -134,6 +133,8 @@ function ImageGroupRow({
   label,
   moreLabel,
   hint,
+  moreButtonLabel,
+  revealId,
 }: {
   items: Artifact[];
   expanded: boolean;
@@ -142,28 +143,27 @@ function ImageGroupRow({
   label: string;
   moreLabel: string;
   hint: string;
+  moreButtonLabel: (remaining: number) => string;
+  revealId?: string;
 }) {
   const shown = items.slice(0, 4);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const near = useNearViewport(rootRef);
   // 产物只带路径（ref），缩略图需要 registry 的 file id；按 ref 解析一次，
-  // 解析不到就退回占位图标（不阻塞折叠本体的渲染）。
+  // 解析不到就退回占位图标（不阻塞折叠本体的渲染）。只有靠近可视范围才解析。
   const refsKey = shown.map((a) => a.ref).join("|");
   const [fileIdByRef, setFileIdByRef] = useState<Record<string, string>>({});
   useEffect(() => {
+    if (!near) return;
     let alive = true;
     if (!refsKey) {
       setFileIdByRef({});
       return;
     }
-    void api
-      .listFiles()
+    void loadFileRegistry()
       .then((files) => {
         if (!alive) return;
-        const next: Record<string, string> = {};
-        for (const a of shown) {
-          const entry = a.origin !== "remote" && files.find((f) => f.path === a.ref || f.artifact_id === a.id);
-          if (entry) next[a.ref] = entry.id;
-        }
-        setFileIdByRef(next);
+        setFileIdByRef(refsToFileIdMap(files, shown));
       })
       .catch(() => {
         /* sidecar 抖动——保持占位图标 */
@@ -173,10 +173,42 @@ function ImageGroupRow({
     };
     // refsKey 已经完整表达 shown 的内容；不要因每次 render 的新数组重发请求。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refsKey]);
+  }, [refsKey, near]);
+
+  // 展开后的分片：默认 40 张，点「+N 张图片」再放一片。
+  const [expandedLimit, setExpandedLimit] = useState(EXPANDED_IMAGE_CHUNK);
+  useEffect(() => {
+    if (!expanded) setExpandedLimit(EXPANDED_IMAGE_CHUNK);
+  }, [expanded]);
+  const expandedShown = expanded ? mountLimit(items.length, expandedLimit) : 0;
+  // PERF-10E：flash 目标可能藏在折叠画廊里。展开后先按片扩到目标，
+  // 目标行真正挂载后再滚动到位（父级的 scrollIntoView 找不到未挂载的行）。
+  const revealIndex = revealId ? items.findIndex((a) => a.id === revealId) : -1;
+  useEffect(() => {
+    if (!expanded || revealIndex < 0) return;
+    setExpandedLimit((n) => mountedFor(revealIndex, n, items.length));
+  }, [expanded, revealIndex, items.length]);
+  useEffect(() => {
+    if (!expanded || revealIndex < 0 || expandedShown <= revealIndex) return;
+    let raf = 0;
+    const sel = `[data-artifact-row="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(revealId!) : revealId}"]`;
+    const scrollToRow = () => {
+      const row = rootRef.current?.querySelector<HTMLElement>(sel);
+      if (row) {
+        row.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      raf = window.requestAnimationFrame(scrollToRow);
+    };
+    scrollToRow();
+    return () => window.cancelAnimationFrame(raf);
+  }, [expanded, revealId, revealIndex, expandedShown]);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-line/70 bg-card/20">
+    <div
+      ref={rootRef}
+      className="overflow-hidden rounded-lg border border-line/70 bg-card/20"
+    >
       <button
         onClick={onToggle}
         aria-expanded={expanded}
@@ -188,12 +220,14 @@ function ImageGroupRow({
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {shown.map((a) => {
             const fileId = fileIdByRef[a.ref];
-            return fileId ? (
+            return near && fileId ? (
               <img
                 key={a.id}
                 src={api.fileInlineUrl(fileId, a.created)}
                 alt={a.name}
                 title={a.name}
+                loading="lazy"
+                decoding="async"
                 className="h-7 w-9 rounded border border-line/60 object-cover"
                 onError={(e) => {
                   e.currentTarget.style.visibility = "hidden";
@@ -203,6 +237,7 @@ function ImageGroupRow({
               <span
                 key={a.id}
                 title={a.name}
+                data-thumb-placeholder={near ? undefined : "off-screen"}
                 className="flex h-7 w-9 items-center justify-center rounded border border-line/60 bg-card2/60"
               >
                 <ImageIcon className="h-3 w-3 text-faint" />
@@ -223,7 +258,17 @@ function ImageGroupRow({
       </button>
       {expanded && (
         <div className="space-y-0.5 border-t border-line/60 px-1 py-1">
-          {items.map((a) => renderRow(a))}
+          {items.slice(0, expandedShown).map((a) => renderRow(a))}
+          {expandedShown < items.length && (
+            <button
+              type="button"
+              onClick={() => setExpandedLimit((n) => growExpandedImages(n, items.length))}
+              data-testid="artifact-image-group-more"
+              className="w-full rounded-md px-2 py-1.5 text-center text-[11px] text-muted hover:bg-card/50 hover:text-txt focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet"
+            >
+              {moreButtonLabel(items.length - expandedShown)}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -832,30 +877,106 @@ export function ArtifactsPanel() {
 
   // Newest session first: allItems is newest-first, so first-seen order of a
   // session id already puts the most recent session on top. 未归属 goes last.
-  const groups: { id: string; title: string; items: Artifact[] }[] = [];
-  if (scope === "all") {
-    const bySession = new Map<string, { id: string; title: string; items: Artifact[] }>();
-    const ungrouped: Artifact[] = [];
-    for (const a of visibleItems) {
-      const sid = a.session_id || "";
-      if (!sid) {
-        ungrouped.push(a);
-        continue;
-      }
-      let grp = bySession.get(sid);
-      if (!grp) {
-        grp = { id: sid, title: sid.slice(0, 8), items: [] };
-        bySession.set(sid, grp);
-      }
-      grp.items.push(a);
+  // PERF-10E：分组 / 折叠 / 条目流全部 memo 化，且按组缓存折叠结果——
+  // 旧实现每次 render 都重新分组并重算每个展开组的 foldImageRuns。
+  const ungroupedTitle = t("ungrouped");
+  const groups = useMemo<ArtifactGroup[]>(
+    () => groupArtifacts(visibleItems, scope, ungroupedTitle),
+    [visibleItems, scope, ungroupedTitle],
+  );
+  const groupCacheRef = useRef<GroupRowCache | null>(null);
+  if (groupCacheRef.current === null) groupCacheRef.current = createGroupRowCache();
+  const groupCache = groupCacheRef.current;
+  // 当前会话视图的折叠行（无分组）：同样 memo，避免每次 render 重折。
+  const currentRows = useMemo<ArtifactRow[]>(
+    () => (scope === "current" ? foldImageRuns(visibleItems) : []),
+    [scope, visibleItems],
+  );
+  const entries = useMemo<ListEntry[]>(() => {
+    if (scope === "all") {
+      // 过滤 / 数据变化后丢弃已不存在的组的缓存，防止 Map 无限增长。
+      groupCache.prune(new Set(groups.map((grp) => grp.id)));
     }
-    for (const grp of bySession.values()) {
-      const titled = grp.items.find((x) => x.session_title);
-      if (titled?.session_title) grp.title = titled.session_title;
+    return buildEntries({ scope, rows: currentRows, groups, cache: groupCache, collapsed });
+  }, [scope, currentRows, groups, groupCache, collapsed]);
+
+  // ---- PERF-10E 分片挂载：首屏只挂 INITIAL_ENTRIES 条，滚到底部附近再追加
+  // 一片（ENTRY_CHUNK 条）；过滤 / scope 切换后回到首屏档位。
+  const [mountedEntries, setMountedEntries] = useState(INITIAL_ENTRIES);
+  const entriesLengthRef = useRef(entries.length);
+  entriesLengthRef.current = entries.length;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setMountedEntries(INITIAL_ENTRIES);
+    // 旧滚动位置在新范围里可能已在底部：不归零会被 onScroll 立刻续载回 120，
+    // 让「切 scope 后回到首屏」失效（也会把用户留在错位的行上）。
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [scope, artifactQuery]);
+  const visibleEntryCount = mountLimit(entries.length, mountedEntries);
+  const hasMoreEntries = visibleEntryCount < entries.length;
+  // 滚动触底 / 焦点临近区间末尾：同一帧内只追加一片（事件驱动，无定时器 / 无轮询）。
+  const growFrameRef = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(growFrameRef.current), []);
+  const growEntries = () => {
+    if (growFrameRef.current) return;
+    growFrameRef.current = requestAnimationFrame(() => {
+      growFrameRef.current = 0;
+    });
+    setMountedEntries((m) => (m >= entriesLengthRef.current ? m : growMounted(m, entriesLengthRef.current, ENTRY_CHUNK)));
+  };
+
+  // 悬停卡片与 flash 共用过滤后的记录索引，折叠和未挂载的产物仍可命中。
+  const visibleById = useMemo(() => new Map(visibleItems.map((a) => [a.id, a])), [visibleItems]);
+  // 全批保留闪高，只按传入顺序定位第一个有效目标。
+  const flashTarget = g.flashArtifactIds.find((id) => visibleById.has(id));
+
+  // ---- PERF-10E 跳转定位：闪高目标可能远在未挂载区间——一次性把窗口扩到
+  // 目标条目 + 上下文，再滚到该行（替换旧的「只有闪高、深行根本不在 DOM」）。
+  useEffect(() => {
+    if (!flashTarget) return;
+    const ids = [flashTarget];
+    const index = findEntryIndexForArtifact(entries, ids);
+    if (index < 0) {
+      // 目标在折叠的会话组里：先展开那一组，entries 重算后本 effect 会再跑。
+      const gid = groupContainingArtifact(groups, ids);
+      if (gid && collapsed.has(gid)) {
+        setCollapsed((prev) => {
+          const next = new Set(prev);
+          next.delete(gid);
+          return next;
+        });
+      }
+      return;
     }
-    groups.push(...bySession.values());
-    if (ungrouped.length) groups.push({ id: UNGROUPED, title: t("ungrouped"), items: ungrouped });
-  }
+    setMountedEntries((m) => mountedFor(index, m, entriesLengthRef.current));
+    // 图片折叠行没有逐项 [data-artifact-row]：先展开，由 ImageGroupRow 定位。
+    const hit = entries[index];
+    if (hit.kind === "row" && hit.row.kind === "images") {
+      const key = hit.row.key;
+      setExpandedImageGroups((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
+    }
+    const sel = `[data-artifact-row="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(flashTarget) : flashTarget}"]`;
+    // 等新挂载的行落地后再滚；最多追 3 帧（不是定时轮询）。
+    let raf = 0;
+    let tries = 0;
+    const scrollToRow = () => {
+      const row = listRef.current?.querySelector<HTMLElement>(sel);
+      if (row) {
+        row.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      if (tries++ < 3) raf = window.requestAnimationFrame(scrollToRow);
+    };
+    const timer = window.setTimeout(scrollToRow, 0);
+    return () => {
+      window.clearTimeout(timer);
+      window.cancelAnimationFrame(raf);
+    };
+    // 同一目标再次触发时也要重新滚动。
+  }, [g.flashArtifactIds, flashTarget, entries, groups, collapsed]);
+
+  // 面板卸载时丢弃共享的缩略图登记表缓存。
+  useEffect(() => () => clearFileRegistry(), []);
 
   const clearTimers = () => {
     if (enterTimer.current) clearTimeout(enterTimer.current);
@@ -1129,8 +1250,39 @@ export function ArtifactsPanel() {
         label={t("imageGroup", { n: row.items.length })}
         moreLabel={t("imageGroupMore", { n: row.items.length - 4 })}
         hint={t("imageGroupHint")}
+        moreButtonLabel={(remaining) => t("imageGroupMore", { n: remaining })}
+        revealId={flashTarget}
       />
     );
+  };
+
+  // PERF-10E：条目流渲染——只渲染已挂载的前 visibleEntryCount 条（首屏
+  // INITIAL_ENTRIES，滚到底按片追加）；分组标题与行共用同一预算。
+  const renderEntry = (entry: ListEntry) => {
+    if (entry.kind === "header") {
+      return (
+        <div key={entry.key} className="pb-0.5">
+          <button
+            onClick={() => toggleGroup(entry.groupId)}
+            aria-expanded={!entry.collapsed}
+            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left hover:bg-card/40"
+          >
+            {entry.collapsed ? (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" />
+            )}
+            <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-muted" title={entry.title}>
+              {entry.title}
+            </span>
+            <span className="shrink-0 rounded-full bg-card2 px-1.5 py-0.5 text-[10px] text-faint">
+              {t("itemsCount", { n: entry.count })}
+            </span>
+          </button>
+        </div>
+      );
+    }
+    return renderFoldedRow(entry.row);
   };
 
   return (
@@ -1199,10 +1351,29 @@ export function ArtifactsPanel() {
         </div>
       </div>
       <div
+        ref={listRef}
+        data-artifact-list=""
         className={`flex-1 space-y-0.5 overflow-y-auto py-1 ${PANEL_PAD_X}`}
-        onScroll={() => {
+        onScroll={(e) => {
           clearTimers();
           if (!inspectorEditing) setHover(null);
+          // PERF-10E：滚到距底 LOAD_AHEAD_PX 内追加下一片（事件驱动）。
+          const el = e.currentTarget;
+          if (el.scrollHeight - el.scrollTop - el.clientHeight <= LOAD_AHEAD_PX) growEntries();
+        }}
+        onFocus={(e) => {
+          // PERF-10E：键盘 Tab 走到已挂载区间的最后 5 行时提前追加下一片，
+          // 让 Tab 能一路走进尚未挂载的行（与触底追加同源，无定时器）。
+          if (!hasMoreEntries) return;
+          // 每个顶层子节点对应一个挂载条目，展开画廊内的图片共用画廊下标。
+          const row = e.target.closest?.("[data-artifact-row]");
+          const entry = row?.parentElement === e.currentTarget
+            ? row
+            : e.target.closest("[data-artifact-list] > *");
+          if (!entry) return;
+          const rows = e.currentTarget.children;
+          const idx = Array.prototype.indexOf.call(rows, entry);
+          if (idx >= 0 && idx >= rows.length - 5) growEntries();
         }}
       >
         {/* ready 之前列表还是空的：渲染骨架行，避免「0 + 空态」在冷启动时闪一下。 */}
@@ -1222,36 +1393,9 @@ export function ArtifactsPanel() {
                 : t("empty")}
           </div>
         )}
-        {g.ready && scope === "current" && foldImageRuns(visibleItems).map(renderFoldedRow)}
-        {g.ready &&
-          scope === "all" &&
-          groups.map((grp) => {
-            const isCollapsed = collapsed.has(grp.id);
-            return (
-              <div key={grp.id} className="pb-0.5">
-                <button
-                  onClick={() => toggleGroup(grp.id)}
-                  aria-expanded={!isCollapsed}
-                  className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left hover:bg-card/40"
-                >
-                  {isCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-muted" title={grp.title}>
-                    {grp.title}
-                  </span>
-                  <span className="shrink-0 rounded-full bg-card2 px-1.5 py-0.5 text-[10px] text-faint">
-                    {t("itemsCount", { n: grp.items.length })}
-                  </span>
-                </button>
-                {!isCollapsed && (
-                  <div className="space-y-0.5">{foldImageRuns(grp.items).map(renderFoldedRow)}</div>
-                )}
-              </div>
-            );
-          })}
+        {/* PERF-10E：只渲染已挂载的前 visibleEntryCount 条（首屏 INITIAL_ENTRIES，
+            触底按片追加）；分组标题与行共用同一预算。 */}
+        {g.ready && entries.slice(0, visibleEntryCount).map(renderEntry)}
       </div>
 
       {hover && (() => {
@@ -1259,7 +1403,7 @@ export function ArtifactsPanel() {
         // on hover — otherwise edits (rename etc.) wouldn't show until close.
         // If it was deleted while open, drop the popover.
         const live =
-          visibleItems.find((x) => x.id === hover.a.id) ?? g.artifacts.find((x) => x.id === hover.a.id);
+          visibleById.get(hover.a.id) ?? g.artifacts.find((x) => x.id === hover.a.id);
         if (!live) return null;
         return (
           <div onMouseEnter={cancelClose} onMouseLeave={scheduleClose}>

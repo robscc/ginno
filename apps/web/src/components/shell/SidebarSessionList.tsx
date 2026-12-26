@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useMemo } from "react";
 import { useTranslations } from "next-intl";
 import type { SessionMeta } from "@/lib/types";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
@@ -13,6 +14,9 @@ import {
   type GroupView,
   type TimeGroup,
 } from "@/components/shell/useSessionGrouping";
+
+/** 稳定空数组：没有子会话的行不因 `?? []` 每次渲染换新引用（行 props 稳定性）。 */
+const EMPTY_CHILDREN: SessionMeta[] = [];
 
 export interface SidebarSessionListProps {
   pinnedSessions: SessionMeta[];
@@ -53,7 +57,7 @@ export interface SidebarSessionListProps {
  * 侧栏会话列表主体：置顶组 → 天分组/项目分组 → （已归档插槽）→ 首屏骨架/
  * 空态/会话错误。分组标签与空态文案仍在 shell 命名空间下。
  */
-export function SidebarSessionList({
+function SidebarSessionListImpl({
   pinnedSessions,
   sessionGroups,
   projectGroups,
@@ -77,6 +81,9 @@ export function SidebarSessionList({
   children,
 }: SidebarSessionListProps) {
   const t = useTranslations("shell");
+  // 组头按 agentId 查角色（原为每组 agents.find 线性扫描）。agents 很少变，
+  // 用 Map 把 O(组数×角色数) 降到 O(组数)。
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   return (
     <>
       {/* sessions grouped by activity day（置顶组在最上） */}
@@ -86,7 +93,7 @@ export function SidebarSessionList({
             {t("groups.pinned")}
           </div>
           <div className="space-y-0.5">
-            {pinnedSessions.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? []))}
+            {pinnedSessions.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? EMPTY_CHILDREN))}
           </div>
         </div>
       )}
@@ -98,7 +105,7 @@ export function SidebarSessionList({
         const more = grp.rows.length - rows.length;
         const hex = grp.agentId ? agentHex(grp.color) : grp.peerName ? "#0891b2" : undefined;
         const label = grp.key === UNASSIGNED_GROUP ? unassignedLabel : grp.name;
-        const agent = grp.agentId ? agents.find(a => a.id === grp.agentId) : undefined;
+        const agent = grp.agentId ? agentById.get(grp.agentId) : undefined;
         const owner = agent?.name ?? label;
         return (
           <div key={grp.key} data-agent-group={grp.key} className="mb-1">
@@ -133,7 +140,7 @@ export function SidebarSessionList({
               )}
             </div>
             <div className="space-y-0.5">
-              {rows.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? []))}
+              {rows.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? EMPTY_CHILDREN))}
             </div>
             {more > 0 && (
               <button
@@ -154,7 +161,7 @@ export function SidebarSessionList({
                   {groupLabel[label]}
                 </div>
                 <div className="space-y-0.5">
-                  {rows.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? []))}
+                  {rows.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? EMPTY_CHILDREN))}
                 </div>
               </div>
             ) : null,
@@ -163,7 +170,7 @@ export function SidebarSessionList({
             <div key={name} className="mb-1">
               <div className="px-2.5 pb-1 pt-3 text-[11px] font-medium text-faint">{name}</div>
               <div className="space-y-0.5">
-                {rows.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? []))}
+                {rows.map((s) => renderSessionRow(s, 0, childrenOf.get(s.id) ?? EMPTY_CHILDREN))}
               </div>
             </div>
           ))}
@@ -210,3 +217,7 @@ export function SidebarSessionList({
     </>
   );
 }
+
+/** props 浅比较；分组数组/childrenOf 由 useSessionGrouping memo 稳定后，
+ * 未变化的侧栏渲染可直接跳过列表重算。 */
+export const SidebarSessionList = memo(SidebarSessionListImpl);

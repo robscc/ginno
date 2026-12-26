@@ -80,6 +80,13 @@ def on_task_event(record: dict, kind: str, *, line: str = "", label: str = "") -
     except Exception:  # noqa: BLE001
         _log.exception("task_event_session_lookup_failed task=%s", record["id"])
         return
+    # Notify dormant clients before the coalescing window, without forwarding
+    # the command, result, or log lines on the global channel.
+    if shared._ACTIVITY_WS and kind in {
+        store.STATUS_FINISHED, store.STATUS_STOPPED, store.STATUS_TIMEOUT,
+        store.STATUS_INTERRUPTED, store.STATUS_FAILED_TO_START,
+    }:
+        shared.spawn_bg(shared.push_activity_hint(session_id, "task.finished", {"status": kind}))
     if _session_live(session_id):
         _steer_inject(session_id, text, payload)
     else:

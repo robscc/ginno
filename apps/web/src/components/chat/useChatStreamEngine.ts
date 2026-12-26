@@ -22,8 +22,13 @@ import { useTranslations } from "next-intl";
 import type { CompactionActivity, SessionCompaction } from "./compactionState";
 import {
   listLastwordsPending,
+  listRunning,
   openSessionSocket,
+  openSocket,
+  wsActivityUrl,
 } from "@/lib/runtime";
+import { pendingInteraction, protectedContent, SessionResourceManager, type MemoryProtection, type ResourceProbe } from "@/lib/sessionResources";
+import { pushNotice } from "@/lib/notice";
 import { useGinno } from "@/lib/store";
 import { useSteerQueue } from "@/lib/steerQueue";
 import { FIND_HISTORY_CHANGED } from "@/lib/sessionFindCache";
@@ -69,7 +74,7 @@ import {
   reconcileTurnFromHistory as reconcileTurnFromHistoryImpl,
 } from "./engine/connect";
 import {
-  appendLiveHistory, mergeLiveTurn, historyFailure, HISTORY_LOADING, HISTORY_READY, readHistory,
+  appendLiveHistory, mergeLiveTurn, mergeSettledHistory, historyFailure, HISTORY_LOADING, HISTORY_READY, readHistory,
   type HistoryLoadStatus, type HistoryReadOptions, type HistoryState,
 } from "./engine/history";
 import {
@@ -331,8 +336,104 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // buffered with optimistic chips, uploaded right after lazy creation.
   const pendingDocsRef = useRef<Array<{ file: File; tmpId: string }>>([]);
   const pendingPathsRef = useRef<Array<{ path: string; tmpId: string }>>([]);
+  // Latest composer values for the active session (resource protection probe
+  // is created once; it must not read a stale render closure).
+  const latestDraftRef = useRef<{
+    input: string; attachments: Attachment[]; files?: FileAttachment[];
+  }>({ input, attachments, files: fileAttachments });
+  latestDraftRef.current = { input, attachments, files: fileAttachments };
+  // Socket-instance generation + resource epoch (07E): a late callback from an
+  // old socket / timer / history request can never touch a successor.
+  const socketGenRef = useRef<Record<string, number>>({});
+  const resourceEpochRef = useRef<Record<string, number>>({});
+  const readControllersRef = useRef<Record<string, Set<AbortController>>>({});
+  const resourcesRef = useRef<SessionResourceManager | null>(null);
+  const activitySnapshotRef = useRef<{ running: Set<string>; waiting: Set<string> }>({ running: new Set(), waiting: new Set() });
+  const coldActivity = useRef(new Set<string>());
 
   const displayedRunsRef = useRef({ source: EMPTY_RUNS, snapshot: EMPTY_RUNS });
+
+  const runningTasks = useRef<Set<string>>();
+  const memoryProtections = (sid: string): MemoryProtection[] => {
+    const current = sid === curSessionIdRef.current;
+    const cached = draftCacheRef.current[sid];
+    const pendingUpload = Boolean(cached?.pendingDocs?.length || cached?.pendingPaths?.length ||
+      (current && (pendingDocsRef.current.length || pendingPathsRef.current.length)));
+    const out = protectedContent(storeRef.current[sid] ?? [], current ? latestDraftRef.current : cached,
+      pendingUpload, steerQ.itemsFor(sid).length > 0, runningTasks.current);
+    if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid] ||
+        serverRunningRef.current[sid] || compactionRef.current[sid]) out.push("live");
+    if (permsRef.current[sid] || proposeRef.current[sid]) out.push("approval");
+    return out;
+  };
+  const connectionProtected = (sid: string): boolean => {
+    const snapshot = activitySnapshotRef.current;
+    if (snapshot.running.has(sid) || snapshot.waiting.has(sid)) return true;
+    if (busyBySessionRef.current[sid] || serverRunningRef.current[sid] ||
+        liveBySessionRef.current[sid] || compactionRef.current[sid]) return true;
+    if (permsRef.current[sid] || proposeRef.current[sid]) return true;
+    if (steerQ.itemsFor(sid).length) return true;
+    return (storeRef.current[sid] ?? []).some(row => row.blocks.some(b => pendingInteraction(b, runningTasks.current)));
+  };
+  if (!resourcesRef.current) {
+    const probe: ResourceProbe = {
+      sessions: () => currentCtx.current.g.sessions,
+      messages: (sid) => storeRef.current[sid] ?? EMPTY_MESSAGES,
+      history: (sid) => historyRef.current.get(sid),
+      replaceMessages: (sid, rows, reason) => {
+        if (reason === "pinned-trim") {
+          const page = historyRef.current.get(sid)?.page;
+          const first = rows.find(row => row.id !== page?.notice?.id);
+          if (page && first && first.id !== page.coverage) {
+            // The tail cursor points at the first of the last 40 turns. An
+            // older anchor needs an identity-only cursor (server replaces).
+            page.coverage = first.id;
+            page.before = page.tail?.slice(0, page.tail.lastIndexOf(":")) === first.id
+              ? page.tail : `${first.id}:trimmed`;
+          }
+          storeRef.current[sid] = rows;
+        } else if (reason === "lru-evict" || reason === "purge") {
+          delete storeRef.current[sid];
+          delete runsBySessionRef.current[sid];
+          historyRef.current.delete(sid);
+        } else {
+          storeRef.current[sid] = rows;
+        }
+        if (curSessionIdRef.current === sid) syncDisplay(sid);
+      },
+      memoryProtections,
+      connectionProtected,
+      openSocket: (sid) => {
+        openSessionSocketNow(sid);
+        const socket = socketsRef.current[sid];
+        return waitForSocketOpen(sid).then(ready => {
+          if (!ready && socket && socketsRef.current[sid] === socket && socket.readyState === WebSocket.CONNECTING) {
+            socket.close();
+          }
+        });
+      },
+      sleepSocket: (sid) => closeSessionSocketForSleep(sid),
+      abortPending: (sid) => {
+        for (const controller of readControllersRef.current[sid] ?? []) controller.abort();
+        delete readControllersRef.current[sid];
+        const state = historyRef.current.get(sid);
+        if (state && !state.page && state.initial?.kind === "loading") historyRef.current.delete(sid);
+        else if (state) state.pending = undefined;
+        resourceEpochRef.current[sid] = (resourceEpochRef.current[sid] ?? 0) + 1;
+      },
+      warmHistory: (sid) => warmSessionHistory(sid),
+      isSocketOpen: (sid) => socketsRef.current[sid]?.readyState === WebSocket.OPEN,
+      purgeSession: (sid) => purgeSessionResources(sid),
+    };
+    resourcesRef.current = new SessionResourceManager(probe);
+  }
+  const resources = resourcesRef.current;
+  useEffect(() => {
+    const target = window as Window & { __ginnoResources?: { snapshot: () => unknown } };
+    const diagnostics = { snapshot: () => resources.snapshot() };
+    target.__ginnoResources = diagnostics;
+    return () => { if (target.__ginnoResources === diagnostics) delete target.__ginnoResources; };
+  }, [resources]);
 
   // The scheduler commits only the currently displayed session.
   const commitDisplay = (sid: string) => {
@@ -389,6 +490,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     i18nRef,
     liveIdRef, activeSidRef, socketReadyRef, prevSlotRef, curSessionIdRef,
     storeRef, historyRef, liveBySessionRef, socketsRef, statusRef, permsRef, proposeRef,
+    resourceEpochRef, readControllersRef, noteHistoryCommitted: (sid) => resources.noteHistoryCommitted(sid),
     busyBySessionRef, hintTimerRef, serverRunningRef, compactionRef, streamAgentRef,
     orphanStreamRef, adoptedTurnRef, retryNoticeRef, seenTurnStartRef, pingTimerRef, watchTimerRef,
     reconcileTimerRef, reconnTimerRef, lastSeenRef, ioSeqRef, probeSeqRef,
@@ -486,63 +588,229 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [delegationReplayLive, session?.id, session?.type, session?.stop_reason]);
 
-  // Drop per-session state for deleted sessions to prevent memory leaks.
+  const warmStartedRef = useRef(false);
   useEffect(() => {
-    const live = new Set(g.sessions.map((s) => s.id));
-    if (session?.id) live.add(session.id);
-    for (const id of new Set([...Object.keys(storeRef.current), ...missingSessionsRef.current])) {
-      if (!live.has(id)) {
-        if (reconnTimerRef.current[id]) clearTimeout(reconnTimerRef.current[id]!);
-        if (pingTimerRef.current[id])   clearInterval(pingTimerRef.current[id]!);
-        if (watchTimerRef.current[id])  clearInterval(watchTimerRef.current[id]!);
-        if (reconcileTimerRef.current[id]) clearTimeout(reconcileTimerRef.current[id]!);
-        try { socketsRef.current[id]?.close(); } catch { /* ignore */ }
-        btwClearSession(id);
-        delete socketsRef.current[id];    delete storeRef.current[id];
-        missingSessionsRef.current.delete(id);
-        historyRef.current.delete(id);
-        delete liveBySessionRef.current[id]; delete statusRef.current[id];
-        delete permsRef.current[id];      delete proposeRef.current[id];
-        delete busyBySessionRef.current[id]; delete streamAgentRef.current[id];
-        clearSteerQueue(id);
-        delete serverRunningRef.current[id];
-        delete compactionRef.current[id];
-        saveTabText(id, "");
-        delete draftCacheRef.current[id]; delete pingTimerRef.current[id];
-        delete watchTimerRef.current[id]; delete reconnTimerRef.current[id];
-        delete lastSeenRef.current[id];   delete reconcileTimerRef.current[id];
-        delete probeSeqRef.current[id];   delete sendSeqRef.current[id];
-      }
-    }
-  }, [g.sessions, session?.id, clearSteerQueue]);
-
-  // Close all persistent sockets on component unmount.
-  // 这些映射对象自 useRef 初始化后从不整体替换、只就地增删条目；effect 内把
-  // .current 拷到局部变量后，cleanup 里用的就是同一对象（告警提示的推荐写法）。
-  useEffect(() => {
-    const sockets = socketsRef.current;
-    const reconnTimers = reconnTimerRef.current;
-    const pingTimers = pingTimerRef.current;
-    const watchTimers = watchTimerRef.current;
-    const reconcileTimers = reconcileTimerRef.current;
+    resources.resume();
     return () => {
-      for (const sid of Object.keys(sockets)) {
-        if (reconnTimers[sid]) clearTimeout(reconnTimers[sid]!);
-        if (pingTimers[sid])   clearInterval(pingTimers[sid]!);
-        if (watchTimers[sid])  clearInterval(watchTimers[sid]!);
-        if (reconcileTimers[sid]) clearTimeout(reconcileTimers[sid]!);
-        try { sockets[sid].close(); } catch { /* ignore */ }
+      warmStartedRef.current = false;
+      resources.destroy();
+    };
+  }, [resources]);
+
+  function detachSocket(sock: WebSocket | undefined) {
+    if (!sock) return;
+    sock.onopen = null;
+    sock.onmessage = null;
+    sock.onerror = null;
+    sock.onclose = null;
+    try { sock.close(); } catch { /* already closed */ }
+  }
+
+  function clearSessionTimers(sid: string) {
+    if (pingTimerRef.current[sid]) { clearInterval(pingTimerRef.current[sid]!); pingTimerRef.current[sid] = null; }
+    if (watchTimerRef.current[sid]) { clearInterval(watchTimerRef.current[sid]!); watchTimerRef.current[sid] = null; }
+    if (reconcileTimerRef.current[sid]) { clearTimeout(reconcileTimerRef.current[sid]!); reconcileTimerRef.current[sid] = null; }
+    if (reconnTimerRef.current[sid]) { clearTimeout(reconnTimerRef.current[sid]!); reconnTimerRef.current[sid] = null; }
+  }
+
+  /** Active sleep (07C): close the socket without scheduling a reconnect and
+   *  drop every timer / pending readiness promise / listener it owned. */
+  function closeSessionSocketForSleep(sid: string) {
+    socketGenRef.current[sid] = (socketGenRef.current[sid] ?? 0) + 1;
+    clearSessionTimers(sid);
+    const ready = socketReadyRef.current[sid];
+    if (ready) {
+      ready.reject(new Error("socket asleep"));
+      delete socketReadyRef.current[sid];
+    }
+    const sock = socketsRef.current[sid];
+    delete socketsRef.current[sid];
+    detachSocket(sock);
+    if (!missingSessionsRef.current.has(sid)) {
+      statusRef.current[sid] = "offline";
+      if (curSessionIdRef.current === sid) syncDisplay(sid);
+    }
+  }
+
+  /** Delete cleanup: release every frontend trace of the session (never persisted data). */
+  function purgeSessionResources(sid: string) {
+    socketGenRef.current[sid] = (socketGenRef.current[sid] ?? 0) + 1;
+    clearSessionTimers(sid);
+    const ready = socketReadyRef.current[sid];
+    if (ready) ready.reject(new Error("session deleted"));
+    delete socketReadyRef.current[sid];
+    const sock = socketsRef.current[sid];
+    delete socketsRef.current[sid];
+    detachSocket(sock);
+    btwClearSession(sid);
+    delete storeRef.current[sid];
+    historyRef.current.delete(sid);
+    delete liveBySessionRef.current[sid];
+    delete statusRef.current[sid];
+    delete permsRef.current[sid];
+    delete proposeRef.current[sid];
+    delete busyBySessionRef.current[sid];
+    delete streamAgentRef.current[sid];
+    delete serverRunningRef.current[sid];
+    delete compactionRef.current[sid];
+    coldActivity.current.delete(sid);
+    delete runsBySessionRef.current[sid];
+    delete mentionsRef.current[sid];
+    delete lastSeenRef.current[sid];
+    delete probeSeqRef.current[sid];
+    delete sendSeqRef.current[sid];
+    delete orphanStreamRef.current[sid];
+    delete adoptedTurnRef.current[sid];
+    delete retryNoticeRef.current[sid];
+    delete seenTurnStartRef.current[sid];
+    delete draftCacheRef.current[sid];
+    missingSessionsRef.current.delete(sid);
+    saveTabText(sid, "");
+    clearSteerQueue(sid);
+    if (curSessionIdRef.current === sid) syncDisplay(sid);
+  }
+
+  // ─── 07A–07F resource policy wiring ─────────────────────────────────────
+  const finished = useRef(new Map<string, number>());
+  const sessionId = session?.id;
+  useEffect(() => {
+    const startup = !warmStartedRef.current && g.sessions.length > 0;
+    const sessions = session && !g.sessions.some(s => s.id === session.id) ? [...g.sessions, session] : g.sessions;
+    const changed = sessions.filter(s => s.last_finished && s.last_finished > (finished.current.get(s.id) ?? Infinity));
+    finished.current = new Map(sessions.map(s => [s.id, s.last_finished ?? 0]));
+    resources.onSessionsChanged(sessions);
+    if (startup) {
+      warmStartedRef.current = true;
+      resources.warmStart(sessionId ?? null);
+    }
+    for (const { id } of changed) {
+      if (historyRef.current.get(id)?.page && resources.isAsleep(id)) refreshSessionHistory(id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g.sessions, sessionId, resources]);
+
+  // Single lightweight global activity channel: reaches dormant sessions even
+  // when they have no per-session socket. Durable fallback: /api/running poll.
+  useEffect(() => {
+    let alive = true;
+    let ws: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let hadOpened = false;
+    const socketOpen = (sid: string) => socketsRef.current[sid]?.readyState === WebSocket.OPEN;
+
+    const announceSettled = (sid: string, hintId: string) => {
+      if (sid === activeSidRef.current) return;
+      ctx.g.markSessionUnread(sid);
+      pushNotice("info", i18nRef.current.tr("notify.replyCompleted"), {
+        dedupeKey: `session-activity:${sid}:${hintId}`,
+        actionMeta: { kind: "session", id: sid },
+      });
+    };
+
+    const handleHint = (msg: {
+      event?: string; frame_session?: string; activity_event?: string;
+      hint_id?: string; turn_id?: string; status?: string;
+    }) => {
+      if (!alive || msg.event !== "session.activity.hint") return;
+      const sid = msg.frame_session;
+      const kind = msg.activity_event ?? "";
+      if (!sid || resources.isPurged(sid)) return;
+      if (!resources.hasSession(sid)) {
+        // A session created by another client can precede its list entry.
+        void currentCtx.current.g.reloadSessions();
+        return;
+      }
+      const terminal = ["session.settled", "message.end", "turn.stopped", "error", "linked.done", "task.finished"].includes(kind) ||
+        (kind === "subagent.status" && (msg.status === "done" || msg.status === "failed"));
+      if (socketOpen(sid) && !coldActivity.current.has(sid)) return;
+      if (!terminal) coldActivity.current.add(sid);
+      if (!socketOpen(sid)) resources.requestWake(sid, { connection: true, history: !terminal });
+      if (terminal) {
+        coldActivity.current.delete(sid);
+        refreshSessionHistory(sid);
+        announceSettled(sid, msg.turn_id ?? msg.hint_id ?? kind);
+      } else if (["permission.request", "user.question", "version.propose", "worker.pending_questions"].includes(kind)) {
+        ctx.g.markSessionUnread(sid);
+        window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
       }
     };
-  }, []);
+
+    let polling = false;
+    const reconcileRunning = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const r = await listRunning();
+        if (!alive || r.ok === false || !Array.isArray(r.sessions)) return;
+        if (Array.isArray(r.tasks)) runningTasks.current = new Set(r.tasks.map(t => t.id));
+        const running = new Set([...r.sessions.map(x => x.id), ...(r.compacting ?? [])]);
+        const waiting = new Set((r.waiting ?? []).map(x => x.id));
+        const prev = activitySnapshotRef.current;
+        activitySnapshotRef.current = { running, waiting };
+        for (const sid of new Set([...running, ...waiting])) {
+          if (resources.isPurged(sid) || !resources.hasSession(sid)) continue;
+          if (!socketOpen(sid) && (resources.isAsleep(sid) || (!prev.running.has(sid) && !prev.waiting.has(sid)))) {
+            coldActivity.current.add(sid);
+            resources.requestWake(sid, { connection: true, history: true });
+          }
+        }
+        for (const sid of new Set([...prev.running, ...prev.waiting])) {
+          if (running.has(sid) || waiting.has(sid) || resources.isPurged(sid) || !resources.hasSession(sid)) continue;
+          if (coldActivity.current.delete(sid) || !socketOpen(sid)) {
+            refreshSessionHistory(sid);
+            announceSettled(sid, `poll-${Date.now()}`);
+          }
+          resources.noteActivity(sid);
+        }
+      } catch { /* retry on the next poll */ }
+      finally { polling = false; }
+    };
+
+    const open = () => {
+      try {
+        ws = openSocket(wsActivityUrl());
+        ws.onopen = () => {
+          if (!alive) return;
+          if (hadOpened) {
+            resources.onTransportReset();
+            void currentCtx.current.g.reloadSessions();
+          }
+          hadOpened = true;
+          void reconcileRunning();
+        };
+        ws.onmessage = (e) => {
+          try { handleHint(JSON.parse(e.data)); } catch { /* ignore malformed */ }
+        };
+        ws.onclose = () => {
+          if (!alive) return;
+          retry = setTimeout(open, 2000);
+        };
+        ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
+      } catch { retry = setTimeout(open, 2000); }
+    };
+    open();
+    const poll = setInterval(() => { resources.checkIdle(); void reconcileRunning(); }, 10000);
+    const onActivity = () => { void reconcileRunning(); };
+    window.addEventListener(SESSION_ACTIVITY_CHANGED, onActivity);
+    return () => {
+      alive = false;
+      clearInterval(poll);
+      if (retry) clearTimeout(retry);
+      window.removeEventListener(SESSION_ACTIVITY_CHANGED, onActivity);
+      if (ws) { ws.onclose = null; try { ws.close(); } catch { /* ignore */ } }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resources]);
 
   // Open (or reuse) a per-session WebSocket. Sockets stay open when the user
-  // switches sessions; they are only closed on unmount or session delete.
-  function connectSession(sid: string) {
-    if (missingSessionsRef.current.has(sid)) return;
+  // switches sessions while the session is protected; ordinary idle sessions
+  // are actively slept by the resource manager after 60s.
+  function openSessionSocketNow(sid: string) {
+    if (missingSessionsRef.current.has(sid) || resourcesRef.current?.isPurged(sid)) return;
     const existing = socketsRef.current[sid];
     if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) return;
     if (reconnTimerRef.current[sid]) { clearTimeout(reconnTimerRef.current[sid]!); reconnTimerRef.current[sid] = null; }
+    const generation = (socketGenRef.current[sid] = (socketGenRef.current[sid] ?? 0) + 1);
     statusRef.current[sid] = "connecting";
     syncDisplay(sid);
     const sock = openSessionSocket(sid);
@@ -552,35 +820,22 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // await the socket instead of racing it into a "连接未就绪" failed bubble.
     armSocketReady(sid);
     sock.onopen = () => {
-      if (socketsRef.current[sid] !== sock) return;
+      if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
       socketReadyRef.current[sid]?.resolve();
       g.setConnected(true);
       statusRef.current[sid] = "live";
+      resourcesRef.current?.noteSocketConnected(sid);
       if (lastSeenRef.current[sid]) void g.reloadProviders();
       lastSeenRef.current[sid] = Date.now();
-      // ALWAYS probe, not only when this client believes a turn is in flight:
-      // after a full page reload no ref remembers the turn, yet the server may
-      // still be parked on an interrupt (ask_user). The answer is the
-      // server-sourced liveness flag that keeps a history-rebuilt question
-      // card interactive.
       try {
         probeSeqRef.current[sid] = ++ioSeqRef.current;
         sock.send(JSON.stringify({ type: "turn_state", include_context_activity: true }));
       } catch { /* ignore */ }
-      // dev-swap 进度续播（dev-swap-progress-design.md §5）：重连（典型是
-      // 壳收尾重启 sidecar 后整页回来）后先拉 GET /api/devswap/progress
-      // 快照，再由总线上的既有订阅继续吃 WS 事件。无进行中 run 时静默清空。
       void resyncDevSwapRun();
-      // 遗言待确认续跑：重连后主动拉 GET /api/lastwords/pending 重建决策卡
-      // （2026-11-16）。后端恢复在 lifespan +2s 广播 runtime.lastwords_pending，
-      // 而 _push_global_event 只发活 socket、无重放，前端重连间隔 3s →
-      // **真实帧经常先于 socket 就绪发出而丢失**，用户因此从没见过提示。
-      // 拉取到的条目合成同形状事件喂**同一个 handle 分发器**（单一渲染
-      // 路径，不另写一套卡片）；handler 内 dedupeKey=lastwords-pending:<sid>
-      // 天然去重，真实帧若也到达不会双弹。范式对齐上面的 resyncDevSwapRun。
       void (async () => {
         try {
           const r = await listLastwordsPending();
+          if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
           for (const it of r?.pending ?? []) {
             if (!it?.session_id) continue;
             handle(sid, { event: "runtime.lastwords_pending", ...it });
@@ -593,37 +848,28 @@ export function useChatStreamEngine(deps: EngineDeps) {
         }
       })();
       if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid]) {
-        // A turn was in flight when this socket's predecessor dropped. Turn
-        // events broadcast to EVERY socket of the session, so the running
-        // stream resumes into the same live bubble automatically; if the
-        // server says it's gone (finished while we were away, or the runtime
-        // restarted), the answer's handler reconciles from history.
         if (reconcileTimerRef.current[sid]) clearTimeout(reconcileTimerRef.current[sid]!);
         reconcileTimerRef.current[sid] = setTimeout(() => {
+          if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
           reconcileTimerRef.current[sid] = null;
-          // No turn.state answer (older runtime): legacy abandon path.
           if (liveBySessionRef.current[sid]) abandonLiveTurn(sid);
         }, 6000);
       }
       syncDisplay(sid);
+      if (pingTimerRef.current[sid]) { clearInterval(pingTimerRef.current[sid]!); pingTimerRef.current[sid] = null; }
+      if (watchTimerRef.current[sid]) { clearInterval(watchTimerRef.current[sid]!); watchTimerRef.current[sid] = null; }
       pingTimerRef.current[sid] = setInterval(() => {
+        if (socketGenRef.current[sid] !== generation) return;
         const s = socketsRef.current[sid];
         if (s?.readyState === WebSocket.OPEN) {
           try { s.send(JSON.stringify({ type: "ping" })); } catch { /* ignore */ }
         }
       }, 20000);
       watchTimerRef.current[sid] = setInterval(() => {
+        if (socketGenRef.current[sid] !== generation) return;
         if (Date.now() - (lastSeenRef.current[sid] ?? Date.now()) > 45000) {
           try { socketsRef.current[sid]?.close(); } catch { /* ignore */ }
         }
-        // 2026-11-18 卡死自愈（fe0d06e 实录）：turn 运行中若收尾帧（message.end
-        // / tool.end / user.question）丢失——ws 未断、ping 照常，上面的 45s 静默
-        // 看门狗永远不触发——前端就永远停在「pending 气泡 + 计时冻结」，只能
-        // ⌘R。本会话 believing-live/busy 时周期性重发 turn_state 探针：服务端
-        // 说还在跑 → running=true 分支 no-op（流照常续）；说不在跑 → 走既有
-        // reconcileTurnFromHistory 从 checkpoint 重建（把 answered question 卡、
-        // 终态 text 全部补齐）。sendSeq>probeSeq 守卫已存在，不会误伤刚发出的
-        // 新 turn。30s 间隔 = 卡死上限一个探针周期。
         if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid] || compactionRef.current[sid]) {
           const s = socketsRef.current[sid];
           if (s?.readyState === WebSocket.OPEN) {
@@ -637,16 +883,14 @@ export function useChatStreamEngine(deps: EngineDeps) {
       }, 10000);
     };
     sock.onmessage = (e) => {
-      if (socketsRef.current[sid] !== sock) return;
+      if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
+      if (resourcesRef.current?.isPurged(sid)) return;
       lastSeenRef.current[sid] = Date.now();
       try {
         const ev = JSON.parse(e.data) as {
           event: string; frame_session?: string; stage?: string; code?: string; turn_id?: string;
           compaction_outcome?: string;
         };
-        // Frame-ownership guard (2026-10-01 渲染串线报告）：runtime 在每帧带上
-        // frame_session（独立键——subagent 事件的 session_id 表示事件主题的
-        // 子会话，不能混用）；不属于本会话的帧一律丢弃并告警。
         if (ev.frame_session && sid && ev.frame_session !== sid) {
           console.warn(
             `[ginno] dropped cross-session frame event=${ev.event} frame_session=${ev.frame_session} socket_session=${sid}`,
@@ -683,8 +927,6 @@ export function useChatStreamEngine(deps: EngineDeps) {
           return;
         }
         if (ev.event === "session.activity.changed") {
-          // Refresh the shell's snapshot without touching the transcript or
-          // a successor turn that might have started before this frame.
           window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
           return;
         }
@@ -694,14 +936,19 @@ export function useChatStreamEngine(deps: EngineDeps) {
           (ev.event === "notice" && ev.compaction_outcome === "saved");
         const revision = changesHistory ? historyRef.current.get(sid)?.page?.revision : undefined;
         handle(sid, ev);
+        if (["message.end", "turn.stopped", "error"].includes(ev.event)) {
+          coldActivity.current.delete(sid);
+          if (ev.event === "message.end" && curSessionIdRef.current !== sid) confirmBackgroundRows(sid);
+        }
         if (SESSION_ACTIVITY_EVENTS.has(ev.event) ||
-            (ev.event === "context.compacting" && ev.stage !== "writing")) {
+            (ev.event === "context.compacting" && ev.stage !== "writing") ||
+            changesHistory) {
+          resourcesRef.current?.noteActivity(sid);
           window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
         }
         if (changesHistory) {
-          // An orphaned turn already reconciles through the paged history read.
-          // If it publishes a new revision, find observes it through that path.
           void Promise.resolve(historyRef.current.get(sid)?.pending).then(() => {
+            if (socketGenRef.current[sid] !== generation) return;
             if (historyRef.current.get(sid)?.page?.revision === revision) {
               window.dispatchEvent(new CustomEvent(FIND_HISTORY_CHANGED, { detail: sid }));
             }
@@ -710,36 +957,44 @@ export function useChatStreamEngine(deps: EngineDeps) {
       } catch { /* ignore */ }
     };
     sock.onerror = () => {
-      if (socketsRef.current[sid] !== sock) return;
+      if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
       socketReadyRef.current[sid]?.reject(new Error("socket error"));
       try { sock.close(); } catch { /* ignore */ }
     };
     sock.onclose = () => {
-      if (pingTimerRef.current[sid]) { clearInterval(pingTimerRef.current[sid]!); pingTimerRef.current[sid] = null; }
-      if (watchTimerRef.current[sid]) { clearInterval(watchTimerRef.current[sid]!); watchTimerRef.current[sid] = null; }
+      // A stale socket's late close must never clear the successor's timers
+      // or schedule a duplicate reconnect (07E).
+      if (socketGenRef.current[sid] !== generation) return;
+      clearSessionTimers(sid);
       if (socketsRef.current[sid] !== sock) return;
       socketReadyRef.current[sid]?.reject(new Error("socket closed"));
       delete socketsRef.current[sid];
       if (missingSessionsRef.current.has(sid)) return;
+      const mgr = resourcesRef.current;
+      if (!mgr || mgr.isPurged(sid) || mgr.isAsleep(sid)) {
+        statusRef.current[sid] = "offline";
+        if (curSessionIdRef.current === sid) syncDisplay(sid);
+        return;
+      }
       statusRef.current[sid] = "reconnecting";
       syncDisplay(sid);
-      reconnTimerRef.current[sid] = setTimeout(() => {
-        reconnTimerRef.current[sid] = null;
-        connectSession(sid);
-      }, 3000);
+      // Abnormal close only: the manager decides between idle sleep and a
+      // batched, exponential-backoff reconnect for necessary sessions.
+      mgr.noteDisconnect(sid);
     };
   }
 
+  function connectSession(sid: string) {
+    resources.userAwake(sid);
+    openSessionSocketNow(sid);
+  }
+
   function cycleSessionSocket(sid: string) {
+    socketGenRef.current[sid] = (socketGenRef.current[sid] ?? 0) + 1;
+    clearSessionTimers(sid);
     const old = socketsRef.current[sid];
-    if (old) {
-      try {
-        old.close();
-      } catch {
-        /* ignore */
-      }
-    }
     delete socketsRef.current[sid];
+    detachSocket(old);
     connectSession(sid);
   }
 
@@ -751,7 +1006,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // Cleanup on session deletion also needs an entry before history arrives.
     storeRef.current[sid] ??= [];
     syncDisplay(sid);
-    void readHistory(ctx, sid, "latest", (mapped, ephemeral) => {
+    void readHistory(currentCtx.current, sid, "latest", (mapped, ephemeral) => {
       // A reloaded session rebuilds from the checkpoint: entries whose
       // steer_id is already in history were absorbed (their acks died with
       // the old page), so drop them rather than re-sending (design §3.3).
@@ -791,6 +1046,42 @@ export function useChatStreamEngine(deps: EngineDeps) {
       state.initial = { kind: "failed", error: historyFailure(error) };
       syncDisplay(sid);
     });
+  }
+
+  function confirmBackgroundRows(sid: string) {
+    if (missingSessionsRef.current.has(sid) || resources.isPurged(sid) || !historyRef.current.get(sid)?.page ||
+        liveBySessionRef.current[sid] || busyBySessionRef.current[sid] || serverRunningRef.current[sid]) return;
+    if (storeRef.current[sid]?.some(row => !row.history && row.role !== "system" && !row.status && row.turnId)) {
+      refreshSessionHistory(sid);
+    }
+  }
+
+  /** Pull the latest history page for a session that changed while asleep. */
+  function refreshSessionHistory(sid: string) {
+    const state = historyRef.current.get(sid);
+    if (!state?.page) {
+      if (state?.initial?.kind !== "loading") loadInitialHistory(sid);
+      else {
+        const epoch = resourceEpochRef.current[sid];
+        void state.pending?.then(() => {
+          if (epoch === resourceEpochRef.current[sid] && state.page) refreshSessionHistory(sid);
+        });
+      }
+      return;
+    }
+    void readHistory(currentCtx.current, sid, "latest", (mapped, live) => {
+      storeRef.current[sid] = mergeSettledHistory(mapped, live, liveBySessionRef.current[sid]);
+      syncDisplay(sid);
+    }).catch(() => { /* next activity hint / poll retries */ });
+  }
+
+  /** Background warm-up for a cold session (manager concurrency-limited). */
+  function warmSessionHistory(sid: string): Promise<unknown> | void {
+    if (missingSessionsRef.current.has(sid) || resourcesRef.current?.isPurged(sid)) return;
+    const state = historyRef.current.get(sid);
+    if (state?.page || state?.initial?.kind === "loading") return state?.pending;
+    loadInitialHistory(sid);
+    return historyRef.current.get(sid)?.pending;
   }
 
   function retryInitialHistory(sid: string) {
@@ -875,11 +1166,13 @@ export function useChatStreamEngine(deps: EngineDeps) {
         for (const n of natives) void attachOne(sid, n.path, n.tmpId);
       }
     }
+    if (prevSlot && prevSlot !== nextSlot && !isDraftSlot(prevSlot)) confirmBackgroundRows(prevSlot);
     prevSlotRef.current = nextSlot;
     display.cancel();
 
     if (!session || !sid) {
       curSessionIdRef.current = null;
+      resources.setActive(null);
       // Home is its own display slot: the last displayed session's liveness
       // state must NOT leak into it. ChatStream derives running/parked from
       // these mirrored states, and with curSessionIdRef null every background
@@ -924,6 +1217,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     }
 
     curSessionIdRef.current = sid;
+    resources.setActive(sid);
     connectRef.current = () => connectSession(sid);
 
     connectSession(sid);

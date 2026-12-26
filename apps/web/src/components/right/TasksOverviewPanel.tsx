@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PanelVisible } from "./panelPolling";
+
+import { useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import {
@@ -155,7 +157,7 @@ export function initialHistoryState(nowSec = Math.floor(Date.now() / 1000)): His
 
 /** 历史数据的 state + 动作（组件壳）；渲染由 SubagentHistorySection 承担。
  *  返回 cleanup 供确认弹窗调用（清理需要同时读写 state，不能只给 actions）。 */
-function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "all" | "selected") => void) {
+function useHistoryState(visible: boolean, openSession: (sid: string) => void, openConfirm: (t: "all" | "selected") => void) {
   const [s, setS] = useState<HistoryViewState>(() => initialHistoryState());
   const patch = (p: Partial<HistoryViewState>) => setS((prev) => ({ ...prev, ...p }));
   // 最新快照的非响应式读：cleanup 的请求在途期间要读「点击那一刻」的筛选/勾选，
@@ -181,13 +183,15 @@ function useHistoryState(openSession: (sid: string) => void, openConfirm: (t: "a
     }
   }, []);
 
+  const initialized = useRef(false);
   useEffect(() => {
+    if (!visible || initialized.current) return;
+    initialized.current = true;
     void load(DEFAULT_HISTORY_FILTERS, 0);
     getHistorySettings()
       .then((settings) => setS((prev) => ({ ...prev, settings })))
       .catch(() => {/* 旧 sidecar 无端点：保持默认策略展示 */});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [visible, load]);
 
   // 撤销倒计时：每秒递减，归零即撤销条消失（token 在服务端同步过期）。
   const undoRemaining = s.undo?.remaining ?? 0;
@@ -573,7 +577,10 @@ export function TasksOverviewPanel() {
   const [stopError, setStopError] = useState<string | null>(null);
   const [historyConfirm, setHistoryConfirm] = useState<"all" | "selected" | null>(null);
 
-  useEffect(() => subscribeTasksOverview(setSnap), []);
+  const visible = useContext(PanelVisible);
+  useEffect(() => {
+    if (visible) return subscribeTasksOverview(setSnap);
+  }, [visible]);
 
   const data = snap?.data ?? EMPTY;
   const phases = useMemo(() => overviewPhaseGroups(data), [data]);
@@ -616,7 +623,7 @@ export function TasksOverviewPanel() {
     if (window.location.pathname !== "/") router.push("/");
     window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: sid }));
   }, [g, router]);
-  const { state: history, actions: historyActions, cleanup: runCleanup } = useHistoryState(openHistorySession, setHistoryConfirm);
+  const { state: history, actions: historyActions, cleanup: runCleanup } = useHistoryState(visible, openHistorySession, setHistoryConfirm);
 
   /** 确认后的停止：乐观移除（hub 内完成）→ 失败回滚重拉 + 错误条。 */
   const doStop = (h: TaskHandle) => {

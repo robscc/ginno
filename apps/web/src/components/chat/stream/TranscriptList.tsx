@@ -5,7 +5,7 @@
 // 错误卡与 assistant 气泡的整段 map。委派卡折叠、handoff 分隔与「最后一条
 // 可重试」判定也随渲染段搬到这里（同一 render 期计算，行为不变）。
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HistoryTarget } from "@/lib/api/sessions";
 import type { MutableRefObject, RefObject } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
@@ -43,7 +43,7 @@ import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import type { SessionGuidance } from "../delegated/DelegatedGuideDialog";
 import { DelegatedMessageActions } from "../delegated/DelegatedMessageActions";
 import { useMarkdownFileLinks } from "./useMarkdownFileLinks";
-import type { SessionMeta } from "@/lib/types";
+import type { AgentConfig, SessionMeta } from "@/lib/types";
 import { useTranscriptWindow } from "./useTranscriptWindow";
 import { autoSavedNoticeKey, autoSavedNoticeKeyText, claimAutoSavedNotice } from "@/lib/memoryP1Panel";
 import type { HistoryReadOptions } from "../engine/history";
@@ -99,6 +99,16 @@ export function useTranscriptProjection(messages: ChatMsg[], sessionId?: string)
   }, [messages, g.sessions, planItemsById]);
   const rowKeys = useMemo(() => transcriptRowKeys(messages), [messages]);
   return useMemo(() => ({ folded, rowKeys }), [folded, rowKeys]);
+}
+
+// Only event handlers use this indirection. Publish callbacks on commit so a
+// suspended render cannot redirect clicks. Change identity across sessions.
+function useSessionEvent<Args extends unknown[]>(sessionId: string | undefined, handler: ((...args: Args) => void) | undefined) {
+  const current = useRef({ sessionId, handler });
+  useLayoutEffect(() => { current.current = { sessionId, handler }; }, [sessionId, handler]);
+  return useCallback((...args: Args) => {
+    if (current.current.sessionId === sessionId) current.current.handler?.(...args);
+  }, [sessionId]);
 }
 
 export function TranscriptList({
@@ -169,23 +179,28 @@ export function TranscriptList({
   const g = useGinno();
   const tc = useTranslations("chat");
   const router = useRouter();
-  const onFileLink = useMarkdownFileLinks(session);
+  const openFile = useMarkdownFileLinks(session);
+  const handleFile = useSessionEvent(session?.id, openFile);
+  const onFileLink = openFile ? handleFile : undefined;
+  const sid = session?.id;
+  const onAnswer = useSessionEvent(sid, answerQuestion);
+  const onDecide = useSessionEvent(sid, decideSubagentPlan);
+  const onDismiss = useSessionEvent(sid, dismissContext);
+  const onEdit = useSessionEvent(sid, editResend);
+  const onDelete = useSessionEvent(sid, dismissFailed);
+  const onRetry = useSessionEvent(sid, retryFailed);
+  const onRetryError = useSessionEvent(sid, retryError);
+  const onCheckpoint = useSessionEvent(sid, retryFromCheckpoint);
+  const onGuide = useSessionEvent(sid, delegationActions?.guide);
+  const mandates = delegationActions?.mandates;
+  const delegation = useMemo(() => mandates && ({ mandates, guide: onGuide }), [mandates, onGuide]);
+  const send = useSessionEvent(sid, sendSessionText);
+  const sendText = sendSessionText ? send : undefined;
   const { folded, rowKeys } = projection;
   const rows = folded.rows;
   const onInspectProcess = useCallback(() => {
     if (stickRef) stickRef.current = false;
   }, [stickRef]);
-  // chat 域翻译；tr 为动态 key（failReason 稳定 key、状态枚举等）收敛后的
-  // string 签名版本，存在性用 has 前置校验（理由见 blocks.tsx useChatT）。
-  const tr = tc as unknown as {
-    (key: string, values?: Record<string, string | number>): string;
-    has(key: string): boolean;
-  };
-  // failReason 存稳定 key（attemptSend / engine 写入），渲染时翻译；
-  // 未识别的值（未来来源）原样显示。
-  const failText = (fr?: string) =>
-    fr ? (tr.has(`sendFailed.${fr}`) ? tr(`sendFailed.${fr}`) : fr) : tc("sendFailed.unknownReason");
-
   const agentById = (id?: string | null) => g.agents.find((a) => a.id === id) ?? null;
   // Only the LAST failed/error bubble is retryable — re-invoking earlier ones
   // would re-insert stale user messages out of order in the server history.
@@ -264,23 +279,19 @@ export function TranscriptList({
   const sessionAgentId = session?.agent_id ?? null;
   const sessionType = session?.type;
   const memoryMode = session?.memory_mode;
+  const agentName = g.agents.find((a) => a.id === sessionAgentId)?.name ?? "";
   const rememberContext = useMemo<RememberContext>(() => ({
     sessionId: currentSessionId ?? "",
     agentId: sessionAgentId,
-    agentName: g.agents.find((a) => a.id === sessionAgentId)?.name ?? "",
+    agentName,
     sessionType,
     memoryMode,
     client: rememberClient,
     policy: rememberPolicy,
-    sendText: sendSessionText,
-  }), [currentSessionId, sessionAgentId, sessionType, memoryMode, g.agents, rememberClient, rememberPolicy, sendSessionText]);
-  const rememberActions = (m: ChatMsg, align?: "right") => {
-    if (m.teamReply || !currentSessionId) return null;
-    const key = m.role === "user" ? (m.turnId ?? m.id) : (userIdByTurn.get(m.turnId ?? "") ?? m.turnId);
-    if (!canRememberMessage(m, liveId) && !(key && (rememberedTurns.has(key) || pendingTurns.has(key)))) return null;
-    return <RememberMessageActions message={m} context={rememberContext} userIdByTurn={userIdByTurn}
-      rememberedTurns={rememberedTurns} pendingTurns={pendingTurns} onRemembered={onRemembered} onPending={onPending} align={align} />;
-  };
+    sendText,
+  }), [currentSessionId, sessionAgentId, sessionType, memoryMode, agentName, rememberClient, rememberPolicy, sendText]);
+  const remember = useMemo(() => ({ context: rememberContext, rememberedTurns, pendingTurns, onRemembered, onPending }),
+    [rememberContext, rememberedTurns, pendingTurns, onRemembered, onPending]);
 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState(false);
@@ -319,347 +330,19 @@ export function TranscriptList({
       {recoveryGroups(rows, rendered).map((group) => {
         const joined = group.length > 1;
         const segments = group.map(({ index: rowIndex, echo, receipt }, position) => {
-        const m = rows[rowIndex];
-        const rowKey = rowKeys[rowIndex];
-        const findAnchor = {
-          "data-find-row": rowKey,
-          "data-msg-id": m.id || undefined,
-          tabIndex: -1,
-        };
-        return m.role !== "assistant" && m.blocks.length > 0 && m.blocks.every(isWorkerAssignment) ? (
-          <div key={rowKey} {...findAnchor}>
-            <WorkerAssignBubbles blocks={m.blocks} />
-          </div>
-        ) : isReportRow(m) ? (
-          // 带回报的系统行：走与助手气泡同一个折叠渲染器——没挂靠到助手消息的
-          // 回报串在这里自成一行「执行过程」，需要用户处理的卡留在组外；与员工
-          // 回传等合并在一条的回报，实时与回放因此折得一样。
-          // Keep the normal gap around messages. Adjacent standalone reports
-          // share 4px (transcript gap-5 minus 4 units), with 32px hit targets.
-          <div key={rowKey} {...findAnchor} data-report-row=""
-            className="mx-auto w-full max-w-[85%] [&>[data-process-fold]]:my-0 [&+[data-report-row]]:-mt-4">
-            <InnerBlocks blocks={m.blocks} foldProcess onFileLink={onFileLink} onInspectProcess={onInspectProcess} />
-          </div>
-        ) : m.role === "system" ? (
-          <div key={rowKey} {...findAnchor} className="flex flex-col items-center gap-2">
-            <ContextBlocks
-              blocks={m.blocks}
-              onDismiss={
-                dismissContext
-                  ? (block) => dismissContext(m.id, block)
-                  : undefined
-              }
-            />
-            {/* 拆分方案卡片（P2）与子代理结果卡：与 context chips 同层——不是
-                任何一方的气泡，是事件驱动的系统行。subagent_spawn 卡已停渲染
-                （运行页签的 SubagentBoard 接管，见文件头注释）。 */}
-            <div className="flex w-full max-w-[85%] flex-col gap-2">
-              <IndependentEvents blocks={m.blocks} />
-              {m.blocks
-                .filter((b): b is Extract<Block, { kind: "subagent_plan" }> => b.kind === "subagent_plan")
-                .map((b) => (
-                  <SubagentPlanCard key={b.planId} block={b} onDecide={decideSubagentPlan} />
-                ))}
-              <SubagentBlocks
-                sourceBlocks={m.blocks}
-                blocks={m.blocks.filter(
-                  (b): b is Extract<Block, { kind: "subagent_result" }> =>
-                    b.kind === "subagent_result",
-                )}
-              />
-              {/* worker 协议信封卡（live 吸收路径 handle.ts 折出的 system 行） */}
-              <SubagentBlocks
-                sourceBlocks={m.blocks}
-                blocks={m.blocks.filter(
-                  (
-                    b,
-                  ): b is Extract<
-                    Block,
-                    { kind: "worker_result" | "worker_assign" }
-                  > =>
-                    b.kind === "worker_result" || b.kind === "worker_assign",
-                )}
-              />
-            </div>
-          </div>
-        ) : m.role === "user" && m.blocks.every(isIndependentEvent) && m.blocks.length > 0 ? (
-          <div key={rowKey} {...findAnchor} className="mx-auto flex w-full max-w-[85%] flex-col gap-2">
-            <IndependentEvents blocks={m.blocks} />
-          </div>
-        ) : m.role === "user" &&
-          m.blocks.some(
-            (b) =>
-              b.kind === "subagent_result" ||
-              b.kind === "subagent_brief" ||
-              b.kind === "worker_result" ||
-              b.kind === "worker_assign",
-          ) ? (
-          // runtime 注入的子代理结果（契约 3）与子会话首条任务简报
-          // （<ginno_subagent_brief>）在历史重放中是 HumanMessage，重载后以
-          // user 角色回来：折成卡片系统行渲染，而不是落到 UserBlocks
-          // （它不认识这些块，会渲染成空气泡）。混合 worker 回传的旧记录也走这里。
-          <div key={rowKey} {...findAnchor} className="flex flex-col items-center gap-2">
-            <div className="flex w-full max-w-[85%] flex-col gap-2">
-              <IndependentEvents blocks={m.blocks} />
-              <SubagentBlocks
-                sourceBlocks={m.blocks}
-                session={session?.type === "subagent" ? session : undefined}
-                blocks={m.blocks.filter(
-                  (
-                    b,
-                  ): b is Extract<
-                    Block,
-                    | { kind: "subagent_result" }
-                    | { kind: "subagent_brief" }
-                    | { kind: "worker_result" }
-                    | { kind: "worker_assign" }
-                  > =>
-                    b.kind === "subagent_result" ||
-                    b.kind === "subagent_brief" ||
-                    b.kind === "worker_result" ||
-                    b.kind === "worker_assign",
-                )}
-              />
-            </div>
-          </div>
-        ) : m.role === "user" && m.blocks.some((b) => b.kind === "steer") ? (
-          // A steered message with no assistant step to attach to (absorbed
-          // by the turn's first model request, or the transcript ended on
-          // it): a full-width band, not a right-aligned bubble — it is not a
-          // turn of its own (design §4.2).
-          <div key={rowKey} {...findAnchor} className="flex flex-col gap-1">
-            {m.blocks
-              .map((b, index) => b.kind === "steer" && (
-                <div key={b.steerId ?? index} data-block-idx={index}><SteerBand block={b} /></div>
-              ))}
-          </div>
-        ) : m.role === "user" &&
-          m.blocks.some((b) => b.kind === "text" && b.text.trimStart().startsWith("[lastwords]")) ? (
-          // 遗言信封（2026-11-19）：机器注入的 [lastwords] 文本——全宽系统卡，
-          // 不落右对齐用户气泡（见 blocks.LastwordsCard 注释）。
-          <div key={rowKey} {...findAnchor} className="flex flex-col items-center gap-2">
-            <div className="flex w-full justify-center">
-              <LastwordsCard
-                text={
-                  m.blocks.find(
-                    (b): b is Extract<Block, { kind: "text" }> =>
-                      b.kind === "text" && b.text.trimStart().startsWith("[lastwords]"),
-                  )?.text ?? ""
-                }
-              />
-            </div>
-            <TurnIdChip turnId={m.turnId} />
-          </div>
-        ) : m.role === "user" ? (
-          <div key={rowKey} {...findAnchor} className="group/delegated-message flex flex-col items-end gap-1">
-            <TurnIdChip turnId={m.turnId} />
-            {/* w-full (not max-w-full): the row width must be definite so the
-                bubble's max-w-[78%] resolves against the column, not against
-                the row's own shrink-to-fit width — otherwise the percentage
-                collapses the bubble and the text overflows to the right. */}
-            <div className="group flex w-full items-center justify-end gap-2">
-              {m.status === "failed" && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {m.id === lastRetryableId && (
-                    <>
-                      <button
-                        onClick={() => editResend(m.id)}
-                        className="rounded-md border border-line2 px-1.5 py-0.5 text-[10px] text-muted opacity-0 transition-opacity hover:text-txt group-hover:opacity-100"
-                      >
-                        {tc("sendFailed.editResend")}
-                      </button>
-                      <button
-                        onClick={() => dismissFailed(m.id)}
-                        className="rounded-md border border-line2 px-1.5 py-0.5 text-[10px] text-muted opacity-0 transition-opacity hover:text-red group-hover:opacity-100"
-                      >
-                        {tc("sendFailed.delete")}
-                      </button>
-                    </>
-                  )}
-                  {m.id === lastRetryableId ? (
-                    <button
-                      onClick={() => retryFailed(m.id)}
-                      title={tc("sendFailed.titleRetry", { reason: failText(m.failReason) })}
-                      aria-label={tc("sendFailed.ariaRetry")}
-                      className="shrink-0 transition-transform hover:scale-110"
-                    >
-                      <AlertCircle className="h-[18px] w-[18px] text-red" />
-                    </button>
-                  ) : (
-                    <span title={tc("sendFailed.title", { reason: failText(m.failReason) })}>
-                      <AlertCircle className="h-[18px] w-[18px] shrink-0 text-red/50" />
-                    </span>
-                  )}
-                </div>
-              )}
-              {m.status === "sending" && (
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-faint" aria-label={tc("composer.sendingAria")} />
-              )}
-              {/* 用户气泡的复制按钮：与失败重发动作同一 hover 透明度语言，
-                  无可复制文本（纯附件）时不渲染 */}
-              <CopyBubbleButton
-                blocks={m.blocks}
-                className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
-              />
-              <div
-                data-message-bubble="user"
-                className={`max-w-[78%] rounded-xl rounded-tr-md border px-3.5 py-2 text-sm leading-relaxed ${
-                  m.status === "failed"
-                    ? "border-red/40 bg-card2/60 text-muted"
-                    : "border-line bg-card2 text-txt"
-                }`}
-              >
-                <UserBlocks blocks={m.blocks} />
-              </div>
-            </div>
-            {delegationActions && <DelegatedMessageActions {...delegationActions} message={m} align="right" />}
-            {rememberActions(m, "right")}
-            {m.status === "failed" && (
-              <div className="selectable text-[10px] text-red/80">
-                {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}
-                {m.id === lastRetryableId && tc("sendFailed.retryHint")}
-              </div>
-            )}
-            {/* AgentTeam 投递回执 sysline（backlog P1-1）。三态语义严格区分：
-                stalled **也已发送**，只给「进入工作台」不给重发（重发=重复投递）；
-                blocked 原子拒绝一个字都没发，引导去代答而不是重发。 */}
-            {(m.teamDeliveries ?? (m.teamDelivery ? [m.teamDelivery] : [])).map((delivery, index) => (
-              <div
-                key={index}
-                className={`selectable flex items-center gap-1.5 text-[10px] ${
-                  delivery.receipt === "failed"
-                    ? "text-red/80"
-                    : delivery.receipt === "stalled"
-                      ? "text-yellow/90"
-                      : "text-faint"
-                }`}
-              >
-                <span>
-                  {delivery.receipt === "delivered"
-                    ? tc("team.receiptDelivered", {
-                        name: delivery.displayName || "",
-                        channel: delivery.channel === "queue"
-                          ? tc("team.receiptQueued")
-                          : delivery.channel === "steer"
-                            ? tc("team.receiptSteer")
-                            : "",
-                      })
-                    : delivery.receipt === "stalled"
-                      ? tc(delivery.reason === "unconfirmed" ? "team.receiptUnknown" : "team.receiptStalled", { name: delivery.displayName || "" })
-                      : delivery.reason === "agent_blocked"
-                        ? tc("team.receiptBlocked", { name: delivery.displayName || "" })
-                        : tc("team.receiptFailed", {
-                            name: delivery.displayName || "",
-                            reason: delivery.error || delivery.reason || "",
-                          })}
-                </span>
-                {/* blocked / stalled 都给「进入工作台」——去处理卡点或看进度，
-                    而不是重发。failed 的其他原因走上面的通用重试入口。 */}
-                {(delivery.receipt === "stalled"
-                  || delivery.reason === "agent_blocked")
-                  && delivery.memberSessionId && (
-                  <button
-                    onClick={() => {
-                      const d = delivery;
-                      // 与回帖卡同一范式（P2-25）：不在 /team 先存一次性意图
-                      // 再导航，否则纯 window 事件只有 /team 在监听会静默丢失。
-                      if (window.location.pathname !== "/team") {
-                        stashOpenMemberIntent({
-                          teamId: d.teamId,
-                          instanceId: d.instanceId || "",
-                          sessionId: d.memberSessionId || "",
-                        });
-                        router.push("/team");
-                      }
-                      requestOpenMemberWorkspace(
-                        d.memberSessionId || "", d.instanceId || "", d.teamId,
-                      );
-                    }}
-                    className="rounded border border-line2 px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:text-txt"
-                  >
-                    {tc("team.receiptOpenWorkspace")}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        ) : m.error ? (
-          <div key={rowKey} {...findAnchor} className="min-w-0 rounded-xl">
-            <ErrorCard
-              message={m.blocks[0]?.kind === "text" ? m.blocks[0].text : ""}
-              turnId={m.turnId}
-              canRetry={!!m.sendPayload && m.id === lastRetryableId}
-              busy={running}
-              onRetry={() => retryError(m.id)}
-              onRetryFromCheckpoint={() => retryFromCheckpoint(m.id)}
-            />
-          </div>
-        ) : (
-          <Fragment key={rowKey}>
-            {handoffBefore[rowIndex] && (
-              <HandoffDivider agent={agentById(m.agentId)} agentName={m.agentName} />
-            )}
-            <div {...findAnchor} className="group/delegated-message min-w-0 rounded-xl">
-            {m.teamReply ? (
-              // AgentTeam 成员回帖（§5.2 要点 2）：渲染成回帖卡而非普通气泡。
-              <TeamReplyCard meta={m.teamReply} agentId={m.agentId} blocks={m.blocks} />
-            ) : (
-            <>
-            {echo !== undefined && (
-              <details data-find-row={rowKeys[echo]} data-msg-id={rows[echo].id} tabIndex={-1}
-                className="mt-2 text-xs text-muted">
-                <summary className="cursor-pointer">{tc("lastwords.details")}</summary>
-                <LastwordsCard text={rows[echo].blocks.map((b) => b.kind === "text" ? b.text : "").join("")} />
-              </details>
-            )}
-            <AssistantBubble
-              grouped={joined}
-              resumed={position > 0}
-              agent={agentById(m.agentId)}
-              agentName={m.agentName}
-              subagentTypeName={
-                session?.type === "subagent"
-                  ? (session.subagent as { agent_type?: string } | undefined)?.agent_type
-                  : undefined
-              }
-              blocks={receipt ? m.blocks.slice(1) : m.blocks}
-              streaming={m.id === liveId}
-              compacting={compacting && m.id === liveId}
-              connState={wsStatus ?? null}
-              parkedTurn={parked}
-              turnId={m.turnId}
-              failed={m.failed}
-              ts={m.ts}
-              isTail={m.id === lastAssistantId}
-              isLatestTurn={m.id === lastAssistantId}
-              sessionKey={session?.id ?? null}
-              onFileLink={onFileLink}
-              onInspectProcess={onInspectProcess}
-              onAnswerQuestion={answerQuestion}
-              // questionLive: is this session's turn actually alive? A
-              // parked question keeps the server turn running WITHOUT a
-              // message.end, so two signals cover it: `liveId` (this client
-              // is watching the stream) and `serverRunning` (the answer to
-              // the turn_state probe, which is the ONLY one that survives a
-              // full reload — history rebuilds the card as pending, and
-              // without the probe it would render disabled even though the
-              // backend would accept the answer).
-              // Deliberately not `running`: its questionPending term comes
-              // from the card itself (circular — a stale pending card would
-              // keep itself interactive forever).
-              // 渠道会话（钉钉/企微）整体只读：提问在 IM 侧作答（tap 文本化），
-              // 桌面卡片只展示——不给答题入口，避免两边抢答同一停车。
-              questionLive={
-                (liveId !== null || serverRunning) && session?.type !== "channel"
-              }
-            />
-            </>
-            )}
-            {m.id !== liveId && delegationActions && <DelegatedMessageActions {...delegationActions} message={m} />}
-            {rememberActions(m)}
-            </div>
-          </Fragment>
-        );
+          const m = rows[rowIndex];
+          return <TranscriptRow key={rowKeys[rowIndex]} m={m} rowKey={rowKeys[rowIndex]}
+            joined={joined} resumed={position > 0} receipt={receipt} handoff={handoffBefore[rowIndex]}
+            echo={echo === undefined ? undefined : rows[echo]} echoKey={echo === undefined ? undefined : rowKeys[echo]}
+            agent={agentById(m.agentId)} sessionId={sid} subagent={session?.type === "subagent" ? session : undefined}
+            liveId={liveId} running={running} questionLive={(liveId !== null || serverRunning) && session?.type !== "channel"}
+            compacting={compacting && m.id === liveId} wsStatus={wsStatus} parked={parked}
+            isTail={m.id === lastAssistantId} retryable={m.id === lastRetryableId}
+            onFileLink={onFileLink} onInspectProcess={onInspectProcess} onAnswer={onAnswer}
+            decideSubagentPlan={onDecide} dismissContext={dismissContext ? onDismiss : undefined}
+            editResend={onEdit} dismissFailed={onDelete} retryFailed={onRetry} retryError={onRetryError}
+            retryFromCheckpoint={onCheckpoint} delegationActions={delegation} remember={remember}
+            userId={userIdByTurn.get(m.turnId ?? "")} />;
         });
         return joined ? (
           <div key={rowKeys[group[0].index]} data-message-bubble="assistant" data-recovery-group
@@ -679,3 +362,397 @@ export function TranscriptList({
     </>
   );
 }
+
+// Pass only this row's projection. Window, search and recovery still address the
+// original physical rows, even when a recovery segment shares a bubble.
+type RowProps = Pick<ComponentProps<typeof TranscriptList>,
+  "liveId" | "running" | "compacting" | "wsStatus" | "parked" | "decideSubagentPlan" | "dismissContext" |
+  "editResend" | "dismissFailed" | "retryFailed" | "retryError" | "retryFromCheckpoint" | "delegationActions"> & {
+  m: ChatMsg;
+  rowKey: string;
+  joined: boolean;
+  resumed: boolean;
+  receipt?: boolean;
+  handoff?: boolean;
+  echo?: ChatMsg;
+  echoKey?: string;
+  agent: AgentConfig | null;
+  sessionId?: string;
+  subagent?: SessionMeta;
+  questionLive: boolean;
+  isTail: boolean;
+  retryable: boolean;
+  onFileLink: ComponentProps<typeof AssistantBubble>["onFileLink"];
+  onInspectProcess: () => void;
+  onAnswer: ComponentProps<typeof TranscriptList>["answerQuestion"];
+  remember: Omit<ComponentProps<typeof RememberMessageActions>, "message" | "userIdByTurn" | "align">;
+  userId?: string;
+};
+
+const TranscriptRow = memo(function TranscriptRow({
+  m, rowKey, joined, resumed, receipt, handoff, echo, echoKey, agent, sessionId, subagent,
+  liveId, running, questionLive, compacting, wsStatus, parked, isTail, retryable,
+  onFileLink, onInspectProcess, onAnswer, decideSubagentPlan, dismissContext, editResend,
+  dismissFailed, retryFailed, retryError, retryFromCheckpoint, delegationActions, remember, userId,
+}: RowProps) {
+  const bubbleBlocks = useMemo(() => receipt ? m.blocks.slice(1) : m.blocks, [receipt, m.blocks]);
+  const tc = useTranslations("chat");
+  const router = useRouter();
+  // chat 域翻译；tr 为动态 key（failReason 稳定 key、状态枚举等）收敛后的
+  // string 签名版本，存在性用 has 前置校验（理由见 blocks.tsx useChatT）。
+  const tr = tc as unknown as {
+    (key: string, values?: Record<string, string | number>): string;
+    has(key: string): boolean;
+  };
+  // failReason 存稳定 key（attemptSend / engine 写入），渲染时翻译；
+  // 未识别的值（未来来源）原样显示。
+  const failText = (fr?: string) =>
+    fr ? (tr.has(`sendFailed.${fr}`) ? tr(`sendFailed.${fr}`) : fr) : tc("sendFailed.unknownReason");
+
+  const rememberActions = (align?: "right") => {
+    if (m.teamReply || !sessionId) return null;
+    const key = m.role === "user" ? (m.turnId ?? m.id) : (userId ?? m.turnId);
+    if (!canRememberMessage(m, liveId) && !(key && (remember.rememberedTurns.has(key) || remember.pendingTurns.has(key)))) return null;
+    // RememberMessageActions only looks up this message's turn.
+    const userIdByTurn = new Map<string, string>();
+    if (m.turnId && userId !== undefined) userIdByTurn.set(m.turnId, userId);
+    return <RememberMessageActions {...remember} message={m} userIdByTurn={userIdByTurn} align={align} />;
+  };
+  const findAnchor = {
+    "data-find-row": rowKey,
+    "data-msg-id": m.id || undefined,
+    tabIndex: -1,
+  };
+  return m.role !== "assistant" && m.blocks.length > 0 && m.blocks.every(isWorkerAssignment) ? (
+    <div key={rowKey} {...findAnchor}>
+      <WorkerAssignBubbles blocks={m.blocks} />
+    </div>
+  ) : isReportRow(m) ? (
+    // 带回报的系统行：走与助手气泡同一个折叠渲染器——没挂靠到助手消息的
+    // 回报串在这里自成一行「执行过程」，需要用户处理的卡留在组外；与员工
+    // 回传等合并在一条的回报，实时与回放因此折得一样。
+    // Keep the normal gap around messages. Adjacent standalone reports
+    // share 4px (transcript gap-5 minus 4 units), with 32px hit targets.
+    <div key={rowKey} {...findAnchor} data-report-row=""
+      className="mx-auto w-full max-w-[85%] [&>[data-process-fold]]:my-0 [&+[data-report-row]]:-mt-4">
+      <InnerBlocks blocks={m.blocks} foldProcess onFileLink={onFileLink} onInspectProcess={onInspectProcess} />
+    </div>
+  ) : m.role === "system" ? (
+    <div key={rowKey} {...findAnchor} className="flex flex-col items-center gap-2">
+      <ContextBlocks
+        blocks={m.blocks}
+        onDismiss={
+          dismissContext
+            ? (block) => dismissContext(m.id, block)
+            : undefined
+        }
+      />
+      {/* 拆分方案卡片（P2）与子代理结果卡：与 context chips 同层——不是
+          任何一方的气泡，是事件驱动的系统行。subagent_spawn 卡已停渲染
+          （运行页签的 SubagentBoard 接管，见文件头注释）。 */}
+      <div className="flex w-full max-w-[85%] flex-col gap-2">
+        <IndependentEvents blocks={m.blocks} />
+        {m.blocks
+          .filter((b): b is Extract<Block, { kind: "subagent_plan" }> => b.kind === "subagent_plan")
+          .map((b) => (
+            <SubagentPlanCard key={b.planId} block={b} onDecide={decideSubagentPlan} />
+          ))}
+        <SubagentBlocks
+          sourceBlocks={m.blocks}
+          blocks={m.blocks.filter(
+            (b): b is Extract<Block, { kind: "subagent_result" }> =>
+              b.kind === "subagent_result",
+          )}
+        />
+        {/* worker 协议信封卡（live 吸收路径 handle.ts 折出的 system 行） */}
+        <SubagentBlocks
+          sourceBlocks={m.blocks}
+          blocks={m.blocks.filter(
+            (
+              b,
+            ): b is Extract<
+              Block,
+              { kind: "worker_result" | "worker_assign" }
+            > =>
+              b.kind === "worker_result" || b.kind === "worker_assign",
+          )}
+        />
+      </div>
+    </div>
+  ) : m.role === "user" && m.blocks.every(isIndependentEvent) && m.blocks.length > 0 ? (
+    <div key={rowKey} {...findAnchor} className="mx-auto flex w-full max-w-[85%] flex-col gap-2">
+      <IndependentEvents blocks={m.blocks} />
+    </div>
+  ) : m.role === "user" &&
+    m.blocks.some(
+      (b) =>
+        b.kind === "subagent_result" ||
+        b.kind === "subagent_brief" ||
+        b.kind === "worker_result" ||
+        b.kind === "worker_assign",
+    ) ? (
+    // runtime 注入的子代理结果（契约 3）与子会话首条任务简报
+    // （<ginno_subagent_brief>）在历史重放中是 HumanMessage，重载后以
+    // user 角色回来：折成卡片系统行渲染，而不是落到 UserBlocks
+    // （它不认识这些块，会渲染成空气泡）。混合 worker 回传的旧记录也走这里。
+    <div key={rowKey} {...findAnchor} className="flex flex-col items-center gap-2">
+      <div className="flex w-full max-w-[85%] flex-col gap-2">
+        <IndependentEvents blocks={m.blocks} />
+        <SubagentBlocks
+          sourceBlocks={m.blocks}
+          session={subagent}
+          blocks={m.blocks.filter(
+            (
+              b,
+            ): b is Extract<
+              Block,
+              | { kind: "subagent_result" }
+              | { kind: "subagent_brief" }
+              | { kind: "worker_result" }
+              | { kind: "worker_assign" }
+            > =>
+              b.kind === "subagent_result" ||
+              b.kind === "subagent_brief" ||
+              b.kind === "worker_result" ||
+              b.kind === "worker_assign",
+          )}
+        />
+      </div>
+    </div>
+  ) : m.role === "user" && m.blocks.some((b) => b.kind === "steer") ? (
+    // A steered message with no assistant step to attach to (absorbed
+    // by the turn's first model request, or the transcript ended on
+    // it): a full-width band, not a right-aligned bubble — it is not a
+    // turn of its own (design §4.2).
+    <div key={rowKey} {...findAnchor} className="flex flex-col gap-1">
+      {m.blocks
+        .map((b, index) => b.kind === "steer" && (
+          <div key={b.steerId ?? index} data-block-idx={index}><SteerBand block={b} /></div>
+        ))}
+    </div>
+  ) : m.role === "user" &&
+    m.blocks.some((b) => b.kind === "text" && b.text.trimStart().startsWith("[lastwords]")) ? (
+    // 遗言信封（2026-11-19）：机器注入的 [lastwords] 文本——全宽系统卡，
+    // 不落右对齐用户气泡（见 blocks.LastwordsCard 注释）。
+    <div key={rowKey} {...findAnchor} className="flex flex-col items-center gap-2">
+      <div className="flex w-full justify-center">
+        <LastwordsCard
+          text={
+            m.blocks.find(
+              (b): b is Extract<Block, { kind: "text" }> =>
+                b.kind === "text" && b.text.trimStart().startsWith("[lastwords]"),
+            )?.text ?? ""
+          }
+        />
+      </div>
+      <TurnIdChip turnId={m.turnId} />
+    </div>
+  ) : m.role === "user" ? (
+    <div key={rowKey} {...findAnchor} className="group/delegated-message flex flex-col items-end gap-1">
+      <TurnIdChip turnId={m.turnId} />
+      {/* w-full (not max-w-full): the row width must be definite so the
+          bubble's max-w-[78%] resolves against the column, not against
+          the row's own shrink-to-fit width — otherwise the percentage
+          collapses the bubble and the text overflows to the right. */}
+      <div className="group flex w-full items-center justify-end gap-2">
+        {m.status === "failed" && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {retryable && (
+              <>
+                <button
+                  onClick={() => editResend(m.id)}
+                  className="rounded-md border border-line2 px-1.5 py-0.5 text-[10px] text-muted opacity-0 transition-opacity hover:text-txt group-hover:opacity-100"
+                >
+                  {tc("sendFailed.editResend")}
+                </button>
+                <button
+                  onClick={() => dismissFailed(m.id)}
+                  className="rounded-md border border-line2 px-1.5 py-0.5 text-[10px] text-muted opacity-0 transition-opacity hover:text-red group-hover:opacity-100"
+                >
+                  {tc("sendFailed.delete")}
+                </button>
+              </>
+            )}
+            {retryable ? (
+              <button
+                onClick={() => retryFailed(m.id)}
+                title={tc("sendFailed.titleRetry", { reason: failText(m.failReason) })}
+                aria-label={tc("sendFailed.ariaRetry")}
+                className="shrink-0 transition-transform hover:scale-110"
+              >
+                <AlertCircle className="h-[18px] w-[18px] text-red" />
+              </button>
+            ) : (
+              <span title={tc("sendFailed.title", { reason: failText(m.failReason) })}>
+                <AlertCircle className="h-[18px] w-[18px] shrink-0 text-red/50" />
+              </span>
+            )}
+          </div>
+        )}
+        {m.status === "sending" && (
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-faint" aria-label={tc("composer.sendingAria")} />
+        )}
+        {/* 用户气泡的复制按钮：与失败重发动作同一 hover 透明度语言，
+            无可复制文本（纯附件）时不渲染 */}
+        <CopyBubbleButton
+          blocks={m.blocks}
+          className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+        />
+        <div
+          data-message-bubble="user"
+          className={`max-w-[78%] rounded-xl rounded-tr-md border px-3.5 py-2 text-sm leading-relaxed ${
+            m.status === "failed"
+              ? "border-red/40 bg-card2/60 text-muted"
+              : "border-line bg-card2 text-txt"
+          }`}
+        >
+          <UserBlocks blocks={m.blocks} />
+        </div>
+      </div>
+      {delegationActions && <DelegatedMessageActions {...delegationActions} message={m} align="right" />}
+      {rememberActions("right")}
+      {m.status === "failed" && (
+        <div className="selectable text-[10px] text-red/80">
+          {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}
+          {retryable && tc("sendFailed.retryHint")}
+        </div>
+      )}
+      {/* AgentTeam 投递回执 sysline（backlog P1-1）。三态语义严格区分：
+          stalled **也已发送**，只给「进入工作台」不给重发（重发=重复投递）；
+          blocked 原子拒绝一个字都没发，引导去代答而不是重发。 */}
+      {(m.teamDeliveries ?? (m.teamDelivery ? [m.teamDelivery] : [])).map((delivery, index) => (
+        <div
+          key={index}
+          className={`selectable flex items-center gap-1.5 text-[10px] ${
+            delivery.receipt === "failed"
+              ? "text-red/80"
+              : delivery.receipt === "stalled"
+                ? "text-yellow/90"
+                : "text-faint"
+          }`}
+        >
+          <span>
+            {delivery.receipt === "delivered"
+              ? tc("team.receiptDelivered", {
+                  name: delivery.displayName || "",
+                  channel: delivery.channel === "queue"
+                    ? tc("team.receiptQueued")
+                    : delivery.channel === "steer"
+                      ? tc("team.receiptSteer")
+                      : "",
+                })
+              : delivery.receipt === "stalled"
+                ? tc(delivery.reason === "unconfirmed" ? "team.receiptUnknown" : "team.receiptStalled", { name: delivery.displayName || "" })
+                : delivery.reason === "agent_blocked"
+                  ? tc("team.receiptBlocked", { name: delivery.displayName || "" })
+                  : tc("team.receiptFailed", {
+                      name: delivery.displayName || "",
+                      reason: delivery.error || delivery.reason || "",
+                    })}
+          </span>
+          {/* blocked / stalled 都给「进入工作台」——去处理卡点或看进度，
+              而不是重发。failed 的其他原因走上面的通用重试入口。 */}
+          {(delivery.receipt === "stalled"
+            || delivery.reason === "agent_blocked")
+            && delivery.memberSessionId && (
+            <button
+              onClick={() => {
+                const d = delivery;
+                // 与回帖卡同一范式（P2-25）：不在 /team 先存一次性意图
+                // 再导航，否则纯 window 事件只有 /team 在监听会静默丢失。
+                if (window.location.pathname !== "/team") {
+                  stashOpenMemberIntent({
+                    teamId: d.teamId,
+                    instanceId: d.instanceId || "",
+                    sessionId: d.memberSessionId || "",
+                  });
+                  router.push("/team");
+                }
+                requestOpenMemberWorkspace(
+                  d.memberSessionId || "", d.instanceId || "", d.teamId,
+                );
+              }}
+              className="rounded border border-line2 px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:text-txt"
+            >
+              {tc("team.receiptOpenWorkspace")}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  ) : m.error ? (
+    <div key={rowKey} {...findAnchor} className="min-w-0 rounded-xl">
+      <ErrorCard
+        message={m.blocks[0]?.kind === "text" ? m.blocks[0].text : ""}
+        turnId={m.turnId}
+        canRetry={!!m.sendPayload && retryable}
+        busy={running}
+        onRetry={() => retryError(m.id)}
+        onRetryFromCheckpoint={() => retryFromCheckpoint(m.id)}
+      />
+    </div>
+  ) : (
+    <Fragment key={rowKey}>
+      {handoff && (
+        <HandoffDivider agent={agent} agentName={m.agentName} />
+      )}
+      <div {...findAnchor} className="group/delegated-message min-w-0 rounded-xl">
+      {m.teamReply ? (
+        // AgentTeam 成员回帖（§5.2 要点 2）：渲染成回帖卡而非普通气泡。
+        <TeamReplyCard meta={m.teamReply} agentId={m.agentId} blocks={m.blocks} />
+      ) : (
+      <>
+      {echo !== undefined && (
+        <details data-find-row={echoKey} data-msg-id={echo.id} tabIndex={-1}
+          className="mt-2 text-xs text-muted">
+          <summary className="cursor-pointer">{tc("lastwords.details")}</summary>
+          <LastwordsCard text={echo.blocks.map((b) => b.kind === "text" ? b.text : "").join("")} />
+        </details>
+      )}
+      <AssistantBubble key={sessionId}
+        grouped={joined}
+        resumed={resumed}
+        agent={agent}
+        agentName={m.agentName}
+        subagentTypeName={
+          subagent
+            ? (subagent.subagent as { agent_type?: string } | undefined)?.agent_type
+            : undefined
+        }
+        blocks={bubbleBlocks}
+        streaming={m.id === liveId}
+        compacting={compacting}
+        connState={wsStatus ?? null}
+        parkedTurn={parked}
+        turnId={m.turnId}
+        failed={m.failed}
+        ts={m.ts}
+        isTail={isTail}
+        isLatestTurn={isTail}
+        sessionKey={sessionId ?? null}
+        onFileLink={onFileLink}
+        onInspectProcess={onInspectProcess}
+        onAnswerQuestion={onAnswer}
+        // questionLive: is this session's turn actually alive? A
+        // parked question keeps the server turn running WITHOUT a
+        // message.end, so two signals cover it: `liveId` (this client
+        // is watching the stream) and `serverRunning` (the answer to
+        // the turn_state probe, which is the ONLY one that survives a
+        // full reload — history rebuilds the card as pending, and
+        // without the probe it would render disabled even though the
+        // backend would accept the answer).
+        // Deliberately not `running`: its questionPending term comes
+        // from the card itself (circular — a stale pending card would
+        // keep itself interactive forever).
+        // 渠道会话（钉钉/企微）整体只读：提问在 IM 侧作答（tap 文本化），
+        // 桌面卡片只展示——不给答题入口，避免两边抢答同一停车。
+        questionLive={questionLive}
+      />
+      </>
+      )}
+      {m.id !== liveId && delegationActions && <DelegatedMessageActions {...delegationActions} message={m} />}
+      {rememberActions()}
+      </div>
+    </Fragment>
+  );
+});

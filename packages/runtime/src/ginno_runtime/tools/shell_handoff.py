@@ -177,13 +177,20 @@ def _receipt(call: str, task_id: str, status: str = store.STATUS_RUNNING) -> Too
 
 
 def _skill_allows(state: dict) -> bool:
-    from ..skills.loader import SkillLoader, session_access_roots
+    from ..skills.loader import SkillLoader, SkillScope, session_access_roots
 
     from ..skills.policy import sticky_skill_allowed
 
     names = set(state.get("active_skills") or ()) | set(state.get("sticky_skills") or ())
+    if not names:
+        return True
+    # 重验共用一份索引/决策（PERF-01）；background 读取仍走旧的无策略加载器。
+    scope = SkillScope.from_state(state) if state.get("agent_id") else None
+    checker = SkillLoader(project_slug=state.get("project_slug"), extra_dirs=tuple(state.get("skill_dirs") or ()),
+                          access_roots=session_access_roots(state), scope=scope) if scope is not None else None
+    policy = checker.policy() if checker is not None else None
     # 已被角色/会话策略关闭的技能不再约束 shell handoff（它已不生效）。
-    names = {n for n in names if sticky_skill_allowed(n, state)}
+    names = {n for n in names if sticky_skill_allowed(n, state, loader=checker, policy=policy)}
     if not names:
         return True
     loader = SkillLoader(project_slug=state.get("project_slug"), extra_dirs=tuple(state.get("skill_dirs") or ()),

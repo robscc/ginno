@@ -609,6 +609,15 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                 .key("status"),
         )
         .child(spacer().key("spacer-header"));
+    if p.data.stale {
+        header = header.child(
+            Badge::new(Tr("Stale", "数据过期").t(lang))
+                .variant(BadgeVariant::Warning)
+                .a11y_label(Tr("Showing last known data", "显示上次成功的数据").t(lang))
+                .build(k)
+                .key("stale"),
+        );
+    }
     if !p.data.session.is_empty() {
         header = header.child(
             text(p.data.session.clone())

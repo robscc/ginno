@@ -342,6 +342,7 @@ from .api import config as _config_api  # noqa: E402
 from .api import agent_skills as _agent_skills_api  # noqa: E402
 from .api import env_settings as _env_settings_api  # noqa: E402
 from .api import connectors as _connectors_api  # noqa: E402
+from .api import activity as _activity_api  # noqa: E402
 from .api import delegated_chat as _delegated_chat_api  # noqa: E402
 from .api import devswap as _devswap_api  # noqa: E402
 from .api import doctor as _doctor_api  # noqa: E402
@@ -369,6 +370,7 @@ from .api import team_generate as _team_gen_api  # noqa: E402
 from .api import team_templates as _team_tpl_api  # noqa: E402
 from .api import teams as _teams_api  # noqa: E402
 from .api import todos as _todos_api  # noqa: E402
+from .api import tray as _tray_api  # noqa: E402
 from .api import usage as _usage_api  # noqa: E402
 from .api import voice as _voice_api  # noqa: E402
 from .api import workers as _workers_api  # noqa: E402
@@ -394,8 +396,10 @@ app.include_router(_export_api.router)
 app.include_router(_distill_api.router)
 app.include_router(_exec_dispatch_api.router)
 app.include_router(_badge_api.router)
+app.include_router(_tray_api.router)
 app.include_router(_scenes_api.router)
 app.include_router(_connectors_api.router)
+app.include_router(_activity_api.router)
 app.include_router(_code_fsops_api.router)
 app.include_router(_agents_admin_api.router)  # 须先于 config：/api/agents/default 不被 {agent_id} 吞
 app.include_router(_config_api.router)

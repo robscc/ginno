@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 from .. import paths
+from . import cache as skill_cache
 from . import integrity
 from .loader import _parse_skill_file
 
@@ -127,6 +128,8 @@ def import_skills_from_dir(
         except Exception as e:  # noqa: BLE001
             errors.append({"name": c.name, "error": f"{type(e).__name__}: {e}"})
 
+    if imported:
+        skill_cache.invalidate()  # new/overwritten skill files: drop validated catalogs now
     return {
         "ok": True,
         "scanned": len(candidates),
@@ -179,6 +182,7 @@ def uninstall_skill(
         if s and s.builtin:
             return {"ok": False, "error": f"builtin skill cannot be uninstalled: {name}"}
         return {"ok": False, "error": f"skill not found: {name}"}
+    skill_cache.invalidate()
     return {"ok": True, "removed": removed}
 
 
@@ -314,6 +318,8 @@ def import_agent_skills(
                     result["errors"].append({"name": source.name, "error": str(exc)})
             if result["errors"] and not result["imported"]:
                 result.update(ok=False, error=result["errors"][0]["error"])
+            if result["imported"]:
+                skill_cache.invalidate()
             return result
     except (OSError, ValueError, RuntimeError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}

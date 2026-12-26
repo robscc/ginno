@@ -12,6 +12,10 @@ import { currentLocale } from "../../i18n/provider";
 // 浏览器 WebSocket API 不能发自定义头——WS 侧经 ?lang=<resolved> 下发 locale，
 // runtime 中间件在无 X-Ginno-Language 头时回退读 query_string。所有 new
 // WebSocket 构造统一走此 helper，别在调用点裸建（会漏 lang）。
+export function wsActivityUrl(): string {
+  return wsBase().replace(/\/sessions$/, "/activity");
+}
+
 export function openSocket(url: string): WebSocket {
   const sep = url.includes("?") ? "&" : "?";
   return new WebSocket(`${url}${sep}lang=${encodeURIComponent(currentLocale())}`);

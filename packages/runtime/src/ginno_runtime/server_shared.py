@@ -1024,6 +1024,40 @@ async def _try_send(w: Any, data: str) -> bool:
         return False
 
 
+# Lightweight global activity subscribers (/api/ws/activity). Hints only —
+# never message bodies — so dormant sessions can be woken selectively.
+_ACTIVITY_WS: set[Any] = set()
+_ACTIVITY_HINT_EVENTS = {
+    "message.end", "turn.stopped", "error", "user.question", "permission.request",
+    "version.propose", "subagent.status", "linked.done", "worker.waiting",
+    "worker.progress", "worker.resumed", "worker.pending_questions",
+    "task.updated", "task.finished", "task.event",
+}
+
+
+async def push_activity_hint(
+    session_id: str | None, event: str, data: dict | None = None,
+    turn_id: str | None = None,
+) -> None:
+    """Broadcast a tiny activity hint to every global activity subscriber."""
+    if not session_id or not _ACTIVITY_WS:
+        return
+    payload: dict[str, Any] = {"frame_session": session_id, "activity_event": event}
+    if data:
+        for key in ("status", "kind", "origin"):
+            if key in data:
+                payload[key] = data[key]
+    payload["hint_id"] = f"{time.time_ns()}"
+    frame = _ev("session.activity.hint", payload, turn_id)
+    alive: list[Any] = []
+    for sock in list(_ACTIVITY_WS):
+        if await _try_send(sock, frame):
+            alive.append(sock)
+        else:
+            _ACTIVITY_WS.discard(sock)
+    _ = alive
+
+
 async def _push_session_event(
     session_id: str | None, event: str, data: dict, turn_id: str | None = None
 ) -> None:
@@ -1058,6 +1092,8 @@ async def _push_session_event(
         ):
             alive.append(w)
     _SESSION_WS[session_id] = alive
+    if event in _ACTIVITY_HINT_EVENTS or event.startswith("task."):
+        await push_activity_hint(session_id, event, data, turn_id)
 
 
 async def _push_global_event(event: str, data: dict) -> None:
@@ -1108,6 +1144,9 @@ def notify_turn_settled(session_id: str) -> None:
         auto.on_turn_settled(session_id)
     except Exception:  # noqa: BLE001
         _log.exception("auto_sync_schedule_failed session=%s", session_id)
+    # Dormant sessions have no session socket: always emit the lightweight
+    # global hint so the client can wake and reconcile them.
+    spawn_bg(push_activity_hint(session_id, "session.settled", {}))
     if not _SESSION_WS.get(session_id):
         return
 
@@ -1148,6 +1187,7 @@ def notify_turn_started(session_id: str) -> None:
     之后的活性判定凭它计时。
     """
     worker_hb_touch(session_id)
+    spawn_bg(push_activity_hint(session_id, "turn.started", {}))
     fut = _TURN_START_ACKS.pop(session_id, None)
     if fut is not None and not fut.done():
         fut.set_result(time.time())

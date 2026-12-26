@@ -338,10 +338,10 @@ def test_large_history_skips_the_fingerprint_cache_but_stays_correct(isolated_ho
 
 def test_sessions_are_cached_independently_and_bounded(isolated_home):
     cp = FileCheckpointer(project_slug=SLUG)
-    for sid in ("a", "b", "c"):
+    for sid in "abcdefghi":
         cp.put(_cfg(sid=sid), _checkpoint([HumanMessage(content=sid, id="m0")]), {"source": "loop", "step": 0}, {})
     keys = {k[1] for k in FileCheckpointer._HOT}
-    assert keys == {"b", "c"} and FileCheckpointer._HOT_MAX == 2
+    assert keys == set("bcdefghi") and FileCheckpointer._HOT_MAX == 8
     assert FileCheckpointer(project_slug=SLUG).get_tuple(_cfg(sid="a")).checkpoint["channel_values"]["messages"][0].content == "a"
 
 

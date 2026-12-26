@@ -219,6 +219,8 @@ impl ModelRow {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Data {
     pub status: RunStatus,
+    /// Some sections carry last-good data while their latest fetch failed.
+    pub stale: bool,
     /// The session the main window shows (header caption); may be empty.
     pub session: String,
     pub tokens: Tokens,
@@ -387,6 +389,7 @@ fn parse_data(obj: &Obj) -> Result<Data, ParseError> {
         .unwrap_or_default();
     Ok(Data {
         status,
+        stale: field(obj, "stale").and_then(Value::as_bool).unwrap_or(false),
         session: str_field(obj, "session"),
         tokens,
         sessions,
@@ -477,6 +480,14 @@ mod tests {
         assert_eq!(
             parse_line(r#"{"cmd":"data"}"#).unwrap(),
             Command::Data(Data::default())
+        );
+        // Old shell without `stale` → false; new shell's stale flag survives.
+        assert_eq!(
+            parse_line(r#"{"cmd":"data","stale":true}"#).unwrap(),
+            Command::Data(Data {
+                stale: true,
+                ..Data::default()
+            })
         );
     }
 
