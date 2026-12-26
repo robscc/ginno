@@ -132,11 +132,17 @@ export type ProcessPreviewRow = {
 };
 
 /** 直播过程卡「最后几条」：按时间顺序取组里最后 `limit` 条记录，供气泡内
- *  固定高度预览渲染；完整明细走点击后的滚动弹窗。 */
+ *  固定高度预览渲染；完整明细走点击后的滚动弹窗。
+ *
+ *  `tail` = 本组最后一条是否就是整条消息的最后一个内容块（ProcessFold 的
+ *  `tail` prop）。`thinking` 只有在「本组末尾 + 消息末尾 + 仍在流式」三条
+ *  同时成立时才算 running —— 否则思考已结束、正文已经开始流式输出后，
+ *  预览行仍会挂着转圈（2026-12-26 用户反馈：其实已经结束思考了）。 */
 export function processPreview(
   blocks: readonly Block[],
   limit = PREVIEW_ROWS,
   streaming = false,
+  tail = true,
 ): ProcessPreviewRow[] {
   const rows: ProcessPreviewRow[] = [];
   blocks.forEach((block, index) => {
@@ -157,8 +163,8 @@ export function processPreview(
       block.kind === "thinking" || block.kind === "reasoning_summary"
       || block.kind === "subagent_result" || block.kind === "plan_update"
     ) {
-      const running = (block.kind === "reasoning_summary" && !!block.receiving)
-        || (block.kind === "thinking" && streaming && index === blocks.length - 1);
+      const running = (block.kind === "reasoning_summary" && !!block.receiving && streaming)
+        || (block.kind === "thinking" && streaming && tail && index === blocks.length - 1);
       rows.push({
         key: `${block.kind}-${index}`,
         kind: block.kind,

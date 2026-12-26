@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Block } from "./types";
 import { PREVIEW_ROWS } from "./processGroups";
 import { ProcessFold } from "./ProcessFold";
+import { ToolRowStatus } from "./ToolRow";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -25,8 +26,8 @@ const blocks: Block[] = [
 ];
 const children = <div data-inline-child="">INLINE</div>;
 
-const render = (streaming: boolean, list: Block[] = blocks) => renderToStaticMarkup(
-  <ProcessFold blocks={list} indexes={list.map((_, i) => i)} streaming={streaming} tail
+const render = (streaming: boolean, list: Block[] = blocks, tail = true) => renderToStaticMarkup(
+  <ProcessFold blocks={list} indexes={list.map((_, i) => i)} streaming={streaming} tail={tail}
     offline={false} parked={false}>{children}</ProcessFold>,
 );
 
@@ -73,6 +74,22 @@ describe("ProcessFold 直播态：紧凑预览 + 弹窗明细", () => {
     expect(render(true, blocks.slice(0, 2))).toContain('style="height:3rem"');
   });
 
+  it("思考行在正文已开始输出后不再转圈（tail=false）", () => {
+    const thinking: Block[] = [{ kind: "thinking", text: "done thinking" }];
+    expect(render(true, thinking, true)).toContain("animate-spin");
+    expect(render(true, thinking, false)).not.toContain("animate-spin");
+  });
+
+  it("只有工具行带「工具 ·」前缀，思考摘要/回报/清单行不带", () => {
+    const toolOnly = render(true, [tool("only", "bash", { argsPreview: "ls" })]);
+    expect(toolOnly).toContain("tools.prefix");
+    const summary = render(true, [{ kind: "reasoning_summary", requestId: "r1", parts: [], receiving: false }]);
+    expect(summary).not.toContain("tools.prefix");
+    expect(summary).toContain("process.reviewed");
+    const report = render(true, [{ kind: "subagent_result", sessionId: "c1", summary: "ok" }]);
+    expect(report).not.toContain("tools.prefix");
+  });
+
   it("已结束的短组仍内联渲染明细，不出现直播预览", () => {
     const single = [tool("only", "bash", { argsPreview: "ls" })];
     const html = render(false, single);
@@ -88,5 +105,15 @@ describe("ProcessFold 直播态：紧凑预览 + 弹窗明细", () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("data-inline-child");
     expect(html).not.toContain("data-process-dialog");
+  });
+});
+
+describe("ToolRowStatus 状态图标槽位", () => {
+  it("running 与其它状态占同一 16px 槽位（不再因 12px 图标导致后续文字错位）", () => {
+    for (const state of ["success", "failed", "interrupted", "waiting", "running"] as const) {
+      const html = renderToStaticMarkup(<ToolRowStatus state={state} decorative />);
+      expect(html).toContain("h-4 w-4");
+    }
+    expect(renderToStaticMarkup(<ToolRowStatus state="running" decorative />)).toContain("animate-spin");
   });
 });
