@@ -25,8 +25,8 @@ const blocks: Block[] = [
 ];
 const children = <div data-inline-child="">INLINE</div>;
 
-const render = (streaming: boolean, list: Block[] = blocks) => renderToStaticMarkup(
-  <ProcessFold blocks={list} indexes={list.map((_, i) => i)} streaming={streaming} tail
+const render = (streaming: boolean, list: Block[] = blocks, tail = true) => renderToStaticMarkup(
+  <ProcessFold blocks={list} indexes={list.map((_, i) => i)} streaming={streaming} tail={tail}
     offline={false} parked={false}>{children}</ProcessFold>,
 );
 
@@ -71,6 +71,22 @@ describe("ProcessFold 直播态：紧凑预览 + 弹窗明细", () => {
 
   it("两条记录只占两行预览", () => {
     expect(render(true, blocks.slice(0, 2))).toContain('style="height:3rem"');
+  });
+
+  it("思考行在正文已开始输出后不再转圈（tail=false）", () => {
+    const thinking: Block[] = [{ kind: "thinking", text: "done thinking" }];
+    expect(render(true, thinking, true)).toContain("animate-spin");
+    expect(render(true, thinking, false)).not.toContain("animate-spin");
+  });
+
+  it("只有工具行带「工具 ·」前缀，思考摘要/回报/清单行不带", () => {
+    const toolOnly = render(true, [tool("only", "bash", { argsPreview: "ls" })]);
+    expect(toolOnly).toContain("tools.prefix");
+    const summary = render(true, [{ kind: "reasoning_summary", requestId: "r1", parts: [], receiving: false }]);
+    expect(summary).not.toContain("tools.prefix");
+    expect(summary).toContain("process.reviewed");
+    const report = render(true, [{ kind: "subagent_result", sessionId: "c1", summary: "ok" }]);
+    expect(report).not.toContain("tools.prefix");
   });
 
   it("已结束的短组仍内联渲染明细，不出现直播预览", () => {

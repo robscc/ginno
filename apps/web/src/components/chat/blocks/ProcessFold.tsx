@@ -26,7 +26,10 @@ function PreviewRow({ row }: { row: ProcessPreviewRow }) {
       className="flex h-6 min-w-0 items-center gap-1.5 px-2 font-mono text-meta text-faint">
       <ToolRowStatus state={row.state === "running" ? "running" : row.state === "failed" ? "failed" : "success"} decorative />
       <span className="min-w-0 flex-1 truncate" title={row.preview ? `${label} · ${row.preview}` : label}>
-        {tc("tools.prefix")}<span className="font-medium text-txt/80">{label}</span>
+        {/* 只有真正的工具行带「工具 ·」前缀：思考摘要/回报/清单更新不是工具
+            （2026-12-26 用户反馈：思考摘要显示成了「工具 · 思考摘要」）。 */}
+        {row.kind === "tool" && tc("tools.prefix")}
+        <span className="font-medium text-txt/80">{label}</span>
         {row.preview && <span> · {row.preview}</span>}
       </span>
     </div>
@@ -145,7 +148,7 @@ export function ProcessFold({
     : toolStats;
   if (codeModeTitle) stats.push(codeModeTitle);
   const statsTitle = stats.join(" · ");
-  const previewRows = live ? processPreview(blocks, PREVIEW_ROWS, streaming) : [];
+  const previewRows = live ? processPreview(blocks, PREVIEW_ROWS, streaming, tail) : [];
   const detailTitle = [title, successTitle, failureTitle, statsTitle].filter(Boolean).join(" · ");
   const expanded = live ? detailOpen : open;
 

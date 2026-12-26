@@ -144,4 +144,15 @@ describe("processPreview（直播过程卡的最后几条）", () => {
     // 非 live 时 thinking 不再是 running
     expect(processPreview(blocks, 5, false).at(-1)).toMatchObject({ kind: "thinking", state: "success" });
   });
+
+  it("思考已结束时（本组不是消息末尾 / turn 已不流式）不再标 running", () => {
+    const thinking: Block[] = [{ kind: "thinking", text: "done thinking" }];
+    // 组是消息末尾且仍在流式 → 思考进行中
+    expect(processPreview(thinking, 5, true, true).at(-1)).toMatchObject({ kind: "thinking", state: "running" });
+    // 正文已经开始流式（本组不再是消息末尾）→ 思考已结束，状态必须是 success
+    expect(processPreview(thinking, 5, true, false).at(-1)).toMatchObject({ kind: "thinking", state: "success" });
+    // 已结束的 turn 即便 receiving 残留也不转圈
+    const summaryBlock: Block[] = [{ kind: "reasoning_summary", requestId: "r1", parts: [], receiving: true }];
+    expect(processPreview(summaryBlock, 5, false, true).at(-1)).toMatchObject({ kind: "reasoning_summary", state: "success" });
+  });
 });
