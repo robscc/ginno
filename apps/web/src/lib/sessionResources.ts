@@ -450,9 +450,7 @@ export class SessionResourceManager {
     for (const { id } of this.knownSessions) {
       if (this.isPinned(id) && !this.state(id).awake) this.queueWarm(id, true);
     }
-    for (const { id } of this.knownSessions
-      .filter(s => !s.pinned && !sessionArchived(s) && s.id !== activeId)
-      .slice(0, ORDINARY_LRU_LIMIT)) this.queueWarm(id, false);
+    // Ordinary history loads on first visit. The LRU only retains visited sessions.
     this.pumpWarm();
   }
 

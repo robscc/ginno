@@ -295,7 +295,7 @@ export function ChatStream({
   const projection = useTranscriptProjection(messages, session?.id);
 
   const transcriptTouchY = useRef<number | null>(null);
-  const transcriptScrollInputRef = useRef<((forward?: boolean) => void) | null>(null);
+  const transcriptScrollInputRef = useRef<((forward?: boolean, home?: boolean) => void) | null>(null);
   function handleTranscriptScrollInput(el: HTMLDivElement, forward: boolean) {
     noteScrollInput(el, forward);
     transcriptScrollInputRef.current?.(forward);
@@ -1201,6 +1201,13 @@ export function ChatStream({
           if (event.target !== event.currentTarget &&
               !(event.target instanceof HTMLElement && event.target.hasAttribute("data-find-row"))) return;
           if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+            if (event.key === "Home" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+              event.preventDefault();
+              noteScrollInput(event.currentTarget, false);
+              transcriptScrollInputRef.current?.(false, true);
+              event.currentTarget.scrollTop = 0;
+              return;
+            }
             handleTranscriptScrollInput(event.currentTarget, ["ArrowDown", "PageDown", "End"].includes(event.key) ||
               (event.key === " " && !event.shiftKey));
           }

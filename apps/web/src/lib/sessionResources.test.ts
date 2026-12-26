@@ -151,6 +151,15 @@ describe("session resource manager", () => {
     expect(manager.isCurrent("p", before)).toBe(false);
   });
 
+  it("does not request unvisited ordinary histories before the foreground session opens", async () => {
+    const { manager, sessions, calls } = setup([meta("recent"), meta("other"), meta("pin", { pinned: true })]);
+    manager.onSessionsChanged(sessions);
+    manager.warmStart(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.filter(c => c.startsWith("warm:"))).toEqual(["warm:pin"]);
+    manager.destroy();
+  });
+
   it("warms all pinned connections and recent history with concurrency at most 2", async () => {
     const sessions = [meta("active"), ...Array.from({ length: 5 }, (_, i) => meta(`pin${i}`, { pinned: true }))];
     const { manager, calls } = setup(sessions);
