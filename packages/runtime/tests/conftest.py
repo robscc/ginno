@@ -192,6 +192,9 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     # Process-wide state that the lifespan does NOT reset between tests.
     server._SESSIONS.clear()
     server._USAGE_BY_SESSION.clear()
+    from ginno_runtime import token_rate
+
+    token_rate.reset()
     server_shared._mcp = None
     server_shared._hooks = None
     # 还原被 e2e _patch() 永久改写的 build_model（见文件头 _ORIG_BUILD_MODEL 注释）。

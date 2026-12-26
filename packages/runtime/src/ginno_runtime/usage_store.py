@@ -156,6 +156,20 @@ def record(
         with open(_day_path(day), "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         _maybe_cleanup(day)
+        # Menubar throughput (🔥 tok/s): (input + output) tokens over the
+        # request's wall duration. Synthetic rows are not real calls.
+        if ok and not _is_synthetic(entry):
+            from . import token_rate
+
+            duration_ms = (timing or {}).get("total_ms")
+            if type(duration_ms) is not int or duration_ms <= 0:
+                duration_ms = latency_ms
+            token_rate.note_call(
+                ts=ts,
+                input_tokens=entry["input_tokens"],
+                output_tokens=entry["output_tokens"],
+                duration_ms=duration_ms,
+            )
     except Exception:  # noqa: BLE001 — telemetry must never break a turn
         _log.warning("usage record failed", exc_info=True)
 

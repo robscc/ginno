@@ -66,6 +66,22 @@ block2 = "0.6"
 # trimmed to the NSEvent surface.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSEvent", "block2", "std", "objc2-core-foundation",
+  # Menubar two-line label (tray_label.rs): read the effective appearance
+  # so the rendered bitmap follows light/dark theme.
+  "NSApplication", "NSAppearance",
+] }
+# CoreText + CoreGraphics rasterize the menubar label text (two lines with
+# color emoji) into an RGBA bitmap that tray.set_icon consumes.
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+  "CFString", "CFDictionary", "CFAttributedString", "CFCGTypes",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+  "CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGImage",
+  "CGAffineTransform",
+] }
+objc2-core-text = { version = "0.3", default-features = false, features = [
+  "CTFont", "CTLine", "CTStringAttributes", "objc2-core-graphics",
 ] }
 # preview-macos-un: modern UNUserNotificationCenter backend. The default
 # NSUserNotification path is deprecated and, on current macOS, only ever

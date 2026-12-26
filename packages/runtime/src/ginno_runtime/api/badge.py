@@ -22,12 +22,50 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from .. import schedule_store, server_shared, session_unread
+from .. import schedule_store, server_shared, session_unread, token_rate
+from ..tasks import get_registry
+from ..tasks import store as task_store
 from ..teams import status as team_status
 from ..teams import store as team_store
+from .stream import side_question
 from .stream.side_question import active_btw_count
 
 router = APIRouter()
+
+
+def running_session_ids() -> set[str]:
+    """Distinct sessions currently running a turn (去重：主回合/侧问/子代理
+    同属一个 sid 只算一个；等待用户应答的 parked 会话不在注册表内，天然不算)。
+
+    与 ``badge.running`` 的区别：``running`` 沿用历史口径 = 活跃 turn 数 +
+    侧问数（侧问会重复计同一会话）；menubar 的「会话数」按去重 sid 计。
+    与 ``running_work_report`` 同源：``live_running_turns`` 经活性验证读
+    （自愈僵死条目，O(n) 纯内存），并补上仍占着发送闸门的 ``_TURN_TASKS``。
+    """
+    running = set(server_shared.live_running_turns(via="badge"))
+    for sid, task in list(server_shared._TURN_TASKS.items()):
+        if task is not None and not task.done():
+            running.add(sid)
+    # 侧问（btw）挂在所属会话上：主回合已在 running 里的自然去重；只有侧问
+    # 还活着的会话（主回合刚好收尾）也要算「这个会话在跑」。
+    for sid in list(side_question._ACTIVE):
+        if side_question.active_btw(sid) is not None:
+            running.add(sid)
+    return running
+
+
+def _running_tasks() -> int:
+    """Background tasks currently running (bg_run registry, detached 也算——
+    它们确实还在跑)。Registry 未起/异常按 0，badge 轮询绝不能 500。"""
+    try:
+        records = get_registry().list()
+    except Exception:  # noqa: BLE001
+        return 0
+    return sum(
+        1
+        for rec in records
+        if rec.get("status") == task_store.STATUS_RUNNING
+    )
 
 
 @router.get("/api/badge")
@@ -56,6 +94,13 @@ async def badge() -> dict:
         # 经活性验证读（2026-11-22 僵死 turn 事故）：泄漏条目就地 heal，
         # 僵死 turn 不再永久计入 menubar「运行中」。O(n) 纯内存，无磁盘 IO。
         "running": len(server_shared.live_running_turns(via="badge")) + active_btw_count(),
+        # Menubar 多指标（2026-12-26 托盘升级）：运行中会话数（去重 sid）、
+        # 后台任务数（bg_run registry running，含 detached）、最近窗口
+        # (input+output) token 吞吐 tok/s（空闲 0）。老壳不认识这些字段，
+        # 新壳对老 sidecar 用 serde default=0 兼容。
+        "running_sessions": len(running_session_ids()),
+        "running_tasks": _running_tasks(),
+        "tok_s": round(token_rate.current_tok_s(), 1),
         # 置顶会话（id+title ≤8 条）：托盘菜单快速导航用；老壳不认识该字段，
         # serde 端 default 兼容。见 session_unread.pinned_sessions。
         "pinned_sessions": session_unread.pinned_sessions(8),

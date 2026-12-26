@@ -66,6 +66,7 @@ def test_badge_empty_home_is_zero(client):
     assert b["needs"] == 0
     assert b == {"ok": True, "needs": 0, "sessions": 0, "schedule_runs": 0,
                  "teams": 0, "blocked": 0, "done_unread": 0, "running": 0,
+                 "running_sessions": 0, "running_tasks": 0, "tok_s": 0.0,
                  "pinned_sessions": []}
 
 
@@ -101,13 +102,18 @@ def test_badge_counts_side_questions_independently(client, monkeypatch):
     for sid in ("a", "b"):
         run = side_question.BtwRun(f"btw-{sid}", sid, "question", "main", task=Mock(done=Mock(return_value=False)))
         monkeypatch.setitem(side_question._ACTIVE, sid, run)
-    assert _get_badge(client) == {**baseline, "running": 3}
+    # running 仍按「turn 数 + 侧问数」计（=3），但 menubar 的会话数按去重
+    # sid 计（a 的主回合 + 侧问只算 1 个会话，b 另有侧问 → 共 2 个会话）。
+    assert _get_badge(client) == {**baseline, "running": 3, "running_sessions": 2}
     side_question._ACTIVE["a"].task.done.return_value = True
     assert _get_badge(client)["running"] == 2
+    assert _get_badge(client)["running_sessions"] == 2
     server_shared._RUNNING_TURNS.pop("a")
     assert _get_badge(client)["running"] == 1
+    assert _get_badge(client)["running_sessions"] == 1
     side_question._ACTIVE["b"].task.done.return_value = True
     assert _get_badge(client)["running"] == 0
+    assert _get_badge(client)["running_sessions"] == 0
 
 
 def test_badge_running_heals_stale_zombie_entry(client, caplog):
@@ -305,3 +311,80 @@ def test_forced_unread_survives_new_turn_finish(client):
     assert _get_badge(client)["sessions"] == 1  # 仍只算 1（forced or finished>seen）
     client.post("/api/sessions/s-bg/seen")
     assert _get_badge(client)["sessions"] == 0  # seen 同时压掉两条路径
+
+
+# ---- menubar 多指标（2026-12-26 托盘升级）--------------------------------------
+
+def test_badge_running_sessions_dedups_sessions_and_tasks(client, monkeypatch):
+    """running_sessions = 去重 sid 数（含仍占闸门的 _TURN_TASKS）；
+    running_tasks = registry 里 running 的后台任务（detached 也算）。"""
+    from ginno_runtime import server_shared
+    from ginno_runtime.tasks import store as task_store
+
+    class _Task:
+        def __init__(self, done: bool):
+            self._done = done
+
+        def done(self) -> bool:
+            return self._done
+
+    server_shared._RUNNING_TURNS["s-main"] = "t1"
+    server_shared._RUNNING_TURNS["s-sub"] = "t2"
+    # 仍占着发送闸门、但尚未在 _RUNNING_TURNS 登记的会话也算
+    server_shared._TURN_TASKS["s-pending"] = _Task(False)  # type: ignore[assignment]
+    server_shared._TURN_TASKS["s-finished"] = _Task(True)  # type: ignore[assignment]
+
+    records = [
+        {"id": "bg-1", "status": task_store.STATUS_RUNNING},
+        {"id": "bg-2", "status": task_store.STATUS_RUNNING, "detached": True},
+        {"id": "bg-3", "status": "done"},
+        {"id": "bg-4", "status": "failed"},
+    ]
+
+    class _FakeRegistry:
+        def list(self):
+            return records
+
+    monkeypatch.setattr("ginno_runtime.api.badge.get_registry", lambda: _FakeRegistry())
+    try:
+        b = _get_badge(client)
+        assert b["running_sessions"] == 3  # s-main / s-sub / s-pending（finished 不算）
+        assert b["running_tasks"] == 2  # bg-1 + bg-2(detached)；done/failed 不算
+    finally:
+        for sid in ("s-pending", "s-finished"):
+            server_shared._TURN_TASKS.pop(sid, None)
+
+
+def test_badge_running_tasks_zero_when_registry_unavailable(client, monkeypatch):
+    """registry 未起/抛错：后台任务数兜底 0，badge 不 500。"""
+    def boom():
+        raise RuntimeError("registry not ready")
+
+    monkeypatch.setattr("ginno_runtime.api.badge.get_registry", boom)
+    b = _get_badge(client)
+    assert b["running_tasks"] == 0
+
+
+def test_badge_tok_s_aggregates_input_plus_output(client):
+    """tok_s = 最近窗口内 (input+output) token / 请求耗时秒（in+out 总吞吐）。"""
+    import time as _t
+
+    from ginno_runtime import token_rate
+
+    assert _get_badge(client)["tok_s"] == 0.0
+    now = _t.time()
+    token_rate.note_call(ts=now - 2, input_tokens=5_000, output_tokens=500, duration_ms=1_000)
+    token_rate.note_call(ts=now - 1, input_tokens=3_000, output_tokens=1_500, duration_ms=1_500)
+    # 两条合计 10,000 tokens / 2.5s = 4,000 tok/s
+    assert token_rate.current_tok_s(now) == 4000.0
+    assert _get_badge(client)["tok_s"] == 4000.0
+
+
+def test_badge_tok_s_zero_when_idle(client):
+    """超过窗口没有新调用 → 归零（空闲托盘保留 0）。"""
+    from ginno_runtime import token_rate
+
+    old = 1_700_000_000.0
+    token_rate.note_call(ts=old, input_tokens=10_000, output_tokens=0, duration_ms=1_000)
+    assert token_rate.current_tok_s(old + 1) == 10_000.0
+    assert token_rate.current_tok_s(old + token_rate.WINDOW_S + 1) == 0.0
