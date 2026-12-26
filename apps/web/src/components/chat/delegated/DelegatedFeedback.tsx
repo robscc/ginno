@@ -6,7 +6,8 @@ import { CheckCircle2 } from "lucide-react";
 import type { DelegatedSnapshot, DelegatedOperation, DelegatedFeedbackCommand } from "@/lib/api/delegatedChat";
 import { delegatedSource, openDelegatedLink } from "@/lib/delegatedReferences";
 import { delegatedHandledDecisions } from "./observeModel";
-import { delegatedFinalReport, type DelegatedSessionState } from "./sessionState";
+import { DraftCard } from "./DraftCard";
+import { delegatedFinalReport, exactDraftAction, pendingDeliveries, type DelegatedSessionState } from "./sessionState";
 import { DelegatedPrepareCard } from "./DelegatedPrepareCard";
 
 const button = "rounded-md border border-line2 px-2 py-1 text-xs text-txt hover:bg-hover disabled:opacity-50";
@@ -110,9 +111,19 @@ export function DelegatedFeedbackCards({ snapshots, client, pending, error }: {
   // 一句话交办的轻量确认卡：未启动且已有首句草稿的委托，在回报卡之前先给出确认入口。
   const prepared = snapshots.filter((snapshot) => !snapshot.started && snapshot.draft && !snapshot.draft.approved
     && (snapshot.phase === "ready" || snapshot.phase === "preparing"));
-  return visible.length || prepared.length ? <div className="grid gap-3" aria-label={t("title")}>
+  const reviews = snapshots.filter(snapshot => snapshot.started && snapshot.phase === "review"
+    && !pendingDeliveries(snapshot).length && exactDraftAction("approve", snapshot));
+  return visible.length || prepared.length || reviews.length ? <div className="grid gap-3" aria-label={t("title")}>
     {prepared.map((snapshot) => <DelegatedPrepareCard key={`prepare-${snapshot.id}`} snapshot={snapshot} client={client} pending={pending}
       onOpen={({ id }) => openDelegatedLink({ project_slug: snapshot.project_slug, session_id: snapshot.session_id, mandate_id: id })} />)}
+    {reviews.map(snapshot => <section key={`${snapshot.id}-${snapshot.draft!.id}-${snapshot.revision}`}
+      className="grid gap-2 rounded-xl border border-violet/40 bg-card p-3" data-testid="delegated-review-card">
+      <DraftCard snapshot={snapshot} pending={pending} submit={command => client.act(snapshot, command)} />
+      <button type="button" className="justify-self-start text-xs text-violet hover:underline" onClick={() => openDelegatedLink({
+        project_slug: snapshot.project_slug, session_id: snapshot.session_id, mandate_id: snapshot.id,
+      })}>{t("openConversation")}</button>
+    </section>)}
+    {error && (reviews.length > 0 || prepared.length > 0) && <p role="alert" className="text-xs text-red">{t("actionFailed")}</p>}
     {visible.map((snapshot) => {
       const report = snapshot.feedback;
       const final = delegatedFinalReport(snapshot);

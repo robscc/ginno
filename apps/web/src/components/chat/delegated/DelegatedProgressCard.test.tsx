@@ -118,6 +118,35 @@ it("shows the bubble time in both the detached window and the embedded panel (bo
 const report = { policy: { report: "decisions" as const, calendar_read: false, adjust_plan: false }, facts: [], latest: null,
   question: null, final: null, outcome: null, highlights: [], receipts: [], operations: [], pending: false, failed: false };
 
+function approvalHtml(snapshot: DelegatedSnapshot) {
+  return renderToStaticMarkup(<NextIntlClientProvider locale="zh-CN" messages={messages} timeZone="Asia/Shanghai">
+    <DelegatedFeedbackCards snapshots={[snapshot]} client={client} pending={false} />
+  </NextIntlClientProvider>);
+}
+
+const draft = { id: "draft", revision: 3, text: "周五方便吗？", approved: false, evidence: [], reason: "reply" };
+
+it("只在原会话展示当前待确认的回复，回执未明或草稿过期时不提供发送按钮", () => {
+  const review = { ...base, draft, phase: "review" as const, requires_confirmation: true };
+  const html = approvalHtml(review);
+  for (const value of ["delegated-review-card", "王宁", "工作账号", draft.text]) expect(html).toContain(value);
+  expect(approvalHtml({ ...review, wait_reason: "receipt" })).not.toContain("delegated-review-card");
+  expect(approvalHtml({ ...review, revision: 4 })).not.toContain("delegated-review-card");
+  expect(approvalHtml({ ...review, phase: "settling" })).not.toContain("delegated-review-card");
+});
+
+it("全自动授权受渠道和截止时间限制，普通委托不展示无法切换的全自动选项", () => {
+  const ready = { ...base, draft, started: false, feedback: report, phase: "ready" as const,
+    mode: "full_auto" as const, expires_at: "2099-01-01T00:00:00Z", can_authorize_automatic: true };
+  expect(approvalHtml(ready)).toContain("授权并启动");
+  for (const patch of [{ can_authorize_automatic: false }, { expires_at: null }, { expires_at: "2001-01-01T00:00:00Z" }]) {
+    expect(approvalHtml({ ...ready, ...patch })).toMatch(/data-testid="prepare-start"[^>]*disabled/);
+  }
+  const limited = approvalHtml({ ...ready, mode: "review", requires_confirmation: true });
+  expect(limited).not.toContain('value="full_auto"');
+  expect(limited).not.toContain('value="auto"');
+});
+
 it("keeps the report card after a question is settled: handled mark, the choice and the surface", () => {
   const html = renderToStaticMarkup(<NextIntlClientProvider locale="zh-CN" messages={messages} timeZone="Asia/Shanghai">
     <DelegatedFeedbackCards snapshots={[{ ...base, feedback: report, events: [

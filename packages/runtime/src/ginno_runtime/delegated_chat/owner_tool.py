@@ -35,8 +35,8 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
         If the user wants to replace an occupying delegation, use the replace_token returned
         for this contact. The tool will ask the user to confirm the replacement in this chat.
         For fully automatic outreach requested by the user, set full_auto and supply the user's
-        timezone-aware ISO deadline. The owner reviews and authorizes the exact mandate in the session panel.
-        For other mandates, the owner reviews the opening draft and starts it there.
+        timezone-aware ISO deadline. The owner reviews and authorizes the exact mandate on the in-chat card.
+        For other mandates, the owner reviews the opening draft and starts it there. Do not ask for duplicate confirmation.
         The tool grants no file access and makes no external delivery.
         """
         instance = service()
@@ -96,8 +96,8 @@ def build_owner_tools(project_slug: str, session_id: str) -> list:
             }, ensure_ascii=False)
         except (DelegatedChatError, ShimError) as error:
             return f"代聊准备失败：{error}"
-        instruction = "请在会话顶栏的「代聊」核对授权范围和截止时间，再点「授权并启动」。" if full_auto else (
-            "请引导用户打开会话顶栏的「代聊」，核对首句并明确启动。"
+        instruction = "请在当前会话的代聊卡片核对授权范围和截止时间，点「授权并启动」。" if full_auto else (
+            "请在当前会话的代聊卡片核对首句，点「确认发送并代聊」。"
         )
         message = f"代聊委托 {snapshot['id']} 已准备，联系人为「{snapshot['peer_label']}」。{instruction}"
         return json.dumps({**receipt, "message": message}, ensure_ascii=False) if receipt else message

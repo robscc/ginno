@@ -40,6 +40,7 @@ class HandoffModel:
 
     def __init__(self):
         self.calls = []
+        self.automatic = False
         self.tool_call_id = "call-prepare-1"
 
     def reply(self, body):
@@ -48,16 +49,22 @@ class HandoffModel:
             data = json.loads(last["content"])
         except (TypeError, ValueError):
             data = None
+        if isinstance(data, dict) and "new_observations" in data:
+            return {"content": json.dumps({"reason": "Await the next reply"})}
         if isinstance(data, dict) and "incoming" in data:
             if data["opening"]:
                 return {"content": json.dumps({"action": "reply", "text": OPENING})}
+            if any(row["text"] == "Friday works" for row in data["incoming"]):
+                return {"content": json.dumps({"action": "reply", "text": "Thanks, confirmed!"})}
             return {"content": json.dumps({"action": "wait"})}
         # owner turn
         self.calls.append(body["messages"])
         if last.get("role") == "user" and USER_ASK in str(last["content"]):
             return {"content": None, "tool_calls": [{"id": self.tool_call_id, "type": "function", "function": {
                 "name": "prepare_delegated_chat",
-                "arguments": json.dumps({"contact": "王宁", "goal": "约周五评审", "scope": "只在他 14:00–17:00 里挑时间"}),
+                "arguments": json.dumps({"contact": "王宁", "goal": "约周五评审", "scope": "只在他 14:00–17:00 里挑时间",
+                                         **({"full_auto": True, "expires_at": (datetime.now().astimezone()
+                                             + timedelta(hours=5)).isoformat()} if self.automatic else {})}),
             }}]}
         if last.get("role") == "tool":
             return {"content": "已为你准备好首句，请在卡片上确认。"}
@@ -216,6 +223,34 @@ def _form_metrics(page, panel):
     }""", ["#delegated-chat-panel"])
 
 
+@pytest.mark.parametrize("handoff_app", ["full_auto"], indirect=True)
+def test_authorize_automatic_from_session_card(handoff_app):
+    from playwright.sync_api import expect
+
+    app = handoff_app
+    app.model.automatic = True
+    page = app.page
+    open_session(page, app.port, app.sid)
+    wait_for_session_socket(page, app.sid, require_turn_state=True)
+    composer = page.locator("textarea").first
+    composer.fill(USER_ASK + "全自动跟进五小时")
+    composer.press("Enter")
+    card = page.get_by_test_id("delegated-prepare-card")
+    expect(card.get_by_test_id("prepare-authorization")).to_contain_text("Deadline", timeout=20000)
+    expect(card).to_contain_text("王宁")
+    expect(card).to_contain_text(OPENING)
+    expect(card).to_contain_text("只在他 14:00–17:00 里挑时间")
+    assert _submits(app) == []
+    with page.expect_response(lambda r: r.url.endswith("/actions")) as response:
+        card.get_by_role("button", name="Authorize and start").click()
+    assert response.value.request.post_data_json["action"] == "authorize_automatic"
+    assert response.value.ok, response.value.text()
+    _wait_mandate(app, lambda row: row["started"] and row["automatic_authorized"] and row["phase"] == "waiting"
+                  and not row["feedback"]["pending"] and not row["feedback"]["failed"])
+    assert [row[2] for row in _submits(app)] == [OPENING]
+    expect(card).to_have_count(0)
+
+
 def test_handoff_card_confirms_first_message_without_refilling_and_sends_nothing_before(handoff_app):
     from playwright.sync_api import expect
 
@@ -255,6 +290,20 @@ def test_handoff_card_confirms_first_message_without_refilling_and_sends_nothing
     assert any(e["kind"] == "outgoing" and e["text"] == OPENING for e in final["events"])
     # 卡片随启动收起（不再是未启动状态）
     expect(card).to_have_count(0, timeout=10_000)
+    # A later approval also stays in the owner session. Only the mock shim sees it.
+    import sqlite3
+
+    with sqlite3.connect(app.db) as db:
+        db.execute("INSERT INTO events(event_id,name,data) VALUES (?, 'message', ?)",
+                   ("peer:1", json.dumps({"author": "peer", "text": "Friday works"})))
+    review = page.get_by_test_id("delegated-review-card")
+    expect(review).to_contain_text("Thanks, confirmed!", timeout=20000)
+    expect(review).to_contain_text("王宁")
+    assert [row[2] for row in _submits(app)] == [OPENING]
+    review.get_by_role("button", name="Approve this exact draft").click()
+    _wait_mandate(app, lambda row: row["phase"] == "waiting")
+    assert [row[2] for row in _submits(app)] == [OPENING, "Thanks, confirmed!"]
+    expect(review).to_have_count(0)
 
 
 @pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)])
