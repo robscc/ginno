@@ -1,7 +1,7 @@
 """messages_ui 回放分泡边界回归：turn 触发器不焊进旧气泡。
 
 背景（用户反馈 2026-11-18，会话 1a0c1d77 实锤）：`[task finished]` 回执
-（ginno_task_event）与子代理结果（ginno_subagent_result）都是**新 turn 的
+（ginno_task_event）与空闲时唤醒父会话的子代理结果都是**新 turn 的
 触发器**，但回放分组把它们 append 进当前 assistant 累积器且不 flush——
 新 turn 的内容全部焊进上一 turn 的气泡（实例：111 块巨无霸，两个已完成
 turn 的产出合体，第二 turn 连用户气泡都没有）。live 视图本就是新气泡起
@@ -58,6 +58,25 @@ def test_subagent_result_starts_new_bubble():
     assert len(bubbles) == 2
     texts2 = [b.get("text") for b in bubbles[1]["blocks"] if b.get("kind") == "text"]
     assert any("汇总" in t for t in texts2)
+
+
+def test_mid_turn_reports_keep_injection_order_in_one_bubble():
+    from ginno_runtime.server_shared import steer_messages
+
+    reports = steer_messages([{
+        "steer_id": "subagent-child-1", "turn_id": "u1",
+        "text": ('<ginno_subagent_result session="child">ok</ginno_subagent_result>'
+                 '<ginno_plan_update plan="pl1">updated</ginno_plan_update>'),
+        "extra_kwargs": {"ginno_subagent_result": "child"},
+    }])
+    bubbles = _bubbles(_messages_to_ui([
+        HumanMessage(content="start", id="u1"), AIMessage(content="before", id="a1"),
+        *reports, AIMessage(content="after", id="a2"),
+    ], None))
+    assert len(bubbles) == 1
+    assert [block["kind"] for block in bubbles[0]["blocks"]] == [
+        "text", "subagent_result", "plan_update", "text",
+    ]
 
 
 def test_steer_band_still_merges_into_same_bubble():

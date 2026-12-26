@@ -742,6 +742,30 @@ def test_cold_history_adopts_the_subagent_turn_already_streaming(app, tmp_path):
     expect(bubble.get_by_text("Streamed tool result", exact=False)).to_be_visible()
 
 
+def test_mid_turn_reports_interleave_with_tools(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    turn = "live-report-order"
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    send_frame(page, sid, "tool.start", turn_id=turn, id="first", name="bash")
+    send_frame(page, sid, "subagent.status", parent_session_id=sid, session_id="child-1",
+               status="done", result_summary="report body")
+    send_frame(page, sid, "tool.end", turn_id=turn, id="first", name="bash", content="ok")
+    send_frame(page, sid, "steer.absorbed", turn_id=turn, steer_id="receipt",
+               text=('<ginno_subagent_result session="child-1">report body</ginno_subagent_result>'
+                     '<ginno_plan_update plan="pl_live">- [done] it_1 task</ginno_plan_update>'))
+    send_frame(page, sid, "tool.start", turn_id=turn, id="second", name="bash")
+    page.locator("[data-process-live] > button").click()
+    detail = page.locator("[data-process-detail]")
+    records = detail.locator('[data-tool-row], [data-testid="subagent-result-card"], [data-testid="plan-update-row"]')
+    expect(records).to_have_count(4)
+    assert records.evaluate_all("els => els.map(el => el.dataset.testid || 'tool')") == [
+        "tool", "subagent-result-card", "plan-update-row", "tool",
+    ]
+
+
 def test_independent_event_rows_from_stream(app):
     page, port, sid = app
     capture_socket(page)

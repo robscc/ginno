@@ -8,6 +8,16 @@ import type { EngineCtx } from "./ctx";
 import type { TurnMetaTokens } from "@/components/chat/turnMetaStats";
 import { decideTurnAdoption, mismatchReportBudget } from "@/lib/streamTurnGuard";
 
+/** Pin reports to their arrival point before the live bubble grows further. */
+export function appendReport(ctx: EngineCtx, sid: string, blocks: ChatMsg["blocks"]) {
+  const store = ctx.storeRef.current[sid] ?? [];
+  const liveId = ctx.liveBySessionRef.current[sid];
+  const host = liveId && store.find(m => m.id === liveId && m.role === "assistant");
+  ctx.storeRef.current[sid] = host
+    ? store.map(m => m === host ? { ...m, blocks: [...m.blocks, ...blocks] } : m)
+    : [...store, { id: mid(), role: "system", blocks }];
+}
+
 // Delivery confirmed (the server started or finished the turn) → clear the
 // "sending" marker off user bubbles.
 export function markDelivered(ctx: EngineCtx, sid: string, turnId?: string) {

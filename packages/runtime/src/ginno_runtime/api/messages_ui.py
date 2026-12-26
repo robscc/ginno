@@ -1185,10 +1185,13 @@ def _messages_to_ui(
             if kwargs.get("ginno_subagent_result"):
                 cards = _return_envelope_blocks(content_raw)
                 if cards:
-                    # 子代理结果与下面的 task_event 一样是**新 turn 的触发器**
-                    # （回传→父会话开新 turn），先 flush 上一泡再挂 pending——
-                    # 否则新 turn 内容焊进旧气泡（2026-11-18 用户反馈：两个
-                    # turn 合并成 111 块巨无霸；live 视图本就是新气泡起步）。
+                    # Mid-turn reports sit between the steps that surround the injection.
+                    # Only a wake-up envelope starts a separate assistant turn.
+                    if steer_kw and acc is not None and all(
+                        card["kind"] in {"subagent_result", "plan_update"} for card in cards
+                    ):
+                        acc.extend(cards)
+                        continue
                     start_turn()
                     pending_bands.append(cards)
                     continue
