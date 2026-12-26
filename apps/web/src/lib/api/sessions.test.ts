@@ -22,6 +22,7 @@ import {
   cancelSessionPlan,
   cleanupOrphanSessionDirs,
   clearSessionGoal,
+  clearSubsessions,
   confirmSessionPlan,
   createSession,
   createTeam,
@@ -269,6 +270,28 @@ describe("bulkSessions", () => {
     };
     const mock = stubFetch(payload);
     await expect(bulkSessions("delete", ["s1"])).resolves.toEqual(payload);
+  });
+});
+
+describe("clearSubsessions", () => {
+  it("显式 ids：POST /sessions/{parent}/subsessions/clear，body {ids}", async () => {
+    const payload = {
+      ok: true,
+      cleared: ["sub-1", "grand-1", "sub-2"],
+      skipped: [{ id: "sub-3", reason: "not_terminal", status: "running" }],
+      kept_running: 1,
+    };
+    const mock = stubFetch(payload);
+    await expect(clearSubsessions("p1", ["sub-1", "sub-2", "sub-3"])).resolves.toEqual(payload);
+    expectWrite(mock, "POST", `${API}/sessions/p1/subsessions/clear`, {
+      body: { ids: ["sub-1", "sub-2", "sub-3"] },
+    });
+  });
+
+  it("省略 ids：body {}（服务端清全部符合条件的子会话）", async () => {
+    const mock = stubFetch({ ok: true, cleared: [], skipped: [], kept_running: 0 });
+    await clearSubsessions("p1");
+    expectWrite(mock, "POST", `${API}/sessions/p1/subsessions/clear`, { body: {} });
   });
 });
 

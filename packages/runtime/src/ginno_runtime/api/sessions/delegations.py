@@ -28,6 +28,7 @@ from ...server_shared import (
 )
 from ...session_meta import (
     _find_meta,
+    _session_meta_list,
     _session_meta_patch,
     _session_meta_remove,
     _session_slug,
@@ -307,6 +308,190 @@ async def bulk_sessions(req: BulkSessionsRequest) -> dict:
         "sessions_bulk action=%s done=%d skipped=%d", action, len(done), len(skipped)
     )
     return {"ok": True, "done": done, "skipped": skipped}
+
+
+# ---- 清除已结束的子会话（subagent / delegation 终态子树） -------------------
+
+
+_SUBSESSION_TYPES = ("subagent", "delegation")
+_SUBAGENT_TERMINAL_STATUSES = ("done", "failed", "stopped")
+
+
+def _is_subsession_meta(meta: dict | None) -> bool:
+    return bool(meta) and meta.get("type") in _SUBSESSION_TYPES and bool(meta.get("parent_session_id"))
+
+
+def _subsession_terminal(meta: dict | None) -> bool:
+    """子会话是否终态：subagent 看 ``subagent.status``（done/failed/stopped），
+    delegation 看 ``stop_reason``（空 / running 之外即终态——与前端
+    ``subagentSessionBucket`` 同一口径）。未知类型不算可清对象也不阻塞。"""
+    if not meta:
+        return False
+    kind = meta.get("type")
+    if kind == "delegation":
+        stop = str(meta.get("stop_reason") or "")
+        return bool(stop) and stop != "running"
+    if kind == "subagent":
+        return _subagent_status(meta) in _SUBAGENT_TERMINAL_STATUSES
+    return True
+
+
+def _subsession_status_raw(meta: dict) -> str:
+    if meta.get("type") == "delegation":
+        return str(meta.get("stop_reason") or "")
+    return _subagent_status(meta)
+
+
+class ClearSubsessionsRequest(BaseModel):
+    ids: list[str] | None = None
+
+
+@router.post("/api/sessions/{session_id}/subsessions/clear")
+async def clear_finished_subsessions(
+    session_id: str, req: ClearSubsessionsRequest | None = None
+) -> dict:
+    """清除一个会话下已结束的子会话（subagent / delegation 的终态子树）。
+
+    语义 = 逐个点侧栏子行「清除」（2026-12-26 用户需求「快速清理子 session」）：
+
+    * 只清**终态**（subagent: done/failed/stopped；delegation: stop_reason 非空
+      且非 running）且**全部后代也终态**的直接子会话；错误 / 停止结束的
+      （failed/stopped/timeout/error）与成功结束的一起清。
+    * running / waiting / summarizing（delegation stop_reason=running）一律保留：
+      进 ``skipped``（``not_terminal``，附 ``status``）并计入 ``kept_running``。
+    * 终态但仍有未结束后代 → ``has_live_children``（附 live_children）跳过；
+      被团队等 live 记录引用（子树任一会话被引用）→ ``referenced`` 跳过。
+    * 真正删除走 ``delete_session``：级联删后代 + 删索引 / checkpoint /
+      session runs / goal，工作目录 ``sessions/<id>/`` 保留（与单条清除一致）。
+    * ``ids`` 省略 = 该父会话下所有符合条件的直接子会话；显式 ``ids`` 只处理
+      这些（前端按所见提交）。非本父的直接子会话 → ``not_child``；不存在的
+      会话 → ``not_found``；重复 id 去重。重复调用幂等（已删项按 not_found）。
+    """
+    found = _find_meta(session_id)
+    if not found:
+        raise HTTPException(
+            status_code=404,
+            detail={"ok": False, "code": "SESSION_NOT_FOUND", "error": "session not found"},
+        )
+    slug = found[1]
+    metas = _session_meta_list(slug)
+    by_id = {str(m.get("id")): m for m in metas if m.get("id")}
+    children: dict[str, list[dict]] = {}
+    for m in metas:
+        pid = m.get("parent_session_id")
+        if pid:
+            children.setdefault(str(pid), []).append(m)
+
+    direct = [m for m in children.get(session_id, []) if _is_subsession_meta(m)]
+    direct_by_id = {str(m["id"]): m for m in direct}
+
+    skipped: list[dict] = []
+    kept_running = 0
+    targets: list[dict] = []
+    if req is not None and req.ids is not None:
+        seen: set[str] = set()
+        for raw_id in req.ids:
+            rid = str(raw_id or "").strip()
+            if not rid or rid in seen:
+                continue
+            seen.add(rid)
+            meta = direct_by_id.get(rid)
+            if meta is None:
+                skipped.append({
+                    "id": rid,
+                    "reason": "not_found" if rid not in by_id else "not_child",
+                })
+                continue
+            targets.append(meta)
+    else:
+        targets = list(direct)
+
+    def _subtree(meta: dict) -> list[dict]:
+        out: list[dict] = []
+        stack = [str(meta["id"])]
+        seen_ids = set(stack)
+        while stack:
+            pid = stack.pop()
+            for child in children.get(pid, []):
+                cid = str(child.get("id") or "")
+                if not cid or cid in seen_ids:
+                    continue
+                seen_ids.add(cid)
+                out.append(child)
+                stack.append(cid)
+        return out
+
+    try:
+        from ...maintenance import session_reference_map
+
+        refs_map = session_reference_map(include_run_history=False)
+    except Exception:  # noqa: BLE001 — broken store must not block cleanup
+        _log.exception("clear_subsessions_refs_failed parent=%s", session_id)
+        refs_map = {}
+
+    cleared: list[str] = []
+    for meta in targets:
+        cid = str(meta["id"])
+        if not _subsession_terminal(meta):
+            kept_running += 1
+            skipped.append({
+                "id": cid,
+                "reason": "not_terminal",
+                "status": _subsession_status_raw(meta),
+            })
+            continue
+        descendants = _subtree(meta)
+        live = [str(d["id"]) for d in descendants if not _subsession_terminal(d)]
+        if live:
+            skipped.append({
+                "id": cid,
+                "reason": "has_live_children",
+                "live_children": live[:20],
+            })
+            continue
+        subtree_ids = [cid] + [str(d["id"]) for d in descendants]
+        referenced = [sid for sid in subtree_ids if refs_map.get(sid)]
+        if referenced:
+            references = sorted({ref for sid in referenced for ref in (refs_map.get(sid) or [])})
+            skipped.append({
+                "id": cid,
+                "reason": "referenced",
+                "references": references[:8],
+            })
+            continue
+        try:
+            await delete_session(cid)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            if exc.status_code == 409:
+                skipped.append({
+                    "id": cid,
+                    "reason": "referenced",
+                    "references": list(detail.get("references") or [])[:8],
+                })
+            else:
+                skipped.append({"id": cid, "reason": "delete_failed", "error": str(exc.detail)})
+            continue
+        except Exception as exc:  # noqa: BLE001 — one bad child must not abort the batch
+            _log.exception("clear_subsessions_delete_failed parent=%s child=%s", session_id, cid)
+            skipped.append({
+                "id": cid,
+                "reason": "delete_failed",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            continue
+        cleared.extend(subtree_ids)
+
+    _log.info(
+        "subsessions_cleared parent=%s cleared=%d skipped=%d kept_running=%d",
+        session_id, len(cleared), len(skipped), kept_running,
+    )
+    return {
+        "ok": True,
+        "cleared": cleared,
+        "skipped": skipped,
+        "kept_running": kept_running,
+    }
 
 
 # ---- session stop (P2 contract 4) ------------------------------------------

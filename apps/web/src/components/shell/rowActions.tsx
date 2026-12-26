@@ -10,6 +10,7 @@ import {
   Bot,
   BotOff,
   GitFork,
+  ListX,
   Mail,
   MailCheck,
   Pencil,
@@ -48,6 +49,9 @@ export interface RowActionInputs {
    *  「标为已读」（复用 seen 语义），已读态展示「标为未读」。 */
   unread?: boolean;
   onUnread?: (unread: boolean) => void;
+  /** 一键清除该父会话下已结束的子会话（传 onClearSubs 且 clearSubs>0 才有该动作）。 */
+  clearSubs?: number;
+  onClearSubs?: () => void;
 }
 
 /** 构造 session 行动作列表（顺序 = 两处菜单的展示顺序）。i18n 由内部
@@ -127,6 +131,19 @@ export function useRowActions(x: RowActionInputs): RowAction[] {
       cls: "text-muted hover:text-txt",
       run: x.onRename,
     },
+    ...(x.onClearSubs && x.clearSubs
+      ? [
+          {
+            key: "clearSubs",
+            label: t("session.clearFinished", { count: x.clearSubs }),
+            hint: t("session.clearFinishedHint", { count: x.clearSubs }),
+            icon: <ListX className="h-3.5 w-3.5" />,
+            cls: "text-muted hover:text-red hover:border-red/40",
+            danger: true,
+            run: x.onClearSubs,
+          },
+        ]
+      : []),
     {
       key: "delete",
       label: t("session.delete"),

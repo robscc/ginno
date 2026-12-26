@@ -289,6 +289,36 @@ export function useSessions({
     [t],
   );
 
+  /** 从本地会话状态里移除一批已删会话（乐观移除 / 服务端回执共用）：
+   *  折叠覆盖键、未读点、活跃会话与 run 视图一并收尾。返回当前活跃会话是否
+   *  被移除（调用方据此决定跳转）。 */
+  const dropLocalSessions = useCallback((doomed: Set<string>) => {
+    if (!doomed.size) return false;
+    // 被删会话的折叠覆盖键一并剪掉并持久化（不走 persistTreeCollapsed：它按
+    // sessions 镜像裁剪，而镜像此刻还没更新，会把待删键又加回来）。
+    handlesRef.current.pruneTreeCollapsed(doomed);
+    // 未读小圆点同理：被删会话（含级联后代）的标记一并剪掉（服务端的
+    // last_finished/seen 随会话删除一并消失，无需上报）。
+    const doomedUnread = Object.keys(unreadRef.current).filter((k) => doomed.has(k));
+    if (doomedUnread.length) {
+      const next = { ...unreadRef.current };
+      for (const k of doomedUnread) delete next[k];
+      unreadRef.current = next;
+      setUnreadSessionsState(next);
+    }
+    // 正在查看的会话（或其祖先被级联删除）没了，run 视图也一并关闭。
+    const cur = activeSessionRef.current;
+    const activeDoomed = !!cur && doomed.has(cur);
+    setSessions((prev) => {
+      const next = prev.filter((s) => !doomed.has(s.id));
+      setActiveSessionId((current) => (current && doomed.has(current) ? null : current));
+      return next;
+    });
+    if (activeDoomed) runViewHandlesRef.current.setActiveRunId(null);
+    if (activeDoomed) runViewHandlesRef.current.setScheduleRun(null);
+    return activeDoomed;
+  }, []);
+
   const removeSession = useCallback(async (id: string, opts?: { cascade?: boolean }) => {
     // optimistic remove; if it was active, land on home (lazy creation will
     // make the next send start a fresh session — no phantom auto-session).
@@ -308,31 +338,7 @@ export function useSessions({
         }
       }
     }
-    // 被删会话的折叠覆盖键一并剪掉并持久化（不走 persistTreeCollapsed：它按
-    // sessions 镜像裁剪，而镜像此刻还没更新，会把待删键又加回来）。
-    handlesRef.current.pruneTreeCollapsed(doomed);
-    // 未读小圆点同理：被删会话（含级联后代）的标记一并剪掉（服务端的
-    // last_finished/seen 随会话删除一并消失，无需上报）。
-    const doomedUnread = Object.keys(unreadRef.current).filter((k) => doomed.has(k));
-    if (doomedUnread.length) {
-      const next = { ...unreadRef.current };
-      for (const k of doomedUnread) delete next[k];
-      unreadRef.current = next;
-      setUnreadSessionsState(next);
-    }
-    // 正在查看的会话（或其祖先被级联删除）没了，run 视图也一并关闭。
-    const cur = activeSessionRef.current;
-    const activeDoomed = !!cur && (doomed.has(cur) || cur === id);
-    setSessions((prev) => {
-      const next = prev.filter((s) => !doomed.has(s.id));
-      setActiveSessionId((current) => {
-        if (current !== id && !(current && doomed.has(current))) return current;
-        return null;
-      });
-      return next;
-    });
-    if (activeDoomed) runViewHandlesRef.current.setActiveRunId(null);
-    if (activeDoomed) runViewHandlesRef.current.setScheduleRun(null);
+    dropLocalSessions(doomed);
     // 失败必须回报：core.json 不看 HTTP status，409（被团队引用）以
     // ok:false + references 的 body 正常 resolve。此前一律静默，会话行已经
     // 乐观移除 → 看起来“删成功”，实际服务端什么都没删，刷新又回来。
@@ -347,7 +353,42 @@ export function useSessions({
       await reloadSessions();
       return { ok: false };
     }
-  }, [reloadSessions]);
+  }, [dropLocalSessions, reloadSessions]);
+
+  /** 快速清除某个父会话下的一批已结束子会话：乐观移除提交的直接子会话及其
+   *  本地镜像里的后代（与后端级联删除同构）→ 调用批量端点（服务端二次校验
+   *  终态 / 后代 / 引用）→ 失败或后端 skipped（状态已变化 / 被引用）时 reload
+   *  拉回权威列表。返回回执交给调用方落提示与跳转。 */
+  const clearSubSessions = useCallback(async (parentId: string, ids: string[]) => {
+    const empty = { ok: true, cleared: [] as string[], skipped: [] as api.SubsessionSkip[], keptRunning: 0 };
+    if (!ids.length) return empty;
+    const doomed = new Set(ids);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const s of handlesRef.current.sessionsRef.current) {
+        if (s.parent_session_id && doomed.has(s.parent_session_id) && !doomed.has(s.id)) {
+          doomed.add(s.id);
+          grew = true;
+        }
+      }
+    }
+    dropLocalSessions(doomed);
+    try {
+      const r = await api.clearSubsessions(parentId, ids);
+      if (!r || r.ok !== true) {
+        await reloadSessions();
+        return { ok: false, cleared: [] as string[], skipped: [] as api.SubsessionSkip[], keptRunning: 0 };
+      }
+      const cleared = r.cleared ?? [];
+      const skipped = r.skipped ?? [];
+      if (skipped.length) await reloadSessions();
+      return { ok: true, cleared, skipped, keptRunning: r.kept_running ?? 0 };
+    } catch {
+      await reloadSessions();
+      return { ok: false, cleared: [] as string[], skipped: [] as api.SubsessionSkip[], keptRunning: 0 };
+    }
+  }, [dropLocalSessions, reloadSessions]);
 
   const renameSession = useCallback(async (id: string, title: string) => {
     const trimmed = title.trim();
@@ -452,6 +493,7 @@ export function useSessions({
     reloadSessions,
     newSession,
     removeSession,
+    clearSubSessions,
     renameSession,
     pinSession,
     setSessionUnread,
