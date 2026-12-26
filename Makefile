@@ -338,7 +338,7 @@ runtime: web
 	  --exclude-module wheel \
 	  $(if $(wildcard $(TK_VOCAB)),--add-data "$(TK_VOCAB):tiktoken_cache",) \
 	  bin/ginno-runtime.py 2>&1 \
-	    | grep -vE "WARNING: (Failed to collect submodules for .(langchain_openai|langchain_anthropic)\.middleware.|Failed to collect submodules for .pandas\.plotting\._matplotlib.|Library (user32|msvcrt) required via ctypes not found)" \
+	    | python3 $(ROOT)/scripts/filter_build_output.py 'WARNING: (Failed to collect submodules for .(langchain_openai|langchain_anthropic)\.middleware.|Failed to collect submodules for .pandas\.plotting\._matplotlib.|Library (user32|msvcrt) required via ctypes not found)' \
 	  && test "$$($(RUNTIME)/dist/ginno-runtime/_internal/code_mode_worker/monty --version)" = "monty-runtime 1.7.0" \
 	  && gzip -n -9 $(RUNTIME)/dist/ginno-runtime/_internal/web_out/vendor/viewer-static.min.js \
 	  && echo "$$h" > $(CACHE)/runtime.stamp; \
