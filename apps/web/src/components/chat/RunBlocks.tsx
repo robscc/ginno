@@ -104,6 +104,7 @@ const STUCK_FALLBACK_S = 120; // no history yet → 2 min (was a fixed 5 min)
  * + a link to the workflow page. Shared by the right-panel Workflow tab.
  */
 export function LiveRunBlock({
+  tickEnabled = true,
   run,
   onCancel,
   onPause,
@@ -112,6 +113,7 @@ export function LiveRunBlock({
   onDelete,
   onRetryFromCheckpoint,
 }: {
+  tickEnabled?: boolean;
   run: WorkflowRun;
   onCancel?: (runId: string) => void;
   onPause?: (runId: string) => void;
@@ -173,10 +175,10 @@ export function LiveRunBlock({
   // Re-render once a second while the run is active so elapsed/stuck stay live.
   const [, setTick] = useState(0);
   useEffect(() => {
-    if (isTerminal) return;
+    if (!tickEnabled || isTerminal) return;
     const t = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(t);
-  }, [isTerminal]);
+  }, [isTerminal, tickEnabled]);
   const now = Date.now() / 1000;
   const elapsed = run.status === "running" ? now - run.started : null;
   // P3 adaptive stuck: 3× the workflow's average completed duration (min 60s);

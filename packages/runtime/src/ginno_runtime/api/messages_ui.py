@@ -931,6 +931,35 @@ def _live_turn_ids() -> set[str]:
     return set(live_running_turns(via="history"))
 
 
+def _human_starts_ui_turn(message: HumanMessage) -> bool:
+    """Whether this HumanMessage opens a new UI turn (mirrors start_turn calls)."""
+    content_raw = getattr(message, "content", "")
+    kwargs = getattr(message, "additional_kwargs", None) or {}
+    if (
+        kwargs.get("ginno_task_event")
+        and isinstance(content_raw, str)
+        and re.match(r"^(?:[2-9]|[1-9]\d+) background task events arrived:\n\n", content_raw)
+    ):
+        return True
+    if kwargs.get("ginno_subagent_result") and _return_envelope_blocks(content_raw):
+        return True
+    if _task_event_blocks(kwargs):
+        return True
+    if kwargs.get("ginno_steer"):
+        return False
+    if isinstance(content_raw, str) and (
+        content_raw.startswith(ALL_CONTEXT_PREFIXES)
+        or content_raw.startswith(LEGACY_WS_UPDATE_MARKERS)
+    ):
+        return False
+    return True
+
+
+def starts_ui_turn(message: Any) -> bool:
+    """True when appending ``message`` starts a fresh projected turn row."""
+    return isinstance(message, HumanMessage) and _human_starts_ui_turn(message)
+
+
 def _messages_to_ui(
     messages: list[Any],
     agent_id: str | None,
@@ -940,6 +969,10 @@ def _messages_to_ui(
     *,
     turn_starts: set[int] | None = None,
     message_aliases: dict[str, tuple[int, int | None]] | None = None,
+    seed: dict | None = None,
+    context_out: dict | None = None,
+    turn_start_messages: list[tuple[int, int]] | None = None,
+    turn_contexts: list[tuple[int, set[str]]] | None = None,
 ) -> list[dict]:
     """Convert stored LangChain messages into the chat UI's {role, blocks} shape.
 
@@ -1016,7 +1049,13 @@ def _messages_to_ui(
     # web_search tool blocks carry the `[sN] …` lines instead, so merge those
     # in from the same rendering the bubbles will show (ids stay consistent).
     glm_blocks = _glm_tool_blocks(messages)
+    glm_seen: set[str] = set(seed.get("glm_seen") or ()) if seed else set()
+    if seed and seed.get("glm_seen"):
+        for _gid in seed["glm_seen"]:
+            glm_blocks.pop(_gid, None)
     ref_map = _web_ref_map(results)
+    if seed and seed.get("ref_map"):
+        ref_map = {**seed["ref_map"], **ref_map}
     for _tb in glm_blocks.values():
         for _m in _WEB_RESULT_RE.finditer(_tb.get("content") or ""):
             ref_map[_m.group(1).lower()] = _m.group(2)
@@ -1150,12 +1189,18 @@ def _messages_to_ui(
         and session_id in _live_turn_ids()
     )
 
+    message_index = -1
+
     def start_turn() -> None:
         nonlocal recovery_turn
         flush_assistant()
         recovery_turn = None
         if turn_starts is not None:
             turn_starts.add(len(ui))
+        if turn_start_messages is not None:
+            turn_start_messages.append((message_index, len(ui)))
+        if turn_contexts is not None:
+            turn_contexts.append((message_index, set(glm_seen)))
 
     for message_index, m in enumerate(messages):
         if isinstance(m, HumanMessage):
@@ -1334,6 +1379,7 @@ def _messages_to_ui(
                 gid = blk.get("id") if blk.get("kind") == "tool" else blk.get("renderId")
                 if gid in glm_blocks:
                     glm_blocks.pop(gid)
+                    glm_seen.add(gid)
             # Resolve `web|sN` citation ids to URLs (from web_search outputs)
             # so the 来源 card is clickable on history replay.
             for blk in step:
@@ -1463,4 +1509,7 @@ def _messages_to_ui(
         ui.append({"id": None, "role": "user", "blocks": group})
     pending_bands.clear()
     flush_assistant()
+    if context_out is not None:
+        context_out["ref_map"] = ref_map
+        context_out["glm_seen"] = glm_seen
     return ui

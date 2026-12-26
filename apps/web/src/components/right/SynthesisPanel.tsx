@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { PanelVisible, usePanelPoll } from "./panelPolling";
+
+import { useContext, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { Check, Sparkles, X } from "lucide-react";
@@ -23,18 +25,7 @@ export function SynthesisPanel() {
   const [openCase, setOpenCase] = useState<string | null>(null);
   const reload = g.reloadSynthesisCases;
 
-  // Fresh list on every tab visit (the list also reloads on synthesis.event WS).
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
-  // Fallback poll while a case is in flight (covers WS reconnect gaps; the
-  // drawer has its own detail poll).
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => void reload(), 1500);
-    return () => clearInterval(t);
-  }, [active, reload]);
+  usePanelPoll(useContext(PanelVisible), active, reload);
 
   return (
     <div className="flex h-full flex-col">

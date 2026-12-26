@@ -69,21 +69,40 @@ export function readHistory(
   let entry = ctx.historyRef.current.get(sid);
   if (!entry) ctx.historyRef.current.set(sid, entry = {});
   const state = entry;
+  const epoch = ctx.resourceEpochRef.current[sid] ?? 0;
+  const controller = new AbortController();
+  const controllers = ctx.readControllersRef.current[sid] ?? (ctx.readControllersRef.current[sid] = new Set());
+  controllers.add(controller);
+  const abortExternal = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", abortExternal, { once: true });
+  const requestSignal = controller.signal;
+  const stale = () =>
+    requestSignal.aborted || (ctx.resourceEpochRef.current[sid] ?? 0) !== epoch ||
+    ctx.historyRef.current.get(sid) !== state;
   const work = (state.pending ?? Promise.resolve()).then(async () => {
-    if (signal?.aborted || ctx.historyRef.current.get(sid) !== state) return null;
+    if (stale()) return null;
     const prior = state.page;
     const current = ctx.storeRef.current[sid] ?? [];
     if (target && (!indexRevision || prior?.revision === indexRevision) &&
         current.some((row) => row.id === target)) return { id: target, block: null };
     if (action === "older" && !prior?.before) return null;
-    const response = await getSessionHistoryPage(sid, {
-      before: action === "latest" ? null : prior?.before,
-      refresh: action === "latest" ? prior?.tail : null,
-      revision: prior?.revision,
-      coverage: prior?.coverage,
-      target,
-    }, signal);
-    if (signal?.aborted || ctx.historyRef.current.get(sid) !== state) return null;
+    let response;
+    try {
+      response = await getSessionHistoryPage(sid, {
+        before: action === "latest" ? null : prior?.before,
+        refresh: action === "latest" ? prior?.tail : null,
+        revision: prior?.revision,
+        coverage: prior?.coverage,
+        target,
+      }, requestSignal);
+    } catch (error) {
+      // Sleep/evict/purge aborts are expected: a late response must not mark
+      // the freshly released history as failed or write stale rows back.
+      if (stale()) return null;
+      throw error;
+    }
+    if (stale()) return null;
     validateHistory(response, action, prior);
     mergeContextActivity(sid, response.context_activity);
     updateToolDisclosure(sid, response.tool_disclosure);
@@ -122,9 +141,18 @@ export function readHistory(
     }
     state.page = page;
     commit(rows, live);
+    ctx.noteHistoryCommitted(sid);
     return page.target;
   });
   state.pending = work.catch(() => {});
+  const cleanup = () => {
+    controllers.delete(controller);
+    if (!controllers.size && ctx.readControllersRef.current[sid] === controllers) {
+      delete ctx.readControllersRef.current[sid];
+    }
+    signal?.removeEventListener("abort", abortExternal);
+  };
+  void work.then(cleanup, cleanup);
   return work;
 }
 
@@ -134,6 +162,17 @@ export function appendLiveHistory(rows: ChatMsg[], current: ChatMsg[]): ChatMsg[
   const plazaTurns = new Set(rows.filter((r) => r.teamDelivery && r.turnId).map((r) => r.turnId));
   return [...rows, ...current.filter((row) => !ids.has(row.id) &&
     !(row.role === "user" && plazaTurns.has(row.turnId)))];
+}
+
+/** A visible live bubble may have a temporary ID. Only retire it after a
+ * settled background read confirms the same role and turn. Never retire a
+ * pending send, failed delivery, or a bubble belonging to a successor turn. */
+export function mergeSettledHistory(saved: ChatMsg[], local: ChatMsg[], activeId?: string | null): ChatMsg[] {
+  const confirmed = new Set(saved.filter(r => r.turnId).map(r => `${r.role}:${r.turnId}`));
+  const pending = local.filter(r => r.status || r.id === activeId || r.error || !r.turnId ||
+    r.role === "system" || !confirmed.has(`${r.role}:${r.turnId}`));
+  const protectedIds = new Set(pending.map(r => r.id));
+  return appendLiveHistory(saved.filter(r => !protectedIds.has(r.id)), pending);
 }
 
 function liveBlockKey(block: Block): string | undefined {

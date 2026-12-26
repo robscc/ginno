@@ -5,7 +5,7 @@
 // 助手气泡与加载动画点。全部通过 props 取数，不依赖 ChatStream 内部状态。
 
 import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { AlertCircle, ChevronDown, FileEdit, Loader2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { agentHex } from "@/lib/theme";
@@ -277,7 +277,7 @@ return (
 );
 }
 
-export function AssistantBubble({
+export const AssistantBubble = memo(function AssistantBubble({
   grouped, resumed,
   subagentTypeName,
 agent,
@@ -586,7 +586,7 @@ return (
       <RefBlocks blocks={blocks} />
     </div>
 );
-}
+});
 
 export function Dot({ d = 0 }: { d?: number }) {
 return (

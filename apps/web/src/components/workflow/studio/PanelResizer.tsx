@@ -76,6 +76,12 @@ type PanelResizerProps = {
   orientation?: "vertical" | "horizontal";
   /** Delta in px since the last move (or the keyboard step, ±16). */
   onDrag: (d: number) => void;
+  /** Pointer drag started (not fired for keyboard steps). */
+  onDragStart?: () => void;
+  /** Pointer drag finished normally (pointerup / lost capture): commit here. */
+  onDragEnd?: () => void;
+  /** Pointer drag aborted (pointercancel / unmount): discard the preview. */
+  onDragCancel?: () => void;
   /** Double-click: restore the panel's default width. */
   onReset?: () => void;
   ariaLabel: string;
@@ -92,6 +98,9 @@ type PanelResizerProps = {
 export function PanelResizer({
   orientation = "vertical",
   onDrag,
+  onDragStart,
+  onDragEnd,
+  onDragCancel,
   onReset,
   ariaLabel,
   className,
@@ -99,22 +108,42 @@ export function PanelResizer({
   const vertical = orientation === "vertical";
   const [dragging, setDragging] = useState(false);
   const active = useRef(false);
+  const pointerId = useRef<number | null>(null);
   const lastPos = useRef(0);
   const releaseBodyLock = useRef<() => void>(() => {});
+  // The unmount cleanup runs once; read the latest callback through a ref so it
+  // never captures a stale closure from the first render.
+  const cancelRef = useRef(onDragCancel);
+  cancelRef.current = onDragCancel;
 
-  // If the handle unmounts mid-drag (panel hidden by a breakpoint change),
-  // still release the body-level select/cursor lock.
+  // If the handle unmounts mid-drag (panel hidden by a breakpoint change, or
+  // the right panel switching tabs), release the body-level select/cursor lock
+  // and discard the preview instead of leaving the page locked.
   useEffect(() => {
     return () => {
-      if (active.current) releaseBodyLock.current();
+      if (!active.current) return;
+      active.current = false;
+      pointerId.current = null;
+      releaseBodyLock.current();
+      releaseBodyLock.current = () => {};
+      cancelRef.current?.();
     };
   }, []);
 
   const beginDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Only the primary button (or touch/pen contact) starts a drag.
+    if (e.button !== 0) return;
     // Never let a handle drag reach the canvas / panels underneath.
     e.stopPropagation();
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (active.current) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic events / detached nodes may not support capture; the
+      // element still receives moves while the pointer stays over it.
+    }
+    pointerId.current = e.pointerId;
     active.current = true;
     lastPos.current = vertical ? e.clientX : e.clientY;
     setDragging(true);
@@ -123,32 +152,52 @@ export function PanelResizer({
     document.body.classList.add("select-none");
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = vertical ? "col-resize" : "row-resize";
-    const restore = () => {
+    let released = false;
+    releaseBodyLock.current = () => {
+      if (released) return;
+      released = true;
       document.body.classList.remove("select-none");
       document.body.style.cursor = prevCursor;
     };
-    releaseBodyLock.current = restore;
+    onDragStart?.();
   };
 
   const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!active.current) return;
+    if (pointerId.current != null && e.pointerId !== pointerId.current) return;
     const pos = vertical ? e.clientX : e.clientY;
     const d = pos - lastPos.current;
     lastPos.current = pos;
     if (d !== 0) onDrag(d);
   };
 
-  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
     if (!active.current) return;
+    if (pointerId.current != null && e.pointerId !== pointerId.current) return;
     active.current = false;
+    const pid = pointerId.current;
+    pointerId.current = null;
     setDragging(false);
     releaseBodyLock.current();
+    releaseBodyLock.current = () => {};
     try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+      if (pid != null && e.currentTarget.hasPointerCapture?.(pid)) {
+        e.currentTarget.releasePointerCapture(pid);
+      }
     } catch {
       // capture already released (e.g. pointercancel)
     }
+    if (commit) onDragEnd?.();
+    else onDragCancel?.();
   };
+
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => finishDrag(e, true);
+  const cancelDrag = (e: React.PointerEvent<HTMLDivElement>) => finishDrag(e, false);
+  // Capture can be lost without a pointerup (window blur, element removed by
+  // the browser). Treat it as the end of the drag so the panel commits its
+  // final width and the body lock is released. releasePointerCapture inside
+  // finishDrag fires this too, but active is already false by then.
+  const lostCapture = (e: React.PointerEvent<HTMLDivElement>) => finishDrag(e, true);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const step = 16;
@@ -175,7 +224,8 @@ export function PanelResizer({
       onPointerDown={beginDrag}
       onPointerMove={moveDrag}
       onPointerUp={endDrag}
-      onPointerCancel={endDrag}
+      onPointerCancel={cancelDrag}
+      onLostPointerCapture={lostCapture}
       onKeyDown={onKeyDown}
       onDoubleClick={onReset}
       className={`group relative shrink-0 touch-none outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-violet/60 ${

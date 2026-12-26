@@ -53,7 +53,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from copy import deepcopy
 from sys import getsizeof
 
@@ -77,6 +77,8 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from ginno_runtime import jsonx as json
 
 from . import paths
+from .checkpoint_fingerprint import Fingerprints, plain
+from .message_changes import changes_since, revision
 
 _log = logging.getLogger(__name__)
 
@@ -141,6 +143,12 @@ def remove_checkpoint_files(project_slug: str, session_id: str) -> bool:
     from .context_activity import clear as clear_context_activity
 
     clear_context_activity(project_slug, session_id)
+    try:
+        from .history_index import forget as _forget_history_index
+
+        _forget_history_index(project_slug, session_id)
+    except Exception:  # noqa: BLE001 — derived index cleanup is best effort
+        _log.warning("history_index_forget_failed session=%s", session_id, exc_info=True)
     removed = False
     main = checkpoint_path(project_slug, session_id)
     for p in (
@@ -668,6 +676,9 @@ class FileCheckpointer(BaseCheckpointSaver):
     def __init__(self, project_slug: str, surface_pending_writes: bool = False) -> None:
         super().__init__()
         self.project_slug = project_slug
+        self.stats = Counter()
+        self.fast_path = os.getenv("GINNO_CHECKPOINT_FAST", "1") != "0"
+        self.shadow = os.getenv("GINNO_CHECKPOINT_SHADOW") == "1"
         # When True, get_tuple returns stored put_writes (minus app-level
         # channels) so langgraph gets its standard mid-step resume semantics:
         # tasks that already completed inside an interrupted superstep are not
@@ -691,17 +702,10 @@ class FileCheckpointer(BaseCheckpointSaver):
             return {"session_id": session_id, "checkpoints": []}
         return {"session_id": session_id, "checkpoints": load_entries(path)}
 
-    # get_tuple 物化结果缓存（P0，2026-11-08 切换会话卡顿治理）：尾窗把
-    # 读从 934ms 降到 6ms 后，剩余大头是 serde 物化（521MB 会话实测 61ms
-    # 中 ~55ms 是 messages 反序列化）。缓存在 (slug, sid, None) 粒度存
-    # tuple，stat mtime+size 变化即失效——写路径原子重写后自然失效，无
-    # 需显式回写。类级共享（sessions.py 等每请求新建实例）。LRU=8。
-    _TUPLE_CACHE: "OrderedDict[tuple[str, str], tuple[int, int, Any]]" = OrderedDict()
+    # Retain only encoded records. Each caller gets independent state and its
+    # own pending-writes policy, including on cache hits across instances.
+    _TUPLE_CACHE: OrderedDict[tuple[str, str], tuple[tuple[int, ...], dict]] = OrderedDict()
     _TUPLE_CACHE_LOCK = threading.Lock()
-    # 2026-11-15 内存基线治理：旧版 LRU=8 按条数不按字节——每 entry 是完整
-    # 物化链尾 messages，大会话单条数十~百 MB，8 个大会话可吃数百 MB RSS。
-    # 加 64MB 字节预算（messages content 长度估算），超限 LRU 逐出；条数帽
-    # 与 stat 失效语义保留。
     _TUPLE_CACHE_BUDGET = 64 * 1024 * 1024
     _TUPLE_CACHE_BYTES: "dict[tuple[str, str], int]" = {}
     _TUPLE_CACHE_TOTAL = 0
@@ -726,19 +730,28 @@ class FileCheckpointer(BaseCheckpointSaver):
     # put 直接命中，不再走 delta 链、不再重算父侧指纹。冷启动（或缓存被
     # 外部写入打掉后）的第一次从日志推导。签名变化即整体重建。
     #
-    # 只缓存「从磁盘字节推导出的东西」。新检查点那一侧的消息是内存里的活
-    # 对象，每次仍然现算指纹：按对象身份缓存会漏掉同 ID 的原地修改，正是
-    # issue #13 修掉的那类「重启后工具参数回到修改前」的数据丢失。
+    # Only decoded log data is cached. Reducer provenance narrows eligibility
+    # but never exempts live values from comparison against that data.
     _HOT: "OrderedDict[tuple[str, str], tuple[tuple[int, int, int], dict]]" = OrderedDict()
     _HOT_LOCK = threading.Lock()
-    _HOT_MAX = 2
+    # Allow more small active sessions without retaining eight giant logs.
+    # File size is a conservative proxy for encoded tail size, not an RSS cap.
+    _HOT_MAX = 8
+    _LOG_BUDGET = 128 * 1024 * 1024
     _PARENT: "OrderedDict[tuple[str, str], dict[str, Any]]" = OrderedDict()
     _PARENT_LOCK = threading.Lock()
-    _PARENT_MAX_SESSIONS = 2
+    _PARENT_MAX_SESSIONS = _HOT_MAX
     _PARENT_KEEP = 4
-    # 单条指纹的序列化字节上限：超大会话（千万字符级历史）不缓存指纹，
-    # 每次退回「父侧也现算一遍」，只是慢，不影响正确性。
+    # Process-wide retained fingerprint budget, including list/tuple overhead.
     _FP_BUDGET = 32 * 1024 * 1024
+
+    @classmethod
+    def _trim_sessions(cls, cache, limit, signature):
+        # Preserve the old two-session working set even for very large logs.
+        while len(cache) > limit or (
+            len(cache) > 2 and sum(signature(v)[2] for v in cache.values()) > cls._LOG_BUDGET
+        ):
+            cache.popitem(last=False)
 
     @staticmethod
     def _hot_key(project_slug: str, session_id: str) -> tuple[str, str]:
@@ -793,8 +806,7 @@ class FileCheckpointer(BaseCheckpointSaver):
                 base = hit[1] if continued else {"session_id": session_id, "checkpoints": []}
                 FileCheckpointer._HOT[key] = (after, _fold_onto(base, events))
                 FileCheckpointer._HOT.move_to_end(key)
-                while len(FileCheckpointer._HOT) > FileCheckpointer._HOT_MAX:
-                    FileCheckpointer._HOT.popitem(last=False)
+                self._trim_sessions(self._HOT, self._HOT_MAX, lambda hit: hit[0])
             else:
                 FileCheckpointer._HOT.pop(key, None)
         with FileCheckpointer._PARENT_LOCK:
@@ -808,131 +820,100 @@ class FileCheckpointer(BaseCheckpointSaver):
                 FileCheckpointer._PARENT.pop(key, None)
         return continued or fresh
 
-    def _parent_cache(self, session_id: str) -> dict[str, Any] | None:
+    def _parent_cache(self, session_id: str, expected) -> dict[str, Any] | None:
         """Per-session cache of materialized parents, rebuilt when the file changed."""
         path = existing_checkpoint_path(self.project_slug, session_id)
         if path is None or path.suffix != ".jsonl":
             return None
         sig = _file_sig(path)
-        if sig is None:
+        if sig is None or sig != expected:
             return None
         key = self._hot_key(self.project_slug, session_id)
         with FileCheckpointer._PARENT_LOCK:
             cache = FileCheckpointer._PARENT.get(key)
             if cache is None or cache["sig"] != sig:
-                cache = {"sig": sig, "cps": OrderedDict(), "fps": OrderedDict()}
+                cache = {"sig": sig, "cps": OrderedDict(), "fps": OrderedDict(), "revisions": {}}
                 FileCheckpointer._PARENT[key] = cache
-                while len(FileCheckpointer._PARENT) > FileCheckpointer._PARENT_MAX_SESSIONS:
-                    FileCheckpointer._PARENT.popitem(last=False)
             FileCheckpointer._PARENT.move_to_end(key)
+            self._trim_sessions(self._PARENT, self._PARENT_MAX_SESSIONS, lambda c: c["sig"])
             return cache
 
-    def _parent_view(
-        self, session_id: str, record: dict, entry: dict
-    ) -> tuple[Checkpoint | None, list | None]:
-        """Materialized parent checkpoint and its message fingerprint.
-
-        Steady state both come from the cache: ``_seed_parent`` extended them
-        when the parent itself was written. Cold (first put after start, or
-        after an invalidation) they are derived from the log — a chain walk
-        plus one serialization — and cached under the checkpoint id.
-        Returns (None, None) when the chain is broken (caller stores full).
-        """
-        cid = str(entry.get("checkpoint_id"))
-        cache = self._parent_cache(session_id)
-        if cache is None:
+    def _parent_view(self, session_id, record, entry, seed):
+        cid = str(entry["checkpoint_id"])
+        cache = self._parent_cache(session_id, seed.get("signature"))
+        parent = None
+        if cache is not None:
+            with self._PARENT_LOCK:
+                parent = cache["cps"].get(cid)
+                fp = cache["fps"].get(cid)
+                if parent is not None and fp is not None:
+                    seed["revision"] = cache["revisions"].get(cid)
+                    self.stats["parent_hits"] += 1
+                    return parent, fp
+        self.stats["parent_misses"] += 1
+        if parent is None:
             try:
-                parent_cp = self._reconstruct_checkpoint(record, entry)
+                parent = self._reconstruct_checkpoint(record, entry)
             except Exception:
                 return None, None
-            msgs = (parent_cp.get("channel_values") or {}).get(_MESSAGES_CHANNEL) or []
-            return parent_cp, self._msgs_fingerprint(msgs)
-        with FileCheckpointer._PARENT_LOCK:
-            parent_cp = cache["cps"].get(cid)
-        if parent_cp is None:
-            try:
-                parent_cp = self._reconstruct_checkpoint(record, entry)
-            except Exception:
-                return None, None
-            msgs = (parent_cp.get("channel_values") or {}).get(_MESSAGES_CHANNEL) or []
-            fingerprint = self._msgs_fingerprint(msgs)
-            self._parent_store(session_id, cid, parent_cp, fingerprint)
-            return parent_cp, fingerprint
-        with FileCheckpointer._PARENT_LOCK:
-            fingerprint = cache["fps"].get(cid)
-        if fingerprint is None:
-            msgs = (parent_cp.get("channel_values") or {}).get(_MESSAGES_CHANNEL) or []
-            fingerprint = self._msgs_fingerprint(msgs)
-            self._parent_store(session_id, cid, None, fingerprint)
-        return parent_cp, fingerprint
+        msgs = (parent.get("channel_values") or {}).get(_MESSAGES_CHANNEL) or []
+        fp = self._fingerprints(msgs)
+        self._parent_store(cache, cid, parent, fp)
+        return parent, fp
 
-    def _parent_store(
-        self, session_id: str, cid: str, materialized: Checkpoint | None, fingerprint: list | None
-    ) -> None:
-        """Put one checkpoint's view into the session's parent cache (LRU, bounded)."""
-        cache = self._parent_cache(session_id)
+    @classmethod
+    def fingerprint_bytes(cls):
+        with cls._PARENT_LOCK:
+            return sum(fp.size for c in cls._PARENT.values() for fp in c["fps"].values())
+
+    def _parent_store(self, cache, cid, materialized, fp, version=None):
         if cache is None:
             return
-        size = 0
-        for _tag, data in fingerprint or ():
-            size += len(data) if isinstance(data, (bytes, bytearray, str)) else 0
-        with FileCheckpointer._PARENT_LOCK:
-            if materialized is not None:
-                cache["cps"][cid] = materialized
-                cache["cps"].move_to_end(cid)
-                while len(cache["cps"]) > FileCheckpointer._PARENT_KEEP:
-                    cache["cps"].popitem(last=False)
-            if fingerprint is not None and size <= FileCheckpointer._FP_BUDGET:
-                cache["fps"][cid] = fingerprint
-                cache["fps"].move_to_end(cid)
-                while len(cache["fps"]) > FileCheckpointer._PARENT_KEEP:
-                    cache["fps"].popitem(last=False)
+        with self._PARENT_LOCK:
+            cache["cps"][cid] = materialized
+            cache["cps"].move_to_end(cid)
+            cache["revisions"][cid] = version
+            while len(cache["cps"]) > self._PARENT_KEEP:
+                old, _ = cache["cps"].popitem(last=False)
+                cache["revisions"].pop(old, None)
+                cache["fps"].pop(old, None)
+            cache["fps"].pop(cid, None)
+            if fp.size <= self._FP_BUDGET:
+                cache["fps"][cid] = fp
+            else:
+                self.stats["over_budget"] += 1
+            total = sum(f.size for c in self._PARENT.values() for f in c["fps"].values())
+            # Shed older versions before stealing another active session's head.
+            for keep in (1, 0):
+                for c in self._PARENT.values():
+                    while total > self._FP_BUDGET and len(c["fps"]) > keep:
+                        total -= c["fps"].popitem(last=False)[1].size
+                        self.stats["fp_evictions"] += 1
 
-    def _seed_parent(
-        self, session_id: str, cid: str, delta: dict | None, seed: dict, checkpoint: Checkpoint
-    ) -> None:
-        """After a committed put, make the new checkpoint usable as a parent.
+    def _fingerprints(self, messages, prefix=None):
+        start = time.perf_counter_ns()
+        fp = Fingerprints(messages, self.serde.dumps_typed, prefix)
+        self.stats["serialized"] += len(messages) - len(prefix or ())
+        self.stats["fingerprint_ns"] += time.perf_counter_ns() - start
+        return fp
 
-        Everything here is derived from bytes this put wrote: the materialized
-        view folds the stored delta onto the parent's cached view (the same
-        ``_apply_delta`` a disk reconstruction runs), and the fingerprint is
-        the parent's plus the appended messages' serialization. A full
-        snapshot copies the submitted channel lists (message objects are
-        shared and never mutated here; a later in-place edit is still caught
-        because the fingerprint compared next time was captured now).
-        """
-        parent_cp = seed.get("parent_cp")
-        if delta is not None and parent_cp is not None:
-            try:
-                materialized = self._apply_delta(parent_cp, delta)
-            except Exception:
-                return
-        else:
-            values = checkpoint.get("channel_values") or {}
-            materialized = {
-                **{k: v for k, v in checkpoint.items() if k != "channel_values"},
-                "channel_values": {
-                    ch: (list(v) if isinstance(v, list) else v) for ch, v in values.items()
-                },
-            }
-        self._parent_store(session_id, cid, materialized, seed.get("new_fp"))
-
-    @staticmethod
-    def _estimate_tuple_bytes(tup: Any) -> int:
-        """物化 tuple 的常驻字节估算：messages content 长度和 + 固定开销。"""
+    def _seed_parent(self, session_id, cid, entry, seed, signature, version):
+        """Decode committed bytes only. Never retain references to the live graph."""
         try:
-            cp = getattr(tup, "checkpoint", None) or {}
-            msgs = (cp.get("channel_values") or {}).get("messages") or []
-            total = 1024
-            for m in msgs:
-                c = getattr(m, "content", None)
-                if isinstance(c, str):
-                    total += len(c)
-                elif c is not None:
-                    total += len(str(c))
-            return total
-        except Exception:  # noqa: BLE001 — 估算失败不挡缓存
-            return 1024
+            cache = self._parent_cache(session_id, signature)
+            if cache is None:
+                return
+            if entry["mode"] == "full":
+                materialized = self.serde.loads_typed(_load_typed(entry["checkpoint"]))
+            else:
+                materialized = self._apply_delta(seed["parent_cp"], entry)
+            msgs = (materialized.get("channel_values") or {}).get(_MESSAGES_CHANNEL) or []
+            fp = self._fingerprints(msgs, seed.get("prefix") if entry["mode"] == "delta" else None)
+            self._parent_store(cache, cid, materialized, fp, version)
+        except Exception:
+            # Already durable. A cache failure must not prompt a second append.
+            self._drop_caches(session_id)
+            _log.warning("checkpoint_seed_failed session=%s", session_id, exc_info=True)
 
     def _read_hot(self, session_id: str) -> dict[str, Any]:
         return self._read_hot_sig(session_id)[0]
@@ -975,8 +956,7 @@ class FileCheckpointer(BaseCheckpointSaver):
                 if _file_sig(path) == sig:
                     FileCheckpointer._HOT[key] = (sig, record)
                     FileCheckpointer._HOT.move_to_end(key)
-                    while len(FileCheckpointer._HOT) > FileCheckpointer._HOT_MAX:
-                        FileCheckpointer._HOT.popitem(last=False)
+                    self._trim_sessions(self._HOT, self._HOT_MAX, lambda hit: hit[0])
                     cached = sig
         return record, cached
 
@@ -1128,6 +1108,39 @@ class FileCheckpointer(BaseCheckpointSaver):
         """Byte fingerprint of a message list (issue #13 rewrite detection)."""
         return [self.serde.dumps_typed(m) for m in msgs]
 
+    def _matches(self, parent, current, fp, fast):
+        """Verify every position, even on tracked append (including third-party nodes)."""
+        reused = serialized = 0
+        matches = True
+        for i, old in enumerate(parent):
+            new = current[i]
+            if (
+                fast and fp.flat[i] and type(old) is type(new)
+                and plain(new) and old.__dict__ == new.__dict__
+            ):
+                reused += 1
+                continue
+            if _msg_id(old) != _msg_id(new):
+                matches = False
+                break
+            serialized += 1
+            if self.serde.dumps_typed(new) != fp[i]:
+                matches = False
+                break
+        self.stats["serialized"] += serialized
+        self.stats["reused"] += reused
+        self.stats["hits" if reused else "fallbacks"] += 1
+        if self.shadow and fast:
+            self.stats["shadow_checks"] += 1
+            reference = self._msgs_fingerprint(current[:len(parent)]) == self._msgs_fingerprint(parent)
+            reference = reference and all(_msg_id(a) == _msg_id(b) for a, b in zip(parent, current))
+            self.stats["serialized"] += 2 * len(parent)
+            if matches != reference:
+                self.stats["shadow_mismatches"] += 1
+                self.fast_path = False
+                return False
+        return matches
+
     def _try_messages_delta(
         self,
         record: dict,
@@ -1150,47 +1163,36 @@ class FileCheckpointer(BaseCheckpointSaver):
                 return None
             parent_fp = None
         else:
-            parent_cp, parent_fp = self._parent_view(session_id, record, parent_entry)
+            parent_cp, parent_fp = self._parent_view(
+                session_id, record, parent_entry, seed if seed is not None else {}
+            )
         if parent_cp is None:
             return None
         parent_values = parent_cp.get("channel_values") or {}
         new_values = checkpoint.get("channel_values") or {}
         if _MESSAGES_CHANNEL not in new_values:
             return None
-        parent_msgs = list(parent_values.get(_MESSAGES_CHANNEL) or [])
-        new_msgs = list(new_values.get(_MESSAGES_CHANNEL) or [])
+        parent_msgs = parent_values.get(_MESSAGES_CHANNEL) or []
+        current = new_values[_MESSAGES_CHANNEL]
+        new_msgs = list(current or [])
         if len(new_msgs) < len(parent_msgs):
             return None
-        # Rewrite detection is by message ID plus a byte-exact fingerprint of
-        # the shared prefix (issue #13). ID-only comparison silently DROPPED
-        # same-ID in-place edits: graph.py's tools node rewrites the pending
-        # AIMessage via ``model_copy(update=…)`` (mod arg-rewrite / result
-        # takeover) and re-commits it under the SAME message id — langgraph's
-        # add_messages replaces by id, so the folded delta never carries the
-        # edited content and a restart resurrected the pre-edit tool_calls.
-        # The fingerprint costs one O(prefix) serialize per put, the same
-        # order as the parent reconstruction this code path already performs.
-        for a, b in zip(parent_msgs, new_msgs):
-            if _msg_id(a) != _msg_id(b):
-                return None  # history rewritten (compaction/rollback) → full
-        shared_len = min(len(parent_msgs), len(new_msgs))
-        # 父侧指纹来自上次写入时记下的字节（不可变）；新侧是活对象，每次现算
-        # （见 _PARENT 的注释）——这一遍 O(历史) 序列化是本路径保留的最低成本。
-        new_fp = self._msgs_fingerprint(new_msgs[:shared_len])
-        if shared_len and parent_fp is not None and parent_fp != new_fp:
-            return None  # same-ID in-place edit → full snapshot
-        if shared_len and parent_fp is None and self._msgs_fingerprint(
-            parent_msgs[:shared_len]
-        ) != new_fp:
-            return None  # cold parent: compare against its own serialization
+        changes = changes_since(current, (seed or {}).get("revision"))
+        fast = (
+            self.fast_path and parent_fp is not None and parent_entry is record["checkpoints"][-1]
+            and bool(changes) and all(op == "APPEND" for op in changes)
+            and type(self.serde) is JsonPlusSerializer
+        )
+        if parent_fp is None:
+            parent_fp = self._fingerprints(parent_msgs)
+        start = time.perf_counter_ns()
+        matches = self._matches(parent_msgs, new_msgs, parent_fp, fast)
+        self.stats["fingerprint_ns"] += time.perf_counter_ns() - start
+        if not matches:
+            return None
         if seed is not None:
-            tail_fp = self._msgs_fingerprint(new_msgs[len(parent_msgs):])
             seed["parent_cp"] = parent_cp
-            seed["new_fp"] = (
-                [*new_fp, *tail_fp]
-                if parent_fp is not None and len(parent_msgs) == shared_len
-                else None  # not a pure extension of a fingerprinted parent: leave cold
-            )
+            seed["prefix"] = parent_fp
 
         channels: dict[str, dict] = {
             _MESSAGES_CHANNEL: {
@@ -1234,7 +1236,7 @@ class FileCheckpointer(BaseCheckpointSaver):
         # cannot give a fork the original session's delegated-chat access.
         if config["configurable"].get(DELEGATED_CHAT_OWNER_TURN) is True:
             metadata = {**metadata, DELEGATED_CHAT_OWNER_TURN: session_id}
-        with self._write_lock:
+        with self._write_lock, _path_lock(checkpoint_path(self.project_slug, session_id)):
             # aput may have queued this worker before stop. Recheck under the
             # same lock as a later repair so this run cannot replace its head.
             if config["configurable"].get("turn_id") in ABANDONED_TURNS:
@@ -1257,7 +1259,7 @@ class FileCheckpointer(BaseCheckpointSaver):
                 "checkpoint_id": cid,
                 "parent_id": parent_id,
                 "metadata": _dump_typed(self.serde.dumps_typed(metadata)),
-                "channel_versions": new_versions,
+                "channel_versions": dict(new_versions),
                 "ts": time.time(),
             }
             if config["configurable"].get(STOP_HEAL_KEY):
@@ -1266,7 +1268,7 @@ class FileCheckpointer(BaseCheckpointSaver):
             # ``parent_id == cid`` means the same checkpoint dict is being put
             # twice (langgraph never does this; a manual re-put might). A delta
             # onto itself would make the chain cyclic and permanently unreadable.
-            seed: dict = {}
+            seed: dict = {"signature": sig_used}
             if _checkpoint_mode() == "delta" and parent_id and parent_id != cid:
                 delta = self._try_messages_delta(
                     record, parent_id, checkpoint, session_id=session_id, seed=seed
@@ -1277,8 +1279,11 @@ class FileCheckpointer(BaseCheckpointSaver):
                 entry["mode"] = "full"
                 entry["checkpoint"] = _dump_typed(self.serde.dumps_typed(checkpoint))
             event = {**entry, "op": "cp"}
-            if self._commit_hot(session_id, [event], sig_used, self._append(session_id, [event])):
-                self._seed_parent(session_id, cid, delta, seed, checkpoint)
+            bracket = self._append(session_id, [event])
+            self.stats[entry["mode"]] += 1
+            if self._commit_hot(session_id, [event], sig_used, bracket):
+                version = revision((checkpoint.get("channel_values") or {}).get(_MESSAGES_CHANNEL))
+                self._seed_parent(session_id, cid, entry, seed, bracket[1], version)
         return {"configurable": {"thread_id": session_id, "checkpoint_id": cid}}
 
     def _tuple_from(self, record: dict, session_id: str, entry: dict) -> Any:
@@ -1349,31 +1354,38 @@ class FileCheckpointer(BaseCheckpointSaver):
         return (head.checkpoint.get("channel_values", {}).get("messages") or []) if head else []
 
     def _cached_head_tuple(self, config: dict) -> Any:
-        """get_tuple 无 id 热路径的物化缓存（P0）。stat 相同 → 直接返回。"""
-        import os as _os
-
+        """Reuse the encoded tail, never a previously returned mutable tuple."""
         session_id = config["configurable"]["thread_id"]
         path = existing_checkpoint_path(self.project_slug, session_id)
-        if path is None or path.suffix != ".jsonl":
-            return self.get_tuple(config)  # legacy/无日志：无缓存语义
-        try:
-            st = _os.stat(path)
-        except OSError:
+        if path is None or path.suffix != ".jsonl" or (sig := _log_signature(path)) is None:
             return self.get_tuple(config)
-        sig = (st.st_mtime_ns, st.st_size)
         key = (self.project_slug, session_id)
         with FileCheckpointer._TUPLE_CACHE_LOCK:
             hit = FileCheckpointer._TUPLE_CACHE.get(key)
-            if hit is not None and hit[:2] == sig:
+            if hit and hit[0] == sig:
                 FileCheckpointer._TUPLE_CACHE.move_to_end(key)
-                return hit[2]
-        tup = self.get_tuple(config)
-        if tup is None:
+        if hit and hit[0] == sig:
+            record = hit[1]
+            return self._tuple_from(record, session_id, record["checkpoints"][-1])
+        record = self._read_hot(session_id)
+        if not record["checkpoints"]:
             return None
-        size = FileCheckpointer._estimate_tuple_bytes(tup)
+        tup = self._tuple_from(record, session_id, record["checkpoints"][-1])
+        if _log_signature(path) != sig:
+            return tup
+        size = 0
+        stack = [record]
+        while stack:
+            value = stack.pop()
+            size += getsizeof(value)
+            if isinstance(value, dict):
+                stack.extend(value.keys())
+                stack.extend(value.values())
+            elif isinstance(value, list):
+                stack.extend(value)
         with FileCheckpointer._TUPLE_CACHE_LOCK:
             prev = FileCheckpointer._TUPLE_CACHE_BYTES.get(key, 0)
-            FileCheckpointer._TUPLE_CACHE[key] = (*sig, tup)
+            FileCheckpointer._TUPLE_CACHE[key] = (sig, record)
             FileCheckpointer._TUPLE_CACHE.move_to_end(key)
             FileCheckpointer._TUPLE_CACHE_BYTES[key] = size
             FileCheckpointer._TUPLE_CACHE_TOTAL += size - prev
@@ -1479,7 +1491,7 @@ class FileCheckpointer(BaseCheckpointSaver):
                 # writes concurrently, and commits must land in file order or
                 # the hot cache cannot be extended (it would be dropped and
                 # re-read every time two of them interleave).
-                with self._write_lock:
+                with self._write_lock, _path_lock(checkpoint_path(self.project_slug, session_id)):
                     if config["configurable"].get("turn_id") in ABANDONED_TURNS:
                         return
                     sig_used = self._peek_hot_sig(session_id)
@@ -1497,7 +1509,7 @@ class FileCheckpointer(BaseCheckpointSaver):
         Returns False when the id is unknown or already the head (parity with
         the previous in-place rewrite, which left the head untouched).
         """
-        with self._write_lock:
+        with self._write_lock, _path_lock(checkpoint_path(self.project_slug, session_id)):
             cps = self._read(session_id).get("checkpoints") or []
             idx = next(
                 (
@@ -1515,7 +1527,7 @@ class FileCheckpointer(BaseCheckpointSaver):
 
     # ---- LangGraph BaseCheckpointSaver API (async) ----
     async def aget_tuple(self, config: dict) -> Any:
-        # 无指定 id 的链尾查询走物化缓存（P0；sessions history / resume
+        # 无指定 id 的链尾查询走编码记录缓存（P0；sessions history / resume
         # 探测等热路径），带 id 冷路径直读。
         if config.get("configurable", {}).get("checkpoint_id"):
             return await asyncio.to_thread(self.get_tuple, config)

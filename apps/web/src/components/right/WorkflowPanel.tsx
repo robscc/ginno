@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { PanelVisible, usePanelPoll } from "./panelPolling";
+
+import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronDown, Trash2, Workflow } from "lucide-react";
 import { useGinno } from "@/lib/store";
@@ -39,20 +41,16 @@ export function WorkflowPanel() {
   const [cleanupArm, setCleanupArm] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  // Live refresh while a run is in flight (WS push handles the immediate cases).
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => g.reloadWorkflowRuns(), 1500);
-    return () => clearInterval(timer);
-  }, [active, g]);
+  const visible = useContext(PanelVisible);
+  usePanelPoll(visible, active, g.reloadWorkflowRuns);
 
   // P1: opening the tab while a run waits for human input scrolls straight to
   // it — the yellow dock badge promised "something needs you".
   useEffect(() => {
-    if (!g.pendingHumanCount) return;
+    if (!visible || !g.pendingHumanCount) return;
     const el = listRef.current?.querySelector('[data-waiting-human="true"]');
     el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [g.pendingHumanCount]);
+  }, [visible, g.pendingHumanCount]);
 
   const doDelete = (id: string) => {
     void deleteWorkflowRun(id).then(() => g.reloadWorkflowRuns());
@@ -123,6 +121,7 @@ export function WorkflowPanel() {
           <LiveRunBlock
             key={r.id}
             run={r}
+            tickEnabled={visible}
             onCancel={(id) => cancelWorkflowRun(id)}
             onPause={(id) => void pauseWorkflowRun(id)}
             onContinue={(id) => decideWorkflowRun(id, "continue")}

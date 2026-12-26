@@ -6,8 +6,8 @@ import operator
 from typing import Annotated, NotRequired, TypedDict
 
 from langchain_core.messages import BaseMessage
-from langgraph.graph.message import add_messages
 
+from .message_changes import tracked_add_messages
 from .service_tier import TurnServiceTier
 from .tool_disclosure import DisclosureState
 
@@ -17,7 +17,7 @@ def _merge_refs(left: dict[str, str] | None, right: dict[str, str] | None) -> di
 
 
 class AgentState(TypedDict):
-    messages: Annotated[list[BaseMessage], add_messages]
+    messages: Annotated[list[BaseMessage], tracked_add_messages]
     workspace: str
     project_slug: str
     agent_id: str

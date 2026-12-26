@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths
+from . import cache as skill_cache
 
 MANIFEST_VERSION = 1
 MANIFEST_FILENAME = "skills_manifest.json"
@@ -166,6 +167,7 @@ def forget(scope: str, source_id: str, name: str) -> None:
         if key in data["skills"]:
             del data["skills"][key]
             _save_raw(data)
+            skill_cache.invalidate()
 
 
 def scope_for_dir(directory: Path) -> tuple[str, str] | None:
@@ -552,6 +554,26 @@ def requires_confirmation(scan: dict[str, Any], scripts: list[dict[str, Any]]) -
 # --------------------------------------------------------------------------- #
 
 
+def disabled_info(scope: str, source_id: str, name: str) -> dict[str, Any]:
+    """Non-blocking integrity record for when the fingerprint gate is off.
+
+    Built fresh per call — callers may hold on to (and mutate) the dict."""
+    return {
+        "scope": scope,
+        "source_id": source_id,
+        "name": name,
+        "digest": None,
+        "status": DISABLED_STATUS,
+        "recorded_digest": None,
+        "source": None,
+        "scan": None,
+        "install_scripts": [],
+        "approved_scripts": [],
+        "installed_at": None,
+        "confirmed_at": None,
+    }
+
+
 def inspect_skill_dir(
     directory: Path, scope: str, source_id: str, name: str
 ) -> dict[str, Any]:
@@ -559,20 +581,7 @@ def inspect_skill_dir(
     root = Path(directory)
     if not integrity_enabled():
         # 总闸关闭：跳过昂贵的整目录哈希，返回非阻塞状态放行运行时。
-        return {
-            "scope": scope,
-            "source_id": source_id,
-            "name": name,
-            "digest": None,
-            "status": DISABLED_STATUS,
-            "recorded_digest": None,
-            "source": None,
-            "scan": None,
-            "install_scripts": [],
-            "approved_scripts": [],
-            "installed_at": None,
-            "confirmed_at": None,
-        }
+        return disabled_info(scope, source_id, name)
     digest = directory_digest(root)
     entry = read_entry(scope, source_id, name)
     base: dict[str, Any] = {
@@ -643,6 +652,7 @@ def record_install(
         data = _load_raw()
         data["skills"][key] = entry
         _save_raw(data)
+        skill_cache.invalidate()
     return {"status": "ok" if entry["confirmation"] == "confirmed" else "pending",
             "scope": scope, "source_id": source_id, "name": name, **entry}
 
@@ -739,6 +749,8 @@ def backfill_missing(*, force: bool = False) -> dict[str, Any]:
             data = _load_raw()
             data["backfill"] = {"version": BACKFILL_VERSION, "done_at": _now()}
             _save_raw(data)
+    if stats["recorded"]:
+        skill_cache.invalidate()
     return stats
 
 
@@ -796,6 +808,7 @@ def confirm_skill(
         data = _load_raw()
         data["skills"][key] = entry
         _save_raw(data)
+        skill_cache.invalidate()
     return {"status": "ok", "scope": scope, "source_id": source_id, "name": name, **entry}
 
 
@@ -810,6 +823,7 @@ __all__ = [
     "classify_source",
     "confirm_skill",
     "detect_install_scripts",
+    "disabled_info",
     "is_ignored_skill_dir",
     "copy_exclusions",
     "iter_skill_files",

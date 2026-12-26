@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from ... import context_activity
+from ... import history_index
 from ... import providers as prov_mod
 from ... import server_shared as shared
 from ...checkpointer import FileCheckpointer
@@ -509,6 +510,16 @@ async def get_session_history(
     The search index shares the page revision. A matching revision returns
     an unchanged response without rows.
     """
+    if turns is not None:
+        slug = _session_slug(session_id)
+        if slug:
+            fast = await run_in_threadpool(
+                history_index.serve_history, slug, session_id,
+                turns=turns, before=before, refresh=refresh, coverage=coverage,
+                revision=revision, target=target, index=index,
+            )
+            if fast is not None:
+                return fast
     slug, checkpoint = await _history_snapshot(session_id)
     if not checkpoint and turns is None and not index:
         activity = await run_in_threadpool(context_activity.history, slug, session_id, [])
@@ -551,6 +562,11 @@ async def get_session_history(
 @router.get("/api/sessions/{session_id}/history/tools/{key}")
 async def get_history_tool(session_id: str, key: str) -> dict:
     """Fetch a tool body and diff from the requested session's current history."""
+    known_slug = _session_slug(session_id)
+    if known_slug:
+        fast = await run_in_threadpool(history_index.serve_tool, known_slug, session_id, key)
+        if fast is not None:
+            return fast
     slug, checkpoint = await _history_snapshot(session_id)
     channel = (checkpoint or {}).get("channel_values") or {}
 

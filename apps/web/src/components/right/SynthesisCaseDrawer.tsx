@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { PanelVisible, pollDetail, usePageVisible } from "./panelPolling";
+
+import { useContext, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Loader2, RotateCcw, X } from "lucide-react";
 import * as api from "@/lib/runtime";
@@ -29,32 +31,17 @@ export function SynthesisCaseDrawer({
   const [replaying, setReplaying] = useState(false);
   const [replayMsg, setReplayMsg] = useState<string | null>(null);
 
+  // Also used outside RightPanel in settings.
+  const pageVisible = usePageVisible();
+  const visible = useContext(PanelVisible) && pageVisible;
   useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const load = () => {
-      api
-        .getSynthesisCase(synthesisId)
-        .then((r) => {
-          if (!alive || !r.ok) return;
-          setDetail(r.case);
-          // output.json appeared → the case reached a terminal state; stop.
-          // (Cases interrupted by a runtime exit never gain one — the poll is
-          // a small JSON read and stops when the drawer closes.)
-          if (r.case.output && timer) {
-            clearInterval(timer);
-            timer = null;
-          }
-        })
-        .catch(() => {});
-    };
-    load();
-    timer = setInterval(load, 1500);
-    return () => {
-      alive = false;
-      if (timer) clearInterval(timer);
-    };
-  }, [synthesisId]);
+    if (!visible) return;
+    return pollDetail(() => api.getSynthesisCase(synthesisId), (r) => {
+      if (!r.ok) return false;
+      setDetail(r.case);
+      return Boolean(r.case.output);
+    });
+  }, [visible, synthesisId]);
 
   const replay = async () => {
     setReplaying(true);

@@ -258,7 +258,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   // 单条删除失败回报（removeSession 不再静默吞错）：被引用 → 复用批量删除
   // 的侧栏提示条（bulk.skipped 文案同样适用 count=1）；其他失败（网络等）
   // → 红色错误条。定义晚于 confirmDelete 但点击时才执行，无 TDZ 问题。
-  const reportRemoveFailure = (
+  const reportRemoveFailure = useCallback((
     id: string,
     title: string,
     r?: { ok: boolean; references?: string[] },
@@ -269,20 +269,20 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     } else {
       setBulkError(t("bulk.deleteFailed"));
     }
-  };
+  }, [t]);
   const [archiveAllConfirm, setArchiveAllConfirm] = useState(false);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
   // 已归档选中项的「删除所选」确认（只作用于归档子集，不动普通选中行）。
   const [archivedDeleteConfirm, setArchivedDeleteConfirm] = useState(false);
   // 归档区「清理已归档」确认：删光当前列表的全部已归档会话。
   const [clearArchivedConfirm, setClearArchivedConfirm] = useState(false);
-  const toggleSelect = (id: string) =>
+  const toggleSelect = useCallback((id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
-    });
+    }), []);
   const exitSelect = () => {
     setSelectMode(false);
     setSelected(new Set());
@@ -297,11 +297,11 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const narrowChatRef = useRef<HTMLButtonElement>(null);
   const [sessionWorkTarget, setSessionWorkTarget] = useState<SessionWorkTarget | null>(null);
   const sessionWorkOrigin = useRef<{ sessionId: string; trigger: HTMLButtonElement } | null>(null);
-  const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string } | null>(null);
-  const openSession = useCallback((sid: string, messageId?: string) => {
+  const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string; resumeReading: boolean } | null>(null);
+  const openSession = useCallback((sid: string, messageId?: string, resumeReading = false) => {
     if (!sid) return;
     setNarrowPane("chat");
-    setPendingOpen({ sid, messageId });
+    setPendingOpen({ sid, messageId, resumeReading });
     setActiveSessionForNav(sid);
     if (window.location.pathname !== "/") router.push("/");
   }, [setActiveSessionForNav, router]);
@@ -314,14 +314,15 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("ginno:open-session", onOpenSession);
   }, [openSession]);
 
-  const goHome = () => {
+  const { setDraftAgentId, closeAgentHome, openAgentDraft: startDraft, openAgentHome: showAgentHome } = g;
+  const goHome = useCallback(() => {
     // 全局新建/⌘N 以用户默认人为预选（P02）；入口指定的草稿人只在组名/＋进入时设置。
-    g.setDraftAgentId(null);
-    g.closeAgentHome();
+    setDraftAgentId(null);
+    closeAgentHome();
     setNarrowPane("chat");
     setActiveSessionForNav(null);
     if (pathname !== "/") router.push("/");
-  };
+  }, [setDraftAgentId, closeAgentHome, setActiveSessionForNav, pathname, router]);
   const onNewSession = goHome;
   // 从团队空间返回个人（P01-01 双入口）：恢复离开前的选中项与草稿人。不是
   // 「全局新建」——不清 draftAgentId（那会把某人名下的草稿换成默认人）。
@@ -470,22 +471,20 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   // 组名 / ＋（P02）：回首页并以该智能体为草稿目标；各自的草稿槽独立，
   // 不创建会话、不改任何已有会话。
   const openAgentDraft = useCallback((agentId: string | null) => {
-    if (agentId) g.openAgentDraft(agentId);
+    if (agentId) startDraft(agentId);
     else goHome();
     if (pathname !== "/") router.push("/");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [g, pathname, router]);
+  }, [startDraft, goHome, pathname, router]);
   // 组名：智能体首页（P02-04）——职责 / 快捷任务 / 最近工作，首次发送前不建会话。
   const openAgentHome = useCallback((agentId: string | null) => {
     if (!agentId) {
       goHome(); // 未分配组（历史身份缺失）没有首页，回通用首页
       return;
     }
-    g.openAgentHome(agentId);
+    showAgentHome(agentId);
     setNarrowPane("chat");
     if (pathname !== "/") router.push("/");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [g, pathname, router]);
+  }, [showAgentHome, goHome, pathname, router]);
   const toggleAgentGroup = useCallback((key: string) => {
     setExpandedAgentGroups((prev) => {
       const next = new Set(prev);
@@ -495,12 +494,12 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   // 天分组标题的本地化展示名（内部 key 保持英文，分组/比较逻辑不受影响）。
-  const groupLabel: Record<TimeGroup, string> = {
+  const groupLabel = useMemo<Record<TimeGroup, string>>(() => ({
     Today: t("groups.today"),
     Yesterday: t("groups.yesterday"),
     Last7: t("groups.last7"),
     Earlier: t("groups.earlier"),
-  };
+  }), [t]);
 
   // P1-4 批量动作：归档/取消归档/删除共用。删除被引用时后端会跳过并回报
   // skipped —— 这里把标题和引用落成侧栏提示，其余情况清空旧提示。
@@ -580,7 +579,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       }
       if (pendingOpen.messageId) {
         window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", { detail: pendingOpen.messageId }));
-      } else {
+      } else if (!pendingOpen.resumeReading) {
         window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: pendingOpen.sid }));
       }
     }
@@ -589,21 +588,26 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   // workflow 运行行（侧栏运行伪条目）：事件语义在 SidebarRunRow 内保持与原先
   // 一致——取消/删除运行记录（正在查看时一并退出 run 视图）。
-  const renderRunRow = (r: WorkflowRun, depth: number) => (
+  const {
+    activeRunId, workflows, openRunView, reloadWorkflowRuns, closeRunView,
+    agents, activeSessionId, unreadSessions, treeCollapsed, renameSession, pinSession,
+    setSessionWorker, setSessionUnread, setSessionTags, sessions, removeSession, setTreeCollapsed,
+  } = g;
+  const renderRunRow = useCallback((r: WorkflowRun, depth: number) => (
     <SidebarRunRow
       key={r.id}
       run={r}
       depth={depth}
-      selected={onWorkspace && g.activeRunId === r.id}
-      workflowName={g.workflows.find((w) => w.id === r.workflow_id)?.name}
+      selected={onWorkspace && activeRunId === r.id}
+      workflowName={workflows.find((w) => w.id === r.workflow_id)?.name}
       onOpen={() => {
-        g.openRunView(r.id);
+        openRunView(r.id);
         if (!onWorkspace) router.push("/");
       }}
       onCancel={() => {
         void api
           .cancelWorkflowRun(r.id)
-          .then(() => g.reloadWorkflowRuns())
+          .then(() => reloadWorkflowRuns())
           .catch(() => {
             /* 端点不可达——状态以 run.status 事件/轮询为准 */
           });
@@ -612,82 +616,23 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         void api
           .deleteWorkflowRun(r.id)
           .then(async () => {
-            if (g.activeRunId === r.id) g.closeRunView();
-            await g.reloadWorkflowRuns();
+            if (activeRunId === r.id) closeRunView();
+            await reloadWorkflowRuns();
           })
           .catch(() => {
             /* ignore — reconcile on next reload */
           });
       }}
     />
-  );
-
-  const renderSessionRow = (
-    s: SessionMeta,
-    depth = 0,
-    childRows?: SessionMeta[],
-    dimmed = false,
-  ) => (
-    <SidebarSessionRow
-      key={s.id}
-      s={s}
-      depth={depth}
-      // 调用方不传时按父会话的直属子会话补全（归档区就是这么用的）。
-      childRows={childRows ?? childrenOf.get(s.id) ?? []}
-      dimmed={dimmed}
-      agents={g.agents}
-      activeSessionId={g.activeSessionId}
-      onWorkspace={onWorkspace}
-      selectMode={selectMode}
-      selected={selected}
-      unreadSessions={g.unreadSessions}
-      runningIds={runningIds}
-      compactingIds={compactingIds}
-      blockedGoalIds={blockedGoalIds}
-      waitingMap={waitingMap}
-      treeCollapsed={g.treeCollapsed}
-      editingId={editingId}
-      editTitle={editTitle}
-      cancelRename={cancelRename}
-      subGroupFold={subGroupFold}
-      childrenOf={childrenOf}
-      runsOf={runsOf}
-      descendantCount={descendantCount}
-      onToggleSelect={toggleSelect}
-      onSelectSession={openSession}
-      onStartRename={(row) => {
-        setEditTitle(row.title || "");
-        setEditingId(row.id);
-      }}
-      onEditTitleChange={setEditTitle}
-      onFinishEditing={() => setEditingId(null)}
-      onRename={(id, title) => void g.renameSession(id, title)}
-      onPin={(id, pinned) => void g.pinSession(id, pinned)}
-      onWorker={(id, worker) => void g.setSessionWorker(id, worker)}
-      onUnread={(id, unread) => void g.setSessionUnread(id, unread)}
-      onSetTags={(id, icon, labels) => void g.setSessionTags(id, icon, labels)}
-      onForkSession={(id) => void forkAndOpen(id)}
-      onRemoveSession={(id) => {
-        // 行内删除同样要回报失败：先快照标题（乐观移除后行就没了）。
-        const title =
-          g.sessions.find((s) => s.id === id)?.title || t("session.untitled");
-        void g.removeSession(id).then((r) => reportRemoveFailure(id, title, r));
-      }}
-      onSetTreeCollapsed={g.setTreeCollapsed}
-      // 存的是「新的折叠态」：当前展开 → 收起（true）。
-      onToggleSubGroupFold={(key, open) => setSubGroupFold((m) => ({ ...m, [key]: !open }))}
-      onDelete={setDeleteTarget}
-      renderRunRow={renderRunRow}
-    />
-  );
+  ), [onWorkspace, activeRunId, workflows, openRunView, router, reloadWorkflowRuns, closeRunView]);
 
   /** Fork 扇叶动作：复制会话 → 刷新侧栏 → 直接打开新会话。busy（turn 在
    * 跑）等拒绝只提示，不打断当前视图。 */
-  async function forkAndOpen(id: string) {
+  const forkAndOpen = useCallback(async (id: string) => {
     try {
       const r = await api.forkSession(id);
       if (r?.ok && r.new_id) {
-        await g.reloadSessions();
+        await reloadSessions();
         openSession(r.new_id);
         // P03-04：源会话回合进行中时副本只含完整回合——提示里注明，避免用户
         // 以为进行中的那轮也复制过来了。
@@ -700,7 +645,95 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     } catch {
       pushNotice("error", t("session.forkFailed"));
     }
-  }
+  }, [reloadSessions, openSession, t]);
+
+  // PERF-07B: a sidebar switch must not cancel the destination's reading anchor.
+  // Re-selecting the current session and explicit notification jumps still go to the tail.
+  const selectSidebarSession = useCallback((id: string) => {
+    openSession(id, undefined, id !== activeSessionId);
+  }, [activeSessionId, openSession]);
+  const renderSessionRow = useCallback((
+    s: SessionMeta,
+    depth = 0,
+    childRows?: SessionMeta[],
+    dimmed = false,
+  ) => (
+    <SidebarSessionRow
+      key={s.id}
+      s={s}
+      depth={depth}
+      // 调用方不传时按父会话的直属子会话补全（归档区就是这么用的）。
+      childRows={childRows ?? childrenOf.get(s.id) ?? []}
+      dimmed={dimmed}
+      agents={agents}
+      activeSessionId={activeSessionId}
+      onWorkspace={onWorkspace}
+      selectMode={selectMode}
+      selected={selected}
+      unreadSessions={unreadSessions}
+      runningIds={runningIds}
+      compactingIds={compactingIds}
+      blockedGoalIds={blockedGoalIds}
+      waitingMap={waitingMap}
+      treeCollapsed={treeCollapsed}
+      editingId={editingId}
+      editTitle={editTitle}
+      cancelRename={cancelRename}
+      subGroupFold={subGroupFold}
+      childrenOf={childrenOf}
+      runsOf={runsOf}
+      descendantCount={descendantCount}
+      onToggleSelect={toggleSelect}
+      onSelectSession={selectSidebarSession}
+      onStartRename={(row) => {
+        setEditTitle(row.title || "");
+        setEditingId(row.id);
+      }}
+      onEditTitleChange={setEditTitle}
+      onFinishEditing={() => setEditingId(null)}
+      onRename={(id, title) => void renameSession(id, title)}
+      onPin={(id, pinned) => void pinSession(id, pinned)}
+      onWorker={(id, worker) => void setSessionWorker(id, worker)}
+      onUnread={(id, unread) => void setSessionUnread(id, unread)}
+      onSetTags={(id, icon, labels) => void setSessionTags(id, icon, labels)}
+      onForkSession={(id) => void forkAndOpen(id)}
+      onRemoveSession={(id) => {
+        // 行内删除同样要回报失败：先快照标题（乐观移除后行就没了）。
+        const title =
+          sessions.find((s) => s.id === id)?.title || t("session.untitled");
+        void removeSession(id).then((r) => reportRemoveFailure(id, title, r));
+      }}
+      onSetTreeCollapsed={setTreeCollapsed}
+      // 存的是「新的折叠态」：当前展开 → 收起（true）。
+      onToggleSubGroupFold={(key, open) => setSubGroupFold((m) => ({ ...m, [key]: !open }))}
+      onDelete={setDeleteTarget}
+      renderRunRow={renderRunRow}
+    />
+  ), [
+    childrenOf, agents, activeSessionId, onWorkspace, selectMode, selected, unreadSessions,
+    runningIds, compactingIds, blockedGoalIds, waitingMap, treeCollapsed, editingId, editTitle,
+    subGroupFold, runsOf, descendantCount, toggleSelect, selectSidebarSession, renameSession, pinSession,
+    setSessionWorker, setSessionUnread, setSessionTags, forkAndOpen, sessions, t, removeSession,
+    reportRemoveFailure, setTreeCollapsed, renderRunRow,
+  ]);
+
+  const openSessionError = useCallback(() => router.push("/settings/connections/model-api"), [router]);
+  // 归档插槽也是列表的浅比较输入，保持无关 shell 更新时的元素引用。
+  const archiveSlot = useMemo(() => (
+    <SidebarArchive
+      archivedSessions={archivedSessions}
+      archivedMonthGroups={archivedMonthGroups}
+      hiddenIds={hiddenIds}
+      open={archivedOpen}
+      onToggle={() => setArchivedOpen((v) => !v)}
+      query={archivedQuery}
+      onQueryChange={setArchivedQuery}
+      onOpenFromSearch={openSession}
+      onClearArchived={() => setClearArchivedConfirm(true)}
+      bulkBusy={bulkBusy}
+      renderSessionRow={renderSessionRow}
+    />
+  ), [archivedSessions, archivedMonthGroups, hiddenIds, archivedOpen, archivedQuery, openSession, bulkBusy, renderSessionRow]);
 
   const { rightPanelOpen, rightPanelOpenRequest, setRightPanelOpen } = g;
   const lastRightRequest = useRef(rightPanelOpenRequest);
@@ -917,25 +950,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             sessionsCount={g.sessions.length}
             sortedCount={sortedSessions.length}
             sessionError={g.sessionError}
-            onOpenSessionError={() => router.push("/settings/connections/model-api")}
+            onOpenSessionError={openSessionError}
           >
-            {/* 已归档（P1-1）：默认收起，标题带计数；行压暗但仍可点开/恢复。
-                两种视图下都固定挂在最底部。P0-2：展开后带本地检索框（标题 +
-                消息片段），有搜索时用结果替代普通列表；无搜索时按 YYYY-MM
-                分月、最新在前。 */}
-            <SidebarArchive
-              archivedSessions={archivedSessions}
-              archivedMonthGroups={archivedMonthGroups}
-              hiddenIds={hiddenIds}
-              open={archivedOpen}
-              onToggle={() => setArchivedOpen((v) => !v)}
-              query={archivedQuery}
-              onQueryChange={setArchivedQuery}
-              onOpenFromSearch={openSession}
-              onClearArchived={() => setClearArchivedConfirm(true)}
-              bulkBusy={bulkBusy}
-              renderSessionRow={renderSessionRow}
-            />
+            {archiveSlot}
           </SidebarSessionList>
         </SidebarHeader>
 

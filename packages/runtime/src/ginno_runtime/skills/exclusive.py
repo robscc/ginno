@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths
+from . import cache as skill_cache
 from . import integrity
 from .loader import Skill, _parse_skill_file, _parse_skill_text
 from .policy import agent_skills_dir, skill_digest
@@ -159,6 +160,7 @@ def write_exclusive(agent_id: str, name: str, body: str, *, expected_revision: s
                 d.rmdir()
             except OSError:
                 pass
+    skill_cache.invalidate()  # created / edited an agent-private skill file
     skill = _parse_skill_text(target, body.replace("\r\n", "\n"))
     assert skill is not None
     skill.scope, skill.source_id = "agent", agent_id
@@ -170,6 +172,7 @@ def delete_exclusive(agent_id: str, name: str) -> bool:
     if not d.is_dir():
         return False
     shutil.rmtree(d)
+    skill_cache.invalidate()
     return True
 
 

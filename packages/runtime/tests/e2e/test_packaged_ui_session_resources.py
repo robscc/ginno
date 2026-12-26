@@ -1,0 +1,345 @@
+"""Packaged-UI e2e: frontend session resource manager (07A–07F).
+
+Drives the REAL exported web app in an isolated Chromium against an isolated
+source/packaged sidecar. Session history is fulfilled at the network boundary
+with synthetic rows so 100 switches stay fast and never touch real data.
+
+Covers:
+* 100 heavy session switches: open session sockets sleep, pinned sockets stay
+  open, JS heap stays bounded after GC (LRU 8 / 32MiB budget);
+* pinned sessions pre-warm at startup before being clicked;
+* cold session switch restores the reading anchor after local eviction.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+import pytest
+import test_packaged_ui_tasks_overview as smoke
+
+pytestmark = pytest.mark.e2e
+
+_ROWS = 60
+_HEAVY = "H" * 50_000
+
+
+def _messages(sid: str) -> list[dict]:
+    rows = []
+    for i in range(_ROWS):
+        rows.append({
+            "id": f"{sid}-m{i}",
+            "role": "user" if i % 2 == 0 else "assistant",
+            "blocks": [{"kind": "text", "text": f"Heavy {sid[-3:]} marker {i} {_HEAVY}"}],
+        })
+    return rows
+
+
+def _history_payload(sid: str, target: str | None) -> dict:
+    rows = _messages(sid)
+    ids = {row["id"] for row in rows}
+    return {
+        "ok": True,
+        "messages": rows,
+        "page": {
+            "mode": "replace", "tail": None, "before": None, "coverage": None,
+            "revision": "rev1", "notice": None,
+            "target": {"id": target, "block": None} if target in ids else None,
+        },
+    }
+
+
+def _wait_until(page, predicate, timeout: float, message: str):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        # Pump Playwright events while waiting for WebSocket callbacks.
+        page.wait_for_timeout(50)
+    raise AssertionError(message)
+
+
+def test_packaged_ui_session_resources_switches_and_anchor(tmp_path):
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    sidecar = smoke._spawn_isolated(tmp_path)
+    port = sidecar.port
+    try:
+        sidecar.wait_health()
+        sessions = []
+        for i in range(100):
+            title = f"Heavy {i:03d}"
+            created = smoke._api(port, "POST", "/api/sessions", {
+                "project_slug": "default", "workspace": str(tmp_path), "title": title,
+            })
+            sessions.append({"id": created["id"], "title": title})
+        pinned = [sessions[98], sessions[99]]
+        for item in pinned:
+            smoke._api(port, "PATCH", f"/api/sessions/{item['id']}", {"pinned": True})
+
+        with sync_playwright() as pw:
+            browser, page = smoke._new_page(pw)
+            try:
+                print(f"Chromium {browser.version} port={port}", flush=True)
+                page.add_init_script(f"localStorage.setItem('ginno-last-session', {json.dumps(sessions[0]['id'])})")
+
+                def history_route(route):
+                    url = route.request.url
+                    match = re.search(r"/api/sessions/([^/?]+)/history", url)
+                    sid = match.group(1) if match else ""
+                    if "index=true" in url:
+                        route.fulfill(status=200, content_type="application/json",
+                                      body=json.dumps({"ok": True, "revision": "rev1", "messages": []}))
+                        return
+                    target_match = re.search(r"[?&]target=([^&]+)", url)
+                    target = target_match.group(1) if target_match else None
+                    payload = _history_payload(sid, target=target)
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
+
+                page.route("**/api/sessions/*/history*", history_route)
+
+                sockets: list[dict] = []
+
+                def on_ws(ws):
+                    entry = {"url": ws.url, "closed": False}
+                    sockets.append(entry)
+                    ws.on("close", lambda _ws=None: entry.__setitem__("closed", True))
+
+                page.on("websocket", on_ws)
+                page.on("pageerror", lambda err: print("PAGEERROR:", err))
+                page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
+                expect(page.get_by_role("button", name="Connection status: Connected")).to_be_visible(timeout=20_000)
+                page.locator('button[title^="Heavy 099"]').first.wait_for(state="visible", timeout=20_000)
+                more = page.get_by_role("button", name=re.compile(r"Show \d+ more"))
+                if more.count():
+                    more.first.click()
+                page.locator('button[title^="Heavy 000"]').first.wait_for(state="visible", timeout=10_000)
+                page.clock.install()
+
+                # Pinned sessions pre-warm at startup without being clicked.
+                def session_socket(sid: str):
+                    return [e for e in sockets if f"/api/ws/sessions/{sid}" in e["url"]]
+
+                _wait_until(page, lambda: all(any(not e["closed"] for e in session_socket(p["id"])) for p in pinned),
+                            10, "pinned sessions were not pre-warmed at startup")
+
+                cdp = page.context.new_cdp_session(page)
+                cdp.send("HeapProfiler.enable")
+                cdp.send("HeapProfiler.collectGarbage")
+                baseline = cdp.send("Runtime.getHeapUsage")["usedSize"]
+
+                # 100 continuous switches across heavy synthetic histories.
+                for item in sessions:
+                    button = page.locator(f'button[title^="{item["title"]}"]').first
+                    button.click()
+                    page.locator(f'button[title^="{item["title"]}"][aria-current="page"]').wait_for(
+                        state="visible", timeout=15_000)
+                    page.locator(f'[data-msg-id="{item["id"]}-m{_ROWS - 1}"]').first.wait_for(state="visible")
+                    page.clock.run_for(20)
+                cdp.send("HeapProfiler.collectGarbage")
+                after_switches = cdp.send("Runtime.getHeapUsage")["usedSize"]
+
+                print("100 DOM switches, GC bytes", baseline, after_switches, flush=True)
+                # Idle ordinary sockets sleep after 60s; pinned + active stay open.
+                snap0 = page.evaluate("(() => { const s = window.__ginnoResources.snapshot(); return {count:s.count,total:s.totalBytes,ordinary:s.ordinary.length,asleep:s.asleep.length,pinned:s.pinned.length}; })()")
+                print("resources before", snap0, "open", sum(1 for e in sockets if "/api/ws/sessions/" in e["url"] and not e["closed"]))
+                for _ in range(7):
+                    page.clock.run_for(10_000)
+                    page.wait_for_timeout(30)
+                snap1 = page.evaluate("(() => { const s = window.__ginnoResources.snapshot(); return {count:s.count,total:s.totalBytes,ordinary:s.ordinary.length,asleep:s.asleep.length,pinned:s.pinned.length}; })()")
+                assert snap1["ordinary"] <= 8 and snap1["total"] <= 32 * 1024 * 1024
+                print("resources after", snap1, "open", sum(1 for e in sockets if "/api/ws/sessions/" in e["url"] and not e["closed"]))
+                _wait_until(page,
+                    lambda: sum(1 for e in sockets
+                                if "/api/ws/sessions/" in e["url"] and not e["closed"]) <= 3,
+                    15, "ordinary idle session sockets did not sleep after 60s",
+                )
+                open_sids = {e["url"].rsplit("/", 1)[-1].split("?")[0] for e in sockets
+                             if "/api/ws/sessions/" in e["url"] and not e["closed"]}
+                cdp.send("HeapProfiler.collectGarbage")
+                print("after idle GC bytes", cdp.send("Runtime.getHeapUsage")["usedSize"], "open", len(open_sids), flush=True)
+                for pin in pinned:
+                    assert len(session_socket(pin["id"])) == 1
+                assert pinned[0]["id"] in open_sids and pinned[1]["id"] in open_sids
+                assert sessions[99]["id"] in open_sids
+
+                # Cold anchor restore: scroll inside Heavy 000, leave through
+                # enough sessions to evict it from the ordinary LRU, come back.
+                page.locator(f'button[title^="{sessions[0]["title"]}"]').first.click()
+                page.locator('[data-chat-scroll]').wait_for(state="visible", timeout=15_000)
+                row_id = f"{sessions[0]['id']}-m10"
+                row = page.locator(f'[data-msg-id="{row_id}"]')
+                row.wait_for(state="visible", timeout=15_000)
+                scroll = page.locator('[data-chat-scroll]')
+                page.locator(f'[data-msg-id="{sessions[0]["id"]}-m0"]').first.wait_for(state="visible")
+                scroll.hover()
+                page.mouse.wheel(0, -500)
+                page.wait_for_function("() => {const el=document.querySelector('[data-chat-scroll]'); return el.scrollHeight-el.scrollTop-el.clientHeight>100}")
+                row.evaluate("el => el.scrollIntoView({block: 'start'})")
+                page.wait_for_function("id => JSON.parse(sessionStorage.getItem('ginno.reading.v1:'+id))?.messageId?.endsWith('-m10')", arg=sessions[0]["id"], timeout=5000)
+                saved_top = page.locator('[data-chat-scroll]').evaluate("el => el.scrollTop")
+                generation = page.evaluate("id => window.__ginnoResources.snapshot().generations[id]", sessions[0]["id"])
+                assert saved_top > 100
+
+                for item in sessions[1:12]:
+                    page.locator(f'button[title^="{item["title"]}"]').first.click()
+                    page.locator(f'button[title^="{item["title"]}"][aria-current="page"]').wait_for(
+                        state="visible", timeout=15_000)
+                    page.locator(f'[data-msg-id="{item["id"]}-m{_ROWS - 1}"]').first.wait_for(state="visible")
+                    page.clock.run_for(20)
+                page.locator(f'button[title^="{sessions[0]["title"]}"]').first.click()
+                page.locator(f'button[title^="{sessions[0]["title"]}"][aria-current="page"]').wait_for(
+                    state="visible", timeout=15_000)
+                page.clock.run_for(100)
+                _wait_until(page, lambda: row.count() > 0 and row.is_visible(), 10,
+                            "cold session did not restore the anchored row")
+                assert page.evaluate("id => window.__ginnoResources.snapshot().generations[id]", sessions[0]["id"]) > generation
+                expect(row).to_be_in_viewport(timeout=10_000)
+                page.wait_for_function("el => Math.abs(el.scrollTop - %d) < 120" % saved_top, arg=scroll.element_handle(), timeout=10_000)
+                restored = page.locator('[data-chat-scroll]').evaluate("""el => {
+                    const row = el.querySelector('[data-msg-id="' + arguments[0] + '"]');
+                    return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+                }""".replace("arguments[0]", json.dumps(row_id)))
+                assert restored is not None and abs(restored) < 120, f"anchor offset drifted: {restored}"
+                final_top = page.locator('[data-chat-scroll]').evaluate("el => el.scrollTop")
+                print("anchor px", saved_top, final_top, restored, flush=True)
+                assert abs(final_top - saved_top) < 120
+                assert final_top > 100
+
+                # Heap stayed bounded after 100 switches + GC.
+                assert after_switches - baseline < 120 * 1024 * 1024, (
+                    f"heap grew {after_switches - baseline} bytes")
+            finally:
+                browser.close()
+    finally:
+        sidecar.stop()
+
+
+@pytest.mark.parametrize("offline", [False, True], ids=["live", "reconnect"])
+def test_packaged_ui_dormant_session_wakes_on_global_activity(tmp_path, offline):
+    """A sleeping session is woken by the global activity channel when an
+    external turn starts/settles (no per-session socket existed while asleep)."""
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    scripts = tmp_path / "responses.json"
+    scripts.write_text(json.dumps([{"content": "external reply after wake"}]), encoding="utf-8")
+    sidecar = smoke._spawn_isolated(tmp_path, extra_env={"GINNO_FAKE_LLM_SCRIPTS": str(scripts)})
+    port = sidecar.port
+    try:
+        sidecar.wait_health()
+        active = smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path), "title": "Active session",
+        })
+        sleepy = smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path), "title": "Sleepy session",
+        })
+
+        with sync_playwright() as pw:
+            browser, page = smoke._new_page(pw)
+            try:
+                print(f"Chromium {browser.version} port={port}", flush=True)
+                page.add_init_script(f"localStorage.setItem('ginno-last-session', {json.dumps(active['id'])})")
+                sockets: list[dict] = []
+
+                def on_ws(ws):
+                    entry = {"url": ws.url, "closed": False}
+                    sockets.append(entry)
+                    ws.on("close", lambda _ws=None: entry.__setitem__("closed", True))
+
+                page.on("websocket", on_ws)
+                if offline:
+                    page.add_init_script("""
+                        window.WebSocket = class extends WebSocket {
+                          constructor(url, ...args) {
+                            super(url, ...args);
+                            if (new URL(url).pathname === '/api/ws/activity') window.activityWS = this;
+                          }
+                        };
+                    """)
+                page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
+                expect(page.get_by_role("button", name="Connection status: Connected")).to_be_visible(timeout=20_000)
+                page.locator('button[title^="Sleepy session"]').first.wait_for(state="visible", timeout=20_000)
+                page.clock.install()
+
+                page.locator('button[title^="Sleepy session"]').first.click()
+                page.locator('button[title^="Sleepy session"][aria-current="page"]').wait_for(
+                    state="visible", timeout=15_000)
+                page.clock.run_for(100)
+                page.locator('button[title^="Active session"]').first.click()
+                page.locator('button[title^="Active session"][aria-current="page"]').wait_for(
+                    state="visible", timeout=15_000)
+                page.clock.run_for(100)
+                page.wait_for_timeout(100)
+
+                def sleepy_sockets():
+                    return [e for e in sockets if f"/api/ws/sessions/{sleepy['id']}" in e["url"]]
+
+                _wait_until(page, lambda: any(not e["closed"] for e in sleepy_sockets()), 5,
+                            "sleepy session never opened its socket")
+                for _ in range(7):
+                    page.clock.run_for(10_000)
+                    page.wait_for_timeout(30)
+                _wait_until(page, lambda: all(e["closed"] for e in sleepy_sockets()), 10,
+                            "sleepy session socket did not sleep")
+                before = len(sleepy_sockets())
+
+                # Freeze timers so neither retries nor running polls observe the turn.
+                page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+                if offline:
+                    assert page.evaluate("window.activityWS.readyState") == 1
+                    page.evaluate("() => window.activityWS.close()")
+                    page.wait_for_function("window.activityWS.readyState === 3", polling=50)
+
+                import asyncio
+                import websockets
+
+                async def external_invoke():
+                    async with websockets.connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{sleepy['id']}") as ws:
+                        await ws.send(json.dumps({"type": "invoke", "message": "hello from outside"}))
+                        deadline = time.monotonic() + 20
+                        while time.monotonic() < deadline:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=10)
+                            if json.loads(raw).get("event") == "message.end":
+                                return
+                        raise AssertionError("external turn never ended")
+
+                import threading
+
+                errors: list[BaseException] = []
+
+                def _run_external():
+                    try:
+                        asyncio.run(external_invoke())
+                    except BaseException as exc:  # noqa: BLE001
+                        errors.append(exc)
+
+                worker = threading.Thread(target=_run_external, daemon=True)
+                worker.start()
+                worker.join(30)
+                assert not worker.is_alive() and not errors, f"external invoke failed: {errors}"
+
+                if offline:
+                    assert page.evaluate("window.activityWS.readyState") == 3
+                    assert len(sleepy_sockets()) == before
+                    page.clock.run_for(2500)
+                    page.wait_for_function("window.activityWS.readyState === 1", polling=50)
+                    unread = page.locator('button[title^="Sleepy session"] [title="New unread replies — open to read"]')
+                    expect(unread.first).to_be_visible(timeout=15_000)
+                else:
+                    _wait_until(page, lambda: len(sleepy_sockets()) > before and
+                                any(not e["closed"] for e in sleepy_sockets()[before:]), 15,
+                                "dormant session was not woken by the global activity hint")
+                print("offline", offline, "sleepy sockets created", before, len(sleepy_sockets()), flush=True)
+                page.clock.resume()
+                page.locator('button[title^="Sleepy session"]').first.click()
+                page.locator('button[title^="Sleepy session"][aria-current="page"]').wait_for(
+                    state="visible", timeout=15_000)
+                expect(page.get_by_text("external reply after wake").first).to_be_visible(timeout=15_000)
+            finally:
+                browser.close()
+    finally:
+        sidecar.stop()

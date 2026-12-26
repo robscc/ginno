@@ -505,7 +505,7 @@ def test_tail_window_no_anchor_falls_back(monkeypatch, isolated_home):
 
 
 def test_head_tuple_cache_hit_and_invalidate(isolated_home):
-    """P0 物化缓存：二次读命中（不再解析），写入后 stat 变化自动失效。"""
+    """P0 物化缓存：二次读命中（复用编码记录），写入后 stat 变化自动失效。"""
     FileCheckpointer._TUPLE_CACHE.clear()  # 类级缓存跨测试共享，先清场
     cp = FileCheckpointer(project_slug="p")
     cp.put(_cfg(), empty_checkpoint(), {"source": "input", "step": 0, "writes": {}}, {})
@@ -516,9 +516,9 @@ def test_head_tuple_cache_hit_and_invalidate(isolated_home):
     assert t1 is not None
     with FileCheckpointer._TUPLE_CACHE_LOCK:
         assert len(FileCheckpointer._TUPLE_CACHE) == 1
-    # 命中路径：直接返回同一 tuple 对象
+    # 命中路径：每次独立解码，避免上次读取方的修改污染后续读取
     t2 = asyncio.run(cp.aget_tuple(cfg))
-    assert t2 is t1
+    assert t2 == t1 and t2 is not t1
     # 写入 → mtime/size 变 → 缓存失效，返回新 tuple
     cfg2 = {"configurable": {"thread_id": "s1", "checkpoint_id": t1.config["configurable"]["checkpoint_id"]}}
     cp.put(cfg2, _checkpoint_with_messages(None, [_msg("n", "n")]),

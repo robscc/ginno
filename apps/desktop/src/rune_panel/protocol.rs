@@ -191,6 +191,9 @@ pub(crate) struct ModelRow {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct PanelData {
     pub status: RunStatus,
+    /// True when at least one section shows last-good data because its latest
+    /// fetch failed (the helper marks it so stale rows are distinguishable).
+    pub stale: bool,
     pub session: String,
     pub tokens: Tokens,
     pub sessions: Vec<SessionRow>,
@@ -201,6 +204,7 @@ pub(crate) struct PanelData {
 impl PanelData {
     pub(crate) const EMPTY: Self = Self {
         status: RunStatus::Idle,
+        stale: false,
         session: String::new(),
         tokens: Tokens {
             input: 0,
@@ -252,6 +256,7 @@ impl Command {
             Self::Data(data) => {
                 put(&mut obj, "cmd", "data");
                 put(&mut obj, "status", data.status.as_str());
+                put(&mut obj, "stale", data.stale);
                 put(&mut obj, "session", data.session.clone());
                 let mut tokens = Map::new();
                 put(&mut tokens, "input", data.tokens.input);
@@ -473,6 +478,7 @@ mod tests {
     fn data_carries_every_field_the_helper_renders() {
         let data = PanelData {
             status: RunStatus::Waiting,
+            stale: true,
             session: "sess-42".into(),
             tokens: Tokens {
                 input: 12_400,
@@ -525,6 +531,7 @@ mod tests {
             json!({
                 "cmd": "data",
                 "status": "waiting",
+                "stale": true,
                 "session": "sess-42",
                 "tokens": {"input": 12400, "output": 3910, "calls": 27, "cache_hit_ratio": 0.62,
                            "daily": [{"date": "2026-12-20", "input": 1000, "output": 50, "calls": 4}]},

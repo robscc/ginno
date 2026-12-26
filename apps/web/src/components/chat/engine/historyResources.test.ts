@@ -1,0 +1,164 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getReadingAnchor, saveReadingAnchor, clearReadingAnchor } from "@/lib/sessionReading";
+import { readingMessageId, readingRowKey } from "../stream/transcriptReading";
+import type { EngineCtx } from "./ctx";
+import { mergeSettledHistory, readHistory } from "./history";
+
+const getSessionHistoryPage = vi.fn();
+vi.mock("@/lib/api/sessions", () => ({
+  getSessionHistoryPage: (...args: unknown[]) => getSessionHistoryPage(...args),
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function response(rows: Array<{ id: string; role: "user" | "assistant"; blocks: unknown[] }>, mode = "replace") {
+  return {
+    ok: true,
+    messages: rows,
+    page: { mode, tail: null, before: null, coverage: null, revision: "rev1", notice: null, target: null },
+  };
+}
+
+function ctx(): EngineCtx {
+  return {
+    session: null,
+    g: { sessions: [], markSessionUnread: () => {} },
+    historyRef: { current: new Map() },
+    storeRef: { current: {} },
+    liveBySessionRef: { current: {} },
+    resourceEpochRef: { current: {} },
+    readControllersRef: { current: {} },
+    i18nRef: { current: { evText: (_e: unknown, fallback: string) => fallback } },
+    noteHistoryCommitted: vi.fn(),
+  } as unknown as EngineCtx;
+}
+
+function abortAll(c: EngineCtx, sid: string) {
+  for (const controller of c.readControllersRef.current[sid] ?? []) controller.abort();
+  delete c.readControllersRef.current[sid];
+  c.resourceEpochRef.current[sid] = (c.resourceEpochRef.current[sid] ?? 0) + 1;
+}
+
+describe("history reads under resource generations", () => {
+  beforeEach(() => { getSessionHistoryPage.mockReset(); });
+
+  it("drops a late response after sleep/eviction and never commits stale rows", async () => {
+    const c = ctx();
+    const d = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(d.promise);
+    const commit = vi.fn();
+    const work = readHistory(c, "s1", "latest", commit);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getSessionHistoryPage).toHaveBeenCalledTimes(1);
+    abortAll(c, "s1"); // sleep/evict/purge path
+    d.resolve(response([{ id: "old", role: "assistant", blocks: [{ kind: "text", text: "stale" }] }]));
+    await expect(work).resolves.toBeNull();
+    expect(commit).not.toHaveBeenCalled();
+    expect(c.historyRef.current.get("s1")?.page).toBeUndefined();
+  });
+
+  it("does not let a late older page overwrite a fresh replacement page", async () => {
+    const c = ctx();
+    const firstDeferred = deferred<ReturnType<typeof response>>();
+    const olderDeferred = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(firstDeferred.promise).mockReturnValueOnce(olderDeferred.promise);
+    const commits: string[][] = [];
+    const first = readHistory(c, "s1", "latest", (rows) => commits.push(rows.map((r) => r.id)));
+    await Promise.resolve();
+    c.historyRef.current.set("s1", {
+      page: { mode: "replace", tail: null, before: "b1", coverage: "c1", revision: "rev0", notice: null, target: null },
+    });
+    const olderWork = readHistory(c, "s1", "older", (rows) => commits.push(rows.map((r) => r.id)));
+    await Promise.resolve();
+    abortAll(c, "s1");
+    olderDeferred.resolve(response([{ id: "stale-older", role: "assistant", blocks: [] }], "prepend"));
+    firstDeferred.resolve(response([{ id: "stale-first", role: "assistant", blocks: [] }]));
+    await expect(olderWork).resolves.toBeNull();
+    await expect(first).resolves.toBeNull();
+    expect(commits.flat()).not.toContain("stale-older");
+    expect(commits.flat()).not.toContain("stale-first");
+
+    getSessionHistoryPage.mockResolvedValueOnce(response([{ id: "new", role: "assistant", blocks: [] }]));
+    const freshCommit = vi.fn();
+    await readHistory(c, "s1", "latest", freshCommit);
+    expect(freshCommit).toHaveBeenCalledTimes(1);
+    expect(c.noteHistoryCommitted).toHaveBeenCalledWith("s1");
+  });
+
+  it("keeps the successor abort controller when an old generation resolves late", async () => {
+    const c = ctx();
+    const old = deferred<ReturnType<typeof response>>();
+    const next = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    const commit = vi.fn();
+    const first = readHistory(c, "s1", "latest", commit);
+    await Promise.resolve();
+    abortAll(c, "s1");
+    c.historyRef.current.delete("s1");
+    const second = readHistory(c, "s1", "latest", commit);
+    old.resolve(response([]));
+    await first;
+    expect(c.readControllersRef.current.s1.size).toBe(1);
+    abortAll(c, "s1");
+    next.resolve(response([]));
+    await second;
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("releases confirmed turns but keeps failed, sending, live and unmatched rows", () => {
+    const user = { id: "u", role: "user" as const, turnId: "t", blocks: [] };
+    const reply = { ...user, id: "a", role: "assistant" as const };
+    const rows = mergeSettledHistory([user, reply], [
+      { ...user, id: "optimistic" }, { ...reply, id: "stream" },
+      { ...user, id: "failed", status: "failed" }, { ...user, id: "sending", status: "sending" },
+      { ...reply, id: "live" }, { ...reply, id: "unconfirmed", turnId: "next" },
+    ], "live");
+    expect(rows.map(row => row.id)).toEqual(["u", "a", "failed", "sending", "live", "unconfirmed"]);
+  });
+
+  it("reloads a cold anchor outside the tail after eviction, using the server host ID", async () => {
+    const c = ctx();
+    const sid = "cold-reload";
+    const old = [{ id: "m42", role: "assistant" as const, blocks: [] }];
+    c.storeRef.current[sid] = old;
+    saveReadingAnchor(sid, { messageId: readingMessageId(old, ["key0"], "key0")!, offset: -72 });
+    abortAll(c, sid);
+    delete c.storeRef.current[sid];
+    c.historyRef.current.delete(sid);
+    const tail = { id: "m99", role: "assistant" as const, blocks: [] };
+    const latest = response([tail]);
+    const older = response([{ ...tail, id: "host42" }], "prepend");
+    getSessionHistoryPage.mockResolvedValueOnce({ ...latest, page: { ...latest.page, before: "cursor99" } })
+      .mockResolvedValueOnce({ ...older, page: { ...older.page, target: { id: "host42", block: 0 } } });
+    const commit = (rows: typeof c.storeRef.current[string]) => { c.storeRef.current[sid] = rows; };
+    const anchor = getReadingAnchor(sid)!;
+    const initial = readHistory(c, sid, "latest", commit);
+    const locate = readHistory(c, sid, "target", commit, anchor.messageId);
+    await initial;
+    const host = await locate;
+    expect(getSessionHistoryPage.mock.calls[1][1]).toMatchObject({ before: "cursor99", target: "m42" });
+    expect(readingRowKey(c.storeRef.current[sid], ["new0", "new1"], host!.id)).toBe("new0");
+    expect(anchor.offset).toBe(-72);
+    clearReadingAnchor(sid);
+  });
+
+  it("aborts an in-flight request when the external signal fires", async () => {
+    const c = ctx();
+    const d = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(d.promise);
+    const controller = new AbortController();
+    const commit = vi.fn();
+    const work = readHistory(c, "s1", "latest", commit, undefined, { signal: controller.signal });
+    await Promise.resolve();
+    controller.abort();
+    d.resolve(response([{ id: "late", role: "assistant", blocks: [] }]));
+    await expect(work).resolves.toBeNull();
+    expect(commit).not.toHaveBeenCalled();
+  });
+});

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -82,13 +83,13 @@ async def evaluate_tool_call(
         return ToolDecision("allow", args)
     if validate:
         try:
-            validate(args)
+            validate(deepcopy(args))
         except (ValidationError, TypeError, ValueError):
             return ToolDecision("deny", args, "arguments do not match the tool schema")
 
     if hook_dispatcher:
         results = await hook_dispatcher.dispatch(
-            HookEvent(name="PreToolUse", context={"tool": name, "args": args}),
+            HookEvent(name="PreToolUse", context={"tool": name, "args": deepcopy(args)}),
             matcher=name,
             plugin_hooks=plugin_hooks,
         )
@@ -96,8 +97,9 @@ async def evaluate_tool_call(
             if result.block:
                 return ToolDecision("deny", args, f"hook blocked: {result.reason}")
 
+    mod_args = deepcopy(args)
     try:
-        action = await events.dispatch_tool_call(thread_id, name, args)
+        action = await events.dispatch_tool_call(thread_id, name, mod_args)
     except Exception:
         action = None
     injection = None
@@ -111,10 +113,10 @@ async def evaluate_tool_call(
             )
         rewritten = action.get("args")
         if isinstance(rewritten, dict) and rewritten and rewritten != args:
-            args = rewritten
+            args = deepcopy(rewritten)
             if validate:
                 try:
-                    validate(args)
+                    validate(deepcopy(args))
                 except (ValidationError, TypeError, ValueError):
                     return ToolDecision("deny", args, "mod arguments do not match the tool schema")
         text = action.get("inject")
@@ -125,8 +127,9 @@ async def evaluate_tool_call(
                 additional_kwargs={STEER_CONTEXT_KEY: {"origin": "mod", "mod": mod}},
             )
 
+    check_args = deepcopy(args)
     try:
-        check = await events.dispatch_tool_check(thread_id, name, args)
+        check = await events.dispatch_tool_check(thread_id, name, check_args)
     except Exception:
         check = None
     if isinstance(check, dict) and check.get("decision") in ("deny", "ask"):

@@ -2,6 +2,9 @@
 
 import {
   Children,
+  Fragment,
+  createContext,
+  useContext,
   isValidElement,
   memo,
   useCallback,
@@ -23,6 +26,7 @@ import { splitFrontmatter, type FrontmatterEntry } from "@/lib/markdownFrontmatt
 import { parseMarkdownFileTarget, type MarkdownFileTarget } from "@/lib/codePaths";
 import { MermaidBlock } from "./MermaidBlock";
 import { MarkdownImage } from "./MarkdownImage";
+import { fenceInfo, literalParagraph, literalTable, planMarkdown, type MarkdownPlan } from "./stream/markdownPlan";
 import { attachLiveTyping } from "./liveTyping";
 
 // Obsidian-style [[target]] / [[target|alias]] / [[target#heading]]. Turned into
@@ -93,18 +97,29 @@ function FrontmatterBar({ entries }: { entries: FrontmatterEntry[] }) {
   );
 }
 
+const LiveMarkdown = createContext(false);
+function Diagram({ source }: { source: string }) {
+  return <MermaidBlock source={source} streaming={useContext(LiveMarkdown)} />;
+}
+const CodeSuffix = createContext("");
+
 function CodeBlock({
   lang,
   children,
-  streaming,
   onHighlightReady,
 }: {
   lang?: string;
   children: ReactNode;
-  streaming?: boolean;
   onHighlightReady?: (highlight: Highlight) => void;
 }) {
+  const streaming = useContext(LiveMarkdown);
+  const suffix = useContext(CodeSuffix);
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   useEffect(() => {
     if (!lang || PLAIN_LANGUAGES.includes(lang) || !onHighlightReady) return;
 
@@ -134,9 +149,8 @@ function CodeBlock({
   const t = useTranslations("composer");
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(nodeText(children).replace(/\n$/, ""));
+      await navigator.clipboard.writeText((nodeText(children) + suffix).replace(/\n$/, ""));
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
     } catch {
       /* clipboard unavailable */
     }
@@ -158,7 +172,7 @@ function CodeBlock({
           Markdown wrapper (see below): fenced code must scroll horizontally,
           never wrap mid-token. */}
       <pre className="overflow-x-auto bg-[rgb(var(--code-bg))] p-3 text-xs leading-relaxed [overflow-wrap:normal]">
-        <code className={`hljs${lang ? ` language-${lang}` : ""}`}>{children}</code>
+        <code className={`hljs${lang ? ` language-${lang}` : ""}`}>{children}{suffix}</code>
       </pre>
     </div>
   );
@@ -204,32 +218,6 @@ export const Markdown = memo(function Markdown({
     if (root.current && caret.current) return attachLiveTyping(root.current, caret.current, animateFirst.current);
   }, [active]);
   const t = useTranslations("composer");
-  const [highlight, setHighlight] = useState<Highlight>();
-  const onHighlightReady = useCallback((ready: Highlight) => {
-    setHighlight(() => ready);
-  }, []);
-  // Let parsed code blocks request the plugin. Markdown syntax inside a literal
-  // block, inline code, or prose never starts a load. Keep the renderer stable
-  // as streaming text changes so pending subscriptions survive those updates.
-  const renderPre = useCallback(({ children }: { children?: ReactNode }) => {
-    const el = Children.toArray(children).find(isValidElement) as
-      | ReactElement<{ className?: string; children?: ReactNode }>
-      | undefined;
-    const lang = /language-([\w+-]+)/.exec(el?.props?.className || "")?.[1];
-    if (lang === "mermaid") {
-      const source = nodeText(el?.props?.children).replace(/\n$/, "");
-      return <MermaidBlock source={source} streaming={streaming} />;
-    }
-    return (
-      <CodeBlock
-        lang={lang}
-        streaming={streaming}
-        onHighlightReady={highlight ? undefined : onHighlightReady}
-      >
-        {el?.props?.children}
-      </CodeBlock>
-    );
-  }, [highlight, onHighlightReady, streaming]);
   // Keep parsed Markdown nodes mounted as new text arrives. Stateful images
   // should keep their lookup and decoded bytes when the next token renders.
   const components = useMemo<Components>(() => ({
@@ -415,6 +403,121 @@ export const Markdown = memo(function Markdown({
        keeps scrolling horizontally instead of wrapping mid-token. */
     <div ref={root} className={`selectable break-words${active ? " relative" : ""}`}>
       {fmEntries.length > 0 && <FrontmatterBar entries={fmEntries} />}
+      <MarkdownBody source={src} streaming={!!streaming} components={components} />
+      {active && <span ref={caret} className="stream-typing-caret" hidden aria-hidden="true" />}
+    </div>
+  );
+});
+
+type BodyProps = { source: string; streaming: boolean; components: Components };
+
+// A trailing throttle with a fixed deadline, even when tokens arrive faster
+// than the timer. Never display a previous snapshot after a rewrite or stop.
+function useSnapshot(source: string, interval: number) {
+  const committed = useRef({ source, at: 0, interval });
+  const [, refresh] = useState(0);
+  const previous = committed.current;
+  const due = previous.at + interval;
+  const value = interval && previous.interval === interval && source.startsWith(previous.source) && performance.now() < due
+    ? previous.source : source;
+  useLayoutEffect(() => {
+    if (value !== committed.current.source || !committed.current.at || committed.current.interval !== interval) {
+      committed.current = { source: value, at: performance.now(), interval };
+    }
+    if (source === value) return;
+    const timer = window.setTimeout(() => refresh(n => n + 1), Math.max(1, due - performance.now()));
+    return () => window.clearTimeout(timer);
+  }, [source, value, due, interval]);
+  return value;
+}
+
+function MarkdownBody({ source, streaming, components }: BodyProps) {
+  const previous = useRef<MarkdownPlan>();
+  const last = previous.current;
+  const size = last?.tail.source.length ?? 0;
+  const closing = last && fenceInfo(last.tail.source)?.open && !fenceInfo(source.slice(last.tail.start))?.open;
+  const delay = !streaming || closing || size < 4096 || !last || !source.startsWith(last.source) ? 0
+    : size >= 32768 ? 96 : size >= 12000 ? 48 : 24;
+  const snapshot = useSnapshot(source, delay);
+  const plan = useMemo(() => streaming || previous.current
+    ? planMarkdown(snapshot, previous.current)
+    : { source: snapshot, stable: [], tail: { start: 0, source: snapshot } }, [snapshot, streaming]);
+  useLayoutEffect(() => { previous.current = streaming ? plan : undefined; }, [streaming, plan]);
+  const prefix = useMemo(() => plan.stable.map(piece => (
+    <Fragment key={piece.start}><MarkdownPiece source={piece.source} streaming={streaming} components={components} />{"\n"}</Fragment>
+  )), [plan.stable, components, streaming]);
+  return <LiveMarkdown.Provider value={streaming}>{[
+    ...prefix,
+    <Fragment key={plan.tail.start}><MarkdownPiece source={plan.tail.source} streaming={streaming} components={components} /></Fragment>,
+  ]}</LiveMarkdown.Provider>;
+}
+
+const LiteralRows = memo(function LiteralRows({ source, cols, header = false }: { source: string; cols: number; header?: boolean }) {
+  return <>{source.split("\n").map((line, i) => {
+    const cells = line.split("|").slice(1);
+    return <tr key={i}>{Array.from({ length: cols }, (_, j) => header
+      ? <th key={j} className="border-b border-line px-3 py-1.5 text-left font-semibold text-txt">{cells[j]?.trim()}</th>
+      : <td key={j} className="border-b border-line/60 px-3 py-1.5 text-muted">{cells[j]?.trim()}</td>)}</tr>;
+  })}</>;
+});
+
+function LiteralTable({ lines, cols }: { lines: string[]; cols: number }) {
+  const rows = [];
+  for (let i = 2; i < lines.length; i += 32) {
+    rows.push(<LiteralRows key={i} cols={cols} source={lines.slice(i, i + 32).join("\n")} />);
+  }
+  return <div className="my-3 overflow-x-auto rounded-lg border border-line">
+    <table className="w-full border-collapse text-[13px]">
+      <thead className="bg-card2/60"><LiteralRows header cols={cols} source={lines[0]} /></thead>
+      {rows.length > 0 && <tbody>{rows}</tbody>}
+    </table>
+  </div>;
+}
+
+const MarkdownPiece = memo(function MarkdownPiece({ source, streaming, components }: BodyProps) {
+  // Highlight only a complete-line prefix. Context delivers the unparsed
+  // remainder inside the same selectable, horizontally scrollable code box.
+  const fence = fenceInfo(source);
+  const slow = streaming && source.length > 4096 && fence?.open;
+  const snapshot = slow ? source.slice(0, source.lastIndexOf("\n") + 1)
+    : fence?.open === false ? source.trimEnd() : source;
+  const src = useSnapshot(snapshot, slow ? 600 : 0);
+  // mdast omits the sole empty line of an otherwise empty code block.
+  const end = slow && src.length === fence.header + 1 ? src.length - 1 : src.length;
+  const suffix = slow && source.length > end ? source.slice(end) + (source.endsWith("\n") ? "" : "\n") : "";
+  if (streaming && literalParagraph(source)) return <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{source.trimEnd()}</p>;
+  const table = streaming && literalTable(source);
+  if (table) return <LiteralTable {...table} />;
+  return <CodeSuffix.Provider value={suffix}><ParsedMarkdown source={src} components={components} /></CodeSuffix.Provider>;
+});
+
+const ParsedMarkdown = memo(function ParsedMarkdown({ source: src, components }: Omit<BodyProps, "streaming">) {
+  const [highlight, setHighlight] = useState<Highlight>();
+  const onHighlightReady = useCallback((ready: Highlight) => {
+    setHighlight(() => ready);
+  }, []);
+  // Let parsed code blocks request the plugin. Markdown syntax inside a literal
+  // block, inline code, or prose never starts a load. Keep the renderer stable
+  // as streaming text changes so pending subscriptions survive those updates.
+  const renderPre = useCallback(({ children }: { children?: ReactNode }) => {
+    const el = Children.toArray(children).find(isValidElement) as
+      | ReactElement<{ className?: string; children?: ReactNode }>
+      | undefined;
+    const lang = /language-([\w+-]+)/.exec(el?.props?.className || "")?.[1];
+    if (lang === "mermaid") {
+      const source = nodeText(el?.props?.children).replace(/\n$/, "");
+      return <Diagram source={source} />;
+    }
+    return (
+      <CodeBlock
+        lang={lang}
+        onHighlightReady={onHighlightReady}
+      >
+        {el?.props?.children}
+      </CodeBlock>
+    );
+  }, [onHighlightReady]);
+  return (
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={highlight ? [() => highlight] : []}
@@ -424,7 +527,5 @@ export const Markdown = memo(function Markdown({
       >
         {src}
       </ReactMarkdown>
-      {active && <span ref={caret} className="stream-typing-caret" hidden aria-hidden="true" />}
-    </div>
   );
 });

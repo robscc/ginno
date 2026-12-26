@@ -120,15 +120,15 @@ def clear(project_slug: str, session_id: str) -> None:
             _log.warning("context_activity_clear_failed session=%s", session_id, exc_info=True)
 
 
-def history(project_slug: str, session_id: str, messages: list) -> list[dict]:
+def legacy_activity(
+    messages: list, recorded_ids: set[str] | None = None, *, has_tool_cleanup: bool = False,
+) -> list[dict]:
+    """Activity entries derived from old checkpoint scaffolding (no file rows)."""
     from .microcompact import cleared_outputs_notice
     from .world_state import UPDATE_MSG_PREFIX
 
-    rows = _read(_file(project_slug, session_id))
-    if len(rows) >= LIMIT:
-        return rows
-    legacy = []
-    recorded_ids = {row["id"] for row in rows}
+    legacy: list[dict] = []
+    recorded_ids = set(recorded_ids or ())
     update_prefixes = (UPDATE_MSG_PREFIX, *LEGACY_WS_UPDATE_MARKERS)
     # Older checkpoints stored the synthetic update message. Recover its UI
     # summary without moving the message or showing it in the transcript.
@@ -155,8 +155,51 @@ def history(project_slug: str, session_id: str, messages: list) -> list[dict]:
             break
     # The placeholder count in old checkpoints is cumulative. Display a single
     # historical snapshot only when there are no recorded per-cleanup events.
-    if not any(r["kind"] == "tool_cleanup" for r in rows):
+    if not has_tool_cleanup:
         n, notice_id = cleared_outputs_notice(messages)
         if notice_id:
             legacy.append({"id": notice_id, "kind": "tool_cleanup", "count": n, "historical": True})
-    return [*reversed(legacy), *rows][-LIMIT:]
+    return legacy
+
+
+def _merge_history(rows: list[dict], legacy: list[dict]) -> list[dict]:
+    if len(rows) >= LIMIT:
+        return rows
+    recorded_ids = {row["id"] for row in rows}
+    kept = [entry for entry in legacy if entry["id"] not in recorded_ids]
+    # A recorded per-cleanup event supersedes the historical snapshot.
+    if any(row["kind"] == "tool_cleanup" for row in rows):
+        kept = [
+            entry for entry in kept
+            if not (entry.get("kind") == "tool_cleanup" and entry.get("historical"))
+        ]
+    return [*reversed(kept), *rows][-LIMIT:]
+
+
+def history(project_slug: str, session_id: str, messages: list) -> list[dict]:
+    rows = _read(_file(project_slug, session_id))
+    if len(rows) >= LIMIT:
+        return rows
+    legacy = legacy_activity(
+        messages, {row["id"] for row in rows},
+        has_tool_cleanup=any(row["kind"] == "tool_cleanup" for row in rows),
+    )
+    return _merge_history(rows, legacy)
+
+
+def legacy_activity_for_session(project_slug: str, session_id: str, messages: list) -> list[dict]:
+    """Full message-derived activity for the index; file rows are merged on read.
+
+    Keeping the message-derived snapshot independent of the current activity
+    file lets a later file change (or clear) be reflected without rebuilding
+    the display index.
+    """
+    return legacy_activity(messages, set(), has_tool_cleanup=False)
+
+
+def history_from_legacy(project_slug: str, session_id: str, legacy: list[dict]) -> list[dict]:
+    """Merge stored message-derived activity with the current file rows."""
+    rows = _read(_file(project_slug, session_id))
+    if len(rows) >= LIMIT:
+        return rows
+    return _merge_history(rows, legacy)

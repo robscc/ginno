@@ -743,7 +743,13 @@ def skill_allowed_in_state(name: str, state: dict | None) -> bool:
     return policy is None or policy.is_visible(name)
 
 
-def sticky_skill_allowed(name: str, state: dict | None) -> bool:
+def sticky_skill_allowed(
+    name: str,
+    state: dict | None,
+    *,
+    loader: Any = None,
+    policy: Any = None,
+) -> bool:
     """追加式通道读取时重验（v1.3）：策略已排除的不复活；带来源的记录要求
     来源与激活时的正文摘要一致（技能更新后需重新激活）；**只躺在 sticky 通道里、
     没有来源记录的旧条目一律不自动激活**——本轮由 use_skill / 斜杠刚放进
@@ -751,33 +757,51 @@ def sticky_skill_allowed(name: str, state: dict | None) -> bool:
 
     有快照（``state["skill_policy"]["visible"]``）先按快照判；带角色时再按
     现场解析的可见项核对来源——快照说可见但现场解析不到该条目（来源刚被删、
-    角色已失效）同样拒绝。"""
-    if not skill_allowed_in_state(name, state):
+    角色已失效）同样拒绝。
+
+    ``loader`` / ``policy`` 可选：调用方（``graph._skill_extra_allow`` 等）已在
+    本次调用里解析过同一作用域的加载器与策略时传入，避免按技能数重复枚举与
+    重复解析（PERF-01）；不传则与旧行为完全一致地现场构造。"""
+    snap = (state or {}).get("skill_policy")
+    has_snap = isinstance(snap, dict) and isinstance(snap.get("visible"), list)
+    if has_snap and name not in snap["visible"]:
         return False
+    agent_id = (state or {}).get("agent_id")
+    if not agent_id:
+        # 无快照且无角色层 → 旧语义放行；有快照时上面已按快照判过。
+        return True
     ref = ((state or {}).get("sticky_skill_refs") or {}).get(name)
-    if not (state or {}).get("agent_id"):
-        return True  # 无角色层：旧语义
     activated_now = name in ((state or {}).get("active_skills") or [])
-    if not isinstance(ref, str) or not ref:
+    has_ref = isinstance(ref, str) and bool(ref)
+    parts: list[str] = []
+    if has_ref:
+        parts = ref.split(_REF_SEP)
+        if len(parts) != 3:
+            return False  # 非法格式：不自动激活
+    if not has_snap or has_ref:
+        # 无快照（旧 checkpoint）需要现场可见性；带来源记录需要现场来源/摘要核对。
+        if loader is None or policy is None:
+            from .loader import SkillLoader
+
+            if loader is None:
+                loader = SkillLoader(scope=SkillScope.from_state(state or {}))
+            if policy is None:
+                policy = loader.policy()
+    if not has_snap and policy is not None and not policy.is_visible(name):
+        return False
+    if not has_ref:
         # v1.3：旧的无来源记录只做名称级重验且不自动激活；本轮显式激活除外。
         if not activated_now:
             log.debug("sticky skill %s dropped: legacy record without source", name)
         return activated_now
-    parts = ref.split(_REF_SEP)
-    if len(parts) != 3:
-        return False  # 非法格式：不自动激活
     scope_id, source_id, digest = parts
-    from .loader import SkillLoader
-
-    loader = SkillLoader(scope=SkillScope.from_state(state or {}))
-    policy = loader.policy()
     entry = policy.visible().get(name) if policy else None
     if entry is None:
-        log.info("sticky skill %s dropped: no longer resolvable for agent=%s", name, state.get("agent_id"))
+        log.info("sticky skill %s dropped: no longer resolvable for agent=%s", name, agent_id)
         return False  # 快照可见但现场解析不到：不复活
     if entry.scope != scope_id or entry.source_id != source_id:
         return False
     if not digest:
         return True
-    current = loader.get(name)  # 已确认可见后才读正文
+    current = loader.visible_skill(name, policy)  # 已确认可见后才读正文
     return current is not None and current.digest() == digest
