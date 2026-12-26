@@ -7,7 +7,8 @@ import { omitRepeatedCollaborationBlocks } from "../../blocks/subagentParse";
 import { foldSubagentResultBlocks, type Block } from "@/components/chat/blocks";
 import { mid } from "../../streamCore";
 import { settleRecalled } from "../steer";
-import { adoptOrphanStream, ensureLive } from "../liveBubble";
+import { isReportBlock } from "../../blocks/reportFold";
+import { adoptOrphanStream, appendReport, ensureLive } from "../liveBubble";
 
 export function onSteerRecalled(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // ↑ 取回对账（steering 取回协议 2026-11-05）：服务端真实删除集
@@ -95,7 +96,9 @@ export function onSteerAbsorbed(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     const store = ctx.storeRef.current[sid] ?? [];
     const fresh = omitRepeatedCollaborationBlocks(foldedCards, store.flatMap((m) => m.blocks));
     if (!fresh.length) return;
-    if (fresh[0].kind === "worker_assign") {
+    if (fresh.every(isReportBlock)) {
+      appendReport(ctx, sid, fresh);
+    } else if (fresh[0].kind === "worker_assign") {
       const turnId = typeof ev.turn_id === "string" ? ev.turn_id : undefined;
       adoptOrphanStream(ctx, sid);
       const id = ensureLive(ctx, sid, turnId);

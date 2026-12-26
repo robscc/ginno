@@ -121,7 +121,8 @@ interface Entry {
  * transcript, after a user bubble, …) keeps its first row and carries the
  * whole run, rendered as a standalone fold.
  *
- * Replay puts result envelopes at the HEAD of the next assistant bubble
+ * Mid-turn reports already sit between steps. For wake-ups only, replay
+ * puts result envelopes at the HEAD of the next assistant bubble
  * (messages_ui.py `pending_bands`); live appends them after the previous one.
  * Leading report blocks are detached and handled as a run that arrived before
  * that bubble, so live and replay fold at the same spot.
@@ -151,39 +152,28 @@ export function foldReportRows<T extends ChatMsg>(
   });
 
   const itemStatus = new Map<string, Map<string, string>>();
-  const absorbPlanNotes = (blocks: readonly Block[]) => {
-    for (const block of blocks) {
-      if (block.kind !== "plan_update") continue;
-      const items = itemStatus.get(block.planId) ?? new Map<string, string>();
-      for (const item of parsePlanUpdate(block.text).items) items.set(item.id, item.status);
-      itemStatus.set(block.planId, items);
-    }
-  };
-  const withProgress = (blocks: Block[]): Block[] => {
-    const progressByPlan = new Map<string, NonNullable<PlanUpdateBlock["progress"]>>();
-    for (const block of blocks) {
-      if (block.kind !== "plan_update" || progressByPlan.has(block.planId)) continue;
-      const items = itemStatus.get(block.planId);
-      const count = (status: string) => [...(items?.values() ?? [])].filter((s) => s === status).length;
-      progressByPlan.set(block.planId, {
-        planId: block.planId,
-        done: count("done"),
-        failed: count("failed"),
-        stopped: count("stopped"),
-        total: opts.planTotal?.(block.planId) ?? null,
-      });
-    }
-    return blocks.map((block) =>
-      block.kind === "plan_update" ? { ...block, progress: progressByPlan.get(block.planId) } : block,
-    );
-  };
+  // Snapshot progress at each update, including updates between two tool calls.
+  const withProgress = (blocks: Block[]): Block[] => blocks.map(block => {
+    if (block.kind !== "plan_update") return block;
+    const items = itemStatus.get(block.planId) ?? new Map<string, string>();
+    for (const item of parsePlanUpdate(block.text).items) items.set(item.id, item.status);
+    itemStatus.set(block.planId, items);
+    const count = (status: string) => [...items.values()].filter(s => s === status).length;
+    return { ...block, progress: {
+      planId: block.planId, done: count("done"), failed: count("failed"), stopped: count("stopped"),
+      total: opts.planTotal?.(block.planId) ?? null,
+    } };
+  });
 
   const isRun = (entry: Entry) => isReportMessage(entry);
   let lastHost = -1;
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (!isRun(entry)) {
-      if (entry.canHost) lastHost = i;
+      if (entry.canHost) {
+        lastHost = i;
+        if (entry.blocks.some(b => b.kind === "plan_update")) entry.blocks = withProgress(entry.blocks);
+      }
       continue;
     }
     let end = i;
@@ -191,7 +181,6 @@ export function foldReportRows<T extends ChatMsg>(
     const runEntries = entries.slice(i, end + 1);
     const run = runEntries.flatMap((e) => e.blocks as ReportBlock[]);
     const runOrigins = runEntries.flatMap((e) => e.origins);
-    absorbPlanNotes(run);
     const blocks = withProgress(run);
     // Attached: appended after the host's own content. Standalone: the run's
     // first entry is replaced by the whole run (it already holds its own blocks).

@@ -5,6 +5,7 @@ import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import type { Block } from "@/components/chat/blocks";
 import type { SubagentPlanEvent, SubagentSpawnEvent, SubagentStatusEvent } from "@/lib/types";
+import { appendReport } from "../liveBubble";
 import { mid } from "../../streamCore";
 
 export function onSubagentSpawned(ctx: EngineCtx, sid: string, ev: ServerEvent) {
@@ -57,21 +58,12 @@ export function onSubagentStatus(ctx: EngineCtx, sid: string, ev: ServerEvent) {
       m.blocks.some((b) => b.kind === "subagent_result" && b.sessionId === childId),
     );
     if (!already) {
-      ctx.storeRef.current[sid] = [
-        ...store,
-        {
-          id: mid(),
-          role: "system" as const,
-          blocks: [
-            {
-              kind: "subagent_result",
-              sessionId: childId,
-              summary: (ev.result_summary as string) || "",
-              error: (ev.error as string) || undefined,
-            },
-          ],
-        },
-      ];
+      appendReport(ctx, sid, [{
+        kind: "subagent_result",
+        sessionId: childId,
+        summary: (ev.result_summary as string) || "",
+        error: (ev.error as string) || undefined,
+      }]);
     }
   }
 }

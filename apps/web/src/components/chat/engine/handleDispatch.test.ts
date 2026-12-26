@@ -1380,6 +1380,24 @@ describe("④ 归并状态：同 ID 重放只生效一次，后续不同 ID 正�
     expect(pushNotice).toHaveBeenCalledTimes(2);
   });
 
+  it("子代理回报和清单更新按到达顺序留在工具之间，状态与注入信封去重", () => {
+    const bag = makeBag();
+    const send = (event: string, data: Record<string, string>) =>
+      handle(bag.ctx, SID, { event, turn_id: "t1", ...data });
+    send("turn.start", { agent_id: "dev" });
+    send("tool.start", { id: "first", name: "bash" });
+    send("subagent.status", { parent_session_id: SID, session_id: "s1", status: "done", result_summary: "ok" });
+    send("tool.end", { id: "first", name: "bash", content: "ok" });
+    send("steer.absorbed", { steer_id: "r1", text: '<ginno_subagent_result session="s1">ok</ginno_subagent_result><ginno_plan_update plan="pl1">updated</ginno_plan_update>' });
+    send("tool.start", { id: "second", name: "bash" });
+    send("steer.absorbed", { steer_id: "r2", text: '<ginno_subagent_result session="s2">done</ginno_subagent_result>' });
+    send("token.delta", { content: "after" });
+    expect(rows(bag)).toHaveLength(1);
+    expect(rows(bag)[0].blocks.map(b => b.kind).filter(k => k !== "turn_meta")).toEqual([
+      "tool", "subagent_result", "plan_update", "tool", "subagent_result", "text",
+    ]);
+  });
+
   it("subagent.status：同一子会话的终态结果卡只落一张，另一个子会话照常落卡", () => {
     const bag = makeBag();
     const done = { event: "subagent.status", parent_session_id: SID, session_id: "sub-replay", status: "done", result_summary: "ok" };

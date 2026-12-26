@@ -111,6 +111,16 @@ describe("foldReportRows（回报并入前一条助手消息的尾部）", () =>
     expect(errorHost.absorbed.size).toBe(0);
   });
 
+  it("同一气泡内的清单更新保留当时进度和原始位置", () => {
+    const host = toolStep("a");
+    host.blocks.push(planBlock(plan("p1", "- [done] it_1 ok")), resultBlock(result("r", "child")),
+      ...toolStep("b").blocks, planBlock(plan("p2", "- [done] it_2 ok")));
+    const { rows, origins } = foldReportRows([host], { attention: () => null, planTotal });
+    expect(rows[0].blocks.map(b => b.kind)).toEqual(["tool", "plan_update", "subagent_result", "tool", "plan_update"]);
+    expect(rows[0].blocks.flatMap(b => b.kind === "plan_update" ? [b.progress?.done] : [])).toEqual([1, 2]);
+    expect(origins[0].map(o => o.block)).toEqual([0, 1, 2, 3, 4]);
+  });
+
   it("清单进度按时间线累计并盖在清单块上", () => {
     const { rows, absorbed } = foldReportRows([
       toolStep("a0"), plan("p1", "- [done] it_1 ok"),
