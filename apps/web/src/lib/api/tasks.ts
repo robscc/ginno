@@ -43,6 +43,17 @@ export interface TaskRecord {
   origin_member_id?: string | null;
   /** 服务端按 ID 解析后的标签视图（仅筛选/分页形状与单任务详情携带）。 */
   origin?: TaskOriginView;
+  /** 来源会话展示视图（仅筛选/分页形状与单任务详情携带；裸数组/历史形状不带）。
+   * 任务中心展示「这条任务是哪个会话发起的」并点击跳转；会话已删 → available=false。 */
+  source_session?: SourceSessionView | null;
+}
+
+/** 来源会话最小视图：id + 标题 + 可用/归档标记（不含路径/日志）。 */
+export interface SourceSessionView {
+  id: string;
+  title: string;
+  available: boolean;
+  archived: boolean;
 }
 
 /** 标签视图：只含角色/团队名称与状态标记，不含路径、日志或源会话标题。 */

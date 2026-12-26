@@ -17,6 +17,7 @@
 
 import {
   TASK_TERMINAL,
+  type SourceSessionView,
   type TaskListQuery,
   type TaskOriginFacet,
   type TaskOriginView,
@@ -180,4 +181,37 @@ export function originLabel(v: Partial<TaskOriginView> | null | undefined, tr: T
 
 export function shortIdOf(agentId: string | null | undefined): string {
   return idOf(agentId).slice(0, 6);
+}
+
+
+/** 来源会话 chip 的展示视图 → 文案（任务中心「哪个 session 发起的 · 点击跳转」）。
+ *
+ * - 会话缺失（找不到 meta）→ `sessionMissing`，不可点（灰显）；
+ * - 会话标题为空 → `sessionUnnamed`；
+ * - 已归档 → `note = sessionArchived`（仍可点，chip 上带归档图标）；
+ * - `full` 是完整可访问名称/tooltip：标题 + 归档说明 + 短 id；
+ * - 无来源会话（`v == null`）→ `noSession`，不可点。
+ */
+export interface SourceSessionLabel {
+  title: string;
+  note?: string;
+  full: string;
+  clickable: boolean;
+}
+
+export function sourceSessionLabel(v: SourceSessionView | null | undefined, tr: Tr): SourceSessionLabel {
+  if (!v) {
+    const title = tr("noSession");
+    return { title, full: title, clickable: false };
+  }
+  const shortId = idOf(v.id).slice(0, 6);
+  if (!v.available) {
+    const title = tr("sessionMissing");
+    const full = [title, shortId].filter(Boolean).join(" · ");
+    return { title, full, clickable: false };
+  }
+  const title = idOf(v.title) || tr("sessionUnnamed");
+  const note = v.archived ? tr("sessionArchived") : undefined;
+  const full = [title, note, shortId].filter(Boolean).join(" · ");
+  return { title, note, full, clickable: true };
 }
