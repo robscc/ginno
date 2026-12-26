@@ -591,7 +591,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const {
     activeRunId, workflows, openRunView, reloadWorkflowRuns, closeRunView,
     agents, activeSessionId, unreadSessions, treeCollapsed, renameSession, pinSession,
-    setSessionWorker, setSessionUnread, setSessionTags, sessions, removeSession, setTreeCollapsed,
+    setSessionWorker, setSessionUnread, setSessionTags, sessions, removeSession, clearSubSessions,
+    setTreeCollapsed,
   } = g;
   const renderRunRow = useCallback((r: WorkflowRun, depth: number) => (
     <SidebarRunRow
@@ -646,6 +647,36 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       pushNotice("error", t("session.forkFailed"));
     }
   }, [reloadSessions, openSession, t]);
+
+  // 父行「清除已结束的子会话」：行内按钮/菜单只负责提交候选（ids = 已结束且
+  // 后代皆结束的直接子会话），这里落确认弹窗 → 调用批量端点 → 按服务端回执
+  // 移除本地行；有 skipped 时提示并 reload（store 负责）。
+  const [clearSubsTarget, setClearSubsTarget] = useState<{
+    parent: SessionMeta; ids: string[]; kept: number;
+  } | null>(null);
+  const requestClearSubs = useCallback((parent: SessionMeta, ids: string[], kept: number) => {
+    setClearSubsTarget({ parent, ids, kept });
+  }, []);
+  const confirmClearSubs = useCallback(() => {
+    if (!clearSubsTarget) return;
+    const target = clearSubsTarget;
+    setClearSubsTarget(null);
+    const activeId = activeSessionId;
+    void clearSubSessions(target.parent.id, target.ids).then((r) => {
+      if (!r.ok) {
+        pushNotice("error", t("session.clearFinishedFailed"));
+        return;
+      }
+      if (r.skipped.length) {
+        pushNotice("warn", t("session.clearFinishedPartial", {
+          cleared: r.cleared.length,
+          skipped: r.skipped.length,
+        }));
+      }
+      // 正在看的子会话被清掉：落回父会话（与删除当前会话回首页的兜底一致）。
+      if (activeId && r.cleared.includes(activeId)) openSession(target.parent.id);
+    });
+  }, [clearSubsTarget, activeSessionId, clearSubSessions, openSession, t]);
 
   // PERF-07B: a sidebar switch must not cancel the destination's reading anchor.
   // Re-selecting the current session and explicit notification jumps still go to the tail.
@@ -703,6 +734,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
           sessions.find((s) => s.id === id)?.title || t("session.untitled");
         void removeSession(id).then((r) => reportRemoveFailure(id, title, r));
       }}
+      onClearSubsessions={requestClearSubs}
       onSetTreeCollapsed={setTreeCollapsed}
       // 存的是「新的折叠态」：当前展开 → 收起（true）。
       onToggleSubGroupFold={(key, open) => setSubGroupFold((m) => ({ ...m, [key]: !open }))}
@@ -714,7 +746,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     runningIds, compactingIds, blockedGoalIds, waitingMap, treeCollapsed, editingId, editTitle,
     subGroupFold, runsOf, descendantCount, toggleSelect, selectSidebarSession, renameSession, pinSession,
     setSessionWorker, setSessionUnread, setSessionTags, forkAndOpen, sessions, t, removeSession,
-    reportRemoveFailure, setTreeCollapsed, renderRunRow,
+    requestClearSubs, reportRemoveFailure, setTreeCollapsed, renderRunRow,
   ]);
 
   const openSessionError = useCallback(() => router.push("/settings/connections/model-api"), [router]);
@@ -1204,6 +1236,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
         descendantCount={descendantCount}
         onCancelDelete={() => setDeleteTarget(null)}
         onConfirmDelete={confirmDelete}
+        clearSubsTarget={clearSubsTarget}
+        onCancelClearSubs={() => setClearSubsTarget(null)}
+        onConfirmClearSubs={confirmClearSubs}
       />
     </div>
   );

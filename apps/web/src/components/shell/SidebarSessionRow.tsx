@@ -1,13 +1,14 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { BotOff, Check, ChevronDown, CircleAlert, CircleDot, Hourglass, Square, SquareMinus, Trash2 } from "lucide-react";
+import { BotOff, Check, ChevronDown, CircleAlert, CircleDot, Hourglass, ListX, Square, SquareMinus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import styles from "./SidebarSessionRow.module.css";
 import { SessionActivityIndicator } from "./SessionActivityIndicator";
 import { RowFanMenu } from "@/components/shell/RowFanMenu";
 import { SessionContextMenu } from "@/components/shell/SessionContextMenu";
 import { SessionTagsPanel } from "@/components/shell/SessionTagsPanel";
+import { clearableSubsessions } from "@/components/shell/subsessionClear";
 import * as api from "@/lib/runtime";
 import { agentHex } from "@/lib/theme";
 import { relTime } from "@/lib/utils";
@@ -79,6 +80,8 @@ export interface SidebarSessionRowProps {
    *  （服务端 forced_unread），打开会话随 seen 清除。 */
   onUnread?: (id: string, unread: boolean) => void;
   onRemoveSession: (id: string) => void;
+  /** 父行：一键清除该会话下已结束的子会话（ids = 可清的直接子会话；kept = 保留数）。 */
+  onClearSubsessions?: (parent: SessionMeta, ids: string[], kept: number) => void;
   onSetTreeCollapsed: (id: string, collapsed: boolean) => void;
   /** 子会话分节折叠：显式传当前展开态（默认值由本组件决定）。 */
   onToggleSubGroupFold: (key: string, open: boolean) => void;
@@ -126,6 +129,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
     onSetTags,
     onUnread,
     onRemoveSession,
+    onClearSubsessions,
     onSetTreeCollapsed,
     onToggleSubGroupFold,
     onDelete,
@@ -177,6 +181,10 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
   // Keep the completed count discoverable in the parent. A single click shows the rows.
   const doneOnly = !runRows.length && groups.length === 1 && groups[0].bucket === "done"
     && childRows.every((child) => !childrenOf.get(child.id)?.length && !runsOf.get(child.id)?.length);
+  // 父行（非子会话行）：已结束（成功 / 失败 / 已停止）且后代皆已结束的子会话可一键清除。
+  const clearInfo = !isTask && childRows.length > 0
+    ? clearableSubsessions(childRows, childrenOf)
+    : null;
   const isCurrent = (child: SessionMeta) => child.id === activeSessionId;
   const isUnread = (child: SessionMeta) => !isCurrent(child) && (child.unread || unreadSessions[child.id] !== undefined);
   const unreadDot = <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet" title={t("session.unreadHint")} />;
@@ -467,6 +475,19 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                 )
               ) : (
                 <>
+                  {clearInfo && clearInfo.ids.length > 0 && onClearSubsessions && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClearSubsessions(s, clearInfo.ids, clearInfo.kept);
+                      }}
+                      aria-label={t("session.clearFinished", { count: clearInfo.ids.length })}
+                      title={t("session.clearFinishedHint", { count: clearInfo.ids.length })}
+                      className={`${styles.action} rounded p-1.5 text-muted opacity-0 transition-opacity hover:bg-card2 hover:text-red focus-visible:opacity-100 group-hover:opacity-100`}
+                    >
+                      <ListX className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {/* 置顶/改名/删除收进扇形菜单（RowFanMenu）：行尾只留一个
                       hover 出现的 ⋯，给标题腾宽度；置顶态由「置顶」分组表达。 */}
                   <RowFanMenu
@@ -498,6 +519,10 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                     }
                     unread={unreadNow}
                     onUnread={onUnread ? (u) => onUnread(s.id, u) : undefined}
+                    clearSubs={clearInfo?.ids.length ?? 0}
+                    onClearSubs={clearInfo && clearInfo.ids.length && onClearSubsessions
+                      ? () => onClearSubsessions(s, clearInfo.ids, clearInfo.kept)
+                      : undefined}
                   />
                 </>
               )}
@@ -555,6 +580,10 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
           onTags={onSetTags ? () => setCtxTagsOpen(true) : undefined}
           unread={unreadNow}
           onUnread={onUnread ? (u) => onUnread(s.id, u) : undefined}
+          clearSubs={clearInfo?.ids.length ?? 0}
+          onClearSubs={clearInfo && clearInfo.ids.length && onClearSubsessions
+            ? () => onClearSubsessions(s, clearInfo.ids, clearInfo.kept)
+            : undefined}
         />
       )}
       {/* 右键菜单入口的「标签与图标」面板（与 RowFanMenu 内那份独立）。 */}

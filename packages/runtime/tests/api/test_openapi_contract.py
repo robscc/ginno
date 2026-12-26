@@ -284,7 +284,8 @@ def test_sessions_openapi_contract_snapshot() -> None:
     # 会话资源查询与单项释放 → 35。CUA 授权查询、决定、管理 → 38。
     # 单方向解除关系 DELETE /relations/{target}/{relation} → 39。
     # 单窗口 Computer Use → 40。
-    assert meta["endpoints"] == 40, f"sessions 端点数漂移: {meta['endpoints']}"
+    # 清除已结束子会话 POST /api/sessions/{id}/subsessions/clear → 41。
+    assert meta["endpoints"] == 41, f"sessions 端点数漂移: {meta['endpoints']}"
     _assert_snapshot("sessions", contract, meta)
 
 

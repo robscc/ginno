@@ -26,6 +26,10 @@ export interface SidebarConfirmModalsProps {
   descendantCount: (id: string) => number;
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
+  /** 父行「清除已结束的子会话」确认：ids = 可清的直接子会话，kept = 将保留数。 */
+  clearSubsTarget: { parent: SessionMeta; ids: string[]; kept: number } | null;
+  onCancelClearSubs: () => void;
+  onConfirmClearSubs: () => void;
 }
 
 /**
@@ -54,6 +58,9 @@ export function SidebarConfirmModals({
   descendantCount,
   onCancelDelete,
   onConfirmDelete,
+  clearSubsTarget,
+  onCancelClearSubs,
+  onConfirmClearSubs,
 }: SidebarConfirmModalsProps) {
   const t = useTranslations("shell");
   return (
@@ -116,6 +123,20 @@ export function SidebarConfirmModals({
           confirmLabel={t("deleteModal.confirm")}
           onConfirm={onConfirmDelete}
           onCancel={onCancelDelete}
+        />
+      )}
+
+      {clearSubsTarget && (
+        <ConfirmModal
+          title={t("session.clearFinishedTitle", { count: clearSubsTarget.ids.length })}
+          message={`${t("session.clearFinishedMessage")}${
+            clearSubsTarget.kept > 0
+              ? ` ${t("session.clearFinishedKept", { kept: clearSubsTarget.kept })}`
+              : ""
+          }`}
+          confirmLabel={t("session.clearFinishedConfirm", { count: clearSubsTarget.ids.length })}
+          onConfirm={onConfirmClearSubs}
+          onCancel={onCancelClearSubs}
         />
       )}
     </>

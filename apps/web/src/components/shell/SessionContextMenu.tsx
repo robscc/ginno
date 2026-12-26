@@ -29,6 +29,8 @@ export function SessionContextMenu({
   onTags,
   unread,
   onUnread,
+  clearSubs,
+  onClearSubs,
 }: {
   anchor: ContextMenuAnchor;
   onClose: () => void;
@@ -44,6 +46,9 @@ export function SessionContextMenu({
   onTags?: () => void;
   unread?: boolean;
   onUnread?: (unread: boolean) => void;
+  /** 一键清除该父会话下已结束的子会话（clearSubs>0 才出现在菜单里）。 */
+  clearSubs?: number;
+  onClearSubs?: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
 
@@ -59,6 +64,8 @@ export function SessionContextMenu({
     onTags,
     unread,
     onUnread,
+    clearSubs,
+    onClearSubs,
   });
 
   useEffect(() => {

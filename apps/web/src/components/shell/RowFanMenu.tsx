@@ -25,11 +25,14 @@ import { createPortal } from "react-dom";
  * 半径提到 64：chord ≈ 31px ✓。 */
 const RADIUS = 52;
 const RADIUS_7 = 64;
+const RADIUS_8 = 76;
 const ANGLES_3 = [100, 140, 180];
 const ANGLES_4 = [45, 90, 135, 180];
 const ANGLES_5 = [30, 67, 104, 142, 180];
 const ANGLES_6 = [12, 45, 78, 111, 145, 178];
 const ANGLES_7 = [8, 36, 64, 92, 120, 149, 178];
+// 8 叶（含「清除已结束的子会话」）：间距 24°，半径 76 → chord ≈ 31.6px > 28px 叶宽不叠。
+const ANGLES_8 = [4, 28, 52, 76, 100, 124, 148, 172];
 const fanOffset = (deg: number, radius: number) => ({
   dx: Math.round(radius * Math.cos((deg * Math.PI) / 180)),
   dy: -Math.round(radius * Math.sin((deg * Math.PI) / 180)),
@@ -50,6 +53,8 @@ export function RowFanMenu({
   onTags,
   unread,
   onUnread,
+  clearSubs,
+  onClearSubs,
 }: {
   pinned: boolean;
   onPin: (pinned: boolean) => void;
@@ -70,6 +75,9 @@ export function RowFanMenu({
   /** 手动未读标注（2026-11-16）：缺省不渲染该扇叶。 */
   unread?: boolean;
   onUnread?: (unread: boolean) => void;
+  /** 一键清除该父会话下已结束的子会话（clearSubs>0 才渲染该扇叶）。 */
+  clearSubs?: number;
+  onClearSubs?: () => void;
   /** 面板头展示的会话标题（由行组件传入）。 */
   title: string;
 }) {
@@ -101,6 +109,8 @@ export function RowFanMenu({
     onTags: onTags ? () => setTagsOpen(true) : undefined,
     unread,
     onUnread,
+    clearSubs,
+    onClearSubs,
   });
 
   // 展开期间：点外部 / Esc 收起。行 mouseleave 不收——扇叶伸在行外，
@@ -134,17 +144,19 @@ export function RowFanMenu({
     };
   }, [open]);
 
-  const radius = items.length >= 7 ? RADIUS_7 : RADIUS;
+  const radius = items.length >= 8 ? RADIUS_8 : items.length >= 7 ? RADIUS_7 : RADIUS;
   const angles =
-    items.length >= 7
-      ? ANGLES_7
-      : items.length === 6
-        ? ANGLES_6
-        : items.length === 5
-          ? ANGLES_5
-          : items.length === 4
-            ? ANGLES_4
-            : ANGLES_3;
+    items.length >= 8
+      ? ANGLES_8
+      : items.length === 7
+        ? ANGLES_7
+        : items.length === 6
+          ? ANGLES_6
+          : items.length === 5
+            ? ANGLES_5
+            : items.length === 4
+              ? ANGLES_4
+              : ANGLES_3;
 
   return (
     <span ref={rootRef} className="relative inline-flex">

@@ -40,6 +40,34 @@ export async function bulkSessions(action: "archive" | "unarchive" | "delete", i
   );
 }
 
+/** 清除某父会话下已结束的子会话（subagent / delegation 终态）。服务端做终态、
+ *  后代存活与引用的二次校验；`skipped[].reason` ∈ not_terminal |
+ *  has_live_children | referenced | not_child | not_found | delete_failed。 */
+export interface SubsessionSkip {
+  id: string;
+  reason: string;
+  status?: string;
+  references?: string[];
+  live_children?: string[];
+  error?: string;
+}
+
+export interface ClearSubsessionsResult {
+  ok: boolean;
+  cleared: string[];
+  skipped: SubsessionSkip[];
+  kept_running: number;
+  error?: string;
+}
+
+export async function clearSubsessions(parentId: string, ids?: string[]) {
+  return json<ClearSubsessionsResult>(`${BASE}/sessions/${parentId}/subsessions/clear`, {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify(ids === undefined ? {} : { ids }),
+  });
+}
+
 export interface SearchMessageHit {
   session_id: string;
   message_id: string;

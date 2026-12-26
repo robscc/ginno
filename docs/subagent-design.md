@@ -202,6 +202,7 @@ subagent 首个 turn 结束后，用当前模型对 goal + 首轮产物生成动
 - `sessionGroups` 渲染前先按 `parent_session_id` 建树：有子的主 session 行展示徽标（运行数）；子行缩进、状态点（🟢 running / ⏳ waiting / ✅ done / ⚠ failed / ⛔ stopped）+ 标题；
 - 子树默认展开运行中的、折叠已完成的（完成行淡化，可点开）；点击子行 = 切换到该子 session 的完整对话视图；
 - 子行 hover 出 × （停止单个 / 清除已完成行）；
+- 父行（有已结束子会话时）hover 出「清除已结束的子会话（N）」按钮，扇形菜单 / 右键菜单同项：一次清除全部终态（成功 / 失败 / 已停止，含 delegation 委托）且后代皆终态的直接子会话；运行中 / 等待中的保留，有存活后代或被引用的跳过。前端提交所见 id，服务端 `POST /api/sessions/{id}/subsessions/clear` 二次校验终态 / 后代存活 / 引用后逐个走单条删除语义，返回 `cleared / skipped / kept_running`；确认弹窗明示不可撤销与保留数量（2026-12-26）。
 - 嵌套子 subagent 再缩进一级，行尾标 `+N` 表示还有后代。
 
 ### 6.2 子 session 视图

@@ -219,6 +219,17 @@ interface GinnoState {
     id: string,
     opts?: { cascade?: boolean },
   ) => Promise<{ ok: boolean; references?: string[] }>;
+  /** 快速清除某个父会话下的一批已结束子会话（subagent / delegation 终态）。
+   *  服务端二次校验终态 / 后代存活 / 引用；返回回执供调用方提示与跳转。 */
+  clearSubSessions: (
+    parentId: string,
+    ids: string[],
+  ) => Promise<{
+    ok: boolean;
+    cleared: string[];
+    skipped: import("./api/sessions").SubsessionSkip[];
+    keptRunning: number;
+  }>;
   renameSession: (id: string, title: string) => Promise<void>;
   // 侧栏置顶（sidebar pin）：乐观写 pinned，随后提交到后端。
   pinSession: (id: string, pinned: boolean) => Promise<void>;
@@ -393,6 +404,7 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     reloadSessions,
     newSession,
     removeSession,
+    clearSubSessions,
     renameSession,
     pinSession,
     setSessionWorker,
@@ -690,6 +702,7 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     patchArtifact,
     newSession,
     removeSession,
+    clearSubSessions,
     treeCollapsed,
     setTreeCollapsed,
     renameSession,
