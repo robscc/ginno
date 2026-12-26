@@ -1194,7 +1194,6 @@ async def _task_mcp_close_all(handles: LifespanHandles) -> None:
         for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.sleep(0)
 
 
 async def _task_mods_channel_shutdown(handles: LifespanHandles) -> None:
