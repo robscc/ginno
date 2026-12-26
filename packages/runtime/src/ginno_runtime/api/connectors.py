@@ -66,9 +66,9 @@ async def connectors_events_ws(ws: WebSocket) -> None:
             "latestPage": ev_bus.latest_page,
             "latestProgress": ev_bus.latest_progress,
         })
-        while True:
-            msg = await queue.get()
-            await ws.send_json(msg)
+        from .event_socket import forward_events
+
+        await forward_events(ws, queue)
     except WebSocketDisconnect:
         pass
     except Exception:  # noqa: BLE001 — client vanished mid-send

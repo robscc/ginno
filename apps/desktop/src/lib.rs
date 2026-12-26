@@ -110,7 +110,6 @@ pub fn run() {
     // deciding — guards against re-entrant ExitRequested while its dialog
     // or sidecar probe is in flight.
     let quit_checking = Arc::new(AtomicBool::new(false));
-    #[cfg(not(debug_assertions))]
     let runtime_quitting = quitting.clone();
 
     let app = tauri::Builder::default()
@@ -345,6 +344,11 @@ pub fn run() {
             match crate::instance::claim(app.handle()) {
                 crate::instance::InstanceClaim::Primary(lock) => {
                     app.manage(lock);
+                    let Some(lease) = crate::instance::wait_for_runtime(app.handle()) else {
+                        shell_log(app, "previous shell did not finish cleanup within 16s; refusing to take its port");
+                        return Err("previous Ginno instance still shutting down".into());
+                    };
+                    app.manage(lease);
                 }
                 crate::instance::InstanceClaim::Secondary => {
                     shell_log(
@@ -370,7 +374,7 @@ pub fn run() {
                      side-by-side safely",
                 );
             }
-            app.manage(RuntimeProcess(Mutex::new(None)));
+            app.manage(RuntimeProcess::new(runtime_quitting.clone()));
             app.manage(image_save::ImageSaveState::default());
             app.manage(RestartLock(Mutex::new(())));
             app.manage(KeepAwake(Mutex::new(None)));
@@ -464,7 +468,7 @@ pub fn run() {
                 match spawn_sidecar(app) {
                     Ok(child) => {
                         if let Some(state) = app.try_state::<RuntimeProcess>() {
-                            if let Ok(mut guard) = state.0.lock() {
+                            if let Ok(mut guard) = state.child.lock() {
                                 *guard = Some(child);
                             }
                         }
@@ -744,21 +748,13 @@ pub fn run() {
             // hold the port (kill_stale_sidecar would reclaim it on the next
             // start, but a clean exit is cleaner).
             tauri::RunEvent::Exit => {
-                // 先放单实例锁：⌘Q 后立刻重新打开的新实例可以马上接管，
-                // 不必等这里把旧 sidecar 优雅收尾（最长 6s）跑完。
+                // Exit can also arrive without the normal confirmation callback.
+                quitting.store(true, Ordering::SeqCst);
+                shell_log(app_handle, "exit: stopping runtime before handoff");
                 crate::instance::release(app_handle);
                 persist_pin_geo(app_handle);
                 if let Some(state) = app_handle.try_state::<RuntimeProcess>() {
-                    if let Ok(mut guard) = state.0.lock() {
-                        if let Some(child) = guard.as_mut() {
-                            // SIGTERM-first（sidecar.rs::stop_child_gracefully）:
-                            // 让 uvicorn 的 lifespan 收尾真正跑起来——后台命令
-                            // SIGTERM 回收、MCP 关闭、profile Chrome 收口；超时
-                            // 才升级 SIGKILL。此前直接 kill()（=SIGKILL）会把
-                            // 不读 stdin 的后台命令孤儿化。
-                            crate::sidecar::stop_child_gracefully(child);
-                        }
-                    }
+                    shell_log(app_handle, &state.shutdown());
                 }
                 // Rune 托盘面板 helper 是本进程的子进程，wire 上没有 quit：
                 // 退出时由壳 SIGKILL 回收（否则成为孤儿常驻）。
@@ -773,6 +769,11 @@ pub fn run() {
                         }
                     }
                 }
+                shell_log(
+                    app_handle,
+                    "exit: runtime and helpers stopped; releasing lease",
+                );
+                crate::instance::release_runtime(app_handle);
             }
             _ => {}
         }

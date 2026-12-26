@@ -447,3 +447,55 @@ async def test_dismissed_candidate_cannot_come_back_on_restart(recovery_fixture)
     assert lastwords.dismiss_pending(sid, recovery_id)["had"] is False
     # 已注入的折叠带消息不受 dismiss 影响（它只是历史，不是待办）
     assert [m.id for m in messages] == [f"lastwords-{recovery_id}"]
+
+
+def test_incremental_exit_uses_current_segment_without_checkpoint(isolated_home, monkeypatch):
+    from langchain_core.messages import AIMessage
+    from ginno_runtime.api.stream.stages.streamio import make_emit
+
+    sid, tid = "progress", "segment"
+    shared._RUNNING_TURNS[sid] = "logical"
+    lastwords.note_turn_start(sid, tid, "default", registered_turn_id="logical",
+                              input_messages=[HumanMessage(content="request", id=tid)])
+    lastwords._LAST_WRITE_AT[sid] = time.monotonic() + 1000
+    monkeypatch.setattr(lastwords, "_load_thread_messages", lambda *_: pytest.fail("checkpoint read"))
+    ctx = SimpleNamespace(session_id=sid, turn_id=tid, ui_turn_id="logical",
+                          reasoning_summary=SimpleNamespace(current=None))
+    emit = make_emit(ctx)
+    msg = AIMessage(content="first", tool_calls=[
+        {"name": "read_file", "id": key, "args": {"path": "not-in-snapshot"}} for key in ("a", "b")
+    ])
+    lastwords.note_tool_boundary(sid, tid, "default", [msg])
+    emit("tool.end", {"id": "a", "content": "not-in-snapshot"})
+    lastwords.note_local_progress(sid, "other", "token.delta", {"content": "stale"})
+    assert lastwords.write_lastwords("dev-swap", fingerprint_old="before") == 1
+    path = lastwords._path(sid)
+    snap = json.loads(path.read_text())
+    assert snap["last_agent_message"] == "first"
+    assert snap["running_tools"] == ["read_file"]
+    assert snap["effort"]["tool_calls"] == 1
+    assert snap["user_request_head"] == "request"
+    assert "not-in-snapshot" not in path.read_text()
+    emit("tool.end", {"id": "b"})
+    emit("token.delta", {"content": "x" * 600})
+    emit("token.delta", {"content": "updated"})
+    assert json.loads(path.read_text()) == snap
+    lastwords.note_turn_end(sid, tid, interrupted=True)
+    final = json.loads(path.read_text())
+    assert final["last_agent_message"] == ("x" * 600 + "updated")[-lastwords.HEAD_CHARS:]
+    assert final["running_tools"] == []
+    assert final["reason"] == "dev-swap" and final["fingerprint_old"] == "before"
+    assert sid not in lastwords._EFFORT
+
+
+def test_incremental_progress_does_not_cross_turns(isolated_home):
+    sid = "turns"
+    for tid in ("a", "b"):
+        lastwords.note_turn_start(sid, tid, "default", input_messages=[HumanMessage(content=tid, id=tid)])
+        lastwords.note_local_progress(sid, tid, "token.delta", {"content": tid})
+    lastwords.note_turn_end(sid, "a", interrupted=True)
+    assert lastwords.write_lastwords("signal", sessions={sid: "b"}) == 1
+    snap = json.loads(lastwords._path(sid).read_text())
+    assert snap["last_agent_message"] == snap["user_request_head"] == "b"
+    lastwords.note_turn_end(sid, "b", outcome="completed")
+    assert not lastwords._path(sid).exists()

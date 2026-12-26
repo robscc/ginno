@@ -94,7 +94,8 @@ async def lifespan(app: FastAPI):
         try:
             yield
         finally:
-            _sync_api.stop_listener()
+            with startup_tasks.shutdown_step("sync_listener_stop"):
+                _sync_api.stop_listener()
             await startup_tasks.execute_phase(
                 startup_tasks.SHUTDOWN_TASKS, startup_tasks.PHASE_SHUTDOWN, handles
             )

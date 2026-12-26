@@ -309,6 +309,42 @@ def _publish_snapshot(sid: str, snap: dict, effort: dict | None) -> bool:
     return True
 
 
+def note_local_progress(session_id: str, turn_id: str, event: str, data: dict) -> None:
+    """Cache bounded visible output only. Never persist reasoning, arguments or tool results."""
+    with _WRITE_LOCK:
+        effort = _EFFORT.get(session_id)
+        if not effort or effort["turn_id"] != turn_id or "progress" not in effort:
+            return
+        progress = effort["progress"]
+        if event == "token.delta":
+            text = data.get("content")
+            if isinstance(text, str) and text:
+                previous = "" if progress.pop("new_answer", False) else progress["last_agent_message"]
+                progress["last_agent_message"] = (previous + text[-HEAD_CHARS:])[-HEAD_CHARS:]
+            return
+        call_id = data.get("id")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        tools = progress["tools"]
+        if event == "tool.end":
+            tools.pop(call_id, None)
+            progress["new_answer"] = True
+        elif event == "tool.start" and isinstance(data.get("name"), str):
+            tools[call_id] = data["name"]
+
+
+def _progress_snapshot(sid: str, effort: dict, reason: str, fingerprint_old: str = "") -> dict:
+    progress = effort["progress"]
+    return {
+        "session_id": sid, "project": progress["project"], "reason": reason,
+        "fingerprint_old": fingerprint_old, "ts": int(time.time()),
+        "user_request_head": effort["request_head"],
+        "last_agent_message": progress["last_agent_message"],
+        "running_tools": list(progress["tools"].values()),
+        "bg_tasks": _running_bg_tasks(sid), "bg_interrupted": _interrupted_bg_tasks(sid),
+    }
+
+
 def write_lastwords(
     reason: str,
     *,
@@ -329,15 +365,22 @@ def write_lastwords(
     loader = messages_for or _load_thread_messages
     count = 0
     for sid, turn_id in live.items():
-        slug = _resolve_slug(sid)
-        if not slug:
-            _log.info("lastwords_skip_no_slug session=%s", sid)
-            continue
-        with _WRITE_LOCK:
-            effort = _EFFORT.get(sid)
-            remote = _REMOTE_HEADS.get(sid)
         try:
-            msgs = loader(slug, sid)
+            with _WRITE_LOCK:
+                effort = _EFFORT.get(sid)
+                remote = _REMOTE_HEADS.get(sid)
+                if (messages_for is None and not remote and effort and "progress" in effort
+                        and effort["registered_turn_id"] == turn_id):
+                    if sessions is not None or shared._RUNNING_TURNS.get(sid) == turn_id:
+                        snap = _progress_snapshot(sid, effort, reason, fingerprint_old)
+                        if _publish_snapshot(sid, snap, effort):
+                            count += 1
+                    continue
+            slug = _resolve_slug(sid)
+            if not slug:
+                _log.info("lastwords_skip_no_slug session=%s", sid)
+                continue
+            msgs = [] if remote and remote["turn_id"] == turn_id else loader(slug, sid)
             if effort and effort["registered_turn_id"] == turn_id:
                 if "request_head" in effort:
                     msgs = _messages_from_turn(msgs, effort["turn_id"], turn_id)
@@ -572,6 +615,12 @@ def note_turn_start(
                 effort["tool_calls"] = prior["tool_calls"]
                 if not messages and "request_head" in prior:
                     effort["request_head"] = prior["request_head"]
+            if prior and prior["registered_turn_id"] == logical_id and not messages and "progress" in prior:
+                effort["progress"] = prior["progress"]
+                snap.update(last_agent_message=prior["progress"]["last_agent_message"],
+                            running_tools=list(prior["progress"]["tools"].values()))
+            elif input_messages and effort["request_head"]:
+                effort["progress"] = {"project": slug, "last_agent_message": snap["last_agent_message"], "tools": {}}
             _publish_snapshot(session_id, snap, effort)
     except Exception:  # noqa: BLE001 — 遗言绝不拖累 turn 本体
         _log.exception("lastwords_turn_start_failed session=%s", session_id)
@@ -591,8 +640,24 @@ def note_tool_boundary(
             if effort is None:
                 effort = _reset_effort(session_id, turn_id, turn_id)
             effort["tool_calls"] += 1
+            if "progress" in effort and messages:
+                message = messages[-1]
+                if getattr(message, "type", None) == "ai":
+                    progress = effort["progress"]
+                    progress["tools"] = {
+                        tc.get("id") or str(i): tc["name"]
+                        for i, tc in enumerate(getattr(message, "tool_calls", None) or []) if tc.get("name")
+                    }
+                    progress["new_answer"] = True
+                    text = _text_of(message.content)
+                    if text:
+                        progress["last_agent_message"] = text[-HEAD_CHARS:]
             last = _LAST_WRITE_AT.get(session_id)
             if last is not None and time.monotonic() - last < TOOL_WRITE_MIN_INTERVAL_S:
+                return
+            if "progress" in effort:
+                snap = _progress_snapshot(session_id, effort, REASON_RUNNING)
+                _publish_snapshot(session_id, snap, effort)
                 return
             slug = project_slug or _resolve_slug(session_id)
             if slug:
@@ -613,10 +678,20 @@ def note_turn_end(
             effort = _EFFORT.get(session_id)
             if effort and effort["turn_id"] != turn_id:
                 return
-            _LAST_WRITE_AT.pop(session_id, None)
             _EFFORT.pop(session_id, None)
             if interrupted or (_SHUTTING_DOWN and outcome is None):
+                try:
+                    if effort and "progress" in effort:
+                        # Cancellation can unregister the turn before lifespan shutdown.
+                        previous = _read_object(_path(session_id)) or {}
+                        if previous.get("turn_id") == turn_id:
+                            snap = _progress_snapshot(session_id, effort, previous["reason"],
+                                                      previous.get("fingerprint_old", ""))
+                            _publish_snapshot(session_id, snap, effort)
+                finally:
+                    _LAST_WRITE_AT.pop(session_id, None)
                 return
+            _LAST_WRITE_AT.pop(session_id, None)
             if outcome and _is_task_session(session_id):
                 from .subagent_scheduler.task_recovery import record_outcome
 
