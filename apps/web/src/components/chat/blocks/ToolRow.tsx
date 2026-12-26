@@ -49,7 +49,14 @@ export function ToolRowHeader({ label, preview, expanded, children, ...props }: 
 export const toolRowMetaClass = "ml-auto shrink-0 text-[10px] text-faint";
 
 export function ToolRowStatus({ state, decorative }: { state: ToolRowState; decorative?: boolean }) {
-  if (state === "running") return <Loader2 aria-hidden className="h-3 w-3 shrink-0 animate-spin text-amber-500/80" />;
+  // running 也必须占同一个 16px 槽位（h-4 w-4）：裸 12px Loader2 会让同列
+  // running 行的文字比 success/failed 行左移 4px，预览列表里逐行错位
+  // （2026-12-26 用户反馈截图）。
+  if (state === "running") return (
+    <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center">
+      <Loader2 aria-hidden className="h-3 w-3 animate-spin text-amber-500/80" />
+    </span>
+  );
   const style = state === "failed" ? "bg-red-500/15 text-red-500"
     : state === "interrupted" ? "bg-card2 text-faint"
     : state === "waiting" ? "bg-amber-500/15 text-amber-500"

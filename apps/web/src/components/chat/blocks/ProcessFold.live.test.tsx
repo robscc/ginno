@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Block } from "./types";
 import { PREVIEW_ROWS } from "./processGroups";
 import { ProcessFold } from "./ProcessFold";
+import { ToolRowStatus } from "./ToolRow";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -104,5 +105,15 @@ describe("ProcessFold 直播态：紧凑预览 + 弹窗明细", () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("data-inline-child");
     expect(html).not.toContain("data-process-dialog");
+  });
+});
+
+describe("ToolRowStatus 状态图标槽位", () => {
+  it("running 与其它状态占同一 16px 槽位（不再因 12px 图标导致后续文字错位）", () => {
+    for (const state of ["success", "failed", "interrupted", "waiting", "running"] as const) {
+      const html = renderToStaticMarkup(<ToolRowStatus state={state} decorative />);
+      expect(html).toContain("h-4 w-4");
+    }
+    expect(renderToStaticMarkup(<ToolRowStatus state="running" decorative />)).toContain("animate-spin");
   });
 });
