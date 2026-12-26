@@ -58,8 +58,7 @@ export function ProcessFold({
   const closeButton = useRef<HTMLButtonElement>(null);
   const anchor = useRef<number | null>(null);
   const [choice, setChoice] = useState<boolean | null>(null);
-  // Live groups keep a fixed-height card with the last few rows; the details
-  // open in a modal (not inline) so streaming never changes the bubble height.
+  // Live details open in a modal so inspecting a step never shifts the transcript.
   const [detailOpen, setDetailOpen] = useState(false);
   const list = useRef<HTMLDivElement | null>(null);
   const { categoryCounts, pending, succeeded, failed, thinking, compact, reports, planUpdates, plan,
@@ -204,10 +203,10 @@ export function ProcessFold({
           )}
         </button>
       )}
-      {live && (
+      {previewRows.length > 0 && (
         <div data-process-preview="" aria-hidden="true"
           onClick={() => { onInspect?.(); setDetailOpen(true); }}
-          style={{ height: `${PREVIEW_ROWS * 1.5}rem` }}
+          style={{ height: `${previewRows.length * 1.5}rem` }}
           className="flex cursor-pointer flex-col justify-end overflow-hidden rounded-b-lg border-t border-line/70">
           {previewRows.map((row) => <PreviewRow key={row.key} row={row} />)}
         </div>

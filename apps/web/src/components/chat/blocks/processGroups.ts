@@ -115,7 +115,7 @@ export function processStatus(blocks: readonly Block[], streaming: boolean, tail
   };
 }
 
-/** 直播过程卡的预览行数：气泡里只显示最后几条，盒子高度不随条数变化
+/** 直播过程卡的预览行数：气泡里只显示最后几条，达到上限后高度保持稳定
  *  （2026-12-26 用户反馈：实时渲染时整个气泡反复上下晃动）。 */
 export const PREVIEW_ROWS = 3;
 

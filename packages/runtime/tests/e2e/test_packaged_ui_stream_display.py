@@ -45,9 +45,11 @@ def test_stream_frames_and_display_boundaries(app, tmp_path):
     process = page.locator("[data-process-active]")
     toggle = process.locator(":scope > button")
     preview = process.locator("[data-process-preview]")
-    # 直播过程卡：固定高度（单行头 + 3 行预览），不自动内联展开；点开走弹窗看明细。
+    # 直播过程卡：单个工具只显示一行预览，不自动内联展开；点开走弹窗看明细。
     expect(toggle).to_have_attribute("aria-expanded", "false")
     expect(preview).to_be_visible()
+    expect(preview.locator("[data-process-preview-row]")).to_have_count(1)
+    assert preview.bounding_box()["height"] <= preview.locator("[data-process-preview-row]").bounding_box()["height"] + 1
     fixed_height = process.bounding_box()["height"]
     toggle.click()
     dialog = process.locator("[data-process-dialog]")

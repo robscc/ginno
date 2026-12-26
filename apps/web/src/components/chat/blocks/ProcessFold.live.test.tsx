@@ -1,7 +1,7 @@
 /**
  * ProcessFold 直播态契约（2026-12-26 用户反馈：实时渲染时气泡多次上下晃动）。
  *
- * 直播组固定高度：单行 32px 头 + 固定 3 行预览（4.5rem = 3×1.5rem），明细
+ * 直播组使用单行头，预览最多 3 行，明细
  * 不内联展开，点击后走弹窗（role=dialog + 可滚动容器）。已结束的组保持原样。
  */
 import { describe, expect, it, vi } from "vitest";
@@ -30,7 +30,7 @@ const render = (streaming: boolean, list: Block[] = blocks) => renderToStaticMar
     offline={false} parked={false}>{children}</ProcessFold>,
 );
 
-describe("ProcessFold 直播态：固定高度卡 + 弹窗明细", () => {
+describe("ProcessFold 直播态：紧凑预览 + 弹窗明细", () => {
   it("直播组总是折叠卡（不再内联展开），头部是弹窗触发器", () => {
     const html = render(true);
     expect(html).toContain('data-process-fold=""');
@@ -41,7 +41,7 @@ describe("ProcessFold 直播态：固定高度卡 + 弹窗明细", () => {
     expect(html).not.toContain('data-process-dialog=""');
   });
 
-  it("预览固定 3 行高度（4.5rem），只渲染最后 3 条记录", () => {
+  it("预览最多 3 行高度（4.5rem），只渲染最后 3 条记录", () => {
     const html = render(true);
     expect(html).toContain('data-process-preview=""');
     expect(html).toContain('style="height:4.5rem"');
@@ -53,12 +53,24 @@ describe("ProcessFold 直播态：固定高度卡 + 弹窗明细", () => {
     expect(html).toContain("…");
   });
 
-  it("单块短组在直播期也走固定卡（避免 内联↔折叠 来回切换）", () => {
+  it("单个工具只占一行预览", () => {
     const single = [tool("only", "bash", { argsPreview: "ls" })];
     const html = render(true, single);
     expect(html).toContain('data-process-fold=""');
     expect(html).toContain('data-process-preview=""');
     expect(html.match(/data-process-preview-row=""/g)).toHaveLength(1);
+    expect(html).toContain('style="height:1.5rem"');
+  });
+
+  it.each([true, false])("单条思考摘要保留标题和一行预览（接收中 %s）", (receiving) => {
+    const html = render(true, [{ kind: "reasoning_summary", requestId: "r1", parts: [], receiving }]);
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html.match(/data-process-preview-row=""/g)).toHaveLength(1);
+    expect(html).toContain('style="height:1.5rem"');
+  });
+
+  it("两条记录只占两行预览", () => {
+    expect(render(true, blocks.slice(0, 2))).toContain('style="height:3rem"');
   });
 
   it("已结束的短组仍内联渲染明细，不出现直播预览", () => {
