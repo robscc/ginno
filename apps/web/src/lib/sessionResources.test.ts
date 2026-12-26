@@ -359,3 +359,117 @@ describe("session resource manager", () => {
     expect(estimateMessagesBytes([r])).toBe(a);
   });
 });
+
+describe("reading position recovery", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("restores only valid positions and ignores missing or damaged storage entries", () => {
+    const pos = { messageId: "m", offset: -15, updatedAt: 1 };
+    const getItem = vi.fn().mockReturnValueOnce(JSON.stringify(pos));
+    vi.stubGlobal("sessionStorage", { getItem });
+    expect(getReadingAnchor("restored")).toEqual(pos);
+    expect(getReadingAnchor("restored")).toEqual(pos);
+    expect(getItem).toHaveBeenCalledTimes(1);
+    for (const raw of [null, "{", "null", "{}", '{"messageId":"m","offset":"bad"}']) {
+      getItem.mockReturnValueOnce(raw);
+      expect(getReadingAnchor("invalid")).toBeUndefined();
+    }
+    clearReadingAnchor("restored");
+  });
+
+  it("keeps in-memory reads and cleanup working when browser storage is blocked", () => {
+    const blocked = vi.fn(() => { throw new Error("storage blocked"); });
+    vi.stubGlobal("sessionStorage", { setItem: blocked, removeItem: blocked });
+    const pos = { messageId: "m", offset: 10 };
+    saveReadingAnchor("", pos);
+    expect(getReadingAnchor("")).toBeUndefined();
+    expect(blocked).not.toHaveBeenCalled();
+    saveReadingAnchor("blocked", pos);
+    expect(getReadingAnchor("blocked")).toMatchObject(pos);
+    clearReadingAnchor("blocked");
+    expect(blocked).toHaveBeenCalledTimes(2);
+    expect(getReadingAnchor("blocked")).toBeUndefined();
+  });
+
+  it("evicts the oldest anchor from storage and memory after 200 sessions", () => {
+    const removeItem = vi.fn();
+    vi.stubGlobal("sessionStorage", { setItem: vi.fn(), getItem: vi.fn(), removeItem });
+    for (let i = 0; i <= 200; i++) saveReadingAnchor(`read-${i}`, { messageId: "m", offset: i });
+    expect(removeItem).toHaveBeenCalledWith("ginno.reading.v1:read-0");
+    expect(getReadingAnchor("read-0")).toBeUndefined();
+    expect(getReadingAnchor("read-200")?.offset).toBe(200);
+    for (let i = 0; i <= 200; i++) clearReadingAnchor(`read-${i}`);
+  });
+});
+
+describe("session teardown races", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("rejects late history, wake and anchor callbacks after deletion without a purge hook", () => {
+    const { manager, probe, stores, calls } = setup([meta("gone")]);
+    delete probe.purgeSession;
+    probe.notify = vi.fn();
+    manager.userAwake("gone");
+    manager.purge("gone");
+    expect(calls).toContain("purge:gone");
+    expect(probe.notify).toHaveBeenCalledWith({ type: "purge", sid: "gone" });
+    calls.length = 0;
+    manager.touch("gone");
+    manager.noteHistoryCommitted("gone");
+    manager.noteActivity("gone");
+    manager.requestWake("gone", { connection: true, history: true });
+    manager.userAwake("gone");
+    manager.noteSocketConnected("gone");
+    manager.saveReadingPosition("gone", { messageId: "stale", offset: 42 });
+    expect(manager.getReadingPosition("gone")).toBeUndefined();
+    expect(manager.maybeSleep("gone")).toBe(false);
+    expect(stores.has("gone")).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it("cancels outstanding retries and queued warmups on teardown", async () => {
+    const { manager, sessions, calls, probe } = setup([meta("a"), meta("b", { pinned: true })]);
+    probe.notify = vi.fn();
+    manager.onSessionsChanged(sessions);
+    manager.setActive("a");
+    manager.noteDisconnect("a");
+    manager.touch("other");
+    manager.destroy();
+    expect(probe.notify).toHaveBeenCalledWith({ type: "sleep", sid: "a" });
+    calls.length = 0;
+    manager.checkIdle();
+    manager.rebalance();
+    manager.onTransportReset();
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(calls).toEqual([]);
+    manager.resume();
+    manager.requestWake("a", { connection: true, history: false });
+    expect(calls).toEqual(["open:a"]);
+    manager.destroy();
+  });
+
+  it("respects activity, open sockets and protection during an idle deadline", () => {
+    const { manager, calls, protections, probe, sessions } = setup([meta("a"), meta("b")]);
+    manager.onSessionsChanged(sessions);
+    manager.setActive("a");
+    manager.noteSocketConnected("a");
+    calls.length = 0;
+    probe.isSocketOpen = () => true;
+    manager.onTransportReset();
+    manager.requestWake("a", { connection: true, history: false });
+    expect(manager.maybeSleep("a")).toBe(false);
+    expect(manager.maybeSleep("unknown")).toBe(false);
+    manager.setActive(null);
+    manager.noteDisconnect("a");
+    expect(manager.maybeSleep("a")).toBe(false);
+    protections.set("a", ["live"]);
+    vi.advanceTimersByTime(IDLE_SLEEP_MS);
+    expect(calls).toEqual([]);
+    protections.clear();
+    manager.checkIdle();
+    vi.advanceTimersByTime(1);
+    expect(calls).toContain("sleep:a");
+    manager.destroy();
+  });
+});
