@@ -239,6 +239,25 @@ def test_side_question_runs_read_tools_and_blocks_write_tools(
 # --------------------------------------------------------------------------- #
 # 4+5+6: concurrency, idle, cancel
 # --------------------------------------------------------------------------- #
+def test_side_question_setup_failure_releases_badge_and_reports_error(
+    client, create_session, ws_conv, bypass_on, monkeypatch,
+):
+    def fail_setup(session):
+        raise RuntimeError("read tools unavailable")
+
+    monkeypatch.setattr(side_question, "build_read_tools", fail_setup)
+    sid = create_session(_model([{"text": SIDE_ANSWER}]), agent_id="dev")
+    with ws_conv(sid) as conv:
+        conv.invoke(f"{MAIN_MARK} please work")
+        conv.recv_until("tool.start", "error")
+        _btw(conv, SIDE_MARK, "btw-setup")
+        end = conv.recv_until("btw.end")[-1]
+        assert end["status"] == "error" and end["i18n_key"] == "stream.btw_failed"
+        assert side_question.active_btw(sid) is None
+        assert client.get("/api/badge").json()["running"] == 1
+        assert conv.recv_until("message.end", "error")[-1]["event"] == "message.end"
+
+
 def test_second_side_question_is_rejected_while_one_is_running(
     client, create_session, ws_conv, bypass_on
 ):
@@ -283,11 +302,13 @@ def test_cancelling_a_side_question_stops_only_the_side_question(
         conv.recv_until("tool.start", "error")
         _btw(conv, f"{SIDE_MARK} first", "btw-cancel")
         conv.recv_until("btw.start")
+        assert client.get("/api/badge").json()["running"] == 2
         conv.send({"type": "btw.cancel", "btw_id": "btw-cancel"})
         end = conv.recv_until("btw.end")[-1]
         assert (end["btw_id"], end["status"], end["i18n_key"]) == (
             "btw-cancel", "stopped", "stream.btw_stopped"), end
         assert side_question.active_btw(sid) is None
+        assert client.get("/api/badge").json()["running"] == 1
         # the main turn runs to completion, untouched
         rest = conv.recv_until("message.end", "error")
     assert not events_of(rest, "error"), rest

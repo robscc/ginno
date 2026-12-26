@@ -105,6 +105,7 @@ import {
   sendModUiPress as sendModUiPressImpl,
   sendModUiAnswer as sendModUiAnswerImpl,
 } from "./engine/actions";
+import { btwClearSession } from "./btwStore";
 import { cancelBtw as cancelBtwImpl, sendBtw as sendBtwImpl } from "./engine/btwActions";
 
 const SESSION_ACTIVITY_EVENTS = new Set([
@@ -496,6 +497,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
         if (watchTimerRef.current[id])  clearInterval(watchTimerRef.current[id]!);
         if (reconcileTimerRef.current[id]) clearTimeout(reconcileTimerRef.current[id]!);
         try { socketsRef.current[id]?.close(); } catch { /* ignore */ }
+        btwClearSession(id);
         delete socketsRef.current[id];    delete storeRef.current[id];
         missingSessionsRef.current.delete(id);
         historyRef.current.delete(id);

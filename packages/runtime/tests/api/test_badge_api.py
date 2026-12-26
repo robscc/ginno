@@ -90,6 +90,26 @@ def test_badge_running_counts_streaming_turns(client):
     assert _get_badge(client)["running"] == 0
 
 
+def test_badge_counts_side_questions_independently(client, monkeypatch):
+    from unittest.mock import Mock
+
+    from ginno_runtime import server_shared
+    from ginno_runtime.api.stream import side_question
+
+    server_shared._RUNNING_TURNS["a"] = "main"
+    baseline = _get_badge(client)
+    for sid in ("a", "b"):
+        run = side_question.BtwRun(f"btw-{sid}", sid, "question", "main", task=Mock(done=Mock(return_value=False)))
+        monkeypatch.setitem(side_question._ACTIVE, sid, run)
+    assert _get_badge(client) == {**baseline, "running": 3}
+    side_question._ACTIVE["a"].task.done.return_value = True
+    assert _get_badge(client)["running"] == 2
+    server_shared._RUNNING_TURNS.pop("a")
+    assert _get_badge(client)["running"] == 1
+    side_question._ACTIVE["b"].task.done.return_value = True
+    assert _get_badge(client)["running"] == 0
+
+
 def test_badge_running_heals_stale_zombie_entry(client, caplog):
     """僵死条目（超 STALE 窗口、无活 task）不再计入 running，且读路径就地
     heal（摘除 + warning 日志可追）——侧栏/menubar「运行中」不再永久悬挂。

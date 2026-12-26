@@ -102,6 +102,10 @@ steer 照常可用（e2e：`test_side_question_and_steering_do_not_interfere`）
 前端注册表新增 4 个 handler（`handlers/17-btw.ts`），
 `handleDispatch.test.ts` 的钉住清单与触达表已同步。
 
+侧问回答在流式输出时隐藏引用协议，结束后用主对话的来源组件显示完整引用。网页使用明确的 HTTP(S) 地址，Wiki 使用路径或标题匹配。侧问没有自己的搜索编号表，不借用主回合的 `sN` 映射，不写主回合引用账本。
+
+托盘的 `/api/badge.running` 在活跃主回合数上加上仍在运行的侧问数。同一会话两者并行时计 2，主回合先正常结束时侧问继续计 1。Dock 未读数、主回合并发锁和任务列表保持原有口径。
+
 ## 6. 持久化口径（v1）
 
 **卡片只存在于当次界面会话的内存**（`btwStore`，按会话键控，最多保留 6 张已结束

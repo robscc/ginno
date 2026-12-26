@@ -138,6 +138,7 @@ export function btwEnd(
       : undefined;
   if (status === "rejected") {
     if (!card) return "rejected";
+    if (card.status !== "running") return "ignored";
     update(sid, list.filter((c) => c.btwId !== btwId));
     return "rejected";
   }

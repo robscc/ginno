@@ -6,17 +6,23 @@
 import { useLayoutEffect, useRef } from "react";
 import { Square, X } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { maskPartialSources, parseSources, SourcesBlock, stripSources } from "../blocks/sources";
+import { useEventI18nText } from "../blocks/i18n";
+import type { SessionMeta } from "@/lib/types";
+import { useMarkdownFileLinks } from "./useMarkdownFileLinks";
 import { Markdown } from "@/components/chat/Markdown";
 import { btwDismiss, useBtwCards, type BtwCard } from "@/components/chat/btwStore";
 
 export function BtwDock({
-  sessionId,
+  session,
   onCancel,
 }: {
-  sessionId: string;
+  session: SessionMeta;
   /** 只取消侧问自身（独立 `btw.cancel` 帧，不触碰主回合的 stop）。 */
   onCancel: (sid: string, btwId: string) => void;
 }) {
+  const sessionId = session.id;
+  const onFileLink = useMarkdownFileLinks(session);
   const cards = useBtwCards(sessionId);
   const viewport = useRef<HTMLDivElement>(null);
   const latest = cards[0]?.btwId;
@@ -31,6 +37,8 @@ export function BtwDock({
       {cards.map((card) => (
         <BtwCardView
           key={card.btwId}
+          sessionId={sessionId}
+          onFileLink={onFileLink}
           card={card}
           onCancel={() => onCancel(sessionId, card.btwId)}
           onDismiss={() => btwDismiss(sessionId, card.btwId)}
@@ -41,16 +49,28 @@ export function BtwDock({
 }
 
 function BtwCardView({
+  sessionId,
+  onFileLink,
   card,
   onCancel,
   onDismiss,
 }: {
+  sessionId: string;
+  onFileLink: ReturnType<typeof useMarkdownFileLinks>;
   card: BtwCard;
   onCancel: () => void;
   onDismiss: () => void;
 }) {
   const t = useTranslations("chat.btw");
   const running = card.status === "running";
+  const eventText = useEventI18nText();
+  const body = stripSources(card.answer);
+  const answer = card.status !== "completed" ? maskPartialSources(body) : body;
+  const sources = running ? [] : parseSources(card.answer);
+  const note = card.status === "error" || card.status === "stopped"
+    ? eventText({ i18n_key: card.note?.i18nKey, params: card.note?.params },
+        card.note?.message || t(card.status === "error" ? "failed" : "stopped"))
+    : "";
   return (
     <section
       data-testid="btw-card"
@@ -102,28 +122,26 @@ function BtwCardView({
                 {tool.name}
               </span>
               {" · "}
-              {tool.status === "running"
-                ? t("toolRunning")
-                : tool.status === "blocked"
-                  ? t("toolBlocked")
-                  : tool.status}
+              {tool.status === "running" && !running ? t("toolStopped")
+                : t(({ running: "toolRunning", blocked: "toolBlocked", done: "toolDone", error: "toolError" } as const)[tool.status])}
             </li>
           ))}
         </ul>
       )}
-      {card.answer && (
+      {(answer || sources.length > 0) && (
         <div data-testid="btw-answer" className="mt-1.5">
-          <Markdown text={card.answer} />
+          {answer && <Markdown text={answer} streaming={running} onFileLink={onFileLink} />}
+          {sources.length > 0 && <SourcesBlock items={sources} sessionId={sessionId} />}
         </div>
       )}
-      {running && !card.answer && (
+      {running && !answer && (
         <p className="mt-1 text-[11px] text-faint" aria-live="polite">
           {t("thinking")}
         </p>
       )}
-      {!running && card.note?.message && card.status === "error" && (
-        <p data-testid="btw-note" className="mt-1 break-words text-xs text-red">
-          {card.note.message}
+      {note && (
+        <p role="status" data-testid="btw-note" className={`mt-1 break-words text-xs ${card.status === "error" ? "text-red" : "text-muted"}`}>
+          {note}
         </p>
       )}
     </section>

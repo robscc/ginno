@@ -71,6 +71,7 @@ describe("btwStore reducer", () => {
     btwEnd(SID, { btw_id: "b1", status: "stopped" });
     btwDelta(SID, { btw_id: "b1", content: "late" });
     expect(btwEnd(SID, { btw_id: "b1", status: "completed" })).toBe("ignored");
+    expect(btwEnd(SID, { btw_id: "b1", status: "rejected" })).toBe("ignored");
     expect(btwCards(SID)[0]).toMatchObject({ status: "stopped", answer: "" });
   });
 

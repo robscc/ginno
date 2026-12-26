@@ -14,8 +14,7 @@ const CITATION_BLOCK_RE =
   /<\s*ginno_(?:wiki_)?citations\s*>([\s\S]*?)<\s*\/\s*ginno_(?:wiki_)?citations\s*>/i;
 // Global variants for replace(): strip ALL blocks, including a truncated one
 // whose closing tag never arrived (model output cut off inside the block).
-const CITATION_BLOCK_RE_G =
-  /<\s*ginno_(?:wiki_)?citations\s*>[\s\S]*?<\s*\/\s*ginno_(?:wiki_)?citations\s*>/gi;
+const CITATION_BLOCK_RE_G = new RegExp(CITATION_BLOCK_RE.source, "gi");
 const CITATION_UNCLOSED_RE = /<\s*ginno_(?:wiki_)?citations\b[^>]*>[\s\S]*$/i;
 const CITATION_OPEN_RE = /<\s*ginno_(?:wiki_)?citations/i;
 // web_search tool output lines: "[s1] Title — host\n    https://url"
@@ -24,11 +23,11 @@ const WEB_RESULT_RE = /\[(s\d+)\][^\n]*\n\s+(https?:\/\/\S+)/g;
 /** Tolerantly parse a trailing ``<ginno_citations>`` block (mirror of the
  * runtime parser — history text is already stripped, this covers live text). */
 export function parseSources(text: string): SourceItem[] {
-  const m = text.match(CITATION_BLOCK_RE);
-  if (!m) return [];
+  const bodies = Array.from(text.matchAll(CITATION_BLOCK_RE_G), match => match[1]);
+  if (!bodies.length) return [];
   const items: SourceItem[] = [];
   const seen = new Set<string>();
-  for (const raw of m[1].split("\n")) {
+  for (const raw of bodies.join("\n").split("\n")) {
     let line = raw.trim();
     if (!line) continue;
     let note = "";
@@ -110,7 +109,13 @@ export function resolveSourceRefs(items: SourceItem[], map: Record<string, strin
 export function maskPartialSources(text: string): string {
   if (CITATION_BLOCK_RE.test(text)) return text;
   const m = text.match(CITATION_OPEN_RE);
-  return m ? text.slice(0, m.index).replace(/\s+$/, "") : text;
+  if (m) return text.slice(0, m.index).trimEnd();
+  // A streaming chunk may end halfway through the opening tag.
+  const start = text.lastIndexOf("<");
+  if (start < 0) return text;
+  const suffix = text.slice(start).replace(/^<\s*/, "<").toLowerCase();
+  return ["<ginno_citations>", "<ginno_wiki_citations>"].some(tag => tag.startsWith(suffix))
+    ? text.slice(0, start).trimEnd() : text;
 }
 
 /** Centered, de-emphasized system row for context chips.
