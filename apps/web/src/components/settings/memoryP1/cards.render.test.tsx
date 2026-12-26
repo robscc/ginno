@@ -100,6 +100,15 @@ describe("ProposalsCard", () => {
     expect(html).toContain('data-testid="mem-proposal-force"');
     expect(html).toContain("提案基于旧版本 6，当前版本 9");
   });
+  it("新记忆默认只显示正文和审核操作，详情收起编辑、合并和来源", () => {
+    const html = render(<ProposalsCard lang="zh" busy={false} stale={null} onReview={noop}
+      proposals={[proposal("p_new", "new", { trigger: "automatic" })]} />);
+    expect(html).toContain("偏好清单");
+    expect(html).toContain("后台自动");
+    expect(html).toMatch(/<details [^>]*>.*mem-proposal-edit.*mem-proposal-toggle-merge.*后台自动.*mem-proposal-id.*<\/details>/);
+    expect(html).not.toContain("mem-proposal-target");
+    expect(html).not.toContain("<textarea");
+  });
   it("空列表 → 提示无待审提案", () => {
     const html = render(<ProposalsCard lang="zh" busy={false} stale={null} onReview={noop} proposals={[]} />);
     expect(html).toContain("没有待审的提案");
