@@ -22,7 +22,11 @@ from .ctx import StreamTurnCtx
 def make_emit(ctx: StreamTurnCtx):
     """legacy engine.py:190-199 的 emit 闭包（闭包变量→ctx 属性）。"""
 
+    from ....lastwords import note_local_progress
+
     def emit(event: str, data: dict) -> str:
+        if event in ("token.delta", "tool.start", "tool.end"):
+            note_local_progress(ctx.session_id, ctx.turn_id, event, data)
         if event in ("reasoning.summary", "token.delta", "tool.start", "tool.end", "user.question"):
             if request := ctx.reasoning_summary.current:
                 if event == "reasoning.summary":

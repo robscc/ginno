@@ -40,6 +40,8 @@ import asyncio
 import inspect
 import os
 import signal
+import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -111,6 +113,21 @@ class PhaseTask:
     skip_when_settings_corrupt: bool = False
 
 
+@contextmanager
+def shutdown_step(name: str):
+    start = time.monotonic()
+    _log.info("shutdown_step begin task=%s", name)
+    result = "ok"
+    try:
+        yield
+    except BaseException as exc:
+        result = type(exc).__name__
+        raise
+    finally:
+        _log.info("shutdown_step end task=%s result=%s elapsed_ms=%.1f",
+                  name, result, (time.monotonic() - start) * 1000)
+
+
 async def execute_phase(
     tasks: tuple[PhaseTask, ...], phase: str, handles: LifespanHandles
 ) -> list[str]:
@@ -168,12 +185,13 @@ async def execute_phase(
             done.add(task.name)
             continue
         try:
-            outcome = task.run(handles)
-            if inspect.isawaitable(outcome):
-                if task.timeout_s is not None:
-                    await asyncio.wait_for(outcome, task.timeout_s)
-                else:
-                    await outcome
+            with shutdown_step(task.name) if phase == PHASE_SHUTDOWN else nullcontext():
+                outcome = task.run(handles)
+                if inspect.isawaitable(outcome):
+                    if task.timeout_s is not None:
+                        await asyncio.wait_for(outcome, task.timeout_s)
+                    else:
+                        await outcome
         except Exception:
             if task.fail_policy == FAIL_ABORT:
                 raise
@@ -1149,13 +1167,34 @@ async def _task_browser_profile_shutdown(handles: LifespanHandles) -> None:
     await _gpb().shutdown()
 
 
+# One budget across both pools. Leave room for Mods and the shell's 6s deadline.
+_MCP_CLOSE_SECONDS = 2.0
+
+
+def _observe_close(task: asyncio.Task) -> None:
+    if not task.cancelled() and (error := task.exception()) is not None:
+        _log.warning("shutdown_mcp failure group=%s error=%s", task.get_name(), type(error).__name__)
+
+
 async def _task_mcp_close_all(handles: LifespanHandles) -> None:
-    # 原块 S-9（无 try → abort，与原 finally 行为一致）。
     from .mcp.session import close_all_scopes
 
-    await close_all_scopes()
+    tasks = [asyncio.create_task(close_all_scopes(), name="session")]
     if shared._mcp:
-        await shared._mcp.close_all()
+        tasks.append(asyncio.create_task(shared._mcp.close_all(), name="global"))
+    for task in tasks:
+        task.add_done_callback(_observe_close)
+    try:
+        _, pending = await asyncio.wait(tasks, timeout=_MCP_CLOSE_SECONDS)
+        if pending:
+            _log.warning("shutdown_mcp timeout budget_s=%s groups=%s", _MCP_CLOSE_SECONDS,
+                         sorted(t.get_name() for t in pending))
+    finally:
+        # wait_for/gather can wait indefinitely for cancellation-resistant SDKs.
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.sleep(0)
 
 
 async def _task_mods_channel_shutdown(handles: LifespanHandles) -> None:

@@ -432,9 +432,13 @@ class _LiveServer:
         if self._task:
             try:
                 await asyncio.wait_for(self._task, timeout=10)
-            except (asyncio.TimeoutError, Exception):
+            except Exception as exc:
+                log.warning("mcp_transport_close_failed error=%s", type(exc).__name__)
                 self._task.cancel()
-        self.session = None
+            finally:
+                self.session = None
+        else:
+            self.session = None
 
     def to_langchain_tools(self) -> list[StructuredTool]:
         out: list[StructuredTool] = []
@@ -798,12 +802,12 @@ class MCPRegistry:
         return self._live
 
     async def close_all(self) -> None:
-        for live in list(self._live.values()):
-            try:
-                await live.close()
-            except Exception:
-                pass
+        closing = list(self._live.values())
         self._live.clear()
+        results = await asyncio.gather(*(live.close() for live in closing), return_exceptions=True)
+        for error in results:
+            if isinstance(error, BaseException):
+                log.warning("mcp_close_failed error=%s", type(error).__name__)
 
     def _spawn_close(self, live: "_LiveServer") -> None:
         """后台收尾一条已从 _live 逐出的连接。

@@ -527,7 +527,11 @@ class _SessionServer(_LiveServer):
         if not self._ready.is_set():
             task.cancel()
         # The SDK must unwind its transport in the task that opened it.
-        done, _ = await asyncio.wait({task}, timeout=3)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=3)
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
         if not done:
             task.cancel()
             raise TimeoutError("MCP transport did not stop")
@@ -689,7 +693,10 @@ def detach_scope(session_id: str) -> SessionMCP | None:
 
 async def close_all_scopes() -> None:
     scopes = [detach_scope(sid) for sid in list(_scopes)]
-    await asyncio.gather(*(scope.close() for scope in scopes if scope))
+    results = await asyncio.gather(*(scope.close() for scope in scopes if scope), return_exceptions=True)
+    for error in results:
+        if isinstance(error, BaseException):
+            raise error
 
 
 def dump_refs(refs: list[ServerRef], *, include_headers: bool = False) -> list[dict]:

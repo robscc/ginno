@@ -5,7 +5,8 @@
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::Manager;
 
@@ -25,7 +26,57 @@ pub(crate) fn sidecar_port() -> u16 {
 /// Handle to the spawned runtime process, so `RunEvent::Exit` / Debug → Restart
 /// can terminate it. Present in both release (bundled ginno-runtime) and dev
 /// (`uv run uvicorn`) so the menu can restart the backend without quitting.
-pub(crate) struct RuntimeProcess(pub(crate) Mutex<Option<Child>>);
+pub(crate) struct RuntimeProcess {
+    pub(crate) child: Mutex<Option<Child>>,
+    quitting: Arc<AtomicBool>,
+}
+
+impl RuntimeProcess {
+    pub(crate) fn new(quitting: Arc<AtomicBool>) -> Self {
+        Self {
+            child: Mutex::new(None),
+            quitting,
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    // Serialize only process ownership with Exit, not the subsequent 60s
+    // readiness wait or WebView operations (which can need the UI thread).
+    fn replace(
+        &self,
+        reclaim: impl FnOnce(),
+        spawn: impl FnOnce() -> Result<Child, String>,
+    ) -> Result<bool, String> {
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopping() {
+            return Ok(false);
+        }
+        if let Some(mut child) = slot.take() {
+            stop_child_gracefully(&mut child);
+        }
+        if self.stopping() {
+            return Ok(false);
+        }
+        reclaim();
+        if self.stopping() {
+            return Ok(false);
+        }
+        *slot = Some(spawn()?);
+        Ok(true)
+    }
+
+    pub(crate) fn shutdown(&self) -> String {
+        self.quitting.store(true, Ordering::SeqCst);
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.take() {
+            Some(mut child) => stop_child_gracefully(&mut child),
+            None => "runtime_stop result=no_tracked_child".to_string(),
+        }
+    }
+}
 
 /// Serialize Debug → Restart Runtime so a double-click cannot spawn two sidecars.
 pub(crate) struct RestartLock(pub(crate) Mutex<()>);
@@ -397,25 +448,59 @@ pub(crate) fn wait_for_sidecar(timeout: Duration) -> bool {
 /// don't read stdin, so no EOF self-heal). Typical exit is a few hundred ms;
 /// the 6s ceiling covers stop_all's 2s grace (tasks STOP_GRACE_S) plus
 /// MCP/mods teardown. `uv run` (dev) forwards SIGTERM to uvicorn.
-pub(crate) fn stop_child_gracefully(child: &mut std::process::Child) {
-    let pid = child.id().to_string();
-    let _ = Command::new("kill").args(["-15", &pid]).status();
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
-    while std::time::Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(_) => break,
-        }
+fn stop_child_gracefully(child: &mut Child) -> String {
+    stop_with_budget(child, Duration::from_secs(6))
+}
+
+fn stop_with_budget(child: &mut Child, budget: Duration) -> String {
+    let start = std::time::Instant::now();
+    let pid = child.id();
+    let report = |result: &str, status: std::io::Result<std::process::ExitStatus>| {
+        format!(
+            "runtime_stop pid={pid} result={result} elapsed_ms={} status={status:?}",
+            start.elapsed().as_millis()
+        )
+    };
+    if let Ok(Some(status)) = child.try_wait() {
+        return report("already_exited", Ok(status));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = Command::new("kill")
+        .args(["-15", &pid.to_string()])
+        .status();
+    let deadline = start + budget;
+    let mut reason = "timeout";
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return report("exited_after_term", Ok(status)),
+            Err(_) => {
+                reason = "wait_error";
+                break;
+            }
+            Ok(None) => {}
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100).min(remaining));
+    }
+    let result = match child.kill() {
+        Ok(()) => format!("forced_kill reason={reason}"),
+        Err(err) => format!("kill_failed reason={reason} error={err}"),
+    };
+    report(&result, child.wait())
 }
 
 /// Kill the tracked child (and any leftover listener on our port), then
 /// spawn a fresh sidecar. Reloads the webview onto splash → app once the
 /// port accepts.
 pub(crate) fn restart_sidecar(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<RuntimeProcess>() else {
+        return;
+    };
+    if state.stopping() {
+        return;
+    }
     shell_log(app, "debug: restart runtime requested");
     // Splash first so the webview is not sitting on a dying origin.
     #[cfg(not(debug_assertions))]
@@ -434,23 +519,9 @@ pub(crate) fn restart_sidecar(app: &tauri::AppHandle) {
         }
     }
 
-    if let Some(state) = app.try_state::<RuntimeProcess>() {
-        if let Ok(mut guard) = state.0.lock() {
-            if let Some(mut child) = guard.take() {
-                stop_child_gracefully(&mut child);
-            }
-        }
-    }
-    kill_stale_sidecar();
-
-    match spawn_sidecar(app) {
-        Ok(child) => {
-            if let Some(state) = app.try_state::<RuntimeProcess>() {
-                if let Ok(mut guard) = state.0.lock() {
-                    *guard = Some(child);
-                }
-            }
-        }
+    match state.replace(kill_stale_sidecar, || spawn_sidecar(app)) {
+        Ok(true) => {}
+        Ok(false) => return,
         Err(e) => {
             shell_log(app, &format!("debug: spawn sidecar FAILED: {e}"));
             return;
@@ -460,6 +531,9 @@ pub(crate) fn restart_sidecar(app: &tauri::AppHandle) {
     // Caller already runs on a background thread and holds RestartLock for
     // this whole function, so wait here (don't spawn another waiter).
     let up = wait_for_sidecar(Duration::from_secs(60));
+    if state.stopping() {
+        return;
+    }
     if !up {
         shell_log(app, "debug: sidecar did not come up within 60s");
         #[cfg(not(debug_assertions))]
@@ -513,4 +587,75 @@ pub(crate) fn restart_sidecar(app: &tauri::AppHandle) {
         });
     }
     shell_log(app, "debug: sidecar restarted");
+}
+
+#[cfg(all(test, unix))]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_normal_and_forced_exit() {
+        use std::io::Read;
+        let mut normal = Command::new("/bin/sleep").arg("15").spawn().unwrap();
+        assert!(stop_with_budget(&mut normal, Duration::from_secs(2))
+            .contains("result=exited_after_term"));
+        assert!(stop_child_gracefully(&mut normal).contains("already_exited"));
+        let mut stuck = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; printf x; exec /bin/sleep 15"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        stuck.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+        assert!(stop_with_budget(&mut stuck, Duration::from_millis(80))
+            .contains("forced_kill reason=timeout"));
+        assert!(stuck.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn quit_during_reclaim_prevents_respawn() {
+        let closing = Arc::new(AtomicBool::new(false));
+        let state = RuntimeProcess::new(closing.clone());
+        assert!(!state
+            .replace(
+                || closing.store(true, Ordering::SeqCst),
+                || panic!("unexpected spawn")
+            )
+            .unwrap());
+        state.shutdown();
+        assert!(!state
+            .replace(
+                || panic!("unexpected reclaim"),
+                || panic!("unexpected spawn")
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn quit_during_spawn_reaps_new_child() {
+        let closing = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(RuntimeProcess::new(closing.clone()));
+        let owner = state.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            owner
+                .replace(
+                    || {},
+                    || {
+                        tx.send(()).unwrap();
+                        while !closing.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                        Command::new("/bin/sleep")
+                            .arg("15")
+                            .spawn()
+                            .map_err(|e| e.to_string())
+                    },
+                )
+                .unwrap()
+        });
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        state.shutdown();
+        assert!(thread.join().unwrap());
+        assert!(state.child.lock().unwrap().is_none());
+    }
 }

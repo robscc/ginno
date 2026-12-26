@@ -7,7 +7,7 @@
 //!
 //! 这里用 `~/.ginno/desktop.lock` 上的 `flock(LOCK_EX|LOCK_NB)` 做单实例判定：
 //! - 拿到锁 = 主实例，持有 fd 直到退出（`RunEvent::Exit` 里主动释放，
-//!   这样 ⌘Q 后的「关掉立刻再开」不用等旧进程把 sidecar 收尾完）；
+//!   接替者先占启动名额，再等 desktop-runtime.lock 交接完才碰端口）；
 //! - 拿不到锁 = 已有活着的 Ginno（同 GINNO_HOME）；把已有窗口唤到前台后直接退出，
 //!   绝不再碰 8787 上的 sidecar。
 //!
@@ -87,12 +87,45 @@ pub(crate) fn claim<M: tauri::Manager<tauri::Wry>>(app: &M) -> InstanceClaim {
     claim_at(&path)
 }
 
-/// 退出流程开始时主动放锁：让「⌘Q 后马上重新打开」的新实例立刻接管，
-/// 不必等旧进程把 sidecar 的优雅收尾（可长达数秒）跑完。
+/// A second lock protects the interval between surrendering the launch slot
+/// and reaping the old backend. Only the next primary can wait here. The OS
+/// drops the lock even if the old shell crashes during cleanup.
+pub(crate) struct RuntimeLease(InstanceLock);
+
+fn wait_at(path: &Path, timeout: std::time::Duration) -> Option<RuntimeLease> {
+    let start = std::time::Instant::now();
+    loop {
+        match claim_at(path) {
+            InstanceClaim::Primary(lock) => return Some(RuntimeLease(lock)),
+            InstanceClaim::Secondary if start.elapsed() >= timeout => return None,
+            InstanceClaim::Secondary => std::thread::sleep(std::time::Duration::from_millis(40)),
+        }
+    }
+}
+
+pub(crate) fn wait_for_runtime<M: tauri::Manager<tauri::Wry>>(app: &M) -> Option<RuntimeLease> {
+    wait_at(
+        &crate::common::ginno_home_path(app).join("desktop-runtime.lock"),
+        std::time::Duration::from_secs(16),
+    )
+}
+
+/// Let one new shell reserve the launch slot while teardown is in progress.
 pub(crate) fn release<M: tauri::Manager<tauri::Wry>>(app: &M) {
     #[cfg(unix)]
     if let Some(lock) = app.try_state::<InstanceLock>() {
         if let Some(file) = lock.0.as_ref() {
+            unix::unlock(file);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = app;
+}
+
+pub(crate) fn release_runtime<M: tauri::Manager<tauri::Wry>>(app: &M) {
+    #[cfg(unix)]
+    if let Some(lease) = app.try_state::<RuntimeLease>() {
+        if let Some(file) = lease.0 .0.as_ref() {
             unix::unlock(file);
         }
     }
@@ -136,5 +169,26 @@ mod tests {
         // 主实例释放（退出）后，新实例可以重新拿锁。
         drop(first);
         assert!(matches!(claim_at(&path), InstanceClaim::Primary(_)));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn rapid_reopen_reserves_one_slot_and_waits_for_cleanup() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let launch = dir.path().join("desktop.lock");
+        let runtime = dir.path().join("desktop-runtime.lock");
+        let first = claim_at(&launch);
+        let old = wait_at(&runtime, Duration::ZERO).unwrap();
+        drop(first);
+        let next = claim_at(&launch);
+        assert!(matches!(next, InstanceClaim::Primary(_)));
+        assert!(matches!(claim_at(&launch), InstanceClaim::Secondary));
+        assert!(wait_at(&runtime, Duration::ZERO).is_none());
+        let waiter = std::thread::spawn(move || wait_at(&runtime, Duration::from_secs(2)));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(!waiter.is_finished());
+        drop(old);
+        assert!(waiter.join().unwrap().is_some());
     }
 }
