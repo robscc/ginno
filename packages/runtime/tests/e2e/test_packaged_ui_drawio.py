@@ -98,6 +98,28 @@ def test_drawio_attachment_loads_offline(tmp_path):
                 }""") == 1
                 assert viewer_requests == [f"{base}{_VIEWER}"]
                 assert drawio_external_requests == []
+
+                entry = upload.value.json()["file"]
+                header = page.locator("[data-file-preview-header]")
+                path = header.locator("[data-preview-path]")
+                expect(path).to_have_text(entry["path"])
+                expect(path).to_have_attribute("title", entry["path"])
+                reveal = header.get_by_role("button", name="Show in containing folder")
+                for width in (1280, 390):
+                    page.set_viewport_size({"width": width, "height": 760})
+                    expect(reveal).to_be_in_viewport(ratio=1)
+                    assert header.evaluate("el => el.scrollWidth <= el.clientWidth")
+                    assert path.evaluate("el => el.clientWidth > 0")
+                # Verify the exact registered ID without launching the host file manager.
+                endpoint = f"{base}/api/files/{entry['id']}/reveal"
+                page.route("**/api/files/*/reveal", lambda route: route.fulfill(
+                    json={"ok": False, "error": "File has been moved or deleted"},
+                ))
+                with page.expect_request(endpoint) as request:
+                    reveal.click()
+                assert request.value.method == "POST"
+                expect(header.locator("..").get_by_role("alert")).to_be_visible()
+                expect(reveal).to_be_enabled()
             finally:
                 browser.close()
     finally:

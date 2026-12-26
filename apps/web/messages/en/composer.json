@@ -103,6 +103,7 @@
       "emptySheet": "Empty sheet",
       "loading": "Loading…",
       "emptyDocument": "_(empty document)_",
+      "revealFile": "Show in containing folder",
       "downloadOriginal": "Download original file",
       "exportCsv": "Export current sheet as CSV",
       "refresh": "Refresh",

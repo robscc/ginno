@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, Download, FileDown, FileX2, FolderOpen, Loader2, RefreshCw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileDown, FileX2, FolderOpen, FolderSearch, Loader2, RefreshCw, X } from "lucide-react";
 import { VideoPreview } from "@/components/VideoPreview";
 import { useGinno } from "@/lib/store";
 import * as api from "@/lib/runtime";
@@ -216,6 +216,32 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
   // P3-2: file vanished on disk → neutral placeholder instead of a red error.
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState<"raw" | "csv" | null>(null);
+  const [revealing, setRevealing] = useState(false);
+  const [registeredPath, setRegisteredPath] = useState("");
+  const { sessions, activeSessionId } = useGinno();
+  const project = sessions.find(s => s.id === activeSessionId)?.project_slug;
+  const filePath = pv?.file?.path || file.path || registeredPath;
+  useEffect(() => {
+    // Older attachment chips sometimes carry just a file ID.
+    if (file.path || pv?.file?.path) return;
+    let cancelled = false;
+    void api.listFiles(project).then(entries => {
+      if (!cancelled) setRegisteredPath(entries.find(entry => entry.id === id)?.path ?? "");
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [file.path, pv?.file?.path, id, project, previewNonce, refresh]);
+
+  async function reveal() {
+    if (revealing || missing) return;
+    setRevealing(true);
+    try {
+      const result = await api.revealFileInFileManager(id);
+      if (!result.ok) flashNote(tf(result.reason, { status: result.status ?? 0, detail: result.error ?? "" }), true);
+    } finally {
+      setRevealing(false);
+    }
+  }
+
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
   const [image, setImage] = useState<{ url: string; request: number } | null>(null);
   const noteTimer = useRef<number | null>(null);
@@ -389,27 +415,33 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
         onClick={(e) => e.stopPropagation()}
       >
         {/* header */}
-        <div className="flex items-center gap-2 border-b border-line px-4 py-3">
-          <span className="truncate text-sm font-semibold text-txt">{file.name}</span>
-          {(pv?.kind || (isImage ? "image" : "")) && (
-            <span className="rounded-full bg-card2 px-2 py-0.5 text-[11px] text-muted">
-              {fileKindBadge(pv?.kind || "image")}
-            </span>
-          )}
-          {isTable && showPayload && (
-            <span className="text-xs text-faint">
-              {total > 0
-                ? t("sheet.rowsRange", { from: offset + 1, to: offset + shown, total })
-                : t("sheet.emptySheet")}
-            </span>
-          )}
-          <div className="ml-auto flex items-center gap-1">
-            {note && (
-              <span role={note.failed ? "alert" : "status"} title={note.text}
-                className={`mr-1 max-w-[280px] truncate text-xs ${note.failed ? "text-red-400" : "text-faint"}`}>
-                {note.text}
+        <div data-file-preview-header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-2 sm:flex-nowrap sm:px-4 sm:py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-[48%] sm:flex-initial">
+            <span title={file.name} className="truncate text-sm font-semibold text-txt">{file.name}</span>
+            {(pv?.kind || (isImage ? "image" : "")) && (
+              <span className="shrink-0 rounded-full bg-card2 px-2 py-0.5 text-[11px] text-muted">
+                {fileKindBadge(pv?.kind || "image")}
               </span>
             )}
+            {isTable && showPayload && (
+              <span className="truncate text-xs text-faint">
+                {total > 0
+                  ? t("sheet.rowsRange", { from: offset + 1, to: offset + shown, total })
+                  : t("sheet.emptySheet")}
+              </span>
+            )}
+          </div>
+          {filePath && (
+            <span data-preview-path title={filePath} dir="rtl" className="selectable order-last min-w-0 basis-full cursor-text truncate text-left font-mono text-xs text-muted sm:order-none sm:flex-1 sm:border-l sm:border-line sm:pl-3">
+              <bdi dir="ltr">{filePath}</bdi>
+            </span>
+          )}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button type="button" onClick={() => void reveal()} disabled={missing || revealing}
+              title={t("sheet.revealFile")} aria-label={t("sheet.revealFile")}
+              className="rounded-lg p-1.5 text-muted hover:bg-card hover:text-txt disabled:opacity-40">
+              {revealing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderSearch className="h-4 w-4" />}
+            </button>
             <button
               onClick={e => imageActions.enabled ? imageActions.openSave(e.currentTarget) : void save("raw")}
               disabled={busy !== null}
@@ -456,6 +488,13 @@ function OpenFileViewer({ file, previewNonce, closePreview }: {
             </button>
           </div>
         </div>
+
+        {note && (
+          <div role={note.failed ? "alert" : "status"} title={note.text}
+            className={`selectable shrink-0 truncate border-b border-line px-4 py-1 text-xs ${note.failed ? "text-red-400" : "text-muted"}`}>
+            {note.text}
+          </div>
+        )}
 
         {/* sheet tabs */}
         {isTable && (pv?.sheets?.length ?? 0) > 1 && (

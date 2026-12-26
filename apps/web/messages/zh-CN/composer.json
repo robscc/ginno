@@ -103,6 +103,7 @@
       "emptySheet": "空表格",
       "loading": "加载中…",
       "emptyDocument": "_（空文档）_",
+      "revealFile": "打开所在文件夹",
       "downloadOriginal": "下载原文件",
       "exportCsv": "将当前工作表导出为 CSV",
       "refresh": "刷新",
