@@ -6,6 +6,9 @@
   CHANGELOG 约束，勿删。
 - 日期：2026-11-17 ~ 2026-11-18
 - 关联：`byom-remote-machines-design.md`（多机会话调度）、team 模板 API、`design-mocks/project-redesign-*.html`（三份交互演示）
+- 2026-12-27 注：§9.4「worktree 隔离」暂不做条目已被
+  [`git-worktree-session-design.md`](git-worktree-session-design.md) 推翻（独立设计、独立实现，
+  不依赖本 PARKED 文档的 P1-P4）。
 - 附录 A：工作区文件被外部进程删除事件留档
 
 ## 1. 问题陈述
@@ -176,8 +179,10 @@ skills/goals/instincts/session-files 已 per-slug 隔离；team 已绑 slug（ro
 ② 两级导航（crystl Gem→Shard）→ 切换器+网格；③ 浮动 HITL 卡片（crystl）→ P2.5；
 ④ 离屏渲染节流 → P2 实现要求；⑤ Peek 悬浮预览 → P3+ 派活树增强。
 
-**暂不做**：worktree 隔离（聊天为主场景；若 P2 后高频并行跑代码任务再做自动 worktree +
-未合并徽章）；WORKBENCH.md 人机共读任务文件（与 TODO 按项目拆分时一并考虑）。
+**暂不做**：~~worktree 隔离~~（2026-12-27 用户决策推翻，改为独立设计
+[`git-worktree-session-design.md`](git-worktree-session-design.md)：每会话可选 Git worktree
+工作区，锚点=目录库 git 仓库条目 + 全局兜底）；WORKBENCH.md 人机共读任务文件（与 TODO
+按项目拆分时一并考虑）。
 
 **反面教训**：GUI 与 headless 必须同源（Ginno 桌面/CLI 共享 sidecar 天然满足）；
 功能堆叠会流失 Tauri 轻量优势。
