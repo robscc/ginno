@@ -1,5 +1,7 @@
 # MCP Apps 支持设计：让 MCP server 的交互 UI 渲染进 Ginno
 
+> 独立应用中心与工作台方案见 [MCP Apps 工作台产品设计](design/mcp-apps-workbench-product.md) 与 [技术设计](design/mcp-apps-workbench-technical.md)。
+
 > 来源：2026-11-07 MCP 调研 + 官方规范核实（modelcontextprotocol.io/extensions/apps）。
 ## 使用右栏预览
 
